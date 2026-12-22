@@ -19,25 +19,25 @@ use openlogi_core::update_feed::UpdateChannel;
 /// the contextual check / install / restart action; the opt-in auto-check and
 /// auto-install switches and the update channel; installation ownership and
 /// where updates come from.
-pub(super) fn updates_page(updater: Entity<Updater>) -> SettingPage {
+pub(super) fn updates_page(updater: Entity<Updater>, app: &App) -> SettingPage {
     let hero = SettingGroup::new().item(SettingItem::render(move |_, _, cx| {
         update_hero(&updater, cx)
     }));
 
-    let toggles = SettingGroup::new()
-        .item(
-            SettingItem::new(
-                tr!("app.check_for_updates_setting"),
-                SettingField::switch(
-                    |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().check_for_updates),
-                    |enabled, cx| {
-                        AppState::apply(cx, |state| state.commit_check_for_updates(enabled));
-                    },
-                ),
-            )
-            .description(tr!("app.update_check_frequency_description")),
+    let toggles = SettingGroup::new().item(
+        SettingItem::new(
+            tr!("app.check_for_updates_setting"),
+            SettingField::switch(
+                |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().check_for_updates),
+                |enabled, cx| {
+                    AppState::apply(cx, |state| state.commit_check_for_updates(enabled));
+                },
+            ),
         )
-        .item(
+        .description(tr!("app.update_check_frequency_description")),
+    );
+    let toggles = if Installation::current(app).permits_install() {
+        toggles.item(
             SettingItem::new(
                 tr!("updates.automatically_download_and_install"),
                 SettingField::switch(
@@ -50,13 +50,16 @@ pub(super) fn updates_page(updater: Entity<Updater>) -> SettingPage {
             )
             .description(tr!("updates.automatic_update_description")),
         )
-        .item(
-            SettingItem::new(
-                tr!("updates.update_channel"),
-                SettingField::render(|_, _, cx| channel_segment(cx)),
-            )
-            .description(tr!("updates.update_channel_description")),
-        );
+    } else {
+        toggles
+    };
+    let toggles = toggles.item(
+        SettingItem::new(
+            tr!("updates.update_channel"),
+            SettingField::render(|_, _, cx| channel_segment(cx)),
+        )
+        .description(tr!("updates.update_channel_description")),
+    );
 
     let source = SettingGroup::new()
         .item(SettingItem::new(
@@ -76,7 +79,16 @@ pub(super) fn updates_page(updater: Entity<Updater>) -> SettingPage {
                     .text_caption()
                     .text_color(crate::ui::theme::palette(cx).text_muted)
                     .debug_selector(|| "update-connection-policy".into())
-                    .child(tr!("updates.update_connection_policy")),
+                    .child(
+                        if matches!(
+                            Installation::current(cx),
+                            Installation::Detected(InstallationSource::WindowsMachineMsi)
+                        ) {
+                            tr!("updates.machine_msi_manual")
+                        } else {
+                            tr!("updates.update_connection_policy")
+                        },
+                    ),
             )
         });
     SettingPage::new(tr!("updates.updates"))
@@ -129,6 +141,8 @@ fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
         UpdateStatus::Checking | UpdateStatus::Downloading { .. } | UpdateStatus::Installing
     );
 
+    let incompatible = matches!(status, UpdateStatus::Available(_) | UpdateStatus::Staged(_))
+        && !Installation::current(cx).permits_install();
     let action = {
         let u = updater.clone();
         match &status {
@@ -136,7 +150,7 @@ fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
                 .outline()
                 .label(tr!("updates.download_install"))
                 .on_click(move |_, _, cx| {
-                    u.update(cx, Updater::download_and_install);
+                    crate::platform::updater::install_available(&u, cx);
                 }),
             UpdateStatus::Staged(_) => Button::new("update-restart")
                 .outline()
@@ -194,7 +208,11 @@ fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
                         ),
                 ),
         )
-        .child(div().flex_shrink_0().child(action.disabled(busy)))
+        .child(
+            div()
+                .flex_shrink_0()
+                .child(action.disabled(busy || incompatible)),
+        )
 }
 
 /// The hero line's name for the channel this launch follows.
@@ -235,7 +253,7 @@ fn channel_segment(cx: &App) -> ButtonGroup {
 
 /// Read the published snapshot only; rendering must never probe the filesystem.
 fn installation_value(cx: &App) -> gpui::Stateful<gpui::Div> {
-    let label = installation_label(*cx.global::<Installation>());
+    let label = installation_label(Installation::current(cx));
     div()
         .id("installation-source")
         .role(gpui::Role::Status)
@@ -259,6 +277,9 @@ fn installation_label(installation: Installation) -> gpui::SharedString {
             InstallationSource::LinuxPackage(LinuxPackage::Rpm) => "RPM".into(),
             InstallationSource::LinuxPackage(LinuxPackage::Arch) => "Arch Linux (pacman)".into(),
             InstallationSource::Nix => "Nix".into(),
+            InstallationSource::WindowsMachineMsi => {
+                tr!("updates.installation_windows_machine_msi")
+            }
             InstallationSource::WindowsMsi => tr!("updates.installation_windows_msi"),
             InstallationSource::WindowsPortable => tr!("updates.installation_windows_portable"),
             InstallationSource::MacAppBundle => tr!("updates.installation_macos_bundle"),
@@ -390,6 +411,7 @@ mod tests {
 
         for source in [
             InstallationSource::Homebrew(HomebrewCask::Latest),
+            InstallationSource::WindowsMachineMsi,
             InstallationSource::Unknown,
         ] {
             notified.set(false);

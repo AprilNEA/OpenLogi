@@ -34,6 +34,8 @@ pub enum InstallationSource {
     Nix,
     /// A Windows Installer registration points to this executable.
     WindowsMsi,
+    /// All-users MSI. The current update feed only publishes per-user installers.
+    WindowsMachineMsi,
     /// This copy carries the portable ZIP's explicit distribution marker.
     WindowsPortable,
     /// A macOS bundle without matching Homebrew ownership; origin is unknown.
@@ -87,6 +89,21 @@ pub enum Installation {
 
 impl Global for Installation {}
 
+impl Installation {
+    /// Settings can be constructed before the startup probe is installed.
+    pub(crate) fn current(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or(Self::Detecting)
+    }
+
+    /// Refuse the per-user Windows feed until receipt detection completes.
+    pub(crate) fn permits_install(self) -> bool {
+        match self {
+            Self::Detecting => !cfg!(windows),
+            Self::Detected(source) => source != InstallationSource::WindowsMachineMsi,
+        }
+    }
+}
+
 impl InstallationSource {
     /// Inspect this process's executable. Does no network I/O or installation writes.
     pub fn detect() -> Self {
@@ -116,7 +133,11 @@ pub fn install(cx: &mut App) {
             .spawn(async { InstallationSource::detect() })
             .await;
         tracing::info!(?source, "detected installation source");
-        cx.update(|cx| cx.set_global(Installation::Detected(source)));
+        cx.update(|cx| {
+            cx.set_global(Installation::Detected(source));
+            #[cfg(windows)]
+            super::updater::installation_detected(cx);
+        });
     })
     .detach();
 }

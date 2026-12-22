@@ -17,8 +17,12 @@ pub(super) fn detect(executable: &Path) -> InstallationSource {
             .ok()
             .filter(|key| key.get_value::<u32, _>("Installed").ok() == Some(1))
             .and_then(|key| key.get_value::<String, _>("InstallLocation").ok());
-        if matches_msi(executable, location.as_deref().map(Path::new)) {
-            return InstallationSource::WindowsMsi;
+        if let Some(source) = msi_source(
+            executable,
+            location.as_deref().map(Path::new),
+            root == HKEY_LOCAL_MACHINE,
+        ) {
+            return source;
         }
     }
     detect_in(executable, None)
@@ -26,8 +30,8 @@ pub(super) fn detect(executable: &Path) -> InstallationSource {
 
 fn detect_in(executable: &Path, msi_location: Option<&Path>) -> InstallationSource {
     // An MSI registration wins over a portable marker left in its directory.
-    if matches_msi(executable, msi_location) {
-        return InstallationSource::WindowsMsi;
+    if let Some(source) = msi_source(executable, msi_location, false) {
+        return source;
     }
     let Some(directory) = executable.parent() else {
         return InstallationSource::Unknown;
@@ -43,10 +47,19 @@ fn detect_in(executable: &Path, msi_location: Option<&Path>) -> InstallationSour
     InstallationSource::Unknown
 }
 
-fn matches_msi(executable: &Path, location: Option<&Path>) -> bool {
-    location.is_some_and(|location| {
-        location.is_absolute() && same_path(&location.join("OpenLogi.exe"), executable)
-    })
+fn msi_source(
+    executable: &Path,
+    location: Option<&Path>,
+    machine: bool,
+) -> Option<InstallationSource> {
+    let location = location?;
+    (location.is_absolute() && same_path(&location.join("OpenLogi.exe"), executable)).then_some(
+        if machine {
+            InstallationSource::WindowsMachineMsi
+        } else {
+            InstallationSource::WindowsMsi
+        },
+    )
 }
 
 #[derive(Deserialize)]

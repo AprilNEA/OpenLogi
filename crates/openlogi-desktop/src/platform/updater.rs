@@ -224,7 +224,7 @@ pub fn install(cx: &mut App, settings: &AppSettings) {
             // The engine found a newer version and the user opted into
             // automatic install: download and stage it (applied on the next
             // restart, never mid-session). Sparkle does this on its own.
-            updater.update(cx, Updater::download_and_install);
+            install_available(&updater, cx);
         }
     });
     cx.set_global(UpdaterObserver(observer));
@@ -233,6 +233,24 @@ pub fn install(cx: &mut App, settings: &AppSettings) {
         start_background_check(&updater, settings.auto_install_updates, cx);
     }
     cx.set_global(SharedUpdater(updater));
+}
+
+/// Both the Settings action and unattended staging must check the same scope.
+pub(crate) fn install_available(updater: &Entity<Updater>, cx: &mut App) {
+    if super::installation::Installation::current(cx).permits_install() {
+        updater.update(cx, Updater::download_and_install);
+    }
+}
+
+/// An update check may have completed while the receipt was still being read.
+#[cfg(windows)]
+pub(super) fn installation_detected(cx: &mut App) {
+    if let Some(updater) = shared(cx)
+        && AppState::try_read(cx).is_some_and(|state| state.app_settings().auto_install_updates)
+        && matches!(updater.read(cx).status(), UpdateStatus::Available(_))
+    {
+        install_available(&updater, cx);
+    }
 }
 
 /// The shared updater entity, if [`install`] has run.

@@ -3,6 +3,20 @@ use std::fs;
 use super::*;
 
 #[test]
+fn protected_install_update_scope() {
+    use crate::platform::installation::Installation;
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("OpenLogi.exe");
+    fs::write(&exe, "test").unwrap();
+    for (machine, allowed) in [(true, false), (false, true)] {
+        let source = msi_source(&exe, Some(dir.path()), machine).unwrap();
+        assert_eq!(Installation::Detected(source).permits_install(), allowed);
+    }
+    assert_eq!(msi_source(&exe, None, true), None);
+    assert_eq!(Installation::Detecting.permits_install(), !cfg!(windows));
+}
+
+#[test]
 fn msi_registration_must_identify_this_copy_and_wins_over_portable_marker() {
     let temp = tempfile::tempdir().unwrap();
     let installed = temp.path().join("Installed");
