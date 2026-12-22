@@ -1,0 +1,108 @@
+//! A microphone's writes when a newer one of the same setting is requested
+//! before the older one gets its turn.
+
+use openlogi_core::hid::{HeadphoneVolume, HidppOperation, MicGain, MicPattern, WriteError};
+
+use super::super::SharedHandles;
+use super::*;
+use crate::receiver_access::ExclusiveAccessReason;
+use crate::test_support::publish_yeti_x;
+
+/// The request that replaces a write decides the setting, so the replaced
+/// write answers that it was superseded instead of a value it did not set.
+#[tokio::test]
+async fn a_superseded_microphone_write_answers_superseded_without_writing() {
+    let (orch, route) = yeti_x();
+    let writes = publish_yeti_x(&orch.shared.channel_registry, route.clone()).await;
+    let shared = &orch.shared;
+
+    let gain = race(
+        shared,
+        shared.set_mic_gain(&route, MicGain::try_new(40).unwrap()),
+        shared.set_mic_gain(&route, MicGain::try_new(70).unwrap()),
+    )
+    .await;
+    let mute = race(
+        shared,
+        shared.set_mic_mute(&route, false),
+        shared.set_mic_mute(&route, true),
+    )
+    .await;
+    let volume = race(
+        shared,
+        shared.set_headphone_volume(&route, HeadphoneVolume::try_new(20).unwrap()),
+        shared.set_headphone_volume(&route, HeadphoneVolume::try_new(30).unwrap()),
+    )
+    .await;
+    let pattern = race(
+        shared,
+        shared.set_mic_pattern(&route, MicPattern::Stereo),
+        shared.set_mic_pattern(&route, MicPattern::Omnidirectional),
+    )
+    .await;
+
+    assert_eq!(
+        gain,
+        (
+            superseded(HidppOperation::WriteMicGain),
+            Ok(MicGain::try_new(70).unwrap())
+        )
+    );
+    assert_eq!(mute, (superseded(HidppOperation::WriteMicMute), Ok(true)));
+    assert_eq!(
+        volume,
+        (
+            superseded(HidppOperation::WriteHeadphoneVolume),
+            Ok(HeadphoneVolume::try_new(30).unwrap())
+        )
+    );
+    assert_eq!(
+        pattern,
+        (
+            superseded(HidppOperation::WriteMicPattern),
+            Ok(MicPattern::Omnidirectional)
+        )
+    );
+    assert_eq!(
+        *writes.lock().unwrap(),
+        [
+            (0x8370, [0, 2, 70]),
+            (0x8370, [0, 0, 1]),
+            (0x8360, [0, 2, 30]),
+            (0x8330, [4, 0, 0]),
+        ],
+        "only the newer write of each setting reaches the microphone"
+    );
+}
+
+fn superseded<T>(operation: HidppOperation) -> Result<T, WriteError> {
+    Err(WriteError::WriteSuperseded { operation })
+}
+
+/// Request `old`, then `new`, while pairing keeps both from the transport,
+/// and return what each answers once pairing is over.
+async fn race<T>(
+    shared: &SharedHandles,
+    old: impl Future<Output = T>,
+    new: impl Future<Output = T>,
+) -> (T, T) {
+    let lease = shared
+        .receiver_access
+        .acquire_exclusive(ExclusiveAccessReason::Pairing)
+        .await;
+    let mut old = std::pin::pin!(old);
+    assert!(futures_lite::future::poll_once(&mut old).await.is_none());
+    let mut new = std::pin::pin!(new);
+    assert!(futures_lite::future::poll_once(&mut new).await.is_none());
+    drop(lease);
+    (old.await, new.await)
+}
+
+fn yeti_x() -> (Orchestrator, DeviceRoute) {
+    let microphone = dev("yeti-x", 1, true);
+    let route = microphone.route.clone().expect("an online device's route");
+    let mut orch = orchestrator(Config::default());
+    orch.devices = vec![microphone];
+    orch.rebuild();
+    (orch, route)
+}
