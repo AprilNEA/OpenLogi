@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use openlogi_core::microphone::{
-    Microphone, MicrophoneChange, MicrophoneControls, MicrophoneError,
+    GainStage, Microphone, MicrophoneChange, MicrophoneControls, MicrophoneError, MilliDecibels,
 };
 
 use tokio::sync::oneshot;
@@ -18,6 +18,11 @@ fn yeti(muted: bool) -> Microphone {
         name: "Yeti".into(),
         registry_model_id: Some("0ab7".into()),
         controls: MicrophoneControls {
+            gain: Some(GainStage {
+                level: MilliDecibels::new(0),
+                min: MilliDecibels::new(-12_000),
+                max: MilliDecibels::new(21_000),
+            }),
             muted: Some(muted),
             ..MicrophoneControls::default()
         },
@@ -144,6 +149,26 @@ async fn a_slow_write_does_not_replace_a_later_one() {
     );
     assert_eq!((first, second), (Ok(yeti(true)), Ok(yeti(false))));
     assert_eq!(context.observable.snapshot().microphones, [yeti(false)]);
+}
+
+/// The IPC server starts the requests in order and then runs them side by
+/// side, so the place in the queue must be taken at the start.
+#[tokio::test]
+async fn waiting_writes_land_in_the_order_they_started() {
+    let context = create_test_context();
+    let (_begun, release) = context.audio.slow_down_next_call();
+    let gains =
+        [1_000, 2_000, 3_000].map(|level| MicrophoneChange::Gain(MilliDecibels::new(level)));
+    let [mut first, mut second, mut third] =
+        gains.map(|gain| Box::pin(context.microphones.apply("yeti".into(), gain)));
+    for started in [&mut first, &mut second, &mut third] {
+        assert_eq!(futures_lite::future::poll_once(started).await, None);
+    }
+    release.send(()).unwrap();
+
+    let _ = tokio::join!(third, second, first);
+
+    assert_eq!(*context.audio.applied.lock().unwrap(), gains);
 }
 
 /// A client can hang up, or stop waiting, while its write is under way. The
