@@ -67,11 +67,12 @@ impl AppState {
     }
 
     /// The microphone behind `record`, while it is connected.
-    pub(crate) fn microphone_for(&self, record: &DeviceRecord) -> Option<&Microphone> {
+    pub(crate) fn microphone_for(&self, record: &DeviceRecord) -> Option<Microphone> {
         self.microphones
             .list
             .iter()
             .find(|microphone| microphone_record_key(&microphone.id) == record.config_key)
+            .cloned()
     }
 
     /// Why the last write to microphone `id` was refused, if it was.

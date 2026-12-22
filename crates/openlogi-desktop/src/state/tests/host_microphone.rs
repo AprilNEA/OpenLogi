@@ -94,7 +94,7 @@ fn a_reported_microphone_gets_a_record_and_its_controls() {
         record.route.is_none(),
         "a microphone never takes a HID++ route"
     );
-    assert_eq!(state.microphone_for(&record), Some(&yeti(false)));
+    assert_eq!(state.microphone_for(&record), Some(yeti(false)));
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn a_microphone_is_listed_while_the_hid_inventory_is_not_ready() {
         let record = microphone_record(&state)
             .unwrap_or_else(|| panic!("no microphone card while {inventory:?}"))
             .clone();
-        assert_eq!(state.microphone_for(&record), Some(&yeti(false)));
+        assert_eq!(state.microphone_for(&record), Some(yeti(false)));
         assert!(changes.events.contains(&StateEvent::InventoryChanged));
     }
 }
@@ -309,15 +309,70 @@ fn a_refusal_shows_until_the_next_change() {
     assert_eq!(state.microphone_failure("yeti-1"), None);
 }
 
+/// The microphone as the panel shows it.
+fn shown(state: &AppState) -> Microphone {
+    let record = microphone_record(state).expect("microphone record");
+    state.microphone_for(record).expect("connected microphone")
+}
+
+/// A released slider must not jump back to the old level and then forward
+/// again, so the choice is shown while its write is under way.
 #[test]
-fn an_unreachable_agent_changes_nothing() {
+fn a_choice_is_shown_until_the_microphone_answers() {
+    let (mut state, mut rx) = microphone_state();
+    let _ = state.apply_agent_snapshot(&snapshot(vec![yeti(false)]), &AssetResolver::new(), &[]);
+    let gain = |level| MicrophoneChange::Gain(MilliDecibels::new(level));
+
+    let first = change(&mut state, &mut rx, gain(6_000));
+    assert_eq!(shown(&state), yeti_with_gain(6_000));
+    // A poll that read the microphone before the write says nothing new.
+    let _ = state.apply_agent_snapshot(&snapshot(vec![yeti(false)]), &AssetResolver::new(), &[]);
+    assert_eq!(shown(&state), yeti_with_gain(6_000));
+
+    let second = change(&mut state, &mut rx, gain(3_100));
+    let _ = state.apply_microphone_written("yeti-1".into(), first, Some(Ok(yeti_with_gain(6_000))));
+    assert_eq!(
+        shown(&state),
+        yeti_with_gain(3_100),
+        "still the newer choice"
+    );
+
+    let settled =
+        state.apply_microphone_written("yeti-1".into(), second, Some(Ok(yeti_with_gain(3_000))));
+    assert!(settled.contains(&StateEvent::HostMicrophonesChanged));
+    assert_eq!(
+        shown(&state),
+        yeti_with_gain(3_000),
+        "as the microphone rounded it"
+    );
+}
+
+/// A refusal and an agent that never answered both leave the microphone as it
+/// was, so the control goes back to its reading.
+#[test]
+fn a_choice_that_did_not_land_is_taken_back() {
+    for answer in [Some(Err(MicrophoneError::Rejected(-1))), None] {
+        let (mut state, mut rx) = microphone_state();
+        let _ =
+            state.apply_agent_snapshot(&snapshot(vec![yeti(false)]), &AssetResolver::new(), &[]);
+        let write = change(&mut state, &mut rx, MicrophoneChange::Muted(true));
+        assert_eq!(shown(&state), yeti(true));
+
+        let changes = state.apply_microphone_written("yeti-1".into(), write, answer);
+
+        assert!(changes.contains(&StateEvent::HostMicrophonesChanged));
+        assert_eq!(shown(&state), yeti(false));
+    }
+}
+
+#[test]
+fn an_unreachable_agent_is_no_refusal() {
     let (mut state, mut rx) = microphone_state();
     let _ = state.apply_agent_snapshot(&snapshot(vec![yeti(false)]), &AssetResolver::new(), &[]);
     let write = change(&mut state, &mut rx, MicrophoneChange::Muted(true));
 
-    let changes = state.apply_microphone_written("yeti-1".into(), write, None);
+    let _ = state.apply_microphone_written("yeti-1".into(), write, None);
 
-    assert!(changes.is_empty());
     assert_eq!(state.microphones(), &[yeti(false)]);
     assert_eq!(state.microphone_failure("yeti-1"), None);
 }

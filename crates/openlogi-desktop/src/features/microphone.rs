@@ -142,13 +142,11 @@ impl Render for MicrophonePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = theme::palette(cx);
         let state = AppState::try_read(cx);
-        let microphone = state
-            .and_then(|state| {
-                state
-                    .current_record()
-                    .and_then(|record| state.microphone_for(record))
-            })
-            .cloned();
+        let microphone = state.and_then(|state| {
+            state
+                .current_record()
+                .and_then(|record| state.microphone_for(record))
+        });
         let failure = microphone.as_ref().and_then(|microphone| {
             state.and_then(|state| state.microphone_failure(&microphone.id))
         });
