@@ -129,13 +129,16 @@ impl DeviceRecord {
     /// This record as the merge keeps it after a snapshot omitted it, or
     /// `None` once it goes.
     ///
-    /// Two kinds never earn grace. An all-zero direct unit id is only a
+    /// Three kinds never earn grace. An all-zero direct unit id is only a
     /// transient probe result: if the next snapshot resolves a physical
     /// serial/unit key, keeping this record through the miss grace would show
     /// both cards. And a camera reappears under a new capture id after a port
-    /// change, so a stale `cam-live` record would sit beside the new one.
+    /// change, so a stale `cam-live` record would sit beside the new one. A
+    /// microphone is listed by the agent's audio watcher, which keeps its last
+    /// list through a failed read, so one it leaves out is unplugged.
     pub(in crate::state) fn missed(&self) -> Option<Self> {
-        if !self.is_persistent() || self.kind == DeviceKind::Camera {
+        if !self.is_persistent() || matches!(self.kind, DeviceKind::Camera | DeviceKind::Microphone)
+        {
             return None;
         }
         Some(Self {

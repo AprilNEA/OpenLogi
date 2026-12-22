@@ -74,11 +74,12 @@ impl AppState {
         let microphones = self.set_microphones(&snapshot.microphones);
         // Merge only completed enumerations. A scanning agent serves an empty
         // pre-enumeration list, which must not burn the GUI's miss grace or
-        // replace the last known device set.
+        // replace the last known device set. The microphones do not wait for
+        // HID: the audio stack finds them.
         let mut inventory = if inventory_ready {
             self.refresh_inventories(&snapshot.inventory, &snapshot.standalone, resolver, cameras)
         } else {
-            StateEvents::none()
+            self.refresh_microphone_records(resolver)
         };
         if inventory_ready {
             // An empty receiver still matters to Add Device even when the

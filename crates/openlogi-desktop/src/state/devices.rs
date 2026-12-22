@@ -425,7 +425,8 @@ pub(super) fn build_device_list(
         .known_identities()
         .filter(|(key, _)| !folded_keys.contains(*key));
     append_offline_known(&mut list, known, resolver, &present_receivers, config);
-    append_host_discovered(&mut list, cameras, microphones, resolver);
+    list.extend(cameras.iter().map(|camera| camera_record(camera, resolver)));
+    list.extend(microphone_records(microphones, resolver));
     apply_custom_names(&mut list, config);
     sort_device_list(&mut list);
     list
@@ -509,7 +510,7 @@ fn collapse_duplicate_pairings(list: &mut Vec<DeviceRecord>, config: &Config) ->
     folded_keys
 }
 
-fn apply_custom_names(list: &mut [DeviceRecord], config: &Config) {
+pub(super) fn apply_custom_names(list: &mut [DeviceRecord], config: &Config) {
     for record in list {
         if !record.is_persistent() {
             continue;
@@ -574,25 +575,16 @@ fn camera_record(camera: &Camera, resolver: &AssetResolver) -> DeviceRecord {
     }
 }
 
-/// Append a record for each camera and USB microphone. Neither is HID++, so
-/// each comes from its own discovery path rather than the receiver inventory:
-/// cameras are UVC (AVFoundation on macOS), microphones come from the agent's
-/// audio-stack watcher. The caller enumerates cameras off the UI thread —
-/// discovery is too slow for the render path — so this assembly stays pure;
-/// the merge in `super::AppState::refresh_inventories` reconciles them by
-/// inventory key.
-fn append_host_discovered(
-    list: &mut Vec<DeviceRecord>,
-    cameras: &[Camera],
+/// A record for each USB microphone. Like cameras, which are UVC and which the
+/// caller enumerates off the UI thread, they come from their own discovery
+/// path rather than the receiver inventory: the agent's audio-stack watcher.
+pub(super) fn microphone_records(
     microphones: &[Microphone],
     resolver: &AssetResolver,
-) {
-    list.extend(cameras.iter().map(|camera| camera_record(camera, resolver)));
-    list.extend(
-        microphones
-            .iter()
-            .map(|mic| microphone_record(mic, resolver)),
-    );
+) -> impl Iterator<Item = DeviceRecord> {
+    microphones
+        .iter()
+        .map(|microphone| microphone_record(microphone, resolver))
 }
 
 /// A [`DeviceRecord`] for a USB microphone.
