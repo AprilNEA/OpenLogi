@@ -6,7 +6,10 @@
 //! follows what the microphone read back.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{Context, IntoElement, ParentElement, Render, Styled, Subscription, Window, div, rgb};
+use gpui::{
+    Context, InteractiveElement as _, IntoElement, ParentElement, Render, SharedString, Styled,
+    Subscription, Window, div, rgb,
+};
 use gpui_kit::component::{Selectable as _, h_flex, slider::Slider, v_flex};
 use openlogi_core::microphone::{
     GainStage, Microphone, MicrophoneChange, MicrophoneError, MilliDecibels,
@@ -14,8 +17,9 @@ use openlogi_core::microphone::{
 
 use crate::state::{AppState, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange, SliderUnit};
-use crate::ui::components::Toggle;
-use crate::ui::theme::{self, ACCENT_BLUE, Palette, Typography as _};
+use crate::ui::components::{Toggle, toggle_row};
+use crate::ui::slider_row::SliderRow;
+use crate::ui::theme::{self, Palette, Typography as _};
 
 /// How finely the level sliders move, in dB. The microphone settles the
 /// value on its own grid (1.5 dB for the Yeti's gain) and the slider follows
@@ -169,7 +173,8 @@ impl Render for MicrophonePanel {
 }
 
 impl MicrophonePanel {
-    /// The controls `microphone` reported, top to bottom as G HUB orders them.
+    /// The controls `microphone` reported: what it records first, then what
+    /// its headphones play.
     fn column(
         &self,
         microphone: &Microphone,
@@ -177,88 +182,69 @@ impl MicrophonePanel {
         pal: Palette,
     ) -> gpui::Div {
         let controls = microphone.controls;
-        let id = microphone.id.clone();
+        let switch = |selector, title, description: Option<SharedString>, on, change| {
+            switch_row(
+                &microphone.id,
+                selector,
+                title,
+                description,
+                on,
+                change,
+                pal,
+            )
+        };
         v_flex()
-            .gap_4()
+            .gap_6()
             .w_full()
-            .when_some(controls.muted, |panel, muted| {
-                panel.child(switch_row(
-                    "microphone-mute",
+            .children(level_row(
+                "mic-gain",
+                tr!("microphone.gain"),
+                self.gain.as_ref(),
+                controls.gain,
+            ))
+            .children(controls.muted.map(|muted| {
+                switch(
+                    "mic-mute",
                     tr!("microphone.mute"),
                     Some(tr!("microphone.mute_description")),
                     muted,
-                    {
-                        let id = id.clone();
-                        move |on| (id.clone(), MicrophoneChange::Muted(on))
-                    },
-                    pal,
-                ))
-            })
-            .when_some(self.gain.as_ref(), |panel, slider| {
-                panel.child(level_well(
-                    tr!("microphone.gain"),
-                    slider,
-                    controls.gain,
-                    pal,
-                ))
-            })
-            .when(
-                controls.headphone_volume.is_some() || controls.headphones_muted.is_some(),
-                |panel| {
-                    panel.child(
-                        div()
-                            .pt_2()
-                            .text_body()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(tr!("microphone.headphones")),
-                    )
-                },
-            )
-            .when_some(self.headphones.as_ref(), |panel, slider| {
-                panel.child(level_well(
-                    tr!("microphone.headphone_volume"),
-                    slider,
-                    controls.headphone_volume,
-                    pal,
-                ))
-            })
-            .when_some(controls.headphones_muted, |panel, muted| {
-                panel.child(switch_row(
-                    "microphone-headphones-mute",
+                    MicrophoneChange::Muted,
+                )
+            }))
+            .children(level_row(
+                "headphone-volume",
+                tr!("microphone.headphone_volume"),
+                self.headphones.as_ref(),
+                controls.headphone_volume,
+            ))
+            .children(controls.headphones_muted.map(|muted| {
+                switch(
+                    "headphones-mute",
                     tr!("microphone.mute_headphones"),
                     None,
                     muted,
-                    {
-                        let id = id.clone();
-                        move |on| (id.clone(), MicrophoneChange::HeadphonesMuted(on))
-                    },
-                    pal,
-                ))
-            })
-            .when_some(controls.monitoring, |panel, monitoring| {
-                panel.child(switch_row(
-                    "microphone-monitoring",
+                    MicrophoneChange::HeadphonesMuted,
+                )
+            }))
+            .children(controls.monitoring.map(|monitoring| {
+                switch(
+                    "monitoring",
                     tr!("microphone.monitoring"),
                     Some(tr!("microphone.monitoring_description")),
                     monitoring,
-                    {
-                        let id = id.clone();
-                        move |on| (id.clone(), MicrophoneChange::Monitoring(on))
-                    },
-                    pal,
-                ))
-            })
-            .when_some(self.monitoring.as_ref(), |panel, slider| {
-                panel.child(level_well(
-                    tr!("microphone.monitoring_level"),
-                    slider,
-                    controls.monitoring_level,
-                    pal,
-                ))
-            })
+                    MicrophoneChange::Monitoring,
+                )
+            }))
+            .children(level_row(
+                "monitoring-level",
+                tr!("microphone.monitoring_level"),
+                self.monitoring.as_ref(),
+                controls.monitoring_level,
+            ))
             .when_some(failure, |panel, error| {
                 panel.child(
                     h_flex()
+                        .debug_selector(|| "microphone-write-failed".into())
                         .gap_1p5()
                         .items_center()
                         .text_caption()
@@ -275,95 +261,48 @@ impl MicrophonePanel {
     }
 }
 
-/// A labelled on/off control. `change` turns the new state into the write.
+/// An on/off control of microphone `id`. `change` turns the new state into
+/// the write.
 fn switch_row(
-    id: &'static str,
-    title: gpui::SharedString,
-    description: Option<gpui::SharedString>,
-    selected: bool,
-    change: impl Fn(bool) -> (String, MicrophoneChange) + 'static,
+    id: &str,
+    selector: &'static str,
+    title: SharedString,
+    description: Option<SharedString>,
+    on: bool,
+    change: fn(bool) -> MicrophoneChange,
     pal: Palette,
 ) -> impl IntoElement {
-    h_flex()
-        .w_full()
-        .justify_between()
-        .items_center()
-        .gap_3()
-        .rounded(pal.control_radius)
-        .border_1()
-        .border_color(pal.border)
-        .bg(pal.muted)
-        .p_3()
-        .child(
-            v_flex()
-                .gap_1()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .text_body()
-                        .text_color(pal.text_primary)
-                        .child(title.clone()),
-                )
-                .when_some(description, |column, description| {
-                    column.child(
-                        div()
-                            .text_caption()
-                            .text_color(pal.text_muted)
-                            .child(description),
-                    )
-                }),
-        )
-        .child(
-            Toggle::new(id)
-                .selected(selected)
-                .accessibility_label(title)
-                .on_change(move |on, _window, cx| {
-                    let (id, change) = change(*on);
-                    AppState::apply(cx, |state| state.change_microphone(&id, change));
-                }),
-        )
+    let id = id.to_owned();
+    let toggle = Toggle::new(selector)
+        .selected(on)
+        .on_change(move |on, _window, cx| {
+            AppState::apply(cx, |state| state.change_microphone(&id, change(*on)));
+        });
+    toggle_row(selector, pal, title, description, toggle)
 }
 
-/// A level slider with its reading and the range the microphone accepts.
-fn level_well(
-    title: gpui::SharedString,
-    slider: &LevelSlider,
+/// A level slider with its reading and the range the microphone accepts, or
+/// nothing for a level the microphone does not have.
+fn level_row(
+    selector: &'static str,
+    title: SharedString,
+    slider: Option<&LevelSlider>,
     stage: Option<GainStage>,
-    pal: Palette,
-) -> impl IntoElement {
-    let shown = slider
-        .slider
-        .shown(stage.map_or(slider.min, |stage| stage.level));
-    v_flex()
-        .gap_3()
-        .rounded(pal.control_radius)
-        .border_1()
-        .border_color(pal.border)
-        .bg(pal.muted)
-        .p_3()
-        .child(
-            h_flex()
-                .justify_between()
-                .items_baseline()
-                .child(div().text_caption().text_color(pal.text_muted).child(title))
-                .child(
-                    div()
-                        .text_body()
-                        .text_color(rgb(ACCENT_BLUE))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .child(format_decibels(shown)),
-                ),
-        )
-        .child(Slider::new(slider.slider.slider()).horizontal())
-        .child(
-            h_flex()
-                .justify_between()
-                .text_caption()
-                .text_color(pal.text_muted)
-                .child(format_decibels(slider.min))
-                .child(format_decibels(slider.max)),
-        )
+) -> Option<SliderRow> {
+    let (slider, stage) = (slider?, stage?);
+    let track = Slider::new(slider.slider.slider())
+        .horizontal()
+        .accessibility_label(title.clone());
+    let [min, max] = [stage.min, stage.max].map(format_decibels);
+    Some(
+        SliderRow::new(title, track)
+            .selector(selector)
+            .value(
+                format_decibels(slider.slider.shown(stage.level)),
+                [min.clone(), max.clone()],
+            )
+            .hint(h_flex().justify_between().child(min).child(max)),
+    )
 }
 
 /// A level as the panel prints it: one decimal and an explicit sign.
@@ -372,27 +311,4 @@ fn format_decibels(level: MilliDecibels) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use openlogi_core::microphone::MilliDecibels;
-
-    use super::format_decibels;
-    use crate::ui::commit_slider::SliderUnit as _;
-
-    #[test]
-    fn levels_print_with_sign_and_one_decimal() {
-        assert_eq!(format_decibels(MilliDecibels::new(12_000)), "+12.0 dB");
-        assert_eq!(format_decibels(MilliDecibels::new(-17_625)), "-17.6 dB");
-        assert_eq!(format_decibels(MilliDecibels::new(0)), "+0.0 dB");
-    }
-
-    #[test]
-    fn a_slider_position_round_trips_through_millidecibels() {
-        let level = MilliDecibels::new(-6_500);
-
-        assert_eq!(MilliDecibels::from_slider(level.to_slider()), level);
-        assert_eq!(
-            MilliDecibels::from_slider(f32::NAN),
-            MilliDecibels::default()
-        );
-    }
-}
+mod tests;

@@ -288,6 +288,7 @@ impl RenderOnce for Toggle {
     }
 }
 
+/// A title that says it all needs no caption.
 /// The caption column shrinks and wraps, so a long translation cannot push the
 /// toggle out of its card or panel. The title is the setting's name, so it is
 /// what a screen reader announces for the toggle unless the toggle names
@@ -297,7 +298,7 @@ pub(crate) fn toggle_row(
     selector: &'static str,
     pal: theme::Palette,
     title: SharedString,
-    description: SharedString,
+    description: impl Into<Option<SharedString>>,
     mut control: Toggle,
 ) -> impl IntoElement {
     if control.accessibility_label.is_none() {
@@ -363,17 +364,17 @@ pub(crate) fn divided_rows(
 pub(crate) fn setting_text(
     pal: theme::Palette,
     title: SharedString,
-    description: SharedString,
+    description: impl Into<Option<SharedString>>,
 ) -> Div {
     v_flex()
         .gap_0p5()
         .child(div().text_body().text_color(pal.text_primary).child(title))
-        .child(
+        .children(description.into().map(|description| {
             div()
                 .text_description()
                 .text_color(pal.text_muted)
-                .child(description),
-        )
+                .child(description)
+        }))
 }
 
 #[derive(IntoElement)]

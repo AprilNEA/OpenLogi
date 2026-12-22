@@ -160,7 +160,10 @@ pub(super) fn detail_content(
         )
         .into_any_element(),
         DetailTab::Light => light_tab(panels.light_panel, cx).into_any_element(),
-        DetailTab::Audio => audio_tab(panels, microphone).into_any_element(),
+        DetailTab::Audio if microphone => {
+            audio_tab(MICROPHONE_ICON, panels.microphone_panel.clone()).into_any_element()
+        }
+        DetailTab::Audio => audio_tab(AUDIO_ICON, panels.audio_panel.clone()).into_any_element(),
         DetailTab::Device => device_tab(panels.disable_keys_panel, window, cx).into_any_element(),
     };
     let navigation = detail_navigation(tabs, active, cx);
@@ -753,31 +756,14 @@ fn wheel_resolution_control(
         })
 }
 
-/// Untitled, as with Lighting: the rail already names the page. A microphone's
-/// controls take the width of the light controls.
-fn audio_tab(panels: &DetailPanels<'_>, microphone: bool) -> impl IntoElement {
-    if microphone {
-        return tab_body(
-            DetailTab::Audio,
-            ContentWidth::ExtraLarge,
-            div()
-                .w(LIGHT_CONTROLS_W)
-                .min_w(LIGHT_CONTROLS_MIN_W)
-                .child(PanelCard::new(
-                    SharedString::default(),
-                    Icon::empty().path(MICROPHONE_ICON),
-                    panels.microphone_panel.clone().into_any_element(),
-                )),
-        );
-    }
+/// Untitled, as with Lighting: the rail already names the page. `panel` is the
+/// [`AudioPanel`] of a headset or a microphone driven over HID++, or the
+/// [`MicrophonePanel`] of one driven through the host's audio stack.
+fn audio_tab(icon: &'static str, panel: impl IntoElement) -> impl IntoElement {
     tab_body(
         DetailTab::Audio,
         ContentWidth::Small,
-        PanelCard::new(
-            SharedString::default(),
-            Icon::empty().path(AUDIO_ICON),
-            panels.audio_panel.clone().into_any_element(),
-        ),
+        PanelCard::new(SharedString::default(), Icon::empty().path(icon), panel),
     )
 }
 
@@ -1182,7 +1168,7 @@ mod tests {
             before.bottom() > MIN_WINDOW.height,
             "the last control starts on screen, so scrolling proves nothing: {before:?} body {body_before:?}"
         );
-        scroll_camera_page(cx);
+        scroll_tab_body(cx);
         let after = cx
             .debug_bounds(last)
             .expect("the last control stays rendered");
@@ -1191,6 +1177,63 @@ mod tests {
             after.top() >= px(0.) && after.bottom() <= MIN_WINDOW.height + px(1.),
             "scrolling the camera page did not reach the last control: {after:?} from {before:?} body {body_before:?} -> {body_after:?}"
         );
+    }
+
+    /// The Audio tab, as the window root, over the panel of one microphone.
+    struct AudioPage<P>(gpui::Entity<P>);
+
+    impl<P: Render> Render for AudioPage<P> {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            theme::apply_ui_scale(window, cx);
+            gpui_kit::component::v_flex()
+                .size_full()
+                .child(super::audio_tab(super::AUDIO_ICON, self.0.clone()))
+        }
+    }
+
+    /// The last row of `panel`, in a window too short for the page, starts
+    /// below the fold and can be scrolled into view.
+    fn assert_last_row_is_reachable<P: Render>(
+        state: AppState,
+        panel: fn(&mut Context<P>) -> P,
+        last: &'static str,
+        cx: &mut TestAppContext,
+    ) {
+        const SHORT_WINDOW: gpui::Size<gpui::Pixels> = size(px(720.), px(400.));
+        crate::state::tests::install(state, cx);
+        let (_view, cx) = cx.add_window_view(|_, cx| AudioPage(cx.new(panel)));
+        cx.simulate_resize(SHORT_WINDOW);
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        let before = cx.debug_bounds(last).expect("the last row renders");
+        assert!(
+            before.bottom() > SHORT_WINDOW.height,
+            "{last} starts on screen, so scrolling proves nothing: {before:?}"
+        );
+
+        scroll_tab_body(cx);
+
+        let after = cx.debug_bounds(last).expect("the last row stays rendered");
+        assert!(
+            after.top() >= px(0.) && after.bottom() <= SHORT_WINDOW.height + px(1.),
+            "scrolling did not reach {last}: {after:?} from {before:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn both_microphone_pages_scroll_to_their_last_control(cx: &mut TestAppContext) {
+        use crate::features::{audio::AudioPanel, microphone::MicrophonePanel};
+        use crate::state::tests::{host_microphone::blue_yeti_state, microphone::yeti_x_state};
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        cx.update(gpui_kit::init);
+
+        let (yeti_x, _commands) = yeti_x_state(Config::ephemeral());
+        assert_last_row_is_reachable(yeti_x, AudioPanel::new, "headphone-volume", cx);
+        let (blue_yeti, _commands) = blue_yeti_state(Config::ephemeral());
+        assert_last_row_is_reachable(blue_yeti, MicrophonePanel::new, "monitoring-level", cx);
     }
 
     fn reported_camera() -> openlogi_camera::CameraState {
@@ -1209,11 +1252,11 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
     }
 
-    fn scroll_camera_page(cx: &mut VisualTestContext) {
+    fn scroll_tab_body(cx: &mut VisualTestContext) {
         for _ in 0..2 {
             let body = cx
                 .debug_bounds("detail-tab-body")
-                .expect("the camera page scrolls");
+                .expect("the page scrolls");
             // The body's center can sit past the window once the columns have wrapped.
             cx.simulate_event(ScrollEvent {
                 position: point(body.left() + px(8.), px(300.)),
