@@ -640,6 +640,8 @@ mod control;
 mod corpus;
 #[path = "tests/flow_pairing.rs"]
 mod flow_pairing;
+#[path = "tests/microphone.rs"]
+mod microphone;
 
 /// The built-in profile, with the mouse slot offering `hosts` as its
 /// Easy-Switch channels.
