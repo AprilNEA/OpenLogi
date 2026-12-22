@@ -72,6 +72,7 @@ impl AppState {
         self.send_ipc(crate::services::ipc::SetMicrophone {
             id: id.to_owned(),
             change,
+            write: 0,
         });
         if cleared {
             StateEvent::HostMicrophonesChanged.into()
@@ -86,6 +87,7 @@ impl AppState {
     pub(crate) fn apply_microphone_written(
         &mut self,
         id: String,
+        _write: u64,
         result: Option<Result<Microphone, MicrophoneError>>,
     ) -> StateEvents {
         match result {

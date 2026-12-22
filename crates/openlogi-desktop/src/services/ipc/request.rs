@@ -648,6 +648,8 @@ impl Request for SetLight {
 pub struct SetMicrophone {
     pub id: String,
     pub change: MicrophoneChange,
+    /// Which write this is, so its answer can be told from an older one's.
+    pub write: u64,
 }
 
 impl Request for SetMicrophone {
@@ -665,6 +667,7 @@ impl Request for SetMicrophone {
         }
         let _ = updates.send(GuiUpdate::MicrophoneWritten {
             id: self.id,
+            write: self.write,
             result: outcome.ok(),
         });
     }

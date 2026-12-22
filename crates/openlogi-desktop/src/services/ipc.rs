@@ -145,6 +145,8 @@ pub enum GuiUpdate {
     MicrophoneWritten {
         /// The microphone that was written.
         id: String,
+        /// The [`SetMicrophone::write`] this answers.
+        write: u64,
         result: Option<Result<Microphone, MicrophoneError>>,
     },
     /// Result of a guarded Disable Keys replacement.
