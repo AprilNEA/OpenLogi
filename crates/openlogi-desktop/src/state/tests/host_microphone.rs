@@ -333,6 +333,64 @@ fn a_late_answer_keeps_a_newer_write_of_another_control() {
     assert_eq!(state.microphones(), &[latest]);
 }
 
+/// The agent publishes a write before it answers it, so a snapshot that comes
+/// before the answer can carry a later change made on the microphone itself.
+/// No other snapshot has to follow, and the panel would call an open
+/// microphone muted for good.
+#[test]
+fn a_late_answer_keeps_a_newer_reading_of_the_same_control() {
+    let histories = [
+        (
+            "the write, then the mute button",
+            vec![vec![yeti(true)], vec![yeti(false)]],
+        ),
+        ("both in one snapshot", vec![vec![yeti(false)]]),
+        (
+            "unplugged and connected again",
+            vec![Vec::new(), vec![yeti(false)]],
+        ),
+    ];
+    for (history, snapshots) in histories {
+        let (mut state, mut rx) = microphone_state();
+        let _ =
+            state.apply_agent_snapshot(&snapshot(vec![yeti(false)]), &AssetResolver::new(), &[]);
+        let mute = change(&mut state, &mut rx, MicrophoneChange::Muted(true));
+        for microphones in snapshots {
+            let _ = state.apply_agent_snapshot(&snapshot(microphones), &AssetResolver::new(), &[]);
+        }
+
+        let _ = state.apply_microphone_written("yeti-1".into(), mute, Some(Ok(yeti(true))));
+
+        assert_eq!(shown(&state), yeti(false), "{history}");
+    }
+}
+
+/// A snapshot carries no refusals, so one that comes first does not make the
+/// answer to a refused write old news.
+#[test]
+fn a_refusal_after_a_newer_reading_still_shows() {
+    let (mut state, mut rx) = microphone_state();
+    let _ = state.apply_agent_snapshot(&snapshot(vec![yeti(false)]), &AssetResolver::new(), &[]);
+    let mute = change(&mut state, &mut rx, MicrophoneChange::Muted(true));
+    let _ = state.apply_agent_snapshot(
+        &snapshot(vec![yeti_with_gain(3_000)]),
+        &AssetResolver::new(),
+        &[],
+    );
+
+    let _ = state.apply_microphone_written(
+        "yeti-1".into(),
+        mute,
+        Some(Err(MicrophoneError::Rejected(-1))),
+    );
+
+    assert_eq!(shown(&state), yeti_with_gain(3_000));
+    assert_eq!(
+        state.microphone_failure("yeti-1"),
+        Some(MicrophoneError::Rejected(-1))
+    );
+}
+
 #[test]
 fn a_change_goes_to_the_agent() {
     let (mut state, mut rx) = microphone_state();
