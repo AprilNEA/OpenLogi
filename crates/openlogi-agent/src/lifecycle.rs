@@ -736,6 +736,10 @@ impl Running {
                 // No session arms until the agent stays, see
                 // `restart_hidpp_watchers`.
                 self.ring_haptics.finish().await;
+                // The successor must not reach a G600 still storing a
+                // profile; `restart_hidpp_watchers` reopens it if the agent
+                // stays.
+                self.shared.hardware().close_g600().await;
                 self.hidpp_watchers
                     .begin_replacement(Replacement { path, retry });
             }
@@ -758,6 +762,7 @@ impl Running {
         // The agent stays — at startup, or after a replacement that did not
         // happen — so ring sessions arm the haptic engine again.
         self.ring_haptics.resume();
+        self.shared.hardware().reopen_g600();
         self.hidpp_watchers =
             WatcherFleet::Running(startup::spawn_hidpp_watchers(&self.shared, &self.inputs));
     }
@@ -811,7 +816,8 @@ impl Running {
     }
 
     /// Hand back the haptic enable an open Actions Ring session may owe,
-    /// drain the HID++ fleet, release the hook, and end the process.
+    /// let started G600 operations finish, drain the HID++ fleet, release
+    /// the hook, and end the process.
     ///
     /// Leaving ends the ring session whether or not a successor follows, and
     /// a successor knows nothing of the enable. The restore runs first, while
@@ -824,6 +830,9 @@ impl Running {
         // Flow holds receiver leases and device I/O, so it stops first.
         self.shared.flow.shutdown().await;
         self.ring_haptics.finish().await;
+        // A G600 storing a profile must finish before anything else, a
+        // successor or a diagnostic, can reach it.
+        self.shared.hardware().close_g600().await;
         std::mem::replace(&mut self.hidpp_watchers, WatcherFleet::Inactive)
             .stop_for_exit()
             .await;
