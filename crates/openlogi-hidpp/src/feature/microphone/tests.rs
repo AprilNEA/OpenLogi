@@ -248,3 +248,46 @@ fn a_write_reply_without_the_kind_echo_is_refused() {
         ));
     });
 }
+
+#[test]
+fn a_read_reply_of_another_kind_is_refused() {
+    futures::executor::block_on(async {
+        let (channel, handle) = channel().await;
+        let volume = HeadphoneVolumeFeature::new(Arc::clone(&channel), 0xff, 7);
+        let settings = MicSettingsFeature::new(channel, 0xff, 8);
+        // Each value is legal for its reader; only the kind is not.
+        handle.queue_response(reply(7, 2, &[0, 0, 0, 1]).into());
+        assert!(matches!(
+            volume.get_volume().await,
+            Err(Hidpp20Error::UnsupportedResponse)
+        ));
+        handle.queue_response(reply(8, 2, &[0, 1, 0, 1]).into());
+        assert!(matches!(
+            settings.get_gain().await,
+            Err(Hidpp20Error::UnsupportedResponse)
+        ));
+        handle.queue_response(reply(8, 2, &[0, 0, 0x02, 1]).into());
+        assert!(matches!(
+            settings.get_mute().await,
+            Err(Hidpp20Error::UnsupportedResponse)
+        ));
+    });
+}
+
+#[test]
+fn a_reply_that_does_not_echo_the_leading_zero_is_refused() {
+    futures::executor::block_on(async {
+        let (channel, handle) = channel().await;
+        let feature = MicSettingsFeature::new(channel, 0xff, 8);
+        handle.queue_response(reply(8, 2, &[1, 1, 0x02, 62]).into());
+        assert!(matches!(
+            feature.get_gain().await,
+            Err(Hidpp20Error::UnsupportedResponse)
+        ));
+        handle.queue_response(reply(8, 3, &[1, 0x02, 62]).into());
+        assert!(matches!(
+            feature.set_gain(62).await,
+            Err(Hidpp20Error::UnsupportedResponse)
+        ));
+    });
+}
