@@ -54,7 +54,39 @@ const REMOVE: &str = r"
     }
 ";
 
-pub(crate) fn dispatch() -> Option<ExitCode> {
+pub(crate) enum Startup {
+    Exit(ExitCode),
+    Ordinary,
+    Fallback(io::Error),
+}
+
+impl Startup {
+    fn from_task(result: io::Result<()>) -> Self {
+        match result {
+            Ok(()) => Self::Exit(ExitCode::SUCCESS),
+            Err(error) => Self::Fallback(error),
+        }
+    }
+
+    /// Only the long-lived agent opens log files. Report handoff errors after
+    /// the tracing subscriber exists and before trying the singleton lock.
+    pub(crate) fn initialize(
+        self,
+        init: impl FnOnce(),
+        report: impl FnOnce(io::Error),
+    ) -> Option<ExitCode> {
+        if let Self::Exit(code) = self {
+            return Some(code);
+        }
+        init();
+        if let Self::Fallback(error) = self {
+            report(error);
+        }
+        None
+    }
+}
+
+pub(crate) fn dispatch() -> Startup {
     let mut arguments = std::env::args().skip(1);
     match arguments.next().as_deref() {
         Some(action @ (WINDOWS_ENABLE_ELEVATED_AGENT | WINDOWS_DISABLE_ELEVATED_AGENT)) => {
@@ -63,23 +95,17 @@ pub(crate) fn dispatch() -> Option<ExitCode> {
                 .next()
                 .ok_or_else(|| io::Error::other("missing task owner"))
                 .and_then(|sid| configure(enabled, &sid));
-            Some(if result.is_ok() {
+            Startup::Exit(if result.is_ok() {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
             })
         }
         Some(TASK_ENTRY) if !is_administrator() || protected_agent().is_err() => {
-            Some(ExitCode::FAILURE)
+            Startup::Exit(ExitCode::FAILURE)
         }
-        None if enabled() && !is_administrator() => match launch_task() {
-            Ok(()) => Some(ExitCode::SUCCESS),
-            Err(error) => {
-                tracing::warn!(%error, "elevated task unavailable, continuing ordinary startup");
-                None
-            }
-        },
-        _ => None,
+        None if enabled() && !is_administrator() => Startup::from_task(launch_task()),
+        _ => Startup::Ordinary,
     }
 }
 
@@ -214,5 +240,24 @@ fn run(command: &mut Command) -> io::Result<()> {
         Err(io::Error::other(
             String::from_utf8_lossy(&output.stderr).trim().to_owned(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn elevated_startup_fallback_reports_failure() {
+        let log = std::cell::RefCell::new(Vec::new());
+        let startup = Startup::from_task(Err(io::Error::other("missing task")));
+        assert!(
+            startup
+                .initialize(
+                    || log.borrow_mut().push("init".to_owned()),
+                    |error| log.borrow_mut().push(error.to_string()),
+                )
+                .is_none()
+        );
+        assert_eq!(*log.borrow(), ["init", "missing task"]);
     }
 }

@@ -131,6 +131,12 @@ mod tests {
 
     #[tokio::test]
     async fn pipe_accepts_reads_and_writes_from_the_current_user() {
+        tokio::time::timeout(std::time::Duration::from_secs(5), exchange())
+            .await
+            .expect("pipe_accepts_reads_and_writes_from_the_current_user timed out");
+    }
+
+    async fn exchange() {
         let pipe_name = format!("openlogi-test-same-user-{}", std::process::id());
         let name = pipe_name
             .as_str()

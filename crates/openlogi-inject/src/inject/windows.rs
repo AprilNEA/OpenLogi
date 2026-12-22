@@ -329,8 +329,29 @@ pub(super) fn run_apple_script(_src: &str) {
 }
 
 pub(super) fn run_shell_command(cmd: &str) {
-    match process_is_elevated() {
-        Ok(false) => super::run_to_end(shell_command(cmd), "shell command"),
+    run_shell_if_allowed(&WindowsShell, cmd);
+}
+
+trait Shell {
+    fn elevated(&self) -> std::io::Result<bool>;
+    fn run(&self, cmd: &str);
+}
+
+struct WindowsShell;
+
+impl Shell for WindowsShell {
+    fn elevated(&self) -> std::io::Result<bool> {
+        process_is_elevated()
+    }
+
+    fn run(&self, cmd: &str) {
+        super::run_to_end(shell_command(cmd), "shell command");
+    }
+}
+
+fn run_shell_if_allowed(shell: &impl Shell, cmd: &str) {
+    match shell.elevated() {
+        Ok(false) => shell.run(cmd),
         Ok(true) => tracing::warn!("shell shortcut skipped while OpenLogi is elevated"),
         Err(error) => {
             tracing::warn!(%error, "shell shortcut skipped because the process token could not be checked");
@@ -786,6 +807,33 @@ mod tests {
                     "held {label}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn shell_shortcut_elevation_boundary() {
+        struct FakeShell {
+            elevated: Option<bool>,
+            calls: std::cell::Cell<u32>,
+        }
+        impl super::Shell for FakeShell {
+            fn elevated(&self) -> std::io::Result<bool> {
+                self.elevated
+                    .ok_or_else(|| std::io::Error::other("token unavailable"))
+            }
+
+            fn run(&self, cmd: &str) {
+                assert_eq!(cmd, "test");
+                self.calls.set(self.calls.get() + 1);
+            }
+        }
+        for (elevated, calls) in [(Some(false), 1), (Some(true), 0), (None, 0)] {
+            let shell = FakeShell {
+                elevated,
+                calls: std::cell::Cell::new(0),
+            };
+            super::run_shell_if_allowed(&shell, "test");
+            assert_eq!(shell.calls.get(), calls);
         }
     }
 
