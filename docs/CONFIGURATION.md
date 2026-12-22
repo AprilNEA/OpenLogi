@@ -764,6 +764,12 @@ and turning gestures back on restores the saved directions. The setting is per
 device, not per application: an app profile that gives the button its own
 action replaces the wheel hold in that application.
 
+To make a physical gesture button do nothing, select it in the default profile,
+turn gestures off, then choose **Disable** as its action. Pressing the button
+won't trigger its native action, and the pointer still moves while you hold it.
+Choosing **Disable** replaces any long-press or wheel-hold binding on that
+button. Choose **None** instead if you want the button's native action back.
+
 An Actions Ring entry wraps the action and may add an icon or literal label:
 
 ```toml
