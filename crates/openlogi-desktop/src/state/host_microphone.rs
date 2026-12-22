@@ -8,7 +8,9 @@
 //!
 //! A choice shows at once, over the reading, until its write is answered.
 //! Writes run side by side, so their answers can arrive out of order. Each
-//! write is numbered, and only the newest write of a control is answered.
+//! write is numbered, and only the newest write of a control is answered. An
+//! answer moves only the control it wrote: the rest of its reading can be
+//! older than another write's.
 
 use std::collections::HashMap;
 use std::mem::{Discriminant, discriminant};
@@ -68,12 +70,13 @@ impl MicrophoneSession {
         write
     }
 
-    /// Settle `write`. `false` when a newer write of the same control
-    /// replaced it, so its answer no longer says anything.
-    fn settle_write(&mut self, write: u64) -> bool {
-        let unanswered = self.pending.len();
-        self.pending.retain(|_, pending| pending.write != write);
-        self.pending.len() < unanswered
+    /// Settle `write` and return its change. `None` when a newer write of the
+    /// same control replaced it, so its answer no longer says anything.
+    fn settle_write(&mut self, write: u64) -> Option<MicrophoneChange> {
+        self.pending
+            .extract_if(|_, pending| pending.write == write)
+            .next()
+            .map(|(_, pending)| pending.change)
     }
 }
 
@@ -142,19 +145,19 @@ impl AppState {
     }
 
     /// Fold in the agent's answer to the [`Self::change_microphone`] numbered
-    /// `write`: what the microphone read back, or why it refused. `None` means
-    /// the agent was unreachable. Either way the control shows the
-    /// microphone's reading again. The answer to a write that a newer one
-    /// replaced changes nothing.
+    /// `write`: what the microphone read back for that control, or why it
+    /// refused. `None` means the agent was unreachable. Either way the control
+    /// shows the microphone's reading again. The answer to a write that a
+    /// newer one replaced changes nothing.
     pub(crate) fn apply_microphone_written(
         &mut self,
         id: String,
         write: u64,
         result: Option<Result<Microphone, MicrophoneError>>,
     ) -> StateEvents {
-        if !self.microphones.settle_write(write) {
+        let Some(change) = self.microphones.settle_write(write) else {
             return StateEvents::none();
-        }
+        };
         match result {
             Some(Ok(microphone)) => {
                 // One unplugged meanwhile is not listed any more.
@@ -164,7 +167,7 @@ impl AppState {
                     .iter_mut()
                     .find(|listed| listed.id == microphone.id)
                 {
-                    *listed = microphone;
+                    listed.controls.adopt(change, &microphone.controls);
                 }
             }
             Some(Err(error)) => self.microphones.failure = Some(Failure { id, error }),
