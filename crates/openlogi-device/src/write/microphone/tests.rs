@@ -40,7 +40,7 @@ async fn a_microphone_that_answers_each_step_late_still_reports_its_gain() {
 
 #[tokio::test(start_paused = true)]
 async fn a_silent_step_ends_the_operation_once_its_own_budget_is_spent() {
-    for silent in 0..STEPS.len() {
+    for (silent, budget) in STEPS.into_iter().enumerate() {
         let microphone = gain_microphone().await;
         let mut operation = std::pin::pin!(get_mic_gain_on(&microphone.shared));
         for step in 0..silent {
@@ -49,15 +49,14 @@ async fn a_silent_step_ends_the_operation_once_its_own_budget_is_spent() {
         }
         microphone.request(silent, operation.as_mut()).await;
 
-        tokio::time::advance(STEPS[silent] + MOMENT).await;
+        tokio::time::advance(budget + MOMENT).await;
 
         assert_eq!(
             poll_once(operation.as_mut()).await,
             Poll::Ready(Err(WriteError::RequestTimedOut {
                 operation: HidppOperation::ReadMicGain,
             })),
-            "step {silent} was left unanswered for {:?}",
-            STEPS[silent]
+            "step {silent} was left unanswered for {budget:?}"
         );
         assert_eq!(
             microphone.handle.written_reports().len(),
