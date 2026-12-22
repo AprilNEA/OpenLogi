@@ -122,6 +122,21 @@ impl MicrophoneControls {
             }
         }
     }
+
+    /// Take the control `change` is for from `read`, and leave the others.
+    ///
+    /// Writes run side by side, so what one read back can be older than
+    /// another's result. It is only sure about the control it wrote.
+    pub fn adopt(&mut self, change: MicrophoneChange, read: &Self) {
+        match change {
+            MicrophoneChange::Gain(_) => self.gain = read.gain,
+            MicrophoneChange::Muted(_) => self.muted = read.muted,
+            MicrophoneChange::HeadphoneVolume(_) => self.headphone_volume = read.headphone_volume,
+            MicrophoneChange::HeadphonesMuted(_) => self.headphones_muted = read.headphones_muted,
+            MicrophoneChange::Monitoring(_) => self.monitoring = read.monitoring,
+            MicrophoneChange::MonitoringLevel(_) => self.monitoring_level = read.monitoring_level,
+        }
+    }
 }
 
 /// One connected USB microphone and the state of its controls.
@@ -254,6 +269,19 @@ mod tests {
             let mut changed = controls;
             assert_eq!(changed.apply(change), Ok(()), "{change:?}");
             assert_eq!(changed, expected, "{change:?}");
+
+            // A read-back in which every control moved gives only this one.
+            let read = MicrophoneControls {
+                gain: max,
+                muted: on,
+                headphone_volume: max,
+                headphones_muted: on,
+                monitoring: on,
+                monitoring_level: max,
+            };
+            let mut adopted = controls;
+            adopted.adopt(change, &read);
+            assert_eq!(adopted, expected, "{change:?}");
 
             let mut absent = MicrophoneControls::default();
             assert_eq!(absent.apply(change), Err(MicrophoneError::NoSuchControl));
