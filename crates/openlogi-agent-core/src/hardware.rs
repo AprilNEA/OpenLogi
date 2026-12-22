@@ -495,6 +495,9 @@ impl DeviceOp {
             ..
         } = self.access;
         let route = self.route.clone();
+        let lighting_owned = lighting.clone();
+        let use_advanced = lighting.effect != openlogi_core::hid::LightingEffect::Solid
+            || lighting.secondary_color.is_some();
         let (r, g, b) = lighting_rgb(lighting);
         let write = openlogi_hid::write::LightingWrite {
             method: openlogi_hid::LightingMethod::Auto,
@@ -510,13 +513,23 @@ impl DeviceOp {
                 return Err(WriteError::DeviceNotFound);
             }
             let channel = authoritative_channel(Some(&capture), &registry, &route)?;
-            let lease = write
-                .apply_on(
+            let lease = if use_advanced {
+                openlogi_hid::apply_lighting_effect_on(
                     &channel,
+                    &lighting_owned,
                     || cancel.is_cancelled(),
                     || device_io.allows_io() && registry.is_current(&channel),
                 )
-                .await?;
+                .await?
+            } else {
+                write
+                    .apply_on(
+                        &channel,
+                        || cancel.is_cancelled(),
+                        || device_io.allows_io() && registry.is_current(&channel),
+                    )
+                    .await?
+            };
             if let Some(lease) = lease {
                 ticket.record(&route, channel.downgrade(), lease);
             }
@@ -864,6 +877,70 @@ pub(crate) fn write_fn_lock_in_background(op: DeviceOp, ticket: WriteTicket, on:
                     );
                 } else {
                     debug!(index, on, "Fn-lock write superseded by a newer one");
+                }
+            });
+        },
+    );
+}
+
+/// Spawn an OS thread that sets the device's `0x1300` DPI LED always-on state
+/// on reconnect/reload, serialized by `ticket`.
+pub(crate) fn write_dpi_led_in_background(op: DeviceOp, ticket: WriteTicket, on: bool) {
+    let index = op.route.device_index();
+    let turn = op.access.transport_turns.turn_for(&op.route);
+    op.spawn_timed_write(
+        "DPI LED write",
+        move |op| async move {
+            within_turn(
+                &ticket,
+                &turn,
+                || async {
+                    let shared = op.resolve()?;
+                    openlogi_hid::set_dpi_led_on(&shared, on).await.map(Some)
+                },
+                || async { Ok(None) },
+            )
+            .await
+        },
+        move |result| {
+            log_outcome(index, "DPI LED write", result, |written| {
+                if let Some(written) = written {
+                    debug!(index, on, ?written, "DPI LED state written");
+                }
+            });
+        },
+    );
+}
+
+/// Spawn an OS thread that applies Game Mode (`0x4522`) disabled HID key usages
+/// on reconnect/reload, serialized by `ticket`.
+pub(crate) fn write_disabled_usages_in_background(
+    op: DeviceOp,
+    ticket: WriteTicket,
+    usages: Vec<u8>,
+) {
+    let index = op.route.device_index();
+    let turn = op.access.transport_turns.turn_for(&op.route);
+    op.spawn_timed_write(
+        "Game Mode disabled usages write",
+        move |op| async move {
+            within_turn(
+                &ticket,
+                &turn,
+                || async {
+                    let shared = op.resolve()?;
+                    openlogi_hid::set_disabled_usages_on(&shared, &usages)
+                        .await
+                        .map(|()| true)
+                },
+                || async { Ok(false) },
+            )
+            .await
+        },
+        move |result| {
+            log_outcome(index, "Game Mode disabled usages write", result, |wrote| {
+                if wrote {
+                    debug!(index, "Game Mode disabled usages written");
                 }
             });
         },

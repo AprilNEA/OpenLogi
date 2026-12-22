@@ -71,6 +71,8 @@ pub(crate) enum StateEvent {
     PointerSpeedChanged(DeviceKey),
     /// The headset's sidetone read landed or changed.
     SidetoneChanged(DeviceKey),
+    /// The headset's equalizer read or write changed.
+    EqualizerChanged(DeviceKey),
     /// The device's press-force read landed or changed.
     ForceSensingChanged(DeviceKey),
     /// The keyboard's backlight read landed or changed.
@@ -118,6 +120,7 @@ impl StateEvent {
             | Self::ReportRateChanged(key)
             | Self::PointerSpeedChanged(key)
             | Self::SidetoneChanged(key)
+            | Self::EqualizerChanged(key)
             | Self::ForceSensingChanged(key)
             | Self::BacklightChanged(key)
             | Self::EasySwitchChanged(key)
@@ -235,6 +238,13 @@ impl AppState {
         Self::update(cx, |state, cx| mutate(state).emit(cx));
     }
 
+    pub(crate) fn apply_with_cx(
+        cx: &mut App,
+        mutate: impl FnOnce(&mut Self, &mut Context<Self>) -> StateEvents,
+    ) {
+        Self::update(cx, |state, cx| mutate(state, cx).emit(cx));
+    }
+
     /// Repaint `cx`'s view — a panel of the active device — whenever that
     /// device or what is known about it changes, and on every event `topic`
     /// picks that is app-wide or about that device. An event about another
@@ -279,6 +289,7 @@ impl AppState {
             | StateEvent::ReportRateChanged(_)
             | StateEvent::PointerSpeedChanged(_)
             | StateEvent::SidetoneChanged(_)
+            | StateEvent::EqualizerChanged(_)
             | StateEvent::ForceSensingChanged(_)
             | StateEvent::BacklightChanged(_)
             | StateEvent::EasySwitchChanged(_)

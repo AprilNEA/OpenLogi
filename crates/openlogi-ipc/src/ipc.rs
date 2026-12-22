@@ -19,10 +19,11 @@ use openlogi_core::device::{
     BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
 };
 use openlogi_core::hid::{
-    BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, OnboardState, PairingError,
-    PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
-    SidetoneLevel, SmartShiftStatus, WriteError,
+    BacklightChange, BacklightState, DeviceLightingInfo, DeviceRoute, DisableKeysMask,
+    DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, EqualizerState, FirmwareEntry, FnLockState,
+    ForceSensingInfo, LightCommand, LightingPowerConfig, OnboardState, PairingError, PasskeyMethod,
+    PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel,
+    SmartShiftStatus, WriteError,
 };
 use serde::{Deserialize, Serialize};
 pub use succession::Identity;
@@ -194,7 +195,15 @@ pub use succession::Identity;
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
-pub const PROTOCOL_VERSION: u32 = 46;
+/// v47: `Capabilities::{disable_keys_by_usage, led_control, rgb_power_config,
+///      color_led_nv, equalizer}` appended; `Lighting` gains `effect`,
+///      `period_ms`, `secondary_color`, and `low_battery_pulse`;
+///      `HidppOperation::{ReadEqualizer, WriteEqualizer}` and `Agent::{
+///      read_firmware, set_dpi_led, read_lighting_info, set_startup_effect,
+///      set_lighting_power_config, set_disabled_usages, set_mkey_state,
+///      read_equalizer, set_equalizer_gains, set_mic_noise_reduction}`
+///      appended — G HUB parity for G502 LIGHTSPEED, G915, and PRO X.
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -1263,4 +1272,34 @@ pub trait Agent {
     /// held trigger cancels instead of choosing the slot last reported by
     /// [`Agent::action_ring_hover`].
     async fn action_ring_unhover(session_id: u64) -> Result<(), ActionRingCommandError>;
+
+    /// Read firmware entities reported by `route` (`0x0003` `DeviceInformation`).
+    async fn read_firmware(route: DeviceRoute) -> Result<Vec<FirmwareEntry>, WriteError>;
+    /// Light or darken the `0x1300` DPI LED on `route`.
+    async fn set_dpi_led(route: DeviceRoute, on: bool) -> Result<bool, WriteError>;
+    /// Read RGB lighting zones, supported effects, startup effect, and
+    /// inactivity power timeouts on `route`.
+    async fn read_lighting_info(route: DeviceRoute) -> Result<DeviceLightingInfo, WriteError>;
+    /// Enable or disable the `0x8070` non-volatile startup effect on `route`.
+    async fn set_startup_effect(route: DeviceRoute, enabled: bool) -> Result<(), WriteError>;
+    /// Update the `0x8071` inactivity dimming / off timeouts on `route`.
+    async fn set_lighting_power_config(
+        route: DeviceRoute,
+        config: LightingPowerConfig,
+    ) -> Result<(), WriteError>;
+    /// Replace the `0x4522 DisableKeysByUsage` disabled-key set on `route`.
+    async fn set_disabled_usages(route: DeviceRoute, usages: Vec<u8>) -> Result<(), WriteError>;
+    /// Set the active `0x8020` M-key LED indicator bitmask on `route`.
+    async fn set_mkey_state(route: DeviceRoute, mask: u8) -> Result<(), WriteError>;
+    /// Read the `0x8310` equalizer bands and optional mic noise reduction on
+    /// `route`.
+    async fn read_equalizer(route: DeviceRoute) -> Result<EqualizerState, WriteError>;
+    /// Write per-band `0x8310` equalizer gains (dB) on `route`, persisting to
+    /// DAC EEPROM and returning the confirmed gains.
+    async fn set_equalizer_gains(route: DeviceRoute, gains: Vec<i8>)
+    -> Result<Vec<i8>, WriteError>;
+    /// Enable or disable `0x8310` hardware microphone noise reduction on
+    /// `route`.
+    async fn set_mic_noise_reduction(route: DeviceRoute, enabled: bool)
+    -> Result<bool, WriteError>;
 }

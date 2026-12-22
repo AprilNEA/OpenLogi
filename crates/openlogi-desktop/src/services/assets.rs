@@ -148,8 +148,26 @@ pub struct ResolvedAsset {
     /// real buttons.
     pub png_width: u32,
     pub png_height: u32,
+    /// Actual pixel dimensions of [`Self::hero_image_path`] when present, else
+    /// matching [`Self::png_width`] / [`Self::png_height`]. Front and buttons
+    /// renders can ship at different sizes, so hero/lighting previews use this.
+    pub hero_png_width: u32,
+    pub hero_png_height: u32,
     /// G-series side render, drawn beside the main one.
     pub side_view: Option<SideView>,
+}
+
+impl ResolvedAsset {
+    /// Pixel dimensions of the image preferred by front/lighting previews
+    /// (`hero_image_path` if present, otherwise `image_path`).
+    #[must_use]
+    pub(crate) const fn preview_dimensions(&self) -> (u32, u32) {
+        if self.hero_image_path.is_some() {
+            (self.hero_png_width, self.hero_png_height)
+        } else {
+            (self.png_width, self.png_height)
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -164,6 +182,35 @@ fn main_view(path: PathBuf, side: Option<&SideView>, front: Option<&PathBuf>) ->
     match (side, front) {
         (Some(_), Some(front)) => front.clone(),
         _ => path,
+    }
+}
+
+fn resolve_hero_dimensions(
+    hero_image_path: Option<&Path>,
+    image_path: &Path,
+    fallback: (u32, u32),
+) -> (u32, u32) {
+    match hero_image_path {
+        Some(hero) if hero != image_path => read_image_dimensions(hero).unwrap_or(fallback),
+        _ => fallback,
+    }
+}
+
+fn read_image_dims_or_origin(image_path: &Path, metadata: &Metadata) -> (u32, u32) {
+    match read_image_dimensions(image_path) {
+        Ok(dims) => dims,
+        Err(e) => {
+            warn!(
+                path = %image_path.display(),
+                error = %e,
+                "could not read image dimensions — falling back to metadata origin"
+            );
+            let origin = metadata.origin();
+            (
+                origin.map_or(0, |o| o.width),
+                origin.map_or(0, |o| o.height),
+            )
+        }
     }
 }
 
@@ -460,21 +507,12 @@ impl AssetResolver {
             };
             let side_view = resolve_side_view(&dir, entry, manifest.as_ref(), ext, &metadata);
             let image_path = main_view(image_path, side_view.as_ref(), hero_image_path.as_ref());
-            let (png_width, png_height) = match read_image_dimensions(&image_path) {
-                Ok(dims) => dims,
-                Err(e) => {
-                    warn!(
-                        path = %image_path.display(),
-                        error = %e,
-                        "could not read image dimensions — falling back to metadata origin"
-                    );
-                    let origin = metadata.origin();
-                    (
-                        origin.map_or(0, |o| o.width),
-                        origin.map_or(0, |o| o.height),
-                    )
-                }
-            };
+            let (png_width, png_height) = read_image_dims_or_origin(&image_path, &metadata);
+            let (hero_png_width, hero_png_height) = resolve_hero_dimensions(
+                hero_image_path.as_deref(),
+                &image_path,
+                (png_width, png_height),
+            );
             debug!(
                 depot,
                 root = %root.display(),
@@ -501,6 +539,8 @@ impl AssetResolver {
                 metadata,
                 png_width,
                 png_height,
+                hero_png_width,
+                hero_png_height,
                 side_view,
             });
         }
@@ -554,6 +594,8 @@ impl AssetResolver {
                 metadata: Metadata::default(),
                 png_width,
                 png_height,
+                hero_png_width: png_width,
+                hero_png_height: png_height,
                 side_view: None,
             });
         }

@@ -48,11 +48,12 @@ use openlogi_core::device::{
 use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
     BacklightStatus, Click, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiCapabilities,
-    DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState, ForceSensingInfo, HidppFeatureErrorKind,
-    HidppOperation, HostConnection, HostOsInfo, HostOsKind, LightCommand, OnboardMode,
-    OnboardProfile, OnboardState, PasskeyMethod, ProfileIndex, ReceiverSelector, ReportRate,
-    ReportRateInfo, ScrollReportingTarget, ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage,
-    SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque, WriteError,
+    DpiInfo, EasySwitchHosts, EasySwitchSlot, EqualizerBand, EqualizerState, FnLockState,
+    ForceSensingInfo, HidppFeatureErrorKind, HidppOperation, HostConnection, HostOsInfo,
+    HostOsKind, LightCommand, LightingEffect, LightingPowerConfig, OnboardMode, OnboardProfile,
+    OnboardState, PasskeyMethod, ProfileIndex, ReceiverSelector, ReportRate, ReportRateInfo,
+    ScrollReportingTarget, ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage, SmartShiftMode,
+    SmartShiftStatus, SmartShiftThreshold, TunableTorque, WriteError,
 };
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
@@ -119,7 +120,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 46);
+    assert_eq!(PROTOCOL_VERSION, 47);
 }
 
 #[test]
@@ -975,6 +976,11 @@ fn device_inventory() {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                disable_keys_by_usage: false,
+                led_control: false,
+                rgb_power_config: false,
+                color_led_nv: false,
+                equalizer: false,
             }),
             settings_revision: 7,
             hidpp10: false,
@@ -982,7 +988,7 @@ fn device_inventory() {
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b01010100000101010101000101010101010100000001000000000700",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b010101000001010101010001010101010101000000010000000000000000000700",
     );
 }
 
@@ -1143,8 +1149,9 @@ fn device_settings_payloads() {
             enabled: true,
             color: "8000ff".parse().expect("valid hex"),
             brightness: 80,
+            ..Lighting::default()
         },
-        "010638303030666650",
+        "01063830303066665000000000",
     );
 
     assert_wire(
@@ -1513,5 +1520,121 @@ fn disable_keys_requests_are_appended() {
             desired: DisableKeysMask::CAPS_LOCK,
         },
         "2d000846303044434146450101",
+    );
+}
+
+#[test]
+fn equalizer_and_lighting_wire_values() {
+    assert_wire(&HidppOperation::ReadEqualizer, "21");
+    assert_wire(&HidppOperation::WriteEqualizer, "22");
+
+    assert_wire(&LightingEffect::Solid, "00");
+    assert_wire(&LightingEffect::Breathing, "01");
+    assert_wire(&LightingEffect::ColorCycle, "02");
+    assert_wire(&LightingEffect::ColorWave, "03");
+    assert_wire(&LightingEffect::Ripple, "04");
+
+    assert_wire(
+        &LightingPowerConfig {
+            dim_after_secs: 600,
+            off_after_secs: 900,
+        },
+        "fb5802fb8403",
+    );
+
+    let eq = EqualizerState {
+        bands: vec![
+            EqualizerBand {
+                freq_hz: 114,
+                gain_db: 3,
+            },
+            EqualizerBand {
+                freq_hz: 1000,
+                gain_db: -2,
+            },
+        ],
+        db_min: -12,
+        db_max: 12,
+        mic_noise_reduction: Some(true),
+    };
+    assert_wire(&eq, "027203fbe803fef40c0101");
+}
+
+#[test]
+fn ghub_parity_rpc_wire_values() {
+    let route = DeviceRoute::Bolt {
+        receiver_uid: "F00DCAFE".into(),
+        slot: 1,
+    };
+
+    assert_wire(
+        &AgentRequest::ReadFirmware {
+            route: route.clone(),
+        },
+        "3a0008463030444341464501",
+    );
+    assert_wire(
+        &AgentRequest::SetDpiLed {
+            route: route.clone(),
+            on: true,
+        },
+        "3b000846303044434146450101",
+    );
+    assert_wire(
+        &AgentRequest::ReadLightingInfo {
+            route: route.clone(),
+        },
+        "3c0008463030444341464501",
+    );
+    assert_wire(
+        &AgentRequest::SetStartupEffect {
+            route: route.clone(),
+            enabled: false,
+        },
+        "3d000846303044434146450100",
+    );
+    assert_wire(
+        &AgentRequest::SetLightingPowerConfig {
+            route: route.clone(),
+            config: LightingPowerConfig {
+                dim_after_secs: 300,
+                off_after_secs: 600,
+            },
+        },
+        "3e0008463030444341464501fb2c01fb5802",
+    );
+    assert_wire(
+        &AgentRequest::SetDisabledUsages {
+            route: route.clone(),
+            usages: vec![0xe3, 0xe7],
+        },
+        "3f000846303044434146450102e3e7",
+    );
+    assert_wire(
+        &AgentRequest::SetMkeyState {
+            route: route.clone(),
+            mask: 0x02,
+        },
+        "40000846303044434146450102",
+    );
+    assert_wire(
+        &AgentRequest::ReadEqualizer {
+            route: route.clone(),
+        },
+        "410008463030444341464501",
+    );
+    assert_wire(
+        &AgentRequest::SetEqualizerGains {
+            route: route.clone(),
+            gains: vec![0, 3, -2],
+        },
+        "420008463030444341464501030003fe",
+    );
+    assert_wire(
+        &AgentRequest::SetMicNoiseReduction {
+            route,
+            enabled: true,
+        },
+        "43000846303044434146450101",
     );
 }

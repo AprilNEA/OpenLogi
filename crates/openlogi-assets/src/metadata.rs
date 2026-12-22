@@ -39,7 +39,7 @@
 
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use crate::error::AssetError;
 use crate::http;
@@ -55,6 +55,141 @@ pub struct ImageEntry {
     pub origin: Origin,
     #[serde(default)]
     pub assignments: Vec<Assignment>,
+    /// RGB lighting zones (`ZONE_PRIMARY`, `ZONE_BRANDING`, `PERKEY_KEYBOARD`,
+    /// `PERKEY_BRANDING`, `PERKEY_GKEY`, …) authored by G HUB depots.
+    #[serde(default)]
+    pub zones: Vec<Zone>,
+}
+
+/// One lighting zone entry from a G HUB depot's `metadata.json`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Zone {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub components: Vec<ZoneComponent>,
+}
+
+/// One component (for example a single keycap or logo) inside a [`Zone`].
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ZoneComponent {
+    #[serde(default)]
+    pub id: Option<u32>,
+    #[serde(default)]
+    pub renderings: Vec<ZoneRendering>,
+}
+
+/// One drawable shape inside a [`ZoneComponent`].
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ZoneRendering {
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub rect: Option<ZoneRect>,
+}
+
+/// Axis-aligned rectangle in `origin` pixel coordinates.
+///
+/// Older G-series depots serialize these coordinates as quoted JSON strings
+/// (`"405"` in `g502_wireless`) while newer ones use numbers (`84` in `g915`).
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct ZoneRect {
+    #[serde(deserialize_with = "de_f32_or_string")]
+    pub x: f32,
+    #[serde(deserialize_with = "de_f32_or_string")]
+    pub y: f32,
+    #[serde(deserialize_with = "de_f32_or_string")]
+    pub width: f32,
+    #[serde(deserialize_with = "de_f32_or_string")]
+    pub height: f32,
+}
+
+fn de_f32_or_string<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum NumOrStr {
+        Num(f32),
+        Str(String),
+    }
+
+    match NumOrStr::deserialize(deserializer)? {
+        NumOrStr::Num(v) => Ok(v),
+        NumOrStr::Str(s) => s.trim().parse::<f32>().map_err(serde::de::Error::custom),
+    }
+}
+
+/// Which configurable RGB zone a metadata rectangle belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LightingZoneRole {
+    /// Primary lighting zone (`ZONE_PRIMARY`, `PERKEY_KEYBOARD`, `PERKEY_GKEY`,
+    /// `PERKEY_CONSUMER`, `PERKEY_INDICATOR`).
+    Primary,
+    /// Logo / branding zone (`ZONE_BRANDING`, `PERKEY_BRANDING`).
+    Branding,
+}
+
+/// A lighting zone rectangle normalized to `[0.0, 1.0]` of the image origin.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LightingZoneRect {
+    pub role: LightingZoneRole,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl ImageEntry {
+    /// Normalized `[0..1]` lighting zone rectangles for this image entry.
+    ///
+    /// Returns an empty list when the entry carries no `zones` or has a zero
+    /// origin dimension.
+    #[must_use]
+    pub fn lighting_zone_rects(&self) -> Vec<LightingZoneRect> {
+        if self.origin.width == 0 || self.origin.height == 0 {
+            return Vec::new();
+        }
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "depot image dimensions are a few thousand pixels at most"
+        )]
+        let (ow, oh) = (self.origin.width as f32, self.origin.height as f32);
+        let mut out = Vec::new();
+        for zone in &self.zones {
+            let role = if zone.id.contains("BRANDING") || zone.id.contains("LOGO") {
+                LightingZoneRole::Branding
+            } else if zone.id.contains("PRIMARY")
+                || zone.id.contains("KEYBOARD")
+                || zone.id.contains("GKEY")
+                || zone.id.contains("CONSUMER")
+                || zone.id.contains("INDICATOR")
+            {
+                LightingZoneRole::Primary
+            } else {
+                continue;
+            };
+            for component in &zone.components {
+                for rendering in &component.renderings {
+                    if rendering.kind == "rect"
+                        && let Some(rect) = rendering.rect
+                        && rect.width > 0.0
+                        && rect.height > 0.0
+                    {
+                        out.push(LightingZoneRect {
+                            role,
+                            x: (rect.x / ow).clamp(0.0, 1.0),
+                            y: (rect.y / oh).clamp(0.0, 1.0),
+                            w: (rect.width / ow).clamp(0.0, 1.0),
+                            h: (rect.height / oh).clamp(0.0, 1.0),
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +274,13 @@ impl Metadata {
     #[must_use]
     pub fn image(&self, key: &str) -> Option<&ImageEntry> {
         self.images.iter().find(|i| i.key == key)
+    }
+
+    /// Normalized lighting zone rectangles from the `device_image` entry.
+    #[must_use]
+    pub fn lighting_zone_rects(&self) -> Vec<LightingZoneRect> {
+        self.image("device_image")
+            .map_or_else(Vec::new, ImageEntry::lighting_zone_rects)
     }
 
     /// Raw assignment iterator over the `device_buttons_image` entry.
@@ -299,5 +441,41 @@ mod tests {
         let origin = meta.origin().expect("origin survives");
         assert_eq!((origin.width, origin.height), (1280, 800));
         assert_eq!(meta.assignments().count(), 0);
+    }
+
+    #[test]
+    fn zones_parse_numeric_and_quoted_string_rects() {
+        let json = r#"{
+          "images": [
+            {
+              "key": "device_image",
+              "origin": { "width": 1000, "height": 2000 },
+              "zones": [
+                {
+                  "id": "ZONE_BRANDING",
+                  "components": [
+                    { "renderings": [{ "type": "rect", "rect": { "x": "250", "y": "500", "width": "100", "height": "200" } }] }
+                  ]
+                },
+                {
+                  "id": "PERKEY_KEYBOARD",
+                  "components": [
+                    { "id": 41, "renderings": [{ "type": "rect", "rect": { "x": 100, "y": 200, "width": 50, "height": 100 } }] }
+                  ]
+                }
+              ]
+            }
+          ]
+        }"#;
+        let meta: Metadata = serde_json::from_str(json).expect("zones schema parses");
+        let rects = meta.lighting_zone_rects();
+        assert_eq!(rects.len(), 2);
+        assert_eq!(rects[0].role, super::LightingZoneRole::Branding);
+        assert!((rects[0].x - 0.25).abs() < 1e-4);
+        assert!((rects[0].y - 0.25).abs() < 1e-4);
+        assert!((rects[0].w - 0.1).abs() < 1e-4);
+        assert!((rects[0].h - 0.1).abs() < 1e-4);
+        assert_eq!(rects[1].role, super::LightingZoneRole::Primary);
+        assert!((rects[1].x - 0.1).abs() < 1e-4);
     }
 }

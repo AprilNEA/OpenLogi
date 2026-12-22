@@ -543,6 +543,29 @@ pub async fn dump_firmware_entities(
     .await
 }
 
+/// [`dump_firmware_entities`] mapped to the IPC-safe
+/// [`openlogi_core::hid::FirmwareEntry`] summary for an already-open channel.
+pub async fn read_firmware_entries_on(
+    shared: &crate::SharedChannel,
+) -> Result<Vec<openlogi_core::hid::FirmwareEntry>, WriteError> {
+    let entities =
+        dump_firmware_entities_on_channel(shared.channel(), shared.device_index()).await?;
+    Ok(entities
+        .into_iter()
+        .filter_map(|entity| match entity {
+            FirmwareEntity::Readable { info, .. } => Some(openlogi_core::hid::FirmwareEntry {
+                entity_type: format!("{:?}", info.kind),
+                name: info.prefix,
+                version: format!("{}.{:02}_B{:04}", info.number, info.revision, info.build),
+                build: info.build,
+                active: info.active,
+                pid: info.transport_pid,
+            }),
+            FirmwareEntity::Unreadable { .. } => None,
+        })
+        .collect())
+}
+
 /// [`dump_firmware_entities`] against an already-open channel, the shape the
 /// tests drive a scripted device through.
 pub(crate) async fn dump_firmware_entities_on_channel(

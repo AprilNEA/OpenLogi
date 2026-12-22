@@ -98,6 +98,36 @@ pub const SCREEN_PAD: DynamicSpacing = DynamicSpacing::Base20;
 pub const CARD_PAD: DynamicSpacing = DynamicSpacing::Base16;
 pub const CARD_GAP: DynamicSpacing = DynamicSpacing::Base12;
 
+/// Controls-column width and two-column stacking threshold shared by the
+/// Lighting and Audio workspaces, expressed in `rems` so they track UI scale.
+pub const DETAIL_CONTROLS_W: Rems = rems(21.75);
+pub const DETAIL_TWO_COL_BREAKPOINT: Rems = rems(47.5);
+
+/// Available horizontal width inside a detail-tab body after subtracting the
+/// left workspace rail and both horizontal [`SCREEN_PAD`] insets evaluated at
+/// the window's active `rem_size`.
+#[must_use]
+pub(crate) fn detail_body_width(window: &gpui::Window) -> f32 {
+    let rem = window.rem_size();
+    let pad = f32::from(SCREEN_PAD.rems().to_pixels(rem)) * 2.0;
+    (f32::from(window.viewport_size().width) - DETAIL_RAIL_W - pad).max(240.0)
+}
+
+/// Pixel width of a `.gap_4()` (`1.0 rem`) column gutter at the window's
+/// active `rem_size`.
+#[must_use]
+pub(crate) fn detail_column_gap(window: &gpui::Window) -> f32 {
+    f32::from(window.rem_size())
+}
+
+/// Whether a two-column detail workspace should stack vertically at the
+/// window's current size and interface scale.
+#[must_use]
+pub(crate) fn detail_should_stack(window: &gpui::Window) -> bool {
+    let breakpoint = f32::from(DETAIL_TWO_COL_BREAKPOINT.to_pixels(window.rem_size()));
+    detail_body_width(window) < breakpoint
+}
+
 /// Apple HIG / WCAG minimum contrast for normal text up to 17pt.
 const MIN_TEXT_CONTRAST: f32 = 4.5;
 

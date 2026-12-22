@@ -29,8 +29,13 @@ use super::{
     write_whole_raw_report,
 };
 
+mod advanced;
 mod rgb;
 
+pub use advanced::{
+    apply_lighting_effect_on, read_lighting_info_on, set_lighting_power_config_on,
+    set_startup_effect_on,
+};
 pub use rgb::RgbControlLease;
 
 /// HID++ `PerKeyLighting` (`0x8080`) — streams each key's colour individually.

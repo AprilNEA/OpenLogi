@@ -12,7 +12,7 @@ use super::replay_test_support::{
     BOLT_CHANNEL, BOLT_UID, BoltSlot, DIRECT_CHANNEL, HEADSET_CHANNEL, HEADSET_PRODUCT_ID,
     adc_error, adc_reading, battery_only_fixture, bolt_fixture, connection_notification,
     direct_fixture, headset_fixture, lock_key_fixture, malformed_dpi_fixture, setting_fixture,
-    short, voltage_reading,
+    short, voltage_reading, wired_pro_x_fixture,
 };
 use crate::replay::{ChannelConnection, NodePresence, OpenOutcome, ReplayBackend, ReplayTopology};
 use crate::{ChannelRegistry, get_dpi};
@@ -1508,4 +1508,45 @@ async fn the_first_lock_key_broadcast_names_the_key_against_the_state_read_on_co
     assert_eq!((update.key, update.engaged), (LockKey::CapsLock, false));
     // Lock keys are not inventory.
     assert_eq!(events.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+}
+
+#[tokio::test]
+async fn wired_sidetone_headset_enumerates_as_direct_headset_without_battery() {
+    let fixture = wired_pro_x_fixture();
+    let backend = Arc::new(
+        ReplayBackend::new(
+            ReplayTopology {
+                nodes: vec![fixture.node],
+                channels: vec![fixture.channel],
+            },
+            vec![fixture.cassette],
+        )
+        .expect("valid wired PRO X replay"),
+    );
+    let mut enumerator = Enumerator::with_backend(backend.clone());
+    enumerator.timeouts.arrival_drain = Duration::ZERO;
+    let inventory = enumerator.enumerate().await.expect("PRO X probe succeeds");
+
+    assert_eq!(inventory.len(), 1);
+    assert_eq!(inventory[0].paired.len(), 1);
+    let device = &inventory[0].paired[0];
+    assert_eq!(device.kind, openlogi_core::device::DeviceKind::Headset);
+    assert_eq!(device.codename.as_deref(), Some("PRO X"));
+    assert!(device.online);
+    assert_eq!(device.battery, None);
+    assert_eq!(
+        device.model_info.as_ref().map(|model| model.model_ids),
+        Some([0x0000, 0x0000, 0x0aaa])
+    );
+    assert_eq!(
+        device.capabilities,
+        Some(openlogi_core::device::Capabilities {
+            sidetone: true,
+            equalizer: true,
+            ..openlogi_core::device::Capabilities::default()
+        })
+    );
+    backend
+        .require_complete()
+        .expect("all wired PRO X exchanges consumed");
 }

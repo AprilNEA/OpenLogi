@@ -1603,6 +1603,95 @@ impl Agent for MockAgent {
     ) -> Result<(), ActionRingCommandError> {
         Err(ActionRingCommandError::SessionNotFound)
     }
+
+    async fn read_firmware(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<Vec<openlogi_core::hid::FirmwareEntry>, WriteError> {
+        Ok(Vec::new())
+    }
+
+    async fn set_dpi_led(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        _on: bool,
+    ) -> Result<bool, WriteError> {
+        Ok(false)
+    }
+
+    async fn read_lighting_info(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::DeviceLightingInfo, WriteError> {
+        Ok(openlogi_core::hid::DeviceLightingInfo::default())
+    }
+
+    async fn set_startup_effect(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        _enabled: bool,
+    ) -> Result<(), WriteError> {
+        Ok(())
+    }
+
+    async fn set_lighting_power_config(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        _config: openlogi_core::hid::LightingPowerConfig,
+    ) -> Result<(), WriteError> {
+        Ok(())
+    }
+
+    async fn set_disabled_usages(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        _usages: Vec<u8>,
+    ) -> Result<(), WriteError> {
+        Ok(())
+    }
+
+    async fn set_mkey_state(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        _mask: u8,
+    ) -> Result<(), WriteError> {
+        Ok(())
+    }
+
+    async fn read_equalizer(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::EqualizerState, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x8310,
+        })
+    }
+
+    async fn set_equalizer_gains(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        gains: Vec<i8>,
+    ) -> Result<Vec<i8>, WriteError> {
+        Ok(gains)
+    }
+
+    async fn set_mic_noise_reduction(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        enabled: bool,
+    ) -> Result<bool, WriteError> {
+        Ok(enabled)
+    }
 }
 
 #[cfg(test)]

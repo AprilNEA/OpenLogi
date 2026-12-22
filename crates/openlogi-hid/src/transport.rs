@@ -30,8 +30,10 @@ use tracing::{debug, warn};
 use crate::LOGITECH_VENDOR_ID;
 use openlogi_device::backend::{BackendError, NodeId, NodeInfo};
 use openlogi_device::host_lock;
-use openlogi_device::write::matches_litra;
-use openlogi_device::{DeviceIoGate, DeviceIoSignal, device_io_channel};
+use openlogi_device::{
+    DeviceIoGate, DeviceIoSignal, device_io_channel, matches_standalone_device,
+    uses_control_input_report,
+};
 
 /// Collapses `async-hid`'s error taxonomy into the backend-agnostic
 /// [`BackendError`] every caller above this module sees.
@@ -377,6 +379,7 @@ pub(crate) fn is_hidpp_node(device: &async_hid::Device) -> bool {
         device.usage_page,
         device.usage_id,
         is_receiver_child_node(&device.id),
+        cfg!(target_os = "windows"),
     )
 }
 
@@ -386,16 +389,22 @@ pub(crate) fn is_hidpp_node(device: &async_hid::Device) -> bool {
 /// Litra Glow intentionally uses the same BLE usage collection as Logitech
 /// HID++ peripherals, so the full product/usage tuple must be excluded here;
 /// the collection itself remains a valid HID++ candidate for other products.
+/// Devices whose firmware returns HID++ replies via control-pipe
+/// `GET_REPORT(Input)` instead of Interrupt IN (such as the wired PRO X) are
+/// only admitted when the host transport supports control-pipe polling.
 fn is_hidpp_candidate(
     vendor_id: u16,
     product_id: u16,
     usage_page: u16,
     usage_id: u16,
     receiver_child: bool,
+    supports_control_input_report: bool,
 ) -> bool {
     vendor_id == LOGITECH_VENDOR_ID
         && is_hidpp_long_collection(usage_page, usage_id)
-        && !matches_litra(vendor_id, product_id, usage_page, usage_id)
+        && !matches_standalone_device(vendor_id, product_id, usage_page, usage_id)
+        && (supports_control_input_report
+            || !uses_control_input_report(vendor_id, product_id, usage_page, usage_id))
         && !receiver_child
 }
 

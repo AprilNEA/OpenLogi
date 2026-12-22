@@ -755,6 +755,58 @@ impl Config {
             .or_default()
             .smooth_wheel = enabled;
     }
+
+    /// Optional DPI shift target preset for `device_key` (the diamond marker
+    /// in G HUB).
+    #[must_use]
+    pub fn dpi_shift_preset(&self, device_key: &str) -> Option<Dpi> {
+        self.devices
+            .get(device_key)
+            .and_then(|d| d.dpi_shift_preset)
+    }
+
+    /// Set (or clear with `None`) the DPI shift target preset for `device_key`.
+    pub fn set_dpi_shift_preset(&mut self, device_key: &str, preset: Option<Dpi>) {
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .dpi_shift_preset = preset;
+    }
+
+    /// Whether the `0x1300` DPI LED stays lit on `device_key`.
+    #[must_use]
+    pub fn dpi_led_always_on(&self, device_key: &str) -> Option<bool> {
+        self.devices
+            .get(device_key)
+            .and_then(|d| d.dpi_led_always_on)
+    }
+
+    /// Persist the `0x1300` DPI LED always-on preference for `device_key`.
+    pub fn set_dpi_led_always_on(&mut self, device_key: &str, always_on: Option<bool>) {
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .dpi_led_always_on = always_on;
+    }
+
+    /// HID keyboard usages disabled by Game Mode (`0x4522`) on `device_key`.
+    #[must_use]
+    pub fn game_mode_disabled_usages(&self, device_key: &str) -> Vec<u8> {
+        self.devices
+            .get(device_key)
+            .map_or_default(|d| d.game_mode_disabled_usages.clone())
+    }
+
+    /// Replace the Game Mode (`0x4522`) disabled HID usage list for `device_key`.
+    pub fn set_game_mode_disabled_usages(&mut self, device_key: &str, mut usages: Vec<u8>) {
+        usages.retain(|&u| u != 0);
+        usages.sort_unstable();
+        usages.dedup();
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .game_mode_disabled_usages = usages;
+    }
 }
 
 #[cfg(test)]

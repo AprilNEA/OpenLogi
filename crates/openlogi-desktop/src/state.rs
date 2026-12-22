@@ -20,7 +20,9 @@ use openlogi_core::app::{AppAliases, ForegroundApp, profile_applies_to};
 use openlogi_core::binding::GamingLayout;
 use openlogi_core::config::Config;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
-use openlogi_core::hid::{Dpi, SmartShiftStatus};
+use openlogi_core::hid::{
+    DeviceLightingInfo, Dpi, EqualizerState, FirmwareEntry, LightingPowerConfig, SmartShiftStatus,
+};
 use tokio::sync::mpsc;
 use tracing::warn;
 
@@ -39,6 +41,7 @@ pub(crate) use flow::{
 };
 pub(crate) use gaming_keys::GamingKeys;
 pub use light::LightCommandStatus;
+pub use lighting::{LightingSyncDevice, LightingSyncStatus, LightingSyncSummary};
 pub(crate) use load::Load;
 pub use load::{
     BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
@@ -84,6 +87,7 @@ mod bindings;
 pub use bindings::BindingLayer;
 mod camera;
 mod config;
+mod device_extras;
 mod device_key;
 mod device_session;
 mod device_store;
@@ -205,6 +209,19 @@ pub struct AppState {
     bindings: BindingState,
     /// Per-device Actions Ring profile open in this window's editor.
     action_ring_editing_apps: BTreeMap<String, String>,
+    /// Cached `0x0003` firmware entries per device.
+    firmware_cache: BTreeMap<DeviceKey, Load<Vec<FirmwareEntry>>>,
+    /// Cached `0x8070`/`0x8071` lighting capabilities and state per device.
+    lighting_info_cache: BTreeMap<DeviceKey, Load<DeviceLightingInfo>>,
+    /// Cached `0x8310` equalizer table and mic noise-reduction state per device.
+    equalizer_cache: BTreeMap<DeviceKey, Load<EqualizerState>>,
+    /// Last read/written `0x8070` startup effect flag per device.
+    startup_effect_state: BTreeMap<DeviceKey, bool>,
+    /// Last read/written `0x8071` inactivity timeout config per device.
+    power_config_state: BTreeMap<DeviceKey, LightingPowerConfig>,
+    /// Tracks active `(kind, device)` read flights so stale replies arriving
+    /// after a reconnect or route change are discarded.
+    extras_reads: device_extras::ExtrasReadFlights,
     /// DPI/SmartShift reads and the active pointer editor value.
     pointer: PointerState,
     /// Dedicated generation-fenced Disable Keys read owner.
@@ -264,11 +281,14 @@ impl AppState {
             state.load_current_report_rate(cx);
             state.load_current_pointer_speed(cx);
             state.load_current_sidetone(cx);
+            state.load_current_equalizer(cx);
             state.load_current_force_sensing(cx);
             state.load_current_backlight(cx);
             state.load_current_easy_switch(cx);
             state.load_current_disable_keys(cx);
             state.load_current_onboard(cx);
+            state.load_current_firmware(cx);
+            state.load_current_lighting_info(cx);
         });
     }
 
@@ -325,6 +345,12 @@ impl AppState {
             receivers,
             bindings,
             action_ring_editing_apps: BTreeMap::new(),
+            firmware_cache: BTreeMap::new(),
+            lighting_info_cache: BTreeMap::new(),
+            equalizer_cache: BTreeMap::new(),
+            startup_effect_state: BTreeMap::new(),
+            power_config_state: BTreeMap::new(),
+            extras_reads: device_extras::ExtrasReadFlights::default(),
             pointer: PointerState::default(),
             lights: LightSession::default(),
             duration_steps: DurationSteps::Short,

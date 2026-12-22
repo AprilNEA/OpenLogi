@@ -32,7 +32,7 @@ impl DpiCycles {
     pub fn target_for_shift(&self, key: Option<&str>) -> Option<(&str, Dpi, DeviceRoute)> {
         let key = key.or(self.selected.as_deref())?;
         let (key, state) = self.by_key.get_key_value(key)?;
-        Some((key, state.lowest()?, state.target.clone()?))
+        Some((key, state.shift_dpi()?, state.target.clone()?))
     }
 
     /// The DPI config or an action last set on `key`'s sensor, when known.
@@ -124,6 +124,9 @@ pub struct DpiCycleState {
     pub current: Option<Dpi>,
     /// The configured DPI this state was built from.
     pub committed: Option<Dpi>,
+    /// Explicit DPI-shift target preset, when configured. Falls back to the
+    /// lowest preset when `None`.
+    pub shift_target: Option<Dpi>,
     /// The DPI the mouse had before a held DPI shift. It goes with this
     /// state when the mouse goes offline, and [`DpiCycles::reconnected`]
     /// replaces it.
@@ -198,11 +201,21 @@ impl DpiCycleState {
             .collect()
     }
 
-    /// The lowest preset, which a held DPI shift drops to.
+    /// The lowest preset, which a held DPI shift drops to when no explicit
+    /// shift target is configured.
     #[must_use]
     pub fn lowest(&self) -> Option<Dpi> {
         let low = self.presets.iter().copied().min()?;
         Some(self.normalize(low))
+    }
+
+    /// The DPI a held DPI shift drops to: the explicit [`Self::shift_target`]
+    /// if configured, otherwise the lowest preset.
+    #[must_use]
+    pub fn shift_dpi(&self) -> Option<Dpi> {
+        self.shift_target
+            .map(|dpi| self.normalize(dpi))
+            .or_else(|| self.lowest())
     }
 
     fn select(&mut self) -> (Dpi, Option<DeviceRoute>) {
@@ -273,6 +286,9 @@ mod tests {
         assert_eq!(state.step_up().unwrap().0, Dpi::new(1600));
         assert_eq!(state.step_up().unwrap().0, Dpi::new(1600));
         assert_eq!(state.lowest(), Some(Dpi::new(800)));
+        assert_eq!(state.shift_dpi(), Some(Dpi::new(800)));
+        state.shift_target = Some(Dpi::new(1200));
+        assert_eq!(state.shift_dpi(), Some(Dpi::new(1200)));
     }
 
     /// A preset is not a reading: until config or an action sets the DPI, a

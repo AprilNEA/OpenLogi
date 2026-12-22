@@ -260,6 +260,21 @@ impl ComponentGallery {
                     ),
                 pal,
             ))
+            .child(
+                div().w(rems(16.)).min_w_0().child(
+                    PanelCard::new(
+                        "Long wrapping panel card heading with suffix",
+                        Icon::new(IconName::Info).text_color(pal.text_muted),
+                        div()
+                            .text_caption()
+                            .text_color(pal.text_muted)
+                            .child(
+                                "Demonstrates PanelCard heading wrap and icon alignment inside a narrow container.",
+                            ),
+                    )
+                    .title_suffix(Tag::secondary().small().child("Status")),
+                ),
+            )
     }
 
     fn choice_panel(&self, pal: Palette, cx: &mut Context<Self>) -> gpui::Div {

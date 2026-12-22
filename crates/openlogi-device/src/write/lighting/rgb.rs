@@ -46,6 +46,18 @@ pub struct RgbControlLease {
 }
 
 impl RgbControlLease {
+    pub(super) const fn new(
+        control: SwControlFlags,
+        events: EventsNotificationFlags,
+        device: Option<[u8; 4]>,
+    ) -> Self {
+        Self {
+            control,
+            events,
+            device,
+        }
+    }
+
     /// Whether this lease, from a later write through the same connection,
     /// continues `earlier`'s claim: both writes reached the same device. A
     /// write to another device does not, even one that found control already

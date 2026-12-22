@@ -163,12 +163,9 @@ impl DetailTab {
         if shows_keys_tab {
             tabs.push(Self::Keys);
         }
-        // A key can be bound to the Actions Ring action from the Keys panel
-        // (it's in the generic action catalog, not gated on haptics or a
-        // mouse model), so any keyboard that gets a Keys tab needs the ring
-        // editor too — otherwise the ring opens but has nothing configured
-        // in it and no way to configure it (#1833).
-        // A G-series mouse gets no ring: its buttons are for games.
+        // A G-series mouse gets no ring (its buttons are for games). Keyboards
+        // and keypads keep the editor reachable while they offer
+        // `ShowActionsRing` in the Keys action picker.
         if caps.haptic_panel || (buttons && can_show_mouse_model && !gaming) || shows_keys_tab {
             tabs.push(Self::ActionsRing);
         }
@@ -189,7 +186,7 @@ impl DetailTab {
         if record.light_capabilities.is_some() {
             tabs.push(Self::Light);
         }
-        if caps.sidetone {
+        if caps.sidetone || caps.equalizer {
             tabs.push(Self::Audio);
         }
         tabs.push(Self::Device);
@@ -339,7 +336,7 @@ impl AppView {
         let dpi_panel = cx.new(DpiPanel::new);
         let smartshift_panel = cx.new(SmartShiftPanel::new);
         let momentum_panel = cx.new(|cx| MomentumPanel::new(MomentumScope::SelectedDevice, cx));
-        let lighting_panel = cx.new(|cx| LightingPanel::new(window, cx));
+        let lighting_panel = cx.new(LightingPanel::new);
         let camera_preview = cx.new(CameraPreview::new);
         let camera_controls = cx.new(CameraControlsPanel::new);
         let camera_presets = cx.new(|cx| CameraPanelPart::presets(camera_controls.clone(), cx));
@@ -415,7 +412,8 @@ impl AppView {
             StateEvent::DpiChanged(key)
             | StateEvent::FnLockChanged(key)
             | StateEvent::BacklightChanged(key)
-            | StateEvent::EasySwitchChanged(key) => {
+            | StateEvent::EasySwitchChanged(key)
+            | StateEvent::EqualizerChanged(key) => {
                 !on_home && self.active_tab == DetailTab::Device && is_current(key)
             }
             StateEvent::LightingChanged(key) => {

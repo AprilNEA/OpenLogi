@@ -413,6 +413,22 @@ pub struct DeviceConfig {
     /// keyboard.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub g_key_profile_names: BTreeMap<GKeyProfile, String>,
+    /// Optional target DPI used when holding [`Action::DpiShift`] (the diamond
+    /// marker in G HUB). `None` keeps the lowest sensor DPI.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_dpi",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub dpi_shift_preset: Option<Dpi>,
+    /// Keep the `0x1300` DPI LED always lit when supported (e.g. G502). `None`
+    /// leaves firmware behavior untouched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dpi_led_always_on: Option<bool>,
+    /// HID keyboard usages disabled by Game Mode (`0x4522
+    /// DisableKeysByUsage`). Empty means all keys enabled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub game_mode_disabled_usages: Vec<u8>,
 }
 
 impl DeviceConfig {
@@ -527,6 +543,9 @@ impl Default for DeviceConfig {
             g_key_owner: GKeyOwner::Keyboard,
             gaming_key_mode: GamingKeyMode::Profiles,
             g_key_profile_names: BTreeMap::new(),
+            dpi_shift_preset: None,
+            dpi_led_always_on: None,
+            game_mode_disabled_usages: Vec::new(),
         }
     }
 }
@@ -707,6 +726,12 @@ struct RawDeviceConfig {
     enabled: bool,
     #[serde(default)]
     custom_name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_dpi")]
+    dpi_shift_preset: Option<Dpi>,
+    #[serde(default)]
+    dpi_led_always_on: Option<bool>,
+    #[serde(default)]
+    game_mode_disabled_usages: Vec<u8>,
 }
 
 impl From<RawDeviceConfig> for DeviceConfig {
@@ -777,6 +802,9 @@ impl From<RawDeviceConfig> for DeviceConfig {
             g_key_owner: raw.g_key_owner,
             gaming_key_mode: raw.gaming_key_mode,
             g_key_profile_names: raw.g_key_profile_names,
+            dpi_shift_preset: raw.dpi_shift_preset,
+            dpi_led_always_on: raw.dpi_led_always_on,
+            game_mode_disabled_usages: raw.game_mode_disabled_usages,
         }
     }
 }

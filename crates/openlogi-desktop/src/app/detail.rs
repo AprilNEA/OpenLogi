@@ -52,6 +52,13 @@ use crate::ui::theme::{
 
 mod backlight;
 mod easy_switch;
+mod game_mode;
+mod headset_audio;
+mod lighting;
+
+use self::game_mode::game_mode_card;
+use self::headset_audio::headset_noise_reduction_card;
+use self::lighting::device_lighting_card;
 
 /// The preview plus the card's padding and its 1 px border. The border stays
 /// one pixel at every interface scale, so keep a little slack for it below 100 %.
@@ -827,33 +834,22 @@ fn wheel_resolution_control(
         })
 }
 
-/// Audio tab: the headset's sidetone in one untitled card — the rail already
-/// names the page "Audio", as with Lighting.
+/// Audio tab: G HUB-style two-column headset workspace owned by [`AudioPanel`].
 fn audio_tab(audio_panel: &gpui::Entity<AudioPanel>) -> impl IntoElement {
     tab_body(
         DetailTab::Audio,
-        ContentWidth::Small,
-        PanelCard::new(
-            SharedString::default(),
-            Icon::empty().path(AUDIO_ICON),
-            audio_panel.clone().into_any_element(),
-        ),
+        ContentWidth::DoubleExtraLarge,
+        audio_panel.clone().into_any_element(),
     )
 }
 
-/// Lighting tab: the RGB controls (swatches, on/off, brightness) in an
-/// untitled card — the rail already names the page "Lighting", so a card
-/// title would only repeat it. Shown when the device reports a lighting
-/// capability — see [`DetailTab::tabs_for`].
+/// Lighting tab: G HUB-style two-column RGB workspace owned by
+/// [`LightingPanel`] (controls on the left, live device preview on the right).
 fn lighting_tab(lighting_panel: &gpui::Entity<LightingPanel>) -> impl IntoElement {
     tab_body(
         DetailTab::Lighting,
-        ContentWidth::Small,
-        PanelCard::new(
-            SharedString::default(),
-            Icon::new(IconName::Palette),
-            lighting_panel.clone().into_any_element(),
-        ),
+        ContentWidth::DoubleExtraLarge,
+        lighting_panel.clone().into_any_element(),
     )
 }
 
@@ -1000,6 +996,10 @@ fn device_tab(
                     crate::features::keyboard::host_switch::target_table(cx),
                 ))
             })
+            .children(onboard_card(pal, cx))
+            .children(device_lighting_card(pal, cx))
+            .children(game_mode_card(pal, cx))
+            .children(headset_noise_reduction_card(pal, cx))
             .child(configuration_card(pal, cx))
             .children(show_disable_keys.then(|| disable_keys_panel.clone())),
     )
@@ -1077,6 +1077,7 @@ fn keyboard_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
 }
 
 fn device_details_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
+    let firmware = AppState::try_read(cx).map(AppState::current_firmware_load);
     let content = AppState::try_read(cx)
         .and_then(AppState::current_record)
         .cloned()
@@ -1089,6 +1090,25 @@ fn device_details_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElem
                     .into_any_element()
             },
             |record| {
+                let firmware_rows: Vec<(SharedString, String)> = match firmware {
+                    Some(Load::Ready(entries)) => entries
+                        .iter()
+                        .filter(|e| e.active)
+                        .map(|e| {
+                            let label = if e.entity_type.to_lowercase().contains("receiver") {
+                                tr!("device.receiver_firmware")
+                            } else {
+                                tr!("device.firmware")
+                            };
+                            let val = match e.pid {
+                                Some(pid) => format!("{} {} ({pid:04x})", e.name, e.version),
+                                None => format!("{} {}", e.name, e.version),
+                            };
+                            (label, val)
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
                 v_flex()
                     .gap_3()
                     .child(device_summary(
@@ -1102,6 +1122,9 @@ fn device_details_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElem
                         this.child(BatteryIndicator::summary(battery))
                     })
                     .child(device_description_list(record, pal))
+                    .when(!firmware_rows.is_empty(), |this| {
+                        this.child(detail_list(firmware_rows, pal))
+                    })
                     .into_any_element()
             },
         );

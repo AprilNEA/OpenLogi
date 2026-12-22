@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use crate::binding::ButtonId;
 use crate::color::Rgb;
 use crate::device::ChangedOnLight;
-use crate::hid::{LightCommand, SmartShiftAutoDisengage, SmartShiftThreshold, TunableTorque};
+use crate::hid::{
+    LightCommand, LightingEffect, SmartShiftAutoDisengage, SmartShiftThreshold, TunableTorque,
+};
 use crate::update_feed::UpdateChannel;
 
 /// Light/dark appearance preference. `System` follows the OS appearance (the
@@ -732,6 +734,19 @@ pub struct Lighting {
         deserialize_with = "deserialize_brightness"
     )]
     pub brightness: u8,
+    /// Effect engine mode (solid color, breathing, color cycle, wave, ripple).
+    #[serde(default)]
+    pub effect: LightingEffect,
+    /// Optional speed/period in milliseconds for animated effects.
+    #[serde(default)]
+    pub period_ms: Option<u16>,
+    /// Optional second-zone color (for example G502 Logo vs Primary, or G915
+    /// Logo vs Keys). When `None`, all zones use [`Self::color`].
+    #[serde(default, deserialize_with = "deserialize_optional_lighting_color")]
+    pub secondary_color: Option<Rgb>,
+    /// Show red pulse warnings when battery drops low (persisted preference).
+    #[serde(default)]
+    pub low_battery_pulse: bool,
 }
 
 /// Persisted settings for a standalone light such as Logitech Litra.
@@ -833,6 +848,10 @@ impl Default for Lighting {
             enabled: default_lighting_enabled(),
             color: default_lighting_color(),
             brightness: default_lighting_brightness(),
+            effect: LightingEffect::default(),
+            period_ms: None,
+            secondary_color: None,
+            low_battery_pulse: false,
         }
     }
 }
@@ -876,6 +895,21 @@ where
         .unwrap_or(color.as_str())
         .parse()
         .map_err(serde::de::Error::custom)
+}
+
+fn deserialize_optional_lighting_color<'de, D>(deserializer: D) -> Result<Option<Rgb>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let opt = Option::<String>::deserialize(deserializer)?;
+    opt.map(|color| {
+        color
+            .strip_prefix('#')
+            .unwrap_or(color.as_str())
+            .parse()
+            .map_err(serde::de::Error::custom)
+    })
+    .transpose()
 }
 
 /// Per-webcam UVC controls, keyed by control name (`brightness`, `focus`,

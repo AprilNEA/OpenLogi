@@ -365,6 +365,12 @@ pub enum HidppOperation {
     /// Write the `0x8300` sidetone level. Appended last — variant order is
     /// wire format.
     WriteSidetone,
+    /// Read the `0x8310` equalizer table and hardware mic noise reduction.
+    /// Appended after `WriteSidetone` — variant order is wire format.
+    ReadEqualizer,
+    /// Write the `0x8310` equalizer gains or hardware mic noise reduction.
+    /// Appended last — variant order is wire format.
+    WriteEqualizer,
 }
 
 /// HID++ feature error kind in a serializable wire-safe form.

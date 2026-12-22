@@ -22,6 +22,7 @@ use openlogi_agent_core::runtime::ActionDispatcher;
 use openlogi_core::binding::ActionRingSlot;
 use openlogi_core::config::{ConfigFile, ConfigRevision, Lighting};
 use openlogi_core::device::DeviceInventory;
+use openlogi_core::hid::{DeviceLightingInfo, FirmwareEntry, LightingPowerConfig};
 use openlogi_hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
     ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform, HidppOperation,
@@ -598,6 +599,108 @@ impl Agent for AgentServer {
         session_id: u64,
     ) -> Result<(), ActionRingCommandError> {
         self.action_ring.unhover(session_id)
+    }
+
+    async fn read_firmware(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<Vec<FirmwareEntry>, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::DumpFeatures, |c| async move {
+                openlogi_hid::read_firmware_entries_on(&c).await
+            })
+            .await
+    }
+
+    async fn set_dpi_led(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        on: bool,
+    ) -> Result<bool, WriteError> {
+        self.shared.set_dpi_led(&route, on).await
+    }
+
+    async fn read_lighting_info(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<DeviceLightingInfo, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::Lighting, |c| async move {
+                openlogi_hid::read_lighting_info_on(&c).await
+            })
+            .await
+    }
+
+    async fn set_startup_effect(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        enabled: bool,
+    ) -> Result<(), WriteError> {
+        self.shared.set_startup_effect(&route, enabled).await
+    }
+
+    async fn set_lighting_power_config(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        config: LightingPowerConfig,
+    ) -> Result<(), WriteError> {
+        self.shared.set_lighting_power_config(&route, config).await
+    }
+
+    async fn set_disabled_usages(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        usages: Vec<u8>,
+    ) -> Result<(), WriteError> {
+        self.shared.set_disabled_usages(&route, usages).await
+    }
+
+    async fn set_mkey_state(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        mask: u8,
+    ) -> Result<(), WriteError> {
+        self.shared.set_mkey_state(&route, mask).await
+    }
+
+    async fn read_equalizer(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::EqualizerState, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::ReadEqualizer, |c| async move {
+                openlogi_hid::get_equalizer_on(&c).await
+            })
+            .await
+    }
+
+    async fn set_equalizer_gains(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        gains: Vec<i8>,
+    ) -> Result<Vec<i8>, WriteError> {
+        self.shared.set_equalizer_gains(&route, gains).await
+    }
+
+    async fn set_mic_noise_reduction(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        enabled: bool,
+    ) -> Result<bool, WriteError> {
+        self.shared.set_mic_noise_reduction(&route, enabled).await
     }
 }
 

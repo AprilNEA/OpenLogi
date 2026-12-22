@@ -28,6 +28,21 @@ pub async fn enumerate_standalone(
     Ok(devices)
 }
 
+/// Whether `(vendor_id, product_id, usage_page, usage_id)` is claimed by a
+/// standalone raw-HID driver family and must be excluded from generic HID++
+/// collection matching.
+#[must_use]
+pub fn matches_standalone_device(
+    vendor_id: u16,
+    product_id: u16,
+    usage_page: u16,
+    usage_id: u16,
+) -> bool {
+    find_litra(vendor_id, product_id, usage_page, usage_id).is_some()
+        || find_gaming_headset(vendor_id, product_id, usage_page, usage_id).is_some()
+        || matches_g600(vendor_id, product_id, usage_page, usage_id)
+}
+
 /// Classifies one enumerated HID node against every standalone driver family
 /// OpenLogi recognizes, in precedence order. `None` when no family claims it.
 pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<StandaloneDevice> {
@@ -163,11 +178,32 @@ mod tests {
     use crate::backend::{NodeId, NodeInfo};
     use crate::write::matches_litra;
 
-    use super::{InventoryError, standalone_device, validate_no_ambiguous_nodes};
+    use super::{
+        InventoryError, matches_standalone_device, standalone_device, validate_no_ambiguous_nodes,
+    };
 
     #[test]
     fn glow_fixture_matches_standalone_driver() {
         assert!(matches_litra(0x046d, 0xc900, 0xff43, 0x0202));
+    }
+
+    #[test]
+    fn matches_standalone_device_claims_raw_families_and_skips_pro_x() {
+        assert!(matches_standalone_device(0x046d, 0xc900, 0xff43, 0x0202));
+        assert!(matches_standalone_device(0x046d, 0x0ad8, 0xff00, 0x0001));
+        assert!(matches_standalone_device(0x046d, 0xc24a, 0xff80, 0x0080));
+        assert!(!matches_standalone_device(0x046d, 0x0aaa, 0xff43, 0x0202));
+        let pro_x_node = NodeInfo {
+            id: NodeId::from("pro-x-node".to_string()),
+            vendor_id: 0x046d,
+            product_id: 0x0aaa,
+            usage_page: 0xff43,
+            usage_id: 0x0202,
+            name: "PRO X".into(),
+            manufacturer: Some("Logitech".into()),
+            serial_number: None,
+        };
+        assert!(standalone_device(&pro_x_node).is_none());
     }
 
     fn g600_node(usage_page: u16, usage_id: u16) -> NodeInfo {
