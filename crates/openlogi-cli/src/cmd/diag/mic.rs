@@ -13,7 +13,7 @@ use crate::cmd::diag::select_device;
 
 #[derive(Debug, Args)]
 pub struct MicArgs {
-    /// Gain to write, in percent (0 to 100). The microphone stores it;
+    /// Gain to write, in percent (0 to 100). It goes to the microphone only;
     /// nothing is written to config.toml.
     #[arg(long, value_parser = clap::value_parser!(u8).range(0..=100))]
     pub gain: Option<u8>,

@@ -4,7 +4,7 @@
 //! volume slider (`0x8360`) run from 0 % to 100 % too. Its blend slider
 //! (`0x8350`) runs from the microphone alone to the computer's sound alone. Its
 //! mute (field 0 of `0x8370`) is a switch, and its polar pattern (`0x8330`) is a
-//! segmented control. The device keeps each value itself, so nothing is saved.
+//! segmented control. OpenLogi writes each value to the device and saves nothing.
 
 use std::sync::Arc;
 use std::time::Duration;
