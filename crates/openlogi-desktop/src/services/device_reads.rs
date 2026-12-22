@@ -11,8 +11,8 @@ use std::time::Duration;
 use gpui::{Context, Subscription};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, HeadphoneVolume, HostSlot, MicGain, MicPattern, OnboardState, PointerSpeed,
-    ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
+    ForceSensingInfo, HeadphoneVolume, HostSlot, MicBlend, MicGain, MicPattern, OnboardState,
+    PointerSpeed, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use swr_core::{
     IntoKeyPrefix, MaybeSend, MaybeSync, QueryHandle, QueryOptions, QueryState, Retry, RetryPolicy,
@@ -23,8 +23,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::ipc::{
     Command, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
-    ReadHeadphoneVolume, ReadMicGain, ReadMicMute, ReadMicPattern, ReadOnboard, ReadPointerSpeed,
-    ReadReportRate, ReadSidetone, ReadSmartShift,
+    ReadHeadphoneVolume, ReadMicBlend, ReadMicGain, ReadMicMute, ReadMicPattern, ReadOnboard,
+    ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
 };
 use crate::state::{
     AppState, ConfigKey, DeviceRecord, HostRenameRefusal, Load, StateEvent, WriteId, WriteTracker,
@@ -363,6 +363,27 @@ impl DeviceSetting for MicPattern {
     }
 }
 
+impl DeviceSetting for MicBlend {
+    const KIND: &'static str = "mic-blend";
+    type Writes = ();
+
+    fn reads(reads: &DeviceReads) -> &Reads<Self> {
+        &reads.mic_blend
+    }
+
+    fn reads_mut(reads: &mut DeviceReads) -> &mut Reads<Self> {
+        &mut reads.mic_blend
+    }
+
+    fn request(route: DeviceRoute, reply: Reply<Self>) -> Command {
+        ReadMicBlend { route, reply }.into()
+    }
+
+    fn changed(key: DeviceKey) -> StateEvent {
+        StateEvent::MicrophoneChanged(key)
+    }
+}
+
 impl DeviceSetting for ForceSensingInfo {
     const KIND: &'static str = "force-sensing";
     type Writes = ();
@@ -508,6 +529,7 @@ pub(crate) struct DeviceReads {
     mic_gain: Reads<MicGain>,
     mic_mute: Reads<MicMute>,
     headphone_volume: Reads<HeadphoneVolume>,
+    mic_blend: Reads<MicBlend>,
     mic_pattern: Reads<MicPattern>,
     force_sensing: Reads<ForceSensingInfo>,
     backlight: Reads<BacklightState>,
@@ -579,8 +601,8 @@ macro_rules! for_each_setting {
     ($setting:ident => $body:expr) => {
         for_each_setting!(@ $setting $body;
             DpiInfo SmartShiftStatus FnLockState ReportRateInfo PointerSpeed SidetoneLevel
-            MicGain MicMute HeadphoneVolume MicPattern ForceSensingInfo BacklightState
-            EasySwitchHosts OnboardState)
+            MicGain MicMute HeadphoneVolume MicBlend MicPattern ForceSensingInfo
+            BacklightState EasySwitchHosts OnboardState)
     };
     (@ $setting:ident $body:expr; $($read:ident)*) => {
         $({
@@ -808,6 +830,7 @@ impl DeviceReads {
         self.refresh::<MicMute>(key);
         self.refresh::<HeadphoneVolume>(key);
         self.refresh::<MicPattern>(key);
+        self.refresh::<MicBlend>(key);
         self.refresh::<ReportRateInfo>(key);
         self.refresh::<PointerSpeed>(key);
         self.refresh::<ForceSensingInfo>(key);

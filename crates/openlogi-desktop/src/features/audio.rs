@@ -1,9 +1,10 @@
 //! Sidetone plays the microphone back into the earcups, so the wearer hears
 //! their own voice. Its slider runs from 0 % (off) to 100 %, as HID++ `0x8300`
 //! documents. A microphone's gain slider (field 1 of `0x8370`) and headphone
-//! volume slider (`0x8360`) run from 0 % to 100 % too, its mute (field 0 of
-//! `0x8370`) is a switch, and its polar pattern (`0x8330`) is a segmented
-//! control. The device keeps each value itself, so nothing is saved.
+//! volume slider (`0x8360`) run from 0 % to 100 % too. Its blend slider
+//! (`0x8350`) runs from the microphone alone to the computer's sound alone. Its
+//! mute (field 0 of `0x8370`) is a switch, and its polar pattern (`0x8330`) is a
+//! segmented control. The device keeps each value itself, so nothing is saved.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,10 +17,11 @@ use gpui::{
 use gpui_kit::component::{
     Selectable as _,
     button::{Button, ButtonGroup},
+    h_flex,
     slider::Slider,
     v_flex,
 };
-use openlogi_core::hid::{HeadphoneVolume, MicGain, MicPattern, SidetoneLevel};
+use openlogi_core::hid::{HeadphoneVolume, MicBlend, MicGain, MicPattern, SidetoneLevel};
 
 use crate::state::{AppState, ConfigKey, Load, StateEvent, StateEvents};
 use crate::ui::commit_slider::{DeviceSlider, SliderRange, SliderUnit};
@@ -39,6 +41,7 @@ pub struct AudioPanel {
     sidetone: Option<DeviceSlider<SidetoneLevel>>,
     mic_gain: Option<DeviceSlider<MicGain>>,
     headphone_volume: Option<DeviceSlider<HeadphoneVolume>>,
+    mic_blend: Option<DeviceSlider<MicBlend>>,
     _state_obs: Subscription,
 }
 
@@ -54,6 +57,7 @@ impl AudioPanel {
             sidetone: None,
             mic_gain: None,
             headphone_volume: None,
+            mic_blend: None,
             _state_obs: state_obs,
         }
     }
@@ -69,6 +73,7 @@ impl Render for AudioPanel {
         let mic_gain = ReadFacts::mic_gain(cx);
         let mic_mute = ReadFacts::mic_mute(cx);
         let headphone_volume = ReadFacts::headphone_volume(cx);
+        let mic_blend = ReadFacts::mic_blend(cx);
         let mic_pattern = ReadFacts::mic_pattern(cx);
         sync_slider(
             &mut self.sidetone,
@@ -94,6 +99,14 @@ impl Render for AudioPanel {
             headphone_volume.as_ref(),
             SliderRange::new(HeadphoneVolume::MIN, HeadphoneVolume::MAX),
             AppState::commit_headphone_volume,
+            window,
+            cx,
+        );
+        sync_slider(
+            &mut self.mic_blend,
+            mic_blend.as_ref(),
+            SliderRange::new(MicBlend::MICROPHONE_ONLY, MicBlend::COMPUTER_ONLY),
+            AppState::commit_mic_blend,
             window,
             cx,
         );
@@ -129,6 +142,16 @@ impl Render for AudioPanel {
                     &LevelCopy::headphone_volume(),
                     HeadphoneVolume::percent,
                     AppState::retry_headphone_volume_read,
+                    pal,
+                )
+            }))
+            .children(mic_blend.map(|facts| {
+                level_section(
+                    &facts,
+                    self.mic_blend.as_ref(),
+                    &LevelCopy::mic_blend(),
+                    MicBlend::percent,
+                    AppState::retry_mic_blend_read,
                     pal,
                 )
             }))
@@ -208,6 +231,22 @@ impl ReadFacts<HeadphoneVolume> {
     }
 }
 
+impl ReadFacts<MicBlend> {
+    /// The selected microphone's blend facts, or `None` when nothing
+    /// is selected or the device has no `0x8350`.
+    fn mic_blend(cx: &App) -> Option<Self> {
+        let state = AppState::try_read(cx)?;
+        if !state.current_mic_blend_supported() {
+            return None;
+        }
+        Some(Self {
+            key: state.current_record()?.device_key(),
+            load: state.current_mic_blend_load(),
+            reachable: state.current_mic_blend_route().is_some(),
+        })
+    }
+}
+
 impl ReadFacts<MicPattern> {
     /// The selected microphone's polar pattern facts, or `None` when nothing
     /// is selected or the device has no `0x8330`.
@@ -279,6 +318,9 @@ struct LevelCopy {
     failed: SharedString,
     unsupported: SharedString,
     percent: fn(u8) -> SharedString,
+    /// What the two ends of the slider stand for, when the percentage alone
+    /// does not say.
+    ends: Option<[SharedString; 2]>,
 }
 
 impl LevelCopy {
@@ -293,6 +335,7 @@ impl LevelCopy {
             failed: tr!("audio.couldnt_read_sidetone_click_to_retry"),
             unsupported: tr!("audio.sidetone_unsupported"),
             percent: |percent| tr!("audio.sidetone_percent", percent => percent),
+            ends: None,
         }
     }
 
@@ -307,6 +350,7 @@ impl LevelCopy {
             failed: tr!("audio.couldnt_read_mic_gain_click_to_retry"),
             unsupported: tr!("audio.mic_gain_unsupported"),
             percent: |percent| tr!("audio.mic_gain_percent", percent => percent),
+            ends: None,
         }
     }
 
@@ -321,6 +365,25 @@ impl LevelCopy {
             failed: tr!("audio.couldnt_read_headphone_volume_click_to_retry"),
             unsupported: tr!("audio.headphone_volume_unsupported"),
             percent: |percent| tr!("audio.headphone_volume_percent", percent => percent),
+            ends: None,
+        }
+    }
+
+    fn mic_blend() -> Self {
+        Self {
+            selector: "mic-blend",
+            retry_id: "mic-blend-retry",
+            title: tr!("audio.mic_blend"),
+            description: tr!("audio.mic_blend_description"),
+            offline: tr!("audio.device_offline_mic_blend_is_unavailable"),
+            reading: tr!("audio.reading_mic_blend"),
+            failed: tr!("audio.couldnt_read_mic_blend_click_to_retry"),
+            unsupported: tr!("audio.mic_blend_unsupported"),
+            percent: |percent| tr!("audio.mic_blend_percent", percent => percent),
+            ends: Some([
+                tr!("audio.mic_blend_microphone"),
+                tr!("audio.mic_blend_computer"),
+            ]),
         }
     }
 }
@@ -359,6 +422,9 @@ fn level_section<V: SliderUnit>(
         .description(copy.description.clone())
         .when_some(shown, |row, value| {
             row.value((copy.percent)(percent(value)), [(copy.percent)(100)])
+                .when_some(copy.ends.clone(), |row, [low, high]| {
+                    row.hint(h_flex().justify_between().child(low).child(high))
+                })
         })
         .into_any_element()
 }

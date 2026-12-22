@@ -19,8 +19,8 @@ use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
     EasySwitchHosts, FnLockState, ForceSensingInfo, HeadphoneVolume, HostSlot, LightCommand,
-    MicGain, MicPattern, OnboardState, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
-    SidetoneLevel, SmartShiftStatus, WriteError,
+    MicBlend, MicGain, MicPattern, OnboardState, PointerSpeed, ReceiverSelector, ReportRate,
+    ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_core::microphone::{Microphone, MicrophoneChange, MicrophoneError};
 use openlogi_ipc::{
@@ -448,6 +448,36 @@ impl Request for SetHeadphoneVolume {
 
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
         let _ = updates.send(GuiUpdate::HeadphoneVolumeWritten {
+            key: self.key,
+            write: self.write,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Write a microphone's blend now, answered as
+/// [`GuiUpdate::MicBlendWritten`] with the blend the microphone
+/// confirms.
+pub struct SetMicBlend {
+    pub route: DeviceRoute,
+    pub blend: MicBlend,
+    pub key: DeviceKey,
+    /// Which write this is, echoed in the answer so an older answer can be
+    /// told from the newest.
+    pub write: u64,
+}
+
+impl Request for SetMicBlend {
+    type Answer = Result<MicBlend, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_mic_blend(context::current(), self.route.clone(), self.blend)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::MicBlendWritten {
             key: self.key,
             write: self.write,
             result: or_unavailable(outcome),
@@ -1160,6 +1190,7 @@ read_requests! {
     ReadMicMute: bool => read_mic_mute,
     ReadHeadphoneVolume: HeadphoneVolume => read_headphone_volume,
     ReadMicPattern: MicPattern => read_mic_pattern,
+    ReadMicBlend: MicBlend => read_mic_blend,
     ReadForceSensing: ForceSensingInfo => read_force_sensing,
     ReadBacklight: BacklightState => read_backlight,
     ReadEasySwitchHosts: EasySwitchHosts => read_easy_switch_hosts,
@@ -1221,6 +1252,7 @@ commands! {
     SetMicGain,
     SetMicMute,
     SetHeadphoneVolume,
+    SetMicBlend,
     SetMicPattern,
     SetForceSensing,
     SetBacklight,
@@ -1234,6 +1266,7 @@ commands! {
     ReadMicGain,
     ReadMicMute,
     ReadHeadphoneVolume,
+    ReadMicBlend,
     ReadMicPattern,
     ReadForceSensing,
     ReadBacklight,
