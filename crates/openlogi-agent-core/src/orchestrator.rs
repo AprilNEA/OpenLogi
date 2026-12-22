@@ -51,6 +51,7 @@ use crate::hardware::{
     DeviceAccess, DeviceOp, HardwareContext, KeptOsLayouts, VolatileMouseSettings, WriteOrder,
     show_precision_led, write_pointer_speed_in_background,
 };
+use crate::microphones::Microphones;
 use crate::notices::LowBatteryWatch;
 use crate::observable::ObservableState;
 use crate::pointer_speed::{AppWrite, ReloadChange, SavedSpeed, SpeedMouse, SpeedWrite};
@@ -127,6 +128,12 @@ impl AgentDevice {
     }
 }
 
+/// The pointer context until the pointer watcher reports one.
+const UNIDENTIFIED_POINTER: openlogi_hook::PointerContext = openlogi_hook::PointerContext {
+    app: None,
+    target: openlogi_hook::PointerTarget::Unavailable,
+};
+
 /// Cheaply cloneable handles handed to hooks and background managers.
 /// The orchestrator remains the sole producer for its watch-backed projections;
 /// consumers receive only read capabilities through this type.
@@ -188,6 +195,8 @@ pub struct SharedHandles {
     pub linked_host_switch: LinkedHostSwitch,
     /// The online lights to watch for changes made on the light itself.
     pub watched_lights: WatchedLights,
+    /// The USB microphones the host's audio stack drives.
+    pub microphones: Microphones,
     /// Orders every path's Fn-lock writes per keyboard.
     fn_lock_order: WriteOrder,
     /// Orders the GUI's report-rate writes and the reconnect reapply's per
@@ -1040,6 +1049,7 @@ impl Orchestrator {
             linked_host_switch: LinkedHostSwitch::new(&host_switch_links),
             host_switch_links,
             watched_lights,
+            microphones: Microphones::new(Arc::clone(&observable)),
             fn_lock_order: WriteOrder::default(),
             report_rate_order: WriteOrder::default(),
             pointer_speeds: Arc::default(),
@@ -1063,10 +1073,7 @@ impl Orchestrator {
             devices: Vec::new(),
             current: 0,
             current_app: None,
-            pointer_context: openlogi_hook::PointerContext {
-                app: None,
-                target: openlogi_hook::PointerTarget::Unavailable,
-            },
+            pointer_context: UNIDENTIFIED_POINTER,
             inventory: InventoryState::Pending,
             forced_reapply: ForcedReapply::default(),
             capture_route_generations: HashMap::new(),

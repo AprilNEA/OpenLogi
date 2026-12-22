@@ -6025,7 +6025,6 @@ dependencies = [
  "objc2-security",
  "opener",
  "openlogi-agent-core",
- "openlogi-audio",
  "openlogi-camera",
  "openlogi-core",
  "openlogi-device",

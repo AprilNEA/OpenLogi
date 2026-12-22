@@ -33,6 +33,7 @@ use openlogi_agent_core::event_monitor::EventMonitor;
 use openlogi_agent_core::observable::ObservableState;
 use openlogi_agent_core::orchestrator::{Orchestrator, SharedHandles};
 use openlogi_agent_core::runtime::{ActionRequest, hook};
+use openlogi_agent_core::watchers;
 use openlogi_agent_core::watchers::foreground_app::ForegroundUpdate;
 use openlogi_agent_core::watchers::input_monitoring::InputMonitoring;
 use openlogi_agent_core::watchers::inventory::{InventoryEvent, InventoryRefresh};
@@ -328,6 +329,10 @@ impl Armed {
         running.restart_hidpp_watchers();
         running.shared.flow.arm();
         let (mut watchers, inventory_refresh) = startup::spawn_state_watchers(&running.shared);
+        let _microphone_watcher = watchers::microphone::spawn(
+            running.shared.microphones.clone(),
+            watchers::microphone::PERIOD,
+        );
         let mut ring = running.inputs.ring.subscribe();
 
         info!("openlogi-agent started");
@@ -480,7 +485,6 @@ impl Running {
             WatcherEvent::Light(LightEvent::Changed { route, change }) => {
                 self.orchestrator.lock().await.light_changed(&route, change);
             }
-            WatcherEvent::Microphones(microphones) => self.observable.set_microphones(microphones),
             // Watcher thread death — without a snapshot the GUI would scan
             // forever.
             WatcherEvent::Lost(Watcher::Inventory) => {

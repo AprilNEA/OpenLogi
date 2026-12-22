@@ -472,15 +472,7 @@ impl Agent for AgentServer {
         id: String,
         change: MicrophoneChange,
     ) -> Result<Microphone, MicrophoneError> {
-        // CoreAudio property calls block on the audio server.
-        let microphone = tokio::task::spawn_blocking(move || openlogi_audio::apply(&id, change))
-            .await
-            .map_err(|error| {
-                warn!(%error, "microphone write task failed");
-                MicrophoneError::Rejected(-1)
-            })??;
-        self.observable.set_microphone(microphone.clone());
-        Ok(microphone)
+        self.shared.microphones.apply(id, change).await
     }
 
     async fn observe_notices(self, _: Context, since: Generation) -> NoticeObservation {
