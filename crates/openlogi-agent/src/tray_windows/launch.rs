@@ -125,15 +125,31 @@ fn explorer_launch(gui: &Path) -> windows::core::Result<()> {
         let service = SID_STopLevelBrowser;
         let browser: IShellBrowser = provider.QueryService(&raw const service)?;
         let view = browser.QueryActiveShellView()?;
-        let folder: IShellFolderViewDual = view.GetItemObject(SVGIO_BACKGROUND)?;
+        // The desktop view exposes its background via IDispatch. Asking
+        // GetItemObject directly for IShellFolderViewDual returns E_NOINTERFACE.
+        let background: windows::Win32::System::Com::IDispatch =
+            view.GetItemObject(SVGIO_BACKGROUND)?;
+        let folder: IShellFolderViewDual = background.cast()?;
         let shell: IShellDispatch2 = folder.Application()?.cast()?;
-        shell.ShellExecute(&file, &empty, &empty, &empty, &VARIANT::from(1_i32))
+        let blank = VARIANT::from(BSTR::new());
+        shell.ShellExecute(&file, &blank, &blank, &blank, &VARIANT::from(1_i32))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Exercise the real shell automation interfaces on an interactive desktop.
+    #[test]
+    #[ignore = "opens the installed OpenLogi desktop via Windows Explorer"]
+    fn tray_explorer_launch_smoke() {
+        assert!(!shell_elevated().unwrap());
+        let gui = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap())
+            .join(r"OpenLogi\OpenLogi.exe");
+        assert!(gui.is_file());
+        explorer_launch(&gui).unwrap();
+    }
 
     #[test]
     fn tray_launch_preserves_medium_integrity() {
