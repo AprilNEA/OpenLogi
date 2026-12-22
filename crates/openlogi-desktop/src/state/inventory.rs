@@ -776,7 +776,8 @@ pub(super) fn adopt_routes(config: &mut Config, list: &[DeviceRecord]) -> bool {
 /// Adopt each online route, then fold the leftovers those routes left behind.
 ///
 /// Adoption runs first so a legacy entry is already on its canonical key when
-/// the leftover fold looks for its siblings. Returns whether either changed the
+/// the leftover fold looks for its siblings, and takes the route from the
+/// leftovers without losing what they set on it. Returns whether either changed the
 /// config, which is what tells the caller to rebuild and persist.
 pub(super) fn adopt_and_fold(config: &mut Config, list: &[DeviceRecord]) -> bool {
     let adopted = adopt_routes(config, list);
@@ -803,6 +804,7 @@ fn fold_leftovers(config: &mut Config, list: &[DeviceRecord]) -> bool {
         };
         folded |= !absorbed.is_empty();
         if !kept.is_empty() {
+            let kept: Vec<&str> = kept.iter().map(|copy| copy.key.as_str()).collect();
             debug!(
                 canonical = canonical.as_str(),
                 ?kept,

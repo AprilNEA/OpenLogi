@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use super::leftover::settle_route_overrides;
 #[cfg(test)]
 use crate::binding::{Action, ButtonId};
 use crate::config::{Config, DeviceConfig, GKeyOwner, GamingKeyMode};
@@ -311,6 +312,10 @@ impl Config {
     /// sighting, where the device's identity is known and the route can
     /// therefore be attributed to it with confidence.
     ///
+    /// A `unit:` leftover of a Bluetooth keyboard loses its link like any other
+    /// entry, but what it set on that link becomes its device default first, so
+    /// [`Config::fold_leftovers`] still sees those settings.
+    ///
     /// Consuming a legacy entry is a rename, and a device key lives in three
     /// places — the `devices` map, [`Config::selected_device`], and every
     /// entry of some keyboard's [`DeviceConfig::host_switch_targets`]. All
@@ -328,7 +333,9 @@ impl Config {
         // A route names one device at a time. Re-pairing a different unit into
         // a slot must move the index, not leave the slot pointing at both.
         for (key, device) in &mut self.devices {
-            if key != canonical.as_str() && device.links.remove(route_key).is_some() {
+            if key != canonical.as_str() && device.links.contains_key(route_key) {
+                settle_route_overrides(key, device, route_key);
+                device.links.remove(route_key);
                 changed = true;
             }
         }
