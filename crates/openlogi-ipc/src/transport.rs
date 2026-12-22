@@ -106,7 +106,7 @@ pub async fn connect() -> io::Result<tokio::net::windows::named_pipe::NamedPipeC
     windows::connect(&format!(r"\\.\pipe\{WINDOWS_PIPE_NAME}")).await
 }
 
-/// Wrap a connected local-socket [`Stream`] in a tarpc transport with the
+/// Wrap a connected local socket or named pipe in a tarpc transport with the
 /// length-delimited + bincode framing both sides expect. The `Item`/`SinkItem`
 /// types are inferred by the caller (`BaseChannel` on the server, `*Client::new`
 /// on the client).
