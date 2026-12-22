@@ -28,6 +28,13 @@ pub enum Load<T> {
     Unsupported(String),
 }
 
+impl<T> Load<T> {
+    /// Whether the device's value is known, and so on screen.
+    pub(crate) fn is_ready(&self) -> bool {
+        matches!(self, Self::Ready(_))
+    }
+}
+
 /// Per-device DPI capability load state. See [`Load`].
 pub type DpiLoad = Load<Arc<DpiInfo>>;
 

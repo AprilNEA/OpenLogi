@@ -19,7 +19,7 @@ use tracing::{debug, warn};
 use super::device_key::DeviceKey;
 use super::devices::DeviceRecord;
 use super::events::StateEvents;
-use super::load::{HeadphoneVolumeLoad, MicGainLoad, MicMuteLoad, MicPatternLoad};
+use super::load::{HeadphoneVolumeLoad, Load, MicGainLoad, MicMuteLoad, MicPatternLoad};
 use super::{AppState, StateEvent};
 
 /// The four microphone settings, each written and answered on its own.
@@ -29,6 +29,10 @@ pub(super) enum MicSetting {
     Mute,
     HeadphoneVolume,
     Pattern,
+}
+
+impl MicSetting {
+    const ALL: [Self; 4] = [Self::Gain, Self::Mute, Self::HeadphoneVolume, Self::Pattern];
 }
 
 impl AppState {
@@ -231,9 +235,9 @@ impl AppState {
 
     /// The microphone's answer to the [`Self::commit_mic_gain`] write
     /// numbered `write`. Only the newest write's answer counts; an older one
-    /// changes nothing. The newest shows the confirmed gain, or — when the microphone refused or could not be
-    /// reached — read it again so the optimistic value does not stand in for
-    /// its own.
+    /// changes nothing. The newest shows the confirmed gain. When the
+    /// microphone refused or could not be reached, it is read again, so the
+    /// optimistic value does not stand in for its own.
     pub fn apply_mic_gain_written(
         &mut self,
         key: &DeviceKey,
@@ -241,7 +245,7 @@ impl AppState {
         result: Result<MicGain, WriteError>,
     ) -> StateEvents {
         if !self.take_mic_write(key, MicSetting::Gain, write) {
-            debug!(key = %key, write, "a newer microphone gain write is pending — ignoring this answer");
+            debug!(key = %key, write, "microphone gain write is no longer current, ignoring its answer");
             return StateEvents::none();
         }
         match result {
@@ -263,7 +267,7 @@ impl AppState {
         result: Result<bool, WriteError>,
     ) -> StateEvents {
         if !self.take_mic_write(key, MicSetting::Mute, write) {
-            debug!(key = %key, write, "a newer microphone mute write is pending — ignoring this answer");
+            debug!(key = %key, write, "microphone mute write is no longer current, ignoring its answer");
             return StateEvents::none();
         }
         match result {
@@ -285,7 +289,7 @@ impl AppState {
         result: Result<HeadphoneVolume, WriteError>,
     ) -> StateEvents {
         if !self.take_mic_write(key, MicSetting::HeadphoneVolume, write) {
-            debug!(key = %key, write, "a newer microphone headphone volume write is pending — ignoring this answer");
+            debug!(key = %key, write, "microphone headphone volume write is no longer current, ignoring its answer");
             return StateEvents::none();
         }
         match result {
@@ -307,7 +311,7 @@ impl AppState {
         result: Result<MicPattern, WriteError>,
     ) -> StateEvents {
         if !self.take_mic_write(key, MicSetting::Pattern, write) {
-            debug!(key = %key, write, "a newer microphone polar pattern write is pending — ignoring this answer");
+            debug!(key = %key, write, "microphone polar pattern write is no longer current, ignoring its answer");
             return StateEvents::none();
         }
         match result {
@@ -368,13 +372,42 @@ impl AppState {
         StateEvent::MicrophoneChanged(key.clone()).into()
     }
 
-    /// Read the active microphone's settings again. Its knobs, mute button
-    /// and pattern button change them without telling the host, so the
-    /// window coming to the front re-reads whatever it shows. No-op unless
-    /// the active device is a microphone already being read.
+    /// Read the active microphone's settings again, those whose read gave up
+    /// included. Its knobs, mute button and pattern button change them
+    /// without telling the host, so the window coming to the front asks for
+    /// everything it shows. No-op unless the active device is a microphone
+    /// already being read.
     pub(crate) fn refresh_current_microphone(&mut self) -> StateEvents {
-        let Some(key) = self
-            .current_record()
+        if let Some(key) = self.current_microphone_key() {
+            debug!(key = %key, "window active, re-reading the microphone");
+            self.reread_microphone(&key, &MicSetting::ALL);
+        }
+        StateEvents::none()
+    }
+
+    /// Follow a change made on the active microphone itself while its page
+    /// stays on screen. The microphone sends no report for its knobs or
+    /// buttons, so the page asks again on a period. A read that gave up is
+    /// left to its retry line: only a value on screen can be out of date.
+    pub(crate) fn follow_current_microphone(&mut self) -> StateEvents {
+        if let Some(key) = self.current_microphone_key() {
+            let shown: Vec<MicSetting> = MicSetting::ALL
+                .into_iter()
+                .filter(|setting| self.mic_reading_shown(&key, *setting))
+                .collect();
+            self.reread_microphone(&key, &shown);
+        }
+        StateEvents::none()
+    }
+
+    /// `key`'s microphone came back online: read it again in case another
+    /// host or its own knobs changed a setting meanwhile.
+    pub(super) fn microphone_reconnected(&mut self, key: &DeviceKey) {
+        self.reread_microphone(key, &MicSetting::ALL);
+    }
+
+    fn current_microphone_key(&self) -> Option<DeviceKey> {
+        self.current_record()
             .filter(|record| {
                 has_mic_gain(record)
                     || has_mic_mute(record)
@@ -382,21 +415,41 @@ impl AppState {
                     || has_mic_pattern(record)
             })
             .map(DeviceRecord::device_key)
-        else {
-            return StateEvents::none();
-        };
-        debug!(key = %key, "window active — re-reading the microphone");
-        self.microphone_reconnected(&key);
-        StateEvents::none()
     }
 
-    /// `key`'s microphone came back online: read it again in case another
-    /// host or its own knobs changed a setting meanwhile.
-    pub(super) fn microphone_reconnected(&mut self, key: &DeviceKey) {
-        self.pointer.reads.refresh_mic_gain(key);
-        self.pointer.reads.refresh_mic_mute(key);
-        self.pointer.reads.refresh_headphone_volume(key);
-        self.pointer.reads.refresh_mic_pattern(key);
+    /// Whether `key`'s `setting` has a value on screen.
+    fn mic_reading_shown(&self, key: &DeviceKey, setting: MicSetting) -> bool {
+        let reads = &self.pointer.reads;
+        match setting {
+            MicSetting::Gain => reads.mic_gain_load(key).is_some_and(Load::is_ready),
+            MicSetting::Mute => reads.mic_mute_load(key).is_some_and(Load::is_ready),
+            MicSetting::HeadphoneVolume => {
+                reads.headphone_volume_load(key).is_some_and(Load::is_ready)
+            }
+            MicSetting::Pattern => reads.mic_pattern_load(key).is_some_and(Load::is_ready),
+        }
+    }
+
+    /// Re-read those of `settings` that have no unanswered write. A read
+    /// that overtook the write would show the value it replaces, and the
+    /// write's own answer brings the microphone's value anyway.
+    fn reread_microphone(&mut self, key: &DeviceKey, settings: &[MicSetting]) {
+        for setting in settings {
+            if self
+                .pointer
+                .pending_mic_writes
+                .contains_key(&(key.clone(), *setting))
+            {
+                continue;
+            }
+            let reads = &mut self.pointer.reads;
+            match setting {
+                MicSetting::Gain => reads.refresh_mic_gain(key),
+                MicSetting::Mute => reads.refresh_mic_mute(key),
+                MicSetting::HeadphoneVolume => reads.refresh_headphone_volume(key),
+                MicSetting::Pattern => reads.refresh_mic_pattern(key),
+            }
+        }
     }
 
     pub(super) fn load_current_microphone(&mut self, cx: &mut gpui::Context<Self>) {
