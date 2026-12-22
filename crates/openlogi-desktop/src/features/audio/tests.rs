@@ -2,9 +2,12 @@
 //! keyboard: what each control sends the agent, and that the open tab follows
 //! the microphone's own knobs.
 
-use gpui::prelude::FluentBuilder as _;
-use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
+use gpui::{
+    AppContext as _, Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    Pixels, TestAppContext, VisualTestContext, div, point, px, size,
+};
 use openlogi_core::config::Config;
+use openlogi_core::hid::WriteError;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::*;
@@ -173,4 +176,165 @@ fn nothing_is_read_behind_another_tab_or_an_inactive_window(cx: &mut TestAppCont
         0,
         "the window is in the background"
     );
+}
+
+impl TestContext<'_> {
+    fn bounds(&mut self, selector: &'static str) -> Bounds<Pixels> {
+        self.cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not drawn"))
+    }
+
+    /// The microphone writes the app sent since the last call.
+    fn writes(&mut self) -> Vec<Command> {
+        let mut writes = self.sent();
+        writes.retain(|command| {
+            matches!(
+                command,
+                Command::SetMicGain(_)
+                    | Command::SetMicMute(_)
+                    | Command::SetHeadphoneVolume(_)
+                    | Command::SetMicPattern(_)
+            )
+        });
+        writes
+    }
+
+    /// Press the slider in the row `control` a `share` of the way along its
+    /// track, and let go.
+    fn slide(&mut self, control: &'static str, share: f32) {
+        let track = self.bounds(control);
+        let at = point(track.left() + track.size.width * share, track.center().y);
+        self.cx
+            .simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        self.draw();
+        self.cx
+            .simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        self.draw();
+    }
+
+    /// Refuse the reads the app has queued, and return how many there were.
+    fn refuse_reads(&mut self) -> usize {
+        const REFUSAL: WriteError = WriteError::AgentUnavailable;
+        let mut refused = 0;
+        for command in self.sent() {
+            match command {
+                Command::ReadMicGain(read) => drop(read.reply.send(Err(REFUSAL))),
+                Command::ReadMicMute(read) => drop(read.reply.send(Err(REFUSAL))),
+                Command::ReadHeadphoneVolume(read) => drop(read.reply.send(Err(REFUSAL))),
+                Command::ReadMicPattern(read) => drop(read.reply.send(Err(REFUSAL))),
+                _ => continue,
+            }
+            refused += 1;
+        }
+        self.draw();
+        refused
+    }
+
+    fn press(&mut self, key: &'static str) {
+        let keystroke = Keystroke::parse(key).unwrap();
+        self.cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        self.cx.simulate_event(KeyUpEvent { keystroke });
+        self.draw();
+    }
+
+    fn click(&mut self, control: &'static str) {
+        let at = self.bounds(control).center();
+        self.cx.simulate_click(at, Modifiers::default());
+        self.draw();
+    }
+}
+
+#[gpui::test]
+fn each_slider_writes_its_own_level_when_released(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let mut page = create_test_context(cx);
+
+    page.slide("mic-gain-control", 0.25);
+    let writes = page.writes();
+    let [Command::SetMicGain(write)] = writes.as_slice() else {
+        panic!("one release sends one gain write");
+    };
+    assert!(write.gain.percent().abs_diff(25) <= 1, "{:?}", write.gain);
+
+    page.slide("headphone-volume-control", 0.5);
+    let writes = page.writes();
+    let [Command::SetHeadphoneVolume(write)] = writes.as_slice() else {
+        panic!("one release sends one volume write");
+    };
+    assert!(
+        write.volume.percent().abs_diff(50) <= 1,
+        "{:?}",
+        write.volume
+    );
+}
+
+#[gpui::test]
+fn the_switch_mutes_and_unmutes(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let mut page = create_test_context(cx);
+
+    page.click("mic-mute-control");
+    page.click("mic-mute-control");
+
+    let mutes: Vec<bool> = page
+        .writes()
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::SetMicMute(write) => Some(write.mute),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(mutes, [true, false]);
+}
+
+/// The segments are buttons of their own, so each is reached with Tab and
+/// picked with Enter or Space, after the mute switch above them.
+#[gpui::test]
+fn the_switch_and_every_pattern_work_from_the_keyboard(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let mut page = create_test_context(cx);
+
+    for key in ["space", "enter", "space", "enter", "space"] {
+        page.cx.update(Window::focus_next);
+        page.press(key);
+    }
+
+    let writes = page.writes();
+    let Some((Command::SetMicMute(mute), patterns)) = writes.split_first() else {
+        panic!("the first stop is the mute switch");
+    };
+    assert!(mute.mute);
+    let patterns: Vec<MicPattern> = patterns
+        .iter()
+        .map(|command| match command {
+            Command::SetMicPattern(write) => write.pattern,
+            _ => panic!("only patterns follow the switch"),
+        })
+        .collect();
+    assert_eq!(patterns, MicPattern::ALL);
+}
+
+/// A microphone that does not answer gets a retry line in place of the
+/// control, and a click on it asks again.
+#[gpui::test]
+fn a_failed_read_is_retried_with_a_click(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let mut page = create_test_context(cx);
+    page.wait_one_period();
+    while page.refuse_reads() > 0 {}
+    assert_eq!(page.shown_gain(), None);
+
+    page.click("mic-gain-control");
+
+    assert_eq!(
+        page.answer_reads(Knobs { gain: 40, ..KNOBS }),
+        1,
+        "only the clicked setting is read"
+    );
+    assert_eq!(page.shown_gain(), Some(40));
 }
