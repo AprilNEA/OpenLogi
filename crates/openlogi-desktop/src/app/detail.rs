@@ -1244,16 +1244,8 @@ fn device_summary(
 }
 
 fn device_description_list(record: DeviceRecord, pal: Palette) -> impl IntoElement {
-    // Cameras are plain UVC over the cable — no HID++ route, and their slot is
-    // a synthetic 0 that would only mislead next to real receiver slots.
-    let is_camera = matches!(record.kind, DeviceKind::Camera);
-    let connection = if is_camera {
-        tr!("device.usb").to_string()
-    } else {
-        connection_summary(&record)
-    };
     let mut rows = vec![
-        (tr!("device.connection"), connection),
+        (tr!("device.connection"), connection_summary(&record)),
         (tr!("device.device_key"), elided_key(&record.config_key)),
     ];
     if let Some(serial) = record.serial_number {
