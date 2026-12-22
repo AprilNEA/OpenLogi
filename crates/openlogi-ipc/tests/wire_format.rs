@@ -52,10 +52,10 @@ use openlogi_core::hid::{
     BacklightStatus, Click, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiCapabilities,
     DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState, ForceSensingInfo, HeadphoneVolume,
     HidppFeatureErrorKind, HidppOperation, HostConnection, HostOsInfo, HostOsKind, HostSlot,
-    LightCommand, MicGain, MicPattern, OnboardMode, OnboardProfile, OnboardState, PasskeyMethod,
-    ProfileIndex, ReceiverSelector, ReportRate, ReportRateInfo, ScrollReportingTarget,
-    ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus,
-    SmartShiftThreshold, TunableTorque, WriteError,
+    LightCommand, MicBlend, MicGain, MicPattern, OnboardMode, OnboardProfile, OnboardState,
+    PasskeyMethod, ProfileIndex, ReceiverSelector, ReportRate, ReportRateInfo,
+    ScrollReportingTarget, ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage, SmartShiftMode,
+    SmartShiftStatus, SmartShiftThreshold, TunableTorque, WriteError,
 };
 use openlogi_core::microphone::{
     GainStage, Microphone, MicrophoneChange, MicrophoneControls, MicrophoneError, MilliDecibels,
@@ -575,6 +575,32 @@ fn microphones() {
         &AgentResponse::SetMicrophone(Err(MicrophoneError::NotConnected)),
         "430100",
     );
+}
+
+/// A microphone's blend travels like its gain, after every call that existed
+/// before it.
+#[test]
+fn microphone_blend_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0aaf,
+    };
+    let blend = MicBlend::try_new(51).expect("a blend in range");
+    assert_wire(&HidppOperation::ReadMicBlend, "29");
+    assert_wire(&HidppOperation::WriteMicBlend, "2a");
+    assert_wire(&blend, "33");
+    assert_wire(
+        &AgentRequest::ReadMicBlend {
+            route: route.clone(),
+        },
+        "4402fb6d04fbaf0a",
+    );
+    assert_wire(
+        &AgentRequest::SetMicBlend { route, blend },
+        "4502fb6d04fbaf0a33",
+    );
+    assert_wire(&AgentResponse::ReadMicBlend(Ok(blend)), "440033");
+    assert_wire(&AgentResponse::SetMicBlend(Ok(blend)), "450033");
 }
 
 #[test]
@@ -1188,6 +1214,7 @@ fn device_inventory() {
                 mic_mute: false,
                 headphone_volume: true,
                 mic_pattern: true,
+                mic_blend: true,
             }),
             settings_revision: 7,
             hidpp10: false,

@@ -260,6 +260,8 @@ mod tests {
             "80",
             "--volume",
             "40",
+            "--blend",
+            "30",
             "--pattern",
             "omni",
             "--device",
@@ -268,9 +270,11 @@ mod tests {
         .unwrap();
         assert_eq!(args.gain, Some(80));
         assert_eq!(args.volume, Some(40));
+        assert_eq!(args.blend, Some(30));
         assert!(args.pattern.is_some());
         assert_eq!(args.device.as_deref(), Some("yeti"));
         parse(&["--gain", "101"]).unwrap_err();
+        parse(&["--blend", "101"]).unwrap_err();
         parse(&["--pattern", "shotgun"]).unwrap_err();
     }
 }
