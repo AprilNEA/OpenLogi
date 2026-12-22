@@ -208,16 +208,7 @@ impl AppState {
         if !self.persist_config("device name") {
             return StateEvent::InventoryChanged.into();
         }
-        for record in self
-            .devices
-            .records
-            .iter_mut()
-            .filter(|record| record.record_key() == record_key)
-        {
-            record.display_name = custom_name
-                .clone()
-                .unwrap_or_else(|| record.model_name.clone());
-        }
+        self.refresh_display_names(|key| key == record_key);
         StateEvent::InventoryChanged.into()
     }
 

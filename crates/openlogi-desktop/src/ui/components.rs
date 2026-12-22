@@ -55,6 +55,15 @@ pub(crate) fn control_input(state: &Entity<InputState>) -> Input {
 /// nothing but the Enter key. Save confirms the dialog, so its `on_ok` still
 /// decides whether it closes; Cancel dismisses it.
 pub(crate) fn save_cancel_footer() -> DialogFooter {
+    confirm_cancel_footer("dialog-save", tr!("common.save"))
+}
+
+/// [`save_cancel_footer`] with the confirm button's own label and debug
+/// selector, for a dialog whose confirm action is not a save.
+pub(crate) fn confirm_cancel_footer(
+    confirm_id: &'static str,
+    label: impl Into<SharedString>,
+) -> DialogFooter {
     DialogFooter::new()
         .child(
             control_button("dialog-cancel")
@@ -63,10 +72,10 @@ pub(crate) fn save_cancel_footer() -> DialogFooter {
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx)),
         )
         .child(
-            control_button("dialog-save")
-                .debug_selector(|| "dialog-save".into())
+            control_button(confirm_id)
+                .debug_selector(move || confirm_id.into())
                 .primary()
-                .label(tr!("common.save"))
+                .label(label)
                 .on_click(|_, window, cx| {
                     window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
                 }),

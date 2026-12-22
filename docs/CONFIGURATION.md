@@ -157,9 +157,24 @@ not, a non-zero HID++ unit id keeps the `unit:` entry you already have.
 OpenLogi only copies the host transport's stable serial (Bluetooth address,
 USB descriptor serial, and similar) into the inventory identity when the unit
 id is all zero, so reconnects that used to mint a new `unit:` key each time can
-settle on one `serial:` key instead. Moving settings between machines still
-requires the same identity the file already uses; hand-editing route-only keys
-does not rename an existing `unit:` block to `serial:`.
+settle on one `serial:` key instead. A keyboard or mouse that is reached only
+over classic Bluetooth is treated the same way when its unit id is `XX 00 00
+00`, because the first byte changes on every reconnect. When OpenLogi sees such
+a device online, it folds the `unit:XX000000` entries left by earlier
+reconnects into its `serial:` entry, moving their settings across. A leftover
+is kept instead, in two cases: its settings conflict with the `serial:` entry
+or with another kept leftover, or another keyboard of the same model is already
+saved under a `serial:` key, so the leftover cannot be told apart from that
+keyboard's. A kept leftover that still holds settings is listed under
+"Old copies of this keyboard" in the Configuration card of the Device tab, with
+a "Merge…" button. The dialog moves the settings from every copy that do not
+conflict into the `serial:` entry and removes the copies. Where settings
+conflict, the choice decides: the keyboard's own by default, or the value of the
+copy you pick. Nothing changes until you confirm. Folding also waits while two
+online devices share the route, so two identical keyboards never merge into
+one. Moving settings between machines still requires the same identity the file
+already uses; hand-editing route-only keys does not rename an existing `unit:`
+block to `serial:`.
 
 A camera without a USB serial has no unique port-stable identity. Its
 `custom_name` key therefore follows the OS capture id so two same-model cameras

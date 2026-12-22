@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::brand::{DeeplinkCommand, DeviceLink};
-use openlogi_core::config::{Config, canonical_device_key};
+use openlogi_core::config::{Config, RouteCensus, RouteSharing, canonical_device_key};
 use openlogi_core::device::{
     BatteryAttention, BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceKind,
     LightCapabilities, StandaloneDevice, prettify_codename,
@@ -407,6 +407,7 @@ fn light_text(light: LightReading) -> String {
 /// canonical [`DeviceStableId`] order.
 fn devices(snapshot: &AgentSnapshot, config: &Config) -> Vec<DeviceRow> {
     let mut rows: Vec<(DeviceStableId, DeviceRow)> = Vec::new();
+    let census = RouteCensus::of_snapshot(&snapshot.inventory, &snapshot.standalone);
     for inventory in &snapshot.inventory {
         let brand = find_receiver(inventory.receiver.vendor_id, inventory.receiver.product_id)
             .map(|receiver| receiver.brand);
@@ -417,7 +418,12 @@ fn devices(snapshot: &AgentSnapshot, config: &Config) -> Vec<DeviceRow> {
             let unit_id = model.map_or([0; 4], |model| model.unit_id);
             let stable = DeviceStableId::from_parts(route.as_ref(), device.slot, serial, unit_id);
             let identity = DeviceIdentity::from_parts(serial, unit_id);
-            let known = Known::of(config, &stable, device.online.then_some(&identity));
+            let known = Known::of(
+                config,
+                &stable,
+                device.online.then_some(&identity),
+                census.sharing(&stable),
+            );
             let capabilities = device.capabilities.unwrap_or_else(|| {
                 if device.hidpp10 {
                     Capabilities::presumed_for_hidpp10(device.kind)
@@ -462,7 +468,7 @@ fn devices(snapshot: &AgentSnapshot, config: &Config) -> Vec<DeviceRow> {
         }
     }
     for device in &snapshot.standalone {
-        rows.push(standalone_row(device, &snapshot.lights, config));
+        rows.push(standalone_row(device, &snapshot.lights, config, &census));
     }
     rows.sort_by(|(a, _), (b, _)| a.cmp(b));
     rows.into_iter().map(|(_, row)| row).collect()
@@ -472,13 +478,19 @@ fn standalone_row(
     device: &StandaloneDevice,
     lights: &[ObservedLight],
     config: &Config,
+    census: &RouteCensus,
 ) -> (DeviceStableId, DeviceRow) {
     let route = device.route();
     let serial = device.serial_number.as_deref();
     let stable =
         DeviceStableId::from_parts(Some(&route), DIRECT_DEVICE_INDEX, serial, device.unit_id);
     let identity = DeviceIdentity::from_parts(serial, device.unit_id);
-    let known = Known::of(config, &stable, device.online.then_some(&identity));
+    let known = Known::of(
+        config,
+        &stable,
+        device.online.then_some(&identity),
+        census.sharing(&stable),
+    );
     let observed = lights
         .iter()
         .find(|light| light.route == route)
@@ -528,8 +540,13 @@ impl Known {
     /// Look the device up by the key its settings live under, as the settings
     /// app does. A device the config has never seen links by the key its
     /// settings would be saved under.
-    fn of(config: &Config, stable: &DeviceStableId, identity: Option<&DeviceIdentity>) -> Self {
-        let key = config.resolve_device_key(stable, identity);
+    fn of(
+        config: &Config,
+        stable: &DeviceStableId,
+        identity: Option<&DeviceIdentity>,
+        sharing: RouteSharing,
+    ) -> Self {
+        let key = sharing.resolve_key(config, stable, identity);
         let name = key
             .as_ref()
             .and_then(|key| config.device_custom_name(key.as_str()))

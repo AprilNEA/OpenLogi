@@ -2,11 +2,11 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use openlogi_core::config::{Config, DeviceIdentity};
+use openlogi_core::config::{Config, DeviceIdentity, Leftover, LeftoverFold, LeftoverWinner};
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
-use openlogi_core::device_order::PhysicalDeviceKey;
-use openlogi_core::hid::DeviceRoute;
-use tracing::debug;
+use openlogi_core::device_order::{DeviceStableId, PhysicalDeviceKey};
+use openlogi_core::hid::{DIRECT_DEVICE_INDEX, DeviceRoute};
+use tracing::{debug, warn};
 
 use crate::services::assets::AssetResolver;
 use crate::services::assets::sync::{AssetTarget, model_key};
@@ -75,7 +75,7 @@ impl AppState {
         // canonical entry beside the un-folded legacy one — and a bare entry
         // is exactly what `Config::resolve_device_key` must not let out-rank
         // the legacy entry holding the user's settings.
-        let adopted = self.config.edit(|config| adopt_routes(config, &new_list));
+        let adopted = self.config.edit(|config| adopt_and_fold(config, &new_list));
         // The fold moved those settings to the canonical key, so records built
         // a moment ago still name the key it consumed. Rebuild, or
         // `persist_identities` would resurrect the entry adoption just
@@ -771,6 +771,208 @@ pub(super) fn adopt_routes(config: &mut Config, list: &[DeviceRecord]) -> bool {
         adopted |= config.adopt_route(&key, &record.route_key, record.capabilities);
     }
     adopted
+}
+
+/// Adopt each online route, then fold the leftovers those routes left behind.
+///
+/// Adoption runs first so a legacy entry is already on its canonical key when
+/// the leftover fold looks for its siblings. Returns whether either changed the
+/// config, which is what tells the caller to rebuild and persist.
+pub(super) fn adopt_and_fold(config: &mut Config, list: &[DeviceRecord]) -> bool {
+    let adopted = adopt_routes(config, list);
+    fold_leftovers(config, list) | adopted
+}
+
+/// Fold the `unit:` leftovers of each online classic-Bluetooth keyboard into
+/// its canonical `serial:` entry. See [`Config::fold_leftovers`].
+///
+/// The twin rule is the one [`adopt_routes`] uses: a route two online records
+/// share is skipped, so two same-model keyboards never fold into each other. A
+/// fold that has to keep a leftover is logged at debug level, since it would
+/// repeat on every refresh until the user resolves it.
+fn fold_leftovers(config: &mut Config, list: &[DeviceRecord]) -> bool {
+    let mut folded = false;
+    for record in list.iter().filter(|record| record.sighting_key().is_some()) {
+        let Some((stable, canonical)) = leftover_target(record, list) else {
+            continue;
+        };
+        let (absorbed, kept) = match config.fold_leftovers(&stable, &canonical) {
+            LeftoverFold::NoLeftovers => continue,
+            LeftoverFold::Absorbed { keys } => (keys, Vec::new()),
+            LeftoverFold::Ambiguous { absorbed, kept } => (absorbed, kept),
+        };
+        folded |= !absorbed.is_empty();
+        if !kept.is_empty() {
+            debug!(
+                canonical = canonical.as_str(),
+                ?kept,
+                "leftover entries kept: another serial entry of this model exists, or their settings differ"
+            );
+        }
+    }
+    folded
+}
+
+/// The keyboard a leftover fold and the copies dialog work on, as its route
+/// identity and its `serial:` key. `None` unless `record` is listed online, is
+/// a classic-Bluetooth keyboard with a `serial:` key, and is the only online
+/// record on its route: two records sharing a route cannot be told apart.
+pub(crate) fn leftover_target(
+    record: &DeviceRecord,
+    list: &[DeviceRecord],
+) -> Option<(DeviceStableId, PhysicalDeviceKey)> {
+    record.sighting_key()?;
+    if !record
+        .model_info
+        .as_ref()?
+        .transports
+        .is_classic_bluetooth_only()
+    {
+        return None;
+    }
+    let canonical = record
+        .canonical_key
+        .as_deref()
+        .and_then(PhysicalDeviceKey::parse)
+        .filter(|key| key.as_str().starts_with("serial:"))?;
+    let on_route = list
+        .iter()
+        .filter(|other| other.sighting_key().is_some() && other.route_key == record.route_key)
+        .count();
+    if on_route > 1 {
+        return None;
+    }
+    let stable = DeviceStableId::from_parts(
+        record.route.as_ref(),
+        DIRECT_DEVICE_INDEX,
+        record.serial_number.as_deref(),
+        record.unit_id,
+    );
+    Some((stable, canonical))
+}
+
+impl AppState {
+    /// The copies of the keyboard `key` names that still hold settings, for the
+    /// merge dialog. Empty unless [`leftover_target`] names the keyboard.
+    pub fn device_leftovers(&self, key: &DeviceKey) -> Vec<Leftover> {
+        self.devices
+            .records
+            .iter()
+            .find(|record| record.device_key() == *key)
+            .and_then(|record| leftover_target(record, &self.devices.records))
+            .map_or_else(Vec::new, |(stable, canonical)| {
+                self.config.settled_leftovers(&stable, &canonical)
+            })
+    }
+
+    /// Merge the copies of the keyboard `key` names into its `serial:` entry,
+    /// with `winner` deciding every conflict, and persist the result. A `key`
+    /// that no longer names such a keyboard, or a `winner` that is not one of
+    /// its copies, changes nothing.
+    pub fn commit_merge_leftovers(
+        &mut self,
+        key: &DeviceKey,
+        winner: &LeftoverWinner,
+    ) -> StateEvents {
+        let Some(record) = self
+            .devices
+            .records
+            .iter()
+            .find(|record| record.device_key() == *key)
+        else {
+            return StateEvents::none();
+        };
+        let Some((stable, canonical)) = leftover_target(record, &self.devices.records) else {
+            return StateEvents::none();
+        };
+        // The survivor's own route and Fn-lock control, as they are before the
+        // merge: the merged setting is written to that keyboard, not to the
+        // selected one.
+        let writable_route = record.addressable_route().cloned();
+        let fn_lock_capable = record
+            .capabilities
+            .is_some_and(|capabilities| capabilities.fn_lock);
+        let previous_fn_lock = self.config.fn_lock(canonical.as_str());
+        let previous_disabled_keys = self.config.disabled_keys(canonical.as_str()).cloned();
+        let merged = self
+            .config
+            .edit(|config| config.merge_leftovers(&stable, &canonical, winner));
+        let removed = match merged {
+            Ok(removed) if removed.is_empty() => return StateEvents::none(),
+            Ok(removed) => removed,
+            Err(error) => {
+                warn!(
+                    key = key.as_str(),
+                    ?error,
+                    "merge refused: not a copy of this keyboard"
+                );
+                return StateEvents::none();
+            }
+        };
+        let merged_fn_lock = self
+            .config
+            .fn_lock(canonical.as_str())
+            .filter(|fn_lock| Some(*fn_lock) != previous_fn_lock);
+        let disabled_keys_changed =
+            self.config.disabled_keys(canonical.as_str()) != previous_disabled_keys.as_ref();
+        let mut events = StateEvents::from(StateEvent::DeviceConfigChanged(key.clone()));
+        // A changed Disable Keys policy is written in the background by the
+        // agent, so the reading is re-requested only after the agent
+        // acknowledges the adopted file, the same fence as an external edit.
+        let saved = if !disabled_keys_changed {
+            self.persist_and_reload("merge device copies")
+        } else if self.persist_config("merge device copies") {
+            events = events.and(self.reconcile_saved_config());
+            true
+        } else {
+            false
+        };
+        if !saved {
+            return events;
+        }
+        self.drop_merged_copy_cards(&removed);
+        self.refresh_display_names(|record_key| record_key == canonical.as_str());
+        self.restore_config_projections();
+        if let Some(fn_lock) = merged_fn_lock
+            && fn_lock_capable
+            && let Some(route) = writable_route
+        {
+            self.show_and_write_fn_lock(key, route, fn_lock);
+            events = events.and(StateEvent::FnLockChanged(key.clone()));
+        }
+        events.and(StateEvent::InventoryChanged)
+    }
+
+    /// Remove the cards of the copies `removed` names: their config entries
+    /// are gone, so the cards must not stay as offline devices that could
+    /// write settings back under a removed key.
+    fn drop_merged_copy_cards(&mut self, removed: &[String]) {
+        let selected = self
+            .devices
+            .selected_index()
+            .and_then(|index| self.devices.records.get(index))
+            .map(DeviceRecord::device_key);
+        let mut records = self.devices.records.clone();
+        let mut gone = Vec::new();
+        records.retain(|record| {
+            let merged = record
+                .persistent_config_key()
+                .is_some_and(|key| removed.iter().any(|removed| removed == key));
+            if merged {
+                gone.push(record.device_key());
+            }
+            !merged
+        });
+        let selected = selected
+            .and_then(|key| records.iter().position(|record| record.device_key() == key))
+            .unwrap_or(0);
+        self.devices.replace(records, selected);
+        for device_key in &gone {
+            self.devices.sessions.remove(device_key);
+            self.pointer.reads.remove(device_key);
+            self.disable_keys_reads.forget(device_key);
+        }
+    }
 }
 
 /// The devices in `new` that changed a setting themselves since `old` — Fn

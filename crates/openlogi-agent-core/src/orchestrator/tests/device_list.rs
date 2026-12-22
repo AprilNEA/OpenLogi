@@ -1,6 +1,7 @@
 //! Building the device list and picking the capture target.
 
 use super::*;
+use openlogi_core::config::RouteSharing;
 
 fn raw_light_dev(key: &str) -> AgentDevice {
     AgentDevice {
@@ -26,6 +27,7 @@ fn raw_light_dev(key: &str) -> AgentDevice {
         settings_revision: 0,
         codename: None,
         battery: None,
+        sharing: RouteSharing::Shared,
     }
 }
 
@@ -339,4 +341,98 @@ fn a_link_removed_after_the_keyboard_left_is_still_cleared() {
     orchestrator.refresh_inventory(std::slice::from_ref(&mouse_inventory), &[], false);
     orchestrator.reload_config(Config::default());
     assert_eq!(orchestrator.follower_cookies().held_for(mouse), [byte]);
+}
+
+const K380_PID: u16 = 0xb342;
+const K380_ROUTE: &str = "direct:046d:b342";
+const K380_LEFTOVER: &str = "unit:6b000000";
+
+fn bluetooth_keyboard(serial: &str, unit_id: [u8; 4]) -> DeviceInventory {
+    let mut inventory = direct_inventory_state(K380_PID, Some(serial), unit_id, true);
+    inventory.paired[0].kind = DeviceKind::Keyboard;
+    inventory.paired[0]
+        .model_info
+        .as_mut()
+        .expect("the keyboard carries model info")
+        .transports = DeviceTransports {
+        bluetooth: true,
+        ..DeviceTransports::default()
+    };
+    inventory
+}
+
+/// A pre-serial K380 entry: classic-Bluetooth identity, one setting, and the
+/// direct route linked.
+fn config_with_k380_leftover() -> Config {
+    let mut config = Config::default();
+    let entry = config.devices.entry(K380_LEFTOVER.to_string()).or_default();
+    entry.identity = Some(openlogi_core::config::DeviceIdentity {
+        display_name: "K380".to_string(),
+        model_info: Some(DeviceModelInfo {
+            entity_count: 2,
+            serial_number: None,
+            unit_id: [0x6b, 0, 0, 0],
+            transports: DeviceTransports {
+                bluetooth: true,
+                ..DeviceTransports::default()
+            },
+            model_ids: [K380_PID, 0, 0],
+            extended_model_id: 0,
+        }),
+        codename: None,
+        kind: DeviceKind::Keyboard,
+        capabilities: Capabilities::presumed_from_kind(DeviceKind::Keyboard),
+        light_capabilities: None,
+        driver_id: None,
+        registry_model_id: None,
+    });
+    entry.dpi = Some(Dpi::new(3200));
+    entry
+        .links
+        .insert(K380_ROUTE.to_string(), LinkConfig::default());
+    config
+}
+
+#[test]
+fn two_online_k380_twins_get_distinct_agent_keys() {
+    let config = config_with_k380_leftover();
+    let devices = build_devices(
+        &config,
+        &[
+            bluetooth_keyboard("00:00:5e:00:53:01", [0x6b, 0, 0, 0]),
+            bluetooth_keyboard("00:00:5e:00:53:02", [0x7b, 0, 0, 0]),
+        ],
+        &[],
+    );
+    let keys: BTreeSet<&str> = devices.iter().map(|d| d.config_key.as_str()).collect();
+    assert_eq!(keys.len(), 2, "got {keys:?}");
+    assert!(
+        keys.iter().all(|key| key.starts_with("serial:")),
+        "{keys:?}"
+    );
+}
+
+#[test]
+fn a_lone_k380_resolves_to_its_leftover_until_the_fold() {
+    let mut config = config_with_k380_leftover();
+    let inventories = [bluetooth_keyboard("00:00:5e:00:53:01", [0x6b, 0, 0, 0])];
+
+    let devices = build_devices(&config, &inventories, &[]);
+    assert_eq!(devices[0].config_key, K380_LEFTOVER);
+
+    let stable = stable_id(&devices[0]);
+    let canonical =
+        openlogi_core::device_order::PhysicalDeviceKey::parse("serial:00:00:5e:00:53:01")
+            .expect("a serial key");
+    let _ = config.fold_leftovers(&stable, &canonical);
+    let devices = build_devices(&config, &inventories, &[]);
+    assert_eq!(devices[0].config_key, "serial:00:00:5e:00:53:01");
+    assert_eq!(
+        config
+            .devices
+            .get(devices[0].config_key.as_str())
+            .and_then(|entry| entry.dpi),
+        Some(Dpi::new(3200)),
+        "the setting moved with the fold"
+    );
 }

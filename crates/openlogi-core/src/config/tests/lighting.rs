@@ -138,6 +138,7 @@ fn hash_prefixed_lighting_color_migrates_to_canonical_hex() {
 /// command would change the controls the user left alone.
 #[test]
 fn a_light_command_is_saved_only_in_settings_the_light_already_has() {
+    use crate::config::RouteSharing;
     use crate::device_order::{DeviceIdentity as Identity, DeviceStableId};
     use crate::hid::{DIRECT_DEVICE_INDEX, DeviceRoute, LightCommand};
 
@@ -157,7 +158,8 @@ fn a_light_command_is_saved_only_in_settings_the_light_already_has() {
         .resolve_device_key(&stable, Some(&identity))
         .expect("a serial names the light");
     let dim = |path: &std::path::Path| {
-        let mut edit = DeviceEdit::load(path, &stable, Some(&identity)).expect("load");
+        let mut edit =
+            DeviceEdit::load(path, &stable, Some(&identity), RouteSharing::Shared).expect("load");
         edit.set(DeviceSetting::Light(LightCommand::BrightnessPercent(40)))
             .expect("a light command is never refused");
         edit.commit().expect("save");

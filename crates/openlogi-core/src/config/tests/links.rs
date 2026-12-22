@@ -87,6 +87,7 @@ fn an_empty_link_table_survives_a_save_and_reload() {
 /// that went to the route's own key would be ignored.
 #[test]
 fn a_save_while_the_device_sleeps_reaches_its_online_settings() {
+    use crate::config::RouteSharing;
     use crate::device_order::{DeviceIdentity, DeviceStableId};
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -98,7 +99,8 @@ fn a_save_while_the_device_sleeps_reaches_its_online_settings() {
     };
     let identity = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00]);
     let save = |identity: Option<&DeviceIdentity>, setting| {
-        let mut edit = DeviceEdit::load(&path, &stable, identity).expect("load");
+        let mut edit =
+            DeviceEdit::load(&path, &stable, identity, RouteSharing::Shared).expect("load");
         edit.set(setting).expect("set");
         edit.commit().expect("save");
     };
