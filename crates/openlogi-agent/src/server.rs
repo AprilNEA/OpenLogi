@@ -1289,9 +1289,10 @@ async fn reload_after_flow_pairing(server: AgentServer) {
 mod tests {
     use super::{
         ARM_BUDGET, Budget, HapticBreaker, PLAY_BUDGET, PlayOutcome, RESTORE_BUDGET, WriteError,
-        haptic_restore, is_worth_retrying,
+        execute_requests, haptic_restore, is_worth_retrying,
     };
     use super::{DeviceRoute, ObservableState, Orchestrator, saved_config_verdict};
+    use futures::StreamExt as _;
     use openlogi_core::config::{Config, ConfigFile};
     use openlogi_device::test_support::publish_scripted_channel;
     use openlogi_ipc::{SavedConfig, SavedConfigVerdict};
@@ -1383,6 +1384,29 @@ mod tests {
         response[1..4].copy_from_slice(&request[1..4]);
         response[4..].copy_from_slice(&payload[..3]);
         Some(response)
+    }
+
+    /// A write takes its place among the others when its handler starts, so a
+    /// handler left for later can be overtaken. A long batch does more work
+    /// than Tokio lets a task do in one go, and still leaves none for later.
+    /// None of these ever finishes: one that takes long must not hold up the
+    /// next.
+    #[tokio::test]
+    async fn every_request_of_a_long_batch_starts_as_it_arrives() {
+        let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
+        let requests = futures::stream::iter(0..200).map(move |request| {
+            let started = started.clone();
+            async move {
+                tokio::task::consume_budget().await;
+                started.send(request).expect("the test is listening");
+                std::future::pending::<()>().await;
+            }
+        });
+
+        execute_requests(requests).await;
+
+        let order = Vec::from_iter(std::iter::from_fn(|| starts.try_recv().ok()));
+        assert_eq!(order, Vec::from_iter(0..200));
     }
 
     #[test]
