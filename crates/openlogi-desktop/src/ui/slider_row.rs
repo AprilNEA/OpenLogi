@@ -39,6 +39,7 @@ pub(crate) struct SliderRow {
     hint: Option<AnyElement>,
     disabled: bool,
     compact: bool,
+    selector: Option<&'static str>,
 }
 
 impl SliderRow {
@@ -58,6 +59,7 @@ impl SliderRow {
             hint: None,
             disabled: false,
             compact: false,
+            selector: None,
         }
     }
 
@@ -126,6 +128,14 @@ impl SliderRow {
         self
     }
 
+    /// Name the row for layout tests, and `{selector}-control` the slot of
+    /// its slider, as [`toggle_row`](super::components::toggle_row) does.
+    #[must_use]
+    pub(crate) fn selector(mut self, selector: &'static str) -> Self {
+        self.selector = Some(selector);
+        self
+    }
+
     /// Set the label, value and description in the step gpui-component's
     /// `SettingItem` gives its title and description, so a row in a Settings
     /// `SettingGroup` matches the kit items beside it. The kit does not let
@@ -182,6 +192,9 @@ impl RenderOnce for SliderRow {
                 .child(number)
         });
         v_flex()
+            .when_some(self.selector, |row, selector| {
+                row.debug_selector(move || selector.into())
+            })
             .w_full()
             .gap_2()
             .child(
@@ -206,7 +219,14 @@ impl RenderOnce for SliderRow {
                     )
                     .children(description),
             )
-            .child(self.control)
+            .child(
+                div()
+                    .w_full()
+                    .when_some(self.selector, |slot, selector| {
+                        slot.debug_selector(move || format!("{selector}-control"))
+                    })
+                    .child(self.control),
+            )
             .children(self.hint.map(caption))
     }
 }
