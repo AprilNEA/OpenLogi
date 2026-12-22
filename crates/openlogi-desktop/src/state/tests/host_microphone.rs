@@ -216,6 +216,32 @@ fn a_microphone_listed_without_an_inventory_keeps_the_other_devices() {
     );
 }
 
+/// A Yeti X is a microphone too, but HID finds it and the audio stack does
+/// not, so a microphone list without it says nothing about it.
+#[test]
+fn a_hidpp_microphone_outlives_a_microphone_list_without_it() {
+    let (mut state, _rx) = microphone_state();
+    let mut ready = snapshot(vec![yeti(false)]);
+    let mut yeti_x = direct_inventory([0x0a, 0xaf, 0x00, 0x01]);
+    yeti_x.paired[0].kind = DeviceKind::Microphone;
+    ready.inventory = vec![yeti_x];
+    let _ = state.apply_agent_snapshot(&ready, &AssetResolver::new(), &[]);
+
+    let _ = state.apply_agent_snapshot(
+        &with_inventory(InventoryHealth::Unavailable, Vec::new()),
+        &AssetResolver::new(),
+        &[],
+    );
+
+    let left: Vec<_> = state
+        .devices
+        .records
+        .iter()
+        .map(|record| (record.kind, record.route.is_some()))
+        .collect();
+    assert_eq!(left, [(DeviceKind::Microphone, true)]);
+}
+
 /// Ask for `change` and return the number of the write it sent.
 fn change(
     state: &mut AppState,
