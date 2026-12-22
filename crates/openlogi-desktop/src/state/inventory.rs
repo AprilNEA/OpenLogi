@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use openlogi_core::config::{Config, ConfigKey, DeviceIdentity};
-use openlogi_core::device::{DeviceInventory, DeviceKind, StandaloneDevice};
+use openlogi_core::device::{DeviceInventory, StandaloneDevice};
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_core::hid::{DeviceRoute, SmartShiftStatus};
 use tracing::debug;
@@ -131,7 +131,7 @@ impl AppState {
         records.extend(
             others
                 .iter()
-                .filter(|record| record.kind != DeviceKind::Microphone)
+                .filter(|record| !record.is_host_microphone())
                 .cloned(),
         );
         sort_device_list(&mut records);
