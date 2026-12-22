@@ -171,6 +171,7 @@ Feature coverage depends on what each device reports; the app shows only the con
 | Window-manager actions (desktops, Mission Control, …) | Native | Native equivalents | GNOME, KDE (KWin), Hyprland; some macOS-only actions do nothing |
 | Menu-bar / tray icon | ✓ | ✓ | — |
 | Device controls in the menu-bar / tray menu | ✓ | — | — |
+| Headset Audio (`0x8300` sidetone, `0x8310` DAC EQ & mic NR) | HID++ | HID++ + host OS volume/meter/mic test | HID++ |
 | In-app updates | Sparkle | Built-in | Built-in |
 
 ## Install

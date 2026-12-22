@@ -260,12 +260,32 @@ Common device fields are:
 - `action_ring`: default and complete per-application eight-slot layouts;
   `action_ring.per_app` takes the same selectors as `per_app_bindings`,
   including the Windows `exe:<filename>` fallback and `app:<alias>` keys
-- `lighting`: `enabled`, `color` as `"RRGGBB"`, and `brightness` from 0 to 100.
-  The Lighting tab sets `color` from its nine presets or from the custom-color
-  control after them, which opens a color picker with a palette, sliders and a
-  hex field. A palette pick applies at once, a slider drag when you let go of
-  the slider, and a typed hex value on Enter, when the picker closes, or when
-  you leave the hex field
+- `lighting`: `enabled`, `color` as `"RRGGBB"`, `brightness` from 0 to 100, and
+  optional `effect` (`solid`, `breathing`, `color_cycle`, `color_wave`, or
+  `ripple`), `secondary_color` (`"RRGGBB"` for devices with a separate logo /
+  secondary zone), and `period_ms` (animation cycle length in milliseconds).
+  The Lighting tab sets `color` from its presets, hex field, or color picker;
+  available effects and power/startup controls follow the device's measured
+  HID++ `0x8070`/`0x8071` capabilities (falling back to `solid` only when the
+  device read is unknown or failed).
+  - A typed hex draft is committed on Enter or when leaving the field only if
+    you actually edited it while that same device and zone stayed selected.
+- `dpi_led_always_on` (optional bool): keeps the `0x1300` DPI LED continuously
+  lit on devices that advertise `led_control`. Saved before sending the command
+  to hardware; if saving fails, nothing is sent.
+- `game_mode_disabled_usages` (optional array of HID usage bytes, e.g.
+  `[0xe3, 0xe7]` for Left/Right Win): replaces the `0x4522 DisableKeysByUsage`
+  disabled-key list for Game Mode. An empty array `[]` explicitly re-enables all
+  keys, including on reconnect replay.
+- `low_battery_pulse` (optional bool): accepted for config compatibility;
+  no UI control is shown until battery-driven lighting runtime support lands.
+- Headset equalizer & mic noise reduction (`0x8310`, e.g. wired PRO X):
+  saved directly in the headset DAC's onboard EEPROM rather than `config.toml`,
+  so settings persist across restarts and other hosts. Host OS playback/mic
+  volume, mute, live peak meter, and the in-memory record-and-playback mic test
+  are **Windows-only** (Core Audio / WASAPI); proprietary APO suites such as
+  DTS Headphone:X and Blue VO!CE are displayed read-only with a shortcut to
+  Windows Sound Settings.
 - `smartshift` and camera controls / profiles
 - `camera_stream_mode`: the live preview's mode, a table of `width`, `height`
   (pixels) and `fps`. All three are required and must be positive, or the file
