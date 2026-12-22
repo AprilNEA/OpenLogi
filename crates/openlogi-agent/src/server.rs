@@ -1230,14 +1230,25 @@ pub async fn run(server: AgentServer) {
     }
 }
 
-/// Answer one client's requests side by side.
+/// Answer one client's requests side by side, each started in the order it
+/// arrived.
+///
+/// Writes to a device queue, or replace each other, in the order their
+/// handlers start. The runtime runs spawned tasks in any order, so spawning
+/// alone could apply the older of two quick choices last.
 async fn serve_requests<R>(responses: impl Stream<Item = R>)
 where
     R: Future<Output = ()> + Send + 'static,
 {
     responses
         .for_each(|response| async move {
-            tokio::spawn(response);
+            let mut response = Box::pin(response);
+            // Unconstrained: with its budget spent, a task would be told to
+            // wait before the handler got its place.
+            let started = tokio::task::unconstrained(response.as_mut());
+            if futures::poll!(started).is_pending() {
+                tokio::spawn(response);
+            }
         })
         .await;
 }
