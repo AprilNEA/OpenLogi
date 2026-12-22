@@ -1256,9 +1256,10 @@ async fn reload_after_flow_pairing(server: AgentServer) {
 mod tests {
     use super::{
         ARM_BUDGET, Budget, HapticBreaker, PLAY_BUDGET, PlayOutcome, RESTORE_BUDGET, WriteError,
-        haptic_restore, is_worth_retrying,
+        haptic_restore, is_worth_retrying, serve_requests,
     };
     use super::{DeviceRoute, ObservableState, Orchestrator, saved_config_verdict};
+    use futures::StreamExt as _;
     use openlogi_core::config::{Config, ConfigFile};
     use openlogi_device::test_support::publish_scripted_channel;
     use openlogi_ipc::{SavedConfig, SavedConfigVerdict};
@@ -1287,6 +1288,31 @@ mod tests {
         response[1..4].copy_from_slice(&request[1..4]);
         response[4..].copy_from_slice(&payload[..3]);
         Some(response)
+    }
+
+    /// A write takes its place among the others when its handler starts, so
+    /// handlers start as the client sent them. None of these ever finishes:
+    /// one that takes long must not hold up the next.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn requests_start_in_the_order_they_arrive() {
+        let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
+        let requests = futures::stream::iter(0..4).map(move |request| {
+            let started = started.clone();
+            async move {
+                started.send(request).expect("the test is listening");
+                std::future::pending::<()>().await;
+            }
+        });
+
+        tokio::spawn(serve_requests(requests))
+            .await
+            .expect("the client's requests are served");
+
+        let mut order = Vec::new();
+        for _ in 0..4 {
+            order.push(starts.recv().await.expect("every request starts"));
+        }
+        assert_eq!(order, [0, 1, 2, 3]);
     }
 
     #[test]
