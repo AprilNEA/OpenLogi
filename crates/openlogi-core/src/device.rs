@@ -1187,14 +1187,17 @@ mod tests {
         assert!(headset.sidetone && !headset.buttons && !headset.pointer);
         assert!(!headset.mic_gain && !headset.mic_mute && !headset.headphone_volume);
         // The Yeti X: mute and gain through 0x8370, its headphone level
-        // through 0x8360, its pattern through 0x8330, no sidetone.
+        // through 0x8360, its pattern through 0x8330, its blend through
+        // 0x8350, no sidetone.
         let mic = Capabilities::from_feature_ids(&[
             0x0001, 0x0003, 0x0005, 0x8070, 0x8330, 0x8350, 0x8360, 0x8370,
         ]);
         assert!(mic.mic_gain && mic.mic_mute && mic.headphone_volume && mic.mic_pattern);
+        assert!(mic.mic_blend);
         assert!(!mic.sidetone);
         let volume_only = Capabilities::from_feature_ids(&[0x0001, 0x8360]);
         assert!(volume_only.headphone_volume && !volume_only.mic_gain);
+        assert!(!volume_only.mic_blend);
     }
 
     #[test]

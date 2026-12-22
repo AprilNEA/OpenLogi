@@ -1,7 +1,9 @@
 //! A microphone's writes when a newer one of the same setting is requested
 //! before the older one gets its turn.
 
-use openlogi_core::hid::{HeadphoneVolume, HidppOperation, MicGain, MicPattern, WriteError};
+use openlogi_core::hid::{
+    HeadphoneVolume, HidppOperation, MicBlend, MicGain, MicPattern, WriteError,
+};
 
 use super::super::SharedHandles;
 use super::*;
@@ -40,6 +42,12 @@ async fn a_superseded_microphone_write_answers_superseded_without_writing() {
         shared.set_mic_pattern(&route, MicPattern::Omnidirectional),
     )
     .await;
+    let blend = race(
+        shared,
+        shared.set_mic_blend(&route, MicBlend::try_new(10).unwrap()),
+        shared.set_mic_blend(&route, MicBlend::try_new(90).unwrap()),
+    )
+    .await;
 
     assert_eq!(
         gain,
@@ -64,15 +72,40 @@ async fn a_superseded_microphone_write_answers_superseded_without_writing() {
         )
     );
     assert_eq!(
+        blend,
+        (
+            superseded(HidppOperation::WriteMicBlend),
+            Ok(MicBlend::try_new(90).unwrap())
+        )
+    );
+    assert_eq!(
         *writes.lock().unwrap(),
         [
             (0x8370, [0, 2, 70]),
             (0x8370, [0, 0, 1]),
             (0x8360, [0, 2, 30]),
             (0x8330, [4, 0, 0]),
+            (0x8350, [1, 0, 90]),
         ],
         "only the newer write of each setting reaches the microphone"
     );
+}
+
+/// `0x8350` reads and writes with one function, so a read must not leave the
+/// blend changed.
+#[tokio::test]
+async fn reading_the_blend_writes_nothing() {
+    let (orch, route) = yeti_x();
+    let writes = publish_yeti_x(&orch.shared.channel_registry, route.clone()).await;
+
+    for _ in 0..2 {
+        assert_eq!(
+            orch.shared.read_mic_blend(&route).await,
+            Ok(MicBlend::try_new(51).unwrap())
+        );
+    }
+
+    assert!(writes.lock().unwrap().is_empty());
 }
 
 fn superseded<T>(operation: HidppOperation) -> Result<T, WriteError> {

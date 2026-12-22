@@ -148,7 +148,7 @@ impl MicPattern {
 
 #[cfg(test)]
 mod tests {
-    use super::{HeadphoneVolume, MicGain};
+    use super::{HeadphoneVolume, MicBlend, MicGain};
 
     #[test]
     fn only_zero_to_one_hundred_parse() {
@@ -161,6 +161,9 @@ mod tests {
             "the mic refuses 101"
         );
         assert_eq!(HeadphoneVolume::clamped(250), HeadphoneVolume::MAX);
+        assert_eq!(MicBlend::try_new(0), Ok(MicBlend::MICROPHONE_ONLY));
+        assert_eq!(MicBlend::try_new(100), Ok(MicBlend::COMPUTER_ONLY));
+        assert!(MicBlend::try_new(101).is_err(), "101 is above the range");
     }
 
     #[derive(Debug, serde::Deserialize)]

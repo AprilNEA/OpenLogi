@@ -89,18 +89,19 @@ pub(crate) async fn publish_dpi_mouse(
 }
 
 /// A Yeti X at `route` in `registry` that keeps the gain, mute, headphone
-/// volume and polar pattern last written. Returns the setter requests it
+/// volume, polar pattern and blend last written. Returns the setter requests it
 /// received, each as its feature ID and payload.
 pub(crate) async fn publish_yeti_x(
     registry: &ChannelRegistry,
     route: DeviceRoute,
 ) -> Arc<Mutex<Vec<(u16, [u8; 3])>>> {
     const PATTERN: u8 = 5;
+    const BLEND: u8 = 6;
     const HEADPHONES: u8 = 7;
     const SETTINGS: u8 = 8;
     let writes = Arc::new(Mutex::new(Vec::new()));
     let received = Arc::clone(&writes);
-    let current = Mutex::new((3u8, 94u8, [0u8, 62u8]));
+    let current = Mutex::new((3u8, 51u8, 94u8, [0u8, 62u8]));
     openlogi_device::test_support::publish_scripted_channel(
         registry,
         "yeti-x",
@@ -112,12 +113,13 @@ pub(crate) async fn publish_yeti_x(
             let payload = [request[4], request[5], request[6]];
             let record = |feature| received.lock().unwrap().push((feature, payload));
             let mut current = current.lock().unwrap();
-            let (pattern, volume, settings) = &mut *current;
+            let (pattern, blend, volume, settings) = &mut *current;
             match (request[2], request[3] >> 4) {
                 (0, 1) => response[4] = 4,
                 (0, 0) => {
                     response[4] = match [request[4], request[5]] {
                         [0x83, 0x30] => PATTERN,
+                        [0x83, 0x50] => BLEND,
                         [0x83, 0x60] => HEADPHONES,
                         [0x83, 0x70] => SETTINGS,
                         _ => 0,
@@ -128,6 +130,12 @@ pub(crate) async fn publish_yeti_x(
                     record(0x8330);
                     *pattern = payload[0];
                     response[4] = *pattern;
+                }
+                (BLEND, 2) if payload[0] == 0 => response[6] = *blend,
+                (BLEND, 2) => {
+                    record(0x8350);
+                    *blend = payload[2];
+                    response[4..8].copy_from_slice(&[1, 0, *blend, 1]);
                 }
                 (HEADPHONES, 2) => response[4..8].copy_from_slice(&[0, 0, 2, *volume]),
                 (HEADPHONES, 3) => {
