@@ -1700,6 +1700,17 @@ fn zone_effect_writes(handle: &crate::replay::ReplayChannelHandle) -> Vec<(u8, u
         .collect()
 }
 
+/// Every request about `zone`, reads and writes alike.
+fn zone_requests(handle: &crate::replay::ReplayChannelHandle, zone: u8) -> Vec<Vec<u8>> {
+    handle
+        .written_reports()
+        .into_iter()
+        .filter(|report| {
+            report[2] == COLOR_LED_EFFECTS_INDEX && report[3] >> 4 != 0x00 && report[4] == zone
+        })
+        .collect()
+}
+
 async fn color_led_effects_shared(
     zones: ScriptedZones,
 ) -> (SharedChannel, crate::replay::ReplayChannelHandle) {
@@ -1725,26 +1736,54 @@ async fn color_led_effects_shared_at(
 
 #[tokio::test]
 async fn a_fixed_colour_leaves_the_yeti_x_mute_colour_alone() -> Result<(), WriteError> {
-    // The Yeti X's first three zones as it reports them: zone 0 is the ring
-    // while live, zone 1 the colour it turns while muted, zone 2 the pattern
-    // icon. Painting zone 1 would hide the mute signal.
+    // The zone table a Yeti X reports under either product id. Zone 0 is the
+    // knob ring while live and zone 1 the colour it turns while muted, so
+    // painting zone 1 would hide the mute signal. Zone 11 has a location the
+    // parser rejects.
     const ZONES: ScriptedZones = &[
         (0x0001, &[0x0001, 0x000a]),
         (0x0002, &[0x0001, 0x000a]),
         (0x0003, &[0x0001]),
+        (0x0004, &[0x0001, 0x000a]),
+        (0x0005, &[0x0001, 0x000a]),
+        (0x0006, &[0x0001, 0x000a]),
+        (0x0007, &[0x0001, 0x000a]),
+        (0x0008, &[0x0001, 0x000a]),
+        (0x0009, &[0x0001, 0x000a]),
+        (0x000a, &[0x0001]),
+        (0x000b, &[0x0001]),
+        (0x000c, &[0x0001]),
     ];
-    let (shared, handle) = color_led_effects_shared_at(
-        ZONES,
-        DeviceRoute::Direct {
-            vendor_id: 0x046d,
-            product_id: 0x0aaf,
-        },
-    )
-    .await;
+    const MUTE_ZONE: u8 = 1;
+    for product_id in [0x0aaf, 0x0ad1] {
+        let (shared, handle) = color_led_effects_shared_at(
+            ZONES,
+            DeviceRoute::Direct {
+                vendor_id: 0x046d,
+                product_id,
+            },
+        )
+        .await;
 
-    set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await?;
+        set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await?;
 
-    assert_eq!(zone_effect_writes(&handle), [(0, 0), (2, 0)]);
+        let written: Vec<u8> = zone_effect_writes(&handle)
+            .into_iter()
+            .map(|(zone, _)| zone)
+            .collect();
+        assert_eq!(
+            written,
+            [0, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+            "zones written on 046d:{product_id:04x}"
+        );
+        // A failed read of the mute zone would fail the whole write, so it is
+        // not read either.
+        assert_eq!(
+            zone_requests(&handle, MUTE_ZONE),
+            Vec::<Vec<u8>>::new(),
+            "mute zone requests on 046d:{product_id:04x}"
+        );
+    }
     Ok(())
 }
 
