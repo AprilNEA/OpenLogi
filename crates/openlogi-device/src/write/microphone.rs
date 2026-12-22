@@ -6,7 +6,11 @@
 //! `hidpp::feature::microphone`. The mic keeps every one of these settings
 //! itself, so nothing here is saved or written again on reconnect.
 
+#[cfg(test)]
+mod tests;
+
 use std::sync::Arc;
+use std::time::Duration;
 
 use hidpp::{
     channel::HidppChannel,
@@ -24,6 +28,16 @@ use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with
 use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
+
+/// How long the microphone may take to answer the ping that opens an
+/// operation.
+const PING_BUDGET: Duration = Duration::from_secs(1);
+
+/// How long the lookup of the setting's feature may take.
+const LOOKUP_BUDGET: Duration = Duration::from_secs(1);
+
+/// How long the read or write itself may take.
+const REQUEST_BUDGET: Duration = Duration::from_secs(2);
 
 /// Generates the four entry points of one microphone setting: read and
 /// write through a route, and read and write on an already-open
