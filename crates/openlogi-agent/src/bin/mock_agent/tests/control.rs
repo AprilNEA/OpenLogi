@@ -61,8 +61,8 @@ async fn read_dpi(agent: &MockAgent) -> Result<DpiInfo, WriteError> {
         .await
 }
 
-fn turned(control: MicControl) -> Option<Command> {
-    Some(Command::Microphone { device: 0, control })
+fn turned(control: MicControl) -> Command {
+    Command::Microphone { device: 0, control }
 }
 
 #[test]
@@ -134,21 +134,21 @@ fn device_commands_parse() {
         ),
         (
             "mic 1 gain 40",
-            turned(MicControl::Gain(MicGain::clamped(40))),
+            Some(turned(MicControl::Gain(MicGain::clamped(40)))),
         ),
-        ("mic 1 mute on", turned(MicControl::Mute(true))),
-        ("mic 1 mute off", turned(MicControl::Mute(false))),
+        ("mic 1 mute on", Some(turned(MicControl::Mute(true)))),
+        ("mic 1 mute off", Some(turned(MicControl::Mute(false)))),
         (
             "mic 1 volume 0",
-            turned(MicControl::HeadphoneVolume(HeadphoneVolume::MIN)),
+            Some(turned(MicControl::HeadphoneVolume(HeadphoneVolume::MIN))),
         ),
         (
             "mic 1 blend 100",
-            turned(MicControl::Blend(MicBlend::COMPUTER_ONLY)),
+            Some(turned(MicControl::Blend(MicBlend::COMPUTER_ONLY))),
         ),
         (
             "mic 1 pattern stereo",
-            turned(MicControl::Pattern(MicPattern::Stereo)),
+            Some(turned(MicControl::Pattern(MicPattern::Stereo))),
         ),
     ];
     for (line, expected) in cases {
