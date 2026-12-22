@@ -4,7 +4,7 @@
 //! level can change without OpenLogi — the mute button on a Yeti, the system's
 //! sound settings, another app — and the audio stack offers no notification
 //! this agent could rely on for all of them, so the poll is the authority.
-//! [`Microphones`] publishes each read.
+//! [`Microphones`] publishes each read, in its order with the writes.
 
 use std::sync::mpsc;
 use std::thread;

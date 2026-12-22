@@ -518,10 +518,11 @@ mod tests {
             .collect()
     }
 
-    /// A write's read-back that lands after a newer poll is stale. The
-    /// watcher's next poll, unchanged as it is, puts the reading back.
+    /// A control put back by hand after a write reads as it did in the poll
+    /// before the write. That poll is not news, but it still replaces the
+    /// read-back.
     #[test]
-    fn the_next_poll_replaces_a_stale_microphone_read_back() {
+    fn a_poll_equal_to_the_last_one_replaces_the_read_back_between_them() {
         use openlogi_core::microphone::{Microphone, MicrophoneControls};
 
         let yeti = |muted| Microphone {
