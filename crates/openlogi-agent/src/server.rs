@@ -12,7 +12,7 @@ mod settings;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
-use futures::StreamExt as _;
+use futures::{Stream, StreamExt as _};
 use openlogi_agent_core::action_ring::{ActionRingActivation, ActionRingManager};
 use openlogi_agent_core::backlight_overlay::BacklightOverlayManager;
 use openlogi_agent_core::event_monitor::SharedEventMonitor;
@@ -1226,14 +1226,20 @@ pub async fn run(server: AgentServer) {
         };
         let server = server.clone();
         let channel = BaseChannel::with_defaults(transport::wrap(stream));
-        tokio::spawn(
-            channel
-                .execute(server.serve())
-                .for_each(|response| async move {
-                    tokio::spawn(response);
-                }),
-        );
+        tokio::spawn(serve_requests(channel.execute(server.serve())));
     }
+}
+
+/// Answer one client's requests side by side.
+async fn serve_requests<R>(responses: impl Stream<Item = R>)
+where
+    R: Future<Output = ()> + Send + 'static,
+{
+    responses
+        .for_each(|response| async move {
+            tokio::spawn(response);
+        })
+        .await;
 }
 
 /// Reload `config.toml` each time Flow pairing saved a peer in it, so the
