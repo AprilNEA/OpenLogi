@@ -21,7 +21,20 @@ use super::{AppState, DeviceRecord, StateEvent, StateEvents};
 /// The key a microphone's device record is filed under. Device records and
 /// the panel both derive it here, so they cannot disagree.
 pub(crate) fn microphone_record_key(id: &str) -> String {
-    format!("microphone:{id}")
+    format!("{RECORD_KEY_PREFIX}{id}")
+}
+
+const RECORD_KEY_PREFIX: &str = "microphone:";
+
+impl DeviceRecord {
+    /// Whether the host's audio stack lists and drives this microphone, as it
+    /// does a Blue Yeti.
+    ///
+    /// The device kind cannot tell: a Yeti X is a microphone as well, but the
+    /// HID inventory lists it and HID++ drives it.
+    pub(crate) fn is_host_microphone(&self) -> bool {
+        self.config_key.starts_with(RECORD_KEY_PREFIX)
+    }
 }
 
 /// The microphones from the latest snapshot, the writes still unanswered, and

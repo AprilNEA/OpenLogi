@@ -137,9 +137,9 @@ pub(super) fn detail_content(
     let online = AppState::try_read(cx)
         .and_then(AppState::current_record)
         .is_some_and(DeviceRecord::is_online);
-    let microphone = AppState::try_read(cx)
+    let host_microphone = AppState::try_read(cx)
         .and_then(AppState::current_record)
-        .is_some_and(|record| matches!(record.kind, DeviceKind::Microphone));
+        .is_some_and(DeviceRecord::is_host_microphone);
     let content = match active {
         DetailTab::Buttons => {
             buttons_tab(panels.mouse_model, profile_icons, app_catalog, cx).into_any_element()
@@ -167,7 +167,7 @@ pub(super) fn detail_content(
         )
         .into_any_element(),
         DetailTab::Light => light_tab(panels.light_panel, cx).into_any_element(),
-        DetailTab::Audio if microphone => {
+        DetailTab::Audio if host_microphone => {
             audio_tab(MICROPHONE_ICON, panels.microphone_panel.clone()).into_any_element()
         }
         DetailTab::Audio => audio_tab(AUDIO_ICON, panels.audio_panel.clone()).into_any_element(),

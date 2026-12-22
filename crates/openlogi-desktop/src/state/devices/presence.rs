@@ -134,11 +134,10 @@ impl DeviceRecord {
     /// serial/unit key, keeping this record through the miss grace would show
     /// both cards. And a camera reappears under a new capture id after a port
     /// change, so a stale `cam-live` record would sit beside the new one. A
-    /// microphone is listed by the agent's audio watcher, which keeps its last
-    /// list through a failed read, so one it leaves out is unplugged.
+    /// host microphone is listed by the agent's audio watcher, which keeps its
+    /// last list through a failed read, so one it leaves out is unplugged.
     pub(in crate::state) fn missed(&self) -> Option<Self> {
-        if !self.is_persistent() || matches!(self.kind, DeviceKind::Camera | DeviceKind::Microphone)
-        {
+        if !self.is_persistent() || self.kind == DeviceKind::Camera || self.is_host_microphone() {
             return None;
         }
         Some(Self {
