@@ -75,34 +75,52 @@ impl Microphones {
         id: String,
         change: MicrophoneChange,
     ) -> Result<Microphone, MicrophoneError> {
-        let turn = Arc::clone(&self.turn).lock_owned().await;
-        let microphones = self.clone();
-        // The write runs on when the caller stops waiting, so the blocking
-        // task owns the turn.
-        tokio::task::spawn_blocking(move || {
-            let _turn = turn;
-            let microphone = microphones.backend.apply(&id, change)?;
-            microphones.observable.set_microphone(microphone.clone());
-            Ok(microphone)
-        })
+        self.ask(
+            move |backend| backend.apply(&id, change),
+            |observable, microphone| observable.set_microphone(microphone.clone()),
+        )
         .await
-        .unwrap_or_else(|error| {
-            warn!(%error, "microphone write task failed");
-            Err(MicrophoneError::Rejected(-1))
-        })
     }
 
-    /// Read every microphone and publish the list. Blocks on the audio
-    /// server and on the calls before it, so it needs a thread of its own.
+    /// Read every microphone and publish the list. The first poll of the
+    /// future takes its place among the other calls.
     ///
     /// # Errors
     ///
     /// Why the audio stack could not list the microphones. The last list then
     /// stays published: one refused query is not a microphone unplugged.
-    pub(crate) fn refresh(&self) -> Result<(), MicrophoneError> {
-        let _turn = self.turn.blocking_lock();
-        self.observable.set_microphones(self.backend.microphones()?);
-        Ok(())
+    pub(crate) async fn refresh(&self) -> Result<(), MicrophoneError> {
+        self.ask(
+            |backend| backend.microphones(),
+            |observable, microphones| observable.set_microphones(microphones.clone()),
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Make one `call` on the audio stack when its turn comes, `publish` its
+    /// answer, and return it.
+    async fn ask<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(&dyn MicrophoneBackend) -> Result<T, MicrophoneError> + Send + 'static,
+        publish: impl FnOnce(&ObservableState, &T) + Send + 'static,
+    ) -> Result<T, MicrophoneError> {
+        let turn = Arc::clone(&self.turn).lock_owned().await;
+        let backend = Arc::clone(&self.backend);
+        let observable = Arc::clone(&self.observable);
+        // The call runs on when the caller stops waiting, so the blocking
+        // task owns the turn.
+        tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            let answer = call(&*backend)?;
+            publish(&observable, &answer);
+            Ok(answer)
+        })
+        .await
+        .unwrap_or_else(|error| {
+            warn!(%error, "microphone call failed");
+            Err(MicrophoneError::Rejected(-1))
+        })
     }
 }
 

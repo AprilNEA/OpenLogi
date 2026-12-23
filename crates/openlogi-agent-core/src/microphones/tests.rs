@@ -215,7 +215,7 @@ async fn a_poll_does_not_publish_a_reading_older_than_a_write() {
     let context = create_test_context();
     let (begun, release) = context.audio.slow_down_next_call();
     let microphones = context.microphones.clone();
-    let poll = tokio::task::spawn_blocking(move || microphones.refresh());
+    let poll = tokio::spawn(async move { microphones.refresh().await });
     has_begun(begun).await;
 
     let written = context.write(MicrophoneChange::Muted(true)).await;
@@ -226,12 +226,12 @@ async fn a_poll_does_not_publish_a_reading_older_than_a_write() {
     assert_eq!(context.observable.snapshot().microphones, [yeti(true)]);
 }
 
-#[test]
-fn a_failed_read_keeps_the_last_list() {
+#[tokio::test]
+async fn a_failed_read_keeps_the_last_list() {
     let context = create_test_context();
     *context.audio.microphone.lock().unwrap() = Err(MicrophoneError::Rejected(-1));
 
-    let failed = context.microphones.refresh();
+    let failed = in_time("the poll's end", context.microphones.refresh()).await;
 
     assert_eq!(failed, Err(MicrophoneError::Rejected(-1)));
     assert_eq!(context.observable.snapshot().microphones, [yeti(false)]);
