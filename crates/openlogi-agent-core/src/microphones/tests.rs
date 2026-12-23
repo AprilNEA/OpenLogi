@@ -4,7 +4,7 @@ use std::time::Duration;
 use openlogi_core::microphone::{
     GainStage, Microphone, MicrophoneChange, MicrophoneControls, MicrophoneError, MilliDecibels,
 };
-
+use openlogi_device::test_support::in_time;
 use tokio::sync::oneshot;
 
 use super::{MicrophoneBackend, Microphones};
@@ -90,6 +90,19 @@ struct TestContext {
     microphones: Microphones,
 }
 
+impl TestContext {
+    /// Write `change` and wait for the answer.
+    async fn write(&self, change: MicrophoneChange) -> Result<Microphone, MicrophoneError> {
+        let write = self.microphones.apply("yeti".into(), change);
+        in_time("the answer to a microphone write", write).await
+    }
+}
+
+/// Wait until the slow call that reports through `begun` has begun.
+async fn has_begun(begun: oneshot::Receiver<()>) {
+    in_time("the start of the slow call", begun).await.unwrap();
+}
+
 fn create_test_context() -> TestContext {
     let audio = Arc::new(FakeAudio {
         microphone: Mutex::new(Ok(yeti(false))),
@@ -110,10 +123,7 @@ fn create_test_context() -> TestContext {
 async fn a_write_publishes_what_the_microphone_read_back() {
     let context = create_test_context();
 
-    let written = context
-        .microphones
-        .apply("yeti".into(), MicrophoneChange::Muted(true))
-        .await;
+    let written = context.write(MicrophoneChange::Muted(true)).await;
 
     assert_eq!(written, Ok(yeti(true)));
     assert_eq!(context.observable.snapshot().microphones, [yeti(true)]);
@@ -131,14 +141,11 @@ async fn a_slow_write_does_not_replace_a_later_one() {
             .apply("yeti".into(), MicrophoneChange::Muted(true))
             .await
     });
-    begun.await.unwrap();
+    has_begun(begun).await;
 
-    let second = context
-        .microphones
-        .apply("yeti".into(), MicrophoneChange::Muted(false))
-        .await;
+    let second = context.write(MicrophoneChange::Muted(false)).await;
     let _ = release.send(());
-    let first = first.await.unwrap();
+    let first = in_time("the first write's answer", first).await.unwrap();
 
     assert_eq!(
         *context.audio.applied.lock().unwrap(),
@@ -166,7 +173,8 @@ async fn waiting_writes_land_in_the_order_they_started() {
     }
     release.send(()).unwrap();
 
-    let _ = tokio::join!(third, second, first);
+    let answers = async { tokio::join!(third, second, first) };
+    let _ = in_time("the answers to the waiting writes", answers).await;
 
     assert_eq!(*context.audio.applied.lock().unwrap(), gains);
 }
@@ -183,13 +191,10 @@ async fn an_abandoned_write_still_lands_before_a_later_one() {
             .apply("yeti".into(), MicrophoneChange::Muted(true))
             .await
     });
-    begun.await.unwrap();
+    has_begun(begun).await;
     abandoned.abort();
 
-    let later = context
-        .microphones
-        .apply("yeti".into(), MicrophoneChange::Muted(false))
-        .await;
+    let later = context.write(MicrophoneChange::Muted(false)).await;
     let _ = release.send(());
 
     assert_eq!(
@@ -211,14 +216,11 @@ async fn a_poll_does_not_publish_a_reading_older_than_a_write() {
     let (begun, release) = context.audio.slow_down_next_call();
     let microphones = context.microphones.clone();
     let poll = tokio::task::spawn_blocking(move || microphones.refresh());
-    begun.await.unwrap();
+    has_begun(begun).await;
 
-    let written = context
-        .microphones
-        .apply("yeti".into(), MicrophoneChange::Muted(true))
-        .await;
+    let written = context.write(MicrophoneChange::Muted(true)).await;
     let _ = release.send(());
-    poll.await.unwrap().unwrap();
+    in_time("the poll's end", poll).await.unwrap().unwrap();
 
     assert_eq!(written, Ok(yeti(true)));
     assert_eq!(context.observable.snapshot().microphones, [yeti(true)]);

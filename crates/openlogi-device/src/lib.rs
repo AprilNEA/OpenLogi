@@ -118,4 +118,19 @@ pub mod test_support {
         withdraw_scripted_channel,
     };
     pub use crate::replay::ReplayChannelHandle as ScriptedRawHidHandle;
+
+    /// More than any step of a passing test takes.
+    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// What `future` resolves to, for a wait that a bug could make endless.
+    ///
+    /// # Panics
+    ///
+    /// When `future` takes longer than any step of a passing test. The
+    /// message names `what` was awaited.
+    pub async fn in_time<F: Future>(what: &str, future: F) -> F::Output {
+        tokio::time::timeout(PATIENCE, future)
+            .await
+            .unwrap_or_else(|_| panic!("{what} did not happen within {PATIENCE:?}"))
+    }
 }

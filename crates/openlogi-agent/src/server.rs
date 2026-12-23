@@ -1272,7 +1272,7 @@ mod tests {
     use super::{DeviceRoute, ObservableState, Orchestrator, saved_config_verdict};
     use futures::StreamExt as _;
     use openlogi_core::config::{Config, ConfigFile};
-    use openlogi_device::test_support::publish_scripted_channel;
+    use openlogi_device::test_support::{in_time, publish_scripted_channel};
     use openlogi_ipc::{SavedConfig, SavedConfigVerdict};
     use std::sync::{Arc, PoisonError};
     use std::time::{Duration, Instant};
@@ -1315,13 +1315,15 @@ mod tests {
             }
         });
 
-        tokio::spawn(serve_requests(requests))
+        let served = tokio::spawn(serve_requests(requests));
+        in_time("the end of the client's requests", served)
             .await
             .expect("the client's requests are served");
 
         let mut order = Vec::new();
         for _ in 0..4 {
-            order.push(starts.recv().await.expect("every request starts"));
+            let start = in_time("the start of every request", starts.recv());
+            order.push(start.await.expect("every request starts"));
         }
         assert_eq!(order, [0, 1, 2, 3]);
     }

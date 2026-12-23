@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 
+use openlogi_device::test_support::in_time;
 use openlogi_fixture::fs::Fixture;
 
 use super::super::control::{Command, MicControl};
@@ -27,6 +28,10 @@ fn yeti_x_agent() -> MockAgent {
 type Settings = (MicGain, bool, HeadphoneVolume, MicPattern, MicBlend);
 
 async fn read(agent: &MockAgent) -> Settings {
+    in_time("the microphone's settings", settings(agent)).await
+}
+
+async fn settings(agent: &MockAgent) -> Settings {
     let context = tarpc::context::current;
     (
         agent
@@ -57,11 +62,18 @@ async fn read(agent: &MockAgent) -> Settings {
     )
 }
 
+/// Turn `control` of the first device from the console.
+async fn turn(agent: &MockAgent, control: MicControl) -> Result<String, String> {
+    let command = Command::Microphone { device: 0, control };
+    let settings = AppSettings::default();
+    in_time("the console's answer", agent.apply(command, &settings)).await
+}
+
 #[tokio::test]
 async fn the_yeti_x_profile_offers_only_the_two_microphones() {
     let agent = yeti_x_agent();
 
-    let snapshot = agent.current().await.snapshot;
+    let snapshot = in_time("the first state", agent.current()).await.snapshot;
 
     let devices: Vec<_> = snapshot
         .inventory
@@ -97,11 +109,7 @@ async fn the_console_turns_the_microphones_own_controls() {
         MicControl::Pattern(wanted.3),
         MicControl::Blend(wanted.4),
     ] {
-        agent
-            .apply(
-                Command::Microphone { device: 0, control },
-                &AppSettings::default(),
-            )
+        turn(&agent, control)
             .await
             .expect("the Yeti X has the control");
     }
@@ -113,15 +121,7 @@ async fn the_console_turns_the_microphones_own_controls() {
 async fn a_device_without_the_control_refuses_the_console() {
     let agent = MockAgent::new(super::test_state());
 
-    let refused = agent
-        .apply(
-            Command::Microphone {
-                device: 0,
-                control: MicControl::Mute(true),
-            },
-            &AppSettings::default(),
-        )
-        .await;
+    let refused = turn(&agent, MicControl::Mute(true)).await;
 
     refused.expect_err("a mouse has no microphone mute");
 }
