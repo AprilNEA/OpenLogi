@@ -830,7 +830,10 @@ impl UnreachableKeyboard {
             self.state.slots[&spec.route].session().is_some(),
             "a due attempt starts a session"
         );
-        let event = self.event_rx.recv().await.expect("the attempt reports");
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), self.event_rx.recv())
+            .await
+            .expect("the failed attempt reports its completion within 5 s")
+            .expect("the manager keeps its event channel");
         let (_spec_tx, specs) = watch::channel(Arc::new(vec![spec.clone()]));
         assert!(
             self.state
