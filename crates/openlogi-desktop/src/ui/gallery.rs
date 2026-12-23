@@ -340,6 +340,18 @@ impl ComponentGallery {
                             cx.notify();
                         })),
                 ))
+                .child(toggle_row(
+                    "gallery-toggle-row-captionless",
+                    pal,
+                    SharedString::from("Setting without a caption"),
+                    None,
+                    Toggle::new("gallery-toggle-row-captionless-control")
+                        .selected(self.toggle_selected)
+                        .on_change(cx.listener(|this, selected: &bool, _, cx| {
+                            this.toggle_selected = *selected;
+                            cx.notify();
+                        })),
+                ))
                 .child(stacked_row(
                     "gallery-stacked-row",
                     pal,
