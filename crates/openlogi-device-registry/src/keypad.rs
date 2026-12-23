@@ -22,16 +22,29 @@ pub struct KeypadDescriptor {
     pub product_id: u16,
     /// Marketed product name.
     pub name: &'static str,
+    /// Stable model identifier carried by portable keypad profiles.
+    pub model: &'static str,
+    /// LCD geometry revision. Bump this whenever tile sizes or origins change;
+    /// packages made for another revision must not be activated.
+    pub geometry_version: u32,
     /// The LCD panel behind the key grid.
     pub key_display: KeyDisplay,
 }
 
 impl KeypadDescriptor {
-    const fn logitech(product_id: u16, name: &'static str, key_display: KeyDisplay) -> Self {
+    const fn logitech(
+        product_id: u16,
+        name: &'static str,
+        model: &'static str,
+        geometry_version: u32,
+        key_display: KeyDisplay,
+    ) -> Self {
         Self {
             vendor_id: LOGITECH_VENDOR_ID,
             product_id,
             name,
+            model,
+            geometry_version,
             key_display,
         }
     }
@@ -90,7 +103,7 @@ pub const MX_CREATIVE_KEYPAD_GRID: KeyGrid = KeyGrid { rows: 3, cols: 3 };
 ///
 /// Keys are laid out on a regular grid: the key at `(row, col)` is the
 /// `key_size`-square tile whose top-left corner is
-/// `origin + (col, row) · pitch`.
+/// `origin + (col, row) · pitch`, except for device-specific origin overrides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyDisplay {
     /// Side length of one key's tile.
@@ -110,6 +123,16 @@ impl KeyDisplay {
         if !self.grid.contains(key) {
             return None;
         }
+        if matches!(*self, MX_CREATIVE_KEYPAD_DISPLAY) {
+            let mut index = 0;
+            while index < MX_CREATIVE_KEYPAD_ORIGIN_OVERRIDES.len() {
+                let (position, origin) = MX_CREATIVE_KEYPAD_ORIGIN_OVERRIDES[index];
+                if position.row == key.row && position.col == key.col {
+                    return Some(origin);
+                }
+                index += 1;
+            }
+        }
         Some(PanelPoint {
             x: self.origin.x + key.col * self.pitch,
             y: self.origin.y + key.row * self.pitch,
@@ -128,12 +151,28 @@ const MX_CREATIVE_KEYPAD_DISPLAY: KeyDisplay = KeyDisplay {
     grid: MX_CREATIVE_KEYPAD_GRID,
 };
 
+const MX_CREATIVE_KEYPAD_ORIGIN_OVERRIDES: &[(KeyPosition, PanelPoint)] = &[
+    (KeyPosition { row: 0, col: 0 }, PanelPoint { x: 25, y: 6 }),
+    (KeyPosition { row: 1, col: 0 }, PanelPoint { x: 25, y: 164 }),
+    (KeyPosition { row: 2, col: 0 }, PanelPoint { x: 25, y: 322 }),
+    (
+        KeyPosition { row: 1, col: 1 },
+        PanelPoint { x: 184, y: 164 },
+    ),
+];
+
 /// All standalone keypad identities OpenLogi recognizes.
 pub const KEYPADS: &[KeypadDescriptor] = &[
     // MX Creative Keypad — wired USB-C only, HID++ 4.5. Its `0x0005` marketing
     // name reads correctly, but its DeviceType is `None`, so this entry is the
     // only kind source for it (see `openlogi-device`'s direct-path resolve).
-    KeypadDescriptor::logitech(0xc354, "MX Creative Keypad", MX_CREATIVE_KEYPAD_DISPLAY),
+    KeypadDescriptor::logitech(
+        0xc354,
+        "MX Creative Keypad",
+        "mx-creative-keypad",
+        2,
+        MX_CREATIVE_KEYPAD_DISPLAY,
+    ),
 ];
 
 /// Finds a keypad descriptor by its USB identity.
@@ -156,6 +195,13 @@ mod tests {
         PanelPoint { x, y }
     }
     use crate::LOGITECH_VENDOR_ID;
+
+    #[test]
+    fn mx_creative_package_identity_is_stable() {
+        let keypad = find_keypad(LOGITECH_VENDOR_ID, 0xc354).expect("MX Creative Keypad");
+        assert_eq!(keypad.model, "mx-creative-keypad");
+        assert_eq!(keypad.geometry_version, 2);
+    }
 
     #[test]
     fn keypad_identities_are_unique() {
@@ -185,9 +231,26 @@ mod tests {
             .map(|keypad| keypad.key_display)
             .expect("the MX Creative Keypad's keys are displays");
 
-        assert_eq!(display.key_origin(at(0, 0)), Some(point(23, 6)));
-        assert_eq!(display.key_origin(at(0, 2)), Some(point(339, 6)));
-        assert_eq!(display.key_origin(at(2, 1)), Some(point(181, 322)));
+        let expected = [
+            (at(0, 0), point(25, 6)),
+            (at(0, 1), point(181, 6)),
+            (at(0, 2), point(339, 6)),
+            (at(1, 0), point(25, 164)),
+            (at(1, 1), point(184, 164)),
+            (at(1, 2), point(339, 164)),
+            (at(2, 0), point(25, 322)),
+            (at(2, 1), point(181, 322)),
+            (at(2, 2), point(339, 322)),
+        ];
+        for (key, origin) in expected {
+            assert_eq!(
+                display.key_origin(key),
+                Some(origin),
+                "unexpected origin for row {}, column {}",
+                key.row,
+                key.col
+            );
+        }
         // The last key still fits the 480-pixel panel.
         let PanelPoint { x, y } = display.key_origin(at(2, 2)).expect("bottom-right key");
         assert!(x + display.key_size <= 480 && y + display.key_size <= 480);

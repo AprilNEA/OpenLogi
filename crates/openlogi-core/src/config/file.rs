@@ -102,6 +102,18 @@ pub enum ConfigError {
         /// The `app:<alias>` profile key.
         key: String,
     },
+    /// A custom keypad image path is absolute or contains a parent component.
+    #[error("config at {path}: device {device} button {button} has unsafe image path {image:?}")]
+    InvalidKeyImage {
+        /// The config file containing the image reference.
+        path: PathBuf,
+        /// The device whose image reference it is.
+        device: String,
+        /// The button whose image reference it is.
+        button: String,
+        /// The rejected path.
+        image: PathBuf,
+    },
 }
 
 /// A loaded config file plus the exact source revision it came from.
@@ -347,6 +359,14 @@ fn parse_config(path: &Path, source: &str) -> Result<(Config, u32), ConfigError>
             key: key.to_string(),
         });
     }
+    if let Some((device, button, image)) = config.invalid_key_image() {
+        return Err(ConfigError::InvalidKeyImage {
+            path: path.to_path_buf(),
+            device: device.to_string(),
+            button: button.config_name().into_owned(),
+            image: image.to_path_buf(),
+        });
+    }
     config.schema_version = SCHEMA_VERSION;
     Ok((config, header.schema_version))
 }
@@ -498,7 +518,7 @@ pub(super) fn config_backup_path(path: &Path, generation: usize) -> io::Result<P
 /// Follow `path` through every symlink to the file it finally names, which
 /// need not exist yet (a dangling link is written through, not replaced).
 /// Relative link targets resolve against the link's own directory.
-pub(super) fn resolve_symlinks(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn resolve_symlinks(path: &Path) -> io::Result<PathBuf> {
     // Linux's loop limit (`MAXSYMLINKS`); macOS stops at 32. Inclusive, so
     // the file reached by the last permitted hop is still examined.
     const MAX_LINKS: usize = 40;

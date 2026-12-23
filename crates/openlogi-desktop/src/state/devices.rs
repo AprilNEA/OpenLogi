@@ -196,13 +196,15 @@ impl super::AppState {
     /// The known keypad the selected device is ([`DeviceRoute::keypad`]), or
     /// `None` for any other device — a number pad among them: the keypad's
     /// grid and paging keys are its identity fact, not every number pad's.
-    ///
-    /// Online, the live route answers. Offline there is none, so the routes
-    /// the saved entry's `links` record answer instead, and an unplugged
-    /// keypad keeps its keys and app profiles.
     #[must_use]
     pub fn current_keypad(&self) -> Option<&'static KeypadDescriptor> {
-        let record = self.current_record()?;
+        self.keypad_for(self.current_record()?)
+    }
+
+    /// The known keypad for `record`, online through its live route or offline
+    /// through the saved entry's links. An unplugged keypad keeps its panels.
+    #[must_use]
+    pub fn keypad_for(&self, record: &DeviceRecord) -> Option<&'static KeypadDescriptor> {
         if let Some(route) = &record.route {
             return route.keypad();
         }

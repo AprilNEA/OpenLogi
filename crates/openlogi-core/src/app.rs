@@ -80,7 +80,13 @@ pub fn overlay_for<'a, T>(
     aliases: &AppAliases,
     app: &str,
 ) -> Option<&'a T> {
-    entry_for(|key| overlays.get(key), aliases, AppPlatform::CURRENT, app)
+    entry_for(
+        overlays.keys().map(String::as_str),
+        |key| overlays.get(key),
+        aliases,
+        AppPlatform::CURRENT,
+        app,
+    )
 }
 
 /// The key of the entry [`overlay_for`] resolves `app` to, for an editor that
@@ -92,11 +98,28 @@ pub fn profile_key_for<'a, T>(
     app: &str,
 ) -> Option<&'a str> {
     entry_for(
-        |key| overlays.get_key_value(key).map(|(key, _)| key.as_str()),
+        overlays.keys().map(String::as_str),
+        |key| {
+            overlays
+                .get_key_value(key)
+                .map(|(candidate, _)| candidate.as_str())
+        },
         aliases,
         AppPlatform::CURRENT,
         app,
     )
+}
+
+/// Resolve a profile key from any iterator of candidate keys, using the same
+/// specificity order as [`profile_key_for`]. This lets binding and image maps
+/// share one profile identity without a second matching implementation.
+#[must_use]
+pub fn profile_key_for_keys<'a>(
+    keys: impl IntoIterator<Item = &'a str>,
+    aliases: &AppAliases,
+    app: &str,
+) -> Option<&'a str> {
+    best_profile_key(keys, aliases, AppPlatform::CURRENT, app)
 }
 
 /// Whether a profile keyed `key` applies to the foreground application `app`
@@ -105,37 +128,56 @@ pub fn profile_key_for<'a, T>(
 /// [`overlay_for`] matches, for a caller that holds one key rather than a map.
 #[must_use]
 pub fn profile_applies_to(key: &str, aliases: &AppAliases, app: &str) -> bool {
-    entry_for(
-        |selector| (selector == key).then_some(()),
-        aliases,
-        AppPlatform::CURRENT,
-        app,
-    )
-    .is_some()
+    selector_rank(key, aliases, AppPlatform::CURRENT, app).is_some()
 }
 
-/// The first entry `lookup` finds, trying the selectors for `app` from the
-/// most specific: `app`, its `exe:<filename>`, then the `app:<alias>` of the
-/// alias that lists `app`, then of the alias that lists its `exe:<filename>`.
-fn entry_for<V>(
+/// Look up the value belonging to the most specific candidate key.
+fn entry_for<'a, V>(
+    keys: impl IntoIterator<Item = &'a str>,
     lookup: impl Fn(&str) -> Option<V>,
     aliases: &AppAliases,
     platform: AppPlatform,
     app: &str,
 ) -> Option<V> {
+    let key = best_profile_key(keys, aliases, platform, app)?;
+    lookup(key)
+}
+
+/// The most specific candidate: exact identifier, executable fallback, alias
+/// for that identifier, then alias for the executable fallback.
+fn best_profile_key<'a>(
+    keys: impl IntoIterator<Item = &'a str>,
+    aliases: &AppAliases,
+    platform: AppPlatform,
+    app: &str,
+) -> Option<&'a str> {
+    keys.into_iter()
+        .filter_map(|key| selector_rank(key, aliases, platform, app).map(|rank| (rank, key)))
+        .max_by_key(|(rank, _)| *rank)
+        .map(|(_, key)| key)
+}
+
+/// Specificity of `key` for `app`; higher values win.
+fn selector_rank(key: &str, aliases: &AppAliases, platform: AppPlatform, app: &str) -> Option<u8> {
+    if key == app {
+        return Some(4);
+    }
     let executable = executable_selector(app);
-    let selectors = || std::iter::once(app).chain(executable.as_deref());
-    selectors().find_map(&lookup).or_else(|| {
-        selectors().find_map(|selector| {
-            let alias = aliases.claiming(platform, selector)?;
-            lookup(alias.profile_key().as_str())
-        })
-    })
+    if executable.as_deref() == Some(key) {
+        return Some(3);
+    }
+    let alias_rank = |selector: &str| {
+        aliases
+            .claiming(platform, selector)
+            .filter(|alias| alias.profile_key().as_str() == key)
+            .map(|_| 2)
+    };
+    alias_rank(app).or_else(|| executable.as_deref().and_then(alias_rank).map(|_| 1))
 }
 
 /// The `exe:<filename>` selector of a Windows executable path, or `None` for
 /// an identifier that names no executable.
-fn executable_selector(app: &str) -> Option<String> {
+pub(crate) fn executable_selector(app: &str) -> Option<String> {
     let (_, executable_name) = app.rsplit_once(['\\', '/'])?;
     Path::new(executable_name)
         .extension()
@@ -180,7 +222,13 @@ mod tests {
         platform: AppPlatform,
         app: &str,
     ) -> Option<&'static str> {
-        entry_for(|key| map.get(key).copied(), table, platform, app)
+        entry_for(
+            map.keys().map(String::as_str),
+            |key| map.get(key).copied(),
+            table,
+            platform,
+            app,
+        )
     }
 
     #[test]
@@ -381,6 +429,23 @@ mod tests {
             resolved(&map, &table, AppPlatform::MacOs, "com.google.Chrome"),
             None
         );
+    }
+
+    #[test]
+    fn key_iterators_use_the_same_specificity_order() {
+        let platform = AppPlatform::CURRENT.field();
+        let table = aliases(&format!(
+            "[apps.portable]\n{platform} = 'd:\\portable\\code.exe'\n[apps.code]\n{platform} = \"exe:code.exe\"\n"
+        ));
+        let path = r"d:\portable\code.exe";
+        let candidates = ["app:code", "app:portable"];
+        assert_eq!(
+            profile_key_for_keys(candidates, &table, path),
+            Some("app:portable")
+        );
+
+        let candidates = ["app:code", path];
+        assert_eq!(profile_key_for_keys(candidates, &table, path), Some(path));
     }
 
     #[test]

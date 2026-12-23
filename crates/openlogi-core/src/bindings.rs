@@ -606,7 +606,7 @@ mod tests {
         let device = &cfg.devices["keypad"];
         assert!(device.bindings.contains_key(&slot(1, GridKey::Middle)));
         assert!(!device.bindings.contains_key(&slot(3, GridKey::Middle)));
-        assert!(device.per_app_bindings["app"].is_empty());
+        assert!(!device.per_app_bindings.contains_key("app"));
     }
 
     /// A page binds keys when any profile binds one there — an app profile's

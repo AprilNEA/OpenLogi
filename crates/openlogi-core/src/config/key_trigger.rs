@@ -122,7 +122,7 @@ impl std::str::FromStr for KeyTrigger {
 }
 
 /// The top-level `[keyboard]` table. Bindings are keyed by [`KeyTrigger`].
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeyboardConfig {
     /// Function-key trigger → action map for the remapper.

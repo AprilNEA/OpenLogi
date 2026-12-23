@@ -1,6 +1,7 @@
 //! Mouse, gesture, and keyboard binding commits.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use openlogi_core::binding::{
     Action, Binding, ButtonId, GamingLayout, GestureDirection, KeypadPage, LongPressBinding,
@@ -9,8 +10,9 @@ use openlogi_core::binding::{
 use openlogi_core::bindings::{
     bindings_for, button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for,
 };
-use openlogi_core::config::{Config, KeyTrigger};
-use tracing::debug;
+use openlogi_core::config::{Config, KeyImageSource, KeyTrigger};
+use openlogi_core::keypad_package::{NewKeypadAsset, cleanup_new_keypad_asset};
+use tracing::{debug, warn};
 
 use crate::features::mouse::thumbwheel::{ThumbwheelPair, ThumbwheelPreset};
 use crate::state::devices::DeviceRecord;
@@ -322,6 +324,88 @@ impl AppState {
             .collect()
     }
 
+    /// The image the open editor profile shows for `button`, after exact
+    /// profile inheritance rather than foreground-application matching.
+    #[must_use]
+    pub fn keypad_key_image_source(&self, button: ButtonId) -> KeyImageSource {
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+        else {
+            return KeyImageSource::ActionIcon;
+        };
+        self.config
+            .effective_key_image_source_for_profile(key, self.editing_app(), button)
+    }
+
+    /// The exact stored override, before default-profile inheritance.
+    #[must_use]
+    pub fn stored_keypad_key_image_source(&self, button: ButtonId) -> Option<KeyImageSource> {
+        let key = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)?;
+        self.config
+            .stored_key_image_source(key, self.editing_app(), button)
+            .cloned()
+    }
+
+    /// Set or clear one image override in the open profile and reload the agent.
+    pub fn commit_keypad_key_image(
+        &mut self,
+        button: ButtonId,
+        source: Option<KeyImageSource>,
+    ) -> StateEvents {
+        self.commit_keypad_key_images_inner(vec![(button, source, None)])
+    }
+
+    /// Commit a newly materialized image, removing it only if the save fails.
+    pub fn commit_keypad_key_image_asset(
+        &mut self,
+        button: ButtonId,
+        relative: PathBuf,
+        cleanup: Option<NewKeypadAsset>,
+    ) -> StateEvents {
+        self.commit_keypad_key_images_inner(vec![(
+            button,
+            Some(KeyImageSource::Custom(relative)),
+            cleanup,
+        )])
+    }
+
+    pub(super) fn commit_keypad_key_images_inner(
+        &mut self,
+        images: Vec<(ButtonId, Option<KeyImageSource>, Option<NewKeypadAsset>)>,
+    ) -> StateEvents {
+        let events = self.for_current_device(StateEvent::BindingsChanged);
+        let saved = (|| {
+            let Some(key) = self
+                .current_record()
+                .and_then(DeviceRecord::persistent_config_key)
+                .map(str::to_string)
+            else {
+                return false;
+            };
+            let app = self.editing_app().map(str::to_string);
+            self.config.edit(|config| {
+                for (button, source, _) in &images {
+                    config.set_key_image_source(&key, app.as_deref(), *button, source.clone());
+                }
+            });
+            self.persist_and_reload("keypad images")
+        })();
+        if !saved {
+            for (button, _, cleanup) in images {
+                let Some(asset) = cleanup else {
+                    continue;
+                };
+                if let Err(error) = cleanup_new_keypad_asset(asset) {
+                    warn!(%error, ?button, "could not remove an uncommitted keypad image");
+                }
+            }
+        }
+        events
+    }
+
     /// Whether the selected keypad binds any key on `page` in any profile —
     /// what removing that page would drop.
     #[must_use]
@@ -495,22 +579,23 @@ impl AppState {
         StateEvent::BindingsChanged(key.clone()).into()
     }
 
-    /// Delete both per-app configuration sections in one save/reload. A failed
-    /// save restores both sections and leaves both editor selections intact.
+    /// Delete all per-app configuration sections in one save/reload. A failed
+    /// save restores every section and leaves both editor selections intact.
     pub fn remove_all_app_profiles(&mut self, key: &DeviceKey, app: &str) -> StateEvents {
         let changed = self.config.edit(|config| {
             let Some(device) = config.devices.get_mut(key.as_str()) else {
                 return false;
             };
             let buttons = device.per_app_bindings.remove(app).is_some();
+            let images = device.per_app_key_images.remove(app).is_some();
             let ring = device.action_ring.per_app.remove(app).is_some();
-            buttons || ring
+            buttons || images || ring
         });
         if changed && !self.persist_and_reload("all application profiles") {
             return StateEvent::BindingsChanged(key.clone()).into();
         }
 
-        // Both saved sections are gone, so the scoped removals only close their
+        // All saved sections are gone, so the scoped removals only close their
         // matching editors; neither writes or reloads an already absent profile.
         let events = self.remove_app_profile(key, app);
         let _ = self.remove_action_ring_profile(key, app);
@@ -560,6 +645,22 @@ impl AppState {
         }
         self.editing_app()
             .and_then(|app| self.config.per_app_overrides(key, app))
+    }
+
+    /// Distinct binding and image overrides in the open app profile.
+    #[must_use]
+    pub fn editing_app_override_count(&self) -> usize {
+        if self.binding_layer() == BindingLayer::GShift {
+            return self.editing_app_overrides().map_or(0, BTreeMap::len);
+        }
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+        else {
+            return 0;
+        };
+        self.editing_app()
+            .map_or(0, |app| self.config.per_app_override_count(key, app))
     }
 
     /// Apply one paired thumb-wheel preset atomically. Both directional

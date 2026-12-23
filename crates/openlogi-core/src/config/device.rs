@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::button_map::{deserialize_button_map, deserialize_button_maps_by_app};
+use super::key_image::KeyImageSource;
+use super::keypad_profile::{StoredKeypadProfile, deserialize_keypad_profiles};
 use super::settings::{
     CameraControls, CameraStreamMode, GKeyOwner, GamingKeyMode, GestureOwner, LightSettings,
     Lighting, MomentumScrolling, OnboardMemory, ScrollResolution, SmartShift,
@@ -258,6 +260,31 @@ pub struct DeviceConfig {
     /// action, never a per-direction gesture overlay.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_app_bindings: BTreeMap<String, BTreeMap<ButtonId, Action>>,
+    /// Default-profile image sources by button. An absent entry uses the
+    /// action icon; `ActionIcon` is accepted explicitly for portable profiles.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_button_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub key_images: BTreeMap<ButtonId, KeyImageSource>,
+    /// Per-application image overlays, keyed like `per_app_bindings`. An
+    /// absent button inherits the default-profile face; an explicit
+    /// `ActionIcon` overrides a default custom image.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_button_maps_by_app",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub per_app_key_images: BTreeMap<String, BTreeMap<ButtonId, KeyImageSource>>,
+    /// Inactive keypad profiles by stable library ID. These never participate
+    /// in active app matching and own independent model, geometry, and pages.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_keypad_profiles",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub keypad_profiles: BTreeMap<String, StoredKeypadProfile>,
     /// Host-rendered Actions Ring settings and complete per-application layouts.
     #[serde(default, skip_serializing_if = "ActionRingConfig::is_default")]
     pub action_ring: ActionRingConfig,
@@ -499,6 +526,9 @@ impl Default for DeviceConfig {
             bindings: BTreeMap::new(),
             disabled_gestures: BTreeMap::new(),
             per_app_bindings: BTreeMap::new(),
+            key_images: BTreeMap::new(),
+            per_app_key_images: BTreeMap::new(),
+            keypad_profiles: BTreeMap::new(),
             action_ring: ActionRingConfig::default(),
             dpi_presets: Vec::new(),
             dpi: None,
@@ -649,6 +679,12 @@ struct RawDeviceConfig {
     gesture_bindings: BTreeMap<GestureDirection, Action>,
     #[serde(default, deserialize_with = "deserialize_button_maps_by_app")]
     per_app_bindings: BTreeMap<String, BTreeMap<ButtonId, Action>>,
+    #[serde(default, deserialize_with = "deserialize_button_map")]
+    key_images: BTreeMap<ButtonId, KeyImageSource>,
+    #[serde(default, deserialize_with = "deserialize_button_maps_by_app")]
+    per_app_key_images: BTreeMap<String, BTreeMap<ButtonId, KeyImageSource>>,
+    #[serde(default, deserialize_with = "deserialize_keypad_profiles")]
+    keypad_profiles: BTreeMap<String, StoredKeypadProfile>,
     #[serde(default)]
     action_ring: ActionRingConfig,
     #[serde(default, deserialize_with = "deserialize_dpi_presets")]
@@ -749,6 +785,9 @@ impl From<RawDeviceConfig> for DeviceConfig {
             bindings,
             disabled_gestures: raw.disabled_gestures,
             per_app_bindings: raw.per_app_bindings,
+            key_images: raw.key_images,
+            per_app_key_images: raw.per_app_key_images,
+            keypad_profiles: raw.keypad_profiles,
             action_ring: raw.action_ring,
             dpi_presets: raw.dpi_presets,
             dpi: raw.dpi,

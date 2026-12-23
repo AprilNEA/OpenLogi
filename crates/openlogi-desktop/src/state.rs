@@ -44,6 +44,7 @@ pub use load::{
     BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
     OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
 };
+pub(crate) use profiles::{KeypadImportOutcome, KeypadImportReview};
 pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
 
 /// Result of confirming a SmartShift write by reading the value back.
@@ -105,6 +106,7 @@ mod onboard;
 mod os_layout;
 mod pointer;
 mod pointer_speed;
+mod profiles;
 mod receivers;
 mod reconciliation;
 mod report_rate;
@@ -459,6 +461,12 @@ impl AppState {
         })
     }
 
+    /// Generation of the live config, including edits that have no file revision.
+    #[must_use]
+    pub(crate) fn config_generation(&self) -> u64 {
+        self.config.generation()
+    }
+
     /// Current config failure, shown as a fail-closed whole-window notice.
     #[must_use]
     pub fn config_issue(&self) -> Option<&str> {
@@ -549,10 +557,7 @@ impl AppState {
             .into_iter()
             .flat_map(move |key| {
                 self.config.app_profiles(key).map(move |app| {
-                    let count = self
-                        .config
-                        .per_app_overrides(key, app)
-                        .map_or(0, BTreeMap::len);
+                    let count = self.config.per_app_override_count(key, app);
                     (app, count)
                 })
             })

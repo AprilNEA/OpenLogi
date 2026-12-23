@@ -68,6 +68,125 @@ fn slot(number: u8, key: GridKey) -> ButtonId {
     })
 }
 
+#[test]
+fn package_import_activates_and_removes_the_temporary_copy() {
+    use openlogi_core::config::KeypadProfileMetadata;
+
+    let (mut state, _commands) = keypad_state();
+    let key = state.current_record().unwrap().device_key();
+    let button = slot(1, GridKey::TopLeft);
+    let _ = state.commit_binding(button, Action::Copy);
+    let package = state
+        .keypad_export_snapshot(&key)
+        .unwrap()
+        .export_active(
+            &key,
+            None,
+            KeypadProfileMetadata {
+                name: "Community".to_string(),
+                author: Some("Tester".to_string()),
+                description: None,
+            },
+        )
+        .unwrap();
+    let _ = state.commit_binding(button, Action::Undo);
+
+    let (_, imported) = state.import_and_activate_keypad_profile(&key, &package);
+    imported.unwrap();
+    assert_eq!(state.keypad_key_actions()[&button], Action::Copy);
+    assert!(state.keypad_profile_library().unwrap().is_empty());
+}
+
+#[test]
+fn import_review_shows_exact_actions_and_live_pages_that_would_be_pruned() {
+    use openlogi_core::config::KeypadProfileMetadata;
+
+    let (mut state, _commands) = keypad_state();
+    let key = state.current_record().unwrap().device_key();
+    let button = slot(1, GridKey::TopLeft);
+    let _ = state.commit_binding(button, Action::RunShellCommand("echo review".to_string()));
+    let package = state
+        .keypad_export_snapshot(&key)
+        .unwrap()
+        .export_active(
+            &key,
+            None,
+            KeypadProfileMetadata {
+                name: "Community".to_string(),
+                author: None,
+                description: None,
+            },
+        )
+        .unwrap();
+
+    let review = state.keypad_import_review(&key, &package).unwrap();
+    assert!(review.pruned_pages.is_empty());
+    assert!(
+        review
+            .bindings
+            .iter()
+            .any(|(_, line)| line.contains("RunShellCommand") && line.contains("echo review")),
+        "the confirmation must include the exact payload: {:?}",
+        review.bindings
+    );
+
+    let _ = state.commit_keypad_pages(page(2));
+    let removed = slot(2, GridKey::TopRight);
+    let _ = state.commit_binding(removed, Action::Copy);
+    let review = state.keypad_import_review(&key, &package).unwrap();
+    assert_eq!(review.pruned_pages, [page(2)]);
+}
+
+#[test]
+fn keypad_image_commits_follow_the_exact_open_profile() {
+    use openlogi_core::config::KeyImageSource;
+
+    let (mut state, _commands) = keypad_state();
+    let key = state
+        .current_record()
+        .and_then(DeviceRecord::persistent_config_key)
+        .unwrap()
+        .to_string();
+    let button = slot(1, GridKey::Middle);
+    let default = KeyImageSource::Custom("images/default.png".into());
+    state.config.edit(|config| {
+        config.set_key_image_source(&key, None, button, Some(default.clone()));
+    });
+
+    let _ = state.set_editing_app(Some("app:zoom".into()));
+    assert_eq!(state.keypad_key_image_source(button), default);
+    assert_eq!(state.stored_keypad_key_image_source(button), None);
+
+    let _ = state.commit_keypad_key_image(button, Some(KeyImageSource::ActionIcon));
+    assert_eq!(
+        state.keypad_key_image_source(button),
+        KeyImageSource::ActionIcon
+    );
+    assert_eq!(
+        state.stored_keypad_key_image_source(button),
+        Some(KeyImageSource::ActionIcon)
+    );
+
+    let _ = state.commit_keypad_key_image(button, None);
+    assert_eq!(state.keypad_key_image_source(button), default);
+    assert_eq!(state.stored_keypad_key_image_source(button), None);
+
+    let zoom = KeyImageSource::Custom("images/zoom.png".into());
+    let _ = state.commit_keypad_key_image(button, Some(zoom.clone()));
+    assert_eq!(state.keypad_key_image_source(button), zoom);
+    assert_eq!(state.editing_app_override_count(), 1);
+    assert_eq!(
+        state
+            .app_profiles()
+            .find(|(app, _)| *app == "app:zoom")
+            .map(|(_, count)| count),
+        Some(1),
+        "an image-only app profile counts as one override"
+    );
+    let _ = state.set_editing_app(None);
+    assert_eq!(state.keypad_key_image_source(button), default);
+}
+
 /// The keypad's grid and paging keys are its identity, not every number
 /// pad's: one paired to a receiver reports the same kind but is not it.
 #[test]

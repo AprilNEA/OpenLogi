@@ -13,9 +13,9 @@
 //! with big-endian `u16` fields and the JPEG from byte 20; continuation
 //! packets carry the rest from byte 5. `part` is the packet's 1-based index
 //! `| 0x20`, `| 0x80` on the first packet and `| 0x40` on the last. The device
-//! acknowledges the image with `13 ff 02 2b [part] [status…]`: the last
-//! packet's part byte without its `0x20` marker, then `00 01` when it took the
-//! image.
+//! acknowledges the image with `13 ff 02 2b [part] [status…]`. On the observed
+//! two-packet write, each acknowledgement cleared `0x20` and set both `0x80`
+//! and `0x40`: packet 1 returned `c1 00 00`, and the last returned `c2 00 01`.
 //!
 //! The layout follows `node-logitech-mx-creative-console` (MIT), and was
 //! verified on hardware with `openlogi-hid`'s `mx_keypad_lcd_probe` (2026-10):
@@ -24,7 +24,7 @@
 //! keys sit is the product's identity fact, owned by
 //! [`openlogi_device_registry::keypad`].
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use openlogi_core::binding::GridKey;
@@ -43,10 +43,11 @@ const IMAGE_HEADER: [u8; 4] = output_header(VendorFunction::Image);
 const PACKET_LEN: usize = 4095;
 const FIRST_HEADER_LEN: usize = 20;
 const NEXT_HEADER_LEN: usize = 5;
-/// Marks every part byte; the acknowledgement echoes the part without it.
+/// Marks every part byte; acknowledgements clear it.
 const PART_MARKER: u8 = 0x20;
-/// The status bytes after the echoed part when the device took the image —
-/// the only status the hardware has been seen to send.
+const FIRST_PART: u8 = 0x80;
+const LAST_PART: u8 = 0x40;
+/// The status bytes after the echoed part when the device took the image.
 const ACK_ACCEPTED: [u8; 2] = [0x00, 0x01];
 /// How long the device may take to acknowledge an image after its last
 /// packet. Acknowledgements arrive within milliseconds on hardware.
@@ -61,9 +62,9 @@ pub fn key_display_for(route: &DeviceRoute) -> Option<KeyDisplay> {
 }
 
 /// A baseline JPEG small enough for the image write's `u16` length field.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct KeyImageJpeg {
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
     /// `bytes.len()`, as the write declares it.
     len: u16,
 }
@@ -74,7 +75,10 @@ impl KeyImageJpeg {
     #[must_use]
     pub fn new(bytes: Vec<u8>) -> Option<Self> {
         let len = u16::try_from(bytes.len()).ok().filter(|&len| len > 0)?;
-        Some(Self { bytes, len })
+        Some(Self {
+            bytes: Arc::from(bytes),
+            len,
+        })
     }
 
     /// The encoded bytes.
@@ -105,9 +109,9 @@ pub async fn write_key_image_on(
         .key_origin(key.position())
         .ok_or_else(|| WriteError::Hidpp(format!("{key:?} is off the panel's key grid")))?;
     let packets = image_packets(origin, display.key_size, image);
-    // `image_packets` always yields the first packet; the ack echoes the
-    // last one's part.
-    let ack_part = packets[packets.len() - 1][4] & !PART_MARKER;
+    // `image_packets` always yields the first packet; the final ack derives
+    // from the last one's part.
+    let ack_part = acknowledgement_part(packets[packets.len() - 1][4]);
 
     let channel = shared.channel();
     let (ack_tx, ack_rx) = oneshot::channel();
@@ -166,12 +170,17 @@ fn image_ack(report: &[u8], ack_part: u8) -> Option<Result<(), [u8; 2]>> {
 fn part_byte(index: u8, count: usize) -> u8 {
     let mut byte = index | PART_MARKER;
     if index == 1 {
-        byte |= 0x80;
+        byte |= FIRST_PART;
     }
     if usize::from(index) == count {
-        byte |= 0x40;
+        byte |= LAST_PART;
     }
     byte
+}
+
+/// The part byte in the keypad's acknowledgement for a sent `part`.
+fn acknowledgement_part(part: u8) -> u8 {
+    (part | FIRST_PART | LAST_PART) & !PART_MARKER
 }
 
 fn packet_header(part: u8) -> [u8; 5] {
