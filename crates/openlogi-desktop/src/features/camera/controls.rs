@@ -15,18 +15,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString,
-    Styled, Subscription, Task, Window, div, px,
+    App, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
+    Task, Window, div,
 };
-use gpui_kit::component::{WindowExt as _, dialog::DialogButtonProps, input::InputState, v_flex};
+use gpui_kit::component::v_flex;
 use openlogi_camera::{AutoToggle, CameraControl, ControlRange};
 use openlogi_core::config::CameraControls;
 use tracing::debug;
 
 use crate::state::{AppState, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
-use crate::ui::components::control_input;
 use crate::ui::theme::{self, Typography as _};
+use crate::ui::value_dialog::open_value_dialog;
 
 mod hardware;
 mod rows;
@@ -414,49 +414,26 @@ impl CameraControlsPanel {
         let range = slider.range;
         let current = slider.value(cx);
         let label = slider.label.clone();
-        let input = cx.new(|cx| {
-            let mut input = InputState::new(window, cx);
-            input.set_value(current.to_string(), window, cx);
-            input
-        });
         let panel = cx.entity();
-
-        window.open_dialog(cx, move |dialog, window, cx| {
-            input.update(cx, |input, cx| input.focus(window, cx));
-            dialog
-                .w(px(320.))
-                .title(tr!("camera.set_value_title", label => label.clone()))
-                .child(
-                    v_flex().gap_2().child(control_input(&input)).child(
-                        div()
-                            .text_caption()
-                            .text_color(theme::palette(cx).text_muted)
-                            .child(tr!(
-                                "camera.supported_range",
-                                min => range.min.to_string(),
-                                max => range.max.to_string()
-                            )),
-                    ),
-                )
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text(tr!("common.save"))
-                        .cancel_text(tr!("common.cancel"))
-                        .show_cancel(true),
-                )
-                .on_ok({
-                    let input = input.clone();
-                    let panel = panel.clone();
-                    move |_, window, cx| {
-                        let Ok(value) = input.read(cx).value().trim().parse::<i32>() else {
-                            return false;
-                        };
-                        panel.update(cx, |panel, cx| {
-                            panel.set_exact_value(ix, control, value, window, cx)
-                        })
-                    }
+        open_value_dialog(
+            window,
+            cx,
+            tr!("camera.set_value_title", label => label),
+            tr!(
+                "camera.supported_range",
+                min => range.min.to_string(),
+                max => range.max.to_string()
+            ),
+            current.to_string(),
+            move |text, window, cx| {
+                let Ok(value) = text.parse::<i32>() else {
+                    return false;
+                };
+                panel.update(cx, |panel, cx| {
+                    panel.set_exact_value(ix, control, value, window, cx)
                 })
-        });
+            },
+        );
     }
 
     /// Write a typed value through the same path as a slider release, then

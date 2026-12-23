@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use gpui::{Entity, TestAppContext, VisualTestContext, point, size};
+use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, point, px, size};
 use openlogi_camera::{AutoState, Camera, CameraState, ControlError};
 use openlogi_core::config::Config;
 

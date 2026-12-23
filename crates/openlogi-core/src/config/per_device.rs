@@ -118,6 +118,30 @@ impl Config {
             .map_or_else(Default::default, |d| d.dpi_presets.clone())
     }
 
+    /// The DPI presets `device_key` steps through: its configured list, else
+    /// the stock levels of its gaming `layout`. The agent's preset cycle and
+    /// the settings app's preset chips both read this, so an unconfigured
+    /// G-series mouse shows the presets its DPI keys actually step through.
+    #[must_use]
+    pub fn effective_dpi_presets(
+        &self,
+        device_key: &str,
+        layout: Option<&GamingLayout>,
+    ) -> Vec<Dpi> {
+        let presets = self.dpi_presets(device_key);
+        if !presets.is_empty() {
+            return presets;
+        }
+        layout.map_or_else(Vec::new, |layout| {
+            layout
+                .stock_dpi_presets
+                .iter()
+                .copied()
+                .map(Dpi::new)
+                .collect()
+        })
+    }
+
     /// Replace the DPI preset list for `device_key`. Pass an empty `Vec` to
     /// clear (the device block is kept; the field is just omitted on save
     /// thanks to `skip_serializing_if`).

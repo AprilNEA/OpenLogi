@@ -71,13 +71,16 @@ impl AppState {
         self.persist_and_reload("DPI presets");
         events
     }
-    /// Read the DPI preset list for the active device, or an empty `Vec`
-    /// when no device is selected. UI helper.
+    /// The active device's DPI presets: the ones the agent's preset cycle
+    /// steps through, stock levels included. Empty when no device is selected.
     #[must_use]
     pub fn dpi_presets(&self) -> Vec<Dpi> {
         self.current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map_or_else(Default::default, |key| self.config.dpi_presets(key))
+            .map_or_else(Default::default, |key| {
+                self.config
+                    .effective_dpi_presets(key, self.current_gaming_layout())
+            })
     }
     /// The active device's known DPI: the live capability read once it
     /// completes, else the persisted config value, else [`DEFAULT_DPI`] for a

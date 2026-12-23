@@ -10,7 +10,7 @@
 
 use gpui::{
     AnyElement, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Window,
-    div, px,
+    div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
     Icon, IconName, Selectable as _, Sizable as _,
@@ -22,6 +22,7 @@ use gpui_kit::component::{
 use openlogi_core::hid::{Dpi, DpiCapabilities};
 use tracing::debug;
 
+use super::dpi_entry::open_dpi_entry;
 use super::pointer_speed::{PointerSpeedFacts, PointerSpeedSlider, pointer_speed_section};
 use super::report_rate::{ReportRateFacts, report_rate_section};
 use crate::state::{AppState, DeviceKey, DpiLoad, StateEvent};
@@ -213,6 +214,10 @@ impl DpiPanel {
             DpiLoad::Ready(info) => info.capabilities.max(),
             _ => snapshot.dpi,
         };
+        let entry = match &snapshot.status {
+            DpiLoad::Ready(info) => Some(info.capabilities.clone()),
+            _ => None,
+        };
 
         v_flex()
             .gap_3()
@@ -220,6 +225,16 @@ impl DpiPanel {
             .child(
                 SliderRow::new(tr!("pointer.dpi"), slider)
                     .value(snapshot.dpi.to_string(), [widest.to_string()])
+                    .when_some(entry, |row, capabilities| {
+                        let current = snapshot.dpi;
+                        row.value_entry(
+                            "dpi-value-entry",
+                            tr!("pointer.dpi"),
+                            move |_, window, cx| {
+                                open_dpi_entry(capabilities.clone(), current, window, cx);
+                            },
+                        )
+                    })
                     .hint(range_label),
             )
             .child(
