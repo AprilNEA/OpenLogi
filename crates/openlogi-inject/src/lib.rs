@@ -10,11 +10,11 @@ pub use inject::{
     post_smooth_scroll, press_hold, press_hold_modifier, press_mouse_hold, set_desktop_switch,
 };
 
-#[cfg(target_os = "linux")]
-pub use inject::action_device_path;
 #[doc(hidden)]
 pub use inject::{MouseEdge, record_mouse_edges};
 #[cfg(target_os = "macos")]
 pub use inject::{
     VirtualKeyboard, is_virtual_keyboard_product, prepare_menu_shortcuts, zoom_gesture_engaged,
 };
+#[cfg(target_os = "linux")]
+pub use inject::{action_device_path, prepare_action_device};

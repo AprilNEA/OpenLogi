@@ -739,6 +739,11 @@ pub fn start(
         return None;
     }
 
+    // Create the action device now, so the display server has opened it
+    // before the first remapped action is injected (#2694).
+    #[cfg(target_os = "linux")]
+    openlogi_inject::prepare_action_device();
+
     // Actions never run on the tap callback thread (HID CGEventTap freeze hazard).
     let action_tx = spawn_action_worker(dispatcher.clone());
 

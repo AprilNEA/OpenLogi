@@ -223,7 +223,9 @@ OpenLogi needs:
 - **Read/write access to `/dev/uinput`** — to create the virtual input device
   for button remapping. Write access alone is not enough: device creation opens
   the node read/write, so a rule from another package that sets its mode to
-  `0620` blocks it.
+  `0620` blocks it. The agent creates the action device ("OL action
+  injector") at startup, so the display server has picked it up before the
+  first remapped key or shortcut is sent.
 - **Read/write access to `/dev/hidraw*`** — to send HID++ commands to the Bolt
   receiver, or to the device itself when it is paired over Bluetooth.
 - **Read access to the mouse's `/dev/input/event*` node** — the hook grabs the
