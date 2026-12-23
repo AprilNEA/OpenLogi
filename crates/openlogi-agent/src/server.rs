@@ -1328,6 +1328,20 @@ mod tests {
         assert_eq!(order, [0, 1, 2, 3]);
     }
 
+    /// A client that gives up first shows an unreachable agent instead of what
+    /// is wrong with the microphone.
+    #[test]
+    fn a_microphone_write_answers_before_its_client_gives_up() {
+        let client_waits = tarpc::context::current().deadline - std::time::Instant::now();
+
+        let spare = client_waits.checked_sub(openlogi_agent_core::microphones::LONGEST_ANSWER);
+
+        assert!(
+            spare > Some(std::time::Duration::from_secs(1)),
+            "the client waits {client_waits:?}"
+        );
+    }
+
     #[test]
     fn a_file_edit_after_save_is_reported_by_its_verdict() {
         let directory = tempfile::tempdir().expect("temporary config directory");
