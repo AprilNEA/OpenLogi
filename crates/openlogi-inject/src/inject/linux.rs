@@ -44,7 +44,7 @@ pub(super) fn execute(action: &Action) {
         Effect::None => {}
         // Extra mouse buttons: BTN_SIDE/BTN_EXTRA are the evdev side
         // buttons ("back"/"forward") browsers handle natively.
-        Effect::Click(button) => click(mouse_button_code(button)),
+        Effect::Click(button) => super::click_mouse(button),
         Effect::Shortcut(shortcut) => press_combo(&combo(shortcut)),
         Effect::Key(combo) | Effect::HeldKey(combo) => press_combo(combo),
         Effect::Scroll { dx, dy } => dispatch_scroll(dx, dy),
@@ -695,10 +695,14 @@ fn held_key_events(keys: &[KeyCode], phase: KeyPhase) -> Vec<InputEvent> {
     events
 }
 
-/// Inject a button-down in one SYN frame and button-up in a second.
-fn click(button: KeyCode) {
-    emit(&[key_ev(button, 1), syn()]);
-    emit(&[key_ev(button, 0), syn()]);
+/// Post one isolated edge of `button` in its own SYN frame. A held button
+/// posts its two edges apart; a one-shot click posts them back to back.
+pub(super) fn post_mouse_edge(button: MouseButton, phase: KeyPhase) {
+    emit(&mouse_edge_events(button, phase));
+}
+
+fn mouse_edge_events(button: MouseButton, phase: KeyPhase) -> Vec<InputEvent> {
+    held_key_events(&[mouse_button_code(button)], phase)
 }
 
 pub(super) fn post_scroll(delta: ScrollDelta) {
@@ -1709,7 +1713,9 @@ mod tests {
     use std::process::Command;
 
     use evdev::{KeyCode, RelativeAxisCode};
-    use openlogi_core::binding::{HeldKeys, KeyCombo, KeyboardUsage, NativeAction, Shortcut};
+    use openlogi_core::binding::{
+        HeldKeys, KeyCombo, KeyboardUsage, MouseButton, NativeAction, Shortcut,
+    };
 
     use std::path::PathBuf;
     use std::process::Stdio;
@@ -1722,10 +1728,35 @@ mod tests {
         generic_linux_lock_fallback_chord, hid_usage_to_linux, hyprland_helper,
         hyprland_lock_fallback_chord, hyprland_lock_helper, hyprland_session_from_signature,
         is_executable, key_ev, key_phase_events, launch_entry_with, launch_program,
-        modifiers_to_keycodes, on_path, pick_player, rel_ev, resolve_allowlisted_under,
-        scroll_events, spawn_first, syn, try_mpris_command, unheld_modifiers, wait_with_retry,
+        modifiers_to_keycodes, mouse_edge_events, on_path, pick_player, rel_ev,
+        resolve_allowlisted_under, scroll_events, spawn_first, syn, try_mpris_command,
+        unheld_modifiers, wait_with_retry,
     };
     use crate::inject::{HeldChordKind, HeldOutput, KeyPhase};
+
+    /// A held button is one edge per frame, so the release can come later. The
+    /// kernel drops a code the device never registered, so check that too.
+    #[test]
+    fn a_mouse_edge_is_one_registered_button_event_in_its_own_frame() {
+        for (button, code) in [
+            (MouseButton::Left, KeyCode::BTN_LEFT),
+            (MouseButton::Right, KeyCode::BTN_RIGHT),
+            (MouseButton::Middle, KeyCode::BTN_MIDDLE),
+            (MouseButton::Back, KeyCode::BTN_SIDE),
+            (MouseButton::Forward, KeyCode::BTN_EXTRA),
+        ] {
+            assert!(KEY_CAPABILITIES.contains(&code), "{code:?} not registered");
+            for (phase, value) in [(KeyPhase::Down, 1), (KeyPhase::Up, 0)] {
+                let events: Vec<_> = mouse_edge_events(button, phase)
+                    .iter()
+                    .map(|event| (event.event_type(), event.code(), event.value()))
+                    .collect();
+                let expected = [key_ev(code, value), syn()]
+                    .map(|event| (event.event_type(), event.code(), event.value()));
+                assert_eq!(events, expected, "{button:?} {phase:?}");
+            }
+        }
+    }
 
     fn players(list: &[(&str, Option<&str>)]) -> Vec<(String, Option<String>)> {
         list.iter()
