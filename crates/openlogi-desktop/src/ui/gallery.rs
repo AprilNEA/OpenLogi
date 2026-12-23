@@ -125,6 +125,9 @@ const ROW_DEFAULT: u8 = 14;
 
 impl ComponentGallery {
     fn new(cx: &mut Context<Self>) -> Self {
+        // The first translated text loads every locale catalog, in one very
+        // large stack frame. During layout the stack has no room for it.
+        let _ = rust_i18n::available_locales!();
         let slider_committed = 40;
         let slider = CommitSlider::new(
             SliderRange::new(0, 100),
