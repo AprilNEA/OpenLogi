@@ -1,0 +1,25 @@
+# Owner: openlogi_core::config::Config::effective_dpi_presets — which DPI
+# presets a device steps through: its configured list, else the stock levels of
+# its gaming layout. The agent's DPI cycle and the settings app's preset chips
+# both ask it, so the chips show the presets the DPI keys actually cycle.
+id: core-dpi-presets-owner
+language: rust
+severity: error
+message: Which DPI presets a device steps through is openlogi_core::config::Config::effective_dpi_presets's; call it instead of reading a GamingLayout's stock_dpi_presets here.
+note: |
+  The agent fell back to the layout's stock levels on its own while the
+  settings app showed only the configured list, so an unconfigured G-series
+  mouse cycled presets its Pointer panel did not show. See "Single source of
+  truth" in AGENTS.md.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/config/per_device.rs
+  - crates/openlogi-core/src/binding/gaming.rs
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  kind: field_expression
+  has:
+    field: field
+    regex: '^stock_dpi_presets$'
