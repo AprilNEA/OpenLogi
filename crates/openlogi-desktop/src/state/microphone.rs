@@ -15,6 +15,8 @@
 //!
 //! [`MicrophoneReads`]: crate::services::device_reads::microphone::MicrophoneReads
 
+use std::sync::Arc;
+
 use openlogi_core::hid::{DeviceRoute, HeadphoneVolume, MicBlend, MicGain, MicPattern, WriteError};
 use tracing::{debug, warn};
 
@@ -22,7 +24,7 @@ use super::device_key::DeviceKey;
 use super::devices::DeviceRecord;
 use super::events::StateEvents;
 use super::{
-    AppState, HeadphoneVolumeLoad, MicBlendLoad, MicGainLoad, MicMuteLoad, MicPatternLoad,
+    AppState, HeadphoneVolumeLoad, Load, MicBlendLoad, MicGainLoad, MicMuteLoad, MicPatternLoad,
     StateEvent,
 };
 use crate::services::device_reads::microphone::{Blend, Gain, MicSetting, Mute, Pattern, Volume};
@@ -314,6 +316,20 @@ impl AppState {
             warn!(%error, key = %key, setting = S::KIND, "microphone write did not land — re-reading the microphone");
         }
         StateEvent::MicrophoneChanged(key.clone()).into()
+    }
+
+    /// Take a reading that arrived on the connection numbered `flight`.
+    pub(crate) fn apply_mic_setting_read<S: MicSetting>(
+        &mut self,
+        key: &DeviceKey,
+        flight: u64,
+        load: Load<Arc<S::Value>>,
+    ) -> StateEvents {
+        self.pointer
+            .reads
+            .read_microphone::<S>(key, flight, load)
+            .then(|| StateEvent::MicrophoneChanged(key.clone()))
+            .into()
     }
 
     fn retry_mic_setting_read<S: MicSetting>(&mut self, key: &DeviceKey) -> StateEvents {

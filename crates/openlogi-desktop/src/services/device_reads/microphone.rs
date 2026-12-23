@@ -29,7 +29,7 @@ use crate::services::ipc::{
     Command, ReadHeadphoneVolume, ReadMicBlend, ReadMicGain, ReadMicMute, ReadMicPattern,
     SetHeadphoneVolume, SetMicBlend, SetMicGain, SetMicMute, SetMicPattern,
 };
-use crate::state::{AppState, DeviceKey, Load, StateEvent};
+use crate::state::{AppState, DeviceKey, Load};
 
 /// One setting of a microphone: how it is asked for and written, and where
 /// its connections are kept.
@@ -423,13 +423,9 @@ impl DeviceReads {
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
             let load = project_load(query_state.read(cx), unsupported_error_is_permanent);
-            let shows_another = S::connections_mut(&mut state.device_reads_mut().microphones)
-                .get_mut(&observed_key)
-                .filter(|connection| connection.flight == flight)
-                .is_some_and(|connection| connection.reading.read(load));
-            if shows_another {
-                cx.emit(StateEvent::MicrophoneChanged(observed_key.clone()));
-            }
+            state
+                .apply_mic_setting_read::<S>(&observed_key, flight, load)
+                .emit(cx);
         });
         S::connections_mut(&mut self.microphones).insert(
             key,
@@ -443,6 +439,21 @@ impl DeviceReads {
                 _observer: observer,
             },
         );
+    }
+
+    /// Take what the query of the connection numbered `flight` read. `true`
+    /// when the control now shows something else.
+    #[must_use]
+    pub(crate) fn read_microphone<S: MicSetting>(
+        &mut self,
+        key: &DeviceKey,
+        flight: u64,
+        load: Load<Arc<S::Value>>,
+    ) -> bool {
+        S::connections_mut(&mut self.microphones)
+            .get_mut(key)
+            .filter(|connection| connection.flight == flight)
+            .is_some_and(|connection| connection.reading.read(load))
     }
 
     /// What the controls show for a setting of `key`'s microphone.
