@@ -4,6 +4,7 @@
 # are replaced through PATH.
 
 set -eu
+umask 022
 
 SCRIPT_DIR=$(CDPATH='' cd "$(dirname "$0")" && pwd -P)
 REPO_ROOT=$(CDPATH='' cd "${SCRIPT_DIR}/../../.." && pwd -P)
@@ -15,6 +16,7 @@ MOCK_BIN=${WORK_DIR}/bin
 MOCK_LOG=${WORK_DIR}/commands.log
 MOCK_CURL_LOG=${WORK_DIR}/curl.log
 MOCK_MINISIGN_LOG=${WORK_DIR}/minisign.log
+MOCK_SUDO_UMASK_LOG=${WORK_DIR}/sudo-umask.log
 MOCK_PACKAGE_PATH=${WORK_DIR}/package-path
 MOCK_SERVICE_CAPTURE=${WORK_DIR}/openlogi-agent.service
 OUTPUT=${WORK_DIR}/output
@@ -29,8 +31,9 @@ mkdir -p "$MOCK_BIN"
 : >"$MOCK_LOG"
 : >"$MOCK_CURL_LOG"
 : >"$MOCK_MINISIGN_LOG"
+: >"$MOCK_SUDO_UMASK_LOG"
 
-export MOCK_LOG MOCK_CURL_LOG MOCK_MINISIGN_LOG MOCK_PACKAGE_PATH MOCK_SERVICE_CAPTURE
+export MOCK_LOG MOCK_CURL_LOG MOCK_MINISIGN_LOG MOCK_SUDO_UMASK_LOG MOCK_PACKAGE_PATH MOCK_SERVICE_CAPTURE
 export REAL_SHA256SUM
 export MOCK_ARCH=x86_64
 export MOCK_LATEST_TAG=v9.8.7
@@ -58,6 +61,7 @@ EOF
 cat >"${MOCK_BIN}/sudo" <<'EOF'
 #!/bin/sh
 printf 'sudo %s\n' "$*" >>"$MOCK_LOG"
+umask >>"$MOCK_SUDO_UMASK_LOG"
 "$@"
 EOF
 
@@ -186,6 +190,7 @@ reset_logs() {
   : >"$MOCK_LOG"
   : >"$MOCK_CURL_LOG"
   : >"$MOCK_MINISIGN_LOG"
+  : >"$MOCK_SUDO_UMASK_LOG"
   rm -f "$MOCK_PACKAGE_PATH" "$MOCK_SERVICE_CAPTURE" "$OUTPUT"
 }
 
@@ -205,6 +210,20 @@ assert_not_contains() {
   if grep -F -- "$unexpected" "$file" >/dev/null; then
     printf 'Expected %s not to contain: %s\n' "$file" "$unexpected" >&2
     cat "$file" >&2
+    exit 1
+  fi
+}
+
+# sudo combines the caller's umask with its own, so if the installer sets
+# a umask it would be applied to files the package manager writes.
+assert_sudo_umask_unchanged() {
+  [ -s "$MOCK_SUDO_UMASK_LOG" ] || {
+    printf '%s\n' 'Expected sudo to be invoked' >&2
+    exit 1
+  }
+  if grep -vx 0022 "$MOCK_SUDO_UMASK_LOG" >/dev/null; then
+    printf '%s\n' 'Expected sudo to run with umask 0022, got:' >&2
+    cat "$MOCK_SUDO_UMASK_LOG" >&2
     exit 1
   fi
 }
@@ -274,6 +293,7 @@ assert_contains "$MOCK_LOG" 'systemctl --user daemon-reload'
 assert_contains "$MOCK_LOG" 'systemctl --user enable --now openlogi-agent.service'
 assert_contains "$OUTPUT" 'Authenticated and verified openlogi-v9.8.7-linux-amd64.deb before privilege escalation.'
 [ "$(grep -c '^sudo ' "$MOCK_LOG")" -eq 1 ]
+assert_sudo_umask_unchanged
 installed_temp=$(cat "$MOCK_PACKAGE_PATH")
 [ ! -d "${installed_temp%/*}" ]
 
@@ -360,6 +380,7 @@ assert_contains "$MOCK_LOG" '/usr/lib/systemd/user/openlogi-agent.service'
 assert_contains "$MOCK_LOG" '/usr/share/applications/openlogi.desktop'
 assert_contains "$MOCK_LOG" '/usr/share/icons/hicolor/1024x1024/apps/openlogi.png'
 assert_contains "$MOCK_SERVICE_CAPTURE" "ExecStart=${SOURCE_PREFIX}/bin/openlogi-agent"
+assert_sudo_umask_unchanged
 assert_contains "$MOCK_LOG" 'systemctl --user enable --now openlogi-agent.service'
 
 printf '%s\n' 'install.sh smoke tests passed'
