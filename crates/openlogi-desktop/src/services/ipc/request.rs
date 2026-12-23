@@ -12,6 +12,7 @@
 //! through the GUI update stream, because the state is synchronous and the
 //! runtime is the one place that turns an IPC reply into a state event.
 
+use std::fmt::Display;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -196,6 +197,20 @@ pub(super) fn execute<R: Request>(
 /// panel keeps retrying instead of latching "unsupported".
 fn or_unavailable<T>(outcome: Result<Result<T, WriteError>, Unavailable>) -> Result<T, WriteError> {
     outcome.unwrap_or(Err(WriteError::AgentUnavailable))
+}
+
+/// Hand the GUI `answer`, the answer to the write numbered `write` on the
+/// microphone `device`. When the GUI no longer listens, the log says which
+/// answer was lost.
+fn deliver_microphone_answer(
+    updates: &UpdateSender,
+    device: impl Display,
+    write: WriteId,
+    answer: GuiUpdate,
+) {
+    if updates.send(answer).is_err() {
+        warn!(%device, ?write, "nobody received the answer to a microphone write");
+    }
 }
 
 fn log_rejection(what: &str, outcome: Result<Result<(), WriteError>, Unavailable>) {
@@ -387,11 +402,16 @@ impl Request for SetMicGain {
     }
 
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
-        let _ = updates.send(GuiUpdate::MicGainWritten {
-            key: self.key,
-            write: self.write,
-            result: or_unavailable(outcome),
-        });
+        deliver_microphone_answer(
+            updates,
+            self.key.clone(),
+            self.write,
+            GuiUpdate::MicGainWritten {
+                key: self.key,
+                write: self.write,
+                result: or_unavailable(outcome),
+            },
+        );
     }
 }
 
@@ -417,11 +437,16 @@ impl Request for SetMicMute {
     }
 
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
-        let _ = updates.send(GuiUpdate::MicMuteWritten {
-            key: self.key,
-            write: self.write,
-            result: or_unavailable(outcome),
-        });
+        deliver_microphone_answer(
+            updates,
+            self.key.clone(),
+            self.write,
+            GuiUpdate::MicMuteWritten {
+                key: self.key,
+                write: self.write,
+                result: or_unavailable(outcome),
+            },
+        );
     }
 }
 
@@ -447,11 +472,16 @@ impl Request for SetHeadphoneVolume {
     }
 
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
-        let _ = updates.send(GuiUpdate::HeadphoneVolumeWritten {
-            key: self.key,
-            write: self.write,
-            result: or_unavailable(outcome),
-        });
+        deliver_microphone_answer(
+            updates,
+            self.key.clone(),
+            self.write,
+            GuiUpdate::HeadphoneVolumeWritten {
+                key: self.key,
+                write: self.write,
+                result: or_unavailable(outcome),
+            },
+        );
     }
 }
 
@@ -477,11 +507,16 @@ impl Request for SetMicBlend {
     }
 
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
-        let _ = updates.send(GuiUpdate::MicBlendWritten {
-            key: self.key,
-            write: self.write,
-            result: or_unavailable(outcome),
-        });
+        deliver_microphone_answer(
+            updates,
+            self.key.clone(),
+            self.write,
+            GuiUpdate::MicBlendWritten {
+                key: self.key,
+                write: self.write,
+                result: or_unavailable(outcome),
+            },
+        );
     }
 }
 
@@ -506,11 +541,16 @@ impl Request for SetMicPattern {
     }
 
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
-        let _ = updates.send(GuiUpdate::MicPatternWritten {
-            key: self.key,
-            write: self.write,
-            result: or_unavailable(outcome),
-        });
+        deliver_microphone_answer(
+            updates,
+            self.key.clone(),
+            self.write,
+            GuiUpdate::MicPatternWritten {
+                key: self.key,
+                write: self.write,
+                result: or_unavailable(outcome),
+            },
+        );
     }
 }
 
@@ -697,11 +737,16 @@ impl Request for SetMicrophone {
         if let Ok(Err(error)) = &outcome {
             warn!(%error, change = ?self.change, "agent rejected microphone change");
         }
-        let _ = updates.send(GuiUpdate::MicrophoneWritten {
-            id: self.id,
-            write: self.write,
-            result: outcome.ok(),
-        });
+        deliver_microphone_answer(
+            updates,
+            self.id.clone(),
+            self.write,
+            GuiUpdate::MicrophoneWritten {
+                id: self.id,
+                write: self.write,
+                result: outcome.ok(),
+            },
+        );
     }
 }
 
