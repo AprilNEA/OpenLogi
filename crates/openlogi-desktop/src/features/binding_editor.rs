@@ -3,15 +3,21 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Entity, InteractiveElement, IntoElement, ParentElement, Role,
+    App, Entity, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, rgb,
     svg,
 };
 use gpui_kit::component::{
-    Icon, IconName, Selectable as _, button::Button, h_flex, input::InputState,
-    scroll::ScrollableElement, v_flex,
+    Icon, IconName, Selectable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::InputState,
+    scroll::ScrollableElement,
+    v_flex,
 };
-use openlogi_core::binding::{Action, ApplicationTarget, Category, GestureDirection};
+use openlogi_core::binding::{
+    Action, ApplicationTarget, Category, GestureDirection, SHORTCUT_LABEL_MAX_CHARS,
+};
 
 pub(crate) use self::shortcut_recorder::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::ui::action::localized_action_label;
@@ -26,6 +32,47 @@ pub(crate) const EDITOR_LIST_MAX_H: f32 = 360.;
 
 /// Commit callback invoked when an action row is clicked.
 pub(crate) type PickFn = Rc<dyn Fn(Action, &mut Window, &mut App)>;
+
+/// The chord the custom shortcut fields show as an example, written with the
+/// primary modifier this platform's recorder produces: Command on macOS,
+/// Control elsewhere.
+pub(crate) const EXAMPLE_SHORTCUT: &str = if cfg!(target_os = "macos") {
+    "Cmd+Shift+P"
+} else {
+    "Ctrl+Shift+P"
+};
+
+/// Placeholder for every custom shortcut field.
+pub(crate) fn shortcut_placeholder() -> SharedString {
+    tr!("action_ring.shortcut_example", example => EXAMPLE_SHORTCUT)
+}
+
+/// Why a custom shortcut editor shows an error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShortcutError {
+    /// The typed text, or the recorded key, is not a chord a shortcut can
+    /// send.
+    Unrecognized,
+    /// Record saw Shift with a digit or symbol key, which it cannot record
+    /// (see [`Recording::ShiftedSymbol`]). Typing the chord still works.
+    ShiftedSymbol,
+    /// The name is longer than a name may be, or spans lines.
+    InvalidName,
+}
+
+impl ShortcutError {
+    /// The caption an editor shows under the offending field.
+    pub(crate) fn message(self) -> SharedString {
+        match self {
+            Self::Unrecognized => tr!("action_ring.custom_action_invalid_input"),
+            Self::ShiftedSymbol => tr!("actions.shifted_symbol_unrecordable"),
+            Self::InvalidName => tr!(
+                "action_ring.shortcut_name_invalid",
+                max => SHORTCUT_LABEL_MAX_CHARS.to_string()
+            ),
+        }
+    }
+}
 
 /// The action catalog grouped by [`Category`], preserving catalog order within
 /// each group and first-seen order across groups.
@@ -87,7 +134,9 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         Action::NextTab | Action::NextKeypadPage => "action-icons/chevron-right.svg",
         Action::PrevTab | Action::PreviousKeypadPage => "action-icons/chevron-left.svg",
         Action::ReloadPage => "action-icons/rotate-cw.svg",
-        Action::MissionControl | Action::ShowActionsRing => "action-icons/layout-grid.svg",
+        Action::MissionControl | Action::ShowActionsRing | Action::ShowNamedActionsRing(_) => {
+            "action-icons/layout-grid.svg"
+        }
         Action::AppExpose | Action::GShift => "action-icons/layers.svg",
         Action::PreviousDesktop => "action-icons/square-arrow-left.svg",
         Action::NextDesktop => "action-icons/square-arrow-right.svg",
@@ -128,7 +177,21 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
 pub(crate) struct ActionOffer<'a> {
     pub extra: &'a [Action],
     pub hidden: &'a [Action],
+    /// Sections that fold behind their headers; `None` lists every row.
+    pub folding: Option<Folding<'a>>,
 }
+
+/// How a picker's sections fold. A section the user opened or closed stays
+/// that way (`chosen`); any other is open when it holds the current action.
+/// A search shows every section with a match.
+#[derive(Clone, Copy)]
+pub(crate) struct Folding<'a> {
+    pub chosen: &'a [(Category, bool)],
+    pub on_toggle: &'a ToggleFn,
+}
+
+/// Called with the section and whether it should now be open.
+pub(crate) type ToggleFn = Rc<dyn Fn(Category, bool, &mut gpui::Window, &mut gpui::App)>;
 
 pub(crate) fn action_rows_with(
     id_prefix: &'static str,
@@ -173,49 +236,58 @@ pub(crate) fn action_rows_with(
         if actions.is_empty() {
             continue;
         }
-        sections.push(
-            v_flex()
-                .child(editor_section(category_label.into_owned(), pal))
-                .children(actions.into_iter().map(|(action_key, action)| {
-                    let selected = current == Some(&action);
-                    let label = localized_action_label(&action);
-                    let accessible_label = label.clone();
-                    let icon_path = action_icon_path(&action);
-                    let on_pick = on_pick.clone();
-                    MenuRow::new((id_prefix, action_key))
-                        .debug_selector(|| format!("{id_prefix}-{action:?}"))
-                        .selected(selected)
-                        .role(Role::MenuItem)
-                        .aria_label(accessible_label)
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    svg()
-                                        .path(icon_path)
-                                        .size_4()
-                                        .flex_none()
-                                        .text_color(pal.text_muted),
-                                )
-                                .child(div().child(label)),
-                        )
-                        .when(selected, |row| {
-                            row.child(
-                                div()
-                                    .debug_selector(|| format!("{id_prefix}-{action:?}-check"))
-                                    .flex_none()
-                                    .size_3()
-                                    .child(
-                                        Icon::new(IconName::Check)
-                                            .size_3()
-                                            .text_color(rgb(ACCENT_BLUE)),
-                                    ),
-                            )
-                        })
-                        .on_click(move |_event, window, cx| (on_pick)(action.clone(), window, cx))
-                })),
+        let holds_current = actions.iter().any(|(_, action)| current == Some(action));
+        let (header, open) = section_header(
+            id_prefix,
+            category,
+            category_label.into_owned(),
+            actions.len(),
+            holds_current,
+            offer.folding.filter(|_| query.is_empty()),
+            pal,
         );
+        let actions = if open { actions } else { Vec::new() };
+        sections.push(v_flex().child(header).children(actions.into_iter().map(
+            |(action_key, action)| {
+                let selected = current == Some(&action);
+                let label = localized_action_label(&action);
+                let accessible_label = label.clone();
+                let icon_path = action_icon_path(&action);
+                let on_pick = on_pick.clone();
+                MenuRow::new((id_prefix, action_key))
+                    .debug_selector(|| format!("{id_prefix}-{action:?}"))
+                    .selected(selected)
+                    .role(Role::MenuItem)
+                    .aria_label(accessible_label)
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                svg()
+                                    .path(icon_path)
+                                    .size_4()
+                                    .flex_none()
+                                    .text_color(pal.text_muted),
+                            )
+                            .child(div().child(label)),
+                    )
+                    .when(selected, |row| {
+                        row.child(
+                            div()
+                                .debug_selector(|| format!("{id_prefix}-{action:?}-check"))
+                                .flex_none()
+                                .size_3()
+                                .child(
+                                    Icon::new(IconName::Check)
+                                        .size_3()
+                                        .text_color(rgb(ACCENT_BLUE)),
+                                ),
+                        )
+                    })
+                    .on_click(move |_event, window, cx| (on_pick)(action.clone(), window, cx))
+            },
+        )));
     }
     sections
 }
@@ -232,6 +304,126 @@ pub(crate) fn compact_panel(pal: Palette) -> gpui::Div {
 }
 
 /// A group heading inset to line up with the rows under it.
+/// A section's header and whether its rows show: a plain label, or, while
+/// folding applies, a toggle open by [`Folding`]'s rule.
+fn section_header(
+    id_prefix: &'static str,
+    category: Category,
+    label: String,
+    count: usize,
+    holds_current: bool,
+    folding: Option<Folding<'_>>,
+    pal: Palette,
+) -> (gpui::AnyElement, bool) {
+    let Some(folding) = folding else {
+        return (editor_section(label, pal).into_any_element(), true);
+    };
+    let open = folding
+        .chosen
+        .iter()
+        .find(|(chosen, _)| *chosen == category)
+        .map_or(holds_current, |(_, open)| *open);
+    let toggle = section_toggle(
+        id_prefix,
+        category,
+        label,
+        count,
+        open,
+        folding.on_toggle,
+        pal,
+    );
+    (toggle.into_any_element(), open)
+}
+
+/// A foldable section's header: a full-width row that opens or closes the
+/// section, with how many actions it holds.
+fn section_toggle(
+    id_prefix: &'static str,
+    category: Category,
+    label: String,
+    count: usize,
+    open: bool,
+    on_toggle: &ToggleFn,
+    pal: Palette,
+) -> impl IntoElement {
+    let on_toggle = on_toggle.clone();
+    fold_header(
+        format!("{id_prefix}-section-{category:?}"),
+        label,
+        Some(count),
+        open,
+        move |window, cx| on_toggle(category, !open, window, cx),
+        pal,
+    )
+}
+
+/// The header of a part that folds away: a full-width row with a chevron,
+/// the part's name and how many entries it holds. `id` is also its debug
+/// selector.
+pub(crate) fn fold_header(
+    id: impl Into<gpui::SharedString>,
+    label: impl Into<gpui::SharedString>,
+    count: Option<usize>,
+    open: bool,
+    on_toggle: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    pal: Palette,
+) -> impl IntoElement {
+    let id: gpui::SharedString = id.into();
+    let label: gpui::SharedString = label.into();
+    let selector = id.clone();
+    let button = Button::new(id.clone())
+        .debug_selector(move || selector.to_string())
+        // Text variant: no fill of its own; the row around it takes the
+        // same quiet hover as the action rows below.
+        .text()
+        .w_full()
+        // The padding sits on the button, so all of the row is its target.
+        .px_2()
+        .py_1p5()
+        .accessibility_label(label.clone())
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_2()
+                .child(
+                    Icon::new(if open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .size_3p5()
+                    .flex_none()
+                    .text_color(pal.text_muted),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_body()
+                        .text_color(pal.text_primary)
+                        .child(label),
+                )
+                .when_some(count, |row, count| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .text_caption()
+                            .text_color(pal.text_muted)
+                            .child(format!("{count}")),
+                    )
+                }),
+        )
+        .on_click(move |_, window, cx| on_toggle(window, cx));
+    div()
+        .id(gpui::SharedString::from(format!("{id}-row")))
+        .rounded(pal.control_radius)
+        .hover(|row| row.bg(pal.control_hover))
+        .child(button)
+}
+
 pub(crate) fn editor_section(label: impl Into<gpui::SharedString>, pal: Palette) -> gpui::Div {
     section_label(label, pal).w_full().px_2().pt_2().pb_0p5()
 }
@@ -396,6 +588,18 @@ mod tests {
         assert!(actions.contains(&Action::ShowActionsRing));
     }
 
+    /// The example must be a chord the field accepts, spelled the way Record
+    /// writes it on this platform, so typing it back reproduces it.
+    #[test]
+    fn the_shortcut_example_is_a_chord_written_as_this_platform_records_it() {
+        let combo = EXAMPLE_SHORTCUT
+            .parse::<openlogi_core::binding::KeyCombo>()
+            .expect("the example is a valid chord");
+        assert_eq!(combo.rendered_label(), EXAMPLE_SHORTCUT);
+        assert_eq!(combo.has_command(), cfg!(target_os = "macos"));
+        assert!(shortcut_placeholder().contains(EXAMPLE_SHORTCUT));
+    }
+
     #[test]
     fn run_command_field_commits_its_text_and_rejects_a_blank_command() {
         assert_eq!(
@@ -417,10 +621,14 @@ mod tests {
         use openlogi_core::binding::ApplicationTarget;
         use openlogi_ui::action_icons::ActionIcons;
 
-        let combo = || "Ctrl+A".parse().expect("Ctrl+A is a valid combo");
+        let combo = || {
+            "Ctrl+A"
+                .parse::<openlogi_core::binding::KeyCombo>()
+                .expect("Ctrl+A is a valid combo")
+        };
         let uncataloged = [
             Action::SetDpiPreset(0),
-            Action::CustomShortcut(combo()),
+            Action::CustomShortcut(combo().into()),
             Action::HoldShortcut(combo()),
             Action::TapKeyHoldingModifiers(combo()),
             Action::HoldModifier("Ctrl".parse().expect("Ctrl is a valid modifier")),

@@ -56,10 +56,13 @@ v10 adds the per-device `disabled_keys` policy. Older readers reject a v10
 header before parsing its fields. A v9 file without the policy still loads.
 v11 adds the `[flow]` section. Older readers reject a v11 header before
 parsing its fields. A v10 file without the section loads with Flow disabled.
+v12 lets a `CustomShortcut` carry a name (see [Actions](#actions)). Older
+readers reject a v12 header before parsing its fields. A v11 file loads
+unchanged, since an unnamed shortcut keeps the bare chord string.
 
 ## Shape
 
-`schema_version` is required and currently `11`. `selected_device` is an
+`schema_version` is required and currently `12`. `selected_device` is an
 optional physical device key.
 
 `[app_settings]` contains application-wide preferences:
@@ -136,6 +139,27 @@ optional physical device key.
   one on screen. The state a keyboard reports when it connects is not
   announced. With the setting off the agent shows nothing, and an indicator
   already on screen still closes on its own. Fn Lock is not shown.
+- `action_feedback` (default `true`): when a mouse button or gesture runs an
+  action, the overlay shows what ran in a small pill just above the pointer
+  (below it near the top of the screen). A custom shortcut shows its `label`,
+  else its keys; any other action shows its name. Plain clicks, scrolling,
+  held actions, the Actions Ring and doing nothing show nothing, and neither
+  do keyboard keys. A newer action replaces the one on screen. On Wayland the
+  pill sits at the bottom of the screen, because a client cannot place its
+  own window there.
+- `action_feedback_duration` (default `500`): how long that pill shows, in
+  milliseconds, from `100` to `5000`.
+- `gesture_hint` (default `true`): while a gesture button is held, the
+  overlay shows around the pointer what each of its gestures does: Up above
+  it, Down below, Left and Right to either side, and the action a plain
+  release (click) runs just under it. A custom shortcut shows its `label`,
+  else its keys; any other action shows its name. A direction bound to
+  nothing is left out, and a button with no swipe bound shows no hint. The
+  hint ends on release or as soon as a swipe runs. On Wayland it sits at the
+  bottom of the screen, because a client cannot place its own window there.
+- `gesture_hint_delay` (default `200`): how long the button must be held
+  before the hint shows, in milliseconds, from `0` to `2000`, so a quick
+  click or swipe does not flash it.
 - `animate_desktop_switch` (default `true`, macOS only): Previous Desktop and
   Next Desktop slide to the neighbouring Space. The agent types the "Move left
   a space" or "Move right a space" shortcut from System Settings → Keyboard →
@@ -633,8 +657,27 @@ and choose **Custom Shortcut**. Both editors accept the `Modifier+Key` (or
 single-key) chord syntax below — such as `Cmd+Shift+P`, `Ctrl+Alt+T`,
 `Super+End`, or `PageUp`. The keyboard editor shows an inline error on Save
 for bare modifiers (such as `Ctrl+Shift`) or unrecognised key names and keeps
-the draft open. The Actions Ring editor uses **Add** and leaves invalid input
-unchanged without showing an error.
+the draft open. The Actions Ring editor commits the chord with **Add** or
+Enter, shows the same kind of inline error under the field and leaves the
+slot unchanged; **Record** fills the field from the next chord pressed, and
+Escape cancels the recording. Typing a new chord over a named shortcut in
+either editor keeps its name.
+
+A custom shortcut may carry a name, shown in place of its chord wherever the
+binding is listed. Write it as a `{ keys, label }` table; a shortcut without a
+name stays a bare chord string:
+
+```toml
+[devices."<physical-key>".bindings.GestureButton]
+Click = { CustomShortcut = { keys = "Alt+Shift+F", label = "Voice input" } }
+Up = { CustomShortcut = "Ctrl+Shift+Space" }
+```
+
+The name is trimmed and must be one line of at most 64 characters; a table
+without `label`, or with any other field, stops the config from loading. In
+the desktop app, the mouse button's **Custom shortcut** editor takes an
+optional **Name** beside the chord when the shortcut is tapped. Held chords
+(`HoldShortcut`, `TapKeyHoldingModifiers`) have no name.
 
 On Linux, `OpenApplication` decides how to run `path` in this order:
 
@@ -771,6 +814,10 @@ Top = { action = { CustomShortcut = "Cmd+Shift+P" }, icon = "Keyboard", label = 
 ```
 
 `ShowActionsRing` is rejected inside a ring slot to prevent recursive rings.
+In the desktop app, the slot editor's **Name** field sets `label` (a blank
+name restores the action's own) and the icon picker sets `icon`. A slot's
+`label` is shown verbatim; without one, the ring shows the shortcut's own
+`label`, else the action's name in the overlay's language.
 
 The ring chooses a slot by direction. A slot lights up as soon as the pointer
 leaves the centre circle. Inside the circle nothing is chosen: a click there,

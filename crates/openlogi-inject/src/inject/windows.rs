@@ -11,10 +11,10 @@ use std::sync::{LazyLock, Mutex};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN,
-    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
-    SendInput,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_HWHEEL,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
+    MOUSEEVENTF_XUP, MOUSEINPUT, SendInput,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{XBUTTON1, XBUTTON2};
 
@@ -39,6 +39,7 @@ const VK_D: u16 = 0x44;
 const VK_L: u16 = 0x4C;
 const VK_S: u16 = 0x53;
 const VK_TAB: u16 = 0x09;
+const VK_RETURN: u16 = 0x0D;
 const VK_LEFT: u16 = 0x25;
 const VK_UP: u16 = 0x26;
 const VK_RIGHT: u16 = 0x27;
@@ -310,12 +311,79 @@ fn dispatch_media(key: MediaKey) {
     }
 }
 
-/// Not implemented yet: SendInput's KEYEVENTF_UNICODE path is unwired.
+/// Type `text` into the focused window, independent of the keyboard layout.
+/// One `SendInput` call carries the whole string, so real key presses
+/// cannot land in the middle of it.
 pub(super) fn type_text(text: &str) {
-    tracing::warn!(
-        chars = text.chars().count(),
-        "TypeText injection is not implemented on Windows yet"
-    );
+    let layout = ForegroundLayout::current();
+    let inputs: Vec<INPUT> = text_keys(text)
+        .into_iter()
+        .flat_map(|key| {
+            [
+                text_input(key, layout, false),
+                text_input(key, layout, true),
+            ]
+        })
+        .collect();
+    if !inputs.is_empty() {
+        send_inputs(&inputs);
+    }
+}
+
+/// One keystroke of typed text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TextKey {
+    /// A UTF-16 code unit sent as `KEYEVENTF_UNICODE`; a character outside
+    /// the Basic Multilingual Plane is two of them, its surrogate pair.
+    Unit(u16),
+    /// A virtual key: line breaks and tabs, which apps read as keys (Enter
+    /// sends a chat message, Tab moves focus) and often ignore as unicode.
+    Key(u16),
+}
+
+/// The keystrokes that type `text`. `\r\n` and a lone `\r` are one Enter,
+/// like `\n`.
+fn text_keys(text: &str) -> Vec<TextKey> {
+    let mut keys = Vec::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                chars.next_if_eq(&'\n');
+                keys.push(TextKey::Key(VK_RETURN));
+            }
+            '\n' => keys.push(TextKey::Key(VK_RETURN)),
+            '\t' => keys.push(TextKey::Key(VK_TAB)),
+            ch => keys.extend(
+                ch.encode_utf16(&mut [0; 2])
+                    .iter()
+                    .map(|unit| TextKey::Unit(*unit)),
+            ),
+        }
+    }
+    keys
+}
+
+fn text_input(key: TextKey, layout: ForegroundLayout, key_up: bool) -> INPUT {
+    match key {
+        TextKey::Key(vk) => key_input(Key::for_vk(vk, layout), key_up),
+        TextKey::Unit(unit) => INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: 0,
+                    wScan: unit,
+                    dwFlags: if key_up {
+                        KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+                    } else {
+                        KEYEVENTF_UNICODE
+                    },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        },
+    }
 }
 
 pub(super) fn run_apple_script(_src: &str) {
@@ -672,6 +740,55 @@ fn mouse_input(flags: u32, data: i32) -> INPUT {
                 dwExtraInfo: 0,
             },
         },
+    }
+}
+
+#[cfg(test)]
+mod text_tests {
+    use super::{TextKey, VK_RETURN, VK_TAB, text_keys};
+
+    #[test]
+    fn text_is_typed_as_utf16_units() {
+        assert_eq!(
+            text_keys("Hi ї"),
+            vec![
+                TextKey::Unit(u16::from(b'H')),
+                TextKey::Unit(u16::from(b'i')),
+                TextKey::Unit(u16::from(b' ')),
+                TextKey::Unit(0x0457),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_character_beyond_the_bmp_is_its_surrogate_pair() {
+        assert_eq!(
+            text_keys("😀"),
+            vec![TextKey::Unit(0xD83D), TextKey::Unit(0xDE00)]
+        );
+    }
+
+    #[test]
+    fn line_breaks_and_tabs_are_keys() {
+        assert_eq!(
+            text_keys("a\r\nb\rc\nd\te"),
+            vec![
+                TextKey::Unit(u16::from(b'a')),
+                TextKey::Key(VK_RETURN),
+                TextKey::Unit(u16::from(b'b')),
+                TextKey::Key(VK_RETURN),
+                TextKey::Unit(u16::from(b'c')),
+                TextKey::Key(VK_RETURN),
+                TextKey::Unit(u16::from(b'd')),
+                TextKey::Key(VK_TAB),
+                TextKey::Unit(u16::from(b'e')),
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_text_types_nothing() {
+        assert!(text_keys("").is_empty());
     }
 }
 
@@ -1540,5 +1657,51 @@ mod tests {
             u32::from(layout.scan_code(VK_RIGHT)),
             "the arrow has to carry its scan code"
         );
+    }
+
+    /// `VK_PACKET`, the virtual key Windows reports for a
+    /// `KEYEVENTF_UNICODE` keystroke.
+    const VK_PACKET: u32 = 0xE7;
+
+    /// The end-to-end check for `type_text`: every UTF-16 unit reaches the
+    /// system as an injected `VK_PACKET` keystroke and a line break as Enter.
+    /// The text lands in whichever window has focus (put Notepad there to see
+    /// it).
+    #[test]
+    #[ignore = "types real text into the focused window; requires explicit interactive execution"]
+    fn typed_text_reaches_the_system_as_unicode_keystrokes() {
+        // SAFETY: `SetWindowsHookExW` with a null module handle installs a
+        // low-level hook whose callback lives in this process.
+        let hook = unsafe {
+            SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), std::ptr::null_mut(), 0)
+        };
+        assert!(!hook.is_null(), "could not install the keyboard hook");
+        OBSERVED.lock().expect("event log poisoned").clear();
+
+        super::type_text("Hi ї😀\nok");
+        for _ in 0..200 {
+            pump_messages();
+            if OBSERVED.lock().expect("event log poisoned").len() >= 18 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // SAFETY: `hook` came from `SetWindowsHookExW` and is removed once.
+        unsafe { UnhookWindowsHookEx(hook) };
+
+        let events = OBSERVED.lock().expect("event log poisoned").clone();
+        let downs: Vec<_> = events.iter().filter(|event| !event.up).collect();
+        // H, i, space, ї, two surrogate halves, Enter, o, k.
+        assert_eq!(downs.len(), 9, "{events:?}");
+        assert!(
+            downs.iter().all(|event| event.flags & LLKHF_INJECTED != 0),
+            "{events:?}"
+        );
+        let packets = downs.iter().filter(|event| event.vk == VK_PACKET).count();
+        assert_eq!(
+            packets, 8,
+            "every character is a unicode keystroke: {events:?}"
+        );
+        assert_eq!(downs[6].vk, 0x0D, "the line break is Enter: {events:?}");
     }
 }

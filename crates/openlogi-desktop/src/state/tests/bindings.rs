@@ -222,17 +222,17 @@ fn ring_action(action: Action) -> RingAction {
 #[test]
 fn an_unsaved_action_ring_profile_inherits_default_until_its_first_edit() {
     let mut state = state_with_a_known_mouse();
-    let inherited = state.current_action_ring_layout();
+    let inherited = state.current_ring_layout(None);
 
     let _ = state.set_editing_action_ring_app(Some("com.apple.Safari".into()));
 
-    assert_eq!(state.current_action_ring_layout(), inherited);
+    assert_eq!(state.current_ring_layout(None), inherited);
     assert!(
         state.current_action_ring().per_app.is_empty(),
         "selecting an application must not persist an unchanged layout"
     );
 
-    let _ = state.commit_action_ring_slot(ActionRingSlot::Top, Some(ring_action(Action::NewTab)));
+    let _ = state.commit_action_ring_action(None, &[0], ring_action(Action::NewTab));
 
     let ring = state.current_action_ring();
     let safari = ring
@@ -243,10 +243,9 @@ fn an_unsaved_action_ring_profile_inherits_default_until_its_first_edit() {
         ring.default, inherited,
         "the default layout stays unchanged"
     );
-    assert_eq!(safari.slots[&ActionRingSlot::Top].action(), &Action::NewTab);
+    assert_eq!(safari.items[0].action(), Some(&Action::NewTab));
     assert_eq!(
-        safari.slots[&ActionRingSlot::Bottom],
-        inherited.slots[&ActionRingSlot::Bottom],
+        safari.items[4], inherited.items[4],
         "the application profile starts as a complete copy of Default"
     );
 }
@@ -256,12 +255,12 @@ fn an_action_ring_icon_edit_targets_the_open_application_layout() {
     let mut state = state_with_a_known_mouse();
     let _ = state.set_editing_action_ring_app(Some("com.apple.Safari".into()));
 
-    let _ = state.commit_action_ring_icon(ActionRingSlot::Top, Some(ActionRingIcon::Keyboard));
+    let _ = state.commit_action_ring_icon(None, &[0], Some(ActionRingIcon::Keyboard));
 
     let ring = state.current_action_ring();
-    assert_eq!(ring.default.slots[&ActionRingSlot::Top].custom_icon(), None);
+    assert_eq!(ring.default.items[0].custom_icon(), None);
     assert_eq!(
-        ring.per_app["com.apple.Safari"].slots[&ActionRingSlot::Top].custom_icon(),
+        ring.per_app["com.apple.Safari"].items[0].custom_icon(),
         Some(ActionRingIcon::Keyboard)
     );
 }
@@ -272,7 +271,7 @@ fn removing_an_action_ring_profile_leaves_button_overrides_untouched() {
     let _ = state.set_editing_app(Some("com.apple.Safari".into()));
     let _ = state.commit_binding(ButtonId::Back, Action::Undo);
     let _ = state.set_editing_action_ring_app(Some("com.apple.Safari".into()));
-    let _ = state.commit_action_ring_slot(ActionRingSlot::Top, Some(ring_action(Action::NewTab)));
+    let _ = state.commit_action_ring_action(None, &[0], ring_action(Action::NewTab));
 
     let _ = state.remove_action_ring_profile(&DeviceKey::from(KNOWN_MOUSE_KEY), "com.apple.Safari");
 

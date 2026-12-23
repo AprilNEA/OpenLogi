@@ -221,7 +221,7 @@ fn the_documented_alias_profile_applies_on_this_platform() {
 
 #[test]
 fn an_alias_profile_drives_the_buttons_and_the_actions_ring() {
-    use crate::binding::{ActionRingEntry, ActionRingSlot, RingAction};
+    use crate::binding::{ActionRingItem, RingAction};
     let config = load(&on_this_platform(
         r#"schema_version = 9
 [devices.mouse.bindings]
@@ -238,7 +238,7 @@ PLATFORM = ["com.example.editor", "com.example.editorbeta"]
     ))
     .expect("alias profiles must load");
     let ring = config.action_ring("mouse");
-    let paste = ActionRingEntry::new(RingAction::new(Action::Paste).expect("ring action"));
+    let paste = ActionRingItem::new(RingAction::new(Action::Paste).expect("ring action"));
     for app in ["com.example.editor", "com.example.editorbeta"] {
         assert!(config.has_app_override("mouse", app), "{app}");
         assert_eq!(config.app_profile_for("mouse", app), Some("app:editor"));
@@ -251,9 +251,7 @@ PLATFORM = ["com.example.editor", "com.example.editorbeta"]
         );
         assert_eq!(ring.profile_for(&config.apps, app), Some("app:editor"));
         assert_eq!(
-            ring.effective_layout(&config.apps, Some(app))
-                .slots
-                .get(&ActionRingSlot::Top),
+            ring.effective_layout(&config.apps, Some(app)).items.first(),
             Some(&paste),
             "{app}"
         );

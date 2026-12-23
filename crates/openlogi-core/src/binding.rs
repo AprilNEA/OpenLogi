@@ -15,12 +15,14 @@ mod application_target;
 mod button;
 mod category;
 mod control;
+mod custom_shortcut;
 mod defaults;
 mod effect;
 mod g_keys;
 mod gaming;
 mod gesture;
 mod key_combo;
+mod label;
 mod modifiers;
 mod swipe;
 mod value;
@@ -30,13 +32,17 @@ mod tests;
 
 pub use action::{Action, HeldKeys, WorkflowStep};
 pub use action_ring::{
-    ActionRingConfig, ActionRingEntry, ActionRingIcon, ActionRingLayout, ActionRingSize,
-    ActionRingSlot, RingAction, RingActionError,
+    ActionRingConfig, ActionRingIcon, ActionRingItem, ActionRingItemError, ActionRingItemKind,
+    ActionRingLayout, ActionRingPath, ActionRingSize, MAX_RING_DEPTH, MAX_RING_ITEMS,
+    NamedActionRing, RingAction, RingActionError, RingMetrics, RingSpokes,
 };
 pub use application_target::{ApplicationTarget, ApplicationTargetError};
 pub use button::{ButtonId, GridKey, GridSlot, KeypadPage, ParseButtonIdError};
 pub use category::Category;
 pub use control::{Cid, KNOWN_CONTROLS, KnownControl, UNKNOWN_CONTROL_TRANSLATION_KEY};
+pub use custom_shortcut::{
+    CustomShortcut, SHORTCUT_LABEL_MAX_CHARS, ShortcutLabel, ShortcutLabelError,
+};
 pub use defaults::{
     default_binding, default_binding_for, default_binding_on, default_gesture_binding,
 };
@@ -47,6 +53,7 @@ pub use gaming::{
 };
 pub use gesture::GestureDirection;
 pub use key_combo::{KeyCombo, KeyComboParseError, KeyboardUsage, KeyboardUsageError};
+pub use label::LabelTemplate;
 pub use modifiers::{BareModifiers, BareModifiersParseError, Modifiers};
 pub use swipe::{
     GESTURE_HOLD_FOR_SWIPE, GESTURE_REARM_PAUSE, GESTURE_REPEAT_DISTANCE, GESTURE_SWIPE_DEADZONE,

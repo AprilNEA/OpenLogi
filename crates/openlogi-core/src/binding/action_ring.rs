@@ -1,11 +1,10 @@
 //! Actions Ring configuration vocabulary.
 //!
-//! The ring is host-side UI: a trigger opens an eight-position layout and the
+//! The ring is host-side UI: a trigger opens a ring of actions and folders and the
 //! agent executes the selected action. The types live beside [`Action`] because
 //! they are persisted directly in `config.toml` and shared by the agent and GUI.
 
 use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
 
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
@@ -15,118 +14,123 @@ use super::Action;
 use crate::app::{AppAliases, overlay_for, profile_key_for};
 
 mod icon;
+mod item;
 
 pub use icon::ActionRingIcon;
+pub use item::{ActionRingItem, ActionRingItemError, ActionRingItemKind};
 
-/// One of the eight fixed positions in an Actions Ring, clockwise from the top.
+/// Most items one ring level holds. Past this the slots crowd each other even
+/// on the largest ring.
+pub const MAX_RING_ITEMS: usize = 16;
+
+/// How deep folders nest: the top level plus two levels of folders.
+pub const MAX_RING_DEPTH: usize = 3;
+
+/// The address of one item in a ring: its index on the top level, then its
+/// index inside each folder on the way down. Empty addresses the top level.
+pub type ActionRingPath = Vec<u16>;
+
+/// Where `count` items sit around a ring: evenly spaced, clockwise, the
+/// first one at twelve o'clock.
 ///
-/// Variant names are part of the TOML schema and must remain stable.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum ActionRingSlot {
-    /// Twelve o'clock.
-    Top,
-    /// Between top and right.
-    TopRight,
-    /// Three o'clock.
-    Right,
-    /// Between right and bottom.
-    BottomRight,
-    /// Six o'clock.
-    Bottom,
-    /// Between bottom and left.
-    BottomLeft,
-    /// Nine o'clock.
-    Left,
-    /// Between left and top.
-    TopLeft,
+/// Every frontend that draws or aims at a ring (the overlay, the settings
+/// preview) asks this one type, so a slot is chosen where it is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RingSpokes {
+    count: usize,
 }
 
-impl ActionRingSlot {
-    /// All ring positions in clockwise display order.
-    pub const ALL: [Self; 8] = [
-        Self::Top,
-        Self::TopRight,
-        Self::Right,
-        Self::BottomRight,
-        Self::Bottom,
-        Self::BottomLeft,
-        Self::Left,
-        Self::TopLeft,
-    ];
-
-    /// Unit vector from the ring's centre to this slot, with positive Y
-    /// pointing **down** — the screen convention both GPUI frontends draw in,
-    /// not the mathematical one.
+impl RingSpokes {
+    /// The spokes of a ring with `count` items.
     #[must_use]
-    pub fn unit_offset(self) -> (f32, f32) {
-        let diagonal = std::f32::consts::FRAC_1_SQRT_2;
-        match self {
-            Self::Top => (0.0, -1.0),
-            Self::TopRight => (diagonal, -diagonal),
-            Self::Right => (1.0, 0.0),
-            Self::BottomRight => (diagonal, diagonal),
-            Self::Bottom => (0.0, 1.0),
-            Self::BottomLeft => (-diagonal, diagonal),
-            Self::Left => (-1.0, 0.0),
-            Self::TopLeft => (-diagonal, -diagonal),
-        }
+    pub const fn new(count: usize) -> Self {
+        Self { count }
     }
 
-    /// The slot whose 45° sector holds the direction `(x, y)` from the ring's
-    /// centre, in the same down-pointing Y as [`Self::unit_offset`]. Each
-    /// sector is centred on its slot, so the boundaries fall halfway between
-    /// neighbours. A zero vector has no direction and reads as `Right`.
+    /// How many items the ring holds.
     #[must_use]
-    pub fn toward(x: f32, y: f32) -> Self {
-        // Clockwise on screen from Right, one slot per 45°.
-        const CLOCKWISE: [ActionRingSlot; 8] = [
-            ActionRingSlot::Right,
-            ActionRingSlot::BottomRight,
-            ActionRingSlot::Bottom,
-            ActionRingSlot::BottomLeft,
-            ActionRingSlot::Left,
-            ActionRingSlot::TopLeft,
-            ActionRingSlot::Top,
-            ActionRingSlot::TopRight,
-        ];
-        let eighths = (y.atan2(x) / std::f32::consts::FRAC_PI_4).round();
+    pub const fn count(self) -> usize {
+        self.count
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a ring holds at most a few dozen items"
+    )]
+    fn step(self) -> f32 {
+        std::f32::consts::TAU / self.count.max(1) as f32
+    }
+
+    /// Unit vector from the ring's centre to item `index`, with positive Y
+    /// pointing **down**: the screen convention both GPUI frontends draw in.
+    #[must_use]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a ring holds at most a few dozen items"
+    )]
+    pub fn unit_offset(self, index: usize) -> (f32, f32) {
+        let angle = (index as f32).mul_add(self.step(), -std::f32::consts::FRAC_PI_2);
+        let (sin, cos) = angle.sin_cos();
+        (cos, sin)
+    }
+
+    /// The item whose sector holds the direction `(x, y)` from the centre,
+    /// in the same down-pointing Y as [`Self::unit_offset`]. Each sector is
+    /// centred on its item, so the boundaries fall halfway between
+    /// neighbours. `None` for an empty ring.
+    #[must_use]
+    pub fn toward(self, x: f32, y: f32) -> Option<usize> {
+        if self.count == 0 {
+            return None;
+        }
+        // Clockwise from twelve o'clock.
+        let angle = x.atan2(-y).rem_euclid(std::f32::consts::TAU);
         #[expect(
             clippy::cast_possible_truncation,
-            reason = "a rounded angle in eighths of a turn is an integer in -4..=4"
+            clippy::cast_sign_loss,
+            reason = "a rounded, non-negative angle in steps is a small integer"
         )]
-        let index = (eighths as i32).rem_euclid(8) as usize;
-        CLOCKWISE[index]
+        let index = (angle / self.step()).round() as usize;
+        Some(index % self.count)
     }
 
-    /// Top-left corner at which to place this slot's `slot_size` box, on a
-    /// square `canvas` whose ring has the given `radius`. All in the caller's
-    /// own units; the live overlay and the settings preview differ only in
-    /// what they pass.
+    /// Top-left corner at which to place item `index`'s `slot_size` box, on
+    /// a square `canvas` whose ring has the given `radius`.
     #[must_use]
-    pub fn placement(self, canvas: f32, radius: f32, slot_size: f32) -> (f32, f32) {
-        let (x, y) = self.unit_offset();
+    pub fn placement(self, index: usize, canvas: f32, radius: f32, slot_size: f32) -> (f32, f32) {
+        let (x, y) = self.unit_offset(index);
         (
-            canvas / 2.0 + x * radius - slot_size / 2.0,
-            canvas / 2.0 + y * radius - slot_size / 2.0,
+            x.mul_add(radius, canvas / 2.0) - slot_size / 2.0,
+            y.mul_add(radius, canvas / 2.0) - slot_size / 2.0,
         )
     }
 
-    /// Stable display index matching [`Self::ALL`].
+    /// The ring radius at which `count` slots of `slot_size`, `gap` apart,
+    /// fit around the ring, but never less than `base`.
     #[must_use]
-    pub const fn index(self) -> usize {
-        match self {
-            Self::Top => 0,
-            Self::TopRight => 1,
-            Self::Right => 2,
-            Self::BottomRight => 3,
-            Self::Bottom => 4,
-            Self::BottomLeft => 5,
-            Self::Left => 6,
-            Self::TopLeft => 7,
-        }
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a ring holds at most a few dozen items"
+    )]
+    pub fn radius_for(self, base: f32, slot_size: f32, gap: f32) -> f32 {
+        let needed = self.count as f32 * (slot_size + gap) / std::f32::consts::TAU;
+        base.max(needed)
     }
 }
 
+/// The eight positions of the schema-12 ring, clockwise from the top: how a
+/// file written before items became a list names them. Read only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+enum LegacySlot {
+    Top,
+    TopRight,
+    Right,
+    BottomRight,
+    Bottom,
+    BottomLeft,
+    Left,
+    TopLeft,
+}
 /// Why an [`Action`] cannot be placed in an Actions Ring slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum RingActionError {
@@ -171,111 +175,170 @@ impl RingAction {
 fn validate_ring_action(action: &Action) -> Result<(), RingActionError> {
     match action {
         Action::None => Err(RingActionError::EmptyAction),
-        Action::ShowActionsRing => Err(RingActionError::RecursiveTrigger),
+        Action::ShowActionsRing | Action::ShowNamedActionsRing(_) => {
+            Err(RingActionError::RecursiveTrigger)
+        }
         _ => Ok(()),
     }
 }
 
-/// One populated Actions Ring slot.
+/// The items of one ring, clockwise from twelve o'clock.
 ///
-/// Keeping the action and optional presentation icon in one value makes an
-/// orphan icon impossible: clearing a slot removes the complete entry.
+/// Items spread evenly around the ring, however many there are (up to
+/// [`MAX_RING_ITEMS`] per level), so a ring of three has no empty gaps.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ActionRingEntry {
-    action: RingAction,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    icon: Option<ActionRingIcon>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    label: Option<String>,
-}
-
-impl ActionRingEntry {
-    /// Create a slot with its action-derived icon and label.
-    #[must_use]
-    pub const fn new(action: RingAction) -> Self {
-        Self {
-            action,
-            icon: None,
-            label: None,
-        }
-    }
-
-    /// Executable action for this slot.
-    #[must_use]
-    pub fn action(&self) -> &Action {
-        self.action.action()
-    }
-
-    /// User-selected icon, or `None` to derive it from [`Self::action`].
-    #[must_use]
-    pub const fn custom_icon(&self) -> Option<ActionRingIcon> {
-        self.icon
-    }
-
-    /// User-provided display label, or `None` to derive one from
-    /// [`Self::action`]. Free text: the overlay's localization pass returns
-    /// unknown keys verbatim, so user labels render as written.
-    #[must_use]
-    pub fn custom_label(&self) -> Option<&str> {
-        self.label.as_deref()
-    }
-
-    /// Consume the entry into its executable action and presentation
-    /// overrides (icon, label).
-    #[must_use]
-    pub fn into_parts(self) -> (Action, Option<ActionRingIcon>, Option<String>) {
-        (self.action.into_action(), self.icon, self.label)
-    }
-
-    fn replace_action(&mut self, action: RingAction) {
-        self.action = action;
-    }
-
-    fn set_icon(&mut self, icon: Option<ActionRingIcon>) {
-        self.icon = icon;
-    }
-
-    fn set_label(&mut self, label: Option<String>) {
-        self.label = label;
-    }
-}
-
-/// The actions displayed at the eight fixed ring positions.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "LayoutRepr")]
 pub struct ActionRingLayout {
-    /// Populated ring positions. An absent key is an intentionally empty slot.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub slots: BTreeMap<ActionRingSlot, ActionRingEntry>,
+    /// The top-level items.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<ActionRingItem>,
+}
+
+/// A stored layout: `items` since schema 13, or the eight named `slots` a
+/// schema-12 file holds, which load in their clockwise order.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LayoutRepr {
+    #[serde(default)]
+    items: Vec<ActionRingItem>,
+    #[serde(default)]
+    slots: BTreeMap<LegacySlot, ActionRingItem>,
+}
+
+impl From<LayoutRepr> for ActionRingLayout {
+    fn from(repr: LayoutRepr) -> Self {
+        let mut items = repr.items;
+        items.extend(repr.slots.into_values());
+        Self { items }
+    }
 }
 
 impl ActionRingLayout {
-    /// Replace or clear a slot while preserving its custom icon when replaced.
-    pub fn set_action(&mut self, slot: ActionRingSlot, action: Option<RingAction>) {
-        match (self.slots.entry(slot), action) {
-            (Entry::Occupied(mut entry), Some(action)) => entry.get_mut().replace_action(action),
-            (Entry::Vacant(entry), Some(action)) => {
-                entry.insert(ActionRingEntry::new(action));
-            }
-            (Entry::Occupied(entry), None) => {
-                entry.remove();
-            }
-            (Entry::Vacant(_), None) => {}
+    /// An empty ring.
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self { items: Vec::new() }
+    }
+
+    /// The item at `path`, or `None` when nothing is there.
+    #[must_use]
+    pub fn item(&self, path: &[u16]) -> Option<&ActionRingItem> {
+        let (last, folders) = path.split_last()?;
+        self.level(folders)?.get(usize::from(*last))
+    }
+
+    fn item_mut(&mut self, path: &[u16]) -> Option<&mut ActionRingItem> {
+        let (last, folders) = path.split_last()?;
+        self.level_mut(folders)?.get_mut(usize::from(*last))
+    }
+
+    /// The items of the level `folder` opens: the top level for an empty
+    /// path, else the folder's contents. `None` when `folder` is no folder.
+    #[must_use]
+    pub fn level(&self, folder: &[u16]) -> Option<&[ActionRingItem]> {
+        match folder.split_last() {
+            None => Some(&self.items),
+            Some(_) => self.item(folder)?.children(),
         }
     }
 
-    /// Set a custom icon for a populated slot. Empty slots remain empty.
-    pub fn set_icon(&mut self, slot: ActionRingSlot, icon: Option<ActionRingIcon>) {
-        if let Some(entry) = self.slots.get_mut(&slot) {
-            entry.set_icon(icon);
+    fn level_mut(&mut self, folder: &[u16]) -> Option<&mut Vec<ActionRingItem>> {
+        match folder.split_last() {
+            None => Some(&mut self.items),
+            Some(_) => self.item_mut(folder)?.children_mut(),
         }
     }
 
-    /// Set a custom label for a populated slot. Empty slots remain empty.
-    pub fn set_label(&mut self, slot: ActionRingSlot, label: Option<String>) {
-        if let Some(entry) = self.slots.get_mut(&slot) {
-            entry.set_label(label);
+    /// Whether the level `folder` opens can take another item, and a folder
+    /// another level of nesting.
+    #[must_use]
+    pub fn can_add(&self, folder: &[u16], item: &ActionRingItem) -> bool {
+        let depth_left = MAX_RING_DEPTH.saturating_sub(folder.len() + 1);
+        self.level(folder)
+            .is_some_and(|items| items.len() < MAX_RING_ITEMS)
+            && (!item.is_folder() || depth_left > 0)
+    }
+
+    /// Append `item` to the level `folder` opens and return its path, or
+    /// `None` when [`Self::can_add`] refuses it.
+    pub fn push(&mut self, folder: &[u16], item: ActionRingItem) -> Option<ActionRingPath> {
+        if !self.can_add(folder, &item) {
+            return None;
+        }
+        let items = self.level_mut(folder)?;
+        let index = u16::try_from(items.len()).ok()?;
+        items.push(item);
+        let mut path = folder.to_vec();
+        path.push(index);
+        Some(path)
+    }
+
+    /// Remove the item at `path`, with everything inside it.
+    pub fn remove(&mut self, path: &[u16]) -> Option<ActionRingItem> {
+        let (last, folders) = path.split_last()?;
+        let items = self.level_mut(folders)?;
+        let index = usize::from(*last);
+        (index < items.len()).then(|| items.remove(index))
+    }
+
+    /// Move the item at `path` one place clockwise (`later`) or back, and
+    /// return its new path. `None` when it is already at that end.
+    pub fn shift(&mut self, path: &[u16], later: bool) -> Option<ActionRingPath> {
+        let index = usize::from(*path.last()?);
+        let target = if later {
+            index.checked_add(1)?
+        } else {
+            index.checked_sub(1)?
+        };
+        let count = self.level(&path[..path.len() - 1])?.len();
+        (target < count).then_some(())?;
+        self.move_to(path, target)
+    }
+
+    /// Move the item at `path` to position `to` of its level, the items
+    /// between closing up behind it, and return its new path. A `to` past
+    /// the end moves it last; `None` when no item is at `path`.
+    pub fn move_to(&mut self, path: &[u16], to: usize) -> Option<ActionRingPath> {
+        let (last, folders) = path.split_last()?;
+        let items = self.level_mut(folders)?;
+        let from = usize::from(*last);
+        if from >= items.len() {
+            return None;
+        }
+        let to = to.min(items.len() - 1);
+        let item = items.remove(from);
+        items.insert(to, item);
+        let mut moved = folders.to_vec();
+        moved.push(u16::try_from(to).ok()?);
+        Some(moved)
+    }
+
+    /// Make the item at `path` run `action`, keeping its icon, picture and
+    /// name. A folder at `path` becomes an action and loses its contents.
+    pub fn set_action(&mut self, path: &[u16], action: RingAction) {
+        if let Some(item) = self.item_mut(path) {
+            item.replace_action(action);
+        }
+    }
+
+    /// Set the built-in icon of the item at `path`, or derive it with `None`.
+    pub fn set_icon(&mut self, path: &[u16], icon: Option<ActionRingIcon>) {
+        if let Some(item) = self.item_mut(path) {
+            item.set_icon(icon);
+        }
+    }
+
+    /// Set the picture drawn for the item at `path`, or none.
+    pub fn set_image(&mut self, path: &[u16], image: Option<String>) {
+        if let Some(item) = self.item_mut(path) {
+            item.set_image(image);
+        }
+    }
+
+    /// Name the item at `path`, or restore its derived name with `None`.
+    pub fn set_label(&mut self, path: &[u16], label: Option<String>) {
+        if let Some(item) = self.item_mut(path) {
+            item.set_label(label);
         }
     }
 }
@@ -286,30 +349,25 @@ impl Default for ActionRingLayout {
         reason = "the built-in ring actions are statically known to satisfy RingAction's invariant"
     )]
     fn default() -> Self {
-        use ActionRingSlot as Slot;
-
         let actions = [
-            (Slot::Top, Action::Cut),
-            (Slot::TopRight, Action::Copy),
-            (Slot::Right, Action::Paste),
-            (Slot::BottomRight, Action::BrowserForward),
-            (Slot::Bottom, Action::PlayPause),
-            (Slot::BottomLeft, Action::BrowserBack),
-            (Slot::Left, Action::Undo),
-            (Slot::TopLeft, Action::Redo),
+            Action::Cut,
+            Action::Copy,
+            Action::Paste,
+            Action::BrowserForward,
+            Action::PlayPause,
+            Action::BrowserBack,
+            Action::Undo,
+            Action::Redo,
         ];
-        let slots = actions
+        let items = actions
             .into_iter()
-            .map(|(slot, action)| {
-                (
-                    slot,
-                    ActionRingEntry::new(
-                        RingAction::new(action).expect("default ring actions must be valid"),
-                    ),
+            .map(|action| {
+                ActionRingItem::new(
+                    RingAction::new(action).expect("default ring actions must be valid"),
                 )
             })
             .collect();
-        Self { slots }
+        Self { items }
     }
 }
 
@@ -332,13 +390,106 @@ pub enum ActionRingSize {
 impl ActionRingSize {
     /// Every size, smallest first: the order the settings offer them.
     pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
+
+    /// The ring's dimensions at this size. Medium is the standard ring; each
+    /// step scales it by about a fifth.
+    #[must_use]
+    pub const fn metrics(self) -> RingMetrics {
+        match self {
+            Self::Small => RingMetrics {
+                radius: 62.0,
+                slot: 36.0,
+                selected_slot: 42.0,
+                glyph: 16.0,
+                cancel: 24.0,
+                cancel_glyph: 12.0,
+            },
+            Self::Medium => RingMetrics {
+                radius: 76.0,
+                slot: 44.0,
+                selected_slot: 50.0,
+                glyph: 20.0,
+                cancel: 28.0,
+                cancel_glyph: 14.0,
+            },
+            Self::Large => RingMetrics {
+                radius: 96.0,
+                slot: 54.0,
+                selected_slot: 62.0,
+                glyph: 24.0,
+                cancel: 32.0,
+                cancel_glyph: 16.0,
+            },
+        }
+    }
+}
+
+/// The ring's own dimensions, in points: what the overlay draws and the
+/// settings preview shows at the same size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RingMetrics {
+    /// From the centre to each slot's centre.
+    pub radius: f32,
+    /// A slot's diameter.
+    pub slot: f32,
+    /// A hovered slot's diameter: about 15% larger around the same centre.
+    pub selected_slot: f32,
+    /// A slot's icon.
+    pub glyph: f32,
+    /// The centre circle's diameter.
+    pub cancel: f32,
+    /// The centre circle's icon.
+    pub cancel_glyph: f32,
+}
+
+impl RingMetrics {
+    /// The least room between two neighbouring slots, as a share of a slot.
+    const SLOT_GAP: f32 = 0.3;
+
+    /// These metrics with the ring widened so `count` items keep their
+    /// neighbours apart.
+    #[must_use]
+    pub fn for_items(self, count: usize) -> Self {
+        Self {
+            radius: RingSpokes::new(count).radius_for(
+                self.radius,
+                self.selected_slot,
+                self.slot * Self::SLOT_GAP,
+            ),
+            ..self
+        }
+    }
+}
+
+/// A ring of its own besides a device's main one, opened by
+/// [`Action::ShowNamedActionsRing`] with its name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedActionRing {
+    /// Layout used when the foreground application has no override.
+    #[serde(default = "ActionRingLayout::empty")]
+    pub default: ActionRingLayout,
+    /// Complete layout overrides keyed by foreground application identifier.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app: BTreeMap<String, ActionRingLayout>,
+}
+
+impl NamedActionRing {
+    /// A new ring with no items.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            default: ActionRingLayout::empty(),
+            per_app: BTreeMap::new(),
+        }
+    }
 }
 
 /// Per-device Actions Ring settings and application-specific layouts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionRingConfig {
-    /// Whether `ShowActionsRing` opens this device's ring.
+    /// Whether a ring action opens this device's rings.
     #[serde(default = "default_true")]
     pub enabled: bool,
     /// Whether ring hover and activation transitions play device haptics.
@@ -347,12 +498,16 @@ pub struct ActionRingConfig {
     /// How large the ring is drawn.
     #[serde(default)]
     pub size: ActionRingSize,
-    /// Layout used when the foreground application has no override.
+    /// The main ring's layout when the foreground application has no override.
     #[serde(default)]
     pub default: ActionRingLayout,
-    /// Complete layout overrides keyed by foreground application identifier.
+    /// The main ring's layout overrides keyed by foreground application.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_app: BTreeMap<String, ActionRingLayout>,
+    /// Further rings, keyed by the name a button's
+    /// [`Action::ShowNamedActionsRing`] opens them with.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rings: BTreeMap<String, NamedActionRing>,
 }
 
 impl Default for ActionRingConfig {
@@ -363,6 +518,7 @@ impl Default for ActionRingConfig {
             size: ActionRingSize::default(),
             default: ActionRingLayout::default(),
             per_app: BTreeMap::new(),
+            rings: BTreeMap::new(),
         }
     }
 }
@@ -375,7 +531,41 @@ impl ActionRingConfig {
         self == &Self::default()
     }
 
-    /// Resolve the complete layout for the foreground application.
+    /// The default layout and per-application layouts of `ring`: the main
+    /// ring for `None`, else the named ring, if there is one by that name.
+    #[must_use]
+    pub fn layouts(
+        &self,
+        ring: Option<&str>,
+    ) -> Option<(&ActionRingLayout, &BTreeMap<String, ActionRingLayout>)> {
+        match ring {
+            None => Some((&self.default, &self.per_app)),
+            Some(name) => self
+                .rings
+                .get(name)
+                .map(|ring| (&ring.default, &ring.per_app)),
+        }
+    }
+
+    /// Mutable [`Self::layouts`].
+    pub fn layouts_mut(
+        &mut self,
+        ring: Option<&str>,
+    ) -> Option<(
+        &mut ActionRingLayout,
+        &mut BTreeMap<String, ActionRingLayout>,
+    )> {
+        match ring {
+            None => Some((&mut self.default, &mut self.per_app)),
+            Some(name) => self
+                .rings
+                .get_mut(name)
+                .map(|ring| (&mut ring.default, &mut ring.per_app)),
+        }
+    }
+
+    /// Resolve the complete layout of the main ring for the foreground
+    /// application.
     ///
     /// `per_app` takes the same selectors as `per_app_bindings` and is matched
     /// the same way ([`overlay_for`]): the exact key, then on Windows the
@@ -383,29 +573,57 @@ impl ActionRingConfig {
     /// `app:<alias>` key of the alias in `aliases` that lists the application.
     #[must_use]
     pub fn effective_layout(&self, aliases: &AppAliases, app_id: Option<&str>) -> ActionRingLayout {
-        app_id
-            .and_then(|app| overlay_for(&self.per_app, aliases, app))
-            .cloned()
+        self.effective_ring_layout(None, aliases, app_id)
             .unwrap_or_else(|| self.default.clone())
     }
 
-    /// The key of the `per_app` layout [`Self::effective_layout`] resolves
-    /// `app` to, or `None` when the default layout applies.
+    /// [`Self::effective_layout`] for `ring`, or `None` when no ring has
+    /// that name.
+    #[must_use]
+    pub fn effective_ring_layout(
+        &self,
+        ring: Option<&str>,
+        aliases: &AppAliases,
+        app_id: Option<&str>,
+    ) -> Option<ActionRingLayout> {
+        let (default, per_app) = self.layouts(ring)?;
+        Some(
+            app_id
+                .and_then(|app| overlay_for(per_app, aliases, app))
+                .unwrap_or(default)
+                .clone(),
+        )
+    }
+
+    /// The key of the main ring's `per_app` layout
+    /// [`Self::effective_layout`] resolves `app` to, or `None` when the
+    /// default layout applies.
     #[must_use]
     pub fn profile_for<'a>(&'a self, aliases: &AppAliases, app: &str) -> Option<&'a str> {
         profile_key_for(&self.per_app, aliases, app)
     }
 
-    /// The complete layout saved under the profile key `key`, or the default
-    /// layout when `key` is `None` or has none: what an editor that addresses
-    /// `key` shows. Unlike [`Self::effective_layout`], no other key's layout
-    /// stands in, because the first edit creates `key`'s layout from the
-    /// default, and the editor must show the layout that edit changes.
+    /// The complete layout of the main ring saved under the profile key
+    /// `key`. See [`Self::ring_profile_layout`].
     #[must_use]
     pub fn profile_layout(&self, key: Option<&str>) -> ActionRingLayout {
-        key.and_then(|key| self.per_app.get(key))
-            .cloned()
-            .unwrap_or_else(|| self.default.clone())
+        self.ring_profile_layout(None, key)
+    }
+
+    /// The complete layout of `ring` saved under the profile key `key`, or
+    /// its default layout when `key` is `None` or has none: what an editor
+    /// that addresses `key` shows. Unlike [`Self::effective_layout`], no
+    /// other key's layout stands in, because the first edit creates `key`'s
+    /// layout from the default, and the editor must show the layout that
+    /// edit changes. An unknown ring shows as empty.
+    #[must_use]
+    pub fn ring_profile_layout(&self, ring: Option<&str>, key: Option<&str>) -> ActionRingLayout {
+        let Some((default, per_app)) = self.layouts(ring) else {
+            return ActionRingLayout::empty();
+        };
+        key.and_then(|key| per_app.get(key))
+            .unwrap_or(default)
+            .clone()
     }
 }
 
@@ -414,273 +632,4 @@ const fn default_true() -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_layout_populates_every_position() {
-        let layout = ActionRingLayout::default();
-        assert_eq!(layout.slots.len(), ActionRingSlot::ALL.len());
-        assert!(
-            ActionRingSlot::ALL
-                .iter()
-                .all(|slot| layout.slots.contains_key(slot))
-        );
-    }
-
-    #[test]
-    fn each_slot_owns_the_sector_around_its_own_direction() {
-        for slot in ActionRingSlot::ALL {
-            let (x, y) = slot.unit_offset();
-            assert_eq!(ActionRingSlot::toward(x, y), slot);
-        }
-        // Sector edges sit 22.5° either side of a slot, with Y pointing down.
-        let at = |degrees: f32| {
-            let radians = degrees.to_radians();
-            ActionRingSlot::toward(radians.cos(), radians.sin())
-        };
-        assert_eq!(at(22.0), ActionRingSlot::Right);
-        assert_eq!(at(23.0), ActionRingSlot::BottomRight);
-        assert_eq!(at(-22.0), ActionRingSlot::Right);
-        assert_eq!(at(-23.0), ActionRingSlot::TopRight);
-        // Either side of the wrap from +180° to -180°.
-        assert_eq!(at(179.0), ActionRingSlot::Left);
-        assert_eq!(at(-179.0), ActionRingSlot::Left);
-        assert_eq!(at(-158.0), ActionRingSlot::Left);
-        assert_eq!(at(-157.0), ActionRingSlot::TopLeft);
-    }
-
-    #[test]
-    fn ring_size_is_a_snake_case_key_that_defaults_to_medium() {
-        let config: ActionRingConfig =
-            toml::from_str("size = \"large\"").expect("could not parse ring size");
-        assert_eq!(config.size, ActionRingSize::Large);
-        let config: ActionRingConfig = toml::from_str("").expect("could not parse empty ring");
-        assert_eq!(config.size, ActionRingSize::Medium);
-    }
-
-    #[test]
-    fn invalid_ring_actions_are_rejected() {
-        assert_eq!(
-            RingAction::new(Action::None),
-            Err(RingActionError::EmptyAction)
-        );
-        assert_eq!(
-            RingAction::new(Action::ShowActionsRing),
-            Err(RingActionError::RecursiveTrigger)
-        );
-    }
-
-    #[test]
-    fn ring_action_serializes_like_the_wrapped_action() {
-        #[derive(Serialize)]
-        struct Wrapper {
-            action: RingAction,
-        }
-
-        let action = RingAction::new(Action::Copy).expect("copy must be a valid ring action");
-        let encoded =
-            toml::to_string(&Wrapper { action }).expect("could not serialize ring action");
-        assert_eq!(encoded, "action = \"Copy\"\n");
-    }
-
-    #[test]
-    fn custom_labels_roundtrip_and_survive_action_replacement() {
-        let mut layout: ActionRingLayout = toml::from_str(
-            r#"
-            [slots]
-            Top = { action = "Copy", label = "Copy Invoice" }
-            "#,
-        )
-        .expect("could not deserialize labelled layout");
-        assert_eq!(
-            layout.slots[&ActionRingSlot::Top].custom_label(),
-            Some("Copy Invoice")
-        );
-
-        let encoded = toml::to_string(&layout).expect("could not serialize labelled layout");
-        let decoded = toml::from_str::<ActionRingLayout>(&encoded)
-            .expect("could not deserialize labelled layout");
-        assert_eq!(decoded, layout);
-
-        // Like icons, a label sticks to its slot when the action is replaced.
-        layout.set_action(
-            ActionRingSlot::Top,
-            Some(RingAction::new(Action::Paste).expect("paste must be a valid ring action")),
-        );
-        assert_eq!(
-            layout.slots[&ActionRingSlot::Top].custom_label(),
-            Some("Copy Invoice")
-        );
-    }
-
-    #[test]
-    fn unlabelled_entries_serialize_without_a_label_key() {
-        let layout = ActionRingLayout::default();
-        let encoded = toml::to_string(&layout).expect("could not serialize ring layout");
-        assert!(!encoded.contains("label"));
-    }
-
-    #[test]
-    fn clearing_a_slot_cannot_leave_an_orphan_icon() {
-        let mut layout = ActionRingLayout::default();
-        layout.set_icon(ActionRingSlot::Top, Some(ActionRingIcon::Keyboard));
-        layout.set_action(ActionRingSlot::Top, None);
-        assert!(!layout.slots.contains_key(&ActionRingSlot::Top));
-    }
-
-    #[test]
-    fn custom_icons_roundtrip_without_changing_slot_actions() {
-        let mut layout = ActionRingLayout::default();
-        layout.set_icon(ActionRingSlot::Top, Some(ActionRingIcon::Keyboard));
-        let encoded = toml::to_string(&layout).expect("could not serialize ring layout");
-        let decoded = toml::from_str::<ActionRingLayout>(&encoded)
-            .expect("could not deserialize ring layout");
-        assert_eq!(decoded, layout);
-        assert_eq!(decoded.slots[&ActionRingSlot::Top].action(), &Action::Cut);
-        assert_eq!(
-            decoded.slots[&ActionRingSlot::Top].custom_icon(),
-            Some(ActionRingIcon::Keyboard)
-        );
-    }
-
-    #[test]
-    fn documented_inline_slots_deserialize() {
-        let layout = toml::from_str::<ActionRingLayout>(
-            r#"
-[slots]
-Top = { action = "Copy", icon = "Keyboard" }
-Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
-"#,
-        )
-        .expect("documented ring layout failed");
-        assert_eq!(layout.slots[&ActionRingSlot::Top].action(), &Action::Copy);
-        assert_eq!(
-            layout.slots[&ActionRingSlot::Top].custom_icon(),
-            Some(ActionRingIcon::Keyboard)
-        );
-        assert!(matches!(
-            layout.slots[&ActionRingSlot::Bottom].action(),
-            Action::CustomShortcut(_)
-        ));
-    }
-
-    #[test]
-    fn recursive_action_fails_deserialization() {
-        // A bare `"ShowActionsRing"` is not a TOML document, so the slot has to
-        // be deserialized the way config.toml stores it — otherwise the parse
-        // fails on syntax and never reaches the recursion guard.
-        let error = match toml::from_str::<ActionRingEntry>("action = \"ShowActionsRing\"") {
-            Ok(entry) => panic!("a ring slot must not recursively open the ring, got {entry:?}"),
-            Err(error) => error,
-        };
-        assert!(
-            error
-                .to_string()
-                .contains(&RingActionError::RecursiveTrigger.to_string()),
-            "expected the recursion guard to reject the slot, got: {error}"
-        );
-    }
-
-    #[test]
-    fn app_layout_replaces_the_default_layout() {
-        let mut config = ActionRingConfig::default();
-        let safari = ActionRingLayout {
-            slots: BTreeMap::from([(
-                ActionRingSlot::Top,
-                ActionRingEntry::new(
-                    RingAction::new(Action::NewTab).expect("new tab must be a valid ring action"),
-                ),
-            )]),
-        };
-        config
-            .per_app
-            .insert("com.apple.Safari".to_string(), safari.clone());
-
-        let aliases = AppAliases::default();
-        assert_eq!(
-            config.effective_layout(&aliases, Some("com.apple.Safari")),
-            safari
-        );
-        assert_eq!(
-            config.effective_layout(&aliases, Some("other")),
-            config.default
-        );
-        assert_eq!(
-            config.profile_for(&aliases, "com.apple.Safari"),
-            Some("com.apple.Safari")
-        );
-        assert_eq!(config.profile_for(&aliases, "other"), None);
-    }
-
-    #[test]
-    fn a_ring_layout_keyed_by_executable_survives_a_versioned_install_path() {
-        let mut config = ActionRingConfig::default();
-        let sharex = ActionRingLayout {
-            slots: BTreeMap::from([(
-                ActionRingSlot::Top,
-                ActionRingEntry::new(
-                    RingAction::new(Action::Copy).expect("copy must be a valid ring action"),
-                ),
-            )]),
-        };
-        config
-            .per_app
-            .insert("exe:sharex.exe".to_string(), sharex.clone());
-
-        // The same selector `per_app_bindings` honours: a Store app's path
-        // changes with every update, its executable name does not.
-        let aliases = AppAliases::default();
-        assert_eq!(
-            config.effective_layout(
-                &aliases,
-                Some(r"c:\program files\windowsapps\sharex_17.1_x64\sharex.exe")
-            ),
-            sharex
-        );
-        assert_eq!(
-            config.effective_layout(&aliases, Some("com.getsharex.exe")),
-            config.default,
-            "a bundle id is never reinterpreted as an executable"
-        );
-    }
-
-    #[test]
-    fn an_editor_sees_only_the_layout_saved_under_its_key() {
-        #[derive(Deserialize)]
-        struct Apps {
-            apps: AppAliases,
-        }
-        let Apps { apps } = toml::from_str(concat!(
-            "[apps.sharex]\n",
-            "macos = \"sharex-id\"\nlinux = \"sharex-id\"\nwindows = \"sharex-id\"\n",
-        ))
-        .expect("alias table");
-        let top = |action| ActionRingLayout {
-            slots: BTreeMap::from([(
-                ActionRingSlot::Top,
-                ActionRingEntry::new(RingAction::new(action).expect("a valid ring action")),
-            )]),
-        };
-        let (copy, paste) = (top(Action::Copy), top(Action::Paste));
-        let mut config = ActionRingConfig::default();
-        config
-            .per_app
-            .insert("exe:sharex.exe".to_string(), copy.clone());
-        config
-            .per_app
-            .insert("app:sharex".to_string(), paste.clone());
-        let path = r"c:\tools\sharex.exe";
-
-        // The application in front takes another key's layout when its own
-        // key has none ...
-        assert_eq!(config.effective_layout(&apps, Some(path)), copy);
-        assert_eq!(config.effective_layout(&apps, Some("sharex-id")), paste);
-        // ... but an editor shows what its first edit would start from.
-        assert_eq!(config.profile_layout(Some(path)), config.default);
-        assert_eq!(config.profile_layout(Some("sharex-id")), config.default);
-        assert_eq!(config.profile_layout(Some("exe:sharex.exe")), copy);
-        assert_eq!(config.profile_layout(Some("app:sharex")), paste);
-        assert_eq!(config.profile_layout(None), config.default);
-    }
-}
+mod tests;

@@ -285,6 +285,7 @@ impl Action {
             | Action::EasySwitchChannel2
             | Action::EasySwitchChannel3
             | Action::ShowActionsRing
+            | Action::ShowNamedActionsRing(_)
             | Action::PreviousKeypadPage
             | Action::NextKeypadPage
             | Action::OpenApplication(_)
@@ -295,7 +296,7 @@ impl Action {
             Action::HorizontalScrollLeft => Effect::Scroll { dx: -1, dy: 0 },
             Action::HorizontalScrollRight => Effect::Scroll { dx: 1, dy: 0 },
 
-            Action::CustomShortcut(combo) => Effect::Key(combo),
+            Action::CustomShortcut(shortcut) => Effect::Key(shortcut.combo()),
             Action::HoldShortcut(combo) | Action::TapKeyHoldingModifiers(combo) => {
                 Effect::HeldKey(combo)
             }

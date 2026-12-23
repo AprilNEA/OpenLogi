@@ -13,10 +13,7 @@ fn failed_profile_reset_or_removal_keeps_both_profiles_and_editors() {
     );
     let ring = &mut config.devices.get_mut(KNOWN_MOUSE_KEY).unwrap().action_ring;
     let mut layout = ring.default.clone();
-    layout.set_action(
-        ActionRingSlot::Top,
-        Some(RingAction::new(Action::Redo).unwrap()),
-    );
+    layout.set_action(&[0], RingAction::new(Action::Redo).unwrap());
     ring.per_app
         .insert("com.apple.Safari".into(), layout.clone());
     let resolver = AssetResolver::new();
@@ -43,7 +40,7 @@ fn failed_profile_reset_or_removal_keeps_both_profiles_and_editors() {
         assert_eq!(state.editing_app(), Some("com.apple.Safari"));
         assert_eq!(state.button_bindings()[&ButtonId::Back], Action::Undo);
         assert_eq!(state.editing_action_ring_app(), Some("com.apple.Safari"));
-        assert_eq!(state.current_action_ring_layout(), layout);
+        assert_eq!(state.current_ring_layout(None), layout);
         assert!(
             state
                 .current_action_ring()
@@ -71,10 +68,7 @@ fn removing_all_app_profiles_saves_both_sections_once_and_preserves_other_settin
                 config.set_per_app_binding(key, app, ButtonId::Back, Some(Action::Undo));
                 let device = config.devices.get_mut(key).unwrap();
                 let mut layout = device.action_ring.default.clone();
-                layout.set_action(
-                    ActionRingSlot::Top,
-                    Some(RingAction::new(Action::Redo).unwrap()),
-                );
+                layout.set_action(&[0], RingAction::new(Action::Redo).unwrap());
                 device.action_ring.per_app.insert(app.into(), layout);
             }
         }
@@ -109,7 +103,7 @@ fn removing_all_app_profiles_saves_both_sections_once_and_preserves_other_settin
         );
         assert_eq!(state.editing_app(), None);
         assert_eq!(state.editing_action_ring_app(), None);
-        assert_eq!(state.current_action_ring_layout(), inherited);
+        assert_eq!(state.current_ring_layout(None), inherited);
         assert_eq!(state.button_bindings()[&ButtonId::Back], Action::MouseBack);
         let saved = Config::load_from_path(&path).unwrap();
         assert!(saved.per_app_overrides(KNOWN_MOUSE_KEY, "Safari").is_none());
@@ -155,24 +149,23 @@ fn resetting_profiles_restores_inheritance_without_closing_the_editors() {
     let safari = "com.apple.Safari";
     let chrome = "com.google.Chrome";
     let _ = state.commit_binding(ButtonId::Back, Action::Copy);
-    let default_ring = state.current_action_ring_layout();
+    let default_ring = state.current_ring_layout(None);
     for (app, action) in [(safari, Action::Undo), (chrome, Action::Paste)] {
         let _ = state.set_editing_app(Some(app.into()));
         let _ = state.commit_binding(ButtonId::Back, action.clone());
         let _ = state.set_editing_action_ring_app(Some(app.into()));
-        let _ = state
-            .commit_action_ring_slot(ActionRingSlot::Top, Some(RingAction::new(action).unwrap()));
+        let _ = state.commit_action_ring_action(None, &[0], RingAction::new(action).unwrap());
     }
-    let chrome_ring = state.current_action_ring_layout();
+    let chrome_ring = state.current_ring_layout(None);
     let _ = state.set_editing_app(Some(safari.into()));
     let _ = state.set_editing_action_ring_app(Some(safari.into()));
-    let safari_ring = state.current_action_ring_layout();
+    let safari_ring = state.current_ring_layout(None);
 
     let _ = state.reset_app_profile(&DeviceKey::from(KNOWN_MOUSE_KEY), safari);
     assert_eq!(state.editing_app(), Some(safari));
     assert_eq!(state.button_bindings()[&ButtonId::Back], Action::Copy);
     assert!(state.editing_app_overrides().is_none());
-    assert_eq!(state.current_action_ring_layout(), safari_ring);
+    assert_eq!(state.current_ring_layout(None), safari_ring);
     assert_eq!(
         state
             .config
@@ -183,18 +176,15 @@ fn resetting_profiles_restores_inheritance_without_closing_the_editors() {
 
     let _ = state.reset_action_ring_profile(&DeviceKey::from(KNOWN_MOUSE_KEY), safari);
     assert_eq!(state.editing_action_ring_app(), Some(safari));
-    assert_eq!(state.current_action_ring_layout(), default_ring);
+    assert_eq!(state.current_ring_layout(None), default_ring);
     assert_eq!(state.current_action_ring().per_app[chrome], chrome_ring);
     // A reset must remove the snapshot, not save a copy of today's default.
     let _ = state.set_editing_action_ring_app(None);
-    let _ = state.commit_action_ring_slot(
-        ActionRingSlot::Top,
-        Some(RingAction::new(Action::Redo).unwrap()),
-    );
+    let _ = state.commit_action_ring_action(None, &[0], RingAction::new(Action::Redo).unwrap());
     let _ = state.set_editing_action_ring_app(Some(safari.into()));
     assert_eq!(
-        state.current_action_ring_layout().slots[&ActionRingSlot::Top].action(),
-        &Action::Redo
+        state.current_ring_layout(None).items[0].action(),
+        Some(&Action::Redo)
     );
 
     let _ = state.remove_app_profile(&DeviceKey::from(KNOWN_MOUSE_KEY), safari);
@@ -216,27 +206,20 @@ fn a_reset_ring_profile_shows_the_default_its_next_edit_starts_from() {
     }))
     .expect("alias table");
     state.config.edit(|config| config.apps = aliases);
-    let default_ring = state.current_action_ring_layout();
+    let default_ring = state.current_ring_layout(None);
     for (key, action) in [("app:editor", Action::Paste), (editor, Action::Undo)] {
         let _ = state.set_editing_action_ring_app(Some(key.into()));
-        let _ = state
-            .commit_action_ring_slot(ActionRingSlot::Top, Some(RingAction::new(action).unwrap()));
+        let _ = state.commit_action_ring_action(None, &[0], RingAction::new(action).unwrap());
     }
 
     let _ = state.reset_action_ring_profile(&DeviceKey::from(KNOWN_MOUSE_KEY), editor);
     assert_eq!(state.editing_action_ring_app(), Some(editor));
-    assert_eq!(state.current_action_ring_layout(), default_ring);
+    assert_eq!(state.current_ring_layout(None), default_ring);
 
-    let _ = state.commit_action_ring_slot(
-        ActionRingSlot::Top,
-        Some(RingAction::new(Action::Redo).unwrap()),
-    );
+    let _ = state.commit_action_ring_action(None, &[0], RingAction::new(Action::Redo).unwrap());
     let mut expected = default_ring;
-    expected.set_action(
-        ActionRingSlot::Top,
-        Some(RingAction::new(Action::Redo).unwrap()),
-    );
-    assert_eq!(state.current_action_ring_layout(), expected);
+    expected.set_action(&[0], RingAction::new(Action::Redo).unwrap());
+    assert_eq!(state.current_ring_layout(None), expected);
     assert_eq!(state.current_action_ring().per_app[editor], expected);
 }
 
@@ -248,10 +231,8 @@ fn removing_all_app_profiles_only_closes_editors_showing_that_app() {
             let _ = state.set_editing_app(Some(app.into()));
             let _ = state.commit_binding(ButtonId::Back, Action::Undo);
             let _ = state.set_editing_action_ring_app(Some(app.into()));
-            let _ = state.commit_action_ring_slot(
-                ActionRingSlot::Top,
-                Some(RingAction::new(Action::Redo).unwrap()),
-            );
+            let _ =
+                state.commit_action_ring_action(None, &[0], RingAction::new(Action::Redo).unwrap());
         }
         let _ = state.set_editing_app(Some(buttons_app.into()));
         let _ = state.set_editing_action_ring_app(Some(ring_app.into()));
@@ -270,8 +251,8 @@ fn removing_all_app_profiles_only_closes_editors_showing_that_app() {
         let ring = state.current_action_ring();
         assert!(!ring.per_app.contains_key("Safari"));
         assert_eq!(
-            ring.per_app["Chrome"].slots[&ActionRingSlot::Top].action(),
-            &Action::Redo
+            ring.per_app["Chrome"].items[0].action(),
+            Some(&Action::Redo)
         );
         let _ = state.set_editing_app(Some("Chrome".into()));
         assert_eq!(state.button_bindings()[&ButtonId::Back], Action::Undo);
@@ -303,19 +284,13 @@ fn profile_commands_keep_the_named_target_after_selection_changes() {
     let _ = state.set_editing_app(Some("Safari".into()));
     let _ = state.commit_binding(ButtonId::Back, Action::Undo);
     let _ = state.set_editing_action_ring_app(Some("Safari".into()));
-    let _ = state.commit_action_ring_slot(
-        ActionRingSlot::Top,
-        Some(RingAction::new(Action::Copy).unwrap()),
-    );
+    let _ = state.commit_action_ring_action(None, &[0], RingAction::new(Action::Copy).unwrap());
 
     let _ = state.select_device(other);
     let _ = state.set_editing_app(Some("Chrome".into()));
     let _ = state.commit_binding(ButtonId::Back, Action::Paste);
     let _ = state.set_editing_action_ring_app(Some("Chrome".into()));
-    let _ = state.commit_action_ring_slot(
-        ActionRingSlot::Top,
-        Some(RingAction::new(Action::Redo).unwrap()),
-    );
+    let _ = state.commit_action_ring_action(None, &[0], RingAction::new(Action::Redo).unwrap());
     let other_ring = state.current_action_ring();
 
     let events = state.remove_all_app_profiles(&DeviceKey::from(KNOWN_MOUSE_KEY), "Safari");

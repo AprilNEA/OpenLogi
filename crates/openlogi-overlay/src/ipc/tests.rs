@@ -55,18 +55,15 @@ fn an_agent_that_keeps_coming_back_never_accumulates_its_way_to_an_exit() {
 fn activation_takes_priority_over_queued_hover_updates() {
     let hover = OverlayCommand::Hover {
         session_id: 1,
-        slot: Some(ActionRingSlot::Top),
+        path: Some(vec![0]),
     };
     let activation = OverlayCommand::Activate {
         session_id: 1,
-        slot: ActionRingSlot::Right,
+        path: vec![2],
     };
     assert!(matches!(
-        coalesce_command(hover, activation),
-        OverlayCommand::Activate {
-            slot: ActionRingSlot::Right,
-            ..
-        }
+        coalesce_command(hover.clone(), activation.clone()),
+        OverlayCommand::Activate { ref path, .. } if path == &[2]
     ));
     assert!(matches!(
         coalesce_command(activation, hover),
@@ -84,7 +81,7 @@ fn a_new_sessions_hover_survives_the_previous_sessions_dismissal() {
     let closing = OverlayCommand::Cancel { session_id: 1 };
     let hover = OverlayCommand::Hover {
         session_id: 2,
-        slot: Some(ActionRingSlot::Top),
+        path: Some(vec![0]),
     };
 
     assert!(matches!(
@@ -98,10 +95,10 @@ async fn newer_activation_supersedes_a_stale_retry_immediately() {
     let stale = OverlayCommand::Cancel { session_id: 1 };
     let replacement = OverlayCommand::Activate {
         session_id: 2,
-        slot: ActionRingSlot::Right,
+        path: vec![2],
     };
     let (tx, mut rx) = mpsc::unbounded_channel();
-    tx.send(replacement).unwrap();
+    tx.send(replacement.clone()).unwrap();
 
     let (pending, _) = tokio::time::timeout(
         Duration::from_millis(20),
@@ -119,7 +116,7 @@ async fn newer_activation_supersedes_a_stalled_terminal_request() {
     let stale = OverlayCommand::Cancel { session_id: 1 };
     let replacement = OverlayCommand::Activate {
         session_id: 2,
-        slot: ActionRingSlot::Right,
+        path: vec![2],
     };
     let stale_started = std::sync::Arc::new(tokio::sync::Notify::new());
     let replacement_sent = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -127,6 +124,7 @@ async fn newer_activation_supersedes_a_stalled_terminal_request() {
     let worker = tokio::spawn({
         let stale_started = std::sync::Arc::clone(&stale_started);
         let replacement_sent = std::sync::Arc::clone(&replacement_sent);
+        let stale = stale.clone();
         async move {
             send_commands_with(
                 &mut rx,
@@ -135,8 +133,9 @@ async fn newer_activation_supersedes_a_stalled_terminal_request() {
                 move |(), command| {
                     let stale_started = std::sync::Arc::clone(&stale_started);
                     let replacement_sent = std::sync::Arc::clone(&replacement_sent);
+                    let is_stale = command == stale;
                     Box::pin(async move {
-                        if command == stale {
+                        if is_stale {
                             stale_started.notify_one();
                             std::future::pending().await
                         } else {
@@ -169,7 +168,7 @@ async fn newer_activation_supersedes_a_stalled_terminal_request() {
 async fn stalled_hover_stops_when_the_command_channel_closes() {
     let hover = OverlayCommand::Hover {
         session_id: 1,
-        slot: Some(ActionRingSlot::Top),
+        path: Some(vec![0]),
     };
     let request_started = std::sync::Arc::new(tokio::sync::Notify::new());
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -207,11 +206,11 @@ async fn stalled_hover_stops_when_the_command_channel_closes() {
 fn only_terminal_commands_are_retryable() {
     let hover = OverlayCommand::Hover {
         session_id: 1,
-        slot: Some(ActionRingSlot::Top),
+        path: Some(vec![0]),
     };
     let activation = OverlayCommand::Activate {
         session_id: 1,
-        slot: ActionRingSlot::Top,
+        path: vec![0],
     };
     let cancellation = OverlayCommand::Cancel { session_id: 1 };
     assert!(!hover.is_terminal());
@@ -570,7 +569,7 @@ async fn all_observers_and_commands_share_a_single_agent_connection() {
     cmd_tx
         .send(OverlayCommand::Activate {
             session_id: 1,
-            slot: ActionRingSlot::Top,
+            path: vec![0],
         })
         .unwrap();
     wait_for_activations(&activations, 1).await;
@@ -597,7 +596,7 @@ async fn all_observers_and_commands_share_a_single_agent_connection() {
     cmd_tx
         .send(OverlayCommand::Activate {
             session_id: 2,
-            slot: ActionRingSlot::Right,
+            path: vec![2],
         })
         .unwrap();
     wait_for_activations(&activations, 2).await;

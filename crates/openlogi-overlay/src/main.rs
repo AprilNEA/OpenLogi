@@ -16,7 +16,9 @@
 // crate this one already depends on for locale negotiation.
 rust_i18n::i18n!("../openlogi-ui/locales", fallback = "en");
 
+mod action_feedback;
 mod backlight;
+mod gesture_hint;
 mod ipc;
 mod lock_key;
 mod notice;
@@ -56,6 +58,8 @@ fn main() -> Result<()> {
         mut backlights,
         mut notices,
         mut lock_keys,
+        action_feedback,
+        gesture_hint,
         commands,
     } = ipc::spawn();
 
@@ -118,6 +122,8 @@ fn main() -> Result<()> {
             }
         })
         .detach();
+        action_feedback::follow(cx, action_feedback);
+        gesture_hint::follow(cx, gesture_hint);
         cx.spawn(async move |cx| {
             while let Some(observed) = invocations.recv().await {
                 // No ring is what a dismissal looks like: close whatever is
@@ -173,7 +179,7 @@ fn present_ring_invocation(
     let session_id = invocation.session_id;
     let timeout_commands = commands.clone();
     let prepared = cx.update(|cx| {
-        let edge = gpui::px(Geometry::of(invocation.size).window);
+        let edge = gpui::px(Geometry::for_invocation(invocation).window);
         let mut placement = match RingPlacement::capture(cx, edge) {
             Ok(placement) => placement,
             Err(error) => {
@@ -232,7 +238,7 @@ fn present_ring_invocation(
 ) {
     cx.update(|cx| {
         close_all_ring_windows(cx);
-        let edge = gpui::px(Geometry::of(invocation.size).window);
+        let edge = gpui::px(Geometry::for_invocation(invocation).window);
         #[cfg_attr(
             windows,
             expect(unused_mut, reason = "only the Wayland placement drains its openings")
