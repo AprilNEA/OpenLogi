@@ -212,7 +212,8 @@ pub use succession::Identity;
 ///      `AgentSnapshot::microphones`, `DeviceKind::Microphone` and
 ///      `Agent::set_microphone` appended after those — USB microphones
 ///      (the Blue Yeti) and their gain, mute, headphone and monitoring
-///      controls.
+///      controls. A write fails with a `MicrophoneError`, whose last variant
+///      is `NotAnswering`.
 ///      `Capabilities::mic_blend`, `HidppOperation::{ReadMicBlend,
 ///      WriteMicBlend}` and `Agent::{read_mic_blend, set_mic_blend}`
 ///      appended after those — the Yeti X's `0x8350` blend as a

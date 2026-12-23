@@ -558,6 +558,7 @@ fn microphones() {
     assert_wire(&MicrophoneError::NoSuchControl, "01");
     assert_wire(&MicrophoneError::PlatformUnsupported, "02");
     assert_wire(&MicrophoneError::Rejected(-1), "0301");
+    assert_wire(&MicrophoneError::NotAnswering, "04");
 
     assert_wire(
         &AgentRequest::SetMicrophone {

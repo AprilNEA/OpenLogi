@@ -194,6 +194,10 @@ pub enum MicrophoneError {
     /// The host audio stack refused the change, with its status code.
     #[error("the audio system refused the change (status {0})")]
     Rejected(i32),
+    /// The host audio stack did not answer in time. A change it already began
+    /// can still reach the microphone.
+    #[error("the audio system did not answer in time")]
+    NotAnswering,
 }
 
 #[cfg(test)]
