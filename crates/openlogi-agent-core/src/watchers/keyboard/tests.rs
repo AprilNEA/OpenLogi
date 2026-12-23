@@ -37,12 +37,6 @@ fn keypad_route() -> DeviceRoute {
     }
 }
 
-fn slots(
-    entries: impl IntoIterator<Item = (DeviceRoute, KeyboardSlot)>,
-) -> HashMap<DeviceRoute, KeyboardSlot> {
-    entries.into_iter().collect()
-}
-
 fn session_id(epoch: u64) -> HidppSessionId {
     HidppSessionId::with_epoch("keyboard-a", epoch)
 }
@@ -275,18 +269,18 @@ fn target_changes_freeze_dispatch_until_teardown_finishes() {
 
 #[test]
 fn suspended_device_io_disables_retry_deadlines() {
-    let retry_at = tokio::time::Instant::now() + RETRY_DELAY;
-    let slots = slots([(
-        target().route,
-        KeyboardSlot::recovering(None, Some(retry_at)),
-    )]);
+    let now = tokio::time::Instant::now();
+    let retry_at = now + RETRY_DELAY;
+    let slots = HashMap::new();
+    let mut rearm = RearmPacing::default();
+    rearm.failed_online(&target().route, now);
 
     assert_eq!(
-        next_deadline(ReceiverRequestState::default(), true, &slots),
+        next_deadline(ReceiverRequestState::default(), true, &slots, &rearm),
         Some(retry_at),
     );
     assert_eq!(
-        next_deadline(ReceiverRequestState::default(), false, &slots),
+        next_deadline(ReceiverRequestState::default(), false, &slots, &rearm),
         None,
         "keyboard retries must stay dormant until visible resume",
     );
@@ -299,16 +293,19 @@ async fn exclusive_receiver_access_disables_expired_recovery_deadlines() {
     let exclusive = access
         .acquire_exclusive(crate::receiver_access::ExclusiveAccessReason::Pairing)
         .await;
+    let slots = HashMap::new();
+    let mut rearm = RearmPacing::default();
+    rearm.failed_online(&target().route, tokio::time::Instant::now());
+    tokio::time::advance(RETRY_DELAY).await;
     let restart_at = tokio::time::Instant::now();
-    let slots = slots([(
-        target().route,
-        KeyboardSlot::recovering(None, Some(restart_at)),
-    )]);
 
-    assert_eq!(next_deadline(*requests.borrow(), true, &slots), None);
+    assert_eq!(
+        next_deadline(*requests.borrow(), true, &slots, &rearm),
+        None
+    );
     drop(exclusive);
     assert_eq!(
-        next_deadline(*requests.borrow(), true, &slots),
+        next_deadline(*requests.borrow(), true, &slots, &rearm),
         Some(restart_at),
         "release makes the retry actionable without adding another backoff"
     );
@@ -317,19 +314,13 @@ async fn exclusive_receiver_access_disables_expired_recovery_deadlines() {
 #[test]
 fn the_earliest_keyboard_retry_sets_the_deadline() {
     let now = tokio::time::Instant::now();
-    let slots = slots([
-        (
-            target().route,
-            KeyboardSlot::recovering(None, Some(now + RETRY_DELAY * 2)),
-        ),
-        (
-            keypad_route(),
-            KeyboardSlot::recovering(None, Some(now + RETRY_DELAY)),
-        ),
-    ]);
+    let slots = HashMap::new();
+    let mut rearm = RearmPacing::default();
+    rearm.failed_online(&target().route, now + RETRY_DELAY);
+    rearm.failed_online(&keypad_route(), now);
 
     assert_eq!(
-        next_deadline(ReceiverRequestState::default(), true, &slots),
+        next_deadline(ReceiverRequestState::default(), true, &slots, &rearm),
         Some(now + RETRY_DELAY)
     );
 }
@@ -827,7 +818,7 @@ impl UnreachableKeyboard {
     async fn delay_after_failure(&mut self, spec: &KeyboardSpec) -> std::time::Duration {
         self.reconcile(spec).await;
         assert!(
-            self.state.slots[&spec.route].session().is_some(),
+            self.state.slots.contains_key(&spec.route),
             "a due attempt starts a session"
         );
         let event = tokio::time::timeout(std::time::Duration::from_secs(5), self.event_rx.recv())
@@ -870,7 +861,7 @@ async fn an_offline_keyboard_backs_off_until_it_comes_online() {
     assert_eq!(delay.as_secs(), 60);
     keyboard.reconcile(&offline).await;
     assert!(
-        keyboard.state.slots[&offline.route].session().is_none(),
+        !keyboard.state.slots.contains_key(&offline.route),
         "a republished offline keyboard keeps waiting"
     );
 
