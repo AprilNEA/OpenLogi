@@ -1594,7 +1594,92 @@ commands! {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read as _, Seek as _};
+    use std::sync::Arc;
+
     use super::*;
+
+    /// Everything `run` logs on this thread.
+    fn logged(run: impl FnOnce()) -> String {
+        let log = Arc::new(tempfile::tempfile().expect("a temporary log"));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(Arc::clone(&log))
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, run);
+        let mut log = log.as_ref();
+        log.rewind().expect("the log is readable");
+        let mut text = String::new();
+        log.read_to_string(&mut text).expect("the log is text");
+        text
+    }
+
+    /// A microphone write whose answer reaches nobody leaves its control
+    /// waiting, so the log says which one.
+    #[test]
+    fn a_microphone_answer_nobody_receives_is_logged_with_its_device_and_write() {
+        let (updates, received) = mpsc::unbounded_channel();
+        drop(received);
+        let route = || DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0x0aaf,
+        };
+        let key = || DeviceKey::from("yeti-x");
+        let log = logged(|| {
+            SetMicGain {
+                route: route(),
+                gain: MicGain::clamped(1),
+                key: key(),
+                write: 101,
+            }
+            .deliver(Err(Unavailable), &updates);
+            SetMicMute {
+                route: route(),
+                mute: true,
+                key: key(),
+                write: 102,
+            }
+            .deliver(Err(Unavailable), &updates);
+            SetHeadphoneVolume {
+                route: route(),
+                volume: HeadphoneVolume::clamped(1),
+                key: key(),
+                write: 103,
+            }
+            .deliver(Err(Unavailable), &updates);
+            SetMicBlend {
+                route: route(),
+                blend: MicBlend::clamped(1),
+                key: key(),
+                write: 104,
+            }
+            .deliver(Err(Unavailable), &updates);
+            SetMicPattern {
+                route: route(),
+                pattern: MicPattern::Cardioid,
+                key: key(),
+                write: 105,
+            }
+            .deliver(Err(Unavailable), &updates);
+            SetMicrophone {
+                id: "blue-yeti".into(),
+                change: MicrophoneChange::Muted(true),
+                write: 106,
+            }
+            .deliver(Err(Unavailable), &updates);
+        });
+
+        for lost in [
+            "device=yeti-x write=101",
+            "device=yeti-x write=102",
+            "device=yeti-x write=103",
+            "device=yeti-x write=104",
+            "device=yeti-x write=105",
+            "device=blue-yeti write=106",
+        ] {
+            assert!(log.contains(lost), "no {lost:?} in {log:?}");
+        }
+    }
 
     #[test]
     fn a_pairing_command_the_agent_never_received_fails_the_window_out_of_waiting() {

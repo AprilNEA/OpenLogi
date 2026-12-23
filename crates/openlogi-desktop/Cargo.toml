@@ -82,6 +82,8 @@ openlogi-device = { path = "../openlogi-device" }
 openlogi-fixture = { workspace = true, features = ["fs"] }
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
+# Only to read back what a failed delivery logs.
+tracing-subscriber = { workspace = true }
 
 [package.metadata.bundle]
 name = "OpenLogi"
