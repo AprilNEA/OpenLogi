@@ -3,6 +3,8 @@
 //! agent, nothing is saved, and the controls show the microphone's own
 //! reading.
 
+mod connection;
+
 use super::fn_lock::drain;
 use super::pointer_speed::install;
 use super::*;
