@@ -1297,7 +1297,7 @@ mod tests {
     use super::{DeviceRoute, ObservableState, Orchestrator, saved_config_verdict};
     use futures::StreamExt as _;
     use openlogi_core::config::{Config, ConfigFile};
-    use openlogi_device::test_support::publish_scripted_channel;
+    use openlogi_device::test_support::{in_time, publish_scripted_channel};
     use openlogi_ipc::{SavedConfig, SavedConfigVerdict};
     use std::sync::{Arc, PoisonError};
     use std::time::{Duration, Instant};
@@ -1406,7 +1406,8 @@ mod tests {
             }
         });
 
-        execute_requests(requests).await;
+        let served = execute_requests(requests);
+        in_time("the end of the client's requests", served).await;
 
         let order = Vec::from_iter(std::iter::from_fn(|| starts.try_recv().ok()));
         assert_eq!(order, Vec::from_iter(0..200));

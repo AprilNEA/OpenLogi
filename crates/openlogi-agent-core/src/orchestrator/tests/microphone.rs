@@ -4,6 +4,7 @@
 use openlogi_core::hid::{
     HeadphoneVolume, HidppOperation, MicBlend, MicGain, MicPattern, WriteError,
 };
+use openlogi_device::test_support::in_time;
 
 use super::super::SharedHandles;
 use super::*;
@@ -15,7 +16,8 @@ use crate::test_support::publish_yeti_x;
 #[tokio::test]
 async fn a_superseded_microphone_write_answers_superseded_without_writing() {
     let (orch, route) = yeti_x();
-    let writes = publish_yeti_x(&orch.shared.channel_registry, route.clone()).await;
+    let published = publish_yeti_x(&orch.shared.channel_registry, route.clone());
+    let writes = in_time("the Yeti X's channel", published).await;
     let shared = &orch.shared;
 
     let gain = race(
@@ -96,11 +98,12 @@ async fn a_superseded_microphone_write_answers_superseded_without_writing() {
 #[tokio::test]
 async fn reading_the_blend_writes_nothing() {
     let (orch, route) = yeti_x();
-    let writes = publish_yeti_x(&orch.shared.channel_registry, route.clone()).await;
+    let published = publish_yeti_x(&orch.shared.channel_registry, route.clone());
+    let writes = in_time("the Yeti X's channel", published).await;
 
     for _ in 0..2 {
         assert_eq!(
-            orch.shared.read_mic_blend(&route).await,
+            in_time("the blend", orch.shared.read_mic_blend(&route)).await,
             Ok(MicBlend::try_new(51).unwrap())
         );
     }
@@ -119,16 +122,17 @@ async fn race<T>(
     old: impl Future<Output = T>,
     new: impl Future<Output = T>,
 ) -> (T, T) {
-    let lease = shared
+    let pairing = shared
         .receiver_access
-        .acquire_exclusive(ExclusiveAccessReason::Pairing)
-        .await;
-    let mut old = std::pin::pin!(old);
+        .acquire_exclusive(ExclusiveAccessReason::Pairing);
+    let lease = in_time("exclusive access for pairing", pairing).await;
+    let mut old = Box::pin(old);
     assert!(futures_lite::future::poll_once(&mut old).await.is_none());
-    let mut new = std::pin::pin!(new);
+    let mut new = Box::pin(new);
     assert!(futures_lite::future::poll_once(&mut new).await.is_none());
     drop(lease);
-    (old.await, new.await)
+    let answers = async { (old.await, new.await) };
+    in_time("the answers to two microphone writes", answers).await
 }
 
 fn yeti_x() -> (Orchestrator, DeviceRoute) {
