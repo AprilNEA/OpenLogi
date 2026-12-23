@@ -5,14 +5,31 @@
 //! and each publishes what it read before the next begins. So the last write
 //! asked for is the last one a microphone gets, and the snapshot never goes
 //! back to an older reading.
+//!
+//! The audio stack can hang, and a call into it cannot be interrupted. So
+//! each caller waits a bounded time, while the call keeps its thread and its
+//! turn until it ends. The calls after it then fail in time too, instead of
+//! overtaking it, and work again when it ends.
 
 use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 
 use openlogi_core::microphone::{Microphone, MicrophoneChange, MicrophoneError};
-use tokio::sync::Mutex;
-use tracing::warn;
+use tokio::sync::{Mutex, oneshot};
+use tokio::time::timeout;
+use tracing::{info, warn};
 
 use crate::observable::ObservableState;
+
+/// How long a caller waits for the calls before its own.
+const TURN_WAIT: Duration = Duration::from_secs(4);
+
+/// How long a caller waits for its own call.
+const CALL_BUDGET: Duration = Duration::from_secs(4);
+
+/// The longest a caller of [`Microphones`] waits for its answer.
+pub const LONGEST_ANSWER: Duration = TURN_WAIT.saturating_add(CALL_BUDGET);
 
 /// What the host's audio stack does for microphones. Both calls block on the
 /// audio server.
@@ -69,7 +86,9 @@ impl Microphones {
     /// # Errors
     ///
     /// Why the audio stack did not apply the change (see
-    /// [`openlogi_audio::apply`]).
+    /// [`openlogi_audio::apply`]), or [`MicrophoneError::NotAnswering`] after
+    /// at most [`LONGEST_ANSWER`]. A change that never got its turn is then
+    /// dropped. One that did can still reach the microphone.
     pub async fn apply(
         &self,
         id: String,
@@ -105,22 +124,46 @@ impl Microphones {
         call: impl FnOnce(&dyn MicrophoneBackend) -> Result<T, MicrophoneError> + Send + 'static,
         publish: impl FnOnce(&ObservableState, &T) + Send + 'static,
     ) -> Result<T, MicrophoneError> {
-        let turn = Arc::clone(&self.turn).lock_owned().await;
+        let turn = timeout(TURN_WAIT, Arc::clone(&self.turn).lock_owned())
+            .await
+            .map_err(|_| MicrophoneError::NotAnswering)?;
         let backend = Arc::clone(&self.backend);
         let observable = Arc::clone(&self.observable);
-        // The call runs on when the caller stops waiting, so the blocking
-        // task owns the turn.
-        tokio::task::spawn_blocking(move || {
-            let _turn = turn;
-            let answer = call(&*backend)?;
-            publish(&observable, &answer);
-            Ok(answer)
-        })
-        .await
-        .unwrap_or_else(|error| {
-            warn!(%error, "microphone call failed");
-            Err(MicrophoneError::Rejected(-1))
-        })
+        let (answer, answered) = oneshot::channel();
+        // The call runs on when the caller stops waiting, so its thread owns
+        // the turn. The runtime waits for its own blocking threads when it
+        // shuts down, so a call that hangs must not be on one of them.
+        let spawned = thread::Builder::new()
+            .name("openlogi-microphone-call".into())
+            .spawn(move || {
+                let _turn = turn;
+                let result = call(&*backend);
+                // Nobody waits any more, and what a late call read can be out
+                // of date. The next poll reads it again.
+                if answer.is_closed() {
+                    info!("a microphone call ended after its caller stopped waiting");
+                    return;
+                }
+                if let Ok(read) = &result {
+                    publish(&observable, read);
+                }
+                let _ = answer.send(result);
+            });
+        if let Err(error) = spawned {
+            warn!(%error, "could not start a microphone call");
+            return Err(MicrophoneError::Rejected(-1));
+        }
+        match timeout(CALL_BUDGET, answered).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => {
+                warn!("a microphone call panicked");
+                Err(MicrophoneError::Rejected(-1))
+            }
+            Err(_) => {
+                warn!("the audio system does not answer — microphones wait until it does");
+                Err(MicrophoneError::NotAnswering)
+            }
+        }
     }
 }
 
