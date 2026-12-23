@@ -256,3 +256,20 @@ fn a_retried_reading_does_not_replace_a_newer_choice(cx: &mut gpui::TestAppConte
 
     assert_eq!(shown_gain(cx), Load::Ready(Arc::new(gain(69))));
 }
+
+/// With the client thread gone, nothing was asked of the microphone. A switch
+/// that says "muted" would then hide a microphone that still listens.
+#[gpui::test]
+fn a_choice_that_was_never_sent_is_not_shown(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = mic_state(true, true);
+    install(state, cx);
+    let _ = answer_reads(&mut receiver, (gain(50), false));
+    cx.run_until_parked();
+    drop(receiver);
+
+    let _ = cx.update(|cx| AppState::update(cx, |state, _| state.commit_mic_mute(true)));
+
+    assert_eq!(current_loads(cx).1, Load::Ready(Arc::new(false)));
+    cx.run_until_parked();
+    assert_ne!(current_loads(cx).1, Load::Ready(Arc::new(true)));
+}
