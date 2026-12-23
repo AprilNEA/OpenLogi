@@ -2,7 +2,11 @@
 //! the arrival drain adds what is live, and the slots' feature tables are walked
 //! concurrently once the register phase is released.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use futures_concurrency::future::Join as _;
 use hidpp::{
@@ -20,7 +24,7 @@ use tracing::{debug, warn};
 
 use super::{
     MAX_BOLT_SLOTS, NodeProbe, PassContext, ProbeVerdict, RECEIVER_OPERATION_TIMEOUT,
-    RECEIVER_UID_TIMEOUT,
+    RECEIVER_UID_TIMEOUT, arrival_wait,
 };
 use crate::backend::NodeInfo;
 use crate::host_lock::ReceiverRegisterPhase;
@@ -58,8 +62,13 @@ pub(super) async fn probe_bolt_receiver(
         .ok()
         .and_then(Result::ok);
 
-    let connections =
-        drain_device_arrival(&bolt, pass.subscriptions, pass.timeouts.arrival_drain).await;
+    let connections = drain_device_arrival(
+        &bolt,
+        pairing_count,
+        pass.subscriptions,
+        pass.timeouts.arrival_drain,
+    )
+    .await;
     debug!(events = connections.len(), "drained device-arrival events");
     let by_slot: HashMap<u8, BoltDeviceConnection> =
         connections.into_iter().map(|c| (c.index, c)).collect();
@@ -307,6 +316,7 @@ async fn walk_bolt_slot(
 
 async fn drain_device_arrival(
     bolt: &BoltReceiver,
+    pairing_count: u8,
     subscriptions: Option<&EventSubscriptionHandle>,
     idle_timeout: Duration,
 ) -> Vec<BoltDeviceConnection> {
@@ -335,9 +345,14 @@ async fn drain_device_arrival(
     }
 
     let mut out = Vec::new();
+    let mut seen_slots = HashSet::with_capacity(usize::from(pairing_count));
     loop {
-        match timeout(idle_timeout, rx.recv()).await {
-            Ok(Ok(BoltEvent::DeviceConnection(c))) => out.push(c),
+        let wait = arrival_wait(seen_slots.len(), pairing_count, idle_timeout);
+        match timeout(wait, rx.recv()).await {
+            Ok(Ok(BoltEvent::DeviceConnection(c))) => {
+                seen_slots.insert(c.index);
+                out.push(c);
+            }
             Ok(Ok(_)) => {} // BoltEvent is non_exhaustive; ignore future variants
             Ok(Err(_)) | Err(_) => break,
         }
