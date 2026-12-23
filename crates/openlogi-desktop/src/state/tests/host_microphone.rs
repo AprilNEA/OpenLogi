@@ -7,6 +7,7 @@ use openlogi_core::microphone::{
 
 use super::*;
 use crate::services::ipc::Command;
+use crate::state::WriteId;
 
 fn yeti(muted: bool) -> Microphone {
     Microphone {
@@ -247,7 +248,7 @@ fn change(
     state: &mut AppState,
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
     change: MicrophoneChange,
-) -> u64 {
+) -> WriteId {
     let _ = state.change_microphone("yeti-1", change);
     let mut write = None;
     while let Ok(command) = rx.try_recv() {

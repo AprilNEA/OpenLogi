@@ -29,7 +29,7 @@ fn create_unread_test_context(cx: &mut gpui::TestAppContext) -> TestContext {
 
 impl TestContext {
     /// Change the gain to `level` and return the unanswered write.
-    fn choose_gain(&mut self, cx: &mut gpui::TestAppContext, level: u8) -> u64 {
+    fn choose_gain(&mut self, cx: &mut gpui::TestAppContext, level: u8) -> WriteId {
         let choice = gain(level);
         commit_in(cx, &mut self.commands, |state| {
             state.commit_mic_gain(choice)
@@ -39,7 +39,7 @@ impl TestContext {
     fn answer_write(
         &self,
         cx: &mut gpui::TestAppContext,
-        write: u64,
+        write: WriteId,
         answer: Result<MicGain, WriteError>,
     ) -> StateEvents {
         let events = cx.update(|cx| {

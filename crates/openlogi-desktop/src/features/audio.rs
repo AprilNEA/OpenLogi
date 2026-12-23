@@ -12,7 +12,7 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, IntoElement, ParentElement, Render, SharedString, Styled,
-    Subscription, Task, Window, prelude::FluentBuilder as _,
+    Subscription, Task, Window,
 };
 use gpui_kit::component::{
     Selectable as _,

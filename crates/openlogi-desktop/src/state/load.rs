@@ -3,8 +3,7 @@ use std::sync::Arc;
 use openlogi_core::hid::{
     BacklightState, DisableKeysState, DpiInfo, EasySwitchHosts, FnLockState, ForceSensingInfo,
     HeadphoneVolume, MicBlend, MicGain, MicPattern, OnboardState, PointerSpeed, ReportRateInfo,
-    SidetoneLevel, SmartShiftStatus,
-    WriteError,
+    SidetoneLevel, SmartShiftStatus, WriteError,
 };
 
 /// State projected from an swr-backed device query: unqueried, in flight,

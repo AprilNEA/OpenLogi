@@ -139,7 +139,7 @@ pub enum GuiUpdate {
         /// The microphone that was written.
         id: String,
         /// The [`SetMicrophone::write`] this answers.
-        write: u64,
+        write: crate::state::WriteId,
         result: Option<Result<Microphone, MicrophoneError>>,
     },
     /// Result of a guarded Disable Keys replacement.
@@ -255,7 +255,7 @@ pub enum GuiUpdate {
         /// The microphone that was written.
         key: DeviceKey,
         /// Which write this answers: [`SetMicBlend::write`].
-        write: u64,
+        write: crate::state::WriteId,
         /// The confirmed blend, or why the write did not land.
         result: Result<MicBlend, WriteError>,
     },

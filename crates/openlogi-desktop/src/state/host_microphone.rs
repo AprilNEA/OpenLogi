@@ -23,7 +23,7 @@ use std::mem::{Discriminant, discriminant};
 use openlogi_core::microphone::{Microphone, MicrophoneChange, MicrophoneError};
 use tracing::debug;
 
-use super::{AppState, DeviceRecord, StateEvent, StateEvents};
+use super::{AppState, DeviceRecord, StateEvent, StateEvents, WriteId};
 
 /// The key a microphone's device record is filed under. Device records and
 /// the panel both derive it here, so they cannot disagree.
@@ -52,13 +52,12 @@ pub(crate) struct MicrophoneSession {
     failure: Option<Failure>,
     /// The newest unanswered write of each control.
     pending: HashMap<(String, Discriminant<MicrophoneChange>), PendingWrite>,
-    next_write: u64,
 }
 
 /// A change sent to the agent and not answered yet.
 #[derive(Debug, Clone, Copy)]
 struct PendingWrite {
-    write: u64,
+    write: WriteId,
     change: MicrophoneChange,
     /// Whether a snapshot arrived after the change was sent.
     snapshot_since: bool,
@@ -67,9 +66,8 @@ struct PendingWrite {
 impl MicrophoneSession {
     /// Number a write of `change` to microphone `id` as the newest of its
     /// control.
-    fn begin_write(&mut self, id: &str, change: MicrophoneChange) -> u64 {
-        let write = self.next_write;
-        self.next_write += 1;
+    fn begin_write(&mut self, id: &str, change: MicrophoneChange) -> WriteId {
+        let write = WriteId::next();
         self.pending.insert(
             (id.to_owned(), discriminant(&change)),
             PendingWrite {
@@ -83,7 +81,7 @@ impl MicrophoneSession {
 
     /// Settle `write` and return it. `None` when a newer write of the same
     /// control replaced it, so its answer no longer says anything.
-    fn settle_write(&mut self, write: u64) -> Option<PendingWrite> {
+    fn settle_write(&mut self, write: WriteId) -> Option<PendingWrite> {
         self.pending
             .extract_if(|_, pending| pending.write == write)
             .next()
@@ -169,7 +167,7 @@ impl AppState {
     pub(crate) fn apply_microphone_written(
         &mut self,
         id: String,
-        write: u64,
+        write: WriteId,
         result: Option<Result<Microphone, MicrophoneError>>,
     ) -> StateEvents {
         let Some(settled) = self.microphones.settle_write(write) else {

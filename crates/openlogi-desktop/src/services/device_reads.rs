@@ -23,12 +23,14 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::ipc::{
     Command, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
-    ReadHeadphoneVolume, ReadMicBlend, ReadMicGain, ReadMicMute, ReadMicPattern, ReadOnboard,
-    ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
+    ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
 };
 use crate::state::{
     AppState, ConfigKey, DeviceRecord, HostRenameRefusal, Load, StateEvent, WriteId, WriteTracker,
 };
+use microphone::MicMute;
+
+pub(crate) mod microphone;
 
 const ROOT: &str = "device-read";
 
@@ -71,6 +73,15 @@ pub(crate) trait DeviceSetting: PartialEq + MaybeSend + MaybeSync + Sized + 'sta
 
     fn shown(_writes: &mut Self::Writes, reading: Arc<Self>) -> Arc<Self> {
         reading
+    }
+
+    /// `load` is every outcome of the query, while [`Self::shown`] sees only its
+    /// readings: a setting whose write stays shown over a failed read needs both.
+    fn projected(writes: &mut Self::Writes, load: Load<Arc<Self>>) -> Load<Arc<Self>> {
+        match load {
+            Load::Ready(reading) => Load::Ready(Self::shown(writes, reading)),
+            load => load,
+        }
     }
 
     /// Called before [`Self::changed`] goes out. `confirms` is the write the
@@ -264,123 +275,6 @@ impl DeviceSetting for SidetoneLevel {
 
     fn changed(key: ConfigKey) -> StateEvent {
         StateEvent::SidetoneChanged(key)
-    }
-}
-
-impl DeviceSetting for MicGain {
-    const KIND: &'static str = "mic-gain";
-    type Writes = ();
-
-    fn supported(record: &DeviceRecord) -> bool {
-        record.capabilities.is_some_and(|caps| caps.mic_gain)
-    }
-
-    fn reads(reads: &DeviceReads) -> &Reads<Self> {
-        &reads.mic_gain
-    }
-
-    fn reads_mut(reads: &mut DeviceReads) -> &mut Reads<Self> {
-        &mut reads.mic_gain
-    }
-
-    fn request(route: DeviceRoute, reply: Reply<Self>) -> Command {
-        ReadMicGain { route, reply }.into()
-    }
-
-    fn changed(key: DeviceKey) -> StateEvent {
-        StateEvent::MicrophoneChanged(key)
-    }
-}
-
-/// Whether a microphone is muted, the one setting a device answers with a bare
-/// `bool`.
-pub(crate) type MicMute = bool;
-
-impl DeviceSetting for MicMute {
-    const KIND: &'static str = "mic-mute";
-    type Writes = ();
-
-    fn supported(record: &DeviceRecord) -> bool {
-        record.capabilities.is_some_and(|caps| caps.mic_mute)
-    }
-
-    fn reads(reads: &DeviceReads) -> &Reads<Self> {
-        &reads.mic_mute
-    }
-
-    fn reads_mut(reads: &mut DeviceReads) -> &mut Reads<Self> {
-        &mut reads.mic_mute
-    }
-
-    fn request(route: DeviceRoute, reply: Reply<Self>) -> Command {
-        ReadMicMute { route, reply }.into()
-    }
-
-    fn changed(key: DeviceKey) -> StateEvent {
-        StateEvent::MicrophoneChanged(key)
-    }
-}
-
-impl DeviceSetting for HeadphoneVolume {
-    const KIND: &'static str = "headphone-volume";
-    type Writes = ();
-
-    fn reads(reads: &DeviceReads) -> &Reads<Self> {
-        &reads.headphone_volume
-    }
-
-    fn reads_mut(reads: &mut DeviceReads) -> &mut Reads<Self> {
-        &mut reads.headphone_volume
-    }
-
-    fn request(route: DeviceRoute, reply: Reply<Self>) -> Command {
-        ReadHeadphoneVolume { route, reply }.into()
-    }
-
-    fn changed(key: DeviceKey) -> StateEvent {
-        StateEvent::MicrophoneChanged(key)
-    }
-}
-
-impl DeviceSetting for MicPattern {
-    const KIND: &'static str = "mic-pattern";
-    type Writes = ();
-
-    fn reads(reads: &DeviceReads) -> &Reads<Self> {
-        &reads.mic_pattern
-    }
-
-    fn reads_mut(reads: &mut DeviceReads) -> &mut Reads<Self> {
-        &mut reads.mic_pattern
-    }
-
-    fn request(route: DeviceRoute, reply: Reply<Self>) -> Command {
-        ReadMicPattern { route, reply }.into()
-    }
-
-    fn changed(key: DeviceKey) -> StateEvent {
-        StateEvent::MicrophoneChanged(key)
-    }
-}
-
-impl DeviceSetting for MicBlend {
-    const KIND: &'static str = "mic-blend";
-    type Writes = ();
-
-    fn reads(reads: &DeviceReads) -> &Reads<Self> {
-        &reads.mic_blend
-    }
-
-    fn reads_mut(reads: &mut DeviceReads) -> &mut Reads<Self> {
-        &mut reads.mic_blend
-    }
-
-    fn request(route: DeviceRoute, reply: Reply<Self>) -> Command {
-        ReadMicBlend { route, reply }.into()
-    }
-
-    fn changed(key: DeviceKey) -> StateEvent {
-        StateEvent::MicrophoneChanged(key)
     }
 }
 
@@ -774,10 +668,7 @@ impl DeviceReads {
         else {
             return false;
         };
-        let load = match load {
-            Load::Ready(reading) => Load::Ready(T::shown(&mut read.writes, reading)),
-            load => load,
-        };
+        let load = T::projected(&mut read.writes, load);
         if read.load == load && !T::REPORTS_UNCHANGED {
             return false;
         }
@@ -826,11 +717,7 @@ impl DeviceReads {
         }
         self.refresh::<FnLockState>(key);
         self.refresh::<SidetoneLevel>(key);
-        self.refresh::<MicGain>(key);
-        self.refresh::<MicMute>(key);
-        self.refresh::<HeadphoneVolume>(key);
-        self.refresh::<MicPattern>(key);
-        self.refresh::<MicBlend>(key);
+        self.microphone_announced(key);
         self.refresh::<ReportRateInfo>(key);
         self.refresh::<PointerSpeed>(key);
         self.refresh::<ForceSensingInfo>(key);

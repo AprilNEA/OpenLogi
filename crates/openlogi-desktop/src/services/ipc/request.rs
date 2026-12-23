@@ -464,7 +464,7 @@ pub struct SetMicBlend {
     pub key: DeviceKey,
     /// Which write this is, echoed in the answer so an older answer can be
     /// told from the newest.
-    pub write: u64,
+    pub write: WriteId,
 }
 
 impl Request for SetMicBlend {
@@ -681,7 +681,7 @@ pub struct SetMicrophone {
     pub id: String,
     pub change: MicrophoneChange,
     /// Which write this is, so its answer can be told from an older one's.
-    pub write: u64,
+    pub write: WriteId,
 }
 
 impl Request for SetMicrophone {
