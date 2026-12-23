@@ -30,7 +30,7 @@ use super::capture_manager::{self, CaptureManager, ManagerInputs, PendingRestore
 use super::capture_session::{
     CaptureRecovery, CaptureSession, CaptureSlot, ReconcileAction, settle_capture_task,
 };
-use super::retry::RETRY_DELAY;
+use super::retry::{RETRY_DELAY, RetryBackoff};
 use super::shutdown::{ManagerCompletion, WatcherHandle};
 use crate::hardware::DeviceAccess;
 use crate::receiver_access::{ReceiverAccess, ReceiverRequestState, SessionReceiverLease};
@@ -56,6 +56,9 @@ pub struct KeyboardSpec {
     pub config_key: String,
     /// HID++ route of the keyboard.
     pub route: DeviceRoute,
+    /// Whether inventory last saw the keyboard online on `route`. It paces
+    /// arming only: a running session outlives the keyboard's naps.
+    pub online: bool,
     /// `0x1b04` control ID → button, for exactly the bound keys. Empty while
     /// the app in front binds no key of a keyboard that binds keys for other
     /// apps.
@@ -134,6 +137,10 @@ struct KeyboardManagerState {
     keys: RouteKeys,
     /// The G-key profile each route's session last selected with M1–M3.
     profiles: GKeyProfiles,
+    /// Re-arm pacing of each route whose session ended while its keyboard was
+    /// offline. Arming cannot succeed there until the keyboard answers, which
+    /// for a stale pairing slot is never.
+    offline: HashMap<DeviceRoute, RetryBackoff>,
 }
 
 /// One captured-key publication per keyboard route.
@@ -450,7 +457,28 @@ impl KeyboardManagerState {
             lease: Weak::new(),
             keys: HashMap::new(),
             profiles: GKeyProfiles::default(),
+            offline: HashMap::new(),
         }
+    }
+
+    /// End the backoff of every keyboard that is online again or no longer
+    /// published. One that came online is due at once.
+    fn settle_offline_routes(&mut self, published: &[KeyboardSpec], now: tokio::time::Instant) {
+        let slots = &mut self.slots;
+        self.offline.retain(|route, _| {
+            let Some(spec) = published.iter().find(|spec| spec.route == *route) else {
+                return false;
+            };
+            if spec.online
+                && let Some(restart_at) = slots
+                    .get_mut(route)
+                    .and_then(KeyboardSlot::recovery_mut)
+                    .and_then(|recovery| recovery.restart_at.as_mut())
+            {
+                *restart_at = now;
+            }
+            !spec.online
+        });
     }
 
     fn deadline(
@@ -503,6 +531,7 @@ impl KeyboardManagerState {
             return;
         }
         let now = tokio::time::Instant::now();
+        self.settle_offline_routes(published, now);
         let wanted = wanted_sessions(requests, published);
         for (route, slot) in &mut self.slots {
             if let Some(running) = slot.session_mut()
@@ -653,14 +682,31 @@ impl KeyboardManagerState {
                 else {
                     return false;
                 };
+                if unexpected && device_io_allowed {
+                    let offline = specs
+                        .borrow()
+                        .iter()
+                        .any(|spec| spec.route == done.route && !spec.online);
+                    let repeated = offline && self.offline.contains_key(&done.route);
+                    if offline && let Some(recovery) = slot.recovery_mut() {
+                        let backoff = self
+                            .offline
+                            .entry(done.route.clone())
+                            .or_insert_with(RetryBackoff::new);
+                        recovery.restart_at = Some(now + backoff.next_delay());
+                    }
+                    if repeated {
+                        debug!(route = ?done.route, "keyboard is still offline, delaying re-arm");
+                    } else {
+                        warn!(
+                            route = ?done.route,
+                            offline,
+                            "keyboard capture session ended unexpectedly, delaying re-arm"
+                        );
+                    }
+                }
                 let recovery_finished = slot.recovery().is_some_and(CaptureRecovery::is_empty);
                 self.dispatcher.cancel_hidpp_session(&dispatch_session);
-                if unexpected && device_io_allowed {
-                    warn!(
-                        route = ?done.route,
-                        "keyboard capture session ended unexpectedly, delaying re-arm"
-                    );
-                }
                 if recovery_finished {
                     self.slots.remove(&done.route);
                     self.forget_idle_routes();
