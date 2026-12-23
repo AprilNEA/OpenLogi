@@ -508,3 +508,16 @@ fn an_unreachable_agent_is_no_refusal() {
     assert_eq!(state.microphones(), &[yeti(false)]);
     assert_eq!(state.microphone_failure("yeti-1"), None);
 }
+
+/// With the client thread gone, nothing was asked of the microphone. A switch
+/// that says "muted" would then hide a microphone that still listens.
+#[test]
+fn a_choice_that_was_never_sent_is_not_shown() {
+    let (mut state, commands) = microphone_state();
+    let _ = state.apply_agent_snapshot(&snapshot(vec![yeti(false)]), &AssetResolver::new(), &[]);
+    drop(commands);
+
+    let _ = state.change_microphone("yeti-1", MicrophoneChange::Muted(true));
+
+    assert_eq!(shown(&state).controls.muted, Some(false));
+}
