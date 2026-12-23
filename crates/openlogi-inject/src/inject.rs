@@ -802,12 +802,17 @@ pub fn record_mouse_edges() -> MouseEdgeRecorder {
     MouseEdgeRecorder { session, previous }
 }
 
-/// Owners per synthetic mouse button currently held down on Windows.
-#[cfg(target_os = "windows")]
+/// Owners per synthetic mouse button currently held down.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 static HELD_MOUSE_BUTTONS: LazyLock<Mutex<MouseButtonOwners>> = LazyLock::new(Mutex::default);
 
 fn mouse_output_armed() -> bool {
-    MOUSE_SESSION.with(|cell| cell.borrow().is_some()) || cfg!(target_os = "windows")
+    MOUSE_SESSION.with(|cell| cell.borrow().is_some())
+        || cfg!(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "windows"
+        ))
 }
 
 fn mouse_hold_transition(button: MouseButton, phase: KeyPhase) {
@@ -826,16 +831,6 @@ fn mouse_hold_transition(button: MouseButton, phase: KeyPhase) {
 /// The check and the edges share the lock (or the test recorder) that
 /// [`press_mouse_hold`] uses, so a click cannot land its up edge between a
 /// hold's down and up.
-// Not `expect`: `dead_code` fires in the non-Windows `--lib` build and not
-// in `--tests`, so an expectation is unfulfilled for one of them.
-#[cfg_attr(
-    not(target_os = "windows"),
-    expect(clippy::allow_attributes, reason = "see above"),
-    allow(
-        dead_code,
-        reason = "Windows one-shot clicks go through here; tests call it on every host"
-    )
-)]
 pub(super) fn click_mouse(button: MouseButton) {
     let _ = with_mouse_owners(|owners| {
         let edges = owners.click(button).into_iter().flatten().collect();
@@ -846,10 +841,10 @@ pub(super) fn click_mouse(button: MouseButton) {
 /// Run `body` against the mouse-owner map and post the edges it returns
 /// before releasing that map.
 #[cfg_attr(
-    target_os = "windows",
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
     expect(
         clippy::unnecessary_wraps,
-        reason = "non-Windows builds return None when no test recorder is installed"
+        reason = "hosts without mouse output return None when no test recorder is installed"
     )
 )]
 fn with_mouse_owners<R>(
@@ -861,18 +856,18 @@ fn with_mouse_owners<R>(
         session.edges.extend(edges);
         Some(result)
     } else {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         {
             Some(apply_mouse_owners(body))
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         {
             apply_mouse_owners(body)
         }
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn apply_mouse_owners<R>(body: impl FnOnce(&mut MouseButtonOwners) -> (R, Vec<MouseEdge>)) -> R {
     let mut owners = HELD_MOUSE_BUTTONS
         .lock()
@@ -884,20 +879,20 @@ fn apply_mouse_owners<R>(body: impl FnOnce(&mut MouseButtonOwners) -> (R, Vec<Mo
     result
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 fn apply_mouse_owners<R>(
     _body: impl FnOnce(&mut MouseButtonOwners) -> (R, Vec<MouseEdge>),
 ) -> Option<R> {
     None
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn emit_mouse_edge(edge: MouseEdge) {
     let (button, phase) = match edge {
         MouseEdge::Down(button) => (button, KeyPhase::Down),
         MouseEdge::Up(button) => (button, KeyPhase::Up),
     };
-    windows::post_mouse_edge(button, phase);
+    platform::post_mouse_edge(button, phase);
 }
 
 /// Run `post` with the synthetic modifiers held chords keep down, under the

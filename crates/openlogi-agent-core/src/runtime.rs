@@ -19,7 +19,7 @@ use openlogi_core::binding::{Action, Binding, ButtonId, Effect};
 use tracing::{debug, info, warn};
 
 use self::button::{
-    ButtonInputHandle, ButtonRuntimeEvent, ButtonRuntimeOwner, EndReason, PressControl,
+    ActivePress, ButtonInputHandle, ButtonRuntimeEvent, ButtonRuntimeOwner, EndReason, PressControl,
 };
 pub(crate) use self::button::{HidppSessionId, PressToken};
 pub(crate) use self::pointer::{FocusBinding, PointerPress, PointerSelection};
@@ -757,14 +757,14 @@ impl ButtonEventHandler {
                     if matches!(action, Action::ShowActionsRing) {
                         self.ring_triggers.insert(press.token().clone());
                     }
-                    self.start_action(press.token(), action, press.device_key(), press.target());
+                    self.start_press(&press, action);
                 }
             }
             ButtonRuntimeEvent::Triggered { press, action } => {
                 if press.captured_by_os_hook() {
                     log_bound_action(press.control(), &action);
                 }
-                self.start_action(press.token(), &action, press.device_key(), press.target());
+                self.start_press(&press, &action);
             }
             ButtonRuntimeEvent::Ended { press, reason } => {
                 self.held.end(press.token());
@@ -793,6 +793,18 @@ impl ButtonEventHandler {
                 }
             }
         }
+    }
+
+    fn start_press(&mut self, press: &ActivePress, action: &Action) {
+        // A diverted HID++ control bound to its own click here, such as one
+        // another profile binds otherwise: hold the button as the firmware
+        // would, so a drag or a press-and-hold keeps it down until release.
+        // Like the native report, it goes wherever the pointer is, so no
+        // pointer target gates it.
+        if press.is_native_click(action) && self.held.start(press.token(), action) {
+            return;
+        }
+        self.start_action(press.token(), action, press.device_key(), press.target());
     }
 
     fn start_action(
@@ -1477,16 +1489,87 @@ mod tests {
         );
     }
 
-    /// Hosts without held mouse output keep the one-shot click: the press
-    /// does not take an owner.
-    #[cfg(not(target_os = "windows"))]
+    /// A diverted Middle button bound to its own click holds the click for
+    /// the press's lifetime even where the pointer target is unsupported, as
+    /// the native report would: one down edge at the press, one up edge at
+    /// the release or the cancellation. The plain binding goes through the
+    /// handler's `Started` arm and the long-press tap through `Triggered`.
     #[test]
-    fn mouse_clicks_stay_one_shot_where_held_output_is_absent() {
-        let press = PressToken::hook_for_test(1, ButtonId::Forward);
-        let mut held = HeldShortcuts::default();
+    fn diverted_native_click_bypasses_pointer_target() {
+        let recorder = openlogi_inject::record_mouse_edges();
+        let mut handler = ButtonEventHandler::new(executor_with(Arc::default()));
+        let (sent, received) = mpsc::channel();
+        let mut owner = ButtonRuntimeOwner::spawn(move |event| {
+            sent.send(event)
+                .expect("test receiver should stay connected");
+        })
+        .expect("button worker should start");
+        let input = owner.input();
+        let binding = Binding::Single(Action::MiddleClick);
+        let unsupported = || {
+            ActionDispatchTarget::for_pointer(
+                Some(PointerPress::distinct(
+                    openlogi_hook::PointerTarget::Unsupported,
+                )),
+                || None,
+            )
+        };
+        let mut next = || {
+            let event = received
+                .recv_timeout(Duration::from_secs(1))
+                .expect("button worker should emit an event");
+            handler.handle(event);
+            recorder.edges()
+        };
+        let down = openlogi_inject::MouseEdge::Down(MouseButton::Middle);
+        let up = openlogi_inject::MouseEdge::Up(MouseButton::Middle);
 
-        assert!(!held.start(&press, &Action::MiddleClick));
-        held.end(&press);
+        let released = HidppSessionId::with_epoch("mouse", 1);
+        input
+            .try_hidpp_down(
+                &released,
+                ButtonId::MiddleClick,
+                Some(&binding),
+                unsupported(),
+            )
+            .expect("down should be queued");
+        assert_eq!(next(), vec![down]);
+        assert!(input.try_hidpp_up(&released, ButtonId::MiddleClick));
+        assert_eq!(next(), vec![down, up]);
+
+        let canceled = HidppSessionId::with_epoch("mouse", 2);
+        input
+            .try_hidpp_down(
+                &canceled,
+                ButtonId::MiddleClick,
+                Some(&binding),
+                unsupported(),
+            )
+            .expect("down should be queued");
+        assert_eq!(next(), vec![down, up, down]);
+        input.cancel_hidpp_session(&canceled);
+        assert_eq!(next(), vec![down, up, down, up]);
+
+        // A short release admits the click as a trigger; it ends with the press.
+        let tapped = HidppSessionId::with_epoch("mouse", 3);
+        let long_press = Binding::LongPress(openlogi_core::binding::LongPressBinding::new(
+            Action::MiddleClick,
+            Action::Copy,
+        ));
+        input
+            .try_hidpp_down(
+                &tapped,
+                ButtonId::MiddleClick,
+                Some(&long_press),
+                unsupported(),
+            )
+            .expect("down should be queued");
+        assert_eq!(next(), vec![down, up, down, up]);
+        assert!(input.try_hidpp_up(&tapped, ButtonId::MiddleClick));
+        assert_eq!(next(), vec![down, up, down, up, down]);
+        assert_eq!(next(), vec![down, up, down, up, down, up]);
+
+        assert!(owner.shutdown());
     }
 
     /// An executor for one mouse with presets and no reachable device.
