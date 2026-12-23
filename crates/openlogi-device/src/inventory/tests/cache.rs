@@ -214,6 +214,15 @@ impl crate::backend::HidBackend for SlowOpenBackend {
         ))
     }
 
+    async fn open_raw_io(
+        &self,
+        _node: &NodeInfo,
+    ) -> Result<Box<dyn crate::backend::RawIo>, crate::backend::BackendError> {
+        Err(crate::backend::BackendError::Backend(
+            "slow-open test backend has no raw IO channel".into(),
+        ))
+    }
+
     fn watch(&self) -> Result<crate::backend::HotplugStream, crate::backend::BackendError> {
         Ok(Box::new(futures_lite::stream::empty()))
     }
@@ -311,6 +320,15 @@ impl crate::backend::HidBackend for DirectChannelBackend {
     ) -> Result<Box<dyn crate::backend::RawWriter>, crate::backend::BackendError> {
         Err(crate::backend::BackendError::Backend(
             "direct-channel test backend has no raw writer".into(),
+        ))
+    }
+
+    async fn open_raw_io(
+        &self,
+        _node: &NodeInfo,
+    ) -> Result<Box<dyn crate::backend::RawIo>, crate::backend::BackendError> {
+        Err(crate::backend::BackendError::Backend(
+            "direct-channel test backend has no raw IO channel".into(),
         ))
     }
 

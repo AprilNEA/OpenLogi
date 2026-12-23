@@ -71,6 +71,8 @@ pub(crate) enum StateEvent {
     PointerSpeedChanged(DeviceKey),
     /// The headset's sidetone read landed or changed.
     SidetoneChanged(DeviceKey),
+    /// The headset's inactive-time read landed or changed.
+    InactiveTimeChanged(DeviceKey),
     /// The device's press-force read landed or changed.
     ForceSensingChanged(DeviceKey),
     /// The keyboard's backlight read landed or changed.
@@ -83,6 +85,8 @@ pub(crate) enum StateEvent {
     OnboardChanged(DeviceKey),
     /// Device or standalone-light settings changed.
     LightingChanged(DeviceKey),
+    /// The 10-band EQ curve changed.
+    EqChanged(DeviceKey),
     /// Camera settings or activity changed.
     CameraChanged,
     /// Host camera-permission status may have changed.
@@ -118,12 +122,14 @@ impl StateEvent {
             | Self::ReportRateChanged(key)
             | Self::PointerSpeedChanged(key)
             | Self::SidetoneChanged(key)
+            | Self::InactiveTimeChanged(key)
             | Self::ForceSensingChanged(key)
             | Self::BacklightChanged(key)
             | Self::EasySwitchChanged(key)
             | Self::DisableKeysChanged(key)
             | Self::OnboardChanged(key)
             | Self::LightingChanged(key)
+            | Self::EqChanged(key)
             | Self::DeviceConfigChanged(key) => Some(key),
             Self::AgentChanged
             | Self::ForegroundChanged
@@ -279,12 +285,14 @@ impl AppState {
             | StateEvent::ReportRateChanged(_)
             | StateEvent::PointerSpeedChanged(_)
             | StateEvent::SidetoneChanged(_)
+            | StateEvent::InactiveTimeChanged(_)
             | StateEvent::ForceSensingChanged(_)
             | StateEvent::BacklightChanged(_)
             | StateEvent::EasySwitchChanged(_)
             | StateEvent::DisableKeysChanged(_)
             | StateEvent::OnboardChanged(_)
             | StateEvent::LightingChanged(_)
+            | StateEvent::EqChanged(_)
             | StateEvent::CameraChanged
             | StateEvent::CameraPermissionChanged
             | StateEvent::DeviceConfigChanged(_)

@@ -42,6 +42,10 @@ fn glow(identity: &str, serial: Option<&str>, online: bool) -> StandaloneDevice 
         online,
         capabilities: None,
         light_capabilities: Some(capabilities()),
+        headset_capabilities: None,
+        battery: None,
+        mic_mute_status: None,
+        hardware_version: None,
         driver_id: "litra".into(),
         registry_model_id: Some("8c900".into()),
     }

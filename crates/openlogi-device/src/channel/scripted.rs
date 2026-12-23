@@ -13,7 +13,7 @@ use hidpp::channel::{HidppChannel, RawHidChannel};
 #[cfg(any(test, feature = "test-support"))]
 use crate::backend::NodeId;
 #[cfg(test)]
-use crate::backend::{BackendError, HidBackend, HotplugStream, NodeInfo, RawWriter};
+use crate::backend::{BackendError, HidBackend, HotplugStream, NodeInfo, RawIo, RawWriter};
 #[cfg(feature = "test-support")]
 use crate::replay::ReplayChannelHandle;
 #[cfg(test)]
@@ -185,6 +185,12 @@ impl HidBackend for ScriptedBackend {
     async fn open_raw_writer(&self, _node: &NodeInfo) -> Result<Box<dyn RawWriter>, BackendError> {
         Err(BackendError::Backend(
             "scripted backend has no raw writer".into(),
+        ))
+    }
+
+    async fn open_raw_io(&self, _node: &NodeInfo) -> Result<Box<dyn RawIo>, BackendError> {
+        Err(BackendError::Backend(
+            "scripted backend has no raw IO channel".into(),
         ))
     }
 

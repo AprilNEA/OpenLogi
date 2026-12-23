@@ -182,6 +182,10 @@ fn camera_automation_preserves_manual_power_and_clears_transient_override() {
             power: true,
             ..LightCapabilities::default()
         }),
+        headset_capabilities: None,
+        battery: None,
+        mic_mute_status: None,
+        hardware_version: None,
         driver_id: "litra".into(),
         registry_model_id: Some("8c900".into()),
     };
@@ -246,6 +250,10 @@ fn enabling_camera_automation_queues_effective_camera_power() {
             power: true,
             ..LightCapabilities::default()
         }),
+        headset_capabilities: None,
+        battery: None,
+        mic_mute_status: None,
+        hardware_version: None,
         driver_id: "litra".into(),
         registry_model_id: Some("8c900".into()),
     };

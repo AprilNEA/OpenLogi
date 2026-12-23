@@ -11,7 +11,7 @@ use std::thread::{self, JoinHandle};
 
 use hidpp::async_trait;
 use hidpp::channel::{ChannelObservation, ChannelObserver};
-use openlogi_device::backend::{BackendError, HidBackend, NodeInfo, RawWriter};
+use openlogi_device::backend::{BackendError, HidBackend, NodeInfo, RawIo, RawWriter};
 
 mod accumulator;
 mod cassette;
@@ -261,6 +261,14 @@ impl Drop for RawWriterCapture {
     }
 }
 
+/// The recorded outcome of one raw write, keyed on how it finished.
+fn raw_write_outcome(result: &Result<(), BackendError>) -> RecordedRawWriteOutcome {
+    match result {
+        Ok(()) => RecordedRawWriteOutcome::Succeeded,
+        Err(error) => RecordedRawWriteOutcome::Failed(error.to_string()),
+    }
+}
+
 pub(crate) struct RecordingRawWriter {
     inner: Box<dyn RawWriter>,
     capture: RawWriterCapture,
@@ -278,13 +286,43 @@ impl RawWriter for RecordingRawWriter {
         let pending = self.capture.begin_write(report);
         let result = self.inner.write_output_report(report).await;
         if let Some(pending) = pending {
-            let outcome = match &result {
-                Ok(()) => RecordedRawWriteOutcome::Succeeded,
-                Err(error) => RecordedRawWriteOutcome::Failed(error.to_string()),
-            };
-            pending.complete(outcome);
+            pending.complete(raw_write_outcome(&result));
         }
         result
+    }
+}
+
+/// [`RawIo`] whose write side is recorded like a [`RecordingRawWriter`].
+///
+/// The capture format models output reports only, so reads pass straight
+/// through; nothing above the seam replays input reports yet.
+pub(crate) struct RecordingRawIo {
+    inner: Box<dyn RawIo>,
+    capture: RawWriterCapture,
+}
+
+impl RecordingRawIo {
+    pub(crate) fn new(inner: Box<dyn RawIo>, capture: RawWriterCapture) -> Self {
+        Self { inner, capture }
+    }
+}
+
+#[async_trait]
+impl RawWriter for RecordingRawIo {
+    async fn write_output_report(&mut self, report: &[u8]) -> Result<(), BackendError> {
+        let pending = self.capture.begin_write(report);
+        let result = self.inner.write_output_report(report).await;
+        if let Some(pending) = pending {
+            pending.complete(raw_write_outcome(&result));
+        }
+        result
+    }
+}
+
+#[async_trait]
+impl RawIo for RecordingRawIo {
+    async fn read_input_report(&mut self, buf: &mut [u8]) -> Result<usize, BackendError> {
+        self.inner.read_input_report(buf).await
     }
 }
 

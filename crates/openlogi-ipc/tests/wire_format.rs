@@ -41,18 +41,20 @@ use openlogi_core::config::{
     ConfigRevision, FlowPeerName, FlowPublicKey, Lighting, ScrollResolution,
 };
 use openlogi_core::device::{
-    BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, ChangedOnLight, DeviceInventory,
-    DeviceKind, DeviceModelInfo, DeviceTransports, LightCapabilities, LightState, LightValueRange,
-    LightValueUnit, LockKey, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice,
+    BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, CenturionVersion, ChangedOnLight,
+    DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports, HeadsetCapabilities,
+    LightCapabilities, LightState, LightValueRange, LightValueUnit, LockKey, PairedDevice,
+    RawDeviceAddress, ReceiverInfo, StandaloneDevice,
 };
 use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
     BacklightStatus, Click, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiCapabilities,
-    DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState, ForceSensingInfo, HidppFeatureErrorKind,
-    HidppOperation, HostConnection, HostOsInfo, HostOsKind, LightCommand, OnboardMode,
-    OnboardProfile, OnboardState, PasskeyMethod, ProfileIndex, ReceiverSelector, ReportRate,
-    ReportRateInfo, ScrollReportingTarget, ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage,
-    SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque, WriteError,
+    DpiInfo, EasySwitchHosts, EasySwitchSlot, EqBands, FnLockState, ForceSensingInfo,
+    HidppFeatureErrorKind, HidppOperation, HostConnection, HostOsInfo, HostOsKind, LightCommand,
+    OnboardMode, OnboardProfile, OnboardState, PasskeyMethod, ProfileIndex, ReceiverSelector,
+    ReportRate, ReportRateInfo, ScrollReportingTarget, ScrollWheelMode, SidetoneLevel,
+    SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque,
+    WriteError,
 };
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
@@ -119,7 +121,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 46);
+    assert_eq!(PROTOCOL_VERSION, 47);
 }
 
 #[test]
@@ -404,6 +406,51 @@ fn sidetone_calls() {
         "3202fb6d04fbc40a28",
     );
     assert_wire(&AgentResponse::SetSidetone(Ok(level)), "320028");
+}
+
+/// The headset inactive-time calls are appended service methods: the route
+/// crosses as a plain [`DeviceRoute`], the minutes as one byte, and the
+/// answer carries the minutes the headset confirms.
+#[test]
+fn inactive_time_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0ac4,
+    };
+    assert_wire(
+        &AgentRequest::ReadInactiveTime {
+            route: route.clone(),
+        },
+        "3a02fb6d04fbc40a",
+    );
+    assert_wire(
+        &AgentRequest::WriteInactiveTime {
+            route: route.clone(),
+            minutes: 30,
+        },
+        "3b02fb6d04fbc40a1e",
+    );
+    assert_wire(&AgentResponse::ReadInactiveTime(Ok(30)), "3a001e");
+    assert_wire(&AgentResponse::WriteInactiveTime(Ok(30)), "3b001e");
+}
+
+/// `Agent::set_eq` is appended after the inactive-time methods: a plain push
+/// with no read counterpart, since the EQ's own device read never reflects
+/// what was last written (see `openlogi_core::hid::eq`).
+#[test]
+fn eq_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0b45,
+    };
+    assert_wire(
+        &AgentRequest::SetEq {
+            route: route.clone(),
+            eq: EqBands::FLAT,
+        },
+        "3c02fb6d04fb450b00000000000000000000",
+    );
+    assert_wire(&AgentResponse::SetEq(Ok(())), "3c00");
 }
 
 /// The overlay long-polls the backlight indicator by generation, like
@@ -1273,19 +1320,23 @@ fn standalone_light_dtos_commands_and_errors() {
         online: true,
         capabilities: None,
         light_capabilities: Some(capabilities),
+        headset_capabilities: None,
+        battery: None,
+        mic_mute_status: None,
+        hardware_version: None,
         driver_id: "litra".into(),
         registry_model_id: Some("8c900".into()),
     };
 
     assert_wire(
         &standalone,
-        "fb6d04fb00c9fb43fffb02020d73657269616c3a676c6f772d310a4c6974726120476c6f7701044c6f67690106676c6f772d31000000000d010001010114fa010101fb8c0afb641964020000056c6974726101053863393030",
+        "fb6d04fb00c9fb43fffb02020d73657269616c3a676c6f772d310a4c6974726120476c6f7701044c6f67690106676c6f772d31000000000d010001010114fa010101fb8c0afb641964020000056c697472610105386339303000000000",
     );
     let mut legacy = standalone.clone();
     legacy.registry_model_id = None;
     assert_wire(
         &legacy,
-        "fb6d04fb00c9fb43fffb02020d73657269616c3a676c6f772d310a4c6974726120476c6f7701044c6f67690106676c6f772d31000000000d010001010114fa010101fb8c0afb641964020000056c6974726100",
+        "fb6d04fb00c9fb43fffb02020d73657269616c3a676c6f772d310a4c6974726120476c6f7701044c6f67690106676c6f772d31000000000d010001010114fa010101fb8c0afb641964020000056c697472610000000000",
     );
     assert_wire(&capabilities, "010114fa010101fb8c0afb641964020000");
     assert_wire(&brightness, "14fa0101");
@@ -1326,6 +1377,67 @@ fn standalone_light_dtos_commands_and_errors() {
         "1001",
     );
     assert_wire(&WriteError::HapticsUnavailable { status: 2 }, "1502");
+}
+
+#[test]
+fn standalone_headset_capabilities_wire_shape() {
+    // A Centurion-capable headset record: the appended `headset_capabilities`
+    // and `battery` fields are `Some` here and `None` (one `00` byte) in the
+    // light record above, pinning both fields' positions and their shapes.
+    // `mic_mute_status` and `hardware_version` are `Some` here too, pinning
+    // the shape of this session's two newly appended fields.
+    let headset = StandaloneDevice {
+        address: RawDeviceAddress {
+            vendor_id: 0x046d,
+            product_id: 0x0b45,
+            usage_page: 0xffa0,
+            usage_id: 0x0001,
+            identity: "serial:prox3-1".into(),
+        },
+        display_name: "G PRO X3 LIGHTSPEED Gaming Headset".into(),
+        manufacturer: Some("Logitech".into()),
+        serial_number: Some("prox3-1".into()),
+        unit_id: [0; 4],
+        kind: DeviceKind::Headset,
+        online: true,
+        capabilities: None,
+        light_capabilities: None,
+        headset_capabilities: Some(HeadsetCapabilities {
+            sidetone: true,
+            battery: true,
+            inactive_time: true,
+            mic_mute_status: true,
+            hardware_version: true,
+            eq: true,
+        }),
+        battery: Some(BatteryInfo {
+            percentage: Some(72),
+            level: BatteryLevel::Good,
+            status: BatteryStatus::Discharging,
+        }),
+        mic_mute_status: Some(false),
+        hardware_version: Some(CenturionVersion(vec![
+            0x4d, 0xff, 0x05, 0x09, 0x80, 0x00, 0x00, 0x00, 0x01,
+        ])),
+        driver_id: "logitech-gaming-headset".into(),
+        registry_model_id: Some("0b45".into()),
+    };
+
+    assert_wire(
+        &HeadsetCapabilities {
+            sidetone: true,
+            battery: true,
+            inactive_time: true,
+            mic_mute_status: true,
+            hardware_version: true,
+            eq: true,
+        },
+        "010101010101",
+    );
+    assert_wire(
+        &headset,
+        "fb6d04fb450bfba0ff010e73657269616c3a70726f78332d3122472050524f205833204c4947485453504545442047616d696e67204865616473657401084c6f676974656368010770726f78332d31000000000a010000176c6f6769746563682d67616d696e672d68656164736574010430623435010101010101010101480200010001094dff05098000000001",
+    );
 }
 
 #[test]
@@ -1381,6 +1493,7 @@ fn easy_switch_hosts_and_errors() {
         },
         "1f0302",
     );
+    assert_wire(&WriteError::DeviceOffline, "20");
 }
 
 #[test]

@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use super::*;
+use crate::hid::{EqBands, EqGainSteps};
 
 #[test]
 fn rejects_next_schema_version_but_accepts_v1() {
@@ -65,6 +66,42 @@ fn v9_without_disabled_keys_loads_and_a_save_stamps_the_current_schema() {
     );
     let reloaded = Config::load_from_path(&path).expect("reload v10 config");
     assert_eq!(reloaded.disabled_keys("keyboard"), Some(&disabled_keys));
+}
+
+/// The EQ fields are optional additions to schema 11: a config that sets
+/// neither saves exactly as a build without them would write it, so an older
+/// build keeps reading the file. One that sets them round-trips both.
+#[test]
+fn eq_fields_stay_out_of_a_saved_config_until_set() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    fs::write(
+        &path,
+        "schema_version = 11\n[devices.headset]\nfn_lock = false\n",
+    )
+    .expect("write config");
+
+    let (mut config, mut file) = ConfigFile::load_from_path(&path).expect("load config");
+    assert_eq!(config.eq("headset"), None);
+    assert!(config.custom_eq_presets().is_empty());
+    file.save(&config).expect("save config without EQ");
+    let saved = fs::read_to_string(&path).expect("read saved config");
+    assert!(
+        saved.starts_with("schema_version = 11\n"),
+        "saved header: {saved}"
+    );
+    assert!(
+        !saved.contains("custom_eq_presets") && !saved.lines().any(|line| line.starts_with("eq ")),
+        "a config without EQ writes no EQ keys: {saved}"
+    );
+
+    let curve = EqBands::default().with_band(3, EqGainSteps::MAX);
+    config.set_eq("headset", curve);
+    config.save_eq_preset("Mine".to_owned(), curve);
+    file.save(&config).expect("save config with EQ");
+    let reloaded = Config::load_from_path(&path).expect("reload config with EQ");
+    assert_eq!(reloaded.eq("headset"), Some(curve));
+    assert_eq!(reloaded.custom_eq_presets().get("Mine"), Some(&curve));
 }
 
 #[test]

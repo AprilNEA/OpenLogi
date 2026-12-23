@@ -1,0 +1,22 @@
+# Owner: openlogi_core::device::StandaloneDevice::disconnect — the one
+# transition that takes a standalone device offline, clearing with `online`
+# every reading taken over the connection that ended.
+id: core-standalone-disconnect-owner
+language: rust
+severity: error
+message: Take a standalone device offline with StandaloneDevice::disconnect, which also clears its battery, mic-mute and version readings.
+note: |
+  The raw-node ledger cleared only `online` when replaying a vanished headset
+  dongle, so the snapshot published an offline headset with the battery and
+  hardware version of its last connection. See "Single source of truth" in
+  AGENTS.md.
+files:
+  - crates/openlogi-agent-core/src/**/*.rs
+  - crates/openlogi-agent/src/**/*.rs
+  - crates/openlogi-device/src/**/*.rs
+ignores:
+  - "**/tests/**"
+  - "**/tests.rs"
+  - "**/*_tests.rs"
+rule:
+  pattern: $DEVICE.online = false

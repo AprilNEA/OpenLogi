@@ -53,6 +53,9 @@ pub type PointerSpeedLoad = Load<Arc<PointerSpeed>>;
 /// Per-headset sidetone (`0x8300`) load state. See [`Load`]. The headset
 /// stores the level itself, so the read is the only record.
 pub type SidetoneLoad = Load<Arc<SidetoneLevel>>;
+/// Per-headset inactive-time (auto-sleep minutes) load state. See [`Load`].
+/// The headset stores the minutes itself, so the read is the only record.
+pub type InactiveTimeLoad = Load<Arc<u8>>;
 /// Per-device press-force (`0x19c0`) load state. See [`Load`]. The read is
 /// the force the button clicks at now, the range the device accepts, and
 /// whether software may change it.

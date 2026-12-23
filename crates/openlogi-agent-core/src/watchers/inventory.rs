@@ -26,6 +26,7 @@ use schedule::{
 
 use crate::hardware::HardwareContext;
 
+mod headset;
 #[cfg(test)]
 mod replay_tests;
 mod schedule;
@@ -140,7 +141,9 @@ impl RawNodeLedger {
             if entry.misses > RAW_NODE_MISS_GRACE {
                 self.entries.remove(&key);
             } else {
-                entry.device.online = false;
+                // The replayed entry keeps the readings of the pass that last
+                // saw it; they described a connection that is gone.
+                entry.device.disconnect();
             }
         }
 
@@ -246,8 +249,9 @@ impl WatchState {
 #[derive(Clone)]
 pub struct InventoryRefresh {
     sender: mpsc::Sender<RefreshRequest>,
-    /// Receiver rescans have their own one-slot channel, so a queued settings
-    /// confirmation never crowds one out; a full slot means one is pending.
+    /// Rescans (a receiver's pairing changed, a headset answered again) have
+    /// their own one-slot channel, so a queued settings confirmation never
+    /// crowds one out; a full slot means one is pending.
     rescan: mpsc::Sender<()>,
 }
 
@@ -265,6 +269,14 @@ impl InventoryRefresh {
         })
     }
 
+    /// Observe rescan requests without a worker thread.
+    #[cfg(test)]
+    pub(crate) fn test_rescans() -> (Self, mpsc::Receiver<()>) {
+        let (sender, _requests) = mpsc::channel(1);
+        let (rescan, rescans) = mpsc::channel(1);
+        (Self { sender, rescan }, rescans)
+    }
+
     /// Request the next delayed confirmation pass for volatile settings.
     /// Repeated requests coalesce into the bounded one-slot channel.
     pub fn request_settings_confirmation(&self) {
@@ -275,6 +287,14 @@ impl InventoryRefresh {
     /// announces a new pairing with a connection notification, which already
     /// triggers a scan, but removing one sends none the watcher listens to.
     pub fn request_receiver_rescan(&self) {
+        let _ = self.rescan.try_send(());
+    }
+
+    /// Rescan after a standalone headset the last snapshot marks offline
+    /// answered behind its dongle. The dongle stays enumerated while the
+    /// headset sleeps, so no hotplug event announces its return; without
+    /// this it would read offline until the next recovery scan.
+    pub fn request_headset_rescan(&self) {
         let _ = self.rescan.try_send(());
     }
 }
@@ -382,6 +402,7 @@ async fn run_watcher(
         wake_detector: WakeDetector::new(SystemTime::now(), now),
         device_io,
         hardware,
+        headsets: headset::HeadsetReadouts::default(),
         refresh_open: true,
         rescans_open: true,
     };
@@ -467,6 +488,8 @@ struct InventoryWorker {
     schedule: Schedule,
     wake_detector: WakeDetector,
     device_io: DeviceIoGate,
+    /// What the standalone headsets' readouts keep between passes.
+    headsets: headset::HeadsetReadouts,
     refresh_open: bool,
     rescans_open: bool,
 }
@@ -558,7 +581,15 @@ impl InventoryWorker {
     ) -> bool {
         let (event, outcome, replaced) = match result {
             Ok(inventories) => {
-                let standalone = self.hardware.enumerate_standalone().await;
+                let mut standalone = self.hardware.enumerate_standalone().await;
+                // The published snapshot carries the battery reading, so the
+                // poll runs before classification — and only while device I/O
+                // is allowed; a suspended pass carries no reading.
+                if let Ok(devices) = standalone.as_mut()
+                    && self.device_io.allows_io()
+                {
+                    self.headsets.poll(&self.hardware, devices).await;
+                }
                 let standalone_failed = standalone.is_err();
                 let open_failures = self.enumerator.open_failures_last_tick();
                 let event = self.state.classify_parts(
@@ -795,6 +826,10 @@ mod tests {
             online: true,
             capabilities: None,
             light_capabilities: None,
+            headset_capabilities: None,
+            battery: None,
+            mic_mute_status: None,
+            hardware_version: None,
             driver_id: "litra".into(),
             registry_model_id: None,
         }
@@ -815,6 +850,36 @@ mod tests {
             state.classify(Ok((vec![], vec![raw_light("id:node")]))) ,
             Some(InventoryEvent::Snapshot { standalone, .. }) if standalone.len() == 1 && standalone[0].online
         );
+    }
+
+    /// A headset dongle that vanishes is replayed offline for the grace, and
+    /// the readings its last pass took do not ride along: they described the
+    /// connection that ended.
+    #[test]
+    fn a_replayed_headset_node_carries_no_reading_of_its_last_connection() {
+        let mut state = WatchState::default();
+        let mut read = raw_light("id:headset");
+        read.battery = Some(openlogi_core::device::BatteryInfo {
+            percentage: Some(80),
+            level: openlogi_core::device::BatteryLevel::Good,
+            status: openlogi_core::device::BatteryStatus::Discharging,
+        });
+        read.mic_mute_status = Some(true);
+        read.hardware_version = Some(openlogi_core::device::CenturionVersion(vec![0x01]));
+        let _ = state.classify(Ok((vec![], vec![read])));
+
+        let Some(InventoryEvent::Snapshot { standalone, .. }) =
+            state.classify(Ok((vec![], vec![])))
+        else {
+            panic!("a completed pass publishes a snapshot");
+        };
+        let [replayed] = standalone.as_slice() else {
+            panic!("the vanished node is replayed for the grace");
+        };
+        assert!(!replayed.online);
+        assert_eq!(replayed.battery, None);
+        assert_eq!(replayed.mic_mute_status, None);
+        assert_eq!(replayed.hardware_version, None);
     }
 
     #[test]

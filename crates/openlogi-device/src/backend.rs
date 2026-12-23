@@ -139,6 +139,23 @@ pub trait RawWriter: Send + Sync {
     async fn write_output_report(&mut self, report: &[u8]) -> Result<(), BackendError>;
 }
 
+/// A raw HID channel that reads input reports as well as writing output reports.
+///
+/// [`RawWriter`] is the one-way sink: it serves devices that never answer a
+/// report, like the Litra lights. Logitech's Centurion headsets answer with
+/// request/response frames over raw reports instead, so they need the reader
+/// kept open beside the writer — and that is all this trait adds. Reached
+/// through [`HidBackend::open_raw_io`].
+#[async_trait]
+pub trait RawIo: RawWriter {
+    /// Read one input report into `buf`, returning how many bytes it wrote.
+    ///
+    /// The bytes are whatever the host's raw read returns — on Linux hidraw a
+    /// declared report id precedes the payload — so interpreting them belongs
+    /// to the protocol above the seam, not here.
+    async fn read_input_report(&mut self, buf: &mut [u8]) -> Result<usize, BackendError>;
+}
+
 /// The HID stack beneath OpenLogi's HID++ layer.
 ///
 /// One implementation per host HID API. Everything above it — enumeration
@@ -172,6 +189,13 @@ pub trait HidBackend: Send + Sync {
 
     /// Open `node` for raw output reports.
     async fn open_raw_writer(&self, node: &NodeInfo) -> Result<Box<dyn RawWriter>, BackendError>;
+
+    /// Open `node` for raw reports that are both written and read.
+    ///
+    /// The [`RawIo`] channel for devices that answer raw reports. A backend
+    /// that models no bidirectional raw channel answers
+    /// [`BackendError::Backend`].
+    async fn open_raw_io(&self, node: &NodeInfo) -> Result<Box<dyn RawIo>, BackendError>;
 
     /// Subscribe to node connect/disconnect events.
     ///

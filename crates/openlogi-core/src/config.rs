@@ -65,6 +65,7 @@ use crate::app::AppAliases;
 use crate::binding::Action;
 #[cfg(all(test, feature = "fs"))]
 use crate::binding::{Binding, ButtonId, GestureDirection};
+use crate::hid::EqBands;
 /// The schema version the current build produces. Bumped whenever the
 /// persisted shape or enum vocabulary changes; readers inspect this value
 /// before consuming the rest of the file.
@@ -182,6 +183,12 @@ pub struct Config {
     /// rejects an `app:` profile key that names no alias here.
     #[serde(default, skip_serializing_if = "AppAliases::is_empty")]
     pub apps: AppAliases,
+    /// User-saved 10-band EQ curves, by the name the user gave them. Global,
+    /// not per-device: the curve is a fixed 10-band shape independent of
+    /// which Centurion headset applies it. Built-in curated curves
+    /// ([`crate::hid::BuiltinEqPreset`]) live in code, not here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_eq_presets: BTreeMap<String, EqBands>,
 }
 
 impl Default for Config {
@@ -195,6 +202,7 @@ impl Default for Config {
             ephemeral: false,
             keyboard: KeyboardConfig::default(),
             apps: AppAliases::default(),
+            custom_eq_presets: BTreeMap::new(),
         }
     }
 }
@@ -243,5 +251,22 @@ impl Config {
     /// selection (e.g. when the previously-selected device disappears).
     pub fn set_selected_device(&mut self, key: Option<String>) {
         self.selected_device = key;
+    }
+
+    /// The user's saved EQ curves, by name.
+    #[must_use]
+    pub fn custom_eq_presets(&self) -> &BTreeMap<String, EqBands> {
+        &self.custom_eq_presets
+    }
+
+    /// Save `bands` as a named EQ curve, replacing any existing curve of the
+    /// same name.
+    pub fn save_eq_preset(&mut self, name: String, bands: EqBands) {
+        self.custom_eq_presets.insert(name, bands);
+    }
+
+    /// Remove a saved EQ curve. Returns whether one existed.
+    pub fn delete_eq_preset(&mut self, name: &str) -> bool {
+        self.custom_eq_presets.remove(name).is_some()
     }
 }
