@@ -785,6 +785,7 @@ mod tests {
 
     #[gpui::test]
     fn gallery_renders_without_application_state(cx: &mut TestAppContext) {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
         cx.update(gpui_kit::init);
         cx.update(theme::register_builtin_themes);
         cx.update(install_openlogi_themes);
@@ -806,6 +807,7 @@ mod tests {
     /// change to their spacing or alignment shows in both.
     #[gpui::test]
     fn the_gallery_shows_a_toggle_row_with_and_without_a_caption(cx: &mut TestAppContext) {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
         cx.update(gpui_kit::init);
         cx.update(theme::register_builtin_themes);
         cx.update(install_openlogi_themes);
