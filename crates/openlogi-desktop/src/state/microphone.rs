@@ -286,7 +286,10 @@ impl AppState {
             return events;
         };
         let write = self.pointer.reads.choose_microphone::<S>(&key, value);
-        self.send_ipc(S::write(route, value, key, write));
+        if !self.send_ipc(S::write(route, value, key.clone(), write)) {
+            let unsent = Err(WriteError::AgentUnavailable);
+            return self.apply_mic_setting_written::<S>(&key, write, unsent);
+        }
         events
     }
 

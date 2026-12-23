@@ -152,11 +152,14 @@ impl AppState {
     pub(crate) fn change_microphone(&mut self, id: &str, change: MicrophoneChange) -> StateEvents {
         self.microphones.failure.take_if(|failure| failure.id == id);
         let write = self.microphones.begin_write(id, change);
-        self.send_ipc(crate::services::ipc::SetMicrophone {
+        let sent = self.send_ipc(crate::services::ipc::SetMicrophone {
             id: id.to_owned(),
             change,
             write,
         });
+        if !sent {
+            return self.apply_microphone_written(id.to_owned(), write, None);
+        }
         StateEvent::HostMicrophonesChanged.into()
     }
 
