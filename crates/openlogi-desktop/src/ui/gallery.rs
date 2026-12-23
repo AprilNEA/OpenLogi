@@ -789,4 +789,28 @@ mod tests {
             window.draw(cx).clear(cx);
         });
     }
+
+    /// A row without a caption is drawn next to the one with a caption, so a
+    /// change to their spacing or alignment shows in both.
+    #[gpui::test]
+    fn the_gallery_shows_a_toggle_row_with_and_without_a_caption(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(theme::register_builtin_themes);
+        cx.update(install_openlogi_themes);
+        let (_, cx) = cx.add_window_view(|_, cx| ComponentGallery::new(cx));
+
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let mut bounds = |selector| {
+            cx.debug_bounds(selector)
+                .unwrap_or_else(|| panic!("the gallery shows no {selector}"))
+        };
+        let captioned = bounds("gallery-toggle-row");
+        let captionless = bounds("gallery-toggle-row-captionless");
+        let control = bounds("gallery-toggle-row-captionless-control");
+        assert!(captionless.size.height < captioned.size.height);
+        assert_eq!(captionless.right(), captioned.right());
+        assert_eq!(control.right(), captionless.right());
+        assert!((control.center().y - captionless.center().y).abs() < px(1.));
+    }
 }
