@@ -152,6 +152,14 @@ impl ShortcutFieldState {
 
 #[cfg(test)]
 impl ShortcutFieldState {
+    pub(crate) fn is_recording(&self) -> bool {
+        self.recorder.is_some()
+    }
+
+    pub(crate) fn error(&self) -> Option<ShortcutError> {
+        self.error
+    }
+
     pub(crate) fn draft_text(&self, cx: &App) -> String {
         self.draft(cx).to_string()
     }

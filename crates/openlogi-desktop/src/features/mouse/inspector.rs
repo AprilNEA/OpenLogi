@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use gpui::{
-    Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role,
+    Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
     StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, rgb,
     svg,
 };
@@ -18,20 +18,21 @@ use openlogi_core::binding::{
     Action, ButtonId, GamingLayout, GestureDirection, default_binding, default_binding_on,
 };
 
-use super::editor_mode::Selection;
+use super::editor_mode::{PickerKind, Selection};
 use super::force_sensing::{PressForce, force_sensing_row};
 use super::thumbwheel::{ThumbwheelDirection, ThumbwheelPreset, custom_pair_label};
 use super::view::MouseModelView;
 use crate::features::binding_editor::{
-    ActionOffer, GESTURE_BUTTON_ICON, PickFn, action_icon_path, action_rows_with,
-    application_editor, command_editor, editor_section, gesture_direction_icon,
+    ActionOffer, GESTURE_BUTTON_ICON, PickFn, ShortcutField, ShortcutFieldState, action_icon_path,
+    action_rows_with, application_editor, command_editor, gesture_direction_icon,
 };
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
-use crate::ui::components::{MenuRow, Toggle, control_button, control_input, toggle_row};
-use crate::ui::theme::{
-    self, ACCENT_BLUE, Palette, PressableStyle as _, SelectableStyle as _, Typography as _,
+use crate::ui::components::{
+    MenuRow, Toggle, control_button, control_input, segment, segment_track, toggle_row,
 };
+use crate::ui::section::section_label;
+use crate::ui::theme::{self, ACCENT_BLUE, Palette, PressableStyle as _, Typography as _};
 
 pub(super) const INSPECTOR_W: f32 = 328.;
 
@@ -64,17 +65,15 @@ pub(super) struct BindingInspectorData<'a> {
 pub(super) struct ActionPickerContext<'a> {
     pub open: bool,
     pub search: &'a Entity<InputState>,
-    pub shortcut_input: &'a Entity<InputState>,
+    pub shortcut: &'a Entity<ShortcutFieldState>,
     pub application_input: &'a Entity<InputState>,
     pub command_input: &'a Entity<InputState>,
+    pub rotation: &'a super::view::RotationPicker,
     pub shortcut_mode: ShortcutMode,
     /// The thumb-wheel direction the custom thumb-wheel editor binds.
     pub wheel_direction: ThumbwheelDirection,
-    /// Whether Record is waiting for the next key press.
-    pub shortcut_recording: bool,
-    /// The Record button's area, which holds focus while recording.
-    pub shortcut_record_focus: &'a FocusHandle,
     pub invalid: InvalidDrafts,
+    pub kind: PickerKind,
     pub view: &'a Entity<MouseModelView>,
     /// Flips this card's own disclosure. The thumb wheel's rotation preset
     /// and its tap each pass their own, so opening one leaves the other alone.
@@ -85,22 +84,8 @@ pub(super) struct ActionPickerContext<'a> {
 /// inline error until its text changes or the picker reopens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct InvalidDrafts {
-    pub shortcut: Option<ShortcutError>,
     pub application: bool,
     pub command: bool,
-}
-
-/// Why the custom shortcut editor shows an error.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ShortcutError {
-    /// The typed text, or the recorded key, is not a chord a shortcut can
-    /// send.
-    Unrecognized,
-    /// Record saw Shift with a digit or symbol key, which it cannot record
-    /// (see [`Recording::ShiftedSymbol`]). Typing the chord still works.
-    ///
-    /// [`Recording::ShiftedSymbol`]: crate::features::binding_editor::Recording::ShiftedSymbol
-    ShiftedSymbol,
 }
 
 /// Whether the custom shortcut editor records a tapped or a held chord.
@@ -116,6 +101,15 @@ impl ShortcutMode {
         match self {
             Self::Tap => Action::CustomShortcut(combo),
             Self::Hold => Action::HoldShortcut(combo),
+        }
+    }
+
+    /// The chord `action` sends in this mode.
+    fn chord(self, action: &Action) -> Option<openlogi_core::binding::KeyCombo> {
+        match (self, action) {
+            (Self::Tap, Action::CustomShortcut(combo))
+            | (Self::Hold, Action::HoldShortcut(combo)) => Some(combo.clone()),
+            _ => None,
         }
     }
 }
@@ -155,8 +149,7 @@ pub(super) fn binding_inspector(
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scrollbar()
-                .p_4()
-                .child(body),
+                .child(div().p_4().child(body)),
         )
 }
 
@@ -536,7 +529,7 @@ fn gesture_directions(
 ) -> impl IntoElement {
     v_flex()
         .gap_1()
-        .child(editor_section(tr!("actions.direction"), pal))
+        .child(section_label(tr!("actions.direction"), pal))
         .children(
             GestureDirection::ALL
                 .into_iter()
@@ -619,11 +612,17 @@ fn thumbwheel_body(
             .selected
             .is_some_and(Selection::thumbwheel_presets_open),
         toggle: MouseModelView::toggle_thumbwheel_preset_picker,
+        search: &picker.rotation.search,
+        shortcut: &picker.rotation.shortcut,
+        application_input: &picker.rotation.application,
+        command_input: &picker.rotation.command,
+        invalid: picker.rotation.drafts.invalid,
+        kind: PickerKind::Rotation,
         wheel_direction,
         ..picker
     };
     v_flex()
-        .gap_3()
+        .gap_6()
         .child(thumbwheel_inspector(data, preset_picker, pal, cx))
         .child(thumbwheel_tap_section(data, picker, pal, cx))
 }
@@ -686,7 +685,7 @@ fn thumbwheel_inspector(
                 v_flex()
                     .gap_1()
                     .debug_selector(|| "inspector-thumbwheel-presets".into())
-                    .child(editor_section(tr!("common.preset"), pal))
+                    .child(section_label(tr!("common.preset"), pal))
                     .children(ThumbwheelPreset::ALL.into_iter().enumerate().map(
                         |(index, preset)| {
                             let selected = current == Some(preset);
@@ -864,32 +863,36 @@ fn thumbwheel_custom_editor(
     });
     v_flex()
         .gap_2()
-        .pt_2()
-        .child(editor_section(tr!("common.custom"), pal))
+        .pt_4()
+        .child(section_label(tr!("common.custom"), pal))
         .child(
-            h_flex()
-                .gap_2()
-                .children(ThumbwheelDirection::ALL.into_iter().map(|option| {
+            // Each label keeps its width, so a language with long ones wraps
+            // to two full-width rows.
+            segment_track(pal).w_full().flex_wrap().children(
+                ThumbwheelDirection::ALL.into_iter().map(|option| {
                     let (id, label) = match option {
                         ThumbwheelDirection::Up => ("up", tr!("pointer.thumb_wheel_up")),
                         ThumbwheelDirection::Down => ("down", tr!("pointer.thumb_wheel_down")),
                     };
                     let selected = option == direction;
                     let view = picker.view.clone();
-                    control_button(format!("inspector-thumbwheel-direction-{id}"))
-                        .debug_selector(move || format!("inspector-thumbwheel-direction-{id}"))
-                        .selected(selected)
-                        .when(selected, |button| {
-                            button.selected_border(true, pal).selected_fill(true)
-                        })
-                        .label(label)
-                        .on_click(move |_, _, cx| {
-                            view.update(cx, |view, cx| {
-                                view.set_thumbwheel_custom_direction(option);
-                                cx.notify();
-                            });
-                        })
-                })),
+                    segment(
+                        format!("inspector-thumbwheel-direction-{id}"),
+                        selected,
+                        pal,
+                    )
+                    .debug_selector(move || format!("inspector-thumbwheel-direction-{id}"))
+                    .accessibility_label(label.clone())
+                    .flex_auto()
+                    .child(label)
+                    .on_click(move |_, window, cx| {
+                        view.update(cx, |view, cx| {
+                            view.set_thumbwheel_custom_direction(option, window, cx);
+                            cx.notify();
+                        });
+                    })
+                }),
+            ),
         )
         .child(action_library(
             "inspector-thumbwheel-action",
@@ -973,7 +976,6 @@ fn selection_card(
         .border_color(pal.border)
         .bg(pal.control)
         .p_3()
-        .cursor_pointer()
         .pressable_fill(false, pal)
         .focus_visible(move |card| card.focus_ring(pal))
         .child(
@@ -1045,12 +1047,59 @@ fn action_library(
 ) -> impl IntoElement {
     let query = picker.search.read(cx).value();
     let rows = action_rows_with(id_prefix, current, &query, offer, on_pick, pal);
+    let kind = picker.kind;
     v_flex()
-        .gap_2()
-        .pt_1()
+        .gap_4()
+        .pt_3()
         .child(custom_shortcut_editor(
-            id_prefix, &picker, release, on_pick, pal,
+            id_prefix, current, &picker, release, on_pick, pal,
         ))
+        .child(
+            v_flex()
+                .gap_2()
+                .child(section_label(tr!("actions.actions"), pal))
+                .child(
+                    div()
+                        .debug_selector(move || format!("{id_prefix}-search"))
+                        .child(
+                            control_input(picker.search)
+                                .cleanable(true)
+                                .prefix(Icon::new(IconName::Search).text_color(pal.text_muted)),
+                        ),
+                )
+                .child(
+                    div()
+                        .debug_selector(move || format!("{id_prefix}-library"))
+                        .h_56()
+                        .rounded(pal.control_radius)
+                        .border_1()
+                        .border_color(pal.border)
+                        .overflow_hidden()
+                        .child(
+                            v_flex()
+                                .size_full()
+                                .overflow_y_scrollbar()
+                                // The thumb wheel shows two libraries at once.
+                                // Without its own id each would take its scroll
+                                // position from this call site and move with
+                                // the other.
+                                .id(format!("{id_prefix}-library"))
+                                .p_0p5()
+                                .gap_0p5()
+                                .when(rows.is_empty(), |list| {
+                                    list.child(
+                                        div()
+                                            .px_2()
+                                            .py_3()
+                                            .text_body()
+                                            .text_color(pal.text_muted)
+                                            .child(tr!("actions.no_actions_found")),
+                                    )
+                                })
+                                .children(rows),
+                        ),
+                ),
+        )
         .child(application_editor(
             id_prefix,
             picker.application_input,
@@ -1059,7 +1108,7 @@ fn action_library(
                 let view = picker.view.clone();
                 move |cx| {
                     view.update(cx, |view, cx| {
-                        view.edit_picker_drafts(|drafts| drafts.invalid.application = true);
+                        view.edit_picker_drafts(kind, |drafts| drafts.invalid.application = true);
                         cx.notify();
                     });
                 }
@@ -1075,7 +1124,7 @@ fn action_library(
                 let view = picker.view.clone();
                 move |cx| {
                     view.update(cx, |view, cx| {
-                        view.edit_picker_drafts(|drafts| drafts.invalid.command = true);
+                        view.edit_picker_drafts(kind, |drafts| drafts.invalid.command = true);
                         cx.notify();
                     });
                 }
@@ -1083,146 +1132,58 @@ fn action_library(
             on_pick,
             pal,
         ))
-        .child(editor_section(tr!("actions.actions"), pal))
-        .child(control_input(picker.search).cleanable(true))
-        .child(
-            v_flex()
-                .gap_0p5()
-                .when(rows.is_empty(), |list| {
-                    list.child(
-                        div()
-                            .py_3()
-                            .text_body()
-                            .text_color(pal.text_muted)
-                            .child(tr!("actions.no_actions_found")),
-                    )
-                })
-                .children(rows),
-        )
 }
 
-/// A single-field "Custom Shortcut" editor, matching the Action Ring editor's
-/// `shortcut_editor` (`features/action_ring/editor.rs`) so the same custom
-/// action is reachable from the plain per-button picker, not just the ring.
-/// Record fills the field from the next key press; Add commits the field.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the editor lays out its mode, field and error rows inline"
-)]
+/// The "Custom Shortcut" editor: the Tap / Hold choice above the
+/// [`ShortcutField`] every binding editor shares.
 fn custom_shortcut_editor(
     id_prefix: &'static str,
+    current: Option<&Action>,
     picker: &ActionPickerContext<'_>,
     release: Release,
     on_pick: &PickFn,
     pal: Palette,
 ) -> impl IntoElement {
-    let input = picker.shortcut_input;
     // Without a release a held chord could only be tapped, so only Tap is offered.
     let mode = match release {
         Release::Delivered => picker.shortcut_mode,
         Release::None => ShortcutMode::Tap,
     };
-    let recording = picker.shortcut_recording;
-    let view = picker.view;
-    let submit_input = input.clone();
     let on_pick = on_pick.clone();
-    let record_view = view.clone();
-    let view = view.clone();
     v_flex()
-        .gap_1()
-        .child(editor_section(tr!("action_ring.custom_shortcut"), pal))
-        .when(release == Release::Delivered, |editor| {
-            editor.child(
-                h_flex()
-                    .gap_2()
-                    .child(shortcut_mode_button(
-                        id_prefix,
-                        picker,
-                        ShortcutMode::Tap,
-                        pal,
-                    ))
-                    .child(shortcut_mode_button(
-                        id_prefix,
-                        picker,
-                        ShortcutMode::Hold,
-                        pal,
-                    )),
-            )
-        })
+        .gap_2()
         .child(
             h_flex()
+                .justify_between()
                 .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .debug_selector(move || format!("{id_prefix}-custom-shortcut-input"))
-                        .child(control_input(input).cleanable(true)),
-                )
-                .child(
-                    div().track_focus(picker.shortcut_record_focus).child(
-                        Button::new(format!("{id_prefix}-custom-shortcut-record"))
-                            .debug_selector(move || format!("{id_prefix}-custom-shortcut-record"))
-                            .compact()
-                            .selected(recording)
-                            .label(if recording {
-                                tr!("common.cancel")
-                            } else {
-                                tr!("actions.record_shortcut")
-                            })
-                            .on_click(move |_, window, cx| {
-                                record_view.update(cx, |view, cx| {
-                                    view.toggle_shortcut_recording(window, cx);
-                                });
-                            }),
-                    ),
-                )
-                .child(
-                    Button::new(format!("{id_prefix}-custom-shortcut-add"))
-                        .debug_selector(move || format!("{id_prefix}-custom-shortcut-add"))
-                        .compact()
-                        .label(tr!("common.add"))
-                        .on_click(move |_, window, cx| {
-                            let shortcut = submit_input.read(cx).value().to_string();
-                            match shortcut.parse::<openlogi_core::binding::KeyCombo>() {
-                                Ok(combo) => (on_pick)(mode.action(combo), window, cx),
-                                Err(_) => view.update(cx, |view, cx| {
-                                    view.edit_picker_drafts(|drafts| {
-                                        drafts.invalid.shortcut = Some(ShortcutError::Unrecognized);
-                                    });
-                                    cx.notify();
-                                }),
-                            }
-                        }),
-                ),
+                .child(section_label(tr!("action_ring.custom_shortcut"), pal))
+                .when(release == Release::Delivered, |header| {
+                    header.child(
+                        segment_track(pal)
+                            .child(shortcut_mode_button(
+                                id_prefix,
+                                picker,
+                                ShortcutMode::Tap,
+                                pal,
+                            ))
+                            .child(shortcut_mode_button(
+                                id_prefix,
+                                picker,
+                                ShortcutMode::Hold,
+                                pal,
+                            )),
+                    )
+                }),
         )
-        .when(recording, |editor| {
-            editor.child(
-                div()
-                    .debug_selector(move || format!("{id_prefix}-custom-shortcut-recording"))
-                    .text_caption()
-                    .text_color(pal.text_muted)
-                    .child(tr!("actions.press_the_shortcut_to_record")),
-            )
-        })
-        .when_some(picker.invalid.shortcut, |editor, error| {
-            editor.child(
-                div()
-                    .debug_selector(move || format!("{id_prefix}-custom-shortcut-error"))
-                    .text_caption()
-                    .text_color(pal.text_danger)
-                    .child(match error {
-                        ShortcutError::Unrecognized => {
-                            tr!("action_ring.custom_action_invalid_input")
-                        }
-                        ShortcutError::ShiftedSymbol => tr!("actions.shifted_symbol_unrecordable"),
-                    }),
-            )
-        })
+        .child(
+            ShortcutField::new(id_prefix, picker.shortcut, move |combo, window, cx| {
+                (on_pick)(mode.action(combo), window, cx);
+            })
+            .current(current.and_then(|action| mode.chord(action))),
+        )
 }
 
-/// One Tap / Hold segment of the custom shortcut editor; the current mode
-/// takes the selected border and fill.
+/// One Tap / Hold choice in the shortcut editor's joined track.
 fn shortcut_mode_button(
     id_prefix: &'static str,
     picker: &ActionPickerContext<'_>,
@@ -1235,16 +1196,14 @@ fn shortcut_mode_button(
     };
     let selected = picker.shortcut_mode == option;
     let view = picker.view.clone();
-    control_button(format!("{id_prefix}-shortcut-{id}"))
+    let kind = picker.kind;
+    segment(format!("{id_prefix}-shortcut-{id}"), selected, pal)
         .debug_selector(move || format!("{id_prefix}-shortcut-{id}"))
-        .selected(selected)
-        .when(selected, |button| {
-            button.selected_border(true, pal).selected_fill(true)
-        })
-        .label(label)
+        .accessibility_label(label.clone())
+        .child(label)
         .on_click(move |_, _, cx| {
             view.update(cx, |view, cx| {
-                view.edit_picker_drafts(|drafts| drafts.shortcut_mode = option);
+                view.edit_picker_drafts(kind, |drafts| drafts.shortcut_mode = option);
                 cx.notify();
             });
         })

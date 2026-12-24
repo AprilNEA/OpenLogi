@@ -1,6 +1,5 @@
 //! What the Buttons workspace's binding editor is doing: which control the
-//! inspector edits, and whether the action picker is open on it and recording
-//! a shortcut.
+//! inspector edits, and whether the action picker is open on it.
 
 use openlogi_core::binding::{ButtonId, GestureDirection};
 
@@ -8,12 +7,16 @@ use super::force_sensing::ForceSensingSlider;
 use super::hotspots::MouseControlId;
 use super::inspector::{InvalidDrafts, ShortcutMode};
 use super::thumbwheel::ThumbwheelDirection;
-use crate::features::binding_editor::ShortcutRecorder;
+
+/// The independently editable surfaces in the inspector.
+#[derive(Clone, Copy)]
+pub(super) enum PickerKind {
+    Action,
+    Rotation,
+}
 
 /// The binding editor's mode. Transitions consume the mode and return the
-/// next one, so whatever leaves a mode drops what it held: closing the
-/// picker, selecting another control or switching devices drops a
-/// [`ShortcutRecorder`], and with it the key interception it installed.
+/// next one, so whatever leaves a mode drops what it held.
 #[derive(Default)]
 pub(super) enum EditorMode {
     /// No control is selected; the inspector summarizes the profile.
@@ -28,14 +31,6 @@ pub(super) enum EditorMode {
         /// Whether the tap (or button) action card is expanded. The thumb
         /// wheel's rotation editor can hold drafts with this false.
         tap_disclosed: bool,
-    },
-    /// The open picker's Record button waits for the next key press.
-    Recording {
-        selection: Selection,
-        drafts: PickerDrafts,
-        tap_disclosed: bool,
-        /// Held for its drop, which stops the recording.
-        _recorder: ShortcutRecorder,
     },
 }
 
@@ -70,9 +65,6 @@ impl EditorMode {
             },
             Self::PickerOpen {
                 selection, drafts, ..
-            }
-            | Self::Recording {
-                selection, drafts, ..
             } => Self::PickerOpen {
                 selection,
                 drafts,
@@ -82,13 +74,10 @@ impl EditorMode {
         }
     }
 
-    /// Close the picker, ending any recording.
+    /// Close the picker.
     pub(super) fn close_picker(self) -> Self {
         match self {
             Self::PickerOpen {
-                selection, drafts, ..
-            }
-            | Self::Recording {
                 selection, drafts, ..
             } => {
                 if selection.thumbwheel_presets_open() {
@@ -105,57 +94,17 @@ impl EditorMode {
         }
     }
 
-    /// Start recording with the recorder `start` returns, or end the
-    /// recording in progress. Only an open picker records.
-    pub(super) fn toggle_recording(self, start: impl FnOnce() -> ShortcutRecorder) -> Self {
-        match self {
-            Self::PickerOpen {
-                selection,
-                drafts,
-                tap_disclosed,
-            } => Self::Recording {
-                selection,
-                drafts,
-                tap_disclosed,
-                _recorder: start(),
-            },
-            mode @ Self::Recording { .. } => mode.stop_recording(),
-            mode @ (Self::Idle | Self::Selected(_)) => mode,
-        }
-    }
-
-    /// End the recording in progress, keeping the picker open.
-    pub(super) fn stop_recording(self) -> Self {
-        match self {
-            Self::Recording {
-                selection,
-                drafts,
-                tap_disclosed,
-                ..
-            } => Self::PickerOpen {
-                selection,
-                drafts,
-                tap_disclosed,
-            },
-            mode @ (Self::Idle | Self::Selected(_) | Self::PickerOpen { .. }) => mode,
-        }
-    }
-
     pub(super) fn selection(&self) -> Option<&Selection> {
         match self {
             Self::Idle => None,
-            Self::Selected(selection)
-            | Self::PickerOpen { selection, .. }
-            | Self::Recording { selection, .. } => Some(selection),
+            Self::Selected(selection) | Self::PickerOpen { selection, .. } => Some(selection),
         }
     }
 
     fn selection_mut(&mut self) -> Option<&mut Selection> {
         match self {
             Self::Idle => None,
-            Self::Selected(selection)
-            | Self::PickerOpen { selection, .. }
-            | Self::Recording { selection, .. } => Some(selection),
+            Self::Selected(selection) | Self::PickerOpen { selection, .. } => Some(selection),
         }
     }
 
@@ -166,28 +115,22 @@ impl EditorMode {
     /// The open picker's drafts, or `None` while the picker is closed.
     pub(super) fn drafts(&self) -> Option<&PickerDrafts> {
         match self {
-            Self::PickerOpen { drafts, .. } | Self::Recording { drafts, .. } => Some(drafts),
+            Self::PickerOpen { drafts, .. } => Some(drafts),
             Self::Idle | Self::Selected(_) => None,
         }
     }
 
     pub(super) fn drafts_mut(&mut self) -> Option<&mut PickerDrafts> {
         match self {
-            Self::PickerOpen { drafts, .. } | Self::Recording { drafts, .. } => Some(drafts),
+            Self::PickerOpen { drafts, .. } => Some(drafts),
             Self::Idle | Self::Selected(_) => None,
         }
-    }
-
-    pub(super) fn is_recording(&self) -> bool {
-        matches!(self, Self::Recording { .. })
     }
 
     /// Whether the tap or button action card is expanded (not the rotation list).
     pub(super) fn tap_disclosed(&self) -> bool {
         match self {
-            Self::PickerOpen { tap_disclosed, .. } | Self::Recording { tap_disclosed, .. } => {
-                *tap_disclosed
-            }
+            Self::PickerOpen { tap_disclosed, .. } => *tap_disclosed,
             Self::Idle | Self::Selected(_) => false,
         }
     }
@@ -214,7 +157,7 @@ impl EditorMode {
                 drafts: PickerDrafts::default(),
                 tap_disclosed: false,
             },
-            mode @ (Self::PickerOpen { .. } | Self::Recording { .. }) => mode,
+            mode @ Self::PickerOpen { .. } => mode,
             Self::Idle => self,
         }
     }
@@ -225,29 +168,8 @@ impl EditorMode {
                 selection,
                 drafts: _,
                 tap_disclosed: false,
-            }
-            | Self::Recording {
-                selection,
-                drafts: _,
-                tap_disclosed: false,
-                ..
             } => Self::Selected(selection),
-            Self::PickerOpen {
-                selection,
-                drafts,
-                tap_disclosed: true,
-            }
-            | Self::Recording {
-                selection,
-                drafts,
-                tap_disclosed: true,
-                ..
-            } => Self::PickerOpen {
-                selection,
-                drafts,
-                tap_disclosed: true,
-            },
-            mode @ (Self::Idle | Self::Selected(_)) => mode,
+            mode @ (Self::Idle | Self::Selected(_) | Self::PickerOpen { .. }) => mode,
         }
     }
 

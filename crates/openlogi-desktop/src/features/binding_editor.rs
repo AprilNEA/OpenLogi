@@ -17,8 +17,9 @@ use gpui_kit::component::{
 };
 use openlogi_core::binding::{Action, ApplicationTarget, Category, GestureDirection};
 
+#[cfg(test)]
+pub(crate) use self::shortcut_field::ShortcutError;
 pub(crate) use self::shortcut_field::{ShortcutField, ShortcutFieldState};
-pub(crate) use self::shortcut_recorder::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::ui::action::localized_action_label;
 use crate::ui::components::MenuRow;
 use crate::ui::section::section_label;
