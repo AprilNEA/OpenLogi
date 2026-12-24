@@ -224,11 +224,6 @@ its single user. The current set, all deliberate:
 
 - `openlogi-hook`: `CGEventCopyIOHIDEvent` / `IOHIDEventGetSenderID` —
   undocumented, no bindings anywhere.
-- `openlogi-hook/src/macos/hid_watch.rs`: the `IOHIDManager` / `IOHIDDevice` /
-  `IOHIDElement` / `IOHIDValue` calls. `objc2-io-kit` does bind these, but it is
-  not an `openlogi-hook` dependency and the watcher shares `core-foundation`
-  types with the tap; every CF value is adopted by a `core-foundation`
-  wrapper. A migration candidate, not a precedent.
 - `openlogi-hook/src/macos/secure_input.rs`: `IsSecureEventInputEnabled` —
   Carbon HIToolbox, which `objc2-carbon` skips. It takes no arguments and has
   no precondition, so the block declares it `safe fn`.
@@ -280,10 +275,12 @@ under a `SAFETY` comment. Where it currently lives on macOS:
 - `hook/macos/secure_input.rs` — the `CGSession` dictionary cast.
 - `hook/macos/sender.rs` — the sender-id `extern` calls and the IOKit registry
   walk, including the Create-rule `CFString` / `CFNumber` wraps.
-- `hook/macos/hid_watch.rs` — the `IOHIDManager` calls and its C callbacks
+- `hook/macos/hid_watch.rs` — the `IOHIDManager` setup and its C callbacks
   (their context is the watched state, which the watcher thread keeps alive
-  until it has closed the manager), the device and element reads, and the
-  `Send` impl that lets the tap thread read a device the watcher retained.
+  until it has closed the manager), the unchecked element type, and the `Send`
+  impls that let the tap thread hold a retained device and wake the watcher's
+  run loop. Keep the `IOHIDDeviceGetValue` out-pointer nullable: the binding
+  types it as never null.
 - `hook/macos/probe.rs` — the `CGGetActiveDisplayList` out-pointers; the rest of
   Flow's pointer probe is safe `objc2-core-graphics`.
 - `inject/macos/ax.rs` — AX attribute-copy out-pointers and the unchecked

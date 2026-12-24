@@ -61,6 +61,7 @@ objc2-foundation = { workspace = true, features = [
     "NSOperation",
     "NSString",
 ] }
+objc2-io-kit = { workspace = true, features = ["std", "hid"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { workspace = true, features = [

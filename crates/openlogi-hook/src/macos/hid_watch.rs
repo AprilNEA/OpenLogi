@@ -12,111 +12,30 @@
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
-use std::marker::{PhantomData, PhantomPinned};
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
-use core_foundation::array::{CFArray, CFArrayRef};
-use core_foundation::base::{CFAllocatorRef, CFType, CFTypeRef, TCFType as _};
-use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
-use core_foundation::number::CFNumber;
-use core_foundation::runloop::{CFRunLoop, CFRunLoopRef, kCFRunLoopDefaultMode};
-use core_foundation::string::{CFString, CFStringRef};
-use objc2_core_foundation::{CFRetained, CFRunLoop as WatcherLoop};
+use objc2_core_foundation::{
+    CFDictionary, CFIndex, CFNumber, CFRetained, CFRunLoop, CFRunLoopMode, CFRunLoopRunResult,
+    CFString, CFType, kCFRunLoopDefaultMode,
+};
+use objc2_io_kit::{
+    IOHIDDevice, IOHIDElement, IOHIDManager, IOHIDValue, IOReturn, kHIDPage_Button,
+    kHIDPage_GenericDesktop, kHIDUsage_GD_Mouse, kHIDUsage_GD_Wheel, kIOHIDOptionsTypeNone,
+    kIOReturnSuccess,
+};
 use tracing::warn;
 
 use crate::EventDevice;
 
-macro_rules! opaque_hid_type {
-    ($name:ident) => {
-        #[repr(C)]
-        struct $name {
-            _data: [u8; 0],
-            _marker: PhantomData<(*mut u8, PhantomPinned)>,
-        }
-    };
-}
-opaque_hid_type!(OpaqueHidManager);
-opaque_hid_type!(OpaqueHidDevice);
-opaque_hid_type!(OpaqueHidElement);
-opaque_hid_type!(OpaqueHidValue);
-
-type IOHIDManagerRef = *mut OpaqueHidManager;
-type IOHIDDeviceRef = *mut OpaqueHidDevice;
-type IOHIDElementRef = *mut OpaqueHidElement;
-type IOHIDValueRef = *mut OpaqueHidValue;
-type IOReturn = i32;
-/// `IOHIDDeviceCallback`: context, result, sender, device.
-type DeviceCallback = extern "C" fn(*mut c_void, IOReturn, *mut c_void, IOHIDDeviceRef);
-/// `IOHIDValueCallback`: context, result, sender, value.
-type ValueCallback = extern "C" fn(*mut c_void, IOReturn, *mut c_void, IOHIDValueRef);
-
-const IO_RETURN_SUCCESS: IOReturn = 0;
-const HID_PAGE_GENERIC_DESKTOP: u32 = 0x01;
-const HID_USAGE_MOUSE: u32 = 0x02;
-const HID_USAGE_WHEEL: u32 = 0x38;
-const HID_PAGE_BUTTON: u32 = 0x09;
-
-// `objc2-io-kit` binds these, but it is not an `openlogi-hook` dependency;
-// every Core Foundation value they return is adopted by a `core-foundation`
-// wrapper instead of being released by hand.
-#[link(name = "IOKit", kind = "framework")]
-unsafe extern "C" {
-    fn IOHIDManagerCreate(allocator: CFAllocatorRef, options: u32) -> IOHIDManagerRef;
-    fn IOHIDManagerSetDeviceMatching(manager: IOHIDManagerRef, matching: CFDictionaryRef);
-    fn IOHIDManagerSetInputValueMatching(manager: IOHIDManagerRef, matching: CFDictionaryRef);
-    fn IOHIDManagerScheduleWithRunLoop(
-        manager: IOHIDManagerRef,
-        run_loop: CFRunLoopRef,
-        mode: CFStringRef,
-    );
-    fn IOHIDManagerUnscheduleFromRunLoop(
-        manager: IOHIDManagerRef,
-        run_loop: CFRunLoopRef,
-        mode: CFStringRef,
-    );
-    fn IOHIDManagerOpen(manager: IOHIDManagerRef, options: u32) -> IOReturn;
-    fn IOHIDManagerClose(manager: IOHIDManagerRef, options: u32) -> IOReturn;
-    fn IOHIDManagerRegisterDeviceMatchingCallback(
-        manager: IOHIDManagerRef,
-        callback: DeviceCallback,
-        context: *mut c_void,
-    );
-    fn IOHIDManagerRegisterDeviceRemovalCallback(
-        manager: IOHIDManagerRef,
-        callback: DeviceCallback,
-        context: *mut c_void,
-    );
-    fn IOHIDManagerRegisterInputValueCallback(
-        manager: IOHIDManagerRef,
-        callback: ValueCallback,
-        context: *mut c_void,
-    );
-    fn IOHIDDeviceGetProperty(device: IOHIDDeviceRef, key: CFStringRef) -> CFTypeRef;
-    fn IOHIDDeviceCopyMatchingElements(
-        device: IOHIDDeviceRef,
-        matching: CFDictionaryRef,
-        options: u32,
-    ) -> CFArrayRef;
-    fn IOHIDDeviceGetValue(
-        device: IOHIDDeviceRef,
-        element: IOHIDElementRef,
-        value: *mut IOHIDValueRef,
-    ) -> IOReturn;
-    fn IOHIDElementGetUsagePage(element: IOHIDElementRef) -> u32;
-    fn IOHIDElementGetUsage(element: IOHIDElementRef) -> u32;
-    fn IOHIDElementGetDevice(element: IOHIDElementRef) -> IOHIDDeviceRef;
-    fn IOHIDValueGetElement(value: IOHIDValueRef) -> IOHIDElementRef;
-    fn IOHIDValueGetIntegerValue(value: IOHIDValueRef) -> isize;
-}
-
 /// A mouse the manager reports, retained, with the identity read when it
 /// arrived.
 #[derive(Clone)]
-pub(super) struct HidDevice {
-    device: CFType,
+struct HidDevice {
+    device: CFRetained<IOHIDDevice>,
     identity: EventDevice,
 }
 
@@ -128,12 +47,9 @@ unsafe impl Send for HidDevice {}
 
 impl HidDevice {
     /// Retain `device` and read its identity. Runs on the watcher thread.
-    fn arrived(device: IOHIDDeviceRef) -> Self {
-        // SAFETY: a live device handed to a manager callback; this takes its
-        // own retain.
-        let retained = unsafe { CFType::wrap_under_get_rule(device.cast_const().cast()) };
+    fn arrived(device: &IOHIDDevice) -> Self {
         Self {
-            device: retained,
+            device: device.into(),
             identity: EventDevice {
                 vendor_id: property_u32(device, "VendorID"),
                 product_id: property_u32(device, "ProductID"),
@@ -142,35 +58,25 @@ impl HidDevice {
         }
     }
 
-    fn as_device(&self) -> IOHIDDeviceRef {
-        self.device.as_CFTypeRef().cast_mut().cast()
+    /// Whether this is the very device object `other` names.
+    fn is(&self, other: &IOHIDDevice) -> bool {
+        std::ptr::eq(&raw const *self.device, other)
     }
 
     /// The current value of each of the device's elements for button
     /// `usage` — `None` for one that could not be read — or `None` when its
     /// elements could not be listed at all. Empty when it has no such button.
     /// Watcher thread only.
-    fn button_values(&self, usage: u32) -> Option<Vec<Option<isize>>> {
-        let device = self.as_device();
-        // SAFETY: `device` is retained by `self`; null matches all elements.
-        let elements = unsafe { IOHIDDeviceCopyMatchingElements(device, std::ptr::null(), 0) };
-        if elements.is_null() {
-            return None;
-        }
-        // SAFETY: `elements` is a non-null +1 CFArray owned from here on.
-        let elements: CFArray = unsafe { CFArray::wrap_under_create_rule(elements) };
+    fn button_values(&self, usage: u32) -> Option<Vec<Option<CFIndex>>> {
+        // SAFETY: no matching dictionary selects every element.
+        let elements = unsafe { self.device.matching_elements(None, kIOHIDOptionsTypeNone) }?;
+        // SAFETY: `IOHIDDeviceCopyMatchingElements` documents its members as
+        // IOHIDElements.
+        let elements = unsafe { elements.cast_unchecked::<IOHIDElement>() };
         let values = elements
-            .get_all_values()
-            .into_iter()
-            .map(|element| element.cast_mut().cast::<OpaqueHidElement>())
-            .filter(|&element| {
-                // SAFETY: `element` is retained by `elements`, which outlives this use.
-                unsafe {
-                    IOHIDElementGetUsagePage(element) == HID_PAGE_BUTTON
-                        && IOHIDElementGetUsage(element) == usage
-                }
-            })
-            .map(|element| current_value(device, element))
+            .iter()
+            .filter(|element| element.usage_page() == kHIDPage_Button && element.usage() == usage)
+            .map(|element| current_value(&self.device, &element))
             .collect();
         Some(values)
     }
@@ -212,7 +118,7 @@ pub(super) struct WheelEvidence {
 }
 
 /// The watcher thread's run loop, which the tap hands button reads to.
-struct WatcherRunLoop(CFRetained<WatcherLoop>);
+struct WatcherRunLoop(CFRetained<CFRunLoop>);
 
 // SAFETY: the only calls made through this from another thread are
 // `CFRunLoopPerformBlock` and `CFRunLoopWakeUp`, which Core Foundation
@@ -221,9 +127,31 @@ unsafe impl Send for WatcherRunLoop {}
 // SAFETY: as above; neither call needs exclusive access.
 unsafe impl Sync for WatcherRunLoop {}
 
+impl WatcherRunLoop {
+    /// Run `work` on the watcher thread. It is queued, so it runs even when
+    /// the loop is between two slices.
+    fn perform(&self, work: impl Fn() + 'static) {
+        // SAFETY: `default_mode` is the mode the watcher runs its loop in, and
+        // Core Foundation copies the block before this returns.
+        unsafe {
+            self.0.perform_block(
+                default_mode().map(|mode| &**mode),
+                Some(&RcBlock::new(work)),
+            );
+        }
+        self.0.wake_up();
+    }
+}
+
+/// The run-loop mode the watcher schedules its manager and runs its loop in.
+fn default_mode() -> Option<&'static CFRunLoopMode> {
+    // SAFETY: reads a constant Core Foundation exports and never changes.
+    unsafe { kCFRunLoopDefaultMode }
+}
+
 /// One device's values for a button, as [`HidWatch::poll_button`] reports
 /// them: its identity, and [`HidDevice::button_values`].
-pub(super) type ButtonValues = (EventDevice, Option<Vec<Option<isize>>>);
+pub(super) type ButtonValues = (EventDevice, Option<Vec<Option<CFIndex>>>);
 
 /// How long the tap waits for the watcher to read a button's state. Far
 /// inside the callback watchdog's budget; a watcher busy opening a device
@@ -238,8 +166,10 @@ pub(super) struct HidWatch {
     run_loop: Arc<OnceLock<WatcherRunLoop>>,
 }
 
-/// How long one watcher run-loop slice lasts before it re-checks for stop.
-const WATCH_SLICE: Duration = Duration::from_millis(500);
+/// How long one watcher run-loop slice lasts, in seconds, before it re-checks
+/// for stop. Dropping the [`HidWatch`] ends the slice at once; this only bounds
+/// a stop that raced the run loop's publication.
+const WATCH_SLICE: f64 = 60.0;
 
 impl HidWatch {
     /// Start the watcher thread. The caller does not wait for the manager to
@@ -259,7 +189,7 @@ impl HidWatch {
         };
         match spawned {
             // Detached: the thread owns its manager and what the callbacks
-            // write, and ends within a slice of `stop`.
+            // write, and ends once it sees `stop`.
             Ok(_) => Some(Self {
                 watched,
                 stop,
@@ -279,14 +209,10 @@ impl HidWatch {
         let run_loop = self.run_loop.get()?;
         let (answer, answered) = mpsc::sync_channel(1);
         let watched = Arc::clone(&self.watched);
-        let read = RcBlock::new(move || {
+        run_loop.perform(move || {
             // Released before the reads, so the tap's evidence reads are not
             // turned away while IOKit answers.
-            let devices = watched
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .devices
-                .clone();
+            let devices = lock(&watched).devices.clone();
             let values = devices
                 .iter()
                 .map(|device| (device.identity.clone(), device.button_values(usage)))
@@ -294,16 +220,6 @@ impl HidWatch {
             // The tap may have stopped waiting; then nobody wants the answer.
             let _ = answer.try_send(values);
         });
-        // SAFETY: the run loop is live (retained), the mode is the static
-        // default-mode string the watcher runs in, and Core Foundation copies
-        // the block before this returns.
-        unsafe {
-            run_loop.0.perform_block(
-                objc2_core_foundation::kCFRunLoopDefaultMode.map(|mode| &**mode),
-                Some(&read),
-            );
-        }
-        run_loop.0.wake_up();
         answered.recv_timeout(POLL_WAIT).ok()
     }
 
@@ -347,94 +263,89 @@ impl Watched {
 impl Drop for HidWatch {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        if let Some(run_loop) = self.run_loop.get() {
+            run_loop.perform(|| {
+                if let Some(current) = CFRunLoop::current() {
+                    current.stop();
+                }
+            });
+        }
     }
+}
+
+/// The dictionary a manager matches HID usage `usage` of `page` with, under
+/// the keys the matched object spells them by.
+fn usage_matching(
+    page: (&'static str, u32),
+    usage: (&'static str, u32),
+) -> CFRetained<CFDictionary<CFString, CFNumber>> {
+    CFDictionary::from_slices(
+        &[
+            &*CFString::from_static_str(page.0),
+            &*CFString::from_static_str(usage.0),
+        ],
+        &[
+            &*CFNumber::new_i64(i64::from(page.1)),
+            &*CFNumber::new_i64(i64::from(usage.1)),
+        ],
+    )
 }
 
 /// Body of the watcher thread: open a manager for every mouse on this
 /// thread's run loop and service its notifications until `stop`.
 fn watch(watched: &Arc<Mutex<Watched>>, stop: &AtomicBool, published: &OnceLock<WatcherRunLoop>) {
-    // SAFETY: a null allocator selects the process default; zero options are documented.
-    let manager = unsafe { IOHIDManagerCreate(std::ptr::null(), 0) };
-    if manager.is_null() {
-        warn!("could not create IOHIDManager for the HID device watcher");
+    let (Some(run_loop), Some(mode)) = (CFRunLoop::current(), default_mode()) else {
+        warn!("the HID device watcher has no run loop to run on");
         return;
-    }
-    // SAFETY: `manager` is a non-null +1 CF object owned from here on.
-    let _owner = unsafe { CFType::wrap_under_create_rule(manager.cast_const().cast()) };
-    let usage = |page: u32, usage: u32, page_key, usage_key| {
-        CFDictionary::from_CFType_pairs(&[
-            (
-                CFString::from_static_string(page_key),
-                CFNumber::from(i64::from(page)),
-            ),
-            (
-                CFString::from_static_string(usage_key),
-                CFNumber::from(i64::from(usage)),
-            ),
-        ])
     };
-    let mice = usage(
-        HID_PAGE_GENERIC_DESKTOP,
-        HID_USAGE_MOUSE,
-        "DeviceUsagePage",
-        "DeviceUsage",
+    let manager = IOHIDManager::new(None, kIOHIDOptionsTypeNone);
+    let mice = usage_matching(
+        ("DeviceUsagePage", kHIDPage_GenericDesktop),
+        ("DeviceUsage", kHIDUsage_GD_Mouse),
     );
-    let wheels = usage(
-        HID_PAGE_GENERIC_DESKTOP,
-        HID_USAGE_WHEEL,
-        "UsagePage",
-        "Usage",
+    let wheels = usage_matching(
+        ("UsagePage", kHIDPage_GenericDesktop),
+        ("Usage", kHIDUsage_GD_Wheel),
     );
     let context = Arc::as_ptr(watched).cast_mut().cast::<c_void>();
-    let run_loop = CFRunLoop::get_current();
-    // SAFETY: `manager` is live and copies both matching dictionaries. The
-    // callbacks' context is the watched state, which `watched` keeps alive
-    // past the close below, after which no callback runs. The run loop and
-    // the static mode outlive the schedule, which is undone before returning.
-    let result = unsafe {
-        IOHIDManagerSetDeviceMatching(manager, mice.as_concrete_TypeRef());
-        IOHIDManagerSetInputValueMatching(manager, wheels.as_concrete_TypeRef());
-        IOHIDManagerRegisterDeviceMatchingCallback(manager, device_matched, context);
-        IOHIDManagerRegisterDeviceRemovalCallback(manager, device_removed, context);
-        IOHIDManagerRegisterInputValueCallback(manager, wheel_moved, context);
-        IOHIDManagerScheduleWithRunLoop(
-            manager,
-            run_loop.as_concrete_TypeRef(),
-            kCFRunLoopDefaultMode,
-        );
-        IOHIDManagerOpen(manager, 0)
-    };
-    let open = result == IO_RETURN_SUCCESS;
-    if open {
-        if let Some(current) = WatcherLoop::current() {
-            let _ = published.set(WatcherRunLoop(current));
-        }
+    // SAFETY: both dictionaries hold documented matching keys with number
+    // values, and the manager copies them. The callbacks' context is the
+    // watched state, which `watched` keeps alive past the close below, after
+    // which no callback runs. The run loop is this thread's own, and the
+    // schedule is undone before returning.
+    unsafe {
+        manager.set_device_matching(Some(mice.as_opaque()));
+        manager.set_input_value_matching(Some(wheels.as_opaque()));
+        manager.register_device_matching_callback(Some(device_matched), context);
+        manager.register_device_removal_callback(Some(device_removed), context);
+        manager.register_input_value_callback(Some(wheel_moved), context);
+        manager.schedule_with_run_loop(&run_loop, mode);
+    }
+    let result = manager.open(kIOHIDOptionsTypeNone);
+    if result == kIOReturnSuccess {
+        let _ = published.set(WatcherRunLoop(run_loop.clone()));
+        // `Finished` means the loop has nothing left to wait for: running it
+        // again would return at once, forever.
+        while !stop.load(Ordering::Acquire)
+            && CFRunLoop::run_in_mode(Some(mode), WATCH_SLICE, false)
+                != CFRunLoopRunResult::Finished
+        {}
     } else {
         warn!(
             code = format_args!("{result:#x}"),
             "could not open IOHIDManager for the HID device watcher"
         );
     }
-    while open && !stop.load(Ordering::Acquire) {
-        CFRunLoop::run_in_mode(
-            // SAFETY: framework-provided static CFStringRef, 'static.
-            unsafe { kCFRunLoopDefaultMode },
-            WATCH_SLICE,
-            false,
-        );
+    // SAFETY: the manager was scheduled on this run loop in this mode above.
+    unsafe { manager.unschedule_from_run_loop(&run_loop, mode) };
+    // Ends the callbacks before the watched state can go away.
+    if result == kIOReturnSuccess {
+        let _ = manager.close(kIOHIDOptionsTypeNone);
     }
-    // SAFETY: the manager is live and scheduled on this run loop in this mode;
-    // closing it ends its callbacks before the watched state can go away.
-    unsafe {
-        IOHIDManagerUnscheduleFromRunLoop(
-            manager,
-            run_loop.as_concrete_TypeRef(),
-            kCFRunLoopDefaultMode,
-        );
-        if open {
-            let _ = IOHIDManagerClose(manager, 0);
-        }
-    }
+}
+
+fn lock(watched: &Mutex<Watched>) -> MutexGuard<'_, Watched> {
+    watched.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The watched state a callback's `context` names, locked.
@@ -443,100 +354,87 @@ fn watch(watched: &Arc<Mutex<Watched>>, stop: &AtomicBool, published: &OnceLock<
 ///
 /// `context` must be the pointer `watch` registered, whose state outlives
 /// every callback.
-unsafe fn watched<'a>(context: *mut c_void) -> std::sync::MutexGuard<'a, Watched> {
+unsafe fn watched<'a>(context: *mut c_void) -> MutexGuard<'a, Watched> {
     // SAFETY: guaranteed by the caller.
-    let watched = unsafe { &*context.cast_const().cast::<Mutex<Watched>>() };
-    watched.lock().unwrap_or_else(PoisonError::into_inner)
+    lock(unsafe { &*context.cast_const().cast::<Mutex<Watched>>() })
 }
 
-extern "C" fn device_matched(
+unsafe extern "C-unwind" fn device_matched(
     context: *mut c_void,
     _result: IOReturn,
     _sender: *mut c_void,
-    device: IOHIDDeviceRef,
+    device: NonNull<IOHIDDevice>,
 ) {
-    if device.is_null() {
-        return;
-    }
+    // SAFETY: IOKit hands the callback a live device.
+    let device = unsafe { device.as_ref() };
     // Read before locking, so the tap is never kept from the state by IOKit.
     let arrived = HidDevice::arrived(device);
     let now = Instant::now();
     // SAFETY: registered by `watch` with its watched state as context.
     let mut watched = unsafe { watched(context) };
-    if watched
-        .devices
-        .iter()
-        .all(|known| known.as_device() != device)
-    {
+    if !watched.devices.iter().any(|known| known.is(device)) {
         let identity = arrived.identity.clone();
         watched.devices.push(arrived);
         remember(&mut watched.arrivals, now, identity);
     }
 }
 
-extern "C" fn device_removed(
+unsafe extern "C-unwind" fn device_removed(
     context: *mut c_void,
     _result: IOReturn,
     _sender: *mut c_void,
-    device: IOHIDDeviceRef,
+    device: NonNull<IOHIDDevice>,
 ) {
+    // SAFETY: IOKit hands the callback a live device.
+    let device = unsafe { device.as_ref() };
     // SAFETY: registered by `watch` with its watched state as context.
     let mut watched = unsafe { watched(context) };
-    watched.devices.retain(|known| known.as_device() != device);
+    watched.devices.retain(|known| !known.is(device));
 }
 
-extern "C" fn wheel_moved(
+unsafe extern "C-unwind" fn wheel_moved(
     context: *mut c_void,
     _result: IOReturn,
     _sender: *mut c_void,
-    value: IOHIDValueRef,
+    value: NonNull<IOHIDValue>,
 ) {
-    if value.is_null() {
+    // SAFETY: IOKit hands the callback a live value.
+    let value = unsafe { value.as_ref() };
+    if value.integer_value() == 0 {
         return;
     }
-    // SAFETY: a live value handed to the callback; its element and that
-    // element's device are borrowed from it for this call.
-    let (moved, device) = unsafe {
-        let element = IOHIDValueGetElement(value);
-        let device = if element.is_null() {
-            std::ptr::null_mut()
-        } else {
-            IOHIDElementGetDevice(element)
-        };
-        (IOHIDValueGetIntegerValue(value) != 0, device)
-    };
-    if !moved || device.is_null() {
-        return;
-    }
+    let device = value.element().device();
     let now = Instant::now();
     // SAFETY: registered by `watch` with its watched state as context.
     let mut watched = unsafe { watched(context) };
     let identity = watched
         .devices
         .iter()
-        .find(|known| known.as_device() == device)
+        .find(|known| known.is(&device))
         .map(|known| known.identity.clone());
     if let Some(identity) = identity {
         remember(&mut watched.wheel_moves, now, identity);
     }
 }
 
-fn current_value(device: IOHIDDeviceRef, element: IOHIDElementRef) -> Option<isize> {
-    let mut value = std::ptr::null_mut();
-    // SAFETY: device and element belong to the live device and element array.
-    let result = unsafe { IOHIDDeviceGetValue(device, element, &raw mut value) };
-    if result != IO_RETURN_SUCCESS || value.is_null() {
+fn current_value(device: &IOHIDDevice, element: &IOHIDElement) -> Option<CFIndex> {
+    // The binding types the out-parameter as never null; a nullable pointer
+    // of the same layout keeps a success that wrote nothing readable.
+    let mut value = std::ptr::null::<IOHIDValue>();
+    // SAFETY: `element` is one of `device`'s own, and `value` is a writable
+    // out-pointer that lives through the call.
+    let result = unsafe { device.value(element, NonNull::from(&mut value).cast()) };
+    if result != kIOReturnSuccess {
         return None;
     }
-    // SAFETY: a successful read returned a live value borrowed from IOHIDDevice.
-    Some(unsafe { IOHIDValueGetIntegerValue(value) })
+    // SAFETY: a successful read leaves a value the live device owns, or the
+    // null it started as.
+    unsafe { value.as_ref() }.map(IOHIDValue::integer_value)
 }
 
-fn property_u32(device: IOHIDDeviceRef, key: &str) -> Option<u32> {
-    let value = device_property(device, key)?
-        .downcast::<CFNumber>()?
-        .to_i64()?;
-    u32::try_from(value).ok()
+fn property_u32(device: &IOHIDDevice, key: &'static str) -> Option<u32> {
+    let value = device_property(device, key)?.downcast::<CFNumber>().ok()?;
+    u32::try_from(value.as_i64()?).ok()
 }
 
 /// Read a `CFString`-typed HID device property, e.g. `"Product"` — the same
@@ -544,23 +442,13 @@ fn property_u32(device: IOHIDDeviceRef, key: &str) -> Option<u32> {
 /// device named here would always carry `product_name: None`, so a Logitech
 /// touchpad exposing a mouse HID interface would pass the trackpad check by
 /// omission and become remappable through `is_logitech()` alone.
-fn device_string(device: IOHIDDeviceRef, key: &str) -> Option<String> {
-    Some(
-        device_property(device, key)?
-            .downcast::<CFString>()?
-            .to_string(),
-    )
+fn device_string(device: &IOHIDDevice, key: &'static str) -> Option<String> {
+    let value = device_property(device, key)?.downcast::<CFString>().ok()?;
+    Some(value.to_string())
 }
 
-fn device_property(device: IOHIDDeviceRef, key: &str) -> Option<CFType> {
-    let key = CFString::new(key);
-    // SAFETY: `device` is live and `key` is a valid CFString for this call.
-    let property = unsafe { IOHIDDeviceGetProperty(device, key.as_concrete_TypeRef()) };
-    if property.is_null() {
-        return None;
-    }
-    // SAFETY: a non-null Get-rule CF object; this takes its own retain.
-    Some(unsafe { CFType::wrap_under_get_rule(property) })
+fn device_property(device: &IOHIDDevice, key: &'static str) -> Option<CFRetained<CFType>> {
+    device.property(&CFString::from_static_str(key))
 }
 
 #[cfg(test)]
@@ -610,6 +498,24 @@ mod tests {
             None,
             "two wheels moved"
         );
+    }
+
+    /// Dropping the watch ends its thread at once, not a [`WATCH_SLICE`]
+    /// later. Where the manager cannot be opened the thread has ended already.
+    #[test]
+    fn dropping_the_watch_ends_its_thread() {
+        let watch = HidWatch::start().expect("watcher thread");
+        let state = Arc::downgrade(&watch.watched);
+        let opened = Instant::now() + Duration::from_secs(5);
+        while watch.run_loop.get().is_none() && Instant::now() < opened {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(watch);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while state.strong_count() > 0 {
+            assert!(Instant::now() < deadline, "the watcher thread ends");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
