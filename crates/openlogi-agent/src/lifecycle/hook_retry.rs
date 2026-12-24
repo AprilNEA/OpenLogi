@@ -52,6 +52,16 @@ impl HookRetry {
         };
     }
 
+    /// Resolves when the scheduled reinstall is due, and never while none is.
+    pub(super) async fn until_due(self) {
+        match self {
+            Self::Waiting { due, .. } => tokio::time::sleep_until(due.into()).await,
+            Self::Off | Self::Installed { .. } | Self::Attempting { .. } => {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
     /// Whether a reinstall is due at `now`. Hands out one attempt per loss.
     pub(super) fn take_due(&mut self, now: Instant) -> bool {
         match *self {
@@ -109,6 +119,27 @@ mod tests {
         assert!(retry.take_due(now + FIRST_DELAY));
         assert!(!retry.take_due(now + MAX_DELAY), "one attempt per loss");
         assert_eq!(retry, HookRetry::Attempting { delay: FIRST_DELAY });
+    }
+
+    /// The schedule itself says when to look again, so a reinstall does not
+    /// wait for an unrelated event: an idle agent may see none for half a
+    /// minute.
+    #[tokio::test(start_paused = true)]
+    async fn hook_retry_runs_without_watcher_events() {
+        let mut retry = HookRetry::default();
+        let idle = tokio::time::timeout(MAX_DELAY, retry.until_due()).await;
+        assert!(idle.is_err(), "nothing is scheduled");
+
+        let lost_at = tokio::time::Instant::now();
+        retry.lost(lost_at.into_std());
+        retry.until_due().await;
+        let woke = tokio::time::Instant::now();
+        assert!(retry.take_due(woke.into_std()));
+        assert!(woke.duration_since(lost_at) < FIRST_DELAY + Duration::from_secs(1));
+
+        retry.installed(woke.into_std());
+        let installed = tokio::time::timeout(MAX_DELAY, retry.until_due()).await;
+        assert!(installed.is_err(), "an installed hook schedules nothing");
     }
 
     /// Each loss in a row waits twice as long, up to the cap, whether the

@@ -353,6 +353,9 @@ impl Armed {
                 (request, stopped) = running.hidpp_watchers.replacement_ready() => {
                     running.complete_replacement(request, stopped);
                 }
+                () = running.hook_retry.until_due() => {
+                    running.apply_hook_health().await;
+                }
                 Some(event) = watchers.next() => {
                     running.apply_watcher(event, &inventory_refresh).await;
                 }
@@ -465,8 +468,8 @@ impl Running {
     ) {
         use startup::{Watcher, WatcherEvent};
 
-        // Inventory and foreground-app samples make this a health
-        // reconciliation without another timer in the control-plane loop.
+        // Inventory and foreground-app samples notice a hook that died
+        // without polling it; only a scheduled reinstall has its own timer.
         self.apply_hook_health().await;
 
         match event {
