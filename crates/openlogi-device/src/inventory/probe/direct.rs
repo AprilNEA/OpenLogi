@@ -6,16 +6,13 @@ use std::sync::Arc;
 
 use hidpp::channel::HidppChannel;
 use openlogi_core::device::{DeviceInventory, DeviceModelInfo, PairedDevice, ReceiverInfo};
-use tokio::time::timeout;
 use tracing::debug;
 
 use super::{NodeProbe, PassContext, ProbeVerdict};
 use crate::backend::NodeInfo;
-use crate::channel::route::{DIRECT_DEVICE_INDEX, DeviceRoute};
-use crate::inventory::cache::{
-    CacheKey, CacheOutcome, Cached, ProbeTarget, UnitIdentity, probe_or_reuse, seen,
-};
-use crate::inventory::features::{KnownTable, Refresh};
+use crate::channel::route::DIRECT_DEVICE_INDEX;
+use crate::inventory::cache::{CacheKey, CacheOutcome, ProbeTarget, probe_or_reuse, seen};
+use crate::inventory::features::Refresh;
 use crate::inventory::mappings::{
     direct_identity_kind, normalize_serial_number, resolve_device_kind, unit_id_is_physical,
 };
@@ -96,15 +93,11 @@ pub(super) async fn probe_direct(
         return failed_probe(info);
     }
     let id = CacheKey::Direct(info.id.clone());
-    let returning = match pass.cache.get(&id) {
-        Some(_) => None,
-        None => returning_walk(&channel, pass).await,
-    };
-    let cached = pass.cache.get(&id).or(returning.as_ref());
+    let cached = pass.cache.get(&id);
     // A direct device's HID node is present (it is the candidate), so probe it
     // as online: reuse the cached probe while fresh, otherwise probe. Whether
     // the device behind it is linked is the probe's answer, not this call's.
-    let (mut probe, outcome) = probe_or_reuse(
+    let (mut probe, mut outcome) = probe_or_reuse(
         &channel,
         ProbeTarget {
             index: DIRECT_DEVICE_INDEX,
@@ -129,7 +122,6 @@ pub(super) async fn probe_direct(
         );
         return rejected_node();
     }
-    let mut outcome = returned_outcome(returning, outcome, info, pass);
     // Hybrid peripheral discriminator. A genuine directly-attached device is
     // either wireless/Bluetooth — which reports a battery — or exposes a
     // configuration feature (buttons / pointer / lighting). A Bolt receiver's
@@ -237,102 +229,6 @@ fn rejected_node() -> NodeProbe {
     }
 }
 
-/// Report a device this host walked on another node as returned on `info`'s
-/// node: it reached the host again, so its device-RAM settings must be
-/// re-applied even if no snapshot ever showed it offline.
-///
-/// A walk the return check reused is stored under this node's key, which it
-/// is not under yet: otherwise the next pass reads the identity again — with
-/// the battery the cache hit re-read, when it had one to re-read. When the
-/// check reused nothing — the device did not answer it within its budget, or
-/// it lists another table — the full walk's own identity shows the return.
-fn returned_outcome(
-    returning: Option<Cached>,
-    outcome: CacheOutcome,
-    info: &NodeInfo,
-    pass: PassContext<'_>,
-) -> CacheOutcome {
-    let route = DeviceRoute::Direct {
-        vendor_id: info.vendor_id,
-        product_id: info.product_id,
-    };
-    match (returning, outcome) {
-        (Some(_), CacheOutcome::Update(key, cached)) | (Some(cached), CacheOutcome::Seen(key)) => {
-            CacheOutcome::Returned { key, cached, route }
-        }
-        (None, CacheOutcome::Fresh(key, cached)) if walked_elsewhere(&key, &cached, pass) => {
-            CacheOutcome::Returned { key, cached, route }
-        }
-        (_, outcome) => outcome,
-    }
-}
-
-/// Whether `walk`, fresh on the node `key` new to the cache, read a unit this
-/// host has a walk of from another node.
-fn walked_elsewhere(key: &CacheKey, walk: &Cached, pass: PassContext<'_>) -> bool {
-    !pass.cache.contains_key(key)
-        && UnitIdentity::of(&walk.probe)
-            .is_some_and(|unit| pass.direct_walks().of_unit(unit).is_some())
-}
-
-/// The walk a device on a node new to the cache made on a node it has left,
-/// re-dated to this pass.
-///
-/// A Bluetooth device returns on a new OS node every time it powers on, so
-/// without this each reconnect walked the whole feature table — tens of
-/// round trips over the air — before the device was published and its
-/// volatile settings re-applied. Its own `0x0003` unit id and model ids,
-/// read live in two requests, prove the unit is the one that made the
-/// walk. The table's head, two more, proves the table is the one walked: a
-/// unit returning over another transport — Bluetooth, then a cable — or
-/// after a firmware update lists another. `None` when no walk is known, the
-/// device does not answer within the pass's `returning_check` timeout, or neither
-/// matches: the node then gets a full probe.
-async fn returning_walk(channel: &Arc<HidppChannel>, pass: PassContext<'_>) -> Option<Cached> {
-    if !pass.direct_walks().any() {
-        return None;
-    }
-    let budget = pass.timeouts.returning_check;
-    timeout(budget, check_returning_walk(channel, pass))
-        .await
-        .unwrap_or_else(|_| {
-            debug!(
-                ?budget,
-                "direct device's return check ran past its budget — walking it"
-            );
-            None
-        })
-}
-
-/// [`returning_walk`]'s reads, with no bound of their own.
-async fn check_returning_walk(
-    channel: &Arc<HidppChannel>,
-    pass: PassContext<'_>,
-) -> Option<Cached> {
-    let identity = UnitIdentity::read(channel, DIRECT_DEVICE_INDEX).await?;
-    let walk = pass.direct_walks().of_unit(identity)?;
-    let table = KnownTable {
-        head: walk.probe.table_head?,
-        // Proven above.
-        unit: None,
-    };
-    if !table.still_listed(channel, DIRECT_DEVICE_INDEX).await {
-        debug!(
-            ?identity,
-            "direct device returned listing another feature table — walking it"
-        );
-        return None;
-    }
-    debug!(
-        ?identity,
-        "direct device returned on a new node — reusing its walk"
-    );
-    Some(Cached {
-        probed_at: pass.now,
-        ..walk.clone()
-    })
-}
-
 /// A probe that could not check the node. The ledger replays its last-good
 /// inventory and counts the failure toward retiring the channel; the cache
 /// entry is kept so the device's identity survives the outage.
@@ -346,22 +242,15 @@ fn failed_probe(info: &NodeInfo) -> NodeProbe {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-    use std::time::{Duration, Instant};
-
-    use hidpp::channel::SEND_RESPONSE_TIMEOUT;
+    use std::time::Instant;
 
     use openlogi_core::device::{DeviceModelInfo, DeviceTransports};
 
     use super::*;
     use crate::backend::NodeId;
-    use crate::channel::scripted::{
-        ScriptedRawHidChannel, ping_reply, scripted_channel, scripted_node_info,
-    };
-    use crate::inventory::cache::{Cached, DepartedUnits};
+    use crate::inventory::cache::Cached;
     use crate::inventory::events::EventFeatureIndices;
     use crate::inventory::features::ProbedFeatures;
-    use crate::inventory::probe::ProbeTimeouts;
 
     fn sample_model(serial: Option<&str>, unit_id: [u8; 4]) -> DeviceModelInfo {
         DeviceModelInfo {
@@ -383,133 +272,7 @@ mod tests {
             battery: None,
             events: EventFeatureIndices::default(),
             probed_at: Instant::now(),
-            walked_at: Instant::now(),
         }
-    }
-
-    /// A returning device that goes quiet mid-check hands its node to the full
-    /// probe at the check's own timeout, instead of spending the direct probe's
-    /// budget on requests the walk after them needs: the first request alone
-    /// could wait out `SEND_RESPONSE_TIMEOUT`.
-    #[tokio::test]
-    async fn a_return_check_on_a_quiet_device_ends_at_its_timeout() {
-        let (raw, _) = ScriptedRawHidChannel::with_responder(ping_reply);
-        let channel = scripted_channel(raw).await;
-        let mut departed = DepartedUnits::default();
-        departed.keep(sample_cached(Some(sample_model(
-            Some("serial"),
-            [1, 2, 3, 4],
-        ))));
-        let cache = HashMap::new();
-        let timeouts = ProbeTimeouts {
-            returning_check: Duration::from_millis(100),
-            ..ProbeTimeouts::DEFAULT
-        };
-        let pass = PassContext {
-            cache: &cache,
-            departed: &departed,
-            now: Instant::now(),
-            subscriptions: None,
-            timeouts: &timeouts,
-        };
-
-        let started = Instant::now();
-        let walk = returning_walk(&channel, pass).await;
-        let took = started.elapsed();
-
-        assert!(
-            walk.is_none(),
-            "a device that never answers returns no walk"
-        );
-        assert!(
-            took < SEND_RESPONSE_TIMEOUT,
-            "the check ended at its own timeout, not a request's: took {took:?}"
-        );
-    }
-
-    /// The outcome of a full walk of unit `[1, 2, 3, 4]` on a node new to the
-    /// cache, after a return check that reused no walk, given the walks the
-    /// host already holds.
-    fn full_walk_outcome(
-        cache: &HashMap<CacheKey, Cached>,
-        departed: &DepartedUnits,
-        node: &NodeInfo,
-    ) -> CacheOutcome {
-        let timeouts = ProbeTimeouts::DEFAULT;
-        let pass = PassContext {
-            cache,
-            departed,
-            now: Instant::now(),
-            subscriptions: None,
-            timeouts: &timeouts,
-        };
-        let walked = CacheOutcome::Fresh(
-            CacheKey::Direct(node.id.clone()),
-            sample_cached(Some(sample_model(None, [1, 2, 3, 4]))),
-        );
-        returned_outcome(None, walked, node, pass)
-    }
-
-    fn returned_route(outcome: &CacheOutcome) -> Option<&DeviceRoute> {
-        match outcome {
-            CacheOutcome::Returned { route, .. } => Some(route),
-            _ => None,
-        }
-    }
-
-    /// A Bluetooth mouse that powers back on between two snapshots and does
-    /// not answer the return check in time is walked in full. It is still
-    /// back — the walk reads a unit the host walked on the node it left — so
-    /// its return is reported and its settings re-applied, though no snapshot
-    /// showed it offline.
-    #[test]
-    fn a_full_walk_of_a_unit_walked_on_another_node_is_a_return() {
-        let node = scripted_node_info("returned-after-a-slow-check");
-        let mut departed = DepartedUnits::default();
-        departed.keep(sample_cached(Some(sample_model(None, [1, 2, 3, 4]))));
-
-        let outcome = full_walk_outcome(&HashMap::new(), &departed, &node);
-
-        assert_eq!(
-            returned_route(&outcome),
-            Some(&DeviceRoute::Direct {
-                vendor_id: node.vendor_id,
-                product_id: node.product_id,
-            }),
-            "the return is reported for the node it came back on"
-        );
-        assert!(
-            matches!(&outcome, CacheOutcome::Returned { key, .. } if *key == CacheKey::Direct(node.id.clone())),
-            "and its fresh walk is stored under that node"
-        );
-
-        // The old node's entry, still inside its eviction grace, shows the
-        // same return.
-        let cache = HashMap::from([(
-            CacheKey::Direct(NodeId::from("left-node".to_string())),
-            sample_cached(Some(sample_model(None, [1, 2, 3, 4]))),
-        )]);
-        let outcome = full_walk_outcome(&cache, &DepartedUnits::default(), &node);
-        assert!(returned_route(&outcome).is_some());
-    }
-
-    /// A full walk is no return when the host knows no walk of the unit — a
-    /// device seen for the first time — or when the node is already cached,
-    /// as when a stale entry is walked again.
-    #[test]
-    fn a_full_walk_of_an_unknown_unit_or_a_known_node_is_no_return() {
-        let node = scripted_node_info("first-sighting");
-        let mut other_unit = DepartedUnits::default();
-        other_unit.keep(sample_cached(Some(sample_model(None, [9, 9, 9, 9]))));
-        let outcome = full_walk_outcome(&HashMap::new(), &other_unit, &node);
-        assert!(matches!(outcome, CacheOutcome::Fresh(..)), "first sighting");
-
-        let cache = HashMap::from([(
-            CacheKey::Direct(node.id.clone()),
-            sample_cached(Some(sample_model(None, [1, 2, 3, 4]))),
-        )]);
-        let outcome = full_walk_outcome(&cache, &DepartedUnits::default(), &node);
-        assert!(matches!(outcome, CacheOutcome::Fresh(..)), "re-walked node");
     }
 
     // Regression: direct peripherals with no HID++ serial and an all-zero unit id

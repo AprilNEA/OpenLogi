@@ -18,7 +18,7 @@ use crate::backend::NodeInfo;
 use crate::channel::route::is_receiver_pid;
 use crate::host_lock::{self, ReceiverRegisterPhase};
 
-use super::cache::{CacheKey, CacheOutcome, Cached, DepartedUnits, DirectWalks};
+use super::cache::{CacheKey, CacheOutcome, Cached};
 
 mod bolt;
 mod direct;
@@ -115,27 +115,13 @@ const MAX_BOLT_SLOTS: u8 = openlogi_device_registry::receiver::BOLT_PAIRING_SLOT
 const PROBE_TIMEOUT: Duration = Duration::from_secs(25);
 
 // A refresh is a ping, its bounded re-read, a battery read, and, once per
-// connection on a keyboard, a lock-key read. The re-read is the comparison of
-// the device's table and unit with the cached walk, and the walk when they
-// differ, under one budget; each read outside it is one request.
+// connection on a keyboard, a lock-key read. Each read outside the walk is one
+// request.
 const _: () = assert!(
     super::cache::REFRESH_WALK_BUDGET.as_millis()
         + 3 * hidpp::channel::SEND_RESPONSE_TIMEOUT.as_millis()
         < PROBE_TIMEOUT.as_millis(),
     "a refresh must end inside the direct probe budget"
-);
-
-/// How long the check of a returning direct device may take before its node
-/// gets the full probe instead (see `probe::direct`).
-///
-/// The check is advisory: a device that does not finish it costs one walk. It
-/// runs inside [`PROBE_TIMEOUT`], ahead of the walk that follows when it fails,
-/// and that walk needs the rest of the budget, so the check gets a tenth of it.
-const RETURNING_CHECK_TIMEOUT: Duration = Duration::from_millis(2_500);
-
-const _: () = assert!(
-    RETURNING_CHECK_TIMEOUT.as_millis() * 10 <= PROBE_TIMEOUT.as_millis(),
-    "a failed return check must leave the walk after it most of the direct probe budget"
 );
 
 /// Probe budget for receiver nodes (Bolt/Unifying/Lightspeed dongles).
@@ -248,8 +234,6 @@ pub(crate) struct ProbeTimeouts {
     pub(crate) receiver: Duration,
     /// [`PROBE_TIMEOUT`].
     pub(crate) direct: Duration,
-    /// [`RETURNING_CHECK_TIMEOUT`].
-    pub(crate) returning_check: Duration,
     /// [`ARRIVAL_DRAIN_TIMEOUT`].
     pub(crate) arrival_drain: Duration,
     /// [`BOLT_SLOT_PROBE_TIMEOUT`].
@@ -266,7 +250,6 @@ impl ProbeTimeouts {
         register_lock: host_lock::RECEIVER_REGISTER_TIMEOUT,
         receiver: RECEIVER_PROBE_TIMEOUT,
         direct: PROBE_TIMEOUT,
-        returning_check: RETURNING_CHECK_TIMEOUT,
         arrival_drain: ARRIVAL_DRAIN_TIMEOUT,
         bolt_slot_probe: BOLT_SLOT_PROBE_TIMEOUT,
         unifying_slot_probe: UNIFYING_SLOT_PROBE_TIMEOUT,
@@ -279,22 +262,12 @@ impl ProbeTimeouts {
 #[derive(Clone, Copy)]
 pub(super) struct PassContext<'a> {
     pub(super) cache: &'a HashMap<CacheKey, Cached>,
-    /// Walks of direct devices whose node has gone, for one that returns.
-    pub(super) departed: &'a DepartedUnits,
     pub(super) now: Instant,
     pub(super) subscriptions: Option<&'a EventSubscriptionHandle>,
     pub(super) timeouts: &'a ProbeTimeouts,
 }
 
 impl PassContext<'_> {
-    /// The direct-device walks a node new to the cache could be the return of.
-    pub(super) fn direct_walks(&self) -> DirectWalks<'_> {
-        DirectWalks {
-            cache: self.cache,
-            departed: self.departed,
-        }
-    }
-
     /// The settings revision this pass publishes for `device_index`: what the
     /// channel's event listener counted, or `0` for a pass without one.
     pub(super) fn settings_revision(&self, device_index: u8) -> u64 {
