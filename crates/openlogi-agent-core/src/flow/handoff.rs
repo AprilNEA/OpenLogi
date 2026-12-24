@@ -173,13 +173,10 @@ impl IncomingLedger {
 
         let mut matched: Vec<PendingDevice> = Vec::with_capacity(request.devices.len());
         for requested in &request.devices {
+            // A device this inventory lists online is no reason to refuse: the
+            // sender read it over HID++ to prepare the switch, so the listing
+            // here is out of date.
             let (key, identity) = if let Some(local) = devices.find(requested) {
-                if local.is_online() {
-                    return rejected(
-                        proto::HandoffRejectReason::NotReady,
-                        "a requested device is already connected here",
-                    );
-                }
                 (local.key(), local.identity())
             } else if let Some(key) = devices.find_unlisted(requested) {
                 (key, requested)
@@ -219,7 +216,7 @@ impl IncomingLedger {
         self.pending.as_ref().map(|pending| pending.deadline)
     }
 
-    /// Record the devices that are online in a new inventory view.
+    /// Record the devices that are here now.
     pub(crate) fn observe(&mut self, devices: &LocalDevices, now: Instant) -> Observation {
         let Some(pending) = self.pending.as_mut() else {
             return Observation::default();
@@ -231,7 +228,7 @@ impl IncomingLedger {
             }
             let Some(arrived) = devices
                 .iter()
-                .find(|device| *device.key() == expected.key && device.is_online())
+                .find(|device| *device.key() == expected.key && device.is_here())
             else {
                 continue;
             };

@@ -200,6 +200,28 @@ devices may expose only `UNIT_ID` + `BLUETOOTH_ADDRESS`; receiver-paired
 devices typically expose `SERIAL` + `UNIT_ID`. `name`, `category`, `models`
 are presentation/diagnostics and never correlate.
 
+## Device presence
+
+A host's own inventory notices late that a device left, and can miss it. Each
+host therefore joins its inventory with what its peers send. A peer holds a
+device from the moment
+
+- its `PeerState.held` starts to list the device. The first `PeerState` of a
+  connection starts nothing: it does not say when the peer got the device;
+- its `HandoffRequest` names the device. The sender reads the device over
+  HID++ before it asks, so a receiver whose inventory still lists the device
+  must not refuse the request for that;
+- its `HandoffResult` reports the device as arrived.
+
+The hold ends when that peer sends a `PeerState` without the device, when
+another peer holds it, or when the local inventory sees the device connect. The
+latest evidence received wins.
+
+`held` lists only devices the sender's own inventory saw connect since a peer
+last held them. A host that takes a device to be back because its holder let go
+does not list it: the holder would read its own report as news, and two hosts
+could take the device from each other without end.
+
 ## Handoff
 
 State machine, sender view (receiver mirrors it):

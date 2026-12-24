@@ -11,6 +11,7 @@ use openlogi_flow::generated as proto;
 use openlogi_flow::transport::{
     FlowConnection, FlowEndpoint, MachineIdentity, NotificationEvent, PeerTrust, message_envelope,
 };
+use openlogi_hid::DeviceIoSignal;
 use openlogi_ipc::FlowLinkState;
 use tokio::sync::watch;
 
@@ -92,8 +93,18 @@ async fn wait_for_link(observable: &ObservableState, state: FlowLinkState) {
     .expect("the link state is published in time");
 }
 
-#[tokio::test]
-async fn a_peer_hands_a_keyboard_to_this_host() {
+/// A running generation and the connected peer that drives it.
+struct Rig {
+    runtime: FlowRuntime,
+    connection: FlowConnection,
+    inventory: watch::Sender<Arc<[InventoryDevice]>>,
+    _device_io: DeviceIoSignal,
+    _peer: FlowEndpoint,
+}
+
+/// Start a generation that lists the keyboard as `online`, and connect its
+/// configured peer.
+async fn rig(online: bool) -> Rig {
     let local = MachineIdentity::generate().expect("local identity");
     let local_key = local.public_key();
     let remote = MachineIdentity::generate().expect("peer identity");
@@ -102,9 +113,9 @@ async fn a_peer_hands_a_keyboard_to_this_host() {
         FlowPublicKey::from_bytes(*remote_key.as_bytes()),
         vec![configured(KEYBOARD, Some(1))],
     );
-    let (inventory_tx, inventory_rx) = watch::channel(inventory(false));
+    let (inventory_tx, inventory_rx) = watch::channel(inventory(online));
     let observable = Arc::new(ObservableState::new("test".to_owned()));
-    let (_device_io, hardware) = no_hardware();
+    let (device_io, hardware) = no_hardware();
     let runtime = FlowRuntime::start_on(
         FlowStart {
             config: Arc::new(config),
@@ -139,24 +150,72 @@ async fn a_peer_hands_a_keyboard_to_this_host() {
         .expect("connect in time")
         .expect("connect");
     wait_for_link(&observable, FlowLinkState::Connected).await;
+    Rig {
+        runtime,
+        connection,
+        inventory: inventory_tx,
+        _device_io: device_io,
+        _peer: peer,
+    }
+}
 
-    let accept = call(&connection, 41).await;
+/// Tell the generation which devices the peer holds.
+async fn announce_held(connection: &FlowConnection, revision: u64, units: &[u8]) {
+    let state = proto::PeerState {
+        flow_enabled: true,
+        held: units.iter().copied().map(unit_identity).collect(),
+        revision,
+        ..Default::default()
+    };
+    connection
+        .notify(message_envelope(FrameKind::PeerState, &state).expect("encode the state"))
+        .await
+        .expect("the notification is sent");
+}
+
+#[tokio::test]
+async fn a_peer_hands_a_keyboard_to_this_host() {
+    let rig = rig(false).await;
+    let connection = &rig.connection;
+
+    let accept = call(connection, 41).await;
     assert_eq!(accept.transfer_id, 41);
     assert!(accept.arm_timeout_ms > 0);
 
-    inventory_tx.send_replace(inventory(true));
-    let result = next_result(&connection).await;
+    rig.inventory.send_replace(inventory(true));
+    let result = next_result(connection).await;
     assert_eq!(result.transfer_id, 41);
     assert_eq!(result.outcome, proto::HandoffOutcome::Arrived);
 
     // A retried request replays the result instead of arming again.
-    let replay = call(&connection, 41).await;
+    let replay = call(connection, 41).await;
     assert_eq!(replay.arm_timeout_ms, 0);
-    assert_eq!(next_result(&connection).await.outcome, result.outcome);
+    assert_eq!(next_result(connection).await.outcome, result.outcome);
 
-    runtime.stop().await;
+    rig.runtime.stop().await;
     tokio::time::timeout(WAIT, connection.accept_notification())
         .await
         .expect("the close is seen in time")
         .expect_err("stopping closes the connection");
+}
+
+/// The inventory can keep listing a keyboard that left for the peer, and the
+/// peer read the keyboard before it asked. The request therefore arms, and the
+/// stale listing does not count as an arrival until the peer lets go.
+#[tokio::test]
+async fn a_stale_listing_neither_refuses_a_handoff_nor_completes_it() {
+    let rig = rig(true).await;
+    let connection = &rig.connection;
+    announce_held(connection, 1, &[0x0b]).await;
+
+    let accept = call(connection, 42).await;
+    assert!(accept.arm_timeout_ms > 0);
+    let early = tokio::time::timeout(Duration::from_millis(200), next_result(connection)).await;
+    assert!(early.is_err(), "nothing arrived yet: {early:?}");
+
+    announce_held(connection, 2, &[]).await;
+    let result = next_result(connection).await;
+    assert_eq!(result.transfer_id, 42);
+    assert_eq!(result.outcome, proto::HandoffOutcome::Arrived);
+    rig.runtime.stop().await;
 }
