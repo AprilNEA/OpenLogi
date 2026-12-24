@@ -432,21 +432,21 @@ impl WellInput {
         self.cleanable = cleanable;
         self
     }
-}
 
-impl RenderOnce for WellInput {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render_with_layout(self, cx: &App) -> (gpui::Div, Option<gpui::TextLayout>) {
         let state = self.input.read(cx);
         debug_assert!(
             state.presentation().placeholder().is_empty(),
             "WellInput paints the placeholder itself so it can ellipsize; leave InputState's placeholder empty"
         );
-        let show_placeholder = !self.placeholder.is_empty() && state.value().is_empty();
-        div()
+        let placeholder = (!self.placeholder.is_empty() && state.value().is_empty())
+            .then(|| gpui::StyledText::new(self.placeholder));
+        let layout = placeholder.as_ref().map(|text| text.layout().clone());
+        let element = div()
             .relative()
             .w_full()
             .min_w_0()
-            .when(show_placeholder, |slot| {
+            .when_some(placeholder, |slot, text| {
                 slot.child(
                     div()
                         .debug_selector(|| "well-input-placeholder".into())
@@ -462,7 +462,7 @@ impl RenderOnce for WellInput {
                                 .truncate()
                                 .text_body()
                                 .text_color(self.pal.text_muted)
-                                .child(self.placeholder),
+                                .child(text),
                         ),
                 )
             })
@@ -473,7 +473,14 @@ impl RenderOnce for WellInput {
                     .px_0()
                     .cleanable(self.cleanable)
                     .aria_label(self.label),
-            )
+            );
+        (element, layout)
+    }
+}
+
+impl RenderOnce for WellInput {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.render_with_layout(cx).0
     }
 }
 
@@ -611,8 +618,11 @@ mod tests {
         }
     }
 
+    const LONG_PLACEHOLDER: &str = "Application or folder path, or URL";
+
     struct WellInputHarness {
         input: Entity<InputState>,
+        placeholder_layout: Option<gpui::TextLayout>,
     }
 
     impl gpui::Render for WellInputHarness {
@@ -622,23 +632,24 @@ mod tests {
             cx: &mut gpui::Context<Self>,
         ) -> impl IntoElement {
             let pal = crate::ui::theme::palette(cx);
-            div().w(px(140.)).child(
-                field_well(div().id("well-input-test"), pal).child(
-                    WellInput::new(
-                        &self.input,
-                        "Application or folder path, or URL",
-                        "Open Application or Folder",
-                        pal,
-                    )
-                    .cleanable(true),
-                ),
+            let (well, layout) = WellInput::new(
+                &self.input,
+                LONG_PLACEHOLDER,
+                "Open Application or Folder",
+                pal,
             )
+            .cleanable(true)
+            .render_with_layout(cx);
+            self.placeholder_layout = layout;
+            div()
+                .w(px(140.))
+                .child(field_well(div().id("well-input-test"), pal).child(well))
         }
     }
 
-    /// `WellInput` renders its own truncating placeholder while the field is
-    /// empty (keeping it within the narrow well width), hides it during both
-    /// typed text and IME composition, and restores it once cleared.
+    /// `WellInput` truncates long placeholders with an ellipsis while empty
+    /// (distinguishing ellipsis from plain clipping), hides the placeholder
+    /// during both typed text and IME composition, and restores it once cleared.
     #[gpui::test]
     fn well_input_shows_truncating_placeholder_only_while_empty(cx: &mut gpui::TestAppContext) {
         use gpui::{AppContext as _, EntityInputHandler as _};
@@ -655,16 +666,29 @@ mod tests {
                 },
             )
             .detach();
-            WellInputHarness { input }
+            WellInputHarness {
+                input,
+                placeholder_layout: None,
+            }
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        let placeholder = cx
-            .debug_bounds("well-input-placeholder")
-            .expect("empty well renders its truncating placeholder");
+        let layout = view
+            .read_with(cx, |view, _| view.placeholder_layout.clone())
+            .expect("empty well builds placeholder layout");
+        let rendered = layout.text();
         assert!(
-            placeholder.size.width <= px(140.),
-            "placeholder {placeholder:?} must stay within the 140px well"
+            rendered.ends_with('…') && rendered != LONG_PLACEHOLDER,
+            "narrow well must ellipsize the placeholder, got {rendered:?}"
+        );
+        assert!(
+            rendered.starts_with("Application"),
+            "ellipsized placeholder must keep its leading words, got {rendered:?}"
+        );
+        assert!(
+            layout.bounds().size.width <= px(140.),
+            "shaped placeholder {:?} must fit inside the 140px well",
+            layout.bounds()
         );
 
         // IME preedit (uncommitted marked text) must hide the placeholder too.
@@ -677,7 +701,8 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(
-            cx.debug_bounds("well-input-placeholder").is_none(),
+            view.read_with(cx, |view, _| view.placeholder_layout.is_none())
+                && cx.debug_bounds("well-input-placeholder").is_none(),
             "IME marked text must hide the placeholder"
         );
 
@@ -690,7 +715,8 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(
-            cx.debug_bounds("well-input-placeholder").is_none(),
+            view.read_with(cx, |view, _| view.placeholder_layout.is_none())
+                && cx.debug_bounds("well-input-placeholder").is_none(),
             "non-empty input must hide the placeholder"
         );
 
@@ -699,9 +725,13 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
+        let restored = view
+            .read_with(cx, |view, _| view.placeholder_layout.clone())
+            .expect("clearing the input restores the placeholder");
         assert!(
-            cx.debug_bounds("well-input-placeholder").is_some(),
-            "clearing the input restores the placeholder"
+            restored.text().ends_with('…'),
+            "restored placeholder must still ellipsize, got {:?}",
+            restored.text()
         );
 
         drop(view);
