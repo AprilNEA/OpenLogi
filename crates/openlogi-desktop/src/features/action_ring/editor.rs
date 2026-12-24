@@ -20,10 +20,10 @@ use openlogi_core::binding::{Action, ActionRingEntry, ActionRingIcon, ActionRing
 
 use super::action_icons::action_icon_path;
 use crate::features::binding_editor::{
-    ActionOffer, PickFn, ShortcutField, action_rows_with, add_field_editor, application_editor,
-    compact_panel, editor_section,
+    ActionOffer, FieldSpec, PickFn, ShortcutField, action_rows_with, add_field_editor,
+    application_editor, compact_panel, editor_section,
 };
-use crate::features::keyboard::editors::PowerUserKind;
+use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
 use crate::ui::components::control_input;
@@ -303,9 +303,12 @@ fn custom_actions(editor: &SlotEditor<'_>, on_pick: &PickFn) -> impl IntoElement
             let on_pick = on_pick.clone();
             let on_invalid = on_invalid.clone();
             add_field_editor(
-                "ring",
-                field,
-                tr!(kind.heading_key()),
+                FieldSpec {
+                    id_prefix: "ring",
+                    field,
+                    label: tr!(kind.heading_key()),
+                    placeholder: text_editor_placeholder(kind),
+                },
                 input,
                 invalid == Some(kind),
                 move |text, window, cx| match power_user_action(kind, text) {

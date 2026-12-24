@@ -18,14 +18,13 @@ use gpui_kit::component::{
     Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Enter, Input, InputEvent, InputState},
+    input::{Enter, InputEvent, InputState},
     v_flex,
 };
 use openlogi_core::binding::KeyCombo;
 
-use super::field_well;
 use super::shortcut_recorder::{Recording, RecordsShortcut, ShortcutRecorder, chord_modifiers};
-use crate::ui::components::localize_placeholder;
+use super::{WellInput, field_well};
 use crate::ui::keycap::{
     EXAMPLE_CHORD, chord_keycaps, ghost_keycap, keycap, keycap_row, modifier_labels,
 };
@@ -303,7 +302,7 @@ impl RenderOnce for ShortcutField {
             pal,
         };
         let entry = match shown {
-            Shown::Typing => parts.text_box(error.is_some(), has_draft, window, cx),
+            Shown::Typing => parts.text_box(error.is_some(), has_draft),
             shown => parts.capture_box(shown, &record_focus, error.is_some(), window),
         };
 
@@ -479,20 +478,8 @@ impl BoxParts {
     }
 
     /// The box as a text input, in the capture box's place and shape.
-    fn text_box(
-        self,
-        invalid: bool,
-        has_draft: bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement {
+    fn text_box(self, invalid: bool, has_draft: bool) -> AnyElement {
         let Self { id_prefix, pal, .. } = self;
-        localize_placeholder(
-            &self.input,
-            tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p"),
-            window,
-            cx,
-        );
         let submit = self.submit.clone();
         field_well(div().id(format!("{id_prefix}-custom-shortcut-input")), pal)
             .debug_selector(move || format!("{id_prefix}-custom-shortcut-input"))
@@ -503,15 +490,12 @@ impl BoxParts {
                 pal.ring.opacity(0.18)
             })
             .capture_action(move |_: &Enter, window, cx| submit(window, cx))
-            .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&self.input)
-                        .small()
-                        .appearance(false)
-                        .px_0()
-                        .aria_label(tr!("action_ring.custom_shortcut")),
-                ),
-            )
+            .child(div().flex_1().min_w_0().child(WellInput::new(
+                &self.input,
+                tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p"),
+                tr!("action_ring.custom_shortcut"),
+                pal,
+            )))
             .when(has_draft, |entry| {
                 entry.child(self.clear_button()).child(self.use_button())
             })

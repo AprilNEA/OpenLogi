@@ -29,7 +29,7 @@ use openlogi_ui::action_icons::RING_CANCEL_ICON;
 use self::action_icons::action_icon_path;
 use self::editor::{PowerUserInputs, SlotEditor, commit_action};
 use crate::features::binding_editor::{ShortcutField, ShortcutFieldState};
-use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
+use crate::features::keyboard::editors::PowerUserKind;
 use crate::state::{AppState, DeviceKey, DeviceRecord, StateEvent};
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{Toggle, stacked_row, toggle_row};
@@ -88,24 +88,9 @@ impl ActionRingPanel {
         cx: &mut Context<Self>,
     ) -> PowerUserInputs {
         PowerUserInputs {
-            type_text: editor_input(
-                &mut self.type_text_input,
-                text_editor_placeholder(PowerUserKind::TypeText),
-                window,
-                cx,
-            ),
-            applescript: editor_input(
-                &mut self.applescript_input,
-                text_editor_placeholder(PowerUserKind::RunAppleScript),
-                window,
-                cx,
-            ),
-            shell_command: editor_input(
-                &mut self.shell_command_input,
-                text_editor_placeholder(PowerUserKind::RunShellCommand),
-                window,
-                cx,
-            ),
+            type_text: well_input_state(&mut self.type_text_input, window, cx),
+            applescript: well_input_state(&mut self.applescript_input, window, cx),
+            shell_command: well_input_state(&mut self.shell_command_input, window, cx),
         }
     }
 }
@@ -186,12 +171,7 @@ impl Render for ActionRingPanel {
             window,
             cx,
         );
-        let application_input = editor_input(
-            &mut self.application_input,
-            tr!("action_ring.application_folder_path_or_url"),
-            window,
-            cx,
-        );
+        let application_input = well_input_state(&mut self.application_input, window, cx);
         let shortcut = self.shortcut(window, cx);
         let slot = self.selected_slot;
         let current_chord = match layout.slots.get(&slot).map(ActionRingEntry::action) {
@@ -327,6 +307,26 @@ fn action_ring_editor_state(cx: &Context<ActionRingPanel>) -> (ActionRingConfig,
             (ring, layout)
         },
     )
+}
+
+fn well_input_state(
+    state: &mut Option<Entity<InputState>>,
+    window: &mut Window,
+    cx: &mut Context<ActionRingPanel>,
+) -> Entity<InputState> {
+    state
+        .get_or_insert_with(|| {
+            let input = cx.new(|cx| InputState::new(window, cx));
+            cx.subscribe(&input, |panel, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    panel.invalid = None;
+                    cx.notify();
+                }
+            })
+            .detach();
+            input
+        })
+        .clone()
 }
 
 fn editor_input(
