@@ -549,6 +549,18 @@ key = "unit:0f1e2d3c"
 peer_channels = { self = 0, "work-laptop" = 1 }
 ```
 
+The Flow window shows "Can't switch yet" when moving the pointer off an edge
+cannot switch from this computer. Other computers can still switch to it. The
+window names the reason:
+
+- This session does not let OpenLogi read the pointer, as on Wayland. Switch
+  back with the device's Easy-Switch button.
+- `app_settings.capture_mouse_events` is `false`. Set it to `true`; it takes
+  effect when the background agent restarts.
+- The OS mouse hook is not running. On macOS and Linux, check Permissions in
+  Settings. On Windows, quit OpenLogi from its icon in the taskbar notification
+  area and open it again.
+
 The config stops loading when a peer name is empty, `self`, or has surrounding
 whitespace or control characters, two peers share a name or public key, two
 layout entries use the same edge, a layout entry or `peer_channels` names a
