@@ -184,12 +184,22 @@ pub(super) fn control_section(
     for (position, ix) in indices.into_iter().enumerate() {
         rows = rows.child(control_row(panel, ix, position == 0, cx));
     }
+    // A locked control says why, and what frees it, under its group.
+    let lock_hint = (group == ControlGroup::Lens && panel.pan_tilt_locked_now(cx)).then(|| {
+        div()
+            .debug_selector(|| "camera-pan-tilt-hint".into())
+            .px_4()
+            .text_caption()
+            .text_color(pal.text_muted)
+            .child(tr!("camera.pan_tilt_needs_zoom"))
+    });
     Some(
         v_flex()
             .w_full()
             .gap_2()
             .child(section_label(group.title(), pal).px_4())
-            .child(rows),
+            .child(rows)
+            .children(lock_hint),
     )
 }
 
@@ -226,8 +236,10 @@ fn control_row(
         return binary_control_row(panel, ix, first, cx, pal);
     }
     let value = slider.value(cx);
-    let auto_on = panel.auto_state_for(slider.control);
-    let dimmed = auto_on == Some(true);
+    let control = slider.control;
+    let auto_on = panel.auto_state_for(control);
+    let locked = panel.pan_tilt_locked(control, cx);
+    let dimmed = auto_on == Some(true) || locked;
 
     // Auto qualifies the control's name, so it rides the label rather than
     // taking a lane that would strand every value from its slider.
@@ -267,7 +279,12 @@ fn control_row(
         // re-commit it from its deferred Release event after the reset ran.
         .capture_any_mouse_down(cx.listener(
             move |panel, event: &MouseDownEvent, window, cx| {
-                if event.button == MouseButton::Left && event.click_count == 2 {
+                // A locked control takes no reset either: it would store a
+                // value the picture shows only once zoom goes up.
+                if event.button == MouseButton::Left
+                    && event.click_count == 2
+                    && !panel.pan_tilt_locked(control, cx)
+                {
                     cx.stop_propagation();
                     panel.reset_control(ix, window, cx);
                 }
@@ -276,14 +293,20 @@ fn control_row(
         .child(label_cell)
         .child(
             div()
+                .debug_selector(move || format!("camera-control-slider-{ix}"))
                 .flex_1()
                 // The thumb overhangs the track ends by its radius; the inset
                 // keeps it clear of the lanes on either side.
                 .px_2()
                 // Dimmed while auto owns the value, but still draggable —
-                // grabbing the slider takes the control over to manual.
+                // grabbing the slider takes the control over to manual. A
+                // locked pan/tilt is dimmed and inert until zoom goes up.
                 .when(dimmed, |s| s.opacity(0.55))
-                .child(Slider::new(slider.slider.slider()).horizontal()),
+                .child(
+                    Slider::new(slider.slider.slider())
+                        .horizontal()
+                        .disabled(locked),
+                ),
         );
 
     let value_button = BaseButton::new(("camera-control-value", ix))
@@ -293,6 +316,7 @@ fn control_row(
         .rounded_md()
         .text_body()
         .when(dimmed, |s| s.opacity(0.55))
+        .disabled(locked)
         .text_color(pal.text_muted)
         .pressable_fill(false, pal)
         .focus_visible(move |s| s.focus_ring(pal))

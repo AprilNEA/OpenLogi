@@ -224,6 +224,7 @@ impl<Node: Eq, Channel> Registry<Node, Channel> {
 pub struct ChannelRegistry {
     inner: Registry<NodeId, Arc<HidppChannel>>,
     dead: Arc<DeadChannelReports>,
+    failed_wake: Arc<Notify>,
 }
 
 impl Default for ChannelRegistry {
@@ -231,6 +232,7 @@ impl Default for ChannelRegistry {
         Self {
             inner: Registry::new(Arc::ptr_eq),
             dead: Arc::default(),
+            failed_wake: Arc::default(),
         }
     }
 }
@@ -316,6 +318,29 @@ impl ChannelRegistry {
     #[must_use]
     pub fn is_retired(&self, shared: &SharedChannel) -> bool {
         self.publication(shared) == PublicationState::Retired
+    }
+
+    /// Wait until the exact route is withdrawn or another channel wins.
+    /// Subscribe before checking so a withdrawal cannot race the first wait.
+    pub(crate) async fn wait_until_withdrawn(&self, shared: &SharedChannel) {
+        let mut changes = self.subscribe();
+        while self.is_current(shared) {
+            if changes.changed().await.is_err() {
+                // The borrowed registry retains the sender.
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
+    /// A wake write failed while the device was still published. Ask for
+    /// another settings pass without evicting a receiver shared by other slots.
+    pub fn report_failed_wake(&self) {
+        self.failed_wake.notify_one();
+    }
+
+    /// Coalesce failures until the inventory worker takes the request.
+    pub(crate) async fn failed_wake_reported(&self) {
+        self.failed_wake.notified().await;
     }
 
     /// Tell inventory that capture stopped hearing from the device behind

@@ -708,6 +708,11 @@ impl InventoryWorker {
                 Some(source) = self.hid_events.recv() => {
                     break ReconcileTrigger::HidEvent(source);
                 }
+                () = self.enumerator.failed_wake_reported() => {
+                    // Replay the original reconnect intent with the same
+                    // settle delay and bounded settings confirmation.
+                    break ReconcileTrigger::HidEvent(HidppEventSource::WirelessDeviceStatus);
+                }
                 () = self.enumerator.dead_channel_reported() => {
                     break ReconcileTrigger::DeadChannel;
                 }
