@@ -121,6 +121,13 @@ impl HookBackend for Backend {
     }
 }
 
+/// See [`crate::x11_root_size`].
+pub(crate) fn x11_root_size() -> Option<(f64, f64)> {
+    let source = X11Source::connect()?;
+    let geometry = source.conn.get_geometry(source.root).ok()?.reply().ok()?;
+    Some((f64::from(geometry.width), f64::from(geometry.height)))
+}
+
 /// Write one wake-up byte to a pipe, retrying on EINTR.
 ///
 /// `EPIPE` means the reading thread has already exited and closed its end,

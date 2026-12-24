@@ -54,11 +54,12 @@ pub use probe::{DesktopPoint, DisplayBounds, PointerProbe, PointerState, WarpErr
 /// sources (IOKit, evdev) hand it back as a `u32`.
 pub const LOGITECH_VENDOR_ID: u32 = openlogi_core::hid::LOGITECH_VENDOR_ID as u32;
 
-/// Cursor position in the operating system's global screen coordinate space,
-/// scaled so it lines up with GPUI's own logical (DIP) display bounds — the
-/// Windows backend divides physical `GetCursorPos` pixels by the cursor's
-/// monitor DPI scale to match; macOS `CGEvent` points and Linux root-window
-/// coordinates are already resolution-independent.
+/// Cursor position in the operating system's global screen coordinate space.
+/// The Windows backend divides physical `GetCursorPos` pixels by the cursor's
+/// monitor DPI scale to line up with GPUI's logical (DIP) display bounds, and
+/// macOS `CGEvent` points already do. Linux root-window coordinates are
+/// physical pixels: GPUI's X11 bounds are those divided by its scale factor,
+/// which `x11_root_size` lets a caller recover.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CursorPosition {
     /// Horizontal screen coordinate.
@@ -909,6 +910,18 @@ pub fn watch_frontmost_application_activations(
 #[must_use]
 pub fn cursor_position() -> Option<CursorPosition> {
     Backend::cursor_position()
+}
+
+/// Size of the X11 root window in physical pixels, or `None` without a
+/// reachable X server.
+///
+/// GPUI reports the X screen as this size divided by its scale factor, so the
+/// ratio converts [`cursor_position`]'s physical root coordinates to GPUI's
+/// logical pixels.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn x11_root_size() -> Option<(f64, f64)> {
+    linux::x11_root_size()
 }
 
 #[cfg(target_os = "macos")]

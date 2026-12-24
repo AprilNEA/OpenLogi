@@ -1508,6 +1508,28 @@ fn keyboard_spec_ignores_an_unbound_stale_slot_while_the_live_keyboard_sleeps() 
     assert_eq!(sole_keyboard_spec(&orch).expect("spec").config_key, "live");
 }
 
+/// A keyboard paired to two slots of one receiver has an entry per slot under
+/// one key. Both keep their spec, so a running session survives a nap, and
+/// each says whether the keyboard answers there.
+#[test]
+fn keyboard_specs_say_which_of_two_links_is_online() {
+    let mut config = Config::default();
+    config.set_binding(
+        "kbd",
+        ButtonId::control(0x010a),
+        Binding::Single(Action::Screenshot),
+    );
+    let mut orch = orchestrator(config);
+    orch.devices = vec![keyboard("kbd", 1, false), keyboard("kbd", 3, true)];
+    assert_eq!(
+        orch.keyboard_specs_for()
+            .iter()
+            .map(|spec| spec.online)
+            .collect::<Vec<_>>(),
+        [false, true]
+    );
+}
+
 #[test]
 fn keyboard_spec_never_diverts_reserved_controls() {
     // The Easy-Switch host keys belong to the host-switch session and the
