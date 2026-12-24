@@ -20,6 +20,7 @@
 
 #[cfg(target_os = "macos")]
 pub(crate) mod armed_session;
+mod modifiers;
 mod transition;
 
 use std::sync::Arc;
@@ -271,6 +272,7 @@ impl Wanted {
                 hook: None,
                 capture_mouse_events,
                 held_pointer: None,
+                modifier_source: Arc::default(),
                 virtual_keyboard,
             },
         }
@@ -304,6 +306,7 @@ struct Running {
     /// it closes. The watcher publishes only transitions, so a pointer that
     /// left the ring for another unidentifiable surface sends nothing more.
     held_pointer: Option<openlogi_hook::PointerContext>,
+    modifier_source: Arc<Mutex<openlogi_hook::SystemModifierSource>>,
     /// The virtual HID keyboard synthesized keys type through, when this
     /// platform and build have one; without it macOS posts them as
     /// `CGEvent`s. The exit path releases it only after the action workers
@@ -614,11 +617,21 @@ impl Running {
             self.ring_haptics.end_session(dismissed);
             return;
         }
+        let held = if self
+            .orchestrator
+            .lock()
+            .await
+            .ring_uses_modifiers(device_key)
+        {
+            modifiers::sample(&self.modifier_source).await
+        } else {
+            openlogi_hook::KeyModifiers::default()
+        };
         if let Some(session) = self
             .orchestrator
             .lock()
             .await
-            .action_ring_session(device_key)
+            .action_ring_session(device_key, held)
         {
             let haptic_route = session.haptic_route.clone();
             let invocation = self.inputs.ring.begin(session);

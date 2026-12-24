@@ -19,6 +19,7 @@ evdev = { workspace = true }
 futures-lite = { workspace = true }
 libc = "0.2"
 wayland-client = "0.31"
+wayland-protocols-plasma = { version = "0.3.12", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 x11rb = { version = "0.13", features = ["randr"] }
 zbus = "5"
