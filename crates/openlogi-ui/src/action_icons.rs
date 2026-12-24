@@ -17,6 +17,37 @@ use std::borrow::Cow;
 #[cfg(feature = "gpui")]
 use gpui::{AssetSource, Result, SharedString};
 
+/// Draw the image for a populated Actions Ring slot in either frontend.
+#[cfg(feature = "gpui")]
+#[must_use]
+pub fn ring_slot_image(
+    text: Option<&str>,
+    icon: &'static str,
+    size: gpui::Pixels,
+    color: gpui::Hsla,
+) -> gpui::AnyElement {
+    use gpui::{
+        InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, div, svg,
+    };
+
+    match text {
+        Some(text) => {
+            let text = SharedString::from(text.to_owned());
+            div()
+                .text_size(size)
+                .text_color(color)
+                .child(text.clone())
+                .debug_selector(move || format!("ring-slot-glyph-{text}"))
+                .into_any_element()
+        }
+        None => svg()
+            .path(icon)
+            .size(size)
+            .text_color(color)
+            .into_any_element(),
+    }
+}
+
 /// Vendored [lucide](https://lucide.dev) icons (ISC license), embedded so they
 /// resolve identically in a packaged `.app` and a dev build. Served under the
 /// `action-icons/` path prefix and rendered via `svg().path(..)` or

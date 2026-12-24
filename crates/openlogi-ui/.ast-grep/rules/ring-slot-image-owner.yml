@@ -1,0 +1,18 @@
+id: ring-slot-image-owner
+language: rust
+severity: error
+message: Pass the slot glyph to openlogi_ui::action_icons::ring_slot_image so both frontends use the same image priority.
+files:
+  - crates/openlogi-overlay/src/ring.rs
+  - crates/openlogi-desktop/src/features/action_ring.rs
+rule:
+  any:
+    - pattern: $ENTRY.custom_glyph()
+    - pattern: $PRESENTATION.glyph
+  not:
+    inside:
+      pattern: ring_slot_image($$$ARGS)
+      stopBy: end
+constraints:
+  PRESENTATION:
+    regex: ^presentation$
