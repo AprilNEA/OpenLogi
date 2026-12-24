@@ -748,8 +748,8 @@ impl Config {
         self.devices.get(device_key).is_some_and(|d| d.smooth_wheel)
     }
 
-    /// The hold gate for `device_key`'s gesture swipes: the device's
-    /// `gesture_hold`, or [`GestureHold::DEFAULT`] (160 ms) when unset.
+    /// The hold gate for `device_key`'s gesture swipes: the device's override
+    /// when set, else the app-wide default.
     ///
     /// Both capture paths resolve the gate through this one accessor, so the
     /// HID++ and OS-hook paths can never disagree about it.
@@ -758,7 +758,7 @@ impl Config {
         self.devices
             .get(device_key)
             .and_then(|device| device.gesture_hold)
-            .unwrap_or_default()
+            .unwrap_or(self.app_settings.gesture_hold)
     }
 
     /// Turn `device_key`'s diverted smooth wheel on or off.

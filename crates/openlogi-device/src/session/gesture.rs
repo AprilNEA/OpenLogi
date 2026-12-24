@@ -207,8 +207,7 @@ pub struct CaptureSpec {
     /// G-series host mode or onboard profile.
     pub onboard: Option<OnboardTarget>,
     /// Hold gate for gesture swipes captured in this session: the device's
-    /// `gesture_hold`, or [`GestureHold::DEFAULT`] (160 ms) when the config
-    /// leaves it unset.
+    /// `gesture_hold` override, or the app-wide value when it has none.
     ///
     /// This is a software value, but it sits in the target rather than the
     /// dispatch plan because the accumulator that reads it lives inside the

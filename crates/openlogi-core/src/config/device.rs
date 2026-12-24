@@ -341,11 +341,10 @@ pub struct DeviceConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub momentum_scrolling: Option<MomentumScrolling>,
     /// How long this device's gesture button must be held before its travel may
-    /// commit to a swipe direction. `None` uses the runtime default
-    /// ([`GESTURE_HOLD_FOR_SWIPE`](crate::binding::GESTURE_HOLD_FOR_SWIPE), the
-    /// validated [`GestureHold::DEFAULT`], 160 ms) and is omitted from
-    /// `config.toml`. Lowering it lets a quick hold-and-flick register as a
-    /// swipe instead of a plain click on release.
+    /// commit to a swipe direction. `None` falls back to the app-wide
+    /// [`AppSettings::gesture_hold`](crate::config::AppSettings::gesture_hold)
+    /// and is omitted from `config.toml`. Lowering it lets a quick
+    /// hold-and-flick register as a swipe instead of a plain click on release.
     ///
     /// Unlike `thumbwheel_sensitivity`, this value is read when a capture
     /// session arms, so editing it restores and re-diverts the device's

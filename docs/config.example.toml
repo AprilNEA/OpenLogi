@@ -16,6 +16,7 @@ auto_download_assets = true
 asset_source = "automatic"
 language = "en"
 thumbwheel_sensitivity = 14
+gesture_hold = 160
 appearance = "system"
 ui_scale = "normal"
 device_view_mode = "grid"
@@ -60,7 +61,7 @@ scroll_resolution = "high"
 # Ease this mouse's main wheel in software (needs Accessibility on macOS).
 smooth_wheel = true
 # Milliseconds the gesture button must be held before a swipe may commit
-# (40-1000, default 160). Lower it for a quick hold-and-flick.
+# (40-1000), overriding the app-wide value. Lower it for a quick hold-and-flick.
 # gesture_hold = 120
 
 [devices."receiver:aabbccdd:slot:1".bindings]

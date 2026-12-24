@@ -62,7 +62,7 @@ pub struct HookMaps {
     /// rebuilds like `diverted_buttons`.
     pub(crate) shift_held: BTreeSet<String>,
     /// How long a gesture button must be held before its travel commits, from
-    /// the selected device's `gesture_hold` (default 160 ms).
+    /// the selected device's resolved `gesture_hold`.
     pub(crate) gesture_hold: HoldGate,
 }
 

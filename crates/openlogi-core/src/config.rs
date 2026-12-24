@@ -70,8 +70,9 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// persisted shape or enum vocabulary changes; readers inspect this value
 /// before consuming the rest of the file.
 ///
-/// v12 adds per-device [`DeviceConfig::gesture_hold`], the gate a gesture
-/// button's hold must clear before its travel may commit to a swipe. Older
+/// v12 adds [`AppSettings::gesture_hold`] and its per-device override
+/// [`DeviceConfig::gesture_hold`], the gate a gesture button's hold must clear
+/// before its travel may commit to a swipe. Older
 /// files omit it and keep the 160 ms default; the bump makes an 11 build
 /// refuse a file that stores the field at the version check instead of
 /// failing on the unknown field.

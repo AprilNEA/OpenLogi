@@ -1082,9 +1082,9 @@ impl Orchestrator {
             // names a link its capture session is not on.
             selected_route: selected.and_then(|device| device.route.clone()),
             shift_bindings,
-            gesture_hold: key
-                .map(|key| self.config.gesture_hold(key))
-                .unwrap_or_default(),
+            gesture_hold: key.map_or(self.config.app_settings.gesture_hold, |key| {
+                self.config.gesture_hold(key)
+            }),
             ..HookMaps::default()
         }
     }

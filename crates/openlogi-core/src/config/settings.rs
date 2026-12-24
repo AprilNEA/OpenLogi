@@ -271,6 +271,11 @@ pub struct AppSettings {
     /// only diverted from native scrolling once this leaves the default.
     #[serde(default)]
     pub thumbwheel_sensitivity: ThumbwheelSensitivity,
+    /// How long a gesture button must be held before its travel can commit a
+    /// swipe: the default for every device without its own
+    /// [`DeviceConfig::gesture_hold`](crate::config::DeviceConfig::gesture_hold).
+    #[serde(default)]
+    pub gesture_hold: GestureHold,
     /// Light/dark appearance preference. Defaults to following the OS.
     #[serde(default)]
     pub appearance: Appearance,
@@ -448,10 +453,31 @@ impl GestureHold {
         Err(_) => panic!("valid default gesture hold"),
     };
 
+    /// Round and clamp a floating-point slider value into the valid range.
+    #[must_use]
+    pub fn from_rounded(value: f32) -> Self {
+        // `saturating_as` has no integer to map NaN to.
+        let value = if value.is_nan() { 0. } else { value };
+        let raw = value
+            .round()
+            .saturating_as::<u16>()
+            .clamp(GESTURE_HOLD_MIN_MS, GESTURE_HOLD_MAX_MS);
+        let Ok(value) = Self::try_new(raw) else {
+            unreachable!("clamped gesture hold is always valid");
+        };
+        value
+    }
+
     /// This hold as a [`Duration`](std::time::Duration).
     #[must_use]
     pub fn duration(self) -> std::time::Duration {
         std::time::Duration::from_millis(u64::from(self.into_inner()))
+    }
+}
+
+impl From<GestureHold> for f32 {
+    fn from(value: GestureHold) -> Self {
+        f32::from(value.into_inner())
     }
 }
 
@@ -579,6 +605,7 @@ impl Default for AppSettings {
             asset_source: AssetSourcePreference::Automatic,
             language: None,
             thumbwheel_sensitivity: ThumbwheelSensitivity::DEFAULT,
+            gesture_hold: GestureHold::DEFAULT,
             appearance: Appearance::System,
             ui_scale: UiScale::Normal,
             device_view_mode: DeviceViewMode::Grid,
