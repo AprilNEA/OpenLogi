@@ -117,6 +117,47 @@ fn the_ring_size_segment_sits_under_its_caption(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui::test]
+fn clicking_a_ring_size_segment_commits_that_size(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        let (commands, _) = tokio::sync::mpsc::unbounded_channel();
+        let resolver = AssetResolver::new();
+        let mice = [crate::state::tests::direct_inventory([
+            0xa3, 0x93, 0xca, 0xe0,
+        ])];
+        let state = cx.new(|_| {
+            AppState::new(Sources {
+                inventories: &mice,
+                ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+            })
+        });
+        AppState::set_global(state, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, cx| NarrowHost {
+        panel: cx.new(ActionRingPanel::new),
+    });
+    cx.simulate_resize(size(px(800.), px(1200.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    for (selector, expected) in [
+        ("ring-size-small", ActionRingSize::Small),
+        ("ring-size-large", ActionRingSize::Large),
+    ] {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let size = cx.read(|cx| {
+            AppState::try_read(cx)
+                .expect("AppState is installed")
+                .current_action_ring()
+                .size
+        });
+        assert_eq!(size, expected, "{selector} commits {expected:?}");
+    }
+}
+
 /// Clicking the capture box records the ring's custom shortcut from the next
 /// key press, through the same field the mouse picker uses, instead of making
 /// the user type the chord.
