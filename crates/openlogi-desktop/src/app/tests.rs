@@ -333,6 +333,41 @@ fn a_tab_opens_at_its_top_after_another_tab_scrolled(cx: &mut gpui::TestAppConte
     );
 }
 
+/// A section name too long for the fixed-width rail takes a second line inside
+/// its row. The Spanish Actions Ring is one: cut to a single line, it reads
+/// "Anillo de acc…".
+#[gpui::test]
+fn a_long_section_name_wraps_inside_the_rail(cx: &mut gpui::TestAppContext) {
+    use crate::services::i18n::LOCALE_LOCK;
+    use crate::state::tests::direct_inventory;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let (_view, cx) = open_device_detail(
+        cx,
+        direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
+        openlogi_core::config::Config::ephemeral(),
+    );
+    rust_i18n::set_locale("es");
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let short = cx.debug_bounds("detail-navigation-Buttons");
+    let long = cx.debug_bounds("detail-navigation-ActionsRing");
+    rust_i18n::set_locale("en");
+
+    let short = short.expect("the rail lists the Buttons tab");
+    let long = long.expect("the rail lists the Actions Ring tab");
+    assert!(
+        long.size.height > short.size.height,
+        "the long name takes a second line: {long:?} against {short:?}"
+    );
+    assert_eq!(
+        long.size.width, short.size.width,
+        "the row keeps the rail's width"
+    );
+}
+
 /// #2506: a profile strip wider than the window scrolls inside its bar. With
 /// the Buttons tab at its automatic minimum width, the strip's full width
 /// became the tab's, which ran past the window's right edge and cut off the
