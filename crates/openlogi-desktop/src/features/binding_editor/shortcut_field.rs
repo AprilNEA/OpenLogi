@@ -150,6 +150,13 @@ impl ShortcutFieldState {
     }
 }
 
+#[cfg(test)]
+impl ShortcutFieldState {
+    pub(crate) fn draft_text(&self, cx: &App) -> String {
+        self.draft(cx).to_string()
+    }
+}
+
 impl RecordsShortcut for ShortcutFieldState {
     /// A recorded chord becomes the draft, which Use commits. A key the
     /// recorder cannot turn into a chord shows the field's error and leaves
