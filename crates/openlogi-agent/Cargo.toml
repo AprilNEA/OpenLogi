@@ -84,3 +84,7 @@ openlogi-fixture = { workspace = true, features = ["fs"] }
 openlogi-device = { path = "../openlogi-device", features = ["test-support"] }
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+# `GetGuiResources`, for the tray's GDI/USER leak soak test.
+windows-sys = { workspace = true, features = ["Win32_System_Threading"] }
