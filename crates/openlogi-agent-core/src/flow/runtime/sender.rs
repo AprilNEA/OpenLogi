@@ -18,7 +18,8 @@ use openlogi_flow::frame::{FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
 use openlogi_flow::transport::{FlowConnection, TransportError, message_envelope};
 use openlogi_hid::{
-    ChannelPool, DeviceIoGate, HostSwitchError, PreparedHostSwitch, prepare_host_switch,
+    ChannelPool, DeviceIoGate, HostSwitchError, PrepareHostSwitchError, PreparedHostSwitch,
+    prepare_host_switch,
 };
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
@@ -130,30 +131,22 @@ pub(super) async fn acquire_and_prepare(
 /// A device that cannot switch keeps the whole transfer here: the request
 /// would list only the others, so the peer would report a complete transfer
 /// while a keyboard stayed behind its mouse. A claimed device that does not
-/// answer is left out instead: that is what tells that it is away.
+/// answer in time is left out instead: that is what tells that it is away.
 async fn prepare_all<'a, S, Prepare, Prepared>(
     devices: &'a [OutgoingDevice],
     prepare: Prepare,
 ) -> Result<Vec<(proto::DeviceIdentity, S)>, SendReport>
 where
     Prepare: Fn(&'a OutgoingDevice) -> Prepared,
-    Prepared: Future<Output = Result<Option<S>, HostSwitchError>>,
+    Prepared: Future<Output = Result<Option<S>, PrepareHostSwitchError>>,
 {
     let mut switches = Vec::with_capacity(devices.len());
     for device in devices {
         let prepared = tokio::time::timeout(PREPARE_TIMEOUT, prepare(device)).await;
-        let answered = matches!(
-            prepared,
-            Ok(Ok(_)
-                | Err(HostSwitchError::FeatureUnsupported
-                    | HostSwitchError::HostSlotEmpty { .. }
-                    | HostSwitchError::HostOutOfRange { .. }))
-        );
-        if device.claimed && !answered {
-            debug!(route = %device.route, "a device a Flow peer holds does not answer here");
-            continue;
-        }
         match prepared {
+            Ok(Err(PrepareHostSwitchError::NoAnswer(_))) | Err(_) if device.claimed => {
+                debug!(route = %device.route, "a device a Flow peer holds does not answer here");
+            }
             Ok(Ok(Some(switch))) => switches.push((device.identity.clone(), switch)),
             Ok(Ok(None)) => debug!(route = %device.route, "device already on the peer's slot"),
             Ok(Err(error)) => {

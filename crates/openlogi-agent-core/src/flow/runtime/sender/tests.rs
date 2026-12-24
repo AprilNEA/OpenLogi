@@ -10,7 +10,7 @@ use openlogi_flow::transport::{
     FlowConnection, FlowEndpoint, MachineIdentity, NotificationEvent, PeerTrust, RpcEvent,
     message_envelope,
 };
-use openlogi_hid::{DeviceIoSignal, HostSwitchError, device_io_channel};
+use openlogi_hid::{DeviceIoSignal, HostSwitchError, PrepareHostSwitchError, device_io_channel};
 use tokio::sync::{oneshot, watch};
 
 use super::{
@@ -384,7 +384,9 @@ async fn one_device_that_cannot_switch_keeps_every_device_here() {
         let prepared = if device.identity == devices[0].identity {
             Ok(Some(switch()))
         } else {
-            Err(HostSwitchError::HostSlotEmpty { host: 1 })
+            Err(PrepareHostSwitchError::CannotSwitch(
+                HostSwitchError::HostSlotEmpty { host: 1 },
+            ))
         };
         std::future::ready(prepared)
     })
@@ -436,7 +438,9 @@ async fn a_claimed_device_goes_along_only_when_it_answers() {
 
     let away = prepare_all(&devices, |device| {
         std::future::ready(if device.claimed {
-            Err(HostSwitchError::TargetNotFound)
+            Err(PrepareHostSwitchError::NoAnswer(
+                HostSwitchError::TargetNotFound,
+            ))
         } else {
             Ok(Some(()))
         })
@@ -447,7 +451,9 @@ async fn a_claimed_device_goes_along_only_when_it_answers() {
 
     let refused = prepare_all(&devices, |device| {
         std::future::ready(if device.claimed {
-            Err(HostSwitchError::HostSlotEmpty { host: 1 })
+            Err(PrepareHostSwitchError::CannotSwitch(
+                HostSwitchError::Hidpp("busy".to_owned()),
+            ))
         } else {
             Ok(Some(()))
         })
