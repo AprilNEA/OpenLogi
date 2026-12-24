@@ -54,9 +54,10 @@ thread_local! {
     static HELD_SOURCES: RefCell<Vec<(ButtonId, Option<crate::EventDevice>)>> =
         const { RefCell::new(Vec::new()) };
 
-    /// The Logitech wheel the last attributed wheel scroll came from, and
-    /// when: what a wheel scroll from a sender still being looked up is taken
-    /// to be when nothing else names it.
+    /// The Logitech wheel the last wheel scroll with a resolved sender came
+    /// from, and when: what a wheel scroll from a sender still being looked up
+    /// is taken to be when that model connected again since, and never
+    /// otherwise.
     static LAST_WHEEL: RefCell<Option<(Instant, crate::EventDevice)>> =
         const { RefCell::new(None) };
 }
@@ -87,7 +88,10 @@ fn note_wheel(device: &crate::EventDevice, trackpad: bool) {
 /// one is a wheel's (trackpads and Magic Mouse phase theirs), and is
 /// attributed in order of evidence:
 ///
-/// 1. the one mouse the HID watcher just saw turn its wheel;
+/// 1. the one mouse the HID watcher just saw turn its wheel — unless the sender
+///    is still being looked up and that mouse is the last Logitech wheel, not
+///    seen connecting again since: its own sender is resolved, so the movement
+///    belongs to an earlier scroll of its own;
 /// 2. for a sender still being looked up — never sender zero, which has no
 ///    lookup to finish — the last Logitech wheel, but only when the watcher
 ///    saw that model connect again since and no other model did: a mouse back
@@ -115,9 +119,18 @@ fn wheel_source(
     }
     let last = LAST_WHEEL.with_borrow(Clone::clone);
     let evidence = evidence(last.as_ref().map(|(at, _)| *at));
-    if let Some(moved) = evidence.moved {
+    let already_resolved = |moved: &crate::EventDevice| {
+        sender != 0
+            && last
+                .as_ref()
+                .is_some_and(|(_, wheel)| same_model(wheel, moved))
+            && !evidence
+                .arrived
+                .iter()
+                .any(|arrived| same_model(arrived, moved))
+    };
+    if let Some(moved) = evidence.moved.filter(|moved| !already_resolved(moved)) {
         let trackpad = moved.is_trackpad_like();
-        note_wheel(&moved, trackpad);
         return (Some(moved), trackpad);
     }
     match last {
@@ -704,5 +717,52 @@ mod tests {
                 (None, false)
             );
         }
+    }
+
+    /// A pending second mouse scrolled right after the inverted Logitech one,
+    /// before the watcher hears its report, is not taken for the first by the
+    /// first's own report. Once the first reconnects it is the new sender, and
+    /// stays it for every scroll until its lookup answers.
+    #[test]
+    fn pending_mouse_does_not_reuse_previous_wheel_report() {
+        LAST_WHEEL.with_borrow_mut(|wheel| *wheel = None);
+        let mouse = info(0x046d, "MX Master 3", false);
+        let mx = mouse.event_device.clone();
+        let _ = wheel_source(Some(30), false, |_| Some(mouse), nothing_seen);
+
+        let first_mouse_report = |_| WheelEvidence {
+            moved: Some(mx.clone()),
+            arrived: Vec::new(),
+        };
+        assert_eq!(
+            wheel_source(Some(31), false, |_| None, first_mouse_report),
+            (None, false)
+        );
+        let another_connected = |_| WheelEvidence {
+            moved: Some(mx.clone()),
+            arrived: vec![model(0x046d, 0xb034)],
+        };
+        assert_eq!(
+            wheel_source(Some(31), false, |_| None, another_connected),
+            (None, false),
+            "a new model connecting does not make the first mouse new"
+        );
+
+        let first_mouse_back = |since: Option<std::time::Instant>| WheelEvidence {
+            moved: Some(mx.clone()),
+            arrived: since.map(|_| model(0x046d, 0xb023)).into_iter().collect(),
+        };
+        let since = LAST_WHEEL.with_borrow(|wheel| wheel.as_ref().map(|(at, _)| *at));
+        for _ in 0..2 {
+            assert_eq!(
+                wheel_source(Some(32), false, |_| None, first_mouse_back),
+                (Some(mx.clone()), false)
+            );
+        }
+        assert_eq!(
+            LAST_WHEEL.with_borrow(|wheel| wheel.as_ref().map(|(at, _)| *at)),
+            since,
+            "attributing by evidence keeps the arrival in view for the next scroll"
+        );
     }
 }
