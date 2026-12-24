@@ -307,12 +307,16 @@ async fn inputs_read_late_keep_the_pauses_between_their_arrivals() {
     }
 
     let mut arrivals = Vec::new();
-    for _ in 0..3 {
-        match event_rx.recv().await {
-            Some(SessionEvent::Input(event)) => arrivals.push(event.arrived - start),
-            _ => panic!("each notch must be forwarded"),
+    tokio::time::timeout(Duration::from_secs(1), async {
+        for _ in 0..3 {
+            match event_rx.recv().await {
+                Some(SessionEvent::Input(event)) => arrivals.push(event.arrived - start),
+                _ => panic!("each notch must be forwarded"),
+            }
         }
-    }
+    })
+    .await
+    .expect("every notch should be forwarded");
     assert_eq!(
         arrivals,
         [0, 40, 80].map(Duration::from_millis),
