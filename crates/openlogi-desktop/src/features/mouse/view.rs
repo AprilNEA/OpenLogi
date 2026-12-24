@@ -31,7 +31,6 @@ use super::leader_lines::{Geometry as LeaderGeometry, Label, paint as paint_lead
 use super::thumbwheel::ThumbwheelDirection;
 use crate::app::{glow_canvas, keyboard_glow};
 use crate::features::binding_editor::ShortcutFieldState;
-use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
 use crate::features::profiles::{profile_canvas_status, profile_name};
 use crate::services::assets::{GlowGeometry, ResolvedAsset};
 use crate::state::{AppState, BindingLayer, DeviceKey, DeviceRecord, StateEvent};
@@ -218,10 +217,7 @@ impl RotationPicker {
         let search = cx.new(|cx| InputState::new(window, cx));
         let shortcut = cx.new(|cx| ShortcutFieldState::new(window, cx));
         let application = cx.new(|cx| InputState::new(window, cx));
-        let command = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(text_editor_placeholder(PowerUserKind::RunShellCommand))
-        });
+        let command = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -275,10 +271,7 @@ impl MouseModelView {
         })
         .detach();
         let shortcut = cx.new(|cx| ShortcutFieldState::new(window, cx));
-        let custom_application_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(tr!("action_ring.application_folder_path_or_url"))
-        });
+        let custom_application_input = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe(
             &custom_application_input,
             |view, _, event: &InputEvent, cx| {
@@ -291,10 +284,7 @@ impl MouseModelView {
             },
         )
         .detach();
-        let custom_command_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(text_editor_placeholder(PowerUserKind::RunShellCommand))
-        });
+        let custom_command_input = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe(&custom_command_input, |view, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 view.edit_picker_drafts(PickerKind::Action, |drafts| {
@@ -569,20 +559,8 @@ impl MouseModelView {
             cx,
         );
         crate::ui::components::localize_placeholder(
-            &self.custom_application_input,
-            tr!("action_ring.application_folder_path_or_url"),
-            window,
-            cx,
-        );
-        crate::ui::components::localize_placeholder(
             &self.rotation.search,
             tr!("actions.search_actions"),
-            window,
-            cx,
-        );
-        crate::ui::components::localize_placeholder(
-            &self.rotation.application,
-            tr!("action_ring.application_folder_path_or_url"),
             window,
             cx,
         );

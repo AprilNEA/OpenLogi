@@ -21,7 +21,8 @@ use super::function_row::{
     commit_key_action,
 };
 use crate::features::binding_editor::{
-    PickFn, ShortcutField, add_field, application_field, compact_panel, editor_scroll_list,
+    FieldSpec, PickFn, ShortcutField, add_field, application_field, compact_panel,
+    editor_scroll_list,
 };
 use crate::state::AppState;
 use crate::ui::components::MenuRow;
@@ -203,9 +204,12 @@ fn text_editor_card(
 ) -> gpui::Div {
     let view = view.clone();
     add_field(
-        "key-editor",
-        "text",
-        tr!(kind.heading_key()),
+        FieldSpec {
+            id_prefix: "key-editor",
+            field: "text",
+            label: tr!(kind.heading_key()),
+            placeholder: text_editor_placeholder(kind),
+        },
         &text_state,
         false,
         move |text, _, cx| {

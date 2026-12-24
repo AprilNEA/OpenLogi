@@ -39,7 +39,7 @@ use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     Selectable as _, h_flex,
-    input::InputState,
+    input::{InputEvent, InputState},
     scroll::{ScrollableElement as _, ScrollableMask},
     v_flex,
 };
@@ -48,9 +48,7 @@ use openlogi_core::binding::{
 };
 use openlogi_core::config::GamingKeyMode;
 
-use super::editors::{
-    PowerUserKind, text_editor_placeholder, text_editor_seed, workflow_editor_seed,
-};
+use super::editors::{PowerUserKind, text_editor_seed, workflow_editor_seed};
 use crate::app::{glow_canvas, keyboard_glow};
 use crate::features::binding_editor::{
     ActionOffer, PickFn, ShortcutFieldState, action_icon_path, action_rows_with, compact_panel,
@@ -812,17 +810,25 @@ impl FunctionRowView {
     pub(crate) fn new_text_state(
         &mut self,
         seed: String,
-        placeholder: SharedString,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
         let state = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder(placeholder);
+            let mut s = InputState::new(window, cx);
             if !seed.is_empty() {
                 s.set_value(seed, window, cx);
             }
             s
         });
+        cx.subscribe(&state, |view, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                if let EditorState::Application { invalid, .. } = &mut view.editor {
+                    *invalid = false;
+                }
+                cx.notify();
+            }
+        })
+        .detach();
         let _ = self.transition_editor(EditorTransition::AttachInput(state.clone()));
         state
     }
@@ -929,17 +935,9 @@ impl Render for FunctionRowView {
                         let field = cx.new(|cx| ShortcutFieldState::new(window, cx));
                         let _ = self.transition_editor(EditorTransition::AttachShortcut(field));
                     }
-                } else if let Some(input_state) = self.text_state() {
-                    crate::ui::components::localize_placeholder(
-                        &input_state,
-                        text_editor_placeholder(kind),
-                        window,
-                        cx,
-                    );
-                } else {
+                } else if self.text_state().is_none() {
                     self.new_text_state(
                         text_editor_seed(current_action.as_ref(), kind),
-                        text_editor_placeholder(kind),
                         window,
                         cx,
                     );

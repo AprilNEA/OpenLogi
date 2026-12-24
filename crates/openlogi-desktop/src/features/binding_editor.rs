@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Entity, InteractiveElement, IntoElement, ParentElement, Role,
+    App, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, SharedString,
     StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, rems,
     rgb, svg,
 };
@@ -20,6 +20,7 @@ use openlogi_core::binding::{Action, ApplicationTarget, Category, GestureDirecti
 #[cfg(test)]
 pub(crate) use self::shortcut_field::ShortcutError;
 pub(crate) use self::shortcut_field::{ShortcutField, ShortcutFieldState};
+use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
 use crate::ui::action::localized_action_label;
 use crate::ui::components::MenuRow;
 use crate::ui::section::section_label;
@@ -315,9 +316,12 @@ pub(crate) fn application_field(
 ) -> gpui::Div {
     let on_pick = on_pick.clone();
     add_field(
-        id_prefix,
-        "application",
-        tr!("action_ring.open_application_or_folder"),
+        FieldSpec {
+            id_prefix,
+            field: "application",
+            label: tr!("action_ring.open_application_or_folder"),
+            placeholder: tr!("action_ring.application_folder_path_or_url"),
+        },
         input,
         invalid,
         move |path, window, cx| match ApplicationTarget::new(path, "") {
@@ -342,9 +346,12 @@ pub(crate) fn command_editor(
 ) -> impl IntoElement {
     let on_pick = on_pick.clone();
     add_field_editor(
-        id_prefix,
-        "command",
-        tr!("actions.run_shell_command_heading"),
+        FieldSpec {
+            id_prefix,
+            field: "command",
+            label: tr!("actions.run_shell_command_heading"),
+            placeholder: text_editor_placeholder(PowerUserKind::RunShellCommand),
+        },
         input,
         invalid,
         move |command, window, cx| match run_command_action(command) {
@@ -383,39 +390,127 @@ pub(crate) fn field_well<E: Styled>(element: E, pal: Palette) -> E {
         .text_body()
 }
 
+/// Identity and copy for a single-field custom-action editor.
+pub(crate) struct FieldSpec {
+    pub id_prefix: &'static str,
+    pub field: &'static str,
+    pub label: SharedString,
+    pub placeholder: SharedString,
+}
+
+/// A borderless [`Input`] inside a [`field_well`], painting its placeholder
+/// with [`Styled::truncate`] so long hints end in an ellipsis instead of
+/// clipping mid-character. Callers leave [`InputState`]'s own placeholder empty
+/// so the two never paint over each other.
+#[derive(IntoElement)]
+pub(crate) struct WellInput {
+    input: Entity<InputState>,
+    placeholder: SharedString,
+    label: SharedString,
+    cleanable: bool,
+    pal: Palette,
+}
+
+impl WellInput {
+    pub(crate) fn new(
+        input: &Entity<InputState>,
+        placeholder: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        pal: Palette,
+    ) -> Self {
+        Self {
+            input: input.clone(),
+            placeholder: placeholder.into(),
+            label: label.into(),
+            cleanable: false,
+            pal,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn cleanable(mut self, cleanable: bool) -> Self {
+        self.cleanable = cleanable;
+        self
+    }
+}
+
+impl RenderOnce for WellInput {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = self.input.read(cx);
+        debug_assert!(
+            state.presentation().placeholder().is_empty(),
+            "WellInput paints the placeholder itself so it can ellipsize; leave InputState's placeholder empty"
+        );
+        let show_placeholder = !self.placeholder.is_empty() && state.value().is_empty();
+        div()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .when(show_placeholder, |slot| {
+                slot.child(
+                    div()
+                        .debug_selector(|| "well-input-placeholder".into())
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .w_full()
+                                .truncate()
+                                .text_body()
+                                .text_color(self.pal.text_muted)
+                                .child(self.placeholder),
+                        ),
+                )
+            })
+            .child(
+                Input::new(&self.input)
+                    .small()
+                    .appearance(false)
+                    .px_0()
+                    .cleanable(self.cleanable)
+                    .aria_label(self.label),
+            )
+    }
+}
+
 /// [`add_field`] under its own heading.
 pub(crate) fn add_field_editor(
-    id_prefix: &'static str,
-    field: &'static str,
-    heading: gpui::SharedString,
+    spec: FieldSpec,
     input: &Entity<InputState>,
     invalid: bool,
     on_add: impl Fn(String, &mut Window, &mut App) + 'static,
     pal: Palette,
 ) -> impl IntoElement {
+    let heading = spec.label.clone();
     v_flex()
         .w_full()
         .gap_1p5()
-        .child(section_label(heading.clone(), pal))
-        .child(add_field(
-            id_prefix, field, heading, input, invalid, on_add, pal,
-        ))
+        .child(section_label(heading, pal))
+        .child(add_field(spec, input, invalid, on_add, pal))
 }
 
 /// The text field, Add button and inline error every single-field
-/// custom-action editor shares. `label` names it to accessibility clients, and
-/// `on_add` receives the field's text when Add
-/// or Return is pressed. `field` names the debug selectors
-/// `{id_prefix}-custom-{field}-input`, `-add` and `-error`.
+/// custom-action editor shares. `spec.label` names it to accessibility clients,
+/// and `on_add` receives the field's text when Add or Return is pressed.
+/// `spec.field` names the debug selectors `{id_prefix}-custom-{field}-input`,
+/// `-add` and `-error`.
 pub(crate) fn add_field(
-    id_prefix: &'static str,
-    field: &'static str,
-    label: gpui::SharedString,
+    spec: FieldSpec,
     input: &Entity<InputState>,
     invalid: bool,
     on_add: impl Fn(String, &mut Window, &mut App) + 'static,
     pal: Palette,
 ) -> gpui::Div {
+    let FieldSpec {
+        id_prefix,
+        field,
+        label,
+        placeholder,
+    } = spec;
     let submit: SubmitFn = Rc::new({
         let input = input.clone();
         move |window, cx| on_add(input.read(cx).value().to_string(), window, cx)
@@ -436,14 +531,7 @@ pub(crate) fn add_field(
                         .flex_1()
                         .min_w_0()
                         .debug_selector(move || format!("{id_prefix}-custom-{field}-input"))
-                        .child(
-                            Input::new(input)
-                                .small()
-                                .appearance(false)
-                                .px_0()
-                                .cleanable(true)
-                                .aria_label(label),
-                        ),
+                        .child(WellInput::new(input, placeholder, label, pal).cleanable(true)),
                 )
                 .child(
                     Button::new(format!("{id_prefix}-custom-{field}-add"))
@@ -521,5 +609,103 @@ mod tests {
                 "{path}, bound to {action:?}, is not embedded"
             );
         }
+    }
+
+    struct WellInputHarness {
+        input: Entity<InputState>,
+    }
+
+    impl gpui::Render for WellInputHarness {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let pal = crate::ui::theme::palette(cx);
+            div().w(px(140.)).child(
+                field_well(div().id("well-input-test"), pal).child(
+                    WellInput::new(
+                        &self.input,
+                        "Application or folder path, or URL",
+                        "Open Application or Folder",
+                        pal,
+                    )
+                    .cleanable(true),
+                ),
+            )
+        }
+    }
+
+    /// `WellInput` renders its own truncating placeholder while the field is
+    /// empty (keeping it within the narrow well width), hides it during both
+    /// typed text and IME composition, and restores it once cleared.
+    #[gpui::test]
+    fn well_input_shows_truncating_placeholder_only_while_empty(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, EntityInputHandler as _};
+
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let input = cx.new(|cx| InputState::new(window, cx));
+            cx.subscribe(
+                &input,
+                |_, _, event: &gpui_kit::component::input::InputEvent, cx| {
+                    if matches!(event, gpui_kit::component::input::InputEvent::Change) {
+                        cx.notify();
+                    }
+                },
+            )
+            .detach();
+            WellInputHarness { input }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let placeholder = cx
+            .debug_bounds("well-input-placeholder")
+            .expect("empty well renders its truncating placeholder");
+        assert!(
+            placeholder.size.width <= px(140.),
+            "placeholder {placeholder:?} must stay within the 140px well"
+        );
+
+        // IME preedit (uncommitted marked text) must hide the placeholder too.
+        let input = view.read_with(cx, |view, _| view.input.clone());
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("well-input-placeholder").is_none(),
+            "IME marked text must hide the placeholder"
+        );
+
+        // Ordinary typed/set value hides the placeholder, clearing restores it.
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("/Applications/Safari.app", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("well-input-placeholder").is_none(),
+            "non-empty input must hide the placeholder"
+        );
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| state.set_value("", window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("well-input-placeholder").is_some(),
+            "clearing the input restores the placeholder"
+        );
+
+        drop(view);
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
     }
 }
