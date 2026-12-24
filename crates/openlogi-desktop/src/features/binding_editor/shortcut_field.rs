@@ -59,36 +59,71 @@ impl ShortcutError {
     }
 }
 
+/// The mutually exclusive entry modes of a [`ShortcutField`].
+///
+/// Typing while recording and showing an error while recording are
+/// unrepresentable by construction.
+enum EntryMode {
+    /// Showing the capture box (empty, current chord, or previewed draft),
+    /// optionally accompanied by the last error.
+    Capture { error: Option<ShortcutError> },
+    /// Holding a live [`ShortcutRecorder`] waiting for the next key press;
+    /// dropping it ends the recording.
+    Recording { _recorder: ShortcutRecorder },
+    /// Showing the inline text input fallback, optionally accompanied by a
+    /// validation error.
+    Typing { error: Option<ShortcutError> },
+}
+
+/// Every event that can change [`ShortcutFieldState::mode`].
+enum ModeEvent {
+    Reset,
+    DraftEdited,
+    ToggleRecording,
+    Recorded(Recording),
+    ToggleTyping { seed: Option<KeyCombo> },
+    Submit,
+}
+
+/// Result of attempting one [`ModeEvent`] transition.
+#[derive(Debug, PartialEq, Eq)]
+enum Transition {
+    /// The transition applied without committing a chord.
+    Applied,
+    /// `ModeEvent::Submit` parsed and cleared a valid chord for the caller to
+    /// commit.
+    Committed(KeyCombo),
+    /// The event is invalid in the current [`EntryMode`] and left state
+    /// unchanged.
+    Refused,
+}
+
 /// What a [`ShortcutField`] keeps between frames: the draft chord, as text
 /// whether it was recorded or typed, and how the user is entering it.
 pub(crate) struct ShortcutFieldState {
     input: Entity<InputState>,
     /// The capture box; a recording lasts while focus stays in it.
     record_focus: FocusHandle,
-    /// Held while the capture box waits for a key press; dropping it stops
-    /// the recording.
-    recorder: Option<ShortcutRecorder>,
-    /// Whether the field shows its text input instead of the capture box.
-    typing: bool,
-    error: Option<ShortcutError>,
+    mode: EntryMode,
     _input_changes: Subscription,
 }
 
 impl ShortcutFieldState {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx));
-        let input_changes = cx.subscribe(&input, |state, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                state.error = None;
-                cx.notify();
-            }
-        });
+        let input_changes = cx.subscribe_in(
+            &input,
+            window,
+            |state, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let _ = state.transition(ModeEvent::DraftEdited, window, cx);
+                }
+            },
+        );
         Self {
             input,
             record_focus: cx.focus_handle(),
-            recorder: None,
-            typing: false,
-            error: None,
+            mode: EntryMode::Capture { error: None },
             _input_changes: input_changes,
         }
     }
@@ -96,67 +131,130 @@ impl ShortcutFieldState {
     /// Drop the draft, its error and any recording, so what was entered for
     /// one control does not reappear for another.
     pub(crate) fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.recorder = None;
-        self.typing = false;
-        self.error = None;
-        self.input
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        cx.notify();
+        let _ = self.transition(ModeEvent::Reset, window, cx);
     }
 
     fn draft(&self, cx: &App) -> SharedString {
         self.input.read(cx).value()
     }
 
-    fn set_draft(&mut self, combo: &KeyCombo, window: &mut Window, cx: &mut Context<Self>) {
-        self.error = None;
-        self.input.update(cx, |input, cx| {
-            input.set_value(combo.rendered_label(), window, cx);
-        });
-        cx.notify();
-    }
-
-    fn toggle_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.recorder.take().is_none() {
-            let focus = self.record_focus.clone();
-            self.recorder = Some(ShortcutRecorder::start(&focus, window, cx));
-            self.error = None;
+    pub(crate) fn error(&self) -> Option<ShortcutError> {
+        match self.mode {
+            EntryMode::Capture { error } | EntryMode::Typing { error } => error,
+            EntryMode::Recording { .. } => None,
         }
-        cx.notify();
     }
 
-    /// Switch between the capture box and the text input. Typing starts from
-    /// the chord the box showed, selected so the first key replaces it.
-    fn toggle_typing(
+    /// The single writer for [`Self::mode`]. Invalid mode transitions return
+    /// [`Transition::Refused`] without modifying state.
+    fn transition(
         &mut self,
-        shown: Option<&KeyCombo>,
+        event: ModeEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        self.recorder = None;
-        self.error = None;
-        self.typing = !self.typing;
-        if self.typing {
-            if let Some(combo) = shown {
-                self.set_draft(combo, window, cx);
+    ) -> Transition {
+        match (&mut self.mode, event) {
+            (_, ModeEvent::Reset) => {
+                self.mode = EntryMode::Capture { error: None };
+                self.input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                cx.notify();
+                Transition::Applied
             }
-            self.input.update(cx, |input, cx| {
-                input.focus(window, cx);
-                input.select_all(window, cx);
-            });
+            (
+                EntryMode::Capture { error } | EntryMode::Typing { error },
+                ModeEvent::DraftEdited,
+            ) => {
+                *error = None;
+                cx.notify();
+                Transition::Applied
+            }
+            (EntryMode::Capture { .. }, ModeEvent::ToggleRecording) => {
+                let focus = self.record_focus.clone();
+                self.mode = EntryMode::Recording {
+                    _recorder: ShortcutRecorder::start(&focus, window, cx),
+                };
+                cx.notify();
+                Transition::Applied
+            }
+            (EntryMode::Recording { .. }, ModeEvent::ToggleRecording)
+            | (EntryMode::Typing { .. }, ModeEvent::ToggleTyping { .. }) => {
+                self.mode = EntryMode::Capture { error: None };
+                cx.notify();
+                Transition::Applied
+            }
+            (EntryMode::Recording { .. }, ModeEvent::Recorded(recording)) => {
+                match recording {
+                    Recording::Chord(combo) => {
+                        self.mode = EntryMode::Capture { error: None };
+                        self.input.update(cx, |input, cx| {
+                            input.set_value(combo.rendered_label(), window, cx);
+                        });
+                    }
+                    Recording::Cancelled => {
+                        self.mode = EntryMode::Capture { error: None };
+                    }
+                    Recording::Unsupported => {
+                        self.mode = EntryMode::Capture {
+                            error: Some(ShortcutError::Unrecognized),
+                        };
+                    }
+                    Recording::ShiftedSymbol => {
+                        self.mode = EntryMode::Capture {
+                            error: Some(ShortcutError::ShiftedSymbol),
+                        };
+                    }
+                }
+                cx.notify();
+                Transition::Applied
+            }
+            (
+                EntryMode::Capture { .. } | EntryMode::Recording { .. },
+                ModeEvent::ToggleTyping { seed },
+            ) => {
+                self.mode = EntryMode::Typing { error: None };
+                if let Some(combo) = seed {
+                    self.input.update(cx, |input, cx| {
+                        input.set_value(combo.rendered_label(), window, cx);
+                    });
+                }
+                self.input.update(cx, |input, cx| {
+                    input.focus(window, cx);
+                    input.select_all(window, cx);
+                });
+                cx.notify();
+                Transition::Applied
+            }
+            (EntryMode::Capture { error } | EntryMode::Typing { error }, ModeEvent::Submit) => {
+                if let Ok(combo) = self.input.read(cx).value().parse::<KeyCombo>() {
+                    self.mode = EntryMode::Capture { error: None };
+                    self.input
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    cx.notify();
+                    Transition::Committed(combo)
+                } else {
+                    *error = Some(ShortcutError::Unrecognized);
+                    cx.notify();
+                    Transition::Applied
+                }
+            }
+            (EntryMode::Recording { .. }, ModeEvent::DraftEdited | ModeEvent::Submit)
+            | (EntryMode::Typing { .. }, ModeEvent::ToggleRecording)
+            | (EntryMode::Capture { .. } | EntryMode::Typing { .. }, ModeEvent::Recorded(_)) => {
+                Transition::Refused
+            }
         }
-        cx.notify();
     }
 }
 
 #[cfg(test)]
 impl ShortcutFieldState {
     pub(crate) fn is_recording(&self) -> bool {
-        self.recorder.is_some()
+        matches!(self.mode, EntryMode::Recording { .. })
     }
 
-    pub(crate) fn error(&self) -> Option<ShortcutError> {
-        self.error
+    fn is_typing(&self) -> bool {
+        matches!(self.mode, EntryMode::Typing { .. })
     }
 
     pub(crate) fn draft_text(&self, cx: &App) -> String {
@@ -174,14 +272,7 @@ impl RecordsShortcut for ShortcutFieldState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.recorder = None;
-        match recording {
-            Recording::Chord(combo) => self.set_draft(&combo, window, cx),
-            Recording::Cancelled => {}
-            Recording::Unsupported => self.error = Some(ShortcutError::Unrecognized),
-            Recording::ShiftedSymbol => self.error = Some(ShortcutError::ShiftedSymbol),
-        }
-        cx.notify();
+        let _ = self.transition(ModeEvent::Recorded(recording), window, cx);
     }
 }
 
@@ -238,20 +329,20 @@ enum Shown {
 
 impl Shown {
     fn new(state: &ShortcutFieldState, current: Option<KeyCombo>, cx: &App) -> Self {
-        if state.recorder.is_some() {
-            return Self::Recording;
-        }
-        if state.typing {
-            return Self::Typing;
-        }
-        let draft = state.draft(cx);
-        if draft.trim().is_empty() {
-            return current.map_or(Self::Empty, Self::Current);
-        }
-        match draft.parse::<KeyCombo>() {
-            Ok(combo) if current.as_ref() == Some(&combo) => Self::Current(combo),
-            Ok(combo) => Self::Draft(combo),
-            Err(_) => Self::Text(draft),
+        match &state.mode {
+            EntryMode::Recording { .. } => Self::Recording,
+            EntryMode::Typing { .. } => Self::Typing,
+            EntryMode::Capture { .. } => {
+                let draft = state.draft(cx);
+                if draft.trim().is_empty() {
+                    return current.map_or(Self::Empty, Self::Current);
+                }
+                match draft.parse::<KeyCombo>() {
+                    Ok(combo) if current.as_ref() == Some(&combo) => Self::Current(combo),
+                    Ok(combo) => Self::Draft(combo),
+                    Err(_) => Self::Text(draft),
+                }
+            }
         }
     }
 
@@ -277,7 +368,7 @@ impl RenderOnce for ShortcutField {
             (
                 field.input.clone(),
                 field.record_focus.clone(),
-                field.error,
+                field.error(),
                 !field.draft(cx).trim().is_empty(),
             )
         };
@@ -332,15 +423,11 @@ impl RenderOnce for ShortcutField {
 /// Commit the draft, or show that it is not a chord.
 fn submit(state: Entity<ShortcutFieldState>, on_use: UseShortcutFn) -> SubmitFn {
     Rc::new(move |window, cx| {
-        let Ok(combo) = state.read(cx).draft(cx).parse::<KeyCombo>() else {
-            state.update(cx, |state, cx| {
-                state.error = Some(ShortcutError::Unrecognized);
-                cx.notify();
-            });
-            return;
-        };
-        state.update(cx, |state, cx| state.reset(window, cx));
-        on_use(combo, window, cx);
+        if let Transition::Committed(combo) = state.update(cx, |state, cx| {
+            state.transition(ModeEvent::Submit, window, cx)
+        }) {
+            on_use(combo, window, cx);
+        }
     })
 }
 
@@ -371,7 +458,13 @@ fn typing_toggle(
         })
         .on_click(move |_, window, cx| {
             state.update(cx, |state, cx| {
-                state.toggle_typing(chord.as_ref(), window, cx);
+                let _ = state.transition(
+                    ModeEvent::ToggleTyping {
+                        seed: chord.clone(),
+                    },
+                    window,
+                    cx,
+                );
             });
         })
 }
@@ -454,7 +547,9 @@ impl BoxParts {
             if draft && confirms {
                 submit(window, cx);
             } else {
-                record.update(cx, |state, cx| state.toggle_recording(window, cx));
+                record.update(cx, |state, cx| {
+                    let _ = state.transition(ModeEvent::ToggleRecording, window, cx);
+                });
             }
         })
         .child(div().flex_1().min_w_0().overflow_hidden().child(content))
@@ -581,4 +676,138 @@ fn recording_content(window: &Window, pal: Palette) -> Div {
                 )
             }
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Render, TestAppContext};
+
+    use super::*;
+
+    struct FieldStateHarness {
+        state: Entity<ShortcutFieldState>,
+    }
+
+    impl Render for FieldStateHarness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().track_focus(&self.state.read(cx).record_focus)
+        }
+    }
+
+    fn setup(
+        cx: &mut TestAppContext,
+    ) -> (Entity<ShortcutFieldState>, &mut gpui::VisualTestContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|window, cx| FieldStateHarness {
+            state: cx.new(|cx| ShortcutFieldState::new(window, cx)),
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        (state, cx)
+    }
+
+    /// Every event that is invalid for the active [`EntryMode`] returns
+    /// [`Transition::Refused`] without altering the mode, error, or draft.
+    #[gpui::test]
+    fn refused_transitions_leave_mode_error_and_draft_unchanged(cx: &mut TestAppContext) {
+        let (state, cx) = setup(cx);
+        let chord: KeyCombo = "Ctrl+Shift+K".parse().expect("valid chord");
+
+        // Recording callbacks outside `Recording` are refused in `Capture`.
+        let verdict = state.update_in(cx, |state, window, cx| {
+            state.transition(
+                ModeEvent::Recorded(Recording::Chord(chord.clone())),
+                window,
+                cx,
+            )
+        });
+        assert_eq!(verdict, Transition::Refused);
+        assert_eq!(state.read_with(cx, ShortcutFieldState::draft_text), "");
+        assert_eq!(state.read_with(cx, |s, _| s.error()), None);
+
+        // Enter `Typing`, produce a validation error, then refuse recording
+        // and stray recording callbacks without dropping the typing mode/error.
+        let verdict = state.update_in(cx, |state, window, cx| {
+            state.transition(ModeEvent::ToggleTyping { seed: None }, window, cx)
+        });
+        assert_eq!(verdict, Transition::Applied);
+        assert!(state.read_with(cx, |s, _| s.is_typing()));
+
+        state.update_in(cx, |state, window, cx| {
+            state
+                .input
+                .update(cx, |input, cx| input.set_value("not-a-chord", window, cx));
+        });
+        let verdict = state.update_in(cx, |state, window, cx| {
+            state.transition(ModeEvent::Submit, window, cx)
+        });
+        assert_eq!(verdict, Transition::Applied);
+        assert_eq!(
+            state.read_with(cx, |s, _| s.error()),
+            Some(ShortcutError::Unrecognized)
+        );
+
+        let verdict = state.update_in(cx, |state, window, cx| {
+            state.transition(ModeEvent::ToggleRecording, window, cx)
+        });
+        assert_eq!(verdict, Transition::Refused);
+        assert!(state.read_with(cx, |s, _| s.is_typing()));
+        assert!(!state.read_with(cx, |s, _| s.is_recording()));
+        assert_eq!(
+            state.read_with(cx, |s, _| s.error()),
+            Some(ShortcutError::Unrecognized)
+        );
+        assert_eq!(
+            state.read_with(cx, ShortcutFieldState::draft_text),
+            "not-a-chord"
+        );
+
+        let verdict = state.update_in(cx, |state, window, cx| {
+            state.transition(ModeEvent::Recorded(Recording::Unsupported), window, cx)
+        });
+        assert_eq!(verdict, Transition::Refused);
+        assert!(state.read_with(cx, |s, _| s.is_typing()));
+
+        // Leave `Typing`, store a valid draft, start `Recording`, then refuse
+        // both `Submit` and `DraftEdited` while recording.
+        state.update_in(cx, |state, window, cx| {
+            let _ = state.transition(ModeEvent::ToggleTyping { seed: None }, window, cx);
+            state.input.update(cx, |input, cx| {
+                input.set_value(chord.rendered_label(), window, cx);
+            });
+            let verdict = state.transition(ModeEvent::ToggleRecording, window, cx);
+            assert_eq!(verdict, Transition::Applied);
+        });
+        assert!(state.read_with(cx, |s, _| s.is_recording()));
+        assert_eq!(state.read_with(cx, |s, _| s.error()), None);
+
+        let verdict = state.update_in(cx, |state, window, cx| {
+            state.transition(ModeEvent::Submit, window, cx)
+        });
+        assert_eq!(verdict, Transition::Refused);
+        assert!(state.read_with(cx, |s, _| s.is_recording()));
+        assert_eq!(state.read_with(cx, |s, _| s.error()), None);
+        assert_eq!(
+            state.read_with(cx, ShortcutFieldState::draft_text),
+            chord.rendered_label()
+        );
+
+        let verdict = state.update_in(cx, |state, window, cx| {
+            state.transition(ModeEvent::DraftEdited, window, cx)
+        });
+        assert_eq!(verdict, Transition::Refused);
+        assert!(state.read_with(cx, |s, _| s.is_recording()));
+
+        // Stopping recording returns to `Capture` and lets `Submit` commit.
+        let verdict = state.update_in(cx, |state, window, cx| {
+            let _ = state.transition(ModeEvent::ToggleRecording, window, cx);
+            state.transition(ModeEvent::Submit, window, cx)
+        });
+        assert_eq!(verdict, Transition::Committed(chord));
+        assert_eq!(state.read_with(cx, ShortcutFieldState::draft_text), "");
+        assert_eq!(state.read_with(cx, |s, _| s.error()), None);
+    }
 }
