@@ -172,6 +172,12 @@ const SLOW_LOOKUP: Duration = Duration::from_millis(50);
 /// connection unattributed — and its wheel unreversed — until it ended.
 const MISSING_RETRY: Duration = Duration::from_millis(100);
 
+/// How long after a sender's first miss the registry may still publish it.
+/// Past this it is a device the registry does not know, not one still coming
+/// up, and is answered as one with no identity. Left missing, it would pass
+/// for OpenLogi's own keyboard and its keys would never be remapped.
+const MISSING_SETTLES: Duration = Duration::from_secs(5);
+
 /// Device facts for the registry id `sender_id`, or `None` while its registry
 /// walk has not answered.
 ///
@@ -199,11 +205,15 @@ type Lookup = fn(u64) -> Option<SenderDeviceInfo>;
 /// cannot be waiting and answered at once.
 enum SenderState {
     /// The resolver was asked and has not answered. Its events go through
-    /// unattributed, and nothing asks again.
-    Pending,
+    /// unattributed, and nothing asks again. `missed` is when the registry
+    /// first had no service for it, if it was asked before.
+    Pending {
+        missed: Option<Instant>,
+    },
     /// The registry had no service under this id. Its events go through
     /// unattributed until `retry_at`, when the next one asks again.
     Missing {
+        missed: Instant,
         retry_at: Instant,
     },
     Known(SenderDeviceInfo),
@@ -277,22 +287,40 @@ impl Senders {
         match change {
             Transition::Asked(sender) => {
                 if !matches!(self.states.get(&sender), Some(SenderState::Known(_))) {
-                    self.states.insert(sender, SenderState::Pending);
+                    let missed = self.first_miss(sender);
+                    self.states.insert(sender, SenderState::Pending { missed });
                 }
             }
             Transition::Answered(sender, Some(info)) => {
                 self.states.insert(sender, SenderState::Known(info));
             }
             Transition::Answered(sender, None) => {
-                let retry_at = Instant::now() + MISSING_RETRY;
-                self.states
-                    .insert(sender, SenderState::Missing { retry_at });
+                let now = Instant::now();
+                let missed = self.first_miss(sender).unwrap_or(now);
+                let state = if now.saturating_duration_since(missed) >= MISSING_SETTLES {
+                    SenderState::Known(SenderDeviceInfo::default())
+                } else {
+                    SenderState::Missing {
+                        missed,
+                        retry_at: now + MISSING_RETRY,
+                    }
+                };
+                self.states.insert(sender, state);
             }
             Transition::ResolverLost => {
                 self.resolver = None;
                 self.states
                     .retain(|_, state| matches!(state, SenderState::Known(_)));
             }
+        }
+    }
+
+    /// When the registry first had no service for `sender`.
+    fn first_miss(&self, sender: u64) -> Option<Instant> {
+        match self.states.get(&sender)? {
+            SenderState::Pending { missed } => *missed,
+            SenderState::Missing { missed, .. } => Some(*missed),
+            SenderState::Known(_) => None,
         }
     }
 
@@ -316,14 +344,14 @@ impl Senders {
     /// Walk the registry for `sender` on the calling thread.
     fn resolve_here(&mut self, sender: u64) -> Option<SenderDeviceInfo> {
         let info = (self.lookup)(sender);
-        self.transition(Transition::Answered(sender, info.clone()));
-        info
+        self.transition(Transition::Answered(sender, info));
+        self.known(sender)
     }
 
     fn known(&self, sender: u64) -> Option<SenderDeviceInfo> {
         match self.states.get(&sender) {
             Some(SenderState::Known(info)) => Some(info.clone()),
-            Some(SenderState::Pending | SenderState::Missing { .. }) | None => None,
+            Some(SenderState::Pending { .. } | SenderState::Missing { .. }) | None => None,
         }
     }
 
@@ -335,8 +363,10 @@ impl Senders {
         let first_sighting = match self.states.get(&sender) {
             Some(SenderState::Known(info)) => return Some(info.clone()),
             // Asked already: an earlier event waited for it once.
-            Some(SenderState::Pending) => return None,
-            Some(SenderState::Missing { retry_at }) if Instant::now() < *retry_at => return None,
+            Some(SenderState::Pending { .. }) => return None,
+            Some(SenderState::Missing { retry_at, .. }) if Instant::now() < *retry_at => {
+                return None;
+            }
             // Asked again, without the wait: a sender may stay missing for a
             // while, and the tap must not stall on every retry.
             Some(SenderState::Missing { .. }) => false,
@@ -429,7 +459,7 @@ mod tests {
     fn state_of(senders: &Senders, sender: u64) -> &'static str {
         match senders.states.get(&sender) {
             None => "unknown",
-            Some(SenderState::Pending) => "pending",
+            Some(SenderState::Pending { .. }) => "pending",
             Some(SenderState::Missing { .. }) => "missing",
             Some(SenderState::Known(_)) => "known",
         }
@@ -639,5 +669,34 @@ mod tests {
             Some(u32::try_from(sender).expect("u32"))
         );
         assert_eq!(walks_of(sender), 2);
+    }
+
+    /// A sender the registry never publishes stops being asked about and is
+    /// answered as a device with no identity, so its keys are remapped like
+    /// any other keyboard's instead of passing for OpenLogi's own. Asking
+    /// again does not restart the time it has been missing.
+    #[test]
+    fn a_sender_the_registry_never_publishes_settles_as_unidentified() {
+        let (mut senders, _ends) = senders_over(true, true);
+        senders.transition(Transition::Asked(4));
+        senders.transition(Transition::Answered(4, None));
+        assert_eq!(state_of(&senders, 4), "missing");
+        assert!(senders.known(4).is_none());
+
+        let now = Instant::now();
+        let long_ago = now.checked_sub(MISSING_SETTLES).expect("host uptime");
+        senders.states.insert(
+            4,
+            SenderState::Missing {
+                missed: long_ago,
+                retry_at: now,
+            },
+        );
+        senders.transition(Transition::Asked(4));
+        assert_eq!(state_of(&senders, 4), "pending");
+        senders.transition(Transition::Answered(4, None));
+        let info = senders.known(4).expect("settled");
+        assert_eq!(info.event_device, EventDevice::default());
+        assert!(!info.is_trackpad);
     }
 }
