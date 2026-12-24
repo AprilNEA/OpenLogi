@@ -287,6 +287,17 @@ impl Config {
         ConfigFile::load_from_path(path).map(|(config, _)| config)
     }
 
+    /// Check an existing config with the loader's parsing and in-memory
+    /// migrations. Unlike loading, a missing file is an error, and nothing is
+    /// written.
+    pub fn validate_from_path(path: &Path) -> Result<(), ConfigError> {
+        let source = fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        parse_config(path, &source).map(|_| ())
+    }
+
     /// Atomically save to the default path. Long-lived writers should retain
     /// and use [`ConfigFile`] so concurrent edits can be detected.
     pub fn save_atomic(&self) -> Result<(), ConfigError> {
