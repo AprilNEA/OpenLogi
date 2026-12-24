@@ -74,6 +74,8 @@ fn draw_narrow_panel(cx: &mut TestAppContext) -> &mut VisualTestContext {
 
 #[gpui::test]
 fn the_slot_editor_wraps_below_the_ring_in_a_narrow_column(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
     let cx = draw_narrow_panel(cx);
 
     let editor = cx
@@ -94,6 +96,8 @@ fn the_slot_editor_wraps_below_the_ring_in_a_narrow_column(cx: &mut TestAppConte
 /// the caption a few words per line.
 #[gpui::test]
 fn the_ring_size_segment_sits_under_its_caption(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
     let cx = draw_narrow_panel(cx);
 
     let row = cx
@@ -119,6 +123,8 @@ fn the_ring_size_segment_sits_under_its_caption(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn clicking_a_ring_size_segment_commits_that_size(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
     cx.update(gpui_kit::init);
     cx.update(|cx| {
         let (commands, _) = tokio::sync::mpsc::unbounded_channel();
@@ -258,14 +264,13 @@ fn a_recorded_chord_reaches_only_the_slot_it_was_recorded_for(cx: &mut TestAppCo
         });
         AppState::set_global(state, cx);
     });
-    let (host, cx) = cx.add_window_view(|_, cx| NarrowHost {
+    let (_, cx) = cx.add_window_view(|_, cx| NarrowHost {
         panel: cx.new(ActionRingPanel::new),
     });
     cx.simulate_resize(size(px(800.), px(1200.)));
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    let panel = host.read_with(cx, |host, _| host.panel.clone());
     let record = |cx: &mut VisualTestContext, keystroke: &str| {
         let bounds = cx
             .debug_bounds("ring-custom-shortcut-record")
@@ -297,9 +302,10 @@ fn a_recorded_chord_reaches_only_the_slot_it_was_recorded_for(cx: &mut TestAppCo
 
     record(cx, "ctrl-j");
     assert!(cx.debug_bounds("ring-custom-shortcut-use").is_some());
-    panel.update_in(cx, |panel, window, cx| {
-        panel.select_slot(ActionRingSlot::Right, window, cx);
-    });
+    let right_slot = cx
+        .debug_bounds("ring-preview-slot-Right")
+        .expect("the right ring slot renders in the preview");
+    cx.simulate_click(right_slot.center(), gpui::Modifiers::default());
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(cx.debug_bounds("ring-custom-shortcut-use").is_none());
     assert_eq!(action(cx, ActionRingSlot::Right), untouched);

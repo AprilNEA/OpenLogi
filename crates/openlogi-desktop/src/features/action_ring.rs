@@ -468,6 +468,7 @@ fn slot_button(
     let selected_view = view.clone();
 
     BaseButton::new(("action-ring-slot", index))
+        .debug_selector(move || format!("ring-preview-slot-{slot:?}"))
         .selected(selected)
         .absolute()
         .left(px(left))
