@@ -5,14 +5,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use gpui::{
-    Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
+    Axis, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle,
     StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, rgb,
     svg,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, Selectable as _, Sizable as _, button::Button, h_flex,
-    input::InputState, scroll::ScrollableElement as _, v_flex,
+    Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
+    button::Button,
+    h_flex,
+    input::InputState,
+    scroll::{ScrollableElement as _, ScrollableMask},
+    v_flex,
 };
 use openlogi_core::binding::{
     Action, ButtonId, GamingLayout, GestureDirection, default_binding, default_binding_on,
@@ -65,6 +69,7 @@ pub(super) struct BindingInspectorData<'a> {
 pub(super) struct ActionPickerContext<'a> {
     pub open: bool,
     pub search: &'a Entity<InputState>,
+    pub library_scroll: &'a ScrollHandle,
     pub shortcut: &'a Entity<ShortcutFieldState>,
     pub application_input: &'a Entity<InputState>,
     pub command_input: &'a Entity<InputState>,
@@ -613,6 +618,7 @@ fn thumbwheel_body(
             .is_some_and(Selection::thumbwheel_presets_open),
         toggle: MouseModelView::toggle_thumbwheel_preset_picker,
         search: &picker.rotation.search,
+        library_scroll: &picker.rotation.library_scroll,
         shortcut: &picker.rotation.shortcut,
         application_input: &picker.rotation.application,
         command_input: &picker.rotation.command,
@@ -1070,6 +1076,7 @@ fn action_library(
                 .child(
                     div()
                         .debug_selector(move || format!("{id_prefix}-library"))
+                        .relative()
                         .h_56()
                         .rounded(pal.control_radius)
                         .border_1()
@@ -1077,13 +1084,10 @@ fn action_library(
                         .overflow_hidden()
                         .child(
                             v_flex()
-                                .size_full()
-                                .overflow_y_scrollbar()
-                                // The thumb wheel shows two libraries at once.
-                                // Without its own id each would take its scroll
-                                // position from this call site and move with
-                                // the other.
                                 .id(format!("{id_prefix}-library"))
+                                .size_full()
+                                .track_scroll(picker.library_scroll)
+                                .overflow_y_scroll()
                                 .p_0p5()
                                 .gap_0p5()
                                 .when(rows.is_empty(), |list| {
@@ -1097,7 +1101,13 @@ fn action_library(
                                     )
                                 })
                                 .children(rows),
-                        ),
+                        )
+                        // The inspector scrolls too, and takes the wheel before
+                        // this list would: the mask claims it for the list until
+                        // the list reaches its edge, then lets the wheel chain to
+                        // the inspector.
+                        .child(ScrollableMask::new(Axis::Vertical, picker.library_scroll))
+                        .vertical_scrollbar(picker.library_scroll),
                 ),
         )
         .child(application_editor(

@@ -592,6 +592,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
             ActionPickerContext {
                 open: true,
                 search: &view.action_search,
+                library_scroll: &view.action_library_scroll,
                 shortcut: &view.shortcut,
                 application_input: &view.custom_application_input,
                 command_input: &view.custom_command_input,
@@ -1707,6 +1708,98 @@ fn the_wheel_scrolls_only_the_action_list_under_the_pointer(cx: &mut TestAppCont
     );
     assert_eq!(after[0].0, before[0].0, "the inspector stays where it was");
     assert_eq!(after[1], before[1], "the other list stays where it was");
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// Scrolling the mouse action list scrolls the list while it still has room;
+/// once it hits its bottom or top edge, further wheel input over the list
+/// chains to the outer inspector without moving the pointer out of the list.
+#[gpui::test]
+fn the_wheel_chains_from_the_action_list_to_the_inspector_at_its_edges(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(720.)));
+    view.update(cx, |view, _| {
+        view.select(MouseControlId::Button(ButtonId::MiddleClick));
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "inspector-current-action");
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let list_bounds = |cx: &mut VisualTestContext| {
+        cx.debug_bounds("inspector-action-library")
+            .expect("action library")
+    };
+    let row_bounds = |cx: &mut VisualTestContext| {
+        cx.debug_bounds("inspector-action-LeftClick")
+            .expect("first action row")
+    };
+    let scroll_at = |cx: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>, dy: f32| {
+        cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+
+    let start_list = list_bounds(cx);
+    let start_row = row_bounds(cx);
+    scroll_at(cx, start_list.center(), -30.);
+    assert_eq!(
+        row_bounds(cx).top() - start_row.top(),
+        px(-30.),
+        "the list scrolls while it still has room below"
+    );
+    assert_eq!(
+        list_bounds(cx),
+        start_list,
+        "the outer inspector stays still while the list scrolls"
+    );
+
+    // Exhaust the list downward, then keep scrolling at the same pointer spot.
+    let mut prev_list_top = list_bounds(cx).top();
+    let mut chained_down = false;
+    for _ in 0..30 {
+        let current = list_bounds(cx);
+        scroll_at(cx, current.center(), -200.);
+        let now_top = list_bounds(cx).top();
+        if now_top < prev_list_top {
+            chained_down = true;
+            break;
+        }
+        prev_list_top = now_top;
+    }
+    assert!(
+        chained_down,
+        "scrolling down at the bottom of the action list should scroll the outer inspector"
+    );
+
+    // Now exhaust the list upward, then keep scrolling up at the same pointer spot.
+    let mut prev_list_top = list_bounds(cx).top();
+    let mut chained_up = false;
+    for _ in 0..30 {
+        let current = list_bounds(cx);
+        scroll_at(cx, current.center(), 200.);
+        let now_top = list_bounds(cx).top();
+        if now_top > prev_list_top {
+            chained_up = true;
+            break;
+        }
+        prev_list_top = now_top;
+    }
+    assert!(
+        chained_up,
+        "scrolling up at the top of the action list should scroll the outer inspector back up"
+    );
 
     drop(view);
     cx.update(|window, _| window.remove_window());
