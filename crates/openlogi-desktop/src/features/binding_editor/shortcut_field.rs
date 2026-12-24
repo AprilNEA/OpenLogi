@@ -505,7 +505,12 @@ impl BoxParts {
         let content = match shown {
             Shown::Recording => recording_content(window, pal),
             Shown::Current(combo) | Shown::Draft(combo) => chord_keycaps(&combo, pal),
-            Shown::Text(text) => h_flex().text_color(pal.text_primary).child(text),
+            Shown::Text(text) => div()
+                .min_w_0()
+                .w_full()
+                .truncate()
+                .text_color(pal.text_primary)
+                .child(text),
             Shown::Typing | Shown::Empty => empty_content(invalid, pal),
         };
 
@@ -513,6 +518,9 @@ impl BoxParts {
             BaseButton::new(format!("{id_prefix}-custom-shortcut-record")),
             pal,
         )
+        .h_auto()
+        .min_h(rems(2.5))
+        .py_1()
         .debug_selector(move || format!("{id_prefix}-custom-shortcut-record"))
         .track_focus(record_focus)
         .accessibility_label(label)
@@ -552,7 +560,7 @@ impl BoxParts {
                 });
             }
         })
-        .child(div().flex_1().min_w_0().overflow_hidden().child(content))
+        .child(div().flex_1().min_w_0().child(content))
         .when(recording, |capture| {
             capture.child(
                 div()
@@ -670,7 +678,11 @@ fn recording_content(window: &Window, pal: Palette) -> Div {
                 )
             } else {
                 content.child(
-                    keycap_row()
+                    h_flex()
+                        .flex_1()
+                        .flex_wrap()
+                        .min_w_0()
+                        .gap_1()
                         .children(held.into_iter().map(|label| keycap(label, pal)))
                         .child(ghost_keycap("…", pal)),
                 )
