@@ -19,6 +19,7 @@ use openlogi_flow::discovery::{
 };
 use openlogi_flow::frame::Envelope;
 use openlogi_flow::generated as proto;
+use openlogi_flow::negotiation::{PROTOCOL_MAX, PROTOCOL_MIN};
 use openlogi_flow::sas::PublicKey;
 use openlogi_flow::session::{
     LinkState, PeerConfig, SessionManager, SessionManagerError, SessionPolicy, TrustedInitialState,
@@ -47,8 +48,6 @@ use actor::{Actor, ActorInputs, ActorPeer};
 pub(crate) use sender::FlowHardware;
 use sender::SendReport;
 
-pub(super) const PROTOCOL_MIN: u32 = 1;
-pub(super) const PROTOCOL_MAX: u32 = 1;
 /// Events from the peer tasks waiting for the actor.
 const EVENT_QUEUE: usize = 64;
 /// Transfer frames waiting for one peer's writer.
