@@ -10,7 +10,7 @@ use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Root, Selectable as _, Sizable as _, Theme,
     ThemeMode, ThemeRegistry,
-    button::{Button, ButtonGroup, ButtonVariants as _},
+    button::{Button, ButtonVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
     slider::Slider,
@@ -27,7 +27,7 @@ use super::carousel::Carousel;
 use super::choice_card::ChoiceCard;
 use super::commit_slider::{CommitSlider, SliderRange};
 use super::components::{
-    MenuRow, PanelCard, Pill, PresetChip, ProfileTab, Toggle, segment_track, stacked_row,
+    MenuRow, PanelCard, Pill, PresetChip, ProfileTab, Toggle, segment, segment_track, stacked_row,
     toggle_row,
 };
 use super::keycap::{ghost_keycap, keycap, keycap_row};
@@ -353,21 +353,23 @@ impl ComponentGallery {
                         "A control too wide to share a narrow column with this caption sits \
                          under it at the leading edge.",
                     ),
-                    ButtonGroup::new("gallery-stacked-row-segment")
-                        .outline()
-                        .children(["Small", "Medium", "Large"].into_iter().enumerate().map(
+                    segment_track(pal).children(
+                        ["Small", "Medium", "Large"].into_iter().enumerate().map(
                             |(index, label)| {
                                 let selected = self.segment_selected == index;
-                                Button::new(("gallery-stacked-row-segment", index))
-                                    .label(label)
-                                    .selected(selected)
-                                    .selected_segment(selected, cx)
+                                segment(("gallery-stacked-row-segment", index), selected, pal)
+                                    .accessibility_label(label)
+                                    .h(rems(1.75))
+                                    .px_3()
+                                    .text_body()
+                                    .child(label)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.segment_selected = index;
                                         cx.notify();
                                     }))
                             },
-                        )),
+                        ),
+                    ),
                 )),
             pal,
         )

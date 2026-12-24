@@ -454,6 +454,8 @@ pub(crate) fn segment_track(pal: theme::Palette) -> gpui::Div {
         .gap_0p5()
         .p_0p5()
         .rounded(pal.control_radius)
+        .border_1()
+        .border_color(pal.border)
         .bg(pal.muted)
 }
 

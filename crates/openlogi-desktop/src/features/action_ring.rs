@@ -8,14 +8,12 @@ use std::rc::Rc;
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, Window, div, prelude::FluentBuilder as _, px, rgb, svg,
+    ParentElement, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled, Subscription, Toggled, Window, div, prelude::FluentBuilder as _, px, rems, rgb, svg,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Icon, IconName, Selectable as _,
-    button::{Button, ButtonGroup},
-    h_flex,
+    Icon, IconName, Selectable as _, h_flex,
     input::{InputEvent, InputState},
     tooltip::Tooltip,
     v_flex,
@@ -32,8 +30,8 @@ use crate::features::binding_editor::{ShortcutField, ShortcutFieldState};
 use crate::features::keyboard::editors::PowerUserKind;
 use crate::state::{AppState, DeviceKey, DeviceRecord, StateEvent};
 use crate::ui::action::localized_action_label;
-use crate::ui::components::{Toggle, stacked_row, toggle_row};
-use crate::ui::theme::{self, Palette, PressableStyle as _, SelectableStyle as _, Typography as _};
+use crate::ui::components::{Toggle, segment, segment_track, stacked_row, toggle_row};
+use crate::ui::theme::{self, Palette, PressableStyle as _, Typography as _};
 
 /// The layout the panel edits: a device and, for an application layout, the
 /// application it is for.
@@ -223,7 +221,7 @@ impl Render for ActionRingPanel {
                             .w(px(PREVIEW_SIZE))
                             .gap_4()
                             .child(ring_preview(&layout, self.selected_slot, &view, pal))
-                            .child(ring_switches(&ring, haptics_supported, pal, cx)),
+                            .child(ring_switches(&ring, haptics_supported, pal)),
                     )
                     .child(
                         SlotEditor {
@@ -255,7 +253,6 @@ fn ring_switches(
     ring: &ActionRingConfig,
     haptics_supported: bool,
     pal: Palette,
-    cx: &App,
 ) -> impl IntoElement {
     v_flex()
         .gap_3()
@@ -277,7 +274,7 @@ fn ring_switches(
             pal,
             tr!("action_ring.ring_size"),
             tr!("action_ring.ring_size_description"),
-            size_segment(ring.size, cx),
+            size_segment(ring.size, pal),
         ))
         .when(haptics_supported, |switches| {
             switches.child(toggle_row(
@@ -355,26 +352,33 @@ fn editor_input(
     state
 }
 
-/// Small / Medium / Large. Each button commits its own size: the group's own
-/// `on_click` hears only pointer clicks, so Enter and Space on a focused
-/// segment would not reach it.
-fn size_segment(current: ActionRingSize, cx: &App) -> ButtonGroup {
-    ButtonGroup::new("ring-size")
-        .outline()
-        .children(ActionRingSize::ALL.map(|size| {
-            let (id, label) = match size {
-                ActionRingSize::Small => ("ring-size-small", tr!("action_ring.size_small")),
-                ActionRingSize::Medium => ("ring-size-medium", tr!("action_ring.size_medium")),
-                ActionRingSize::Large => ("ring-size-large", tr!("action_ring.size_large")),
-            };
-            Button::new(id)
-                .label(label)
-                .selected(current == size)
-                .selected_segment(current == size, cx)
-                .on_click(move |_, _, cx| {
-                    AppState::apply(cx, |state| state.commit_action_ring_size(size));
-                })
-        }))
+/// Small / Medium / Large in the shared neutral segmented track.
+fn size_segment(current: ActionRingSize, pal: Palette) -> gpui::Div {
+    segment_track(pal).children(ActionRingSize::ALL.map(|size| {
+        let (id, label) = match size {
+            ActionRingSize::Small => ("ring-size-small", tr!("action_ring.size_small")),
+            ActionRingSize::Medium => ("ring-size-medium", tr!("action_ring.size_medium")),
+            ActionRingSize::Large => ("ring-size-large", tr!("action_ring.size_large")),
+        };
+        let selected = current == size;
+        segment(id, selected, pal)
+            .debug_selector(move || id.into())
+            .role(Role::RadioButton)
+            .accessibility_label(label.clone())
+            .aria_toggled(if selected {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .aria_selected(selected)
+            .h(rems(1.75))
+            .px_3()
+            .text_body()
+            .child(label)
+            .on_click(move |_, _, cx| {
+                AppState::apply(cx, |state| state.commit_action_ring_size(size));
+            })
+    }))
 }
 
 fn current_device_supports_haptics(cx: &Context<ActionRingPanel>) -> bool {
