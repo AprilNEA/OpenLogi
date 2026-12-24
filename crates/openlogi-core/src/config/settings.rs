@@ -402,7 +402,7 @@ impl From<VerticalScrollSensitivity> for f32 {
 /// Out-of-the-box gesture hold, in milliseconds. The single source of the
 /// runtime default: [`GestureHold::DEFAULT`] validates it, and
 /// [`GESTURE_HOLD_FOR_SWIPE`](crate::binding::GESTURE_HOLD_FOR_SWIPE) is the
-/// same value as a [`Duration`](std::time::Duration).
+/// same value as a [`Duration`].
 pub(crate) const GESTURE_HOLD_DEFAULT_MS: u16 = 160;
 const GESTURE_HOLD_MIN_MS: u16 = 40;
 const GESTURE_HOLD_MAX_MS: u16 = 1000;
@@ -412,7 +412,7 @@ const GESTURE_HOLD_MAX_MS: u16 = 1000;
 ///
 /// This is the single source of the runtime default:
 /// [`GESTURE_HOLD_FOR_SWIPE`](crate::binding::GESTURE_HOLD_FOR_SWIPE) is this
-/// type's [`DEFAULT`](Self::DEFAULT) as a [`Duration`](std::time::Duration).
+/// type's [`DEFAULT`](Self::DEFAULT) as a [`Duration`].
 /// A shorter value suits a user who flicks the gesture button and releases
 /// inside the default gate, which otherwise reads the press as a plain click;
 /// the range keeps a value above sensor noise while never reaching a second.
@@ -468,7 +468,7 @@ impl GestureHold {
         value
     }
 
-    /// This hold as a [`Duration`](std::time::Duration).
+    /// This hold as a [`Duration`].
     #[must_use]
     pub fn duration(self) -> std::time::Duration {
         std::time::Duration::from_millis(u64::from(self.into_inner()))
