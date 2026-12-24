@@ -910,6 +910,42 @@ fn the_key_panel_list_scrolls_under_a_scrollbar(cx: &mut gpui::TestAppContext) {
     );
 }
 
+#[gpui::test]
+fn the_key_overview_wheel_stays_inside_the_keys_page(cx: &mut gpui::TestAppContext) {
+    struct KeysPage(Entity<FunctionRowView>);
+
+    impl Render for KeysPage {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            v_flex().size_full().child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(self.0.clone())
+                    .child(div().h(px(400.)).flex_none()),
+            )
+        }
+    }
+
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    install_state(cx);
+    let (_, cx) = cx.add_window_view(|_, cx| KeysPage(cx.new(FunctionRowView::new)));
+    cx.simulate_resize(gpui::size(px(1280.), px(520.)));
+    settle(cx);
+    let card = cx.debug_bounds("key-overview").unwrap();
+    let row = cx.debug_bounds("key-overview-row-3").unwrap();
+
+    cx.simulate_event(gpui::ScrollEvent {
+        position: row.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-60.))),
+        ..Default::default()
+    });
+    settle(cx);
+
+    assert_eq!(cx.debug_bounds("key-overview").unwrap(), card);
+    assert!(cx.debug_bounds("key-overview-row-3").unwrap().top() < row.top());
+}
+
 /// The key overview lists every key in the same column. In a window too
 /// short for the column to grow to all of them, the list needs the same
 /// scrollbar. The scroll viewport must keep the rows' height: collapsed, it
@@ -1215,21 +1251,21 @@ fn custom_shortcut_editor_binds_the_selected_key(cx: &mut gpui::TestAppContext) 
     });
     redraw(cx);
 
-    // A blank chord is rejected in place and binds nothing.
-    click(cx, "key-editor-save");
-    view.read_with(cx, |view, _| {
-        assert!(view.is_editor_invalid());
-        assert_eq!(
-            view.active_editor_kind(),
-            Some(PowerUserKind::CustomShortcut)
-        );
-    });
-    assert!(cx.debug_bounds("key-editor-text-error").is_some());
+    // Recording previews the chord without changing the binding.
+    assert!(cx.debug_bounds("key-editor-custom-shortcut-use").is_none());
+    click(cx, "key-editor-custom-shortcut-record");
+    cx.simulate_keystrokes("ctrl-alt-t");
+    redraw(cx);
     assert_eq!(f1_binding(cx, &f1), None);
-
-    click(cx, "key-editor-text-input");
-    cx.simulate_input("Ctrl+Alt+T");
-    click(cx, "key-editor-save");
+    assert!(cx.debug_bounds("key-editor-custom-shortcut-use").is_some());
+    let enter = gpui::Keystroke::parse("enter").unwrap();
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: enter.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: enter });
+    redraw(cx);
     let expected = Action::CustomShortcut("Ctrl+Alt+T".parse().expect("a valid chord"));
     assert_eq!(f1_binding(cx, &f1), Some(expected));
     view.read_with(cx, |view, _| {
@@ -1237,17 +1273,16 @@ fn custom_shortcut_editor_binds_the_selected_key(cx: &mut gpui::TestAppContext) 
         assert!(!view.is_editor_invalid());
     });
 
-    // Reopening the editor seeds the bound chord.
+    // Reopening shows the current binding, not a new draft to submit.
     view.update(cx, |view, cx| {
         view.open_editor(PowerUserKind::CustomShortcut, cx);
     });
     redraw(cx);
-    view.read_with(cx, |view, cx| {
-        assert_eq!(
-            view.text_state().expect("editor input").read(cx).value(),
-            "Ctrl+Alt+T"
-        );
-    });
+    assert!(
+        cx.debug_bounds("key-editor-custom-shortcut-current")
+            .is_some()
+    );
+    assert!(cx.debug_bounds("key-editor-custom-shortcut-use").is_none());
 
     drop(view);
     cx.update(|window, _| window.remove_window());
@@ -1275,21 +1310,26 @@ fn custom_shortcut_save_reports_missing_key(cx: &mut gpui::TestAppContext) {
     });
     redraw(cx);
 
-    click(cx, "key-editor-text-input");
+    click(cx, "key-editor-custom-shortcut-typing-toggle");
     cx.simulate_input("Ctrl+Shift");
-    click(cx, "key-editor-save");
+    click(cx, "key-editor-custom-shortcut-use");
 
-    assert!(cx.debug_bounds("key-editor-text-error").is_some());
+    assert!(
+        cx.debug_bounds("key-editor-custom-shortcut-error")
+            .is_some()
+    );
     view.read_with(cx, |view, cx| {
-        assert!(view.is_editor_invalid());
         assert_eq!(
             view.active_editor_kind(),
             Some(PowerUserKind::CustomShortcut)
         );
-        assert_eq!(
-            view.text_state().expect("draft preserved").read(cx).value(),
-            "Ctrl+Shift"
-        );
+        let EditorState::CustomShortcut {
+            field: Some(field), ..
+        } = &view.editor
+        else {
+            panic!("shortcut editor remains open");
+        };
+        assert_eq!(field.read(cx).draft_text(cx), "Ctrl+Shift");
         assert_eq!(bound_action(AppState::try_read(cx).unwrap(), &f1), None);
     });
 
@@ -1322,9 +1362,9 @@ fn editor_refuses_saving_without_target_or_after_key_or_scope_changes(
                 EditorOutcome::Refused
             );
             assert_eq!(
-                view.transition_editor(EditorTransition::CommitText {
+                view.transition_editor(EditorTransition::CommitShortcut {
                     expected_target: &f1,
-                    raw_text: "Ctrl+Alt+T".into(),
+                    combo: "Ctrl+Alt+T".parse().unwrap(),
                 }),
                 EditorOutcome::Refused
             );
@@ -1335,9 +1375,9 @@ fn editor_refuses_saving_without_target_or_after_key_or_scope_changes(
             view.select_key(Some(1), cx);
             view.open_editor(PowerUserKind::CustomShortcut, cx);
             assert_eq!(
-                view.transition_editor(EditorTransition::CommitText {
+                view.transition_editor(EditorTransition::CommitShortcut {
                     expected_target: &f1,
-                    raw_text: "Ctrl+Alt+T".into(),
+                    combo: "Ctrl+Alt+T".parse().unwrap(),
                 }),
                 EditorOutcome::Refused
             );
@@ -1349,16 +1389,16 @@ fn editor_refuses_saving_without_target_or_after_key_or_scope_changes(
             view.select_key(Some(2), cx);
             assert_eq!(view.active_editor_kind(), None);
             assert_eq!(
-                view.transition_editor(EditorTransition::CommitText {
+                view.transition_editor(EditorTransition::CommitShortcut {
                     expected_target: &f1,
-                    raw_text: "Ctrl+Alt+T".into(),
+                    combo: "Ctrl+Alt+T".parse().unwrap(),
                 }),
                 EditorOutcome::Refused
             );
             assert_eq!(
-                view.transition_editor(EditorTransition::CommitText {
+                view.transition_editor(EditorTransition::CommitShortcut {
                     expected_target: &f2,
-                    raw_text: "Ctrl+Alt+T".into(),
+                    combo: "Ctrl+Alt+T".parse().unwrap(),
                 }),
                 EditorOutcome::Refused
             );
@@ -1375,9 +1415,9 @@ fn editor_refuses_saving_without_target_or_after_key_or_scope_changes(
             view.sync_edit_scope(AppState::try_read(cx));
             assert_eq!(view.active_editor_kind(), None);
             assert_eq!(
-                view.transition_editor(EditorTransition::CommitText {
+                view.transition_editor(EditorTransition::CommitShortcut {
                     expected_target: &f2,
-                    raw_text: "Ctrl+Alt+T".into(),
+                    combo: "Ctrl+Alt+T".parse().unwrap(),
                 }),
                 EditorOutcome::Refused
             );
