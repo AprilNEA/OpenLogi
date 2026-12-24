@@ -109,7 +109,9 @@ impl Effect {
                     0
                 };
                 if self.id == LEGACY_WAVE {
-                    // Measured on a wired G815. Only direction 1 was observed.
+                    // Measured on a wired G815: all keys change colour together.
+                    // No probed payload made the wave travel across the keys.
+                    // Only direction 1 was observed.
                     return [0, 0, 0, 0, hi, lo, brightness, direction, 0, 0];
                 }
                 [
