@@ -1075,6 +1075,10 @@ impl Orchestrator {
         });
         HookMaps {
             bindings,
+            modifier_bindings: key
+                .and_then(|key| self.config.mouse_modifier_bindings(key))
+                .cloned()
+                .unwrap_or_default(),
             gestures,
             pointer,
             selected_device: key.map(str::to_owned),

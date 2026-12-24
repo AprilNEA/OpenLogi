@@ -78,6 +78,14 @@ DpiToggle = { short = "ShowDesktop", long = "MissionControl" }
 # reports taps from incidental thumb contact.
 Thumbwheel = "AppExpose"
 
+# On macOS, a keyboard modifier held when a mouse button is pressed selects
+# this action. The ordinary binding above still applies without the modifier.
+[devices."receiver:aabbccdd:slot:1".modifier_bindings.option]
+Back = "Copy"
+
+[devices."receiver:aabbccdd:slot:1".modifier_bindings.command]
+Forward = { CustomShortcut = "Cmd+=" }
+
 [devices."receiver:aabbccdd:slot:1".bindings.GestureButton]
 Click = "MissionControl"
 Up = "MissionControl"

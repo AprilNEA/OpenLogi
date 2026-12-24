@@ -699,6 +699,32 @@ fn host_mode_is_implied_only_by_host_only_buttons_or_report_rate() {
 }
 
 #[test]
+fn modifier_action_on_host_only_button_implies_host_mode() {
+    let mut cfg = Config::default();
+    cfg.set_mouse_modifier_binding(
+        "g502",
+        crate::config::MouseModifier::Control,
+        ButtonId::G7,
+        Some(Action::Copy),
+    );
+    assert_eq!(
+        cfg.effective_onboard_memory("g502", Some(&G502_LIGHTSPEED)),
+        cfg!(any(target_os = "macos", target_os = "windows")).then_some(OnboardMemory::Off)
+    );
+
+    cfg.set_mouse_modifier_binding(
+        "g502",
+        crate::config::MouseModifier::Control,
+        ButtonId::G7,
+        None,
+    );
+    assert_eq!(
+        cfg.effective_onboard_memory("g502", Some(&G502_LIGHTSPEED)),
+        None
+    );
+}
+
+#[test]
 fn gshift_layer_roundtrips_and_needs_host_mode() {
     let layout = Some(&G502_LIGHTSPEED);
     let mut cfg = Config::default();
@@ -720,6 +746,85 @@ fn gshift_layer_roundtrips_and_needs_host_mode() {
 
     cfg.set_gshift_binding("g502", ButtonId::G8, None);
     assert_eq!(cfg.gshift_overrides("g502"), None);
+}
+
+#[test]
+fn modifier_bindings_roundtrip_without_replacing_plain_clicks() {
+    let mut cfg = Config::default();
+    cfg.set_binding("mouse", ButtonId::Back, Binding::Single(Action::Copy));
+    cfg.set_mouse_modifier_binding(
+        "mouse",
+        crate::config::MouseModifier::Control,
+        ButtonId::Back,
+        Some(Action::ScrollDown),
+    );
+    cfg.set_mouse_modifier_binding(
+        "mouse",
+        crate::config::MouseModifier::Command,
+        ButtonId::Back,
+        Some(Action::CustomShortcut("Cmd+-".parse().unwrap())),
+    );
+    cfg.set_mouse_modifier_binding(
+        "mouse",
+        crate::config::MouseModifier::Command,
+        ButtonId::Forward,
+        Some(Action::CustomShortcut("Cmd+Shift+=".parse().unwrap())),
+    );
+    cfg.set_mouse_modifier_binding(
+        "mouse",
+        crate::config::MouseModifier::Option,
+        ButtonId::Back,
+        Some(Action::Paste),
+    );
+    cfg.set_mouse_modifier_binding(
+        "mouse",
+        crate::config::MouseModifier::Shift,
+        ButtonId::Forward,
+        Some(Action::Undo),
+    );
+
+    let restored = write_and_read(&cfg);
+    assert_eq!(
+        restored
+            .mouse_modifier_overrides("mouse", crate::config::MouseModifier::Control)
+            .and_then(|bindings| bindings.get(&ButtonId::Back)),
+        Some(&Action::ScrollDown)
+    );
+    assert_eq!(
+        restored.stored_bindings("mouse").get(&ButtonId::Back),
+        Some(&Binding::Single(Action::Copy))
+    );
+    assert_eq!(
+        restored
+            .mouse_modifier_overrides("mouse", crate::config::MouseModifier::Command)
+            .and_then(|bindings| bindings.get(&ButtonId::Back)),
+        Some(&Action::CustomShortcut("Cmd+-".parse().unwrap()))
+    );
+    assert_eq!(
+        restored
+            .mouse_modifier_overrides("mouse", crate::config::MouseModifier::Command)
+            .and_then(|bindings| bindings.get(&ButtonId::Forward)),
+        Some(&Action::CustomShortcut("Cmd+Shift+=".parse().unwrap()))
+    );
+    assert_eq!(
+        restored
+            .mouse_modifier_overrides("mouse", crate::config::MouseModifier::Option)
+            .and_then(|bindings| bindings.get(&ButtonId::Back)),
+        Some(&Action::Paste)
+    );
+    assert_eq!(
+        restored
+            .mouse_modifier_overrides("mouse", crate::config::MouseModifier::Shift)
+            .and_then(|bindings| bindings.get(&ButtonId::Forward)),
+        Some(&Action::Undo)
+    );
+}
+
+#[test]
+fn unreleased_modifier_tables_are_not_part_of_the_schema() {
+    let result: Result<Config, _> =
+        toml::from_str("schema_version = 11\n[devices.mouse.control_bindings]\n");
+    result.expect_err("unreleased table must be rejected");
 }
 
 #[test]

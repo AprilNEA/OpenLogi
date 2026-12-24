@@ -68,6 +68,25 @@ fn v9_without_disabled_keys_loads_and_a_save_stamps_the_current_schema() {
 }
 
 #[test]
+fn optional_modifier_schema_boundary() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    fs::write(&path, "schema_version = 11\n[devices.mouse]\n").expect("write v11 config");
+
+    let (config, mut file) = ConfigFile::load_from_path(&path).expect("load unchanged v11 config");
+    assert_eq!(config.schema_version, 11);
+    assert!(config.devices["mouse"].modifier_bindings.is_empty());
+
+    file.save(&config).expect("save unchanged config");
+    let saved = fs::read_to_string(path).expect("read saved config");
+    assert!(saved.starts_with("schema_version = 11\n"));
+    assert!(
+        !saved.contains("modifier_bindings"),
+        "unchanged config gained modifier bindings"
+    );
+}
+
+#[test]
 fn schema_version_zero_is_rejected() {
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("config.toml");

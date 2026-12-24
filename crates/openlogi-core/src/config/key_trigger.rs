@@ -38,6 +38,32 @@ impl KeyModifiers {
     }
 }
 
+/// A single physical keyboard modifier used for a mouse button action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MouseModifier {
+    /// Shift.
+    Shift,
+    /// Control.
+    Control,
+    /// Option on macOS, Alt on Windows.
+    Option,
+    /// Command on macOS, the Windows key on Windows.
+    Command,
+}
+
+impl MouseModifier {
+    /// Modifier choices offered by the mouse editor.
+    pub const ALL: [Self; 4] = [Self::Shift, Self::Control, Self::Option, Self::Command];
+
+    /// The Windows key is reserved for shell shortcuts and needs a runtime
+    /// hardware check before it can be offered as a mouse-action trigger.
+    #[must_use]
+    pub const fn supported_on_host(self) -> bool {
+        cfg!(target_os = "macos") || (cfg!(target_os = "windows") && !matches!(self, Self::Command))
+    }
+}
+
 /// A keyboard trigger: a keycode plus an optional modifier mask. The parse
 /// format is `[mod+]+key`, e.g. `"f1"`, `"shift+cmd+f5"`. Modifier names:
 /// `shift`, `control` (alias `ctrl`), `option` (alias `alt`), `command`

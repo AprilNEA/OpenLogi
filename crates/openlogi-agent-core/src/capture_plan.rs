@@ -15,7 +15,9 @@ use openlogi_core::binding::{
     Action, Binding, ButtonId, GamingLayout, GestureDirection, default_binding,
 };
 use openlogi_core::bindings::{button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for};
-use openlogi_core::config::{Config, MomentumScrolling, OnboardMemory, ThumbwheelSensitivity};
+use openlogi_core::config::{
+    Config, MomentumScrolling, MouseModifier, OnboardMemory, ThumbwheelSensitivity,
+};
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_hid::DeviceRoute;
 use openlogi_hid::reprog_controls::DPI_MODE_SHIFT_CIDS;
@@ -58,6 +60,8 @@ pub struct DispatchPlan {
     pub config_key: String,
     /// Per-button immediate or threshold bindings for this device (per-app effective).
     pub bindings: BTreeMap<ButtonId, Binding>,
+    /// Mouse actions by held keyboard modifier and button.
+    pub modifier_bindings: BTreeMap<MouseModifier, BTreeMap<ButtonId, Action>>,
     /// Per-direction map for each HID++ gesture source (the dedicated gesture
     /// button, the MX Master 4 haptic panel) in gesture mode on this device,
     /// keyed by the button its captured swipes dispatch as; empty when none
@@ -384,23 +388,7 @@ pub fn plan_for_device(
         })
         .filter(|(_, button)| !oshook.contains_key(button))
         .filter(|entry| !divert_wheel_buttons.contains(entry))
-        .filter(|(_, button)| {
-            bindings.get(button).is_some_and(|binding| {
-                // Both decide on release whether the click runs, which only
-                // the shared button runtime can do.
-                if matches!(binding, Binding::LongPress(_) | Binding::WheelHold(_)) {
-                    return true;
-                }
-                let action = binding.click_action();
-                // Gesture sources have no host-visible firmware action, so any
-                // single binding needs the divert. `None` leaves them native.
-                if GESTURE_SOURCE_BUTTONS.iter().any(|(_, source)| source == button) {
-                    action != Action::None
-                } else {
-                    action != default_binding(*button)
-                }
-            })
-        })
+        .filter(|(_, button)| needs_plain_diversion(config, config_key, layout, &bindings, *button))
         .collect();
     let thumbwheel_bindings_nondefault = [
         ButtonId::Thumbwheel,
@@ -420,7 +408,9 @@ pub fn plan_for_device(
             route,
             spec: CaptureSpec {
                 capture_thumbwheel: thumbwheel_sensitivity != ThumbwheelSensitivity::DEFAULT
-                    || thumbwheel_bindings_nondefault,
+                    || thumbwheel_bindings_nondefault
+                    || (cfg!(any(target_os = "macos", target_os = "windows"))
+                        && config.has_mouse_modifier_binding(config_key, ButtonId::Thumbwheel)),
                 divert_gesture_sources: GESTURE_SOURCE_BUTTONS
                     .into_iter()
                     .filter(|(_, button)| gesture_bindings.contains_key(button))
@@ -439,6 +429,10 @@ pub fn plan_for_device(
         dispatch: DispatchPlan {
             config_key: config_key.to_owned(),
             bindings,
+            modifier_bindings: config
+                .mouse_modifier_bindings(config_key)
+                .cloned()
+                .unwrap_or_default(),
             gesture_bindings,
             side_gesture_bindings,
             thumbwheel_sensitivity,
@@ -448,6 +442,40 @@ pub fn plan_for_device(
             shift_bindings: shift_bindings_for(config, config_key),
         },
     }
+}
+
+/// Whether a button needs HID++ ownership for its plain or modifier action.
+fn needs_plain_diversion(
+    config: &Config,
+    config_key: &str,
+    layout: Option<&GamingLayout>,
+    bindings: &BTreeMap<ButtonId, Binding>,
+    button: ButtonId,
+) -> bool {
+    if cfg!(any(target_os = "macos", target_os = "windows"))
+        && button.accepts_modifier_action(layout, config.app_settings.capture_mouse_events)
+        && config.has_mouse_modifier_binding(config_key, button)
+    {
+        return true;
+    }
+    bindings.get(&button).is_some_and(|binding| {
+        // Both decide on release whether the click runs, which only the
+        // shared button runtime can do.
+        if matches!(binding, Binding::LongPress(_) | Binding::WheelHold(_)) {
+            return true;
+        }
+        let action = binding.click_action();
+        // Gesture sources have no host-visible firmware action, so any
+        // single binding needs the divert. `None` leaves them native.
+        if GESTURE_SOURCE_BUTTONS
+            .iter()
+            .any(|(_, source)| *source == button)
+        {
+            action != Action::None
+        } else {
+            action != default_binding(button)
+        }
+    })
 }
 
 #[cfg(test)]
@@ -465,6 +493,22 @@ mod tests {
             receiver_uid: "cafe".into(),
             slot: 2,
         }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn modifier_only_thumbwheel_capture() {
+        let mut config = Config::default();
+        let plain = plan_for_device(&config, "mouse", route(), None, 0, true);
+        assert!(!plain.target.spec.capture_thumbwheel);
+        config.set_mouse_modifier_binding(
+            "mouse",
+            MouseModifier::Control,
+            ButtonId::Thumbwheel,
+            Some(Action::Copy),
+        );
+        let modified = plan_for_device(&config, "mouse", route(), None, 0, true);
+        assert!(modified.target.spec.capture_thumbwheel);
     }
 
     /// Only a plan that hands its main wheel to capture marks that wheel as
@@ -780,6 +824,75 @@ mod tests {
                 .iter()
                 .any(|&(_, button)| button == ButtonId::Back),
             "the runtime needs both edges even when the short action is native"
+        );
+    }
+
+    #[test]
+    fn control_binding_diverts_a_normally_native_side_button() {
+        let mut config = Config::default();
+        config.set_mouse_modifier_binding(
+            "mouse",
+            MouseModifier::Control,
+            ButtonId::Back,
+            Some(Action::ScrollDown),
+        );
+
+        let plan = plan_for_device(&config, "mouse", route(), None, 0, true);
+        assert_eq!(
+            diverts(&plan, ButtonId::Back),
+            cfg!(any(target_os = "macos", target_os = "windows"))
+        );
+        assert!(!diverts(&plan, ButtonId::Forward));
+        assert_eq!(
+            plan.dispatch.modifier_bindings[&MouseModifier::Control].get(&ButtonId::Back),
+            Some(&Action::ScrollDown)
+        );
+        assert_eq!(
+            plan.dispatch.bindings[&ButtonId::Back].click_action(),
+            default_binding(ButtonId::Back)
+        );
+    }
+
+    #[test]
+    fn command_binding_diverts_a_normally_native_side_button() {
+        let mut config = Config::default();
+        config.set_mouse_modifier_binding(
+            "mouse",
+            MouseModifier::Command,
+            ButtonId::Forward,
+            Some(Action::ScrollUp),
+        );
+
+        let plan = plan_for_device(&config, "mouse", route(), None, 0, true);
+        assert_eq!(diverts(&plan, ButtonId::Forward), cfg!(target_os = "macos"));
+        assert!(!diverts(&plan, ButtonId::Back));
+        assert_eq!(
+            plan.dispatch.modifier_bindings[&MouseModifier::Command].get(&ButtonId::Forward),
+            Some(&Action::ScrollUp)
+        );
+        assert_eq!(
+            plan.dispatch.bindings[&ButtonId::Forward].click_action(),
+            default_binding(ButtonId::Forward)
+        );
+    }
+
+    #[test]
+    fn option_binding_diverts_a_normally_native_side_button() {
+        let mut config = Config::default();
+        config.set_mouse_modifier_binding(
+            "mouse",
+            openlogi_core::config::MouseModifier::Option,
+            ButtonId::Back,
+            Some(Action::ScrollDown),
+        );
+        let plan = plan_for_device(&config, "mouse", route(), None, 0, true);
+        assert_eq!(
+            diverts(&plan, ButtonId::Back),
+            cfg!(any(target_os = "macos", target_os = "windows"))
+        );
+        assert_eq!(
+            plan.dispatch.modifier_bindings[&MouseModifier::Option].get(&ButtonId::Back),
+            Some(&Action::ScrollDown)
         );
     }
 

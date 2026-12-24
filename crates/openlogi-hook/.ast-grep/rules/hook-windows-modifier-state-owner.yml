@@ -1,0 +1,15 @@
+# Owner: windows::hook::current_modifiers — the Windows modifier snapshot used
+# by keyboard hooks, pointer probes, and modifier mouse-button actions.
+id: hook-windows-modifier-state-owner
+language: rust
+severity: error
+message: Use windows::hook::current_modifiers for a Windows modifier snapshot instead of sampling individual keys again.
+files:
+  - crates/openlogi-hook/src/**/*.rs
+ignores:
+  - crates/openlogi-hook/src/windows/hook.rs
+rule:
+  pattern: key_held($VK)
+constraints:
+  VK:
+    regex: ^VK_(SHIFT|CONTROL|MENU|LWIN|RWIN)$

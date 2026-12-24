@@ -1,0 +1,16 @@
+# Owner: ButtonId::accepts_modifier_action in openlogi-core. The HID++ capture
+# plan and Buttons inspector must apply the same routeability decision.
+id: core-mouse-modifier-capture-owner
+language: rust
+severity: error
+message: The Buttons inspector must call ButtonId::accepts_modifier_action instead of deciding which mouse controls can route modifier actions.
+note: |
+  The capture plan and editor once disagreed about DpiToggle, G-keys and
+  standard mouse buttons with capture disabled. See "Single source of truth"
+  in AGENTS.md.
+files:
+  - crates/openlogi-desktop/src/features/mouse/inspector.rs
+rule:
+  any:
+    - pattern: matches!($BUTTON, ButtonId::MiddleClick | ButtonId::Back | ButtonId::Forward)
+    - pattern: $BUTTON.is_os_hook_button()
