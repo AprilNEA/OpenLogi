@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, RenderOnce, SharedString, Size,
-    StatefulInteractiveElement as _, Styled, Subscription, Window, canvas, div, hsla,
-    prelude::FluentBuilder as _, px, rgb, size,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, RenderOnce, ScrollHandle,
+    SharedString, Size, StatefulInteractiveElement as _, Styled, Subscription, Window, canvas, div,
+    hsla, point, prelude::FluentBuilder as _, px, rgb, size,
 };
 use gpui_kit::base::{Button as BaseButton, ElementExt as _};
 use gpui_kit::component::{
@@ -191,6 +191,7 @@ pub struct MouseModelView {
     hovered: Option<MouseControlId>,
     mode: EditorMode,
     action_search: Entity<InputState>,
+    action_library_scroll: ScrollHandle,
     pub(super) shortcut: Entity<ShortcutFieldState>,
     pub(super) custom_application_input: Entity<InputState>,
     pub(super) custom_command_input: Entity<InputState>,
@@ -205,6 +206,7 @@ pub struct MouseModelView {
 /// validation result belongs to the rotation editor rather than the tap.
 pub(super) struct RotationPicker {
     pub(super) search: Entity<InputState>,
+    pub(super) library_scroll: ScrollHandle,
     pub(super) shortcut: Entity<ShortcutFieldState>,
     pub(super) application: Entity<InputState>,
     pub(super) command: Entity<InputState>,
@@ -242,6 +244,7 @@ impl RotationPicker {
         .detach();
         Self {
             search,
+            library_scroll: ScrollHandle::new(),
             shortcut,
             application,
             command,
@@ -253,6 +256,7 @@ impl RotationPicker {
         for input in [&self.search, &self.application, &self.command] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
+        self.library_scroll.set_offset(point(px(0.), px(0.)));
         self.shortcut
             .update(cx, |shortcut, cx| shortcut.reset(window, cx));
         self.drafts = PickerDrafts::default();
@@ -315,6 +319,7 @@ impl MouseModelView {
             hovered: None,
             mode: EditorMode::Idle,
             action_search,
+            action_library_scroll: ScrollHandle::new(),
             shortcut,
             custom_application_input,
             custom_command_input,
@@ -347,6 +352,7 @@ impl MouseModelView {
         ] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
+        self.action_library_scroll.set_offset(point(px(0.), px(0.)));
         self.shortcut
             .update(cx, |shortcut, cx| shortcut.reset(window, cx));
         self.mode = mem::take(&mut self.mode).open_picker();
@@ -463,6 +469,7 @@ impl MouseModelView {
         ActionPickerContext {
             open: self.mode.tap_disclosed(),
             search: &self.action_search,
+            library_scroll: &self.action_library_scroll,
             shortcut: &self.shortcut,
             application_input: &self.custom_application_input,
             command_input: &self.custom_command_input,
