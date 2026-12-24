@@ -2,11 +2,11 @@
 
 use super::super::hotspots::MouseControlId;
 use super::super::leader_lines::{Label, Side};
-use super::super::thumbwheel::ThumbwheelPreset;
+use super::super::thumbwheel::{ThumbwheelPreset, custom_pair_label};
 use crate::features::binding_editor::{GESTURE_BUTTON_ICON, action_icon_path};
 use crate::ui::action::localized_action_label;
 use crate::ui::theme::FocusRingStyle as _;
-use crate::ui::theme::{self, ACCENT_BLUE, Typography as _};
+use crate::ui::theme::{self, ACCENT_BLUE, PressableStyle as _, Typography as _};
 use gpui::{
     App, ElementId, Entity, Hsla, IndentAdjustment, InteractiveElement, IntoElement, LineFragment,
     ParentElement, Pixels, Refineable as _, RenderOnce, SharedString,
@@ -288,13 +288,7 @@ impl RenderOnce for LabelTrigger {
                 pal.control
             })
             .cursor_pointer()
-            .hover(move |s| {
-                s.bg(if highlighted {
-                    theme::accent_tint_hover()
-                } else {
-                    pal.control_hover
-                })
-            })
+            .pressable_fill(highlighted, pal)
             .focus_visible(move |style| style.focus_ring(pal))
             // Button name — the caption (xs / muted), the same size as the
             // inspector title and category headers it shares the binding flow with.
@@ -366,7 +360,7 @@ pub(super) fn binding_label_for_control(
                 }
             } else {
                 BindingLabel {
-                    text: tr!("common.custom"),
+                    text: custom_pair_label(&backward, &forward),
                     icon: Some("action-icons/chevrons-right.svg"),
                 }
             }

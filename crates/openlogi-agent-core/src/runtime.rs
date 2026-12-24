@@ -15,7 +15,7 @@ use std::io;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
-use openlogi_core::binding::{Action, Binding, ButtonId};
+use openlogi_core::binding::{Action, Binding, ButtonId, Effect};
 use tracing::{debug, info, warn};
 
 use self::button::{
@@ -62,8 +62,9 @@ pub enum PageTurn {
 }
 
 /// An action the agent itself carries out rather than the OS injector,
-/// handed from the dispatcher to the agent's lifecycle loop, which owns the
-/// state it changes. Each carries the config key of the device it was pressed
+/// or the outcome of a device write an action made, handed from the
+/// dispatcher to the agent's lifecycle loop, which owns the state it
+/// changes. An action carries the config key of the device it was pressed
 /// on, when the source knows one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActionRequest {
@@ -80,6 +81,22 @@ pub enum ActionRequest {
         device_key: Option<String>,
         /// Which way.
         turn: PageTurn,
+    },
+    /// Move the pressing device to Easy-Switch `slot`
+    /// ([`Action::easy_switch_host`]).
+    SwitchHost {
+        /// The pressing device.
+        device_key: Option<String>,
+        /// The zero-based channel.
+        slot: u8,
+    },
+    /// A DPI or pointer-speed write an action made to the mouse at `route`
+    /// settled. The mouse broadcasts nothing for a host write, so the agent
+    /// announces it and clients read the mouse's settings again instead of
+    /// showing what they read before (#2425).
+    SettingsWritten {
+        /// The mouse written.
+        route: DeviceRoute,
     },
 }
 
@@ -138,23 +155,84 @@ impl ActionDispatchTarget {
 /// RAII path.
 #[derive(Default)]
 struct HeldShortcuts {
-    by_press: HashMap<PressToken, openlogi_inject::HeldChord>,
+    by_press: HashMap<PressToken, HeldOutput>,
+}
+
+/// The synthetic output one accepted press keeps down.
+enum HeldOutput {
+    Chord(openlogi_inject::HeldChord),
+    /// A button remapped to a mouse click holds that click for as long as it
+    /// is pressed, so dragging with it works like the native button.
+    Mouse(
+        #[expect(dead_code, reason = "owned only so dropping it releases the button")]
+        openlogi_inject::HeldMouseButton,
+    ),
+}
+
+/// Whether `action` keeps output down for the length of its press.
+fn holds_output(action: &Action) -> bool {
+    action.held_chord().is_some()
+        || action.held_modifier().is_some()
+        || matches!(action.effect(), Effect::Click(_))
+}
+
+impl HeldOutput {
+    fn replace(
+        &mut self,
+        combo: &openlogi_core::binding::KeyCombo,
+        keys: openlogi_core::binding::HeldKeys,
+    ) {
+        match self {
+            Self::Chord(chord) => chord.replace(combo, keys),
+            held @ Self::Mouse(_) => {
+                *held = Self::Chord(openlogi_inject::press_hold(combo, keys));
+            }
+        }
+    }
+
+    fn replace_modifier(&mut self, mods: openlogi_core::binding::BareModifiers) {
+        match self {
+            Self::Chord(chord) => chord.replace_modifier(mods),
+            held @ Self::Mouse(_) => {
+                *held = Self::Chord(openlogi_inject::press_hold_modifier(mods));
+            }
+        }
+    }
 }
 
 impl HeldShortcuts {
     fn start(&mut self, press: &PressToken, action: &Action) -> bool {
-        let Some((combo, keys)) = action.held_chord() else {
-            return false;
-        };
-        match self.by_press.entry(press.clone()) {
-            std::collections::hash_map::Entry::Occupied(mut held) => {
-                held.get_mut().replace(combo, keys);
+        if let Some(mods) = action.held_modifier() {
+            match self.by_press.entry(press.clone()) {
+                std::collections::hash_map::Entry::Occupied(mut held) => {
+                    held.get_mut().replace_modifier(mods);
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(HeldOutput::Chord(openlogi_inject::press_hold_modifier(
+                        mods,
+                    )));
+                }
             }
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                slot.insert(openlogi_inject::press_hold(combo, keys));
-            }
+            return true;
         }
-        true
+        if let Some((combo, keys)) = action.held_chord() {
+            match self.by_press.entry(press.clone()) {
+                std::collections::hash_map::Entry::Occupied(mut held) => {
+                    held.get_mut().replace(combo, keys);
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(HeldOutput::Chord(openlogi_inject::press_hold(combo, keys)));
+                }
+            }
+            return true;
+        }
+        if let Effect::Click(button) = action.effect()
+            && let Some(held) = openlogi_inject::press_mouse_hold(button)
+        {
+            self.by_press.insert(press.clone(), HeldOutput::Mouse(held));
+            return true;
+        }
+        false
     }
 
     fn end(&mut self, press: &PressToken) {
@@ -191,7 +269,9 @@ fn agent_request(action: &Action, device_key: Option<&str>) -> Option<ActionRequ
             device_key,
             turn: PageTurn::Next,
         }),
-        _ => None,
+        _ => action
+            .easy_switch_host()
+            .map(|slot| ActionRequest::SwitchHost { device_key, slot }),
     }
 }
 
@@ -248,7 +328,8 @@ impl ActionExecutor {
     }
 
     /// [`Self::write_speed_reading`], running `on_failed` when the mouse
-    /// rejects the write or it times out.
+    /// rejects the write or it times out. Either way, the write is then
+    /// announced ([`Self::announce_written`]).
     fn write_speed_then(
         &self,
         write: SpeedWrite,
@@ -263,6 +344,8 @@ impl ActionExecutor {
             restore,
             led,
         } = write;
+        let applied = self.announce_written(&route);
+        let failed = self.announce_written(&route);
         write_pointer_speed_in_background(
             self.access.op(&route),
             ticket,
@@ -273,9 +356,30 @@ impl ActionExecutor {
                 if let Some(restore) = restore {
                     speeds.restored(&restore);
                 }
+                applied();
             },
-            on_failed,
+            move || {
+                on_failed();
+                failed();
+            },
         );
+    }
+
+    /// Ask the agent, once called, to announce that a write an action made
+    /// to the mouse at `route` settled, so clients read its settings again.
+    /// A failed write is announced too: a timeout can follow a write the
+    /// mouse took.
+    fn announce_written(&self, route: &DeviceRoute) -> impl FnOnce() + Send + 'static {
+        let requests = self.requests.clone();
+        let route = route.clone();
+        move || {
+            if requests
+                .send(ActionRequest::SettingsWritten { route })
+                .is_err()
+            {
+                debug!("agent runtime unavailable — action write not announced");
+            }
+        }
     }
 
     /// `device_key`'s session entered host mode, which may have loaded the
@@ -343,6 +447,9 @@ impl ActionExecutor {
         } = self.pointer_speeds.preset_place(&route);
         let cycles = Arc::clone(&self.dpi_cycle);
         let speeds = Arc::clone(&self.pointer_speeds);
+        let applied = self.announce_written(&route);
+        let failed = self.announce_written(&route);
+        let rejected = self.preset_rejected(route.clone());
         step_dpi_in_background(
             self.access.op(&route),
             ticket,
@@ -355,8 +462,12 @@ impl ActionExecutor {
                 if let Some(restore) = restore {
                     speeds.restored(&restore);
                 }
+                applied();
             },
-            self.preset_rejected(route.clone()),
+            move |dpi| {
+                rejected(dpi);
+                failed();
+            },
         );
         true
     }
@@ -595,6 +706,8 @@ impl HeldDpiShifts {
         };
         let cycles = Arc::clone(&executor.dpi_cycle);
         let speeds = Arc::clone(&executor.pointer_speeds);
+        let restored = executor.announce_written(&held.route);
+        let failed = executor.announce_written(&held.route);
         // Settling a restore ends the precision speed, so the LED goes dark.
         let led = restore.as_ref().map(|_| false);
         restore_dpi_in_background(
@@ -607,7 +720,9 @@ impl HeldDpiShifts {
                 if let Some(restore) = restore {
                     speeds.restored(&restore);
                 }
+                restored();
             },
+            failed,
         );
     }
 }
@@ -687,7 +802,7 @@ impl ButtonEventHandler {
         device_key: Option<&str>,
         target: ActionDispatchTarget,
     ) {
-        if action.held_chord().is_some() && target.resolve(action).is_none() {
+        if holds_output(action) && target.resolve(action).is_none() {
             return;
         }
         if matches!(action, Action::DpiShift) {
@@ -780,21 +895,26 @@ impl ActionDispatcher {
         );
     }
 
-    /// Queue one OS-hook down edge without blocking the callback. The returned
-    /// token uniquely identifies this accepted press.
+    /// Queue one OS-hook down edge from `device` without blocking the
+    /// callback. The returned token uniquely identifies this accepted press.
     pub(crate) fn try_hook_button_down(
         &self,
+        device: Option<&openlogi_hook::EventDevice>,
         button: ButtonId,
         binding: Option<&Binding>,
         target: ActionDispatchTarget,
     ) -> Option<PressToken> {
         self.buttons
-            .try_hook_down_with_target(button, binding, target)
+            .try_hook_down_with_target(device, button, binding, target)
     }
 
-    /// Queue one OS-hook up edge without blocking the callback.
-    pub(crate) fn try_hook_button_up(&self, button: ButtonId) -> bool {
-        self.buttons.try_hook_up(button)
+    /// Queue one OS-hook up edge from `device` without blocking the callback.
+    pub(crate) fn try_hook_button_up(
+        &self,
+        device: Option<&openlogi_hook::EventDevice>,
+        button: ButtonId,
+    ) -> bool {
+        self.buttons.try_hook_up(device, button)
     }
 
     /// Queue one function-key down edge without blocking the hook callback.
@@ -996,6 +1116,10 @@ fn dispatch_browser_navigation(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use openlogi_core::binding::MouseButton;
+
     use super::*;
 
     static BROWSER_NAV_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -1200,7 +1324,7 @@ mod tests {
         buttons
             .try_hook_down(ButtonId::MiddleClick, Some(&ring))
             .expect("the press must be accepted");
-        assert!(buttons.try_hook_up(ButtonId::MiddleClick));
+        assert!(buttons.try_hook_up(None, ButtonId::MiddleClick));
         assert_eq!(received.blocking_recv(), Some(opened.clone()));
         assert_eq!(
             received.blocking_recv(),
@@ -1269,6 +1393,102 @@ mod tests {
         held.end(&press);
     }
 
+    #[test]
+    fn overlapping_mouse_holds_release_with_their_last_owner() {
+        let recorder = openlogi_inject::record_mouse_edges();
+        let mut held = HeldShortcuts::default();
+        let forward = PressToken::hook_for_test(1, ButtonId::Forward);
+        let wheel = PressToken::hook_for_test(2, ButtonId::MiddleClick);
+
+        assert!(held.start(&forward, &Action::MiddleClick));
+        assert!(held.start(&wheel, &Action::MiddleClick));
+        assert_eq!(
+            recorder.edges(),
+            vec![openlogi_inject::MouseEdge::Down(MouseButton::Middle)]
+        );
+
+        held.end(&forward);
+        assert_eq!(
+            recorder.edges(),
+            vec![openlogi_inject::MouseEdge::Down(MouseButton::Middle)]
+        );
+        held.end(&wheel);
+        assert_eq!(
+            recorder.edges(),
+            vec![
+                openlogi_inject::MouseEdge::Down(MouseButton::Middle),
+                openlogi_inject::MouseEdge::Up(MouseButton::Middle),
+            ]
+        );
+    }
+
+    #[test]
+    fn replacing_a_held_mouse_click_releases_the_button_it_replaces() {
+        let recorder = openlogi_inject::record_mouse_edges();
+        let mut held = HeldShortcuts::default();
+        let press = PressToken::hook_for_test(1, ButtonId::Forward);
+
+        assert!(held.start(&press, &Action::MiddleClick));
+        assert!(held.start(&press, &Action::LeftClick));
+
+        assert_eq!(
+            recorder.edges(),
+            vec![
+                openlogi_inject::MouseEdge::Down(MouseButton::Middle),
+                openlogi_inject::MouseEdge::Down(MouseButton::Left),
+                openlogi_inject::MouseEdge::Up(MouseButton::Middle),
+            ]
+        );
+        held.end(&press);
+        assert_eq!(
+            recorder.edges(),
+            vec![
+                openlogi_inject::MouseEdge::Down(MouseButton::Middle),
+                openlogi_inject::MouseEdge::Down(MouseButton::Left),
+                openlogi_inject::MouseEdge::Up(MouseButton::Middle),
+                openlogi_inject::MouseEdge::Up(MouseButton::Left),
+            ]
+        );
+    }
+
+    /// Release and cancellation both drop the owner. Dropping the map does
+    /// too, which is the path shutdown and unwinding take.
+    #[test]
+    fn releasing_or_dropping_a_held_mouse_click_posts_the_up_edge() {
+        let recorder = openlogi_inject::record_mouse_edges();
+        let press = PressToken::hook_for_test(1, ButtonId::Forward);
+        let mut held = HeldShortcuts::default();
+
+        assert!(held.start(&press, &Action::MiddleClick));
+        held.end(&press);
+        {
+            let mut canceled = HeldShortcuts::default();
+            assert!(canceled.start(&press, &Action::MiddleClick));
+        }
+
+        assert_eq!(
+            recorder.edges(),
+            vec![
+                openlogi_inject::MouseEdge::Down(MouseButton::Middle),
+                openlogi_inject::MouseEdge::Up(MouseButton::Middle),
+                openlogi_inject::MouseEdge::Down(MouseButton::Middle),
+                openlogi_inject::MouseEdge::Up(MouseButton::Middle),
+            ]
+        );
+    }
+
+    /// Hosts without held mouse output keep the one-shot click: the press
+    /// does not take an owner.
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[test]
+    fn mouse_clicks_stay_one_shot_where_held_output_is_absent() {
+        let press = PressToken::hook_for_test(1, ButtonId::Forward);
+        let mut held = HeldShortcuts::default();
+
+        assert!(!held.start(&press, &Action::MiddleClick));
+        held.end(&press);
+    }
+
     /// An executor for one mouse with presets and no reachable device.
     fn dpi_shift_executor(current: Option<Dpi>) -> ActionExecutor {
         let mut cycles = DpiCycles::default();
@@ -1287,6 +1507,121 @@ mod tests {
         let mut executor = executor_with(Arc::default());
         executor.dpi_cycle = Arc::new(RwLock::new(cycles));
         executor
+    }
+
+    /// [`dpi_shift_executor`] over a mouse that answers at 800 DPI, and the
+    /// requests the executor hands the agent. `accept` runs on each DPI
+    /// write and says whether the mouse takes it.
+    async fn answered_dpi_executor(
+        current: Option<Dpi>,
+        accept: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> (
+        ActionExecutor,
+        tokio::sync::mpsc::UnboundedReceiver<ActionRequest>,
+        DeviceRoute,
+    ) {
+        let mut executor = dpi_shift_executor(current);
+        let route = executor.dpi_cycle.read().unwrap().by_key["mouse"]
+            .target
+            .clone()
+            .unwrap();
+        crate::test_support::publish_dpi_mouse(&executor.access.registry, route.clone(), accept)
+            .await;
+        let (requests, received) = tokio::sync::mpsc::unbounded_channel();
+        executor.requests = requests;
+        (executor, received, route)
+    }
+
+    /// The next request the executor hands the agent, once a background
+    /// write settled.
+    async fn next_request(
+        received: &mut tokio::sync::mpsc::UnboundedReceiver<ActionRequest>,
+    ) -> ActionRequest {
+        tokio::time::timeout(std::time::Duration::from_secs(5), received.recv())
+            .await
+            .expect("the write settles")
+            .expect("the executor still holds its sender")
+    }
+
+    /// The mouse broadcasts nothing for a DPI a preset action writes, so
+    /// the agent announces the write once it settles and the GUI reads the
+    /// mouse again instead of showing the DPI from before (#2425). A write
+    /// the mouse rejects is announced as well.
+    #[tokio::test]
+    async fn a_dpi_preset_write_is_announced_once_it_settles() {
+        for accept in [true, false] {
+            let (executor, mut received, route) =
+                answered_dpi_executor(Some(Dpi::new(400)), move || accept).await;
+
+            executor.dispatch(&Action::CycleDpiPresets, Some("mouse"));
+
+            assert_eq!(
+                next_request(&mut received).await,
+                ActionRequest::SettingsWritten { route },
+                "accepted: {accept}"
+            );
+        }
+    }
+
+    /// A preset step on a mouse whose DPI OpenLogi never set reads the
+    /// mouse before it writes, and is announced the same way.
+    #[tokio::test]
+    async fn a_dpi_step_from_the_mouse_reading_is_announced() {
+        let (executor, mut received, route) = answered_dpi_executor(None, || true).await;
+
+        executor.dispatch(&Action::NextDpiPreset, Some("mouse"));
+
+        assert_eq!(
+            next_request(&mut received).await,
+            ActionRequest::SettingsWritten { route }
+        );
+    }
+
+    /// A DPI shift announces both its write and the restore its release
+    /// writes, so the GUI follows the mouse down and back. A restore the
+    /// mouse rejects is announced as well, as a timed-out one is: the mouse
+    /// may have taken it.
+    #[tokio::test]
+    async fn a_dpi_shift_and_its_restore_are_announced() {
+        for restore_lands in [true, false] {
+            // The shift's write lands; the restore is the second write.
+            let writes = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&writes);
+            let (executor, mut received, route) = answered_dpi_executor(None, move || {
+                counted.fetch_add(1, Ordering::SeqCst) == 0 || restore_lands
+            })
+            .await;
+            // The mouse lists only 800 and 1600, so the shift goes to 800.
+            executor
+                .dpi_cycle
+                .write()
+                .unwrap()
+                .by_key
+                .get_mut("mouse")
+                .unwrap()
+                .presets = vec![Dpi::new(800), Dpi::new(1600)];
+            let press = PressToken::hook_for_test(1, ButtonId::G6);
+            let mut held = HeldDpiShifts::default();
+
+            held.start(&executor, &press, Some("mouse"));
+            assert_eq!(
+                next_request(&mut received).await,
+                ActionRequest::SettingsWritten {
+                    route: route.clone()
+                }
+            );
+            held.end(&executor, &press);
+            assert_eq!(
+                next_request(&mut received).await,
+                ActionRequest::SettingsWritten { route },
+                "restore lands: {restore_lands}"
+            );
+            assert_eq!(
+                writes.load(Ordering::SeqCst),
+                2,
+                "both writes reach the mouse"
+            );
+        }
     }
 
     /// A preset step reads the mouse first only while OpenLogi never set its

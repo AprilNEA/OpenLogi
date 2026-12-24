@@ -7,10 +7,13 @@
 //! id (`0x046d`) rather than any per-model quirk — plug in *any* Logitech
 //! camera and it's recognised, with no model table to maintain.
 //!
-//! Naming is the one exception. A camera's name is its USB product string, and
-//! a few older models ship without one, so the OS reports a placeholder built
-//! from the raw ids. Those models are named from
-//! [`openlogi_device_registry::camera`] instead.
+//! Two per-model facts are the exception, both kept in
+//! [`openlogi_device_registry::camera`]. A camera's name is its USB product
+//! string, and a few older models ship without one, so the OS reports a
+//! placeholder built from the raw ids; those models are named from the
+//! registry. And UVC reports pan and tilt the same way whether a motor or a
+//! crop window moves the picture, so [`Camera::pan_tilt`] reads which from the
+//! registry too.
 //!
 //! macOS has the full backend (AVFoundation capture + IOKit UVC controls);
 //! Windows matches it with Media Foundation capture and DirectShow controls;
@@ -28,11 +31,12 @@
 
 use std::time::Duration;
 
-use openlogi_device_registry::camera::find_unnamed_camera;
+use openlogi_device_registry::camera::{camera_pan_tilt, find_unnamed_camera};
 use serde::Serialize;
 
 mod controls;
 pub use controls::{AutoState, AutoToggle, CameraControl, CameraState, ControlError, ControlRange};
+pub use openlogi_device_registry::camera::PanTilt;
 
 mod capture_types;
 pub use capture_types::{CaptureError, Frame};
@@ -320,6 +324,12 @@ impl Camera {
         }
     }
 
+    /// How this camera's pan and tilt controls move its picture.
+    #[must_use]
+    pub fn pan_tilt(&self) -> PanTilt {
+        camera_pan_tilt(self.vendor_id, self.product_id)
+    }
+
     /// Give a camera whose firmware reports no USB product string its marketed
     /// name, replacing the placeholder the OS built from the raw ids. Cameras
     /// that name themselves keep the OS-reported name.
@@ -363,6 +373,21 @@ pub fn enumerate_cameras() -> Vec<Camera> {
         .filter(|camera| camera.vendor_id == LOGITECH_VID)
         .map(Camera::with_registry_name)
         .collect()
+}
+
+/// The capture ids ([`Camera::unique_id`]) of the cameras another process is
+/// capturing from right now. Metadata only: opens no camera and needs no
+/// Camera permission. Empty where the platform cannot tell.
+#[must_use]
+pub fn cameras_in_use() -> std::collections::HashSet<String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::in_use().into_iter().collect()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::collections::HashSet::new()
+    }
 }
 
 #[cfg(target_os = "macos")]

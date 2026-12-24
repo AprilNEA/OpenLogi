@@ -26,13 +26,14 @@ use super::carousel::Carousel;
 use super::choice_card::ChoiceCard;
 use super::commit_slider::{CommitSlider, SliderRange};
 use super::components::{
-    MenuRow, PanelCard, Pill, PresetChip, ProfileTab, Toggle, stacked_row, toggle_row,
+    MenuRow, PanelCard, Pill, PresetChip, ProfileTab, Toggle, segment_track, stacked_row,
+    toggle_row,
 };
 use super::slider_row::{SliderRow, disabled_track};
 use super::status::{retry_line, status_line};
 use super::theme::{
-    self, ContentWidth, OPENLOGI_DARK, OPENLOGI_LIGHT, Palette, SelectableStyle as _,
-    Typography as _,
+    self, ContentWidth, OPENLOGI_DARK, OPENLOGI_LIGHT, Palette, PressableStyle as _,
+    SelectableStyle as _, Typography as _,
 };
 
 const TITLE: &str = "OpenLogi Component Gallery";
@@ -300,11 +301,6 @@ impl ComponentGallery {
     }
 
     fn toggle_panel(&self, pal: Palette, cx: &mut Context<Self>) -> gpui::Div {
-        let label = if self.toggle_selected {
-            "Enabled"
-        } else {
-            "Disabled"
-        };
         gallery_panel(
             "Toggle",
             IconName::Settings,
@@ -313,7 +309,7 @@ impl ComponentGallery {
                 .child(
                     Toggle::new("gallery-toggle")
                         .selected(self.toggle_selected)
-                        .label(Some(SharedString::from(label)))
+                        .accessibility_label("Toggle")
                         .on_change(cx.listener(|this, selected: &bool, _, cx| {
                             this.toggle_selected = *selected;
                             cx.notify();
@@ -322,6 +318,7 @@ impl ComponentGallery {
                 .child(
                     Toggle::new("gallery-toggle-disabled")
                         .selected(true)
+                        .accessibility_label("Disabled toggle")
                         .label(Some(SharedString::from("Unavailable")))
                         .disabled(true),
                 )
@@ -406,9 +403,7 @@ impl ComponentGallery {
         gallery_panel(
             "ProfileTab",
             IconName::Eye,
-            h_flex()
-                .gap_2()
-                .flex_wrap()
+            segment_track(pal)
                 .child(
                     ProfileTab::new("gallery-profile-default", "Default")
                         .selected(self.profile_selected == 0)
@@ -584,7 +579,7 @@ impl ComponentGallery {
                 } else {
                     pal.text_muted
                 })
-                .hover(move |style| style.bg(pal.control_hover))
+                .pressable_fill(auto, pal)
                 .focus_visible(move |style| style.focus_ring(pal))
                 .child("Auto")
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -648,53 +643,53 @@ impl ComponentGallery {
         let view = cx.entity();
         div().w_full().child(
             PanelCard::new(
-            "Carousel",
-            Icon::new(IconName::GalleryVerticalEnd).text_color(pal.text_muted),
-            // Enough cards to overflow, so the faded edge shows on the panel.
-            div().w_full().child(
-                Carousel::new("gallery-carousel", rems(12.))
-                    .len(6)
-                    .selected(selected)
-                    .surface(pal.panel)
-                    .render_item(move |index, selected, _, cx| {
-                        let pal = theme::palette(cx);
-                        let view = view.clone();
-                        ChoiceCard::new(
-                            ("gallery-carousel-card", index),
-                            format!("Card {}", index + 1),
-                        )
+                "Carousel",
+                Icon::new(IconName::GalleryVerticalEnd).text_color(pal.text_muted),
+                // Enough cards to overflow, so the faded edge shows on the panel.
+                div().w_full().child(
+                    Carousel::new("gallery-carousel", rems(12.))
+                        .len(6)
                         .selected(selected)
-                        .size_full()
-                        .p_3()
-                        .rounded(pal.card_radius)
-                        .border_1()
-                        .border_color(if selected {
-                            theme::accent()
-                        } else {
-                            pal.border
+                        .surface(pal.panel)
+                        .render_item(move |index, selected, _, cx| {
+                            let pal = theme::palette(cx);
+                            let view = view.clone();
+                            ChoiceCard::new(
+                                ("gallery-carousel-card", index),
+                                format!("Card {}", index + 1),
+                            )
+                            .selected(selected)
+                            .size_full()
+                            .p_3()
+                            .rounded(pal.card_radius)
+                            .border_1()
+                            .border_color(if selected {
+                                theme::accent()
+                            } else {
+                                pal.border
+                            })
+                            .bg(pal.control)
+                            .items_center()
+                            .justify_center()
+                            .text_body()
+                            .child(format!("Card {}", index + 1))
+                            .on_click(move |_, _, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.carousel_selected = index;
+                                    cx.notify();
+                                });
+                            })
+                            .into_any_element()
                         })
-                        .bg(pal.control)
-                        .items_center()
-                        .justify_center()
-                        .text_body()
-                        .child(format!("Card {}", index + 1))
-                        .on_click(move |_, _, cx| {
-                            view.update(cx, |this, cx| {
-                                this.carousel_selected = index;
-                                cx.notify();
-                            });
-                        })
-                        .into_any_element()
-                    })
-                    .on_select(cx.listener(|this, index: &usize, _, cx| {
-                        this.carousel_selected = *index;
-                        cx.notify();
-                    })),
-            ),
-        )
-        // A title suffix, as the Pointer tab's momentum-scrolling card shows
-        // its platform notice.
-        .title_suffix(Tag::secondary().small().child("Tag")),
+                        .on_select(cx.listener(|this, index: &usize, _, cx| {
+                            this.carousel_selected = *index;
+                            cx.notify();
+                        })),
+                ),
+            )
+            // A title suffix, as the Pointer tab's momentum-scrolling card shows
+            // its platform notice.
+            .title_suffix(Tag::secondary().small().child("Tag")),
         )
     }
 }
@@ -758,7 +753,7 @@ fn choice_card(id: &'static str, label: &'static str, selected: bool, pal: Palet
             pal.border
         })
         .bg(pal.control)
-        .hover(move |style| style.bg(pal.control_hover))
+        .pressable_fill(false, pal)
         .focus_visible(move |style| style.focus_ring(pal))
         .gap_1()
         // A preview strip above the label: the stacked shape the settings

@@ -119,7 +119,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 46);
+    assert_eq!(PROTOCOL_VERSION, 47);
 }
 
 #[test]
@@ -500,6 +500,35 @@ fn key_combo_modifier_bits() {
     assert_wire(&combo("PrintScreen"), "0046");
 }
 
+/// A bare-modifier hold crosses the wire as its variant index and one byte of
+/// modifier bits. Appended at the end of `Action`, so every earlier index is
+/// unchanged.
+#[test]
+fn hold_modifier_bits() {
+    use openlogi_core::binding::Action;
+    let ctrl_shift = "Ctrl+Shift".parse().expect("valid modifier set");
+    assert_wire(&Action::HoldModifier(ctrl_shift), "3d06");
+}
+
+/// The Easy-Switch channel actions are unit variants appended after
+/// `HoldModifier`, so every earlier index is unchanged.
+#[test]
+fn easy_switch_channel_actions() {
+    use openlogi_core::binding::Action;
+    assert_wire(&Action::EasySwitchChannel1, "3e");
+    assert_wire(&Action::EasySwitchChannel2, "3f");
+    assert_wire(&Action::EasySwitchChannel3, "40");
+}
+
+/// The Easy-Switch channel icons are unit variants appended after `Ban`, so
+/// every earlier index is unchanged.
+#[test]
+fn easy_switch_channel_icons() {
+    assert_wire(&ActionRingIcon::Channel1, "36");
+    assert_wire(&ActionRingIcon::Channel2, "37");
+    assert_wire(&ActionRingIcon::Channel3, "38");
+}
+
 /// The agent identity is frozen: a helper from any build has to be able to
 /// decode it, so both halves stay plain `u64`s and this golden never changes.
 #[test]
@@ -680,10 +709,13 @@ fn agent_snapshot() {
         lights: Vec::new(),
         // Pinned populated in `flow_status` below.
         flow: FlowStatus::default(),
+        // A digest: 32 bytes as they are, with no length in front.
+        config_revision: ConfigRevision::of(""),
     };
     assert_wire(
         &snapshot,
-        "010001010705302e362e36010000000000000000000000000000",
+        "010001010705302e362e36010000000000000000000000000000\
+         e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     );
 
     // The observation is the snapshot with its generation in front.
@@ -693,7 +725,8 @@ fn agent_snapshot() {
     };
     assert_wire(
         &observed,
-        "03010001010705302e362e36010000000000000000000000000000",
+        "03010001010705302e362e36010000000000000000000000000000\
+         e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     );
 }
 
@@ -945,6 +978,7 @@ fn device_inventory() {
                 g_keys: false,
                 m_keys: false,
                 macro_record: false,
+                change_host: false,
             }),
             settings_revision: 7,
             hidpp10: false,
@@ -952,7 +986,7 @@ fn device_inventory() {
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b010101000001010101010001010101010101000000010000000700",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b01010100000101010101000101010101010100000001000000000700",
     );
 }
 

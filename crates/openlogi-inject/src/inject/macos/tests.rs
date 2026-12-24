@@ -4,10 +4,52 @@ use core_graphics::event::{CGEventFlags, CGEventType, EventField};
 use openlogi_core::binding::{KeyboardUsage, Shortcut};
 
 use super::{
-    HELD_KEY_PRESSES, LOCK_SCREEN_CHORD, TYPED_TEXT_KEYS, combo, held_key_event,
-    hid_usage_to_macos, key_event, text_events, typed_text_key,
+    HELD_KEY_PRESSES, LOCK_SCREEN_CHORD, TYPED_TEXT_KEYS, clear_posted_cg_events, combo,
+    held_key_event, hid_usage_to_macos, key_event, post_key, take_posted_cg_events, text_events,
+    typed_text_key, virtual_keyboard,
 };
 use crate::inject::{HeldKey, HeldModifiers, KeyPhase, parse_shortcut};
+
+const CONTROL: CGEventFlags = CGEventFlags::CGEventFlagControl;
+const FN: CGEventFlags = CGEventFlags::CGEventFlagSecondaryFn;
+const PAD: CGEventFlags = CGEventFlags::CGEventFlagNumericPad;
+const LEFT_ARROW: u16 = 0x7b;
+const RIGHT_ARROW: u16 = 0x7c;
+
+/// Reverting `macos.rs` `post_key`'s `needs_arrow_flags` guard restores the bug:
+/// ⌃←/⌃→ go through the installed virtual HID keyboard and lose arrow flags.
+#[test]
+fn post_key_control_arrows_use_cg_events_without_virtual_hid() {
+    clear_posted_cg_events();
+    let fake_vk = virtual_keyboard::FakeVirtualKeyboard::install();
+    for &(vk, flags) in &[(LEFT_ARROW, CONTROL), (RIGHT_ARROW, CONTROL | FN)] {
+        clear_posted_cg_events();
+        post_key(vk, flags);
+        assert_eq!(
+            fake_vk.hid_report_count(),
+            0,
+            "virtual HID must not carry ⌃←/⌃→ (reverts at `macos.rs` `post_key` guard)"
+        );
+        let posted = take_posted_cg_events();
+        let arrows: Vec<_> = posted
+            .iter()
+            .filter(|edge| edge.keycode == i64::from(vk))
+            .collect();
+        assert_eq!(
+            arrows.len(),
+            2,
+            "balanced key-down and key-up CGEvents for the arrow"
+        );
+        assert!(arrows.iter().any(|edge| edge.down));
+        assert!(arrows.iter().any(|edge| !edge.down));
+        for edge in arrows {
+            assert!(
+                edge.flags.contains(CONTROL | FN | PAD),
+                "arrow flags must reach WindowServer as CGEvents"
+            );
+        }
+    }
+}
 
 #[test]
 fn hid_usages_map_to_macos_virtual_keys() {
@@ -131,5 +173,36 @@ fn posted_key_edges_carry_the_synthetic_tag() {
             event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA),
             crate::SYNTHETIC_EVENT_USER_DATA
         );
+    }
+}
+
+#[test]
+fn keypad_events_keep_their_identity_on_both_edges() {
+    let modifiers = CGEventFlags::CGEventFlagControl | CGEventFlags::CGEventFlagShift;
+    // Events.h's keypad keycodes, including Enter; F20 (0x5a) sits in the
+    // middle of this range but is not a keypad key.
+    for vk in [
+        0x41, 0x43, 0x45, 0x4b, 0x4c, 0x4e, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59,
+        0x5b, 0x5c,
+    ] {
+        for phase in [KeyPhase::Down, KeyPhase::Up] {
+            let event = key_event(vk, modifiers, phase).expect("a keyboard event");
+            assert_eq!(
+                event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE),
+                i64::from(vk)
+            );
+            assert_eq!(
+                event.get_flags(),
+                modifiers | CGEventFlags::CGEventFlagNumericPad,
+                "keycode {vk:#04x}, {phase:?}"
+            );
+        }
+    }
+    // Main Return, digits, punctuation, and modifiers must not acquire Pad.
+    for vk in [0x24, 0x12, 0x1d, 0x1b, 0x18, 0x2f, 0x2c, 0x38, 0x3b, 0x5a] {
+        for phase in [KeyPhase::Down, KeyPhase::Up] {
+            let event = key_event(vk, modifiers, phase).expect("a keyboard event");
+            assert_eq!(event.get_flags(), modifiers, "keycode {vk:#04x}");
+        }
     }
 }

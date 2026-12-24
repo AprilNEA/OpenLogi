@@ -27,7 +27,7 @@ fn a_request_waits_while_the_same_header_is_in_flight() {
         // Same device/feature/function bytes as `first`, different payload:
         // must not reach the wire, and must not be registered, while `first`
         // is pending.
-        let mut same_header = Box::pin(channel.send(same_header_msg(0x10, 0xa2), |_| true));
+        let mut same_header = std::pin::pin!(channel.send(same_header_msg(0x10, 0xa2), |_| true));
         for _ in 0..5 {
             assert!(futures::poll!(same_header.as_mut()).is_pending());
             futures_timer::Delay::new(Duration::from_millis(5)).await;
@@ -41,8 +41,9 @@ fn a_request_waits_while_the_same_header_is_in_flight() {
 
         // A different header is unaffected.
         let other_reply = short_msg(0x21);
-        let mut other =
-            Box::pin(channel.send(short_msg(0x20), move |candidate| *candidate == other_reply));
+        let mut other = std::pin::pin!(
+            channel.send(short_msg(0x20), move |candidate| *candidate == other_reply)
+        );
         assert!(futures::poll!(other.as_mut()).is_pending());
         assert_eq!(handle.written_reports().len(), 2);
         assert_eq!(pending_len(&channel), 2);
@@ -161,6 +162,34 @@ fn an_unanswered_header_frees_after_the_grace() {
         );
         assert_eq!(handle.written_reports().len(), 2);
         assert_pending_empty(&channel);
+        assert_eq!(stale_len(&channel), 0);
+    });
+}
+
+/// A request whose write fails is abandoned like one that timed out: the
+/// transport's error does not prove the report never reached the device, so
+/// its header stays reserved until a reply it may have provoked is discarded.
+#[test]
+fn a_failed_write_keeps_its_header_reserved_for_a_reply_it_may_have_provoked() {
+    futures::executor::block_on(async {
+        let (raw, handle) = MockRawHidChannel::new();
+        handle.fail_writes();
+        let channel = channel_with_reader(raw).await;
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let listener_events = Arc::clone(&events);
+        channel.add_msg_listener(move |msg, matched| {
+            listener_events.lock().unwrap().push((msg, matched));
+        });
+
+        let err = channel.send(short_msg(0x10), |_| true).await.unwrap_err();
+        assert!(matches!(err, ChannelError::Implementation(_)));
+        assert_pending_empty(&channel);
+        assert_eq!(stale_len(&channel), 1);
+
+        let provoked = short_msg(0x11);
+        handle.send_incoming(provoked).await;
+        wait_for_event_count(&events, 1).await;
+        assert_eq!(events.lock().unwrap()[0], (provoked, false));
         assert_eq!(stale_len(&channel), 0);
     });
 }
@@ -320,7 +349,7 @@ fn adoption_is_decided_by_the_re_ask_not_the_abandoned_request() {
         assert!(matches!(err, ChannelError::Timeout));
         assert_eq!(stale_len(&channel), 1);
 
-        let mut retry = Box::pin(channel.send(short_msg(0x10), |_| true));
+        let mut retry = std::pin::pin!(channel.send(short_msg(0x10), |_| true));
         for _ in 0..5 {
             assert!(futures::poll!(retry.as_mut()).is_pending());
             futures_timer::Delay::new(Duration::from_millis(5)).await;

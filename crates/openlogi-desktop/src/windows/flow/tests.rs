@@ -100,6 +100,7 @@ fn snapshot() -> AgentSnapshot {
             pairing: None,
             edge_off: None,
         },
+        config_revision: openlogi_core::config::ConfigRevision::default(),
     }
 }
 

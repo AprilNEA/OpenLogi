@@ -20,7 +20,7 @@ use openlogi_core::config::{FlowEdge, FlowPeerName};
 
 use super::{FlowModel, FlowView, PeerModel, link_dot, link_label};
 use crate::state::{AppState, FlowHost};
-use crate::ui::theme::{self, Palette, Typography as _};
+use crate::ui::theme::{self, Palette, PressableStyle as _, Typography as _};
 
 const TILE_W: f32 = 136.;
 const SCREEN_W: f32 = 120.;
@@ -281,21 +281,26 @@ fn tile_frame(
 }
 
 fn this_tile(selected: bool, pal: Palette, cx: &Context<FlowView>) -> BaseButton {
-    tile_frame("flow-tile-self".into(), tr!("flow.this_computer"), None, pal)
-        .selected(selected)
-        .on_click(cx.listener(|this, _, _, cx| this.select(FlowHost::This, cx)))
-                // The name sits inside the screen: below it is where the bar of a
-        // bottom edge goes.
-        .child(
-            screen(pal, true, selected, false).child(
-                div()
-                    .px_2()
-                    .truncate()
-                    .text_caption()
-                    .text_color(theme::accent())
-                    .child(tr!("flow.this_computer")),
-            ),
-        )
+    tile_frame(
+        "flow-tile-self".into(),
+        tr!("flow.this_computer"),
+        None,
+        pal,
+    )
+    .selected(selected)
+    .on_click(cx.listener(|this, _, _, cx| this.select(FlowHost::This, cx)))
+    // The name sits inside the screen: below it is where the bar of a
+    // bottom edge goes.
+    .child(
+        screen(pal, true, selected, false).child(
+            div()
+                .px_2()
+                .truncate()
+                .text_caption()
+                .text_color(theme::accent())
+                .child(tr!("flow.this_computer")),
+        ),
+    )
 }
 
 fn peer_tile(
@@ -390,7 +395,7 @@ fn tray_chip(
         })
         .bg(pal.panel)
         .cursor_pointer()
-        .hover(|style| style.bg(pal.control_hover))
+        .pressable_fill(false, pal)
         .focus_visible(move |style| style.focus_ring(pal))
         .text_caption()
         .child(
