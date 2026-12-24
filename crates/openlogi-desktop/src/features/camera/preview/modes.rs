@@ -223,19 +223,9 @@ impl Render for ModePicker {
                 .flex_1()
                 .min_w_0()
                 .gap_1()
-                .child(
-                    div()
-                        .text_caption()
-                        .text_color(pal.text_muted)
-                        .child(label),
-                )
+                .child(div().text_caption().text_color(pal.text_muted).child(label))
                 // A select's root fills its parent, so give it a control's height.
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(theme::CONTROL_H))
-                        .child(select),
-                )
+                .child(div().w_full().h(px(theme::CONTROL_H)).child(select))
         };
 
         v_flex()
