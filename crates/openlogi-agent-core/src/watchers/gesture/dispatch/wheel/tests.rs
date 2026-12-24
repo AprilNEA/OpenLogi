@@ -466,7 +466,7 @@ fn a_single_event_never_fires_more_than_the_repeat_cap() {
 
     assert_eq!(
         direction.advance(&Action::VolumeUp, i32::from(i16::MAX), scale, now),
-        WheelOutput::FireAction(MAX_REPEATS_PER_EVENT.cast_unsigned())
+        WheelOutput::FireAction(MAX_REPEATS_PER_EVENT)
     );
 }
 
@@ -480,7 +480,7 @@ fn a_capped_event_discards_its_excess_distance_instead_of_carrying_it_over() {
 
     assert_eq!(
         direction.advance(&Action::VolumeUp, i32::from(i16::MAX), scale, now),
-        WheelOutput::FireAction(MAX_REPEATS_PER_EVENT.cast_unsigned())
+        WheelOutput::FireAction(MAX_REPEATS_PER_EVENT)
     );
     assert_eq!(
         direction.advance(&Action::VolumeUp, 1, scale, now),

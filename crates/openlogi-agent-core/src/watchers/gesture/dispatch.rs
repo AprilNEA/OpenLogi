@@ -13,7 +13,9 @@ use openlogi_hid::CapturedInput;
 use openlogi_hid::thumbwheel::WheelResolution;
 use tracing::debug;
 
-use self::wheel::{ScrollScale, WheelAccumulators, WheelOutput, WheelRotation};
+use self::wheel::{
+    ScrollScale, WheelAccumulators, WheelOutput, WheelRotation, bounded_action_repeats,
+};
 use super::GestureOutputs;
 use crate::capture_plan::DispatchPlan;
 use crate::runtime::hook::SharedHookMaps;
@@ -57,26 +59,35 @@ impl WheelConfiguration {
 /// or wheel movement under a wheel-hold button — with the exact physical
 /// press token admitted by the shared button runtime. The runtime remains the
 /// sole authority on whether the token is still active.
-#[derive(Default)]
-struct HeldPresses {
-    tokens: HashMap<(HidppSessionId, ButtonId), PressToken>,
+struct HeldPress {
+    token: PressToken,
+    wheel_remainder: i32,
 }
+
+#[derive(Default)]
+struct HeldPresses(HashMap<(HidppSessionId, ButtonId), HeldPress>);
 
 impl HeldPresses {
     fn start(&mut self, session: &HidppSessionId, button: ButtonId, press: PressToken) {
-        self.tokens.insert((session.clone(), button), press);
+        self.0.insert(
+            (session.clone(), button),
+            HeldPress {
+                token: press,
+                wheel_remainder: 0,
+            },
+        );
     }
 
-    fn get(&self, session: &HidppSessionId, button: ButtonId) -> Option<&PressToken> {
-        self.tokens.get(&(session.clone(), button))
+    fn get(&self, session: &HidppSessionId, button: ButtonId) -> Option<&HeldPress> {
+        self.0.get(&(session.clone(), button))
     }
 
     fn end(&mut self, session: &HidppSessionId, button: ButtonId) {
-        self.tokens.remove(&(session.clone(), button));
+        self.0.remove(&(session.clone(), button));
     }
 
     fn cancel_session(&mut self, session: &HidppSessionId) {
-        self.tokens.retain(|(candidate, _), _| candidate != session);
+        self.0.retain(|(candidate, _), _| candidate != session);
     }
 }
 
@@ -220,7 +231,7 @@ impl InputDispatcher {
                     if !self
                         .outputs
                         .actions
-                        .try_dispatch_while_pressed(press, action)
+                        .try_dispatch_while_pressed(&press.token, action)
                     {
                         debug!(key, %button, ?direction, "gesture press no longer active — ignored");
                     }
@@ -314,9 +325,8 @@ impl InputDispatcher {
         );
     }
 
-    /// Main-wheel movement under a held wheel-hold button: scroll in its
-    /// place. The press learns of the movement first, so its click is
-    /// suppressed even when the scroll cannot be posted.
+    /// Mark movement before dispatch, so even a partial notch suppresses
+    /// the held button's click.
     fn dispatch_held_wheel(
         &mut self,
         session: &HidppSessionId,
@@ -326,11 +336,11 @@ impl InputDispatcher {
         per_notch: NonZeroU8,
     ) {
         let key = session.device_key();
-        let Some(press) = self.held_presses.get(session, button) else {
+        let Some(press) = self.held_presses.0.get_mut(&(session.clone(), button)) else {
             debug!(key, %button, delta, "held wheel from a canceled button lifecycle — ignored");
             return;
         };
-        if !self.outputs.actions.try_wheel_while_pressed(press) {
+        if !self.outputs.actions.try_wheel_while_pressed(&press.token) {
             debug!(key, %button, delta, "held wheel after the press ended — ignored");
             return;
         }
@@ -343,6 +353,25 @@ impl InputDispatcher {
                 session,
                 held_wheel_scroll(delta, per_notch, plan.invert_wheel),
             ),
+            HeldWheel::Volume => {
+                let (remainder, steps) =
+                    accumulate_held_wheel(press.wheel_remainder, delta, per_notch);
+                press.wheel_remainder = remainder;
+                let action = if steps > 0 {
+                    Action::VolumeUp
+                } else {
+                    Action::VolumeDown
+                };
+                for _ in 0..bounded_action_repeats(steps) {
+                    if !self
+                        .outputs
+                        .actions
+                        .try_dispatch_while_pressed(&press.token, &action)
+                    {
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -384,6 +413,27 @@ impl InputDispatcher {
             }
         }
     }
+}
+
+/// Return the new signed remainder and the number of complete notches.
+fn accumulate_held_wheel(remainder: i32, delta: i16, per_notch: NonZeroU8) -> (i32, i32) {
+    let delta = i32::from(delta);
+    if delta == 0 {
+        return (remainder, 0);
+    }
+    let remainder = if remainder.signum() == delta.signum() {
+        remainder
+    } else {
+        0
+    };
+    // Low-resolution reports are already in whole notches. Any remainder
+    // is in units of this session's fixed high-resolution multiplier.
+    if per_notch == NonZeroU8::MIN {
+        return (remainder, delta);
+    }
+    let total = remainder + delta;
+    let per_notch = i32::from(per_notch.get());
+    (total % per_notch, total / per_notch)
 }
 
 /// The horizontal scroll one held-wheel report stands for: away from the

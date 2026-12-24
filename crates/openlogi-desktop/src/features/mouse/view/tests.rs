@@ -572,7 +572,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 gesture_maps: &gesture_maps,
                 dpi_gestures: false,
                 virtual_thumbwheel: false,
-                wheel_hold: &BTreeSet::new(),
+                wheel_hold: &BTreeMap::new(),
                 editing_app: None,
                 overridden: None,
                 press_force: None,
@@ -922,15 +922,20 @@ fn holds_the_wheel(cx: &mut VisualTestContext, button: ButtonId) -> bool {
         AppState::try_read(cx)
             .expect("state is installed")
             .wheel_hold_buttons()
-            .contains(&button)
+            .contains_key(&button)
     })
 }
 
 #[gpui::test]
-fn the_wheel_hold_switch_turns_holding_back_into_sideways_scrolling(cx: &mut TestAppContext) {
+fn held_wheel_choices_remain_clickable_in_scaled_minimum_window(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let (view, cx) = wheel_hold_view(cx, true, Config::ephemeral(), ButtonId::Back);
+    cx.simulate_resize(crate::windows::main_window::MIN_SIZE);
+    cx.update(|window, cx| {
+        crate::ui::theme::apply_scale(window, openlogi_core::config::UiScale::ExtraLarge);
+        window.draw(cx).clear(cx);
+    });
     assert!(
         cx.debug_bounds("inspector-wheel-hold-row").is_some(),
         "Back offers the switch on a mouse that reports raw wheel"
@@ -939,6 +944,24 @@ fn the_wheel_hold_switch_turns_holding_back_into_sideways_scrolling(cx: &mut Tes
 
     click_picker_control(cx, "inspector-wheel-hold-row-control");
     assert!(holds_the_wheel(cx, ButtonId::Back));
+    assert!(
+        cx.debug_bounds("inspector-wheel-hold-unavailable")
+            .is_none()
+    );
+
+    for (selector, choice) in [
+        ("inspector-wheel-hold-volume", HeldWheel::Volume),
+        (
+            "inspector-wheel-hold-horizontal",
+            HeldWheel::HorizontalScroll,
+        ),
+    ] {
+        click_picker_control(cx, selector);
+        cx.update(|_, cx| {
+            let state = AppState::try_read(cx).expect("state is installed");
+            assert_eq!(state.wheel_hold_buttons()[&ButtonId::Back], choice);
+        });
+    }
 
     click_picker_control(cx, "inspector-wheel-hold-row-control");
     assert!(!holds_the_wheel(cx, ButtonId::Back));
@@ -971,14 +994,14 @@ fn a_mouse_without_raw_wheel_offers_no_wheel_hold(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_carried_over_wheel_hold_can_still_be_turned_off(cx: &mut TestAppContext) {
+fn carried_wheel_binding_explains_unavailable_choices(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let mut config = Config::ephemeral();
     config.set_wheel_hold(
         crate::state::tests::KNOWN_MOUSE_KEY,
         ButtonId::Forward,
-        true,
+        Some(HeldWheel::HorizontalScroll),
     );
     let (view, cx) = wheel_hold_view(cx, false, config, ButtonId::Forward);
     assert!(
@@ -986,9 +1009,26 @@ fn a_carried_over_wheel_hold_can_still_be_turned_off(cx: &mut TestAppContext) {
         "a setting from another mouse stays visible so it can be turned off"
     );
 
+    assert!(
+        cx.debug_bounds("inspector-wheel-hold-unavailable")
+            .is_some()
+    );
+    click_picker_control(cx, "inspector-wheel-hold-volume");
+    cx.update(|_, cx| {
+        let state = AppState::try_read(cx).expect("state is installed");
+        assert_eq!(
+            state.wheel_hold_buttons()[&ButtonId::Forward],
+            HeldWheel::HorizontalScroll
+        );
+    });
+
     click_picker_control(cx, "inspector-wheel-hold-row-control");
 
     assert!(!holds_the_wheel(cx, ButtonId::Forward));
+    assert!(
+        cx.debug_bounds("inspector-wheel-hold-unavailable")
+            .is_none()
+    );
     assert!(
         cx.debug_bounds("inspector-wheel-hold-row").is_none(),
         "once off, it cannot be turned back on here"
@@ -1003,7 +1043,11 @@ fn an_app_profile_explains_that_an_action_replaces_wheel_hold(cx: &mut TestAppCo
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let mut config = Config::ephemeral();
-    config.set_wheel_hold(crate::state::tests::KNOWN_MOUSE_KEY, ButtonId::Back, true);
+    config.set_wheel_hold(
+        crate::state::tests::KNOWN_MOUSE_KEY,
+        ButtonId::Back,
+        Some(HeldWheel::HorizontalScroll),
+    );
     let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::Back);
     assert!(cx.debug_bounds("inspector-wheel-hold-app-note").is_none());
 
@@ -1548,7 +1592,11 @@ fn thumbwheel_picker_excludes_held_actions(cx: &mut TestAppContext) {
 fn thumbwheel_picker_reaches_its_last_action_in_a_scaled_minimum_window(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let (view, cx) = thumbwheel_view(cx, Config::ephemeral(), size(px(720.), px(680.)));
+    let (view, cx) = thumbwheel_view(
+        cx,
+        Config::ephemeral(),
+        crate::windows::main_window::MIN_SIZE,
+    );
     cx.update(|window, cx| {
         crate::ui::theme::apply_scale(window, openlogi_core::config::UiScale::ExtraLarge);
         window.draw(cx).clear(cx);
@@ -1566,7 +1614,7 @@ fn thumbwheel_picker_reaches_its_last_action_in_a_scaled_minimum_window(cx: &mut
     let scroll = cx
         .debug_bounds("binding-inspector")
         .expect("the inspector renders");
-    let window_h = px(680.);
+    let window_h = crate::windows::main_window::MIN_SIZE.height;
     for _ in 0..200 {
         let row = cx
             .debug_bounds(selector)

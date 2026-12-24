@@ -227,6 +227,116 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
 }
 
 #[tokio::test]
+async fn large_held_wheel_report_keeps_other_presses_active() {
+    use std::collections::BTreeSet;
+    use std::num::NonZeroU8;
+
+    use openlogi_core::binding::{HeldWheel, WheelHoldBinding};
+
+    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
+    use crate::runtime::{ActionRequest, ActionRuntime, PointerSelection};
+
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (requests, mut received) = mpsc::unbounded_channel();
+    let dpi_cycle = Arc::default();
+    let mut actions = ActionRuntime::new(
+        Arc::clone(&dpi_cycle),
+        Arc::default(),
+        DeviceAccess {
+            channel: CaptureChannelSlot::default(),
+            registry: openlogi_hid::ChannelRegistry::default(),
+            receiver_access: ReceiverAccess::default(),
+            device_io,
+            transport_turns: crate::hardware::TransportTurns::default(),
+        },
+        requests,
+    )
+    .unwrap();
+    let mut scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
+        false,
+        VerticalScrollSensitivity::default(),
+    )))
+    .unwrap();
+    let mut dispatcher = InputDispatcher::new(GestureOutputs::new(
+        actions.dispatcher(),
+        scroll.input(),
+        Arc::default(),
+    ));
+    let wheel_session = session_id(7);
+    let other_session = HidppSessionId::with_epoch("other-mouse", 8);
+    let mut plan = plan().dispatch;
+    // Keep the worker test independent of the host's volume controls.
+    let target = openlogi_hook::PointerTarget::Unsupported;
+    plan.pointer = Some(PointerSelection::new(target, BTreeSet::new()));
+    let volume = WheelHoldBinding::new(Action::ShowActionsRing, HeldWheel::Volume);
+    let horizontal = WheelHoldBinding::horizontal_scroll(Action::ShowActionsRing);
+    plan.bindings
+        .insert(ButtonId::Back, Binding::WheelHold(volume));
+    plan.bindings
+        .insert(ButtonId::Forward, Binding::WheelHold(horizontal));
+    dispatcher.dispatch(
+        &wheel_session,
+        &plan,
+        CapturedInput::ButtonDown(ButtonId::Back),
+    );
+    dispatcher.dispatch(
+        &other_session,
+        &plan,
+        CapturedInput::ButtonDown(ButtonId::Forward),
+    );
+
+    {
+        // With the worker parked on a DPI action, the real queue cannot drain
+        // the wheel burst before the unrelated release arrives.
+        let _park_worker = dpi_cycle.write().unwrap();
+        actions
+            .dispatcher()
+            .try_hidpp_button_down(
+                &wheel_session,
+                ButtonId::MiddleClick,
+                Some(&Binding::Single(Action::DpiShift)),
+                None,
+            )
+            .expect("the DPI action must be queued before the wheel report");
+        dispatcher.dispatch(
+            &wheel_session,
+            &plan,
+            CapturedInput::HeldWheel {
+                button: ButtonId::Back,
+                delta: i16::MIN,
+                per_notch: NonZeroU8::new(2).unwrap(),
+            },
+        );
+        dispatcher.dispatch(
+            &wheel_session,
+            &plan,
+            CapturedInput::ButtonUp(ButtonId::Back),
+        );
+        dispatcher.dispatch(
+            &other_session,
+            &plan,
+            CapturedInput::ButtonUp(ButtonId::Forward),
+        );
+    }
+
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), received.recv())
+            .await
+            .expect("the oversized report must leave the other press active"),
+        Some(ActionRequest::ShowActionsRing {
+            device_key: Some("other-mouse".into()),
+        }),
+        "the other release must run its click and the wheel release must suppress its own"
+    );
+    assert!(
+        received.try_recv().is_err(),
+        "only the unrelated click should fire"
+    );
+    scroll.shutdown();
+    actions.shutdown();
+}
+
+#[tokio::test]
 async fn input_accepted_during_restoration_precedes_session_done() {
     let id = session_id(7);
     let key = physical_key();

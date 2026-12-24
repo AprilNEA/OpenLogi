@@ -1,10 +1,10 @@
 //! Mouse, gesture, and keyboard binding commits.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use openlogi_core::binding::{
-    Action, Binding, ButtonId, GamingLayout, GestureDirection, KeypadPage, LongPressBinding,
-    WheelHoldBinding,
+    Action, Binding, ButtonId, GamingLayout, GestureDirection, HeldWheel, KeypadPage,
+    LongPressBinding, WheelHoldBinding,
 };
 use openlogi_core::bindings::{
     bindings_for, button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for,
@@ -43,7 +43,7 @@ pub(super) struct BindingState {
     /// Buttons whose hold turns the main wheel into a virtual thumb wheel.
     /// Device-global like the gesture maps: a per-app entry holds one
     /// `Action`, so wheel-hold lives only in the global profile.
-    wheel_hold_buttons: BTreeSet<ButtonId>,
+    wheel_hold_buttons: BTreeMap<ButtonId, HeldWheel>,
     /// Global keyboard F-key bindings (Esc + F1-F19).
     keyboard_bindings: BTreeMap<KeyTrigger, Action>,
 }
@@ -59,7 +59,7 @@ impl BindingState {
             active_button: None,
             button_bindings: BTreeMap::new(),
             gesture_bindings: BTreeMap::new(),
-            wheel_hold_buttons: BTreeSet::new(),
+            wheel_hold_buttons: BTreeMap::new(),
             keyboard_bindings: config.keyboard.bindings.clone(),
         };
         state.refresh_device(config, persistent_key, layout);
@@ -124,10 +124,10 @@ impl BindingState {
         let gesture_bindings = gesture_maps_for(config, persistent_key);
         self.button_bindings = button_bindings;
         self.gesture_bindings = gesture_bindings;
-        self.wheel_hold_buttons = persistent_key.map_or_else(BTreeSet::new, |key| {
+        self.wheel_hold_buttons = persistent_key.map_or_else(BTreeMap::new, |key| {
             ButtonId::ALL
                 .into_iter()
-                .filter(|button| config.is_wheel_hold(key, *button))
+                .filter_map(|button| config.wheel_hold(key, button).map(|wheel| (button, wheel)))
                 .collect()
         });
     }
@@ -281,11 +281,11 @@ impl AppState {
         &self.bindings.gesture_bindings
     }
 
-    /// The selected device's buttons that hold the wheel to scroll sideways.
+    /// Wheel actions configured for the selected device's held buttons.
     /// Device-level like [`Self::gesture_bindings`], so it does not vary with
     /// the profile this window has open.
     #[must_use]
-    pub fn wheel_hold_buttons(&self) -> &BTreeSet<ButtonId> {
+    pub fn wheel_hold_buttons(&self) -> &BTreeMap<ButtonId, HeldWheel> {
         &self.bindings.wheel_hold_buttons
     }
 
@@ -411,8 +411,8 @@ impl AppState {
                     Some(Binding::LongPress(binding)) => {
                         Binding::LongPress(LongPressBinding::new(action, binding.long().clone()))
                     }
-                    Some(Binding::WheelHold(_)) => {
-                        Binding::WheelHold(WheelHoldBinding::horizontal_scroll(action))
+                    Some(Binding::WheelHold(binding)) => {
+                        Binding::WheelHold(WheelHoldBinding::new(action, binding.wheel()))
                     }
                     _ => Binding::Single(action),
                 };
@@ -706,11 +706,9 @@ impl AppState {
         events
     }
 
-    /// Turn wheel-hold on or off for one button of the current device:
-    /// holding it then turns the main wheel into a horizontal scroll, and a
-    /// press without scrolling still runs its action. Persists, tells the
-    /// agent to rebuild, and refreshes the projections the UI reads.
-    pub fn commit_wheel_hold(&mut self, button: ButtonId, enabled: bool) -> StateEvents {
+    /// Set or clear the wheel action while holding one button of the current
+    /// device. Persists, reloads the agent, and refreshes the UI projections.
+    pub fn commit_wheel_hold(&mut self, button: ButtonId, wheel: Option<HeldWheel>) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
         if !button.supports_wheel_hold() {
             debug!(?button, "wheel-hold is not supported for this control");
@@ -718,7 +716,7 @@ impl AppState {
         }
         // Turning it off stays possible without the capability, so a binding
         // carried over from another device can always be removed.
-        if enabled
+        if wheel.is_some()
             && !self
                 .current_record()
                 .and_then(|record| record.capabilities)
@@ -741,11 +739,11 @@ impl AppState {
             debug!(?button, "wheel-hold is not editable in a per-app profile");
             return events;
         }
-        if self.config.is_wheel_hold(&key, button) == enabled {
+        if self.config.wheel_hold(&key, button) == wheel {
             return events;
         }
         self.config
-            .edit(|config| config.set_wheel_hold(&key, button, enabled));
+            .edit(|config| config.set_wheel_hold(&key, button, wheel));
         // Leaving gesture mode moves the button between the projected maps.
         self.refresh_binding_projections();
         self.persist_and_reload("wheel-hold change");
