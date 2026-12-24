@@ -132,10 +132,11 @@ mod tests {
 
         let lost_at = tokio::time::Instant::now();
         retry.lost(lost_at.into_std());
-        retry.until_due().await;
+        tokio::time::timeout(FIRST_DELAY + Duration::from_secs(1), retry.until_due())
+            .await
+            .expect("a lost hook wakes the loop when its reinstall is due");
         let woke = tokio::time::Instant::now();
         assert!(retry.take_due(woke.into_std()));
-        assert!(woke.duration_since(lost_at) < FIRST_DELAY + Duration::from_secs(1));
 
         retry.installed(woke.into_std());
         let installed = tokio::time::timeout(MAX_DELAY, retry.until_due()).await;
