@@ -1,8 +1,8 @@
 //! Keycaps: how the app draws a key or a chord.
 
 use gpui::{
-    Div, FontWeight, ParentElement as _, SharedString, Styled as _, linear_color_stop,
-    linear_gradient, point, px, rems,
+    Div, FontWeight, InteractiveElement as _, ParentElement as _, SharedString, Styled as _,
+    linear_color_stop, linear_gradient, point, px, rems,
 };
 use gpui_kit::component::h_flex;
 use openlogi_core::binding::{KeyCombo, Modifiers};
@@ -64,15 +64,20 @@ pub(crate) fn keycap_row() -> Div {
     h_flex().flex_none().gap_1()
 }
 
-/// `combo` as a row of keycaps.
+/// `combo` as keycaps, wrapping onto another line when its container is too
+/// narrow for all modifiers plus the main key.
 pub(crate) fn chord_keycaps(combo: &KeyCombo, pal: Palette) -> Div {
-    keycap_row().children(
-        modifier_labels(combo.modifiers())
-            .into_iter()
-            .map(SharedString::from)
-            .chain([combo.rendered_key().into()])
-            .map(|label| keycap(label, pal)),
-    )
+    h_flex()
+        .flex_wrap()
+        .w_full()
+        .min_w_0()
+        .gap_1()
+        .children(
+            modifier_labels(combo.modifiers())
+                .into_iter()
+                .map(|label| keycap(label, pal)),
+        )
+        .child(keycap(combo.rendered_key(), pal).debug_selector(|| "chord-main-key".into()))
 }
 
 /// Keycap labels for `modifiers`, in the order the platform writes them:

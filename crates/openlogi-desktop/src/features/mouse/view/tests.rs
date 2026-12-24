@@ -1805,3 +1805,57 @@ fn the_wheel_chains_from_the_action_list_to_the_inspector_at_its_edges(cx: &mut 
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
 }
+
+/// In the fixed-width mouse inspector at 125% scale, a four-modifier chord
+/// with a long main key (`PageDown`) wraps inside the capture box so the main
+/// key stays completely visible to the left of Clear and Use.
+#[gpui::test]
+fn long_shortcut_preview_keeps_main_key_visible_at_125_percent_scale(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1000.)));
+    cx.update(|window, cx| {
+        crate::ui::theme::apply_scale(window, openlogi_core::config::UiScale::ExtraLarge);
+        window.activate_window();
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    click_picker_control(cx, "label-card-Button(Forward)");
+    click_picker_control(cx, "inspector-current-action");
+    click_picker_control(cx, "inspector-action-custom-shortcut-record");
+    cx.simulate_keystrokes("ctrl-cmd-alt-shift-pagedown");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let capture = cx
+        .debug_bounds("inspector-action-custom-shortcut-record")
+        .expect("capture box renders");
+    let main_key = cx
+        .debug_bounds("chord-main-key")
+        .expect("main keycap renders");
+    let clear = cx
+        .debug_bounds("inspector-action-custom-shortcut-clear")
+        .expect("clear button renders");
+    let use_btn = cx
+        .debug_bounds("inspector-action-custom-shortcut-use")
+        .expect("use button renders");
+
+    assert!(
+        main_key.left() >= capture.left() && main_key.right() <= clear.left(),
+        "main keycap {main_key:?} must stay visible left of Clear {clear:?} inside capture box {capture:?}"
+    );
+    assert!(
+        main_key.top() >= capture.top() && main_key.bottom() <= capture.bottom(),
+        "main keycap {main_key:?} must fit vertically inside capture box {capture:?}"
+    );
+    assert!(
+        use_btn.right() <= capture.right(),
+        "Use button {use_btn:?} must stay inside capture box {capture:?}"
+    );
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
