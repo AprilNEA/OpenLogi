@@ -78,6 +78,36 @@ pub(super) fn device_lighting_card(
     ))
 }
 
+fn with_dim_timeout(current: LightingPowerConfig, dim_after_secs: u16) -> LightingPowerConfig {
+    let off_after_secs = if dim_after_secs > 0
+        && current.off_after_secs > 0
+        && dim_after_secs > current.off_after_secs
+    {
+        dim_after_secs
+    } else {
+        current.off_after_secs
+    };
+    LightingPowerConfig {
+        dim_after_secs,
+        off_after_secs,
+    }
+}
+
+fn with_off_timeout(current: LightingPowerConfig, off_after_secs: u16) -> LightingPowerConfig {
+    let dim_after_secs = if off_after_secs > 0
+        && current.dim_after_secs > 0
+        && current.dim_after_secs > off_after_secs
+    {
+        off_after_secs
+    } else {
+        current.dim_after_secs
+    };
+    LightingPowerConfig {
+        dim_after_secs,
+        off_after_secs,
+    }
+}
+
 fn lighting_timeouts_section(power_cfg: LightingPowerConfig, pal: Palette) -> impl IntoElement {
     const DIM_STEPS: &[(u16, u16)] = &[(60, 1), (300, 5), (600, 10), (0, 0)];
     const OFF_STEPS: &[(u16, u16)] = &[(300, 5), (600, 10), (900, 15), (1800, 30), (0, 0)];
@@ -94,15 +124,9 @@ fn lighting_timeouts_section(power_cfg: LightingPowerConfig, pal: Palette) -> im
             .selected(power_cfg.dim_after_secs == secs)
             .label(label)
             .on_click(move |_, _, cx| {
-                let off = power_cfg.off_after_secs;
+                let next = with_dim_timeout(power_cfg, secs);
                 AppState::apply_with_cx(cx, |state, cx| {
-                    state.commit_lighting_power_config(
-                        LightingPowerConfig {
-                            dim_after_secs: secs,
-                            off_after_secs: off,
-                        },
-                        cx,
-                    )
+                    state.commit_lighting_power_config(next, cx)
                 });
             })
     });
@@ -119,15 +143,9 @@ fn lighting_timeouts_section(power_cfg: LightingPowerConfig, pal: Palette) -> im
             .selected(power_cfg.off_after_secs == secs)
             .label(label)
             .on_click(move |_, _, cx| {
-                let dim = power_cfg.dim_after_secs;
+                let next = with_off_timeout(power_cfg, secs);
                 AppState::apply_with_cx(cx, |state, cx| {
-                    state.commit_lighting_power_config(
-                        LightingPowerConfig {
-                            dim_after_secs: dim,
-                            off_after_secs: secs,
-                        },
-                        cx,
-                    )
+                    state.commit_lighting_power_config(next, cx)
                 });
             })
     });
@@ -174,4 +192,44 @@ fn lighting_timeouts_section(power_cfg: LightingPowerConfig, pal: Palette) -> im
                 )
                 .child(h_flex().flex_wrap().gap_1p5().children(off_btns)),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_helpers_keep_dim_at_or_below_off() {
+        let base = LightingPowerConfig {
+            dim_after_secs: 60,
+            off_after_secs: 300,
+        };
+        assert_eq!(
+            with_dim_timeout(base, 600),
+            LightingPowerConfig {
+                dim_after_secs: 600,
+                off_after_secs: 600,
+            }
+        );
+        assert_eq!(
+            with_off_timeout(
+                LightingPowerConfig {
+                    dim_after_secs: 600,
+                    off_after_secs: 900,
+                },
+                300,
+            ),
+            LightingPowerConfig {
+                dim_after_secs: 300,
+                off_after_secs: 300,
+            }
+        );
+        assert_eq!(
+            with_dim_timeout(base, 0),
+            LightingPowerConfig {
+                dim_after_secs: 0,
+                off_after_secs: 300,
+            }
+        );
+    }
 }

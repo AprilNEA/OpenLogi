@@ -5,7 +5,10 @@
 use std::sync::Arc;
 
 use hidpp::channel::HidppChannel;
-use openlogi_core::device::{DeviceInventory, DeviceModelInfo, PairedDevice, ReceiverInfo};
+use openlogi_core::device::{
+    DeviceInventory, DeviceModelInfo, DeviceTransports, PairedDevice, ReceiverInfo,
+};
+use openlogi_device_registry::headset::find_hidpp_headset;
 use tracing::debug;
 
 use super::{NodeProbe, PassContext, ProbeVerdict};
@@ -209,7 +212,7 @@ pub(super) async fn probe_direct(
             // nothing about the headset: its battery feature does.
             online: !probe.unlinked,
             battery: probe.battery,
-            model_info: probe.model_info,
+            model_info: normalize_direct_model_info(info, probe.model_info),
             capabilities,
             settings_revision: pass.settings_revision(DIRECT_DEVICE_INDEX),
             hidpp10: false,
@@ -247,6 +250,25 @@ fn direct_device_kind(
     } else {
         resolve_device_kind(probe_kind, registry_kind)
     }
+}
+
+/// Curated wired USB HID++ headsets (such as the PRO X USB DAC `046d:0aaa`)
+/// can report bogus `btle + bluetooth` flags from `0x0003`. Normalize their
+/// transports to wired USB so every consumer shows the USB connection icon.
+fn normalize_direct_model_info(
+    info: &NodeInfo,
+    model_info: Option<DeviceModelInfo>,
+) -> Option<DeviceModelInfo> {
+    let mut model = model_info?;
+    if find_hidpp_headset(info.vendor_id, info.product_id).is_some() {
+        model.transports = DeviceTransports {
+            usb: true,
+            equad: false,
+            btle: false,
+            bluetooth: false,
+        };
+    }
+    Some(model)
 }
 
 /// A probe that could not check the node. The ledger replays its last-good
@@ -452,5 +474,42 @@ mod tests {
             config.invert_scroll(resolved.as_str()),
             "unit-keyed settings must survive transport-serial backfill"
         );
+    }
+
+    #[test]
+    fn placeholder_zero_serial_is_ignored_and_pro_x_transport_is_usb() {
+        assert_eq!(normalize_serial_number("000000000000"), None);
+        assert_eq!(
+            normalize_serial_number("  ABC123\0 "),
+            Some("ABC123".to_string())
+        );
+
+        let info = NodeInfo {
+            id: NodeId::from("pro-x".to_string()),
+            vendor_id: 0x046d,
+            product_id: 0x0aaa,
+            name: "PRO X".to_string(),
+            manufacturer: Some("Logitech".to_string()),
+            serial_number: Some("000000000000".to_string()),
+            usage_page: 0xff43,
+            usage_id: 0x0202,
+        };
+        let bogus = DeviceModelInfo {
+            entity_count: 1,
+            serial_number: None,
+            unit_id: [0xff; 4],
+            transports: DeviceTransports {
+                usb: false,
+                equad: false,
+                btle: true,
+                bluetooth: true,
+            },
+            model_ids: [0, 0, 0x0aaa],
+            extended_model_id: 0xff,
+        };
+        let normalized = normalize_direct_model_info(&info, Some(bogus)).expect("model info");
+        assert!(normalized.transports.usb);
+        assert!(!normalized.transports.btle);
+        assert!(!normalized.transports.bluetooth);
     }
 }

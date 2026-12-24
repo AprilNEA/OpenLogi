@@ -20,10 +20,11 @@ use openlogi_device_registry::headset::find_hidpp_headset;
 use openlogi_device_registry::keypad::find_keypad;
 
 /// Trim NUL padding and whitespace from a `DeviceInformation` serial; an
-/// all-padding serial collapses to `None`.
+/// all-padding or all-zero placeholder serial (e.g. `"000000000000"` on wired
+/// USB DACs) collapses to `None`.
 pub(crate) fn normalize_serial_number(serial: &str) -> Option<String> {
     let trimmed = serial.trim_matches(|c: char| c == '\0' || c.is_whitespace());
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
+    (!trimmed.is_empty() && !trimmed.bytes().all(|b| b == b'0')).then(|| trimmed.to_string())
 }
 
 /// Whether a HID++ `0x0003` unit id names a physical device identity.

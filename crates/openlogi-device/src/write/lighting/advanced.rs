@@ -12,7 +12,8 @@ use hidpp::feature::color_led_effects::{
     Persistence, ZONE_EFFECT_PARAM_COUNT,
 };
 use hidpp::feature::rgb_effects::{
-    CLUSTER_EFFECT_PARAM_COUNT, PowerModeTarget, RgbEffectsFeature, RgbPersistence, SwControlFlags,
+    CLUSTER_EFFECT_PARAM_COUNT, PowerModeTarget, RgbEffectsFeature, RgbNvCapabilities,
+    RgbPersistence, SwControlFlags,
 };
 use openlogi_core::color::Rgb;
 use openlogi_core::config::Lighting;
@@ -294,6 +295,23 @@ async fn read_rgb_effects_info(
             supported_effects: effects,
         });
     }
+    let supports_startup_effect = info
+        .nv_capabilities
+        .contains(RgbNvCapabilities::BOOT_UP_EFFECT);
+    let startup_effect = if supports_startup_effect {
+        scope
+            .read(async {
+                feature
+                    .get_nv_config(RgbNvCapabilities::BOOT_UP_EFFECT)
+                    .await
+                    .map_err(err)
+            })
+            .await
+            .ok()
+            .map(|cfg| cfg.state != u8::from(NvCapabilityState::Disabled))
+    } else {
+        None
+    };
     let power_config = scope
         .read(async { feature.get_power_mode_config().await.map_err(err) })
         .await
@@ -305,10 +323,10 @@ async fn read_rgb_effects_info(
     Ok(DeviceLightingInfo {
         caps: DeviceLightingCaps {
             zones,
-            supports_startup_effect: false,
+            supports_startup_effect,
             supports_power_timeouts: power_config.is_some(),
         },
-        startup_effect: None,
+        startup_effect,
         power_config,
     })
 }
@@ -572,7 +590,8 @@ async fn apply_rgb_effects(
     ))
 }
 
-/// Enable or disable the `0x8070` non-volatile boot-up / startup effect.
+/// Enable or disable the `0x8070` or `0x8071` non-volatile boot-up / startup
+/// lighting effect.
 pub async fn set_startup_effect_on(
     shared: &SharedChannel,
     enabled: bool,
@@ -581,15 +600,58 @@ pub async fn set_startup_effect_on(
     let mut device = Device::new(Arc::clone(shared.channel()), index)
         .await
         .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    let v1 = open_feature::<ColorLedEffectsV1Feature>(&mut device).await?;
     let state = if enabled {
         NvCapabilityState::Enabled
     } else {
         NvCapabilityState::Disabled
     };
-    v1.set_nv_config(NvCapabilities::BOOT_UP_EFFECT, state, 0, 0)
-        .await
-        .map_err(|e| classify_hidpp_error(e, HidppOperation::Lighting, ColorLedEffectsFeature::ID))
+    if let Ok(v1) = open_feature::<ColorLedEffectsV1Feature>(&mut device).await {
+        return v1
+            .set_nv_config(NvCapabilities::BOOT_UP_EFFECT, state, 0, 0)
+            .await
+            .map_err(|e| {
+                classify_hidpp_error(e, HidppOperation::Lighting, ColorLedEffectsFeature::ID)
+            });
+    }
+    if let Ok(rgb) = open_feature::<RgbEffectsFeature>(&mut device).await {
+        let err = |e| classify_hidpp_error(e, HidppOperation::Lighting, RgbEffectsFeature::ID);
+        let mut cfg = rgb
+            .get_nv_config(RgbNvCapabilities::BOOT_UP_EFFECT)
+            .await
+            .map_err(err)?;
+        cfg.state = u8::from(state);
+        return rgb.set_nv_config(&cfg).await.map_err(err);
+    }
+    Err(WriteError::FeatureUnsupported {
+        feature_hex: ColorLedEffectsFeature::ID,
+    })
+}
+
+/// Compute the next `(flags, dim_secs, off_secs)` for `0x8071`
+/// `set_power_mode_config`, normalizing `dim <= off` (when both are non-zero)
+/// and toggling the power-save / off enable flag bits (`0x0001` / `0x0002`) so
+/// `0` ("Never") is accepted cleanly.
+const fn normalize_power_mode_fields(
+    mut flags: u16,
+    config: LightingPowerConfig,
+) -> (u16, u16, u16) {
+    let dim = config.dim_after_secs;
+    let off = if dim > 0 && config.off_after_secs > 0 && config.off_after_secs < dim {
+        dim
+    } else {
+        config.off_after_secs
+    };
+    if dim > 0 {
+        flags |= 0x0001;
+    } else {
+        flags &= !0x0001;
+    }
+    if off > 0 {
+        flags |= 0x0002;
+    } else {
+        flags &= !0x0002;
+    }
+    (flags, dim, off)
 }
 
 /// Update `0x8071` inactivity dimming and power-off timeouts.
@@ -604,8 +666,10 @@ pub async fn set_lighting_power_config_on(
     let feature = open_feature::<RgbEffectsFeature>(&mut device).await?;
     let err = |e| classify_hidpp_error(e, HidppOperation::Lighting, RgbEffectsFeature::ID);
     let mut current = feature.get_power_mode_config().await.map_err(err)?;
-    current.no_activity_timeout_to_power_save = config.dim_after_secs;
-    current.no_activity_timeout_to_off = config.off_after_secs;
+    let (flags, dim, off) = normalize_power_mode_fields(current.flags, config);
+    current.flags = flags;
+    current.no_activity_timeout_to_power_save = dim;
+    current.no_activity_timeout_to_off = off;
     feature.set_power_mode_config(current).await.map_err(err)
 }
 
@@ -658,5 +722,26 @@ mod tests {
         let [p_hi, p_lo] = 2500_u16.to_be_bytes();
         assert_eq!(&params[..6], &[0x11, 0x22, 0x33, p_hi, p_lo, 80]);
         assert_eq!(params[6], 0);
+    }
+
+    #[test]
+    fn power_mode_fields_clamp_dim_above_off_and_toggle_never_flags() {
+        let (flags, dim, off) = normalize_power_mode_fields(
+            0x0003,
+            LightingPowerConfig {
+                dim_after_secs: 600,
+                off_after_secs: 300,
+            },
+        );
+        assert_eq!((flags & 0x0003, dim, off), (0x0003, 600, 600));
+
+        let (flags, dim, off) = normalize_power_mode_fields(
+            0x0003,
+            LightingPowerConfig {
+                dim_after_secs: 0,
+                off_after_secs: 0,
+            },
+        );
+        assert_eq!((flags & 0x0003, dim, off), (0x0000, 0, 0));
     }
 }

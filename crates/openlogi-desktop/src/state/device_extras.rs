@@ -253,6 +253,7 @@ impl AppState {
                     state.startup_effect_state.insert(key.clone(), enabled);
                 } else {
                     state.lighting_info_cache.remove(&key);
+                    state.load_current_lighting_info(cx);
                 }
                 cx.emit(StateEvent::DeviceConfigChanged(key));
                 cx.notify();
@@ -301,6 +302,7 @@ impl AppState {
                     state.power_config_state.insert(key.clone(), config);
                 } else {
                     state.lighting_info_cache.remove(&key);
+                    state.load_current_lighting_info(cx);
                 }
                 cx.emit(StateEvent::DeviceConfigChanged(key));
                 cx.notify();
