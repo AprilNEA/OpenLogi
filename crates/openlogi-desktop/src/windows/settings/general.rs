@@ -1,7 +1,7 @@
 //! General settings page.
 
 use super::{
-    App, AppState, Entity, FluentBuilder, IconName, InteractiveElement, ParentElement,
+    App, AppState, Entity, FluentBuilder, GestureHold, IconName, InteractiveElement, ParentElement,
     SettingField, SettingGroup, SettingItem, SettingPage, SharedString, Slider, SliderState,
     Styled, ThumbwheelSensitivity, VerticalScrollSensitivity, theme,
 };
@@ -18,11 +18,12 @@ use openlogi_core::config::MouseProfileTarget;
 use crate::features::pointer::momentum::MomentumPanel;
 use crate::platform::registration::ServiceStatus;
 
-/// The page's two sensitivity sliders, named so a call site cannot swap two
+/// The page's sensitivity sliders, named so a call site cannot swap two
 /// same-typed `Entity<SliderState>`s without the compiler noticing.
 pub(super) struct SensitivitySliders {
     pub(super) vertical_scroll: Entity<SliderState>,
     pub(super) thumbwheel: Entity<SliderState>,
+    pub(super) swipe_delay: Entity<SliderState>,
 }
 
 pub(super) fn general_page(
@@ -33,6 +34,7 @@ pub(super) fn general_page(
     let SensitivitySliders {
         vertical_scroll,
         thumbwheel,
+        swipe_delay,
     } = sliders;
     let group = SettingGroup::new()
         .item(mouse_profile_target_item())
@@ -104,11 +106,21 @@ pub(super) fn general_page(
         .title(tr!("pointer.momentum_title"))
         .description(tr!("pointer.momentum_general_description"))
         .item(SettingItem::render(move |_, _, _| momentum.clone()));
+    let gestures_group = SettingGroup::new()
+        .title(tr!("actions.gestures"))
+        .item(sensitivity_item(
+            tr!("pointer.gesture_swipe_delay"),
+            tr!("pointer.gesture_swipe_delay_description"),
+            swipe_delay,
+            GestureHold::MAX,
+            GestureHold::DEFAULT,
+        ));
     SettingPage::new(tr!("app.general"))
         .icon(IconName::Settings)
         .resettable(false)
         .group(group)
         .group(momentum_group)
+        .group(gestures_group)
 }
 
 fn mouse_profile_target_item() -> SettingItem {
