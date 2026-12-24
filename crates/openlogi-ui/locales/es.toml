@@ -512,6 +512,7 @@ open_named_target = "Abrir %{name}"
 easy_switch_channel_1 = "Easy-Switch canal 1"
 easy_switch_channel_2 = "Easy-Switch canal 2"
 easy_switch_channel_3 = "Easy-Switch canal 3"
+gamepad_button = "Gamepad %{button}"
 
 [pairing]
 choose_receiver = "Choose a receiver"
@@ -1029,6 +1030,17 @@ reading_sidetone = "Leyendo el efecto local…"
 couldnt_read_sidetone_click_to_retry = "No se pudo leer el efecto local. Haz clic para reintentar."
 device_offline_sidetone_is_unavailable = "El efecto local no está disponible mientras los auriculares estén sin conexión."
 sidetone_unsupported = "Estos auriculares no indican que admitan efecto local ajustable."
+
+[gamepad]
+virtual_gamepad = "Gamepad virtual"
+create = "Crear gamepad virtual"
+create_description = "Añade un mando que representa a este ratón, para que juegos y navegadores puedan hacer vibrar su motor háptico."
+unsupported_windows = "Windows no puede crear un mando virtual sin instalar un controlador."
+rumble = "Vibración"
+rumble_description = "Reproducir la vibración de un juego en el motor háptico de %{mouse}."
+buttons = "Botones"
+buttons_description = "Botones del ratón que pulsan un botón del mando en lugar de ejecutar su propia acción."
+not_mapped = "Sin asignar"
 
 [tray]
 accessibility_needed = "Se necesita el permiso de Accesibilidad"

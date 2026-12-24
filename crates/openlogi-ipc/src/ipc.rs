@@ -194,7 +194,12 @@ pub use succession::Identity;
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
-pub const PROTOCOL_VERSION: u32 = 46;
+/// v47: `Action::GamepadButton` appended, carrying a
+///      [`GamepadButton`](openlogi_core::binding::GamepadButton) — a button
+///      held on OpenLogi's virtual gamepad for the length of the press.
+///      `AgentStatus::virtual_gamepads` appended — the mice whose virtual
+///      gamepad the agent created.
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -292,6 +297,10 @@ pub struct AgentStatus {
     pub secure_input: SecureInput,
     /// See [`VirtualKeyboardStatus`].
     pub virtual_keyboard: VirtualKeyboardStatus,
+    /// The config keys of the mice whose virtual gamepad is present, in
+    /// order. A mouse whose gamepad the config switches on but the agent
+    /// could not create is missing from it.
+    pub virtual_gamepads: Vec<String>,
 }
 
 impl AgentStatus {

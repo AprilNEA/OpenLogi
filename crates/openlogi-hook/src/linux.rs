@@ -1183,6 +1183,7 @@ mod tests {
         for device in [
             uinput::Device::PassThroughMouse,
             uinput::Device::ActionInjector,
+            uinput::Device::Gamepad,
         ] {
             let mut caps = Caps::mouse();
             caps.name = Some(device.name());

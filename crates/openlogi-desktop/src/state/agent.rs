@@ -70,6 +70,9 @@ impl AppState {
         // Before anything below saves: a save on top of a file another
         // writer changed would conflict with it.
         let config = self.adopt_saved_elsewhere(snapshot.config_revision);
+        // Before the inventory merge, which reads the virtual gamepads the
+        // status reports.
+        let agent = self.set_agent_link(AgentLink::Ready(snapshot.status.clone()));
         // Merge only completed enumerations. A scanning agent serves an empty
         // pre-enumeration list, which must not burn the GUI's miss grace or
         // replace the last known device set.
@@ -87,7 +90,6 @@ impl AppState {
             self.store_inventory_snapshot(&snapshot.inventory);
         }
 
-        let agent = self.set_agent_link(AgentLink::Ready(snapshot.status.clone()));
         let camera = self.set_camera_active(snapshot.camera_active);
         let foreground = self.set_foreground(snapshot.foreground.clone());
         let lights = self.adopt_changes_on_lights(&snapshot.lights);
@@ -154,6 +156,17 @@ impl AppState {
     pub fn request_accessibility_prompt(&self) {
         self.send_ipc(crate::services::ipc::RequestAccessibilityPrompt);
     }
+    /// The mice whose virtual gamepad the agent last reported present, or
+    /// `None` without a status from it.
+    pub(super) fn present_virtual_gamepads(&self) -> Option<&[String]> {
+        match &self.agent.link {
+            AgentLink::Ready(status) | AgentLink::Reconnecting(status) => {
+                Some(&status.virtual_gamepads)
+            }
+            AgentLink::Connecting | AgentLink::Unreachable { .. } | AgentLink::OutdatedGui => None,
+        }
+    }
+
     /// The agent connection state the render path branches on.
     #[must_use]
     pub fn agent_link(&self) -> &AgentLink {

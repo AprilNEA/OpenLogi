@@ -512,6 +512,7 @@ open_named_target = "Открыть %{name}"
 easy_switch_channel_1 = "Easy-Switch: канал 1"
 easy_switch_channel_2 = "Easy-Switch: канал 2"
 easy_switch_channel_3 = "Easy-Switch: канал 3"
+gamepad_button = "Геймпад %{button}"
 
 [pairing]
 choose_receiver = "Choose a receiver"
@@ -1029,6 +1030,17 @@ reading_sidetone = "Чтение местного эффекта…"
 couldnt_read_sidetone_click_to_retry = "Не удалось прочитать местный эффект. Нажмите, чтобы повторить."
 device_offline_sidetone_is_unavailable = "Местный эффект недоступен, пока гарнитура не в сети."
 sidetone_unsupported = "Гарнитура не сообщает о поддержке регулируемого местного эффекта."
+
+[gamepad]
+virtual_gamepad = "Виртуальный геймпад"
+create = "Создать виртуальный геймпад"
+create_description = "Добавляет контроллер, представляющий эту мышь, чтобы игры и браузеры могли вибрировать её тактильным мотором."
+unsupported_windows = "Windows не может создать виртуальный контроллер без установки драйвера."
+rumble = "Вибрация"
+rumble_description = "Воспроизводить вибрацию игры на тактильном моторе %{mouse}."
+buttons = "Кнопки"
+buttons_description = "Кнопки мыши, которые нажимают кнопку контроллера вместо своего действия."
+not_mapped = "Не назначено"
 
 [tray]
 accessibility_needed = "Нужно разрешение «Универсальный доступ»"

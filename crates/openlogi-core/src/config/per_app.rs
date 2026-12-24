@@ -17,7 +17,9 @@ impl Config {
     /// Resolve the effective binding map for `device_key`, overlaying the
     /// per-app entry for `bundle_id` (if any) on top of the global per-device
     /// `bindings`. A per-app override replaces the whole button with a
-    /// [`Binding::Single`]; everything else falls through.
+    /// [`Binding::Single`]; everything else falls through. A button mapped to
+    /// the device's [virtual gamepad](Self::virtual_gamepad) presses its
+    /// gamepad button over both.
     ///
     /// Returns an empty map when the device has no recorded bindings yet.
     /// Callers (the GUI / hook) layer their own defaults on top.
@@ -36,6 +38,15 @@ impl Config {
         {
             for (k, v) in overlay {
                 out.insert(*k, Binding::Single(v.clone()));
+            }
+        }
+        // A button mapped to the virtual gamepad presses it in every app.
+        if let Some(gamepad) = self.virtual_gamepad(device_key) {
+            for (button, gamepad_button) in gamepad.mapped_buttons() {
+                out.insert(
+                    button,
+                    Binding::Single(Action::GamepadButton(gamepad_button)),
+                );
             }
         }
         out

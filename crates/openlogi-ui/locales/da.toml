@@ -512,6 +512,7 @@ open_named_target = "Åbn %{name}"
 easy_switch_channel_1 = "Easy-Switch kanal 1"
 easy_switch_channel_2 = "Easy-Switch kanal 2"
 easy_switch_channel_3 = "Easy-Switch kanal 3"
+gamepad_button = "Gamepad %{button}"
 
 [pairing]
 choose_receiver = "Choose a receiver"
@@ -1029,6 +1030,17 @@ reading_sidetone = "Aflæser sidetone…"
 couldnt_read_sidetone_click_to_retry = "Sidetonen kunne ikke aflæses. Klik for at prøve igen."
 device_offline_sidetone_is_unavailable = "Sidetone er ikke tilgængelig, mens headsettet er offline."
 sidetone_unsupported = "Dette headset oplyser ikke, at justerbar sidetone understøttes."
+
+[gamepad]
+virtual_gamepad = "Virtuel gamepad"
+create = "Opret virtuel gamepad"
+create_description = "Tilføjer en controller, der repræsenterer denne mus, så spil og browsere kan få dens haptiske motor til at vibrere."
+unsupported_windows = "Windows kan ikke oprette en virtuel controller uden at installere en driver."
+rumble = "Vibration"
+rumble_description = "Afspil et spils vibration på %{mouse}s haptiske motor."
+buttons = "Knapper"
+buttons_description = "Museknapper, der trykker på en controllerknap i stedet for at udføre deres egen handling."
+not_mapped = "Ikke tildelt"
 
 [tray]
 accessibility_needed = "Tilladelse til Tilgængelighed kræves"

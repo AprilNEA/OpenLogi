@@ -24,6 +24,9 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{VirtualKeyboard, is_virtual_keyboard_product, zoom_gesture_engaged};
 
+mod gamepad;
+pub use gamepad::{HeldGamepadButton, Rumble, RumbleSink, VirtualGamepad, press_gamepad_hold};
+
 #[cfg(any(target_os = "macos", test))]
 mod space_switch;
 
@@ -713,39 +716,68 @@ pub enum MouseEdge {
     Up(MouseButton),
 }
 
-/// Owners of each synthetic mouse button. Overlapping holds share one down
-/// edge, and the last owner posts the up edge.
-#[derive(Default)]
-struct MouseButtonOwners {
-    counts: HashMap<MouseButton, usize>,
+/// Owners of each synthetic button that holds keep down. Overlapping holds
+/// share one down edge, and the last owner posts the up edge.
+#[derive(Debug)]
+struct HoldOwners<K> {
+    counts: HashMap<K, usize>,
 }
+
+impl<K> Default for HoldOwners<K> {
+    fn default() -> Self {
+        Self {
+            counts: HashMap::new(),
+        }
+    }
+}
+
+impl<K: Copy + Eq + std::hash::Hash> HoldOwners<K> {
+    /// Count one more owner of `key`; `true` when it is the first, whose
+    /// down edge must be posted.
+    fn press(&mut self, key: K) -> bool {
+        let count = self.counts.entry(key).or_insert(0);
+        *count += 1;
+        *count == 1
+    }
+
+    /// Count one owner of `key` fewer; `true` when it was the last, whose
+    /// up edge must be posted. A key nobody owns stays unowned.
+    fn release(&mut self, key: K) -> bool {
+        let Some(count) = self.counts.get_mut(&key) else {
+            return false;
+        };
+        *count -= 1;
+        if *count == 0 {
+            self.counts.remove(&key);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Whether any owner keeps `key` down.
+    fn holds(&self, key: K) -> bool {
+        self.counts.contains_key(&key)
+    }
+}
+
+/// Owners of each synthetic mouse button.
+type MouseButtonOwners = HoldOwners<MouseButton>;
 
 impl MouseButtonOwners {
     /// Record `edge` and return it only when ownership crosses zero.
     fn transition(&mut self, edge: MouseEdge) -> Option<MouseEdge> {
-        match edge {
-            MouseEdge::Down(button) => {
-                let count = self.counts.entry(button).or_insert(0);
-                *count += 1;
-                (*count == 1).then_some(edge)
-            }
-            MouseEdge::Up(button) => {
-                let count = self.counts.get_mut(&button)?;
-                *count -= 1;
-                if *count == 0 {
-                    self.counts.remove(&button);
-                    Some(edge)
-                } else {
-                    None
-                }
-            }
-        }
+        let crossed = match edge {
+            MouseEdge::Down(button) => self.press(button),
+            MouseEdge::Up(button) => self.release(button),
+        };
+        crossed.then_some(edge)
     }
 
     /// The down/up pair of a one-shot click, or nothing when an owner keeps
     /// `button` down. The up edge of that pair would end the owner's drag.
     fn click(&self, button: MouseButton) -> Option<[MouseEdge; 2]> {
-        if self.counts.get(&button).is_some_and(|count| *count > 0) {
+        if self.holds(button) {
             None
         } else {
             Some([MouseEdge::Down(button), MouseEdge::Up(button)])

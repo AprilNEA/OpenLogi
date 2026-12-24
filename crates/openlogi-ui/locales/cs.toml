@@ -512,6 +512,7 @@ open_named_target = "Otevřít %{name}"
 easy_switch_channel_1 = "Easy-Switch: kanál 1"
 easy_switch_channel_2 = "Easy-Switch: kanál 2"
 easy_switch_channel_3 = "Easy-Switch: kanál 3"
+gamepad_button = "Gamepad %{button}"
 
 [pairing]
 choose_receiver = "Vyberte přijímač"
@@ -1029,6 +1030,17 @@ reading_sidetone = "Načítání příposlechu…"
 couldnt_read_sidetone_click_to_retry = "Příposlech se nepodařilo načíst. Kliknutím to zkuste znovu."
 device_offline_sidetone_is_unavailable = "Příposlech není dostupný, když jsou sluchátka odpojená."
 sidetone_unsupported = "Tato sluchátka nehlásí podporu nastavitelného příposlechu."
+
+[gamepad]
+virtual_gamepad = "Virtuální gamepad"
+create = "Vytvořit virtuální gamepad"
+create_description = "Přidá ovladač zastupující tuto myš, aby hry a prohlížeče mohly rozvibrovat její haptický motor."
+unsupported_windows = "Windows nedokáže vytvořit virtuální ovladač bez instalace ovladače zařízení."
+rumble = "Vibrace"
+rumble_description = "Přehrávat vibrace hry na haptickém motoru myši %{mouse}."
+buttons = "Tlačítka"
+buttons_description = "Tlačítka myši, která místo své akce stisknou tlačítko ovladače."
+not_mapped = "Nepřiřazeno"
 
 [tray]
 accessibility_needed = "Je potřeba oprávnění Zpřístupnění"

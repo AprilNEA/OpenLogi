@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::application_target::ApplicationTarget;
 use super::category::Category;
+use super::gamepad::GamepadButton;
 use super::key_combo::KeyCombo;
 use super::modifiers::BareModifiers;
 
@@ -264,6 +265,18 @@ pub enum Action {
     EasySwitchChannel2,
     /// Move the device to its third Easy-Switch channel.
     EasySwitchChannel3,
+    /// Hold a button of the pressing mouse's virtual gamepad for the lifetime
+    /// of the physical press, so games and the browser Gamepad API read the
+    /// mouse button as a controller button.
+    ///
+    /// A button runs this when the mouse's gamepad maps it
+    /// ([`Config::virtual_gamepad`](crate::config::Config::virtual_gamepad));
+    /// the action picker does not offer it. Lifecycle: the button goes down
+    /// on press start and up on every terminal outcome. A one-shot dispatcher
+    /// with no release context does nothing, as for [`Action::HoldModifier`]:
+    /// a tap shorter than a game's poll interval is never seen. Appended —
+    /// variant order is wire format.
+    GamepadButton(GamepadButton),
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -423,6 +436,7 @@ macro_rules! derive_action_core {
                         None => format!("Tap {}", combo.rendered_key()),
                     },
                     Action::HoldModifier(mods) => format!("Hold {}", mods.rendered_label()),
+                    Action::GamepadButton(button) => format!("Gamepad {}", button.name()),
                 }
             }
 
@@ -444,7 +458,8 @@ macro_rules! derive_action_core {
                     | Action::OpenApplication(_)
                     | Action::HoldShortcut(_)
                     | Action::TapKeyHoldingModifiers(_)
-                    | Action::HoldModifier(_) => None,
+                    | Action::HoldModifier(_)
+                    | Action::GamepadButton(_) => None,
                 }
             }
 
@@ -478,6 +493,7 @@ macro_rules! derive_action_core {
                     | Action::HoldModifier(_) => Category::Editing,
                     Action::SetDpiPreset(_) => Category::Dpi,
                     Action::OpenApplication(_) => Category::System,
+                    Action::GamepadButton(_) => Category::Gamepad,
                 }
             }
 
@@ -562,6 +578,17 @@ impl Action {
     pub fn is_held(&self) -> bool {
         self.held_chord().is_some()
             || self.held_modifier().is_some()
+            || self.gamepad_button().is_some()
             || matches!(self, Self::DpiShift | Self::GShift)
+    }
+
+    /// The virtual gamepad button that must remain down until the
+    /// originating press ends, or `None` for any other action.
+    #[must_use]
+    pub fn gamepad_button(&self) -> Option<GamepadButton> {
+        match self {
+            Self::GamepadButton(button) => Some(*button),
+            _ => None,
+        }
     }
 }

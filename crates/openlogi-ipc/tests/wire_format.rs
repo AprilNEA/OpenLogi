@@ -119,7 +119,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 46);
+    assert_eq!(PROTOCOL_VERSION, 47);
 }
 
 #[test]
@@ -520,6 +520,16 @@ fn easy_switch_channel_actions() {
     assert_wire(&Action::EasySwitchChannel3, "40");
 }
 
+/// `Action::GamepadButton` is appended after the Easy-Switch channels, and
+/// its button is the declaration index of `GamepadButton`, in W3C standard
+/// mapping order.
+#[test]
+fn gamepad_button_action() {
+    use openlogi_core::binding::{Action, GamepadButton};
+    assert_wire(&Action::GamepadButton(GamepadButton::A), "4100");
+    assert_wire(&Action::GamepadButton(GamepadButton::DpadRight), "410f");
+}
+
 /// The Easy-Switch channel icons are unit variants appended after `Ban`, so
 /// every earlier index is unchanged.
 #[test]
@@ -668,8 +678,12 @@ fn agent_status() {
             display_name: "A".into(),
         })),
         virtual_keyboard: VirtualKeyboardStatus::Active,
+        virtual_gamepads: vec!["mx4".into()],
     };
-    assert_wire(&status, "010001010705302e362e36010001010161014102");
+    assert_wire(
+        &status,
+        "010001010705302e362e3601000101016101410201036d7834",
+    );
 
     assert_wire(&InventoryHealth::Scanning, "00");
     assert_wire(&InventoryHealth::Ready, "01");
@@ -697,6 +711,7 @@ fn agent_snapshot() {
             hid_open_failures: false,
             secure_input: SecureInput::Off,
             virtual_keyboard: VirtualKeyboardStatus::Unsupported,
+            virtual_gamepads: Vec::new(),
         },
         inventory: Vec::new(),
         standalone: Vec::new(),
@@ -714,7 +729,7 @@ fn agent_snapshot() {
     };
     assert_wire(
         &snapshot,
-        "010001010705302e362e360100000000000000000000000000\
+        "010001010705302e362e36010000000000000000000000000000\
          e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     );
 
@@ -725,7 +740,7 @@ fn agent_snapshot() {
     };
     assert_wire(
         &observed,
-        "03010001010705302e362e360100000000000000000000000000\
+        "03010001010705302e362e36010000000000000000000000000000\
          e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     );
 }

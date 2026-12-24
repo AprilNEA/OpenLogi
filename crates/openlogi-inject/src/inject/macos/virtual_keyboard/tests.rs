@@ -6,12 +6,13 @@ use core_graphics::event::CGEventFlags;
 use objc2_core_foundation::{CFDictionary, CFNumber, CFString, CFType};
 
 use super::{
-    Installed, KEY_SLOTS, Keyboard, LEFT_COMMAND, LEFT_CONTROL, LEFT_OPTION, LEFT_SHIFT, Offer,
-    PRODUCT, PRODUCT_ID, Pressed, REPORT_DESCRIPTOR, REPORT_LEN, Report, Routed, SendError, Sink,
-    VENDOR_ID, device, holds, is_virtual_keyboard_product, modifier_bits, modifier_flags, offer,
+    IDENTITY, Installed, KEY_SLOTS, Keyboard, LEFT_COMMAND, LEFT_CONTROL, LEFT_OPTION, LEFT_SHIFT,
+    Offer, PRODUCT, PRODUCT_ID, Pressed, REPORT_DESCRIPTOR, REPORT_LEN, Report, Routed, SendError,
+    Sink, VENDOR_ID, holds, is_virtual_keyboard_product, modifier_bits, modifier_flags, offer,
     repress_edges,
 };
 use crate::inject::KeyPhase;
+use crate::inject::macos::hid_user_device;
 
 const KEY_C: u8 = 0x06;
 const KEY_V: u8 = 0x19;
@@ -461,7 +462,7 @@ fn number_property(properties: &CFDictionary<CFString, CFType>, key: &str) -> Op
 
 #[test]
 fn the_device_properties_carry_its_vendor_and_product_id() {
-    let properties = device::properties(PRODUCT, VENDOR_ID, PRODUCT_ID, REPORT_DESCRIPTOR)
+    let properties = hid_user_device::properties(&IDENTITY, REPORT_DESCRIPTOR)
         .expect("the HID property keys are valid UTF-8");
     assert_eq!(
         number_property(&properties, "VendorID"),

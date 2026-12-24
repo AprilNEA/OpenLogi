@@ -18,6 +18,7 @@ mod control;
 mod defaults;
 mod effect;
 mod g_keys;
+mod gamepad;
 mod gaming;
 mod gesture;
 mod key_combo;
@@ -42,6 +43,7 @@ pub use defaults::{
 };
 pub use effect::{Effect, MediaKey, MouseButton, NativeAction, Script, Shortcut};
 pub use g_keys::{GKey, GKeyProfile, GKeySlot, ModeKey};
+pub use gamepad::{GamepadButton, VIRTUAL_GAMEPAD_SUPPORTED};
 pub use gaming::{
     G502_LIGHTSPEED, G903_LIGHTSPEED, GamingButtons, GamingLayout, STANDARD_BUTTONS, Slot,
 };

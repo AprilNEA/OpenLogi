@@ -110,6 +110,7 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         Action::EasySwitchChannel1 => "action-icons/square-1.svg",
         Action::EasySwitchChannel2 => "action-icons/square-2.svg",
         Action::EasySwitchChannel3 => "action-icons/square-3.svg",
+        Action::GamepadButton(_) => "action-icons/gamepad-2.svg",
         Action::ScrollUp | Action::NextDpiPreset => "action-icons/chevrons-up.svg",
         Action::ScrollDown | Action::PreviousDpiPreset => "action-icons/chevrons-down.svg",
         Action::HorizontalScrollLeft => "action-icons/chevrons-left.svg",
@@ -428,6 +429,7 @@ mod tests {
             Action::RunShellCommand(String::new()),
             Action::RunAppleScript(String::new()),
             Action::Workflow(Vec::new()),
+            Action::GamepadButton(openlogi_core::binding::GamepadButton::A),
             Action::OpenApplication(
                 ApplicationTarget::new("/usr/bin/true", "true").expect("non-empty path"),
             ),

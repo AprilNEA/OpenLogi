@@ -167,12 +167,19 @@ enum HeldOutput {
         #[expect(dead_code, reason = "owned only so dropping it releases the button")]
         openlogi_inject::HeldMouseButton,
     ),
+    /// A button bound to a virtual gamepad button holds it for as long as
+    /// it is pressed, so a game reads a held button as held.
+    Gamepad(
+        #[expect(dead_code, reason = "owned only so dropping it releases the button")]
+        openlogi_inject::HeldGamepadButton,
+    ),
 }
 
 /// Whether `action` keeps output down for the length of its press.
 fn holds_output(action: &Action) -> bool {
     action.held_chord().is_some()
         || action.held_modifier().is_some()
+        || action.gamepad_button().is_some()
         || matches!(action.effect(), Effect::Click(_))
 }
 
@@ -184,7 +191,7 @@ impl HeldOutput {
     ) {
         match self {
             Self::Chord(chord) => chord.replace(combo, keys),
-            held @ Self::Mouse(_) => {
+            held @ (Self::Mouse(_) | Self::Gamepad(_)) => {
                 *held = Self::Chord(openlogi_inject::press_hold(combo, keys));
             }
         }
@@ -193,7 +200,7 @@ impl HeldOutput {
     fn replace_modifier(&mut self, mods: openlogi_core::binding::BareModifiers) {
         match self {
             Self::Chord(chord) => chord.replace_modifier(mods),
-            held @ Self::Mouse(_) => {
+            held @ (Self::Mouse(_) | Self::Gamepad(_)) => {
                 *held = Self::Chord(openlogi_inject::press_hold_modifier(mods));
             }
         }
@@ -201,7 +208,8 @@ impl HeldOutput {
 }
 
 impl HeldShortcuts {
-    fn start(&mut self, press: &PressToken, action: &Action) -> bool {
+    /// Hold what `action` holds for `press`, which `device_key` made.
+    fn start(&mut self, press: &PressToken, action: &Action, device_key: Option<&str>) -> bool {
         if let Some(mods) = action.held_modifier() {
             match self.by_press.entry(press.clone()) {
                 std::collections::hash_map::Entry::Occupied(mut held) => {
@@ -223,6 +231,21 @@ impl HeldShortcuts {
                 std::collections::hash_map::Entry::Vacant(slot) => {
                     slot.insert(HeldOutput::Chord(openlogi_inject::press_hold(combo, keys)));
                 }
+            }
+            return true;
+        }
+        if let Some(button) = action.gamepad_button() {
+            // Inserting drops what the press held before only after the new
+            // button is down, as a replaced mouse click does.
+            if let Some(held) = openlogi_inject::press_gamepad_hold(device_key, button) {
+                self.by_press
+                    .insert(press.clone(), HeldOutput::Gamepad(held));
+            } else {
+                self.by_press.remove(press);
+                debug!(
+                    button = button.name(),
+                    "no virtual gamepad — gamepad button ignored"
+                );
             }
             return true;
         }
@@ -809,7 +832,7 @@ impl ButtonEventHandler {
             self.held_dpi.start(&self.executor, press, device_key);
             return;
         }
-        if !self.held.start(press, action) {
+        if !self.held.start(press, action, device_key) {
             self.executor.dispatch_to(action, device_key, target);
         }
     }
@@ -1118,7 +1141,7 @@ fn dispatch_browser_navigation(
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use openlogi_core::binding::MouseButton;
+    use openlogi_core::binding::{GamepadButton, MouseButton};
 
     use super::*;
 
@@ -1343,6 +1366,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_gamepad_button_without_a_pad_holds_nothing() {
+        let press = PressToken::hook_for_test(1, ButtonId::Forward);
+        let mut held = HeldShortcuts::default();
+
+        assert!(held.start(
+            &press,
+            &Action::GamepadButton(GamepadButton::B),
+            Some("mx4")
+        ));
+        assert!(held.by_press.is_empty());
+        held.end(&press);
+    }
+
     /// Page actions go to the agent, keyed by the pressing keypad, and — like
     /// the ring — no pointer target gates them: the press acts on the keypad.
     #[test]
@@ -1389,7 +1426,7 @@ mod tests {
         let press = PressToken::hook_for_test(1, ButtonId::Back);
         let mut held = HeldShortcuts::default();
 
-        assert!(!held.start(&press, &Action::Copy));
+        assert!(!held.start(&press, &Action::Copy, None));
         held.end(&press);
     }
 
@@ -1400,8 +1437,8 @@ mod tests {
         let forward = PressToken::hook_for_test(1, ButtonId::Forward);
         let wheel = PressToken::hook_for_test(2, ButtonId::MiddleClick);
 
-        assert!(held.start(&forward, &Action::MiddleClick));
-        assert!(held.start(&wheel, &Action::MiddleClick));
+        assert!(held.start(&forward, &Action::MiddleClick, None));
+        assert!(held.start(&wheel, &Action::MiddleClick, None));
         assert_eq!(
             recorder.edges(),
             vec![openlogi_inject::MouseEdge::Down(MouseButton::Middle)]
@@ -1428,8 +1465,8 @@ mod tests {
         let mut held = HeldShortcuts::default();
         let press = PressToken::hook_for_test(1, ButtonId::Forward);
 
-        assert!(held.start(&press, &Action::MiddleClick));
-        assert!(held.start(&press, &Action::LeftClick));
+        assert!(held.start(&press, &Action::MiddleClick, None));
+        assert!(held.start(&press, &Action::LeftClick, None));
 
         assert_eq!(
             recorder.edges(),
@@ -1459,11 +1496,11 @@ mod tests {
         let press = PressToken::hook_for_test(1, ButtonId::Forward);
         let mut held = HeldShortcuts::default();
 
-        assert!(held.start(&press, &Action::MiddleClick));
+        assert!(held.start(&press, &Action::MiddleClick, None));
         held.end(&press);
         {
             let mut canceled = HeldShortcuts::default();
-            assert!(canceled.start(&press, &Action::MiddleClick));
+            assert!(canceled.start(&press, &Action::MiddleClick, None));
         }
 
         assert_eq!(
@@ -1485,7 +1522,7 @@ mod tests {
         let press = PressToken::hook_for_test(1, ButtonId::Forward);
         let mut held = HeldShortcuts::default();
 
-        assert!(!held.start(&press, &Action::MiddleClick));
+        assert!(!held.start(&press, &Action::MiddleClick, None));
         held.end(&press);
     }
 

@@ -911,6 +911,7 @@ fn agent_status() -> AgentStatus {
         hid_open_failures: false,
         secure_input: openlogi_ipc::SecureInput::Off,
         virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
+        virtual_gamepads: Vec::new(),
     }
 }
 

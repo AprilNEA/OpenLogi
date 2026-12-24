@@ -188,6 +188,9 @@ pub struct SharedHandles {
     pub linked_host_switch: LinkedHostSwitch,
     /// The online lights to watch for changes made on the light itself.
     pub watched_lights: WatchedLights,
+    /// The virtual gamepads the config switches on, one per mouse
+    /// ([`Config::virtual_gamepads`]): the agent keeps exactly these present.
+    pub gamepads: watch::Receiver<Arc<Vec<GamepadPlan>>>,
     /// Orders every path's Fn-lock writes per keyboard.
     fn_lock_order: WriteOrder,
     /// Orders the GUI's report-rate writes and the reconnect reapply's per
@@ -753,6 +756,7 @@ pub struct Orchestrator {
     key_display_specs_tx: watch::Sender<Arc<Vec<KeyDisplaySpec>>>,
     host_switch_links_tx: watch::Sender<Arc<Vec<HostSwitchLink>>>,
     watched_lights_tx: watch::Sender<Arc<Vec<WatchedLight>>>,
+    gamepads_tx: watch::Sender<Arc<Vec<GamepadPlan>>>,
     shared: SharedHandles,
     /// The state the GUI observes. Every mutator below that changes one of its
     /// facts republishes here, so the cell cannot go stale behind a new code
@@ -886,6 +890,7 @@ impl Orchestrator {
         let (key_display_specs_tx, key_display_specs) = watch::channel(Arc::new(Vec::new()));
         let (host_switch_links_tx, host_switch_links) = watch::channel(Arc::new(Vec::new()));
         let (watched_lights_tx, watched_lights) = watch::channel(Arc::new(Vec::new()));
+        let (gamepads_tx, gamepads) = watch::channel(Arc::new(Vec::new()));
         openlogi_inject::set_desktop_switch(desktop_switch(&config.app_settings));
         let receiver_access = ReceiverAccess::default();
         let flow = FlowController::new(
@@ -919,6 +924,7 @@ impl Orchestrator {
             linked_host_switch: LinkedHostSwitch::new(&host_switch_links),
             host_switch_links,
             watched_lights,
+            gamepads,
             fn_lock_order: WriteOrder::default(),
             report_rate_order: WriteOrder::default(),
             pointer_speeds: Arc::default(),
@@ -966,6 +972,7 @@ impl Orchestrator {
             key_display_specs_tx,
             host_switch_links_tx,
             watched_lights_tx,
+            gamepads_tx,
             shared,
             observable,
             low_battery: LowBatteryWatch::default(),
@@ -1380,7 +1387,29 @@ impl Orchestrator {
         publish_arc_if_changed(&self.watched_lights_tx, self.watched_lights());
         self.publish_lights();
         publish_arc_if_changed(&self.key_display_specs_tx, self.key_display_specs_for());
+        publish_arc_if_changed(&self.gamepads_tx, self.gamepad_plans());
         self.publish_flow();
+    }
+
+    /// One plan per mouse whose virtual gamepad is on, with the route its
+    /// rumble plays on while the mouse is online with a haptic motor and the
+    /// pad's rumble is on.
+    fn gamepad_plans(&self) -> Vec<GamepadPlan> {
+        self.config
+            .virtual_gamepads()
+            .map(|(key, pad)| GamepadPlan {
+                device_key: key.to_owned(),
+                rumble: pad
+                    .rumble
+                    .then(|| {
+                        self.devices
+                            .iter()
+                            .find(|device| device.config_key == key)
+                            .and_then(haptic_route)
+                    })
+                    .flatten(),
+            })
+            .collect()
     }
 
     /// What each online, enabled keypad's LCD keys should show: the glyph of
@@ -2222,13 +2251,7 @@ impl Orchestrator {
         if layout.slots.is_empty() {
             return None;
         }
-        let haptic_route = (device.online
-            && ring.haptics
-            && device
-                .capabilities
-                .is_some_and(|capabilities| capabilities.haptic_feedback))
-        .then(|| device.route.clone())
-        .flatten();
+        let haptic_route = ring.haptics.then(|| haptic_route(device)).flatten();
         Some(ActionRingSessionSpec {
             device_key: key.to_owned(),
             haptic_route,
@@ -2789,6 +2812,27 @@ fn binds_keys_in_some_profile(config: &Config, config_key: &str) -> bool {
                     .collect();
                 !keyboard_divert_set(&overrides).captures_nothing()
             })
+}
+
+/// One mouse's virtual gamepad, as the agent should keep it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GamepadPlan {
+    /// The mouse the pad stands for, its config key.
+    pub device_key: String,
+    /// Where the pad's rumble plays, or `None` to drop it: the mouse is
+    /// offline, has no haptic motor, or its pad's rumble is off.
+    pub rumble: Option<DeviceRoute>,
+}
+
+/// Where a haptic waveform for `device` plays: its route while it is online
+/// and has a haptic motor (HID++ `0x19b0`).
+fn haptic_route(device: &AgentDevice) -> Option<DeviceRoute> {
+    (device.online
+        && device
+            .capabilities
+            .is_some_and(|capabilities| capabilities.haptic_feedback))
+    .then(|| device.route.clone())
+    .flatten()
 }
 
 fn publish_arc_if_changed<T: PartialEq>(publication: &watch::Sender<Arc<T>>, value: T) {

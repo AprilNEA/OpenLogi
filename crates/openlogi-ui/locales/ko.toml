@@ -512,6 +512,7 @@ open_named_target = "%{name} 열기"
 easy_switch_channel_1 = "Easy-Switch 채널 1"
 easy_switch_channel_2 = "Easy-Switch 채널 2"
 easy_switch_channel_3 = "Easy-Switch 채널 3"
+gamepad_button = "게임패드 %{button}"
 
 [pairing]
 choose_receiver = "Choose a receiver"
@@ -1029,6 +1030,17 @@ reading_sidetone = "측음 읽는 중…"
 couldnt_read_sidetone_click_to_retry = "측음을 읽지 못했습니다. 클릭하여 다시 시도하세요."
 device_offline_sidetone_is_unavailable = "헤드셋이 오프라인이어서 측음을 사용할 수 없습니다."
 sidetone_unsupported = "이 헤드셋은 측음 조절 지원 여부를 보고하지 않았습니다."
+
+[gamepad]
+virtual_gamepad = "가상 게임패드"
+create = "가상 게임패드 만들기"
+create_description = "이 마우스를 나타내는 컨트롤러를 추가하여 게임과 브라우저가 햅틱 모터를 진동시킬 수 있게 합니다."
+unsupported_windows = "Windows에서는 드라이버를 설치하지 않으면 가상 컨트롤러를 만들 수 없습니다."
+rumble = "진동"
+rumble_description = "게임의 진동을 %{mouse}의 햅틱 모터로 재생합니다."
+buttons = "버튼"
+buttons_description = "자체 동작 대신 컨트롤러 버튼을 누르는 마우스 버튼입니다."
+not_mapped = "할당 안 됨"
 
 [tray]
 accessibility_needed = "손쉬운 사용 권한이 필요합니다"

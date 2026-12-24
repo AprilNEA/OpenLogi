@@ -93,6 +93,8 @@ enum DetailTab {
     Audio,
     /// Device info and configuration.
     Device,
+    /// A mouse's virtual gamepad: its rumble and button map.
+    Gamepad,
 }
 
 /// Whether `record` has an Actions Ring to open: binding the action anywhere
@@ -120,6 +122,11 @@ impl DetailTab {
     ///
     /// [`Capabilities`]: openlogi_core::device::Capabilities
     fn tabs_for(record: &DeviceRecord) -> Vec<Self> {
+        // A virtual gamepad is software: it has its own page and nothing of
+        // the hardware tabs, not even the info tab.
+        if record.virtual_gamepad_of().is_some() {
+            return vec![Self::Gamepad];
+        }
         let caps = record.capabilities_or_presumed();
         // Buttons panel is a mouse-model silhouette — only for pointer devices.
         // Keyboards get the Keys panel instead, even when they expose ReprogControls.
@@ -217,7 +224,8 @@ impl DetailTab {
             | Self::Camera
             | Self::Light
             | Self::Audio
-            | Self::Device => false,
+            | Self::Device
+            | Self::Gamepad => false,
         }
     }
 
@@ -231,6 +239,7 @@ impl DetailTab {
             Self::Camera => tr!("camera.camera"),
             Self::Audio => tr!("device.audio"),
             Self::Device => tr!("device.device"),
+            Self::Gamepad => tr!("device.gamepad"),
         }
     }
 }
@@ -423,8 +432,10 @@ impl AppView {
             }
             StateEvent::DeviceConfigChanged(key) => {
                 on_home
-                    || (matches!(self.active_tab, DetailTab::Pointer | DetailTab::Device)
-                        && is_current(key))
+                    || (matches!(
+                        self.active_tab,
+                        DetailTab::Pointer | DetailTab::Device | DetailTab::Gamepad
+                    ) && is_current(key))
             }
             StateEvent::OnboardChanged(key) => {
                 !on_home && self.active_tab == DetailTab::Pointer && is_current(key)

@@ -740,3 +740,92 @@ fn gshift_is_held_only_by_a_plain_binding() {
     cfg.set_binding("g502", ButtonId::Forward, Binding::Single(Action::GShift));
     assert!(cfg.uses_gshift("g502"));
 }
+
+#[test]
+fn a_virtual_gamepad_keeps_its_button_map_while_off() {
+    use crate::binding::{GamepadButton, VIRTUAL_GAMEPAD_SUPPORTED};
+
+    let mut cfg = Config::default();
+    cfg.set_binding("mx4", ButtonId::Back, Binding::Single(Action::Copy));
+    cfg.set_gamepad_button("mx4", ButtonId::Back, Some(GamepadButton::A));
+    cfg.set_gamepad_rumble("mx4", false);
+    assert!(cfg.virtual_gamepad("mx4").is_none(), "the pad starts off");
+    assert_eq!(
+        cfg.effective_bindings("mx4", None).get(&ButtonId::Back),
+        Some(&Binding::Single(Action::Copy)),
+        "an off pad leaves the button its binding"
+    );
+
+    cfg.set_virtual_gamepad("mx4", true);
+    let restored = write_and_read(&cfg);
+    let settings = restored.gamepad_settings("mx4");
+    assert!(settings.enabled);
+    assert!(!settings.rumble);
+    assert_eq!(
+        settings.buttons.get(&ButtonId::Back),
+        Some(&GamepadButton::A)
+    );
+    let back = restored
+        .effective_bindings("mx4", Some("com.example.game"))
+        .remove(&ButtonId::Back);
+    if VIRTUAL_GAMEPAD_SUPPORTED {
+        assert_eq!(
+            back,
+            Some(Binding::Single(Action::GamepadButton(GamepadButton::A))),
+            "a mapped button presses the pad in every app"
+        );
+        assert_eq!(
+            restored
+                .virtual_gamepads()
+                .map(|(key, _)| key)
+                .collect::<Vec<_>>(),
+            ["mx4"]
+        );
+    } else {
+        assert_eq!(back, Some(Binding::Single(Action::Copy)));
+        assert_eq!(restored.virtual_gamepads().count(), 0);
+    }
+}
+
+#[test]
+fn an_untouched_virtual_gamepad_stays_out_of_the_file() {
+    let mut cfg = Config::default();
+    cfg.set_dpi("mx4", Dpi::new(1600));
+    let text = toml::to_string(&cfg).expect("the config serializes");
+    assert!(!text.contains("gamepad"), "{text}");
+}
+
+#[test]
+fn a_virtual_gamepad_never_takes_a_main_click() {
+    use crate::binding::{GamepadButton, VIRTUAL_GAMEPAD_SUPPORTED};
+
+    let mut cfg = Config::default();
+    cfg.set_virtual_gamepad("mx4", true);
+    cfg.set_gamepad_button("mx4", ButtonId::LeftClick, Some(GamepadButton::A));
+    assert!(
+        cfg.gamepad_settings("mx4").buttons.is_empty(),
+        "mapping a main click is refused"
+    );
+
+    // As a hand edit of `config.toml` would leave it.
+    let mut edited = cfg.clone();
+    let buttons = &mut edited
+        .devices
+        .get_mut("mx4")
+        .expect("the pad's device entry")
+        .gamepad
+        .buttons;
+    buttons.insert(ButtonId::RightClick, GamepadButton::B);
+    buttons.insert(ButtonId::Back, GamepadButton::A);
+    let bindings = edited.effective_bindings("mx4", None);
+    assert!(
+        !bindings.contains_key(&ButtonId::RightClick),
+        "a hand-edited main click keeps its own binding"
+    );
+    if VIRTUAL_GAMEPAD_SUPPORTED {
+        assert_eq!(
+            bindings.get(&ButtonId::Back),
+            Some(&Binding::Single(Action::GamepadButton(GamepadButton::A)))
+        );
+    }
+}
