@@ -1,7 +1,7 @@
 //! Records a custom shortcut from the next key the user presses.
 
 use gpui::{Context, FocusHandle, Keystroke, Modifiers, Subscription, Window};
-use openlogi_core::binding::KeyCombo;
+use openlogi_core::binding::{KeyCombo, Modifiers as ChordModifiers};
 
 #[cfg(test)]
 mod tests;
@@ -60,31 +60,32 @@ impl From<&Keystroke> for Recording {
         if keystroke.key == "escape" && !modifiers.modified() {
             return Self::Cancelled;
         }
-        let mut tokens = Vec::with_capacity(5);
-        if modifiers.platform {
-            // GPUI's platform modifier is Command on macOS and the logo key
-            // elsewhere, which a chord writes as `Super`.
-            tokens.push(if cfg!(target_os = "macos") {
-                "Cmd"
-            } else {
-                "Super"
-            });
-        }
-        if modifiers.control {
-            tokens.push("Ctrl");
-        }
-        if modifiers.alt {
-            tokens.push("Alt");
-        }
-        if modifiers.shift {
-            tokens.push("Shift");
-        }
-        tokens.push(&keystroke.key);
-        tokens
-            .join("+")
+        let chord = match chord_modifiers(modifiers).rendered_label() {
+            Some(modifiers) => format!("{modifiers}+{}", keystroke.key),
+            None => keystroke.key.clone(),
+        };
+        chord
             .parse::<KeyCombo>()
             .map_or(Self::Unsupported, Self::Chord)
     }
+}
+
+/// The chord modifiers GPUI's `modifiers` stand for. GPUI's platform
+/// modifier is Command on macOS and the logo key elsewhere, which a chord
+/// writes as `Super`. Fn has no chord modifier and is dropped.
+pub(crate) fn chord_modifiers(modifiers: Modifiers) -> ChordModifiers {
+    let mut chord = ChordModifiers::empty();
+    if modifiers.platform {
+        chord |= if cfg!(target_os = "macos") {
+            ChordModifiers::COMMAND
+        } else {
+            ChordModifiers::SUPER
+        };
+    }
+    chord.set(ChordModifiers::CONTROL, modifiers.control);
+    chord.set(ChordModifiers::OPTION, modifiers.alt);
+    chord.set(ChordModifiers::SHIFT, modifiers.shift);
+    chord
 }
 
 /// A view that owns a [`ShortcutRecorder`].

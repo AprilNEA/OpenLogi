@@ -4,25 +4,34 @@ use std::rc::Rc;
 
 use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, rgb,
-    svg,
+    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, rems,
+    rgb, svg,
 };
 use gpui_kit::component::{
-    Icon, IconName, Selectable as _, button::Button, h_flex, input::InputState,
-    scroll::ScrollableElement, v_flex,
+    Icon, IconName, Selectable as _, Sizable as _,
+    button::Button,
+    h_flex,
+    input::{Enter, Input, InputState},
+    scroll::ScrollableElement,
+    v_flex,
 };
 use openlogi_core::binding::{Action, ApplicationTarget, Category, GestureDirection};
 
+pub(crate) use self::shortcut_field::{ShortcutField, ShortcutFieldState};
 pub(crate) use self::shortcut_recorder::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::ui::action::localized_action_label;
-use crate::ui::components::{MenuRow, control_input};
+use crate::ui::components::MenuRow;
 use crate::ui::section::section_label;
-use crate::ui::theme::{ACCENT_BLUE, Palette, Typography as _};
+use crate::ui::theme::{ACCENT_BLUE, FocusRingStyle as _, Palette, Typography as _};
 
+mod shortcut_field;
 mod shortcut_recorder;
 
 /// Height cap shared by compact inspector and editor lists.
 pub(crate) const EDITOR_LIST_MAX_H: f32 = 360.;
+
+/// Commits a single-field editor, from its Add button or the Return key.
+type SubmitFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Commit callback invoked when an action row is clicked.
 pub(crate) type PickFn = Rc<dyn Fn(Action, &mut Window, &mut App)>;
@@ -270,10 +279,8 @@ pub(crate) fn editor_scroll_list(
             .children(rows))
 }
 
-/// A single-field "Open Application or Folder" editor, matching the Action
-/// Ring editor's `path_editor`. Shared by the mouse inspector and the keyboard
-/// key panel: `on_pick` receives the validated target, `on_invalid` runs when
-/// Add is pressed on a blank path so the owner can set `invalid`.
+/// [`application_field`] under its own heading, for a panel whose title does
+/// not name the field already.
 pub(crate) fn application_editor(
     id_prefix: &'static str,
     input: &Entity<InputState>,
@@ -282,8 +289,31 @@ pub(crate) fn application_editor(
     on_pick: &PickFn,
     pal: Palette,
 ) -> impl IntoElement {
+    v_flex()
+        .w_full()
+        .gap_1p5()
+        .child(section_label(
+            tr!("action_ring.open_application_or_folder"),
+            pal,
+        ))
+        .child(application_field(
+            id_prefix, input, invalid, on_invalid, on_pick, pal,
+        ))
+}
+
+/// The "Open Application or Folder" field, without a heading. `on_pick`
+/// receives the validated target, `on_invalid` runs when Add is pressed on a
+/// blank path so the owner can set `invalid`.
+pub(crate) fn application_field(
+    id_prefix: &'static str,
+    input: &Entity<InputState>,
+    invalid: bool,
+    on_invalid: Rc<dyn Fn(&mut App)>,
+    on_pick: &PickFn,
+    pal: Palette,
+) -> gpui::Div {
     let on_pick = on_pick.clone();
-    add_field_editor(
+    add_field(
         id_prefix,
         "application",
         tr!("action_ring.open_application_or_folder"),
@@ -334,11 +364,26 @@ fn run_command_action(command: String) -> Option<Action> {
     }
 }
 
-/// The heading, text field, Add button and inline error every single-field
-/// custom-action editor shares. `on_add` receives the field's text when Add
-/// is pressed. `field` names the debug selectors
-/// `{id_prefix}-custom-{field}-input`, `-add` and `-error`.
-fn add_field_editor(
+/// The recessed box custom-action fields are entered in: content on the left,
+/// and the command that commits it inside the trailing edge.
+pub(crate) fn field_well<E: Styled>(element: E, pal: Palette) -> E {
+    element
+        .flex()
+        .items_center()
+        .w_full()
+        .h(rems(2.5))
+        .pl_2p5()
+        .pr_1()
+        .gap_1()
+        .rounded(pal.control_radius)
+        .border_1()
+        .border_color(pal.border)
+        .bg(pal.muted)
+        .text_body()
+}
+
+/// [`add_field`] under its own heading.
+pub(crate) fn add_field_editor(
     id_prefix: &'static str,
     field: &'static str,
     heading: gpui::SharedString,
@@ -347,29 +392,65 @@ fn add_field_editor(
     on_add: impl Fn(String, &mut Window, &mut App) + 'static,
     pal: Palette,
 ) -> impl IntoElement {
-    let submit_input = input.clone();
     v_flex()
-        .gap_1()
-        .child(editor_section(heading, pal))
+        .w_full()
+        .gap_1p5()
+        .child(section_label(heading.clone(), pal))
+        .child(add_field(
+            id_prefix, field, heading, input, invalid, on_add, pal,
+        ))
+}
+
+/// The text field, Add button and inline error every single-field
+/// custom-action editor shares. `label` names it to accessibility clients, and
+/// `on_add` receives the field's text when Add
+/// or Return is pressed. `field` names the debug selectors
+/// `{id_prefix}-custom-{field}-input`, `-add` and `-error`.
+pub(crate) fn add_field(
+    id_prefix: &'static str,
+    field: &'static str,
+    label: gpui::SharedString,
+    input: &Entity<InputState>,
+    invalid: bool,
+    on_add: impl Fn(String, &mut Window, &mut App) + 'static,
+    pal: Palette,
+) -> gpui::Div {
+    let submit: SubmitFn = Rc::new({
+        let input = input.clone();
+        move |window, cx| on_add(input.read(cx).value().to_string(), window, cx)
+    });
+    let submit_on_return = submit.clone();
+    v_flex()
+        .w_full()
+        .gap_1p5()
         .child(
-            h_flex()
-                .gap_2()
+            field_well(div().id(format!("{id_prefix}-custom-{field}")), pal)
+                .when(invalid, |well| {
+                    well.border_color(pal.text_danger)
+                        .halo(pal.text_danger.opacity(0.12))
+                })
+                .capture_action(move |_: &Enter, window, cx| submit_on_return(window, cx))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .debug_selector(move || format!("{id_prefix}-custom-{field}-input"))
-                        .child(control_input(input).cleanable(true)),
+                        .child(
+                            Input::new(input)
+                                .small()
+                                .appearance(false)
+                                .px_0()
+                                .cleanable(true)
+                                .aria_label(label),
+                        ),
                 )
                 .child(
                     Button::new(format!("{id_prefix}-custom-{field}-add"))
                         .debug_selector(move || format!("{id_prefix}-custom-{field}-add"))
-                        .compact()
+                        .small()
+                        .h(rems(1.75))
                         .label(tr!("common.add"))
-                        .on_click(move |_, window, cx| {
-                            let text = submit_input.read(cx).value().to_string();
-                            on_add(text, window, cx);
-                        }),
+                        .on_click(move |_, window, cx| submit(window, cx)),
                 ),
         )
         .when(invalid, |editor| {
