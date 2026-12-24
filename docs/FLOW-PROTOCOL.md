@@ -213,9 +213,17 @@ device from the moment
   must not refuse the request for that;
 - its `HandoffResult` reports the device as arrived.
 
-The hold ends when that peer sends a `PeerState` without the device, when
-another peer holds it, or when the local inventory sees the device connect. The
-latest evidence received wins.
+The hold ends when that peer stops listing the device, when another peer holds
+it, or when the local inventory sees the device connect.
+
+States, requests and results travel on separate streams, so one can arrive after
+another that was sent later. A `PeerState` without the device therefore ends a
+hold only after that peer has listed the device, or on a connection newer than
+the hold. Before that, the state may be older than the hold.
+
+A sender still tries a device that its inventory lists but a peer holds, since
+the device can have come back unseen. The device goes along when it answers, and
+is left out when it does not.
 
 `held` lists only devices the sender's own inventory saw connect since a peer
 last held them. A host that takes a device to be back because its holder let go

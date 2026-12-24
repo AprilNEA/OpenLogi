@@ -5,7 +5,7 @@ use openlogi_flow::generated as proto;
 use openlogi_flow::sas::PublicKey;
 
 use super::Presence;
-use crate::flow::devices::InventoryDevice;
+use crate::flow::devices::{InventoryDevice, OutgoingDevice};
 use crate::flow::test_support::{KEYBOARD, MOUSE, config, configured, peer, record, unit_identity};
 
 const DESK: PublicKey = PublicKey::new([1; 32]);
@@ -48,14 +48,21 @@ fn here(presence: &Presence) -> Vec<&str> {
         .collect()
 }
 
-/// The devices a crossing toward the peer would send.
-fn sent(presence: &Presence) -> Vec<String> {
-    presence
+/// The devices a crossing toward the peer would send, split into the ones it
+/// must send and the ones it only tries because a peer claims them.
+fn sent(presence: &Presence) -> (Vec<String>, Vec<String>) {
+    let (claimed, certain): (Vec<_>, Vec<_>) = presence
         .devices()
         .outgoing(&peer())
         .into_iter()
-        .map(|device| device.identity.name)
-        .collect()
+        .partition(|device| device.claimed);
+    let names = |devices: Vec<OutgoingDevice>| {
+        devices
+            .into_iter()
+            .map(|device| device.identity.name)
+            .collect()
+    };
+    (names(certain), names(claimed))
 }
 
 #[test]
@@ -65,7 +72,9 @@ fn a_device_a_peer_starts_to_list_left_this_host() {
 
     assert!(presence.peer_reported(DESK, state(2, &[MOUSE_UNIT])));
     assert_eq!(here(&presence), [KEYBOARD]);
-    assert_eq!(sent(&presence), [KEYBOARD], "the mouse is gone already");
+    let (certain, claimed) = sent(&presence);
+    assert_eq!(certain, [KEYBOARD]);
+    assert_eq!(claimed, [MOUSE]);
 
     // The late inventory changes nothing until the mouse connects again.
     presence.inventory_changed(&inventory(true, true));
@@ -87,7 +96,7 @@ fn a_peer_that_keeps_listing_a_device_does_not_take_it() {
     assert!(!presence.peer_reported(DESK, state(2, &[MOUSE_UNIT])));
     assert_eq!(here(&presence), [MOUSE, KEYBOARD]);
 
-    presence.peer_lost(DESK);
+    presence.connection_started(DESK);
     assert!(!presence.peer_reported(DESK, state(3, &[MOUSE_UNIT])));
     assert_eq!(here(&presence), [MOUSE, KEYBOARD]);
 }
@@ -124,11 +133,11 @@ fn a_state_that_arrives_late_is_ignored() {
 }
 
 #[test]
-fn a_lost_link_moves_no_device() {
+fn a_new_connection_moves_no_device() {
     let mut presence = presence(true, true);
     assert!(presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)]));
 
-    presence.peer_lost(DESK);
+    presence.connection_started(DESK);
     assert_eq!(here(&presence), [KEYBOARD]);
 
     // A restarted peer counts its revisions from a new start.
@@ -136,17 +145,36 @@ fn a_lost_link_moves_no_device() {
     assert_eq!(here(&presence), [MOUSE, KEYBOARD]);
 }
 
-/// Both inventories can be wrong at once. When no device is left to send,
-/// the ones a peer is said to hold are tried: only a device that answers here
-/// can be prepared, so a true report still moves nothing.
+/// A quick handoff back can bring the mouse and the keyboard while both
+/// inventories list the keyboard throughout. The keyboard then still counts
+/// as the peer's, and leaving it out would split it from the mouse.
 #[test]
-fn a_crossing_with_nothing_here_tries_the_devices_a_peer_is_said_to_hold() {
-    let mut presence = presence(true, false);
-    assert!(presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)]));
+fn a_device_that_came_back_unseen_is_sent_along() {
+    let mut presence = presence(true, true);
+    let both = [unit_identity(MOUSE_UNIT), unit_identity(KEYBOARD_UNIT)];
+    assert!(presence.peer_holds(DESK, &both));
+    presence.inventory_changed(&inventory(false, true));
+    presence.inventory_changed(&inventory(true, true));
 
+    assert_eq!(here(&presence), [MOUSE]);
+    let (certain, claimed) = sent(&presence);
+    assert_eq!(certain, [MOUSE]);
+    assert_eq!(claimed, [KEYBOARD]);
+}
+
+/// Each state and request travels on its own stream, so a state sent before a
+/// request can arrive after it. It does not say that the peer let go.
+#[test]
+fn a_state_from_before_a_request_does_not_end_the_hold() {
+    let mut presence = presence(false, true);
+    assert!(presence.peer_holds(DESK, &[unit_identity(KEYBOARD_UNIT)]));
+
+    assert!(!presence.peer_reported(DESK, state(1, &[])));
     assert!(here(&presence).is_empty());
-    assert!(presence.devices().held().is_empty());
-    assert_eq!(sent(&presence), [MOUSE]);
+
+    assert!(!presence.peer_reported(DESK, state(2, &[KEYBOARD_UNIT])));
+    assert!(presence.peer_reported(DESK, state(3, &[])));
+    assert_eq!(here(&presence), [KEYBOARD]);
 }
 
 /// Two hosts whose inventories both list the mouse, hearing of each other in

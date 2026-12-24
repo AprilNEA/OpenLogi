@@ -194,12 +194,13 @@ impl Actor {
     fn handle(&mut self, event: Event) {
         match event {
             Event::Link { peer, state } => self.link_changed(peer, state),
+            Event::Connection { peer } => self.presence.connection_started(peer),
             Event::Request { peer, rpc } => self.request(peer, rpc),
             Event::Notification { peer, envelope } => self.notification(peer, &envelope),
             Event::Sent {
                 transfer_id,
                 report,
-            } => self.sent(transfer_id, report),
+            } => self.sent(transfer_id, &report),
         }
     }
 
@@ -210,9 +211,6 @@ impl Actor {
         if peer.link != state {
             info!(peer = %peer.name, ?state, "Flow peer link changed");
             peer.link = state;
-            if state == LinkState::Lost {
-                self.presence.peer_lost(key);
-            }
             self.publish_status();
             self.arm_pointer();
         }
@@ -308,25 +306,15 @@ impl Actor {
         });
     }
 
-    fn sent(&mut self, transfer_id: u64, report: SendReport) {
-        info!(transfer = transfer_id, ?report, "Flow handoff sent");
-        let Some(outgoing) = self
+    fn sent(&mut self, transfer_id: u64, report: &SendReport) {
+        if self
             .outgoing
-            .take_if(|outgoing| outgoing.transfer_id == transfer_id)
-        else {
-            return;
-        };
-        if let SendReport::Finished(result) = report {
-            let arrived: Vec<_> = result
-                .arrivals
-                .into_iter()
-                .filter(|arrival| arrival.arrived)
-                .filter_map(|arrival| arrival.device.into_option())
-                .collect();
-            if self.presence.peer_holds(outgoing.peer, &arrived) {
-                self.devices_changed();
-            }
+            .as_ref()
+            .is_some_and(|outgoing| outgoing.transfer_id == transfer_id)
+        {
+            self.outgoing = None;
         }
+        info!(transfer = transfer_id, ?report, "Flow handoff sent");
     }
 
     fn request(&mut self, peer: PublicKey, rpc: IncomingRpc) {
@@ -427,6 +415,17 @@ impl Actor {
                     })
                     .and_then(|outgoing| outgoing.result.take());
                 if let Some(waiting) = waiting {
+                    // Now, not when the sender reports back: it may still be
+                    // writing, and the peer can let go in the meantime.
+                    let arrived: Vec<_> = result
+                        .arrivals
+                        .iter()
+                        .filter(|arrival| arrival.arrived)
+                        .filter_map(|arrival| arrival.device.as_option().cloned())
+                        .collect();
+                    if self.presence.peer_holds(peer, &arrived) {
+                        self.devices_changed();
+                    }
                     // The sender may have given up already.
                     let _ = waiting.send(result);
                 }
@@ -555,3 +554,6 @@ async fn sleep_until(deadline: Option<Instant>) {
         None => std::future::pending().await,
     }
 }
+
+#[cfg(test)]
+mod tests;

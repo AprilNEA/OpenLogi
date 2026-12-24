@@ -66,7 +66,10 @@ pub(super) async fn read_peer(
         let current = connection.borrow_and_update().clone();
         let serve = async {
             if let Some(current) = current {
-                serve(&current, &events).await;
+                let peer = current.peer_key();
+                if events.send(Event::Connection { peer }).await.is_ok() {
+                    serve(&current, &events).await;
+                }
             }
             // Closed or absent: wait for the session to replace it.
             std::future::pending::<()>().await;

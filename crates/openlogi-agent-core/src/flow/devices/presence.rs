@@ -10,11 +10,14 @@
 //!   prepare the switch, or
 //! - its `HandoffResult` says that the device arrived there.
 //!
-//! That ends when the peer's `PeerState` does not list the device, when
-//! another peer holds it, or when the inventory here sees it connect. The
-//! latest evidence to reach this host wins; no clocks are compared between
-//! computers. The first `PeerState` of a connection says nothing about when
-//! the peer got its devices, so it ends a hold but starts none.
+//! That ends when the peer's `PeerState` stops listing the device, when
+//! another peer holds it, or when the inventory here sees it connect.
+//!
+//! States, requests and results travel on separate streams, so they can arrive
+//! in another order than they were sent, and no clocks are compared between
+//! computers. A state without the device therefore ends a hold only after the
+//! peer listed the device, or on a later connection. The first state of a
+//! connection does not say when the peer got its devices, so it starts none.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -30,7 +33,7 @@ use super::{Holder, InventoryDevice, LocalDevice, LocalDevices};
 pub(crate) struct Presence {
     config: Arc<FlowConfig>,
     devices: LocalDevices,
-    /// The latest `PeerState` of each connected peer.
+    /// The latest `PeerState` on each peer's current connection.
     reports: HashMap<PublicKey, proto::PeerState>,
 }
 
@@ -71,17 +74,12 @@ impl Presence {
             return false;
         }
         let changed = self.devices.assign_holders(|device| {
-            if lists(&state.held, device) {
-                let started = last.is_some_and(|last| !lists(&last.held, device));
-                if started {
-                    Holder::Peer(peer)
-                } else {
-                    device.holder
-                }
-            } else if device.holder == Holder::Peer(peer) {
-                Holder::LetGo
-            } else {
-                device.holder
+            let started = || last.is_some_and(|last| !lists(&last.held, device));
+            match (device.holder, lists(&state.held, device)) {
+                (Holder::Peer { key, .. }, true) if key == peer => confirmed(peer),
+                (_, true) if started() => confirmed(peer),
+                (holder, false) if holder == confirmed(peer) => Holder::LetGo,
+                (holder, _) => holder,
             }
         });
         self.reports.insert(peer, state);
@@ -91,20 +89,37 @@ impl Presence {
     /// Record that `peer` holds `held`, from a request or a result it sent.
     /// Returns whether a device left.
     pub(crate) fn peer_holds(&mut self, peer: PublicKey, held: &[proto::DeviceIdentity]) -> bool {
+        let last = self.reports.get(&peer);
         self.devices.assign_holders(|device| {
             if lists(held, device) {
-                Holder::Peer(peer)
+                Holder::Peer {
+                    key: peer,
+                    confirmed: last.is_some_and(|last| lists(&last.held, device)),
+                }
             } else {
                 device.holder
             }
         })
     }
 
-    /// Forget the state of a peer whose link is lost, so its next one counts
-    /// as the first of a connection. What the peer held stays: a lost link
-    /// does not move a device.
-    pub(crate) fn peer_lost(&mut self, peer: PublicKey) {
+    /// A new connection with `peer` starts, after a lost link or in place of
+    /// another connection. The next state counts as its first. What the peer
+    /// held stays, because a connection moves no device, but every state from
+    /// now on is newer than the hold.
+    pub(crate) fn connection_started(&mut self, peer: PublicKey) {
         self.reports.remove(&peer);
+        self.devices.assign_holders(|device| match device.holder {
+            Holder::Peer { key, .. } if key == peer => confirmed(peer),
+            holder => holder,
+        });
+    }
+}
+
+/// A hold that a state without the device ends.
+const fn confirmed(key: PublicKey) -> Holder {
+    Holder::Peer {
+        key,
+        confirmed: true,
     }
 }
 

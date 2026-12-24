@@ -129,7 +129,8 @@ pub(super) async fn acquire_and_prepare(
 ///
 /// A device that cannot switch keeps the whole transfer here: the request
 /// would list only the others, so the peer would report a complete transfer
-/// while a keyboard stayed behind its mouse.
+/// while a keyboard stayed behind its mouse. A claimed device that does not
+/// answer is left out instead: that is what tells that it is away.
 async fn prepare_all<'a, S, Prepare, Prepared>(
     devices: &'a [OutgoingDevice],
     prepare: Prepare,
@@ -140,7 +141,19 @@ where
 {
     let mut switches = Vec::with_capacity(devices.len());
     for device in devices {
-        match tokio::time::timeout(PREPARE_TIMEOUT, prepare(device)).await {
+        let prepared = tokio::time::timeout(PREPARE_TIMEOUT, prepare(device)).await;
+        let answered = matches!(
+            prepared,
+            Ok(Ok(_)
+                | Err(HostSwitchError::FeatureUnsupported
+                    | HostSwitchError::HostSlotEmpty { .. }
+                    | HostSwitchError::HostOutOfRange { .. }))
+        );
+        if device.claimed && !answered {
+            debug!(route = %device.route, "a device a Flow peer holds does not answer here");
+            continue;
+        }
+        match prepared {
             Ok(Ok(Some(switch))) => switches.push((device.identity.clone(), switch)),
             Ok(Ok(None)) => debug!(route = %device.route, "device already on the peer's slot"),
             Ok(Err(error)) => {
@@ -154,7 +167,7 @@ where
         }
     }
     if switches.is_empty() {
-        return Err(SendReport::NotStarted("every device is on the peer's slot"));
+        return Err(SendReport::NotStarted("no device here has to switch"));
     }
     Ok(switches)
 }

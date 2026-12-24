@@ -55,7 +55,14 @@ enum Holder {
     /// No peer claims the device, so the inventory decides.
     Unclaimed,
     /// A peer holds the device, whatever the inventory still lists.
-    Peer(PublicKey),
+    Peer {
+        /// The peer.
+        key: PublicKey,
+        /// Whether a `PeerState` without the device ends the hold. Until the
+        /// peer has listed the device, such a state may be older than the
+        /// hold: states, requests and results travel on separate streams.
+        confirmed: bool,
+    },
     /// The peer that held the device let go of it. A device the inventory
     /// lists is then taken to be here, but peers are not told so: that would
     /// pass their own report back to them as news, and two hosts with late
@@ -77,7 +84,7 @@ impl LocalDevice {
     /// Whether this host holds the device: the inventory lists it online, and
     /// no peer is known to hold it.
     pub(crate) const fn is_here(&self) -> bool {
-        self.online && !matches!(self.holder, Holder::Peer(_))
+        self.online && !matches!(self.holder, Holder::Peer { .. })
     }
 
     /// Whether to tell peers that this host holds the device: only when the
@@ -101,6 +108,9 @@ pub(crate) struct OutgoingDevice {
     pub(crate) slot: FlowHostSlot,
     /// The identity named in the handoff request.
     pub(crate) identity: proto::DeviceIdentity,
+    /// Whether a peer is said to hold the device although the inventory lists
+    /// it online. Only the device can tell which is right.
+    pub(crate) claimed: bool,
 }
 
 /// The configured Flow devices, split by whether the inventory lists them.
@@ -161,30 +171,23 @@ impl LocalDevices {
         self.listed.iter()
     }
 
-    /// The devices to send to `peer`, in handoff order: the ones held here, or
-    /// when there are none, the ones the inventory lists online although a
-    /// peer is said to hold them. Preparing a switch reads the device, so a
-    /// device that really left stops the transfer before the peer hears of it.
+    /// The devices the inventory lists online that can be sent to `peer`, in
+    /// handoff order. One that a peer is said to hold is marked as claimed
+    /// instead of left out: it can have come back without the inventory seeing
+    /// it, and would then stay behind the others.
     pub(crate) fn outgoing(&self, peer: &FlowPeerName) -> Vec<OutgoingDevice> {
-        let sendable = |accepts: fn(&LocalDevice) -> bool| -> Vec<OutgoingDevice> {
-            self.listed
-                .iter()
-                .filter(|device| accepts(device))
-                .filter_map(|device| {
-                    Some(OutgoingDevice {
-                        route: device.route.clone()?,
-                        slot: device.config.peer_slot(peer.as_str())?,
-                        identity: device.identity.clone(),
-                    })
+        self.listed
+            .iter()
+            .filter(|device| device.online)
+            .filter_map(|device| {
+                Some(OutgoingDevice {
+                    route: device.route.clone()?,
+                    slot: device.config.peer_slot(peer.as_str())?,
+                    identity: device.identity.clone(),
+                    claimed: !device.is_here(),
                 })
-                .collect()
-        };
-        let here = sendable(LocalDevice::is_here);
-        if here.is_empty() {
-            sendable(|device| device.online)
-        } else {
-            here
-        }
+            })
+            .collect()
     }
 
     /// Set each listed device's holder to what `holder` decides. Returns

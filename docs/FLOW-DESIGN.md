@@ -463,7 +463,9 @@ An outgoing transfer (`flow/runtime/sender.rs`) has two phases:
 1. **Hardware.** Take the exclusive receiver lease (2 s), check that device
    I/O is allowed, and prepare each device's switch (1 s each). If any device
    cannot switch, no device moves, so a keyboard never stays behind its
-   mouse. The peer hears nothing until this phase succeeds.
+   mouse. A device that a peer is said to hold is the exception: when it does
+   not answer, it is away and is left out. The peer hears nothing until this
+   phase succeeds.
 2. **Negotiation.** Send the request (2 s). After an accept, start a write
    only while the first half of the peer's arm window is open, counted from
    when the request was sent, because the peer may open its window as soon
