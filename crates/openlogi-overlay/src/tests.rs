@@ -122,12 +122,14 @@ fn close_all_windows(cx: &mut gpui::TestAppContext) {
 fn test_invocation() -> openlogi_ipc::ActionRingInvocation {
     openlogi_ipc::ActionRingInvocation {
         session_id: 7,
+        parent: None,
         slots: [(
             openlogi_core::binding::ActionRingSlot::Top,
             openlogi_ipc::ActionRingPresentation {
                 label: "Copy".to_string(),
                 literal: true,
                 icon: openlogi_core::binding::ActionRingIcon::Copy,
+                opens_ring: false,
             },
         )]
         .into(),

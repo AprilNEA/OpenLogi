@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use openlogi_core::action_ring::DISPLAY_LIFETIME;
 use openlogi_core::binding::{
-    Action, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot,
+    Action, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot, RingLink, RingTarget,
 };
 use openlogi_hid::DeviceRoute;
 use openlogi_ipc::{
@@ -56,6 +56,8 @@ pub struct ActionRingSessionSpec {
     pub haptic_route: Option<DeviceRoute>,
     /// Exact layout the agent will execute for this session.
     pub layout: ActionRingLayout,
+    /// Named layouts snapshotted with the root.
+    pub rings: BTreeMap<String, ActionRingLayout>,
     /// Configured UI locale, or `None` to follow the overlay host's system locale.
     pub language: Option<String>,
     /// How large the overlay draws the ring.
@@ -63,7 +65,20 @@ pub struct ActionRingSessionSpec {
 }
 
 /// A validated slot activation returned to the action dispatcher.
-pub struct ActionRingActivation {
+pub enum ActionRingActivation {
+    /// Dispatch an ordinary action.
+    Run(RingLeaf),
+    /// Transfer haptic ownership to the child session.
+    Opened {
+        /// New session id.
+        session_id: u64,
+        /// Route inherited from the parent.
+        haptic_route: Option<DeviceRoute>,
+    },
+}
+
+/// Action and device route for a selected leaf.
+pub struct RingLeaf {
     /// Config key of the device whose control opened the ring.
     pub device_key: String,
     /// Action snapshotted when the ring opened.
@@ -99,25 +114,99 @@ pub enum ActionRingRelease {
 }
 
 struct Session {
-    invocation: ActionRingInvocation,
+    id: u64,
+    slots: BTreeMap<ActionRingSlot, ActionRingPresentation>,
+    language: Option<String>,
+    size: ActionRingSize,
     device_key: String,
     haptic_route: Option<DeviceRoute>,
-    actions: BTreeMap<ActionRingSlot, Action>,
+    actions: BTreeMap<ActionRingSlot, RingTarget>,
+    phase: RingPhase,
     hovered: Option<ActionRingSlot>,
-    /// The trigger that opened this ring has not been released yet.
-    trigger_held: bool,
     opened_at: Instant,
 }
 
+enum RingPhase {
+    RootHeld(BTreeMap<String, ActionRingLayout>),
+    RootClick(BTreeMap<String, ActionRingLayout>),
+    ChildClick { parent: u64 },
+}
+
+#[derive(Clone, Copy)]
+enum RingEvent<'a> {
+    Release,
+    OpenChild { name: &'a str, parent: u64 },
+}
+
+enum RingChange {
+    Released,
+    Opened(ActionRingLayout),
+}
+
+impl RingPhase {
+    fn transition(&mut self, event: RingEvent<'_>) -> Option<RingChange> {
+        match event {
+            RingEvent::Release => {
+                let Self::RootHeld(rings) = self else {
+                    return None;
+                };
+                *self = Self::RootClick(std::mem::take(rings));
+                Some(RingChange::Released)
+            }
+            RingEvent::OpenChild { name, parent } => {
+                let (Self::RootHeld(rings) | Self::RootClick(rings)) = self else {
+                    return None;
+                };
+                let layout = rings.remove(name)?;
+                *self = Self::ChildClick { parent };
+                Some(RingChange::Opened(layout))
+            }
+        }
+    }
+}
+
 impl Session {
-    /// Close this session on `slot`, or `None` when the slot is empty.
-    fn activate(mut self, slot: ActionRingSlot) -> Option<ActionRingActivation> {
-        let action = self.actions.remove(&slot)?;
-        Some(ActionRingActivation {
-            device_key: self.device_key,
-            action,
-            haptic_route: self.haptic_route,
-        })
+    fn set_layout(&mut self, layout: ActionRingLayout) {
+        let mut actions = BTreeMap::new();
+        let mut slots = BTreeMap::new();
+        for (slot, entry) in layout.slots {
+            let (action, custom_icon, custom_label) = entry.into_parts();
+            let (label, icon, literal) = match &action {
+                RingTarget::Action(leaf) => (
+                    leaf.action().label(),
+                    ActionRingIcon::for_action(leaf.action()),
+                    custom_label.is_some(),
+                ),
+                RingTarget::Ring(RingLink::OpenRing(name)) => {
+                    (name.clone(), ActionRingIcon::Layers, true)
+                }
+            };
+            slots.insert(
+                slot,
+                ActionRingPresentation {
+                    label: custom_label.unwrap_or(label),
+                    literal,
+                    icon: custom_icon.unwrap_or(icon),
+                    opens_ring: matches!(action, RingTarget::Ring(_)),
+                },
+            );
+            actions.insert(slot, action);
+        }
+        self.slots = slots;
+        self.actions = actions;
+    }
+
+    fn invocation(&self) -> ActionRingInvocation {
+        ActionRingInvocation {
+            session_id: self.id,
+            slots: self.slots.clone(),
+            language: self.language.clone(),
+            size: self.size,
+            parent: match self.phase {
+                RingPhase::RootHeld(_) | RingPhase::RootClick(_) => None,
+                RingPhase::ChildClick { parent } => Some(parent),
+            },
+        }
     }
 }
 
@@ -143,7 +232,7 @@ impl State {
 
     fn active_session(&mut self, session_id: u64) -> Result<&mut Session, ActionRingCommandError> {
         match self.active.as_mut() {
-            Some(session) if session.invocation.session_id == session_id => Ok(session),
+            Some(session) if session.id == session_id => Ok(session),
             _ => Err(ActionRingCommandError::SessionNotFound),
         }
     }
@@ -178,38 +267,22 @@ impl Default for ActionRingManager {
 impl ActionRingManager {
     /// Open or replace the current session and wake the overlay long-poll.
     pub fn begin(&self, spec: ActionRingSessionSpec) -> ActionRingInvocation {
-        let session_id = self.next_session.fetch_add(1, Ordering::Relaxed);
-        let mut actions = BTreeMap::new();
-        let mut slots = BTreeMap::new();
-        for (slot, entry) in spec.layout.slots {
-            let (action, custom_icon, custom_label) = entry.into_parts();
-            let literal = custom_label.is_some();
-            slots.insert(
-                slot,
-                ActionRingPresentation {
-                    label: custom_label.unwrap_or_else(|| action.label()),
-                    literal,
-                    icon: custom_icon.unwrap_or_else(|| ActionRingIcon::for_action(&action)),
-                },
-            );
-            actions.insert(slot, action);
-        }
-        let invocation = ActionRingInvocation {
-            session_id,
-            slots,
+        let mut state = self.state();
+        let mut session = Session {
+            id: self.next_session.fetch_add(1, Ordering::Relaxed),
+            slots: BTreeMap::new(),
+            actions: BTreeMap::new(),
             language: spec.language,
             size: spec.size,
-        };
-        let mut state = self.state();
-        state.active = Some(Session {
-            invocation: invocation.clone(),
             device_key: spec.device_key,
             haptic_route: spec.haptic_route,
-            actions,
+            phase: RingPhase::RootHeld(spec.rings),
             hovered: None,
-            trigger_held: true,
             opened_at: Instant::now(),
-        });
+        };
+        session.set_layout(spec.layout);
+        let invocation = session.invocation();
+        state.active = Some(session);
         self.publish(&state);
         invocation
     }
@@ -227,10 +300,7 @@ impl ActionRingManager {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
         let dismissed = if state.showing() {
-            state
-                .active
-                .take()
-                .map(|session| session.invocation.session_id)
+            state.active.take().map(|session| session.id)
         } else {
             None
         };
@@ -267,10 +337,7 @@ impl ActionRingManager {
     /// to [`Self::state`], and a republish that says the same thing wakes
     /// nobody.
     fn publish(&self, state: &State) {
-        let invocation = state
-            .active
-            .as_ref()
-            .map(|session| session.invocation.clone());
+        let invocation = state.active.as_ref().map(Session::invocation);
         self.published.send_if_modified(|observed| {
             if observed.invocation == invocation {
                 return false;
@@ -320,20 +387,52 @@ impl ActionRingManager {
     ) -> Result<ActionRingActivation, ActionRingCommandError> {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
-        if !state
-            .active_session(session_id)?
-            .actions
-            .contains_key(&slot)
-        {
-            return Err(ActionRingCommandError::SlotEmpty);
-        }
-        let Some(session) = state.active.take() else {
-            return Err(ActionRingCommandError::SessionNotFound);
-        };
+        let result = self.choose(&mut state, session_id, slot)?;
         self.publish(&state);
-        session
-            .activate(slot)
-            .ok_or(ActionRingCommandError::SlotEmpty)
+        Ok(result)
+    }
+
+    fn choose(
+        &self,
+        state: &mut State,
+        session_id: u64,
+        slot: ActionRingSlot,
+    ) -> Result<ActionRingActivation, ActionRingCommandError> {
+        let session = state.active_session(session_id)?;
+        let target = session
+            .actions
+            .get(&slot)
+            .ok_or(ActionRingCommandError::SlotEmpty)?;
+        let child = match target {
+            RingTarget::Action(action) => {
+                let leaf = RingLeaf {
+                    device_key: session.device_key.clone(),
+                    haptic_route: session.haptic_route.clone(),
+                    action: action.action().clone(),
+                };
+                state.active = None;
+                return Ok(ActionRingActivation::Run(leaf));
+            }
+            RingTarget::Ring(RingLink::OpenRing(name)) => {
+                let Some(RingChange::Opened(layout)) =
+                    session.phase.transition(RingEvent::OpenChild {
+                        name,
+                        parent: session_id,
+                    })
+                else {
+                    return Err(ActionRingCommandError::SlotEmpty);
+                };
+                layout
+            }
+        };
+        session.set_layout(child);
+        session.id = self.next_session.fetch_add(1, Ordering::Relaxed);
+        session.opened_at = Instant::now();
+        session.hovered = None;
+        Ok(ActionRingActivation::Opened {
+            session_id: session.id,
+            haptic_route: session.haptic_route.clone(),
+        })
     }
 
     /// The trigger that opened the showing ring was released.
@@ -345,25 +444,30 @@ impl ActionRingManager {
     pub fn release(&self) -> ActionRingRelease {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
-        let Some(session) = state.active.as_mut().filter(|session| session.trigger_held) else {
+        let Some(session) = state.active.as_mut() else {
             return ActionRingRelease::Kept;
         };
-        session.trigger_held = false;
+        if session.phase.transition(RingEvent::Release).is_none() {
+            return ActionRingRelease::Kept;
+        }
         if session.opened_at.elapsed() < HOLD_TO_CHOOSE {
             return ActionRingRelease::Kept;
         }
-        let Some(session) = state.active.take() else {
-            return ActionRingRelease::Kept;
-        };
-        self.publish(&state);
-        let session_id = session.invocation.session_id;
-        match session.hovered.and_then(|slot| session.activate(slot)) {
-            Some(activation) => ActionRingRelease::Activated {
+        let session_id = session.id;
+        let hovered = session.hovered;
+        let outcome = if let Some(slot) = hovered
+            && let Ok(activation) = self.choose(&mut state, session_id, slot)
+        {
+            ActionRingRelease::Activated {
                 session_id,
                 activation,
-            },
-            None => ActionRingRelease::Cancelled { session_id },
-        }
+            }
+        } else {
+            state.active = None;
+            ActionRingRelease::Cancelled { session_id }
+        };
+        self.publish(&state);
+        outcome
     }
 
     /// Cancel `session_id` if it is still active.
@@ -372,7 +476,7 @@ impl ActionRingManager {
         if state
             .active
             .as_ref()
-            .is_some_and(|session| session.invocation.session_id == session_id)
+            .is_some_and(|session| session.id == session_id)
         {
             state.active = None;
         }
@@ -400,8 +504,78 @@ mod tests {
             device_key: "mouse-a".to_string(),
             haptic_route: None,
             layout: ActionRingConfig::default().default,
+            rings: BTreeMap::new(),
             language: None,
             size: ActionRingSize::default(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn child_replaces_parent_and_accepts_only_its_own_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+        std::fs::write(&path, include_str!("../../../docs/config.example.toml")).unwrap();
+        let ring = openlogi_core::config::Config::load_from_path(&path)
+            .unwrap()
+            .action_ring("receiver:aabbccdd:slot:1");
+        let manager = ActionRingManager::default();
+        for cancel in [false, true] {
+            let mut rings = ring.rings.clone();
+            let link = ring.default.slots[&ActionRingSlot::Left].clone();
+            for layout in rings.values_mut() {
+                layout.slots.insert(ActionRingSlot::Left, link.clone());
+            }
+            let root = manager.begin(ActionRingSessionSpec {
+                layout: ring.default.clone(),
+                rings,
+                ..spec()
+            });
+            let selection = if cancel {
+                manager
+                    .hover(root.session_id, ActionRingSlot::Left)
+                    .unwrap();
+                tokio::time::advance(HOLD_TO_CHOOSE).await;
+                let ActionRingRelease::Activated { activation, .. } = manager.release() else {
+                    panic!("expected child")
+                };
+                activation
+            } else {
+                manager
+                    .activate(root.session_id, ActionRingSlot::Left)
+                    .unwrap()
+            };
+            let ActionRingActivation::Opened { session_id, .. } = selection else {
+                panic!("expected child")
+            };
+            let child = manager.observe(0).await.invocation.unwrap();
+            assert_eq!(
+                (child.parent, child.session_id),
+                (Some(root.session_id), session_id)
+            );
+            assert!(matches!(
+                manager.activate(session_id, ActionRingSlot::Left),
+                Err(ActionRingCommandError::SlotEmpty)
+            ));
+            manager.hover(session_id, ActionRingSlot::Top).unwrap();
+            tokio::time::advance(HOLD_TO_CHOOSE).await;
+            assert!(matches!(manager.release(), ActionRingRelease::Kept));
+            assert!(manager.is_showing());
+            manager.cancel(root.session_id);
+            assert!(matches!(
+                manager.activate(root.session_id, ActionRingSlot::Top),
+                Err(ActionRingCommandError::SessionNotFound)
+            ));
+            if cancel {
+                manager.cancel(session_id);
+            } else {
+                let ActionRingActivation::Run(leaf) =
+                    manager.activate(session_id, ActionRingSlot::Top).unwrap()
+                else {
+                    panic!("expected leaf")
+                };
+                assert_eq!(leaf.action, Action::Undo);
+            }
+            assert!(!manager.is_showing());
         }
     }
 
@@ -430,6 +604,7 @@ mod tests {
                 label: "Cut".to_string(),
                 literal: false,
                 icon: ActionRingIcon::Keyboard,
+                opens_ring: false,
             }
         );
         assert_eq!(invocation.language.as_deref(), Some("fr"));
@@ -482,6 +657,9 @@ mod tests {
         let activation = manager
             .activate(invocation.session_id, ActionRingSlot::Top)
             .expect("a live session must activate its top slot");
+        let ActionRingActivation::Run(activation) = activation else {
+            panic!("expected a leaf")
+        };
         assert_eq!(activation.device_key, "mouse-a");
         assert_eq!(activation.action, Action::Cut);
         assert!(matches!(
@@ -547,6 +725,9 @@ mod tests {
             panic!("a held release over a slot must run it");
         };
         assert_eq!(session_id, invocation.session_id);
+        let ActionRingActivation::Run(activation) = activation else {
+            panic!("expected a leaf")
+        };
         assert_eq!(activation.action, Action::Paste, "the last slot hovered");
         assert_eq!(ring.borrow_and_update().invocation, None);
     }

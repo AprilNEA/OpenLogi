@@ -176,6 +176,41 @@ fn validate_ring_action(action: &Action) -> Result<(), RingActionError> {
     }
 }
 
+/// A ring slot either dispatches an action or navigates to a named layout.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, try_from = "RawTarget")]
+pub enum RingTarget {
+    /// An executable leaf.
+    Action(RingAction),
+    /// A named child layout.
+    Ring(RingLink),
+}
+
+/// Navigation is only valid inside ring slots.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RingLink {
+    /// Name of the child layout under `action_ring.rings`.
+    OpenRing(String),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawTarget {
+    Ring(RingLink),
+    Action(Action),
+}
+
+impl TryFrom<RawTarget> for RingTarget {
+    type Error = RingActionError;
+
+    fn try_from(raw: RawTarget) -> Result<Self, Self::Error> {
+        match raw {
+            RawTarget::Action(action) => RingAction::new(action).map(Self::Action),
+            RawTarget::Ring(link) => Ok(Self::Ring(link)),
+        }
+    }
+}
+
 /// One populated Actions Ring slot.
 ///
 /// Keeping the action and optional presentation icon in one value makes an
@@ -183,7 +218,7 @@ fn validate_ring_action(action: &Action) -> Result<(), RingActionError> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionRingEntry {
-    action: RingAction,
+    action: RingTarget,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     icon: Option<ActionRingIcon>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -195,7 +230,7 @@ impl ActionRingEntry {
     #[must_use]
     pub const fn new(action: RingAction) -> Self {
         Self {
-            action,
+            action: RingTarget::Action(action),
             icon: None,
             label: None,
         }
@@ -203,8 +238,20 @@ impl ActionRingEntry {
 
     /// Executable action for this slot.
     #[must_use]
-    pub fn action(&self) -> &Action {
-        self.action.action()
+    pub fn action(&self) -> Option<&Action> {
+        match &self.action {
+            RingTarget::Action(action) => Some(action.action()),
+            RingTarget::Ring(_) => None,
+        }
+    }
+
+    /// Name of the child layout when this slot navigates.
+    #[must_use]
+    pub fn child(&self) -> Option<&str> {
+        match &self.action {
+            RingTarget::Ring(RingLink::OpenRing(name)) => Some(name),
+            RingTarget::Action(_) => None,
+        }
     }
 
     /// User-selected icon, or `None` to derive it from [`Self::action`].
@@ -224,12 +271,12 @@ impl ActionRingEntry {
     /// Consume the entry into its executable action and presentation
     /// overrides (icon, label).
     #[must_use]
-    pub fn into_parts(self) -> (Action, Option<ActionRingIcon>, Option<String>) {
-        (self.action.into_action(), self.icon, self.label)
+    pub fn into_parts(self) -> (RingTarget, Option<ActionRingIcon>, Option<String>) {
+        (self.action, self.icon, self.label)
     }
 
     fn replace_action(&mut self, action: RingAction) {
-        self.action = action;
+        self.action = RingTarget::Action(action);
     }
 
     fn set_icon(&mut self, icon: Option<ActionRingIcon>) {
@@ -353,6 +400,9 @@ pub struct ActionRingConfig {
     /// Complete layout overrides keyed by foreground application identifier.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_app: BTreeMap<String, ActionRingLayout>,
+    /// Named leaf layouts available to submenu links.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rings: BTreeMap<String, ActionRingLayout>,
 }
 
 impl Default for ActionRingConfig {
@@ -363,6 +413,7 @@ impl Default for ActionRingConfig {
             size: ActionRingSize::default(),
             default: ActionRingLayout::default(),
             per_app: BTreeMap::new(),
+            rings: BTreeMap::new(),
         }
     }
 }
@@ -387,6 +438,48 @@ impl ActionRingConfig {
             .and_then(|app| overlay_for(&self.per_app, aliases, app))
             .cloned()
             .unwrap_or_else(|| self.default.clone())
+    }
+
+    /// Check references before a configuration can be used or saved.
+    pub fn validate(&self) -> Result<(), String> {
+        let mut first = None;
+        self.clone().repair(|reason| {
+            first.get_or_insert(reason);
+        });
+        first.map_or(Ok(()), Err)
+    }
+
+    /// Remove invalid references from the in-memory agent configuration.
+    pub(crate) fn repair(&mut self, mut warn: impl FnMut(String)) {
+        self.rings.retain(|name, layout| {
+            layout.slots.retain(|_, entry| {
+                if entry.child().is_some() {
+                    warn(format!(
+                        "named ring {name:?}: nested links and cycles exceed the two-level limit"
+                    ));
+                    return false;
+                }
+                true
+            });
+            let valid = !name.trim().is_empty() && !layout.slots.is_empty();
+            if !valid {
+                warn(format!(
+                    "named ring {name:?} needs a name and at least one slot"
+                ));
+            }
+            valid
+        });
+        for layout in self.per_app.values_mut().chain([&mut self.default]) {
+            layout.slots.retain(|_, entry| {
+                if let Some(name) = entry.child()
+                    && !self.rings.contains_key(name)
+                {
+                    warn(format!("unknown ring {name:?}"));
+                    return false;
+                }
+                true
+            });
+        }
     }
 
     /// The key of the `per_app` layout [`Self::effective_layout`] resolves
@@ -537,7 +630,10 @@ mod tests {
         let decoded = toml::from_str::<ActionRingLayout>(&encoded)
             .expect("could not deserialize ring layout");
         assert_eq!(decoded, layout);
-        assert_eq!(decoded.slots[&ActionRingSlot::Top].action(), &Action::Cut);
+        assert_eq!(
+            decoded.slots[&ActionRingSlot::Top].action(),
+            Some(&Action::Cut)
+        );
         assert_eq!(
             decoded.slots[&ActionRingSlot::Top].custom_icon(),
             Some(ActionRingIcon::Keyboard)
@@ -554,15 +650,40 @@ Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
 "#,
         )
         .expect("documented ring layout failed");
-        assert_eq!(layout.slots[&ActionRingSlot::Top].action(), &Action::Copy);
+        assert_eq!(
+            layout.slots[&ActionRingSlot::Top].action(),
+            Some(&Action::Copy)
+        );
         assert_eq!(
             layout.slots[&ActionRingSlot::Top].custom_icon(),
             Some(ActionRingIcon::Keyboard)
         );
         assert!(matches!(
             layout.slots[&ActionRingSlot::Bottom].action(),
-            Action::CustomShortcut(_)
+            Some(Action::CustomShortcut(_))
         ));
+    }
+
+    #[test]
+    fn rejects_empty_missing_cyclic_and_deep_ring_references() {
+        for (toml, reason) in [
+            ("[rings.empty]", "at least one slot"),
+            (
+                "[default.slots]\nTop = { action = { OpenRing = 'missing' } }",
+                "unknown ring",
+            ),
+            (
+                "[rings.a.slots]\nTop = { action = { OpenRing = 'a' } }",
+                "cycles",
+            ),
+            (
+                "[rings.a.slots]\nTop = { action = { OpenRing = 'b' } }\n[rings.b.slots]\nTop = { action = 'Cut' }",
+                "two-level",
+            ),
+        ] {
+            let config: ActionRingConfig = toml::from_str(toml).unwrap();
+            assert!(config.validate().unwrap_err().contains(reason));
+        }
     }
 
     #[test]

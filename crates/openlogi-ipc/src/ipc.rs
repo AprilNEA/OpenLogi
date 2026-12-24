@@ -194,7 +194,8 @@ pub use succession::Identity;
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
-pub const PROTOCOL_VERSION: u32 = 46;
+/// v47: append the parent session to each invocation and mark submenu slots in its presentation.
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -821,6 +822,8 @@ pub struct ActionRingPresentation {
     pub literal: bool,
     /// Fully resolved icon; the overlay does not need the executable action.
     pub icon: ActionRingIcon,
+    /// Whether selection waits for a child ring at the same position.
+    pub opens_ring: bool,
 }
 
 /// One request for the overlay helper to display an Actions Ring.
@@ -835,6 +838,8 @@ pub struct ActionRingInvocation {
     pub language: Option<String>,
     /// How large the overlay draws this ring.
     pub size: ActionRingSize,
+    /// Parent session whose windows should retain their placement.
+    pub parent: Option<u64>,
 }
 
 /// The ring the overlay should be showing, stamped with its generation.

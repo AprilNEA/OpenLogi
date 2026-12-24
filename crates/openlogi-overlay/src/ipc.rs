@@ -45,6 +45,15 @@ pub(crate) enum OverlayCommand {
 }
 
 impl OverlayCommand {
+    /// The ring session the command is about.
+    pub(crate) const fn session_id(self) -> u64 {
+        match self {
+            Self::Hover { session_id, .. }
+            | Self::Activate { session_id, .. }
+            | Self::Cancel { session_id } => session_id,
+        }
+    }
+
     pub(crate) const fn is_terminal(self) -> bool {
         matches!(self, Self::Activate { .. } | Self::Cancel { .. })
     }
@@ -515,7 +524,7 @@ async fn send_commands(link: SharedLink, rx: &mut mpsc::UnboundedReceiver<Overla
     .await;
 }
 
-async fn send_commands_with<C>(
+pub(super) async fn send_commands_with<C>(
     rx: &mut mpsc::UnboundedReceiver<OverlayCommand>,
     mut acquire_client: impl FnMut(Option<u64>) -> CommandFuture<'static, Option<(u64, C)>>,
     mut on_failed: impl FnMut(u64),

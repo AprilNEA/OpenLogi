@@ -99,10 +99,13 @@ fn main() {
     // agent is wanted; a dormant agent must not bring a helper up.
     binary_watch::spawn(shutdown_tx.clone());
 
-    let config = Config::load_or_default().unwrap_or_else(|e| {
-        warn!(error = %e, "could not load config.toml; using defaults");
-        Config::default()
-    });
+    let config = Config::load_for_agent().map_or_else(
+        |e| {
+            warn!(error = %e, "could not load config.toml; using defaults");
+            Config::default()
+        },
+        |(config, _)| config,
+    );
     // The tray renders localized strings; resolve the stored preference (or
     // the system locale) before any menu is built. A live language switch
     // reaches the running agent through `reload_config`.
