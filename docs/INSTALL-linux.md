@@ -165,6 +165,8 @@ update` has nothing to check and a new version means downloading the next one.
 > sandbox is allowed to reach `/dev/hidraw*`, `/dev/uinput` and
 > `/dev/input/event*`, but the kernel still refuses your user access to them,
 > so the app opens to an empty device list.
+>
+> **Users on Bazzite may skip this step**, as the udev rules are included in the OS image.
 
 The same rules the packages install ship inside the app, so this needs no
 checkout and no extra download:
