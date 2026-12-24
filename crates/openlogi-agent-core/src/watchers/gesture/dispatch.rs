@@ -211,6 +211,7 @@ impl InputDispatcher {
         session: &HidppSessionId,
         plan: &DispatchPlan,
         input: CapturedInput,
+        arrived: Instant,
     ) {
         let key = session.device_key();
         match input {
@@ -283,7 +284,7 @@ impl InputDispatcher {
                 per_notch,
             } => self.dispatch_held_wheel(session, plan, button, delta, per_notch),
             CapturedInput::MainWheel { delta, per_notch } => {
-                self.dispatch_main_wheel(session, plan, delta, per_notch);
+                self.dispatch_main_wheel(session, plan, delta, per_notch, arrived);
             }
             CapturedInput::Interrupted => self.cancel_session(session),
             CapturedInput::HostModeEntered => self.outputs.actions.host_mode_entered(key),
@@ -301,6 +302,7 @@ impl InputDispatcher {
         plan: &DispatchPlan,
         delta: i16,
         per_notch: NonZeroU8,
+        arrived: Instant,
     ) {
         let natural = openlogi_inject::natural_scrolling();
         let notches = self.zoom_notches.entry(session.clone()).or_default();
@@ -321,7 +323,7 @@ impl InputDispatcher {
         let upward = (notches > 0) == (plan.invert_wheel == natural);
         let step = ZoomStep::of_notch(zoom, upward);
         for _ in 0..notches.unsigned_abs() {
-            if self.zoom_pace.admit(Instant::now()) {
+            if self.zoom_pace.admit(arrived) {
                 debug!(
                     key = session.device_key(),
                     ?step,

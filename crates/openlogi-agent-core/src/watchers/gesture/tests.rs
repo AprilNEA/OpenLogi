@@ -282,6 +282,44 @@ async fn input_accepted_during_restoration_precedes_session_done() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn inputs_read_late_keep_the_pauses_between_their_arrivals() {
+    let id = session_id(7);
+    let (events, mut event_rx) = mpsc::unbounded_channel();
+    let (session_tx, session_rx) = mpsc::unbounded_channel();
+    let _forwarder = spawn_input_forwarder(
+        physical_key(),
+        id.clone(),
+        session_rx,
+        events,
+        diverted_record(&id, &SharedHookMaps::default()),
+    );
+    let notch = CapturedInput::MainWheel {
+        delta: 1,
+        per_notch: std::num::NonZeroU8::MIN,
+    };
+    let start = Instant::now();
+    for _ in 0..3 {
+        session_tx
+            .send(notch)
+            .expect("the capture forwarder should remain open");
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+
+    let mut arrivals = Vec::new();
+    for _ in 0..3 {
+        match event_rx.recv().await {
+            Some(SessionEvent::Input(event)) => arrivals.push(event.arrived - start),
+            _ => panic!("each notch must be forwarded"),
+        }
+    }
+    assert_eq!(
+        arrivals,
+        [0, 40, 80].map(Duration::from_millis),
+        "a manager busy with another device reads them all at once"
+    );
+}
+
 /// #2158: the session's own forwarder tells the hook which buttons it
 /// diverted, before it forwards any press reported after that, and the hook
 /// gets them back once the session's inputs are drained.
@@ -996,6 +1034,7 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
         &id,
         session.dispatch(),
         CapturedInput::ButtonDown(ButtonId::GestureButton),
+        std::time::Instant::now(),
     );
     assert!(dispatcher.holds_gesture_press(&id, ButtonId::GestureButton));
 
