@@ -8,8 +8,8 @@ use gpui::{
 use openlogi_core::binding::default_binding;
 use openlogi_core::config::Config;
 
-use super::ShortcutError::{ShiftedSymbol, Unrecognized};
 use super::*;
+use crate::features::binding_editor::ShortcutError::{ShiftedSymbol, Unrecognized};
 use crate::features::mouse::editor_mode::Selection;
 use crate::features::mouse::inspector::{InvalidDrafts, ShortcutMode};
 use crate::features::mouse::leader_lines::Side;
@@ -47,6 +47,14 @@ fn click_picker_control(cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = cx.debug_bounds(selector).expect(selector);
     cx.simulate_click(bounds.center(), Modifiers::default());
     cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+/// Switch the picker's custom shortcut field from recording to typing, and
+/// type `text` into it.
+fn type_custom_shortcut(cx: &mut VisualTestContext, text: &str) {
+    click_picker_control(cx, "inspector-action-custom-shortcut-typing-toggle");
+    click_picker_control(cx, "inspector-action-custom-shortcut-input");
+    cx.simulate_input(text);
 }
 
 /// Press `key` with Cmd+Shift held, in the order GPUI's platforms report a
@@ -183,9 +191,10 @@ fn action_picker_renders_after_opening_through_the_inspector(cx: &mut TestAppCon
     view.read_with(cx, |view, _| assert!(picker_open(view)));
     assert!(cx.debug_bounds("inspector-action-Copy").is_some());
 
-    click_picker_control(cx, "inspector-action-custom-shortcut-add");
-    view.read_with(cx, |view, _| {
-        assert_eq!(picker_drafts(view).invalid.shortcut, Some(Unrecognized));
+    type_custom_shortcut(cx, "Cmd+");
+    click_picker_control(cx, "inspector-action-custom-shortcut-use");
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.shortcut.read(cx).error(), Some(Unrecognized));
         assert!(!picker_drafts(view).invalid.application);
     });
     assert!(
@@ -194,9 +203,9 @@ fn action_picker_renders_after_opening_through_the_inspector(cx: &mut TestAppCon
     );
 
     click_picker_control(cx, "inspector-action-custom-application-add");
-    view.read_with(cx, |view, _| {
+    view.read_with(cx, |view, cx| {
         assert!(picker_open(view));
-        assert_eq!(picker_drafts(view).invalid.shortcut, Some(Unrecognized));
+        assert_eq!(view.shortcut.read(cx).error(), Some(Unrecognized));
         assert!(picker_drafts(view).invalid.application);
     });
     assert!(
@@ -206,10 +215,10 @@ fn action_picker_renders_after_opening_through_the_inspector(cx: &mut TestAppCon
     assert_forward_binding(cx, &default_binding(ButtonId::Forward));
 
     click_picker_control(cx, "inspector-action-custom-shortcut-input");
-    cx.simulate_input("Cmd+K");
+    cx.simulate_input("K");
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    view.read_with(cx, |view, _| {
-        assert_eq!(picker_drafts(view).invalid.shortcut, None);
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.shortcut.read(cx).error(), None);
         assert!(picker_drafts(view).invalid.application);
     });
     assert!(
@@ -220,13 +229,13 @@ fn action_picker_renders_after_opening_through_the_inspector(cx: &mut TestAppCon
         cx.debug_bounds("inspector-action-custom-application-error")
             .is_some()
     );
-    click_picker_control(cx, "inspector-action-custom-shortcut-add");
+    click_picker_control(cx, "inspector-action-custom-shortcut-use");
     view.read_with(cx, |view, _| assert!(!picker_open(view)));
     assert_forward_binding(cx, &Action::CustomShortcut("Cmd+K".parse().unwrap()));
 
     click_picker_control(cx, "inspector-current-action");
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.custom_shortcut_input.read(cx).value(), "");
+        assert_eq!(view.shortcut.read(cx).draft_text(cx), "");
         assert_eq!(view.custom_application_input.read(cx).value(), "");
         assert!(!picker_drafts(view).invalid.application);
     });
@@ -252,15 +261,14 @@ fn action_picker_renders_after_opening_through_the_inspector(cx: &mut TestAppCon
     view.read_with(cx, |view, _| {
         assert_eq!(picker_drafts(view).shortcut_mode, ShortcutMode::Hold);
     });
-    click_picker_control(cx, "inspector-action-custom-shortcut-input");
-    cx.simulate_input("Cmd+K");
-    click_picker_control(cx, "inspector-action-custom-shortcut-add");
+    type_custom_shortcut(cx, "Cmd+K");
+    click_picker_control(cx, "inspector-action-custom-shortcut-use");
     view.read_with(cx, |view, _| assert!(!picker_open(view)));
     assert_forward_binding(cx, &Action::HoldShortcut("Cmd+K".parse().unwrap()));
 
     click_picker_control(cx, "inspector-current-action");
     view.read_with(cx, |view, _| {
-        assert_eq!(picker_drafts(view).shortcut_mode, ShortcutMode::Tap);
+        assert_eq!(picker_drafts(view).shortcut_mode, ShortcutMode::Hold);
     });
     cx.update(|window, cx| {
         view.read(cx)
@@ -296,9 +304,7 @@ fn record_fills_the_custom_shortcut_from_the_next_key_press(cx: &mut TestAppCont
     click_picker_control(cx, "label-card-Button(Forward)");
     click_picker_control(cx, "inspector-current-action");
     let shortcut_text = |cx: &mut VisualTestContext| {
-        view.read_with(cx, |view, cx| {
-            view.custom_shortcut_input.read(cx).value().to_string()
-        })
+        view.read_with(cx, |view, cx| view.shortcut.read(cx).draft_text(cx))
     };
     let press = |cx: &mut VisualTestContext, keystroke: &str| {
         cx.simulate_keystrokes(keystroke);
@@ -331,8 +337,8 @@ fn record_fills_the_custom_shortcut_from_the_next_key_press(cx: &mut TestAppCont
 
     click_picker_control(cx, "inspector-action-custom-shortcut-record");
     press(cx, "f21");
-    view.read_with(cx, |view, _| {
-        assert_eq!(picker_drafts(view).invalid.shortcut, Some(Unrecognized));
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.shortcut.read(cx).error(), Some(Unrecognized));
     });
     assert!(
         cx.debug_bounds("inspector-action-custom-shortcut-error")
@@ -343,9 +349,9 @@ fn record_fills_the_custom_shortcut_from_the_next_key_press(cx: &mut TestAppCont
     // the field as it was.
     click_picker_control(cx, "inspector-action-custom-shortcut-record");
     press_shifted_symbol(cx, "}");
-    view.read_with(cx, |view, _| {
-        assert_eq!(picker_drafts(view).invalid.shortcut, Some(ShiftedSymbol));
-        assert!(!view.mode.is_recording());
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.shortcut.read(cx).error(), Some(ShiftedSymbol));
+        assert!(!view.shortcut.read(cx).is_recording());
     });
     assert_eq!(shortcut_text(cx), "Ctrl+Shift+PageUp");
 
@@ -353,7 +359,9 @@ fn record_fills_the_custom_shortcut_from_the_next_key_press(cx: &mut TestAppCont
     // key press reaches the newly focused field (#2138 review).
     click_picker_control(cx, "inspector-action-custom-shortcut-record");
     click_picker_control(cx, "inspector-action-custom-application-input");
-    view.read_with(cx, |view, _| assert!(!view.mode.is_recording()));
+    view.read_with(cx, |view, cx| {
+        assert!(!view.shortcut.read(cx).is_recording());
+    });
     assert!(
         cx.debug_bounds("inspector-action-custom-shortcut-recording")
             .is_none()
@@ -364,7 +372,7 @@ fn record_fills_the_custom_shortcut_from_the_next_key_press(cx: &mut TestAppCont
     });
     assert_eq!(shortcut_text(cx), "Ctrl+Shift+PageUp");
 
-    click_picker_control(cx, "inspector-action-custom-shortcut-add");
+    click_picker_control(cx, "inspector-action-custom-shortcut-use");
     view.read_with(cx, |view, _| assert!(!picker_open(view)));
     assert_forward_binding(
         cx,
@@ -421,7 +429,9 @@ fn recording_forward(
     click_picker_control(cx, "label-card-Button(Forward)");
     click_picker_control(cx, "inspector-current-action");
     click_picker_control(cx, "inspector-action-custom-shortcut-record");
-    view.read_with(cx, |view, _| assert!(view.mode.is_recording()));
+    view.read_with(cx, |view, cx| {
+        assert!(view.shortcut.read(cx).is_recording());
+    });
     assert!(
         cx.debug_bounds("inspector-action-custom-shortcut-recording")
             .is_some()
@@ -453,7 +463,7 @@ fn a_device_switch_ends_a_recording(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-w");
     assert_eq!(closed.get(), 1, "Cmd+W reaches its binding");
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.custom_shortcut_input.read(cx).value(), "");
+        assert_eq!(view.shortcut.read(cx).draft_text(cx), "");
     });
 
     drop(view);
@@ -582,14 +592,14 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
             ActionPickerContext {
                 open: true,
                 search: &view.action_search,
-                shortcut_input: &view.custom_shortcut_input,
+                shortcut: &view.shortcut,
                 application_input: &view.custom_application_input,
                 command_input: &view.custom_command_input,
+                rotation: &view.rotation,
                 shortcut_mode: ShortcutMode::Tap,
                 wheel_direction: ThumbwheelDirection::Up,
-                shortcut_recording: false,
-                shortcut_record_focus: &view.shortcut_record_focus,
                 invalid: InvalidDrafts::default(),
+                kind: PickerKind::Action,
                 view: &entity,
                 toggle: MouseModelView::toggle_action_picker,
             },
@@ -655,12 +665,40 @@ fn thumbwheel_tap_picker_toggles_independently_of_the_rotation_picker(cx: &mut T
         assert!(picker_open(view));
     });
 
-    click_picker_control(cx, "inspector-thumbwheel-tap-custom-shortcut-input");
+    click_picker_control(cx, "inspector-thumbwheel-tap-custom-shortcut-typing-toggle");
     cx.simulate_input("Cmd+K");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        cx.debug_bounds("inspector-thumbwheel-action-custom-shortcut-input")
+            .is_none(),
+        "typing in the tap picker must not switch the rotation picker to typing"
+    );
+    click_picker_control(cx, "inspector-thumbwheel-action-custom-shortcut-record");
+    assert!(
+        cx.debug_bounds("inspector-thumbwheel-tap-custom-shortcut-recording")
+            .is_none()
+    );
+    cx.simulate_keystrokes("ctrl-shift-y");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    view.read_with(cx, |view, cx| {
+        assert_eq!(
+            view.rotation.shortcut.read(cx).draft_text(cx),
+            "Ctrl+Shift+Y"
+        );
+        assert_eq!(view.shortcut.read(cx).draft_text(cx), "Cmd+K");
+    });
+    click_picker_control(cx, "inspector-thumbwheel-action-search");
+    cx.simulate_input("Copy");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        cx.debug_bounds("inspector-thumbwheel-action-Paste")
+            .is_none()
+    );
+    assert!(cx.debug_bounds("inspector-thumbwheel-tap-Paste").is_some());
     click_picker_control(cx, "inspector-current-thumbwheel-preset");
     click_picker_control(cx, "inspector-current-thumbwheel-preset");
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.custom_shortcut_input.read(cx).value(), "Cmd+K");
+        assert_eq!(view.shortcut.read(cx).draft_text(cx), "Cmd+K");
         assert!(picker_open(view));
     });
 
@@ -738,7 +776,7 @@ fn clicking_the_rotation_card_keeps_a_typed_tap_draft(cx: &mut TestAppContext) {
             .is_none(),
         "a tap releases immediately, so it cannot offer DPI Shift"
     );
-    click_picker_control(cx, "inspector-thumbwheel-tap-custom-shortcut-input");
+    click_picker_control(cx, "inspector-thumbwheel-tap-custom-shortcut-typing-toggle");
     cx.simulate_input("Cmd+K");
 
     click_picker_control(cx, "inspector-current-thumbwheel-preset");
@@ -750,7 +788,7 @@ fn clicking_the_rotation_card_keeps_a_typed_tap_draft(cx: &mut TestAppContext) {
     view.read_with(cx, |view, cx| {
         assert!(thumbwheel_presets_open(view));
         assert!(picker_open(view));
-        assert_eq!(view.custom_shortcut_input.read(cx).value(), "Cmd+K");
+        assert_eq!(view.shortcut.read(cx).draft_text(cx), "Cmd+K");
     });
 
     drop(view);
@@ -782,7 +820,9 @@ fn rotation_preset_editor_records_a_shortcut_without_the_tap_picker(cx: &mut Tes
     });
 
     click_picker_control(cx, "inspector-thumbwheel-action-custom-shortcut-record");
-    view.read_with(cx, |view, _| assert!(view.mode.is_recording()));
+    view.read_with(cx, |view, cx| {
+        assert!(view.rotation.shortcut.read(cx).is_recording());
+    });
     assert!(
         cx.debug_bounds("inspector-thumbwheel-action-custom-shortcut-recording")
             .is_some()
@@ -790,9 +830,9 @@ fn rotation_preset_editor_records_a_shortcut_without_the_tap_picker(cx: &mut Tes
 
     cx.simulate_keystrokes("f21");
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    view.read_with(cx, |view, _| {
-        assert_eq!(picker_drafts(view).invalid.shortcut, Some(Unrecognized));
-        assert!(!view.mode.is_recording());
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.rotation.shortcut.read(cx).error(), Some(Unrecognized));
+        assert!(!view.rotation.shortcut.read(cx).is_recording());
     });
     assert!(
         cx.debug_bounds("inspector-thumbwheel-action-custom-shortcut-error")
@@ -814,7 +854,6 @@ fn reopening_the_picker_clears_every_custom_action_draft(cx: &mut TestAppContext
         shortcut_mode: ShortcutMode::Hold,
         wheel_direction: ThumbwheelDirection::Down,
         invalid: InvalidDrafts {
-            shortcut: Some(ShiftedSymbol),
             application: true,
             command: true,
         },
@@ -825,13 +864,12 @@ fn reopening_the_picker_clears_every_custom_action_draft(cx: &mut TestAppContext
         view.open_action_picker(window, cx);
         for (input, text) in [
             (&view.action_search, "Copy"),
-            (&view.custom_shortcut_input, "Cmd+K"),
             (&view.custom_application_input, "/bin/true"),
             (&view.custom_command_input, "echo hi"),
         ] {
             input.update(cx, |input, cx| input.set_value(text, window, cx));
         }
-        view.edit_picker_drafts(|drafts| *drafts = held);
+        view.edit_picker_drafts(PickerKind::Action, |drafts| *drafts = held);
         assert_eq!(picker_drafts(view), held);
 
         view.close_action_picker();
@@ -840,7 +878,7 @@ fn reopening_the_picker_clears_every_custom_action_draft(cx: &mut TestAppContext
 
     view.update(cx, |view, cx| {
         assert_eq!(view.action_search.read(cx).value(), "");
-        assert_eq!(view.custom_shortcut_input.read(cx).value(), "");
+        assert_eq!(view.shortcut.read(cx).draft_text(cx), "");
         assert_eq!(view.custom_application_input.read(cx).value(), "");
         assert_eq!(view.custom_command_input.read(cx).value(), "");
         assert_eq!(picker_drafts(view), PickerDrafts::default());
@@ -1454,6 +1492,9 @@ fn thumbwheel_binding(cx: &mut VisualTestContext, button: ButtonId) -> Option<Ac
 fn pick_copy_for(cx: &mut VisualTestContext, direction: &'static str) {
     click_picker_control(cx, "inspector-current-thumbwheel-preset");
     click_picker_control(cx, direction);
+    click_picker_control(cx, "inspector-thumbwheel-action-search");
+    cx.simulate_input("Copy");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
     click_picker_control(cx, "inspector-thumbwheel-action-Copy");
 }
 
@@ -1543,7 +1584,7 @@ fn thumbwheel_picker_excludes_held_actions(cx: &mut TestAppContext) {
 }
 
 /// At the main window's minimum size and the 125% interface scale, the
-/// inspector scrolls far enough to show the wheel picker's last action.
+/// inspector and action list scroll far enough to show the last action.
 #[gpui::test]
 fn thumbwheel_picker_reaches_its_last_action_in_a_scaled_minimum_window(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -1555,27 +1596,44 @@ fn thumbwheel_picker_reaches_its_last_action_in_a_scaled_minimum_window(cx: &mut
     });
     click_picker_control(cx, "inspector-current-thumbwheel-preset");
 
-    let last = crate::features::binding_editor::grouped_catalog()
+    let final_action = crate::features::binding_editor::grouped_catalog()
         .into_iter()
         .rev()
         .find_map(|(_, actions)| actions.into_iter().rev().find(|action| !action.is_held()))
         .expect("the catalog has actions");
     // `debug_bounds` takes a static selector.
     let selector: &'static str =
-        Box::leak(format!("inspector-thumbwheel-action-{last:?}").into_boxed_str());
+        Box::leak(format!("inspector-thumbwheel-action-{final_action:?}").into_boxed_str());
     let scroll = cx
         .debug_bounds("binding-inspector")
         .expect("the inspector renders");
     let window_h = px(680.);
+    for _ in 0..20 {
+        let list = cx
+            .debug_bounds("inspector-thumbwheel-action-library")
+            .unwrap();
+        if list.bottom() <= window_h {
+            break;
+        }
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(scroll.right() - px(2.), scroll.center().y),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-120.))),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    let list = cx
+        .debug_bounds("inspector-thumbwheel-action-library")
+        .unwrap();
     for _ in 0..200 {
         let row = cx
             .debug_bounds(selector)
             .expect("the last action row renders");
-        if row.bottom() <= window_h {
+        if row.bottom() <= list.bottom() {
             break;
         }
         cx.simulate_event(gpui::ScrollEvent {
-            position: scroll.center(),
+            position: list.center(),
             delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-120.))),
             ..Default::default()
         });
@@ -1585,9 +1643,70 @@ fn thumbwheel_picker_reaches_its_last_action_in_a_scaled_minimum_window(cx: &mut
         .debug_bounds(selector)
         .expect("the last action row renders");
     assert!(
-        row.top() >= px(0.) && row.bottom() <= window_h,
-        "the last action {selector} at {row:?} must scroll into the {window_h:?} window"
+        row.top() >= list.top() && row.bottom() <= list.bottom() && row.bottom() <= window_h,
+        "the last action {selector} at {row:?} must scroll into the list {list:?} and window"
     );
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// Both of the thumb wheel's pickers can be open at once, each with its own
+/// action list. The wheel over one scrolls that list: neither the inspector
+/// around it nor the other list moves.
+#[gpui::test]
+fn the_wheel_scrolls_only_the_action_list_under_the_pointer(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1400.)));
+    view.update(cx, |view, _| {
+        view.select(MouseControlId::ThumbwheelRotation);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "inspector-current-action");
+    click_picker_control(cx, "inspector-current-thumbwheel-preset");
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let lists: [(&'static str, &'static str); 2] = [
+        (
+            "inspector-thumbwheel-action-library",
+            "inspector-thumbwheel-action-LeftClick",
+        ),
+        (
+            "inspector-thumbwheel-tap-library",
+            "inspector-thumbwheel-tap-LeftClick",
+        ),
+    ];
+    let place = |cx: &mut VisualTestContext| {
+        lists.map(|(list, row)| {
+            (
+                cx.debug_bounds(list).expect(list),
+                cx.debug_bounds(row).expect(row),
+            )
+        })
+    };
+    let before = place(cx);
+    cx.simulate_event(gpui::ScrollEvent {
+        position: before[0].0.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-30.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let after = place(cx);
+
+    assert_eq!(
+        after[0].1.top() - before[0].1.top(),
+        px(-30.),
+        "the list under the pointer scrolls"
+    );
+    assert_eq!(after[0].0, before[0].0, "the inspector stays where it was");
+    assert_eq!(after[1], before[1], "the other list stays where it was");
 
     drop(view);
     cx.update(|window, _| window.remove_window());
