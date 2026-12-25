@@ -7,7 +7,7 @@ use std::num::NonZeroU8;
 use std::time::Instant;
 
 use openlogi_core::binding::{
-    Action, Binding, ButtonId, HeldWheel, VolumeGesture, default_binding,
+    Action, Binding, ButtonId, GestureDirection, HeldWheel, VolumeGesture, default_binding,
 };
 use openlogi_core::config::ThumbwheelSensitivity;
 use openlogi_core::scroll::ScrollDelta;
@@ -214,6 +214,71 @@ impl InputDispatcher {
         (binding, pointer)
     }
 
+    /// Run the action bound to a completed gesture of a held button.
+    fn dispatch_gesture(
+        &mut self,
+        session: &HidppSessionId,
+        plan: &DispatchPlan,
+        button: ButtonId,
+        direction: GestureDirection,
+    ) {
+        let key = session.device_key();
+        let Some(press) = self.held_presses.get_mut(session, button) else {
+            debug!(key, %button, ?direction, "gesture from a canceled button lifecycle — ignored");
+            return;
+        };
+        if press.volume.is_some() {
+            // This hold's motion already arrives as `GestureMotion`.
+            return;
+        }
+        let bindings = plan
+            .gesture_bindings
+            .get(&button)
+            .or_else(|| plan.side_gesture_bindings.get(&button));
+        if let Some(bindings) = bindings
+            && let Some(action) = bindings.get(&direction)
+        {
+            debug!(key, %button, ?direction, action = %action.label(), "gesture → action");
+            if self
+                .outputs
+                .actions
+                .try_dispatch_while_pressed(&press.token, action)
+            {
+                press.volume = VolumeGesture::begin(direction, bindings);
+            } else {
+                debug!(key, %button, ?direction, "gesture press no longer active — ignored");
+            }
+        } else {
+            debug!(key, %button, ?direction, "gesture with no binding — ignored");
+        }
+    }
+
+    /// Adjust volume by the motion of a hold whose swipe ran a volume action.
+    fn dispatch_gesture_motion(
+        &mut self,
+        session: &HidppSessionId,
+        button: ButtonId,
+        dx: i16,
+        dy: i16,
+    ) {
+        let Some(press) = self.held_presses.get_mut(session, button) else {
+            return;
+        };
+        if let Some(volume) = press.volume.as_mut()
+            && let Some((action, steps)) = volume.advance(i32::from(dx), i32::from(dy))
+        {
+            for _ in 0..steps {
+                if !self
+                    .outputs
+                    .actions
+                    .try_dispatch_while_pressed(&press.token, &action)
+                {
+                    break;
+                }
+            }
+        }
+    }
+
     /// Route one captured input from `session` to its bound action or
     /// re-synthesised scroll output.
     pub(super) fn dispatch(
@@ -225,52 +290,10 @@ impl InputDispatcher {
         let key = session.device_key();
         match input {
             CapturedInput::Gesture(button, direction) => {
-                let Some(press) = self.held_presses.get_mut(session, button) else {
-                    debug!(key, %button, ?direction, "gesture from a canceled button lifecycle — ignored");
-                    return;
-                };
-                if press.volume.is_some() {
-                    // This hold's motion already arrives as `GestureMotion`.
-                    return;
-                }
-                let bindings = plan
-                    .gesture_bindings
-                    .get(&button)
-                    .or_else(|| plan.side_gesture_bindings.get(&button));
-                if let Some(bindings) = bindings
-                    && let Some(action) = bindings.get(&direction)
-                {
-                    debug!(key, %button, ?direction, action = %action.label(), "gesture → action");
-                    if self
-                        .outputs
-                        .actions
-                        .try_dispatch_while_pressed(&press.token, action)
-                    {
-                        press.volume = VolumeGesture::begin(direction, bindings);
-                    } else {
-                        debug!(key, %button, ?direction, "gesture press no longer active — ignored");
-                    }
-                } else {
-                    debug!(key, %button, ?direction, "gesture with no binding — ignored");
-                }
+                self.dispatch_gesture(session, plan, button, direction);
             }
             CapturedInput::GestureMotion { button, dx, dy } => {
-                let Some(press) = self.held_presses.get_mut(session, button) else {
-                    return;
-                };
-                if let Some(volume) = press.volume.as_mut()
-                    && let Some((action, steps)) = volume.advance(i32::from(dx), i32::from(dy))
-                {
-                    for _ in 0..steps {
-                        if !self
-                            .outputs
-                            .actions
-                            .try_dispatch_while_pressed(&press.token, &action)
-                        {
-                            break;
-                        }
-                    }
-                }
+                self.dispatch_gesture_motion(session, button, dx, dy);
             }
             CapturedInput::ButtonDown(button) => {
                 if self.start_gshift(session, plan, button) {

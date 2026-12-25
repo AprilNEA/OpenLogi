@@ -10,6 +10,30 @@ enum Axis {
     Vertical,
 }
 
+/// A volume binding, kept small because a hold carries two on the hook path.
+#[derive(Clone, Copy, Debug)]
+enum VolumeStep {
+    Up,
+    Down,
+}
+
+impl VolumeStep {
+    fn from_binding(action: Option<&Action>) -> Option<Self> {
+        match action? {
+            Action::VolumeUp => Some(Self::Up),
+            Action::VolumeDown => Some(Self::Down),
+            _ => None,
+        }
+    }
+
+    fn action(self) -> Action {
+        match self {
+            Self::Up => Action::VolumeUp,
+            Self::Down => Action::VolumeDown,
+        }
+    }
+}
+
 /// Additional volume steps during an already-committed gesture hold.
 ///
 /// The first swipe remains owned by [`super::SwipeAccumulator`]. This state is
@@ -19,8 +43,8 @@ enum Axis {
 #[derive(Debug)]
 pub struct VolumeGesture {
     axis: Axis,
-    negative: Option<Action>,
-    positive: Option<Action>,
+    negative: Option<VolumeStep>,
+    positive: Option<VolumeStep>,
     remainder: i32,
 }
 
@@ -32,7 +56,7 @@ impl VolumeGesture {
         direction: GestureDirection,
         bindings: &BTreeMap<GestureDirection, Action>,
     ) -> Option<Self> {
-        volume_action(bindings.get(&direction))?;
+        VolumeStep::from_binding(bindings.get(&direction))?;
         let (axis, negative, positive) = match direction {
             GestureDirection::Up | GestureDirection::Down => {
                 (Axis::Vertical, GestureDirection::Up, GestureDirection::Down)
@@ -46,8 +70,8 @@ impl VolumeGesture {
         };
         Some(Self {
             axis,
-            negative: volume_action(bindings.get(&negative)),
-            positive: volume_action(bindings.get(&positive)),
+            negative: VolumeStep::from_binding(bindings.get(&negative)),
+            positive: VolumeStep::from_binding(bindings.get(&positive)),
             remainder: 0,
         })
     }
@@ -71,21 +95,15 @@ impl VolumeGesture {
         self.remainder = self.remainder.saturating_add(delta);
         let steps = self.remainder.unsigned_abs() / GESTURE_SWIPE_THRESHOLD.cast_unsigned();
         self.remainder %= GESTURE_SWIPE_THRESHOLD;
-        let action = if delta < 0 {
-            self.negative.as_ref()
+        let step = if delta < 0 {
+            self.negative
         } else {
-            self.positive.as_ref()
+            self.positive
         }?;
         // Clamp before the conversion; the fallback cannot be reached.
         let steps = u8::try_from(steps.min(16)).unwrap_or(16);
-        (steps != 0).then(|| (action.clone(), steps))
+        (steps != 0).then(|| (step.action(), steps))
     }
-}
-
-fn volume_action(action: Option<&Action>) -> Option<Action> {
-    action
-        .filter(|action| matches!(action, Action::VolumeUp | Action::VolumeDown))
-        .cloned()
 }
 
 #[cfg(test)]
