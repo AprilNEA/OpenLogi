@@ -24,7 +24,7 @@ use crate::features::keyboard::editors::{PowerUserKind, TextEditorKind};
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{LIST_FADE_H, list_fade};
-use crate::ui::theme::{Palette, Typography as _};
+use crate::ui::theme::{ContentWidth, Palette, Typography as _};
 
 type ValidationFn = Rc<dyn Fn(Option<PowerUserKind>, &mut gpui::App)>;
 
@@ -80,7 +80,7 @@ pub(super) fn action_library(
         .debug_selector(|| "ring-slot-editor".into())
         .flex_1()
         .min_w(px(280.0))
-        .max_w(px(560.0))
+        .max_w(ContentWidth::Small.rems())
         .h(px(EDITOR_MIN_H))
         .overflow_hidden()
         .rounded(pal.card_radius)
