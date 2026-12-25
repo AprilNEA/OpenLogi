@@ -168,7 +168,7 @@ impl ProbeCacheSnapshot {
                     // value after a restart. The battery *feature index*
                     // (`PersistedEntry::battery`) is immutable and kept.
                     let mut probe = cached.probe.clone();
-                    probe.battery = None;
+                    probe.forget_link();
                     PersistedEntry {
                         key,
                         probe,
@@ -229,7 +229,7 @@ mod tests {
 
     use super::super::cache::{CacheKey, Cached};
     use super::super::events::EventFeatureIndices;
-    use super::super::features::{BatteryProbe, ProbedFeatures};
+    use super::super::features::{BatteryProbe, Link, ProbedFeatures};
     use super::{ProbeCacheSnapshot, SCHEMA_VERSION};
 
     /// A device fully probed once keeps its identity across restarts — that is
@@ -267,16 +267,18 @@ mod tests {
                 unit_id: [0xaa, 0xbb, 0xcc, 0xdd],
             },
             Cached {
+                // A live reading at snapshot time.
                 probe: ProbedFeatures {
                     model_info: Some(model.clone()),
-                    // A live reading at snapshot time.
+                    ..Default::default()
+                }
+                .with_link(Link::Linked {
                     battery: Some(BatteryInfo {
                         percentage: Some(55),
                         level: BatteryLevel::Good,
                         status: BatteryStatus::Discharging,
                     }),
-                    ..Default::default()
-                },
+                }),
                 battery: Some(BatteryProbe::Unified {
                     index: 9,
                     state_of_charge: true,
@@ -321,7 +323,7 @@ mod tests {
             "event feature indexes are immutable and kept"
         );
         assert!(
-            bolt.probe.battery.is_none(),
+            bolt.probe.battery().is_none(),
             "the battery *reading* is volatile — restoring it would resurrect a stale value"
         );
         assert!(

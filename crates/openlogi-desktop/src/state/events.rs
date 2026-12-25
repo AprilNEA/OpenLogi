@@ -71,6 +71,22 @@ pub(crate) enum StateEvent {
     PointerSpeedChanged(DeviceKey),
     /// The headset's sidetone read landed or changed.
     SidetoneChanged(DeviceKey),
+    /// The headset's microphone read landed or changed.
+    MicrophoneChanged(DeviceKey),
+    /// The headset's equalizer read landed or changed.
+    EqualizerChanged(DeviceKey),
+    /// The headset's microphone-gain read landed or changed.
+    MicGainChanged(DeviceKey),
+    /// The headset's auto-sleep read landed or changed.
+    AutoSleepChanged(DeviceKey),
+    /// The headset's status-tones read landed or changed.
+    HeadsetTonesChanged(DeviceKey),
+    /// The headset's eco-mode read landed or changed.
+    EcoModeChanged(DeviceKey),
+    /// The headset's logi-voice read landed or changed.
+    LogiVoiceChanged(DeviceKey),
+    /// The headset's LOGI VOICE effects read landed or changed.
+    LogiVoiceEffectsChanged(DeviceKey),
     /// The device's press-force read landed or changed.
     ForceSensingChanged(DeviceKey),
     /// The keyboard's backlight read landed or changed.
@@ -118,6 +134,14 @@ impl StateEvent {
             | Self::ReportRateChanged(key)
             | Self::PointerSpeedChanged(key)
             | Self::SidetoneChanged(key)
+            | Self::MicrophoneChanged(key)
+            | Self::EqualizerChanged(key)
+            | Self::MicGainChanged(key)
+            | Self::AutoSleepChanged(key)
+            | Self::HeadsetTonesChanged(key)
+            | Self::EcoModeChanged(key)
+            | Self::LogiVoiceChanged(key)
+            | Self::LogiVoiceEffectsChanged(key)
             | Self::ForceSensingChanged(key)
             | Self::BacklightChanged(key)
             | Self::EasySwitchChanged(key)
@@ -279,6 +303,14 @@ impl AppState {
             | StateEvent::ReportRateChanged(_)
             | StateEvent::PointerSpeedChanged(_)
             | StateEvent::SidetoneChanged(_)
+            | StateEvent::MicrophoneChanged(_)
+            | StateEvent::EqualizerChanged(_)
+            | StateEvent::MicGainChanged(_)
+            | StateEvent::AutoSleepChanged(_)
+            | StateEvent::HeadsetTonesChanged(_)
+            | StateEvent::EcoModeChanged(_)
+            | StateEvent::LogiVoiceChanged(_)
+            | StateEvent::LogiVoiceEffectsChanged(_)
             | StateEvent::ForceSensingChanged(_)
             | StateEvent::BacklightChanged(_)
             | StateEvent::EasySwitchChanged(_)

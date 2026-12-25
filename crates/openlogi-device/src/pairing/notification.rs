@@ -53,6 +53,10 @@ pub(super) fn decode(msg: &HidppMessage) -> (u8, u8, [u8; 17]) {
             payload.copy_from_slice(&d[2..19]);
             (d[0], d[1], payload)
         }
+        HidppMessage::VeryLong(d) => {
+            payload.copy_from_slice(&d[2..19]);
+            (d[0], d[1], payload)
+        }
     }
 }
 

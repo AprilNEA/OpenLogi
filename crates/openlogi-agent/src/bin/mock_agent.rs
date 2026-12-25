@@ -67,8 +67,9 @@ use openlogi_core::hid::{DisableKeysMask, DisableKeysState, HidppOperation};
 use openlogi_core::single_instance::{self, InstanceError, Role};
 use openlogi_fixture::{DeviceProfile, FixtureError, ProfileDeviceSettings, ProfileSetting};
 use openlogi_hid::{
-    BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, LightCommand, OnboardState, PasskeyMethod, PointerSpeed, ReceiverSelector,
+    AutoSleep, BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts,
+    Equalizer, FnLockState, ForceSensingInfo, LightCommand, LogiVoiceEffect, LogiVoiceEffects,
+    MicGain, MicrophoneStatus, OnboardState, PasskeyMethod, PointerSpeed, ReceiverSelector,
     ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::transport;
@@ -1276,6 +1277,151 @@ impl Agent for MockAgent {
         *stored = level;
         info!(%route, %level, "set_sidetone");
         Ok(level)
+    }
+    // The fixture profile records no microphone, so the mock has none.
+    async fn read_microphone(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<MicrophoneStatus, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x0601,
+        })
+    }
+    async fn set_mute_led(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        _enabled: bool,
+    ) -> Result<MicrophoneStatus, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x0601,
+        })
+    }
+    // Nor an equalizer.
+    async fn read_equalizer(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<Equalizer, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x020d,
+        })
+    }
+    async fn set_equalizer(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        _equalizer: Equalizer,
+    ) -> Result<Equalizer, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x020d,
+        })
+    }
+    // Nor a microphone gain.
+    async fn read_mic_gain(self, _: Context, _route: DeviceRoute) -> Result<MicGain, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x0611,
+        })
+    }
+    async fn set_mic_gain(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        _gain: i8,
+    ) -> Result<MicGain, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x0611,
+        })
+    }
+    // Nor an auto-sleep timeout.
+    async fn read_auto_sleep(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<AutoSleep, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x0108,
+        })
+    }
+    async fn set_auto_sleep(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        _timeout: AutoSleep,
+    ) -> Result<AutoSleep, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x0108,
+        })
+    }
+    // Nor headset tones.
+    async fn read_headset_tones(self, _: Context, _route: DeviceRoute) -> Result<bool, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x060b,
+        })
+    }
+    async fn set_headset_tones(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        _enabled: bool,
+    ) -> Result<bool, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x060b,
+        })
+    }
+    // Nor an eco mode.
+    async fn read_eco_mode(self, _: Context, _route: DeviceRoute) -> Result<bool, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x0618,
+        })
+    }
+    async fn set_eco_mode(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        _enabled: bool,
+    ) -> Result<bool, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x0618,
+        })
+    }
+    // Nor LOGI VOICE.
+    async fn read_logi_voice(self, _: Context, _route: DeviceRoute) -> Result<bool, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x0900,
+        })
+    }
+    async fn set_logi_voice(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        _enabled: bool,
+    ) -> Result<bool, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x0900,
+        })
+    }
+    // Nor LOGI VOICE effects.
+    async fn read_logi_voice_effects(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<LogiVoiceEffects, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x0901,
+        })
+    }
+    async fn set_logi_voice_effect(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        effect: LogiVoiceEffect,
+        _enabled: bool,
+    ) -> Result<bool, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: effect.feature_id(),
+        })
     }
     async fn set_backlight(
         self,

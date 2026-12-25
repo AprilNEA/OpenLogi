@@ -47,6 +47,7 @@ use super::{
 };
 
 mod asset_targets;
+mod auto_sleep;
 mod backlight;
 mod bindings;
 mod camera;
@@ -54,12 +55,18 @@ pub(crate) mod device_list;
 mod device_names;
 mod dpi;
 mod easy_switch;
+mod eco_mode;
+pub(crate) mod equalizer;
 mod flow;
 mod fn_lock;
 pub(crate) mod force_sensing;
+mod headset_tones;
 pub(crate) mod keypad_pages;
 mod light_adoption;
 mod lighting;
+mod logi_voice;
+mod logi_voice_effects;
+mod mic_gain;
 mod os_layout;
 mod pointer_speed;
 mod profile_scope;

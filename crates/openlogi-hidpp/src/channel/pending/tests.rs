@@ -39,7 +39,7 @@ fn accepting(
         id,
         correlation: Correlation {
             key: request.header(),
-            request,
+            request: Box::new(request),
             response_predicate: Box::new(response_predicate),
         },
         abandoned,

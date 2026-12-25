@@ -219,3 +219,28 @@ fn historical_transient_lighting_is_not_exposed_without_a_live_record() {
     assert!(state.devices().is_empty());
     assert!(state.lighting_for(transient_key, transient_key).is_none());
 }
+
+/// A device with no identity to save under — a G522 reads unit id zero —
+/// still shows the lighting just chosen: turned off, it stays off on screen
+/// for the session, so the switch can turn it back on. Nothing is saved.
+#[test]
+fn transient_lighting_is_kept_for_the_session_but_never_saved() {
+    let transient_key = "direct:046d:b023:unit:00000000";
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &[direct_inventory([0; 4])],
+        ..Sources::in_memory(Config::ephemeral(), &AssetResolver::new(), commands)
+    });
+    let off = Lighting {
+        enabled: false,
+        ..Lighting::default()
+    };
+
+    let _ = state.commit_lighting(off.clone());
+
+    assert_eq!(state.lighting(), off);
+    assert!(state.config.lighting(transient_key).is_none());
+
+    let _ = state.commit_lighting(Lighting::default());
+    assert_eq!(state.lighting(), Lighting::default());
+}

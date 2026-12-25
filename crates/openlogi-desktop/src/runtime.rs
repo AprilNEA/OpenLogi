@@ -418,6 +418,67 @@ impl Runtime {
                     AppState::apply(cx, |state| state.apply_pointer_speed_written(&key, result));
                 });
             }
+            ipc::GuiUpdate::EcoModeWritten { key, write, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_eco_mode_written(&key, write, result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::LogiVoiceWritten { key, write, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_logi_voice_written(&key, write, result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::LogiVoiceEffectsWritten {
+                key,
+                effect,
+                write,
+                result,
+            } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_logi_voice_effect_written(&key, effect, write, result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::HeadsetTonesWritten { key, write, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_headset_tones_written(&key, write, result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::AutoSleepWritten { key, write, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_auto_sleep_written(&key, write, result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::MicGainWritten { key, write, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_mic_gain_written(&key, write, result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::EqualizerWritten { key, write, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_equalizer_written(&key, write, result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::MuteLedWritten { key, write, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_mute_led_written(&key, write, result)
+                    });
+                });
+            }
             ipc::GuiUpdate::SidetoneWritten { key, result } => {
                 cx.update(|cx| {
                     AppState::apply(cx, |state| state.apply_sidetone_written(&key, result));

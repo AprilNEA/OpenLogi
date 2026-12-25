@@ -26,6 +26,10 @@ use super::windows_hid::{NativeHidWriter, ReportLengths};
 
 #[cfg(target_os = "windows")]
 use super::HID_BACKEND;
+#[cfg(target_os = "windows")]
+use super::centurion;
+#[cfg(target_os = "windows")]
+use openlogi_device_registry::centurion::find_centurion_headset;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReportEndpoint {
@@ -317,6 +321,8 @@ pub(super) struct WindowsHidppChannel {
     /// fires for a cabled device whose receiver keeps the HID node enumerated.
     connected: AtomicBool,
     device_io: DeviceIoGate,
+    /// The bridge state of a Centurion headset receiver; unused otherwise.
+    centurion: centurion::CenturionBridge,
 }
 
 #[cfg(target_os = "windows")]
@@ -371,6 +377,7 @@ impl WindowsHidppChannel {
             read_turn: AtomicUsize::new(0),
             connected: AtomicBool::new(true),
             device_io,
+            centurion: centurion::CenturionBridge::default(),
         })
     }
 
@@ -544,6 +551,18 @@ impl RawHidChannel for WindowsHidppChannel {
 
     async fn write_report(&self, src: &[u8]) -> Result<usize, Box<dyn Error + Send + Sync>> {
         self.device_io.ensure_allowed()?;
+
+        if let Some(headset) = find_centurion_headset(self.info.vendor_id, self.info.product_id) {
+            let frame = self.centurion.wrap(headset, src)?;
+            let result = self.long.writer.write_report(&frame).await;
+            if let Err(error) = &result
+                && is_permanent_disconnect(error.as_ref())
+            {
+                self.mark_disconnected();
+            }
+            return result.map(|_| src.len());
+        }
+
         let report_id = src.first().copied().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "empty HID output report")
         })?;
@@ -559,6 +578,24 @@ impl RawHidChannel for WindowsHidppChannel {
     }
 
     async fn read_report(&self, buf: &mut [u8]) -> Result<usize, Box<dyn Error + Send + Sync>> {
+        // A Centurion receiver answers only on its long collection, in
+        // Centurion frames.
+        if let Some(headset) = find_centurion_headset(self.info.vendor_id, self.info.product_id) {
+            let mut reader = self.long.reader.lock().await;
+            let mut frame = [0_u8; centurion::FRAME_LEN];
+            loop {
+                let len = match reader.read_input_report(&mut frame).await {
+                    Ok(len) => len,
+                    Err(async_hid::HidError::Disconnected) => {
+                        return self.park_disconnected().await;
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                if let Some(n) = self.centurion.unwrap(headset, &frame[..len], buf) {
+                    return Ok(n);
+                }
+            }
+        }
         // Every scratch buffer in `read_first` is sized like `buf`, which the
         // `hidpp` read loop sizes for the widest input report: the MX Creative
         // Keypad's 32-byte grid frames, which a 20-byte HID++ long buffer

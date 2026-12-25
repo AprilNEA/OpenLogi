@@ -19,8 +19,9 @@ use openlogi_core::device::{
     BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
 };
 use openlogi_core::hid::{
-    BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, OnboardState, PairingError,
+    AutoSleep, BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState,
+    Dpi, DpiInfo, EasySwitchHosts, Equalizer, FnLockState, ForceSensingInfo, LightCommand,
+    LogiVoiceEffect, LogiVoiceEffects, MicGain, MicrophoneStatus, OnboardState, PairingError,
     PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
     SidetoneLevel, SmartShiftStatus, WriteError,
 };
@@ -194,7 +195,36 @@ pub use succession::Identity;
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
-pub const PROTOCOL_VERSION: u32 = 46;
+/// v47: `Capabilities::microphone`,
+///      `HidppOperation::{ReadMicrophone, WriteMuteLed}` and
+///      `Agent::{read_microphone, set_mute_led}` appended — a headset's HID++
+///      `0x0601` microphone state and mute LED, as a [`MicrophoneStatus`].
+///      `Capabilities::equalizer`,
+///      `HidppOperation::{ReadEqualizer, WriteEqualizer}` and
+///      `Agent::{read_equalizer, set_equalizer}` appended after them — a
+///      headset's HID++ `0x020d` playback equalizer, as an [`Equalizer`];
+///      `Capabilities::mic_gain`, `HidppOperation::{ReadMicGain,
+///      WriteMicGain}` and `Agent::{read_mic_gain, set_mic_gain}` appended
+///      after them — a headset's HID++ `0x0611` microphone gain, as a
+///      [`MicGain`]; `Capabilities::auto_sleep`, `HidppOperation::{ReadAutoSleep,
+///      WriteAutoSleep}` and `Agent::{read_auto_sleep, set_auto_sleep}`
+///      appended after them — a headset's HID++ `0x0108` shutdown timeout, as
+///      an [`AutoSleep`]; `Capabilities::headset_tones`,
+///      `HidppOperation::{ReadHeadsetTones, WriteHeadsetTones}` and
+///      `Agent::{read_headset_tones, set_headset_tones}` appended after them —
+///      whether a headset plays its HID++ `0x060B` status tones;
+///      `Capabilities::eco_mode`, `HidppOperation::{ReadEcoMode, WriteEcoMode}`
+///      and `Agent::{read_eco_mode, set_eco_mode}` appended after them — a
+///      headset's HID++ `0x0618` eco mode; `Capabilities::logi_voice`,
+///      `HidppOperation::{ReadLogiVoice, WriteLogiVoice}` and
+///      `Agent::{read_logi_voice, set_logi_voice}` appended after them —
+///      whether a headset's HID++ `0x0900` LOGI VOICE is on;
+///      `Capabilities::logi_voice_effects`,
+///      `HidppOperation::{ReadLogiVoiceEffects, WriteLogiVoiceEffect}` and
+///      `Agent::{read_logi_voice_effects, set_logi_voice_effect}` appended
+///      after them — a headset's HID++ `0x0901`–`0x0907` LOGI VOICE effects,
+///      as [`LogiVoiceEffects`].
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -1263,4 +1293,75 @@ pub trait Agent {
     /// held trigger cancels instead of choosing the slot last reported by
     /// [`Agent::action_ring_hover`].
     async fn action_ring_unhover(session_id: u64) -> Result<(), ActionRingCommandError>;
+    /// Read whether the microphone of the headset on `route` is live, muted
+    /// or detached, and whether its mute LED lights (HID++ `0x0601`).
+    async fn read_microphone(route: DeviceRoute) -> Result<MicrophoneStatus, WriteError>;
+    /// Set whether the mute LED of the headset on `route` lights now, and
+    /// answer with the microphone as the headset then reports it. The headset
+    /// keeps the setting, so nothing is saved to the config.
+    async fn set_mute_led(
+        route: DeviceRoute,
+        enabled: bool,
+    ) -> Result<MicrophoneStatus, WriteError>;
+
+    /// Read the playback equalizer of the headset on `route` (HID++
+    /// `0x020d`).
+    async fn read_equalizer(route: DeviceRoute) -> Result<Equalizer, WriteError>;
+    /// Set the playback equalizer of the headset on `route` now, and answer
+    /// with the equalizer the headset then reads back. The headset keeps it,
+    /// so nothing is saved to the config.
+    async fn set_equalizer(
+        route: DeviceRoute,
+        equalizer: Equalizer,
+    ) -> Result<Equalizer, WriteError>;
+    /// Read the microphone gain of the headset on `route` and the range it
+    /// takes (HID++ `0x0611`).
+    async fn read_mic_gain(route: DeviceRoute) -> Result<MicGain, WriteError>;
+    /// Set the microphone gain of the headset on `route` now, and answer with
+    /// the gain the headset then reads back. The headset keeps it, so nothing
+    /// is saved to the config.
+    async fn set_mic_gain(route: DeviceRoute, gain: i8) -> Result<MicGain, WriteError>;
+    /// Read how long the headset on `route` stays on while idle (HID++
+    /// `0x0108`).
+    async fn read_auto_sleep(route: DeviceRoute) -> Result<AutoSleep, WriteError>;
+    /// Set how long the headset on `route` stays on while idle, and answer
+    /// with the timeout the headset then reads back. The headset keeps it, so
+    /// nothing is saved to the config.
+    async fn set_auto_sleep(
+        route: DeviceRoute,
+        timeout: AutoSleep,
+    ) -> Result<AutoSleep, WriteError>;
+    /// Read whether the headset on `route` plays its own status tones (HID++
+    /// `0x060B`).
+    async fn read_headset_tones(route: DeviceRoute) -> Result<bool, WriteError>;
+    /// Switch the status tones of the headset on `route`, and answer with
+    /// what the headset then reads back. The headset keeps it, so nothing is
+    /// saved to the config.
+    async fn set_headset_tones(route: DeviceRoute, enabled: bool) -> Result<bool, WriteError>;
+    /// Read whether eco mode (G HUB's battery protection) is on in the
+    /// headset on `route` (HID++ `0x0618`).
+    async fn read_eco_mode(route: DeviceRoute) -> Result<bool, WriteError>;
+    /// Switch eco mode in the headset on `route`, and answer with the state
+    /// the headset accepted. The headset restarts after the switch, so the
+    /// answer is not a read-back; read again once it returns. The headset
+    /// keeps it, so nothing is saved to the config.
+    async fn set_eco_mode(route: DeviceRoute, enabled: bool) -> Result<bool, WriteError>;
+    /// Read whether the LOGI VOICE microphone processing is on in the
+    /// headset on `route` (HID++ `0x0900`).
+    async fn read_logi_voice(route: DeviceRoute) -> Result<bool, WriteError>;
+    /// Switch LOGI VOICE in the headset on `route`, and answer with what the
+    /// headset then reads back. The headset keeps it, so nothing is saved to
+    /// the config.
+    async fn set_logi_voice(route: DeviceRoute, enabled: bool) -> Result<bool, WriteError>;
+    /// Read which LOGI VOICE effects the headset on `route` has and whether
+    /// each is on (HID++ `0x0901`–`0x0907`).
+    async fn read_logi_voice_effects(route: DeviceRoute) -> Result<LogiVoiceEffects, WriteError>;
+    /// Switch one LOGI VOICE effect in the headset on `route`, and answer with
+    /// whether the headset then reads it back as on. The headset keeps it, so
+    /// nothing is saved to the config.
+    async fn set_logi_voice_effect(
+        route: DeviceRoute,
+        effect: LogiVoiceEffect,
+        enabled: bool,
+    ) -> Result<bool, WriteError>;
 }

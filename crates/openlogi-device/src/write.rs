@@ -19,6 +19,7 @@ use hidpp::{
 use crate::backend::HidBackend;
 use crate::channel::route::{DeviceRoute, open_route_channel};
 
+mod auto_sleep;
 mod backlight;
 mod button_spy;
 mod diagnostics;
@@ -26,14 +27,21 @@ mod disable_keys;
 mod dpi;
 mod dpi_led;
 mod easy_switch;
+mod eco_mode;
+mod equalizer;
 mod error;
 mod fn_lock;
 mod force_sensing;
 mod haptic;
+mod headset_steps;
+mod headset_tones;
 mod hires_wheel;
 mod key_display;
 mod lighting;
 mod litra;
+mod logi_voice;
+mod logi_voice_effects;
+mod microphone;
 mod onboard;
 mod os_layout;
 mod pointer_scaling;
@@ -42,6 +50,7 @@ mod sidetone;
 mod smartshift;
 mod unit_id;
 
+pub use auto_sleep::{get_auto_sleep, get_auto_sleep_on, set_auto_sleep, set_auto_sleep_on};
 pub use backlight::{get_backlight, get_backlight_on, update_backlight, update_backlight_on};
 pub use button_spy::{ButtonSpyError, ButtonSpyWatch, watch_button_spy};
 pub use diagnostics::{
@@ -63,12 +72,20 @@ pub use easy_switch::{
     get_easy_switch_hosts, get_easy_switch_hosts_on, rename_easy_switch_host,
     rename_easy_switch_host_on,
 };
+pub use eco_mode::{get_eco_mode, get_eco_mode_on, set_eco_mode, set_eco_mode_on};
+pub use equalizer::{
+    EQUALIZER_WRITE_BUDGET, get_equalizer, get_equalizer_on, set_equalizer, set_equalizer_on,
+};
 pub use error::{HidppFeatureErrorKind, HidppOperation, WriteError};
 pub use fn_lock::{get_fn_lock, get_fn_lock_on, set_fn_lock, set_fn_lock_on};
 pub use force_sensing::{get_force_sensing_on, set_force_sensing_on};
 pub use haptic::{
     HapticRestore, HapticRestoreOutcome, ensure_haptics_armed_on, play_haptic, play_haptic_on,
     restore_haptics_on,
+};
+pub use headset_steps::HEADSET_SETTING_WRITE_BUDGET;
+pub use headset_tones::{
+    get_headset_tones, get_headset_tones_on, set_headset_tones, set_headset_tones_on,
 };
 pub use hidpp::feature::haptic_feedback::HapticWaveform;
 pub use hidpp::feature::multi_platform::OsMask;
@@ -90,13 +107,24 @@ pub use litra::{
     encode_command as encode_litra_command, find_litra, litra_model_for_route, matches_litra,
     read_state as read_litra_state, watch as watch_litra,
 };
+pub use logi_voice::{get_logi_voice, get_logi_voice_on, set_logi_voice, set_logi_voice_on};
+pub use logi_voice_effects::{
+    LOGI_VOICE_EFFECTS_READ_BUDGET, get_logi_voice_effect_on, get_logi_voice_effects,
+    get_logi_voice_effects_on, set_logi_voice_effect, set_logi_voice_effect_on,
+};
+pub use microphone::{
+    get_mic_gain, get_mic_gain_on, get_microphone, get_microphone_on, set_mic_gain,
+    set_mic_gain_on, set_mute_led, set_mute_led_on,
+};
 pub use onboard::{get_onboard, get_onboard_on};
+pub use openlogi_core::hid::{
+    AutoSleep, Equalizer, EqualizerBand, EqualizerKind, EqualizerPreset, ForceSensingInfo,
+    LogiVoiceEffect, LogiVoiceEffects, MicGain, MicrophoneState, MicrophoneStatus, PointerSpeed,
+    ReportRate, ReportRateInfo, SidetoneLevel,
+};
 pub use openlogi_core::hid::{DisableKeysMask, DisableKeysState};
 pub use openlogi_core::hid::{
     EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind,
-};
-pub use openlogi_core::hid::{
-    ForceSensingInfo, PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel,
 };
 pub use os_layout::{HostOs, OsLayoutOutcome, OsVersion, keep_os_layout_on};
 pub use pointer_scaling::{

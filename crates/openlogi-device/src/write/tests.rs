@@ -2213,3 +2213,49 @@ async fn raw_feature_calls_reach_the_root_at_index_zero() {
         "the root is not looked up"
     );
 }
+
+/// A Centurion headset has no `0x8070` but `0x0621`: Auto lights its whole
+/// zone with the fixed effect and goes no further down the chain.
+#[tokio::test]
+async fn auto_lights_a_headset_through_0x0621() -> Result<(), WriteError> {
+    const HEADSET_LIGHTING_INDEX: u8 = 0x12;
+    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(|request| {
+        if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
+            return None;
+        }
+        let reply = |payload: &[u8]| {
+            let mut response = vec![0x11, request[1], request[2], request[3]];
+            response.extend_from_slice(payload);
+            response.resize(20, 0);
+            Some(response)
+        };
+        match (request[2], request[3] >> 4) {
+            (0x00, 0x01) => reply(&[4, 2]),
+            (0x00, 0x00) => match u16::from_be_bytes([request[4], request[5]]) {
+                0x0621 => reply(&[HEADSET_LIGHTING_INDEX, 0, 1]),
+                _ => reply(&[0, 0, 0]),
+            },
+            (HEADSET_LIGHTING_INDEX, 0x03) => reply(&[]),
+            _ => None,
+        }
+    });
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0b18,
+    };
+    let shared = SharedChannel::new(scripted_channel(raw).await, route);
+
+    set_keyboard_color_on(&shared, 0x11, 0x22, 0x33).await?;
+
+    let lighting_writes: Vec<_> = handle
+        .written_reports()
+        .into_iter()
+        .filter(|report| report.get(2) == Some(&HEADSET_LIGHTING_INDEX))
+        .collect();
+    assert_eq!(lighting_writes.len(), 1, "one write, no fallback");
+    let write = &lighting_writes[0];
+    assert_eq!(write[0], 0x11);
+    assert_eq!(write[3] >> 4, 0x03);
+    assert_eq!(write[4..10], [0x00, 0x00, 0x00, 0x11, 0x22, 0x33]);
+    Ok(())
+}

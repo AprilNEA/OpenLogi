@@ -39,6 +39,21 @@ impl SliderUnit for u8 {
     }
 }
 
+impl SliderUnit for i8 {
+    fn to_slider(self) -> f32 {
+        f32::from(self)
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the value is rounded and clamped into the i8 range before the cast"
+    )]
+    fn from_slider(raw: f32) -> Self {
+        raw.clamp(f32::from(Self::MIN), f32::from(Self::MAX))
+            .round() as Self
+    }
+}
+
 impl SliderUnit for u16 {
     fn to_slider(self) -> f32 {
         f32::from(self)

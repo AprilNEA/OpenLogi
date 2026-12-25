@@ -1318,6 +1318,14 @@ fn tabs_prefer_buttons_when_a_keyboard_kind_measures_a_pointer() {
         m_keys: false,
         macro_record: false,
         change_host: false,
+        microphone: false,
+        equalizer: false,
+        mic_gain: false,
+        auto_sleep: false,
+        headset_tones: false,
+        eco_mode: false,
+        logi_voice: false,
+        logi_voice_effects: false,
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
     assert!(
@@ -1361,6 +1369,14 @@ fn tabs_follow_capabilities_not_kind() {
         m_keys: false,
         macro_record: false,
         change_host: false,
+        microphone: false,
+        equalizer: false,
+        mic_gain: false,
+        auto_sleep: false,
+        headset_tones: false,
+        eco_mode: false,
+        logi_voice: false,
+        logi_voice_effects: false,
     });
     // After 0x0005 kind-correction the record has kind=Mouse, not Keyboard.
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Mouse, caps));
@@ -1451,6 +1467,14 @@ fn keyboard_without_asset_hides_buttons_tab() {
         m_keys: false,
         macro_record: false,
         change_host: false,
+        microphone: false,
+        equalizer: false,
+        mic_gain: false,
+        auto_sleep: false,
+        headset_tones: false,
+        eco_mode: false,
+        logi_voice: false,
+        logi_voice_effects: false,
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
     assert!(
@@ -1488,6 +1512,14 @@ fn keyboard_with_buttons_shows_keys_tab() {
         m_keys: false,
         macro_record: false,
         change_host: false,
+        microphone: false,
+        equalizer: false,
+        mic_gain: false,
+        auto_sleep: false,
+        headset_tones: false,
+        eco_mode: false,
+        logi_voice: false,
+        logi_voice_effects: false,
     });
     let keyboard = record(DeviceKind::Keyboard, caps);
     let tabs = DetailTab::tabs_for(&keyboard);
@@ -1573,6 +1605,11 @@ fn light_tab_follows_light_capabilities() {
 fn a_sidetone_headset_opens_on_the_audio_tab() {
     let caps = Some(Capabilities {
         sidetone: true,
+        microphone: false,
+        equalizer: false,
+        mic_gain: false,
+        auto_sleep: false,
+        headset_tones: false,
         ..Capabilities::default()
     });
     let headset = record(DeviceKind::Headset, caps);
@@ -1580,6 +1617,29 @@ fn a_sidetone_headset_opens_on_the_audio_tab() {
         DetailTab::tabs_for(&headset),
         vec![DetailTab::Audio, DetailTab::Device]
     );
+    assert_eq!(DetailTab::default_for(&headset), DetailTab::Audio);
+}
+
+/// A G522 also lights up: it keeps the Audio tab first and gains Lighting.
+#[test]
+fn a_lit_headset_opens_on_audio_and_offers_lighting() {
+    let caps = Some(Capabilities {
+        sidetone: true,
+        microphone: true,
+        equalizer: true,
+        mic_gain: false,
+        auto_sleep: false,
+        headset_tones: false,
+        eco_mode: false,
+        logi_voice: false,
+        logi_voice_effects: false,
+        lighting: true,
+        ..Capabilities::default()
+    });
+    let headset = record(DeviceKind::Headset, caps);
+    let tabs = DetailTab::tabs_for(&headset);
+    assert!(tabs.contains(&DetailTab::Lighting));
+    assert_eq!(tabs.first(), Some(&DetailTab::Audio));
     assert_eq!(DetailTab::default_for(&headset), DetailTab::Audio);
 }
 

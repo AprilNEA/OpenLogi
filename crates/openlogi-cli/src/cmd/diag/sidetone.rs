@@ -1,6 +1,7 @@
-//! `openlogi diag sidetone` — read or set a headset's HID++ 0x8300 sidetone.
+//! `openlogi diag sidetone` — read or set a headset's HID++ 0x8300 or 0x0604
+//! sidetone.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::Args;
 use openlogi_hid::SidetoneLevel;
 
@@ -20,7 +21,7 @@ pub struct SidetoneArgs {
 }
 
 pub async fn run(args: SidetoneArgs) -> Result<()> {
-    let (route, name) = select_device(args.device.as_deref(), &[0x8300]).await?;
+    let (route, name) = select_device(args.device.as_deref(), &[0x8300, 0x0604]).await?;
     println!("device: {name} ({route})");
 
     let before = openlogi_hid::get_sidetone(&route)
@@ -35,10 +36,8 @@ pub async fn run(args: SidetoneArgs) -> Result<()> {
     let applied = openlogi_hid::set_sidetone(&route, requested)
         .await
         .context("set sidetone")?;
-    println!("  confirmed: {applied}%");
-    if applied != requested {
-        bail!("sidetone write not applied: requested {requested}%, device confirms {applied}%");
-    }
-    println!("✓ sidetone set to {applied}%");
+    // A headset with fewer steps than percent stores the nearest one, so the
+    // level it confirms can differ from the one requested, or not move.
+    println!("✓ sidetone set to {applied}% (requested {requested}%)");
     Ok(())
 }

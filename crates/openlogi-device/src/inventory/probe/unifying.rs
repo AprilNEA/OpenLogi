@@ -459,7 +459,7 @@ pub(in crate::inventory) fn assemble_unifying_device(
         wpid: Some(wpid),
         kind: resolve_device_kind(probe.kind, register_kind),
         online,
-        battery: probe.battery,
+        battery: probe.battery().cloned(),
         model_info: probe.model_info,
         capabilities,
         settings_revision,

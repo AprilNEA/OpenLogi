@@ -1768,6 +1768,28 @@ mod tests {
     use crate::capture_plan::CapturePublication;
     use openlogi_hid::device_io_channel;
 
+    /// An equalizer write and its read-back give up inside the agent's
+    /// deadline for them, so a slow headset answers with its own timeout
+    /// rather than the agent's.
+    #[test]
+    fn an_equalizer_write_fits_inside_the_write_deadline() {
+        assert!(openlogi_hid::write::EQUALIZER_WRITE_BUDGET < WRITE_TIMEOUT);
+    }
+
+    /// The same for the headset settings — microphone gain and mute light,
+    /// auto-sleep, tones, eco mode, LOGI VOICE and each of its effects.
+    #[test]
+    fn a_headset_setting_write_fits_inside_the_write_deadline() {
+        assert!(openlogi_hid::write::HEADSET_SETTING_WRITE_BUDGET < WRITE_TIMEOUT);
+    }
+
+    /// Reading every LOGI VOICE effect looks up and reads up to seven
+    /// features; the whole read gives up inside the agent's deadline too.
+    #[test]
+    fn reading_the_logi_voice_effects_fits_inside_the_deadline() {
+        assert!(openlogi_hid::write::LOGI_VOICE_EFFECTS_READ_BUDGET < WRITE_TIMEOUT);
+    }
+
     fn device_op(
         capture: &CaptureChannelSlot,
         registry: &ChannelRegistry,
