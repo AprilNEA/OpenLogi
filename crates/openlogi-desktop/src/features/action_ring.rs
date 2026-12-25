@@ -25,7 +25,7 @@ use openlogi_core::binding::{
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
 
 use self::action_icons::action_icon_path;
-use self::editor::{PowerUserInputs, action_library};
+use self::editor::{PowerUserInputs, action_library, editor_height};
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
 use crate::state::{AppState, StateEvent};
 use crate::ui::action::localized_action_label;
@@ -160,15 +160,18 @@ impl Render for ActionRingPanel {
                             .child(ring_preview(&layout, self.selected_slot, &view, pal))
                             .child(ring_switches(&ring, haptics_supported, pal, cx)),
                     )
-                    .child(action_library(
-                        self.selected_slot,
-                        layout.slots.get(&self.selected_slot),
-                        &application_input,
-                        &shortcut_input,
-                        &power_user,
-                        &self.library_scroll,
-                        pal,
-                    )),
+                    .child(
+                        action_library(
+                            self.selected_slot,
+                            layout.slots.get(&self.selected_slot),
+                            &application_input,
+                            &shortcut_input,
+                            &power_user,
+                            &self.library_scroll,
+                            pal,
+                        )
+                        .h(editor_height(window.viewport_size().height)),
+                    ),
             )
     }
 }

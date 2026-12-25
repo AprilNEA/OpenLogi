@@ -1,7 +1,7 @@
 //! Categorized action, shortcut, path, and icon editor for one ring slot.
 
 use gpui::{
-    Entity, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle,
+    Div, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Role, ScrollHandle,
     StatefulInteractiveElement as _, Styled, div, linear_color_stop, linear_gradient,
     prelude::FluentBuilder as _, px, rgb, svg,
 };
@@ -35,6 +35,16 @@ pub(super) struct PowerUserInputs {
     pub(super) shell_command: Entity<InputState>,
 }
 
+/// Shortest the slot editor gets, whatever the window height
+const EDITOR_MIN_H: f32 = 420.;
+/// Window height taken by everything around the slot editor
+const EDITOR_VERTICAL_RESERVE: f32 = 240.;
+
+/// Height that fills the window below the page heading.
+pub(super) fn editor_height(viewport_height: Pixels) -> Pixels {
+    (viewport_height - px(EDITOR_VERTICAL_RESERVE)).max(px(EDITOR_MIN_H))
+}
+
 pub(super) fn action_library(
     slot: ActionRingSlot,
     current: Option<&ActionRingEntry>,
@@ -43,7 +53,7 @@ pub(super) fn action_library(
     power_user: &PowerUserInputs,
     library_scroll: &ScrollHandle,
     pal: Palette,
-) -> impl IntoElement {
+) -> Div {
     let current_action = current.map(ActionRingEntry::action).cloned();
     let current_label = current_action
         .as_ref()
@@ -53,8 +63,8 @@ pub(super) fn action_library(
         .debug_selector(|| "ring-slot-editor".into())
         .flex_1()
         .min_w(px(280.0))
-        .max_w(px(320.0))
-        .h(px(420.0))
+        .max_w(px(560.0))
+        .h(px(EDITOR_MIN_H))
         .overflow_hidden()
         .rounded(pal.card_radius)
         .border_1()
@@ -89,6 +99,7 @@ pub(super) fn action_library(
         .child(action_rows_scroller(
             v_flex()
                 .p_1p5()
+                .pr_4()
                 .pb(px(LIBRARY_FADE_H))
                 .when_some(current_action.as_ref(), |library, action| {
                     library.child(icon_editor(
@@ -134,7 +145,8 @@ pub(super) fn action_library(
                 .flex_none()
                 .border_t_1()
                 .border_color(pal.border)
-                .px_1p5()
+                .pl_1p5()
+                .pr_4()
                 .pb_2()
                 .child(shortcut_editor(slot, shortcut_input, pal)),
         )
