@@ -800,14 +800,32 @@ fn scroll_interception_uses_the_button_source_safety_policy_and_skips_trackpads(
         ..EventDevice::default()
     };
 
-    assert!(scroll_source_may_intercept(false, Some(&logitech)));
-    assert!(!scroll_source_may_intercept(true, Some(&logitech)));
-    assert!(!scroll_source_may_intercept(false, Some(&trackpad)));
+    let posted = MainWheelReports::Diverted;
+    assert!(scroll_source_may_intercept(false, Some(&logitech), posted));
+    assert!(!scroll_source_may_intercept(true, Some(&logitech), posted));
+    assert!(!scroll_source_may_intercept(false, Some(&trackpad), posted));
     assert_eq!(
-        scroll_source_may_intercept(false, None),
+        scroll_source_may_intercept(false, None, posted),
         !cfg!(target_os = "macos"),
         "only macOS requires callback-time device attribution"
     );
+}
+
+/// Taking a native tick to smooth or scale it posts the result, which an
+/// elevated window would never see.
+#[test]
+fn a_native_wheel_is_left_alone_while_posted_scrolling_is_dropped() {
+    let logitech = EventDevice {
+        vendor_id: Some(openlogi_hook::LOGITECH_VENDOR_ID),
+        ..EventDevice::default()
+    };
+    for device in [None, Some(&logitech)] {
+        assert!(!scroll_source_may_intercept(
+            false,
+            device,
+            MainWheelReports::Native
+        ));
+    }
 }
 
 #[test]

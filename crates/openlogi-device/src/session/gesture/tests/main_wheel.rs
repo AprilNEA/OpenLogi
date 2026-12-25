@@ -2,10 +2,13 @@
 //! leaves behind, the movement reports it forwards, and the restore that
 //! hands the wheel back.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use hidpp::channel::HidppChannel;
 use hidpp::nibble::U4;
 use openlogi_core::config::ScrollResolution;
 
+use super::foreign_change::{Session, written_until};
 use super::*;
 use crate::replay::ReplayChannelHandle;
 
@@ -31,6 +34,10 @@ enum SetReply {
     /// Apply a divert, but answer a hand-back to native by echoing the wheel
     /// still diverted.
     IgnoreHandBack,
+    /// Never answer the first hand-back to native, as a mouse out of reach.
+    LoseFirstHandBack,
+    /// Fail every hand-back to native at the transport.
+    FailHandBack,
     /// Answer every write with `InvalidArgument`, changing nothing.
     Refuse,
     /// Answer every request, the capability read included, with
@@ -43,6 +50,11 @@ enum SetReply {
 /// Whether `report` is a `setWheelMode` request.
 fn is_mode_write(report: &[u8]) -> bool {
     report[2] == HIRES && report[3] >> 4 == 2
+}
+
+/// Whether `report` is a `setWheelMode` request for native reports.
+fn is_hand_back(report: &[u8]) -> bool {
+    is_mode_write(report) && report[4] & DIVERTED == 0
 }
 
 /// Answer `request` with the HID++ 2.0 `InvalidArgument` error.
@@ -67,7 +79,11 @@ fn wheel_device(
 ) {
     let state = Arc::new(Mutex::new([mode, PRIORITY, RATE]));
     let wheel = Arc::clone(&state);
+    let lose = AtomicBool::new(matches!(reply, SetReply::LoseFirstHandBack));
     let responder = move |request: &[u8]| {
+        if is_hand_back(request) && lose.swap(false, Ordering::Relaxed) {
+            return None;
+        }
         let mut response = vec![0; 20];
         response[..4].copy_from_slice(&request[..4]);
         response[0] = 0x11;
@@ -91,7 +107,10 @@ fn wheel_device(
                 SetReply::IgnoreHandBack if request[4] & DIVERTED == 0 => {
                     response[4..7].copy_from_slice(&*mode);
                 }
-                SetReply::Apply | SetReply::IgnoreHandBack => {
+                SetReply::Apply
+                | SetReply::IgnoreHandBack
+                | SetReply::LoseFirstHandBack
+                | SetReply::FailHandBack => {
                     mode.copy_from_slice(&request[4..7]);
                     response[4..7].copy_from_slice(&*mode);
                 }
@@ -109,10 +128,14 @@ fn wheel_device(
         }
         Some(response)
     };
-    let (raw, handle) = if matches!(reply, SetReply::FailWrites) {
-        ScriptedRawHidChannel::with_failing_writes(responder, is_mode_write)
-    } else {
-        ScriptedRawHidChannel::with_dynamic_responder(responder)
+    let (raw, handle) = match reply {
+        SetReply::FailWrites => {
+            ScriptedRawHidChannel::with_failing_writes(responder, is_mode_write)
+        }
+        SetReply::FailHandBack => {
+            ScriptedRawHidChannel::with_failing_writes(responder, is_hand_back)
+        }
+        _ => ScriptedRawHidChannel::with_dynamic_responder(responder),
     };
     (raw, handle, state)
 }
@@ -360,7 +383,10 @@ fn movement(high_res: bool, vertical: i16, horizontal: i16) -> v20::Message {
 async fn movement_reports_reach_the_dispatcher_as_main_wheel_input() {
     let armed = arm(0, 0, SetReply::Apply, &spec(None, None)).await;
     armed.result.unwrap();
-    let capture = GestureCapture::new(armed.controls);
+    let capture = GestureCapture::new(
+        armed.controls,
+        watch::channel(MainWheelReports::default()).1,
+    );
     let (sink, mut inputs) = mpsc::unbounded_channel();
     let handler = capture.report_handler(0xff, sink);
     handler(&movement(true, 16, 0));
@@ -546,4 +572,147 @@ async fn a_high_resolution_divert_hands_back_the_configured_resolution() {
         mode_writes(&handle),
         [[DIVERTED | HIGH_RES, PRIORITY, RATE], [0, PRIORITY, RATE]]
     );
+}
+
+/// Smoothed scrolling as the agent configures it, on a wheel whose native
+/// scrolling is inverted.
+fn smooth_inverted() -> CaptureSpec {
+    CaptureSpec {
+        divert_main_wheel: Some(MainWheelDivert {
+            resolution: Some(ScrollResolution::Low),
+            inverted: Some(true),
+            high_resolution: true,
+        }),
+        ..CaptureSpec::default()
+    }
+}
+
+/// A running session smoothing a wheel that can invert, and is set to.
+struct Running {
+    handle: ReplayChannelHandle,
+    mode: Arc<Mutex<[u8; 3]>>,
+    reports: watch::Sender<MainWheelReports>,
+    session: Session,
+}
+
+impl Running {
+    async fn start(reply: SetReply, reports: MainWheelReports) -> Self {
+        let (raw, handle, mode) = wheel_device(HAS_INVERT, 0, reply);
+        let route = DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb034,
+        };
+        let registry = ChannelRegistry::default();
+        registry.replace_node(
+            NodeId::from("mouse-node".to_owned()),
+            [route.clone()],
+            scripted_channel(raw).await,
+        );
+        let (reports, wheel_reports) = watch::channel(reports);
+        Self {
+            handle,
+            mode,
+            reports,
+            session: Session::capturing(smooth_inverted(), wheel_reports, route, registry),
+        }
+    }
+
+    /// Wait until the session has written `expected` as mode byte 0, in order.
+    async fn writes(&self, expected: &[u8]) {
+        written_until(
+            &self.handle,
+            &format!("the modes {expected:?}"),
+            |reports| {
+                let modes = reports.iter().filter(|report| is_mode_write(report));
+                modes.map(|report| report[4]).eq(expected.iter().copied())
+            },
+        )
+        .await;
+    }
+}
+
+/// Only the wheel moves: the session keeps running, so its buttons stay
+/// captured, and the OS gets the wheel in its configured native mode.
+#[tokio::test]
+async fn a_running_session_hands_the_wheel_over_and_takes_it_back() {
+    let diverted = DIVERTED | HIGH_RES | INVERTED;
+    let running = Running::start(SetReply::Apply, MainWheelReports::Diverted).await;
+    running.writes(&[diverted]).await;
+    running.reports.send_replace(MainWheelReports::Native);
+    running.writes(&[diverted, INVERTED]).await;
+    running.reports.send_replace(MainWheelReports::Diverted);
+    running.writes(&[diverted, INVERTED, diverted]).await;
+    assert!(!running.session.task.is_finished());
+    running.session.stop().await;
+}
+
+/// An elevated window may already be in front when the session starts, and the
+/// wheel is owed nothing more when it stops there.
+#[tokio::test]
+async fn a_session_started_with_a_native_wheel_hands_it_over_at_once() {
+    let running = Running::start(SetReply::Apply, MainWheelReports::Native).await;
+    let writes = [DIVERTED | HIGH_RES | INVERTED, INVERTED];
+    running.writes(&writes).await;
+    let handle = running.handle.clone();
+    let mode = Arc::clone(&running.mode);
+    running.session.stop().await;
+    assert_eq!(mode_writes(&handle).len(), writes.len());
+    assert_eq!(*mode.lock().unwrap(), [INVERTED, PRIORITY, RATE]);
+}
+
+/// A power cycle drops the configured native mode along with the divert, and
+/// nothing else writes it while the session owns the wheel.
+#[tokio::test]
+async fn waking_with_a_native_wheel_restores_its_configured_mode() {
+    let mut armed = arm(HAS_INVERT, 0, SetReply::Apply, &smooth_inverted()).await;
+    armed.result.unwrap();
+    let wheel = armed.controls.main_wheel.as_mut().expect("armed");
+    wheel.send_to(MainWheelReports::Native).await.unwrap();
+    *armed.mode.lock().unwrap() = [0, PRIORITY, RATE];
+    assert!(armed.controls.rearm().await);
+    assert_eq!(*armed.mode.lock().unwrap(), [INVERTED, PRIORITY, RATE]);
+}
+
+/// A mouse that cannot be reached when an elevated window takes the focus
+/// keeps its buttons and gestures captured. The hand-over is tried again.
+#[tokio::test]
+async fn a_failed_hand_over_is_retried_without_ending_the_session() {
+    let running = Running::start(SetReply::FailHandBack, MainWheelReports::Diverted).await;
+    running.writes(&[DIVERTED | HIGH_RES | INVERTED]).await;
+    running.reports.send_replace(MainWheelReports::Native);
+    // Arming reads the mode at most twice, and every attempt reads it once.
+    for reads in [3, 4] {
+        written_until(&running.handle, "another attempt", |reports| {
+            let is_read = |report: &&Vec<u8>| report[2] == HIRES && report[3] >> 4 == 1;
+            reports.iter().filter(is_read).count() >= reads
+        })
+        .await;
+    }
+    assert!(!running.session.task.is_finished());
+    running.session.task.abort();
+}
+
+/// A wheel that answers but will not go native stays as it is, like one that
+/// refuses to be diverted when the session arms.
+#[tokio::test]
+async fn a_refused_hand_over_is_not_retried() {
+    let writes = [DIVERTED | HIGH_RES | INVERTED, INVERTED];
+    let running = Running::start(SetReply::IgnoreHandBack, MainWheelReports::Native).await;
+    running.writes(&writes).await;
+    tokio::time::sleep(std::time::Duration::from_millis(1_300)).await;
+    running.writes(&writes).await;
+    assert!(!running.session.task.is_finished());
+    running.session.task.abort();
+}
+
+/// Quitting does not wait out the reply of a mouse that went out of reach.
+#[tokio::test]
+async fn stopping_does_not_wait_for_an_unanswered_hand_over() {
+    let running = Running::start(SetReply::LoseFirstHandBack, MainWheelReports::Diverted).await;
+    running.writes(&[DIVERTED | HIGH_RES | INVERTED]).await;
+    running.reports.send_replace(MainWheelReports::Native);
+    running
+        .writes(&[DIVERTED | HIGH_RES | INVERTED, INVERTED])
+        .await;
+    running.session.stop().await;
 }

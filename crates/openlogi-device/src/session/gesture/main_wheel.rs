@@ -15,7 +15,7 @@ use hidpp::feature::CreatableFeature as _;
 use hidpp::feature::hires_wheel::{
     HiResWheelEvent, HiResWheelFeature, WheelEventTarget, WheelMode, WheelResolution,
 };
-use hidpp::protocol::v20::Hidpp20Error;
+use hidpp::protocol::v20::{ErrorType, Hidpp20Error};
 use openlogi_core::config::ScrollResolution;
 
 use super::CapturedInput;
@@ -39,6 +39,17 @@ pub struct MainWheelDivert {
     pub high_resolution: bool,
 }
 
+/// Where a captured main wheel's movement reports go. Changing it leaves the
+/// session's other controls alone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MainWheelReports {
+    /// To the agent, which posts the scrolling.
+    #[default]
+    Diverted,
+    /// To the OS, for a window that would not receive what the agent posts.
+    Native,
+}
+
 /// The diverted main wheel of an armed session.
 pub(super) struct ArmedMainWheel {
     pub(super) feature: HiResWheelFeature,
@@ -51,6 +62,8 @@ pub(super) struct ArmedMainWheel {
     /// The resolution to restore when the wheel is handed back, when the
     /// divert switches it to high for its own reports.
     pub(super) restore_resolution: Option<WheelResolution>,
+    /// Where the reports go now, so a wake re-arm sends them there again.
+    pub(super) reports: MainWheelReports,
 }
 
 impl ArmedMainWheel {
@@ -83,27 +96,44 @@ impl ArmedMainWheel {
             feature_index,
             divert,
             restore_resolution,
+            reports: MainWheelReports::default(),
             // A wheel reporting no multiplier cannot report in high
             // resolution; one unit per notch keeps its reports exact anyway.
             per_notch: NonZeroU8::new(capabilities.multiplier).unwrap_or(NonZeroU8::MIN),
         })
     }
 
-    /// Divert the wheel's movement reports to HID++.
-    pub(super) async fn divert(&self) -> Result<(), Hidpp20Error> {
-        divert(&self.feature, self.divert).await
+    /// Send the movement reports to `reports` from now on, a wake re-arm
+    /// included, even when this attempt fails.
+    pub(super) async fn send_to(&mut self, reports: MainWheelReports) -> Result<(), Hidpp20Error> {
+        self.reports = reports;
+        self.apply().await
+    }
+
+    /// Write the mode that sends the reports where they should go, keeping
+    /// every firmware-owned field. Native reports come in the configured mode,
+    /// which a power cycle drops and nothing else writes while a session owns
+    /// the wheel.
+    pub(super) async fn apply(&self) -> Result<(), Hidpp20Error> {
+        let current = self.feature.get_wheel_mode().await?;
+        let mut request = diverted_mode(current, self.divert);
+        if self.reports == MainWheelReports::Native {
+            request.target = WheelEventTarget::Native;
+            if let Some(resolution) = self.restore_resolution {
+                request.resolution = resolution;
+            }
+        }
+        write_mode(&self.feature, current, request).await
     }
 }
 
-/// Read-modify-write `feature`'s mode to diverted reporting with `divert`'s
-/// fields, keeping every firmware-owned field, and check the echo. A wheel
-/// already in that mode is left untouched.
-pub(super) async fn divert(
+/// Write `request` unless the wheel's `current` mode already matches it, and
+/// check the echo.
+async fn write_mode(
     feature: &HiResWheelFeature,
-    divert: MainWheelDivert,
+    current: WheelMode,
+    request: WheelMode,
 ) -> Result<(), Hidpp20Error> {
-    let current = feature.get_wheel_mode().await?;
-    let request = diverted_mode(current, divert);
     if documented(current) == documented(request) {
         return Ok(());
     }
@@ -120,15 +150,10 @@ pub(crate) async fn undivert(
     resolution: Option<WheelResolution>,
 ) -> Result<(), Hidpp20Error> {
     let current = feature.get_wheel_mode().await?;
-    let resolution = resolution.unwrap_or(current.resolution);
-    if current.target == WheelEventTarget::Native && current.resolution == resolution {
-        return Ok(());
-    }
     let mut request = current;
     request.target = WheelEventTarget::Native;
-    request.resolution = resolution;
-    let echo = feature.set_wheel_mode(request).await?;
-    applied(echo, request)
+    request.resolution = resolution.unwrap_or(current.resolution);
+    write_mode(feature, current, request).await
 }
 
 /// The resolution native reporting had before this session, read from the
@@ -163,6 +188,16 @@ fn hidpp_resolution(resolution: ScrollResolution) -> WheelResolution {
     match resolution {
         ScrollResolution::Low => WheelResolution::Low,
         ScrollResolution::High => WheelResolution::High,
+    }
+}
+
+/// Whether the wheel answered `error` itself, so that asking again would get
+/// the same answer.
+pub(super) fn refused(error: &Hidpp20Error) -> bool {
+    match error {
+        Hidpp20Error::Feature(kind) => *kind != ErrorType::Busy,
+        Hidpp20Error::UnsupportedResponse => true,
+        _ => false,
     }
 }
 

@@ -37,9 +37,11 @@ use openlogi_agent_core::watchers::foreground_app::ForegroundUpdate;
 use openlogi_agent_core::watchers::input_monitoring::InputMonitoring;
 use openlogi_agent_core::watchers::inventory::{InventoryEvent, InventoryRefresh};
 use openlogi_agent_core::watchers::light::LightEvent;
+use openlogi_agent_core::watchers::wheel_reports;
 use openlogi_core::config::Config;
+use openlogi_hid::session::gesture::MainWheelReports;
 use openlogi_hook::Hook;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 use tracing::{debug, info, warn};
 
 #[cfg(target_os = "macos")]
@@ -267,6 +269,7 @@ impl Wanted {
                 ring_haptics,
                 signals,
                 shutdown_requests,
+                wheel_reports: wheel_reports::spawn(),
                 hidpp_watchers: WatcherFleet::Inactive,
                 hook: None,
                 capture_mouse_events,
@@ -295,6 +298,9 @@ struct Running {
     ring_haptics: server::RingHapticPlayer,
     signals: ShutdownSignals,
     shutdown_requests: ShutdownRequests,
+    /// Where the main wheel's reports go, for the capture sessions that move
+    /// them and the hook that leaves native ones alone.
+    wheel_reports: watch::Receiver<MainWheelReports>,
     hidpp_watchers: WatcherFleet,
     /// The OS hook, installed once Accessibility is granted and dropped on
     /// revoke (dropping the handle stops its thread).
@@ -706,6 +712,7 @@ impl Running {
             self.shared.keyboard_bindings.clone(),
             self.inputs.dispatcher.clone(),
             self.inputs.scroll_input.clone(),
+            self.wheel_reports.clone(),
             Arc::clone(&self.event_monitor),
             self.shared.flow.input(),
         )
@@ -758,8 +765,11 @@ impl Running {
         // The agent stays — at startup, or after a replacement that did not
         // happen — so ring sessions arm the haptic engine again.
         self.ring_haptics.resume();
-        self.hidpp_watchers =
-            WatcherFleet::Running(startup::spawn_hidpp_watchers(&self.shared, &self.inputs));
+        self.hidpp_watchers = WatcherFleet::Running(startup::spawn_hidpp_watchers(
+            &self.shared,
+            &self.inputs,
+            self.wheel_reports.clone(),
+        ));
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]

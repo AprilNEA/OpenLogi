@@ -227,9 +227,9 @@ impl ArmedControls {
             return false;
         }
         if let Some(wheel) = self.main_wheel.as_ref()
-            && let Err(error) = wheel.divert().await
+            && let Err(error) = wheel.apply().await
         {
-            warn!(?error, "main-wheel re-divert after wake failed");
+            warn!(?error, "re-arming the main wheel after wake failed");
             return false;
         }
         // A half-applied host mode mutes buttons with no spy to replace them.
@@ -496,7 +496,7 @@ async fn arm_main_wheel(
     // Same ownership rule as the thumb wheel: recorded before the write,
     // which a transport error leaves uncertain.
     let wheel = armed.main_wheel.insert(wheel);
-    match wheel.divert().await {
+    match wheel.apply().await {
         Ok(()) => Ok(()),
         Err(error @ Hidpp20Error::Channel(_)) => Err(error.into()),
         Err(error) => {
