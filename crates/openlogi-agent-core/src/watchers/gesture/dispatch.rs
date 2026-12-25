@@ -229,6 +229,10 @@ impl InputDispatcher {
                     debug!(key, %button, ?direction, "gesture from a canceled button lifecycle — ignored");
                     return;
                 };
+                if press.volume.is_some() {
+                    // This hold's motion already arrives as `GestureMotion`.
+                    return;
+                }
                 let bindings = plan
                     .gesture_bindings
                     .get(&button)

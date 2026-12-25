@@ -142,6 +142,14 @@ fn committed_side_gesture_preserves_subsequent_motion() {
         }),
         "a committed hold must retain motion for volume adjustment",
     );
+    assert_eq!(
+        rx.try_recv(),
+        Ok(CapturedInput::Gesture(
+            ButtonId::Back,
+            GestureDirection::Down
+        )),
+        "the same motion still chains swipes for other actions",
+    );
     acc.on_event(release(), &[], &[], &buttons, &[], &tx);
     assert_eq!(rx.try_recv(), Ok(CapturedInput::ButtonUp(ButtonId::Back)));
     acc.on_event(

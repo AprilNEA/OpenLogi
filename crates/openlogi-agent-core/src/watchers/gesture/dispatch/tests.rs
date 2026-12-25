@@ -77,6 +77,13 @@ fn captured_volume_motion_dispatches_until_release_or_session_cancellation() {
         dispatcher.dispatch(&session, &plan, motion(-100));
         assert_action(&events, &Action::VolumeUp);
         assert_action(&events, &Action::VolumeUp);
+        // The capture session keeps chaining swipes for other actions. Here
+        // the same travel already moved the volume, so it must not count twice.
+        dispatcher.dispatch(
+            &session,
+            &plan,
+            CapturedInput::Gesture(button, GestureDirection::Up),
+        );
         dispatcher.dispatch(&session, &plan, motion(-49));
         dispatcher.dispatch(&session, &plan, motion(50));
         assert_action(&events, &Action::VolumeDown);
