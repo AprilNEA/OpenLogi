@@ -1,0 +1,8 @@
+id: device-dpi-cache-slot-wait
+language: rust
+severity: error
+message: Use cache_slot().await in DPI tests so one stalled test cannot block all other cache users indefinitely.
+files:
+  - crates/openlogi-device/src/write/dpi/tests.rs
+rule:
+  pattern: CACHE_SLOT.lock().await

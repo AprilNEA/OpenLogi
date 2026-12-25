@@ -6,6 +6,41 @@ use super::*;
 use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
 use crate::write::HidppFeatureErrorKind;
 
+// Allow for the entire queue of DPI tests, including silent sensor probes.
+const CACHE_SLOT_TIMEOUT: Duration = Duration::from_secs(15);
+
+async fn wait_for_cache_slot() -> Result<tokio::sync::MutexGuard<'static, ()>, Elapsed> {
+    // Parallel scripted mice can evict each other from the process-wide DPI cache
+    // between writes, changing the packet counts observed by cache tests.
+    static CACHE_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    tokio::time::timeout(CACHE_SLOT_TIMEOUT, CACHE_SLOT.lock()).await
+}
+
+async fn cache_slot() -> tokio::sync::MutexGuard<'static, ()> {
+    wait_for_cache_slot()
+        .await
+        .expect("timed out waiting for the shared DPI test cache slot")
+}
+
+#[tokio::test]
+async fn cache_slot_wait_times_out() {
+    let _held = cache_slot().await;
+    tokio::time::pause();
+    let started = Instant::now();
+    // The outer deadline also bounds this test if the inner timeout is removed.
+    tokio::time::timeout(
+        CACHE_SLOT_TIMEOUT + Duration::from_secs(1),
+        wait_for_cache_slot(),
+    )
+    .await
+    .expect("the DPI cache slot wait did not enforce its own deadline")
+    .expect_err("a second waiter acquired the held DPI cache slot");
+    assert!(
+        started.elapsed() >= CACHE_SLOT_TIMEOUT,
+        "the waiter gave up early"
+    );
+}
+
 const ADJUSTABLE_INDEX: u8 = 0x04;
 const GET_DPI_LIST: u8 = 1;
 const GET_DPI: u8 = 2;
@@ -274,6 +309,7 @@ impl Harness {
 #[tokio::test]
 async fn extended_writes_carry_y_and_lod_only_when_the_sensor_advertises_them()
 -> Result<(), WriteError> {
+    let _slot = cache_slot().await;
     let medium = u8::from(Lod::Medium);
     let not_supported = u8::from(Lod::NotSupported);
     let cases = [
@@ -302,6 +338,7 @@ async fn extended_writes_carry_y_and_lod_only_when_the_sensor_advertises_them()
 
 #[tokio::test]
 async fn a_capability_reply_for_another_sensor_blocks_the_write() {
+    let _slot = cache_slot().await;
     let mut sensor = ExtendedSensor::new(SensorCapabilities::DPI_Y | SensorCapabilities::LOD);
     sensor.capability_echo = 1;
     let harness = Harness::new(sensor).await;
@@ -320,6 +357,7 @@ async fn a_capability_reply_for_another_sensor_blocks_the_write() {
 
 #[tokio::test]
 async fn a_dpi_outside_the_reported_list_is_rejected_before_any_write() {
+    let _slot = cache_slot().await;
     let unsupported = Err(WriteError::DpiUnsupported {
         requested: Dpi::new(1000),
     });
@@ -347,6 +385,7 @@ async fn a_dpi_outside_the_reported_list_is_rejected_before_any_write() {
 
 #[tokio::test]
 async fn a_dpi_the_device_keeps_after_one_retry_is_reported_as_not_applied() {
+    let _slot = cache_slot().await;
     let harness = Harness::new(AdjustableSensor {
         version: 1,
         current: 800,
@@ -369,6 +408,7 @@ async fn a_dpi_the_device_keeps_after_one_retry_is_reported_as_not_applied() {
 
 #[tokio::test]
 async fn a_supported_dpi_the_device_applies_is_written_once() -> Result<(), WriteError> {
+    let _slot = cache_slot().await;
     let harness = Harness::new(AdjustableSensor {
         version: 1,
         current: 800,
@@ -384,7 +424,133 @@ async fn a_supported_dpi_the_device_applies_is_written_once() -> Result<(), Writ
 }
 
 #[tokio::test]
+async fn dpi_change_tracking_returns_the_complete_outcome() -> Result<(), WriteError> {
+    let _slot = cache_slot().await;
+    let sensor = AdjustableSensor {
+        version: 1,
+        current: 800,
+        default: 800,
+        stuck_at: None,
+    };
+    let target = DpiTarget::Value(Dpi::new(1600));
+    let harness = Harness::new(sensor).await;
+    let changed = set_dpi_target_tracking_change_on(
+        &harness.shared,
+        target,
+        DpiChangeSource::Probe(&DpiProbeTime::default()),
+    )
+    .await?;
+    assert_eq!(
+        changed,
+        DpiWriteOutcome {
+            written: Some(Dpi::new(1600)),
+            changed: Some(Dpi::new(1600)),
+        }
+    );
+    let unchanged = set_dpi_target_tracking_change_on(
+        &harness.shared,
+        target,
+        DpiChangeSource::Probe(&DpiProbeTime::default()),
+    )
+    .await?;
+    assert_eq!(
+        unchanged,
+        DpiWriteOutcome {
+            written: Some(Dpi::new(1600)),
+            changed: None,
+        }
+    );
+    assert_eq!(harness.requests_to(ADJUSTABLE_INDEX, GET_DPI).len(), 4);
+
+    let quiet = Harness::new(sensor).await;
+    set_dpi_target_on(&quiet.shared, target).await?;
+    assert_eq!(quiet.requests_to(ADJUSTABLE_INDEX, GET_DPI).len(), 1);
+
+    let known = Harness::new(sensor).await;
+    let reading = get_dpi_info_on(&known.shared).await?.current;
+    let outcome =
+        set_dpi_target_tracking_change_on(&known.shared, target, DpiChangeSource::Known(reading))
+            .await?;
+    assert_eq!(
+        outcome,
+        DpiWriteOutcome {
+            written: Some(Dpi::new(1600)),
+            changed: Some(Dpi::new(1600)),
+        }
+    );
+    assert_eq!(known.requests_to(ADJUSTABLE_INDEX, GET_DPI).len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn dpi_change_tracking_reuses_the_extended_sensors_parameter_read() -> Result<(), WriteError>
+{
+    let _slot = cache_slot().await;
+    let harness = Harness::new(ExtendedSensor::new(SensorCapabilities::LOD)).await;
+    let target = DpiTarget::Value(Dpi::new(1200));
+    let changed = set_dpi_target_tracking_change_on(
+        &harness.shared,
+        target,
+        DpiChangeSource::Probe(&DpiProbeTime::default()),
+    )
+    .await?;
+    assert_eq!(
+        changed,
+        DpiWriteOutcome {
+            written: Some(Dpi::new(1200)),
+            changed: Some(Dpi::new(1200)),
+        }
+    );
+    assert_eq!(harness.requests_to(EXTENDED_INDEX, GET_PARAMETERS).len(), 2);
+
+    // A cached descriptor skips discovery, but the previous DPI must stay live.
+    let before = (harness.written)().len();
+    let next = set_dpi_target_tracking_change_on(
+        &harness.shared,
+        DpiTarget::Value(Dpi::new(800)),
+        DpiChangeSource::Probe(&DpiProbeTime::default()),
+    )
+    .await?;
+    assert_eq!(next.changed, Some(Dpi::new(800)));
+    assert_eq!((harness.written)().len() - before, 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn dpi_change_tracking_requires_both_readings() -> Result<(), WriteError> {
+    let _slot = cache_slot().await;
+    let harness = Harness::new(RejectingSensor {
+        sensor: AdjustableSensor {
+            version: 1,
+            current: 800,
+            default: 800,
+            stuck_at: None,
+        },
+        function: GET_DPI,
+        error: BUSY,
+    })
+    .await;
+    let target = DpiTarget::Value(Dpi::new(1600));
+    let probe = DpiProbeTime::default();
+    for source in [
+        DpiChangeSource::Probe(&probe),
+        DpiChangeSource::Known(Dpi::new(800)),
+    ] {
+        assert_eq!(
+            set_dpi_target_tracking_change_on(&harness.shared, target, source).await?,
+            DpiWriteOutcome {
+                written: Some(Dpi::new(1600)),
+                changed: None,
+            },
+        );
+    }
+    assert_eq!(harness.dpi_writes(), [1600, 1600]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_lowest_target_writes_the_smallest_listed_dpi() -> Result<(), WriteError> {
+    let _slot = cache_slot().await;
     let adjustable = Harness::new(AdjustableSensor {
         version: 1,
         current: 1600,
@@ -412,6 +578,7 @@ async fn the_lowest_target_writes_the_smallest_listed_dpi() -> Result<(), WriteE
 
 #[tokio::test]
 async fn the_default_target_writes_the_reported_default() -> Result<(), WriteError> {
+    let _slot = cache_slot().await;
     let adjustable = Harness::new(AdjustableSensor {
         version: 1,
         current: 800,
@@ -442,6 +609,7 @@ async fn the_default_target_writes_the_reported_default() -> Result<(), WriteErr
 
 #[tokio::test]
 async fn an_unlisted_default_writes_the_nearest_listed_dpi() -> Result<(), WriteError> {
+    let _slot = cache_slot().await;
     let harness = Harness::new(AdjustableSensor {
         version: 1,
         current: 800,
@@ -460,6 +628,7 @@ async fn an_unlisted_default_writes_the_nearest_listed_dpi() -> Result<(), Write
 
 #[tokio::test]
 async fn the_default_target_writes_nothing_without_a_reported_default() -> Result<(), WriteError> {
+    let _slot = cache_slot().await;
     let harness = Harness::new(AdjustableSensor {
         version: 1,
         current: 800,
@@ -479,6 +648,7 @@ async fn the_default_target_writes_nothing_without_a_reported_default() -> Resul
 #[tokio::test]
 async fn the_default_target_takes_the_feature_version_from_the_feature_table()
 -> Result<(), WriteError> {
+    let _slot = cache_slot().await;
     // Every sensor puts 1600 in the default-DPI bytes. Only the version its
     // feature lookup reports decides whether those bytes are a default.
     for (version, written) in [(0, None), (1, Some(1600)), (2, Some(1600))] {
@@ -514,6 +684,7 @@ const LISTING_SENSOR: AdjustableSensor = AdjustableSensor {
 
 #[tokio::test]
 async fn a_dpi_read_the_device_rejects_as_an_invalid_argument_is_unsupported() {
+    let _slot = cache_slot().await;
     for function in [GET_SENSOR_COUNT, GET_DPI, GET_DPI_LIST] {
         let harness = Harness::new(RejectingSensor {
             sensor: LISTING_SENSOR,
@@ -533,6 +704,7 @@ async fn a_dpi_read_the_device_rejects_as_an_invalid_argument_is_unsupported() {
 
 #[tokio::test]
 async fn a_busy_dpi_list_read_stays_transient() {
+    let _slot = cache_slot().await;
     let harness = Harness::new(RejectingSensor {
         sensor: LISTING_SENSOR,
         function: GET_DPI_LIST,
@@ -552,6 +724,7 @@ async fn a_busy_dpi_list_read_stays_transient() {
 #[tokio::test]
 async fn repeated_adjustable_dpi_writes_and_reads_reuse_cached_feature_and_capabilities()
 -> Result<(), WriteError> {
+    let _slot = cache_slot().await;
     let harness = Harness::new(AdjustableSensor {
         version: 1,
         current: 800,
@@ -603,6 +776,7 @@ async fn repeated_adjustable_dpi_writes_and_reads_reuse_cached_feature_and_capab
 #[tokio::test]
 async fn repeated_extended_dpi_writes_cache_feature_ranges_and_sensor_capabilities()
 -> Result<(), WriteError> {
+    let _slot = cache_slot().await;
     let harness = Harness::new(ExtendedSensor::new(
         SensorCapabilities::DPI_Y | SensorCapabilities::LOD,
     ))
@@ -637,6 +811,7 @@ async fn dpi_cache_rejects_replaced_slot_identity() -> Result<(), WriteError> {
         current: u16,
     }
 
+    let _slot = cache_slot().await;
     let mouse = Arc::new(Mutex::new(SlotMouse {
         unit_id: [0x11, 0x22, 0x33, 0x44],
         supported: [800, 1600],
@@ -740,7 +915,8 @@ async fn dpi_cache_rejects_replaced_slot_identity() -> Result<(), WriteError> {
 }
 
 #[tokio::test]
-async fn cached_dpi_read_reopens_after_invalid_function() -> Result<(), WriteError> {
+async fn cached_dpi_read_and_tracked_write_reopen_after_invalid_function() -> Result<(), WriteError>
+{
     const INVALID_FUNCTION_ID: u8 = 0x07;
     const MOVED_INDEX: u8 = 0x09;
 
@@ -749,6 +925,7 @@ async fn cached_dpi_read_reopens_after_invalid_function() -> Result<(), WriteErr
         current: u16,
     }
 
+    let _slot = cache_slot().await;
     let state = Arc::new(Mutex::new(MovingSensor {
         active_index: ADJUSTABLE_INDEX,
         current: 800,
@@ -758,7 +935,7 @@ async fn cached_dpi_read_reopens_after_invalid_function() -> Result<(), WriteErr
         if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
             return None;
         }
-        let state = responder_state
+        let mut state = responder_state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let mut payload = [0u8; 16];
@@ -779,9 +956,15 @@ async fn cached_dpi_read_reopens_after_invalid_function() -> Result<(), WriteErr
                     payload[0] = request[4];
                     payload[1..3].copy_from_slice(&state.current.to_be_bytes());
                 }
+                SET_DPI => {
+                    state.current = u16::from_be_bytes([request[5], request[6]]);
+                    payload[..3].copy_from_slice(&request[4..7]);
+                }
                 _ => return None,
             },
-            (ADJUSTABLE_INDEX, _) => return Some(feature_error(request, INVALID_FUNCTION_ID)),
+            (ADJUSTABLE_INDEX, _) | (MOVED_INDEX, SET_DPI) => {
+                return Some(feature_error(request, INVALID_FUNCTION_ID));
+            }
             _ => return None,
         }
         let mut response = vec![0u8; 20];
@@ -816,6 +999,23 @@ async fn cached_dpi_read_reopens_after_invalid_function() -> Result<(), WriteErr
         reopened.capabilities.values(),
         [Dpi::new(800), Dpi::new(1600)]
     );
+
+    // Move back. The stale index drops the optional GET, then rejects SET.
+    // Rediscovery probes the live feature again without losing the first wait.
+    state
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .active_index = ADJUSTABLE_INDEX;
+    let probe = DpiProbeTime::default();
+    let started = Instant::now();
+    let outcome = set_dpi_target_tracking_change_on(
+        &shared,
+        DpiTarget::Value(Dpi::new(800)),
+        DpiChangeSource::Probe(&probe),
+    )
+    .await?;
+    assert_eq!(outcome.changed, Some(Dpi::new(800)));
+    assert!(probe.exclude_from(started) >= started + CHANGE_PROBE_TIMEOUT);
     Ok(())
 }
 
@@ -846,7 +1046,7 @@ fn cache_identity_probe_budget_fits_inside_write_deadline() {
 /// probe quickly: without it, a silent `0x0003` exchange would hold the write
 /// for the channel's full 5 s and trigger the caller's outer write timeout
 /// before the DPI write is even sent.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn dpi_write_survives_silent_cache_identity_probe() -> Result<(), WriteError> {
     const DEVICE_INFO_INDEX: u8 = 0x02;
 
@@ -864,6 +1064,9 @@ async fn dpi_write_survives_silent_cache_identity_probe() -> Result<(), WriteErr
         current: u16,
     }
 
+    // Wait on real time until the other tests release the process-wide slot.
+    let _slot = cache_slot().await;
+    tokio::time::pause();
     for initial_mode in [
         IdentityMode::SilentDeviceInfo,
         IdentityMode::SilentFeatureLookup,
@@ -965,6 +1168,7 @@ async fn cached_dpi_write_survives_silent_identity_recheck() -> Result<(), Write
         current: u16,
     }
 
+    let _slot = cache_slot().await;
     let mouse = Arc::new(Mutex::new(SlotMouse {
         silent_info: false,
         current: 800,

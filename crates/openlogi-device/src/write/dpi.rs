@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
@@ -15,6 +16,8 @@ use hidpp::{
     },
     protocol::v20::{ErrorType, Hidpp20Error},
 };
+use tokio::sync::watch;
+use tokio::time::{Instant, error::Elapsed};
 use tracing::debug;
 
 use crate::SharedChannel;
@@ -32,6 +35,66 @@ pub use openlogi_core::hid::dpi::{Dpi, DpiCapabilities, DpiInfo};
 /// per device, and every Logitech pointing device reports its pointer sensor
 /// first.
 const SENSOR: u8 = 0;
+const CHANGE_PROBE_TIMEOUT: Duration = Duration::from_millis(200);
+
+/// Tracks the time spent on an optional sensor read separately from a DPI
+/// write's ordinary timeout. One timer belongs to one write.
+pub struct DpiProbeTime(watch::Sender<Duration>);
+
+impl Default for DpiProbeTime {
+    fn default() -> Self {
+        Self(watch::channel(Duration::ZERO).0)
+    }
+}
+
+impl DpiProbeTime {
+    /// Adjust a write's start for follow-up deadlines after the write returns.
+    /// The optional read spends its own time rather than that of the follow-up.
+    #[must_use]
+    pub fn exclude_from(&self, started: Instant) -> Instant {
+        started + *self.0.borrow()
+    }
+
+    /// Run the write with its full ordinary budget plus only the time spent
+    /// in the optional read. Required sensor reads spend the ordinary budget.
+    pub async fn within_write_budget<T>(
+        &self,
+        budget: Duration,
+        write: impl Future<Output = T>,
+    ) -> Result<T, Elapsed> {
+        let base = Instant::now() + budget;
+        let mut extra = self.0.subscribe();
+        tokio::pin!(write);
+        loop {
+            let deadline = base + *extra.borrow_and_update();
+            tokio::select! {
+                biased;
+                _ = extra.changed() => {},
+                result = tokio::time::timeout_at(deadline, &mut write) => {
+                    if result.is_ok() || !extra.has_changed().unwrap_or(false) {
+                        return result;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn read(&self, feature: &DpiFeature) -> Option<Dpi> {
+        let started = Instant::now();
+        let grace = hidpp::channel::STALE_REPLY_GRACE;
+        // A stale cached feature can force a second probe after rediscovery.
+        let prior = *self.0.borrow();
+        self.0.send_replace(prior + CHANGE_PROBE_TIMEOUT + grace);
+        let reading = tokio::time::timeout(CHANGE_PROBE_TIMEOUT, feature.current_dpi()).await;
+        if matches!(&reading, Err(_) | Ok(Err(Hidpp20Error::Channel(_)))) {
+            // A lost reply or failed transport write can quarantine the
+            // verification GET. Spend that grace in the optional phase.
+            tokio::time::sleep(grace).await;
+        }
+        self.0.send_replace(prior + started.elapsed());
+        reading.ok().and_then(Result::ok)
+    }
+}
 
 /// Maximum open `(channel, device_index)` DPI descriptors retained in memory.
 /// Small bounded LRU covers multi-mouse setups without unbounded growth.
@@ -337,16 +400,19 @@ impl DpiFeature {
     }
 
     /// Sets [`SENSOR`]'s DPI, caching `0x2202` sensor capabilities on first
-    /// read so subsequent writes skip `getSensorCapabilities`.
+    /// read. Returns the previous DPI when preserving other sensor parameters.
     async fn set_dpi(
         &mut self,
         channel: &Arc<HidppChannel>,
         device_index: u8,
         dpi: Dpi,
-    ) -> Result<(), Hidpp20Error> {
+    ) -> Result<Option<Dpi>, Hidpp20Error> {
         let dpi = dpi.into();
         match self {
-            Self::Adjustable { feature, .. } => feature.set_sensor_dpi(SENSOR, dpi).await,
+            Self::Adjustable { feature, .. } => {
+                feature.set_sensor_dpi(SENSOR, dpi).await?;
+                Ok(None)
+            }
             Self::Extended {
                 feature,
                 sensor_capabilities,
@@ -373,7 +439,8 @@ impl DpiFeature {
                         SENSOR,
                         SetDpiParameters::for_sensor(capabilities, dpi, dpi, current.lod),
                     )
-                    .await
+                    .await?;
+                Ok(Some(current.dpi_x.into()))
             }
         }
     }
@@ -724,24 +791,43 @@ pub(super) async fn set_dpi_on_channel(
     index: u8,
     dpi: Dpi,
 ) -> Result<(), WriteError> {
-    set_dpi_target_on_channel(channel, index, DpiTarget::Value(dpi))
+    write_dpi_target(channel, index, DpiTarget::Value(dpi), None)
         .await
         .map(|_| ())
 }
 
+/// The source of the sensor reading before a tracked write.
+#[derive(Clone, Copy)]
+pub enum DpiChangeSource<'a> {
+    /// A reading already taken in the same transport turn.
+    Known(Dpi),
+    /// Read older sensors that do not already report the value during a write.
+    Probe(&'a DpiProbeTime),
+}
+
+/// What a DPI write requested and which change was confirmed by the sensor.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DpiWriteOutcome {
+    /// The value written, including acknowledged writes with no read-back.
+    pub written: Option<Dpi>,
+    /// The new value when both sensor readings confirm a change.
+    pub changed: Option<Dpi>,
+}
+
 /// The DPI write behind [`set_dpi_on_channel`] and [`set_dpi_target_on`]:
-/// resolve `target` against the sensor, write it and return the DPI written,
-/// or `None` when [`DpiTarget::Default`] finds no default.
-async fn set_dpi_target_on_channel(
+/// resolve the target against the sensor and report the write outcome.
+/// A missing sensor default leaves both fields empty for [`DpiTarget::Default`].
+async fn write_dpi_target(
     channel: &Arc<HidppChannel>,
     index: u8,
     target: DpiTarget,
-) -> Result<Option<Dpi>, WriteError> {
+    tracking: Option<DpiChangeSource<'_>>,
+) -> Result<DpiWriteOutcome, WriteError> {
     if let Some((kind, supported)) =
         verify_cached_dpi(channel, index, HidppOperation::WriteDpi).await?
     {
         let mut feature = DpiFeature::from_cached(channel, index, kind);
-        match apply_dpi_target(channel, index, &mut feature, &supported, target).await {
+        match apply_dpi_target(channel, index, &mut feature, &supported, target, tracking).await {
             Ok(written) => return Ok(written),
             // Validation / readback verdicts are facts about the device, not a
             // stale cached feature index. Keep the cache and surface directly.
@@ -783,7 +869,7 @@ async fn set_dpi_target_on_channel(
             supported.clone(),
         );
     }
-    apply_dpi_target(channel, index, &mut feature, &supported, target).await
+    apply_dpi_target(channel, index, &mut feature, &supported, target, tracking).await
 }
 
 async fn apply_dpi_target(
@@ -792,7 +878,8 @@ async fn apply_dpi_target(
     feature: &mut DpiFeature,
     supported: &DpiCapabilities,
     target: DpiTarget,
-) -> Result<Option<Dpi>, WriteError> {
+    tracking: Option<DpiChangeSource<'_>>,
+) -> Result<DpiWriteOutcome, WriteError> {
     let feature_hex = feature.id();
     let write_error = |e| classify_hidpp_error(e, HidppOperation::WriteDpi, feature_hex);
     let dpi = match target {
@@ -801,7 +888,7 @@ async fn apply_dpi_target(
         DpiTarget::Default => {
             let Some(default) = feature.default_dpi().await.map_err(write_error)? else {
                 debug!(index, "sensor reports no default DPI — nothing written");
-                return Ok(None);
+                return Ok(DpiWriteOutcome::default());
             };
             supported.nearest(default)
         }
@@ -809,10 +896,24 @@ async fn apply_dpi_target(
     if !supported.contains(dpi) {
         return Err(WriteError::DpiUnsupported { requested: dpi });
     }
-    feature
+    // Bound the optional pre-read independently. A missing reading can
+    // suppress feedback, but must not prevent the user's write from running.
+    let previous = match (tracking, &*feature) {
+        (Some(DpiChangeSource::Known(dpi)), _) => Some(dpi),
+        (Some(DpiChangeSource::Probe(time)), DpiFeature::Adjustable { .. }) => {
+            time.read(feature).await
+        }
+        _ => None,
+    };
+    let before_write = feature
         .set_dpi(channel, index, dpi)
         .await
         .map_err(write_error)?;
+    let previous = tracking.and_then(|_| before_write.or(previous));
+    let outcome = |confirmed: Option<Dpi>| DpiWriteOutcome {
+        written: Some(dpi),
+        changed: confirmed.filter(|&actual| previous.is_some_and(|before| before != actual)),
+    };
     // Read back to confirm the firmware accepted the value. A mismatch is a
     // silent failure mode that's otherwise invisible — a device in a low-power
     // state can ACK the write yet keep the old value. A single re-write
@@ -822,13 +923,13 @@ async fn apply_dpi_target(
     // A failed read-back leaves the acknowledged write standing.
     let Ok(actual) = feature.current_dpi().await else {
         debug!(index, %dpi, "wrote DPI (read-back skipped)");
-        return Ok(Some(dpi));
+        return Ok(outcome(None));
     };
     if actual == dpi {
         debug!(index, %dpi, "wrote DPI (verified)");
-        return Ok(Some(dpi));
+        return Ok(outcome(Some(actual)));
     }
-    feature
+    let _ = feature
         .set_dpi(channel, index, dpi)
         .await
         .map_err(write_error)?;
@@ -841,7 +942,7 @@ async fn apply_dpi_target(
                 "DPI write landed on retry — first write was ACKed but dropped \
                  (device likely mid link re-establishment)"
             );
-            Ok(Some(dpi))
+            Ok(outcome(Some(retried)))
         }
         Ok(retried) => Err(WriteError::DpiNotApplied {
             requested: dpi,
@@ -849,7 +950,7 @@ async fn apply_dpi_target(
         }),
         Err(_) => {
             debug!(index, %dpi, "re-wrote DPI (read-back skipped)");
-            Ok(Some(dpi))
+            Ok(outcome(None))
         }
     }
 }
@@ -867,7 +968,26 @@ pub async fn set_dpi_target_on(
     shared: &SharedChannel,
     target: DpiTarget,
 ) -> Result<Option<Dpi>, WriteError> {
-    set_dpi_target_on_channel(shared.channel(), shared.device_index(), target).await
+    write_dpi_target(shared.channel(), shared.device_index(), target, None)
+        .await
+        .map(|outcome| outcome.written)
+}
+
+/// As [`set_dpi_target_on`], also reporting whether the sensor confirmed a
+/// change from its previous setting. An unavailable reading suppresses the
+/// change report without changing the write's result.
+pub async fn set_dpi_target_tracking_change_on(
+    shared: &SharedChannel,
+    target: DpiTarget,
+    source: DpiChangeSource<'_>,
+) -> Result<DpiWriteOutcome, WriteError> {
+    write_dpi_target(
+        shared.channel(),
+        shared.device_index(),
+        target,
+        Some(source),
+    )
+    .await
 }
 
 /// Read current DPI and supported values on an already-open [`SharedChannel`].
