@@ -679,6 +679,11 @@ async fn pending_handoff_replaces_a_stale_route_with_the_latest_publication() {
 
 #[tokio::test]
 async fn restore_retries_when_inventory_changes_during_an_awaited_write() {
+    replace_mid_restore(true).await;
+    replace_mid_restore(false).await;
+}
+
+async fn replace_mid_restore(replies: bool) {
     let route = DeviceRoute::Direct {
         vendor_id: 0x046d,
         product_id: 0xb35b,
@@ -719,12 +724,15 @@ async fn restore_retries_when_inventory_changes_during_an_awaited_write() {
                 [replacement_route.clone()],
                 replacement_winner.clone(),
             );
-            Some(request.to_vec())
+            replies.then(|| request.to_vec())
         });
     let superseded = scripted_channel(superseded_raw).await;
     registry.replace_node(node, [route], superseded);
 
-    let pending = match pending.retry(&registry).await {
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(1), pending.retry(&registry))
+        .await
+        .expect("a withdrawn route must not hold up its replacement");
+    let pending = match outcome {
         CaptureSessionOutcome::RestorePending(pending) => pending,
         CaptureSessionOutcome::Restored => {
             panic!("a write to a publication replaced during await is not final")
@@ -1051,6 +1059,31 @@ fn thumbwheel_spec() -> CaptureSpec {
         capture_thumbwheel: true,
         ..CaptureSpec::default()
     }
+}
+
+#[tokio::test]
+async fn a_failed_thumbwheel_wake_write_ends_capture() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let responder = thumbwheel_responder([0, 0], true);
+        let diverted = AtomicBool::new(false);
+        let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+            if request[2] == 3 && request[3] >> 4 == 2 && diverted.swap(true, Ordering::SeqCst) {
+                return Some(feature_error(request, 0x02));
+            }
+            responder(request)
+        });
+        let channel = scripted_channel(raw).await;
+        let device = Device::new(channel.clone(), 0xff).await.unwrap();
+        let mut armed = ArmedControls::default();
+        arm_controls_into(&device, &channel, 0xff, &thumbwheel_spec(), &mut armed)
+            .await
+            .unwrap();
+        assert!(!armed.rearm().await);
+        assert_eq!(reporting_writes(&handle).len(), 2);
+    })
+    .await
+    .expect("timed out checking capture after a refused thumb wheel wake write");
 }
 
 /// Arm the thumb wheel, then hand it back through the capture restore path,
