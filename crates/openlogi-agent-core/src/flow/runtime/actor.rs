@@ -80,7 +80,7 @@ pub(super) struct Actor {
     inventory: watch::Receiver<Arc<[InventoryDevice]>>,
     presence: Presence,
     ledger: IncomingLedger,
-    arrivals: JoinSet<Option<(PhysicalDeviceKey, bool)>>,
+    arrivals: JoinSet<Option<PhysicalDeviceKey>>,
     state: watch::Sender<TrustedInitialState>,
     revision: u64,
     pointer: PointerThread,
@@ -179,12 +179,11 @@ impl Actor {
                     }
                 }
                 proof = self.arrivals.join_next(), if !self.arrivals.is_empty() => {
-                    if let Some(Ok(Some((device, pointing)))) = proof {
-                        let now = Instant::now();
-                        if self.ledger.deadline().is_some_and(|end| now < end) {
-                            let observation = self.ledger.observe_presence(now, |key| (key == &device).then_some(pointing));
-                            self.apply_observation(observation);
-                        }
+                    if let Some(Ok(Some(device))) = proof
+                        && self.ledger.deadline().is_some_and(|end| Instant::now() < end)
+                    {
+                        self.presence.local_arrived(&device);
+                        self.devices_changed();
                     }
                 }
                 crossing = self.crossings.recv(), if self.crossings_open => {
@@ -419,9 +418,8 @@ impl Actor {
                         self.hardware.device_io.clone(),
                     ) {
                         let key = device.key().clone();
-                        let pointing = device.is_pointing();
                         self.arrivals
-                            .spawn(async move { watch.await.then_some((key, pointing)) });
+                            .spawn(async move { watch.await.then_some(key) });
                     }
                 }
                 info!(transfer = accept.transfer_id, "Flow handoff armed");
@@ -516,17 +514,13 @@ impl Actor {
     /// Settle the armed transfer with the devices now here, and tell the peers.
     fn devices_changed(&mut self) {
         let observation = self.ledger.observe(self.presence.devices(), Instant::now());
-        self.apply_observation(observation);
-        self.publish_state();
-    }
-
-    fn apply_observation(&mut self, observation: crate::flow::handoff::Observation) {
         if let Some(entry) = observation.entry {
             self.pointer.place(entry);
         }
         if let Some(done) = observation.completed {
             self.finish(&done);
         }
+        self.publish_state();
     }
 
     fn expire(&mut self) {

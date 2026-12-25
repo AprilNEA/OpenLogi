@@ -9,9 +9,9 @@ use super::{
     ARM_TIMEOUT, AfterSwitch, ArmDecision, CancelOutcome, CompletedTransfer, IncomingLedger,
     SwitchOutcome, SwitchSchedule, after_switch, entry_point,
 };
-use crate::flow::devices::LocalDevices;
+use crate::flow::devices::{LocalDevices, Presence};
 use crate::flow::edge::{EdgeCrossing, EdgeSide, Velocity};
-use crate::flow::test_support::{KEYBOARD, MOUSE, config, configured, record, unit_identity};
+use crate::flow::test_support::{KEYBOARD, MOUSE, config, configured, key, record, unit_identity};
 
 const SENDER: PublicKey = PublicKey::new([1; 32]);
 const OTHER: PublicKey = PublicKey::new([2; 32]);
@@ -74,8 +74,19 @@ fn a_verified_mouse_places_before_the_inventory_scan_finishes() {
     let mut ledger = IncomingLedger::default();
     let now = Instant::now();
     arm(&mut ledger, 7, now);
-    let observation =
-        ledger.observe_presence(now + ms(40), |key| (key.as_str() == MOUSE).then_some(true));
+    let mut presence = Presence::new(
+        config(vec![
+            configured(MOUSE, Some(1)),
+            configured(KEYBOARD, Some(1)),
+        ])
+        .into(),
+        &[
+            record(MOUSE, DeviceKind::Mouse, 0x0a, false),
+            record(KEYBOARD, DeviceKind::Keyboard, 0x0b, false),
+        ],
+    );
+    presence.local_arrived(&key(MOUSE));
+    let observation = ledger.observe(presence.devices(), now + ms(40));
     assert!(observation.entry.is_some());
     assert!(observation.completed.is_none());
     let later = ledger.observe(&devices(true, true), now + ms(1800));

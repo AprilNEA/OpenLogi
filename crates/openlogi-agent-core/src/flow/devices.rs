@@ -44,7 +44,7 @@ pub(crate) struct LocalDevice {
     identity: proto::DeviceIdentity,
     route: Option<DeviceRoute>,
     kind: DeviceKind,
-    /// What the inventory says, which can lag behind a device that left.
+    /// The last local observation, from inventory or a confirmed radio arrival.
     online: bool,
     holder: Holder,
 }
@@ -81,14 +81,12 @@ impl LocalDevice {
         &self.identity
     }
 
-    /// Whether this host holds the device: the inventory lists it online, and
-    /// no peer is known to hold it.
+    /// Whether the device was seen online here and no peer is known to hold it.
     pub(crate) const fn is_here(&self) -> bool {
         self.online && !matches!(self.holder, Holder::Peer { .. })
     }
 
-    /// Whether to tell peers that this host holds the device: only when the
-    /// inventory saw it connect since a peer last held it.
+    /// Tell peers when this host saw the device connect since a peer last held it.
     const fn is_reported(&self) -> bool {
         self.online && matches!(self.holder, Holder::Unclaimed)
     }

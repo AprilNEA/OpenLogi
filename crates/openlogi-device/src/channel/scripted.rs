@@ -118,6 +118,11 @@ pub async fn scripted_shared_channel(
     responder: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static,
 ) -> (SharedChannel, ReplayChannelHandle) {
     let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(responder);
+    let raw = if matches!(route, DeviceRoute::Bolt { .. }) {
+        raw.presenting_as(0xc548)
+    } else {
+        raw
+    };
     let channel = scripted_channel(raw).await;
     (SharedChannel::new(channel, route), handle)
 }

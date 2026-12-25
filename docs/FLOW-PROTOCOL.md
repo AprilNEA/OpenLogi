@@ -250,7 +250,9 @@ IDLE ──edge trigger──► REQUESTED ──Accept──► SWITCHING ─�
   changes for the requested physical unit. A matching link-up and fresh
   pairing record can confirm arrival. A read of the slot's unit ID can
   also confirm it if the notification is missed or the radio wakes late.
-  Full inventory updates still confirm arrivals on every transport.
+  A verified Bolt arrival updates which host holds the device even if
+  both inventories still list it as online. Full inventory updates can
+  confirm arrivals on every transport.
 - The first confirmed pointing device places the cursor at the entry edge.
   Each device counts once toward the transfer result. A confirmed Bolt
   return also starts the normal reconnect settings replay.

@@ -107,7 +107,7 @@ pub(crate) struct CompletedTransfer {
     pub(crate) result: proto::HandoffResult,
 }
 
-/// What one inventory update changed for the armed transfer.
+/// What one presence update changed for the armed transfer.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Observation {
     /// The first pointing device just arrived: place the cursor here.
@@ -218,20 +218,6 @@ impl IncomingLedger {
 
     /// Record the devices that are here now.
     pub(crate) fn observe(&mut self, devices: &LocalDevices, now: Instant) -> Observation {
-        self.observe_presence(now, |key| {
-            devices
-                .iter()
-                .find(|device| device.key() == key && device.is_here())
-                .map(super::devices::LocalDevice::is_pointing)
-        })
-    }
-
-    /// Apply a live unit-ID confirmation to the same ledger as full inventory.
-    pub(crate) fn observe_presence(
-        &mut self,
-        now: Instant,
-        mut present: impl FnMut(&PhysicalDeviceKey) -> Option<bool>,
-    ) -> Observation {
         let Some(pending) = self.pending.as_mut() else {
             return Observation::default();
         };
@@ -240,13 +226,16 @@ impl IncomingLedger {
             if expected.arrived_after.is_some() {
                 continue;
             }
-            let Some(pointing) = present(&expected.key) else {
+            let Some(arrived) = devices
+                .iter()
+                .find(|device| device.key() == &expected.key && device.is_here())
+            else {
                 continue;
             };
             expected.arrived_after = Some(now.saturating_duration_since(pending.accepted_at));
             // The kind of a device armed before the inventory listed it is
             // known only now.
-            if pointing && !pending.entry_placed {
+            if arrived.is_pointing() && !pending.entry_placed {
                 pending.entry_placed = true;
                 entry = Some(pending.entry.clone());
             }

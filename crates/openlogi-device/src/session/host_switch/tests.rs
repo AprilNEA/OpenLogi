@@ -379,14 +379,18 @@ async fn a_prepared_switch_writes_only_when_applied() {
 #[tokio::test]
 async fn a_failed_preparation_tells_whether_the_device_is_here() {
     let (busy, _handle) = shared_device(keyboard_busy_with_host_info).await;
-    let error = prepare_host_switch_on(&busy, 1, std::time::Duration::from_secs(1)).await.err();
+    let error = prepare_host_switch_on(&busy, 1, std::time::Duration::from_secs(1))
+        .await
+        .err();
     assert!(
         matches!(error, Some(PrepareHostSwitchError::CannotSwitch(_))),
         "got {error:?}"
     );
 
     let (away, _handle) = shared_device(|_| None).await;
-    let error = prepare_host_switch_on(&away, 1, std::time::Duration::from_secs(1)).await.err();
+    let error = prepare_host_switch_on(&away, 1, std::time::Duration::from_secs(1))
+        .await
+        .err();
     assert!(
         matches!(error, Some(PrepareHostSwitchError::NoAnswer(_))),
         "got {error:?}"
