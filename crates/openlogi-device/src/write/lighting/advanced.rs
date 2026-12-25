@@ -628,30 +628,20 @@ pub async fn set_startup_effect_on(
 }
 
 /// Compute the next `(flags, dim_secs, off_secs)` for `0x8071`
-/// `set_power_mode_config`, normalizing `dim <= off` (when both are non-zero)
-/// and toggling the power-save / off enable flag bits (`0x0001` / `0x0002`) so
-/// `0` ("Never") is accepted cleanly.
-const fn normalize_power_mode_fields(
-    mut flags: u16,
-    config: LightingPowerConfig,
-) -> (u16, u16, u16) {
+/// `set_power_mode_config`, normalizing `dim <= off` (when both are non-zero).
+///
+/// Hardware-verified on G915 (`0x8071` v0): `get_power_mode_config` returns
+/// capability bits in `flags` (e.g. `0x0003`), while `set_power_mode_config`
+/// rejects any non-zero `flags` with `InvalidArgument` and accepts `0x0000`
+/// for both timed values and `0` ("Never").
+const fn normalize_power_mode_fields(config: LightingPowerConfig) -> (u16, u16, u16) {
     let dim = config.dim_after_secs;
     let off = if dim > 0 && config.off_after_secs > 0 && config.off_after_secs < dim {
         dim
     } else {
         config.off_after_secs
     };
-    if dim > 0 {
-        flags |= 0x0001;
-    } else {
-        flags &= !0x0001;
-    }
-    if off > 0 {
-        flags |= 0x0002;
-    } else {
-        flags &= !0x0002;
-    }
-    (flags, dim, off)
+    (0x0000, dim, off)
 }
 
 /// Update `0x8071` inactivity dimming and power-off timeouts.
@@ -666,7 +656,7 @@ pub async fn set_lighting_power_config_on(
     let feature = open_feature::<RgbEffectsFeature>(&mut device).await?;
     let err = |e| classify_hidpp_error(e, HidppOperation::Lighting, RgbEffectsFeature::ID);
     let mut current = feature.get_power_mode_config().await.map_err(err)?;
-    let (flags, dim, off) = normalize_power_mode_fields(current.flags, config);
+    let (flags, dim, off) = normalize_power_mode_fields(config);
     current.flags = flags;
     current.no_activity_timeout_to_power_save = dim;
     current.no_activity_timeout_to_off = off;
@@ -725,23 +715,17 @@ mod tests {
     }
 
     #[test]
-    fn power_mode_fields_clamp_dim_above_off_and_toggle_never_flags() {
-        let (flags, dim, off) = normalize_power_mode_fields(
-            0x0003,
-            LightingPowerConfig {
-                dim_after_secs: 600,
-                off_after_secs: 300,
-            },
-        );
-        assert_eq!((flags & 0x0003, dim, off), (0x0003, 600, 600));
+    fn power_mode_fields_clamp_dim_above_off_and_use_zero_flags() {
+        let (flags, dim, off) = normalize_power_mode_fields(LightingPowerConfig {
+            dim_after_secs: 600,
+            off_after_secs: 300,
+        });
+        assert_eq!((flags, dim, off), (0x0000, 600, 600));
 
-        let (flags, dim, off) = normalize_power_mode_fields(
-            0x0003,
-            LightingPowerConfig {
-                dim_after_secs: 0,
-                off_after_secs: 0,
-            },
-        );
-        assert_eq!((flags & 0x0003, dim, off), (0x0000, 0, 0));
+        let (flags, dim, off) = normalize_power_mode_fields(LightingPowerConfig {
+            dim_after_secs: 0,
+            off_after_secs: 0,
+        });
+        assert_eq!((flags, dim, off), (0x0000, 0, 0));
     }
 }

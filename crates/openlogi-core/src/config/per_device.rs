@@ -807,6 +807,29 @@ impl Config {
             .or_default()
             .game_mode_disabled_usages = usages;
     }
+
+    /// Saved inactivity lighting dim / power-off timeouts for `device_key`.
+    #[must_use]
+    pub fn lighting_power_config(
+        &self,
+        device_key: &str,
+    ) -> Option<crate::hid::LightingPowerConfig> {
+        self.devices
+            .get(device_key)
+            .and_then(|d| d.lighting_power_config)
+    }
+
+    /// Persist inactivity lighting dim / power-off timeouts for `device_key`.
+    pub fn set_lighting_power_config(
+        &mut self,
+        device_key: &str,
+        config: Option<crate::hid::LightingPowerConfig>,
+    ) {
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .lighting_power_config = config;
+    }
 }
 
 #[cfg(test)]

@@ -265,12 +265,35 @@ impl AppState {
 
     #[must_use]
     pub fn current_lighting_power_config(&self) -> LightingPowerConfig {
-        self.current_record()
-            .and_then(|r| self.power_config_state.get(&r.device_key()).copied())
-            .unwrap_or(LightingPowerConfig {
+        let Some(record) = self.current_record() else {
+            return LightingPowerConfig {
+                dim_after_secs: 0,
+                off_after_secs: 0,
+            };
+        };
+        if let Some(live) = self.power_config_state.get(&record.device_key()).copied() {
+            return live;
+        }
+        if let Some(saved) = record
+            .persistent_config_key()
+            .and_then(|k| self.config.lighting_power_config(k))
+        {
+            return saved;
+        }
+        if record
+            .capabilities
+            .is_some_and(|caps| caps.rgb_power_config)
+        {
+            LightingPowerConfig {
                 dim_after_secs: 600,
                 off_after_secs: 900,
-            })
+            }
+        } else {
+            LightingPowerConfig {
+                dim_after_secs: 0,
+                off_after_secs: 0,
+            }
+        }
     }
 
     pub fn commit_lighting_power_config(
@@ -283,7 +306,26 @@ impl AppState {
             return events;
         };
         let key = record.device_key();
-        let Some(route) = record.route.clone() else {
+        let persistent_key = record.persistent_config_key().map(str::to_string);
+        let has_hw_power_config = record
+            .capabilities
+            .is_some_and(|caps| caps.rgb_power_config);
+        let route = record.route.clone();
+
+        if let Some(config_key) = persistent_key {
+            self.config
+                .edit(|cfg| cfg.set_lighting_power_config(&config_key, Some(config)));
+            if !self.persist_and_reload("inactivity lighting") {
+                return events;
+            }
+        }
+
+        if !has_hw_power_config {
+            self.power_config_state.insert(key, config);
+            return events;
+        }
+
+        let Some(route) = route else {
             return events;
         };
         let (reply, rx) = oneshot::channel();

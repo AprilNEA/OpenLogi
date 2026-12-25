@@ -328,6 +328,8 @@ impl Armed {
         running.shared.flow.arm();
         let (mut watchers, inventory_refresh) = startup::spawn_state_watchers(&running.shared);
         let mut ring = running.inputs.ring.subscribe();
+        let mut inactivity_tick = tokio::time::interval(std::time::Duration::from_secs(2));
+        inactivity_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         info!("openlogi-agent started");
         loop {
@@ -379,6 +381,13 @@ impl Armed {
                 },
                 Ok(()) = ring.changed() => {
                     running.apply_held_pointer().await;
+                }
+                _ = inactivity_tick.tick() => {
+                    running
+                        .orchestrator
+                        .lock()
+                        .await
+                        .poll_software_inactivity_lighting();
                 }
                 () = running.virtual_keyboard.lost() => {
                     info!("virtual HID keyboard is gone — reporting it unavailable");

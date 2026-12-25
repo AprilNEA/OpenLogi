@@ -22,14 +22,16 @@ pub(super) fn device_lighting_card(
         Load::Ready(info) => Some(info),
         _ => None,
     };
-    // Gate startup effect and inactivity timeouts on measured capability reads
-    // — never on bare feature presence (e.g. a 0x8070 v0 device lacks NV boot-up).
+    // Gate startup effect on measured capability reads. Inactivity timeouts
+    // use hardware `0x8071` timers when advertised, or agent software timers
+    // on `0x8070` RGB devices (such as G502 LIGHTSPEED).
     let show_startup = lighting_info
         .as_ref()
         .is_some_and(|info| info.caps.supports_startup_effect);
     let show_timeouts = lighting_info
         .as_ref()
-        .is_some_and(|info| info.caps.supports_power_timeouts);
+        .is_some_and(|info| info.caps.supports_power_timeouts)
+        || (caps.lighting && !caps.rgb_power_config);
     if !(show_dpi_led || show_startup || show_timeouts) {
         return None;
     }

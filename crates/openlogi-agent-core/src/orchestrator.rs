@@ -861,6 +861,52 @@ pub struct Orchestrator {
     observable: Arc<ObservableState>,
     /// Which devices' low batteries have been announced.
     low_battery: LowBatteryWatch,
+    /// Software inactivity-lighting phase per online `0x8070` RGB route (such
+    /// as G502 LIGHTSPEED) that lacks hardware `0x8071` power-mode timers.
+    software_inactivity_lighting: HashMap<DeviceRoute, InactivityPhase>,
+}
+
+/// Software inactivity-lighting phase enforced by the agent for `0x8070` RGB
+/// devices that do not expose `0x8071` hardware inactivity timers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum InactivityPhase {
+    #[default]
+    Full,
+    Dimmed,
+    Off,
+}
+
+const fn compute_inactivity_phase(
+    idle_secs: u64,
+    cfg: openlogi_core::hid::LightingPowerConfig,
+) -> InactivityPhase {
+    let off = cfg.off_after_secs as u64;
+    let dim = cfg.dim_after_secs as u64;
+    if off > 0 && idle_secs >= off {
+        InactivityPhase::Off
+    } else if dim > 0 && idle_secs >= dim {
+        InactivityPhase::Dimmed
+    } else {
+        InactivityPhase::Full
+    }
+}
+
+fn lighting_for_inactivity_phase(
+    base: &openlogi_core::config::Lighting,
+    phase: InactivityPhase,
+) -> openlogi_core::config::Lighting {
+    let mut next = base.clone();
+    match phase {
+        InactivityPhase::Full => {}
+        InactivityPhase::Dimmed => {
+            let dimmed = (u16::from(base.brightness) / 4).max(5);
+            next.brightness = u8::try_from(dimmed).unwrap_or(5);
+        }
+        InactivityPhase::Off => {
+            next.enabled = false;
+        }
+    }
+    next
 }
 
 /// See [`Orchestrator::inventory`] (the field) — the agent-side superset of
@@ -960,6 +1006,13 @@ impl ForcedReapply {
     }
 }
 
+fn initial_pointer_context() -> openlogi_hook::PointerContext {
+    openlogi_hook::PointerContext {
+        app: None,
+        target: openlogi_hook::PointerTarget::Unavailable,
+    }
+}
+
 impl Orchestrator {
     /// Build from a loaded config. Creates the shared handles and seeds
     /// them from the config with no devices yet; the first inventory tick fills
@@ -1043,10 +1096,7 @@ impl Orchestrator {
             devices: Vec::new(),
             current: 0,
             current_app: None,
-            pointer_context: openlogi_hook::PointerContext {
-                app: None,
-                target: openlogi_hook::PointerTarget::Unavailable,
-            },
+            pointer_context: initial_pointer_context(),
             inventory: InventoryState::Pending,
             forced_reapply: ForcedReapply::default(),
             capture_route_generations: HashMap::new(),
@@ -1075,6 +1125,7 @@ impl Orchestrator {
             shared,
             observable,
             low_battery: LowBatteryWatch::default(),
+            software_inactivity_lighting: HashMap::new(),
         };
         orch.rebuild();
         orch.observable
@@ -2119,6 +2170,16 @@ impl Orchestrator {
             let ticket = self.shared.dpi_led_order.request(&route);
             crate::hardware::write_dpi_led_in_background(self.shared.device(&route), ticket, on);
         }
+        if dev.capabilities.is_some_and(|caps| caps.rgb_power_config)
+            && let Some(power_cfg) = self.config.lighting_power_config(key)
+        {
+            let ticket = self.shared.lighting_config_order.request(&route);
+            crate::hardware::write_lighting_power_config_in_background(
+                self.shared.device(&route),
+                ticket,
+                power_cfg,
+            );
+        }
         // Apply even an empty saved list on reconnect when the keyboard exposes
         // `0x4522`, so clearing the last disabled key offline takes effect once
         // the keyboard wakes.
@@ -2494,6 +2555,68 @@ impl Orchestrator {
         self.reload_from(config, ConfigSource::Loaded);
     }
 
+    /// Enforce configured software inactivity lighting (`Dim after` / `Turn off
+    /// after`) on online `0x8070` RGB devices that lack `0x8071` hardware
+    /// power-mode timers (such as G502 LIGHTSPEED).
+    ///
+    /// Only dispatches an HID++ lighting write on phase transitions
+    /// (`Full ↔ Dimmed ↔ Off`).
+    pub fn poll_software_inactivity_lighting(&mut self) {
+        let Some(idle) = openlogi_hook::idle_duration() else {
+            return;
+        };
+        let idle_secs = idle.as_secs();
+        let mut live_routes = Vec::new();
+        for dev in &self.devices {
+            let caps = dev.capabilities.unwrap_or_default();
+            if !dev.online || !caps.lighting || caps.rgb_power_config {
+                continue;
+            }
+            let Some(route) = dev.route.clone() else {
+                continue;
+            };
+            let key = dev.config_key.as_str();
+            if !self.config.device_enabled(key) {
+                continue;
+            }
+            let Some(power_cfg) = self.config.lighting_power_config(key) else {
+                continue;
+            };
+            if power_cfg.dim_after_secs == 0 && power_cfg.off_after_secs == 0 {
+                continue;
+            }
+            let route_key = stable_id(dev).route_key();
+            let base = self
+                .config
+                .devices
+                .get(key)
+                .and_then(|d| d.effective_lighting(&route_key))
+                .cloned()
+                .unwrap_or_default();
+            if !base.enabled {
+                continue;
+            }
+            live_routes.push(route.clone());
+            let target = compute_inactivity_phase(idle_secs, power_cfg);
+            let prev = self
+                .software_inactivity_lighting
+                .get(&route)
+                .copied()
+                .unwrap_or(InactivityPhase::Full);
+            if target != prev {
+                self.software_inactivity_lighting
+                    .insert(route.clone(), target);
+                let next_lighting = lighting_for_inactivity_phase(&base, target);
+                crate::hardware::set_lighting_in_background(
+                    self.shared.device(&route),
+                    &next_lighting,
+                );
+            }
+        }
+        self.software_inactivity_lighting
+            .retain(|route, _| live_routes.contains(route));
+    }
+
     /// [`Self::reload_config`] after the GUI saved `saved`, with `config`
     /// read from a file at revision `read`. A file still at the revision the
     /// GUI wrote is its save; another was edited since, and loads as
@@ -2509,6 +2632,7 @@ impl Orchestrator {
 
     /// Replace the config from `source` and write each light it changed.
     fn reload_from(&mut self, config: Config, source: ConfigSource<'_>) {
+        self.software_inactivity_lighting.clear();
         let writes = self.replace_config_from(config, source);
         self.write_lights(writes);
     }

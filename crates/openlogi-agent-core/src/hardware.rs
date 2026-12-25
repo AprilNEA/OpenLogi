@@ -947,6 +947,42 @@ pub(crate) fn write_disabled_usages_in_background(
     );
 }
 
+/// Apply `0x8071` inactivity dimming and power-off timeouts in the background
+/// on reconnect, respecting `lighting_config_order` so a stale reconnect write
+/// cannot overwrite a newer user selection.
+pub(crate) fn write_lighting_power_config_in_background(
+    op: DeviceOp,
+    ticket: WriteTicket,
+    config: openlogi_core::hid::LightingPowerConfig,
+) {
+    let index = op.route.device_index();
+    let turn = op.access.transport_turns.turn_for(&op.route);
+    op.spawn_timed_write(
+        "RGB power config write",
+        move |op| async move {
+            within_turn(
+                &ticket,
+                &turn,
+                || async {
+                    let shared = op.resolve()?;
+                    openlogi_hid::set_lighting_power_config_on(&shared, config)
+                        .await
+                        .map(|()| true)
+                },
+                || async { Ok(false) },
+            )
+            .await
+        },
+        move |result| {
+            log_outcome(index, "RGB power config write", result, |wrote| {
+                if wrote {
+                    debug!(index, ?config, "RGB power config written");
+                }
+            });
+        },
+    );
+}
+
 /// Spawn an OS thread that writes the press force of `op`'s force-sensing
 /// button via [`openlogi_hid::set_force_sensing_on`], unless a newer
 /// press-force write for the device was requested after `ticket`. Returns

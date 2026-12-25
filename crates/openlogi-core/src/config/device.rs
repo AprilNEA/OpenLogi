@@ -16,7 +16,7 @@ use crate::binding::{
     Action, ActionRingConfig, Binding, ButtonId, GKeyProfile, GestureDirection, KeypadPage,
 };
 use crate::device::{Capabilities, DeviceKind, DeviceModelInfo, LightCapabilities};
-use crate::hid::{DisableKeysMask, Dpi, PointerSpeed, ReportRate};
+use crate::hid::{DisableKeysMask, Dpi, LightingPowerConfig, PointerSpeed, ReportRate};
 
 /// A known key controlled by HID++ `0x4521 DisableKeys`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -429,6 +429,11 @@ pub struct DeviceConfig {
     /// DisableKeysByUsage`). Empty means all keys enabled.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub game_mode_disabled_usages: Vec<u8>,
+    /// Inactivity lighting dim / power-off timeouts. On `0x8071` devices
+    /// (e.g. G915) these are written to hardware and replayed on reconnect; on
+    /// `0x8070` RGB devices (e.g. G502) the agent enforces them in software.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lighting_power_config: Option<LightingPowerConfig>,
 }
 
 impl DeviceConfig {
@@ -546,6 +551,7 @@ impl Default for DeviceConfig {
             dpi_shift_preset: None,
             dpi_led_always_on: None,
             game_mode_disabled_usages: Vec::new(),
+            lighting_power_config: None,
         }
     }
 }
@@ -732,6 +738,8 @@ struct RawDeviceConfig {
     dpi_led_always_on: Option<bool>,
     #[serde(default)]
     game_mode_disabled_usages: Vec<u8>,
+    #[serde(default)]
+    lighting_power_config: Option<LightingPowerConfig>,
 }
 
 impl From<RawDeviceConfig> for DeviceConfig {
@@ -805,6 +813,7 @@ impl From<RawDeviceConfig> for DeviceConfig {
             dpi_shift_preset: raw.dpi_shift_preset,
             dpi_led_always_on: raw.dpi_led_always_on,
             game_mode_disabled_usages: raw.game_mode_disabled_usages,
+            lighting_power_config: raw.lighting_power_config,
         }
     }
 }

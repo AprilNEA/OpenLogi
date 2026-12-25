@@ -148,6 +148,55 @@ pub fn scroll_inversion() -> bool {
     INVERT_SCROLL.load(Ordering::Relaxed)
 }
 
+/// Time elapsed since the last OS-level keyboard or pointer input, when the
+/// host platform provides it without extra permissions.
+///
+/// Used by the background agent to enforce software inactivity lighting
+/// timeouts on `0x8070` RGB devices (such as G502 LIGHTSPEED) that lack
+/// `0x8071` hardware power-mode timers.
+#[must_use]
+pub fn idle_duration() -> Option<std::time::Duration> {
+    #[cfg(target_os = "windows")]
+    {
+        #[expect(
+            unsafe_code,
+            reason = "Win32 GetLastInputInfo and GetTickCount require FFI"
+        )]
+        {
+            use windows_sys::Win32::System::SystemInformation::GetTickCount;
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+                GetLastInputInfo, LASTINPUTINFO,
+            };
+            let mut info = LASTINPUTINFO {
+                cbSize: u32::try_from(std::mem::size_of::<LASTINPUTINFO>()).unwrap_or(8),
+                dwTime: 0,
+            };
+            // SAFETY: `info` is stack-allocated with `cbSize` set to its exact size.
+            let ok = unsafe { GetLastInputInfo(&raw mut info) };
+            if ok == 0 {
+                return None;
+            }
+            // SAFETY: `GetTickCount` has no preconditions.
+            let now = unsafe { GetTickCount() };
+            let elapsed_ms = now.wrapping_sub(info.dwTime);
+            Some(std::time::Duration::from_millis(u64::from(elapsed_ms)))
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
+        let secs = CGEventSource::seconds_since_last_event_type(
+            CGEventSourceStateID::CombinedSessionState,
+            CGEventType::Null,
+        );
+        (secs.is_finite() && secs >= 0.0).then(|| std::time::Duration::from_secs_f64(secs))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        None
+    }
+}
+
 /// Flip the vertical delta of a scroll [`MouseEvent`], leaving every other
 /// variant untouched.
 ///
