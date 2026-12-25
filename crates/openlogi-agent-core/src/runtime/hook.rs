@@ -13,7 +13,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use openlogi_core::binding::{
-    Action, Binding, ButtonId, GestureDirection, SwipeAccumulator, VolumeGesture, default_binding,
+    Action, Binding, ButtonId, GestureDirection, SwipeAccumulator, VolumeDrag, VolumeGesture,
+    default_binding,
 };
 use openlogi_core::config::KeyTrigger;
 use openlogi_hid::DeviceRoute;
@@ -44,6 +45,8 @@ pub struct HookMaps {
     /// gesture mode), so a hold+swipe resolves to a bound action. HID++
     /// gesture sources use the gesture watcher's separate map instead.
     pub gestures: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
+    /// How a held volume gesture on the selected device follows the pointer.
+    pub(crate) volume_drag: VolumeDrag,
     /// The pointer context that selected this snapshot, or `None` for the
     /// focused policy.
     pub(crate) pointer: Option<PointerSelection>,
@@ -695,7 +698,7 @@ fn handle_moved(
             let action = bindings
                 .and_then(|dirs| dirs.get(&dir).cloned())
                 .unwrap_or_else(|| resolve_gesture_click(&m.gestures, button));
-            let volume = bindings.and_then(|dirs| VolumeGesture::begin(dir, dirs));
+            let volume = bindings.and_then(|dirs| m.volume_drag.begin(dir, dirs));
             (action, volume)
         });
         if let Some((action, volume)) = resolved {

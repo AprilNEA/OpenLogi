@@ -54,4 +54,4 @@ pub use swipe::{
     GESTURE_SWIPE_THRESHOLD, SwipeAccumulator, detect_swipe,
 };
 pub use value::{Binding, HeldWheel, LONG_PRESS_THRESHOLD, LongPressBinding, WheelHoldBinding};
-pub use volume_gesture::VolumeGesture;
+pub use volume_gesture::{VolumeDrag, VolumeDragSpeed, VolumeGesture};

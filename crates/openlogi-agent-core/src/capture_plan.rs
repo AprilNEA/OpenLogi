@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use openlogi_core::binding::{
-    Action, Binding, ButtonId, GamingLayout, GestureDirection, default_binding,
+    Action, Binding, ButtonId, GamingLayout, GestureDirection, VolumeDrag, default_binding,
 };
 use openlogi_core::bindings::{button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for};
 use openlogi_core::config::{Config, MomentumScrolling, OnboardMemory, ThumbwheelSensitivity};
@@ -82,6 +82,8 @@ pub struct DispatchPlan {
     /// or the app-wide default), carried with each report of its diverted
     /// main wheel.
     pub momentum: MomentumScrolling,
+    /// How a held volume gesture on this device follows the pointer.
+    pub volume_drag: VolumeDrag,
     /// Pointer context used to select these mouse bindings; absent for the
     /// explicitly focused policy and keyboard input.
     pub(crate) pointer: Option<PointerSelection>,
@@ -444,6 +446,7 @@ pub fn plan_for_device(
             thumbwheel_sensitivity,
             invert_wheel: false,
             momentum: config.momentum_scrolling(config_key),
+            volume_drag: config.volume_drag(config_key),
             pointer: None,
             shift_bindings: shift_bindings_for(config, config_key),
         },

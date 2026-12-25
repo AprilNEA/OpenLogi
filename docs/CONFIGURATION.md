@@ -191,6 +191,12 @@ Common device fields are:
   `[app_settings.momentum_scrolling]`. Absent, the mouse follows the app-wide
   table. The desktop's Pointer tab writes it, and removes it when the mouse is
   set back to the Settings › General value
+- `volume_drag = { enabled = true, speed = "normal" }`: how this mouse's volume
+  gestures behave while the button stays held. Enabled (the default), volume
+  keeps following the mouse after the first swipe, and `speed` sets how far each
+  step takes: `"slow"`, `"normal"`, or `"fast"`. With `enabled = false` a volume
+  swipe repeats like any other gesture. The desktop shows it on a gesture button
+  that has a volume action
 - `bindings`: a button maps to one action, an independent short/long action
   pair, or a gesture-direction map.
   `Thumbwheel` is the thumb wheel's capacitive tap, bindable from the wheel's

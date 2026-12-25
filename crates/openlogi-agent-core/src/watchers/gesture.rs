@@ -304,6 +304,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
         thumbwheel_sensitivity,
         invert_wheel,
         momentum,
+        volume_drag,
         pointer: _,
         shift_bindings,
     } = a;
@@ -314,6 +315,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
         && *thumbwheel_sensitivity == b.thumbwheel_sensitivity
         && *invert_wheel == b.invert_wheel
         && *momentum == b.momentum
+        && *volume_drag == b.volume_drag
         && *shift_bindings == b.shift_bindings
 }
 

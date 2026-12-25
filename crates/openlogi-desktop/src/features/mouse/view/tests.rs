@@ -5,7 +5,7 @@ use gpui::{
     Entity, KeyBinding, KeyDownEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext,
     actions, size,
 };
-use openlogi_core::binding::default_binding;
+use openlogi_core::binding::{VolumeDrag, default_binding};
 use openlogi_core::config::Config;
 
 use super::ShortcutError::{ShiftedSymbol, Unrecognized};
@@ -573,6 +573,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 dpi_gestures: false,
                 virtual_thumbwheel: false,
                 wheel_hold: &BTreeSet::new(),
+                volume_drag: VolumeDrag::default(),
                 editing_app: None,
                 overridden: None,
                 press_force: None,
@@ -1111,6 +1112,60 @@ fn a_gesture_button_without_raw_wheel_offers_no_wheel_hold(cx: &mut TestAppConte
     assert!(
         cx.debug_bounds("inspector-wheel-hold-row").is_none(),
         "no switch where holding cannot scroll"
+    );
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_volume_gesture_offers_drag_and_the_switch_stores_it(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let mut config = Config::ephemeral();
+    config.set_gesture_mode(
+        crate::state::tests::KNOWN_MOUSE_KEY,
+        ButtonId::Forward,
+        true,
+    );
+    let (view, cx) = wheel_hold_view(cx, false, config, ButtonId::Forward);
+    let bind = |cx: &mut VisualTestContext, action: Action| {
+        cx.update(|window, cx| {
+            AppState::apply(cx, |state| {
+                for direction in [
+                    GestureDirection::Up,
+                    GestureDirection::Down,
+                    GestureDirection::Left,
+                    GestureDirection::Right,
+                ] {
+                    let _ =
+                        state.commit_gesture_binding(ButtonId::Forward, direction, action.clone());
+                }
+                state.commit_gesture_binding(ButtonId::Forward, GestureDirection::Up, action)
+            });
+            window.draw(cx).clear(cx);
+        });
+    };
+    let enabled = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            AppState::try_read(cx)
+                .expect("state is installed")
+                .volume_drag()
+                .enabled
+        })
+    };
+    bind(cx, Action::Copy);
+    assert!(cx.debug_bounds("inspector-volume-drag-row").is_none());
+
+    bind(cx, Action::VolumeUp);
+    assert!(enabled(cx), "dragging is on by default");
+    assert!(cx.debug_bounds("inspector-volume-drag-speed").is_some());
+
+    click_picker_control(cx, "inspector-volume-drag-row-control");
+    assert!(!enabled(cx));
+    assert!(
+        cx.debug_bounds("inspector-volume-drag-speed").is_none(),
+        "speed means nothing while dragging is off"
     );
     drop(view);
     cx.update(|window, _| window.remove_window());

@@ -1076,6 +1076,7 @@ impl Orchestrator {
         HookMaps {
             bindings,
             gestures,
+            volume_drag: key.map_or_else(Default::default, |key| self.config.volume_drag(key)),
             pointer,
             selected_device: key.map(str::to_owned),
             // The selected entry's own link: another entry under the same key

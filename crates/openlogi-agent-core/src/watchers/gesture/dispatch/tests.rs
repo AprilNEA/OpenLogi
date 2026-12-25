@@ -2,7 +2,7 @@ use openlogi_hid::thumbwheel::WheelResolution;
 
 use super::wheel::{ScrollScale, WheelOutput, WheelRotation};
 use super::*;
-use openlogi_core::binding::GestureDirection;
+use openlogi_core::binding::{GestureDirection, VolumeDrag};
 use std::collections::BTreeMap;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -49,6 +49,7 @@ fn captured_volume_motion_dispatches_until_release_or_session_cancellation() {
             thumbwheel_sensitivity: ThumbwheelSensitivity::DEFAULT,
             invert_wheel: false,
             momentum: openlogi_core::config::MomentumScrolling::default(),
+            volume_drag: VolumeDrag::default(),
             pointer: Some(crate::runtime::PointerSelection::new(
                 openlogi_hook::PointerTarget::Unavailable,
                 std::collections::BTreeSet::new(),
@@ -147,7 +148,7 @@ fn volume_progress_belongs_to_one_press_and_capture_session() {
         PressToken::hook_for_test(1, ButtonId::Back),
     );
     let press = presses.get_mut(&first, ButtonId::Back).unwrap();
-    press.volume = VolumeGesture::begin(GestureDirection::Up, &bindings);
+    press.volume = VolumeDrag::default().begin(GestureDirection::Up, &bindings);
     assert_eq!(press.volume.as_mut().unwrap().advance(0, -49), None);
 
     presses.start(
@@ -169,7 +170,7 @@ fn volume_progress_belongs_to_one_press_and_capture_session() {
     presses
         .get_mut(&replacement, ButtonId::Back)
         .unwrap()
-        .volume = VolumeGesture::begin(GestureDirection::Down, &bindings);
+        .volume = VolumeDrag::default().begin(GestureDirection::Down, &bindings);
     presses.start(
         &replacement,
         ButtonId::Back,

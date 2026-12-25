@@ -2,7 +2,78 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use super::{Action, GESTURE_SWIPE_THRESHOLD, GestureDirection};
+
+/// How a held volume gesture follows the pointer, set per mouse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VolumeDrag {
+    /// Keep adjusting volume while the held mouse moves. **On by default.**
+    /// Off, a volume swipe repeats like any other gesture.
+    pub enabled: bool,
+    /// How much volume one stretch of travel changes.
+    pub speed: VolumeDragSpeed,
+}
+
+impl Default for VolumeDrag {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            speed: VolumeDragSpeed::default(),
+        }
+    }
+}
+
+impl VolumeDrag {
+    /// Whether this is the default, which stays out of `config.toml`.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Begin continuation after `direction` has dispatched its first volume
+    /// action. `None` when dragging is off, and for clicks and non-volume
+    /// bindings.
+    #[must_use]
+    pub fn begin(
+        self,
+        direction: GestureDirection,
+        bindings: &BTreeMap<GestureDirection, Action>,
+    ) -> Option<VolumeGesture> {
+        self.enabled
+            .then(|| VolumeGesture::begin(direction, bindings, self.speed))
+            .flatten()
+    }
+}
+
+/// The travel one volume step takes in a held volume gesture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VolumeDragSpeed {
+    /// Twice the travel of [`Normal`](Self::Normal) per step.
+    Slow,
+    /// One step per swipe threshold.
+    #[default]
+    Normal,
+    /// Half the travel of [`Normal`](Self::Normal) per step.
+    Fast,
+}
+
+impl VolumeDragSpeed {
+    /// Every speed, slowest first.
+    pub const ALL: [Self; 3] = [Self::Slow, Self::Normal, Self::Fast];
+
+    /// Raw travel units per volume step.
+    fn step_distance(self) -> i32 {
+        match self {
+            Self::Slow => GESTURE_SWIPE_THRESHOLD * 2,
+            Self::Normal => GESTURE_SWIPE_THRESHOLD,
+            Self::Fast => GESTURE_SWIPE_THRESHOLD / 2,
+        }
+    }
+}
 
 #[derive(Debug)]
 enum Axis {
@@ -46,15 +117,14 @@ pub struct VolumeGesture {
     negative: Option<VolumeStep>,
     positive: Option<VolumeStep>,
     remainder: i32,
+    speed: VolumeDragSpeed,
 }
 
 impl VolumeGesture {
-    /// Begin continuation after `direction` has dispatched its first volume
-    /// action. Clicks and non-volume bindings never enter continuous mode.
-    #[must_use]
-    pub fn begin(
+    fn begin(
         direction: GestureDirection,
         bindings: &BTreeMap<GestureDirection, Action>,
+        speed: VolumeDragSpeed,
     ) -> Option<Self> {
         VolumeStep::from_binding(bindings.get(&direction))?;
         let (axis, negative, positive) = match direction {
@@ -73,6 +143,7 @@ impl VolumeGesture {
             negative: VolumeStep::from_binding(bindings.get(&negative)),
             positive: VolumeStep::from_binding(bindings.get(&positive)),
             remainder: 0,
+            speed,
         })
     }
 
@@ -93,8 +164,9 @@ impl VolumeGesture {
             self.remainder = 0;
         }
         self.remainder = self.remainder.saturating_add(delta);
-        let steps = self.remainder.unsigned_abs() / GESTURE_SWIPE_THRESHOLD.cast_unsigned();
-        self.remainder %= GESTURE_SWIPE_THRESHOLD;
+        let distance = self.speed.step_distance();
+        let steps = self.remainder.unsigned_abs() / distance.cast_unsigned();
+        self.remainder %= distance;
         let step = if delta < 0 {
             self.negative
         } else {
@@ -120,9 +192,37 @@ mod tests {
         ])
     }
 
+    fn begin(
+        direction: GestureDirection,
+        bindings: &BTreeMap<GestureDirection, Action>,
+    ) -> Option<VolumeGesture> {
+        VolumeDrag::default().begin(direction, bindings)
+    }
+
+    #[test]
+    fn speed_sets_the_travel_per_step_and_off_never_begins() {
+        for (speed, steps) in [
+            (VolumeDragSpeed::Slow, 1),
+            (VolumeDragSpeed::Normal, 2),
+            (VolumeDragSpeed::Fast, 4),
+        ] {
+            let drag = VolumeDrag {
+                enabled: true,
+                speed,
+            };
+            let mut gesture = drag.begin(GestureDirection::Up, &bindings()).unwrap();
+            assert_eq!(gesture.advance(0, -100), Some((Action::VolumeUp, steps)));
+            let off = VolumeDrag {
+                enabled: false,
+                speed,
+            };
+            assert!(off.begin(GestureDirection::Up, &bindings()).is_none());
+        }
+    }
+
     #[test]
     fn motion_accumulates_steps_and_reverses_without_returning_to_origin() {
-        let mut gesture = VolumeGesture::begin(GestureDirection::Up, &bindings()).unwrap();
+        let mut gesture = begin(GestureDirection::Up, &bindings()).unwrap();
         assert_eq!(gesture.advance(0, -24), None);
         assert_eq!(gesture.advance(0, -27), Some((Action::VolumeUp, 1)));
         assert_eq!(gesture.advance(0, -100), Some((Action::VolumeUp, 2)));
@@ -133,7 +233,7 @@ mod tests {
 
     #[test]
     fn stationary_or_cross_axis_motion_never_repeats() {
-        let mut gesture = VolumeGesture::begin(GestureDirection::Up, &bindings()).unwrap();
+        let mut gesture = begin(GestureDirection::Up, &bindings()).unwrap();
         assert_eq!(gesture.advance(0, -49), None);
         assert_eq!(gesture.advance(1000, 0), None);
         assert_eq!(gesture.advance(-1000, 0), None);
@@ -148,18 +248,18 @@ mod tests {
             GestureDirection::Right,
             GestureDirection::Click,
         ] {
-            assert!(VolumeGesture::begin(direction, &map).is_none());
+            assert!(begin(direction, &map).is_none());
         }
         map.insert(GestureDirection::Down, Action::NextDesktop);
-        let mut gesture = VolumeGesture::begin(GestureDirection::Up, &map).unwrap();
+        let mut gesture = begin(GestureDirection::Up, &map).unwrap();
         assert_eq!(gesture.advance(0, 100), None);
         assert_eq!(gesture.advance(0, -50), Some((Action::VolumeUp, 1)));
-        assert!(VolumeGesture::begin(GestureDirection::Down, &map).is_none());
+        assert!(begin(GestureDirection::Down, &map).is_none());
     }
 
     #[test]
     fn extreme_samples_are_bounded_and_leave_no_stationary_backlog() {
-        let mut gesture = VolumeGesture::begin(GestureDirection::Down, &bindings()).unwrap();
+        let mut gesture = begin(GestureDirection::Down, &bindings()).unwrap();
         assert_eq!(gesture.advance(0, i32::MAX), Some((Action::VolumeDown, 16)));
         assert_eq!(gesture.advance(0, 0), None);
         assert_eq!(gesture.advance(0, i32::MIN), Some((Action::VolumeUp, 16)));

@@ -244,7 +244,7 @@ impl InputDispatcher {
                 .actions
                 .try_dispatch_while_pressed(&press.token, action)
             {
-                press.volume = VolumeGesture::begin(direction, bindings);
+                press.volume = plan.volume_drag.begin(direction, bindings);
             } else {
                 debug!(key, %button, ?direction, "gesture press no longer active — ignored");
             }
