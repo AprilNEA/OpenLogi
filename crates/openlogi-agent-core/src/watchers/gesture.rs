@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use openlogi_core::binding::ButtonId;
-use openlogi_core::config::MomentumParams;
+use openlogi_core::config::MainWheelMotion;
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_core::scroll::ScrollDelta;
 use openlogi_hid::{
@@ -89,15 +89,15 @@ impl GestureOutputs {
         }
     }
 
-    /// Post a diverted main wheel's scroll, eased by the scroll runtime
-    /// under its device's resolved momentum-scrolling settings.
+    /// Post a diverted main wheel's scroll, moved by the scroll runtime as
+    /// its device's `motion` says.
     fn post_main_wheel_scroll(
         &self,
         session: &HidppSessionId,
         delta: ScrollDelta,
-        momentum: Option<MomentumParams>,
+        motion: MainWheelMotion,
     ) {
-        if let Err(direct) = self.scroll.try_hidpp_wheel_scroll(session, delta, momentum) {
+        if let Err(direct) = self.scroll.try_hidpp_wheel_scroll(session, delta, motion) {
             // As for `post_scroll`: the wheel no longer scrolls by itself.
             // `direct` is already scaled by the wheel's sensitivity.
             openlogi_inject::post_scroll(direct);
@@ -303,7 +303,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
         side_gesture_bindings,
         thumbwheel_sensitivity,
         invert_wheel,
-        momentum,
+        main_wheel_motion,
         pointer: _,
         shift_bindings,
     } = a;
@@ -313,7 +313,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
         && *side_gesture_bindings == b.side_gesture_bindings
         && *thumbwheel_sensitivity == b.thumbwheel_sensitivity
         && *invert_wheel == b.invert_wheel
-        && *momentum == b.momentum
+        && *main_wheel_motion == b.main_wheel_motion
         && *shift_bindings == b.shift_bindings
 }
 
@@ -326,9 +326,15 @@ fn reconcile_session(
     // republishing an otherwise identical plan. Keep the hold so the same
     // press can chain further swipes (#1634).
     let pointer_only = wanted.is_some_and(|(_, plan)| same_bindings(session.dispatch(), plan));
+    let same_wheel = wanted.is_some_and(|(_, plan)| {
+        let current = session.dispatch();
+        current.config_key == plan.config_key && current.invert_wheel == plan.invert_wheel
+    });
     if session.reconcile_with(wanted, stop_for_target_change) == ReconcileAction::DispatchChanged {
-        if !pointer_only {
+        if !same_wheel {
             dispatcher.cancel_session(session.id());
+        } else if !pointer_only {
+            dispatcher.cancel_bindings(session.id());
         }
         let config_key = session.dispatch().config_key.clone();
         session.rekey(&config_key);

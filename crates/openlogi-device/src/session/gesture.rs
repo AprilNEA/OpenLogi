@@ -34,6 +34,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use hidpp::feature::hires_wheel::{self, HiResWheelEvent};
 use hidpp::protocol::v20;
 use openlogi_core::binding::{ButtonId, GestureDirection};
+use openlogi_core::config::WheelMode;
 use tokio::sync::mpsc;
 use tracing::{debug, info};
 
@@ -114,6 +115,11 @@ pub enum CapturedInput {
         /// Units of `delta` per wheel notch: 1 for a low-resolution report,
         /// the wheel's `0x2121` multiplier for a high-resolution one.
         per_notch: NonZeroU8,
+        /// Whether the wheel ratcheted or spun freely, as far as it has
+        /// announced: SmartShift letting go of the ratchet is not announced.
+        /// Ratcheting until then, unless [`MainWheelDivert::track_ratchet`]
+        /// had the wheel asked.
+        mode: WheelMode,
     },
     /// The device power-cycled. Presses still held are over, but nobody let
     /// go: they end without the action a release would run. State the device
@@ -324,7 +330,7 @@ impl ArmedCapture for GestureCapture {
         let main_wheel = armed
             .main_wheel
             .as_ref()
-            .map(|wheel| (wheel.feature_index, wheel.per_notch));
+            .map(|wheel| (wheel.feature_index, wheel.per_notch, wheel.mode.clone()));
         let spy = armed.onboard.as_ref().and_then(ArmedOnboard::spy);
         let spy_edges = Arc::clone(&self.spy_edges);
         spy_edges
@@ -389,15 +395,18 @@ impl ArmedCapture for GestureCapture {
                 });
                 return;
             }
-            if let Some((idx, per_notch)) = main_wheel
-                && let Some(event) = hires_wheel::decode_event(msg, device_index, idx)
+            if let Some((idx, per_notch, mode)) = &main_wheel
+                && let Some(event) = hires_wheel::decode_event(msg, device_index, *idx)
             {
                 if let HiResWheelEvent::RatchetSwitch(state) = event {
                     // Not input. The inventory's listener on this channel
                     // counts it as a setting change, so clients re-read
                     // SmartShift.
+                    mode.announce(state);
                     debug!(index = device_index, ?state, "wheel ratchet switched");
-                } else if let Some(input) = main_wheel::movement_input(event, per_notch) {
+                } else if let Some(input) =
+                    main_wheel::movement_input(event, *per_notch, mode.get())
+                {
                     let _ = sink.send(input);
                 }
             }
@@ -420,6 +429,21 @@ impl ArmedCapture for GestureCapture {
 
     async fn rearm(&self) -> bool {
         self.armed.rearm().await
+    }
+
+    async fn retarget_requested(&self) {
+        let wheel = self.armed.main_wheel.as_ref();
+        if !wheel.is_some_and(|wheel| wheel.ratchet_unread) {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    async fn retarget(&mut self) -> Result<(), CaptureError> {
+        if let Some(wheel) = &mut self.armed.main_wheel {
+            wheel.read_ratchet().await?;
+            wheel.ratchet_unread = false;
+        }
+        Ok(())
     }
 
     fn armed_reporting(&self) -> Option<(&ReprogControlsV4, &[ArmedReporting])> {

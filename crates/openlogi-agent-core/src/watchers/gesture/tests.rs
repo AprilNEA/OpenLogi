@@ -958,8 +958,12 @@ async fn pending_restore_follows_a_disabled_devices_latest_route() {
     );
 }
 
-#[tokio::test]
-async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
+/// A dispatcher on real output runtimes, which the test shuts down.
+fn live_dispatcher() -> (
+    InputDispatcher,
+    crate::runtime::ActionRuntime,
+    crate::runtime::scroll::ScrollRuntime,
+) {
     use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
 
     let (_signal, device_io) = openlogi_hid::device_io_channel();
@@ -971,19 +975,25 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
         device_io,
         transport_turns: crate::hardware::TransportTurns::default(),
     };
-    let mut actions =
+    let actions =
         crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), device_access, ring)
             .unwrap();
-    let mut scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
+    let scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
         false,
         VerticalScrollSensitivity::default(),
     )))
     .unwrap();
-    let mut dispatcher = InputDispatcher::new(GestureOutputs::new(
+    let dispatcher = InputDispatcher::new(GestureOutputs::new(
         actions.dispatcher(),
         scroll.input(),
         Arc::default(),
     ));
+    (dispatcher, actions, scroll)
+}
+
+#[tokio::test]
+async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
+    let (mut dispatcher, mut actions, mut scroll) = live_dispatcher();
 
     let mut held = plan();
     held.dispatch.gesture_bindings.insert(
@@ -1028,6 +1038,61 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
         &mut dispatcher,
     );
     assert!(!dispatcher.holds_gesture_press(&id, ButtonId::GestureButton));
+
+    scroll.shutdown();
+    actions.shutdown();
+}
+
+/// A per-app profile that takes over as the pointer crosses into another
+/// window does not turn the wheel: the click under way still counts.
+#[test]
+fn a_direct_wheels_click_outlives_a_binding_change_but_not_an_interruption() {
+    use openlogi_core::config::{MainWheelMotion, WheelMode};
+    use openlogi_core::scroll::ScrollDelta;
+
+    let (mut dispatcher, mut actions, mut scroll) = live_dispatcher();
+    let mut direct = plan();
+    direct.dispatch.main_wheel_motion = MainWheelMotion::Direct;
+    let mut session = live_session_from_plan(7, direct.clone());
+    let id = session.id().clone();
+    let up = if openlogi_inject::natural_scrolling() {
+        -1.0
+    } else {
+        1.0
+    };
+    let half = ScrollDelta::wheel_ticks(0.0, 0.5 * up);
+    let push = |dispatcher: &mut InputDispatcher| {
+        let now = std::time::Instant::now();
+        dispatcher
+            .direct_wheels
+            .follow(&id, half, WheelMode::Ratchet, now)
+    };
+
+    let half_a_click = CapturedInput::MainWheel {
+        delta: 1,
+        per_notch: std::num::NonZeroU8::new(2).unwrap(),
+        mode: WheelMode::Ratchet,
+    };
+    dispatcher.dispatch(&id, session.dispatch(), half_a_click);
+    let mut rebound = direct;
+    rebound.dispatch.gesture_bindings.insert(
+        ButtonId::GestureButton,
+        [(GestureDirection::Left, Action::Copy)].into(),
+    );
+    reconcile_session(
+        &mut session,
+        Some((&rebound.target, &rebound.dispatch)),
+        &mut dispatcher,
+    );
+    assert_eq!(
+        push(&mut dispatcher),
+        Some(ScrollDelta::wheel_ticks(0.0, up)),
+        "the second half finishes the click"
+    );
+
+    assert_eq!(push(&mut dispatcher), None);
+    dispatcher.dispatch(&id, session.dispatch(), CapturedInput::Interrupted);
+    assert_eq!(push(&mut dispatcher), None, "a power cycle forgets it");
 
     scroll.shutdown();
     actions.shutdown();

@@ -740,3 +740,48 @@ fn gshift_is_held_only_by_a_plain_binding() {
     cfg.set_binding("g502", ButtonId::Forward, Binding::Single(Action::GShift));
     assert!(cfg.uses_gshift("g502"));
 }
+
+#[test]
+fn wheel_motion_defaults_to_smooth_and_roundtrips_per_device() {
+    use crate::config::{MainWheelMotion, WheelMotion};
+    let mut cfg = Config::default();
+    cfg.set_smooth_wheel("mouse", true);
+    assert_eq!(cfg.main_wheel_motion("mouse"), MainWheelMotion::Eased);
+    let body = toml::to_string_pretty(&cfg).expect("serialize");
+    assert!(
+        !body.contains("wheel_motion"),
+        "the default is omitted: {body}"
+    );
+    cfg.devices.entry("mouse".into()).or_default().wheel_motion = WheelMotion::Direct;
+    let body = toml::to_string_pretty(&cfg).expect("serialize");
+    assert!(body.contains("wheel_motion = \"direct\""), "{body}");
+    let restored = write_and_read(&cfg);
+    assert_eq!(restored.main_wheel_motion("mouse"), MainWheelMotion::Direct);
+    assert_eq!(restored.main_wheel_motion("absent"), MainWheelMotion::Eased);
+}
+
+#[test]
+fn a_direct_wheel_takes_the_place_of_momentum_scrolling() {
+    use crate::config::{MainWheelMotion, WheelMotion};
+    let mut cfg = Config::default();
+    cfg.app_settings.momentum_scrolling.enabled = true;
+    let gliding = MainWheelMotion::Glide(cfg.app_settings.momentum_scrolling);
+    assert_eq!(cfg.main_wheel_motion("mouse"), gliding);
+    cfg.devices.entry("mouse".into()).or_default().wheel_motion = WheelMotion::Direct;
+    assert_eq!(cfg.main_wheel_motion("mouse"), MainWheelMotion::Direct);
+    assert_eq!(cfg.main_wheel_motion("other"), gliding);
+}
+
+#[test]
+fn a_direct_wheel_survives_route_adoption() {
+    use crate::config::{MainWheelMotion, WheelMotion};
+    let route = "receiver:82839805:slot:2";
+    let mut config = Config::default();
+    config.devices.entry(route.into()).or_default().wheel_motion = WheelMotion::Direct;
+    let canonical = crate::device_order::PhysicalDeviceKey::parse("unit:4f4c4403").expect("valid");
+    assert!(config.adopt_route(&canonical, route, None));
+    assert_eq!(
+        config.main_wheel_motion("unit:4f4c4403"),
+        MainWheelMotion::Direct
+    );
+}

@@ -7,7 +7,7 @@ use std::num::NonZeroU8;
 use std::time::Instant;
 
 use openlogi_core::binding::{Action, Binding, ButtonId, HeldWheel, default_binding};
-use openlogi_core::config::ThumbwheelSensitivity;
+use openlogi_core::config::{MainWheelMotion, ThumbwheelSensitivity, WheelMode};
 use openlogi_core::scroll::ScrollDelta;
 use openlogi_hid::CapturedInput;
 use openlogi_hid::thumbwheel::WheelResolution;
@@ -17,6 +17,7 @@ use self::wheel::{ScrollScale, WheelAccumulators, WheelOutput, WheelRotation};
 use super::GestureOutputs;
 use crate::capture_plan::DispatchPlan;
 use crate::runtime::hook::SharedHookMaps;
+use crate::runtime::scroll::DirectWheel;
 use crate::runtime::{HidppSessionId, PointerPress, PressToken};
 
 /// Effective thumb-wheel configuration whose continuity is tied to one
@@ -96,12 +97,32 @@ impl SessionWheels {
     }
 }
 
+/// Main wheels the page follows directly, by session as [`SessionWheels`].
+#[derive(Default)]
+pub(super) struct DirectWheels(HashMap<HidppSessionId, DirectWheel>);
+
+impl DirectWheels {
+    /// What to scroll now for a report that turned the wheel by `turned`.
+    pub(super) fn follow(
+        &mut self,
+        session: &HidppSessionId,
+        turned: ScrollDelta,
+        mode: WheelMode,
+        at: Instant,
+    ) -> Option<ScrollDelta> {
+        let wheel = self.0.entry(session.clone()).or_default();
+        let step = wheel.report(at, turned.y(), mode);
+        (step != 0.0).then(|| ScrollDelta::wheel_ticks(0.0, step))
+    }
+}
+
 /// Input routing plus the per-session state retained between
 /// captured events. Capture-session lifecycle remains owned by the parent.
 pub(super) struct InputDispatcher {
     hook_maps: SharedHookMaps,
     outputs: GestureOutputs,
     wheels: SessionWheels,
+    pub(super) direct_wheels: DirectWheels,
     held_presses: HeldPresses,
     shift_held: HeldShift,
 }
@@ -113,6 +134,7 @@ impl InputDispatcher {
             hook_maps: outputs.hook_maps.clone(),
             outputs,
             wheels: SessionWheels::default(),
+            direct_wheels: DirectWheels::default(),
             held_presses: HeldPresses::default(),
             shift_held: HeldShift::default(),
         }
@@ -126,6 +148,13 @@ impl InputDispatcher {
 
     /// Cancel every input lifecycle retained for one capture session.
     pub(super) fn cancel_session(&mut self, session: &HidppSessionId) {
+        self.cancel_bindings(session);
+        self.direct_wheels.0.remove(session);
+    }
+
+    /// Cancel what `session`'s bindings started. A main wheel the page follows
+    /// directly is not bound to anything, and keeps turning.
+    pub(super) fn cancel_bindings(&mut self, session: &HidppSessionId) {
         self.outputs.cancel_session(session);
         self.wheels.cancel_session(session);
         self.held_presses.cancel_session(session);
@@ -273,16 +302,19 @@ impl InputDispatcher {
                 delta,
                 per_notch,
             } => self.dispatch_held_wheel(session, plan, button, delta, per_notch),
-            CapturedInput::MainWheel { delta, per_notch } => self.outputs.post_main_wheel_scroll(
-                session,
-                main_wheel_scroll(
+            CapturedInput::MainWheel {
+                delta,
+                per_notch,
+                mode,
+            } => {
+                let turned = main_wheel_scroll(
                     delta,
                     per_notch,
                     plan.invert_wheel,
                     openlogi_inject::natural_scrolling(),
-                ),
-                plan.momentum.resolve(),
-            ),
+                );
+                self.dispatch_main_wheel(session, plan.main_wheel_motion, turned, mode);
+            }
             CapturedInput::Interrupted => self.cancel_session(session),
             CapturedInput::HostModeEntered => self.outputs.actions.host_mode_entered(key),
             CapturedInput::ButtonDiverted(_) => {
@@ -343,6 +375,25 @@ impl InputDispatcher {
                 session,
                 held_wheel_scroll(delta, per_notch, plan.invert_wheel),
             ),
+        }
+    }
+
+    /// Scroll for a report that turned a diverted main wheel by `turned`.
+    fn dispatch_main_wheel(
+        &mut self,
+        session: &HidppSessionId,
+        motion: MainWheelMotion,
+        turned: ScrollDelta,
+        mode: WheelMode,
+    ) {
+        let scroll = if motion == MainWheelMotion::Direct {
+            let now = Instant::now();
+            self.direct_wheels.follow(session, turned, mode, now)
+        } else {
+            Some(turned)
+        };
+        if let Some(scroll) = scroll {
+            self.outputs.post_main_wheel_scroll(session, scroll, motion);
         }
     }
 
