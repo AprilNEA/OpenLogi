@@ -23,7 +23,7 @@ use openlogi_core::binding::{
 };
 use openlogi_core::scroll::ScrollDelta;
 
-use super::{HeldKey, HeldOutput, KeyPhase, ScrollQuantizer};
+use super::{HeldKey, HeldOutput, KeyPhase, MouseEdge, ScrollQuantizer};
 
 mod keyboard_layout;
 
@@ -214,7 +214,8 @@ fn posts_virtual_key_alone(vk: u16) -> bool {
 pub(super) fn execute(action: &Action) {
     match action.effect() {
         Effect::None => {}
-        Effect::Click(button) => post_click(button),
+        Effect::Click(button) => super::click_mouse(button, 1),
+        Effect::AdvancedClick(click) => super::advanced_click(click),
         Effect::Shortcut(shortcut) => press_shortcut(shortcut),
         Effect::Key(combo) | Effect::HeldKey(combo) => press_combo(combo),
         Effect::Scroll { dx, dy } => dispatch_scroll(dx, dy),
@@ -353,18 +354,26 @@ fn mouse_button_flags(button: MouseButton) -> (u32, u32, i32) {
     }
 }
 
-fn post_click(button: MouseButton) {
-    super::click_mouse(button);
-}
-
-/// Post one isolated edge of `button`, for a held mouse button.
-pub(super) fn post_mouse_edge(button: MouseButton, phase: KeyPhase) {
-    let (down, up, data) = mouse_button_flags(button);
-    let flags = match phase {
-        KeyPhase::Down => down,
-        KeyPhase::Up => up,
-    };
-    send_inputs(&[mouse_input(flags, data)]);
+/// Post `edges` in one `SendInput` call, so no other input lands between them.
+///
+/// Windows counts clicks as one double click by the time and distance between
+/// them, so clicks posted together at one position count as one double or
+/// triple click.
+pub(super) fn post_mouse_edges(edges: &[MouseEdge]) {
+    let inputs: Vec<INPUT> = edges
+        .iter()
+        .map(|edge| match *edge {
+            MouseEdge::Down(button) => {
+                let (down, _, data) = mouse_button_flags(button);
+                mouse_input(down, data)
+            }
+            MouseEdge::Up(button) => {
+                let (_, up, data) = mouse_button_flags(button);
+                mouse_input(up, data)
+            }
+        })
+        .collect();
+    send_inputs(&inputs);
 }
 
 /// Post the bare virtual key `vk` with `modifiers` held around it.

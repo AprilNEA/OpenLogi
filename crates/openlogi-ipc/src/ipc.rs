@@ -195,7 +195,9 @@ pub use succession::Identity;
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
 /// v47: `FlowStatus::edge_off` and [`FlowEdgeOff`] appended — why moving the
-///      pointer off a screen edge cannot switch from this computer.
+///      pointer off a screen edge cannot switch from this computer;
+///      `Action::AdvancedClick` appended after `EasySwitchChannel3` — a double
+///      or triple click, or a click with modifiers held, bound to a button.
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the

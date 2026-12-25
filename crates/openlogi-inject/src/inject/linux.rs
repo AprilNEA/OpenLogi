@@ -24,7 +24,7 @@ use openlogi_core::binding::{
 };
 use openlogi_core::scroll::ScrollDelta;
 
-use super::{HeldKey, HeldOutput, KeyPhase, QuantizedScroll, ScrollQuantizer};
+use super::{HeldKey, HeldOutput, KeyPhase, MouseEdge, QuantizedScroll, ScrollQuantizer};
 
 const HIGH_RES_UNITS_PER_TICK: f64 = 120.0;
 
@@ -44,7 +44,8 @@ pub(super) fn execute(action: &Action) {
         Effect::None => {}
         // Extra mouse buttons: BTN_SIDE/BTN_EXTRA are the evdev side
         // buttons ("back"/"forward") browsers handle natively.
-        Effect::Click(button) => super::click_mouse(button),
+        Effect::Click(button) => super::click_mouse(button, 1),
+        Effect::AdvancedClick(click) => super::advanced_click(click),
         Effect::Shortcut(shortcut) => press_combo(&combo(shortcut)),
         Effect::Key(combo) | Effect::HeldKey(combo) => press_combo(combo),
         Effect::Scroll { dx, dy } => dispatch_scroll(dx, dy),
@@ -695,10 +696,28 @@ fn held_key_events(keys: &[KeyCode], phase: KeyPhase) -> Vec<InputEvent> {
     events
 }
 
-/// Post one isolated edge of `button` in its own SYN frame. A held button
-/// posts its two edges apart; a one-shot click posts them back to back.
-pub(super) fn post_mouse_edge(button: MouseButton, phase: KeyPhase) {
-    emit(&mouse_edge_events(button, phase));
+/// The pause between the clicks of a burst.
+///
+/// libinput debounces buttons: a press that follows a release within its
+/// 25 ms bounce timeout is dropped with that release, which would merge a
+/// double click into one long click. Desktop double-click timeouts start at
+/// 400 ms, so a burst at this pace still counts as one gesture.
+const CLICK_GAP: Duration = Duration::from_millis(40);
+
+/// Post `edges`, each in its own SYN frame. A held button posts its two edges
+/// apart; a one-shot click posts them back to back, and a press that follows
+/// another click's release waits [`CLICK_GAP`].
+pub(super) fn post_mouse_edges(edges: &[MouseEdge]) {
+    for (index, edge) in edges.iter().enumerate() {
+        let (button, phase) = match *edge {
+            MouseEdge::Down(button) => (button, KeyPhase::Down),
+            MouseEdge::Up(button) => (button, KeyPhase::Up),
+        };
+        if index > 0 && phase == KeyPhase::Down {
+            std::thread::sleep(CLICK_GAP);
+        }
+        emit(&mouse_edge_events(button, phase));
+    }
 }
 
 fn mouse_edge_events(button: MouseButton, phase: KeyPhase) -> Vec<InputEvent> {
