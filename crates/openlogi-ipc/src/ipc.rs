@@ -194,7 +194,11 @@ pub use succession::Identity;
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
-pub const PROTOCOL_VERSION: u32 = 46;
+/// v47: `BacklightEffect`, `BacklightChange::Effect` and
+///      `BacklightState::{effects, effect}` appended — the `0x1982`
+///      predefined effect a keyboard runs, which ones it lists, and picking
+///      one through `Agent::set_backlight`.
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
