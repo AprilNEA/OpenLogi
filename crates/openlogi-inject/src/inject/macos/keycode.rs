@@ -5,7 +5,7 @@
 //! synthesis turns a configured usage into the key a `CGEvent` presses, and
 //! the virtual HID keyboard turns that key back into the usage its report
 //! carries. The positions are US ANSI ones, the layout an unidentified
-//! keyboard is translated with. The top row's keycodes stay with
+//! keyboard is translated with. The top row's keycodes and usages stay with
 //! [`FunctionKey`], which owns them for every process.
 //!
 //! One usage reads in a single direction only: a Mac keyboard has no Print
@@ -15,14 +15,11 @@
 use openlogi_core::binding::KeyboardUsage;
 use openlogi_core::config::FunctionKey;
 
-/// `Keyboard Escape`, the usage of [`FunctionKey::Esc`].
-const ESCAPE: u8 = 0x29;
-
 /// `Keyboard PrintScreen`, a key a Mac keyboard lacks.
 const PRINT_SCREEN: u8 = 0x46;
 
 /// `Keyboard F13`, the usage macOS reads [`PRINT_SCREEN`] as.
-const F13: u8 = 0x68;
+const F13: u8 = FunctionKey::F13.hid_usage();
 
 /// Every key outside the top row: `(HID usage, macOS virtual keycode)`.
 ///
@@ -110,7 +107,6 @@ const KEYS: &[(u8, u16)] = &[
     (0x62, 0x52), // Keypad 0
     (0x63, 0x41), // Keypad .
     (0x67, 0x51), // Keypad =
-    (0x6f, 0x5a), // F20, one past the row `FunctionKey` covers
     (0x64, 0x0a), // ISO § (Non-US \ and |)
     (0x89, 0x5d), // JIS ¥ (International 3)
     (0x87, 0x5e), // JIS _ (International 1)
@@ -143,45 +139,24 @@ pub(in crate::inject) fn pressed_usage(usage: KeyboardUsage) -> KeyboardUsage {
 /// The macOS virtual keycode of the key with HID usage `usage`.
 pub(super) fn hid_usage_to_macos(usage: u8) -> Option<u16> {
     let usage = read_by_macos(usage);
-    function_key(usage).map(FunctionKey::keycode).or_else(|| {
-        keys()
-            .find(|&(key_usage, _)| key_usage == usage)
-            .map(|(_, vk)| vk)
-    })
+    FunctionKey::from_hid_usage(usage)
+        .map(FunctionKey::keycode)
+        .or_else(|| {
+            keys()
+                .find(|&(key_usage, _)| key_usage == usage)
+                .map(|(_, vk)| vk)
+        })
 }
 
 /// The HID usage of the key with macOS virtual keycode `vk`.
 pub(super) fn macos_to_hid_usage(vk: u16) -> Option<u8> {
     FunctionKey::from_keycode(vk)
-        .and_then(function_key_usage)
+        .map(FunctionKey::hid_usage)
         .or_else(|| {
             keys()
                 .find(|&(_, key_vk)| key_vk == vk)
                 .map(|(usage, _)| usage)
         })
-}
-
-/// The top-row key with HID usage `usage`: Escape, then F1–F12 and F13–F19,
-/// which the HID usage table numbers in two separate runs.
-fn function_key(usage: u8) -> Option<FunctionKey> {
-    match usage {
-        ESCAPE => Some(FunctionKey::Esc),
-        0x3a..=0x45 => FunctionKey::nth_f(u16::from(usage - 0x3a + 1)),
-        0x68..=0x6e => FunctionKey::nth_f(u16::from(usage - 0x68 + 13)),
-        _ => None,
-    }
-}
-
-/// The HID usage of top-row key `key`, the inverse of [`function_key`].
-fn function_key_usage(key: FunctionKey) -> Option<u8> {
-    let n = FunctionKey::ALL.iter().position(|&each| each == key)?;
-    let n = u8::try_from(n).ok()?;
-    match n {
-        0 => Some(ESCAPE),
-        1..=12 => Some(0x3a + n - 1),
-        13..=19 => Some(0x68 + n - 13),
-        _ => None,
-    }
 }
 
 #[cfg(test)]
@@ -244,6 +219,7 @@ mod tests {
         assert_eq!(macos_to_hid_usage(FunctionKey::F12.keycode()), Some(0x45));
         assert_eq!(macos_to_hid_usage(FunctionKey::F13.keycode()), Some(0x68));
         assert_eq!(macos_to_hid_usage(FunctionKey::F19.keycode()), Some(0x6e));
+        assert_eq!(macos_to_hid_usage(FunctionKey::F20.keycode()), Some(0x6f));
     }
 
     /// A usage or keycode entered twice, or one shadowing a top-row keycode,
