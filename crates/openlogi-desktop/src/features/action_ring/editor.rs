@@ -20,7 +20,7 @@ use crate::features::keyboard::editors::PowerUserKind;
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{MenuRow, control_input};
-use crate::ui::theme::{self, Palette, Typography as _};
+use crate::ui::theme::{self, ContentWidth, Palette, Typography as _};
 
 /// Height of the fade over the library's bottom edge. The library ends with
 /// as much padding, so its last row can scroll clear of the fade.
@@ -63,7 +63,7 @@ pub(super) fn action_library(
         .debug_selector(|| "ring-slot-editor".into())
         .flex_1()
         .min_w(px(280.0))
-        .max_w(px(560.0))
+        .max_w(ContentWidth::Small.rems())
         .h(px(EDITOR_MIN_H))
         .overflow_hidden()
         .rounded(pal.card_radius)

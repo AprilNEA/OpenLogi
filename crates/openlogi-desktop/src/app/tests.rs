@@ -333,6 +333,72 @@ fn a_tab_opens_at_its_top_after_another_tab_scrolled(cx: &mut gpui::TestAppConte
     );
 }
 
+/// At 125% in the minimum window the slot editor wraps below the ring, so its
+/// pinned shortcut field starts below the fold. The page has to scroll to it,
+/// and a bigger window has to give the editor more room.
+#[gpui::test]
+fn minimum_window_actions_ring_reaches_shortcut_after_resize(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px, size};
+    use openlogi_core::config::{Config, UiScale};
+
+    use crate::services::i18n::LOCALE_LOCK;
+    use crate::state::tests::direct_inventory;
+    use crate::ui::theme::ContentWidth;
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let mut config = Config::ephemeral();
+    config.app_settings.ui_scale = UiScale::ExtraLarge;
+    let (_view, cx) = open_device_detail(cx, direct_inventory([0xa3, 0x93, 0xca, 0xe0]), config);
+    let minimum = size(px(720.), px(680.));
+    cx.simulate_resize(minimum);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let tab = cx
+        .debug_bounds("detail-navigation-ActionsRing")
+        .expect("the rail lists the tab");
+    cx.simulate_click(tab.center(), Modifiers::none());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let before = cx
+        .debug_bounds("ring-custom-shortcut")
+        .expect("the shortcut field renders");
+    assert!(
+        before.bottom() > minimum.height,
+        "the shortcut field starts on screen, so scrolling proves nothing: {before:?}"
+    );
+    // Over the page's padding, so the page scrolls rather than the list.
+    let page = cx
+        .debug_bounds("detail-tab-body")
+        .expect("the tab has a scrolling body");
+    cx.simulate_event(ScrollEvent {
+        position: point(page.left() + px(8.), px(400.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+        ..Default::default()
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let after = cx
+        .debug_bounds("ring-custom-shortcut")
+        .expect("the shortcut field stays rendered");
+    assert!(
+        after.top() >= px(0.) && after.bottom() <= minimum.height,
+        "scrolling did not reach the shortcut field: {after:?} from {before:?}"
+    );
+    let small = cx
+        .debug_bounds("ring-slot-editor")
+        .expect("the slot editor renders");
+    cx.simulate_resize(size(px(1600.), px(1200.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let large = cx
+        .debug_bounds("ring-slot-editor")
+        .expect("the slot editor renders");
+    assert!(
+        large.size.height > small.size.height,
+        "the slot editor did not grow with the window: {large:?} from {small:?}"
+    );
+    let cap = cx.update(|window, _| ContentWidth::Small.rems().to_pixels(window.rem_size()));
+    assert_eq!(
+        large.size.width, cap,
+        "the slot editor's width follows the interface scale"
+    );
+}
+
 /// #2506: a profile strip wider than the window scrolls inside its bar. With
 /// the Buttons tab at its automatic minimum width, the strip's full width
 /// became the tab's, which ran past the window's right edge and cut off the
