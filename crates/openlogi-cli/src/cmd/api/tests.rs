@@ -112,6 +112,45 @@ async fn run_script_at(
 }
 
 #[tokio::test]
+async fn haptic_uses_one_rpc_for_a_pair_and_propagates_refusals() {
+    use openlogi_ipc::{HapticNotificationError, HapticPattern};
+
+    for (reply, code) in [
+        (Ok(()), None),
+        (Err(HapticNotificationError::Busy), Some("device_busy")),
+        (Err(HapticNotificationError::Failed), Some("haptic_failed")),
+        (
+            Err(HapticNotificationError::Ambiguous),
+            Some("ambiguous_device"),
+        ),
+        (
+            Err(HapticNotificationError::Unavailable),
+            Some("device_unavailable"),
+        ),
+    ] {
+        let step: Step = Box::new(move |request| {
+            assert!(matches!(
+                request,
+                AgentRequest::NotifyHaptic {
+                    pattern: HapticPattern::Double
+                }
+            ));
+            AgentResponse::NotifyHaptic(reply)
+        });
+        let command = ApiCommand::Haptic(haptic::HapticArgs {
+            count: Some(HapticPattern::Double),
+            codex_hook: false,
+        });
+        let result = run_script(snapshot(), command, vec![step]).await;
+        if let Some(code) = code {
+            assert_eq!(result["error"]["code"], code);
+        } else {
+            assert_eq!(result["data"], json!({ "count": 2, "acknowledged": 2 }));
+        }
+    }
+}
+
+#[tokio::test]
 async fn reload_reports_acknowledgement() {
     let step: Step = Box::new(|request| {
         assert!(matches!(request, AgentRequest::ReloadConfig {}));

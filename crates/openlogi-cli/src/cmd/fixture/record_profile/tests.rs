@@ -451,6 +451,14 @@ impl Agent for TestAgent {
         unreachable!("profile capture must never pair a computer")
     }
 
+    async fn notify_haptic(
+        self,
+        _: TarpcContext,
+        _: openlogi_ipc::HapticPattern,
+    ) -> Result<(), openlogi_ipc::HapticNotificationError> {
+        unreachable!("profile capture is read-only")
+    }
+
     async fn action_ring_unhover(
         self,
         _: TarpcContext,
