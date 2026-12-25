@@ -262,7 +262,7 @@ impl RenderOnce for LabelTrigger {
         // customised bindings use the same neutral value colour; only the
         // actively highlighted control takes the accent.
         let binding_description = self.binding.text.clone();
-        let button_name = tr!(self.label.id.translation_key());
+        let button_name = super::super::control_name(self.label.id, cx);
         BaseButton::new(self.id)
             .selected(selected)
             .accessibility_label(tr!("actions.bind_control", name => button_name.clone()))

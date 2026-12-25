@@ -106,14 +106,14 @@ pub fn default_hotspots(thumbwheel: bool) -> Vec<Hotspot> {
         Hotspot {
             id: ButtonId::Back.into(),
             x: 0.,
-            y: 220.,
+            y: 290.,
             w: 40.,
             h: 60.,
         },
         Hotspot {
             id: ButtonId::Forward.into(),
             x: 0.,
-            y: 290.,
+            y: 220.,
             w: 40.,
             h: 60.,
         },
@@ -158,6 +158,20 @@ mod tests {
             MouseControlId::from_active_button(ButtonId::ThumbwheelScrollDown),
             MouseControlId::ThumbwheelRotation
         );
+    }
+
+    #[test]
+    fn fallback_places_forward_closer_to_the_mouse_front_than_back() {
+        let hotspots = default_hotspots(false);
+        let y = |button: ButtonId| {
+            hotspots
+                .iter()
+                .find(|h| h.id.button() == Some(button))
+                .unwrap()
+                .center()
+                .1
+        };
+        assert!(y(ButtonId::Forward) < y(ButtonId::Back));
     }
 
     #[test]
