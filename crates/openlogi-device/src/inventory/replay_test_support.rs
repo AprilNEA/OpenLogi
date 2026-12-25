@@ -14,6 +14,20 @@ use crate::{DeviceRoute, NodeId, NodeInfo};
 pub(super) const DIRECT_CHANNEL: &str = "scenario-direct";
 pub(super) const BOLT_CHANNEL: &str = "scenario-bolt";
 pub(super) const BOLT_UID: &str = "A1B2C3D4E5F60708";
+/// Stable Bluetooth address for serial-keyed direct-device reconnect tests.
+pub(super) const DIRECT_BT_SERIAL: &str = "d9:d2:69:b2:4b:96";
+
+pub(super) struct DirectSerialReconnectFixture {
+    pub(super) old_node_id: NodeId,
+    pub(super) new_node_id: NodeId,
+    pub(super) inventory: DeviceInventory,
+    pub(super) initial_node: ReplayNode,
+    pub(super) return_node: ReplayNode,
+    pub(super) channel: ReplayChannel,
+    pub(super) cassette: HidCassette,
+    pub(super) serial_key: super::cache::CacheKey,
+    pub(super) direct_writes_per_probe: usize,
+}
 
 pub(super) struct DirectFixture {
     pub(super) node_id: NodeId,
@@ -21,6 +35,73 @@ pub(super) struct DirectFixture {
     pub(super) node: ReplayNode,
     pub(super) channel: ReplayChannel,
     pub(super) cassette: HidCassette,
+}
+
+/// Two OS nodes sharing one Bluetooth serial, for a host-switch reconnect.
+pub(super) fn direct_serial_reconnect_fixture(probe_passes: usize) -> DirectSerialReconnectFixture {
+    let old_node_id = NodeId::from("scenario-direct-bt-old".to_string());
+    let new_node_id = NodeId::from("scenario-direct-bt-new".to_string());
+    let product_id = 0xb378;
+    let name = "MX KEYS S";
+    let inventory = DeviceInventory {
+        receiver: ReceiverInfo {
+            name: name.to_string(),
+            vendor_id: 0x046d,
+            product_id,
+            unique_id: None,
+        },
+        paired: vec![PairedDevice {
+            slot: crate::DIRECT_DEVICE_INDEX,
+            codename: Some(name.to_string()),
+            wpid: None,
+            kind: DeviceKind::Unknown,
+            online: true,
+            battery: None,
+            model_info: None,
+            capabilities: Some(Capabilities {
+                pointer: true,
+                ..Capabilities::default()
+            }),
+            settings_revision: 0,
+            hidpp10: false,
+        }],
+    };
+    let mut exchanges = Vec::new();
+    for _ in 0..probe_passes {
+        exchanges.extend(direct_probe_exchanges());
+    }
+    let channel = replay_channel(DIRECT_CHANNEL);
+    let initial_node = ReplayNode {
+        info: node_info_serial(old_node_id.clone(), product_id, name, DIRECT_BT_SERIAL),
+        presence: NodePresence::Present,
+        open_outcome: OpenOutcome::Hidpp,
+        channel: Some(DIRECT_CHANNEL.to_string()),
+        raw_writer: RawWriterAvailability::Unavailable,
+        receiver_slots: Vec::new(),
+    };
+    let return_node = ReplayNode {
+        info: node_info_serial(new_node_id.clone(), product_id, name, DIRECT_BT_SERIAL),
+        presence: NodePresence::Absent,
+        open_outcome: OpenOutcome::Hidpp,
+        channel: Some(DIRECT_CHANNEL.to_string()),
+        raw_writer: RawWriterAvailability::Unavailable,
+        receiver_slots: Vec::new(),
+    };
+    DirectSerialReconnectFixture {
+        old_node_id: old_node_id.clone(),
+        new_node_id,
+        inventory,
+        initial_node,
+        return_node,
+        channel,
+        cassette: cassette(
+            "scenario-direct-serial-reconnect",
+            DIRECT_CHANNEL,
+            exchanges,
+        ),
+        serial_key: super::cache::CacheKey::DirectSerial(DIRECT_BT_SERIAL.to_string()),
+        direct_writes_per_probe: direct_probe_exchanges().len(),
+    }
 }
 
 pub(super) fn direct_fixture(open_outcome: OpenOutcome, probe_count: usize) -> DirectFixture {
@@ -511,6 +592,10 @@ fn replay_channel(id: &str) -> ReplayChannel {
 }
 
 fn node_info(id: NodeId, product_id: u16, name: &str) -> NodeInfo {
+    node_info_serial(id, product_id, name, "")
+}
+
+fn node_info_serial(id: NodeId, product_id: u16, name: &str, serial: &str) -> NodeInfo {
     NodeInfo {
         id,
         vendor_id: 0x046d,
@@ -519,7 +604,7 @@ fn node_info(id: NodeId, product_id: u16, name: &str) -> NodeInfo {
         usage_id: 0x0002,
         name: name.to_string(),
         manufacturer: Some("Logitech".to_string()),
-        serial_number: None,
+        serial_number: (!serial.is_empty()).then(|| serial.to_string()),
     }
 }
 

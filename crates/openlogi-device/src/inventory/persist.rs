@@ -7,12 +7,13 @@
 //! fully probed once keeps its identity across restarts, even on transports
 //! where a fresh walk is slow or failing (see `BOLT_SLOT_PROBE_TIMEOUT`).
 //!
-//! Only Bolt identities are persisted, because only they are keyed on the
-//! device's *own* identity (the pairing-register unit id), which no re-pairing
-//! can silently reassign. A `CacheKey::UnifyingSlot` is `receiver + slot`: a
-//! different device paired into that slot while the agent is down would
-//! inherit the previous occupant's probe on warm start. A `CacheKey::Direct`
-//! is an OS-runtime node id with no cross-boot stability. Loaded entries
+//! Only identity keys are persisted: the Bolt pairing-register unit id, and a
+//! direct device's HID serial (its address, on Bluetooth). Neither can be
+//! silently reassigned to another device. A `CacheKey::UnifyingSlot` is
+//! `receiver + slot`: a different device paired into that slot while the agent
+//! is down would inherit the previous occupant's probe on warm start. A
+//! `CacheKey::Direct` is an OS-runtime node id with no cross-boot
+//! stability. Loaded entries
 //! restart the elapsed refresh window, so the regular self-healing pass
 //! re-walks them on schedule; until (and unless) that walk succeeds, the
 //! persisted data serves exactly like an in-memory cache hit.
@@ -27,7 +28,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use super::cache::{CacheKey, Cached};
+use super::cache::{CacheKey, Cached, ProbeReuse};
 use super::events::EventFeatureIndices;
 use super::features::{BatteryProbe, ProbedFeatures};
 
@@ -60,7 +61,8 @@ use super::features::{BatteryProbe, ProbedFeatures};
 /// which also records HID++ 1.0, and adds the HID++ 1.0 battery registers to
 /// `BatteryProbe`.
 /// v20 adds the `Capabilities::change_host` flag (`0x1814` host switching).
-const SCHEMA_VERSION: u32 = 20;
+/// v21 persists serial-keyed direct devices across restarts.
+const SCHEMA_VERSION: u32 = 21;
 
 impl ProbeCacheError {
     /// Report why a store could not keep a snapshot.
@@ -114,15 +116,20 @@ struct PersistedEntry {
     events: EventFeatureIndices,
 }
 
-/// The persistable subset of [`CacheKey`] — Bolt only (see the module docs).
-#[derive(Clone, Copy, Serialize, Deserialize)]
+/// The persistable subset of [`CacheKey`] — identity keys only (see the module
+/// docs).
+#[derive(Clone, Serialize, Deserialize)]
 enum PersistedKey {
     Bolt { unit_id: [u8; 4] },
+    DirectSerial { serial: String },
 }
 
 fn persistable(key: &CacheKey) -> Option<PersistedKey> {
     match key {
         CacheKey::Bolt { unit_id } => Some(PersistedKey::Bolt { unit_id: *unit_id }),
+        CacheKey::DirectSerial(serial) => Some(PersistedKey::DirectSerial {
+            serial: serial.clone(),
+        }),
         CacheKey::UnifyingSlot { .. } | CacheKey::Direct(_) => None,
     }
 }
@@ -137,6 +144,7 @@ pub(super) fn is_persistable(key: &CacheKey) -> bool {
 fn runtime_key(key: PersistedKey) -> CacheKey {
     match key {
         PersistedKey::Bolt { unit_id } => CacheKey::Bolt { unit_id },
+        PersistedKey::DirectSerial { serial } => CacheKey::DirectSerial(serial),
     }
 }
 
@@ -210,7 +218,7 @@ impl ProbeCacheSnapshot {
                         // immediately as a cache hit, and the periodic
                         // self-healing re-walk decides when it is due for a
                         // fresh read.
-                        probed_at: Instant::now(),
+                        reuse: ProbeReuse::probed(Instant::now()),
                     },
                 )
             })
@@ -227,7 +235,7 @@ mod tests {
         BatteryInfo, BatteryLevel, BatteryStatus, DeviceModelInfo, DeviceTransports,
     };
 
-    use super::super::cache::{CacheKey, Cached};
+    use super::super::cache::{CacheKey, Cached, ProbeReuse};
     use super::super::events::EventFeatureIndices;
     use super::super::features::{BatteryProbe, ProbedFeatures};
     use super::{ProbeCacheSnapshot, SCHEMA_VERSION};
@@ -282,7 +290,7 @@ mod tests {
                     state_of_charge: true,
                 }),
                 events,
-                probed_at: Instant::now(),
+                reuse: ProbeReuse::probed(Instant::now()),
             },
         );
         cache.insert(
@@ -294,7 +302,7 @@ mod tests {
                 probe: ProbedFeatures::default(),
                 battery: None,
                 events: EventFeatureIndices::default(),
-                probed_at: Instant::now(),
+                reuse: ProbeReuse::probed(Instant::now()),
             },
         );
 
@@ -325,7 +333,7 @@ mod tests {
             "the battery *reading* is volatile — restoring it would resurrect a stale value"
         );
         assert!(
-            bolt.probed_at >= restored_after,
+            bolt.reuse.probed_at() >= restored_after,
             "a restored entry restarts the refresh clock"
         );
         assert!(
