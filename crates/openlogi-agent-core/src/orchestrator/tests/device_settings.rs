@@ -147,7 +147,7 @@ fn momentum_scrolling_diverts_the_wheel_in_high_resolution() {
 #[test]
 fn the_main_wheel_is_diverted_only_with_every_gate_open() {
     let mut config = Config::default();
-    config.set_scroll_resolution("a", Some(ScrollResolution::High));
+    config.set_scroll_resolution("a", Some(ScrollResolution::Low));
     config.set_invert_scroll("a", true);
     config.set_smooth_wheel("a", true);
     let wheel = Capabilities {
@@ -160,7 +160,7 @@ fn the_main_wheel_is_diverted_only_with_every_gate_open() {
     assert_eq!(
         main_wheel_divert(&config, &device, true),
         Some(MainWheelDivert {
-            resolution: Some(ScrollResolution::High),
+            resolution: Some(ScrollResolution::Low),
             inverted: Some(true),
             high_resolution: false,
         })
@@ -178,7 +178,7 @@ fn the_main_wheel_is_diverted_only_with_every_gate_open() {
     assert_eq!(
         configured_wheel_mode(&config, &device, false, Some("a")),
         Some(WheelModeChange::ResolutionAndInversion {
-            resolution: ScrollResolution::High,
+            resolution: ScrollResolution::Low,
             inverted: true,
         })
     );
@@ -214,7 +214,7 @@ fn the_main_wheel_is_diverted_only_with_every_gate_open() {
 #[test]
 fn the_agent_writes_no_wheel_mode_under_a_diverting_session() {
     let mut config = Config::default();
-    config.set_scroll_resolution("a", Some(ScrollResolution::High));
+    config.set_scroll_resolution("a", Some(ScrollResolution::Low));
     config.set_smooth_wheel("a", true);
     let mut device = dev("a", 1, true);
     device.capabilities = Some(Capabilities {
@@ -227,7 +227,45 @@ fn the_agent_writes_no_wheel_mode_under_a_diverting_session() {
     orch.set_os_mouse_hook_available(false);
     assert_eq!(
         orch.wheel_mode_change(&device),
-        Some(WheelModeChange::Resolution(ScrollResolution::High))
+        Some(WheelModeChange::Resolution(ScrollResolution::Low))
+    );
+}
+
+/// A configured high wheel resolution leaves the native wheel in high
+/// resolution only where the OS scales its reports. Windows does not: one
+/// ratchet step of an MX Master 4S in native high resolution reached Raw Input
+/// as six reports summing 1560 units, thirteen notches, so games scrolled
+/// thirteen items per step. There the native wheel is written standard, and a
+/// diverted wheel still gets its finer reports, which the agent divides out
+/// itself, and is handed back in standard resolution.
+#[test]
+fn native_high_resolution_is_written_only_where_the_os_scales_it() {
+    let native_high = openlogi_hook::NATIVE_HIGH_RESOLUTION_WHEEL;
+    let native = if native_high {
+        ScrollResolution::High
+    } else {
+        ScrollResolution::Low
+    };
+    let mut config = Config::default();
+    config.set_scroll_resolution("a", Some(ScrollResolution::High));
+    let mut device = dev("a", 1, true);
+    device.capabilities = Some(Capabilities {
+        hires_wheel: true,
+        ..Capabilities::default()
+    });
+    assert_eq!(
+        configured_wheel_mode(&config, &device, true, Some("a")),
+        Some(WheelModeChange::Resolution(native))
+    );
+
+    config.set_smooth_wheel("a", true);
+    assert_eq!(
+        main_wheel_divert(&config, &device, true),
+        Some(MainWheelDivert {
+            resolution: Some(native),
+            inverted: None,
+            high_resolution: !native_high,
+        })
     );
 }
 

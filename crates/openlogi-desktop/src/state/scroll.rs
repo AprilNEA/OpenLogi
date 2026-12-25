@@ -151,6 +151,17 @@ impl AppState {
             .is_some_and(|key| self.config.smooth_wheel(key))
     }
 
+    /// Whether the active device's smooth wheel is switched on with mouse
+    /// capture on too ([`Config::smooth_wheel_captured`]), so the agent can
+    /// divert it. The switch alone says nothing about finer reports reaching
+    /// the agent.
+    #[must_use]
+    pub fn current_smooth_wheel_captured(&self) -> bool {
+        self.current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .is_some_and(|key| self.config.smooth_wheel_captured(key))
+    }
+
     /// The active device's effective momentum-scrolling settings: its own,
     /// else Settings → General's, which also answer when no persistent device
     /// is selected.
