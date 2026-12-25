@@ -207,6 +207,11 @@ Common device fields are:
   direction only; the other direction keeps inheriting the default profile.
   Actions that last as long as a press (**DPI Shift**, **G-Shift**, a held
   shortcut) are not offered there, because a wheel turn has no release.
+  On mice without the `0x2150` thumb wheel feature, such as the MX Master and
+  MX Master 2S, the wheel is HID++ `0x6501` gesture 46, and its bindings work
+  only when the mouse's firmware lets software divert that gesture. When it
+  does not, the desktop shows no thumb wheel settings for the mouse and the
+  wheel keeps scrolling horizontally.
   Keyboard keys are named by their HID++ `0x1b04` control: a catalog name such
   as `KeyScreenCapture`, `KeyCalculator` or `KeyLock`, or `control:0x<cid>` for
   any control `openlogi diag controls` reports as divertable. A bound key is
