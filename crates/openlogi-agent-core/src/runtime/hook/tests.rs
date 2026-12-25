@@ -165,12 +165,13 @@ fn volume_gesture_hooks() -> SharedHookMaps {
     }))
 }
 
-#[test]
-fn volume_gesture_repeats_and_reverses_during_one_hold() {
+/// The actions one Back hold runs while it moves up, further up, then down.
+fn volume_hold_actions(volume_drag: VolumeDrag) -> Vec<Action> {
     use super::super::button::ButtonRuntimeEvent;
 
     let (dispatcher, mut owner, events) = test_dispatcher();
     let hooks = volume_gesture_hooks();
+    hooks.write().unwrap().volume_drag = volume_drag;
     let mouse = EventDevice {
         vendor_id: Some(0x046d),
         product_name: Some("Logitech MX Vertical".into()),
@@ -188,8 +189,10 @@ fn volume_gesture_repeats_and_reverses_during_one_hold() {
         ),
         EventDisposition::Suppress
     );
-    backdate_current_hold();
     for (dx, dy) in [(0, -50), (0, -50), (0, 50), (50, 0), (0, 0)] {
+        // Past the gate every time, so nothing but the setting stops a chained
+        // swipe.
+        backdate_current_hold();
         handle_moved(dx, dy, &hooks, &dispatcher);
     }
     assert_eq!(
@@ -216,9 +219,25 @@ fn volume_gesture_repeats_and_reverses_during_one_hold() {
         }
     }
     assert!(owner.shutdown());
+    actions
+}
+
+#[test]
+fn volume_gesture_repeats_and_reverses_during_one_hold() {
     assert_eq!(
-        actions,
+        volume_hold_actions(VolumeDrag::default()),
         [Action::VolumeUp, Action::VolumeUp, Action::VolumeDown]
+    );
+}
+
+#[test]
+fn a_hold_with_volume_dragging_off_changes_volume_once() {
+    assert_eq!(
+        volume_hold_actions(VolumeDrag {
+            enabled: false,
+            ..VolumeDrag::default()
+        }),
+        [Action::VolumeUp]
     );
 }
 

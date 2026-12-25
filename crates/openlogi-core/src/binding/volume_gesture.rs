@@ -11,7 +11,7 @@ use super::{Action, GESTURE_SWIPE_THRESHOLD, GestureDirection};
 #[serde(default, deny_unknown_fields)]
 pub struct VolumeDrag {
     /// Keep adjusting volume while the held mouse moves. **On by default.**
-    /// Off, a volume swipe repeats like any other gesture.
+    /// Off, a hold changes volume by one step, however far it travels.
     pub enabled: bool,
     /// How much volume one stretch of travel changes.
     pub speed: VolumeDragSpeed,
@@ -33,18 +33,26 @@ impl VolumeDrag {
         *self == Self::default()
     }
 
-    /// Begin continuation after `direction` has dispatched its first volume
-    /// action. `None` when dragging is off, and for clicks and non-volume
-    /// bindings.
+    /// Take over the rest of a hold after `direction` has dispatched its first
+    /// volume action. With dragging off the hold is still taken over, but runs
+    /// no further step, so chained swipes cannot repeat it. `None` for clicks
+    /// and non-volume bindings.
     #[must_use]
     pub fn begin(
         self,
         direction: GestureDirection,
         bindings: &BTreeMap<GestureDirection, Action>,
     ) -> Option<VolumeGesture> {
-        self.enabled
-            .then(|| VolumeGesture::begin(direction, bindings, self.speed))
-            .flatten()
+        let gesture = VolumeGesture::begin(direction, bindings, self.speed)?;
+        Some(if self.enabled {
+            gesture
+        } else {
+            VolumeGesture {
+                negative: None,
+                positive: None,
+                ..gesture
+            }
+        })
     }
 }
 
@@ -200,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn speed_sets_the_travel_per_step_and_off_never_begins() {
+    fn speed_sets_the_travel_per_step_and_off_adds_no_step() {
         for (speed, steps) in [
             (VolumeDragSpeed::Slow, 1),
             (VolumeDragSpeed::Normal, 2),
@@ -216,7 +224,9 @@ mod tests {
                 enabled: false,
                 speed,
             };
-            assert!(off.begin(GestureDirection::Up, &bindings()).is_none());
+            let mut held = off.begin(GestureDirection::Up, &bindings()).unwrap();
+            assert_eq!(held.advance(0, -1000), None);
+            assert_eq!(held.advance(0, 1000), None);
         }
     }
 
