@@ -5,7 +5,7 @@ use gpui::{
     Entity, KeyBinding, KeyDownEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext,
     actions, size,
 };
-use openlogi_core::binding::{VolumeDrag, default_binding};
+use openlogi_core::binding::{VolumeDrag, VolumeDragSpeed, default_binding};
 use openlogi_core::config::Config;
 
 use super::ShortcutError::{ShiftedSymbol, Unrecognized};
@@ -1119,7 +1119,7 @@ fn a_gesture_button_without_raw_wheel_offers_no_wheel_hold(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn a_volume_gesture_offers_drag_and_the_switch_stores_it(cx: &mut TestAppContext) {
+fn a_selected_volume_direction_offers_one_drag_control(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let mut config = Config::ephemeral();
@@ -1129,44 +1129,56 @@ fn a_volume_gesture_offers_drag_and_the_switch_stores_it(cx: &mut TestAppContext
         true,
     );
     let (view, cx) = wheel_hold_view(cx, false, config, ButtonId::Forward);
-    let bind = |cx: &mut VisualTestContext, action: Action| {
-        cx.update(|window, cx| {
-            AppState::apply(cx, |state| {
-                for direction in [
-                    GestureDirection::Up,
-                    GestureDirection::Down,
-                    GestureDirection::Left,
-                    GestureDirection::Right,
-                ] {
-                    let _ =
-                        state.commit_gesture_binding(ButtonId::Forward, direction, action.clone());
-                }
-                state.commit_gesture_binding(ButtonId::Forward, GestureDirection::Up, action)
-            });
-            window.draw(cx).clear(cx);
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| {
+            let _ = state.commit_gesture_binding(
+                ButtonId::Forward,
+                GestureDirection::Click,
+                Action::VolumeUp,
+            );
+            let _ = state.commit_gesture_binding(
+                ButtonId::Forward,
+                GestureDirection::Up,
+                Action::VolumeUp,
+            );
+            state.commit_gesture_binding(ButtonId::Forward, GestureDirection::Left, Action::Copy)
         });
+    });
+    let offered = |cx: &mut VisualTestContext, direction| {
+        view.update(cx, |view, cx| {
+            view.select_gesture_direction(direction);
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.debug_bounds("inspector-volume-drag").is_some()
     };
-    let enabled = |cx: &mut VisualTestContext| {
+    assert!(
+        !offered(cx, GestureDirection::Click),
+        "a click never follows the mouse"
+    );
+    assert!(
+        !offered(cx, GestureDirection::Left),
+        "another direction's volume action does not show it here"
+    );
+    assert!(offered(cx, GestureDirection::Up));
+
+    let drag = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| {
             AppState::try_read(cx)
                 .expect("state is installed")
                 .volume_drag()
-                .enabled
         })
     };
-    bind(cx, Action::Copy);
-    assert!(cx.debug_bounds("inspector-volume-drag-row").is_none());
-
-    bind(cx, Action::VolumeUp);
-    assert!(enabled(cx), "dragging is on by default");
-    assert!(cx.debug_bounds("inspector-volume-drag-speed").is_some());
-
-    click_picker_control(cx, "inspector-volume-drag-row-control");
-    assert!(!enabled(cx));
-    assert!(
-        cx.debug_bounds("inspector-volume-drag-speed").is_none(),
-        "speed means nothing while dragging is off"
-    );
+    assert_eq!(drag(cx), VolumeDrag::default());
+    for (segment, enabled, speed) in [
+        ("volume-drag-fast", true, VolumeDragSpeed::Fast),
+        // Off keeps the speed for the next time dragging is turned on.
+        ("volume-drag-off", false, VolumeDragSpeed::Fast),
+        ("volume-drag-slow", true, VolumeDragSpeed::Slow),
+    ] {
+        click_picker_control(cx, segment);
+        assert_eq!(drag(cx), VolumeDrag { enabled, speed }, "{segment}");
+    }
     drop(view);
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();

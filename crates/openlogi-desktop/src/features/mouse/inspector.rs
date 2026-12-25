@@ -16,6 +16,7 @@ use gpui_kit::component::{
     h_flex,
     input::InputState,
     scroll::ScrollableElement as _,
+    tooltip::Tooltip,
     v_flex,
 };
 use openlogi_core::binding::{
@@ -33,9 +34,7 @@ use crate::features::binding_editor::{
 };
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
-use crate::ui::components::{
-    MenuRow, Toggle, control_button, control_input, stacked_row, toggle_row,
-};
+use crate::ui::components::{MenuRow, Toggle, control_button, control_input, toggle_row};
 use crate::ui::theme::{
     self, ACCENT_BLUE, Palette, PressableStyle as _, SelectableStyle as _, Typography as _,
 };
@@ -399,80 +398,73 @@ fn wheel_hold_row(
     )
 }
 
-/// Whether any direction of a gesture button changes the volume.
-fn adjusts_volume(gesture_map: &BTreeMap<GestureDirection, Action>) -> bool {
-    gesture_map.iter().any(|(direction, action)| {
-        *direction != GestureDirection::Click
-            && matches!(action, Action::VolumeUp | Action::VolumeDown)
-    })
+/// Whether holding a swipe in `direction` can keep adjusting the volume.
+fn adjusts_volume(direction: GestureDirection, action: &Action) -> bool {
+    direction != GestureDirection::Click && matches!(action, Action::VolumeUp | Action::VolumeDown)
 }
 
-/// The volume-drag switch and, while it is on, its speed. The setting is
+/// One compact row for volume dragging: off, or on at a speed. The setting is
 /// device-wide: every volume gesture on the mouse follows it.
-fn volume_drag_section(drag: VolumeDrag, pal: Palette, cx: &gpui::App) -> impl IntoElement {
-    v_flex()
-        .gap_3()
-        .child(toggle_row(
-            "inspector-volume-drag-row",
-            pal,
-            tr!("actions.drag_to_adjust_volume"),
-            tr!("actions.drag_to_adjust_volume_description"),
-            Toggle::new("inspector-volume-drag-toggle")
-                .selected(drag.enabled)
-                .on_change(move |enabled, _window, cx| {
-                    let drag = VolumeDrag {
-                        enabled: *enabled,
-                        ..drag
-                    };
-                    AppState::apply(cx, |state| state.commit_volume_drag(drag));
-                }),
-        ))
-        .when(drag.enabled, |section| {
-            section.child(stacked_row(
-                "inspector-volume-drag-speed",
-                pal,
-                tr!("actions.volume_drag_speed"),
-                tr!("actions.volume_drag_speed_description"),
-                volume_drag_speed_segment(drag, cx),
-            ))
+fn volume_drag_row(drag: VolumeDrag, pal: Palette, cx: &gpui::App) -> impl IntoElement {
+    h_flex()
+        .id("inspector-volume-drag")
+        .debug_selector(|| "inspector-volume-drag".into())
+        // A long translation or a larger interface scale moves the segments
+        // to their own line instead of clipping them.
+        .flex_wrap()
+        .justify_between()
+        .gap_2()
+        .tooltip(|window, cx| {
+            Tooltip::element(|_, _| {
+                div()
+                    .max_w(px(INSPECTOR_W))
+                    .child(tr!("actions.volume_drag_description"))
+            })
+            .build(window, cx)
         })
+        .child(
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("actions.volume_drag")),
+        )
+        .child(volume_drag_segment(drag, cx))
 }
 
-fn volume_drag_speed_segment(drag: VolumeDrag, cx: &gpui::App) -> impl IntoElement {
-    VolumeDragSpeed::ALL
-        .into_iter()
-        .fold(
-            ButtonGroup::new("inspector-volume-drag-speed").outline(),
-            |group, speed| {
-                let (id, label) = match speed {
-                    VolumeDragSpeed::Slow => ("volume-drag-slow", tr!("actions.volume_drag_slow")),
-                    VolumeDragSpeed::Normal => {
-                        ("volume-drag-normal", tr!("actions.volume_drag_normal"))
-                    }
-                    VolumeDragSpeed::Fast => ("volume-drag-fast", tr!("actions.volume_drag_fast")),
-                };
-                let selected = drag.speed == speed;
-                group.child(
-                    Button::new(id)
-                        .label(label)
-                        .selected(selected)
-                        .selected_segment(selected, cx),
-                )
-            },
-        )
-        .on_click(move |indices, _window, cx| {
-            let Some(speed) = indices
-                .first()
-                .and_then(|index| VolumeDragSpeed::ALL.get(*index))
-            else {
-                return;
-            };
-            let drag = VolumeDrag {
-                speed: *speed,
-                ..drag
-            };
-            AppState::apply(cx, |state| state.commit_volume_drag(drag));
-        })
+/// Off / Slow / Normal / Fast. Each button commits its own choice: the group's
+/// `on_click` hears only pointer clicks, not Enter or Space.
+fn volume_drag_segment(drag: VolumeDrag, cx: &gpui::App) -> ButtonGroup {
+    let speeds = VolumeDragSpeed::ALL.map(|speed| {
+        let (id, label) = match speed {
+            VolumeDragSpeed::Slow => ("volume-drag-slow", tr!("actions.volume_drag_slow")),
+            VolumeDragSpeed::Normal => ("volume-drag-normal", tr!("actions.volume_drag_normal")),
+            VolumeDragSpeed::Fast => ("volume-drag-fast", tr!("actions.volume_drag_fast")),
+        };
+        let choice = VolumeDrag {
+            enabled: true,
+            speed,
+        };
+        (id, label, choice, drag == choice)
+    });
+    // Off keeps the speed for the next time dragging is turned on.
+    let off = VolumeDrag {
+        enabled: false,
+        ..drag
+    };
+    ButtonGroup::new("volume-drag").outline().xsmall().children(
+        std::iter::once(("volume-drag-off", tr!("common.off"), off, !drag.enabled))
+            .chain(speeds)
+            .map(|(id, label, choice, selected)| {
+                Button::new(id)
+                    .debug_selector(move || id.into())
+                    .label(label)
+                    .selected(selected)
+                    .selected_segment(selected, cx)
+                    .on_click(move |_, _, cx| {
+                        AppState::apply(cx, |state| state.commit_volume_drag(choice));
+                    })
+            }),
+    )
 }
 
 fn inherited_gesture_inspector(
@@ -576,8 +568,8 @@ fn gesture_inspector(
             pal,
         ))
         .child(current_action_card(&current, picker, pal))
-        .when(adjusts_volume(gesture_map), |panel| {
-            panel.child(volume_drag_section(data.volume_drag, pal, cx))
+        .when(adjusts_volume(direction, &current), |panel| {
+            panel.child(volume_drag_row(data.volume_drag, pal, cx))
         })
         .when(offer_wheel_hold, |panel| {
             panel.child(wheel_hold_row(button, false, picker.view, pal))
