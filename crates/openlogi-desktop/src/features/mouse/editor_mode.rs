@@ -2,7 +2,7 @@
 //! inspector edits, and whether the action picker is open on it and recording
 //! a shortcut.
 
-use openlogi_core::binding::{ButtonId, GestureDirection};
+use openlogi_core::binding::{AdvancedClick, ButtonId, GestureDirection};
 
 use super::force_sensing::ForceSensingSlider;
 use super::hotspots::MouseControlId;
@@ -414,6 +414,8 @@ pub(super) struct PickerDrafts {
     pub shortcut_mode: ShortcutMode,
     pub wheel_direction: ThumbwheelDirection,
     pub invalid: InvalidDrafts,
+    /// The click the advanced click editor adds, edited one choice at a time.
+    pub advanced_click: AdvancedClick,
 }
 
 #[cfg(test)]

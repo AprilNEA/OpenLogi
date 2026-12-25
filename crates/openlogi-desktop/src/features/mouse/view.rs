@@ -375,6 +375,7 @@ impl MouseModelView {
             shortcut_mode,
             wheel_direction,
             invalid,
+            advanced_click,
         } = drafts.unwrap_or_default();
         ActionPickerContext {
             open: self.mode.tap_disclosed(),
@@ -387,6 +388,7 @@ impl MouseModelView {
             shortcut_recording: self.mode.is_recording(),
             shortcut_record_focus: &self.shortcut_record_focus,
             invalid,
+            advanced_click,
             view,
             toggle: Self::toggle_action_picker,
         }

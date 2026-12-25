@@ -71,7 +71,8 @@ impl Modifiers {
 }
 
 /// One or more modifiers held with no ordinary key: the payload of
-/// `Action::HoldModifier`.
+/// `Action::HoldModifier`, and what an `Action::AdvancedClick` holds around
+/// its clicks.
 ///
 /// Never empty, so a binding cannot hold nothing. Human-readable formats store
 /// the canonical label (`"Ctrl+Shift"`); binary IPC stores the validated
@@ -97,6 +98,12 @@ pub enum BareModifiersParseError {
 }
 
 impl BareModifiers {
+    /// `modifiers` as a set held on its own, or `None` when it is empty.
+    #[must_use]
+    pub fn new(modifiers: Modifiers) -> Option<Self> {
+        (!modifiers.is_empty()).then_some(Self(modifiers))
+    }
+
     /// The held modifiers, never empty.
     #[must_use]
     pub const fn modifiers(self) -> Modifiers {
@@ -119,10 +126,7 @@ impl TryFrom<BareModifiersWire> for BareModifiers {
     fn try_from(value: BareModifiersWire) -> Result<Self, Self::Error> {
         let modifiers =
             Modifiers::from_bits(value.0).ok_or(BareModifiersParseError::InvalidBits(value.0))?;
-        if modifiers.is_empty() {
-            return Err(BareModifiersParseError::NoModifiers);
-        }
-        Ok(Self(modifiers))
+        Self::new(modifiers).ok_or(BareModifiersParseError::NoModifiers)
     }
 }
 
