@@ -159,7 +159,7 @@ Las funciones disponibles dependen de lo que informe cada dispositivo; la aplica
 | --- | --- | --- | --- |
 | Reasignación de botones del ratón y gestos | ✓ | ✓ | ✓ |
 | Reasignación de las teclas F del teclado | ✓ | ✓ | — |
-| Perfiles por aplicación | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME con la [extensión complementaria](../crates/openlogi-hook/gnome-shell-extension/README.md) |
+| Perfiles por aplicación | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME con la [extensión complementaria](../crates/openlogi-hook/gnome-shell-extension/README.md), KDE Plasma con el [script complementario](../crates/openlogi-hook/kwin-script/README.md) |
 | El perfil del ratón sigue a la ventana bajo el puntero | ✓ | ✓ | Solo X11 |
 | Teclas multimedia | Nativo | Nativo | D-Bus MPRIS |
 | Acciones del gestor de ventanas (escritorios, Mission Control, …) | Nativo | Equivalentes nativos | GNOME, KDE (KWin), Hyprland; algunas acciones exclusivas de macOS no hacen nada |

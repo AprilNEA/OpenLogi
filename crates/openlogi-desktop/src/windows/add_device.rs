@@ -20,8 +20,9 @@ use std::mem::Discriminant;
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
     App, Context, ElementId, FocusHandle, FontWeight, Global, InteractiveElement, IntoElement,
-    ParentElement as _, Render, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, px, svg,
+    KeyDownEvent, ParentElement as _, Render, ScrollHandle, SharedString, Size,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px, svg,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -209,6 +210,11 @@ pub struct AddDeviceView {
     focus_handle: FocusHandle,
     /// The step last shown, to tell a new step from an update within one.
     step: Discriminant<PairingUi>,
+    rows: Rows,
+    scroll: ScrollHandle,
+    /// The row last scrolled into view, so a frame without a focus change
+    /// leaves the scroll position to the user.
+    revealed: Option<FocusHandle>,
     appearance_obs: Option<Subscription>,
     #[expect(dead_code, reason = "held to keep the PairingUi observer alive")]
     state_obs: Subscription,
@@ -217,6 +223,56 @@ pub struct AddDeviceView {
         reason = "held to repaint when the receiver inventory changes"
     )]
     inventory_obs: Subscription,
+    #[expect(dead_code, reason = "held to take focus back from a row that is gone")]
+    focus_lost_obs: Subscription,
+}
+
+/// The current step's [`choice_row`]s in the order they are shown.
+#[derive(Default)]
+struct Rows(Vec<Row>);
+
+struct Row {
+    id: ElementId,
+    /// The row's place among the children of the scrolled body.
+    child: usize,
+    focus: FocusHandle,
+}
+
+impl Rows {
+    /// Append a row, keeping the focus handle it had in the last frame: the
+    /// list may grow or shrink around the row the user is on.
+    fn push(&mut self, id: ElementId, child: usize, last: &Rows, cx: &App) -> FocusHandle {
+        let focus = last
+            .0
+            .iter()
+            .find(|row| row.id == id)
+            .map_or_else(|| cx.focus_handle(), |row| row.focus.clone());
+        self.0.push(Row {
+            id,
+            child,
+            focus: focus.clone(),
+        });
+        focus
+    }
+
+    fn focused(&self, window: &Window) -> Option<usize> {
+        self.0.iter().position(|row| row.focus.is_focused(window))
+    }
+
+    /// The row `key` moves to. Without a focused row, it enters the list from
+    /// the end it points away from; past either end there is nothing to move to.
+    fn target(&self, key: &str, window: &Window) -> Option<&Row> {
+        let last = self.0.len().checked_sub(1)?;
+        let focused = self.focused(window);
+        let index = match key {
+            "down" => focused.map_or(0, |index| index + 1),
+            "up" => focused.map_or(Some(last), |index| index.checked_sub(1))?,
+            "home" => 0,
+            "end" => last,
+            _ => return None,
+        };
+        self.0.get(index)
+    }
 }
 
 impl AddDeviceView {
@@ -241,17 +297,50 @@ impl AddDeviceView {
                 StateEvent::InventoryChanged | StateEvent::AgentChanged
             )
         });
+        // A row can also go without a new step, with the receiver it names.
+        let focus_lost_obs = cx.on_focus_lost(window, |this, window, cx| {
+            this.focus_handle.focus(window, cx);
+        });
         Self {
             focus_handle,
             step: current_step(cx),
+            rows: Rows::default(),
+            scroll: ScrollHandle::new(),
+            revealed: None,
             appearance_obs: None,
             state_obs,
             inventory_obs,
+            focus_lost_obs,
         }
     }
 
+    fn move_focus(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.modified() {
+            return;
+        }
+        if let Some(row) = self.rows.target(&keystroke.key, window) {
+            row.focus.focus(window, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// Scroll to a row the keyboard just moved to. A pointer is already on the
+    /// row it presses, and moving that row away would lose the click.
+    fn reveal_focused_row(&mut self, window: &Window) {
+        let row = self.rows.focused(window).map(|index| &self.rows.0[index]);
+        let focus = row.map(|row| row.focus.clone());
+        if self.revealed == focus {
+            return;
+        }
+        if let Some(row) = row.filter(|_| window.last_input_was_keyboard()) {
+            self.scroll.scroll_to_item(row.child);
+        }
+        self.revealed = focus;
+    }
+
     /// Step one's body: the receivers that can pair, or why there are none.
-    fn receiver_picker(pal: Palette, cx: &mut Context<Self>) -> gpui::Div {
+    fn receiver_picker(rows: &mut Rows, last: &Rows, pal: Palette, cx: &App) -> gpui::Div {
         let receivers: Vec<_> = AppState::try_read(cx)
             .filter(|state| state.agent_status().is_some())
             .into_iter()
@@ -264,7 +353,7 @@ impl AddDeviceView {
         if receivers.is_empty() {
             return col.child(hint(tr!("pairing.connect_receiver"), pal));
         }
-        for receiver in receivers {
+        for (child, receiver) in receivers.into_iter().enumerate() {
             let Some(selector) = receiver_selector(&receiver) else {
                 col = col.child(hint(
                     tr!("pairing.receiver_unavailable", name => receiver.name.clone()),
@@ -273,17 +362,15 @@ impl AddDeviceView {
                 continue;
             };
             let id = receiver_element_id(&receiver);
+            let element_id = ElementId::from(SharedString::from(id.clone()));
+            let focus = rows.push(element_id.clone(), child, last, cx);
             col = col.child(
-                choice_row(
-                    SharedString::from(id.clone()),
-                    receiver_label(&receiver),
-                    pal,
-                )
-                .debug_selector(move || id.clone())
-                .on_click(move |_, _, cx| {
-                    cx.set_global(PairingSelection(Some(receiver.clone())));
-                    start_search(cx, selector.clone());
-                }),
+                choice_row(element_id, &focus, receiver_label(&receiver), pal)
+                    .debug_selector(move || id.clone())
+                    .on_click(move |_, _, cx| {
+                        cx.set_global(PairingSelection(Some(receiver.clone())));
+                        start_search(cx, selector.clone());
+                    }),
             );
         }
         col
@@ -333,22 +420,25 @@ impl Render for AddDeviceView {
         let selected = cx
             .try_global::<PairingSelection>()
             .and_then(|s| s.0.clone());
+        let last = std::mem::take(&mut self.rows);
+        let rows = &mut self.rows;
         // The window is already titled "Add Device", so the page heading names
         // the step instead, with the step's context muted beneath it.
         let (title, subtitle, body) = if state == PairingUi::Idle {
             (
                 tr!("pairing.choose_receiver"),
                 Some(tr!("pairing.choose_receiver_hint")),
-                Self::receiver_picker(pal, cx),
+                Self::receiver_picker(rows, &last, pal, cx),
             )
         } else {
             (
                 tr!("pairing.pair_a_device"),
                 selected.as_ref().map(receiver_label),
-                pairing_body(&state, pal),
+                pairing_body(&state, rows, &last, pal, cx),
             )
         };
         let target = selected.as_ref().and_then(receiver_selector);
+        self.reveal_focused_row(window);
 
         v_flex()
             .size_full()
@@ -357,6 +447,7 @@ impl Render for AddDeviceView {
             .key_context(DIALOG_KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(|_: &Dismiss, window, cx| dismiss(window, cx))
+            .on_key_down(cx.listener(Self::move_focus))
             // Only where the compositor left the chrome to us; the padded
             // content sits in the flex-column below it.
             .when(windows::needs_client_titlebar(window), |this| {
@@ -380,11 +471,17 @@ impl Render for AddDeviceView {
                     // on the window edge; the page inset lives inside it.
                     .child(
                         div()
+                            .relative()
                             .flex_1()
-                            .px_6()
-                            .overflow_y_scrollbar()
-                            .id("pairing-content")
-                            .child(body),
+                            .min_h_0()
+                            .child(
+                                body.id("pairing-content")
+                                    .size_full()
+                                    .px_6()
+                                    .track_scroll(&self.scroll)
+                                    .overflow_y_scroll(),
+                            )
+                            .vertical_scrollbar(&self.scroll),
                     ),
             )
             // Outside the scroller, so long copy or a larger interface scale
@@ -395,7 +492,13 @@ impl Render for AddDeviceView {
 
 /// Step two's body for the agent's current phase; its actions are in
 /// [`action_bar`].
-fn pairing_body(state: &PairingUi, pal: Palette) -> gpui::Div {
+fn pairing_body(
+    state: &PairingUi,
+    rows: &mut Rows,
+    last: &Rows,
+    pal: Palette,
+    cx: &App,
+) -> gpui::Div {
     let col = v_flex().w_full().gap_4();
     match state {
         PairingUi::Idle => col,
@@ -408,8 +511,12 @@ fn pairing_body(state: &PairingUi, pal: Palette) -> gpui::Div {
             if devices.is_empty() {
                 col.child(hint(tr!("pairing.no_devices_found_yet"), pal))
             } else {
-                col.child(hint(tr!("pairing.select_a_device_to_pair"), pal))
-                    .children(devices.iter().map(|device| device_row(device, pal)))
+                let col = col.child(hint(tr!("pairing.select_a_device_to_pair"), pal));
+                // The rows follow the busy line and the hint.
+                col.children(devices.iter().enumerate().map(|(index, device)| {
+                    let focus = rows.push(device_element_id(device), 2 + index, last, cx);
+                    device_row(device, &focus, pal)
+                }))
             }
         }
         PairingUi::Pairing => col
@@ -499,10 +606,12 @@ fn cancel_button() -> Button {
 
 /// A full-width row that advances the flow: a receiver to search on, or a
 /// discovered device to pair. The chevron and hover fill say it is clickable.
-fn choice_row(id: impl Into<ElementId>, label: SharedString, pal: Palette) -> BaseButton {
+fn choice_row(id: ElementId, focus: &FocusHandle, label: SharedString, pal: Palette) -> BaseButton {
     BaseButton::new(id)
+        .track_focus(focus)
         .accessibility_label(label.clone())
         .w_full()
+        .flex_none()
         .flex()
         .items_center()
         .justify_between()
@@ -525,14 +634,24 @@ fn choice_row(id: impl Into<ElementId>, label: SharedString, pal: Palette) -> Ba
         )
 }
 
-/// A discovered-device row; clicking it pairs with that device.
-fn device_row(device: &FoundDevice, pal: Palette) -> impl IntoElement {
+fn device_address_id(device: &FoundDevice) -> u64 {
     let address = device.address;
-    let address_id = u64::from_be_bytes([
+    u64::from_be_bytes([
         0, 0, address[0], address[1], address[2], address[3], address[4], address[5],
-    ]);
+    ])
+}
+
+fn device_element_id(device: &FoundDevice) -> ElementId {
+    ("found-device", device_address_id(device)).into()
+}
+
+/// A discovered-device row; clicking it pairs with that device.
+fn device_row(device: &FoundDevice, focus: &FocusHandle, pal: Palette) -> BaseButton {
+    let address = device.address;
+    let address_id = device_address_id(device);
     choice_row(
-        ("found-device", address_id),
+        device_element_id(device),
+        focus,
         SharedString::from(device.name.clone()),
         pal,
     )

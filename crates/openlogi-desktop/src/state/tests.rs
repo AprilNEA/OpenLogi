@@ -43,7 +43,7 @@ use super::smartshift::{
 };
 use super::{
     AppState, ConfigPersistence, DeviceKey, DeviceRecord, LightCommandStatus, Link, Load, Presence,
-    Sources, StateEvent,
+    RemovalOrigin, Sources, StateEvent,
 };
 
 mod asset_targets;

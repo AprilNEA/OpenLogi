@@ -121,6 +121,13 @@ impl HookBackend for Backend {
     }
 }
 
+/// See [`crate::x11_root_size`].
+pub(crate) fn x11_root_size() -> Option<(f64, f64)> {
+    let source = X11Source::connect()?;
+    let geometry = source.conn.get_geometry(source.root).ok()?.reply().ok()?;
+    Some((f64::from(geometry.width), f64::from(geometry.height)))
+}
+
 /// Write one wake-up byte to a pipe, retrying on EINTR.
 ///
 /// `EPIPE` means the reading thread has already exited and closed its end,
@@ -424,6 +431,7 @@ fn translate(event: &evdev::InputEvent, hires_scroll: bool) -> Option<MouseEvent
                 id,
                 pressed: value != 0,
                 device: None,
+                invalidated_sources: Vec::new(),
             })
         }
         EventSummary::RelativeAxis(_, axis, value) => match axis {
@@ -738,7 +746,8 @@ mod tests {
                 id: ButtonId::LeftClick,
                 pressed: true,
                 device: None,
-            })
+                invalidated_sources,
+            }) if invalidated_sources.is_empty()
         );
     }
 
@@ -751,7 +760,8 @@ mod tests {
                 id: ButtonId::LeftClick,
                 pressed: false,
                 device: None,
-            })
+                invalidated_sources,
+            }) if invalidated_sources.is_empty()
         );
     }
 
@@ -764,7 +774,8 @@ mod tests {
                 id: ButtonId::Back,
                 pressed: true,
                 device: None,
-            })
+                invalidated_sources,
+            }) if invalidated_sources.is_empty()
         );
     }
 
@@ -777,7 +788,8 @@ mod tests {
                 id: ButtonId::Back,
                 pressed: true,
                 device: None,
-            })
+                invalidated_sources,
+            }) if invalidated_sources.is_empty()
         );
     }
 
@@ -790,7 +802,8 @@ mod tests {
                 id: ButtonId::Forward,
                 pressed: true,
                 device: None,
-            })
+                invalidated_sources,
+            }) if invalidated_sources.is_empty()
         );
     }
 

@@ -18,7 +18,7 @@ use super::catalog::{AppCatalogPicker, ApplicationIconState, ProfileIconCache};
 use super::picker::add_app_popover;
 use super::{ProfileChoice, ProfileScopeActions, ProfileScopeModel};
 use crate::ui::components::control_button;
-use crate::ui::theme::{self, Palette, PressableStyle as _, SelectableStyle as _, Typography as _};
+use crate::ui::theme::{self, Palette, PressableStyle as _, Typography as _};
 
 /// Icon edge inside single-line profile tabs.
 const TAB_ICON_EDGE: f32 = 18.;
@@ -178,8 +178,9 @@ fn profile_tab(
         .cursor_pointer()
         .text_body()
         .text_color(pal.text_primary)
-        .selected_fill(selected)
-        .pressable_fill(selected, pal)
+        // The same neutral lift as a segment: selection is not an accent.
+        .when(selected, |tab| tab.bg(pal.control))
+        .pressable_fill(false, pal)
         .focus_visible(move |style| style.focus_ring(pal))
         .children(leading)
         .child(label)

@@ -28,9 +28,7 @@ pub(super) fn diagnostics_page() -> SettingPage {
                     tr!("diagnostics.input_interception"),
                     SettingField::render(move |_, _, cx| input_conflict_field(cx)),
                 )
-                .description(tr!(
-                    "diagnostics.input_interception_description"
-                ))
+                .description(tr!("diagnostics.input_interception_description"))
                 // Vertical: the status + tap list are wide, multi-line content,
                 // not a compact right-side control — stacking them full-width
                 // below the title lets the lines wrap instead of overflowing.
@@ -90,8 +88,7 @@ fn current_taps(cx: &App) -> Vec<openlogi_hook::EventTapInfo> {
     {
         AppState::try_global(cx)
             .map(|state| state.read(cx))
-            .map(|s| s.event_taps().to_vec())
-            .unwrap_or_default()
+            .map_or_else(Default::default, |s| s.event_taps().to_vec())
     }
     #[cfg(not(debug_assertions))]
     {
@@ -107,15 +104,14 @@ fn current_taps(cx: &App) -> Vec<openlogi_hook::EventTapInfo> {
 fn monitor_list(pal: Palette, cx: &mut App) -> impl IntoElement {
     let lines: Vec<String> = AppState::try_global(cx)
         .map(|state| state.read(cx))
-        .map(|s| {
+        .map_or_else(Vec::new, |s| {
             s.monitor_events()
                 .iter()
                 .rev()
                 .take(20)
                 .map(format_monitor_event)
                 .collect()
-        })
-        .unwrap_or_default();
+        });
 
     let mut col = v_flex().w_full().mt_2().gap_1().child(
         div()

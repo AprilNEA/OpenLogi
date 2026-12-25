@@ -657,3 +657,372 @@ fn escape_cancels_a_search_and_closes_the_idle_picker(cx: &mut TestAppContext) {
         "Escape on the receiver picker closes the window, as Cancel does"
     );
 }
+
+const BOLT_ROW: &str = "pairing-receiver-c548-00000000AAAABBBB";
+
+fn show_receivers(cx: &mut App, receivers: Vec<ReceiverInfo>) {
+    AppState::update(cx, |state, cx| {
+        state
+            .apply_agent_snapshot(&snapshot(receivers), &AssetResolver::new(), &[])
+            .events
+            .emit(cx);
+    });
+}
+
+fn unifying_receiver() -> ReceiverInfo {
+    receiver("Unifying Receiver", 0xc52b, Some("11223344"))
+}
+
+/// The window as [`open`] builds it, so Tab and Escape are bound as they are in
+/// the app, at its real size.
+fn opened_window(
+    cx: &mut TestAppContext,
+    phase: Option<PairingPhase>,
+) -> (gpui::VisualTestContext, mpsc::UnboundedReceiver<Command>) {
+    cx.update(gpui_kit::init);
+    cx.update(theme::register_builtin_themes);
+    cx.update(crate::app::menu::install);
+    let commands = cx.update(install_state);
+    cx.update(|cx| {
+        let bolt = receiver("Logi Bolt Receiver", 0xc548, Some("00000000AAAABBBB"));
+        show_receivers(cx, vec![unifying_receiver(), bolt]);
+        apply_state(cx, phase);
+        open(cx);
+    });
+    let handle = cx.update(|cx| cx.global::<windows::WindowRegistry>().add_device.unwrap());
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+    visual.simulate_resize(size(px(520.), px(400.)));
+    redraw(&mut visual);
+    (visual, commands)
+}
+
+fn redraw(cx: &mut gpui::VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn show_phase(cx: &mut gpui::VisualTestContext, phase: PairingPhase) {
+    cx.update(|_, cx| apply_state(cx, Some(phase)));
+    redraw(cx);
+}
+
+/// Store the largest interface scale. Setting it on the window alone would not
+/// last: the view applies the stored one in every frame.
+fn enlarge(cx: &mut gpui::VisualTestContext) {
+    let normal = cx.update(|window, _| window.rem_size());
+    cx.update(|_, cx| {
+        AppState::update(cx, |state, cx| {
+            state
+                .commit_ui_scale(openlogi_core::config::UiScale::ExtraLarge)
+                .emit(cx);
+        });
+    });
+    redraw(cx);
+    assert_eq!(
+        cx.update(|window, _| window.rem_size()),
+        normal * 1.25,
+        "the window draws at 125%"
+    );
+}
+
+/// Press and release each key: a button acts when the key comes up.
+fn press(cx: &mut gpui::VisualTestContext, keys: &str) {
+    for key in keys.split(' ') {
+        let keystroke = cx.update(|_, cx| {
+            gpui::Keystroke::parse_with_os(key, cx.platform_info().os).expect("a valid key")
+        });
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        redraw(cx);
+    }
+}
+
+/// The last byte of the address the window asked the agent to pair.
+fn paired_row(commands: &mut mpsc::UnboundedReceiver<Command>) -> Option<u8> {
+    match commands.try_recv() {
+        Ok(Command::PairDevice(request)) => Some(request.address[5]),
+        Ok(_) => panic!("only a device choice was expected"),
+        Err(_) => None,
+    }
+}
+
+/// The product id of the receiver the window asked the agent to search on.
+fn searched_receiver(commands: &mut mpsc::UnboundedReceiver<Command>) -> Option<u16> {
+    match commands.try_recv() {
+        Ok(Command::StartPairing(request)) => match request.selector {
+            ReceiverSelector::ReceiverUid { product_id, .. } => Some(product_id),
+            _ => panic!("the picker names receivers by uid"),
+        },
+        Ok(_) => panic!("only a receiver choice was expected"),
+        Err(_) => None,
+    }
+}
+
+#[gpui::test]
+fn the_flow_can_be_walked_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (mut cx, mut commands) = opened_window(cx, None);
+
+    press(&mut cx, "down down enter");
+    assert_eq!(searched_receiver(&mut commands), Some(0xc548));
+
+    show_phase(&mut cx, PairingPhase::Found(long_device_list()));
+    press(&mut cx, "enter");
+    assert_eq!(
+        paired_row(&mut commands),
+        None,
+        "a device is paired only once the user has moved to it"
+    );
+    press(&mut cx, "down enter");
+    assert_eq!(paired_row(&mut commands), Some(0));
+}
+
+#[gpui::test]
+fn arrow_keys_move_through_the_found_devices(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (mut cx, mut commands) = opened_window(cx, Some(PairingPhase::Found(long_device_list())));
+    for (key, row) in [
+        ("down", 0),
+        ("down", 1),
+        ("down", 2),
+        ("up", 1),
+        ("home", 0),
+        ("up", 0),
+        ("end", 11),
+        ("down", 11),
+        ("shift-tab", 10),
+        ("up", 9),
+        ("tab", 10),
+        ("down", 11),
+    ] {
+        press(&mut cx, key);
+        press(&mut cx, "enter");
+        assert_eq!(paired_row(&mut commands), Some(row), "after {key}");
+    }
+}
+
+#[gpui::test]
+fn the_first_arrow_key_enters_the_list_from_its_near_end(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (mut cx, mut commands) = opened_window(cx, Some(PairingPhase::Searching));
+    for (key, row) in [("down", 0), ("home", 0), ("up", 11), ("end", 11)] {
+        show_phase(&mut cx, PairingPhase::Found(long_device_list()));
+        press(&mut cx, key);
+        press(&mut cx, "enter");
+        assert_eq!(paired_row(&mut commands), Some(row), "after {key}");
+        show_phase(&mut cx, PairingPhase::Searching);
+    }
+}
+
+#[gpui::test]
+fn a_modified_arrow_key_leaves_the_focus_where_it_is(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (mut cx, mut commands) = opened_window(cx, Some(PairingPhase::Found(long_device_list())));
+    press(&mut cx, "down");
+    for key in ["ctrl-down", "alt-down", "shift-down", "ctrl-end"] {
+        press(&mut cx, key);
+        press(&mut cx, "enter");
+        assert_eq!(paired_row(&mut commands), Some(0), "after {key}");
+    }
+}
+
+/// A search keeps finding devices while the user chooses one.
+#[gpui::test]
+fn a_device_found_later_does_not_move_the_focus(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let devices = long_device_list();
+    let found = |range: std::ops::Range<usize>| PairingPhase::Found(devices[range].to_vec());
+    let (mut cx, mut commands) = opened_window(cx, Some(found(4..6)));
+    press(&mut cx, "down down");
+    for range in [4..9, 0..9] {
+        show_phase(&mut cx, found(range.clone()));
+        press(&mut cx, "enter");
+        assert_eq!(paired_row(&mut commands), Some(5), "with {range:?} listed");
+    }
+    press(&mut cx, "up enter");
+    assert_eq!(paired_row(&mut commands), Some(4));
+}
+
+#[gpui::test]
+fn keyboard_focus_stays_in_view_in_a_long_list(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (mut cx, _commands) = opened_window(cx, Some(PairingPhase::Found(long_device_list())));
+    for (keys, selector) in [
+        ("end", "pairing-device-00000000000b"),
+        ("home", "pairing-device-000000000000"),
+        ("tab tab tab tab tab tab tab", "pairing-device-000000000007"),
+        (
+            "shift-tab shift-tab shift-tab",
+            "pairing-device-000000000004",
+        ),
+        ("down down down down", "pairing-device-000000000008"),
+    ] {
+        press(&mut cx, keys);
+        let list = cx.debug_bounds("scrollbar-overlay").expect("a scrollbar");
+        let row = cx.debug_bounds(selector).expect("the row is listed");
+        assert!(
+            list.top() <= row.top() && row.bottom() <= list.bottom(),
+            "{selector} after {keys}: {row:?} is outside {list:?}"
+        );
+    }
+}
+
+/// Scrolling under the pointer between press and release would lose the click.
+#[gpui::test]
+fn pressing_a_cut_off_row_does_not_scroll_it(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (mut cx, mut commands) = opened_window(cx, Some(PairingPhase::Found(long_device_list())));
+    let list = cx.debug_bounds("scrollbar-overlay").expect("a scrollbar");
+    let selector = "pairing-device-000000000003";
+    let row = cx.debug_bounds(selector).expect("the row is listed");
+    // Leave the top third of the row in view.
+    let hidden = row.size.height * 2. / 3.;
+    cx.simulate_event(ScrollEvent {
+        position: list.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), list.bottom() - row.bottom() + hidden)),
+        ..Default::default()
+    });
+    redraw(&mut cx);
+    let before = cx.debug_bounds(selector).expect("the row is listed");
+    assert!(before.top() < list.bottom() && list.bottom() < before.bottom());
+
+    let visible = point(before.center().x, before.top() + px(2.));
+    cx.simulate_mouse_down(visible, gpui::MouseButton::Left, Modifiers::default());
+    redraw(&mut cx);
+    assert_eq!(cx.debug_bounds(selector), Some(before));
+    cx.simulate_mouse_up(visible, gpui::MouseButton::Left, Modifiers::default());
+    assert_eq!(paired_row(&mut commands), Some(3));
+}
+
+/// Unplugging a receiver removes its row without a new step.
+#[gpui::test]
+fn the_keyboard_survives_unplugging_the_focused_receiver(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (mut cx, mut commands) = opened_window(cx, None);
+    press(&mut cx, "tab tab");
+    cx.update(|_, cx| show_receivers(cx, vec![unifying_receiver()]));
+    redraw(&mut cx);
+    assert!(cx.debug_bounds(BOLT_ROW).is_none());
+
+    press(&mut cx, "tab");
+    press(&mut cx, "enter");
+    assert_eq!(searched_receiver(&mut commands), Some(0xc52b));
+}
+
+#[gpui::test]
+fn keyboard_focus_stays_in_view_in_a_long_receiver_list(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (mut cx, _commands) = opened_window(cx, None);
+    let receivers = (0..12u8)
+        .map(|n| receiver("Bolt", 0xc548, Some(&format!("{n:016X}"))))
+        .collect();
+    cx.update(|_, cx| show_receivers(cx, receivers));
+    redraw(&mut cx);
+
+    press(&mut cx, "end");
+    let list = cx.debug_bounds("scrollbar-overlay").expect("a scrollbar");
+    let row = cx
+        .debug_bounds("pairing-receiver-c548-000000000000000B")
+        .expect("the last receiver is listed");
+    assert!(
+        list.top() <= row.top() && row.bottom() <= list.bottom(),
+        "{row:?} is outside {list:?}"
+    );
+}
+
+/// At the window minimum and 125% scale, keyboard focus reaches the last
+/// device row and the bottom Cancel action.
+#[gpui::test]
+fn keyboard_reaches_the_last_device_and_cancel_at_extra_large_scale(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (mut cx, mut commands) = opened_window(cx, Some(PairingPhase::Found(long_device_list())));
+    enlarge(&mut cx);
+
+    press(&mut cx, "end");
+    let list = cx.debug_bounds("scrollbar-overlay").expect("a scrollbar");
+    let last_row = cx
+        .debug_bounds("pairing-device-00000000000b")
+        .expect("the last device is listed");
+    assert!(
+        list.top() <= last_row.top() && last_row.bottom() <= list.bottom(),
+        "{last_row:?} after End is outside {list:?}"
+    );
+
+    press(&mut cx, "tab");
+    let viewport = Bounds::new(point(px(0.), px(0.)), size(px(520.), px(400.)));
+    let cancel = cx.debug_bounds("pairing-cancel").expect("Cancel is listed");
+    assert!(
+        list.bottom() <= cancel.top(),
+        "the list ends above Cancel: {list:?}, {cancel:?}"
+    );
+    assert!(
+        viewport.contains(&cancel.origin) && viewport.contains(&cancel.bottom_right()),
+        "Cancel stays in the minimum window at 125%: {cancel:?} vs {viewport:?}"
+    );
+    press(&mut cx, "enter");
+    assert!(
+        matches!(commands.try_recv(), Ok(Command::CancelPairing(_))),
+        "Enter on Cancel ends the search"
+    );
+}
+
+/// At the window minimum and 125% scale, keyboard focus reaches the last
+/// receiver row while Cancel stays on screen.
+#[gpui::test]
+fn keyboard_reaches_the_last_receiver_at_extra_large_scale(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (mut cx, _commands) = opened_window(cx, None);
+    let receivers = (0..12u8)
+        .map(|n| receiver("Bolt", 0xc548, Some(&format!("{n:016X}"))))
+        .collect();
+    cx.update(|_, cx| show_receivers(cx, receivers));
+    enlarge(&mut cx);
+
+    press(&mut cx, "end");
+    let list = cx.debug_bounds("scrollbar-overlay").expect("a scrollbar");
+    let row = cx
+        .debug_bounds("pairing-receiver-c548-000000000000000B")
+        .expect("the last receiver is listed");
+    assert!(
+        list.top() <= row.top() && row.bottom() <= list.bottom(),
+        "{row:?} after End is outside {list:?}"
+    );
+
+    let viewport = Bounds::new(point(px(0.), px(0.)), size(px(520.), px(400.)));
+    let cancel = cx.debug_bounds("pairing-cancel").expect("Cancel is listed");
+    assert!(
+        list.bottom() <= cancel.top(),
+        "the list ends above Cancel: {list:?}, {cancel:?}"
+    );
+    assert!(
+        viewport.contains(&cancel.origin) && viewport.contains(&cancel.bottom_right()),
+        "Cancel stays in the minimum window at 125%: {cancel:?} vs {viewport:?}"
+    );
+}
+
+#[gpui::test]
+fn the_wheel_still_scrolls_away_from_the_focused_row(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (mut cx, _commands) = opened_window(cx, Some(PairingPhase::Found(long_device_list())));
+    press(&mut cx, "down");
+    let list = cx.debug_bounds("scrollbar-overlay").expect("a scrollbar");
+    let selector = "pairing-device-000000000000";
+    let before = cx.debug_bounds(selector).expect("the row is listed");
+    cx.simulate_event(ScrollEvent {
+        position: list.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-200.))),
+        ..Default::default()
+    });
+    redraw(&mut cx);
+    // A frame the wheel did not cause, with the arrow key still the last key.
+    show_phase(
+        &mut cx,
+        PairingPhase::Found(long_device_list()[..11].to_vec()),
+    );
+    let after = cx.debug_bounds(selector).expect("the row is listed");
+    assert_eq!(after.top(), before.top() - px(200.));
+}

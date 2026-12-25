@@ -159,7 +159,7 @@
 | --- | --- | --- | --- |
 | Переназначение кнопок мыши и жесты | ✓ | ✓ | ✓ |
 | Переназначение F-клавиш клавиатуры | ✓ | ✓ | — |
-| Профили по приложениям | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME с [расширением-компаньоном](../crates/openlogi-hook/gnome-shell-extension/README.md) |
+| Профили по приложениям | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME с [расширением-компаньоном](../crates/openlogi-hook/gnome-shell-extension/README.md), KDE Plasma со [скриптом-компаньоном](../crates/openlogi-hook/kwin-script/README.md) |
 | Профиль мыши следует за окном под указателем | ✓ | ✓ | Только X11 |
 | Медиаклавиши | Нативно | Нативно | D-Bus MPRIS |
 | Действия оконного менеджера (рабочие столы, Mission Control, …) | Нативно | Нативные эквиваленты | GNOME, KDE (KWin), Hyprland; часть действий только для macOS ничего не делает |

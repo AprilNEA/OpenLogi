@@ -13,11 +13,11 @@ use crate::services::assets::sync::{AssetTarget, model_key};
 use crate::services::ipc::{UnpairDevice, UnpairFailure, UnpairIntent};
 use crate::state::devices::{
     DeviceRecord, adopt_transient_record, build_device_list, direct_key_prefix,
-    fold_by_inventory_key, record_wire_pid, sort_device_list,
+    fold_by_inventory_key, persisted_display_name, record_wire_pid, sort_device_list,
 };
 
 use super::device_key::DeviceKey;
-use super::events::StateEvents;
+use super::events::{RemovalOrigin, StateEvents};
 use super::load::Load;
 use super::{AppState, StateEvent};
 
@@ -124,6 +124,7 @@ impl AppState {
         // be. The one exception is a grace-kept card's miss count: nothing
         // renders it, but the next merge counts on from it, so it is kept
         // without reporting a change.
+        let receiver_events = self.replace_receivers(inventories, &merged_list);
         if merged_list.len() == self.devices.records.len()
             && merged_list
                 .iter()
@@ -131,7 +132,7 @@ impl AppState {
                 .all(|(new, old)| new.shows_as(old))
         {
             self.devices.records = merged_list;
-            return StateEvents::none();
+            return receiver_events;
         }
 
         let previous_key = self.current_record().map(DeviceRecord::inventory_key);
@@ -214,6 +215,25 @@ impl AppState {
         // rebuilds the live binding/DPI maps itself.
         StateEvent::InventoryChanged.into()
     }
+
+    /// A receiver's slots can change while every card stays the same — a
+    /// receiver plugged in with nothing on it, or a leftover pairing already
+    /// gone from the list — so they are stored and compared on their own.
+    fn replace_receivers(
+        &mut self,
+        inventories: &[DeviceInventory],
+        devices: &[DeviceRecord],
+    ) -> StateEvents {
+        let receivers = super::receivers::build_receivers(inventories, devices);
+        let changed = receivers != self.receivers;
+        self.receivers = receivers;
+        if changed {
+            StateEvent::InventoryChanged.into()
+        } else {
+            StateEvents::none()
+        }
+    }
+
     pub(crate) fn merge_inventory_snapshot(
         &mut self,
         new_list: Vec<DeviceRecord>,
@@ -517,19 +537,41 @@ impl super::AppState {
         let name = record.display_name.clone();
         let routes = record.stale_pairings.clone();
         for route in routes {
-            let sent = self.send_ipc(UnpairDevice {
-                route,
-                intent: UnpairIntent::StalePairing { name: name.clone() },
-            });
-            if !sent {
-                return StateEvent::StalePairingRemovalFailed {
-                    name,
-                    failure: UnpairFailure::AgentUnreachable,
-                }
-                .into();
+            let events = self.remove_stale_pairing(route, &name, RemovalOrigin::MainWindow);
+            if !events.is_empty() {
+                return events;
             }
         }
         StateEvents::none()
+    }
+
+    /// Ask the receiver to drop one leftover slot of the device named `name`
+    /// — the Receivers page's per-slot action. Nothing local changes; the
+    /// agent's next inventory stops listing the slot. `origin` names the
+    /// window that asked, so its own failure dialog answers.
+    pub(crate) fn remove_stale_pairing(
+        &mut self,
+        route: DeviceRoute,
+        name: &str,
+        origin: RemovalOrigin,
+    ) -> StateEvents {
+        let sent = self.send_ipc(UnpairDevice {
+            route,
+            intent: UnpairIntent::StalePairing {
+                name: name.to_string(),
+                origin,
+            },
+        });
+        if sent {
+            StateEvents::none()
+        } else {
+            StateEvent::StalePairingRemovalFailed {
+                name: name.to_string(),
+                failure: UnpairFailure::AgentUnreachable,
+                origin,
+            }
+            .into()
+        }
     }
 
     /// The receiver's answer to an [`UnpairDevice`], dispatched on what the
@@ -553,9 +595,14 @@ impl super::AppState {
                 config_key,
                 ..
             } => self.apply_device_unpaired(&record_key, route, config_key.as_deref(), result),
-            UnpairIntent::StalePairing { name } => match result {
+            UnpairIntent::StalePairing { name, origin } => match result {
                 Ok(()) => StateEvents::none(),
-                Err(failure) => StateEvent::StalePairingRemovalFailed { name, failure }.into(),
+                Err(failure) => StateEvent::StalePairingRemovalFailed {
+                    name,
+                    failure,
+                    origin,
+                }
+                .into(),
             },
         }
     }
@@ -649,8 +696,20 @@ pub(super) fn persist_identities(config: &mut Config, list: &[DeviceRecord]) -> 
         if record.light_capabilities.is_none() && record.capabilities.is_none() {
             continue;
         }
+        // This runs before the asset resolver has necessarily filled
+        // `record.asset`; `model_name` is then the firmware codename, not the
+        // product name. Keep the name a previous pass persisted so a slow or
+        // offline asset catalog cannot downgrade the device (and the card or
+        // tray that read the same config) back to that codename.
+        let persisted_name =
+            persisted_display_name(config, config_key, record.canonical_key.as_deref());
+        let display_name = if record.asset.is_some() && !record.model_name.trim().is_empty() {
+            record.model_name.clone()
+        } else {
+            persisted_name.unwrap_or_else(|| record.model_name.clone())
+        };
         let identity = DeviceIdentity {
-            display_name: record.model_name.clone(),
+            display_name,
             kind: record.kind,
             capabilities,
             light_capabilities: record.light_capabilities,

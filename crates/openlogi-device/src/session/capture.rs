@@ -378,6 +378,38 @@ async fn next_activity(watchdog: Option<&Watchdog<'_>>) -> u64 {
     }
 }
 
+/// Inventory can withdraw the route while the first write is waiting for
+/// its reply. The session already owes a restore for every control, even if
+/// that write reached the device.
+async fn rearm_after_wake<A: ArmedCapture>(
+    context: &CaptureMonitor<'_, A>,
+    device_io: &DeviceIoGate,
+) -> Result<(), CaptureStop> {
+    context.armed.reset_input_state();
+    tokio::time::sleep(REARM_SETTLE_DELAY).await;
+    if !device_io.allows_io() {
+        return Ok(());
+    }
+    let active = tokio::select! {
+        biased;
+        stop = wait_for_channel_change(context.registry, context.shared) => return Err(stop),
+        active = context.armed.rearm() => active,
+    };
+    if active {
+        return Ok(());
+    }
+    warn!(
+        index = context.device_index,
+        capture = A::NAME,
+        "re-arm after wake failed — restarting session and requesting settings replay"
+    );
+    context.registry.report_failed_wake();
+    Err(stop_for_current_publication(
+        context.registry,
+        context.shared,
+    ))
+}
+
 /// Apply the owner's latest request for diverted controls. A failed write
 /// ends the session, and its teardown hands back every control it owns.
 async fn retarget<A: ArmedCapture>(context: &mut CaptureMonitor<'_, A>) -> Result<(), CaptureStop> {
@@ -473,11 +505,8 @@ async fn monitor<A: ArmedCapture>(
                     continue;
                 };
                 info!(?broadcast, capture = A::NAME, "device reconnected — re-arming capture");
-                context.armed.reset_input_state();
-                tokio::time::sleep(REARM_SETTLE_DELAY).await;
-                if device_io.allows_io() && !context.armed.rearm().await {
-                    warn!(index = context.device_index, capture = A::NAME, "re-arm after wake failed — restarting session");
-                    return stop_for_current_publication(context.registry, context.shared);
+                if let Err(stop) = rearm_after_wake(&context, &device_io).await {
+                    return stop;
                 }
             }
             echo = changes.next() => {
