@@ -19,7 +19,7 @@ use gpui::{
     Styled, Subscription, Task, Window, div, px,
 };
 use gpui_kit::component::{WindowExt as _, dialog::DialogButtonProps, input::InputState, v_flex};
-use openlogi_camera::{AutoToggle, CameraControl, ControlRange};
+use openlogi_camera::{AutoToggle, CameraControl, ControlRange, PanTilt};
 use openlogi_core::config::CameraControls;
 use tracing::debug;
 
@@ -490,6 +490,38 @@ impl CameraControlsPanel {
     fn auto_state_for(&self, control: CameraControl) -> Option<bool> {
         let toggle = control.auto_toggle()?;
         self.autos.iter().find(|a| a.toggle == toggle).map(|a| a.on)
+    }
+
+    /// Whether `control` is pan or tilt on a digital pan/tilt camera
+    /// (StreamCam) while zoom sits at its minimum. The crop window then fills
+    /// the sensor: the camera stores the value, but the picture does not move
+    /// until zoom goes up. A camera not confirmed digital, a motorised PTZ
+    /// camera among them, keeps pan and tilt at every zoom.
+    fn pan_tilt_locked(&self, control: CameraControl, cx: &App) -> bool {
+        matches!(control, CameraControl::Pan | CameraControl::Tilt)
+            && Self::active_pan_tilt(cx) == Some(PanTilt::Digital)
+            && self.zoom_at_minimum(cx)
+    }
+
+    /// How the selected camera's pan and tilt move its picture, if a webcam is
+    /// selected.
+    fn active_pan_tilt(cx: &App) -> Option<PanTilt> {
+        AppState::try_read(cx)?.current_record()?.camera_pan_tilt
+    }
+
+    /// Whether the camera has pan or tilt and either is locked now.
+    fn pan_tilt_locked_now(&self, cx: &App) -> bool {
+        self.sliders
+            .iter()
+            .any(|slider| self.pan_tilt_locked(slider.control, cx))
+    }
+
+    /// Whether zoom sits at its minimum; `false` for a camera without zoom.
+    fn zoom_at_minimum(&self, cx: &App) -> bool {
+        self.sliders
+            .iter()
+            .find(|s| s.control == CameraControl::Zoom)
+            .is_some_and(|zoom| zoom.value(cx) <= zoom.range.min.min(zoom.range.max))
     }
 
     /// Flip one auto mode. Turning auto off re-asserts the slider's value so

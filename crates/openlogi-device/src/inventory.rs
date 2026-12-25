@@ -440,6 +440,15 @@ impl Enumerator {
         }
     }
 
+    /// Wait for capture to report a failed wake write. The same link
+    /// may have lost the concurrent settings writes without going offline.
+    pub async fn failed_wake_reported(&self) {
+        match &self.registry {
+            Some(registry) => registry.failed_wake_reported().await,
+            None => std::future::pending().await,
+        }
+    }
+
     /// Unpublish channels after a watcher failure and keep them in the drain
     /// ledger. Later passes can reopen a node only after all users of its old
     /// channel release it, even if the OS still reports the same node.
