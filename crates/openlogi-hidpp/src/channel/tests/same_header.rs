@@ -27,7 +27,7 @@ fn a_request_waits_while_the_same_header_is_in_flight() {
         // Same device/feature/function bytes as `first`, different payload:
         // must not reach the wire, and must not be registered, while `first`
         // is pending.
-        let mut same_header = Box::pin(channel.send(same_header_msg(0x10, 0xa2), |_| true));
+        let mut same_header = std::pin::pin!(channel.send(same_header_msg(0x10, 0xa2), |_| true));
         for _ in 0..5 {
             assert!(futures::poll!(same_header.as_mut()).is_pending());
             futures_timer::Delay::new(Duration::from_millis(5)).await;
@@ -41,8 +41,9 @@ fn a_request_waits_while_the_same_header_is_in_flight() {
 
         // A different header is unaffected.
         let other_reply = short_msg(0x21);
-        let mut other =
-            Box::pin(channel.send(short_msg(0x20), move |candidate| *candidate == other_reply));
+        let mut other = std::pin::pin!(
+            channel.send(short_msg(0x20), move |candidate| *candidate == other_reply)
+        );
         assert!(futures::poll!(other.as_mut()).is_pending());
         assert_eq!(handle.written_reports().len(), 2);
         assert_eq!(pending_len(&channel), 2);
@@ -348,7 +349,7 @@ fn adoption_is_decided_by_the_re_ask_not_the_abandoned_request() {
         assert!(matches!(err, ChannelError::Timeout));
         assert_eq!(stale_len(&channel), 1);
 
-        let mut retry = Box::pin(channel.send(short_msg(0x10), |_| true));
+        let mut retry = std::pin::pin!(channel.send(short_msg(0x10), |_| true));
         for _ in 0..5 {
             assert!(futures::poll!(retry.as_mut()).is_pending());
             futures_timer::Delay::new(Duration::from_millis(5)).await;

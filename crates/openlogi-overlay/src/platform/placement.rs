@@ -173,23 +173,75 @@ fn cursor_screen(cx: &gpui::App) -> CursorScreen {
         };
     }
     // Linux, or a failed macOS lookup: preserve the GPUI fallback.
+    #[cfg(target_os = "linux")]
+    let root_size = openlogi_hook::x11_root_size();
+    #[cfg(not(target_os = "linux"))]
+    let root_size = None;
+    let screen = |display: std::rc::Rc<dyn PlatformDisplay>| (display.id(), display.bounds());
+    gpui_screen(
+        cursor,
+        root_size,
+        cx.displays().into_iter().map(screen).collect(),
+        cx.primary_display().map(screen),
+    )
+}
+
+/// The cursor's GPUI display among `displays` (id and bounds), with an X11
+/// root-window cursor (`root_size` is `Some`) brought into GPUI's logical
+/// pixels first.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "native cursor coordinates are screen-sized and exactly usable as GPUI f32 pixels"
+)]
+fn gpui_screen(
+    cursor: Option<openlogi_hook::CursorPosition>,
+    root_size: Option<(f64, f64)>,
+    displays: Vec<(DisplayId, Bounds<Pixels>)>,
+    primary: Option<(DisplayId, Bounds<Pixels>)>,
+) -> CursorScreen {
+    let cursor = cursor.map(|cursor| {
+        root_size
+            .zip(primary)
+            .map_or(cursor, |((root_width, _), (_, bounds))| {
+                x11_logical(cursor, root_width, bounds.size.width)
+            })
+    });
     let cursor_point = cursor
         .as_ref()
         .map(|cursor| point(px(cursor.x as f32), px(cursor.y as f32)));
     let display = cursor_point
         .and_then(|cursor| {
-            cx.displays()
+            displays
                 .into_iter()
-                .find(|display| display.bounds().contains(&cursor))
+                .find(|(_, bounds)| bounds.contains(&cursor))
         })
-        .or_else(|| cx.primary_display());
+        .or(primary);
     CursorScreen {
-        display_id: display.as_ref().map(|display| display.id()),
+        display_id: display.map(|(id, _)| id),
         #[cfg(target_os = "macos")]
         display_origin: (0.0, 0.0),
         cursor: cursor_point,
-        bounds: display.map(|display| display.bounds()),
+        bounds: display.map(|(_, bounds)| bounds),
         usable: None,
+    }
+}
+
+/// X11 root coordinates are physical pixels, while GPUI sizes the X screen's
+/// display as its physical size divided by GPUI's scale factor (#2833). The
+/// ratio of the two is that factor, whichever source GPUI read it from.
+fn x11_logical(
+    cursor: openlogi_hook::CursorPosition,
+    root_width: f64,
+    display_width: Pixels,
+) -> openlogi_hook::CursorPosition {
+    let logical_width = f64::from(display_width.as_f32());
+    if root_width <= 0.0 || logical_width <= 0.0 {
+        return cursor;
+    }
+    let scale = root_width / logical_width;
+    openlogi_hook::CursorPosition {
+        x: cursor.x / scale,
+        y: cursor.y / scale,
     }
 }
 
@@ -200,8 +252,11 @@ struct PositionedRing {
 }
 
 fn positioned_window(cx: &gpui::App, edge: Pixels) -> PositionedRing {
+    ring_on(&cursor_screen(cx), edge)
+}
+
+fn ring_on(screen: &CursorScreen, edge: Pixels) -> PositionedRing {
     let size = Size::new(edge, edge);
-    let screen = cursor_screen(cx);
     let center = screen
         .cursor
         .or_else(|| screen.bounds.map(|bounds| bounds.center()))
@@ -413,6 +468,36 @@ pub(crate) fn cocoa_frame_from_cg(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_x11_ring_opens_under_the_pointer_on_a_scaled_screen() {
+        // #2833: at 200% the 3840x2160 root is a 1920x1080 GPUI display. The
+        // pointer at root (1920, 1080) is GPUI's (960, 540), so a 200 px ring
+        // opens at (860, 440). Unscaled, it clamps to the corner (1720, 880).
+        let display = (
+            DisplayId::from(1),
+            Bounds::new(Point::default(), Size::new(px(1920.0), px(1080.0))),
+        );
+        let cursor = openlogi_hook::CursorPosition {
+            x: 1920.0,
+            y: 1080.0,
+        };
+        let screen = gpui_screen(
+            Some(cursor),
+            Some((3840.0, 2160.0)),
+            vec![display],
+            Some(display),
+        );
+        let ring = ring_on(&screen, px(200.0));
+        assert_eq!(
+            ring.options.window_bounds,
+            Some(WindowBounds::Windowed(Bounds::new(
+                point(px(860.0), px(440.0)),
+                Size::new(px(200.0), px(200.0)),
+            )))
+        );
+        assert_eq!(ring.options.display_id, Some(DisplayId::from(1)));
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
