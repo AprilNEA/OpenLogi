@@ -194,6 +194,7 @@ fn needs_focus(action: &Action) -> bool {
         Effect::AgentSide => action.held_modifier().is_some(),
         Effect::None
         | Effect::Click(_)
+        | Effect::AdvancedClick(_)
         | Effect::Scroll { .. }
         | Effect::Media(_)
         | Effect::Native(_) => false,

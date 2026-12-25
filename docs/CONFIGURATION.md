@@ -632,6 +632,7 @@ Back = { CustomShortcut = "Cmd+Shift+P" }
 Forward = { HoldShortcut = "Ctrl+Space" }
 GestureButton = { TapKeyHoldingModifiers = "Cmd+Tab" }
 MiddleClick = { OpenApplication = { path = "~/Downloads", display_name = "Downloads" } }
+WheelTiltLeft = { AdvancedClick = { button = "Left", count = "Double", modifiers = "Shift" } }
 DpiToggle = { short = "ShowDesktop", long = "MissionControl" }
 ```
 
@@ -725,6 +726,21 @@ without that keyboard, such as local and development builds, post keys as
 `CGEvent`s instead. There the modifier is still held, so menus switch to their
 alternate items, but keys typed on another keyboard do not pick it up, as with
 every other synthesized key.
+
+`AdvancedClick` clicks a mouse button more than once, or with modifiers held,
+like the Advanced Click action of Logi Options+. `button` is `Left`, `Right`,
+or `Middle`. `count` is `Single`, `Double`, or `Triple`. `modifiers` takes the
+chord modifier names above joined by `+`, and may be left out. The modifiers
+go down before the first click and come up after the last one. A modifier
+that another button already holds through `HoldShortcut`,
+`TapKeyHoldingModifiers`, or `HoldModifier` stays down, and so does one held on
+the keyboard on Windows. While another button holds the same mouse button down,
+the clicks are skipped. The clicks land at the pointer. On macOS
+each click carries its click count, so apps see one double or triple click.
+On Linux the clicks are 40 ms apart, so that libinput does not merge them. On
+Windows they go out together in one batch. The desktop app saves a `Single`
+click without modifiers as the plain `LeftClick`, `RightClick`, or
+`MiddleClick`.
 
 A `{ short = ..., long = ... }` binding waits for the button's outcome instead
 of firing on press. Releasing before 500 ms fires `short`; keeping the button
