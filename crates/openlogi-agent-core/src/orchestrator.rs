@@ -1310,7 +1310,9 @@ impl Orchestrator {
     ///
     /// A stale receiver slot for the same model (#1581) carries no bindings,
     /// so it publishes no spec and never shadows the keyboard that is
-    /// actually typing. Beyond that a spec deliberately does NOT require the
+    /// actually typing. One that shares its key with the live slot does
+    /// publish a spec, marked offline, and the manager backs off arming it.
+    /// Beyond that a spec deliberately does NOT require the
     /// keyboard to be online: an idle keyboard sleeps within minutes and
     /// probe timeouts can flap it offline, and tearing its capture session
     /// down on every nap would hand the diverted keys back to the firmware
@@ -1379,6 +1381,7 @@ impl Orchestrator {
             specs.push(KeyboardSpec {
                 config_key: chosen.dev.config_key.clone(),
                 route,
+                online: chosen.dev.online,
                 wanted: chosen.divert.wanted,
                 grid: chosen.divert.grid,
                 gaming: chosen.gaming,

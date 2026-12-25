@@ -216,6 +216,7 @@ impl ArmedControls {
                         ?error,
                         "re-divert after wake failed"
                     );
+                    return false;
                 }
             }
         }
@@ -223,11 +224,13 @@ impl ArmedControls {
             && let Err(error) = thumb.divert().await
         {
             warn!(?error, "thumb-wheel re-divert after wake failed");
+            return false;
         }
         if let Some(wheel) = self.main_wheel.as_ref()
             && let Err(error) = wheel.divert().await
         {
             warn!(?error, "main-wheel re-divert after wake failed");
+            return false;
         }
         // A half-applied host mode mutes buttons with no spy to replace them.
         match self.onboard.as_ref() {
