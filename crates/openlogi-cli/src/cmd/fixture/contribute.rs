@@ -10,7 +10,7 @@ use openlogi_core::device::DeviceModelInfo;
 use openlogi_core::hid::DeviceRoute;
 use openlogi_fixture::{
     DeviceProfile, FixtureCaseBinding, FixtureManifest, HidCassette, SyntheticIdentityKind,
-    classify_synthetic_profile_identity, generate_synthetic_identity,
+    classify_synthetic_profile_identity, generate_synthetic_identity, profile_route,
 };
 use openlogi_hid::recording::{HidCassetteIdentityPlan, SanitizedIdentityKind};
 use serde::{Deserialize, Serialize};
@@ -368,7 +368,7 @@ fn selected_model<'a>(
             inventory
                 .paired
                 .iter()
-                .any(|device| DeviceRoute::for_slot(inventory, device.slot).as_ref() == Some(route))
+                .any(|device| profile_route(inventory, device.slot).as_ref() == Some(route))
         })
         .and_then(|inventory| inventory.paired.iter().find(|device| device.slot == slot))
         .and_then(|device| device.model_info.as_ref())
@@ -404,10 +404,12 @@ fn require_same_structural_route(expected: &DeviceRoute, actual: &DeviceRoute) -
             DeviceRoute::Direct {
                 vendor_id: left_vendor,
                 product_id: left_product,
+                ..
             },
             DeviceRoute::Direct {
                 vendor_id: right_vendor,
                 product_id: right_product,
+                ..
             },
         ) => left_vendor == right_vendor && left_product == right_product,
         (
@@ -580,6 +582,23 @@ mod tests {
         identity_plan(&profile, route).expect("canonical identity plan is accepted");
     }
 
+    /// A profile keys a direct device's settings by its path, while its
+    /// inventory describes a device with an identity: the plan must still find
+    /// the model behind the settings route.
+    #[test]
+    fn a_direct_profile_route_has_an_identity_plan() {
+        let profile: DeviceProfile =
+            serde_json::from_str(CANONICAL_DEVICE_PROFILE_JSON).expect("canonical profile parses");
+        let route = profile
+            .settings
+            .iter()
+            .map(|settings| &settings.route)
+            .find(|route| matches!(route, DeviceRoute::Direct { .. }))
+            .expect("canonical profile has a direct route");
+
+        identity_plan(&profile, route).expect("the direct device reports an identity");
+    }
+
     #[test]
     fn cassette_capture_requires_a_stable_profile_device_identity() {
         let mut profile: DeviceProfile =
@@ -587,6 +606,7 @@ mod tests {
         let route = DeviceRoute::Direct {
             vendor_id: profile.inventories[1].receiver.vendor_id,
             product_id: profile.inventories[1].receiver.product_id,
+            identity: None,
         };
         let model = profile.inventories[1].paired[0]
             .model_info

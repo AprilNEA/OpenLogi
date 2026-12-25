@@ -232,6 +232,7 @@ impl Harness {
             DeviceRoute::Direct {
                 vendor_id: 0x046d,
                 product_id: 0xb034,
+                identity: None,
             },
         );
         Self {
@@ -795,6 +796,7 @@ async fn cached_dpi_read_reopens_after_invalid_function() -> Result<(), WriteErr
         DeviceRoute::Direct {
             vendor_id: 0x046d,
             product_id: 0xb034,
+            identity: None,
         },
     );
 

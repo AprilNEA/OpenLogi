@@ -1148,8 +1148,9 @@ impl Orchestrator {
     /// — and re-arms diversion on the device's `0x1d4b` reconnection
     /// broadcast.
     ///
-    /// Two inventory entries can share a route — a direct route names a
-    /// VID/PID, so two identical wired devices are indistinguishable there.
+    /// Two inventory entries can share a route — a direct route to a device
+    /// that reports no identity names only a VID/PID, so two such identical
+    /// wired devices are indistinguishable there.
     /// One that captures keys for the app in front wins that route over one
     /// that captures keys only for other apps, then the online one, then
     /// inventory order.

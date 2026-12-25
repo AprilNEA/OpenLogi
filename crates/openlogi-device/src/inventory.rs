@@ -35,6 +35,7 @@ use cache::{CACHE_MISS_GRACE, CacheKey, CacheOutcome, Cached};
 use channel_cache::ChannelCache;
 use events::{ChannelEventSubscriptions, EventNotifier, EventSubscriptionHandle};
 use persist::{ProbeCacheSnapshot, ProbeCacheStore};
+pub(crate) use probe::direct_identity;
 use probe::{NodeProbe, PassContext, ProbeTimeouts, ProbeVerdict, probe_one};
 #[cfg(test)]
 use probe::{UNIFYING_CACHED_SLOT_PROBE_TIMEOUT, UNIFYING_SLOT_PROBE_TIMEOUT};

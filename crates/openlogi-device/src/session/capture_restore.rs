@@ -210,11 +210,14 @@ impl ArmedReporting {
 /// Back/Forward under `HIDPP_QUIRK_HIDPP_REPROG_CONTROLS_BTNS` (Linux 7.3+).
 fn kernel_diverts(route: &DeviceRoute, cid: u16) -> bool {
     cfg!(target_os = "linux")
-        && *route
-            == (DeviceRoute::Direct {
+        && matches!(
+            route,
+            DeviceRoute::Direct {
                 vendor_id: 0x046d,
                 product_id: 0xb02a,
-            })
+                ..
+            }
+        )
         // The classic Back/Forward CIDs, the first of each family.
         && [reprog_controls::BACK_CIDS[0], reprog_controls::FORWARD_CIDS[0]].contains(&cid)
 }

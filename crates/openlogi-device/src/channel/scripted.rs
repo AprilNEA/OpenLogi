@@ -133,6 +133,9 @@ pub(crate) enum ScriptedOpen {
     NotHidpp,
     /// The node opens into a live HID++ channel that does not answer requests.
     UnresponsiveHidpp,
+    /// The node opens into a live HID++ channel whose device answers as the
+    /// responder scripts it.
+    Answers(Responder),
 }
 
 /// A [`HidBackend`] over scripted nodes.
@@ -177,6 +180,10 @@ impl HidBackend for ScriptedBackend {
             Some(ScriptedOpen::NotHidpp) => Ok(None),
             Some(ScriptedOpen::UnresponsiveHidpp) => {
                 let (raw, _) = ScriptedRawHidChannel::with_responder(|_| None);
+                Ok(Some(scripted_channel(raw).await))
+            }
+            Some(ScriptedOpen::Answers(responder)) => {
+                let (raw, _) = ScriptedRawHidChannel::with_responder(*responder);
                 Ok(Some(scripted_channel(raw).await))
             }
         }

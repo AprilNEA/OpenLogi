@@ -244,7 +244,7 @@ async fn capture_inventory(
         .paired
         .iter()
         .map(|device| {
-            DeviceRoute::for_slot(&retained, device.slot)
+            openlogi_fixture::profile_route(&retained, device.slot)
                 .ok_or_else(|| anyhow!("a sanitized profile route is not addressable"))
         })
         .collect::<Result<Vec<_>>>()?;
