@@ -281,21 +281,26 @@ fn tile_frame(
 }
 
 fn this_tile(selected: bool, pal: Palette, cx: &Context<FlowView>) -> BaseButton {
-    tile_frame("flow-tile-self".into(), tr!("flow.this_computer"), None, pal)
-        .selected(selected)
-        .on_click(cx.listener(|this, _, _, cx| this.select(FlowHost::This, cx)))
-                // The name sits inside the screen: below it is where the bar of a
-        // bottom edge goes.
-        .child(
-            screen(pal, true, selected, false).child(
-                div()
-                    .px_2()
-                    .truncate()
-                    .text_caption()
-                    .text_color(theme::accent())
-                    .child(tr!("flow.this_computer")),
-            ),
-        )
+    tile_frame(
+        "flow-tile-self".into(),
+        tr!("flow.this_computer"),
+        None,
+        pal,
+    )
+    .selected(selected)
+    .on_click(cx.listener(|this, _, _, cx| this.select(FlowHost::This, cx)))
+    // The name sits inside the screen: below it is where the bar of a
+    // bottom edge goes.
+    .child(
+        screen(pal, true, selected, false).child(
+            div()
+                .px_2()
+                .truncate()
+                .text_caption()
+                .text_color(theme::accent())
+                .child(tr!("flow.this_computer")),
+        ),
+    )
 }
 
 fn peer_tile(

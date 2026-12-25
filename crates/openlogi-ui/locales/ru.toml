@@ -729,6 +729,7 @@ backlight_compensation = "Компенсация контрового света
 white_balance = "Баланс белого"
 tint = "Оттенок"
 lens = "Объектив"
+pan_tilt_needs_zoom = "Поворот и наклон работают в пределах увеличенного изображения. Увеличьте масштаб, чтобы ими пользоваться."
 set_value_title = "Задать: %{label}"
 supported_range = "Допустимый диапазон: %{min}–%{max}"
 set_value_label = "Задать значение: %{label}"
