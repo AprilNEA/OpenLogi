@@ -409,7 +409,7 @@ fn action_ring_tab(
         ))
         .child(tab_body(
             DetailTab::ActionsRing,
-            ContentWidth::Medium,
+            ContentWidth::Large,
             panel.clone(),
         ))
 }
