@@ -117,8 +117,13 @@ pub(super) async fn acquire_and_prepare(
         return Err(SendReport::NotStarted("device I/O is suspended"));
     }
     let switches = prepare_all(devices, |device| async move {
-        let switch =
-            prepare_host_switch(&hardware.channel_pool, &device.route, device.slot.get()).await?;
+        let switch = prepare_host_switch(
+            &hardware.channel_pool,
+            &device.route,
+            device.slot.get(),
+            PREPARE_TIMEOUT,
+        )
+        .await?;
         Ok(switch.is_required().then_some(switch))
     })
     .await?;
@@ -142,19 +147,14 @@ where
 {
     let mut switches = Vec::with_capacity(devices.len());
     for device in devices {
-        let prepared = tokio::time::timeout(PREPARE_TIMEOUT, prepare(device)).await;
-        match prepared {
-            Ok(Err(PrepareHostSwitchError::NoAnswer(_))) | Err(_) if device.claimed => {
+        match prepare(device).await {
+            Err(PrepareHostSwitchError::NoAnswer(_)) if device.claimed => {
                 debug!(route = %device.route, "a device a Flow peer holds does not answer here");
             }
-            Ok(Ok(Some(switch))) => switches.push((device.identity.clone(), switch)),
-            Ok(Ok(None)) => debug!(route = %device.route, "device already on the peer's slot"),
-            Ok(Err(error)) => {
+            Ok(Some(switch)) => switches.push((device.identity.clone(), switch)),
+            Ok(None) => debug!(route = %device.route, "device already on the peer's slot"),
+            Err(error) => {
                 warn!(%error, route = %device.route, "cannot prepare the Flow switch; no device moves");
-                return Err(SendReport::NotStarted("a device could not be prepared"));
-            }
-            Err(_) => {
-                warn!(route = %device.route, "preparing the Flow switch timed out; no device moves");
                 return Err(SendReport::NotStarted("a device could not be prepared"));
             }
         }

@@ -52,7 +52,7 @@ use openlogi_core::hid::{HidppOperation, WriteError};
 use thiserror::Error;
 use tokio::{
     sync::{mpsc, oneshot},
-    time::timeout,
+    time::{Instant, timeout, timeout_at},
 };
 use tracing::{debug, info, warn};
 
@@ -1222,10 +1222,13 @@ pub async fn prepare_host_switch_on(
 }
 
 /// Open `route` from `channel_pool` and run every read-only check for moving
-/// that device to the zero-based `host`. [`PreparedHostSwitch::apply`] writes.
+/// that device to the zero-based `host`, all within `budget`.
+/// [`PreparedHostSwitch::apply`] writes.
 ///
 /// The caller must hold exclusive receiver access for the whole preparation
-/// and write, as the keyboard-driven host transition does.
+/// and write, as the keyboard-driven host transition does. It must not put a
+/// deadline of its own around this call: only here is it known whether the
+/// device had answered when the time ran out.
 ///
 /// # Errors
 ///
@@ -1236,12 +1239,14 @@ pub async fn prepare_host_switch(
     channel_pool: &ChannelPool,
     route: &DeviceRoute,
     host: u8,
+    budget: Duration,
 ) -> Result<PreparedHostSwitch, PrepareHostSwitchError> {
-    let channel = open_channel(channel_pool, route, "opening host-change device channel")
-        .await
-        .and_then(|channel| channel.ok_or(HostSwitchError::TargetNotFound))
-        .map_err(PrepareHostSwitchError::NoAnswer)?;
-    prepare_host_change_on(&channel, route.device_index(), host)
+    let channel = async {
+        open_channel(channel_pool, route, "opening host-change device channel")
+            .await?
+            .ok_or(HostSwitchError::TargetNotFound)
+    };
+    prepare_host_change_within(channel, route.device_index(), host, budget)
         .await
         .map(PreparedHostSwitch)
 }
@@ -1412,6 +1417,35 @@ async fn prepare_host_change_on(
     .map_err(PrepareHostSwitchError::NoAnswer)?;
     prepare_host_change_with(&mut device, device_index, host)
         .await
+        .map_err(PrepareHostSwitchError::CannotSwitch)
+}
+
+/// [`prepare_host_change_on`] for the channel that `channel` opens, all within
+/// `budget`.
+async fn prepare_host_change_within(
+    channel: impl Future<Output = Result<Arc<HidppChannel>, HostSwitchError>>,
+    device_index: u8,
+    host: u8,
+    budget: Duration,
+) -> Result<PreparedHostChange, PrepareHostSwitchError> {
+    let deadline = Instant::now() + budget;
+    let operation = "opening host-change device";
+    let opened = timeout_at(deadline, async {
+        timed_hidpp(operation, Device::new(channel.await?, device_index)).await
+    });
+    let mut device = opened
+        .await
+        .unwrap_or(Err(HostSwitchError::TimedOut { operation }))
+        .map_err(PrepareHostSwitchError::NoAnswer)?;
+    let checked = timeout_at(
+        deadline,
+        prepare_host_change_with(&mut device, device_index, host),
+    );
+    checked
+        .await
+        .unwrap_or(Err(HostSwitchError::TimedOut {
+            operation: "checking the host change",
+        }))
         .map_err(PrepareHostSwitchError::CannotSwitch)
 }
 
