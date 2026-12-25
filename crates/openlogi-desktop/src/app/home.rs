@@ -215,21 +215,18 @@ fn device_card(
                 )
                 // Outside the dimmed render, so an offline card's status
                 // stays legible.
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .child(transport_glance(record, connectivity, pal, saved_transport)),
-                )
+                .child(div().absolute().top_0().left_0().child(transport_glance(
+                    record,
+                    connectivity,
+                    pal,
+                    saved_transport,
+                )))
                 .when_some(record.battery.as_ref(), |image, battery| {
-                    image.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .right_0()
-                            .child(battery_glance(battery, record, connectivity)),
-                    )
+                    image.child(div().absolute().top_0().right_0().child(battery_glance(
+                        battery,
+                        record,
+                        connectivity,
+                    )))
                 }),
         )
         .child(

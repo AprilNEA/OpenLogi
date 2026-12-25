@@ -643,53 +643,53 @@ impl ComponentGallery {
         let view = cx.entity();
         div().w_full().child(
             PanelCard::new(
-            "Carousel",
-            Icon::new(IconName::GalleryVerticalEnd).text_color(pal.text_muted),
-            // Enough cards to overflow, so the faded edge shows on the panel.
-            div().w_full().child(
-                Carousel::new("gallery-carousel", rems(12.))
-                    .len(6)
-                    .selected(selected)
-                    .surface(pal.panel)
-                    .render_item(move |index, selected, _, cx| {
-                        let pal = theme::palette(cx);
-                        let view = view.clone();
-                        ChoiceCard::new(
-                            ("gallery-carousel-card", index),
-                            format!("Card {}", index + 1),
-                        )
+                "Carousel",
+                Icon::new(IconName::GalleryVerticalEnd).text_color(pal.text_muted),
+                // Enough cards to overflow, so the faded edge shows on the panel.
+                div().w_full().child(
+                    Carousel::new("gallery-carousel", rems(12.))
+                        .len(6)
                         .selected(selected)
-                        .size_full()
-                        .p_3()
-                        .rounded(pal.card_radius)
-                        .border_1()
-                        .border_color(if selected {
-                            theme::accent()
-                        } else {
-                            pal.border
+                        .surface(pal.panel)
+                        .render_item(move |index, selected, _, cx| {
+                            let pal = theme::palette(cx);
+                            let view = view.clone();
+                            ChoiceCard::new(
+                                ("gallery-carousel-card", index),
+                                format!("Card {}", index + 1),
+                            )
+                            .selected(selected)
+                            .size_full()
+                            .p_3()
+                            .rounded(pal.card_radius)
+                            .border_1()
+                            .border_color(if selected {
+                                theme::accent()
+                            } else {
+                                pal.border
+                            })
+                            .bg(pal.control)
+                            .items_center()
+                            .justify_center()
+                            .text_body()
+                            .child(format!("Card {}", index + 1))
+                            .on_click(move |_, _, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.carousel_selected = index;
+                                    cx.notify();
+                                });
+                            })
+                            .into_any_element()
                         })
-                        .bg(pal.control)
-                        .items_center()
-                        .justify_center()
-                        .text_body()
-                        .child(format!("Card {}", index + 1))
-                        .on_click(move |_, _, cx| {
-                            view.update(cx, |this, cx| {
-                                this.carousel_selected = index;
-                                cx.notify();
-                            });
-                        })
-                        .into_any_element()
-                    })
-                    .on_select(cx.listener(|this, index: &usize, _, cx| {
-                        this.carousel_selected = *index;
-                        cx.notify();
-                    })),
-            ),
-        )
-        // A title suffix, as the Pointer tab's momentum-scrolling card shows
-        // its platform notice.
-        .title_suffix(Tag::secondary().small().child("Tag")),
+                        .on_select(cx.listener(|this, index: &usize, _, cx| {
+                            this.carousel_selected = *index;
+                            cx.notify();
+                        })),
+                ),
+            )
+            // A title suffix, as the Pointer tab's momentum-scrolling card shows
+            // its platform notice.
+            .title_suffix(Tag::secondary().small().child("Tag")),
         )
     }
 }

@@ -466,15 +466,11 @@ fn pointer_tab(
             )
             .children(onboard_card(pal, cx).map(pointer_grid_card))
             // Full width, so it always starts its own row at the bottom.
-            .child(
-                div().w_full().child(
-                    PanelCard::new(
-                        tr!("pointer.momentum_title"),
-                        Icon::empty().path("action-icons/mouse.svg"),
-                        momentum_panel.clone().into_any_element(),
-                    ),
-                ),
-            ),
+            .child(div().w_full().child(PanelCard::new(
+                tr!("pointer.momentum_title"),
+                Icon::empty().path("action-icons/mouse.svg"),
+                momentum_panel.clone().into_any_element(),
+            ))),
     )
 }
 
