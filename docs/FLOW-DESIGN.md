@@ -434,11 +434,23 @@ detector, which reports "crossed edge E at normalized position t".
   the hook's `CursorPosition` space, which divides by each monitor's DPI scale.
 - Linux X11: `QueryPointer` and RandR monitors on the thread's own
   connection.
-- Linux Wayland: no global cursor, but two proven routes exist (wlroots
-  layer-shell 1 px edge surfaces + pointer constraints; InputCapture portal +
-  libei) — deferred to its own milestone, not excluded. The probe reports no
-  pointer there, so no edge fires. The runtime keeps running without the
-  pointer thread, and incoming handoffs still work.
+- Linux Wayland: no global cursor, so on a compositor that offers the wlroots
+  layer shell and xdg-output the probe keeps a transparent sensor strip on
+  each armed exposed edge — one pixel, and on the bottom and right sides the
+  pixel beyond the display too, where a compositor parks a cursor pushed
+  against the edge of a display at a fractional scale — and sees the cursor
+  only while it is on one. A sensor is an input surface: clicks and scrolling
+  on those outermost pixels reach the window under the cursor only while the
+  edge is not armed. A sample there is the cursor half a pixel inside the
+  edge, so only the dwell triggers, never the fast arrival; the held modifiers
+  cannot be read, so with `require_modifier` no edge fires (the agent warns).
+  The pointer leaving every sensor is reported as a departure, which ends the
+  latch like a sample beyond the rearm distance would, and no client can place
+  the cursor, so an arriving handoff does not move it. On any other Wayland
+  compositor the probe reports no pointer, so no edge fires. A compositor
+  that stops answering is tried again every few seconds, with the armed edges
+  kept. The runtime keeps running without the pointer thread there, and
+  incoming handoffs still work.
 - The thread needs the OS mouse hook to wake it. With
   `app_settings.capture_mouse_events = false`, or without Accessibility on
   macOS, no edge fires; incoming handoffs still work.

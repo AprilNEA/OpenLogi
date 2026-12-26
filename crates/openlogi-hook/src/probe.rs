@@ -10,6 +10,12 @@
 //! which divides by each monitor's DPI scale to match GPUI. Two displays with
 //! different scale factors can overlap after that division, so edge geometry
 //! cannot use it.
+//!
+//! A Wayland session has no cursor position to read: a client sees the pointer
+//! only over surfaces it owns. There the probe keeps a strip on
+//! every armed display edge ([`PointerProbe::set_armed_edges`]), reports the
+//! cursor while it is on one of them and nothing elsewhere, and tells when the
+//! cursor leaves them ([`PointerProbe::take_departure`]).
 
 use thiserror::Error;
 
@@ -56,6 +62,32 @@ impl DisplayBounds {
     }
 }
 
+/// A side of a display in the native desktop coordinate space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EdgeSide {
+    /// The minimum-x side.
+    Left,
+    /// The maximum-x side.
+    Right,
+    /// The minimum-y side.
+    Top,
+    /// The maximum-y side.
+    Bottom,
+}
+
+/// The stretch of a display side that leads off this computer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExposedEdge {
+    /// Side this edge belongs to.
+    pub side: EdgeSide,
+    /// Fixed coordinate: x for left and right, y for top and bottom.
+    pub coordinate: f64,
+    /// Inclusive lower coordinate along the edge.
+    pub start: f64,
+    /// Exclusive upper coordinate along the edge.
+    pub end: f64,
+}
+
 /// The cursor position and the held modifier keys, read together.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PointerState {
@@ -75,6 +107,10 @@ pub enum WarpError {
     /// The window system rejected the request.
     #[error("the window system rejected the cursor warp")]
     Rejected(#[source] std::io::Error),
+    /// The session has no way to move the cursor at all. On Wayland only the
+    /// compositor places the pointer.
+    #[error("this session cannot move the cursor")]
+    Immovable,
 }
 
 /// Blocking pointer and display queries, owned by one thread.
@@ -91,9 +127,9 @@ pub struct PointerProbe {
 impl PointerProbe {
     /// Open the probe for the current desktop session.
     ///
-    /// `None` when this session cannot report or move the cursor: a native
-    /// Wayland session, an X11 session whose display is unreachable, or a
-    /// platform without a backend.
+    /// `None` when this session cannot report the cursor: a Wayland compositor
+    /// without the protocols the edge surfaces need, an X11 session whose
+    /// display is unreachable, or a platform without a backend.
     #[must_use]
     pub fn connect() -> Option<Self> {
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -107,7 +143,8 @@ impl PointerProbe {
     }
 
     /// Read the cursor position and the held modifiers. `None` when the window
-    /// system does not answer.
+    /// system does not answer, and on Wayland whenever the cursor is on no
+    /// armed edge.
     pub fn state(&mut self) -> Option<PointerState> {
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         {
@@ -132,12 +169,52 @@ impl PointerProbe {
         }
     }
 
+    /// Keep the cursor observable on these exposed display edges.
+    ///
+    /// Sessions that read the cursor wherever it is ignore this. A Wayland
+    /// probe sees the cursor only over the strips it keeps on each
+    /// edge, so an edge left out here is invisible to it.
+    pub fn set_armed_edges(&mut self, edges: &[ExposedEdge]) {
+        #[cfg(target_os = "linux")]
+        self.inner.set_armed_edges(edges);
+        #[cfg(not(target_os = "linux"))]
+        let _ = edges;
+    }
+
+    /// Take the notice that the cursor left every armed edge since the last
+    /// call. Always `false` where the cursor is read wherever it is.
+    pub fn take_departure(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.inner.take_departure()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
+    /// Whether [`Self::state`] reports the held modifier keys. A Wayland
+    /// probe cannot read them.
+    #[must_use]
+    pub fn reads_modifiers(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.inner.reads_modifiers()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            true
+        }
+    }
+
     /// Move the cursor to `to`, which must lie on an active display.
     ///
     /// # Errors
     ///
-    /// [`WarpError::OutsideDisplays`] when no active display contains `to`, and
-    /// [`WarpError::Rejected`] when the window system refuses the move.
+    /// [`WarpError::OutsideDisplays`] when no active display contains `to`,
+    /// [`WarpError::Rejected`] when the window system refuses the move, and
+    /// [`WarpError::Immovable`] where the session cannot move the cursor.
     pub fn warp(&mut self, to: DesktopPoint) -> Result<(), WarpError> {
         if !self.displays().iter().any(|display| display.contains(to)) {
             return Err(WarpError::OutsideDisplays);
