@@ -122,6 +122,10 @@ pub enum ActionRingIcon {
     Channel2,
     /// Easy-Switch channel 3 glyph.
     Channel3,
+    /// Magnifier-with-plus glyph.
+    ZoomIn,
+    /// Magnifier-with-minus glyph.
+    ZoomOut,
 }
 
 impl ActionRingIcon {
@@ -189,11 +193,13 @@ impl ActionRingIcon {
             Self::Channel1 => "action-icons/square-1.svg",
             Self::Channel2 => "action-icons/square-2.svg",
             Self::Channel3 => "action-icons/square-3.svg",
+            Self::ZoomIn => "action-icons/zoom-in.svg",
+            Self::ZoomOut => "action-icons/zoom-out.svg",
         }
     }
 
     /// Every icon offered by the Actions Ring editor.
-    pub const ALL: [Self; 57] = [
+    pub const ALL: [Self; 59] = [
         Self::Pointer,
         Self::Mouse,
         Self::Copy,
@@ -251,6 +257,8 @@ impl ActionRingIcon {
         Self::Channel1,
         Self::Channel2,
         Self::Channel3,
+        Self::ZoomIn,
+        Self::ZoomOut,
     ];
 
     /// Stable catalog key used as this icon's accessible label.
@@ -312,6 +320,8 @@ impl ActionRingIcon {
             Self::Channel1 => "actions.easy_switch_channel_1",
             Self::Channel2 => "actions.easy_switch_channel_2",
             Self::Channel3 => "actions.easy_switch_channel_3",
+            Self::ZoomIn => "actions.zoom_in",
+            Self::ZoomOut => "actions.zoom_out",
         }
     }
 }

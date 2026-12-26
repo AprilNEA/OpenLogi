@@ -529,6 +529,16 @@ fn easy_switch_channel_icons() {
     assert_wire(&ActionRingIcon::Channel3, "38");
 }
 
+/// The zoom actions and icons follow the Easy-Switch variants; a reorder
+/// would make an older peer read one zoom direction as the other.
+#[test]
+fn zoom_actions_and_icons() {
+    assert_wire(&Action::ZoomIn, "41");
+    assert_wire(&Action::ZoomOut, "42");
+    assert_wire(&ActionRingIcon::ZoomIn, "39");
+    assert_wire(&ActionRingIcon::ZoomOut, "3a");
+}
+
 /// The agent identity is frozen: a helper from any build has to be able to
 /// decode it, so both halves stay plain `u64`s and this golden never changes.
 #[test]

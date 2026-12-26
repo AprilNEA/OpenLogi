@@ -196,6 +196,8 @@ pub use succession::Identity;
 ///      button or an Actions Ring slot.
 /// v47: `FlowStatus::edge_off` and [`FlowEdgeOff`] appended — why moving the
 ///      pointer off a screen edge cannot switch from this computer.
+///      `Action::{ZoomIn, ZoomOut}` and `ActionRingIcon::{ZoomIn, ZoomOut}`
+///      appended, for a wheel or button bound to continuous zoom.
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the

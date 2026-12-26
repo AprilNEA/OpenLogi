@@ -76,6 +76,8 @@ optional physical device key.
 - `vertical_scroll_sensitivity`, from `1` through `100` (`14` is 1×);
   continuous trackpad input remains native
 - `thumbwheel_sensitivity`, from `1` through `100` (`14` is 1×)
+- `zoom_sensitivity`, from `1` through `100` (`14` is 1×): how much a thumb
+  wheel bound to zoom magnifies. It is separate from `thumbwheel_sensitivity`
 - `[app_settings.momentum_scrolling]` (off by default) is momentum scrolling
   for every mouse whose `smooth_wheel` is on; a device's own
   `momentum_scrolling` table overrides it. When SmartShift lets the wheel
@@ -169,7 +171,8 @@ again.
 Common device fields are:
 
 - `custom_name`, `enabled`, `dpi`, `dpi_presets`, thumb-wheel sensitivity,
-  scroll inversion, and scroll resolution
+  `zoom_sensitivity`, scroll inversion, and scroll resolution. Absent,
+  `zoom_sensitivity` follows the `[app_settings]` value
 - `smooth_wheel` for mice with a HID++ `0x2121` wheel: `true` smooths that
   mouse's main wheel in software, as Logi Options+ "Smooth scrolling" does,
   whatever `smooth_scroll` says. The agent switches the wheel to diverted
@@ -207,6 +210,11 @@ Common device fields are:
   direction only; the other direction keeps inheriting the default profile.
   Actions that last as long as a press (**DPI Shift**, **G-Shift**, a held
   shortcut) are not offered there, because a wheel turn has no release.
+  `ZoomIn` and `ZoomOut` are the exception to the threshold: on the wheel they
+  zoom continuously as it turns, at the speed `zoom_sensitivity` sets. On a
+  button each press is one fixed step. macOS receives a trackpad-style pinch;
+  Windows and Linux receive Ctrl + wheel, so an app zooms there only if it zooms
+  on Ctrl + wheel. The picker's presets are **Zoom** and **Zoom (Reversed)**.
   Keyboard keys are named by their HID++ `0x1b04` control: a catalog name such
   as `KeyScreenCapture`, `KeyCalculator` or `KeyLock`, or `control:0x<cid>` for
   any control `openlogi diag controls` reports as divertable. A bound key is
