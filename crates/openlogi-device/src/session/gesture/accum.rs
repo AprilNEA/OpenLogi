@@ -252,6 +252,16 @@ impl CaptureAccum {
         if *overlap {
             return;
         }
+        // A volume action keeps following the pointer after its swipe. Only the
+        // agent knows the binding, so it gets the motion alongside any further
+        // swipe and uses one of the two.
+        if swipe.is_committed() && (dx != 0 || dy != 0) {
+            let _ = sink.send(CapturedInput::GestureMotion {
+                button: *button,
+                dx,
+                dy,
+            });
+        }
         // Commit the instant a clean direction emerges (mid-swipe, repeatable per hold);
         // the accumulator gates on hold duration internally and drops travel that
         // arrives outside a hold.

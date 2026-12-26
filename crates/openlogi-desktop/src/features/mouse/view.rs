@@ -15,7 +15,7 @@ use gpui_kit::component::{
     input::{InputEvent, InputState},
     v_flex,
 };
-use openlogi_core::binding::{Action, ButtonId, GamingLayout, GestureDirection};
+use openlogi_core::binding::{Action, ButtonId, GamingLayout, GestureDirection, VolumeDrag};
 
 use super::editor_mode::{EditorMode, PickerDrafts};
 use super::force_sensing::{ForceSensingFacts, ForceSensingSlider, PressForce};
@@ -103,6 +103,7 @@ struct MouseWorkspaceData<'a> {
     dpi_gestures: bool,
     virtual_thumbwheel: bool,
     wheel_hold: &'a BTreeSet<ButtonId>,
+    volume_drag: VolumeDrag,
     editing_app: Option<String>,
     overridden: Option<&'a BTreeMap<ButtonId, Action>>,
     /// Actions the picker offers beyond the catalog.
@@ -139,6 +140,7 @@ impl<'a> MouseWorkspaceData<'a> {
                 .and_then(|record| record.capabilities)
                 .is_some_and(|capabilities| capabilities.virtual_thumbwheel),
             wheel_hold: state.wheel_hold_buttons(),
+            volume_drag: state.volume_drag(),
             editing_app: if state.binding_layer() == BindingLayer::GShift {
                 Some(tr!("actions.g_shift").to_string())
             } else {
@@ -176,6 +178,7 @@ impl<'a> MouseWorkspaceData<'a> {
             dpi_gestures: false,
             virtual_thumbwheel: false,
             wheel_hold: &NO_WHEEL_HOLD,
+            volume_drag: VolumeDrag::default(),
             editing_app: None,
             overridden: None,
             extra_actions: &[],
@@ -554,6 +557,7 @@ impl Render for MouseModelView {
             active,
             bindings,
             gesture_maps,
+            volume_drag,
             glow,
             thumbwheel,
             dpi_gestures,
@@ -632,6 +636,7 @@ impl Render for MouseModelView {
                 dpi_gestures,
                 virtual_thumbwheel,
                 wheel_hold,
+                volume_drag,
                 editing_app: editing_app.as_deref(),
                 overridden,
                 press_force: PressForce::of(force_sensing.as_ref(), self.press_force()),

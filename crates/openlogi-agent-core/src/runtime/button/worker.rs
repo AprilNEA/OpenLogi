@@ -119,6 +119,13 @@ fn process_command(
         ButtonCommand::CancelHooks => {
             emit_canceled(state.cancel_hooks(), CancelReason::SourceEnded, emit);
         }
+        ButtonCommand::CancelHookMouseButtons => {
+            emit_canceled(
+                state.cancel_hook_mouse_buttons(),
+                CancelReason::SourceEnded,
+                emit,
+            );
+        }
         ButtonCommand::CancelPointerExcept(current) => {
             emit_canceled(
                 state.cancel_pointer_except(current),

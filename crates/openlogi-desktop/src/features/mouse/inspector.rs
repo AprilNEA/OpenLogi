@@ -11,11 +11,17 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, Selectable as _, Sizable as _, button::Button, h_flex,
-    input::InputState, scroll::ScrollableElement as _, v_flex,
+    Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
+    button::{Button, ButtonGroup},
+    h_flex,
+    input::InputState,
+    scroll::ScrollableElement as _,
+    tooltip::Tooltip,
+    v_flex,
 };
 use openlogi_core::binding::{
-    Action, ButtonId, GamingLayout, GestureDirection, default_binding, default_binding_on,
+    Action, ButtonId, GamingLayout, GestureDirection, VolumeDrag, VolumeDragSpeed, default_binding,
+    default_binding_on,
 };
 
 use super::editor_mode::Selection;
@@ -49,6 +55,8 @@ pub(super) struct BindingInspectorData<'a> {
     pub virtual_thumbwheel: bool,
     /// Buttons that hold the wheel to scroll sideways, from the global profile.
     pub wheel_hold: &'a BTreeSet<ButtonId>,
+    /// How a held volume gesture on this device follows the pointer.
+    pub volume_drag: VolumeDrag,
     pub editing_app: Option<&'a str>,
     pub overridden: Option<&'a BTreeMap<ButtonId, Action>>,
     /// The haptic panel's press-force row, present only while
@@ -390,6 +398,75 @@ fn wheel_hold_row(
     )
 }
 
+/// Whether holding a swipe in `direction` can keep adjusting the volume.
+fn adjusts_volume(direction: GestureDirection, action: &Action) -> bool {
+    direction != GestureDirection::Click && matches!(action, Action::VolumeUp | Action::VolumeDown)
+}
+
+/// One compact row for volume dragging: off, or on at a speed. The setting is
+/// device-wide: every volume gesture on the mouse follows it.
+fn volume_drag_row(drag: VolumeDrag, pal: Palette, cx: &gpui::App) -> impl IntoElement {
+    h_flex()
+        .id("inspector-volume-drag")
+        .debug_selector(|| "inspector-volume-drag".into())
+        // A long translation or a larger interface scale moves the segments
+        // to their own line instead of clipping them.
+        .flex_wrap()
+        .justify_between()
+        .gap_2()
+        .tooltip(|window, cx| {
+            Tooltip::element(|_, _| {
+                div()
+                    .max_w(px(INSPECTOR_W))
+                    .child(tr!("actions.volume_drag_description"))
+            })
+            .build(window, cx)
+        })
+        .child(
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("actions.volume_drag")),
+        )
+        .child(volume_drag_segment(drag, cx))
+}
+
+/// Off / Slow / Normal / Fast. Each button commits its own choice: the group's
+/// `on_click` hears only pointer clicks, not Enter or Space.
+fn volume_drag_segment(drag: VolumeDrag, cx: &gpui::App) -> ButtonGroup {
+    let speeds = VolumeDragSpeed::ALL.map(|speed| {
+        let (id, label) = match speed {
+            VolumeDragSpeed::Slow => ("volume-drag-slow", tr!("actions.volume_drag_slow")),
+            VolumeDragSpeed::Normal => ("volume-drag-normal", tr!("actions.volume_drag_normal")),
+            VolumeDragSpeed::Fast => ("volume-drag-fast", tr!("actions.volume_drag_fast")),
+        };
+        let choice = VolumeDrag {
+            enabled: true,
+            speed,
+        };
+        (id, label, choice, drag == choice)
+    });
+    // Off keeps the speed for the next time dragging is turned on.
+    let off = VolumeDrag {
+        enabled: false,
+        ..drag
+    };
+    ButtonGroup::new("volume-drag").outline().xsmall().children(
+        std::iter::once(("volume-drag-off", tr!("common.off"), off, !drag.enabled))
+            .chain(speeds)
+            .map(|(id, label, choice, selected)| {
+                Button::new(id)
+                    .debug_selector(move || id.into())
+                    .label(label)
+                    .selected(selected)
+                    .selected_segment(selected, cx)
+                    .on_click(move |_, _, cx| {
+                        AppState::apply(cx, |state| state.commit_volume_drag(choice));
+                    })
+            }),
+    )
+}
+
 fn inherited_gesture_inspector(
     button: ButtonId,
     app: &str,
@@ -491,6 +568,9 @@ fn gesture_inspector(
             pal,
         ))
         .child(current_action_card(&current, picker, pal))
+        .when(adjusts_volume(direction, &current), |panel| {
+            panel.child(volume_drag_row(data.volume_drag, pal, cx))
+        })
         .when(offer_wheel_hold, |panel| {
             panel.child(wheel_hold_row(button, false, picker.view, pal))
         })
@@ -1311,6 +1391,7 @@ mod tests {
             hidden_actions: &[],
             virtual_thumbwheel: true,
             wheel_hold,
+            volume_drag: VolumeDrag::default(),
             editing_app: None,
             overridden: None,
             press_force: None,

@@ -6,7 +6,9 @@ use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU8;
 use std::time::Instant;
 
-use openlogi_core::binding::{Action, Binding, ButtonId, HeldWheel, default_binding};
+use openlogi_core::binding::{
+    Action, Binding, ButtonId, GestureDirection, HeldWheel, VolumeGesture, default_binding,
+};
 use openlogi_core::config::ThumbwheelSensitivity;
 use openlogi_core::scroll::ScrollDelta;
 use openlogi_hid::CapturedInput;
@@ -59,16 +61,33 @@ impl WheelConfiguration {
 /// sole authority on whether the token is still active.
 #[derive(Default)]
 struct HeldPresses {
-    tokens: HashMap<(HidppSessionId, ButtonId), PressToken>,
+    tokens: HashMap<(HidppSessionId, ButtonId), HeldPress>,
+}
+
+struct HeldPress {
+    token: PressToken,
+    /// Set once a swipe ran a volume action. The rest of the hold's motion
+    /// then adjusts volume instead of chaining further swipes.
+    volume: Option<VolumeGesture>,
 }
 
 impl HeldPresses {
     fn start(&mut self, session: &HidppSessionId, button: ButtonId, press: PressToken) {
-        self.tokens.insert((session.clone(), button), press);
+        self.tokens.insert(
+            (session.clone(), button),
+            HeldPress {
+                token: press,
+                volume: None,
+            },
+        );
     }
 
-    fn get(&self, session: &HidppSessionId, button: ButtonId) -> Option<&PressToken> {
+    fn get(&self, session: &HidppSessionId, button: ButtonId) -> Option<&HeldPress> {
         self.tokens.get(&(session.clone(), button))
+    }
+
+    fn get_mut(&mut self, session: &HidppSessionId, button: ButtonId) -> Option<&mut HeldPress> {
+        self.tokens.get_mut(&(session.clone(), button))
     }
 
     fn end(&mut self, session: &HidppSessionId, button: ButtonId) {
@@ -195,6 +214,71 @@ impl InputDispatcher {
         (binding, pointer)
     }
 
+    /// Run the action bound to a completed gesture of a held button.
+    fn dispatch_gesture(
+        &mut self,
+        session: &HidppSessionId,
+        plan: &DispatchPlan,
+        button: ButtonId,
+        direction: GestureDirection,
+    ) {
+        let key = session.device_key();
+        let Some(press) = self.held_presses.get_mut(session, button) else {
+            debug!(key, %button, ?direction, "gesture from a canceled button lifecycle — ignored");
+            return;
+        };
+        if press.volume.is_some() {
+            // This hold's motion already arrives as `GestureMotion`.
+            return;
+        }
+        let bindings = plan
+            .gesture_bindings
+            .get(&button)
+            .or_else(|| plan.side_gesture_bindings.get(&button));
+        if let Some(bindings) = bindings
+            && let Some(action) = bindings.get(&direction)
+        {
+            debug!(key, %button, ?direction, action = %action.label(), "gesture → action");
+            if self
+                .outputs
+                .actions
+                .try_dispatch_while_pressed(&press.token, action)
+            {
+                press.volume = plan.volume_drag.begin(direction, bindings);
+            } else {
+                debug!(key, %button, ?direction, "gesture press no longer active — ignored");
+            }
+        } else {
+            debug!(key, %button, ?direction, "gesture with no binding — ignored");
+        }
+    }
+
+    /// Adjust volume by the motion of a hold whose swipe ran a volume action.
+    fn dispatch_gesture_motion(
+        &mut self,
+        session: &HidppSessionId,
+        button: ButtonId,
+        dx: i16,
+        dy: i16,
+    ) {
+        let Some(press) = self.held_presses.get_mut(session, button) else {
+            return;
+        };
+        if let Some(volume) = press.volume.as_mut()
+            && let Some((action, steps)) = volume.advance(i32::from(dx), i32::from(dy))
+        {
+            for _ in 0..steps {
+                if !self
+                    .outputs
+                    .actions
+                    .try_dispatch_while_pressed(&press.token, &action)
+                {
+                    break;
+                }
+            }
+        }
+    }
+
     /// Route one captured input from `session` to its bound action or
     /// re-synthesised scroll output.
     pub(super) fn dispatch(
@@ -206,27 +290,10 @@ impl InputDispatcher {
         let key = session.device_key();
         match input {
             CapturedInput::Gesture(button, direction) => {
-                let Some(press) = self.held_presses.get(session, button) else {
-                    debug!(key, %button, ?direction, "gesture from a canceled button lifecycle — ignored");
-                    return;
-                };
-                if let Some(action) = plan
-                    .gesture_bindings
-                    .get(&button)
-                    .or_else(|| plan.side_gesture_bindings.get(&button))
-                    .and_then(|map| map.get(&direction))
-                {
-                    debug!(key, %button, ?direction, action = %action.label(), "gesture → action");
-                    if !self
-                        .outputs
-                        .actions
-                        .try_dispatch_while_pressed(press, action)
-                    {
-                        debug!(key, %button, ?direction, "gesture press no longer active — ignored");
-                    }
-                } else {
-                    debug!(key, %button, ?direction, "gesture with no binding — ignored");
-                }
+                self.dispatch_gesture(session, plan, button, direction);
+            }
+            CapturedInput::GestureMotion { button, dx, dy } => {
+                self.dispatch_gesture_motion(session, button, dx, dy);
             }
             CapturedInput::ButtonDown(button) => {
                 if self.start_gshift(session, plan, button) {
@@ -330,7 +397,7 @@ impl InputDispatcher {
             debug!(key, %button, delta, "held wheel from a canceled button lifecycle — ignored");
             return;
         };
-        if !self.outputs.actions.try_wheel_while_pressed(press) {
+        if !self.outputs.actions.try_wheel_while_pressed(&press.token) {
             debug!(key, %button, delta, "held wheel after the press ended — ignored");
             return;
         }

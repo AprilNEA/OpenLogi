@@ -5,7 +5,7 @@ use gpui::{
     Entity, KeyBinding, KeyDownEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext,
     actions, size,
 };
-use openlogi_core::binding::default_binding;
+use openlogi_core::binding::{VolumeDrag, VolumeDragSpeed, default_binding};
 use openlogi_core::config::Config;
 
 use super::ShortcutError::{ShiftedSymbol, Unrecognized};
@@ -573,6 +573,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 dpi_gestures: false,
                 virtual_thumbwheel: false,
                 wheel_hold: &BTreeSet::new(),
+                volume_drag: VolumeDrag::default(),
                 editing_app: None,
                 overridden: None,
                 press_force: None,
@@ -1117,6 +1118,125 @@ fn a_gesture_button_without_raw_wheel_offers_no_wheel_hold(cx: &mut TestAppConte
     cx.run_until_parked();
 }
 
+#[gpui::test]
+fn a_selected_volume_direction_offers_one_drag_control(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let mut config = Config::ephemeral();
+    config.set_gesture_mode(
+        crate::state::tests::KNOWN_MOUSE_KEY,
+        ButtonId::Forward,
+        true,
+    );
+    let (view, cx) = wheel_hold_view(cx, false, config, ButtonId::Forward);
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| {
+            let _ = state.commit_gesture_binding(
+                ButtonId::Forward,
+                GestureDirection::Click,
+                Action::VolumeUp,
+            );
+            let _ = state.commit_gesture_binding(
+                ButtonId::Forward,
+                GestureDirection::Up,
+                Action::VolumeUp,
+            );
+            state.commit_gesture_binding(ButtonId::Forward, GestureDirection::Left, Action::Copy)
+        });
+    });
+    let offered = |cx: &mut VisualTestContext, direction| {
+        view.update(cx, |view, cx| {
+            view.select_gesture_direction(direction);
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.debug_bounds("inspector-volume-drag").is_some()
+    };
+    assert!(
+        !offered(cx, GestureDirection::Click),
+        "a click never follows the mouse"
+    );
+    assert!(
+        !offered(cx, GestureDirection::Left),
+        "another direction's volume action does not show it here"
+    );
+    assert!(offered(cx, GestureDirection::Up));
+
+    let drag = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            AppState::try_read(cx)
+                .expect("state is installed")
+                .volume_drag()
+        })
+    };
+    assert_eq!(drag(cx), VolumeDrag::default());
+    for (segment, enabled, speed) in [
+        ("volume-drag-fast", true, VolumeDragSpeed::Fast),
+        // Off keeps the speed for the next time dragging is turned on.
+        ("volume-drag-off", false, VolumeDragSpeed::Fast),
+        ("volume-drag-slow", true, VolumeDragSpeed::Slow),
+    ] {
+        click_picker_control(cx, segment);
+        assert_eq!(drag(cx), VolumeDrag { enabled, speed }, "{segment}");
+    }
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// At the main window's minimum size and the 125% interface scale, the
+/// inspector scrolls to the drag control and every choice stays clickable.
+#[gpui::test]
+fn every_volume_drag_choice_works_in_a_scaled_minimum_window(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let mut config = Config::ephemeral();
+    config.set_gesture_mode(
+        crate::state::tests::KNOWN_MOUSE_KEY,
+        ButtonId::Forward,
+        true,
+    );
+    let (view, cx) = wheel_hold_view(cx, false, config, ButtonId::Forward);
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| {
+            state.commit_gesture_binding(ButtonId::Forward, GestureDirection::Up, Action::VolumeUp)
+        });
+    });
+    view.update(cx, |view, cx| {
+        view.select_gesture_direction(GestureDirection::Up);
+        cx.notify();
+    });
+    cx.simulate_resize(size(px(720.), px(680.)));
+    cx.update(|window, cx| {
+        crate::ui::theme::apply_scale(window, openlogi_core::config::UiScale::ExtraLarge);
+        window.draw(cx).clear(cx);
+    });
+
+    for (segment, enabled, speed) in [
+        ("volume-drag-fast", true, VolumeDragSpeed::Fast),
+        ("volume-drag-off", false, VolumeDragSpeed::Fast),
+        ("volume-drag-slow", true, VolumeDragSpeed::Slow),
+        ("volume-drag-normal", true, VolumeDragSpeed::Normal),
+    ] {
+        scroll_inspector_to(cx, segment, px(680.));
+        let bounds = cx.debug_bounds(segment).expect(segment);
+        assert!(
+            bounds.left() >= px(0.) && bounds.right() <= px(720.),
+            "{segment} at {bounds:?} must fit the window"
+        );
+        click_picker_control(cx, segment);
+        let drag = cx.update(|_, cx| {
+            AppState::try_read(cx)
+                .expect("state is installed")
+                .volume_drag()
+        });
+        assert_eq!(drag, VolumeDrag { enabled, speed }, "{segment}");
+    }
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
 /// An app profile replaces a gesture button's gestures with a button binding,
 /// which gets a release, so its picker offers the held actions too.
 #[gpui::test]
@@ -1542,6 +1662,30 @@ fn thumbwheel_picker_excludes_held_actions(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+/// Scroll the inspector until `selector` is above the bottom of a window
+/// `window_h` tall, and check that it is on screen.
+fn scroll_inspector_to(cx: &mut VisualTestContext, selector: &'static str, window_h: gpui::Pixels) {
+    let scroll = cx
+        .debug_bounds("binding-inspector")
+        .expect("the inspector renders");
+    for _ in 0..200 {
+        if cx.debug_bounds(selector).expect(selector).bottom() <= window_h {
+            break;
+        }
+        cx.simulate_event(gpui::ScrollEvent {
+            position: scroll.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-120.))),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    let row = cx.debug_bounds(selector).expect(selector);
+    assert!(
+        row.top() >= px(0.) && row.bottom() <= window_h,
+        "{selector} at {row:?} must scroll into the {window_h:?} window"
+    );
+}
+
 /// At the main window's minimum size and the 125% interface scale, the
 /// inspector scrolls far enough to show the wheel picker's last action.
 #[gpui::test]
@@ -1563,31 +1707,7 @@ fn thumbwheel_picker_reaches_its_last_action_in_a_scaled_minimum_window(cx: &mut
     // `debug_bounds` takes a static selector.
     let selector: &'static str =
         Box::leak(format!("inspector-thumbwheel-action-{last:?}").into_boxed_str());
-    let scroll = cx
-        .debug_bounds("binding-inspector")
-        .expect("the inspector renders");
-    let window_h = px(680.);
-    for _ in 0..200 {
-        let row = cx
-            .debug_bounds(selector)
-            .expect("the last action row renders");
-        if row.bottom() <= window_h {
-            break;
-        }
-        cx.simulate_event(gpui::ScrollEvent {
-            position: scroll.center(),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-120.))),
-            ..Default::default()
-        });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-    }
-    let row = cx
-        .debug_bounds(selector)
-        .expect("the last action row renders");
-    assert!(
-        row.top() >= px(0.) && row.bottom() <= window_h,
-        "the last action {selector} at {row:?} must scroll into the {window_h:?} window"
-    );
+    scroll_inspector_to(cx, selector, px(680.));
 
     drop(view);
     cx.update(|window, _| window.remove_window());

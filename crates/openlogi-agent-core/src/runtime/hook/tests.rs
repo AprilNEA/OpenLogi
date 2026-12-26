@@ -71,7 +71,7 @@ fn held(press: PressToken) -> PressPhase {
 /// motion commits.
 fn held_for_swipe(press: PressToken) -> PressPhase {
     let mut hold = GestureHold::new(press, Instant::now());
-    hold.swipe.backdate_hold_for_test();
+    backdate(&mut hold);
     PressPhase::HeldAsGesture { hold }
 }
 
@@ -141,6 +141,191 @@ fn press_transition_truth_table() {
     }
 }
 
+/// Age `hold` past the swipe gate, which only a swiping hold has.
+fn backdate(hold: &mut GestureHold) {
+    if let HoldMotion::Swiping(swipe) = &mut hold.motion {
+        swipe.backdate_hold_for_test();
+    }
+}
+
+/// Age this thread's hold past the swipe gate.
+fn backdate_current_hold() {
+    PRESSES.with_borrow_mut(|presses| {
+        let (_, hold) = presses.hold_mut().expect("a gesture hold");
+        backdate(hold);
+    });
+}
+
+fn volume_gesture_hooks() -> SharedHookMaps {
+    Arc::new(RwLock::new(HookMaps {
+        gestures: BTreeMap::from([(
+            ButtonId::Back,
+            BTreeMap::from([
+                (GestureDirection::Up, Action::VolumeUp),
+                (GestureDirection::Down, Action::VolumeDown),
+                (GestureDirection::Left, Action::None),
+                (GestureDirection::Right, Action::None),
+                (GestureDirection::Click, Action::PreviousDesktop),
+            ]),
+        )]),
+        ..HookMaps::default()
+    }))
+}
+
+/// The actions one Back hold runs while it moves up, further up, then down.
+fn volume_hold_actions(volume_drag: VolumeDrag) -> Vec<Action> {
+    use super::super::button::ButtonRuntimeEvent;
+
+    let (dispatcher, mut owner, events) = test_dispatcher();
+    let hooks = volume_gesture_hooks();
+    hooks.write().unwrap().volume_drag = volume_drag;
+    let mouse = EventDevice {
+        vendor_id: Some(0x046d),
+        product_name: Some("Logitech MX Vertical".into()),
+        ..EventDevice::default()
+    };
+    assert_eq!(
+        handle_button(
+            ButtonId::Back,
+            true,
+            Some(&mouse),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None
+        ),
+        EventDisposition::Suppress
+    );
+    for (dx, dy) in [(0, -50), (0, -50), (0, 50), (50, 0), (0, 0)] {
+        // Past the gate every time, so nothing but the setting stops a chained
+        // swipe.
+        backdate_current_hold();
+        handle_moved(dx, dy, &hooks, &dispatcher);
+    }
+    assert_eq!(
+        handle_button(
+            ButtonId::Back,
+            false,
+            Some(&mouse),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None
+        ),
+        EventDisposition::Suppress
+    );
+    let mut actions = Vec::new();
+    loop {
+        match events
+            .recv_timeout(Duration::from_secs(1))
+            .expect("button event")
+        {
+            ButtonRuntimeEvent::Triggered { action, .. } => actions.push(action),
+            ButtonRuntimeEvent::Ended { .. } => break,
+            ButtonRuntimeEvent::Started(_) => {}
+        }
+    }
+    assert!(owner.shutdown());
+    actions
+}
+
+#[test]
+fn volume_gesture_repeats_and_reverses_during_one_hold() {
+    assert_eq!(
+        volume_hold_actions(VolumeDrag::default()),
+        [Action::VolumeUp, Action::VolumeUp, Action::VolumeDown]
+    );
+}
+
+#[test]
+fn a_hold_with_volume_dragging_off_changes_volume_once() {
+    assert_eq!(
+        volume_hold_actions(VolumeDrag {
+            enabled: false,
+            ..VolumeDrag::default()
+        }),
+        [Action::VolumeUp]
+    );
+}
+
+#[test]
+fn canceled_volume_hold_ignores_motion_and_repress_restores_plain_click() {
+    use super::super::button::ButtonRuntimeEvent;
+
+    let (dispatcher, mut owner, events) = test_dispatcher();
+    let hooks = volume_gesture_hooks();
+    let mouse = EventDevice {
+        vendor_id: Some(0x046d),
+        ..EventDevice::default()
+    };
+    handle_button(
+        ButtonId::Back,
+        true,
+        Some(&mouse),
+        &[],
+        &hooks,
+        &dispatcher,
+        || None,
+    );
+    backdate_current_hold();
+    handle_moved(0, -50, &hooks, &dispatcher);
+    assert!(matches!(
+        events.recv_timeout(Duration::from_secs(1)).unwrap(),
+        ButtonRuntimeEvent::Started(_)
+    ));
+    assert!(matches!(
+        events.recv_timeout(Duration::from_secs(1)).unwrap(),
+        ButtonRuntimeEvent::Triggered {
+            action: Action::VolumeUp,
+            ..
+        }
+    ));
+
+    // Inventory loss cancels the source's accepted token even if no physical
+    // release arrives and the callback's thread-local hold still exists.
+    dispatcher.cancel_hook_mouse_buttons();
+    assert!(matches!(
+        events.recv_timeout(Duration::from_secs(1)).unwrap(),
+        ButtonRuntimeEvent::Ended { .. }
+    ));
+    handle_moved(0, -100, &hooks, &dispatcher);
+    handle_button(
+        ButtonId::Back,
+        true,
+        Some(&mouse),
+        &[],
+        &hooks,
+        &dispatcher,
+        || None,
+    );
+    // The fresh down is an ordered worker barrier after the stale motion.
+    assert!(matches!(
+        events.recv_timeout(Duration::from_secs(1)).unwrap(),
+        ButtonRuntimeEvent::Started(_)
+    ));
+    handle_button(
+        ButtonId::Back,
+        false,
+        Some(&mouse),
+        &[],
+        &hooks,
+        &dispatcher,
+        || None,
+    );
+    assert!(matches!(
+        events.recv_timeout(Duration::from_secs(1)).unwrap(),
+        ButtonRuntimeEvent::Triggered {
+            action: Action::PreviousDesktop,
+            ..
+        }
+    ));
+    assert!(matches!(
+        events.recv_timeout(Duration::from_secs(1)).unwrap(),
+        ButtonRuntimeEvent::Ended { .. }
+    ));
+    assert!(owner.shutdown());
+}
+
 // The mid-swipe gate itself is unit-tested on `SwipeAccumulator` in
 // `openlogi-core`; these cover only what a hold adds on top — tagging a
 // commit with the exact press and held button, and matching the release.
@@ -164,6 +349,33 @@ fn accumulate_tags_a_committed_swipe_with_the_held_press() {
         ended_hold(presses.release(ButtonId::Back)),
         Some((press, false))
     );
+}
+
+#[test]
+fn only_a_committed_swipe_hands_the_hold_to_volume() {
+    let bindings = BTreeMap::from([(GestureDirection::Up, Action::VolumeUp)]);
+    let volume = || {
+        VolumeDrag::default()
+            .begin(GestureDirection::Up, &bindings)
+            .expect("a volume gesture")
+    };
+    let mut hold = GestureHold::new(token(1, ButtonId::Back), Instant::now());
+    backdate(&mut hold);
+
+    hold.motion.start_volume(volume());
+    assert_eq!(hold.motion.volume_steps(0, -GESTURE_SWIPE_THRESHOLD), None);
+
+    assert_eq!(
+        hold.motion.swipe(0, -GESTURE_SWIPE_THRESHOLD),
+        Some(GestureDirection::Up)
+    );
+    hold.motion.start_volume(volume());
+    assert_eq!(hold.motion.swipe(GESTURE_SWIPE_THRESHOLD, 0), None);
+    assert_eq!(
+        hold.motion.volume_steps(0, -GESTURE_SWIPE_THRESHOLD),
+        Some((Action::VolumeUp, 1))
+    );
+    assert!(!hold.end().1, "a volume hold is not a click");
 }
 
 #[test]
