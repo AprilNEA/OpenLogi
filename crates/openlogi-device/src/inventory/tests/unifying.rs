@@ -179,6 +179,72 @@ async fn hidpp10_slot_is_named_by_the_receiver_and_reports_its_battery() {
     );
 }
 
+/// A Unifying slot can be paired again with another device over the same
+/// receiver channel, and its cache key would not change. A due refresh there
+/// must ask what the device is, or the new device would carry the old one's
+/// identity until [`REWALK_INTERVAL`] passed.
+#[tokio::test]
+async fn a_due_refresh_of_a_unifying_slot_identifies_its_device_again() {
+    let message = Message::Short(
+        MessageHeader {
+            device_index: 1,
+            sub_id: 0x41,
+        },
+        [0x04, 0x22, 0x1a, 0x10],
+    );
+    let Some(UnifyingEvent::DeviceConnection(event)) = decode_notification(&message) else {
+        panic!("expected a device-connection event");
+    };
+    // Only a probe asks for register 0x0d; a battery read of this device asks
+    // for 0x07.
+    let (raw, handle) = ScriptedRawHidChannel::with_responder(|request| {
+        match (request[1], request[2], request[3]) {
+            (0x01, 0x00, _) => Some(register_error(request, 0x01)),
+            (0x01, 0x81, 0x0d) => Some(register_error(request, 0x02)),
+            (0x01, 0x81, 0x07) => Some(vec![0x10, 0x01, 0x81, 0x07, 0x07, 0x00, 0x00]),
+            (0xff, 0x83, 0xb5) => {
+                let mut response = vec![0x11, 0xff, 0x83, 0xb5, 0x40, 14];
+                response.extend_from_slice(b"Performance MX");
+                Some(response)
+            }
+            _ => panic!("unexpected request: {request:02x?}"),
+        }
+    });
+    let channel = scripted_channel(raw).await;
+    let registers = host_lock::ReceiverRegisterPhase::uncontended();
+    let identified = || {
+        handle
+            .written_reports()
+            .iter()
+            .filter(|report| report[1..4] == [0x01, 0x81, 0x0d])
+            .count()
+    };
+
+    let mut cache = HashMap::new();
+    let mut now = Instant::now();
+    for refresh in 0..2 {
+        let pass = PassContext {
+            cache: &cache,
+            now,
+            subscriptions: None,
+            timeouts: &ProbeTimeouts::DEFAULT,
+        };
+        let (_, outcome) = probe_unifying_slot(&channel, &event, "SERIAL", &registers, pass)
+            .await
+            .expect("an online slot surfaces");
+        assert_eq!(
+            identified(),
+            refresh + 1,
+            "every due probe asks what the device is"
+        );
+        let CacheOutcome::Fresh(key, entry) = outcome else {
+            panic!("a completed probe is memoized");
+        };
+        cache.insert(key, entry);
+        now += REFRESH_INTERVAL + Duration::from_nanos(1);
+    }
+}
+
 #[tokio::test]
 async fn hidpp10_trackball_slot_takes_its_kind_from_the_arrival() {
     // #2202: an M570 (wpid 0x1028, HID++ 1.0) surfaced as Unknown. With no

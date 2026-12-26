@@ -228,6 +228,7 @@ fn stale_silent_slot_cache() -> (CacheKey, HashMap<CacheKey, Cached>) {
     };
     let mut entry = cache_entry();
     entry.probe = probed(Some(model(SILENT_SLOT_UNIT_ID, Some("SN-1"))), false);
+    entry.walked_at = None;
     entry.probed_at = Instant::now()
         .checked_sub(REFRESH_INTERVAL + Duration::from_nanos(1))
         .expect("the process has been up longer than the refresh interval's worth of ticks");
