@@ -303,6 +303,10 @@ impl<T> WriteTicket<T> {
         self.is_current().then_some(turn)
     }
 
+    pub(crate) fn generation(&self) -> u64 {
+        self.number
+    }
+
     pub(crate) fn is_current(&self) -> bool {
         self.queue.state().latest() == self.number
     }
@@ -387,6 +391,11 @@ impl<T> Drop for ReservedTurn<T> {
 }
 
 impl WriteOrder {
+    /// Publish a latest-wins intent without reserving a strict FIFO slot.
+    pub(crate) fn latest_request(&self, route: &DeviceRoute) -> WriteTicket {
+        self.request_value(route, ())
+    }
+
     /// Number a new request. Existing settings use request ordering; retries of
     /// persisted policy use `sync_policy` / `policy` instead.
     pub(crate) fn request(&self, route: &DeviceRoute) -> WriteTicket {
