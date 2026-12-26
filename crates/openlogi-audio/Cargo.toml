@@ -20,5 +20,8 @@ objc2-core-audio = { workspace = true, features = ["std", "AudioHardware", "objc
 objc2-core-audio-types = { workspace = true, features = ["std", "CoreAudioBaseTypes"] }
 objc2-core-foundation = { workspace = true, features = ["std", "CFString"] }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+tracing-subscriber = { workspace = true }
+
 [lints]
 workspace = true
