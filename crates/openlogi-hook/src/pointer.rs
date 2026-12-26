@@ -17,19 +17,18 @@ use crate::macos::pointer as platform;
 #[cfg(target_os = "windows")]
 use crate::windows::pointer as platform;
 
-/// Set by the native input callbacks when the window under the pointer may
-/// have changed; cleared by [`PointerContext::wait_for_activity`].
-static ACTIVITY: AtomicBool = AtomicBool::new(false);
+/// The native hook and watcher share one latch. Tests use their own so a
+/// parallel hook shutting down cannot inject activity into a wait assertion.
+struct Activity {
+    pending: AtomicBool,
+    waiter: Mutex<Option<Thread>>,
+    tracked: AtomicBool,
+}
 
-/// The thread parked in [`PointerContext::wait_for_activity`].
-static WAITER: Mutex<Option<Thread>> = Mutex::new(None);
-
-/// Whether a running system-wide input hook reports mouse input to
-/// `note_activity`.
-static MOTION_TRACKED: AtomicBool = AtomicBool::new(false);
+static ACTIVITY: Activity = Activity::new();
 
 thread_local! {
-    /// Whether this thread already owns [`WAITER`], so a steady-state wait
+    /// Whether this thread already owns the waiter slot, so a steady-state wait
     /// never takes the lock the hook callback tries.
     static REGISTERED_WAITER: Cell<bool> = const { Cell::new(false) };
 }
@@ -38,35 +37,69 @@ thread_local! {
 /// waiter. Runs on native input callbacks, so it never allocates or blocks:
 /// once the latch is set, each further event costs one relaxed load, and only
 /// the first event after a wait touches the waiter slot (with `try_lock`).
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn note_activity() {
-    if ACTIVITY.load(Ordering::Relaxed) || ACTIVITY.swap(true, Ordering::AcqRel) {
-        return;
+    ACTIVITY.note();
+}
+
+impl Activity {
+    const fn new() -> Self {
+        Self {
+            pending: AtomicBool::new(false),
+            waiter: Mutex::new(None),
+            tracked: AtomicBool::new(false),
+        }
     }
-    if let Ok(waiter) = WAITER.try_lock()
-        && let Some(thread) = waiter.as_ref()
-    {
-        thread.unpark();
+
+    fn register(&self) {
+        *self.waiter.lock().unwrap_or_else(PoisonError::into_inner) = Some(thread::current());
+    }
+
+    fn wait(&self, timeout: Duration) -> bool {
+        if self.pending.swap(false, Ordering::AcqRel) {
+            return true;
+        }
+        thread::park_timeout(timeout);
+        self.pending.swap(false, Ordering::AcqRel)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows", test))]
+    fn note(&self) {
+        if self.pending.load(Ordering::Relaxed) || self.pending.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if let Ok(waiter) = self.waiter.try_lock()
+            && let Some(thread) = waiter.as_ref()
+        {
+            thread.unpark();
+        }
     }
 }
 
 /// Marks system-wide mouse input as reaching [`note_activity`] for as long as
 /// the installed input hook that holds it lives.
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
-pub(crate) struct MotionTracking(());
+pub(crate) struct MotionTracking(&'static Activity);
 
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 impl MotionTracking {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     pub(crate) fn start() -> Self {
-        MOTION_TRACKED.store(true, Ordering::Relaxed);
-        Self(())
+        Self::on(&ACTIVITY)
+    }
+
+    fn on(activity: &'static Activity) -> Self {
+        activity.tracked.store(true, Ordering::Release);
+        Self(activity)
     }
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 impl Drop for MotionTracking {
     fn drop(&mut self) {
-        MOTION_TRACKED.store(false, Ordering::Relaxed);
+        self.0.tracked.store(false, Ordering::Release);
+        // Resume fallback polling even if the pointer is stationary.
+        self.0.note();
     }
 }
 
@@ -99,6 +132,26 @@ pub struct PointerContext {
 }
 
 impl PointerContext {
+    #[cfg(target_os = "macos")]
+    /// Read the context and, only for a positively hit but unclassifiable
+    /// surface, a cheap visibility check for that exact window. Run both
+    /// off the input tap. A positive check cannot replace a real hit test.
+    #[must_use]
+    pub fn watch_sample() -> (Self, Option<impl Fn() -> bool>) {
+        let Some((context, id)) = platform::sample() else {
+            return (
+                Self {
+                    app: None,
+                    target: PointerTarget::Unavailable,
+                },
+                None,
+            );
+        };
+        let visible = (context.target == PointerTarget::Unavailable)
+            .then_some(move || platform::still_on_screen(id));
+        (context, visible)
+    }
+
     /// Park the calling thread until the window under the pointer may have
     /// changed — the input hook saw the pointer move or a button change, or the
     /// foreground window changed — or until `timeout` elapses. Returns whether
@@ -119,14 +172,10 @@ impl PointerContext {
     pub fn wait_for_activity(timeout: Duration) -> bool {
         REGISTERED_WAITER.with(|registered| {
             if !registered.replace(true) {
-                *WAITER.lock().unwrap_or_else(PoisonError::into_inner) = Some(thread::current());
+                ACTIVITY.register();
             }
         });
-        if ACTIVITY.swap(false, Ordering::AcqRel) {
-            return true;
-        }
-        thread::park_timeout(timeout);
-        ACTIVITY.swap(false, Ordering::AcqRel)
+        ACTIVITY.wait(timeout)
     }
 
     /// Whether system-wide mouse input currently reaches
@@ -135,7 +184,7 @@ impl PointerContext {
     /// back to polling.
     #[must_use]
     pub fn motion_is_tracked() -> bool {
-        MOTION_TRACKED.load(Ordering::Relaxed)
+        ACTIVITY.tracked.load(Ordering::Acquire)
     }
 }
 
@@ -196,27 +245,26 @@ mod tests {
 
     use super::*;
 
-    /// One test owns the process-global latch, so no parallel test consumes
-    /// its activity. A parallel test's live hook can only add activity, which
-    /// no assertion here mistakes for a missing wake.
     #[test]
     fn activity_wakes_the_waiter_and_is_consumed_once() {
-        note_activity();
+        static LOCAL: Activity = Activity::new();
+        LOCAL.note();
+        LOCAL.register();
         assert!(
-            PointerContext::wait_for_activity(Duration::from_secs(5)),
+            LOCAL.wait(Duration::from_secs(5)),
             "activity before the wait returns at once"
         );
         assert!(
-            !ACTIVITY.load(Ordering::Acquire),
+            !LOCAL.pending.load(Ordering::Acquire),
             "the wait consumed the activity it returned for"
         );
 
         let notifier = thread::spawn(|| {
             thread::sleep(Duration::from_millis(50));
-            note_activity();
+            LOCAL.note();
         });
         let started = Instant::now();
-        assert!(PointerContext::wait_for_activity(Duration::from_secs(10)));
+        assert!(LOCAL.wait(Duration::from_secs(10)));
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "the notifier unparked the waiter instead of the timeout ending it"
@@ -228,7 +276,7 @@ mod tests {
         thread::current().unpark();
         let started = Instant::now();
         assert!(
-            !PointerContext::wait_for_activity(Duration::from_secs(1)),
+            !LOCAL.wait(Duration::from_secs(1)),
             "a profile resume does not manufacture native input"
         );
         assert!(
@@ -236,11 +284,12 @@ mod tests {
             "an external unpark must return control instead of waiting for the deadline"
         );
 
-        assert!(!PointerContext::motion_is_tracked());
+        assert!(!LOCAL.tracked.load(Ordering::Acquire));
         {
-            let _tracking = MotionTracking::start();
-            assert!(PointerContext::motion_is_tracked());
+            let _tracking = MotionTracking::on(&LOCAL);
+            assert!(LOCAL.tracked.load(Ordering::Acquire));
         }
-        assert!(!PointerContext::motion_is_tracked());
+        assert!(!LOCAL.tracked.load(Ordering::Acquire));
+        assert!(LOCAL.wait(Duration::ZERO));
     }
 }

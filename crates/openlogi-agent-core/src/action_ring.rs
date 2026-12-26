@@ -277,6 +277,8 @@ impl ActionRingManager {
             }
             observed.invocation = invocation;
             observed.generation += 1;
+            #[cfg(target_os = "macos")]
+            crate::watchers::pointer::ring_changed();
             true
         });
     }
