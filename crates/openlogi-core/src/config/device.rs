@@ -250,6 +250,12 @@ pub struct DeviceConfig {
     /// button is a [`Binding::Single`] of its former `Click`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub disabled_gestures: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
+    /// Per gesture button, how long (ms) it must be held before movement can
+    /// commit a swipe; a release before then is a click. Buttons not listed use
+    /// [`GESTURE_HOLD_FOR_SWIPE`](crate::binding::GESTURE_HOLD_FOR_SWIPE); read
+    /// through [`Config::swipe_holds`](crate::config::Config::swipe_holds).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub swipe_hold_ms: BTreeMap<ButtonId, u16>,
     /// Per-application binding overlays (P1.4). Keyed by the application
     /// identifier defined by [`ForegroundApp::id`](crate::app::ForegroundApp::id).
     /// When the foreground app's id matches a key here, these bindings take
@@ -498,6 +504,7 @@ impl Default for DeviceConfig {
             links: BTreeMap::new(),
             bindings: BTreeMap::new(),
             disabled_gestures: BTreeMap::new(),
+            swipe_hold_ms: BTreeMap::new(),
             per_app_bindings: BTreeMap::new(),
             action_ring: ActionRingConfig::default(),
             dpi_presets: Vec::new(),
@@ -641,6 +648,9 @@ struct RawDeviceConfig {
     /// v4 stash of turned-off gesture maps (see [`DeviceConfig::disabled_gestures`]).
     #[serde(default, deserialize_with = "deserialize_button_map")]
     disabled_gestures: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
+    /// See [`DeviceConfig::swipe_hold_ms`].
+    #[serde(default, deserialize_with = "deserialize_button_map")]
+    swipe_hold_ms: BTreeMap<ButtonId, u16>,
     /// Legacy v1 per-button single bindings.
     #[serde(default, deserialize_with = "deserialize_button_map")]
     button_bindings: BTreeMap<ButtonId, Action>,
@@ -748,6 +758,7 @@ impl From<RawDeviceConfig> for DeviceConfig {
             links: raw.links,
             bindings,
             disabled_gestures: raw.disabled_gestures,
+            swipe_hold_ms: raw.swipe_hold_ms,
             per_app_bindings: raw.per_app_bindings,
             action_ring: raw.action_ring,
             dpi_presets: raw.dpi_presets,

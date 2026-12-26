@@ -28,8 +28,10 @@ mod arm;
 pub(super) mod main_wheel;
 mod spy;
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU8;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use hidpp::feature::hires_wheel::{self, HiResWheelEvent};
 use hidpp::protocol::v20;
@@ -65,6 +67,20 @@ pub enum CapturedInput {
     /// tagged with the source control so dispatch resolves it against that
     /// button's own direction map.
     Gesture(ButtonId, GestureDirection),
+    /// Raw-XY travel of a gesture hold that has committed a swipe: the travel
+    /// that made the first commit, then each later report.
+    GestureMotion {
+        /// The gesture source the hold dispatches as.
+        button: ButtonId,
+        /// Raw-XY delta (`+x` right).
+        dx: i32,
+        /// Raw-XY delta (`+y` down).
+        dy: i32,
+    },
+    /// The hand rested before letting go of a hold that swiped, so the release
+    /// that follows is no flick. Timed here, where the reports arrive: a queue
+    /// between this session and the pan cannot make a stopped hand look moving.
+    GestureRest(ButtonId),
     /// A diverted button's physical down edge.
     ButtonDown(ButtonId),
     /// Thumb-wheel rotation to re-synthesise on the configured scroll axis.
@@ -205,6 +221,9 @@ pub struct CaptureSpec {
     pub divert_main_wheel: Option<MainWheelDivert>,
     /// G-series host mode or onboard profile.
     pub onboard: Option<OnboardTarget>,
+    /// Gesture buttons whose hold before a swipe differs from
+    /// [`GESTURE_HOLD_FOR_SWIPE`](openlogi_core::binding::GESTURE_HOLD_FOR_SWIPE).
+    pub swipe_holds: BTreeMap<ButtonId, Duration>,
 }
 
 /// Capture the controls selected by `spec` on `route` until `host.shutdown`
@@ -242,7 +261,8 @@ pub async fn run_capture_session(
     if armed.onboard.as_ref().is_some_and(ArmedOnboard::is_host) {
         let _ = host.sink.send(CapturedInput::HostModeEntered);
     }
-    Ok(run_capture(shared, GestureCapture::new(armed), host).await)
+    let capture = GestureCapture::new(armed).with_swipe_holds(spec.swipe_holds);
+    Ok(run_capture(shared, capture, host).await)
 }
 
 /// Gesture capture as [`run_capture`] drives it: the armed controls, and the
@@ -252,6 +272,8 @@ struct GestureCapture {
     /// Behind a `Mutex` because the channel's read thread invokes the report
     /// handler by shared reference.
     accum: Arc<Mutex<CaptureAccum>>,
+    /// Per-button holds before a swipe, kept to rebuild the accumulator.
+    swipe_holds: BTreeMap<ButtonId, Duration>,
     /// The status of the last thumb-wheel report, for [`thumbwheel_input`].
     /// Behind a `Mutex` for the same reason as `accum`.
     thumb_status: Arc<Mutex<RotationStatus>>,
@@ -263,9 +285,17 @@ impl GestureCapture {
         Self {
             armed,
             accum: Arc::default(),
+            swipe_holds: BTreeMap::new(),
             thumb_status: Arc::new(Mutex::new(RotationStatus::Inactive)),
             spy_edges: Arc::default(),
         }
+    }
+
+    /// Use `swipe_holds` for the gesture buttons that configure their hold.
+    fn with_swipe_holds(mut self, swipe_holds: BTreeMap<ButtonId, Duration>) -> Self {
+        self.accum = Arc::new(Mutex::new(CaptureAccum::new(swipe_holds.clone())));
+        self.swipe_holds = swipe_holds;
+        self
     }
 }
 
@@ -405,7 +435,8 @@ impl ArmedCapture for GestureCapture {
     }
 
     fn reset_input_state(&self) {
-        *self.accum.lock().unwrap_or_else(PoisonError::into_inner) = CaptureAccum::default();
+        *self.accum.lock().unwrap_or_else(PoisonError::into_inner) =
+            CaptureAccum::new(self.swipe_holds.clone());
         // A power cycle ends any roll in progress; carrying it over would
         // swallow the first tap after the reconnect.
         *self

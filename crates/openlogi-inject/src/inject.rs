@@ -27,6 +27,9 @@ pub use macos::{VirtualKeyboard, is_virtual_keyboard_product, zoom_gesture_engag
 #[cfg(any(target_os = "macos", test))]
 mod space_switch;
 
+mod pan;
+pub use pan::{DockPan, PanAxis};
+
 #[cfg(target_os = "linux")]
 mod linux;
 

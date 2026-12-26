@@ -660,6 +660,39 @@ impl AppState {
         self.device_gesture_maps()
     }
 
+    /// How long, in ms, `button` on the current device may be held and still
+    /// click; holding longer and moving swipes.
+    #[must_use]
+    pub fn swipe_hold_ms(&self, button: ButtonId) -> u16 {
+        // No saved device yet: an absent key reads as the default.
+        let key = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .unwrap_or_default();
+        self.config.swipe_hold_ms(key, button)
+    }
+
+    /// Persist `button`'s click timeout and reload the agent. Like gesture
+    /// mode it belongs to the device's global bindings, never to a per-app
+    /// profile.
+    pub fn commit_swipe_hold(&mut self, button: ButtonId, ms: u16) -> StateEvents {
+        let events = self.for_current_device(StateEvent::BindingsChanged);
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            return events;
+        };
+        if self.editing_app().is_some() || self.config.swipe_hold_ms(&key, button) == ms {
+            return events;
+        }
+        self.config
+            .edit(|config| config.set_swipe_hold_ms(&key, button, ms));
+        self.persist_and_reload("click timeout change");
+        events
+    }
+
     /// Turn gesture mode on or off for one button of the current device —
     /// independently of every other button. Persists, tells the agent to
     /// rebuild, and refreshes the projected maps the UI reads.

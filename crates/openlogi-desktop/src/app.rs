@@ -17,6 +17,7 @@ use tracing::info;
 
 use self::menu::{APP_KEY_CONTEXT, NavigateBack};
 use crate::features::action_ring::ActionRingPanel;
+use crate::features::animations::AnimationsPanel;
 use crate::features::audio::AudioPanel;
 use crate::features::camera::controls::{CameraControlsPanel, CameraPanelPart};
 use crate::features::camera::preview::CameraPreview;
@@ -81,6 +82,8 @@ enum DetailTab {
     ActionsRing,
     /// The keyboard function-row remapper with clickable F-key bubbles.
     Keys,
+    /// Gesture pan feel and the cursor fade-in after a gesture.
+    Animations,
     /// Pointer tuning — DPI and presets.
     Pointer,
     /// RGB lighting — color, brightness, on/off.
@@ -172,6 +175,14 @@ impl DetailTab {
         if caps.haptic_panel || (buttons && can_show_mouse_model && !gaming) || shows_keys_tab {
             tabs.push(Self::ActionsRing);
         }
+        // The pan is driven by the mouse's gesture button, so it follows the
+        // Buttons tab; its settings are app-wide, so an offline or unprobed
+        // device does not hide it. A G-series mouse, like for the ring, gets
+        // none, and so does every mouse off macOS, where neither the pan nor
+        // the cursor fade exists.
+        if cfg!(target_os = "macos") && buttons && can_show_mouse_model && !gaming {
+            tabs.push(Self::Animations);
+        }
         let has_software_scroll = openlogi_hook::SOFTWARE_SCROLL_INVERSION
             && record.capabilities.is_some()
             && matches!(record.kind, DeviceKind::Mouse | DeviceKind::Trackball);
@@ -212,7 +223,8 @@ impl DetailTab {
             // A keypad's keys all bind per app profile; a keyboard's F-row
             // binds globally, and a profile selector there would mislead.
             Self::Keys => state.current_keypad().is_some(),
-            Self::Pointer
+            Self::Animations
+            | Self::Pointer
             | Self::Lighting
             | Self::Camera
             | Self::Light
@@ -226,6 +238,7 @@ impl DetailTab {
             Self::Buttons => tr!("device.buttons"),
             Self::ActionsRing => tr!("action_ring.actions_ring"),
             Self::Keys => tr!("device.keys"),
+            Self::Animations => tr!("animations.animations"),
             Self::Pointer => tr!("device.pointer"),
             Self::Lighting | Self::Light => tr!("device.lighting"),
             Self::Camera => tr!("camera.camera"),
@@ -245,6 +258,7 @@ pub struct AppView {
     disable_keys_panel: Entity<DisableKeysPanel>,
     dpi_panel: Entity<DpiPanel>,
     smartshift_panel: Entity<SmartShiftPanel>,
+    animations_panel: Entity<AnimationsPanel>,
     momentum_panel: Entity<MomentumPanel>,
     lighting_panel: Entity<LightingPanel>,
     camera_preview: Entity<CameraPreview>,
@@ -338,6 +352,7 @@ impl AppView {
         let disable_keys_panel = cx.new(DisableKeysPanel::new);
         let dpi_panel = cx.new(DpiPanel::new);
         let smartshift_panel = cx.new(SmartShiftPanel::new);
+        let animations_panel = cx.new(|cx| AnimationsPanel::new(window, cx));
         let momentum_panel = cx.new(|cx| MomentumPanel::new(MomentumScope::SelectedDevice, cx));
         let lighting_panel = cx.new(|cx| LightingPanel::new(window, cx));
         let camera_preview = cx.new(CameraPreview::new);
@@ -364,6 +379,7 @@ impl AppView {
             disable_keys_panel,
             dpi_panel,
             smartshift_panel,
+            animations_panel,
             momentum_panel,
             lighting_panel,
             camera_preview,
@@ -786,6 +802,7 @@ impl AppView {
                         disable_keys_panel: &self.disable_keys_panel,
                         dpi_panel: &self.dpi_panel,
                         smartshift_panel: &self.smartshift_panel,
+                        animations_panel: &self.animations_panel,
                         momentum_panel: &self.momentum_panel,
                         lighting_panel: &self.lighting_panel,
                         camera_preview: &self.camera_preview,

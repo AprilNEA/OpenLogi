@@ -146,6 +146,42 @@ optional physical device key.
   action returns when the last frame is posted, about 315 ms later. With the
   setting off, the agent posts two frames and the Dock changes Space at once.
   A change applies from the next switch. Windows and Linux ignore the setting.
+- `[app_settings.pan]` (macOS 27 and later): a gesture button whose swipe is
+  bound to Previous / Next Desktop, Mission Control or App Exposé drives the
+  Dock with the hand instead of firing once. While the button stays held, Spaces (left and
+  right) or Mission Control (up and down) follow the pointer, across several
+  Spaces in one hold. On release the Dock switches when the pan went far enough
+  or ended in a flick, and returns otherwise. A new pan catches a Space that is
+  still settling. The left / right pan goes the way a three-finger swipe does,
+  so it follows natural scrolling; Mission Control opens upward either way.
+  Earlier macOS releases run the bound action once. Each value is clamped into
+  its range when the agent reads it:
+  - `follow_percent`, `10` through `500` (default `100`): Spaces travel per
+    hand travel; `100` is one Space per screen width
+  - `mission_follow_percent`, `10` through `500` (default `300`): the same
+    for Mission Control
+  - `space_gap`, `0` through `300` points (default `63`): the gap between
+    Spaces while switching; `63` matches the Dock, so Spaces track the pointer
+    one-to-one
+  - `commit_distance_percent`, `5` through `95` (default `50`): how far, in
+    percent of one Space, a pan must go before a release switches
+  - `flick_threshold_permille`, `1` through `200` (default `5`): the motion
+    per frame, in thousandths of a Space, above which a release is a flick that
+    switches at any distance
+  - `commit_speed`, `1` through `100` (default `70`): how fast a switch
+    settles after release; `100` is the Dock's own speed, `1` takes 4 s
+  - `snap_back_speed`, `1` through `100` (default `100`): the same for a pan
+    that returns
+- `[app_settings.cursor_fade]` (macOS only): the cursor stands still during a
+  swipe. After the release of a gesture button that swiped, it starts slow and
+  speeds up to normal, so a hand that is still moving does not throw it across
+  the screen:
+  - `duration_ms`, `0` through `1000` (default `1000`); `0` turns the fade
+    off
+  - `start_percent`, `0` through `100` (default `2`): the cursor's speed, in
+    percent of normal, when the fade begins
+  - `easing`: how the speed rises, as the CSS timing functions: `linear`,
+    `ease` (default), `ease_in`, `ease_out` or `ease_in_out`
 
 `[devices."<physical-key>"]` contains per-device state. Receiver keys look like
 `receiver:<receiver-id>:slot:<number>`; direct, raw-HID, and camera devices use
@@ -191,6 +227,11 @@ Common device fields are:
   `[app_settings.momentum_scrolling]`. Absent, the mouse follows the app-wide
   table. The desktop's Pointer tab writes it, and removes it when the mouse is
   set back to the Settings › General value
+- `swipe_hold_ms`: a gesture button's click timeout, the time it must be held
+  before its travel can swipe; a shorter press is its `Click`. Keyed by
+  button, `0` through `300` (default `0`: a quick press-and-flick swipes),
+  e.g. `swipe_hold_ms = { GestureButton = 120 }`. A button at the default has
+  no entry. The desktop shows it on the gesture inspector's Click direction
 - `bindings`: a button maps to one action, an independent short/long action
   pair, or a gesture-direction map.
   `Thumbwheel` is the thumb wheel's capacitive tap, bindable from the wheel's

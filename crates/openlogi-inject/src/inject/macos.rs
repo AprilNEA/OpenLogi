@@ -91,7 +91,7 @@ use menu_shortcut::{MenuPress, MenuShortcut};
 use scroll::dispatch_scroll;
 pub use scroll::zoom_gesture_engaged;
 pub(super) use scroll::{post_phased_scroll, post_scroll, post_smooth_scroll};
-pub(super) use spaces::{natural_scrolling, set_desktop_switch};
+pub(super) use spaces::{Pan, natural_scrolling, set_desktop_switch};
 use spaces::{next_desktop, previous_desktop};
 use symbolic_hotkey::{capture_region, screenshot};
 pub use virtual_keyboard::{VirtualKeyboard, is_virtual_keyboard_product};

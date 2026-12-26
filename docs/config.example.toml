@@ -31,6 +31,24 @@ animate_desktop_switch = true
 enabled = true
 glide_shape = "smooth"
 
+# macOS 27 and later: a gesture swipe bound to Previous / Next Desktop,
+# Mission Control or App Exposé pans the Dock with the hand. Defaults shown.
+[app_settings.pan]
+follow_percent = 100
+mission_follow_percent = 300
+space_gap = 63
+commit_distance_percent = 50
+flick_threshold_permille = 5
+commit_speed = 70
+snap_back_speed = 100
+
+# macOS only: after a gesture that swiped, the cursor speeds back up from
+# start_percent over duration_ms (0 turns it off). Defaults shown.
+[app_settings.cursor_fade]
+duration_ms = 1000
+start_percent = 2
+easing = "ease"
+
 # Cross-machine device handoff. Pairing writes the peer's pinned public key;
 # manual addresses keep Flow usable across VPNs, VLANs, and overlay networks.
 # [flow]
@@ -59,6 +77,8 @@ invert_scroll = false
 scroll_resolution = "high"
 # Ease this mouse's main wheel in software (needs Accessibility on macOS).
 smooth_wheel = true
+# Hold the gesture button 120 ms before it can swipe; a shorter press clicks.
+swipe_hold_ms = { GestureButton = 120 }
 
 [devices."receiver:aabbccdd:slot:1".bindings]
 Back = "BrowserBack"

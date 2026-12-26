@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 mod button_map;
+mod cursor_fade;
 mod device;
 #[cfg(feature = "fs")]
 mod edit;
@@ -23,6 +24,7 @@ mod gestures;
 mod identity;
 mod key_trigger;
 mod migrate;
+mod pan;
 mod per_app;
 mod per_device;
 mod revision;
@@ -35,6 +37,7 @@ mod wheel_hold;
 #[cfg(feature = "fs")]
 mod tests;
 
+pub use cursor_fade::{CursorFade, FadeEasing};
 pub use device::{DeviceConfig, DeviceIdentity, DisableKey, LinkConfig, LinkOverrides};
 #[cfg(feature = "fs")]
 pub use edit::{ConfigEdit, DeviceEdit, DeviceEditError, DeviceSetting};
@@ -51,6 +54,7 @@ pub use flow::{
 pub use function_key::FunctionKey;
 pub use identity::canonical_device_key;
 pub use key_trigger::{KeyModifiers, KeyTrigger, KeyboardConfig, ParseTriggerError};
+pub use pan::PanTuning;
 pub use revision::ConfigRevision;
 pub use settings::LightSettings;
 pub use settings::{
