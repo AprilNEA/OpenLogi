@@ -30,11 +30,11 @@ use openlogi_hid::{
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
-    ActionRingCommandError, ActionRingInvocation, Agent, AgentSnapshot, AgentStatus,
-    BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
-    FlowPairingCommandError, Generation, Identity, LockKeyObservation, MonitorEvent,
-    NoticeObservation, Observation, PROTOCOL_VERSION, PairingCommandError, PairingFailure,
-    PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
+    ActionFeedbackObservation, ActionRingCommandError, ActionRingInvocation, Agent, AgentSnapshot,
+    AgentStatus, BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
+    FlowPairingCommandError, Generation, GestureHintObservation, Identity, LockKeyObservation,
+    MonitorEvent, NoticeObservation, Observation, PROTOCOL_VERSION, PairingCommandError,
+    PairingFailure, PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
 };
 use succession::Compat;
 
@@ -470,6 +470,18 @@ impl Agent for AgentServer {
 
     async fn observe_lock_keys(self, _: Context, since: Generation) -> LockKeyObservation {
         self.observable.lock_keys().observe(since).await
+    }
+
+    async fn observe_action_feedback(
+        self,
+        _: Context,
+        since: Generation,
+    ) -> ActionFeedbackObservation {
+        self.observable.action_feedback().observe(since).await
+    }
+
+    async fn observe_gesture_hint(self, _: Context, since: Generation) -> GestureHintObservation {
+        self.observable.gesture_hint().observe(since).await
     }
 
     async fn next_pairing(self, _: Context) -> Option<PairingUpdate> {

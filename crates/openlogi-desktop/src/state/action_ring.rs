@@ -2,6 +2,7 @@
 
 use openlogi_core::binding::{
     ActionRingConfig, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot, RingAction,
+    ShortcutLabel,
 };
 
 use super::events::StateEvents;
@@ -25,6 +26,19 @@ impl AppState {
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)?;
         self.action_ring_editing_apps.get(key).map(String::as_str)
+    }
+
+    /// The device and application profile the Actions Ring editor edits, as
+    /// `(device config key, application)`: a draft typed in the editor
+    /// belongs to this owner and must not carry over to another.
+    #[must_use]
+    pub fn action_ring_editor_owner(&self) -> (Option<String>, Option<String>) {
+        (
+            self.current_record()
+                .and_then(DeviceRecord::persistent_config_key)
+                .map(str::to_owned),
+            self.editing_action_ring_app().map(str::to_owned),
+        )
     }
 
     /// Open an application-specific Actions Ring layout, or the default
@@ -75,6 +89,18 @@ impl AppState {
     ) -> StateEvents {
         self.edit_action_ring_layout("Actions Ring icon", |layout| {
             layout.set_icon(slot, icon);
+        })
+    }
+
+    /// Name one slot in the open layout, or restore its action-derived name
+    /// with `None`.
+    pub fn commit_action_ring_label(
+        &mut self,
+        slot: ActionRingSlot,
+        label: Option<ShortcutLabel>,
+    ) -> StateEvents {
+        self.edit_action_ring_layout("Actions Ring label", |layout| {
+            layout.set_label(slot, label.map(ShortcutLabel::into_inner));
         })
     }
 

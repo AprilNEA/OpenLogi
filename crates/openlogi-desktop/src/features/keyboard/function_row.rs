@@ -703,7 +703,7 @@ impl FunctionRowView {
                     self.editor = EditorState::Closed;
                     EditorOutcome::Commit {
                         target: expected_target.clone(),
-                        action: Action::CustomShortcut(combo),
+                        action: Action::CustomShortcut(combo.into()),
                     }
                 } else {
                     if let EditorState::CustomShortcut { invalid, .. } = &mut self.editor {

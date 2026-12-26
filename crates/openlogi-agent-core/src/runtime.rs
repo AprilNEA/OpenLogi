@@ -10,12 +10,12 @@ pub mod hook;
 mod pointer;
 pub mod scroll;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
-use openlogi_core::binding::{Action, Binding, ButtonId, Effect};
+use openlogi_core::binding::{Action, Binding, ButtonId, Effect, GestureDirection};
 use tracing::{debug, info, warn};
 
 use self::button::{
@@ -24,6 +24,7 @@ use self::button::{
 pub(crate) use self::button::{HidppSessionId, PressToken};
 pub(crate) use self::pointer::{FocusBinding, PointerPress, PointerSelection};
 use crate::dpi::DpiBeforeShift;
+use crate::gesture_hint::GestureHoldId;
 use crate::hardware::{
     DeviceAccess, restore_dpi_in_background, step_dpi_in_background,
     toggle_smartshift_in_background, write_pointer_speed_in_background,
@@ -98,6 +99,61 @@ pub enum ActionRequest {
         /// The mouse written.
         route: DeviceRoute,
     },
+    /// A press ran `action`, for the transient action indicator
+    /// ([`crate::action_feedback`]). Sent only for an action that indicator
+    /// would show; the agent decides whether it does.
+    ActionPerformed {
+        /// What ran.
+        action: Action,
+        /// The pressing device, or `None` for the OS input hook's mouse.
+        device_key: Option<String>,
+    },
+    /// A gesture button with `gestures` began `hold`, for the gesture hint
+    /// ([`crate::gesture_hint`]). Sent only for a button with a swipe to
+    /// show; the agent decides whether and when the hint shows.
+    GestureHoldStarted {
+        /// The hold, which [`Self::GestureHoldEnded`] names again.
+        hold: GestureHoldId,
+        /// What each of the button's gestures runs.
+        gestures: BTreeMap<GestureDirection, Action>,
+    },
+    /// `hold` ended: the button was released, a swipe ran, or the press
+    /// was canceled.
+    GestureHoldEnded {
+        /// The hold [`Self::GestureHoldStarted`] began.
+        hold: GestureHoldId,
+    },
+    /// Every press was canceled ([`ActionDispatcher::cancel_all_buttons`]),
+    /// so whatever gesture hint waits or shows belongs to a dead press.
+    GestureHoldsCanceled,
+}
+
+/// Whether running an action tells the action indicator about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Feedback {
+    /// A mouse or HID++ control ran it; the agent decides whether it shows.
+    Announce,
+    /// An OS-hook keyboard key ran it.
+    Silent,
+}
+
+/// A held gesture button's claim on the gesture hint. Dropping it ends the
+/// hold, so every way a hold ends (release, a swipe that runs, a canceled or
+/// replaced press) takes its hint down without a path of its own.
+#[derive(Debug)]
+pub(crate) struct GestureHintLease {
+    hold: GestureHoldId,
+    requests: tokio::sync::mpsc::UnboundedSender<ActionRequest>,
+}
+
+impl Drop for GestureHintLease {
+    fn drop(&mut self) {
+        // Non-blocking, so safe on the input-hook thread. An agent that is
+        // gone has no hint to end.
+        let _ = self
+            .requests
+            .send(ActionRequest::GestureHoldEnded { hold: self.hold });
+    }
 }
 
 /// Application identity captured with a physical press and retained through
@@ -472,7 +528,41 @@ impl ActionExecutor {
         true
     }
 
+    /// Run `action` for a mouse or HID++ control, telling the action
+    /// indicator it ran ([`ActionRequest::ActionPerformed`]).
     fn dispatch_to(&self, action: &Action, device_key: Option<&str>, target: ActionDispatchTarget) {
+        self.run(action, device_key, target, Feedback::Announce);
+    }
+
+    /// Run `action` for an OS-hook keyboard key, which the action indicator
+    /// never shows: a keyboard's keys already say what they do.
+    fn dispatch_key_to(&self, action: &Action, target: ActionDispatchTarget) {
+        self.run(action, None, target, Feedback::Silent);
+    }
+
+    /// Run `action` from the control that `control` names: a key goes
+    /// through [`Self::dispatch_key_to`], anything else through
+    /// [`Self::dispatch_to`].
+    fn dispatch_for(
+        &self,
+        control: &PressControl,
+        action: &Action,
+        device_key: Option<&str>,
+        target: ActionDispatchTarget,
+    ) {
+        match control {
+            PressControl::Key(_) => self.dispatch_key_to(action, target),
+            PressControl::Button(_) => self.dispatch_to(action, device_key, target),
+        }
+    }
+
+    fn run(
+        &self,
+        action: &Action,
+        device_key: Option<&str>,
+        target: ActionDispatchTarget,
+        feedback: Feedback,
+    ) {
         if let Some(request) = agent_request(action, device_key) {
             if self.requests.send(request).is_err() {
                 warn!(action = %action.label(), "agent runtime unavailable — request ignored");
@@ -482,6 +572,13 @@ impl ActionExecutor {
         let Some(target) = target.resolve(action) else {
             return;
         };
+        if feedback == Feedback::Announce && crate::action_feedback::presentation(action).is_some()
+        {
+            let _ = self.requests.send(ActionRequest::ActionPerformed {
+                action: action.clone(),
+                device_key: device_key.map(str::to_owned),
+            });
+        }
 
         let next = match action {
             Action::CycleDpiPresets => {
@@ -810,7 +907,8 @@ impl ButtonEventHandler {
             return;
         }
         if !self.held.start(press, action) {
-            self.executor.dispatch_to(action, device_key, target);
+            self.executor
+                .dispatch_for(press.control(), action, device_key, target);
         }
     }
 }
@@ -934,6 +1032,28 @@ impl ActionDispatcher {
         self.buttons.try_hook_key_up(keycode)
     }
 
+    /// Tell the agent a gesture button with `gestures` is held, so it can show
+    /// the gesture hint. Answers the hint's lease, which ends the hold when
+    /// dropped, or `None` when the button has no swipe to show. Never blocks
+    /// the input callback.
+    pub(crate) fn start_gesture_hold(
+        &self,
+        gestures: &BTreeMap<GestureDirection, Action>,
+    ) -> Option<GestureHintLease> {
+        if !crate::gesture_hint::has_swipes(gestures) {
+            return None;
+        }
+        let hold = GestureHoldId::next();
+        let requests = self.executor.requests.clone();
+        requests
+            .send(ActionRequest::GestureHoldStarted {
+                hold,
+                gestures: gestures.clone(),
+            })
+            .ok()
+            .map(|()| GestureHintLease { hold, requests })
+    }
+
     /// Execute a semantic gesture action only if its exact press is still live.
     pub(crate) fn try_dispatch_while_pressed(&self, press: &PressToken, action: &Action) -> bool {
         self.buttons.try_trigger_while_pressed(press, action)
@@ -1012,6 +1132,13 @@ impl ActionDispatcher {
     /// generation are ignored even if they arrive after this call's wake-up.
     pub fn cancel_all_buttons(&self) {
         self.buttons.invalidate_all();
+        // A canceled gesture press keeps its hint lease until its release
+        // arrives; end the hint now, so one begun under the old bindings or
+        // settings never shows. An agent that is gone has no hint to end.
+        let _ = self
+            .executor
+            .requests
+            .send(ActionRequest::GestureHoldsCanceled);
     }
 
     /// End only pointer-scoped presses when the hovered window changes.
@@ -1533,14 +1660,89 @@ mod tests {
     }
 
     /// The next request the executor hands the agent, once a background
-    /// write settled.
+    /// write settled. The action indicator's [`ActionRequest::ActionPerformed`]
+    /// goes out at dispatch, before any write, and is not what these wait for.
     async fn next_request(
         received: &mut tokio::sync::mpsc::UnboundedReceiver<ActionRequest>,
     ) -> ActionRequest {
-        tokio::time::timeout(std::time::Duration::from_secs(5), received.recv())
-            .await
-            .expect("the write settles")
-            .expect("the executor still holds its sender")
+        loop {
+            let request = tokio::time::timeout(std::time::Duration::from_secs(5), received.recv())
+                .await
+                .expect("the write settles")
+                .expect("the executor still holds its sender");
+            if !matches!(request, ActionRequest::ActionPerformed { .. }) {
+                return request;
+            }
+        }
+    }
+
+    /// An action worth showing tells the agent it ran, with the pressing
+    /// device, before anything it writes settles.
+    #[tokio::test]
+    async fn a_dispatched_action_is_announced_for_the_indicator() {
+        let (executor, mut received, _route) =
+            answered_dpi_executor(Some(Dpi::new(400)), || true).await;
+
+        executor.dispatch(&Action::CycleDpiPresets, Some("mouse"));
+
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), received.recv())
+                .await
+                .expect("the dispatch announces the action"),
+            Some(ActionRequest::ActionPerformed {
+                action: Action::CycleDpiPresets,
+                device_key: Some("mouse".to_owned()),
+            })
+        );
+    }
+
+    /// A key the OS hook remapped is a keyboard's, which the action indicator
+    /// leaves alone; the same action from a button is announced. Cycle DPI
+    /// Presets with no DPI mouse writes nothing, so the test sends no input.
+    #[test]
+    fn a_hook_keys_action_is_not_announced() {
+        let (requests, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let executor = ActionExecutor {
+            requests,
+            ..executor_with(Arc::default())
+        };
+        for control in [
+            PressControl::Key(0x7a),
+            PressControl::Button(ButtonId::Back),
+        ] {
+            executor.dispatch_for(
+                &control,
+                &Action::CycleDpiPresets,
+                None,
+                ActionDispatchTarget::Keyboard,
+            );
+        }
+        let announced = std::iter::from_fn(|| received.try_recv().ok())
+            .filter(|request| matches!(request, ActionRequest::ActionPerformed { .. }))
+            .count();
+        assert_eq!(announced, 1, "only the button's action shows");
+    }
+
+    /// Canceling every press ends the gesture hint with them.
+    #[test]
+    fn canceling_every_press_cancels_the_gesture_hint() {
+        let (requests, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let executor = executor_with(Arc::default());
+        let mut runtime = ActionRuntime::new(
+            executor.dpi_cycle,
+            executor.pointer_speeds,
+            executor.access,
+            requests,
+        )
+        .expect("the button worker starts");
+        let dispatcher = runtime.dispatcher();
+        dispatcher.cancel_all_buttons();
+        runtime.shutdown();
+        assert!(
+            std::iter::from_fn(|| received.try_recv().ok())
+                .any(|request| request == ActionRequest::GestureHoldsCanceled),
+            "the agent hears that every hold ended"
+        );
     }
 
     /// The mouse broadcasts nothing for a DPI a preset action writes, so

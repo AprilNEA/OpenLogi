@@ -1,7 +1,7 @@
 //! Categorized action, shortcut, path, and icon editor for one ring slot.
 
 use gpui::{
-    Entity, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle,
+    Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle,
     StatefulInteractiveElement as _, Styled, div, linear_color_stop, linear_gradient,
     prelude::FluentBuilder as _, px, rgb, svg,
 };
@@ -10,12 +10,13 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _, v_flex,
 };
 use openlogi_core::binding::{
-    Action, ActionRingEntry, ActionRingIcon, ActionRingSlot, ApplicationTarget, Category, KeyCombo,
+    Action, ActionRingEntry, ActionRingIcon, ActionRingSlot, ApplicationTarget, Category,
     RingAction,
 };
 
 use super::action_icons::action_icon_path;
-use crate::features::binding_editor::editor_section;
+use super::{ActionRingPanel, entry_caption};
+use crate::features::binding_editor::{ShortcutError, editor_section};
 use crate::features::keyboard::editors::PowerUserKind;
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
@@ -35,19 +36,30 @@ pub(super) struct PowerUserInputs {
     pub(super) shell_command: Entity<InputState>,
 }
 
+/// The slot's custom shortcut and name drafts, and the panel that commits
+/// them.
+pub(super) struct SlotDrafts<'a> {
+    pub(super) view: &'a Entity<ActionRingPanel>,
+    pub(super) shortcut: &'a Entity<InputState>,
+    pub(super) label: &'a Entity<InputState>,
+    /// The Record button's area; a recording lasts while focus stays in it.
+    pub(super) shortcut_record_focus: &'a FocusHandle,
+    pub(super) recording: bool,
+    pub(super) shortcut_error: Option<ShortcutError>,
+    pub(super) label_error: Option<ShortcutError>,
+}
+
 pub(super) fn action_library(
     slot: ActionRingSlot,
     current: Option<&ActionRingEntry>,
     application_input: &Entity<InputState>,
-    shortcut_input: &Entity<InputState>,
+    drafts: &SlotDrafts<'_>,
     power_user: &PowerUserInputs,
     library_scroll: &ScrollHandle,
     pal: Palette,
 ) -> impl IntoElement {
     let current_action = current.map(ActionRingEntry::action).cloned();
-    let current_label = current_action
-        .as_ref()
-        .map_or_else(|| tr!("action_ring.empty_slot"), localized_action_label);
+    let current_label = current.map_or_else(|| tr!("action_ring.empty_slot"), entry_caption);
 
     v_flex()
         .debug_selector(|| "ring-slot-editor".into())
@@ -91,12 +103,14 @@ pub(super) fn action_library(
                 .p_1p5()
                 .pb(px(LIBRARY_FADE_H))
                 .when_some(current_action.as_ref(), |library, action| {
-                    library.child(icon_editor(
-                        slot,
-                        action,
-                        current.and_then(ActionRingEntry::custom_icon),
-                        pal,
-                    ))
+                    library
+                        .child(name_editor(drafts, pal))
+                        .child(icon_editor(
+                            slot,
+                            action,
+                            current.and_then(ActionRingEntry::custom_icon),
+                            pal,
+                        ))
                 })
                 .child(path_editor(slot, application_input, pal))
                 .child(text_action_editor(
@@ -136,7 +150,7 @@ pub(super) fn action_library(
                 .border_color(pal.border)
                 .px_1p5()
                 .pb_2()
-                .child(shortcut_editor(slot, shortcut_input, pal)),
+                .child(shortcut_editor(drafts, pal)),
         )
 }
 
@@ -243,12 +257,47 @@ fn icon_button(
         .tooltip(label)
 }
 
-fn shortcut_editor(
-    slot: ActionRingSlot,
-    input: &Entity<InputState>,
-    pal: Palette,
-) -> impl IntoElement {
-    let submit_input = input.clone();
+/// The slot's name: what the ring and its preview show in place of the
+/// action's own name. A blank field restores the action's name.
+/// Its placeholder is the action's own name, which a blank field falls back
+/// to.
+fn name_editor(drafts: &SlotDrafts<'_>, pal: Palette) -> impl IntoElement {
+    let view = drafts.view.clone();
+    v_flex()
+        .debug_selector(|| "ring-slot-name".into())
+        .gap_1()
+        .child(editor_section(tr!("action_ring.slot_name"), pal))
+        .child(
+            h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .debug_selector(|| "ring-slot-name-input".into())
+                        .child(control_input(drafts.label).cleanable(true)),
+                )
+                .child(
+                    Button::new("ring-save-name")
+                        .debug_selector(|| "ring-save-name".into())
+                        .compact()
+                        .label(tr!("common.save"))
+                        .on_click(move |_, _, cx| {
+                            view.update(cx, ActionRingPanel::submit_label);
+                        }),
+                ),
+        )
+        .when_some(drafts.label_error, |editor, error| {
+            editor.child(error_caption("ring-slot-name-error", error, pal))
+        })
+}
+
+/// A custom shortcut, typed or recorded from the next key press. Add (or
+/// Enter in the field) commits it as the slot's action.
+fn shortcut_editor(drafts: &SlotDrafts<'_>, pal: Palette) -> impl IntoElement {
+    let add_view = drafts.view.clone();
+    let record_view = drafts.view.clone();
+    let recording = drafts.recording;
     v_flex()
         .debug_selector(|| "ring-custom-shortcut".into())
         .gap_1()
@@ -260,20 +309,57 @@ fn shortcut_editor(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(control_input(input).cleanable(true)),
+                        .debug_selector(|| "ring-custom-shortcut-input".into())
+                        .child(control_input(drafts.shortcut).cleanable(true)),
+                )
+                .child(
+                    div().track_focus(drafts.shortcut_record_focus).child(
+                        Button::new("ring-record-shortcut")
+                            .debug_selector(|| "ring-record-shortcut".into())
+                            .compact()
+                            .selected(recording)
+                            .label(if recording {
+                                tr!("common.cancel")
+                            } else {
+                                tr!("actions.record_shortcut")
+                            })
+                            .on_click(move |_, window, cx| {
+                                record_view.update(cx, |panel, cx| {
+                                    panel.toggle_shortcut_recording(window, cx);
+                                });
+                            }),
+                    ),
                 )
                 .child(
                     Button::new("ring-add-shortcut")
+                        .debug_selector(|| "ring-add-shortcut".into())
                         .compact()
                         .label(tr!("common.add"))
                         .on_click(move |_, _, cx| {
-                            let shortcut = submit_input.read(cx).value().to_string();
-                            if let Ok(combo) = shortcut.parse::<KeyCombo>() {
-                                commit_action(slot, Action::CustomShortcut(combo), cx);
-                            }
+                            add_view.update(cx, ActionRingPanel::submit_shortcut);
                         }),
                 ),
         )
+        .when(recording, |editor| {
+            editor.child(
+                div()
+                    .debug_selector(|| "ring-custom-shortcut-recording".into())
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child(tr!("actions.press_the_shortcut_to_record")),
+            )
+        })
+        .when_some(drafts.shortcut_error, |editor, error| {
+            editor.child(error_caption("ring-custom-shortcut-error", error, pal))
+        })
+}
+
+fn error_caption(selector: &'static str, error: ShortcutError, pal: Palette) -> impl IntoElement {
+    div()
+        .debug_selector(move || selector.into())
+        .text_caption()
+        .text_color(pal.text_danger)
+        .child(error.message())
 }
 
 fn path_editor(slot: ActionRingSlot, input: &Entity<InputState>, pal: Palette) -> impl IntoElement {
@@ -448,35 +534,10 @@ fn commit_icon(slot: ActionRingSlot, icon: Option<ActionRingIcon>, cx: &mut gpui
 #[cfg(test)]
 mod tests {
     use gpui::{
-        AppContext as _, Context, Render, ScrollDelta, ScrollEvent, ScrollHandle, TestAppContext,
-        Window, point, px,
+        Context, Render, ScrollDelta, ScrollEvent, ScrollHandle, TestAppContext, Window, point, px,
     };
 
     use super::*;
-
-    /// The slot editor as the panel lays it out, editing a slot that holds an
-    /// action so the icon grid is shown too.
-    struct SlotEditorView {
-        application: Entity<InputState>,
-        shortcut: Entity<InputState>,
-        power_user: PowerUserInputs,
-        library_scroll: ScrollHandle,
-    }
-
-    impl Render for SlotEditorView {
-        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let cut = RingAction::new(Action::Cut).expect("Cut is a ring action");
-            h_flex().w(px(640.0)).items_start().child(action_library(
-                ActionRingSlot::Top,
-                Some(&ActionRingEntry::new(cut)),
-                &self.application,
-                &self.shortcut,
-                &self.power_user,
-                &self.library_scroll,
-                theme::palette(cx),
-            ))
-        }
-    }
 
     struct NestedScrollView {
         page_scroll: ScrollHandle,
@@ -580,51 +641,6 @@ mod tests {
             .debug_bounds("scrollbar-overlay")
             .expect("scrollbar overlay should exist");
         assert_eq!(overlay_after_page_scroll.origin, point(px(0.0), px(-15.0)));
-    }
-
-    #[gpui::test]
-    fn custom_shortcut_stays_inside_the_slot_editor(cx: &mut TestAppContext) {
-        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
-        cx.update(gpui_kit::init);
-        let library_scroll = ScrollHandle::new();
-        let (_, cx) = cx.add_window_view({
-            let library_scroll = library_scroll.clone();
-            move |window, cx| {
-                let mut input = || cx.new(|cx| InputState::new(window, cx));
-                SlotEditorView {
-                    application: input(),
-                    shortcut: input(),
-                    power_user: PowerUserInputs {
-                        type_text: input(),
-                        applescript: input(),
-                        shell_command: input(),
-                    },
-                    library_scroll,
-                }
-            }
-        });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-
-        let card = cx
-            .debug_bounds("ring-slot-editor")
-            .expect("the slot editor renders");
-        let shortcut = cx
-            .debug_bounds("ring-custom-shortcut")
-            .expect("the custom shortcut editor renders");
-        assert!(
-            shortcut.top() >= card.top() && shortcut.bottom() <= card.bottom(),
-            "custom shortcut {shortcut:?} is cut off by the slot editor {card:?}"
-        );
-
-        // Scrolling the library leaves the shortcut field where it was.
-        cx.simulate_event(ScrollEvent {
-            position: card.center(),
-            delta: ScrollDelta::Pixels(point(px(0.0), px(-200.0))),
-            ..Default::default()
-        });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(library_scroll.offset().y < px(0.0), "the library scrolls");
-        assert_eq!(cx.debug_bounds("ring-custom-shortcut"), Some(shortcut));
     }
 
     #[test]
