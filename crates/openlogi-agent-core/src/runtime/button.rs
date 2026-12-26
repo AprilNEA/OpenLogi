@@ -374,6 +374,7 @@ enum ButtonCommand {
     CancelHookThread(ThreadId),
     CancelGKeys(ButtonSource),
     CancelHooks,
+    CancelHookMouseButtons,
     CancelPointerExcept(openlogi_hook::PointerTarget),
     Wake,
 }
@@ -438,6 +439,15 @@ impl ButtonState {
 
     fn cancel_hooks(&mut self) -> Vec<ActivePress> {
         self.cancel_where(|key| matches!(key.source, ButtonSource::OsHook(..)))
+    }
+
+    /// The OS-hook presses that came from a mouse. The hook sees function keys
+    /// too, but those belong to a keyboard.
+    fn cancel_hook_mouse_buttons(&mut self) -> Vec<ActivePress> {
+        self.cancel_where(|key| {
+            matches!(key.source, ButtonSource::OsHook(..))
+                && matches!(key.control, PressControl::Button(_))
+        })
     }
 
     fn cancel_all(&mut self) -> Vec<ActivePress> {
@@ -585,6 +595,10 @@ impl ButtonInputHandle {
 
     pub(crate) fn cancel_hooks(&self) {
         self.try_command(ButtonCommand::CancelHooks);
+    }
+
+    pub(crate) fn cancel_hook_mouse_buttons(&self) {
+        self.try_command(ButtonCommand::CancelHookMouseButtons);
     }
 
     pub(crate) fn cancel_pointer_except(&self, current: openlogi_hook::PointerTarget) {

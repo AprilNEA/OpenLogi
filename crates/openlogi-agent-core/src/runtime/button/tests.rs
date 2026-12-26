@@ -1417,6 +1417,51 @@ fn function_key_hold_has_one_balanced_lifecycle() {
     assert!(owner.shutdown());
 }
 
+/// Losing the mouse ends its presses, but a function key comes from a keyboard
+/// that still delivers its release.
+#[test]
+fn canceling_hook_mouse_buttons_keeps_a_held_function_key() {
+    let (sent, received) = mpsc::channel();
+    let mut owner = ButtonRuntimeOwner::spawn(move |event| {
+        sent.send(event)
+            .expect("test receiver should stay connected");
+    })
+    .expect("button worker should start");
+    let input = owner.input();
+    let action = Action::HoldShortcut("Ctrl+Space".parse().expect("valid shortcut"));
+    let key = input
+        .try_hook_key_down(0x7a, &action, ActionDispatchTarget::Keyboard)
+        .expect("key down should be queued");
+    let button = input
+        .try_hook_down(ButtonId::Back, None)
+        .expect("button down should be queued");
+    for _ in 0..2 {
+        assert!(matches!(
+            recv_event(&received),
+            ButtonRuntimeEvent::Started(_)
+        ));
+    }
+
+    input.cancel_hook_mouse_buttons();
+    assert!(input.try_hook_key_up(0x7a));
+
+    let mut ended = [recv_event(&received), recv_event(&received)].map(|event| {
+        let ButtonRuntimeEvent::Ended { press, reason } = event else {
+            panic!("expected an ended event");
+        };
+        (press.token, reason)
+    });
+    ended.sort_by_key(|(token, _)| *token == key);
+    assert_eq!(
+        ended,
+        [
+            (button, EndReason::Canceled(CancelReason::SourceEnded)),
+            (key, EndReason::Released),
+        ]
+    );
+    assert!(owner.shutdown());
+}
+
 #[test]
 fn worker_emits_balanced_shutdown_and_rejects_later_input() {
     let (sent, received) = mpsc::channel();

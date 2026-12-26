@@ -578,7 +578,7 @@ impl Running {
     /// A lost source cannot provide the matching Up. Cancel its accepted tokens
     /// before later unattributed pointer motion can continue a volume gesture.
     fn cancel_inventory_hook_presses(&self) {
-        self.inputs.dispatcher.cancel_hook_buttons();
+        self.inputs.dispatcher.cancel_hook_mouse_buttons();
         self.inputs.scroll_input.cancel_hooks();
     }
 
