@@ -219,6 +219,7 @@ pub async fn set_keyboard_color_with(
         device::LightingWrite {
             method,
             color: openlogi_core::color::Rgb::new(r, g, b),
+            claim: device::LightingClaim::Standalone,
         }
         .apply(
             &*native_backend(),
