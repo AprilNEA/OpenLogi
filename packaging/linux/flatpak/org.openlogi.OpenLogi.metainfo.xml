@@ -6,6 +6,7 @@
 
   <name>OpenLogi</name>
   <summary>Control Logitech mice and keyboards</summary>
+  <summary xml:lang="zh-TW">控制 Logitech 滑鼠與鍵盤</summary>
 
   <developer id="org.openlogi">
     <name>AprilNEA</name>
@@ -18,17 +19,25 @@
       Logitech HID++ devices: over a Bolt or Unifying receiver, over Bluetooth, or
       wired.
     </p>
+    <p xml:lang="zh-TW">OpenLogi 是 Logitech Options+ 的原生、本機優先替代方案。它可重新對應按鍵、設定 DPI、調整 SmartShift，並為 Logitech HID++ 裝置套用各應用程式專屬設定檔：透過 Bolt 或 Unifying 接收器、藍牙或有線連線。</p>
     <p>
       There is no account and no telemetry. Configuration is a plain TOML file you
       can read, edit, and put in version control.
     </p>
+    <p xml:lang="zh-TW">無需帳號，也沒有遙測。設定是純 TOML 檔案，你可以閱讀、編輯並納入版本控制。</p>
     <p>Features:</p>
+    <p xml:lang="zh-TW">功能：</p>
     <ul>
       <li>Remap buttons, including gesture and Actions Ring bindings</li>
+      <li xml:lang="zh-TW">重新對應按鍵，包括手勢與動作環指派</li>
       <li>Set DPI and cycle between DPI presets</li>
+      <li xml:lang="zh-TW">設定 DPI，並在 DPI 預設集之間循環切換</li>
       <li>Configure SmartShift and wheel behaviour</li>
+      <li xml:lang="zh-TW">設定 SmartShift 與滾輪行為</li>
       <li>Per-application profiles that switch on the focused window</li>
+      <li xml:lang="zh-TW">依目前焦點視窗切換的各應用程式專屬設定檔</li>
       <li>Battery level for connected devices</li>
+      <li xml:lang="zh-TW">已連線裝置的電池電量</li>
     </ul>
     <p>
       One setup step is required after installing. Device nodes are owned by root,
@@ -37,6 +46,7 @@
       /app/share/openlogi/udev/70-openlogi.rules; copy that file to
       /etc/udev/rules.d/ and reload udev. Until then no devices are detected.
     </p>
+    <p xml:lang="zh-TW">安裝後需要一個設定步驟。裝置節點由 root 擁有，因此必須在主機上安裝 OpenLogi 的 udev 規則，因為 Flatpak 無法寫入 /etc。規則隨應用程式提供於 /app/share/openlogi/udev/70-openlogi.rules；將該檔案複製到 /etc/udev/rules.d/ 並重新載入 udev。在此之前不會偵測到任何裝置。</p>
   </description>
 
   <launchable type="desktop-id">org.openlogi.OpenLogi.desktop</launchable>
