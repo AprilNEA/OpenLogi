@@ -170,6 +170,11 @@ Common device fields are:
 
 - `custom_name`, `enabled`, `dpi`, `dpi_presets`, thumb-wheel sensitivity,
   scroll inversion, and scroll resolution
+- `dpi` is also what the Pointer tab's DPI value sets: click the number to
+  type an exact DPI. Enter writes the nearest value the mouse supports, so
+  `1234` becomes `1230` on a mouse with 10-DPI steps, and the value is saved
+  once the mouse took it; leaving the field discards the typed
+  value.
 - `smooth_wheel` for mice with a HID++ `0x2121` wheel: `true` smooths that
   mouse's main wheel in software, as Logi Options+ "Smooth scrolling" does,
   whatever `smooth_scroll` says. The agent switches the wheel to diverted

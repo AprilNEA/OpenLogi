@@ -486,3 +486,81 @@ fn a_probed_mouse_without_adjustable_dpi_is_not_read(cx: &mut gpui::TestAppConte
         (false, DpiLoad::Unknown)
     );
 }
+
+/// The DPI values the exact-DPI field has sent to the mouse since the last call.
+fn dpi_writes(receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>) -> Vec<Dpi> {
+    drain(receiver)
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::SetDpi(SetDpi { dpi, .. }) => Some(dpi),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Clicking the DPI value opens the exact-DPI field, even in the main
+/// window's minimum size at 125% scale. Enter writes the nearest value the
+/// mouse supports; leaving the field writes nothing and closes it.
+#[gpui::test]
+fn the_exact_dpi_field_writes_the_nearest_supported_value_on_enter(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, px, size};
+
+    use crate::features::pointer::dpi::DpiPanel;
+    use crate::services::i18n::LOCALE_LOCK;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    let (state, mut receiver) = mouse_with_a_saved_dpi();
+    install(state, &mut receiver, cx);
+    let (_, cx) = cx.add_window_view(|_, cx| DpiPanel::new(cx));
+    cx.simulate_resize(size(px(720.), px(680.)));
+    cx.update(|window, _| window.activate_window());
+    cx.update(|window, cx| {
+        crate::ui::theme::apply_scale(window, openlogi_core::config::UiScale::ExtraLarge);
+        window.draw(cx).clear(cx);
+    });
+    let redraw = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+
+    let value = cx
+        .debug_bounds("slider-row-value")
+        .expect("the DPI value renders");
+    assert!(
+        value.bottom() <= px(680.) && value.right() <= px(720.),
+        "the DPI value at {value:?} must fit the minimum window"
+    );
+    cx.simulate_click(value.center(), Modifiers::default());
+    redraw(cx);
+    // The field opens holding the current four-digit DPI.
+    cx.simulate_keystrokes("end backspace backspace backspace backspace");
+    cx.simulate_input("1300");
+    cx.simulate_keystrokes("enter");
+    redraw(cx);
+    assert_eq!(
+        dpi_writes(&mut receiver),
+        [Dpi::new(1200)],
+        "1300 snaps to 1200"
+    );
+
+    let value = cx
+        .debug_bounds("slider-row-value")
+        .expect("the DPI value renders");
+    cx.simulate_click(value.center(), Modifiers::default());
+    redraw(cx);
+    // The field opens holding the current four-digit DPI.
+    cx.simulate_keystrokes("end backspace backspace backspace backspace");
+    cx.simulate_input("6400");
+    cx.update(gpui::Window::blur);
+    redraw(cx);
+    assert_eq!(
+        dpi_writes(&mut receiver),
+        [],
+        "leaving the field writes nothing"
+    );
+
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
