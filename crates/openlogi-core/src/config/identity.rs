@@ -348,6 +348,7 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
     fold_option_field!(keep_os_layout);
     fold_option_field!(onboard_memory);
     fold_option_field!(report_rate);
+    fold_option_field!(analog);
     fold_option_field!(pointer_speed);
     fold_option_field!(force_sensing);
     fold_option_field!(disabled_keys);
