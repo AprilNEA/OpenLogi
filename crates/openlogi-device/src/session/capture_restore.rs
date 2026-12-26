@@ -541,18 +541,8 @@ pub(crate) async fn wait_for_channel_change(
     registry: &ChannelRegistry,
     retired: &SharedChannel,
 ) -> CaptureStop {
-    let mut changes = registry.subscribe();
-    loop {
-        if !registry.is_current(retired) {
-            return stop_for_current_publication(registry, retired);
-        }
-        if changes.changed().await.is_err() {
-            // The borrowed registry owns the sender, so this is unreachable;
-            // stay pending if that invariant ever changes rather than
-            // inventing a channel transition.
-            return std::future::pending().await;
-        }
-    }
+    registry.wait_until_withdrawn(retired).await;
+    stop_for_current_publication(registry, retired)
 }
 
 /// Keep accepting diverted reports until firmware teardown has completed.

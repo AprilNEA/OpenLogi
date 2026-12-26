@@ -3,7 +3,7 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashSet};
 
-use openlogi_camera::Camera;
+use openlogi_camera::{Camera, PanTilt};
 use openlogi_core::config::{Config, DeviceConfig, DeviceIdentity, canonical_device_key};
 use openlogi_core::device::{
     BatteryInfo, Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports,
@@ -90,6 +90,9 @@ pub struct DeviceRecord {
     /// Distinct from [`Self::config_key`], which prefers the port-stable USB
     /// serial. `None` for HID++ devices (those open via [`Self::route`]).
     pub capture_id: Option<String>,
+    /// How a camera's pan and tilt move its picture ([`Camera::pan_tilt`]).
+    /// `None` for every record that is not a camera.
+    pub camera_pan_tilt: Option<PanTilt>,
     pub kind: DeviceKind,
     /// Configuration capabilities from the device's HID++ feature table.
     /// Continuity across sleep lives in the hid layer: its probe cache keeps
@@ -364,6 +367,7 @@ fn paired_record(
         route,
         receiver_brand,
         capture_id: None,
+        camera_pan_tilt: None,
         kind,
         capabilities: paired.capabilities,
         hidpp10: paired.hidpp10,
@@ -561,6 +565,7 @@ fn camera_record(camera: &Camera, resolver: &AssetResolver) -> DeviceRecord {
         route: None,
         receiver_brand: None,
         capture_id: Some(camera.unique_id.clone()),
+        camera_pan_tilt: Some(camera.pan_tilt()),
         kind: DeviceKind::Camera,
         capabilities: None,
         hidpp10: false,
@@ -643,6 +648,7 @@ fn append_standalone(
             route,
             receiver_brand: None,
             capture_id: None,
+            camera_pan_tilt: None,
             kind: device.kind,
             capabilities: device.capabilities,
             hidpp10: false,
@@ -846,6 +852,7 @@ fn offline_record(
         route: None,
         receiver_brand: None,
         capture_id: None,
+        camera_pan_tilt: None,
         kind: identity.kind,
         capabilities: Some(identity.capabilities),
         hidpp10: false,
@@ -910,6 +917,7 @@ pub(super) fn adopt_transient_record(known: &DeviceRecord, live: DeviceRecord) -
         // The family names the receiver behind `route`, so it travels with it.
         receiver_brand: live.receiver_brand,
         capture_id: live.capture_id.or_else(|| known.capture_id.clone()),
+        camera_pan_tilt: live.camera_pan_tilt.or(known.camera_pan_tilt),
         kind: if known.kind == DeviceKind::Unknown {
             live.kind
         } else {
@@ -1015,6 +1023,7 @@ fn demo_keyboard() -> DeviceRecord {
         route: None,
         receiver_brand: None,
         capture_id: None,
+        camera_pan_tilt: None,
         kind: DeviceKind::Keyboard,
         capabilities: Some(Capabilities {
             lighting: true,

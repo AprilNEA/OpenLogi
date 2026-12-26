@@ -1479,7 +1479,7 @@ mod tests {
 
     /// Hosts without held mouse output keep the one-shot click: the press
     /// does not take an owner.
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     #[test]
     fn mouse_clicks_stay_one_shot_where_held_output_is_absent() {
         let press = PressToken::hook_for_test(1, ButtonId::Forward);

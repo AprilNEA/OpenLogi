@@ -11,7 +11,7 @@ use openlogi_flow::generated as proto;
 use openlogi_flow::transport::{
     FlowConnection, FlowEndpoint, MachineIdentity, NotificationEvent, PeerTrust, message_envelope,
 };
-use openlogi_ipc::FlowLinkState;
+use openlogi_ipc::{FlowEdgeOff, FlowLinkState};
 use tokio::sync::watch;
 
 use super::{Binding, FlowRuntime, FlowStart, hello};
@@ -139,6 +139,17 @@ async fn a_peer_hands_a_keyboard_to_this_host() {
         .expect("connect in time")
         .expect("connect");
     wait_for_link(&observable, FlowLinkState::Connected).await;
+    // Without a pointer this computer cannot switch at an edge, whatever the
+    // hook does, and the snapshot says why.
+    tokio::time::timeout(
+        WAIT,
+        observable
+            .subscribe()
+            .wait_for(|observed| observed.snapshot.flow.edge_off == Some(FlowEdgeOff::NoPointer)),
+    )
+    .await
+    .expect("the missing pointer is published in time")
+    .expect("the observable lives");
 
     let accept = call(&connection, 41).await;
     assert_eq!(accept.transfer_id, 41);
@@ -159,4 +170,42 @@ async fn a_peer_hands_a_keyboard_to_this_host() {
         .await
         .expect("the close is seen in time")
         .expect_err("stopping closes the connection");
+}
+
+/// The pointer thread of a generation that fails to start is not waited for,
+/// so it can answer after the next generation's. Its answer must not count.
+#[tokio::test]
+async fn a_generation_that_cannot_start_reports_no_pointer() {
+    let local = MachineIdentity::generate().expect("local identity");
+    // A computer cannot be its own peer, so the sessions refuse to start.
+    let config = config_with_key(
+        FlowPublicKey::from_bytes(*local.public_key().as_bytes()),
+        vec![configured(KEYBOARD, Some(1))],
+    );
+    let (_inventory, inventory) = watch::channel(inventory(false));
+    let observable = Arc::new(ObservableState::new("test".to_owned()));
+    let before = observable.snapshot().flow.edge_off;
+    let (_device_io, hardware) = no_hardware();
+    let started = FlowRuntime::start_on(
+        FlowStart {
+            config: Arc::new(config),
+            inventory,
+            observable: Arc::clone(&observable),
+            hardware,
+        },
+        Binding {
+            identity: local,
+            address: loopback(),
+            mdns: false,
+            probe: false,
+        },
+    );
+    assert!(
+        started.is_err(),
+        "the sessions refuse this computer's own key"
+    );
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_ne!(before, Some(FlowEdgeOff::NoPointer));
+    assert_eq!(observable.snapshot().flow.edge_off, before);
 }

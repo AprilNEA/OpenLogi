@@ -13,15 +13,14 @@
 //! simply abandons any write in flight.
 //!
 //! A keypad whose write fails is left alone until its own retry deadline,
-//! which doubles with each further failure up to `MAX_RETRY_DELAY`: a node
-//! that refuses the image report outright (one that does not declare it)
+//! which doubles with each further failure up to a cap (`RetryBackoff`): a
+//! node that refuses the image report outright (one that does not declare it)
 //! fails the same way every time, so neither the timer nor a respec — an app
 //! switch, a rebind — may hammer it. A reconnect or a wake (a moved
 //! generation) clears its failure and retries at once.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::time::Duration;
 
 use openlogi_core::binding::GridKey;
 use openlogi_hid::{DeviceRoute, HidppOperation, KeyDisplay, KeyImageJpeg, write_key_image_on};
@@ -29,9 +28,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
-use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
-
-use super::retry::{RETRY_DELAY, wait_for_deadline};
+use super::retry::{RetryBackoff, wait_for_deadline};
 use super::shutdown::{ManagerCompletion, WatcherHandle};
 use crate::hardware::DeviceAccess;
 
@@ -59,9 +56,6 @@ pub struct KeyDisplaySpec {
 /// Read-only, coalescing view of the published key-display specs.
 pub type SharedKeyDisplaySpecs = watch::Receiver<Arc<Vec<KeyDisplaySpec>>>;
 
-/// The longest a failing keypad waits between write attempts.
-const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
-
 /// One key to paint, on the panel `spec` describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Paint<'a> {
@@ -76,12 +70,6 @@ struct PaintedPanel {
     route: DeviceRoute,
     generation: u64,
     faces: BTreeMap<GridKey, KeyFace>,
-}
-
-/// The next delay `backoff` yields. It is built without a retry limit, so it
-/// never runs out; the cap stands in if it somehow did.
-fn next_delay(backoff: &mut ExponentialBackoff) -> Duration {
-    backoff.next().unwrap_or(MAX_RETRY_DELAY)
 }
 
 /// The keys of `spec` not known, from `panels`, to be showing their face.
@@ -109,8 +97,7 @@ struct FailingPanel {
     route: DeviceRoute,
     /// The generation the failures happened in: a moved one clears them.
     generation: u64,
-    /// Doubling delays from [`RETRY_DELAY`] up to `MAX_RETRY_DELAY`.
-    backoff: ExponentialBackoff,
+    backoff: RetryBackoff,
     retry_at: Instant,
 }
 
@@ -210,15 +197,11 @@ impl Painted {
             .iter_mut()
             .find(|failing| failing.route == spec.route)
         {
-            failing.retry_at = now + next_delay(&mut failing.backoff);
+            failing.retry_at = now + failing.backoff.next_delay();
             return false;
         }
-        let mut backoff = ExponentialBuilder::new()
-            .with_min_delay(RETRY_DELAY)
-            .with_max_delay(MAX_RETRY_DELAY)
-            .without_max_times()
-            .build();
-        let retry_at = now + next_delay(&mut backoff);
+        let mut backoff = RetryBackoff::new();
+        let retry_at = now + backoff.next_delay();
         self.failing.push(FailingPanel {
             route: spec.route.clone(),
             generation: spec.generation,
