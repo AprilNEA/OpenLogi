@@ -12,6 +12,7 @@ use atomic_write_file::AtomicWriteFile;
 use serde::Deserialize;
 use thiserror::Error;
 use toml_edit::{DocumentMut, Item, Table};
+use tracing::debug;
 
 use super::{Config, ConfigRevision, SCHEMA_VERSION};
 use crate::paths::{self, PathsError};
@@ -19,6 +20,18 @@ use crate::paths::{self, PathsError};
 const CONFIG_BACKUP_GENERATIONS: usize = 5;
 static BACKED_UP_CONFIGS: LazyLock<Mutex<HashSet<PathBuf>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
+
+// Closing this handle can leave an inherited file description locked until
+// a concurrently spawned child execs.
+struct SaveLock(fs::File);
+
+impl Drop for SaveLock {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.unlock() {
+            debug!(%error, "could not release the config writer lock");
+        }
+    }
+}
 
 /// Failure loading or persisting `config.toml`.
 #[derive(Debug, Error)]
@@ -209,6 +222,9 @@ impl ConfigFile {
             path: lock_path,
             source: source.into(),
         })?;
+        #[cfg(all(test, unix))]
+        tests::capture_save_lock(&lock);
+        let _lock = SaveLock(lock);
         let current = match fs::read_to_string(&target) {
             Ok(source) => Some(source),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -538,4 +554,44 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = options.open(path)?;
     io::Write::write_all(&mut file, bytes)?;
     file.commit()
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use std::{cell::Cell, fs::File, sync::mpsc};
+
+    use super::ConfigFile;
+
+    thread_local! {
+        static SAVE_LOCK_CAPTURE: Cell<Option<mpsc::Sender<File>>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn capture_save_lock(lock: &File) {
+        if let Some(sender) = SAVE_LOCK_CAPTURE.take() {
+            sender
+                .send(lock.try_clone().expect("duplicate the locked save handle"))
+                .expect("capture the save lock for the test");
+        }
+    }
+
+    #[test]
+    fn save_lock_releases_even_while_a_duplicate_is_open() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        let (config, mut file) = ConfigFile::load_from_path(&path).expect("load new config");
+        let (sender, receiver) = mpsc::channel();
+        SAVE_LOCK_CAPTURE.set(Some(sender));
+        file.save(&config).expect("save config");
+
+        // Keep the first save's file description open through a second save,
+        // as when a child inherits the descriptor before it execs.
+        let duplicate = receiver.try_recv().expect("captured the actual save lock");
+        let (mut config, mut next_writer) = ConfigFile::load_from_path(&path).expect("reload");
+        config.set_selected_device(Some("mx-master-4".into()));
+        next_writer
+            .save(&config)
+            .expect("the next save can acquire the writer lock");
+        drop(duplicate);
+    }
 }
