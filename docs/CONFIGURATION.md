@@ -684,7 +684,10 @@ modifier): a letter, a digit, `` - = [ ] \ ; ' ` , . / ``, `F1` to `F20`,
 `Enter`, `Escape` (`Esc`), `Backspace`, `Tab`, `Space`, the arrows `Left`,
 `Right`, `Up`, `Down`, the editing keys `Insert` (`Ins`), `Delete` (`Del`),
 `Home`, `End`, `PageUp` (`PgUp`), and `PageDown` (`PgDn`), or `PrintScreen`
-(`Print`, `PrtSc`, `PrtScn`, `PrtScr`). Names are case-insensitive. On macOS,
+(`Print`, `PrtSc`, `PrtScn`, `PrtScr`), the lock keys `CapsLock` (`Caps`),
+`NumLock`, and `ScrollLock` (`ScrLk`), `Pause` (`Break`), and `Menu` (`Apps`,
+`Application`, `ContextMenu`), the key that opens the context menu. Names are
+case-insensitive. On macOS,
 `Insert` presses the Help key and `PrintScreen` presses F13, the key macOS
 reads a PC keyboard's Print Screen as.
 
@@ -698,10 +701,13 @@ digit is a different key from the top-row one: `Numpad0`–`Numpad9`,
 `NumpadPlus`, `NumpadMinus`, `NumpadMultiply`, `NumpadDivide`, `NumpadDecimal`,
 `NumpadEnter`, and `NumpadEquals` (the `=` key on Mac keypads), as in
 `Ctrl+Alt+Shift+NumpadMinus`. `NumpadEnter` stays distinct from `Enter`.
-Num Lock and Clear are not shortcut keys: HID usage `0x53` means Num Lock on
-PC keyboards and Clear on Mac keyboards, and the separate Keypad Clear usage
-`0xD8` has no portable mapping. OpenLogi does not toggle Num Lock to send a
-keypad shortcut. As on a physical keypad, Linux and Windows may read a keypad
+`NumLock` presses Num Lock on Linux and Windows. HID usage `0x53` is Clear on
+Mac keyboards, and macOS has no Num Lock state, so there the lock keys, `Pause`
+and `Menu` are not sent yet. The separate Keypad Clear usage `0xD8` has no
+portable mapping. OpenLogi does not toggle Num Lock to send a keypad shortcut.
+On Windows, `Pause` is sent as its virtual key with no scan code: applications
+that read the virtual key see Pause, while ones that read only the scan code do
+not. As on a physical keypad, Linux and Windows may read a keypad
 digit as its navigation key while Num Lock is off. On Windows, `NumpadEquals`
 uses the OEM keypad-equals virtual key; support depends on the keyboard layout
 and receiving application.

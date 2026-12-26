@@ -1143,6 +1143,12 @@ fn hid_usage_to_windows(usage: u8) -> Option<u16> {
         0x27 => Some(u16::from(b'0')),
         0x3a..=0x45 => Some(0x70 + u16::from(usage - 0x3a)),
         0x68..=0x6f => Some(0x7c + u16::from(usage - 0x68)),
+        // VK_CAPITAL, VK_SCROLL, VK_PAUSE, VK_NUMLOCK, VK_APPS.
+        0x39 => Some(0x14),
+        0x47 => Some(0x91),
+        0x48 => Some(0x13),
+        0x53 => Some(0x90),
+        0x65 => Some(0x5d),
         // windows::Key::for_usage preserves keypad Enter's extended prefix;
         // VK_RETURN alone cannot distinguish it from the main Enter.
         0x28 | 0x58 => Some(0x0d),
