@@ -24,6 +24,18 @@ pub enum GestureDirection {
     /// A press-and-release that never committed a swipe — the gesture
     /// button's plain-click slot.
     Click,
+    /// A drawn `L` (down, then right) — see [`crate::binding::recognize_shape`].
+    /// Shape slots are appended after the five direction slots and are not
+    /// part of [`Self::ALL`]: a gesture map holds them only when configured.
+    ShapeL,
+    /// A drawn `C`, open to the right.
+    ShapeC,
+    /// A drawn `V`.
+    ShapeV,
+    /// A drawn `Z`.
+    ShapeZ,
+    /// A drawn circle, either way round.
+    ShapeO,
 }
 
 impl GestureDirection {
@@ -48,6 +60,11 @@ impl GestureDirection {
             GestureDirection::Left => "Left",
             GestureDirection::Right => "Right",
             GestureDirection::Click => "Click",
+            GestureDirection::ShapeL => "Shape L",
+            GestureDirection::ShapeC => "Shape C",
+            GestureDirection::ShapeV => "Shape V",
+            GestureDirection::ShapeZ => "Shape Z",
+            GestureDirection::ShapeO => "Shape O",
         }
     }
 
@@ -60,6 +77,11 @@ impl GestureDirection {
             GestureDirection::Left => "common.left",
             GestureDirection::Right => "common.right",
             GestureDirection::Click => "common.click",
+            GestureDirection::ShapeL => "gestures.shape_l",
+            GestureDirection::ShapeC => "gestures.shape_c",
+            GestureDirection::ShapeV => "gestures.shape_v",
+            GestureDirection::ShapeZ => "gestures.shape_z",
+            GestureDirection::ShapeO => "gestures.shape_o",
         }
     }
 }

@@ -119,6 +119,12 @@ pub fn default_gesture_binding(direction: GestureDirection) -> Action {
         GestureDirection::Left => Action::PrevTab,
         GestureDirection::Right => Action::NextTab,
         GestureDirection::Click => Action::AppExpose,
+        // Shape slots are opt-in: unbound until configured.
+        GestureDirection::ShapeL
+        | GestureDirection::ShapeC
+        | GestureDirection::ShapeV
+        | GestureDirection::ShapeZ
+        | GestureDirection::ShapeO => Action::None,
     }
 }
 
