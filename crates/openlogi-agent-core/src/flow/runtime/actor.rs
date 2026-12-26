@@ -58,6 +58,8 @@ pub(super) struct ActorInputs {
     pub(super) events: mpsc::Receiver<Event>,
     pub(super) events_tx: mpsc::Sender<Event>,
     pub(super) crossings: mpsc::Receiver<EdgeCrossing>,
+    /// Whether the pointer thread opened this session's pointer.
+    pub(super) pointer_found: oneshot::Receiver<bool>,
     pub(super) stop: watch::Receiver<bool>,
 }
 
@@ -89,6 +91,8 @@ pub(super) struct Actor {
     /// this session has no pointer probe (Wayland, or no display). Incoming
     /// handoffs still work; only outgoing ones need a crossing.
     crossings_open: bool,
+    /// The pointer thread's answer, until it came.
+    pointer_found: Option<oneshot::Receiver<bool>>,
     stop: watch::Receiver<bool>,
 }
 
@@ -111,6 +115,7 @@ impl Actor {
             events,
             events_tx,
             crossings,
+            pointer_found,
             stop,
         } = inputs;
         let presence = Presence::new(Arc::clone(&config), &inventory.borrow_and_update());
@@ -130,6 +135,7 @@ impl Actor {
             events_tx,
             crossings,
             crossings_open: true,
+            pointer_found: Some(pointer_found),
             stop,
         };
         actor.publish_state();
@@ -163,6 +169,11 @@ impl Actor {
                     self.inventory_changed();
                 }
                 () = sleep_until(deadline) => self.expire(),
+                found = pointer_answer(&mut self.pointer_found) => {
+                    if let Some(found) = found {
+                        self.observable.set_flow_pointer(found);
+                    }
+                }
                 crossing = self.crossings.recv(), if self.crossings_open => {
                     if let Some(crossing) = crossing {
                         self.crossed(&crossing);
@@ -546,6 +557,17 @@ const fn edge_side(edge: FlowEdge) -> EdgeSide {
         FlowEdge::Top => EdgeSide::Top,
         FlowEdge::Bottom => EdgeSide::Bottom,
     }
+}
+
+/// The pointer thread's one answer. `None` when the thread ended without one.
+/// Waits forever after that.
+async fn pointer_answer(found: &mut Option<oneshot::Receiver<bool>>) -> Option<bool> {
+    let Some(answer) = found else {
+        return std::future::pending().await;
+    };
+    let answer = answer.await.ok();
+    *found = None;
+    answer
 }
 
 async fn sleep_until(deadline: Option<Instant>) {

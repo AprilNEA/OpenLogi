@@ -6,6 +6,11 @@ use buffa::EnumValue;
 
 use crate::{frame::FrameKind, proto::openlogi::flow::v1 as proto, sas::PublicKey};
 
+/// Oldest protocol version this implementation speaks.
+pub const PROTOCOL_MIN: u32 = 1;
+/// Newest protocol version this implementation speaks.
+pub const PROTOCOL_MAX: u32 = 1;
+
 /// A capability understood by this implementation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Capability {

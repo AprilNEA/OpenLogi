@@ -50,10 +50,12 @@ async fn the_end_of_a_transfer_does_not_undo_a_later_release() {
     let (_inventory, inventory) = watch::channel(listed);
     let (state, _state) = watch::channel(TrustedInitialState::default());
     let (crossings_tx, crossings) = mpsc::channel(1);
-    let pointer = PointerThread::start(false, crossings_tx).expect("start the pointer thread");
+    let pointer =
+        PointerThread::start(false, crossings_tx, |_| {}).expect("start the pointer thread");
     let (_device_io, hardware) = no_hardware();
     let (events_tx, events) = mpsc::channel(8);
     let (_stop, stop) = watch::channel(false);
+    let (_found, pointer_found) = oneshot::channel();
     let mut actor = Actor::new(
         config,
         peers,
@@ -66,6 +68,7 @@ async fn the_end_of_a_transfer_does_not_undo_a_later_release() {
             events,
             events_tx,
             crossings,
+            pointer_found,
             stop,
         },
     );

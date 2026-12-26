@@ -19,6 +19,7 @@ use openlogi_flow::discovery::{
 };
 use openlogi_flow::frame::Envelope;
 use openlogi_flow::generated as proto;
+use openlogi_flow::negotiation::{PROTOCOL_MAX, PROTOCOL_MIN};
 use openlogi_flow::sas::PublicKey;
 use openlogi_flow::session::{
     LinkState, PeerConfig, SessionManager, SessionManagerError, SessionPolicy, TrustedInitialState,
@@ -28,7 +29,7 @@ use openlogi_flow::transport::{
     FlowEndpoint, IncomingRpc, MachineIdentity, PeerTrust, TransportError,
 };
 use thiserror::Error;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
@@ -47,8 +48,6 @@ use actor::{Actor, ActorInputs, ActorPeer};
 pub(crate) use sender::FlowHardware;
 use sender::SendReport;
 
-pub(super) const PROTOCOL_MIN: u32 = 1;
-pub(super) const PROTOCOL_MAX: u32 = 1;
 /// Events from the peer tasks waiting for the actor.
 const EVENT_QUEUE: usize = 64;
 /// Transfer frames waiting for one peer's writer.
@@ -228,8 +227,13 @@ impl FlowRuntime {
         let (events_tx, events_rx) = mpsc::channel(EVENT_QUEUE);
         let (crossings_tx, crossings_rx) = mpsc::channel(CROSSING_QUEUE);
         let (state_tx, state_rx) = watch::channel(TrustedInitialState::default());
-        let pointer =
-            PointerThread::start(probe, crossings_tx).map_err(FlowRuntimeError::Pointer)?;
+        // Through the actor, not straight to the observable: the thread of a
+        // generation that fails to start can answer after the next one's.
+        let (found_tx, pointer_found) = oneshot::channel();
+        let pointer = PointerThread::start(probe, crossings_tx, move |found| {
+            let _ = found_tx.send(found);
+        })
+        .map_err(FlowRuntimeError::Pointer)?;
         let waker = pointer.waker();
 
         let mut writers = Vec::with_capacity(peer_keys.len());
@@ -253,6 +257,7 @@ impl FlowRuntime {
                 events: events_rx,
                 events_tx: events_tx.clone(),
                 crossings: crossings_rx,
+                pointer_found,
                 stop: stop_rx.clone(),
             },
         );
