@@ -37,6 +37,7 @@ use openlogi_flow::discovery::{
 };
 use openlogi_flow::frame::{Envelope, FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
+use openlogi_flow::negotiation::{PROTOCOL_MAX, PROTOCOL_MIN};
 use openlogi_flow::pairing::{
     PairingAbortReason, PairingError, PairingSession, PairingState, PersistPeerKeyError,
 };
@@ -55,7 +56,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 use tracing::{debug, info, warn};
 
 use super::identity;
-use super::runtime::{PROTOCOL_MAX, PROTOCOL_MIN, bind, hello, machine_name, platform};
+use super::runtime::{bind, hello, machine_name, platform};
 use crate::observable::ObservableState;
 use stage::{Deadline, Ending, Stage};
 use store::ConfigPeerStore;
