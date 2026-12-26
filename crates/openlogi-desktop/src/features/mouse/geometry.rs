@@ -640,7 +640,7 @@ mod tests {
                 .collect()
         };
         let os_hook: Vec<MouseControlId> =
-            [ButtonId::MiddleClick, ButtonId::Back, ButtonId::Forward]
+            [ButtonId::MiddleClick, ButtonId::Forward, ButtonId::Back]
                 .map(Into::into)
                 .into();
         assert_eq!(ids(Some(&STANDARD_BUTTONS)), os_hook);
