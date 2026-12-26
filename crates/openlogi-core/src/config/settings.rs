@@ -706,8 +706,7 @@ fn default_true() -> bool {
     true
 }
 
-/// Per-device RGB lighting: a single static color, brightness, and on/off.
-/// Deliberately basic — per-key effects are a later addition.
+/// Per-device RGB lighting. Older settings select one solid colour.
 ///
 /// Crosses the agent↔GUI IPC (`set_lighting`), so field order is wire format —
 /// changes require a `PROTOCOL_VERSION` bump (guarded by
@@ -732,6 +731,23 @@ pub struct Lighting {
         deserialize_with = "deserialize_brightness"
     )]
     pub brightness: u8,
+    /// Main `0x8071` firmware effect (applied to the primary cluster, or all
+    /// clusters when synchronized).
+    #[serde(default)]
+    pub effect: super::lighting::LightingEffect,
+    /// Independent secondary cluster (such as a light bar or logo), otherwise
+    /// synchronized across clusters.
+    pub bar: Option<super::lighting::LightingZone>,
+    /// Physical key and LED overrides on a solid base (for keyboards with a
+    /// known zone map, such as the G512 X 75).
+    #[serde(default, deserialize_with = "super::lighting::deserialize_keys")]
+    pub keys: BTreeMap<super::lighting::LightingKey, Rgb>,
+    /// Optional `0x8071` persistent boot animation.
+    pub startup: Option<super::lighting::StartupAnimation>,
+    /// Optional host-managed power policy (G512 X 75).
+    pub power_saving: Option<super::lighting::PowerSaving>,
+    /// Locked ControlList indices (G512 X 75). Absent leaves the mask alone.
+    pub game_mode_keys: Option<std::collections::BTreeSet<super::lighting::ControlIndex>>,
 }
 
 /// Persisted settings for a standalone light such as Logitech Litra.
@@ -833,6 +849,12 @@ impl Default for Lighting {
             enabled: default_lighting_enabled(),
             color: default_lighting_color(),
             brightness: default_lighting_brightness(),
+            effect: super::lighting::LightingEffect::Fixed,
+            bar: None,
+            keys: BTreeMap::new(),
+            startup: None,
+            power_saving: None,
+            game_mode_keys: None,
         }
     }
 }
@@ -866,16 +888,16 @@ where
 
 /// Accept the optional `#` prefix supported by older releases, then parse the
 /// validated RGB value.
-fn deserialize_lighting_color<'de, D>(deserializer: D) -> Result<Rgb, D::Error>
+pub(super) fn deserialize_lighting_color<'de, D>(deserializer: D) -> Result<Rgb, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let color = String::deserialize(deserializer)?;
-    color
-        .strip_prefix('#')
-        .unwrap_or(color.as_str())
-        .parse()
-        .map_err(serde::de::Error::custom)
+    parse_lighting_color(&color).map_err(serde::de::Error::custom)
+}
+
+pub(super) fn parse_lighting_color(color: &str) -> Result<Rgb, crate::color::RgbParseError> {
+    color.strip_prefix('#').unwrap_or(color).parse()
 }
 
 /// Per-webcam UVC controls, keyed by control name (`brightness`, `focus`,

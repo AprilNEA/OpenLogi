@@ -11,6 +11,7 @@ fn lighting_roundtrips_per_device() {
             enabled: true,
             color: "00aabb".parse().expect("valid hex"),
             brightness: 75,
+            ..Lighting::default()
         },
     );
     let restored = write_and_read(&cfg);
@@ -20,6 +21,7 @@ fn lighting_roundtrips_per_device() {
             enabled: true,
             color: "00aabb".parse().expect("valid hex"),
             brightness: 75,
+            ..Lighting::default()
         })
     );
     assert_eq!(restored.lighting("absent"), None);
@@ -173,4 +175,92 @@ fn a_light_command_is_saved_only_in_settings_the_light_already_has() {
     config.set_light(key.as_str(), LightSettings::new(false, 80, Some(4000)));
     config.save_to_path(&path).expect("save");
     assert_eq!(dim(&path), Some(LightSettings::new(false, 40, Some(4000))));
+}
+
+#[test]
+fn old_lighting_is_fixed_and_extended_settings_survive_a_file_save() {
+    use crate::config::lighting::LightingEffect;
+    let old: Lighting = toml::from_str("color = '001122'\nbrightness = 42").unwrap();
+    assert_eq!(old.effect, LightingEffect::Fixed);
+    assert!(old.keys.is_empty());
+    assert_eq!(old.power_saving, None);
+    assert_eq!(old.game_mode_keys, None);
+
+    let lighting: Lighting = toml::from_str(
+        r"
+        effect = { wave = { direction = 'center_in', saturated = false } }
+        bar = { effect = { signature = { preset = 'neon' } } }
+        startup = { enabled = true }
+        power_saving = { idle_seconds = 60, off_seconds = 120 }
+        game_mode_keys = [3, 71]
+    ",
+    )
+    .unwrap();
+    let mut cfg = Config::default();
+    cfg.set_lighting("g512", lighting.clone());
+    assert_eq!(write_and_read(&cfg).lighting("g512"), Some(lighting));
+}
+
+#[test]
+fn physical_keys_and_bar_leds_have_distinct_names() {
+    use crate::config::lighting::Position::{Bar, Key};
+    let light: Lighting =
+        toml::from_str("keys = { w = '123456', LShift = '#ff00ff', Bar33 = 'ff1234' }").unwrap();
+    assert_eq!(
+        light.keys.keys().map(|k| k.position()).collect::<Vec<_>>(),
+        [Key(0x1a), Key(0xe1), Bar(33)]
+    );
+    assert_eq!(
+        toml::from_str::<Lighting>(&toml::to_string(&light).unwrap()).unwrap(),
+        light
+    );
+}
+
+#[test]
+fn invalid_lighting_fields_fail_while_loading() {
+    for input in [
+        "keys = { W = 'ffffff', w = '000000' }",
+        "keys = { A = 'fffffg' }",
+        "keys = { Bar34 = 'ffffff' }",
+        "effect = { on_device = 8 }",
+        "effect = { ripple = { rate_ms = 201 } }",
+        "effect = { breathing = { period_ms = 0 } }",
+        "game_mode_keys = [128]",
+    ] {
+        toml::from_str::<Lighting>(input).expect_err(input);
+    }
+}
+
+#[test]
+fn standalone_lighting_parses_all_effect_shapes_and_round_trips() {
+    for effect in [
+        "'fixed'",
+        "'off'",
+        "{ breathing = {} }",
+        "{ cycle = {} }",
+        "{ wave = { direction = 'vertical' } }",
+        "{ ripple = {} }",
+        "{ signature = { preset = 'reminds_me_of' } }",
+        "{ on_device = 0 }",
+    ] {
+        let light = format!("effect = {effect}").parse::<Lighting>().unwrap();
+        assert_eq!(
+            toml::to_string(&light)
+                .unwrap()
+                .parse::<Lighting>()
+                .unwrap(),
+            light
+        );
+    }
+}
+
+#[test]
+fn nested_lighting_colors_accept_one_optional_hash() {
+    let source = "
+bar = { color = '#001020' }
+effect = { signature = { preset = 'neon', color1 = '#ff00ab', color2 = '#123456' } }
+startup = { enabled = true, color1 = '#001122', color2 = '#ffabba' }";
+    let plain = toml::from_str::<Lighting>(&source.replace('#', "")).unwrap();
+    assert_eq!(toml::from_str::<Lighting>(source).unwrap(), plain);
+    toml::from_str::<Lighting>(&source.replace('#', "##")).unwrap_err();
 }

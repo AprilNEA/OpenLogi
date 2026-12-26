@@ -1,0 +1,13 @@
+id: core-rgb-brightness-owner
+language: rust
+severity: error
+message: Use openlogi_core::color::Rgb::at_brightness for keyboard colour scaling.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/color.rs
+rule:
+  pattern: u16::from($CHANNEL) * u16::from($PERCENT) / 100
+constraints:
+  PERCENT:
+    regex: '\bbrightness\b'

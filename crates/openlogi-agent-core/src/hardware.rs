@@ -44,6 +44,7 @@ use crate::receiver_access::ReceiverAccess;
 mod context;
 mod disable_keys;
 mod light;
+mod lighting;
 mod rgb_control;
 mod write_order;
 
@@ -109,6 +110,7 @@ struct TransportEntry {
 #[derive(Clone, Default)]
 pub(crate) struct TransportTurns {
     inner: Arc<Mutex<Vec<TransportEntry>>>,
+    pub(crate) lighting: Arc<lighting::Attempts>,
 }
 
 impl TransportTurns {
@@ -487,41 +489,43 @@ impl DeviceOp {
         let ticket = rgb_control::SESSION
             .admit()
             .ok_or(WriteError::DeviceNotFound)?;
-        let DeviceAccess {
-            channel: capture,
-            registry,
-            receiver_access,
-            device_io,
-            ..
-        } = self.access;
+        let binding = self.route_channel()?.downgrade();
+        let attempt =
+            self.access
+                .transport_turns
+                .lighting
+                .begin(&self.route, binding.clone(), lighting)?;
+        let queued = Arc::clone(&attempt);
         let route = self.route.clone();
-        let (r, g, b) = lighting_rgb(lighting);
-        let write = openlogi_hid::write::LightingWrite {
-            method: openlogi_hid::LightingMethod::Auto,
-            color: openlogi_core::color::Rgb::new(r, g, b),
-        };
-        openlogi_hid::lighting::LightingJob::spawn(&self.route, move |cancel| async move {
-            let _lease = tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io())
-                .await
-                .map_err(|_| WriteError::RequestTimedOut {
-                    operation: HidppOperation::Lighting,
-                })?;
-            if !device_io.allows_io() {
-                return Err(WriteError::DeviceNotFound);
-            }
-            let channel = authoritative_channel(Some(&capture), &registry, &route)?;
-            let lease = write
-                .apply_on(
+        openlogi_hid::lighting::LightingJob::spawn_while_current(
+            &route,
+            move || queued.pending(),
+            move |cancel| async move {
+                let access = &self.access;
+                let _lease =
+                    tokio::time::timeout(WRITE_TIMEOUT, access.receiver_access.acquire_for_io())
+                        .await
+                        .map_err(|_| WriteError::RequestTimedOut {
+                            operation: HidppOperation::Lighting,
+                        })?;
+                let channel = self.route_channel()?;
+                if channel.downgrade() != binding {
+                    return Err(WriteError::DeviceNotFound);
+                }
+                let lease = openlogi_hid::write::apply_lighting_on(
                     &channel,
+                    &attempt.settings,
                     || cancel.is_cancelled(),
-                    || device_io.allows_io() && registry.is_current(&channel),
+                    || access.device_io.allows_io() && access.registry.is_current(&channel),
                 )
-                .await?;
-            if let Some(lease) = lease {
-                ticket.record(&route, channel.downgrade(), lease);
-            }
-            Ok(())
-        })
+                .await
+                .inspect_err(|error| attempt.record(error))?;
+                if let Some(lease) = lease {
+                    ticket.record(&self.route, channel.downgrade(), lease);
+                }
+                Ok(())
+            },
+        )
     }
 
     /// Return `lease` to the firmware through `connection`, the one the claim
@@ -1723,13 +1727,12 @@ async fn write_native_wheel_mode(
 
 /// Apply `lighting` to the keyboard at `op`'s device on a background thread.
 ///
-/// Resolves the configured colour (scaled by brightness, or black when the
-/// lighting is off) and writes every key over HID++ via
-/// [`openlogi_hid::set_keyboard_color_on`]. A registry miss and write
-/// failures are logged, not surfaced.
+/// The worker reports a refusal once. Subsequent confirmations return the
+/// remembered error before spawning a worker and need no further warning.
 pub fn set_lighting_in_background(op: DeviceOp, lighting: &Lighting) {
     match op.lighting(lighting) {
         Ok(job) => job.detach(),
+        Err(error) if lighting::permanent(&error) => {}
         Err(error) => warn!(?error, "could not start background lighting"),
     }
 }
@@ -1741,10 +1744,10 @@ pub fn lighting_rgb(lighting: &Lighting) -> (u8, u8, u8) {
     if !lighting.enabled {
         return (0, 0, 0);
     }
-    let (r, g, b) = lighting.color.components();
-    let scale =
-        |c: u8| u8::try_from(u16::from(c) * u16::from(lighting.brightness) / 100).unwrap_or(c);
-    (scale(r), scale(g), scale(b))
+    lighting
+        .color
+        .at_brightness(lighting.brightness)
+        .components()
 }
 
 /// Bound any single HID++ call by [`WRITE_TIMEOUT`] so an asleep / unresponsive
@@ -2811,5 +2814,292 @@ mod tests {
         );
         assert_eq!(first.1.as_deref(), Some("openlogi-hw-write"));
         assert_eq!(second.1.as_deref(), Some("openlogi-hw-write"));
+    }
+
+    /// Extract the `(feature_id -> feature_index)` map recorded in a fixture's
+    /// `feature-table` cassette (replies to `0x0001` `getFeatureID`).
+    fn fixture_feature_indices(
+        cassette: &openlogi_fixture::HidCassette,
+    ) -> std::collections::HashMap<u16, u8> {
+        let mut features = std::collections::HashMap::new();
+        for exchange in &cassette.exchanges {
+            let req = &exchange.request;
+            if let Some(resp) = &exchange.response
+                && req.len() >= 7
+                && resp.len() >= 7
+                && req[2] == 1
+                && (req[3] >> 4) == 1
+            {
+                let index = req[4];
+                let id = u16::from_be_bytes([resp[4], resp[5]]);
+                features.insert(id, index);
+            }
+        }
+        features
+    }
+
+    fn fixture_lighting_responder(
+        features: std::collections::HashMap<u16, u8>,
+        unit: [u8; 4],
+    ) -> impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static {
+        move |req| {
+            let mut reply = vec![0; 20];
+            reply[..4].copy_from_slice(&req[..4]);
+            reply[0] = 0x11;
+            let idx_0003 = features.get(&0x0003).copied();
+            let idx_8070 = features.get(&0x8070).copied();
+            let idx_8071 = features.get(&0x8071).copied();
+            match (req[2], req[3] >> 4) {
+                (0, 1) => reply[4] = 4,
+                (0, 0) => {
+                    let id = u16::from_be_bytes([req[4], req[5]]);
+                    reply[4] = features.get(&id).copied().unwrap_or(0);
+                }
+                (f, 0) if Some(f) == idx_0003 => {
+                    reply[4] = 1;
+                    reply[5..9].copy_from_slice(&unit);
+                }
+                (f, 0) if Some(f) == idx_8070 => reply[4] = 1,
+                (f, 1) if Some(f) == idx_8070 => {
+                    reply[4] = 0;
+                    reply[5..7].copy_from_slice(&1u16.to_be_bytes());
+                    reply[7] = 2;
+                }
+                (f, 2) if Some(f) == idx_8070 => {
+                    reply[4] = req[4];
+                    reply[5] = req[5];
+                    let id = u16::from(req[5] == 1);
+                    reply[6..8].copy_from_slice(&id.to_be_bytes());
+                }
+                (f, 3) if Some(f) == idx_8070 => {}
+                (f, 0) if Some(f) == idx_8071 => {
+                    reply[4..7].copy_from_slice(&req[4..7]);
+                    match (req[4], req[5]) {
+                        (0xff, 0xff) => reply[6] = 1,
+                        (0, 0xff) => {
+                            reply[6..8].copy_from_slice(&1u16.to_be_bytes());
+                            reply[8] = 2;
+                        }
+                        (0, 0) => reply[6..8].copy_from_slice(&1u16.to_be_bytes()),
+                        (0, 1) => reply[6..8].copy_from_slice(&0x0au16.to_be_bytes()),
+                        _ => return None,
+                    }
+                }
+                (f, 5) if Some(f) == idx_8071 => {
+                    if req[4] == 0 {
+                        reply[4..7].copy_from_slice(&[0, 0x00, 0x00]);
+                    } else {
+                        reply[4..7].copy_from_slice(&req[4..7]);
+                    }
+                }
+                (f, 1) if Some(f) == idx_8071 => {}
+                _ => return None,
+            }
+            Some(reply)
+        }
+    }
+
+    #[tokio::test]
+    async fn lighting_retries_busy_but_stops_after_a_permanent_refusal() {
+        use openlogi_core::config::lighting::LightingEffect;
+        use openlogi_core::hid::HidppFeatureErrorKind;
+        use openlogi_device::test_support::publish_scripted_channel;
+
+        let route = DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xc33f,
+        };
+        let registry = ChannelRegistry::default();
+        let access = device_op(
+            &Arc::new(RwLock::new(None)),
+            &registry,
+            &ReceiverAccess::default(),
+            &device_io_channel().1,
+            &route,
+        )
+        .access;
+        let responder = || fixture_lighting_responder([(0x8071, 8), (3, 9)].into(), [1, 2, 3, 4]);
+        let reply = responder();
+        let busy = AtomicBool::new(true);
+        let (_channel, handle) =
+            publish_scripted_channel(&registry, "rgb", route.clone(), move |r| {
+                if r[2] == 8 && busy.swap(false, Ordering::Relaxed) {
+                    // HID++ Busy on the first getInfo only.
+                    return Some(vec![0x10, r[1], 0xff, r[2], r[3], 8, 0]);
+                }
+                reply(r)
+            })
+            .await;
+        let mut settings = Lighting {
+            effect: LightingEffect::Ripple {
+                rate_ms: None,
+                saturation: 255,
+            },
+            ..Lighting::default()
+        };
+        let apply =
+            async |settings: &Lighting| access.op(&route).lighting(settings)?.finish().await;
+        assert!(matches!(
+            apply(&settings).await,
+            Err(WriteError::HidppFeature {
+                kind: HidppFeatureErrorKind::Busy,
+                ..
+            })
+        ));
+        let refused = apply(&settings).await.unwrap_err();
+        assert!(matches!(refused, WriteError::LightUnsupported { .. }));
+        let first = handle.written_reports().len();
+        assert_eq!(apply(&settings).await.unwrap_err(), refused);
+        assert_eq!(
+            handle.written_reports().len(),
+            first,
+            "confirmation repeated a refused transaction"
+        );
+
+        settings.brightness = 75;
+        assert_eq!(apply(&settings).await.unwrap_err(), refused);
+        assert!(handle.written_reports().len() > first);
+        let (_replacement, next) =
+            publish_scripted_channel(&registry, "rgb", route.clone(), responder()).await;
+        assert_eq!(apply(&settings).await.unwrap_err(), refused);
+        assert!(!next.written_reports().is_empty());
+    }
+
+    async fn assert_corpus_keyboard_lighting(
+        fixture_id: &str,
+        route: &DeviceRoute,
+        features: &std::collections::HashMap<u16, u8>,
+        unit: [u8; 4],
+        has_8071: bool,
+    ) {
+        use openlogi_core::color::Rgb;
+        use openlogi_core::config::lighting::{LightingEffect, Signature};
+        use openlogi_device::test_support::scripted_shared_channel;
+        use std::num::NonZeroU16;
+
+        let solid = Lighting {
+            enabled: true,
+            color: Rgb::new(0x22, 0x66, 0xaa),
+            brightness: 75,
+            ..Lighting::default()
+        };
+        let (r, g, b) = lighting_rgb(&solid);
+        let (shared_a, handle_a) = scripted_shared_channel(
+            route.clone(),
+            fixture_lighting_responder(features.clone(), unit),
+        )
+        .await;
+        openlogi_hid::write::LightingWrite {
+            method: openlogi_hid::LightingMethod::Auto,
+            color: Rgb::new(r, g, b),
+        }
+        .apply_on(&shared_a, || false, || true)
+        .await
+        .unwrap();
+
+        let (shared_b, handle_b) = scripted_shared_channel(
+            route.clone(),
+            fixture_lighting_responder(features.clone(), unit),
+        )
+        .await;
+        openlogi_hid::write::apply_lighting_on(&shared_b, &solid, || false, || true)
+            .await
+            .unwrap();
+        assert_eq!(
+            handle_b.written_reports(),
+            handle_a.written_reports(),
+            "{fixture_id} default fixed-colour reports must stay byte-identical"
+        );
+
+        let breathing = Lighting {
+            effect: LightingEffect::Breathing {
+                period_ms: NonZeroU16::new(2000).unwrap(),
+            },
+            ..Lighting::default()
+        };
+        let (shared_c, handle_c) = scripted_shared_channel(
+            route.clone(),
+            fixture_lighting_responder(features.clone(), unit),
+        )
+        .await;
+        let res =
+            openlogi_hid::write::apply_lighting_on(&shared_c, &breathing, || false, || true).await;
+        if has_8071 {
+            assert!(res.expect("0x8071 accepts advertised Breathing").is_some());
+            let signature = Lighting {
+                effect: LightingEffect::Signature {
+                    preset: Signature::Pulsar,
+                    color1: None,
+                    color2: None,
+                    period_ms: NonZeroU16::new(3000).unwrap(),
+                },
+                ..Lighting::default()
+            };
+            let (shared_d, handle_d) = scripted_shared_channel(
+                route.clone(),
+                fixture_lighting_responder(features.clone(), unit),
+            )
+            .await;
+            let idx_8071 = features[&0x8071];
+            assert!(matches!(
+                openlogi_hid::write::apply_lighting_on(&shared_d, &signature, || false, || true)
+                    .await,
+                Err(WriteError::LightUnsupported { .. })
+            ));
+            assert!(
+                handle_d
+                    .written_reports()
+                    .iter()
+                    .all(|rep| !(rep[2] == idx_8071 && (rep[3] >> 4) == 5 && rep[4] == 1)),
+                "{fixture_id} must not claim 0x8071 control for an unadvertised effect"
+            );
+        } else {
+            assert_eq!(
+                res,
+                Err(WriteError::FeatureUnsupported {
+                    feature_hex: 0x8071
+                })
+            );
+            assert!(handle_c.written_reports().iter().all(|rep| rep[2] == 0));
+        }
+    }
+
+    #[tokio::test]
+    async fn corpus_gaming_keyboards_keep_byte_identical_fixed_path_and_gate_effects() {
+        let Some(corpus) = openlogi_fixture::fs::repository_corpus().expect("valid corpus") else {
+            return;
+        };
+        let expected_ids = [
+            ("g915-001", true),
+            ("g915-tkl-001", true),
+            ("g815-001", true),
+            ("g512-001", false),
+            ("pro-gaming-keyboard-001", false),
+        ];
+        let mut checked = 0usize;
+        for (fixture_id, has_8071) in expected_ids {
+            let Some(fixture) = corpus.iter().find(|f| f.manifest().id == fixture_id) else {
+                continue;
+            };
+            checked += 1;
+            let inventory = &fixture.profile().inventories[0];
+            let paired = &inventory.paired[0];
+            let route = DeviceRoute::for_slot(inventory, paired.slot).expect("fixture route");
+            assert!(!route.is_g512_x_75(), "{fixture_id} is not a G512 X 75");
+            let table_case = fixture
+                .cassettes()
+                .iter()
+                .find(|case| case.name == "feature-table")
+                .expect("feature-table cassette");
+            let features = fixture_feature_indices(table_case);
+            assert_eq!(features.contains_key(&0x8071), has_8071, "{fixture_id}");
+            let unit = paired.model_info.as_ref().expect("model info").unit_id;
+            assert_corpus_keyboard_lighting(fixture_id, &route, &features, unit, has_8071).await;
+        }
+        assert_eq!(
+            checked,
+            expected_ids.len(),
+            "all five gaming keyboard fixtures checked"
+        );
     }
 }

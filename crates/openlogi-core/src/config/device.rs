@@ -368,6 +368,9 @@ pub struct DeviceConfig {
     /// leave the device's rate alone".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_rate: Option<ReportRate>,
+    /// Volatile analog keyboard settings. Omission leaves firmware state alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analog: Option<super::analog::AnalogSettings>,
     /// Pointer speed of a mouse that scales its own motion (HID++ `0x2205`;
     /// see [`PointerSpeed`]). The agent writes it when the mouse reconnects
     /// and when a reload changes it, like [`Self::fn_lock`]. While precision
@@ -518,6 +521,7 @@ impl Default for DeviceConfig {
             fn_lock: None,
             keep_os_layout: None,
             report_rate: None,
+            analog: None,
             pointer_speed: None,
             force_sensing: None,
             disabled_keys: None,
@@ -688,6 +692,8 @@ struct RawDeviceConfig {
     #[serde(default)]
     report_rate: Option<ReportRate>,
     #[serde(default)]
+    analog: Option<super::analog::AnalogSettings>,
+    #[serde(default)]
     pointer_speed: Option<PointerSpeed>,
     #[serde(default)]
     force_sensing: Option<u16>,
@@ -768,6 +774,7 @@ impl From<RawDeviceConfig> for DeviceConfig {
             fn_lock: raw.fn_lock,
             keep_os_layout: raw.keep_os_layout,
             report_rate: raw.report_rate,
+            analog: raw.analog,
             pointer_speed: raw.pointer_speed,
             force_sensing: raw.force_sensing,
             disabled_keys: raw.disabled_keys,
