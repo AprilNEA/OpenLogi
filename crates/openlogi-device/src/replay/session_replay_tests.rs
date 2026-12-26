@@ -210,7 +210,11 @@ async fn keyboard_capture_replay_hands_back_a_g_key_row_whose_release_failed() {
     let (wanted_tx, wanted) = watch::channel(g_row(true));
     let (sink, _captured) = mpsc::unbounded_channel();
     let (_shutdown, host) = replay.host(sink);
-    let capture = run_keyboard_capture_session(replay.route.clone(), wanted, host);
+    let capture = Box::pin(run_keyboard_capture_session(
+        replay.route.clone(),
+        wanted,
+        host,
+    ));
     let hand_back = async {
         replay.wireless_lookup.request_written().await;
         wanted_tx.send_replace(g_row(false));
@@ -347,19 +351,25 @@ async fn capture_replay_failed_wake_discovery_restores_before_retry() {
                 armed_flags,
                 restored_flags,
             );
-            let lookup = cassette
+            let position = cassette
                 .exchanges
-                .iter_mut()
-                .find(|exchange| exchange.request == root_feature_lookup_request(0x1d4b))
+                .iter()
+                .position(|exchange| exchange.request == root_feature_lookup_request(0x1d4b))
                 .expect("capture probes the wake feature");
-            lookup.response = if timeout {
-                None
+            let lookup = &mut cassette.exchanges[position];
+            if timeout {
+                // An unanswered lookup is asked four times before it fails.
+                lookup.response = None;
+                let unanswered = lookup.clone();
+                cassette
+                    .exchanges
+                    .splice(position..position, vec![unanswered; 3]);
             } else {
-                Some(crate::channel::scripted::feature_error(
+                lookup.response = Some(crate::channel::scripted::feature_error(
                     &lookup.request,
                     0x09,
-                ))
-            };
+                ));
+            }
             let replay = ArmedReplay::enumerate(cassette).await;
             let (sink, _captured) = mpsc::unbounded_channel();
             let (_shutdown, host) = replay.host(sink);

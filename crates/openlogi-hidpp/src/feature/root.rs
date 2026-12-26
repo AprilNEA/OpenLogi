@@ -62,7 +62,7 @@ impl RootFeature {
         let [id_hi, id_lo] = id.to_be_bytes();
         let args = [id_hi, id_lo, 0];
         let response = match completion {
-            crate::protocol::WriteCompletion::Bounded => self.endpoint.call(0, args).await,
+            crate::protocol::WriteCompletion::Bounded => self.endpoint.read_fixed(0, args).await,
             crate::protocol::WriteCompletion::Drain => {
                 self.endpoint.call_write_through(0, args).await
             }

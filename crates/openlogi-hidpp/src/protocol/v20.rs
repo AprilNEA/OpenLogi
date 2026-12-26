@@ -5,8 +5,8 @@ use thiserror::Error;
 
 use crate::{
     channel::{
-        AbandonedReply, ChannelError, HidppChannel, HidppMessage, LONG_REPORT_LENGTH,
-        SEND_RESPONSE_TIMEOUT, SHORT_REPORT_LENGTH,
+        AbandonedReply, ChannelError, FIXED_READ_ATTEMPT_TIMEOUT, FIXED_READ_ATTEMPTS,
+        HidppChannel, HidppMessage, LONG_REPORT_LENGTH, SEND_RESPONSE_TIMEOUT, SHORT_REPORT_LENGTH,
     },
     nibble::{self, U4},
 };
@@ -190,6 +190,31 @@ impl HidppChannel {
             )
             .await?;
         decode_v20_response(response)
+    }
+
+    /// [`Self::send_v20`] for a read whose answer is fixed for the life of the
+    /// connection, such as a row of a device table. An unanswered attempt is
+    /// asked again soon instead of using up the whole request timeout, and a
+    /// late reply to an earlier attempt counts as the answer.
+    ///
+    /// An error from the device returns at once: asking again cannot change it.
+    pub(crate) async fn send_v20_fixed_read(&self, msg: Message) -> Result<Message, Hidpp20Error> {
+        let header = msg.header();
+        let mut attempt = 1;
+        loop {
+            let outcome = self
+                .send_with(
+                    msg.into(),
+                    v20_response_predicate(header),
+                    FIXED_READ_ATTEMPT_TIMEOUT,
+                    AbandonedReply::AdoptIdentical,
+                )
+                .await;
+            match outcome {
+                Err(ChannelError::Timeout) if attempt < FIXED_READ_ATTEMPTS => attempt += 1,
+                outcome => return decode_v20_response(outcome?),
+            }
+        }
     }
 
     /// Sends a HID++2.0 message without timing out its native write, then waits

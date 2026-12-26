@@ -31,14 +31,18 @@ pub struct ReprogControlsFeature {
 impl ReprogControlsFeature {
     /// Returns the number of rows in the control ID table.
     pub async fn get_count(&self) -> Result<u8, Hidpp20Error> {
-        Ok(self.endpoint.call(0, [0; 3]).await?.extend_payload()[0])
+        Ok(self.endpoint.read_fixed(0, [0; 3]).await?.extend_payload()[0])
     }
 
     /// Returns one row from the control ID table.
     pub async fn get_cid_info(&self, index: u8) -> Result<CidInfo, Hidpp20Error> {
         let mut params = [0u8; 16];
         params[0] = index;
-        let payload = self.endpoint.call_long(1, params).await?.extend_payload();
+        let payload = self
+            .endpoint
+            .read_fixed_long(1, params)
+            .await?
+            .extend_payload();
         Ok(CidInfo::from_payload(payload))
     }
 
