@@ -279,14 +279,13 @@ fn an_older_answer_does_not_replace_a_newer_choice() {
     let second = change(&mut state, &mut rx, gain(6_000));
 
     let early =
-        state.apply_microphone_written("yeti-1".into(), first, Some(Ok(yeti_with_gain(3_000))));
+        state.apply_microphone_written(BLUE_YETI_ID, first, Some(Ok(yeti_with_gain(3_000))));
     assert!(early.is_empty());
     assert_eq!(state.microphones(), &[yeti(false)]);
 
-    let _ =
-        state.apply_microphone_written("yeti-1".into(), second, Some(Ok(yeti_with_gain(6_000))));
+    let _ = state.apply_microphone_written(BLUE_YETI_ID, second, Some(Ok(yeti_with_gain(6_000))));
     let late = state.apply_microphone_written(
-        "yeti-1".into(),
+        BLUE_YETI_ID,
         first,
         Some(Err(MicrophoneError::Rejected(-1))),
     );
@@ -308,7 +307,7 @@ fn writes_of_different_controls_do_not_supersede_each_other() {
         MicrophoneChange::Gain(MilliDecibels::new(3_000)),
     );
 
-    let _ = state.apply_microphone_written("yeti-1".into(), mute, Some(Ok(yeti(true))));
+    let _ = state.apply_microphone_written(BLUE_YETI_ID, mute, Some(Ok(yeti(true))));
 
     assert_eq!(state.microphones(), &[yeti(true)]);
 }
@@ -328,8 +327,8 @@ fn a_late_answer_keeps_a_newer_write_of_another_control() {
     let mut latest = yeti_with_gain(3_000);
     latest.controls.muted = Some(true);
 
-    let _ = state.apply_microphone_written("yeti-1".into(), mute, Some(Ok(latest.clone())));
-    let _ = state.apply_microphone_written("yeti-1".into(), gain, Some(Ok(yeti_with_gain(3_000))));
+    let _ = state.apply_microphone_written(BLUE_YETI_ID, mute, Some(Ok(latest.clone())));
+    let _ = state.apply_microphone_written(BLUE_YETI_ID, gain, Some(Ok(yeti_with_gain(3_000))));
 
     assert_eq!(state.microphones(), &[latest]);
 }
@@ -360,7 +359,7 @@ fn a_late_answer_keeps_a_newer_reading_of_the_same_control() {
             let _ = state.apply_agent_snapshot(&snapshot(microphones), &AssetResolver::new(), &[]);
         }
 
-        let _ = state.apply_microphone_written("yeti-1".into(), mute, Some(Ok(yeti(true))));
+        let _ = state.apply_microphone_written(BLUE_YETI_ID, mute, Some(Ok(yeti(true))));
 
         assert_eq!(shown(&state), yeti(false), "{history}");
     }
@@ -379,7 +378,7 @@ fn reconnect_drops_the_old_choice_and_ignores_its_reply() {
         let _ = state.apply_agent_snapshot(&connected, &resolver, &[]);
 
         assert_eq!(shown(&state), yeti(false), "before the old reply");
-        let late = state.apply_microphone_written(BLUE_YETI_ID.into(), old, Some(reply));
+        let late = state.apply_microphone_written(BLUE_YETI_ID, old, Some(reply));
         assert!(late.is_empty());
         assert_eq!(shown(&state), yeti(false));
         assert_eq!(state.microphone_failure(BLUE_YETI_ID), None);
@@ -397,7 +396,7 @@ fn unplugging_one_microphone_clears_only_its_failure_and_writes() {
     let mute = change(&mut state, &mut rx, MicrophoneChange::Muted(true));
     let _ = state.change_microphone("other", MicrophoneChange::Muted(true));
     let _ = state.apply_microphone_written(
-        BLUE_YETI_ID.into(),
+        BLUE_YETI_ID,
         mute,
         Some(Err(MicrophoneError::Rejected(-1))),
     );
@@ -424,12 +423,12 @@ fn an_unmatched_reply_cannot_settle_a_pending_write() {
         (BLUE_YETI_ID, WriteId::next(), refused),
         (BLUE_YETI_ID, mute, Ok(other)),
     ] {
-        let ignored = state.apply_microphone_written(id.into(), number, Some(reply));
+        let ignored = state.apply_microphone_written(id, number, Some(reply));
         assert!(ignored.is_empty());
         assert_eq!(state.microphone_failure(id), None);
         assert_eq!(shown(&state), yeti(true));
     }
-    let accepted = state.apply_microphone_written(BLUE_YETI_ID.into(), mute, Some(Ok(yeti(true))));
+    let accepted = state.apply_microphone_written(BLUE_YETI_ID, mute, Some(Ok(yeti(true))));
     assert!(accepted.contains(&StateEvent::HostMicrophonesChanged));
     assert_eq!(state.microphones(), &[yeti(true)]);
 }
@@ -448,7 +447,7 @@ fn a_refusal_after_a_newer_reading_still_shows() {
     );
 
     let _ = state.apply_microphone_written(
-        "yeti-1".into(),
+        BLUE_YETI_ID,
         mute,
         Some(Err(MicrophoneError::Rejected(-1))),
     );
@@ -492,7 +491,7 @@ fn the_read_back_replaces_the_listed_microphone() {
     let _ = state.apply_agent_snapshot(&snapshot(vec![yeti(false)]), &AssetResolver::new(), &[]);
     let write = change(&mut state, &mut rx, MicrophoneChange::Muted(true));
 
-    let changes = state.apply_microphone_written("yeti-1".into(), write, Some(Ok(yeti(true))));
+    let changes = state.apply_microphone_written(BLUE_YETI_ID, write, Some(Ok(yeti(true))));
 
     assert!(changes.contains(&StateEvent::HostMicrophonesChanged));
     assert_eq!(state.microphones(), &[yeti(true)]);
@@ -505,7 +504,7 @@ fn a_refusal_shows_until_the_next_change() {
     let write = change(&mut state, &mut rx, MicrophoneChange::Muted(true));
 
     let refused = state.apply_microphone_written(
-        "yeti-1".into(),
+        BLUE_YETI_ID,
         write,
         Some(Err(MicrophoneError::Rejected(-1))),
     );
@@ -542,7 +541,7 @@ fn a_choice_is_shown_until_the_microphone_answers() {
     assert_eq!(shown(&state), yeti_with_gain(6_000));
 
     let second = change(&mut state, &mut rx, gain(3_100));
-    let _ = state.apply_microphone_written("yeti-1".into(), first, Some(Ok(yeti_with_gain(6_000))));
+    let _ = state.apply_microphone_written(BLUE_YETI_ID, first, Some(Ok(yeti_with_gain(6_000))));
     assert_eq!(
         shown(&state),
         yeti_with_gain(3_100),
@@ -550,7 +549,7 @@ fn a_choice_is_shown_until_the_microphone_answers() {
     );
 
     let settled =
-        state.apply_microphone_written("yeti-1".into(), second, Some(Ok(yeti_with_gain(3_000))));
+        state.apply_microphone_written(BLUE_YETI_ID, second, Some(Ok(yeti_with_gain(3_000))));
     assert!(settled.contains(&StateEvent::HostMicrophonesChanged));
     assert_eq!(
         shown(&state),
@@ -570,7 +569,7 @@ fn a_choice_that_did_not_land_is_taken_back() {
         let write = change(&mut state, &mut rx, MicrophoneChange::Muted(true));
         assert_eq!(shown(&state), yeti(true));
 
-        let changes = state.apply_microphone_written("yeti-1".into(), write, answer);
+        let changes = state.apply_microphone_written(BLUE_YETI_ID, write, answer);
 
         assert!(changes.contains(&StateEvent::HostMicrophonesChanged));
         assert_eq!(shown(&state), yeti(false));
@@ -583,7 +582,7 @@ fn an_unreachable_agent_is_no_refusal() {
     let _ = state.apply_agent_snapshot(&snapshot(vec![yeti(false)]), &AssetResolver::new(), &[]);
     let write = change(&mut state, &mut rx, MicrophoneChange::Muted(true));
 
-    let _ = state.apply_microphone_written("yeti-1".into(), write, None);
+    let _ = state.apply_microphone_written(BLUE_YETI_ID, write, None);
 
     assert_eq!(state.microphones(), &[yeti(false)]);
     assert_eq!(state.microphone_failure("yeti-1"), None);
