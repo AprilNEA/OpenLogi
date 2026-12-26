@@ -1530,6 +1530,9 @@ impl Orchestrator {
 
     /// Capture plans for enabled devices, and a route for every online device.
     ///
+    /// Raw-HID devices (e.g. Litra lights) speak no HID++, so they are
+    /// excluded entirely: they get neither a plan nor a route.
+    ///
     /// A `0x1b04` control has one owner per device. The keyboard session owns
     /// every control the keyboard spec names, so those are released from the
     /// keyboard's own plan here: a hand-edited `Back = …` on a K380 would
@@ -1544,7 +1547,9 @@ impl Orchestrator {
         let keyboards = self.keyboard_specs_for();
         let mut plans = Vec::new();
         let mut routes = BTreeMap::new();
-        for dev in &self.devices {
+        // Raw-HID devices (Litra lights) speak no HID++: a capture session on
+        // one ends at once and is re-armed forever (#2797).
+        for dev in self.devices.iter().filter(|dev| is_hidpp_device(dev)) {
             let Some((physical_key, route)) = Self::capture_identity(dev) else {
                 continue;
             };
