@@ -89,6 +89,19 @@ pub(crate) const FIXED_READ_ATTEMPTS: u32 = 4;
 /// delays a session by seconds although the device answers in milliseconds.
 pub(crate) const FIXED_READ_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(1250);
 
+/// The device index of a device that is itself the HID node: connected over
+/// Bluetooth or a cable, with no receiver in between.
+const DIRECT_DEVICE_INDEX: u8 = 0xff;
+
+/// How long a request to a directly connected device keeps the next one back
+/// while its reply is outstanding.
+///
+/// An MX Keys on Bluetooth answers only one of two requests that arrive
+/// together, so sessions that start at the same moment kept costing each other
+/// replies. It answers a lone request in about 45 ms. A device that does not
+/// answer at all must not hold the others up for long, hence the limit.
+const DIRECT_TURN_LIMIT: Duration = Duration::from_millis(200);
+
 /// How long a request abandoned unanswered — timed out, or cancelled by an
 /// outer deadline — keeps its reply header reserved. A reply that lands inside
 /// this window is discarded; one that never comes frees the header when the
@@ -301,6 +314,10 @@ pub struct HidppChannel {
     /// parked behind one that shares their header.
     pending_messages: Arc<Mutex<PendingQueue>>,
 
+    /// Held by the request a directly connected device is answering (see
+    /// [`DIRECT_TURN_LIMIT`]).
+    direct_turns: futures::lock::Mutex<()>,
+
     /// The request ID assigned to the next pending message.
     pending_message_id: AtomicU64,
 
@@ -422,6 +439,7 @@ impl HidppChannel {
             observer,
             sw_id_policy: SwIdPolicy::default(),
             pending_messages: pending_messages_rc,
+            direct_turns: futures::lock::Mutex::new(()),
             pending_message_id: AtomicU64::new(1),
             next_listener_hdl: AtomicU32::new(1),
             message_listeners: message_listeners_rc,
@@ -592,13 +610,14 @@ impl HidppChannel {
                         response_predicate,
                     )
                     .await;
+                    let turn = self.direct_turn(dev).await;
                     if let Err(error) = self.write_hidpp_report(msg, Some(pending_id)).await {
                         // Dropping the request abandons it as a timeout would;
                         // `PendingQueue::abandon` says why a failed write still
                         // leaves its header reserved.
                         return PendingRequestCompletion::WriteFailed(error);
                     }
-                    pending_request.receive().await.map_or(
+                    receive_in_turn(pending_request, turn).await.map_or(
                         PendingRequestCompletion::NoResponse,
                         PendingRequestCompletion::Response,
                     )
@@ -656,11 +675,12 @@ impl HidppChannel {
         )
         .await;
 
+        let turn = self.direct_turn(dev).await;
         let completion = if let Err(error) = self.write_hidpp_report(msg, Some(pending_id)).await {
             drop(pending_request);
             PendingRequestCompletion::WriteFailed(error)
         } else {
-            let mut response = std::pin::pin!(pending_request.receive().fuse());
+            let mut response = std::pin::pin!(receive_in_turn(pending_request, turn).fuse());
             select! {
                 response = response => response.map_or(
                     PendingRequestCompletion::NoResponse,
@@ -685,7 +705,19 @@ impl HidppChannel {
             return Err(ChannelError::MessageTypeNotSupported);
         }
 
+        let _turn = self.direct_turn(msg.header().0).await;
         self.write_hidpp_report(msg, None).await
+    }
+
+    /// Waits until no other request to a directly connected device is waiting
+    /// for its reply, for [`DIRECT_TURN_LIMIT`] per request ahead at most.
+    /// Requests through a receiver do not take turns.
+    async fn direct_turn(&self, device_index: u8) -> Option<DirectTurn<'_>> {
+        if device_index == DIRECT_DEVICE_INDEX {
+            Some(self.direct_turns.lock().await)
+        } else {
+            None
+        }
     }
 
     async fn write_hidpp_report(
@@ -805,6 +837,25 @@ impl HidppChannel {
     pub fn remove_raw_report_listener(&self, hdl: u32) -> bool {
         lock(&self.raw_listeners).remove(&hdl).is_some()
     }
+}
+
+/// The exclusive turn of one request to a directly connected device.
+type DirectTurn<'a> = futures::lock::MutexGuard<'a, ()>;
+
+/// Waits for the reply to `request`, giving up `turn` once it lands or after
+/// [`DIRECT_TURN_LIMIT`], whichever is first.
+async fn receive_in_turn(
+    request: PendingRequest,
+    turn: Option<DirectTurn<'_>>,
+) -> Option<HidppMessage> {
+    let mut reply = std::pin::pin!(request.receive().fuse());
+    if let Some(turn) = turn {
+        select! {
+            reply = reply => return reply,
+            () = futures_timer::Delay::new(DIRECT_TURN_LIMIT).fuse() => drop(turn),
+        }
+    }
+    reply.await
 }
 
 /// Reads reports from `raw_channel` until `close` fires, resolving each one

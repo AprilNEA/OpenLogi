@@ -10,6 +10,16 @@ use super::*;
 /// which pinned the wrong features for the rest of the session.
 #[test]
 fn a_request_waits_while_the_same_header_is_in_flight() {
+    // Addressed to a device on a receiver, where requests with different
+    // headers do not take turns.
+    fn on_receiver(msg: HidppMessage) -> HidppMessage {
+        let HidppMessage::Short(mut payload) = msg else {
+            panic!("the test sends short messages only");
+        };
+        payload[0] = 0x01;
+        HidppMessage::Short(payload)
+    }
+
     futures::executor::block_on(async {
         let (raw, handle) = MockRawHidChannel::new();
         // Writes park, so the first request stays in flight for as long as the
@@ -17,9 +27,12 @@ fn a_request_waits_while_the_same_header_is_in_flight() {
         handle.park_writes();
         let channel = channel_with_reader(raw).await;
 
-        let first_reply = short_msg(0x11);
-        let mut first =
-            Box::pin(channel.send(short_msg(0x10), move |candidate| *candidate == first_reply));
+        let first_reply = on_receiver(short_msg(0x11));
+        let mut first = Box::pin(
+            channel.send(on_receiver(short_msg(0x10)), move |candidate| {
+                *candidate == first_reply
+            }),
+        );
         assert!(futures::poll!(first.as_mut()).is_pending());
         assert_eq!(handle.written_reports().len(), 1);
         assert_eq!(pending_len(&channel), 1);
@@ -27,7 +40,8 @@ fn a_request_waits_while_the_same_header_is_in_flight() {
         // Same device/feature/function bytes as `first`, different payload:
         // must not reach the wire, and must not be registered, while `first`
         // is pending.
-        let mut same_header = std::pin::pin!(channel.send(same_header_msg(0x10, 0xa2), |_| true));
+        let mut same_header =
+            std::pin::pin!(channel.send(on_receiver(same_header_msg(0x10, 0xa2)), |_| true));
         for _ in 0..5 {
             assert!(futures::poll!(same_header.as_mut()).is_pending());
             futures_timer::Delay::new(Duration::from_millis(5)).await;
@@ -40,9 +54,11 @@ fn a_request_waits_while_the_same_header_is_in_flight() {
         assert_eq!(pending_len(&channel), 1);
 
         // A different header is unaffected.
-        let other_reply = short_msg(0x21);
+        let other_reply = on_receiver(short_msg(0x21));
         let mut other = std::pin::pin!(
-            channel.send(short_msg(0x20), move |candidate| *candidate == other_reply)
+            channel.send(on_receiver(short_msg(0x20)), move |candidate| {
+                *candidate == other_reply
+            }),
         );
         assert!(futures::poll!(other.as_mut()).is_pending());
         assert_eq!(handle.written_reports().len(), 2);
@@ -535,5 +551,50 @@ fn a_lost_control_table_row_is_asked_again_within_the_request_timeout() {
             .await;
         assert_eq!(row.await.unwrap().cid.0, 0x00c7);
         assert!(started.elapsed() < SEND_RESPONSE_TIMEOUT);
+    });
+}
+
+/// A directly connected device gets the next request only after it answered the
+/// one before: an MX Keys drops one of two that arrive together. A device that
+/// stays silent holds the next request back only briefly.
+#[test]
+fn requests_to_a_direct_device_take_turns() {
+    fn ask(device_index: u8, feature_index: u8) -> HidppMessage {
+        let header = v20::MessageHeader {
+            device_index,
+            feature_index,
+            function_id: U4::from_lo(0),
+            software_id: U4::from_lo(2),
+        };
+        v20::Message::Long(header, [0; 16]).into()
+    }
+    futures::executor::block_on(async {
+        for (device, written_together) in [(0xff, 1), (0x01, 2)] {
+            let (raw, handle) = MockRawHidChannel::new();
+            let channel = channel_with_reader(raw).await;
+            let (first, second) = (ask(device, 3), ask(device, 4));
+            let mut both = std::pin::pin!(futures::future::join(
+                channel.send(first, move |reply| reply.header() == first.header()),
+                channel.send(second, move |reply| reply.header() == second.header()),
+            ));
+            assert!(futures::poll!(both.as_mut()).is_pending());
+            assert_eq!(handle.written_reports().len(), written_together);
+
+            // Unanswered, the first request gives up its turn by itself.
+            let started = Instant::now();
+            while handle.written_reports().len() < 2 {
+                assert!(futures::poll!(both.as_mut()).is_pending());
+                assert!(
+                    started.elapsed() < Duration::from_secs(1),
+                    "still held back"
+                );
+                futures_timer::Delay::new(Duration::from_millis(5)).await;
+            }
+            handle.send_incoming(second).await;
+            handle.send_incoming(first).await;
+            let (first_reply, second_reply) = both.await;
+            assert_eq!(first_reply.unwrap(), first);
+            assert_eq!(second_reply.unwrap(), second);
+        }
     });
 }
