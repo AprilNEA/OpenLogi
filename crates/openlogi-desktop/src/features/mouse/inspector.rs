@@ -15,10 +15,11 @@ use gpui_kit::component::{
     input::InputState, scroll::ScrollableElement as _, v_flex,
 };
 use openlogi_core::binding::{
-    Action, ButtonId, GamingLayout, GestureDirection, default_binding, default_binding_on,
+    Action, ButtonId, GamingLayout, GestureDirection, LONG_PRESS_THRESHOLD, LongPressBinding,
+    default_binding, default_binding_on,
 };
 
-use super::editor_mode::Selection;
+use super::editor_mode::{PickerTarget, Selection};
 use super::force_sensing::{PressForce, force_sensing_row};
 use super::thumbwheel::{ThumbwheelDirection, ThumbwheelPreset, custom_pair_label};
 use super::view::MouseModelView;
@@ -49,6 +50,9 @@ pub(super) struct BindingInspectorData<'a> {
     pub virtual_thumbwheel: bool,
     /// Buttons that hold the wheel to scroll sideways, from the global profile.
     pub wheel_hold: &'a BTreeSet<ButtonId>,
+    /// The action holding each long-press button runs, from the global
+    /// profile.
+    pub long_press: &'a BTreeMap<ButtonId, Action>,
     pub editing_app: Option<&'a str>,
     pub overridden: Option<&'a BTreeMap<ButtonId, Action>>,
     /// The haptic panel's press-force row, present only while
@@ -62,7 +66,10 @@ pub(super) struct BindingInspectorData<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) struct ActionPickerContext<'a> {
+    /// Whether this card's picker is expanded.
     pub open: bool,
+    /// What the open picker binds, or `None` while it is closed.
+    pub target: Option<PickerTarget>,
     pub search: &'a Entity<InputState>,
     pub shortcut_input: &'a Entity<InputState>,
     pub application_input: &'a Entity<InputState>,
@@ -220,14 +227,60 @@ fn button_inspector(
         .get(&button)
         .cloned()
         .unwrap_or_else(|| default_binding_on(data.layout, button));
+    // The global profile edits the hold action; an app profile only shows
+    // that its own action replaces it.
+    let hold = data
+        .editing_app
+        .is_none()
+        .then(|| data.long_press.get(&button))
+        .flatten();
+    // A picker open on the hold shows only with the hold card: the view
+    // closes it when another profile comes under edit, and never reads it as
+    // the press.
+    let binds_hold = picker.target == Some(PickerTarget::Hold);
     let observer = picker.view.clone();
     let on_pick: PickFn = Rc::new(move |action, _window, cx| {
-        AppState::apply(cx, |state| state.commit_binding(button, action));
+        AppState::apply(cx, |state| {
+            if binds_hold {
+                state.commit_long_press(button, Some(action))
+            } else {
+                state.commit_binding(button, action)
+            }
+        });
         observer.update(cx, |view, cx| {
             view.close_action_picker();
             cx.notify();
         });
     });
+    let press_picker = ActionPickerContext {
+        open: picker.open && !binds_hold,
+        ..picker
+    };
+    // A long press runs its press action on release, so that one cannot be
+    // held; its hold action can hold a chord until release. The held
+    // actions the picker adds for a plain press (DPI Shift, G-Shift) start
+    // with the press itself, so neither arm offers them.
+    let (offer, release) = if hold.is_some() {
+        (
+            ActionOffer {
+                extra: &[],
+                hidden: data.hidden_actions,
+            },
+            if binds_hold {
+                Release::Delivered
+            } else {
+                Release::None
+            },
+        )
+    } else {
+        (
+            ActionOffer {
+                extra: data.extra_actions,
+                hidden: data.hidden_actions,
+            },
+            Release::Delivered,
+        )
+    };
 
     v_flex()
         .gap_3()
@@ -236,7 +289,14 @@ fn button_inspector(
             Some(button_status(button, &action, data, overridden)),
             pal,
         ))
-        .child(current_action_card(&action, picker, pal))
+        .child(if hold.is_some() {
+            press_action_card(&action, press_picker, pal).into_any_element()
+        } else {
+            current_action_card(&action, press_picker, pal).into_any_element()
+        })
+        .children(long_press_section(
+            button, &action, hold, data, overridden, picker, pal,
+        ))
         .children(wheel_hold_section(
             button,
             data,
@@ -294,13 +354,13 @@ fn button_inspector(
         .when(picker.open, |panel| {
             panel.child(action_library(
                 "inspector-action",
-                Some(&action),
+                Some(match hold {
+                    Some(hold) if binds_hold => hold,
+                    _ => &action,
+                }),
                 picker,
-                ActionOffer {
-                    extra: data.extra_actions,
-                    hidden: data.hidden_actions,
-                },
-                Release::Delivered,
+                offer,
+                release,
                 &on_pick,
                 pal,
                 cx,
@@ -308,16 +368,123 @@ fn button_inspector(
         })
 }
 
-/// The heading's status line. A button that holds the wheel is customized
-/// even while its press keeps the default action.
+/// The long-press control: in the global profile, the switch and, while it
+/// is on, the card that picks the hold action; in an app profile that has not
+/// overridden a long-press button, a note that an action picked there
+/// replaces the hold too. `press` is the action the button runs when
+/// clicked; `hold` is the hold action the global profile edits.
+fn long_press_section(
+    button: ButtonId,
+    press: &Action,
+    hold: Option<&Action>,
+    data: &BindingInspectorData<'_>,
+    overridden: bool,
+    picker: ActionPickerContext<'_>,
+    pal: Palette,
+) -> Option<gpui::AnyElement> {
+    match data.editing_app {
+        None if button.supports_long_press() => Some(
+            v_flex()
+                .gap_3()
+                .child(long_press_row(
+                    button,
+                    press,
+                    hold.is_some(),
+                    picker.view,
+                    pal,
+                ))
+                .children(hold.map(|hold| {
+                    hold_action_card(
+                        hold,
+                        ActionPickerContext {
+                            open: picker.target == Some(PickerTarget::Hold),
+                            toggle: MouseModelView::toggle_hold_picker,
+                            ..picker
+                        },
+                        pal,
+                    )
+                }))
+                .into_any_element(),
+        ),
+        Some(app) if data.long_press.contains_key(&button) && !overridden => Some(
+            div()
+                .debug_selector(|| "inspector-long-press-app-note".into())
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!(
+                    "actions.app_profile_action_replaces_long_press",
+                    app => app.to_string()
+                ))
+                .into_any_element(),
+        ),
+        _ => None,
+    }
+}
+
+/// The long-press switch. On, holding the button runs an action of its own,
+/// which starts as nothing until one is picked; off, the hold action goes
+/// and the press keeps its own.
+///
+/// The gesture inspector offers it too: turning it on there leaves gesture
+/// mode, so the selected direction goes back to Click.
+///
+/// A press that lasts only while the button is held (DPI Shift, G-Shift)
+/// cannot run on release, so the switch stays off and says why.
+fn long_press_row(
+    button: ButtonId,
+    press: &Action,
+    enabled: bool,
+    view: &Entity<MouseModelView>,
+    pal: Palette,
+) -> impl IntoElement {
+    let observer = view.clone();
+    let refused = !enabled && !LongPressBinding::takes_press(press);
+    let description = if refused {
+        tr!(
+            "actions.held_press_takes_no_hold_action",
+            action => localized_action_label(press)
+        )
+    } else {
+        tr!(
+            "actions.another_action_when_held_description",
+            seconds => held_seconds()
+        )
+    };
+    toggle_row(
+        "inspector-long-press-row",
+        pal,
+        tr!("actions.another_action_when_held"),
+        description,
+        Toggle::new("inspector-long-press-toggle")
+            .selected(enabled)
+            .disabled(refused)
+            .on_change(move |enabled, _window, cx| {
+                let hold = enabled.then_some(Action::None);
+                AppState::apply(cx, |state| state.commit_long_press(button, hold));
+                observer.update(cx, |view, cx| {
+                    view.select_gesture_direction(GestureDirection::Click);
+                    cx.notify();
+                });
+            }),
+    )
+}
+
+/// How long a long press is held, in seconds, as the inspector shows it.
+fn held_seconds() -> String {
+    format!("{:.1}", LONG_PRESS_THRESHOLD.as_secs_f32())
+}
+
+/// The heading's status line. A button that holds the wheel, or has a hold
+/// action, is customized even while its press keeps the default action.
 fn button_status(
     button: ButtonId,
     action: &Action,
     data: &BindingInspectorData<'_>,
     overridden: bool,
 ) -> gpui::SharedString {
-    let default =
-        *action == default_binding_on(data.layout, button) && !data.wheel_hold.contains(&button);
+    let default = *action == default_binding_on(data.layout, button)
+        && !data.wheel_hold.contains(&button)
+        && !data.long_press.contains_key(&button);
     match (data.editing_app, overridden, default) {
         (Some(app), true, _) => tr!("actions.overridden_in_app", app => app.to_string()),
         (Some(_), false, _) => tr!("profiles.inherited_from_default"),
@@ -493,6 +660,10 @@ fn gesture_inspector(
         .child(current_action_card(&current, picker, pal))
         .when(offer_wheel_hold, |panel| {
             panel.child(wheel_hold_row(button, false, picker.view, pal))
+        })
+        .when(button.supports_long_press(), |panel| {
+            let click = gesture_action(gesture_map, button, GestureDirection::Click);
+            panel.child(long_press_row(button, &click, false, picker.view, pal))
         })
         .child(
             control_button("inspector-single-action")
@@ -937,6 +1108,39 @@ fn current_action_card(
     )
 }
 
+/// The press card of a long-press button: the action a press shorter than
+/// the hold runs.
+fn press_action_card(
+    action: &Action,
+    picker: ActionPickerContext<'_>,
+    pal: Palette,
+) -> impl IntoElement {
+    selection_card(
+        "inspector-current-action",
+        tr!("actions.on_press"),
+        action_icon_path(action),
+        localized_action_label(action),
+        picker,
+        pal,
+    )
+}
+
+/// The card that picks the action holding a long-press button runs.
+fn hold_action_card(
+    action: &Action,
+    picker: ActionPickerContext<'_>,
+    pal: Palette,
+) -> impl IntoElement {
+    selection_card(
+        "inspector-hold-action",
+        tr!("actions.when_held", seconds => held_seconds()),
+        action_icon_path(action),
+        localized_action_label(action),
+        picker,
+        pal,
+    )
+}
+
 fn gesture_summary_card(picker: ActionPickerContext<'_>, pal: Palette) -> impl IntoElement {
     selection_card(
         "inspector-current-gesture-summary",
@@ -1296,6 +1500,8 @@ mod tests {
         ));
     }
 
+    static NO_LONG_PRESS: BTreeMap<ButtonId, Action> = BTreeMap::new();
+
     fn global_profile<'a>(
         bindings: &'a BTreeMap<ButtonId, Action>,
         gesture_maps: &'a BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
@@ -1311,6 +1517,7 @@ mod tests {
             hidden_actions: &[],
             virtual_thumbwheel: true,
             wheel_hold,
+            long_press: &NO_LONG_PRESS,
             editing_app: None,
             overridden: None,
             press_force: None,

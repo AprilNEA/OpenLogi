@@ -15,6 +15,7 @@ mod identity;
 mod keyboard;
 mod lighting;
 mod links;
+mod long_press;
 mod migrations;
 mod per_app;
 mod schema;

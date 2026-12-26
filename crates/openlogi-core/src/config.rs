@@ -22,6 +22,7 @@ mod function_key;
 mod gestures;
 mod identity;
 mod key_trigger;
+mod long_press;
 mod migrate;
 mod per_app;
 mod per_device;
