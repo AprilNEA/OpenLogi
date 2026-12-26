@@ -545,8 +545,9 @@ impl Running {
             // Devices likely power-cycled during the sleep; the next snapshot
             // re-applies their volatile settings (#189).
             InventoryEvent::SystemWake => {
-                // A release during sleep may never reach the retained OS hook.
-                self.cancel_inventory_hook_presses();
+                // A release during sleep may never reach the retained OS hook,
+                // whether it was a mouse button's or a function key's.
+                self.cancel_hook_presses();
                 self.orchestrator.lock().await.reapply_after_system_resume();
             }
             InventoryEvent::BacklightChanged {
@@ -579,6 +580,12 @@ impl Running {
     /// before later unattributed pointer motion can continue a volume gesture.
     fn cancel_inventory_hook_presses(&self) {
         self.inputs.dispatcher.cancel_hook_mouse_buttons();
+        self.inputs.scroll_input.cancel_hooks();
+    }
+
+    /// End everything the OS hook holds, function keys included.
+    fn cancel_hook_presses(&self) {
+        self.inputs.dispatcher.cancel_hook_buttons();
         self.inputs.scroll_input.cancel_hooks();
     }
 
@@ -731,8 +738,7 @@ impl Running {
     /// Stop the hook so no new edge can race the lifecycle cancellation.
     fn stop_hook(&mut self) {
         self.hook = None;
-        self.inputs.dispatcher.cancel_hook_buttons();
-        self.inputs.scroll_input.cancel_hooks();
+        self.cancel_hook_presses();
     }
 
     async fn handle_shutdown_request(&mut self, request: ShutdownRequest) {

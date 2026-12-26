@@ -1462,6 +1462,36 @@ fn canceling_hook_mouse_buttons_keeps_a_held_function_key() {
     assert!(owner.shutdown());
 }
 
+/// System wake cancels hook presses because sleep can swallow a release, a
+/// function key's included.
+#[test]
+fn canceling_hooks_ends_a_function_key_whose_release_was_lost() {
+    let (sent, received) = mpsc::channel();
+    let mut owner = ButtonRuntimeOwner::spawn(move |event| {
+        sent.send(event)
+            .expect("test receiver should stay connected");
+    })
+    .expect("button worker should start");
+    let input = owner.input();
+    let action = Action::HoldShortcut("Ctrl+Space".parse().expect("valid shortcut"));
+    let key = input
+        .try_hook_key_down(0x7a, &action, ActionDispatchTarget::Keyboard)
+        .expect("key down should be queued");
+    assert!(matches!(
+        recv_event(&received),
+        ButtonRuntimeEvent::Started(_)
+    ));
+
+    input.cancel_hooks();
+
+    let ButtonRuntimeEvent::Ended { press, reason } = recv_event(&received) else {
+        panic!("a lost release must not leave the key held");
+    };
+    assert_eq!(press.token, key);
+    assert_eq!(reason, EndReason::Canceled(CancelReason::SourceEnded));
+    assert!(owner.shutdown());
+}
+
 #[test]
 fn worker_emits_balanced_shutdown_and_rejects_later_input() {
     let (sent, received) = mpsc::channel();
