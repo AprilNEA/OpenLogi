@@ -20,3 +20,9 @@ pub mod receiver;
 
 /// Logitech's USB/Bluetooth vendor ID.
 pub const LOGITECH_VENDOR_ID: u16 = 0x046d;
+
+/// Whether this is the wired G512 X 75 keyboard.
+#[must_use]
+pub const fn is_g512_x_75(vendor_id: u16, product_id: u16) -> bool {
+    vendor_id == LOGITECH_VENDOR_ID && product_id == 0xc35f
+}
