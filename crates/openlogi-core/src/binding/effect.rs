@@ -295,6 +295,7 @@ impl Action {
             Action::HorizontalScrollLeft => Effect::Scroll { dx: -1, dy: 0 },
             Action::HorizontalScrollRight => Effect::Scroll { dx: 1, dy: 0 },
 
+            Action::PrintScreen => Effect::Key(&super::key_combo::PRINT_SCREEN),
             Action::CustomShortcut(combo) => Effect::Key(combo),
             Action::HoldShortcut(combo) | Action::TapKeyHoldingModifiers(combo) => {
                 Effect::HeldKey(combo)

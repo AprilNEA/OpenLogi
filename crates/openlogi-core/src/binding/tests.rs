@@ -365,6 +365,25 @@ fn binding_capture_region_roundtrips_as_single_string() {
     assert!(Action::catalog().contains(&Action::CaptureRegion));
 }
 
+#[test]
+fn binding_print_screen_roundtrips_and_targets_print_screen_usage() {
+    let toml = "bindings.Back = \"PrintScreen\"";
+    let parsed = toml::from_str::<BindingWrapper>(toml).expect("deserialize");
+    assert_eq!(
+        parsed.bindings[&ButtonId::Back],
+        Binding::Single(Action::PrintScreen)
+    );
+
+    let back = binding_roundtrip(parsed.bindings);
+    assert_eq!(back[&ButtonId::Back], Binding::Single(Action::PrintScreen));
+    assert_eq!(Action::PrintScreen.label(), "Print Screen");
+    assert_eq!(Action::PrintScreen.category(), Category::System);
+    assert!(Action::catalog().contains(&Action::PrintScreen));
+
+    let custom = Action::CustomShortcut("PrintScreen".parse().expect("valid shortcut"));
+    assert_eq!(Action::PrintScreen.effect(), custom.effect());
+}
+
 // ── TOML roundtrip ────────────────────────────────────────────────────────
 
 /// Serialize then deserialize `action` through TOML, using a wrapper
@@ -475,6 +494,7 @@ fn persisted_action_variant_names_are_stable() {
         "PreviousDesktop",
         "PreviousDpiPreset",
         "PreviousKeypadPage",
+        "PrintScreen",
         "Redo",
         "ReloadPage",
         "ReopenTab",

@@ -196,6 +196,9 @@ pub use succession::Identity;
 ///      button or an Actions Ring slot.
 /// v47: `FlowStatus::edge_off` and [`FlowEdgeOff`] appended — why moving the
 ///      pointer off a screen edge cannot switch from this computer.
+///      `Action::PrintScreen` appended — presses the Print Screen key itself
+///      (`VK_SNAPSHOT` on Windows, `KEY_SYSRQ` on Linux, `F13` on macOS)
+///      without OS screenshot modifiers.
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the

@@ -520,6 +520,14 @@ fn easy_switch_channel_actions() {
     assert_wire(&Action::EasySwitchChannel3, "40");
 }
 
+/// `Action::PrintScreen` is a unit variant appended after `EasySwitchChannel3`,
+/// so every earlier index is unchanged.
+#[test]
+fn print_screen_action() {
+    use openlogi_core::binding::Action;
+    assert_wire(&Action::PrintScreen, "41");
+}
+
 /// The Easy-Switch channel icons are unit variants appended after `Ban`, so
 /// every earlier index is unchanged.
 #[test]
