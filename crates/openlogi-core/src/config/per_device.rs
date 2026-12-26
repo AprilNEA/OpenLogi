@@ -195,6 +195,26 @@ impl Config {
             .lighting = Some(lighting);
     }
 
+    /// Update the lighting source currently visible on this link. Other
+    /// overrides on a link do not opt it into independent lighting.
+    pub fn set_effective_lighting(
+        &mut self,
+        device_key: &str,
+        route_key: &str,
+        lighting: Lighting,
+    ) {
+        let device = self.devices.entry(device_key.to_string()).or_default();
+        if let Some(value) = device
+            .links
+            .get_mut(route_key)
+            .and_then(|link| link.overrides.lighting.as_mut())
+        {
+            *value = lighting;
+        } else {
+            device.lighting = Some(lighting);
+        }
+    }
+
     /// The saved UVC image controls for `device_key`, or `None` if never set.
     #[must_use]
     pub fn camera_controls(&self, device_key: &str) -> Option<CameraControls> {

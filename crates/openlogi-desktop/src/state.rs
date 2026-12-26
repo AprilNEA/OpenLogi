@@ -39,6 +39,7 @@ pub(crate) use flow::{
 };
 pub(crate) use gaming_keys::GamingKeys;
 pub use light::LightCommandStatus;
+pub(crate) use lighting::effects as lighting_effects;
 pub(crate) use load::Load;
 pub use load::{
     BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,

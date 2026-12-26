@@ -190,6 +190,7 @@ pub struct SharedHandles {
     pub watched_lights: WatchedLights,
     /// Orders every path's Fn-lock writes per keyboard.
     fn_lock_order: WriteOrder,
+    analog_order: Arc<crate::hardware::AnalogWrites>,
     /// Orders the GUI's report-rate writes and the reconnect reapply's per
     /// mouse.
     report_rate_order: WriteOrder,
@@ -920,6 +921,7 @@ impl Orchestrator {
             host_switch_links,
             watched_lights,
             fn_lock_order: WriteOrder::default(),
+            analog_order: Arc::default(),
             report_rate_order: WriteOrder::default(),
             pointer_speeds: Arc::default(),
             force_sensing_order: WriteOrder::default(),
@@ -1677,10 +1679,14 @@ impl Orchestrator {
         // Retire departing routes before forgetting them. Offline routes that
         // remain in inventory still observe config changes without doing I/O.
         for old in &self.devices {
-            if let Some(route) = &old.route
-                && !devices.iter().any(|dev| same_device_lifecycle(old, dev))
-            {
+            let Some(route) = &old.route else { continue };
+            let next = devices.iter().find(|dev| same_device_lifecycle(old, dev));
+            if next.is_none() {
                 self.shared.disabled_keys_order.retire(route);
+            }
+            if next.is_none_or(|dev| old.online && !dev.online) {
+                self.shared.transport_turns.retire_lighting(route);
+                self.shared.analog_order.retire(route);
             }
         }
         self.disabled_keys_recovery =
@@ -1747,6 +1753,17 @@ impl Orchestrator {
             }
         }
         for &idx in &targets {
+            // A wake may reset volatile state even on the same publication.
+            if let Some(route) = &devices[idx].route
+                && (forced.budget().is_some()
+                    || self
+                        .devices
+                        .iter()
+                        .any(|old| !old.online && same_device_lifecycle(old, &devices[idx])))
+            {
+                self.shared.transport_turns.lighting.reset(route);
+                self.shared.analog_order.retire(route);
+            }
             self.reapply_volatile_settings(&devices[idx], &devices);
         }
         self.drive_disabled_keys_recovery(&devices, &targets, &disabled_keys_targets);
@@ -1942,6 +1959,54 @@ impl Orchestrator {
         self.forced_reapply = self.forced_reapply.device_reconnected();
     }
 
+    /// Capture the current unit and publication before releasing the
+    /// inventory lock. The caller waits for the worker outside the lock.
+    pub fn start_lighting(
+        &self,
+        route: &DeviceRoute,
+        lighting: &openlogi_core::config::Lighting,
+    ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
+        let dev = self
+            .devices
+            .iter()
+            .find(|dev| dev.online && dev.route.as_ref() == Some(route))
+            .ok_or(WriteError::DeviceNotFound)?;
+        self.shared
+            .reaching(dev.unit_id)
+            .device(route)
+            .lighting(lighting)
+    }
+
+    /// The firmware has finished scanning switches, or the end notification
+    /// was lost. Restore only this keyboard, independently of report rate
+    /// and of the generic settings-revision mechanism.
+    pub fn after_switch_scan(&self, update: &openlogi_hid::inventory::events::SwitchScanUpdate) {
+        for dev in &self.devices {
+            if dev.online
+                && let Some(route) = &dev.route
+                && route.is_g512_x_75()
+            {
+                self.shared.analog_order.after_scan(
+                    self.shared.reaching(dev.unit_id).keyboard_device(route),
+                    configured_analog(&self.config, dev),
+                    update,
+                );
+            }
+        }
+    }
+
+    fn apply_analog(&self, dev: &AgentDevice) {
+        let Some(route) = &dev.route else { return };
+        let Some(settings) = configured_analog(&self.config, dev) else {
+            return;
+        };
+        self.shared.analog_order.write_analog_in_background(
+            self.shared.reaching(dev.unit_id).keyboard_device(route),
+            settings,
+            None,
+        );
+    }
+
     /// Push the persisted volatile settings (lighting, sensor DPI, SmartShift,
     /// native wheel mode) to one device. Mouse settings run on one background
     /// thread and one HID++ channel so concurrent multi-open of the same
@@ -1963,6 +2028,7 @@ impl Orchestrator {
         let key = &dev.config_key;
         let route_key = stable_id(dev).route_key();
         let device = self.config.devices.get(key.as_str());
+        self.apply_analog(dev);
         let saved = saved_speed(&self.config, dev);
         let speed_write =
             saved.and_then(|saved| self.shared.pointer_speeds.reapply(key, &route, saved));
@@ -2001,8 +2067,11 @@ impl Orchestrator {
         // A disabled entry is re-applied too: it writes black, and a device
         // whose firmware powers its lighting back on would otherwise ignore the
         // user's "off" after every reconnect.
-        if let Some(lighting) = device.and_then(|d| d.effective_lighting(&route_key)) {
-            crate::hardware::set_lighting_in_background(self.shared.device(&route), lighting);
+        if let Some(lighting) = configured_lighting(&self.config, dev) {
+            crate::hardware::set_lighting_in_background(
+                self.shared.reaching(dev.unit_id).device(&route),
+                lighting,
+            );
         }
         if let Some(fn_lock) = self.config.fn_lock(key) {
             self.shared.write_fn_lock_in_background(&route, fn_lock);
@@ -2443,12 +2512,43 @@ impl Orchestrator {
         self.apply_changed_fn_locks(&previous);
         self.apply_changed_force_sensing(&previous);
         for dev in &self.devices {
+            if let Some(route) = &dev.route
+                && configured_analog(&previous, dev) != configured_analog(&self.config, dev)
+            {
+                if configured_analog(&self.config, dev).is_none() {
+                    self.shared.analog_order.retire(route);
+                } else {
+                    self.apply_analog(dev);
+                }
+            }
             let was_enabled = dev
                 .resolve_config_key(&previous)
                 .is_some_and(|key| previous.device_enabled(key.as_str()));
             let enabled = dev
                 .resolve_config_key(&self.config)
                 .is_some_and(|key| self.config.device_enabled(key.as_str()));
+            if let Some(route) = &dev.route {
+                let current = configured_lighting(&self.config, dev);
+                let changed = current != configured_lighting(&previous, dev);
+                if changed {
+                    self.shared
+                        .transport_turns
+                        .lighting
+                        .settings_changed(route, current);
+                }
+                if route.is_g512_x_75() {
+                    if let Some(lighting) = current {
+                        if dev.online && changed {
+                            crate::hardware::set_lighting_in_background(
+                                self.shared.reaching(dev.unit_id).device(route),
+                                lighting,
+                            );
+                        }
+                    } else {
+                        crate::hardware::release_lighting_in_background(self.shared.device(route));
+                    }
+                }
+            }
             if was_enabled
                 && !enabled
                 && let Some(route) = &dev.route
@@ -2641,6 +2741,28 @@ fn desktop_switch(settings: &AppSettings) -> openlogi_inject::DesktopSwitch {
     } else {
         openlogi_inject::DesktopSwitch::Instant
     }
+}
+
+fn configured_lighting<'a>(
+    config: &'a Config,
+    dev: &AgentDevice,
+) -> Option<&'a openlogi_core::config::Lighting> {
+    let key = dev.resolve_config_key(config)?;
+    let device = config.devices.get(key.as_str())?;
+    device.enabled.then_some(())?;
+    device.effective_lighting(&stable_id(dev).route_key())
+}
+
+fn configured_analog<'a>(
+    config: &'a Config,
+    dev: &AgentDevice,
+) -> Option<&'a openlogi_core::config::analog::AnalogSettings> {
+    if !dev.online {
+        return None;
+    }
+    let key = dev.resolve_config_key(config)?;
+    let device = config.devices.get(key.as_str())?;
+    device.analog.as_ref().filter(|_| device.enabled)
 }
 
 fn configured_disabled_keys(config: &Config, device_key: &str) -> Option<DisableKeysMask> {

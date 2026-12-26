@@ -313,6 +313,13 @@ impl ChannelRegistry {
         })
     }
 
+    /// Whether this publication has ended, as opposed to a temporarily
+    /// offline receiver slot that can still owe a firmware hand-back.
+    #[must_use]
+    pub fn is_retired(&self, shared: &SharedChannel) -> bool {
+        self.publication(shared) == PublicationState::Retired
+    }
+
     /// Wait until the exact route is withdrawn or another channel wins.
     /// Subscribe before checking so a withdrawal cannot race the first wait.
     pub(crate) async fn wait_until_withdrawn(&self, shared: &SharedChannel) {
