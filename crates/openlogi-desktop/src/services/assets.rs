@@ -236,9 +236,9 @@ pub struct AssetResolver {
 
 impl AssetResolver {
     /// A resolver that reads and writes only `root`: no bundle and no user
-    /// cache, so a test's outcome does not depend on what the machine has
-    /// downloaded.
-    #[cfg(test)]
+    /// cache, so the outcome of a test or native QA capture does not depend on
+    /// what the machine has downloaded.
+    #[cfg(any(test, all(feature = "native-ui-qa", target_os = "macos")))]
     pub(crate) fn isolated(root: &Path) -> Self {
         Self {
             read_roots: vec![root.to_path_buf()],
