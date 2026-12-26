@@ -163,7 +163,6 @@ impl Located {
     }
 
     fn write(&self, value: ControlValue) -> Result<(), Status> {
-        let (selector, scope) = selectors(self.control);
         match value {
             ControlValue::Level(level) => {
                 let level = self.read_level().map_or(level, |stage| stage.clamp(level));
@@ -172,19 +171,20 @@ impl Located {
                     reason = "a gain in dB fits f32, CoreAudio's own type for it"
                 )]
                 let decibels = level.decibels() as f32;
-                for &element in &self.elements {
-                    write(self.device, address(selector, scope, element), decibels)?;
-                }
+                self.write_elements(decibels, write)
             }
-            ControlValue::Switch(on) => {
-                for &element in &self.elements {
-                    write(
-                        self.device,
-                        address(selector, scope, element),
-                        u32::from(on),
-                    )?;
-                }
-            }
+            ControlValue::Switch(on) => self.write_elements(u32::from(on), write),
+        }
+    }
+
+    fn write_elements<T: Copy + std::fmt::Debug>(
+        &self,
+        value: T,
+        mut set: impl FnMut(AudioObjectID, AudioObjectPropertyAddress, T) -> Result<(), Status>,
+    ) -> Result<(), Status> {
+        let (selector, scope) = selectors(self.control);
+        for &element in &self.elements {
+            set(self.device, address(selector, scope, element), value)?;
         }
         debug!(device = self.device, control = ?self.control, ?value, "microphone control written");
         Ok(())
