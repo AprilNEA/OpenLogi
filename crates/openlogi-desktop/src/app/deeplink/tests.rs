@@ -62,7 +62,7 @@ fn scanning(profile: &DeviceProfile) -> AgentSnapshot {
 /// open.
 fn launch(config: Config, persistence: ConfigPersistence, cx: &mut App) {
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let resolver = AssetResolver::new();
+    let resolver = AssetResolver::empty();
     let state = cx.new(|_| {
         AppState::new(Sources {
             persistence,
@@ -77,7 +77,7 @@ fn launch(config: Config, persistence: ConfigPersistence, cx: &mut App) {
 /// does for every snapshot.
 fn deliver(snapshot: &AgentSnapshot, links: &mut Deeplinks, cx: &mut App) {
     AppState::update(cx, |state, _| {
-        let _ = state.apply_agent_snapshot(snapshot, &AssetResolver::new(), &[]);
+        let _ = state.apply_agent_snapshot(snapshot, &AssetResolver::empty(), &[]);
     });
     links.retry(cx);
 }
@@ -288,7 +288,7 @@ fn camera_links_open_the_camera_on_its_preview_or_its_device_information(cx: &mu
         AppState::update(cx, |state, _| {
             let _ = state.apply_agent_snapshot(
                 &snapshot_candidate(&profile()),
-                &AssetResolver::new(),
+                &AssetResolver::empty(),
                 &[camera],
             );
         });
