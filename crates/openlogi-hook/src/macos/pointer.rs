@@ -10,8 +10,8 @@ use objc2_app_kit::{NSEvent, NSRunningApplication, NSWindow, NSWorkspace};
 use objc2_application_services::{AXError, AXUIElement};
 use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_core_graphics::{
-    CGWindowLevelForKey, CGWindowLevelKey, CGWindowListCopyWindowInfo, CGWindowListOption,
-    kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID,
+    CGWindowLevelForKey, CGWindowLevelKey, CGWindowListCopyWindowInfo, CGWindowListCreate,
+    CGWindowListOption, kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID,
 };
 
 use super::foreground::foreground_app_from_running_application;
@@ -111,7 +111,25 @@ fn window_number_under_pointer() -> Option<isize> {
     rx.recv_timeout(MAIN_THREAD_HIT_TEST_TIMEOUT).ok()
 }
 
+/// Only a hint for the watcher. An ID on screen says nothing about the
+/// current hit target, so never use this to admit an action.
+pub(crate) fn still_on_screen(window_id: u32) -> bool {
+    let Some(ids) = CGWindowListCreate(CGWindowListOption::OptionOnScreenOnly, 0) else {
+        return false;
+    };
+    (0..ids.count()).any(|index| {
+        // SAFETY: the immutable array remains alive and the index is in bounds.
+        // CGWindowListCreate stores integer CGWindowIDs in pointer slots.
+        // Never dereference them or treat them as Core Foundation objects.
+        unsafe { ids.value_at_index(index) }.addr() == window_id as usize
+    })
+}
+
 pub(crate) fn pointer_context() -> Option<PointerContext> {
+    sample().map(|(context, _)| context)
+}
+
+pub(crate) fn sample() -> Option<(PointerContext, u32)> {
     let window_number = window_number_under_pointer()?;
     let window_id = u32::try_from(window_number).ok().filter(|id| *id != 0)?;
     let windows = CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, window_id)?;
@@ -131,7 +149,7 @@ pub(crate) fn pointer_context() -> Option<PointerContext> {
         && last.layer == layer
         && last.process_id == process_id
     {
-        return Some(last.context.clone());
+        return Some((last.context.clone(), window_id));
     }
     let owner = process_id.and_then(owner_app);
     let target = classify(layer, owner.as_ref(), process_id, reported_window_id)?;
@@ -146,7 +164,7 @@ pub(crate) fn pointer_context() -> Option<PointerContext> {
         process_id,
         context: context.clone(),
     });
-    Some(context)
+    Some((context, window_id))
 }
 
 // No public API joins AXUIElement and CGWindowID. This long-lived private SPI

@@ -29,7 +29,11 @@ const IDLE_RECHECK: Duration = Duration::from_secs(1);
 /// orchestrator ignores every pointer context, so the watcher parks instead.
 static FOLLOWING: AtomicBool = AtomicBool::new(true);
 
-/// The watcher thread, unparked when [`FOLLOWING`] turns back on.
+/// A ring can open or close via HID++ without an event reaching the tap.
+#[cfg(target_os = "macos")]
+static RING_CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// The worker to wake on profile or ring changes.
 static WATCHER: Mutex<Option<Thread>> = Mutex::new(None);
 
 /// Observe the window or desktop under the pointer. Only context transitions
@@ -77,6 +81,18 @@ pub fn set_profile_target(target: MouseProfileTarget) {
     if FOLLOWING.swap(following, Ordering::AcqRel) == following || !following {
         return;
     }
+    wake_watcher();
+}
+
+/// The overlay can be on a non-normal window layer, which the native lookup
+/// deliberately reports as unavailable. Refresh across its presentation change.
+#[cfg(target_os = "macos")]
+pub(crate) fn ring_changed() {
+    RING_CHANGED.store(true, Ordering::Release);
+    wake_watcher();
+}
+
+fn wake_watcher() {
     if let Some(watcher) = WATCHER
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -92,6 +108,8 @@ fn run(tx: &watch::Sender<PointerContext>, following: &AtomicBool) {
     *WATCHER.lock().unwrap_or_else(PoisonError::into_inner) = Some(thread::current());
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     let mut idle_wait = IDLE_RECHECK;
+    #[cfg(target_os = "macos")]
+    let mut settle = 0_u8;
     while !tx.is_closed() {
         if !following.load(Ordering::Acquire) {
             // Receiver closure does not unpark this thread. Bound the wait so
@@ -99,6 +117,9 @@ fn run(tx: &watch::Sender<PointerContext>, following: &AtomicBool) {
             thread::park_timeout(IDLE_RECHECK);
             continue;
         }
+        #[cfg(target_os = "macos")]
+        let (current, visible) = PointerContext::watch_sample();
+        #[cfg(not(target_os = "macos"))]
         let current = openlogi_hook::pointer_context();
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         let surface = Surface::of(&current);
@@ -106,12 +127,36 @@ fn run(tx: &watch::Sender<PointerContext>, following: &AtomicBool) {
             if *previous == current {
                 return false;
             }
+            #[cfg(target_os = "macos")]
+            if visible.is_some() {
+                settle = SETTLE_CHECKS;
+            }
             *previous = current;
             true
         });
-        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        #[cfg(target_os = "macos")]
         {
-            idle_wait = wait_for_activity(idle_wait, surface);
+            if RING_CHANGED.swap(false, Ordering::AcqRel) {
+                settle = SETTLE_CHECKS;
+            }
+            let surface = recheck_surface(surface, visible.is_some(), &mut settle);
+            let wait = |timeout| match visible.as_ref() {
+                Some(check) if timeout > MOTION_INTERVAL => {
+                    let start = Instant::now();
+                    wait_for_dismissal(timeout, check, PointerContext::wait_for_activity, || {
+                        start.elapsed()
+                    })
+                }
+                _ => PointerContext::wait_for_activity(timeout),
+            };
+            idle_wait = wait_for_activity(idle_wait, surface, wait);
+            if visible.is_some() && idle_wait == MOTION_INTERVAL {
+                settle = SETTLE_CHECKS;
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            idle_wait = wait_for_activity(idle_wait, surface, PointerContext::wait_for_activity);
         }
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         thread::sleep(MOTION_INTERVAL);
@@ -173,7 +218,11 @@ fn is_overlay(app: &ForegroundApp) -> bool {
 /// change, or `idle_wait`, then hold re-queries at least [`MOTION_INTERVAL`]
 /// apart. Returns how long the next wait may idle.
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-fn wait_for_activity(idle_wait: Duration, surface: Surface) -> Duration {
+fn wait_for_activity(
+    idle_wait: Duration,
+    surface: Surface,
+    wait: impl FnOnce(Duration) -> bool,
+) -> Duration {
     let started = Instant::now();
     let timeout = match surface {
         // The user comes back with mouse input; the recheck bounds a return
@@ -186,7 +235,7 @@ fn wait_for_activity(idle_wait: Duration, surface: Surface) -> Duration {
         Surface::Settled if !PointerContext::motion_is_tracked() => MOTION_INTERVAL,
         Surface::Settled => idle_wait,
     };
-    let woke = PointerContext::wait_for_activity(timeout);
+    let woke = wait(timeout);
     if let Some(rest) = MOTION_INTERVAL.checked_sub(started.elapsed()) {
         thread::sleep(rest);
     }
@@ -196,9 +245,106 @@ fn wait_for_activity(idle_wait: Duration, surface: Surface) -> Duration {
     if woke { MOTION_INTERVAL } else { IDLE_RECHECK }
 }
 
+/// Keep hit testing across asynchronous presentation and dismissal.
+#[cfg(target_os = "macos")]
+const SETTLE_CHECKS: u8 = 5;
+
+/// Only a positive hit on an unclassified window supplies a visibility
+/// check. Failed lookups and identified ring windows keep the fast retry.
+#[cfg(target_os = "macos")]
+fn recheck_surface(surface: Surface, has_probe: bool, remaining: &mut u8) -> Surface {
+    if *remaining > 0 {
+        *remaining -= 1;
+        Surface::Fleeting
+    } else if has_probe {
+        Surface::Settled
+    } else {
+        surface
+    }
+}
+
+/// Between full hit tests, look only for the disappearance of the window
+/// we hit. Preserve the full-query deadline for movement, occlusion and ID
+/// reuse. An early unpark (e.g. ring change) also ends the wait.
+#[cfg(target_os = "macos")]
+fn wait_for_dismissal(
+    deadline: Duration,
+    visible: impl Fn() -> bool,
+    mut wait: impl FnMut(Duration) -> bool,
+    elapsed: impl Fn() -> Duration,
+) -> bool {
+    loop {
+        let before = elapsed();
+        let remaining = deadline.saturating_sub(before);
+        if remaining <= MOTION_INTERVAL {
+            return wait(remaining);
+        }
+        if wait(MOTION_INTERVAL) {
+            return true;
+        }
+        let now = elapsed();
+        if now >= deadline || now.saturating_sub(before) < MOTION_INTERVAL || !visible() {
+            return false;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    use std::cell::Cell;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_a_confirmed_surface_can_settle_after_a_ring_change() {
+        let mut remaining = SETTLE_CHECKS;
+        for _ in 0..SETTLE_CHECKS {
+            assert_eq!(
+                recheck_surface(Surface::Fleeting, true, &mut remaining),
+                Surface::Fleeting
+            );
+        }
+        assert_eq!(
+            recheck_surface(Surface::Fleeting, true, &mut remaining),
+            Surface::Settled
+        );
+        assert_eq!(
+            recheck_surface(Surface::Fleeting, false, &mut remaining),
+            Surface::Fleeting
+        );
+        assert_eq!(
+            recheck_surface(Surface::Settled, false, &mut remaining),
+            Surface::Settled
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn dismissal_and_input_interrupt_the_idle_wait() {
+        for (disappears, input, expected) in [(2, 0, 2), (0, 3, 3), (0, 0, 20)] {
+            let ticks = Cell::new(0);
+            let woke = wait_for_dismissal(
+                IDLE_RECHECK,
+                || ticks.get() != disappears,
+                |delay| {
+                    assert_eq!(delay, MOTION_INTERVAL);
+                    ticks.set(ticks.get() + 1);
+                    ticks.get() == input
+                },
+                || MOTION_INTERVAL * ticks.get(),
+            );
+            assert_eq!(woke, input != 0);
+            assert_eq!(ticks.get(), expected);
+        }
+        // Ring and profile transitions can unpark without native input.
+        assert!(!wait_for_dismissal(
+            IDLE_RECHECK,
+            || panic!("unnecessary probe"),
+            |_| false,
+            || Duration::ZERO
+        ));
+    }
 
     #[test]
     fn focused_watcher_exits_after_the_last_receiver_drops() {

@@ -66,7 +66,9 @@ impl MotionTracking {
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 impl Drop for MotionTracking {
     fn drop(&mut self) {
-        MOTION_TRACKED.store(false, Ordering::Relaxed);
+        MOTION_TRACKED.store(false, Ordering::Release);
+        // Resume fallback polling even if the pointer is stationary.
+        note_activity();
     }
 }
 
@@ -99,6 +101,26 @@ pub struct PointerContext {
 }
 
 impl PointerContext {
+    #[cfg(target_os = "macos")]
+    /// Read the context and, only for a positively hit but unclassifiable
+    /// surface, a cheap visibility check for that exact window. Run both
+    /// off the input tap. A positive check cannot replace a real hit test.
+    #[must_use]
+    pub fn watch_sample() -> (Self, Option<impl Fn() -> bool>) {
+        let Some((context, id)) = platform::sample() else {
+            return (
+                Self {
+                    app: None,
+                    target: PointerTarget::Unavailable,
+                },
+                None,
+            );
+        };
+        let visible = (context.target == PointerTarget::Unavailable)
+            .then_some(move || platform::still_on_screen(id));
+        (context, visible)
+    }
+
     /// Park the calling thread until the window under the pointer may have
     /// changed — the input hook saw the pointer move or a button change, or the
     /// foreground window changed — or until `timeout` elapses. Returns whether
@@ -135,7 +157,7 @@ impl PointerContext {
     /// back to polling.
     #[must_use]
     pub fn motion_is_tracked() -> bool {
-        MOTION_TRACKED.load(Ordering::Relaxed)
+        MOTION_TRACKED.load(Ordering::Acquire)
     }
 }
 
@@ -242,5 +264,6 @@ mod tests {
             assert!(PointerContext::motion_is_tracked());
         }
         assert!(!PointerContext::motion_is_tracked());
+        assert!(PointerContext::wait_for_activity(Duration::ZERO));
     }
 }
