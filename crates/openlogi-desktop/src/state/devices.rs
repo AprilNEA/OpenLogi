@@ -627,6 +627,7 @@ fn microphone_record(microphone: &Microphone, resolver: &AssetResolver) -> Devic
         route: None,
         receiver_brand: None,
         capture_id: None,
+        camera_pan_tilt: None,
         kind: DeviceKind::Microphone,
         capabilities: None,
         hidpp10: false,
