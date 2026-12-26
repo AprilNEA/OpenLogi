@@ -6,8 +6,9 @@ use super::{AppState, StateEvent};
 use crate::platform::app_icon::AppIconExt as _;
 use gpui_kit::component::ThemeMode;
 use openlogi_core::config::{
-    AppIcon, AppSettings, Appearance, AssetSourcePreference, DeviceViewMode, MomentumScrolling,
-    MouseProfileTarget, ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
+    AppIcon, AppSettings, Appearance, AssetSourcePreference, DeviceViewMode, GestureHold,
+    MomentumScrolling, MouseProfileTarget, ThumbwheelSensitivity, UiScale,
+    VerticalScrollSensitivity,
 };
 use openlogi_core::update_feed::UpdateChannel;
 
@@ -288,6 +289,17 @@ impl AppState {
         self.config
             .edit(|config| config.app_settings.thumbwheel_sensitivity = sensitivity);
         self.persist_and_reload("thumbwheel sensitivity");
+        StateEvent::SettingsChanged.into()
+    }
+    /// Persist how long a gesture button is held before a swipe can commit and
+    /// reload the agent. An unchanged value writes nothing.
+    pub fn commit_gesture_hold(&mut self, delay: GestureHold) -> StateEvents {
+        if self.config.app_settings.gesture_hold == delay {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.gesture_hold = delay);
+        self.persist_and_reload("gesture swipe delay");
         StateEvent::SettingsChanged.into()
     }
     /// Persist the application target for mouse button profiles and reload the

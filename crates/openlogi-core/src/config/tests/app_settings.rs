@@ -216,6 +216,24 @@ fn desktop_switches_slide_unless_turned_off() {
 }
 
 #[test]
+fn gesture_hold_defaults_round_trips_and_yields_to_a_device_override() {
+    let mut cfg: Config = toml::from_str("schema_version = 11\n[app_settings]\n")
+        .expect("config predating the gesture-hold setting loads");
+    assert_eq!(cfg.gesture_hold("mouse"), GestureHold::DEFAULT);
+
+    cfg.app_settings.gesture_hold = GestureHold::from_rounded(60.0);
+    let mut cfg = write_and_read(&cfg);
+    assert_eq!(cfg.gesture_hold("mouse"), GestureHold::from_rounded(60.0));
+
+    cfg.devices.entry("mouse".into()).or_default().gesture_hold = Some(GestureHold::MAX);
+    assert_eq!(cfg.gesture_hold("mouse"), GestureHold::MAX);
+    assert_eq!(cfg.gesture_hold("other"), GestureHold::from_rounded(60.0));
+
+    assert_eq!(GestureHold::from_rounded(-1.0), GestureHold::MIN);
+    assert_eq!(GestureHold::from_rounded(9999.0), GestureHold::MAX);
+}
+
+#[test]
 fn a_config_without_an_update_channel_writes_back_unchanged() {
     let mut cfg = Config::default();
     cfg.app_settings.check_for_updates = true;
