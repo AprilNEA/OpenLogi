@@ -22,6 +22,16 @@ use crate::macos::probe as platform;
 #[cfg(target_os = "windows")]
 use crate::windows::probe as platform;
 
+/// The modifier keys held right now. Only macOS reads them; elsewhere this
+/// reports none held.
+#[must_use]
+pub fn held_modifiers() -> KeyModifiers {
+    cfg_select! {
+        target_os = "macos" => { platform::held_modifiers() }
+        _ => { KeyModifiers::default() }
+    }
+}
+
 /// A point in the native desktop coordinate space (see the module docs).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DesktopPoint {

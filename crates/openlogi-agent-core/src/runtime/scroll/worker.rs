@@ -171,6 +171,8 @@ enum ScrollCommand {
     Input(ScrollInput),
     /// Cancel both wheels of a HID++ capture session.
     CancelSession(HidppSessionId),
+    /// Cancel one OS-hook thread's wheel.
+    CancelSource(ScrollSource),
     Wake,
 }
 
@@ -378,6 +380,17 @@ impl ScrollInputHandle {
     /// Invalidate every accepted OS-hook animation without blocking.
     pub fn cancel_hooks(&self) {
         self.cancel_all();
+    }
+
+    /// Cancel the calling OS-hook thread's output without blocking, leaving
+    /// every other source's running. A full queue cancels every source instead.
+    pub(crate) fn cancel_hook_source(&self) {
+        let source = ScrollSource::current_hook();
+        if let Err(mpsc::TrySendError::Full(_)) =
+            self.commands.try_send(ScrollCommand::CancelSource(source))
+        {
+            self.cancel_all();
+        }
     }
 
     /// Cancel output belonging to one HID++ capture-session incarnation.
@@ -603,6 +616,9 @@ fn run_worker(
             }
             Ok(ScrollCommand::CancelSession(session)) => {
                 engine.cancel_session(&session, emit_smooth);
+            }
+            Ok(ScrollCommand::CancelSource(source)) => {
+                engine.cancel_source(&source, emit_smooth);
             }
             Ok(ScrollCommand::Input(_) | ScrollCommand::Wake) => {}
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -1282,6 +1298,69 @@ mod tests {
                 .iter()
                 .all(|frame| frame.phase != openlogi_inject::SmoothScrollPhase::Cancelled)
         );
+    }
+
+    /// A native wheel zoom stops its own hook's scroll, not another mouse's:
+    /// the HID++ stream accepted beside it still runs to its end.
+    #[test]
+    fn a_hook_cancellation_leaves_a_hidpp_stream_running() {
+        let preferences = preferences(true, 14);
+        let (input, commands, controls) = standalone_input(4, Arc::clone(&preferences));
+        let survivor = HidppSessionId::with_epoch("mouse-b", 3);
+        assert!(input.try_hook_scroll(ScrollDelta::wheel_ticks(1.0, 0.0)));
+        assert!(input.try_hidpp_scroll(&survivor, ScrollDelta::wheel_ticks(0.0, 1.0)));
+        input.cancel_hook_source();
+
+        let generation = Arc::clone(&input.generation);
+        let (emitted, frames) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            run_worker(
+                |deadline| receive_command(&commands, deadline),
+                &controls,
+                &generation,
+                &preferences,
+                &mut |frame| {
+                    emitted.send(frame).expect("frame receiver remains open");
+                },
+                &mut |_| {},
+            );
+        });
+
+        let mut output = Vec::new();
+        loop {
+            let frame = frames
+                .recv_timeout(Duration::from_secs(1))
+                .expect("the HID++ stream completes");
+            output.push(frame);
+            if frame.phase == openlogi_inject::SmoothScrollPhase::Ended {
+                break;
+            }
+        }
+
+        let (done, wait) = mpsc::sync_channel(0);
+        input
+            .controls
+            .send(ScrollControl::Shutdown(ShutdownRequest { done }))
+            .expect("worker control channel remains open");
+        input.wake();
+        wait.recv_timeout(Duration::from_secs(1))
+            .expect("worker acknowledges shutdown");
+        worker.join().expect("worker exits cleanly");
+
+        let total = output
+            .iter()
+            .fold(WheelDelta::ZERO, |sum, frame| sum.plus(frame.delta));
+        assert!(total.x < 0.5, "the hook's scroll was cut short: {total:?}");
+        assert!((total.y - 1.0).abs() < f64::EPSILON, "{total:?}");
+    }
+
+    #[test]
+    fn a_hook_cancellation_on_a_full_queue_cancels_every_source() {
+        let (input, _commands, _controls) = standalone_input(1, preferences(true, 14));
+        assert!(input.try_hook_scroll(ScrollDelta::wheel_ticks(0.0, 1.0)));
+
+        input.cancel_hook_source();
+        assert_eq!(input.generation.load(Ordering::Acquire), 1);
     }
 
     #[test]

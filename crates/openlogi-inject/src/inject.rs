@@ -496,6 +496,20 @@ pub fn execute(action: &Action) {
     }
 }
 
+/// Tap `combo` for a user who is already holding its modifiers, leaving them
+/// held: only the key itself is pressed, carrying the modifiers as flags.
+/// Other platforms press the whole chord, as [`execute`] would.
+pub fn tap_under_held_modifiers(combo: &KeyCombo) {
+    cfg_select! {
+        target_os = "macos" => {
+            macos::tap_under_held_modifiers(combo);
+        }
+        _ => {
+            execute(&Action::CustomShortcut(combo.clone()));
+        }
+    }
+}
+
 /// How [`Action::PreviousDesktop`] and [`Action::NextDesktop`] reach the
 /// neighbouring desktop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -176,7 +176,7 @@ fn the_device_rename_dialog_offers_save_and_cancel(cx: &mut gpui::TestAppContext
 /// Open the main window on the detail screen of `inventory`'s first device,
 /// past the connecting frame and the accessibility gate, and return its root
 /// view. Callers hold `LOCALE_LOCK`.
-fn open_device_detail(
+pub(super) fn open_device_detail(
     cx: &mut gpui::TestAppContext,
     inventory: openlogi_core::device::DeviceInventory,
     config: openlogi_core::config::Config,

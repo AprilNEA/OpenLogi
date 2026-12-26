@@ -1082,6 +1082,7 @@ impl Orchestrator {
             // names a link its capture session is not on.
             selected_route: selected.and_then(|device| device.route.clone()),
             shift_bindings,
+            wheel_zoom: key.and_then(|key| self.config.wheel_zoom_for(key)),
             ..HookMaps::default()
         }
     }
