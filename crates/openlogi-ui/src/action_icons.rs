@@ -25,7 +25,9 @@ use gpui::{AssetSource, Result, SharedString};
 /// bundled `IconName` set does not cover — About-page icons, and `mouse-left` /
 /// `mouse-right`, which are lucide's `mouse` with one button filled in, and
 /// `square-1` … `square-3`, lucide's `square` around the digits of its
-/// `heading-1` … `heading-3`, for the Easy-Switch channel actions.
+/// `heading-1` … `heading-3`, for the Easy-Switch channel actions, and
+/// `phone-hang-up`, lucide's `phone` rotated 135° (scaled to fit the 24-unit
+/// box, so the stroke keeps its weight) into the classic hung-up pose.
 ///
 /// `x.svg` duplicates `IconName::Close` on purpose: the overlay does not depend
 /// on gpui-component, and its ring cancel target has to match the settings-side
@@ -67,6 +69,8 @@ const ACTION_ICONS: &[(&str, &[u8])] = &[
     ("action-icons/layout-grid.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/layout-grid.svg"))),
     ("action-icons/list-checks.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/list-checks.svg"))),
     ("action-icons/lock.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/lock.svg"))),
+    ("action-icons/mic-off.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/mic-off.svg"))),
+    ("action-icons/mic.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/mic.svg"))),
     ("action-icons/monitor.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/monitor.svg"))),
     ("action-icons/moon.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/moon.svg"))),
     ("action-icons/mouse-left.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/mouse-left.svg"))),
@@ -76,6 +80,7 @@ const ACTION_ICONS: &[(&str, &[u8])] = &[
     ("action-icons/move.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/move.svg"))),
     ("action-icons/palette.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/palette.svg"))),
     ("action-icons/pencil.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/pencil.svg"))),
+    ("action-icons/phone-hang-up.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/phone-hang-up.svg"))),
     ("action-icons/play.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/play.svg"))),
     ("action-icons/redo-2.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/redo-2.svg"))),
     ("action-icons/refresh-cw.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/refresh-cw.svg"))),
@@ -102,6 +107,8 @@ const ACTION_ICONS: &[(&str, &[u8])] = &[
     ("action-icons/unifying.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/unifying.svg"))),
     ("action-icons/usb.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/usb.svg"))),
     ("action-icons/user.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/user.svg"))),
+    ("action-icons/video-off.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/video-off.svg"))),
+    ("action-icons/video.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/video.svg"))),
     ("action-icons/volume-1.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/volume-1.svg"))),
     ("action-icons/volume-2.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/volume-2.svg"))),
     ("action-icons/volume-x.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/volume-x.svg"))),

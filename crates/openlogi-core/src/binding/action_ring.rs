@@ -565,6 +565,31 @@ Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
         ));
     }
 
+    /// Mirrors the call-control example in `docs/CONFIGURATION.md`.
+    #[test]
+    fn documented_call_control_icons_deserialize() {
+        let layout = toml::from_str::<ActionRingLayout>(
+            r#"
+[slots]
+Left = { action = { CustomShortcut = "Cmd+Shift+M" }, icon = "MicrophoneOff", label = "Mute" }
+Right = { action = { CustomShortcut = "Cmd+Shift+V" }, icon = "VideoCameraOff", label = "Camera" }
+Bottom = { action = { CustomShortcut = "Cmd+Shift+H" }, icon = "EndCall", label = "Leave" }
+"#,
+        )
+        .expect("documented call-control ring layout failed");
+        for (slot, icon) in [
+            (ActionRingSlot::Left, ActionRingIcon::MicrophoneOff),
+            (ActionRingSlot::Right, ActionRingIcon::VideoCameraOff),
+            (ActionRingSlot::Bottom, ActionRingIcon::EndCall),
+        ] {
+            assert_eq!(layout.slots[&slot].custom_icon(), Some(icon));
+            assert!(matches!(
+                layout.slots[&slot].action(),
+                Action::CustomShortcut(_)
+            ));
+        }
+    }
+
     #[test]
     fn recursive_action_fails_deserialization() {
         // A bare `"ShowActionsRing"` is not a TOML document, so the slot has to

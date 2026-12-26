@@ -122,6 +122,16 @@ pub enum ActionRingIcon {
     Channel2,
     /// Easy-Switch channel 3 glyph.
     Channel3,
+    /// Microphone glyph, for an unmute or a mute-toggle shortcut.
+    Microphone,
+    /// Crossed-out microphone glyph, for a mute shortcut.
+    MicrophoneOff,
+    /// Video-camera glyph, for a camera-on or camera-toggle shortcut.
+    VideoCamera,
+    /// Crossed-out video-camera glyph, for a camera-off shortcut.
+    VideoCameraOff,
+    /// Hung-up phone handset glyph, for a leave-call shortcut.
+    EndCall,
 }
 
 impl ActionRingIcon {
@@ -189,11 +199,16 @@ impl ActionRingIcon {
             Self::Channel1 => "action-icons/square-1.svg",
             Self::Channel2 => "action-icons/square-2.svg",
             Self::Channel3 => "action-icons/square-3.svg",
+            Self::Microphone => "action-icons/mic.svg",
+            Self::MicrophoneOff => "action-icons/mic-off.svg",
+            Self::VideoCamera => "action-icons/video.svg",
+            Self::VideoCameraOff => "action-icons/video-off.svg",
+            Self::EndCall => "action-icons/phone-hang-up.svg",
         }
     }
 
     /// Every icon offered by the Actions Ring editor.
-    pub const ALL: [Self; 57] = [
+    pub const ALL: [Self; 62] = [
         Self::Pointer,
         Self::Mouse,
         Self::Copy,
@@ -251,6 +266,11 @@ impl ActionRingIcon {
         Self::Channel1,
         Self::Channel2,
         Self::Channel3,
+        Self::Microphone,
+        Self::MicrophoneOff,
+        Self::VideoCamera,
+        Self::VideoCameraOff,
+        Self::EndCall,
     ];
 
     /// Stable catalog key used as this icon's accessible label.
@@ -312,6 +332,11 @@ impl ActionRingIcon {
             Self::Channel1 => "actions.easy_switch_channel_1",
             Self::Channel2 => "actions.easy_switch_channel_2",
             Self::Channel3 => "actions.easy_switch_channel_3",
+            Self::Microphone => "action_ring.microphone",
+            Self::MicrophoneOff => "action_ring.microphone_off",
+            Self::VideoCamera => "action_ring.video_camera",
+            Self::VideoCameraOff => "action_ring.video_camera_off",
+            Self::EndCall => "action_ring.end_call",
         }
     }
 }
