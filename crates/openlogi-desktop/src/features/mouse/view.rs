@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, RenderOnce, SharedString, Size,
-    StatefulInteractiveElement as _, Styled, Subscription, Window, canvas, div, hsla,
-    prelude::FluentBuilder as _, px, rgb, size,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, RenderOnce, ScrollHandle,
+    SharedString, Size, StatefulInteractiveElement as _, Styled, Subscription, Window, canvas, div,
+    hsla, point, prelude::FluentBuilder as _, px, rgb, size,
 };
 use gpui_kit::base::{Button as BaseButton, ElementExt as _};
 use gpui_kit::component::{
@@ -17,7 +17,7 @@ use gpui_kit::component::{
 };
 use openlogi_core::binding::{Action, ButtonId, GamingLayout, GestureDirection};
 
-use super::editor_mode::{EditorMode, PickerDrafts};
+use super::editor_mode::{EditorMode, PickerDrafts, PickerKind};
 use super::force_sensing::{ForceSensingFacts, ForceSensingSlider, PressForce};
 use super::geometry::{
     LABEL_H, LabelDistribution, asset_dimensions_for_png, asset_has_button_labels,
@@ -25,13 +25,12 @@ use super::geometry::{
 };
 use super::hotspots::{Hotspot, MOUSE_MODEL_SIZE, MouseControlId};
 use super::inspector::{
-    ActionPickerContext, BindingInspectorData, ShortcutError, binding_inspector,
+    ActionPickerContext, BindingInspectorData, ShortcutMode, binding_inspector,
 };
 use super::leader_lines::{Geometry as LeaderGeometry, Label, paint as paint_leader_lines};
 use super::thumbwheel::ThumbwheelDirection;
 use crate::app::{glow_canvas, keyboard_glow};
-use crate::features::binding_editor::{Recording, RecordsShortcut, ShortcutRecorder};
-use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
+use crate::features::binding_editor::ShortcutFieldState;
 use crate::features::profiles::{profile_canvas_status, profile_name};
 use crate::services::assets::{GlowGeometry, ResolvedAsset};
 use crate::state::{AppState, BindingLayer, DeviceKey, DeviceRecord, StateEvent};
@@ -191,15 +190,73 @@ pub struct MouseModelView {
     hovered: Option<MouseControlId>,
     mode: EditorMode,
     action_search: Entity<InputState>,
-    pub(super) custom_shortcut_input: Entity<InputState>,
+    action_library_scroll: ScrollHandle,
+    pub(super) shortcut: Entity<ShortcutFieldState>,
     pub(super) custom_application_input: Entity<InputState>,
     pub(super) custom_command_input: Entity<InputState>,
-    /// The Record button's area; a recording lasts while focus stays in it.
-    shortcut_record_focus: FocusHandle,
+    rotation: RotationPicker,
     /// The canvas area as last laid out, which the model and its cards fit
     /// inside. `None` until the first frame measures it.
     canvas_room: Option<Size<Pixels>>,
     _state_obs: Subscription,
+}
+
+/// The rotation editor can stay open beside the tap editor, so each input and
+/// validation result belongs to the rotation editor rather than the tap.
+pub(super) struct RotationPicker {
+    pub(super) search: Entity<InputState>,
+    pub(super) library_scroll: ScrollHandle,
+    pub(super) shortcut: Entity<ShortcutFieldState>,
+    pub(super) application: Entity<InputState>,
+    pub(super) command: Entity<InputState>,
+    pub(super) drafts: PickerDrafts,
+}
+
+impl RotationPicker {
+    fn new(window: &mut Window, cx: &mut Context<MouseModelView>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx));
+        let shortcut = cx.new(|cx| ShortcutFieldState::new(window, cx));
+        let application = cx.new(|cx| InputState::new(window, cx));
+        let command = cx.new(|cx| InputState::new(window, cx));
+        cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.subscribe(&application, |view, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                view.rotation.drafts.invalid.application = false;
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.subscribe(&command, |view, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                view.rotation.drafts.invalid.command = false;
+                cx.notify();
+            }
+        })
+        .detach();
+        Self {
+            search,
+            library_scroll: ScrollHandle::new(),
+            shortcut,
+            application,
+            command,
+            drafts: PickerDrafts::default(),
+        }
+    }
+
+    fn reset(&mut self, window: &mut Window, cx: &mut Context<MouseModelView>) {
+        for input in [&self.search, &self.application, &self.command] {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        self.library_scroll.set_offset(point(px(0.), px(0.)));
+        self.shortcut
+            .update(cx, |shortcut, cx| shortcut.reset(window, cx));
+        self.drafts = PickerDrafts::default();
+    }
 }
 
 impl MouseModelView {
@@ -213,38 +270,26 @@ impl MouseModelView {
             }
         })
         .detach();
-        let custom_shortcut_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p"))
-        });
-        cx.subscribe(&custom_shortcut_input, |view, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                view.edit_picker_drafts(|drafts| drafts.invalid.shortcut = None);
-                cx.notify();
-            }
-        })
-        .detach();
-        let custom_application_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(tr!("action_ring.application_folder_path_or_url"))
-        });
+        let shortcut = cx.new(|cx| ShortcutFieldState::new(window, cx));
+        let custom_application_input = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe(
             &custom_application_input,
             |view, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    view.edit_picker_drafts(|drafts| drafts.invalid.application = false);
+                    view.edit_picker_drafts(PickerKind::Action, |drafts| {
+                        drafts.invalid.application = false;
+                    });
                     cx.notify();
                 }
             },
         )
         .detach();
-        let custom_command_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(text_editor_placeholder(PowerUserKind::RunShellCommand))
-        });
+        let custom_command_input = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe(&custom_command_input, |view, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                view.edit_picker_drafts(|drafts| drafts.invalid.command = false);
+                view.edit_picker_drafts(PickerKind::Action, |drafts| {
+                    drafts.invalid.command = false;
+                });
                 cx.notify();
             }
         })
@@ -264,10 +309,11 @@ impl MouseModelView {
             hovered: None,
             mode: EditorMode::Idle,
             action_search,
-            custom_shortcut_input,
+            action_library_scroll: ScrollHandle::new(),
+            shortcut,
             custom_application_input,
             custom_command_input,
-            shortcut_record_focus: cx.focus_handle(),
+            rotation: RotationPicker::new(window, cx),
             canvas_room: None,
             _state_obs: state_obs,
         }
@@ -291,17 +337,40 @@ impl MouseModelView {
     pub(super) fn open_action_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for input in [
             &self.action_search,
-            &self.custom_shortcut_input,
             &self.custom_application_input,
             &self.custom_command_input,
         ] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
+        self.action_library_scroll.set_offset(point(px(0.), px(0.)));
+        self.shortcut
+            .update(cx, |shortcut, cx| shortcut.reset(window, cx));
         self.mode = mem::take(&mut self.mode).open_picker();
+        let shortcut_mode = MouseWorkspaceData::read(cx).map_or(ShortcutMode::Tap, |data| {
+            let (button, direction) = self
+                .mode
+                .selection()
+                .and_then(super::editor_mode::Selection::button)
+                .unwrap_or((ButtonId::Thumbwheel, GestureDirection::Click));
+            let action = if data.editing_app.is_none()
+                && let Some(gestures) = data.gesture_maps.get(&button)
+            {
+                gestures.get(&direction)
+            } else {
+                data.bindings.get(&button)
+            };
+            if matches!(action, Some(Action::HoldShortcut(_))) {
+                ShortcutMode::Hold
+            } else {
+                ShortcutMode::Tap
+            }
+        });
+        self.edit_picker_drafts(PickerKind::Action, |drafts| {
+            drafts.shortcut_mode = shortcut_mode;
+        });
     }
 
-    /// Close the action picker, ending any recording. Callers must
-    /// `cx.notify()`.
+    /// Close the action picker. Callers must `cx.notify()`.
     pub(super) fn close_action_picker(&mut self) {
         self.mode = mem::take(&mut self.mode).close_picker();
     }
@@ -326,14 +395,30 @@ impl MouseModelView {
     /// ignore it.
     pub(super) fn toggle_thumbwheel_preset_picker(
         &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
         opening: bool,
     ) {
+        if opening {
+            self.rotation.reset(window, cx);
+        }
         self.mode = mem::take(&mut self.mode).set_thumbwheel_presets(opening);
     }
 
-    pub(super) fn set_thumbwheel_custom_direction(&mut self, direction: ThumbwheelDirection) {
+    pub(super) fn set_thumbwheel_custom_direction(
+        &mut self,
+        direction: ThumbwheelDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .mode
+            .selection()
+            .and_then(super::editor_mode::Selection::thumbwheel_custom_direction)
+            != Some(direction)
+        {
+            self.rotation.reset(window, cx);
+        }
         self.mode = mem::take(&mut self.mode).set_thumbwheel_custom_direction(direction);
     }
 
@@ -342,23 +427,18 @@ impl MouseModelView {
         self.mode = mem::take(&mut self.mode).set_thumbwheel_presets(false);
     }
 
-    /// Start recording the custom shortcut, or stop the recording in
-    /// progress.
-    pub(super) fn toggle_shortcut_recording(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let area = &self.shortcut_record_focus;
-        self.mode = mem::take(&mut self.mode)
-            .toggle_recording(|| ShortcutRecorder::start(area, window, cx));
-        cx.notify();
-    }
-
     /// Change the open picker's drafts; nothing while it is closed. Callers
     /// must `cx.notify()`.
-    pub(super) fn edit_picker_drafts(&mut self, edit: impl FnOnce(&mut PickerDrafts)) {
-        if let Some(drafts) = self.mode.drafts_mut() {
+    pub(super) fn edit_picker_drafts(
+        &mut self,
+        picker: PickerKind,
+        edit: impl FnOnce(&mut PickerDrafts),
+    ) {
+        let drafts = match picker {
+            PickerKind::Action => self.mode.drafts_mut(),
+            PickerKind::Rotation => Some(&mut self.rotation.drafts),
+        };
+        if let Some(drafts) = drafts {
             edit(drafts);
         }
     }
@@ -379,14 +459,15 @@ impl MouseModelView {
         ActionPickerContext {
             open: self.mode.tap_disclosed(),
             search: &self.action_search,
-            shortcut_input: &self.custom_shortcut_input,
+            library_scroll: &self.action_library_scroll,
+            shortcut: &self.shortcut,
             application_input: &self.custom_application_input,
             command_input: &self.custom_command_input,
+            rotation: &self.rotation,
             shortcut_mode,
             wheel_direction,
-            shortcut_recording: self.mode.is_recording(),
-            shortcut_record_focus: &self.shortcut_record_focus,
             invalid,
+            kind: PickerKind::Action,
             view,
             toggle: Self::toggle_action_picker,
         }
@@ -478,14 +559,8 @@ impl MouseModelView {
             cx,
         );
         crate::ui::components::localize_placeholder(
-            &self.custom_shortcut_input,
-            tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p"),
-            window,
-            cx,
-        );
-        crate::ui::components::localize_placeholder(
-            &self.custom_application_input,
-            tr!("action_ring.application_folder_path_or_url"),
+            &self.rotation.search,
+            tr!("actions.search_actions"),
             window,
             cx,
         );
@@ -509,38 +584,6 @@ impl MouseModelView {
         let facts = ForceSensingFacts::current(cx);
         ForceSensingSlider::sync(press_force, facts.as_ref(), window, cx);
         facts
-    }
-}
-
-impl RecordsShortcut for MouseModelView {
-    /// A recorded chord fills the shortcut field, and Add commits it in the
-    /// chosen mode. A key the recorder cannot turn into a chord shows the
-    /// field's error and leaves the field as it was.
-    fn shortcut_recorded(
-        &mut self,
-        recording: Recording,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.mode = mem::take(&mut self.mode).stop_recording();
-        if let Some(drafts) = self.mode.drafts_mut() {
-            match recording {
-                Recording::Chord(combo) => {
-                    self.custom_shortcut_input.update(cx, |input, cx| {
-                        input.set_value(combo.rendered_label(), window, cx);
-                    });
-                    drafts.invalid.shortcut = None;
-                }
-                Recording::Cancelled => {}
-                Recording::Unsupported => {
-                    drafts.invalid.shortcut = Some(ShortcutError::Unrecognized);
-                }
-                Recording::ShiftedSymbol => {
-                    drafts.invalid.shortcut = Some(ShortcutError::ShiftedSymbol);
-                }
-            }
-        }
-        cx.notify();
     }
 }
 

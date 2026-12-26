@@ -29,7 +29,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, FontWeight, Hsla,
+    AnyElement, App, AppContext as _, Axis, Bounds, Context, Entity, FontWeight, Hsla,
     InteractiveElement, IntoElement, ParentElement, PathBuilder, Refineable as _, Render,
     RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
     Subscription, TextStyle, Window, canvas, div, hsla, linear_color_stop, linear_gradient, point,
@@ -38,20 +38,21 @@ use gpui::{
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    Selectable as _, h_flex, input::InputState, scroll::ScrollableElement as _, v_flex,
+    Selectable as _, h_flex,
+    input::{InputEvent, InputState},
+    scroll::{ScrollableElement as _, ScrollableMask},
+    v_flex,
 };
 use openlogi_core::binding::{
-    Action, ActionRingIcon, ButtonId, GKeyProfile, KeypadPage, WorkflowStep,
+    Action, ActionRingIcon, ButtonId, GKeyProfile, KeyCombo, KeypadPage, WorkflowStep,
 };
 use openlogi_core::config::GamingKeyMode;
 
-use super::editors::{
-    PowerUserKind, text_editor_placeholder, text_editor_seed, workflow_editor_seed,
-};
+use super::editors::{PowerUserKind, text_editor_seed, workflow_editor_seed};
 use crate::app::{glow_canvas, keyboard_glow};
 use crate::features::binding_editor::{
-    ActionOffer, PickFn, action_icon_path, action_rows_with, compact_panel, divider,
-    editor_scroll_list, editor_section,
+    ActionOffer, PickFn, ShortcutFieldState, action_icon_path, action_rows_with, compact_panel,
+    divider, editor_scroll_list, editor_section,
 };
 use crate::features::mouse::geometry::asset_dimensions_for_png;
 use crate::features::profiles::profile_name;
@@ -195,8 +196,7 @@ pub(crate) enum EditorState {
     Closed,
     CustomShortcut {
         target: EditorTarget,
-        input: Option<Entity<InputState>>,
-        invalid: bool,
+        field: Option<Entity<ShortcutFieldState>>,
     },
     Text {
         target: EditorTarget,
@@ -227,12 +227,17 @@ pub(crate) enum EditorTransition<'a> {
         current_action: Option<&'a Action>,
     },
     AttachInput(Entity<InputState>),
+    AttachShortcut(Entity<ShortcutFieldState>),
     MarkInvalid,
     PushWorkflowStep(WorkflowStep),
     RemoveWorkflowStep(usize),
     CommitText {
         expected_target: &'a KeyTarget,
         raw_text: String,
+    },
+    CommitShortcut {
+        expected_target: &'a KeyTarget,
+        combo: KeyCombo,
     },
     CommitApplication {
         expected_target: &'a KeyTarget,
@@ -246,7 +251,6 @@ pub(crate) enum EditorTransition<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum EditorOutcome {
     Applied,
-    InvalidInput,
     Refused,
     Commit { target: KeyTarget, action: Action },
 }
@@ -528,24 +532,26 @@ impl FunctionRowView {
                 key_target,
                 current_action,
             } => self.sync_editor_slot(key_idx, key_target, current_action),
+            EditorTransition::AttachShortcut(state) => match &mut self.editor {
+                EditorState::CustomShortcut { field, .. } => {
+                    *field = Some(state);
+                    EditorOutcome::Applied
+                }
+                _ => EditorOutcome::Refused,
+            },
             EditorTransition::AttachInput(state) => match &mut self.editor {
-                EditorState::CustomShortcut { input, .. }
-                | EditorState::Text { input, .. }
-                | EditorState::Application { input, .. } => {
+                EditorState::Text { input, .. } | EditorState::Application { input, .. } => {
                     *input = Some(state);
                     EditorOutcome::Applied
                 }
-                EditorState::Closed | EditorState::Workflow { .. } => EditorOutcome::Refused,
+                _ => EditorOutcome::Refused,
             },
             EditorTransition::MarkInvalid => match &mut self.editor {
-                EditorState::CustomShortcut { invalid, .. }
-                | EditorState::Application { invalid, .. } => {
+                EditorState::Application { invalid, .. } => {
                     *invalid = true;
                     EditorOutcome::Applied
                 }
-                EditorState::Closed | EditorState::Text { .. } | EditorState::Workflow { .. } => {
-                    EditorOutcome::Refused
-                }
+                _ => EditorOutcome::Refused,
             },
             EditorTransition::PushWorkflowStep(step) => match &mut self.editor {
                 EditorState::Workflow { steps, seeded, .. } => {
@@ -569,6 +575,16 @@ impl FunctionRowView {
                 expected_target,
                 raw_text,
             } => self.commit_editor_text(expected_target, raw_text),
+            EditorTransition::CommitShortcut {
+                expected_target,
+                combo,
+            } => {
+                let EditorState::CustomShortcut { target, .. } = &self.editor else {
+                    return EditorOutcome::Refused;
+                };
+                let target = target.clone();
+                self.finish_target_commit(&target, expected_target, Action::CustomShortcut(combo))
+            }
             EditorTransition::CommitApplication {
                 expected_target,
                 picked,
@@ -607,8 +623,7 @@ impl FunctionRowView {
         self.editor = match kind {
             PowerUserKind::CustomShortcut => EditorState::CustomShortcut {
                 target,
-                input: None,
-                invalid: false,
+                field: None,
             },
             PowerUserKind::TypeText => EditorState::Text {
                 target,
@@ -691,27 +706,6 @@ impl FunctionRowView {
         raw_text: String,
     ) -> EditorOutcome {
         match &self.editor {
-            EditorState::CustomShortcut { target, .. } => {
-                let target = target.clone();
-                if !self.target_matches_live_context(&target)
-                    || target.key_target.as_ref() != Some(expected_target)
-                {
-                    self.editor = EditorState::Closed;
-                    return EditorOutcome::Refused;
-                }
-                if let Ok(combo) = raw_text.parse::<openlogi_core::binding::KeyCombo>() {
-                    self.editor = EditorState::Closed;
-                    EditorOutcome::Commit {
-                        target: expected_target.clone(),
-                        action: Action::CustomShortcut(combo),
-                    }
-                } else {
-                    if let EditorState::CustomShortcut { invalid, .. } = &mut self.editor {
-                        *invalid = true;
-                    }
-                    EditorOutcome::InvalidInput
-                }
-            }
             EditorState::Text { target, kind, .. } => {
                 let (target, kind) = (target.clone(), *kind);
                 let action = match kind {
@@ -722,6 +716,7 @@ impl FunctionRowView {
                 self.finish_target_commit(&target, expected_target, action)
             }
             EditorState::Closed
+            | EditorState::CustomShortcut { .. }
             | EditorState::Application { .. }
             | EditorState::Workflow { .. } => EditorOutcome::Refused,
         }
@@ -798,35 +793,42 @@ impl FunctionRowView {
     #[must_use]
     pub(crate) fn is_editor_invalid(&self) -> bool {
         match &self.editor {
-            EditorState::CustomShortcut { invalid, .. }
-            | EditorState::Application { invalid, .. } => *invalid,
-            EditorState::Closed | EditorState::Text { .. } | EditorState::Workflow { .. } => false,
+            EditorState::Application { invalid, .. } => *invalid,
+            _ => false,
         }
     }
 
     pub(crate) fn text_state(&self) -> Option<Entity<InputState>> {
         match &self.editor {
-            EditorState::CustomShortcut { input, .. }
-            | EditorState::Text { input, .. }
-            | EditorState::Application { input, .. } => input.clone(),
-            EditorState::Closed | EditorState::Workflow { .. } => None,
+            EditorState::Text { input, .. } | EditorState::Application { input, .. } => {
+                input.clone()
+            }
+            _ => None,
         }
     }
 
     pub(crate) fn new_text_state(
         &mut self,
         seed: String,
-        placeholder: SharedString,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
         let state = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder(placeholder);
+            let mut s = InputState::new(window, cx);
             if !seed.is_empty() {
                 s.set_value(seed, window, cx);
             }
             s
         });
+        cx.subscribe(&state, |view, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                if let EditorState::Application { invalid, .. } = &mut view.editor {
+                    *invalid = false;
+                }
+                cx.notify();
+            }
+        })
+        .detach();
         let _ = self.transition_editor(EditorTransition::AttachInput(state.clone()));
         state
     }
@@ -928,17 +930,14 @@ impl Render for FunctionRowView {
             }) == EditorOutcome::Applied
                 && kind != PowerUserKind::Workflow
             {
-                if let Some(input_state) = self.text_state() {
-                    crate::ui::components::localize_placeholder(
-                        &input_state,
-                        text_editor_placeholder(kind),
-                        window,
-                        cx,
-                    );
-                } else {
+                if let EditorState::CustomShortcut { field, .. } = &self.editor {
+                    if field.is_none() {
+                        let field = cx.new(|cx| ShortcutFieldState::new(window, cx));
+                        let _ = self.transition_editor(EditorTransition::AttachShortcut(field));
+                    }
+                } else if self.text_state().is_none() {
                     self.new_text_state(
                         text_editor_seed(current_action.as_ref(), kind),
-                        text_editor_placeholder(kind),
                         window,
                         cx,
                     );
@@ -1432,6 +1431,7 @@ fn key_overview(
                             )),
                     )
                 })
+                .child(ScrollableMask::new(Axis::Vertical, scroll))
                 .vertical_scrollbar(scroll),
         )
         // The card's height is what the column grows to; whether the list
@@ -1889,7 +1889,7 @@ impl FunctionRowView {
 
         // If an editor is active, render it instead of the list.
         if !matches!(self.editor, EditorState::Closed) {
-            return super::editors::editor_card(target, &self.editor, view, pal);
+            return super::editors::editor_card(target, &self.editor, view, pal, cx);
         }
 
         let state = AppState::try_read(cx);
