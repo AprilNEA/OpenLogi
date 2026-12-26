@@ -411,8 +411,9 @@ async fn open_receiver_with_inventory(
 
 /// Overall guard so a wedged receiver can't hang the session forever.
 const SESSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
-/// Discovery / lock window opened on the receiver, in seconds.
-const DISCOVERY_TIMEOUT: u8 = 30;
+/// Discovery / lock window opened on the receiver, in seconds. Shared with
+/// the clients that count it down for the user.
+const DISCOVERY_TIMEOUT: u8 = openlogi_core::hid::pairing::SEARCH_WINDOW_SECS;
 /// How long a Unifying receiver has, after acknowledging the lock-open write,
 /// to confirm with a `0x4a` notification that the lock is open. Solaar gives
 /// up after about 1.5 s (three 500 ms checks of `lock_open`); this is a little

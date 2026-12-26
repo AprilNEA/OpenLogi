@@ -16,12 +16,13 @@
 //! jumps straight from *searching* to *paired*.
 
 use std::mem::Discriminant;
+use std::time::{Duration, Instant};
 
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
     App, Context, ElementId, FocusHandle, FontWeight, Global, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement as _, Render, ScrollHandle, SharedString, Size,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
     prelude::FluentBuilder as _, px, svg,
 };
 use gpui_kit::base::Button as BaseButton;
@@ -34,7 +35,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_core::device::ReceiverInfo;
-use openlogi_core::hid::{Click, PasskeyMethod, ReceiverSelector, find_receiver};
+use openlogi_core::hid::{Click, PasskeyMethod, ReceiverSelector, find_receiver, pairing};
 use openlogi_ipc::{FoundDevice, PairingFailure, PairingPhase};
 
 use crate::app::menu::{DIALOG_KEY_CONTEXT, Dismiss};
@@ -71,6 +72,99 @@ pub enum PairingUi {
 }
 
 impl Global for PairingUi {}
+
+/// A step the receiver ends by itself after a fixed time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TimedStage {
+    /// The receiver is searching: Bolt discovery, or the Unifying lock.
+    Search,
+    /// The receiver waits for the passkey.
+    Passkey,
+}
+
+impl TimedStage {
+    fn of(ui: &PairingUi) -> Option<Self> {
+        match ui {
+            PairingUi::Searching | PairingUi::Found(_) => Some(Self::Search),
+            PairingUi::Passkey(_) => Some(Self::Passkey),
+            PairingUi::Idle
+            | PairingUi::Pairing
+            | PairingUi::Paired { .. }
+            | PairingUi::Failed(_)
+            | PairingUi::CommandFailed(_)
+            | PairingUi::Cancelling => None,
+        }
+    }
+
+    fn window(self) -> Duration {
+        match self {
+            Self::Search => pairing::search_window(),
+            Self::Passkey => pairing::PASSKEY_WINDOW,
+        }
+    }
+}
+
+/// How near its end a step counts as run out when the session fails: the
+/// receiver's report and this window's clock do not start at the same instant.
+const RAN_OUT_SLACK: Duration = Duration::from_secs(2);
+
+/// The receiver's own deadline for the step on screen. Written only by
+/// [`set_ui`], next to the [`PairingUi`] it is derived from.
+///
+/// The agent's phase carries no start time, so a step is counted from when
+/// this app first saw it: the seconds shown can be a moment off the
+/// receiver's, and by more after the app reconnects to a session under way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct StageClock {
+    /// The timed step in progress and when it began.
+    running: Option<(TimedStage, Instant)>,
+    /// The step whose time had run out when the session failed.
+    ran_out: Option<TimedStage>,
+}
+
+impl Global for StageClock {}
+
+impl StageClock {
+    /// The clock after the flow moves to `next` at `now`. A step that only
+    /// updates — more devices found during one search — keeps its start.
+    fn advance(self, next: &PairingUi, now: Instant) -> Self {
+        if matches!(next, PairingUi::Failed(_)) {
+            let ran_out = self.running.and_then(|(stage, since)| {
+                let spent = now.saturating_duration_since(since) + RAN_OUT_SLACK;
+                (spent >= stage.window()).then_some(stage)
+            });
+            // A second, different failure does not undo what the first showed.
+            return Self {
+                running: None,
+                ran_out: ran_out.or(self.ran_out),
+            };
+        }
+        let running = TimedStage::of(next).map(|stage| match self.running {
+            Some((current, since)) if current == stage => (stage, since),
+            _ => (stage, now),
+        });
+        Self {
+            running,
+            ran_out: None,
+        }
+    }
+
+    /// Whole seconds the receiver still gives the step in progress, rounded up.
+    fn seconds_left(self, now: Instant) -> Option<u64> {
+        let (stage, since) = self.running?;
+        let left = stage
+            .window()
+            .saturating_sub(now.saturating_duration_since(since));
+        Some(left.as_secs() + u64::from(left.subsec_nanos() > 0))
+    }
+}
+
+/// The one place the pairing step changes, so the receiver's deadline for it
+/// moves with it.
+fn set_ui(cx: &mut App, next: PairingUi) {
+    cx.set_global(stage_clock(cx).advance(&next, now(cx)));
+    cx.set_global(next);
+}
 
 /// The user's pairing target outlives the auxiliary window, just like the
 /// agent's session. Closing a window must not discard the target for Retry.
@@ -131,18 +225,18 @@ pub fn apply_state(cx: &mut App, phase: Option<PairingPhase>) {
     if cx.try_global::<PairingUi>() == Some(&next) {
         return;
     }
-    cx.set_global(next);
+    set_ui(cx, next);
 }
 
 /// Report an undelivered or refused command separately from a session result.
 /// Retry, cancellation acknowledgement, or a new session replaces this verdict.
 pub fn apply_undeliverable(cx: &mut App, failure: PairingFailure) {
-    cx.set_global(PairingUi::CommandFailed(failure));
+    set_ui(cx, PairingUi::CommandFailed(failure));
 }
 
 /// The agent has finished cancellation, including when no session existed.
 pub fn apply_cancelled(cx: &mut App) {
-    cx.set_global(PairingUi::Idle);
+    set_ui(cx, PairingUi::Idle);
 }
 
 pub(crate) fn pairing_failure_text(failure: &PairingFailure) -> String {
@@ -196,12 +290,12 @@ fn receiver_selector(receiver: &ReceiverInfo) -> Option<ReceiverSelector> {
 }
 
 fn start_search(cx: &mut App, selector: ReceiverSelector) {
-    cx.set_global(PairingUi::Searching);
+    set_ui(cx, PairingUi::Searching);
     send(cx, StartPairing { selector });
 }
 
 fn cancel_search(cx: &mut App) {
-    cx.set_global(PairingUi::Cancelling);
+    set_ui(cx, PairingUi::Cancelling);
     send(cx, CancelPairing);
 }
 
@@ -225,7 +319,12 @@ pub struct AddDeviceView {
     inventory_obs: Subscription,
     #[expect(dead_code, reason = "held to take focus back from a row that is gone")]
     focus_lost_obs: Subscription,
+    /// Repaints the seconds left; held only while a timed step is on screen.
+    countdown: Option<Task<()>>,
 }
+
+/// How often a running countdown repaints.
+const COUNTDOWN_TICK: Duration = Duration::from_secs(1);
 
 /// The current step's [`choice_row`]s in the order they are shown.
 #[derive(Default)]
@@ -289,6 +388,7 @@ impl AddDeviceView {
                 this.step = step;
                 this.focus_handle.focus(window, cx);
             }
+            this.sync_countdown(cx);
             cx.notify();
         });
         let inventory_obs = AppState::repaint_on(cx, |event| {
@@ -301,6 +401,11 @@ impl AddDeviceView {
         let focus_lost_obs = cx.on_focus_lost(window, |this, window, cx| {
             this.focus_handle.focus(window, cx);
         });
+        // The window may open on a session already at a timed step.
+        let countdown = stage_clock(cx)
+            .running
+            .is_some()
+            .then(|| Self::countdown(cx));
         Self {
             focus_handle,
             step: current_step(cx),
@@ -311,7 +416,30 @@ impl AddDeviceView {
             state_obs,
             inventory_obs,
             focus_lost_obs,
+            countdown,
         }
+    }
+
+    /// Keep the repaint task for exactly as long as a timed step is shown.
+    fn sync_countdown(&mut self, cx: &mut Context<Self>) {
+        if stage_clock(cx).running.is_none() {
+            self.countdown = None;
+        } else if self.countdown.is_none() {
+            self.countdown = Some(Self::countdown(cx));
+        }
+    }
+
+    /// The passkey step has no spinner to repaint it, and a search must not
+    /// depend on one to keep its seconds moving.
+    fn countdown(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(COUNTDOWN_TICK).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
     }
 
     fn move_focus(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -375,6 +503,16 @@ impl AddDeviceView {
         }
         col
     }
+}
+
+fn stage_clock(cx: &App) -> StageClock {
+    cx.try_global::<StageClock>().copied().unwrap_or_default()
+}
+
+/// The time on the clock that also runs the repaint task, so the seconds
+/// shown and the tick that redraws them cannot drift apart.
+fn now(cx: &App) -> Instant {
+    cx.background_executor().now()
 }
 
 fn current_step(cx: &App) -> Discriminant<PairingUi> {
@@ -500,14 +638,16 @@ fn pairing_body(
     cx: &App,
 ) -> gpui::Div {
     let col = v_flex().w_full().gap_4();
+    let clock = stage_clock(cx);
+    let left = clock.seconds_left(now(cx));
     match state {
         PairingUi::Idle => col,
-        PairingUi::Cancelling => col.child(busy_line(tr!("pairing.cancelling"), pal)),
+        PairingUi::Cancelling => col.child(busy_line(tr!("pairing.cancelling"), None, pal)),
         PairingUi::Searching => col
-            .child(busy_line(tr!("pairing.searching_for_devices"), pal))
+            .child(busy_line(tr!("pairing.searching_for_devices"), left, pal))
             .child(hint(tr!("pairing.pairing_search_hint"), pal)),
         PairingUi::Found(devices) => {
-            let col = col.child(busy_line(tr!("pairing.searching_for_devices"), pal));
+            let col = col.child(busy_line(tr!("pairing.searching_for_devices"), left, pal));
             if devices.is_empty() {
                 col.child(hint(tr!("pairing.no_devices_found_yet"), pal))
             } else {
@@ -520,12 +660,14 @@ fn pairing_body(
             }
         }
         PairingUi::Pairing => col
-            .child(busy_line(tr!("pairing.pairing"), pal))
+            .child(busy_line(tr!("pairing.pairing"), None, pal))
             .child(hint(
                 tr!("pairing.follow_the_instructions_on_your_device"),
                 pal,
             )),
-        PairingUi::Passkey(method) => col.child(passkey_panel(method, pal)),
+        PairingUi::Passkey(method) => col
+            .child(passkey_panel(method, pal))
+            .when_some(left, |this, seconds| this.child(time_left(seconds, pal))),
         PairingUi::Paired { slot } => {
             col.child(status_line(tr!("pairing.device_paired")))
                 .child(hint(
@@ -536,11 +678,37 @@ fn pairing_body(
         PairingUi::Failed(failure) | PairingUi::CommandFailed(failure) => col
             .child(status_line(tr!("pairing.pairing_failed")))
             .child(hint(pairing_failure_text(failure), pal))
+            .when_some(ran_out_text(clock, failure), |this, text| {
+                this.child(
+                    div()
+                        .id("pairing-ran-out")
+                        .debug_selector(|| "pairing-ran-out".into())
+                        .child(hint(text, pal)),
+                )
+            })
             .when(
                 matches!(failure, PairingFailure::ReceiverNotFound),
                 |this| this.child(hint(tr!("device.device_connection_help"), pal)),
             ),
     }
+}
+
+/// What to do differently when the session failed as the receiver's time for
+/// a step ran out. The receiver reports that as a bare error code, or not at
+/// all, so the code alone does not tell the user the step was timed.
+fn ran_out_text(clock: StageClock, failure: &PairingFailure) -> Option<SharedString> {
+    if !matches!(
+        failure,
+        PairingFailure::Device { .. } | PairingFailure::Timeout
+    ) {
+        return None;
+    }
+    let stage = clock.ran_out?;
+    let seconds = stage.window().as_secs().to_string();
+    Some(match stage {
+        TimedStage::Search => tr!("pairing.search_ran_out", seconds => seconds),
+        TimedStage::Passkey => tr!("pairing.passkey_ran_out", seconds => seconds),
+    })
 }
 
 /// Escape: what the step's leading button does — close the window before a
@@ -745,12 +913,33 @@ fn status_line(text: impl Into<SharedString>) -> impl IntoElement {
 /// A status line for a phase that waits on the receiver or the agent, with a
 /// spinner so a long wait does not read as a hang. The spinner repaints every
 /// frame while mounted; the agent bounds each such phase with a session
-/// timeout.
-fn busy_line(text: impl Into<SharedString>, pal: Palette) -> impl IntoElement {
+/// timeout. `left` is the receiver's own remaining time for the phase, when it
+/// has one.
+fn busy_line(text: impl Into<SharedString>, left: Option<u64>, pal: Palette) -> impl IntoElement {
     h_flex()
-        .gap_2()
-        .child(Spinner::new().small().color(pal.text_muted))
-        .child(status_line(text))
+        .w_full()
+        .justify_between()
+        .gap_3()
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_2()
+                .child(Spinner::new().small().color(pal.text_muted))
+                .child(status_line(text)),
+        )
+        .when_some(left, |this, seconds| this.child(time_left(seconds, pal)))
+}
+
+/// The seconds the receiver still gives the current step.
+fn time_left(seconds: u64, pal: Palette) -> impl IntoElement {
+    div()
+        .id("pairing-time-left")
+        .debug_selector(|| "pairing-time-left".into())
+        .flex_none()
+        .text_caption()
+        .text_color(pal.text_muted)
+        .child(tr!("pairing.time_left", seconds => seconds.to_string()))
 }
 
 fn hint(text: impl Into<SharedString>, pal: Palette) -> impl IntoElement {
