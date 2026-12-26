@@ -214,10 +214,34 @@ mod tests {
         assert!(!outranks_this_process(&Live, std::process::id()));
     }
 
-    /// Process 4 is the System process, above even an elevated test run.
+    /// This process's integrity level according to Windows' own `whoami`, which
+    /// lists it as the group `S-1-16-<level>`.
+    fn level_from_whoami() -> u32 {
+        let whoami = std::path::Path::new(&std::env::var_os("SystemRoot").unwrap())
+            .join(r"System32\whoami.exe");
+        let output = std::process::Command::new(whoami)
+            .arg("/groups")
+            .output()
+            .unwrap();
+        let groups = String::from_utf8_lossy(&output.stdout);
+        let (_, label) = groups.split_once("S-1-16-").expect("an integrity label");
+        let level = label.split_whitespace().next().expect("a level");
+        level.parse().unwrap()
+    }
+
+    /// Process 4 is the System process, above even an elevated test run. A CI
+    /// runner can work at the System level itself, and then nothing outranks it.
     #[test]
-    fn the_system_process_outranks_this_one() {
-        assert!(outranks_this_process(&Live, 4));
+    fn the_system_process_outranks_anything_below_its_level() {
+        const SYSTEM: u32 = 0x4000;
+        let ours = level_from_whoami();
+        assert_eq!(Live.integrity_level(std::process::id()), Ok(ours));
+        assert_eq!(
+            outranks_this_process(&Live, 4),
+            ours < SYSTEM,
+            "this process runs at {ours:#x}, process 4 reads as {:x?}",
+            Live.integrity_level(4)
+        );
     }
 
     /// Process ids are multiples of four, so nothing runs as 3. A window
