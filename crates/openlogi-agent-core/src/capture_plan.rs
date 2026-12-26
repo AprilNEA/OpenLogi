@@ -15,7 +15,7 @@ use openlogi_core::binding::{
     Action, Binding, ButtonId, GamingLayout, GestureDirection, default_binding,
 };
 use openlogi_core::bindings::{button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for};
-use openlogi_core::config::{Config, MomentumScrolling, OnboardMemory, ThumbwheelSensitivity};
+use openlogi_core::config::{Config, MainWheelMotion, OnboardMemory, ThumbwheelSensitivity};
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_hid::DeviceRoute;
 use openlogi_hid::reprog_controls::DPI_MODE_SHIFT_CIDS;
@@ -78,10 +78,9 @@ pub struct DispatchPlan {
     /// which [`plan_for_device`] cannot see: the orchestrator fills it in,
     /// as it does `pointer`.
     pub invert_wheel: bool,
-    /// This device's effective momentum-scrolling settings (device override
-    /// or the app-wide default), carried with each report of its diverted
-    /// main wheel.
-    pub momentum: MomentumScrolling,
+    /// What this device's diverted main wheel does with its reports, carried
+    /// with each of them.
+    pub main_wheel_motion: MainWheelMotion,
     /// Pointer context used to select these mouse bindings; absent for the
     /// explicitly focused policy and keyboard input.
     pub(crate) pointer: Option<PointerSelection>,
@@ -443,7 +442,7 @@ pub fn plan_for_device(
             side_gesture_bindings,
             thumbwheel_sensitivity,
             invert_wheel: false,
-            momentum: config.momentum_scrolling(config_key),
+            main_wheel_motion: config.main_wheel_motion(config_key),
             pointer: None,
             shift_bindings: shift_bindings_for(config, config_key),
         },
@@ -453,6 +452,7 @@ pub fn plan_for_device(
 #[cfg(test)]
 mod tests {
     use openlogi_core::binding::{Binding, LongPressBinding, WheelHoldBinding};
+    use openlogi_core::config::MomentumScrolling;
     use openlogi_core::hid::{ProfileIndex, ReportRate};
     use openlogi_hid::reprog_controls::{
         GESTURE_BUTTON_CID, HAPTIC_PANEL_CID, MULTIPLATFORM_GESTURE_BUTTON_CID,
@@ -496,17 +496,21 @@ mod tests {
         let mut config = Config::default();
         config.app_settings.momentum_scrolling.enabled = true;
         let own = MomentumScrolling {
+            enabled: true,
             glide_ms: 800,
             ..MomentumScrolling::default()
         };
         config.set_device_momentum_scrolling("mouse", Some(own));
-        let momentum = |key| {
+        let motion = |key| {
             plan_for_device(&config, key, route(), None, 0, true)
                 .dispatch
-                .momentum
+                .main_wheel_motion
         };
-        assert_eq!(momentum("mouse"), own);
-        assert_eq!(momentum("other"), config.app_settings.momentum_scrolling);
+        assert_eq!(motion("mouse"), MainWheelMotion::Glide(own));
+        assert_eq!(
+            motion("other"),
+            MainWheelMotion::Glide(config.app_settings.momentum_scrolling)
+        );
     }
 
     fn plan_for_device(

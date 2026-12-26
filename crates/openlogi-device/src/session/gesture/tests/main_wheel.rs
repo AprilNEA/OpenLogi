@@ -4,8 +4,9 @@
 
 use hidpp::channel::HidppChannel;
 use hidpp::nibble::U4;
-use openlogi_core::config::ScrollResolution;
+use openlogi_core::config::{ScrollResolution, WheelMode};
 
+use super::foreign_change::{Session, written_until};
 use super::*;
 use crate::replay::ReplayChannelHandle;
 
@@ -13,6 +14,15 @@ use crate::replay::ReplayChannelHandle;
 const HIRES: u8 = 3;
 /// `getWheelCapabilities` flag: the wheel can invert natively.
 const HAS_INVERT: u8 = 0x08;
+/// `getWheelCapabilities` flag: the wheel has a ratchet it can switch.
+const HAS_SWITCH: u8 = 0x04;
+/// Ratchet switch states, as `getRatchetSwitchState` and its event carry them.
+const FREE_SPIN: u8 = 0;
+const RATCHET: u8 = 1;
+/// In place of a state: the wheel refuses to say.
+const REFUSED: u8 = 0xff;
+/// In place of a state: the answer is lost.
+const LOST: u8 = 0xfe;
 /// Mode byte 0 bits.
 const DIVERTED: u8 = 0x01;
 const HIGH_RES: u8 = 0x02;
@@ -54,12 +64,13 @@ fn invalid_argument(request: &[u8], response: &mut [u8]) {
 }
 
 /// A mouse whose only capturable feature is a `0x2121` wheel with multiplier
-/// 8, `flags` capabilities and mode byte 0 starting at `mode`. The returned
-/// cell is the wheel's live mode.
+/// 8, `flags` capabilities and mode byte 0 starting at `mode`, whose ratchet is in
+/// the state `ratchet` holds. The returned cell is the wheel's live mode.
 fn wheel_device(
     flags: u8,
     mode: u8,
     reply: SetReply,
+    ratchet: Arc<Mutex<u8>>,
 ) -> (
     ScriptedRawHidChannel,
     ReplayChannelHandle,
@@ -105,6 +116,11 @@ fn wheel_device(
                 }
                 SetReply::FailWrites => unreachable!("a failed write never reaches the wheel"),
             },
+            (HIRES, 3) if flags & HAS_SWITCH != 0 => match *ratchet.lock().unwrap() {
+                REFUSED => invalid_argument(request, &mut response),
+                LOST => return None,
+                state => response[4] = state,
+            },
             _ => panic!("unexpected capture request: {request:02x?}"),
         }
         Some(response)
@@ -133,6 +149,7 @@ fn spec(resolution: Option<ScrollResolution>, inverted: Option<bool>) -> Capture
             resolution,
             inverted,
             high_resolution: false,
+            track_ratchet: false,
         }),
         ..CaptureSpec::default()
     }
@@ -144,10 +161,12 @@ struct Armed {
     channel: Arc<HidppChannel>,
     handle: ReplayChannelHandle,
     mode: Arc<Mutex<[u8; 3]>>,
+    ratchet: Arc<Mutex<u8>>,
 }
 
 async fn arm(flags: u8, mode: u8, reply: SetReply, spec: &CaptureSpec) -> Armed {
-    let (raw, handle, mode) = wheel_device(flags, mode, reply);
+    let ratchet = Arc::new(Mutex::new(RATCHET));
+    let (raw, handle, mode) = wheel_device(flags, mode, reply, Arc::clone(&ratchet));
     let channel = scripted_channel(raw).await;
     let device = Device::new(channel.clone(), 0xff).await.unwrap();
     let mut armed = ArmedControls::default();
@@ -158,6 +177,7 @@ async fn arm(flags: u8, mode: u8, reply: SetReply, spec: &CaptureSpec) -> Armed 
         channel,
         handle,
         mode,
+        ratchet,
     }
 }
 
@@ -368,17 +388,20 @@ async fn movement_reports_reach_the_dispatcher_as_main_wheel_input() {
     handler(&movement(true, 0, 3));
     handler(&wheel_event(1, &[1]));
     let per_notch = |units| NonZeroU8::new(units).expect("non-zero");
+    let moved = std::iter::from_fn(|| inputs.try_recv().ok()).map(|input| match input {
+        CapturedInput::MainWheel {
+            delta,
+            per_notch,
+            mode,
+            at: _,
+        } => (delta, per_notch, mode),
+        other => panic!("unexpected input: {other:?}"),
+    });
     assert_eq!(
-        std::iter::from_fn(|| inputs.try_recv().ok()).collect::<Vec<_>>(),
+        moved.collect::<Vec<_>>(),
         [
-            CapturedInput::MainWheel {
-                delta: 16,
-                per_notch: per_notch(8),
-            },
-            CapturedInput::MainWheel {
-                delta: -1,
-                per_notch: per_notch(1),
-            },
+            (16, per_notch(8), WheelMode::Ratchet),
+            (-1, per_notch(1), WheelMode::Ratchet),
         ]
     );
 }
@@ -546,4 +569,194 @@ async fn a_high_resolution_divert_hands_back_the_configured_resolution() {
         mode_writes(&handle),
         [[DIVERTED | HIGH_RES, PRIORITY, RATE], [0, PRIORITY, RATE]]
     );
+}
+
+/// How long any step of these tests may take, well past the ratchet read's own
+/// budget.
+const STEP: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What `step` answers, unless it hangs.
+async fn within<T>(what: &str, step: impl Future<Output = T>) -> T {
+    tokio::time::timeout(STEP, step)
+        .await
+        .unwrap_or_else(|_| panic!("{what} took longer than {STEP:?}"))
+}
+
+fn tracking_spec() -> CaptureSpec {
+    let mut spec = spec(None, None);
+    if let Some(divert) = spec.divert_main_wheel.as_mut() {
+        divert.track_ratchet = true;
+    }
+    spec
+}
+
+/// The capture of a wheel armed with [`MainWheelDivert::track_ratchet`], and
+/// the ratchet state the wheel answers with.
+async fn tracking(flags: u8) -> (GestureCapture, Arc<Mutex<u8>>, ReplayChannelHandle) {
+    let spec = tracking_spec();
+    let armed = within("arming", arm(flags, 0, SetReply::Apply, &spec)).await;
+    armed.result.unwrap();
+    (
+        GestureCapture::new(armed.controls),
+        armed.ratchet,
+        armed.handle,
+    )
+}
+
+/// The mode a movement report is captured in now.
+fn mode_now(capture: &GestureCapture) -> WheelMode {
+    let (sink, mut inputs) = mpsc::unbounded_channel();
+    capture.report_handler(0xff, sink)(&movement(true, 1, 0));
+    match inputs.try_recv() {
+        Ok(CapturedInput::MainWheel { mode, .. }) => mode,
+        other => panic!("unexpected input: {other:?}"),
+    }
+}
+
+/// Whether the session has something to change right now.
+async fn asks_to_retarget(capture: &GestureCapture) -> bool {
+    futures_lite::future::poll_once(capture.retarget_requested())
+        .await
+        .is_some()
+}
+
+fn ratchet_reads(reports: &[Vec<u8>]) -> usize {
+    reports
+        .iter()
+        .filter(|report| report[2] == HIRES && report[3] >> 4 == 3)
+        .count()
+}
+
+/// Every movement carries the state the wheel last announced.
+#[tokio::test]
+async fn movement_carries_the_ratchet_state_the_wheel_announced() {
+    let (capture, ..) = tracking(HAS_SWITCH).await;
+    let (sink, _inputs) = mpsc::unbounded_channel();
+    let handler = capture.report_handler(0xff, sink);
+    assert_eq!(mode_now(&capture), WheelMode::Ratchet);
+    handler(&wheel_event(1, &[FREE_SPIN]));
+    assert_eq!(mode_now(&capture), WheelMode::Free);
+    handler(&wheel_event(1, &[RATCHET]));
+    assert_eq!(mode_now(&capture), WheelMode::Ratchet);
+}
+
+/// The wheel announces only changes, so one already spinning freely is read
+/// once the session listens, and again after a power cycle.
+#[tokio::test]
+async fn a_tracked_ratchet_is_read_once_listening_and_after_waking() {
+    let (mut capture, ratchet, _) = tracking(HAS_SWITCH).await;
+    *ratchet.lock().unwrap() = FREE_SPIN;
+    assert!(asks_to_retarget(&capture).await);
+    within("the first read", capture.retarget()).await.unwrap();
+    assert_eq!(mode_now(&capture), WheelMode::Free);
+    assert!(!asks_to_retarget(&capture).await, "read once");
+    *ratchet.lock().unwrap() = RATCHET;
+    assert!(within("re-arming", capture.rearm()).await);
+    assert_eq!(mode_now(&capture), WheelMode::Ratchet);
+}
+
+/// A refused read costs the wheel's state, never the session's other controls.
+#[tokio::test]
+async fn a_refused_ratchet_read_keeps_the_session_and_the_announced_state() {
+    let (mut capture, ratchet, _) = tracking(HAS_SWITCH).await;
+    *ratchet.lock().unwrap() = REFUSED;
+    let (sink, _inputs) = mpsc::unbounded_channel();
+    capture.report_handler(0xff, sink)(&wheel_event(1, &[FREE_SPIN]));
+    within("the first read", capture.retarget()).await.unwrap();
+    assert!(!asks_to_retarget(&capture).await, "not asked again");
+    assert!(within("re-arming", capture.rearm()).await);
+    assert_eq!(mode_now(&capture), WheelMode::Free);
+}
+
+/// Nor does an answer lost on a weak link, which says nothing about the
+/// controls the wake has just diverted again.
+#[tokio::test]
+async fn a_lost_ratchet_answer_keeps_the_session_and_the_announced_state() {
+    let (capture, ratchet, _) = tracking(HAS_SWITCH).await;
+    *ratchet.lock().unwrap() = LOST;
+    let (sink, _inputs) = mpsc::unbounded_channel();
+    capture.report_handler(0xff, sink)(&wheel_event(1, &[FREE_SPIN]));
+    assert!(within("re-arming", capture.rearm()).await);
+    assert_eq!(mode_now(&capture), WheelMode::Free);
+}
+
+/// The read is optional, so a session that is told to stop, or whose channel is
+/// replaced, does not wait out a lost answer before it hands its controls back.
+#[tokio::test]
+async fn a_withheld_ratchet_answer_does_not_hold_up_the_end_of_the_session() {
+    for replaced in [false, true] {
+        let ratchet = Arc::new(Mutex::new(LOST));
+        let (raw, handle, _) = wheel_device(HAS_SWITCH, 0, SetReply::Apply, ratchet);
+        let route = DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb034,
+        };
+        let node = NodeId::from("mouse-node".to_owned());
+        let registry = ChannelRegistry::default();
+        registry.replace_node(node.clone(), [route.clone()], scripted_channel(raw).await);
+        let session = Session::capturing(tracking_spec(), route, registry.clone());
+        written_until(&handle, "the ratchet read", |reports| {
+            ratchet_reads(reports) == 1
+        })
+        .await;
+        if replaced {
+            registry.remove_node(&node);
+            let outcome = within("noticing the replacement", session.task).await;
+            assert!(matches!(
+                outcome.unwrap(),
+                Ok(CaptureSessionOutcome::RestorePending(_))
+            ));
+        } else {
+            session.stop().await;
+        }
+    }
+}
+
+/// A wheel without a switch refuses the read, and an untracked one has no use
+/// for it.
+#[tokio::test]
+async fn a_ratchet_is_read_only_when_tracked_and_switchable() {
+    let (capture, _, handle) = tracking(0).await;
+    assert!(!asks_to_retarget(&capture).await);
+    assert!(within("re-arming", capture.rearm()).await);
+    assert_eq!(ratchet_reads(&handle.written_reports()), 0);
+
+    let untracked = spec(None, None);
+    let armed = within("arming", arm(HAS_SWITCH, 0, SetReply::Apply, &untracked)).await;
+    armed.result.unwrap();
+    let capture = GestureCapture::new(armed.controls);
+    assert!(!asks_to_retarget(&capture).await);
+    assert!(within("re-arming", capture.rearm()).await);
+    assert_eq!(ratchet_reads(&armed.handle.written_reports()), 0);
+}
+
+/// A switch announced while a read is in flight is newer than its answer.
+#[test]
+fn a_ratchet_read_does_not_undo_a_switch_announced_meanwhile() {
+    let mode = crate::session::gesture::main_wheel::LiveWheelMode::default();
+    let asked = mode.announced();
+    mode.announce(WheelMode::Free);
+    mode.settle(asked, WheelMode::Ratchet);
+    assert_eq!(mode.get(), WheelMode::Free);
+    mode.settle(mode.announced(), WheelMode::Ratchet);
+    assert_eq!(mode.get(), WheelMode::Ratchet);
+}
+
+#[test]
+fn both_ratchet_states_have_a_mode() {
+    use hidpp::feature::hires_wheel::WheelRatchetState;
+    let mode = |state| crate::session::gesture::main_wheel::ratchet_mode(state).unwrap();
+    assert_eq!(mode(WheelRatchetState::Ratchet), WheelMode::Ratchet);
+    assert_eq!(mode(WheelRatchetState::Freespin), WheelMode::Free);
+}
+
+/// Only a wheel still waiting for its first read has one to finish.
+#[test]
+fn an_initial_ratchet_read_finishes_once_and_only_when_tracked() {
+    use crate::session::gesture::main_wheel::RatchetTracking::{
+        AnnouncementsOnly, NeedsInitialRead, Tracking,
+    };
+    assert_eq!(NeedsInitialRead.after_initial_read(), Tracking);
+    assert_eq!(Tracking.after_initial_read(), Tracking);
+    assert_eq!(AnnouncementsOnly.after_initial_read(), AnnouncementsOnly);
 }

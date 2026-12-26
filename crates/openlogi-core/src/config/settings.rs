@@ -970,6 +970,31 @@ pub enum WheelMode {
     Ratchet,
 }
 
+/// How a smoothed main wheel moves the page.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WheelMotion {
+    /// Each report is eased, or glides under momentum scrolling.
+    #[default]
+    Smooth,
+    /// The page follows the wheel with no easing: whole notches while it
+    /// ratchets, every report as it arrives while it spins freely.
+    Direct,
+}
+
+/// What a smoothed main wheel does with its reports, resolved from its
+/// [`WheelMotion`] and momentum-scrolling settings by
+/// [`Config::main_wheel_motion`](super::Config::main_wheel_motion).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MainWheelMotion {
+    /// Each report is eased.
+    Eased,
+    /// A free spin glides under these momentum-scrolling settings.
+    Glide(MomentumScrolling),
+    /// The page follows the wheel with no easing.
+    Direct,
+}
+
 /// SmartShift auto-disengage out-of-box default (`16` ≈ 4 turn/s, per the
 /// x2110 / x2111 spec). The sensitivity slider's default.
 pub const SMARTSHIFT_AUTO_DISENGAGE_DEFAULT: SmartShiftThreshold =

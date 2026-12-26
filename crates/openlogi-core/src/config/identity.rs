@@ -7,7 +7,7 @@
 
 #[cfg(test)]
 use crate::binding::{Action, ButtonId};
-use crate::config::{Config, DeviceConfig, GKeyOwner, GamingKeyMode};
+use crate::config::{Config, DeviceConfig, GKeyOwner, GamingKeyMode, WheelMotion};
 #[cfg(test)]
 use crate::config::{LightSettings, Lighting, LinkConfig};
 use crate::device::Capabilities;
@@ -310,6 +310,10 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
     // `smooth_wheel` is a bare opt-in with no per-link slot: for the same
     // reason only a legacy `true` is evidence of a choice, so it carries over.
     device.smooth_wheel |= legacy.smooth_wheel;
+    // Only a motion the user picked is evidence; the default is never-set.
+    if device.wheel_motion == WheelMotion::default() {
+        device.wheel_motion = legacy.wheel_motion;
+    }
     // Handing the G-keys to OpenLogi is the same kind of bare opt-in.
     if legacy.g_key_owner == GKeyOwner::OpenLogi {
         device.g_key_owner = GKeyOwner::OpenLogi;

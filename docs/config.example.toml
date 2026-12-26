@@ -59,6 +59,8 @@ invert_scroll = false
 scroll_resolution = "high"
 # Ease this mouse's main wheel in software (needs Accessibility on macOS).
 smooth_wheel = true
+# Or have the page follow the wheel with no easing.
+# wheel_motion = "direct"
 
 [devices."receiver:aabbccdd:slot:1".bindings]
 Back = "BrowserBack"
