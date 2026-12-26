@@ -1,0 +1,30 @@
+# Owner: openlogi_cli::agent::exclude — how a subcommand that must not run
+# beside the agent keeps it off the devices.
+id: cli-agent-exclusion-owner
+language: rust
+severity: error
+message: Keep the agent away with crate::agent::exclude() and hold its guard for the whole run; do not take the agent's lock or test its endpoint here.
+note: |
+  Three diagnostics each refused a running agent on their own, and only one
+  also held the agent's lock, so an agent could start under the other two.
+  See "Single source of truth" in AGENTS.md. Fixture recording is exempt: it
+  also refuses an endpoint that fails for any reason but being absent.
+files:
+  - crates/openlogi-cli/**/*.rs
+ignores:
+  - crates/openlogi-cli/src/agent.rs
+  - crates/openlogi-cli/src/cmd/fixture/record_case.rs
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  all:
+    - any:
+        - pattern: single_instance::acquire(Role::Agent)
+        - all:
+            - kind: macro_invocation
+            - regex: '^matches!\s*\([\s\S]*\bagent::connect\(\)[\s\S]*\bEndpoint\b'
+    - not:
+        inside:
+          kind: mod_item
+          regex: '^mod tests\b'
+          stopBy: end
