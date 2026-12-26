@@ -48,11 +48,12 @@ use openlogi_core::device::{
 use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
     BacklightStatus, Click, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiCapabilities,
-    DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState, ForceSensingInfo, HidppFeatureErrorKind,
-    HidppOperation, HostConnection, HostOsInfo, HostOsKind, LightCommand, OnboardMode,
-    OnboardProfile, OnboardState, PasskeyMethod, ProfileIndex, ReceiverSelector, ReportRate,
-    ReportRateInfo, ScrollReportingTarget, ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage,
-    SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque, WriteError,
+    DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState, ForceSensingInfo, HeadphoneVolume,
+    HidppFeatureErrorKind, HidppOperation, HostConnection, HostOsInfo, HostOsKind, LightCommand,
+    MicGain, MicPattern, OnboardMode, OnboardProfile, OnboardState, PasskeyMethod, ProfileIndex,
+    ReceiverSelector, ReportRate, ReportRateInfo, ScrollReportingTarget, ScrollWheelMode,
+    SidetoneLevel, SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus, SmartShiftThreshold,
+    TunableTorque, WriteError,
 };
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
@@ -119,7 +120,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 46);
+    assert_eq!(PROTOCOL_VERSION, 47);
 }
 
 #[test]
@@ -404,6 +405,104 @@ fn sidetone_calls() {
         "3202fb6d04fbc40a28",
     );
     assert_wire(&AgentResponse::SetSidetone(Ok(level)), "320028");
+}
+
+/// A microphone's gain and mute travel like the sidetone level: the gain as
+/// its percent, the mute as a bool, each echoed back by the set call.
+#[test]
+fn mic_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0aaf,
+    };
+    let gain = MicGain::try_new(60).expect("a gain in range");
+    assert_wire(&HidppOperation::ReadMicGain, "21");
+    assert_wire(&HidppOperation::WriteMicGain, "22");
+    assert_wire(&HidppOperation::ReadMicMute, "23");
+    assert_wire(&HidppOperation::WriteMicMute, "24");
+    assert_wire(&gain, "3c");
+    assert_wire(&Ok::<MicGain, WriteError>(gain), "003c");
+    assert_wire(
+        &AgentRequest::ReadMicGain {
+            route: route.clone(),
+        },
+        "3a02fb6d04fbaf0a",
+    );
+    assert_wire(
+        &AgentRequest::SetMicGain {
+            route: route.clone(),
+            gain,
+        },
+        "3b02fb6d04fbaf0a3c",
+    );
+    assert_wire(&AgentResponse::SetMicGain(Ok(gain)), "3b003c");
+    assert_wire(
+        &AgentRequest::ReadMicMute {
+            route: route.clone(),
+        },
+        "3c02fb6d04fbaf0a",
+    );
+    assert_wire(
+        &AgentRequest::SetMicMute { route, mute: true },
+        "3d02fb6d04fbaf0a01",
+    );
+    assert_wire(&AgentResponse::ReadMicMute(Ok(false)), "3c0000");
+    assert_wire(&AgentResponse::SetMicMute(Ok(true)), "3d0001");
+}
+
+/// A microphone's headphone volume travels like its gain, and its polar
+/// pattern as the pattern's variant index, each echoed back by the set call.
+#[test]
+fn headphone_volume_and_pattern_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0aaf,
+    };
+    let volume = HeadphoneVolume::try_new(70).expect("a volume in range");
+    assert_wire(&HidppOperation::ReadHeadphoneVolume, "25");
+    assert_wire(&HidppOperation::WriteHeadphoneVolume, "26");
+    assert_wire(&HidppOperation::ReadMicPattern, "27");
+    assert_wire(&HidppOperation::WriteMicPattern, "28");
+    assert_wire(&volume, "46");
+    assert_wire(&MicPattern::Stereo, "00");
+    assert_wire(&MicPattern::Cardioid, "01");
+    assert_wire(&MicPattern::Bidirectional, "02");
+    assert_wire(&MicPattern::Omnidirectional, "03");
+    assert_wire(
+        &AgentRequest::ReadHeadphoneVolume {
+            route: route.clone(),
+        },
+        "3e02fb6d04fbaf0a",
+    );
+    assert_wire(
+        &AgentRequest::SetHeadphoneVolume {
+            route: route.clone(),
+            volume,
+        },
+        "3f02fb6d04fbaf0a46",
+    );
+    assert_wire(&AgentResponse::SetHeadphoneVolume(Ok(volume)), "3f0046");
+    assert_wire(
+        &AgentRequest::ReadMicPattern {
+            route: route.clone(),
+        },
+        "4002fb6d04fbaf0a",
+    );
+    assert_wire(
+        &AgentRequest::SetMicPattern {
+            route,
+            pattern: MicPattern::Cardioid,
+        },
+        "4102fb6d04fbaf0a01",
+    );
+    assert_wire(
+        &AgentResponse::ReadMicPattern(Ok(MicPattern::Omnidirectional)),
+        "400003",
+    );
+    assert_wire(
+        &AgentResponse::SetMicPattern(Ok(MicPattern::Cardioid)),
+        "410001",
+    );
 }
 
 /// The overlay long-polls the backlight indicator by generation, like
@@ -975,6 +1074,10 @@ fn device_inventory() {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                mic_gain: false,
+                mic_mute: false,
+                headphone_volume: true,
+                mic_pattern: true,
             }),
             settings_revision: 7,
             hidpp10: false,
@@ -982,7 +1085,7 @@ fn device_inventory() {
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b01010100000101010101000101010101010100000001000000000700",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b0101010000010101010100010101010101010000000100000000000001010700",
     );
 }
 

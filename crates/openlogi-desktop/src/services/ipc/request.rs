@@ -20,8 +20,9 @@ use std::pin::Pin;
 use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, OnboardState, PointerSpeed,
-    ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, HeadphoneVolume, LightCommand, MicGain,
+    MicPattern, OnboardState, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
+    SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::{
     AgentClient, ChosenLight, ConfigReloadError, FlowPairTarget, FlowPairingCommandError,
@@ -365,6 +366,124 @@ impl Request for SetSidetone {
     }
 }
 
+/// Write a microphone's input gain now, answered as
+/// [`GuiUpdate::MicGainWritten`] with the gain the microphone confirms.
+pub struct SetMicGain {
+    pub route: DeviceRoute,
+    pub gain: MicGain,
+    pub key: DeviceKey,
+    /// Which write this is, echoed in the answer so an older answer can be
+    /// told from the newest.
+    pub write: u64,
+}
+
+impl Request for SetMicGain {
+    type Answer = Result<MicGain, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_mic_gain(context::current(), self.route.clone(), self.gain)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::MicGainWritten {
+            key: self.key,
+            write: self.write,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Mute or unmute a microphone now, answered as
+/// [`GuiUpdate::MicMuteWritten`] with the state the microphone confirms.
+pub struct SetMicMute {
+    pub route: DeviceRoute,
+    /// `true` mutes the microphone.
+    pub mute: bool,
+    pub key: DeviceKey,
+    /// Which write this is, echoed in the answer so an older answer can be
+    /// told from the newest.
+    pub write: u64,
+}
+
+impl Request for SetMicMute {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_mic_mute(context::current(), self.route.clone(), self.mute)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::MicMuteWritten {
+            key: self.key,
+            write: self.write,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Write a microphone's headphone volume now, answered as
+/// [`GuiUpdate::HeadphoneVolumeWritten`] with the volume the microphone
+/// confirms.
+pub struct SetHeadphoneVolume {
+    pub route: DeviceRoute,
+    pub volume: HeadphoneVolume,
+    pub key: DeviceKey,
+    /// Which write this is, echoed in the answer so an older answer can be
+    /// told from the newest.
+    pub write: u64,
+}
+
+impl Request for SetHeadphoneVolume {
+    type Answer = Result<HeadphoneVolume, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_headphone_volume(context::current(), self.route.clone(), self.volume)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::HeadphoneVolumeWritten {
+            key: self.key,
+            write: self.write,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Select a microphone's polar pattern now, answered as
+/// [`GuiUpdate::MicPatternWritten`] with the pattern the microphone confirms.
+pub struct SetMicPattern {
+    pub route: DeviceRoute,
+    pub pattern: MicPattern,
+    pub key: DeviceKey,
+    /// Which write this is, echoed in the answer so an older answer can be
+    /// told from the newest.
+    pub write: u64,
+}
+
+impl Request for SetMicPattern {
+    type Answer = Result<MicPattern, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_mic_pattern(context::current(), self.route.clone(), self.pattern)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::MicPatternWritten {
+            key: self.key,
+            write: self.write,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
 /// Write the press force of a force-sensing button now, answered as
 /// [`GuiUpdate::ForceSensingWritten`] with what the device reads back.
 pub struct SetForceSensing {
@@ -688,6 +807,86 @@ impl Request for ReadSidetone {
     async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
         client
             .read_sidetone(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Read a microphone's input gain; the answer goes back over `reply`.
+pub struct ReadMicGain {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<MicGain, WriteError>>,
+}
+
+impl Request for ReadMicGain {
+    type Answer = Result<MicGain, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_mic_gain(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Read whether a microphone is muted; the answer goes back over `reply`.
+pub struct ReadMicMute {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<bool, WriteError>>,
+}
+
+impl Request for ReadMicMute {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_mic_mute(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Read a microphone's headphone volume; the answer goes back over `reply`.
+pub struct ReadHeadphoneVolume {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<HeadphoneVolume, WriteError>>,
+}
+
+impl Request for ReadHeadphoneVolume {
+    type Answer = Result<HeadphoneVolume, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_headphone_volume(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Read a microphone's polar pattern; the answer goes back over `reply`.
+pub struct ReadMicPattern {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<MicPattern, WriteError>>,
+}
+
+impl Request for ReadMicPattern {
+    type Answer = Result<MicPattern, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_mic_pattern(context::current(), self.route.clone())
             .await
     }
 
@@ -1269,6 +1468,10 @@ commands! {
     SetReportRate,
     SetPointerSpeed,
     SetSidetone,
+    SetMicGain,
+    SetMicMute,
+    SetHeadphoneVolume,
+    SetMicPattern,
     SetForceSensing,
     SetBacklight,
     RenameEasySwitchHost,
@@ -1278,6 +1481,10 @@ commands! {
     ReadReportRate,
     ReadPointerSpeed,
     ReadSidetone,
+    ReadMicGain,
+    ReadMicMute,
+    ReadHeadphoneVolume,
+    ReadMicPattern,
     ReadForceSensing,
     ReadBacklight,
     ReadEasySwitchHosts,

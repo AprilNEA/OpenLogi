@@ -8,6 +8,7 @@ use swr_core::{Runtime, SwrClient};
 use crate::services::device_reads::DeviceReads;
 
 use super::device_key::DeviceKey;
+use super::microphone::MicSetting;
 use super::{AppState, DEFAULT_DPI};
 
 pub(super) struct PointerState {
@@ -29,6 +30,11 @@ pub(super) struct PointerState {
     /// save it.
     pub(super) pending_force_sensing_writes: HashMap<DeviceKey, u64>,
     pub(super) next_force_sensing_write: u64,
+    /// The newest write of each microphone setting sent to each microphone
+    /// whose answer has not arrived yet. Only that write's answer may change
+    /// the shown value.
+    pub(super) pending_mic_writes: HashMap<(DeviceKey, MicSetting), u64>,
+    pub(super) next_mic_write: u64,
 }
 
 impl Default for PointerState {
@@ -43,6 +49,8 @@ impl Default for PointerState {
             refused_force_sensing: HashSet::new(),
             pending_force_sensing_writes: HashMap::new(),
             next_force_sensing_write: 0,
+            pending_mic_writes: HashMap::new(),
+            next_mic_write: 0,
         }
     }
 }

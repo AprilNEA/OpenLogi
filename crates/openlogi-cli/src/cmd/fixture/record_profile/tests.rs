@@ -10,8 +10,9 @@ use openlogi_core::device::DeviceInventory;
 use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightMode, BacklightState, BacklightStatus,
     DisableKeysMask, DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState,
-    ForceSensingInfo, HostConnection, LightCommand, PasskeyMethod, PointerSpeed, ReceiverSelector,
-    ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
+    ForceSensingInfo, HeadphoneVolume, HostConnection, LightCommand, MicGain, MicPattern,
+    PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
+    SidetoneLevel, SmartShiftStatus,
 };
 use openlogi_fixture::{
     CANONICAL_DEVICE_PROFILE_JSON, SyntheticIdentityKind, classify_synthetic_identity_bytes,
@@ -49,6 +50,10 @@ enum ReadFamily {
     ForceSensing,
     DisableKeys,
     Sidetone,
+    MicGain,
+    MicMute,
+    HeadphoneVolume,
+    MicPattern,
 }
 
 #[derive(Clone)]
@@ -525,6 +530,90 @@ impl Agent for TestAgent {
         _level: SidetoneLevel,
     ) -> Result<SidetoneLevel, WriteError> {
         unreachable!("profile capture must never write the sidetone")
+    }
+
+    async fn read_mic_gain(
+        self,
+        _: TarpcContext,
+        route: DeviceRoute,
+    ) -> Result<MicGain, WriteError> {
+        self.read(
+            ReadFamily::MicGain,
+            &route,
+            |settings| &settings.mic_gain,
+            0x8370,
+        )
+    }
+
+    async fn set_mic_gain(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _gain: MicGain,
+    ) -> Result<MicGain, WriteError> {
+        unreachable!("profile capture must never write the microphone gain")
+    }
+
+    async fn read_mic_mute(self, _: TarpcContext, route: DeviceRoute) -> Result<bool, WriteError> {
+        self.read(
+            ReadFamily::MicMute,
+            &route,
+            |settings| &settings.mic_mute,
+            0x8370,
+        )
+    }
+
+    async fn set_mic_mute(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _mute: bool,
+    ) -> Result<bool, WriteError> {
+        unreachable!("profile capture must never write the microphone mute")
+    }
+
+    async fn read_headphone_volume(
+        self,
+        _: TarpcContext,
+        route: DeviceRoute,
+    ) -> Result<HeadphoneVolume, WriteError> {
+        self.read(
+            ReadFamily::HeadphoneVolume,
+            &route,
+            |settings| &settings.headphone_volume,
+            0x8360,
+        )
+    }
+
+    async fn set_headphone_volume(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _volume: HeadphoneVolume,
+    ) -> Result<HeadphoneVolume, WriteError> {
+        unreachable!("profile capture must never write the headphone volume")
+    }
+
+    async fn read_mic_pattern(
+        self,
+        _: TarpcContext,
+        route: DeviceRoute,
+    ) -> Result<MicPattern, WriteError> {
+        self.read(
+            ReadFamily::MicPattern,
+            &route,
+            |settings| &settings.mic_pattern,
+            0x8330,
+        )
+    }
+
+    async fn set_mic_pattern(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _pattern: MicPattern,
+    ) -> Result<MicPattern, WriteError> {
+        unreachable!("profile capture must never write the polar pattern")
     }
 
     async fn read_disable_keys(
