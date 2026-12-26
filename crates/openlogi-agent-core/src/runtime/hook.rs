@@ -156,19 +156,12 @@ pub type SharedKeyboardBindings = Arc<RwLock<BTreeMap<KeyTrigger, Action>>>;
 /// interrupt to end it, see [`press_transition`]) leaves one lingering.
 const HOLD_STALE_AFTER: Duration = Duration::from_secs(10);
 
-/// A gesture button's (Middle/Back/Forward) press held for a swipe. The swipe
-/// detection itself is the hold's own [`SwipeAccumulator`], which commits a
-/// swipe *mid-motion* like the HID++ gesture-button path in `openlogi-hid`; a
-/// hold that never commits a direction is a plain click, fired on release.
-/// The accumulator begins and ends with the hold that owns it.
+/// A gesture button's (Middle/Back/Forward) press held for a swipe.
 #[derive(Debug)]
 struct GestureHold {
     started_at: Instant,
     press: PressToken,
-    swipe: SwipeAccumulator,
-    /// Set once a swipe ran a volume action. The rest of the hold's motion
-    /// then adjusts volume instead of chaining further swipes.
-    volume: Option<VolumeGesture>,
+    motion: HoldMotion,
 }
 
 impl GestureHold {
@@ -179,16 +172,59 @@ impl GestureHold {
         Self {
             started_at: now,
             press,
-            swipe,
-            volume: None,
+            motion: HoldMotion::Swiping(swipe),
         }
     }
 
     /// End the hold, returning its exact token and whether it was a click. A
     /// hold that committed a swipe returns `false`.
-    fn end(mut self) -> (PressToken, bool) {
-        let was_click = self.swipe.end();
-        (self.press, was_click)
+    fn end(self) -> (PressToken, bool) {
+        (self.press, self.motion.end())
+    }
+}
+
+/// What pointer motion means to a gesture hold. A hold starts out swiping, and
+/// a swipe that ran a volume action hands the rest of the hold to volume.
+#[derive(Debug)]
+enum HoldMotion {
+    /// The [`SwipeAccumulator`] commits swipes *mid-motion*, like the HID++
+    /// gesture-button path in `openlogi-hid`. A hold that never commits a
+    /// direction is a plain click, fired on release.
+    Swiping(SwipeAccumulator),
+    /// Motion adjusts volume until release instead of chaining swipes.
+    Volume(VolumeGesture),
+}
+
+impl HoldMotion {
+    /// Feed motion to swipe detection, returning a direction it commits.
+    fn swipe(&mut self, dx: i32, dy: i32) -> Option<GestureDirection> {
+        match self {
+            Self::Swiping(swipe) => swipe.accumulate(dx, dy),
+            Self::Volume(_) => None,
+        }
+    }
+
+    /// Feed motion to the volume gesture, returning the steps it runs.
+    fn volume_steps(&mut self, dx: i32, dy: i32) -> Option<(Action, u8)> {
+        match self {
+            Self::Swiping(_) => None,
+            Self::Volume(volume) => volume.advance(dx, dy),
+        }
+    }
+
+    /// Hand the rest of the hold to `volume`, once a swipe has committed.
+    fn start_volume(&mut self, volume: VolumeGesture) {
+        if matches!(self, Self::Swiping(swipe) if swipe.is_committed()) {
+            *self = Self::Volume(volume);
+        }
+    }
+
+    /// End the motion, returning whether the hold was a click.
+    fn end(self) -> bool {
+        match self {
+            Self::Swiping(mut swipe) => swipe.end(),
+            Self::Volume(_) => false,
+        }
     }
 }
 
@@ -402,11 +438,8 @@ impl ButtonPresses {
     /// short, not holding, or once the hold is adjusting volume.
     fn accumulate(&mut self, dx: i32, dy: i32) -> Option<(PressToken, ButtonId, GestureDirection)> {
         let (button, hold) = self.hold_mut()?;
-        if hold.volume.is_some() {
-            return None;
-        }
-        hold.swipe
-            .accumulate(dx, dy)
+        hold.motion
+            .swipe(dx, dy)
             .map(|dir| (hold.press.clone(), button, dir))
     }
 
@@ -414,7 +447,7 @@ impl ButtonPresses {
     /// returning the volume action and how many steps to run.
     fn continue_volume(&mut self, dx: i32, dy: i32) -> Option<(PressToken, Action, u8)> {
         let (_, hold) = self.hold_mut()?;
-        let (action, steps) = hold.volume.as_mut()?.advance(dx, dy)?;
+        let (action, steps) = hold.motion.volume_steps(dx, dy)?;
         Some((hold.press.clone(), action, steps))
     }
 
@@ -423,7 +456,7 @@ impl ButtonPresses {
         if let Some((_, hold)) = self.hold_mut()
             && hold.press == *press
         {
-            hold.volume = Some(volume);
+            hold.motion.start_volume(volume);
         }
     }
 }

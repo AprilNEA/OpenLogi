@@ -71,7 +71,7 @@ fn held(press: PressToken) -> PressPhase {
 /// motion commits.
 fn held_for_swipe(press: PressToken) -> PressPhase {
     let mut hold = GestureHold::new(press, Instant::now());
-    hold.swipe.backdate_hold_for_test();
+    backdate(&mut hold);
     PressPhase::HeldAsGesture { hold }
 }
 
@@ -141,11 +141,18 @@ fn press_transition_truth_table() {
     }
 }
 
+/// Age `hold` past the swipe gate, which only a swiping hold has.
+fn backdate(hold: &mut GestureHold) {
+    if let HoldMotion::Swiping(swipe) = &mut hold.motion {
+        swipe.backdate_hold_for_test();
+    }
+}
+
 /// Age this thread's hold past the swipe gate.
 fn backdate_current_hold() {
     PRESSES.with_borrow_mut(|presses| {
         let (_, hold) = presses.hold_mut().expect("a gesture hold");
-        hold.swipe.backdate_hold_for_test();
+        backdate(hold);
     });
 }
 
@@ -276,7 +283,7 @@ fn canceled_volume_hold_ignores_motion_and_repress_restores_plain_click() {
 
     // Inventory loss cancels the source's accepted token even if no physical
     // release arrives and the callback's thread-local hold still exists.
-    dispatcher.cancel_hook_buttons();
+    dispatcher.cancel_hook_mouse_buttons();
     assert!(matches!(
         events.recv_timeout(Duration::from_secs(1)).unwrap(),
         ButtonRuntimeEvent::Ended { .. }
@@ -342,6 +349,33 @@ fn accumulate_tags_a_committed_swipe_with_the_held_press() {
         ended_hold(presses.release(ButtonId::Back)),
         Some((press, false))
     );
+}
+
+#[test]
+fn only_a_committed_swipe_hands_the_hold_to_volume() {
+    let bindings = BTreeMap::from([(GestureDirection::Up, Action::VolumeUp)]);
+    let volume = || {
+        VolumeDrag::default()
+            .begin(GestureDirection::Up, &bindings)
+            .expect("a volume gesture")
+    };
+    let mut hold = GestureHold::new(token(1, ButtonId::Back), Instant::now());
+    backdate(&mut hold);
+
+    hold.motion.start_volume(volume());
+    assert_eq!(hold.motion.volume_steps(0, -GESTURE_SWIPE_THRESHOLD), None);
+
+    assert_eq!(
+        hold.motion.swipe(0, -GESTURE_SWIPE_THRESHOLD),
+        Some(GestureDirection::Up)
+    );
+    hold.motion.start_volume(volume());
+    assert_eq!(hold.motion.swipe(GESTURE_SWIPE_THRESHOLD, 0), None);
+    assert_eq!(
+        hold.motion.volume_steps(0, -GESTURE_SWIPE_THRESHOLD),
+        Some((Action::VolumeUp, 1))
+    );
+    assert!(!hold.end().1, "a volume hold is not a click");
 }
 
 #[test]
