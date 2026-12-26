@@ -321,7 +321,9 @@ jobs:
             gcc g++ clang libfontconfig-dev libwayland-dev \
             libxkbcommon-x11-dev libx11-xcb-dev \
             libssl-dev libzstd-dev pkg-config
-      - run: cargo test --workspace --exclude openlogi-desktop
+      - run: |
+          cargo test --workspace --exclude openlogi-desktop
+          cargo test --locked -p gpui-pre-linux --lib viewport_destination
 
   test-macos:
     needs: fmt
