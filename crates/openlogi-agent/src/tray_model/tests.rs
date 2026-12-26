@@ -44,6 +44,7 @@ fn snapshot() -> AgentSnapshot {
         lights: Vec::new(),
         flow: FlowStatus::default(),
         config_revision: ConfigRevision::default(),
+        microphones: Vec::new(),
     }
 }
 

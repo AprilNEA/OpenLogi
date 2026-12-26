@@ -9,13 +9,13 @@ use std::time::Duration;
 
 use openlogi_core::config::AppSettings;
 use openlogi_core::device::{BatteryInfo, BatteryStatus, LockKey};
-use openlogi_hid::{DeviceRoute, WriteError};
+use openlogi_hid::{DeviceRoute, HeadphoneVolume, MicBlend, MicGain, MicPattern, WriteError};
 use openlogi_ipc::{LockKeyChange, NoticeKind};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 use super::flow::{self, FlowCommand};
-use super::{MockAgent, State, Target, battery_at};
+use super::{MockAgent, State, Target, battery_at, profile_value_mut};
 
 /// What `help` prints.
 const HELP: &str = "\
@@ -25,6 +25,11 @@ battery <n> clear                report the profile's battery again
 online <n> | offline <n>         bring a device online or take it offline
 fail <n> unreachable|error       fail every read and write to an online device
 fail <n> clear                   answer reads and writes again
+mic <n> gain|volume|blend <0-100>
+                                 turn a knob on a microphone itself
+mic <n> mute on|off              press its mute button
+mic <n> pattern cardioid|omnidirectional|bidirectional|stereo
+                                 select a pattern with its pattern button
 lock caps|num|scroll on|off      a keyboard turns a lock key on or off
 backlight <level> <levels>       a keyboard reports its backlight level
 advance <seconds>                move frozen test time (--fixture runs only)
@@ -67,6 +72,12 @@ pub(super) enum Command {
         device: usize,
         fault: Option<Fault>,
     },
+    /// Change a setting on a microphone itself, which sends no report.
+    Microphone {
+        /// Position in the [`Command::Devices`] listing, from 0.
+        device: usize,
+        control: MicControl,
+    },
     /// A keyboard reports a lock key turning on or off.
     LockKey(LockKeyChange),
     /// A keyboard reports its backlight `level` of `levels`, level zero
@@ -78,6 +89,16 @@ pub(super) enum Command {
     Flow(FlowCommand),
     /// Close every client connection, as an agent restart does.
     Disconnect,
+}
+
+/// A knob or button on a microphone, and where it now stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MicControl {
+    Gain(MicGain),
+    Mute(bool),
+    HeadphoneVolume(HeadphoneVolume),
+    Pattern(MicPattern),
+    Blend(MicBlend),
 }
 
 /// How a device the console made fail answers a read or write.
@@ -116,6 +137,7 @@ pub(super) fn parse(line: &str) -> Result<Option<Command>, String> {
             online: verb == "online",
         },
         "fail" => parse_fault(&mut words)?,
+        "mic" => parse_microphone(&mut words)?,
         "lock" => parse_lock_key(&mut words)?,
         "backlight" => parse_backlight(&mut words)?,
         "advance" => {
@@ -175,6 +197,42 @@ fn parse_fault<'a>(words: &mut impl Iterator<Item = &'a str>) -> Result<Command,
         _ => return Err("fail needs `unreachable`, `error`, or `clear`".to_owned()),
     };
     Ok(Command::Fault { device, fault })
+}
+
+fn parse_microphone<'a>(words: &mut impl Iterator<Item = &'a str>) -> Result<Command, String> {
+    let device = parse_device(words.next())?;
+    let control = match words.next() {
+        Some("gain") => MicControl::Gain(MicGain::clamped(parse_percent(words.next())?)),
+        Some("volume") => {
+            MicControl::HeadphoneVolume(HeadphoneVolume::clamped(parse_percent(words.next())?))
+        }
+        Some("blend") => MicControl::Blend(MicBlend::clamped(parse_percent(words.next())?)),
+        Some("mute") => MicControl::Mute(match words.next() {
+            Some("on") => true,
+            Some("off") => false,
+            _ => return Err("mute needs `on` or `off`".to_owned()),
+        }),
+        Some("pattern") => MicControl::Pattern(match words.next() {
+            Some("cardioid") => MicPattern::Cardioid,
+            Some("omnidirectional") => MicPattern::Omnidirectional,
+            Some("bidirectional") => MicPattern::Bidirectional,
+            Some("stereo") => MicPattern::Stereo,
+            _ => {
+                return Err(
+                    "pattern needs `cardioid`, `omnidirectional`, `bidirectional`, or `stereo`"
+                        .to_owned(),
+                );
+            }
+        }),
+        _ => return Err("mic needs `gain`, `mute`, `volume`, `pattern`, or `blend`".to_owned()),
+    };
+    Ok(Command::Microphone { device, control })
+}
+
+fn parse_percent(word: Option<&str>) -> Result<u8, String> {
+    word.and_then(|word| word.parse::<u8>().ok())
+        .filter(|percent| *percent <= 100)
+        .ok_or_else(|| "a microphone level is 0 to 100 percent".to_owned())
 }
 
 fn parse_lock_key<'a>(words: &mut impl Iterator<Item = &'a str>) -> Result<Command, String> {
@@ -254,6 +312,14 @@ impl MockAgent {
                 state.faults.push((route.clone(), fault));
                 Ok(format!("{route}: reads and writes fail with \"{error}\""))
             }
+            Command::Microphone { device, control } => {
+                let mut state = self.state.lock().await;
+                let route = target(&state, device)?.route;
+                state
+                    .set_microphone_control(&route, control)
+                    .map_err(|error| error.to_string())?;
+                Ok(format!("{route}: {control:?}"))
+            }
             Command::LockKey(change) => {
                 let state = if change.engaged { "on" } else { "off" };
                 if self.lock_keys.announce(change, settings) {
@@ -309,6 +375,35 @@ impl State {
         if let Some(reading) = reading {
             self.battery_overrides.push((route, reading));
         }
+    }
+
+    /// Set `control` on the microphone at `route`, whether a client writes it
+    /// or the console turns it on the device. Neither is reported: the next
+    /// read finds it, as on the real microphone.
+    pub(super) fn set_microphone_control(
+        &mut self,
+        route: &DeviceRoute,
+        control: MicControl,
+    ) -> Result<(), WriteError> {
+        let settings = self.settings_for_mut(route)?;
+        match control {
+            MicControl::Gain(gain) => {
+                *profile_value_mut(&mut settings.mic_gain, route, 0x8370)? = gain;
+            }
+            MicControl::Mute(mute) => {
+                *profile_value_mut(&mut settings.mic_mute, route, 0x8370)? = mute;
+            }
+            MicControl::HeadphoneVolume(volume) => {
+                *profile_value_mut(&mut settings.headphone_volume, route, 0x8360)? = volume;
+            }
+            MicControl::Pattern(pattern) => {
+                *profile_value_mut(&mut settings.mic_pattern, route, 0x8330)? = pattern;
+            }
+            MicControl::Blend(blend) => {
+                *profile_value_mut(&mut settings.mic_blend, route, 0x8350)? = blend;
+            }
+        }
+        Ok(())
     }
 
     /// Take in every online device's battery as the agent's watch does, and

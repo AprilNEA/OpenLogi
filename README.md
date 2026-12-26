@@ -89,6 +89,7 @@ Things OpenLogi does that Options+ won't:
 - **Settings → Receivers** lists every pairing slot on each connected receiver, shows which are empty or old pairings of a device, and lets you remove one leftover slot at a time
 - Low-battery notices at the bottom of the screen, once per discharge, with no OS notification permission
 - An on-screen indicator when a keyboard turns Caps Lock on or off, plus Num Lock and Scroll Lock on Windows and Linux
+- An Audio tab for headset sidetone and Blue microphones. A Yeti X has gain, mute, polar pattern, headphone volume, and headphone blend. On macOS, a Blue Yeti has gain, mute, headphone volume and mute, and mic monitoring
 - On macOS, a menu-bar menu that lists each device with its battery or light state, flags a missing permission, and changes the settings you reach for most without opening the app: DPI preset, wheel mode, Fn lock, backlight, disabled keys, headset sidetone, and a light's power, brightness, and color temperature. Hold ⌥ to see how each device connects
 
 <table>

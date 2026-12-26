@@ -60,6 +60,9 @@ pub enum DeviceKind {
     /// This is an identity hint only. UI controls are gated by the dedicated
     /// light capability descriptor, never by this variant alone.
     Light,
+    /// USB microphone whose controls the agent drives through the host's
+    /// audio stack, reported in [`crate::microphone::Microphone`].
+    Microphone,
 }
 
 impl DeviceKind {
@@ -95,6 +98,7 @@ impl DeviceKind {
             "headset" => Some(Self::Headset),
             "camera" => Some(Self::Camera),
             "light" | "lighting" | "illumination_light" => Some(Self::Light),
+            "microphone" => Some(Self::Microphone),
             _ => None,
         }
     }
@@ -118,6 +122,7 @@ impl DeviceKind {
             Self::Camera => "camera.camera",
             Self::Unknown => "device.device",
             Self::Light => "device.lighting",
+            Self::Microphone => "device.microphone",
         }
     }
 }
@@ -247,6 +252,32 @@ pub struct Capabilities {
     /// identity.
     #[serde(default)]
     pub change_host: bool,
+    /// A microphone's input gain can be read and changed — field 1 of HID++
+    /// `0x8370 MicSettings`. Appended after `change_host`: crosses the IPC
+    /// and the persisted identity.
+    #[serde(default)]
+    pub mic_gain: bool,
+    /// A microphone can be muted and unmuted — field 0 of HID++ `0x8370
+    /// MicSettings`. Appended after `mic_gain`: crosses the IPC and the
+    /// persisted identity.
+    #[serde(default)]
+    pub mic_mute: bool,
+    /// A microphone's headphone output level can be read and changed —
+    /// HID++ `0x8360 HeadphoneVolume`. Appended after `mic_mute`: crosses
+    /// the IPC and the persisted identity.
+    #[serde(default)]
+    pub headphone_volume: bool,
+    /// A microphone's polar pattern can be read and changed — HID++
+    /// `0x8330 PolarPattern`. Appended after `headphone_volume`: crosses the
+    /// IPC and the persisted identity.
+    #[serde(default)]
+    pub mic_pattern: bool,
+    /// What a microphone's headphone output plays, from only the microphone
+    /// to only the computer, can be read and changed — HID++ `0x8350 Blend`.
+    /// Appended after `mic_pattern`: crosses the IPC and the persisted
+    /// identity.
+    #[serde(default)]
+    pub mic_blend: bool,
 }
 
 impl Capabilities {
@@ -307,6 +338,11 @@ impl Capabilities {
             m_keys: ids.contains(&0x8020),
             macro_record: ids.contains(&0x8030),
             change_host: ids.contains(&0x1814),
+            mic_gain: ids.contains(&0x8370),
+            mic_mute: ids.contains(&0x8370),
+            headphone_volume: ids.contains(&0x8360),
+            mic_pattern: ids.contains(&0x8330),
+            mic_blend: ids.contains(&0x8350),
         }
     }
 
@@ -937,6 +973,11 @@ mod tests {
                     m_keys: false,
                     macro_record: false,
                     change_host: false,
+                    mic_gain: false,
+                    mic_mute: false,
+                    headphone_volume: false,
+                    mic_pattern: false,
+                    mic_blend: false,
                 }),
                 settings_revision: 0,
                 hidpp10: false,
@@ -1066,6 +1107,11 @@ mod tests {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                mic_gain: false,
+                mic_mute: false,
+                headphone_volume: false,
+                mic_pattern: false,
+                mic_blend: false,
             }
         );
         assert!(!Capabilities::from_feature_ids(&[0x0003, 0x1b04]).thumbwheel);
@@ -1099,6 +1145,11 @@ mod tests {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                mic_gain: false,
+                mic_mute: false,
+                headphone_volume: false,
+                mic_pattern: false,
+                mic_blend: false,
             }
         );
         // A G713: the gaming-key features and onboard profiles, no
@@ -1137,9 +1188,26 @@ mod tests {
         // changed; the 0x19b0 haptic engine alone does not.
         assert!(Capabilities::from_feature_ids(&[0x0001, 0x19c0]).force_sensing);
         assert!(!Capabilities::from_feature_ids(&[0x0001, 0x19b0]).force_sensing);
+    }
+
+    #[test]
+    fn audio_capabilities_track_the_audio_feature_ids() {
         // The G535's table: sidetone, and battery through 0x1f20.
         let headset = Capabilities::from_feature_ids(&[0x0001, 0x0003, 0x0005, 0x8300, 0x1f20]);
         assert!(headset.sidetone && !headset.buttons && !headset.pointer);
+        assert!(!headset.mic_gain && !headset.mic_mute && !headset.headphone_volume);
+        // The Yeti X: mute and gain through 0x8370, its headphone level
+        // through 0x8360, its pattern through 0x8330, its blend through
+        // 0x8350, no sidetone.
+        let mic = Capabilities::from_feature_ids(&[
+            0x0001, 0x0003, 0x0005, 0x8070, 0x8330, 0x8350, 0x8360, 0x8370,
+        ]);
+        assert!(mic.mic_gain && mic.mic_mute && mic.headphone_volume && mic.mic_pattern);
+        assert!(mic.mic_blend);
+        assert!(!mic.sidetone);
+        let volume_only = Capabilities::from_feature_ids(&[0x0001, 0x8360]);
+        assert!(volume_only.headphone_volume && !volume_only.mic_gain);
+        assert!(!volume_only.mic_blend);
     }
 
     #[test]

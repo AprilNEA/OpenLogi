@@ -221,6 +221,7 @@ impl RenderOnce for Toggle {
 }
 
 /// One setting: a title and a caption on the left, its toggle on the right.
+/// A title that says it all needs no caption.
 /// The caption column shrinks and wraps, so a long translation cannot push the
 /// toggle out of its card or panel. The title is the setting's name, so it is
 /// what a screen reader announces for the toggle unless the toggle names
@@ -230,7 +231,7 @@ pub(crate) fn toggle_row(
     selector: &'static str,
     pal: theme::Palette,
     title: SharedString,
-    description: SharedString,
+    description: impl Into<Option<SharedString>>,
     mut control: Toggle,
 ) -> impl IntoElement {
     if control.accessibility_label.is_none() {
@@ -241,7 +242,11 @@ pub(crate) fn toggle_row(
         .justify_between()
         .items_center()
         .gap_4()
-        .child(setting_text(pal, title, description).flex_1().min_w_0())
+        .child(
+            setting_text(pal, title, description.into())
+                .flex_1()
+                .min_w_0(),
+        )
         .child(
             div()
                 .debug_selector(move || format!("{selector}-control"))
@@ -265,7 +270,7 @@ pub(crate) fn stacked_row(
         .debug_selector(move || selector.into())
         .items_start()
         .gap_2()
-        .child(setting_text(pal, title, description).w_full())
+        .child(setting_text(pal, title, Some(description)).w_full())
         .child(
             div()
                 .debug_selector(move || format!("{selector}-control"))
@@ -274,15 +279,19 @@ pub(crate) fn stacked_row(
 }
 
 /// The title and caption shared by [`toggle_row`] and [`stacked_row`].
-fn setting_text(pal: theme::Palette, title: SharedString, description: SharedString) -> Div {
+fn setting_text(
+    pal: theme::Palette,
+    title: SharedString,
+    description: Option<SharedString>,
+) -> Div {
     v_flex()
         .child(div().text_body().text_color(pal.text_primary).child(title))
-        .child(
+        .children(description.map(|description| {
             div()
                 .text_caption()
                 .text_color(pal.text_muted)
-                .child(description),
-        )
+                .child(description)
+        }))
 }
 
 /// A titled card used by device-detail panels.

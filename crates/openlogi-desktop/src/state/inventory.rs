@@ -12,8 +12,9 @@ use crate::services::assets::AssetResolver;
 use crate::services::assets::sync::{AssetTarget, model_key};
 use crate::services::ipc::{UnpairDevice, UnpairFailure, UnpairIntent};
 use crate::state::devices::{
-    DeviceRecord, adopt_transient_record, build_device_list, direct_key_prefix,
-    fold_by_inventory_key, persisted_display_name, record_wire_pid, sort_device_list,
+    DeviceRecord, adopt_transient_record, apply_custom_names, build_device_list, direct_key_prefix,
+    fold_by_inventory_key, microphone_records, persisted_display_name, record_wire_pid,
+    sort_device_list,
 };
 
 use super::device_key::DeviceKey;
@@ -65,7 +66,18 @@ impl AppState {
         resolver: &AssetResolver,
         cameras: &[openlogi_camera::Camera],
     ) -> StateEvents {
-        let new_list = build_device_list(inventories, standalone, resolver, &self.config, cameras);
+        let microphones = self.microphones();
+        let rebuild = |config: &Config| {
+            build_device_list(
+                inventories,
+                standalone,
+                resolver,
+                config,
+                cameras,
+                &microphones,
+            )
+        };
+        let new_list = rebuild(&self.config);
         // Adoption runs before anything else touches the config, and only for
         // a record the snapshot read online (`DeviceRecord::sighting_key`).
         // The agent never writes config, so the GUI is the only adopter.
@@ -88,7 +100,7 @@ impl AppState {
         // that `persist_identities` writes only a record's `sighting_key`,
         // and a grace-kept `Presence` is never a sighting.
         let new_list = if adopted {
-            build_device_list(inventories, standalone, resolver, &self.config, cameras)
+            rebuild(&self.config)
         } else {
             new_list
         };
@@ -115,6 +127,33 @@ impl AppState {
         } else if identities_changed {
             self.persist_config("device identity");
         }
+        let receiver_events = self.replace_receivers(inventories, &merged_list);
+        self.show_records(merged_list).and(receiver_events)
+    }
+
+    /// Bring the microphone cards up to the microphones last reported, and
+    /// leave every other card as it is.
+    ///
+    /// The audio stack finds microphones without HID, so a HID enumeration
+    /// that has not finished, or cannot, says nothing about them.
+    pub(super) fn refresh_microphone_records(&mut self, resolver: &AssetResolver) -> StateEvents {
+        let mut records: Vec<DeviceRecord> =
+            microphone_records(&self.microphones(), resolver).collect();
+        apply_custom_names(&mut records, &self.config);
+        let others = &self.devices.records;
+        records.extend(
+            others
+                .iter()
+                .filter(|record| !record.is_host_microphone())
+                .cloned(),
+        );
+        sort_device_list(&mut records);
+        self.show_records(records)
+    }
+
+    /// Replace the shown device list, keep the selection on its device, and
+    /// drop what was cached for a device that moved, changed or left.
+    fn show_records(&mut self, merged_list: Vec<DeviceRecord>) -> StateEvents {
         // Whole-record equality, not a field allowlist. Most fields of a
         // `DeviceRecord` are rendered somewhere, so almost any of them
         // differing is a real change; an allowlist silently drops the fields
@@ -124,7 +163,6 @@ impl AppState {
         // be. The one exception is a grace-kept card's miss count: nothing
         // renders it, but the next merge counts on from it, so it is kept
         // without reporting a change.
-        let receiver_events = self.replace_receivers(inventories, &merged_list);
         if merged_list.len() == self.devices.records.len()
             && merged_list
                 .iter()
@@ -132,7 +170,7 @@ impl AppState {
                 .all(|(new, old)| new.shows_as(old))
         {
             self.devices.records = merged_list;
-            return receiver_events;
+            return StateEvents::none();
         }
 
         let previous_key = self.current_record().map(DeviceRecord::inventory_key);
@@ -140,15 +178,7 @@ impl AppState {
             .as_deref()
             .and_then(|k| merged_list.iter().position(|r| r.inventory_key() == k))
             .unwrap_or(0);
-        let connected_keys = merged_list
-            .iter()
-            .map(|r| r.config_key.as_str())
-            .collect::<Vec<_>>();
-        debug!(
-            count = merged_list.len(),
-            ?connected_keys,
-            "inventory refreshed"
-        );
+        log_refreshed(&merged_list);
 
         // A device that came back on a different route must re-run its device
         // queries — their subscriptions targeted the now-dead route.
@@ -190,6 +220,7 @@ impl AppState {
         for key in &reconnected {
             self.pointer_speed_reconnected(key);
             self.sidetone_reconnected(key);
+            self.pointer.reads.microphone_reconnected(key);
             self.force_sensing_reconnected(key);
         }
         for key in &disable_keys_invalidated {
@@ -804,4 +835,17 @@ pub(super) fn reconnected(old: &[DeviceRecord], new: &[DeviceRecord]) -> Vec<Dev
         })
         .map(DeviceRecord::device_key)
         .collect()
+}
+
+/// Log the size and config keys of a refreshed device list.
+fn log_refreshed(records: &[DeviceRecord]) {
+    let connected_keys = records
+        .iter()
+        .map(|r| r.config_key.as_str())
+        .collect::<Vec<_>>();
+    debug!(
+        count = records.len(),
+        ?connected_keys,
+        "inventory refreshed"
+    );
 }

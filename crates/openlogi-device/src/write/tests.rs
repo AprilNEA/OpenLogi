@@ -1700,19 +1700,91 @@ fn zone_effect_writes(handle: &crate::replay::ReplayChannelHandle) -> Vec<(u8, u
         .collect()
 }
 
+/// Every request about `zone`, reads and writes alike.
+fn zone_requests(handle: &crate::replay::ReplayChannelHandle, zone: u8) -> Vec<Vec<u8>> {
+    handle
+        .written_reports()
+        .into_iter()
+        .filter(|report| {
+            report[2] == COLOR_LED_EFFECTS_INDEX && report[3] >> 4 != 0x00 && report[4] == zone
+        })
+        .collect()
+}
+
 async fn color_led_effects_shared(
     zones: ScriptedZones,
 ) -> (SharedChannel, crate::replay::ReplayChannelHandle) {
-    let (raw, handle) =
-        ScriptedRawHidChannel::with_dynamic_responder(color_led_effects_device(zones));
-    let shared = SharedChannel::new(
-        scripted_channel(raw).await,
+    color_led_effects_shared_at(
+        zones,
         DeviceRoute::Direct {
             vendor_id: 0x046d,
             product_id: 0xc33f,
         },
-    );
+    )
+    .await
+}
+
+async fn color_led_effects_shared_at(
+    zones: ScriptedZones,
+    route: DeviceRoute,
+) -> (SharedChannel, crate::replay::ReplayChannelHandle) {
+    let (raw, handle) =
+        ScriptedRawHidChannel::with_dynamic_responder(color_led_effects_device(zones));
+    let shared = SharedChannel::new(scripted_channel(raw).await, route);
     (shared, handle)
+}
+
+#[tokio::test]
+async fn a_fixed_colour_leaves_the_yeti_x_mute_colour_alone() -> Result<(), WriteError> {
+    // The zone table a Yeti X reports under either product id. Zone 0 is the
+    // knob ring while live and zone 1 the colour it turns while muted, so
+    // painting zone 1 would hide the mute signal. Zone 11 has a location the
+    // parser rejects.
+    const ZONES: ScriptedZones = &[
+        (0x0001, &[0x0001, 0x000a]),
+        (0x0002, &[0x0001, 0x000a]),
+        (0x0003, &[0x0001]),
+        (0x0004, &[0x0001, 0x000a]),
+        (0x0005, &[0x0001, 0x000a]),
+        (0x0006, &[0x0001, 0x000a]),
+        (0x0007, &[0x0001, 0x000a]),
+        (0x0008, &[0x0001, 0x000a]),
+        (0x0009, &[0x0001, 0x000a]),
+        (0x000a, &[0x0001]),
+        (0x000b, &[0x0001]),
+        (0x000c, &[0x0001]),
+    ];
+    const MUTE_ZONE: u8 = 1;
+    for product_id in [0x0aaf, 0x0ad1] {
+        let (shared, handle) = color_led_effects_shared_at(
+            ZONES,
+            DeviceRoute::Direct {
+                vendor_id: 0x046d,
+                product_id,
+            },
+        )
+        .await;
+
+        set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await?;
+
+        let written: Vec<u8> = zone_effect_writes(&handle)
+            .into_iter()
+            .map(|(zone, _)| zone)
+            .collect();
+        assert_eq!(
+            written,
+            [0, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+            "zones written on 046d:{product_id:04x}"
+        );
+        // A failed read of the mute zone would fail the whole write, so it is
+        // not read either.
+        assert_eq!(
+            zone_requests(&handle, MUTE_ZONE),
+            Vec::<Vec<u8>>::new(),
+            "mute zone requests on 046d:{product_id:04x}"
+        );
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -1945,31 +2017,41 @@ const FEATURE_SET_INDEX: u8 = 0x01;
 /// `ErrorType::InvalidArgument`, the Yeti X's answer for a feature-table index
 /// it does not list.
 const INVALID_ARGUMENT: u8 = 0x02;
+/// What the Yeti X leaves in the version byte of a `getFeatureID` reply: stale
+/// report data, `0x69` in one of the #786 runs. Its FeatureSet is version 0,
+/// which has no version field.
+const YETI_X_STALE_VERSION_BYTE: u8 = 0x69;
 /// The Yeti X feature table at indexes 1 to 8, as captured in #786.
 const YETI_X_FEATURES: [u16; 8] = [
     0x0001, 0x0003, 0x0005, 0x8070, 0x8330, 0x8350, 0x8360, 0x8370,
 ];
 
 /// A Yeti X (`046d:0aaf`) answering FeatureSet `getFeatureID` for indexes 1 to
-/// 8 and refusing index 0, the root, with `InvalidArgument` (#786). `refused`
-/// names one more index the device refuses, so a test can break the table
-/// elsewhere.
+/// 8 and refusing index 0, the root, with `InvalidArgument` (#786). Root
+/// reports FeatureSet as version 0, and every entry carries
+/// [`YETI_X_STALE_VERSION_BYTE`]. `refused` names one more index the device
+/// refuses, so a test can break the table elsewhere.
 fn yeti_x_feature_table(request: &[u8], refused: u8) -> Option<Vec<u8>> {
     if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
         return None;
     }
     let mut payload = [0u8; 16];
-    match (request[2], request[3] >> 4) {
+    let long = match (request[2], request[3] >> 4) {
         // Root ping used by Device::new.
-        (0x00, 0x01) => payload[0] = 4,
-        // Root feature lookup.
+        (0x00, 0x01) => {
+            payload[0] = 4;
+            false
+        }
+        // Root feature lookup: FeatureSet at its index, type 0, version 0.
         (0x00, 0x00) => {
             let feature_id = u16::from_be_bytes([request[4], request[5]]);
             payload[0] = u8::from(feature_id == 0x0001) * FEATURE_SET_INDEX;
+            false
         }
         // getCount: the table without the root.
         (FEATURE_SET_INDEX, 0x00) => {
             payload[0] = u8::try_from(YETI_X_FEATURES.len()).expect("a u8 count");
+            false
         }
         // getFeatureID.
         (FEATURE_SET_INDEX, 0x01) => {
@@ -1982,13 +2064,14 @@ fn yeti_x_feature_table(request: &[u8], refused: u8) -> Option<Vec<u8>> {
                 return Some(feature_error(request, INVALID_ARGUMENT));
             };
             payload[..2].copy_from_slice(&feature_id.to_be_bytes());
+            payload[3] = YETI_X_STALE_VERSION_BYTE;
+            true
         }
         _ => return None,
-    }
+    };
 
-    let long = request[0] == 0x11;
     let mut response = vec![0u8; if long { 20 } else { 7 }];
-    response[0] = request[0];
+    response[0] = if long { 0x11 } else { 0x10 };
     response[1..4].copy_from_slice(&request[1..4]);
     let payload_len = response.len() - 4;
     response[4..].copy_from_slice(&payload[..payload_len]);
@@ -1996,18 +2079,21 @@ fn yeti_x_feature_table(request: &[u8], refused: u8) -> Option<Vec<u8>> {
 }
 
 #[tokio::test]
-async fn a_refused_root_index_leaves_out_only_the_root_row() {
+async fn a_yeti_x_dump_leaves_out_only_the_root_row_and_reads_no_version() {
     let (raw, _handle) =
         ScriptedRawHidChannel::with_dynamic_responder(|request| yeti_x_feature_table(request, 0));
     let channel = scripted_channel(raw).await;
     let entries = dump_features_on_channel(&channel, 0xff)
         .await
         .expect("a refused root row is not a failed dump");
-    let rows: Vec<(u8, u16)> = entries
+    let rows: Vec<(u8, u16, u8)> = entries
         .iter()
-        .map(|entry| (entry.index, entry.id))
+        .map(|entry| (entry.index, entry.id, entry.version))
         .collect();
-    let expected: Vec<(u8, u16)> = (1..).zip(YETI_X_FEATURES).collect();
+    let expected: Vec<(u8, u16, u8)> = (1..)
+        .zip(YETI_X_FEATURES)
+        .map(|(index, id)| (index, id, 0))
+        .collect();
     assert_eq!(rows, expected);
 }
 

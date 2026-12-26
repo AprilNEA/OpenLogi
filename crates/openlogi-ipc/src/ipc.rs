@@ -20,10 +20,11 @@ use openlogi_core::device::{
 };
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, OnboardState, PairingError,
-    PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
-    SidetoneLevel, SmartShiftStatus, WriteError,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, HeadphoneVolume, LightCommand, MicBlend,
+    MicGain, MicPattern, OnboardState, PairingError, PasskeyMethod, PointerSpeed, ReceiverSelector,
+    ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
 };
+use openlogi_core::microphone::{Microphone, MicrophoneChange, MicrophoneError};
 use serde::{Deserialize, Serialize};
 pub use succession::Identity;
 
@@ -196,6 +197,27 @@ pub use succession::Identity;
 ///      button or an Actions Ring slot.
 /// v47: `FlowStatus::edge_off` and [`FlowEdgeOff`] appended — why moving the
 ///      pointer off a screen edge cannot switch from this computer.
+///      `Capabilities::{mic_gain, mic_mute, headphone_volume, mic_pattern}`
+///      appended — a USB microphone's HID++ `0x8370` gain (field 1) and mute
+///      (field 0), its `0x8360` headphone volume and its `0x8330` polar
+///      pattern (Yeti X).
+///      `HidppOperation::{ReadMicGain, WriteMicGain, ReadMicMute, WriteMicMute,
+///      ReadHeadphoneVolume, WriteHeadphoneVolume, ReadMicPattern,
+///      WriteMicPattern}` and `Agent::{read_mic_gain, set_mic_gain,
+///      read_mic_mute, set_mic_mute, read_headphone_volume,
+///      set_headphone_volume, read_mic_pattern, set_mic_pattern}` appended
+///      after them — the gain as a [`MicGain`], the mute as a `bool`
+///      (`true` = muted), the volume as a [`HeadphoneVolume`], the pattern as
+///      a [`MicPattern`].
+///      `AgentSnapshot::microphones`, `DeviceKind::Microphone` and
+///      `Agent::set_microphone` appended after those — USB microphones
+///      (the Blue Yeti) and their gain, mute, headphone and monitoring
+///      controls. A write fails with a `MicrophoneError`, whose last variant
+///      is `NotAnswering`.
+///      `Capabilities::mic_blend`, `HidppOperation::{ReadMicBlend,
+///      WriteMicBlend}` and `Agent::{read_mic_blend, set_mic_blend}`
+///      appended after those — the Yeti X's `0x8350` blend as a
+///      [`MicBlend`].
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
@@ -349,6 +371,10 @@ pub struct AgentSnapshot {
     /// file at another revision reads the file to tell whether it is the one
     /// behind.
     pub config_revision: ConfigRevision,
+    /// The recognized USB microphones connected now, and what each of their
+    /// controls reads. Re-read about once a second, so a change made on the
+    /// microphone or in the system's sound settings shows up too.
+    pub microphones: Vec<Microphone>,
 }
 
 /// A standalone light as it reported itself to the agent.
@@ -1285,4 +1311,53 @@ pub trait Agent {
     /// held trigger cancels instead of choosing the slot last reported by
     /// [`Agent::action_ring_hover`].
     async fn action_ring_unhover(session_id: u64) -> Result<(), ActionRingCommandError>;
+
+    /// Read the input gain of the microphone on `route` (field 1 of HID++
+    /// `0x8370`).
+    async fn read_mic_gain(route: DeviceRoute) -> Result<MicGain, WriteError>;
+    /// Write the input gain of the microphone on `route` now and answer with
+    /// the gain the microphone confirms. Nothing is saved to the config.
+    async fn set_mic_gain(route: DeviceRoute, gain: MicGain) -> Result<MicGain, WriteError>;
+    /// Read whether the microphone on `route` is muted (field 0 of HID++
+    /// `0x8370`).
+    async fn read_mic_mute(route: DeviceRoute) -> Result<bool, WriteError>;
+    /// Mute (`true`) or unmute (`false`) the microphone on `route` now and
+    /// answer with the state the microphone confirms. Nothing is saved to the
+    /// config.
+    async fn set_mic_mute(route: DeviceRoute, mute: bool) -> Result<bool, WriteError>;
+
+    /// Read the headphone output level of the microphone on `route` (HID++
+    /// `0x8360`).
+    async fn read_headphone_volume(route: DeviceRoute) -> Result<HeadphoneVolume, WriteError>;
+    /// Write the headphone output level of the microphone on `route` now and
+    /// answer with the level the microphone confirms. Nothing is saved to the
+    /// config.
+    async fn set_headphone_volume(
+        route: DeviceRoute,
+        volume: HeadphoneVolume,
+    ) -> Result<HeadphoneVolume, WriteError>;
+    /// Read the polar pattern of the microphone on `route` (HID++ `0x8330`).
+    async fn read_mic_pattern(route: DeviceRoute) -> Result<MicPattern, WriteError>;
+    /// Select the polar pattern of the microphone on `route` now and answer
+    /// with the pattern the microphone confirms. Nothing is saved to the
+    /// config.
+    async fn set_mic_pattern(
+        route: DeviceRoute,
+        pattern: MicPattern,
+    ) -> Result<MicPattern, WriteError>;
+
+    /// Apply `change` to the microphone [`Microphone::id`] names and answer
+    /// with what it reads back, which the next snapshot carries too.
+    async fn set_microphone(
+        id: String,
+        change: MicrophoneChange,
+    ) -> Result<Microphone, MicrophoneError>;
+
+    /// Read what the headphone output of the microphone on `route` plays,
+    /// from only the microphone to only the computer (HID++ `0x8350`).
+    async fn read_mic_blend(route: DeviceRoute) -> Result<MicBlend, WriteError>;
+    /// Write what the headphone output of the microphone on `route` plays now
+    /// and answer with the blend the microphone confirms. Nothing is saved to
+    /// the config.
+    async fn set_mic_blend(route: DeviceRoute, blend: MicBlend) -> Result<MicBlend, WriteError>;
 }

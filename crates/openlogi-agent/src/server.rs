@@ -12,7 +12,7 @@ mod settings;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
-use futures::StreamExt as _;
+use futures::{Stream, StreamExt as _};
 use openlogi_agent_core::action_ring::{ActionRingActivation, ActionRingManager};
 use openlogi_agent_core::backlight_overlay::BacklightOverlayManager;
 use openlogi_agent_core::event_monitor::SharedEventMonitor;
@@ -22,11 +22,13 @@ use openlogi_agent_core::runtime::ActionDispatcher;
 use openlogi_core::binding::ActionRingSlot;
 use openlogi_core::config::{ConfigFile, ConfigRevision, Lighting};
 use openlogi_core::device::DeviceInventory;
+use openlogi_core::microphone::{Microphone, MicrophoneChange, MicrophoneError};
 use openlogi_hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform, HidppOperation,
-    LightCommand, OnboardState, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
-    ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
+    ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform, HeadphoneVolume,
+    HidppOperation, LightCommand, MicBlend, MicGain, MicPattern, OnboardState, PointerSpeed,
+    ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
+    WriteError,
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
@@ -464,6 +466,15 @@ impl Agent for AgentServer {
         self.shared.set_sidetone(&route, level).await
     }
 
+    async fn set_microphone(
+        self,
+        _: Context,
+        id: String,
+        change: MicrophoneChange,
+    ) -> Result<Microphone, MicrophoneError> {
+        self.shared.microphones.apply(id, change).await
+    }
+
     async fn observe_notices(self, _: Context, since: Generation) -> NoticeObservation {
         self.observable.notices().observe(since).await
     }
@@ -598,6 +609,79 @@ impl Agent for AgentServer {
         session_id: u64,
     ) -> Result<(), ActionRingCommandError> {
         self.action_ring.unhover(session_id)
+    }
+
+    async fn read_mic_gain(self, _: Context, route: DeviceRoute) -> Result<MicGain, WriteError> {
+        self.shared.read_mic_gain(&route).await
+    }
+
+    async fn set_mic_gain(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        gain: MicGain,
+    ) -> Result<MicGain, WriteError> {
+        self.shared.set_mic_gain(&route, gain).await
+    }
+
+    async fn read_mic_mute(self, _: Context, route: DeviceRoute) -> Result<bool, WriteError> {
+        self.shared.read_mic_mute(&route).await
+    }
+
+    async fn set_mic_mute(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        mute: bool,
+    ) -> Result<bool, WriteError> {
+        self.shared.set_mic_mute(&route, mute).await
+    }
+
+    async fn read_headphone_volume(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<HeadphoneVolume, WriteError> {
+        self.shared.read_headphone_volume(&route).await
+    }
+
+    async fn set_headphone_volume(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        volume: HeadphoneVolume,
+    ) -> Result<HeadphoneVolume, WriteError> {
+        self.shared.set_headphone_volume(&route, volume).await
+    }
+
+    async fn read_mic_pattern(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<MicPattern, WriteError> {
+        self.shared.read_mic_pattern(&route).await
+    }
+
+    async fn set_mic_pattern(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        pattern: MicPattern,
+    ) -> Result<MicPattern, WriteError> {
+        self.shared.set_mic_pattern(&route, pattern).await
+    }
+
+    async fn read_mic_blend(self, _: Context, route: DeviceRoute) -> Result<MicBlend, WriteError> {
+        self.shared.read_mic_blend(&route).await
+    }
+
+    async fn set_mic_blend(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        blend: MicBlend,
+    ) -> Result<MicBlend, WriteError> {
+        self.shared.set_mic_blend(&route, blend).await
     }
 }
 
@@ -1142,14 +1226,31 @@ pub async fn run(server: AgentServer) {
         };
         let server = server.clone();
         let channel = BaseChannel::with_defaults(transport::wrap(stream));
-        tokio::spawn(
-            channel
-                .execute(server.serve())
-                .for_each(|response| async move {
-                    tokio::spawn(response);
-                }),
-        );
+        tokio::spawn(serve_requests(channel.execute(server.serve())));
     }
+}
+
+/// Answer one client's requests side by side, each started in the order it
+/// arrived.
+///
+/// Writes to a device queue, or replace each other, in the order their
+/// handlers start. The runtime runs spawned tasks in any order, so spawning
+/// alone could apply the older of two quick choices last.
+async fn serve_requests<R>(responses: impl Stream<Item = R>)
+where
+    R: Future<Output = ()> + Send + 'static,
+{
+    responses
+        .for_each(|response| async move {
+            let mut response = Box::pin(response);
+            // Unconstrained: with its budget spent, a task would be told to
+            // wait before the handler got its place.
+            let started = tokio::task::unconstrained(response.as_mut());
+            if futures::poll!(started).is_pending() {
+                tokio::spawn(response);
+            }
+        })
+        .await;
 }
 
 /// Reload `config.toml` each time Flow pairing saved a peer in it, so the
@@ -1166,11 +1267,12 @@ async fn reload_after_flow_pairing(server: AgentServer) {
 mod tests {
     use super::{
         ARM_BUDGET, Budget, HapticBreaker, PLAY_BUDGET, PlayOutcome, RESTORE_BUDGET, WriteError,
-        haptic_restore, is_worth_retrying,
+        haptic_restore, is_worth_retrying, serve_requests,
     };
     use super::{DeviceRoute, ObservableState, Orchestrator, saved_config_verdict};
+    use futures::StreamExt as _;
     use openlogi_core::config::{Config, ConfigFile};
-    use openlogi_device::test_support::publish_scripted_channel;
+    use openlogi_device::test_support::{in_time, publish_scripted_channel};
     use openlogi_ipc::{SavedConfig, SavedConfigVerdict};
     use std::sync::{Arc, PoisonError};
     use std::time::{Duration, Instant};
@@ -1197,6 +1299,47 @@ mod tests {
         response[1..4].copy_from_slice(&request[1..4]);
         response[4..].copy_from_slice(&payload[..3]);
         Some(response)
+    }
+
+    /// A write takes its place among the others when its handler starts, so
+    /// handlers start as the client sent them. None of these ever finishes:
+    /// one that takes long must not hold up the next.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn requests_start_in_the_order_they_arrive() {
+        let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
+        let requests = futures::stream::iter(0..4).map(move |request| {
+            let started = started.clone();
+            async move {
+                started.send(request).expect("the test is listening");
+                std::future::pending::<()>().await;
+            }
+        });
+
+        let served = tokio::spawn(serve_requests(requests));
+        in_time("the end of the client's requests", served)
+            .await
+            .expect("the client's requests are served");
+
+        let mut order = Vec::new();
+        for _ in 0..4 {
+            let start = in_time("the start of every request", starts.recv());
+            order.push(start.await.expect("every request starts"));
+        }
+        assert_eq!(order, [0, 1, 2, 3]);
+    }
+
+    /// A client that gives up first shows an unreachable agent instead of what
+    /// is wrong with the microphone.
+    #[test]
+    fn a_microphone_write_answers_before_its_client_gives_up() {
+        let client_waits = tarpc::context::current().deadline - std::time::Instant::now();
+
+        let spare = client_waits.checked_sub(openlogi_agent_core::microphones::LONGEST_ANSWER);
+
+        assert!(
+            spare > Some(std::time::Duration::from_secs(1)),
+            "the client waits {client_waits:?}"
+        );
     }
 
     #[test]

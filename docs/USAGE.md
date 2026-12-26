@@ -35,6 +35,8 @@ openlogi diag smartshift                # toggle SmartShift and restore (smoke t
 openlogi diag smartshift --torque 60    # set scrolling force / feedback intensity (1-100%)
 openlogi diag lighting ff0000           # solid colour for a wired RGB keyboard (any RRGGBB hex)
 openlogi diag host-switch --device "MX Master 3S" --host 1   # move a device to Easy-Switch channel 2
+openlogi diag mic --device "yeti x" --gain 80 --pattern omni   # read, then set a Yeti X's settings
+openlogi mic                  # show a Blue Yeti's controls (macOS)
 ```
 
 Running `openlogi` with no subcommand defaults to `list`. Set
@@ -48,7 +50,25 @@ Running `openlogi` with no subcommand defaults to `list`. Set
 
 `openlogi diag zones` lights each HID++ `0x8081` zone of a keyboard alone, in zone-id order, and asks which key lit. Type the key and press Enter; Enter alone records that nothing visible lit, `:b` goes back one zone, and `:q` or the end of input stops; any other answer, a single `q` or `<` included, is a key label. The answers go to `--output FILE` (default `zones.tsv`) as tab-separated zone ids and keys, saved after every answer; a destination that cannot be written stops the walk at the first answer. `--color RRGGBB` sets the lit colour (default white). With an `0x8071` effect engine the walk takes software control of the lighting and hands it back at the end, so the keyboard returns to its own effect. Ctrl-C skips the hand-back; switch the keyboard off and on, or reconnect it, to return it to its own effect, or stop with `:q` instead. The command refuses to run while the OpenLogi agent runs.
 
+`openlogi diag mic` reads a USB microphone's HID++ `0x8370` gain and mute, `0x8360` headphone volume, `0x8350` headphone blend and `0x8330` polar pattern, then writes whatever is asked: `--gain N` and `--volume N` in percent (0–100), `--blend N` from 0 (only the microphone) to 100 (only the computer), `--pattern stereo|cardioid|bidirectional|omni`, and `--mute` or `--unmute`. Each write must come back as the value asked for, or the command fails. The values go to the microphone only; nothing is written to `config.toml`. A microphone without headphone volume, blend or pattern prints that it lacks the feature, and any other failed read stops the command before it writes. `--device NAME` selects a device; otherwise the first online device with `0x8370` is used. The layouts were worked out on a Yeti X. The command refuses to run while the OpenLogi agent runs, and keeps the agent from starting until it exits.
+
 `openlogi diag host-switch` asks the running agent to move one device to another Easy-Switch channel through HID++ `0x1814`. `--host` is zero-based, so `--host 1` is channel 2. `--device NAME` must match exactly one online device; a unique exact name wins over longer matches. The agent refuses a channel the device does not have and a channel the device reports as unpaired, before anything is written. Success means the agent sent the switch. It does not confirm that the device arrived, because the device then leaves this computer's radio link.
+
+## Blue Yeti microphone
+
+`openlogi mic` reads and changes a Blue Yeti through the macOS audio system, so the system's sound settings show the same values. It works with or without the agent. Other systems have no backend yet, and there the command finds no microphone. For a Yeti X, use `openlogi diag mic`.
+
+```sh
+openlogi mic                              # every connected microphone and its controls
+openlogi mic set gain 6                   # decibels
+openlogi mic set mute on
+openlogi mic set headphone-volume -12.5
+openlogi mic set headphone-mute off
+openlogi mic set monitoring on            # hear your own voice in the headphones
+openlogi mic set monitoring-level -6
+```
+
+`openlogi mic` prints the range of each level. `--json` prints JSON. `--id ID` selects one microphone when several are connected.
 
 ## Keyboard backlight
 

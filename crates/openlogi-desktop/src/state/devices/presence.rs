@@ -129,13 +129,15 @@ impl DeviceRecord {
     /// This record as the merge keeps it after a snapshot omitted it, or
     /// `None` once it goes.
     ///
-    /// Two kinds never earn grace. An all-zero direct unit id is only a
+    /// Three kinds never earn grace. An all-zero direct unit id is only a
     /// transient probe result: if the next snapshot resolves a physical
     /// serial/unit key, keeping this record through the miss grace would show
     /// both cards. And a camera reappears under a new capture id after a port
-    /// change, so a stale `cam-live` record would sit beside the new one.
+    /// change, so a stale `cam-live` record would sit beside the new one. A
+    /// host microphone is listed by the agent's audio watcher, which keeps its
+    /// last list through a failed read, so one it leaves out is unplugged.
     pub(in crate::state) fn missed(&self) -> Option<Self> {
-        if !self.is_persistent() || self.kind == DeviceKind::Camera {
+        if !self.is_persistent() || self.kind == DeviceKind::Camera || self.is_host_microphone() {
             return None;
         }
         Some(Self {
@@ -152,6 +154,7 @@ mod tests {
 
     use super::{INVENTORY_MISS_GRACE, Link, Presence};
     use crate::state::devices::tests::online_record;
+    use crate::state::host_microphone::microphone_record_key;
 
     fn bolt_route() -> DeviceRoute {
         DeviceRoute::Bolt {
@@ -242,6 +245,19 @@ mod tests {
         let mut renamed = kept.clone();
         renamed.display_name = "renamed".to_string();
         assert!(!renamed.shows_as(&record));
+    }
+
+    /// One missed snapshot says as little about a microphone on HID++ as
+    /// about a mouse. The audio watcher's list is final.
+    #[test]
+    fn only_a_microphone_on_hidpp_earns_grace() {
+        let mut yeti_x = online_record("unit:0aaf0001");
+        yeti_x.kind = DeviceKind::Microphone;
+        let mut blue_yeti = online_record(&microphone_record_key("yeti-1"));
+        blue_yeti.kind = DeviceKind::Microphone;
+
+        assert!(yeti_x.missed().is_some());
+        assert_eq!(blue_yeti.missed(), None);
     }
 
     #[test]

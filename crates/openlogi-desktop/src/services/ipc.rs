@@ -45,8 +45,10 @@ use std::time::{Duration, Instant};
 
 use openlogi_core::hid::{
     BacklightState, DeviceRoute, DisableKeysState, Dpi, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, LightCommand, PointerSpeed, ReportRateInfo, SidetoneLevel, WriteError,
+    ForceSensingInfo, HeadphoneVolume, LightCommand, MicBlend, MicGain, MicPattern, PointerSpeed,
+    ReportRateInfo, SidetoneLevel, WriteError,
 };
+use openlogi_core::microphone::{Microphone, MicrophoneError};
 use openlogi_ipc::client::{self, ConnectError};
 use openlogi_ipc::{
     AgentClient, AgentSnapshot, ClientKind, ConfigReloadError, PairingFailure, SavedConfigVerdict,
@@ -73,11 +75,13 @@ pub use request::PollEventMonitor;
 pub use request::{
     CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, LoadConfig, PairDevice,
     PairFlowPeer, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadFnLock,
-    ReadForceSensing, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
-    ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt, RetryConnection, SetBacklight,
-    SetDisableKeys, SetDpi, SetFnLock, SetForceSensing, SetLight, SetLightManualPower, SetLighting,
-    SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift, StartFlowPairing, StartPairing,
-    StopFlowPairing, UnpairDevice,
+    ReadForceSensing, ReadHeadphoneVolume, ReadMicBlend, ReadMicGain, ReadMicMute, ReadMicPattern,
+    ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift, ReloadConfig,
+    RenameEasySwitchHost, RequestAccessibilityPrompt, RetryConnection, SetBacklight,
+    SetDisableKeys, SetDpi, SetFnLock, SetForceSensing, SetHeadphoneVolume, SetLight,
+    SetLightManualPower, SetLighting, SetMicBlend, SetMicGain, SetMicMute, SetMicPattern,
+    SetMicrophone, SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift, StartFlowPairing,
+    StartPairing, StopFlowPairing, UnpairDevice,
 };
 
 /// Complete identity of one Disable Keys write/reload transaction.
@@ -134,6 +138,16 @@ pub enum GuiUpdate {
         command: LightCommand,
         /// Agent acceptance or typed device failure.
         result: Result<(), WriteError>,
+    },
+    /// What a microphone read back after a control write, or why it refused
+    /// it; `None` when the agent could not be reached. Answers
+    /// [`SetMicrophone`].
+    MicrophoneWritten {
+        /// The microphone that was written.
+        id: String,
+        /// The [`SetMicrophone::write`] this answers.
+        write: u64,
+        result: Option<Result<Microphone, MicrophoneError>>,
     },
     /// Result of a guarded Disable Keys replacement.
     DisableKeysWriteResult {
@@ -195,6 +209,58 @@ pub enum GuiUpdate {
         key: DeviceKey,
         /// The confirmed level, or why the write did not land.
         result: Result<SidetoneLevel, WriteError>,
+    },
+    /// What a microphone confirms after a gain write the GUI asked for: the
+    /// gain it took, or the typed refusal. Answers [`SetMicGain`].
+    MicGainWritten {
+        /// The microphone that was written.
+        key: DeviceKey,
+        /// Which write this answers: [`SetMicGain::write`].
+        write: u64,
+        /// The confirmed gain, or why the write did not land.
+        result: Result<MicGain, WriteError>,
+    },
+    /// What a microphone confirms after a mute write the GUI asked for:
+    /// whether it is muted now, or the typed refusal. Answers [`SetMicMute`].
+    MicMuteWritten {
+        /// The microphone that was written.
+        key: DeviceKey,
+        /// Which write this answers: [`SetMicMute::write`].
+        write: u64,
+        /// The confirmed mute state, or why the write did not land.
+        result: Result<bool, WriteError>,
+    },
+    /// What a microphone confirms after a headphone volume write the GUI
+    /// asked for: the volume it took, or the typed refusal. Answers
+    /// [`SetHeadphoneVolume`].
+    HeadphoneVolumeWritten {
+        /// The microphone that was written.
+        key: DeviceKey,
+        /// Which write this answers: [`SetHeadphoneVolume::write`].
+        write: u64,
+        /// The confirmed volume, or why the write did not land.
+        result: Result<HeadphoneVolume, WriteError>,
+    },
+    /// What a microphone confirms after a blend write the GUI asked for: the
+    /// blend it took, or the typed refusal. Answers [`SetMicBlend`].
+    MicBlendWritten {
+        /// The microphone that was written.
+        key: DeviceKey,
+        /// Which write this answers: [`SetMicBlend::write`].
+        write: u64,
+        /// The confirmed blend, or why the write did not land.
+        result: Result<MicBlend, WriteError>,
+    },
+    /// What a microphone confirms after a polar pattern write the GUI asked
+    /// for: the pattern it took, or the typed refusal. Answers
+    /// [`SetMicPattern`].
+    MicPatternWritten {
+        /// The microphone that was written.
+        key: DeviceKey,
+        /// Which write this answers: [`SetMicPattern::write`].
+        write: u64,
+        /// The confirmed pattern, or why the write did not land.
+        result: Result<MicPattern, WriteError>,
     },
     /// What a force-sensing button reports after a press-force write the GUI
     /// asked for: the force it took, or the typed refusal. Answers
@@ -1337,6 +1403,7 @@ mod tests {
             lights: Vec::new(),
             flow: openlogi_ipc::FlowStatus::default(),
             config_revision: openlogi_core::config::ConfigRevision::default(),
+            microphones: Vec::new(),
         }
     }
 

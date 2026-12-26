@@ -3,6 +3,7 @@ paths:
   - "crates/openlogi-desktop/src/platform/**"
   - "crates/openlogi-overlay/src/platform.rs"
   - "crates/openlogi-permissions/**"
+  - "crates/openlogi-audio/src/macos.rs"
   - "crates/openlogi-camera/**"
   - "crates/openlogi-agent/src/activity_macos.rs"
   - "crates/openlogi-agent/src/tray.rs"
@@ -30,6 +31,7 @@ files; **keep this table in sync when you add or move one**:
 | `openlogi-agent/src/status_item.rs` | safe `objc2` wrappers over `NSStatusItem` / `NSMenu` / `NSMenuItem` |
 | `openlogi-agent/src/tray.rs` | the menu-bar semantics, `MenuTarget` + `SessionTarget` (`define_class!`), the Accessory `NSApplication` loop, the `NSWorkspace` session (fast-user-switch) notifications |
 | `openlogi-agent-core/src/watchers/camera.rs` | the CoreMediaIO "camera is running" property read |
+| `openlogi-audio/src/macos.rs` | the CoreAudio HAL property reads and writes behind a Blue Yeti's controls (gain, mute, headphone volume, monitoring) |
 | `openlogi-camera/src/capture_macos.rs` | `AVCaptureSession` capture + the `define_class!` frame delegate, and the Camera TCC prompt |
 | `openlogi-camera/src/macos.rs` | `AVCaptureDevice` enumeration (`objc2-av-foundation`), with `modelID` read as nullable |
 | `openlogi-camera/src/uvc_macos.rs`, `.../uvc_macos/iokit.rs` | IOKit USB / UVC control transfers; every `unsafe` in the macOS UVC backend lives in `iokit.rs` |

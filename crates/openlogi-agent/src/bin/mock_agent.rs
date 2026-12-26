@@ -30,6 +30,9 @@
 //! - A standalone Litra light whose power / brightness / temperature writes
 //!   persist, and a `camera_active` flag that flips every 30s so the
 //!   camera-linked light rendering has something to follow.
+//! - A Blue Yeti, controlled as through the computer's audio stack, whose
+//!   writes persist. It is there in a `--fixture` run too, so
+//!   `openlogi-yeti-x-synthetic-001` shows a Yeti X and a Blue Yeti alone.
 //! - DPI / SmartShift writes persist in memory and read back, so sliders and
 //!   toggles behave like a live device.
 //! - `start_pairing` runs a scripted Bolt flow: discovery → passkey → paired,
@@ -40,9 +43,10 @@
 //!
 //! While it runs, the mock reads one console command per stdin line (`help`
 //! lists them) and changes what it reports: a device's battery, link, or
-//! failing reads and writes; a lock-key or backlight indicator; frozen test
-//! time; a Flow peer's link or the other side of Flow pairing; or every
-//! client connection, dropped as an agent restart drops them.
+//! failing reads and writes; a knob or button on a Yeti X; a lock-key or
+//! backlight indicator; frozen test time; a Flow peer's link or the other
+//! side of Flow pairing; or every client connection, dropped as an agent
+//! restart drops them.
 
 use std::ffi::OsString;
 use std::fs;
@@ -64,12 +68,16 @@ use openlogi_core::device::{
     PairedDevice, StandaloneDevice, prettify_codename,
 };
 use openlogi_core::hid::{DisableKeysMask, DisableKeysState, HidppOperation};
+use openlogi_core::microphone::{
+    GainStage, Microphone, MicrophoneChange, MicrophoneControls, MicrophoneError, MilliDecibels,
+};
 use openlogi_core::single_instance::{self, InstanceError, Role};
 use openlogi_fixture::{DeviceProfile, FixtureError, ProfileDeviceSettings, ProfileSetting};
 use openlogi_hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, LightCommand, OnboardState, PasskeyMethod, PointerSpeed, ReceiverSelector,
-    ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
+    ForceSensingInfo, HeadphoneVolume, LightCommand, MicBlend, MicGain, MicPattern, OnboardState,
+    PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
+    SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
@@ -94,7 +102,7 @@ mod flow;
 #[path = "mock_agent/profile.rs"]
 mod profile;
 
-use control::Fault;
+use control::{Fault, MicControl};
 use profile::{built_in_profile, parse_profile, unsupported_settings, validate_light_command};
 
 /// Unique ID of the scripted Bolt receiver; Bolt routes are matched against it.
@@ -421,6 +429,8 @@ struct State {
     disable_keys_writes: u64,
     reload_calls: u64,
     flow: flow::MockFlow,
+    /// A scripted Yeti whose control writes persist.
+    microphone: Microphone,
 }
 
 impl State {
@@ -460,6 +470,7 @@ impl State {
             disable_keys_writes: 0,
             reload_calls: 0,
             flow: flow::MockFlow::default(),
+            microphone: demo_yeti(),
         })
     }
 
@@ -990,6 +1001,55 @@ fn snapshot_of(state: &State) -> AgentSnapshot {
         lights: Vec::new(),
         flow: state.flow.status(),
         config_revision: openlogi_core::config::ConfigRevision::default(),
+        microphones: vec![state.microphone.clone()],
+    }
+}
+
+/// The scripted Yeti, with the ranges the real one reports.
+fn demo_yeti() -> Microphone {
+    let stage = |level, min, max| GainStage {
+        level: MilliDecibels::new(level),
+        min: MilliDecibels::new(min),
+        max: MilliDecibels::new(max),
+    };
+    Microphone {
+        id: "mock:yeti".into(),
+        vendor_id: 0x046d,
+        product_id: 0x0ab7,
+        name: "Yeti".into(),
+        registry_model_id: Some("0ab7".into()),
+        controls: MicrophoneControls {
+            gain: Some(stage(12_000, -12_000, 21_000)),
+            muted: Some(false),
+            headphone_volume: Some(stage(0, -40_063, 0)),
+            headphones_muted: Some(false),
+            monitoring: Some(true),
+            monitoring_level: Some(stage(-474, -17_625, 12_000)),
+        },
+    }
+}
+
+/// Apply `change` to the scripted microphone, clamping levels as the device does.
+fn apply_to_mock(
+    controls: &mut MicrophoneControls,
+    change: MicrophoneChange,
+) -> Result<(), MicrophoneError> {
+    fn level(stage: &mut Option<GainStage>, value: MilliDecibels) -> Result<(), MicrophoneError> {
+        let stage = stage.as_mut().ok_or(MicrophoneError::NoSuchControl)?;
+        stage.level = stage.clamp(value);
+        Ok(())
+    }
+    fn switch(slot: &mut Option<bool>, on: bool) -> Result<(), MicrophoneError> {
+        *slot.as_mut().ok_or(MicrophoneError::NoSuchControl)? = on;
+        Ok(())
+    }
+    match change {
+        MicrophoneChange::Gain(value) => level(&mut controls.gain, value),
+        MicrophoneChange::Muted(on) => switch(&mut controls.muted, on),
+        MicrophoneChange::HeadphoneVolume(value) => level(&mut controls.headphone_volume, value),
+        MicrophoneChange::HeadphonesMuted(on) => switch(&mut controls.headphones_muted, on),
+        MicrophoneChange::Monitoring(on) => switch(&mut controls.monitoring, on),
+        MicrophoneChange::MonitoringLevel(value) => level(&mut controls.monitoring_level, value),
     }
 }
 
@@ -1277,6 +1337,104 @@ impl Agent for MockAgent {
         info!(%route, %level, "set_sidetone");
         Ok(level)
     }
+    async fn read_mic_gain(self, _: Context, route: DeviceRoute) -> Result<MicGain, WriteError> {
+        let state = self.state.lock().await;
+        profile_value(&state.settings_for(&route)?.mic_gain, &route, 0x8370).copied()
+    }
+    async fn set_mic_gain(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        gain: MicGain,
+    ) -> Result<MicGain, WriteError> {
+        self.state
+            .lock()
+            .await
+            .set_microphone_control(&route, MicControl::Gain(gain))?;
+        info!(%route, %gain, "set_mic_gain");
+        Ok(gain)
+    }
+    async fn read_mic_mute(self, _: Context, route: DeviceRoute) -> Result<bool, WriteError> {
+        let state = self.state.lock().await;
+        profile_value(&state.settings_for(&route)?.mic_mute, &route, 0x8370).copied()
+    }
+    async fn set_mic_mute(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        mute: bool,
+    ) -> Result<bool, WriteError> {
+        self.state
+            .lock()
+            .await
+            .set_microphone_control(&route, MicControl::Mute(mute))?;
+        info!(%route, mute, "set_mic_mute");
+        Ok(mute)
+    }
+    async fn read_headphone_volume(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<HeadphoneVolume, WriteError> {
+        let state = self.state.lock().await;
+        profile_value(
+            &state.settings_for(&route)?.headphone_volume,
+            &route,
+            0x8360,
+        )
+        .copied()
+    }
+    async fn set_headphone_volume(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        volume: HeadphoneVolume,
+    ) -> Result<HeadphoneVolume, WriteError> {
+        self.state
+            .lock()
+            .await
+            .set_microphone_control(&route, MicControl::HeadphoneVolume(volume))?;
+        info!(%route, %volume, "set_headphone_volume");
+        Ok(volume)
+    }
+    async fn read_mic_pattern(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<MicPattern, WriteError> {
+        let state = self.state.lock().await;
+        profile_value(&state.settings_for(&route)?.mic_pattern, &route, 0x8330).copied()
+    }
+    async fn set_mic_pattern(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        pattern: MicPattern,
+    ) -> Result<MicPattern, WriteError> {
+        self.state
+            .lock()
+            .await
+            .set_microphone_control(&route, MicControl::Pattern(pattern))?;
+        info!(%route, ?pattern, "set_mic_pattern");
+        Ok(pattern)
+    }
+    async fn read_mic_blend(self, _: Context, route: DeviceRoute) -> Result<MicBlend, WriteError> {
+        let state = self.state.lock().await;
+        profile_value(&state.settings_for(&route)?.mic_blend, &route, 0x8350).copied()
+    }
+    async fn set_mic_blend(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        blend: MicBlend,
+    ) -> Result<MicBlend, WriteError> {
+        self.state
+            .lock()
+            .await
+            .set_microphone_control(&route, MicControl::Blend(blend))?;
+        info!(%route, %blend, "set_mic_blend");
+        Ok(blend)
+    }
     async fn set_backlight(
         self,
         _: Context,
@@ -1343,6 +1501,21 @@ impl Agent for MockAgent {
     ) -> Result<SavedConfigVerdict, ConfigReloadError> {
         info!("reload_saved_config_with_verdict (accepted no-op in the mock)");
         Ok(SavedConfigVerdict::Accepted)
+    }
+
+    async fn set_microphone(
+        self,
+        _: Context,
+        id: String,
+        change: MicrophoneChange,
+    ) -> Result<Microphone, MicrophoneError> {
+        let mut state = self.state.lock().await;
+        if state.microphone.id != id {
+            return Err(MicrophoneError::NotConnected);
+        }
+        apply_to_mock(&mut state.microphone.controls, change)?;
+        info!(?change, "set_microphone");
+        Ok(state.microphone.clone())
     }
     async fn observe_notices(self, _: Context, since: Generation) -> NoticeObservation {
         if since == 0

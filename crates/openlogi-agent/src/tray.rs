@@ -1132,6 +1132,7 @@ const fn kind_symbol(kind: DeviceKind) -> &'static str {
         DeviceKind::Headset => "headphones",
         DeviceKind::Camera => "web.camera",
         DeviceKind::Light => "lightbulb",
+        DeviceKind::Microphone => "mic",
     }
 }
 

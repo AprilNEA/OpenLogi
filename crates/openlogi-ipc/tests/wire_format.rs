@@ -48,11 +48,15 @@ use openlogi_core::device::{
 use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
     BacklightStatus, Click, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiCapabilities,
-    DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState, ForceSensingInfo, HidppFeatureErrorKind,
-    HidppOperation, HostConnection, HostOsInfo, HostOsKind, LightCommand, OnboardMode,
-    OnboardProfile, OnboardState, PasskeyMethod, ProfileIndex, ReceiverSelector, ReportRate,
-    ReportRateInfo, ScrollReportingTarget, ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage,
-    SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque, WriteError,
+    DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState, ForceSensingInfo, HeadphoneVolume,
+    HidppFeatureErrorKind, HidppOperation, HostConnection, HostOsInfo, HostOsKind, LightCommand,
+    MicBlend, MicGain, MicPattern, OnboardMode, OnboardProfile, OnboardState, PasskeyMethod,
+    ProfileIndex, ReceiverSelector, ReportRate, ReportRateInfo, ScrollReportingTarget,
+    ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus,
+    SmartShiftThreshold, TunableTorque, WriteError,
+};
+use openlogi_core::microphone::{
+    GainStage, Microphone, MicrophoneChange, MicrophoneControls, MicrophoneError, MilliDecibels,
 };
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
@@ -406,6 +410,195 @@ fn sidetone_calls() {
     assert_wire(&AgentResponse::SetSidetone(Ok(level)), "320028");
 }
 
+/// A microphone's gain and mute travel like the sidetone level: the gain as
+/// its percent, the mute as a bool, each echoed back by the set call.
+#[test]
+fn mic_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0aaf,
+    };
+    let gain = MicGain::try_new(60).expect("a gain in range");
+    assert_wire(&HidppOperation::ReadMicGain, "21");
+    assert_wire(&HidppOperation::WriteMicGain, "22");
+    assert_wire(&HidppOperation::ReadMicMute, "23");
+    assert_wire(&HidppOperation::WriteMicMute, "24");
+    assert_wire(&gain, "3c");
+    assert_wire(&Ok::<MicGain, WriteError>(gain), "003c");
+    assert_wire(
+        &AgentRequest::ReadMicGain {
+            route: route.clone(),
+        },
+        "3a02fb6d04fbaf0a",
+    );
+    assert_wire(
+        &AgentRequest::SetMicGain {
+            route: route.clone(),
+            gain,
+        },
+        "3b02fb6d04fbaf0a3c",
+    );
+    assert_wire(&AgentResponse::SetMicGain(Ok(gain)), "3b003c");
+    assert_wire(
+        &AgentRequest::ReadMicMute {
+            route: route.clone(),
+        },
+        "3c02fb6d04fbaf0a",
+    );
+    assert_wire(
+        &AgentRequest::SetMicMute { route, mute: true },
+        "3d02fb6d04fbaf0a01",
+    );
+    assert_wire(&AgentResponse::ReadMicMute(Ok(false)), "3c0000");
+    assert_wire(&AgentResponse::SetMicMute(Ok(true)), "3d0001");
+}
+
+/// A microphone's headphone volume travels like its gain, and its polar
+/// pattern as the pattern's variant index, each echoed back by the set call.
+#[test]
+fn headphone_volume_and_pattern_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0aaf,
+    };
+    let volume = HeadphoneVolume::try_new(70).expect("a volume in range");
+    assert_wire(&HidppOperation::ReadHeadphoneVolume, "25");
+    assert_wire(&HidppOperation::WriteHeadphoneVolume, "26");
+    assert_wire(&HidppOperation::ReadMicPattern, "27");
+    assert_wire(&HidppOperation::WriteMicPattern, "28");
+    assert_wire(&volume, "46");
+    assert_wire(&MicPattern::Stereo, "00");
+    assert_wire(&MicPattern::Cardioid, "01");
+    assert_wire(&MicPattern::Bidirectional, "02");
+    assert_wire(&MicPattern::Omnidirectional, "03");
+    assert_wire(
+        &AgentRequest::ReadHeadphoneVolume {
+            route: route.clone(),
+        },
+        "3e02fb6d04fbaf0a",
+    );
+    assert_wire(
+        &AgentRequest::SetHeadphoneVolume {
+            route: route.clone(),
+            volume,
+        },
+        "3f02fb6d04fbaf0a46",
+    );
+    assert_wire(&AgentResponse::SetHeadphoneVolume(Ok(volume)), "3f0046");
+    assert_wire(
+        &AgentRequest::ReadMicPattern {
+            route: route.clone(),
+        },
+        "4002fb6d04fbaf0a",
+    );
+    assert_wire(
+        &AgentRequest::SetMicPattern {
+            route,
+            pattern: MicPattern::Cardioid,
+        },
+        "4102fb6d04fbaf0a01",
+    );
+    assert_wire(
+        &AgentResponse::ReadMicPattern(Ok(MicPattern::Omnidirectional)),
+        "400003",
+    );
+    assert_wire(
+        &AgentResponse::SetMicPattern(Ok(MicPattern::Cardioid)),
+        "410001",
+    );
+}
+
+/// A microphone and its controls ride the snapshot; a change and its result
+/// ride `set_microphone`.
+#[test]
+fn microphones() {
+    let gain = GainStage {
+        level: MilliDecibels::new(12_000),
+        min: MilliDecibels::new(-12_000),
+        max: MilliDecibels::new(21_000),
+    };
+    let yeti = Microphone {
+        id: "Yeti:SN1".into(),
+        vendor_id: 0x046d,
+        product_id: 0x0ab7,
+        name: "Yeti".into(),
+        registry_model_id: Some("0ab7".into()),
+        controls: MicrophoneControls {
+            gain: Some(gain),
+            muted: Some(false),
+            headphone_volume: None,
+            headphones_muted: Some(true),
+            monitoring: Some(true),
+            monitoring_level: Some(gain),
+        },
+    };
+    assert_wire(
+        &yeti,
+        "08596574693a534e31fb6d04fbb70a045965746901043061623701fbc05dfbbf5dfb10a40100000101010101fbc05dfbbf5dfb10a4",
+    );
+    assert_wire(&MicrophoneControls::default(), "000000000000");
+
+    assert_wire(
+        &MicrophoneChange::Gain(MilliDecibels::new(-6_000)),
+        "00fbdf2e",
+    );
+    assert_wire(&MicrophoneChange::Muted(true), "0101");
+    assert_wire(
+        &MicrophoneChange::HeadphoneVolume(MilliDecibels::new(0)),
+        "0200",
+    );
+    assert_wire(&MicrophoneChange::HeadphonesMuted(false), "0300");
+    assert_wire(&MicrophoneChange::Monitoring(true), "0401");
+    assert_wire(
+        &MicrophoneChange::MonitoringLevel(MilliDecibels::new(-17_625)),
+        "05fbb189",
+    );
+
+    assert_wire(&MicrophoneError::NotConnected, "00");
+    assert_wire(&MicrophoneError::NoSuchControl, "01");
+    assert_wire(&MicrophoneError::PlatformUnsupported, "02");
+    assert_wire(&MicrophoneError::Rejected(-1), "0301");
+    assert_wire(&MicrophoneError::NotAnswering, "04");
+
+    assert_wire(
+        &AgentRequest::SetMicrophone {
+            id: "Yeti:SN1".into(),
+            change: MicrophoneChange::Muted(true),
+        },
+        "4208596574693a534e310101",
+    );
+    assert_wire(
+        &AgentResponse::SetMicrophone(Err(MicrophoneError::NotConnected)),
+        "420100",
+    );
+}
+
+/// A microphone's blend travels like its gain, after every call that existed
+/// before it.
+#[test]
+fn microphone_blend_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0x0aaf,
+    };
+    let blend = MicBlend::try_new(51).expect("a blend in range");
+    assert_wire(&HidppOperation::ReadMicBlend, "29");
+    assert_wire(&HidppOperation::WriteMicBlend, "2a");
+    assert_wire(&blend, "33");
+    assert_wire(
+        &AgentRequest::ReadMicBlend {
+            route: route.clone(),
+        },
+        "4302fb6d04fbaf0a",
+    );
+    assert_wire(
+        &AgentRequest::SetMicBlend { route, blend },
+        "4402fb6d04fbaf0a33",
+    );
+    assert_wire(&AgentResponse::ReadMicBlend(Ok(blend)), "430033");
+    assert_wire(&AgentResponse::SetMicBlend(Ok(blend)), "440033");
+}
+
 /// The overlay long-polls the backlight indicator by generation, like
 /// the other observe calls.
 #[test]
@@ -711,11 +904,13 @@ fn agent_snapshot() {
         flow: FlowStatus::default(),
         // A digest: 32 bytes as they are, with no length in front.
         config_revision: ConfigRevision::of(""),
+        // Pinned populated in `microphones` below.
+        microphones: Vec::new(),
     };
     assert_wire(
         &snapshot,
         "010001010705302e362e36010000000000000000000000000000\
-         e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+         e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b85500",
     );
 
     // The observation is the snapshot with its generation in front.
@@ -726,7 +921,7 @@ fn agent_snapshot() {
     assert_wire(
         &observed,
         "03010001010705302e362e36010000000000000000000000000000\
-         e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+         e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b85500",
     );
 }
 
@@ -913,6 +1108,7 @@ fn device_inventory() {
     // `Light` was appended after `Unknown`; preserve every existing kind's
     // bincode discriminant.
     assert_wire(&DeviceKind::Light, "0d");
+    assert_wire(&DeviceKind::Microphone, "0e");
     // A level-only battery (no state-of-charge gauge) carries no percentage.
     assert_wire(
         &BatteryInfo {
@@ -979,6 +1175,11 @@ fn device_inventory() {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                mic_gain: false,
+                mic_mute: false,
+                headphone_volume: true,
+                mic_pattern: true,
+                mic_blend: true,
             }),
             settings_revision: 7,
             hidpp10: false,
@@ -986,7 +1187,7 @@ fn device_inventory() {
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b01010100000101010101000101010101010100000001000000000700",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b010101000001010101010001010101010101000000010000000000000101010700",
     );
 }
 

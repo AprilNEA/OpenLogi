@@ -438,6 +438,25 @@ impl DeviceOp {
         .map_err(|_| WriteError::RequestTimedOut { operation: op })?
     }
 
+    /// [`Self::run_in_turn`] for a write whose caller must learn that a newer
+    /// one replaced it: it then writes nothing and answers
+    /// [`WriteError::WriteSuperseded`].
+    pub(crate) async fn run_unless_superseded<V, W, WriteFut, T>(
+        self,
+        op: HidppOperation,
+        ticket: &WriteTicket<V>,
+        write: W,
+    ) -> Result<T, WriteError>
+    where
+        W: FnOnce(SharedChannel) -> WriteFut,
+        WriteFut: Future<Output = Result<T, WriteError>>,
+    {
+        self.run_in_turn(op, ticket, write, |_| async move {
+            Err(WriteError::WriteSuperseded { operation: op })
+        })
+        .await
+    }
+
     /// [`Self::run`] for a write that must land after every earlier write of
     /// the same setting and must not be skipped (see
     /// [`WriteTicket::in_order`]): wait for those writes, then lease the
@@ -2735,6 +2754,14 @@ mod tests {
                 operation: HidppOperation::WriteDpi
             })
         ));
+    }
+
+    #[test]
+    fn a_microphone_operation_ends_before_the_turn_that_runs_it() {
+        assert!(
+            openlogi_hid::MICROPHONE_OPERATION_BUDGET < WRITE_TIMEOUT,
+            "the turn would cut off a microphone operation that is still in its own budget"
+        );
     }
 
     #[tokio::test(start_paused = true)]

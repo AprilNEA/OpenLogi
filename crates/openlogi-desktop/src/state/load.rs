@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use openlogi_core::hid::{
     BacklightState, DisableKeysState, DpiInfo, EasySwitchHosts, FnLockState, ForceSensingInfo,
-    OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
+    HeadphoneVolume, MicBlend, MicGain, MicPattern, OnboardState, PointerSpeed, ReportRateInfo,
+    SidetoneLevel, SmartShiftStatus,
 };
 
 /// State projected from an swr-backed device query: unqueried, in flight,
@@ -25,6 +26,13 @@ pub enum Load<T> {
     Failed(String),
     /// The device genuinely does not support the feature; never retried.
     Unsupported(String),
+}
+
+impl<T> Load<T> {
+    /// Whether the device's value is known, and so on screen.
+    pub(crate) fn is_ready(&self) -> bool {
+        matches!(self, Self::Ready(_))
+    }
 }
 
 /// Per-device DPI capability load state. See [`Load`].
@@ -53,6 +61,21 @@ pub type PointerSpeedLoad = Load<Arc<PointerSpeed>>;
 /// Per-headset sidetone (`0x8300`) load state. See [`Load`]. The headset
 /// stores the level itself, so the read is the only record.
 pub type SidetoneLoad = Load<Arc<SidetoneLevel>>;
+/// Per-microphone gain (field 1 of `0x8370`) load state. See [`Load`]. The
+/// gain is not saved, so the read is the only record.
+pub type MicGainLoad = Load<Arc<MicGain>>;
+/// Per-microphone mute (field 0 of `0x8370`) load state, `true` when muted.
+/// See [`Load`]. It is not saved, so the read is the only record.
+pub type MicMuteLoad = Load<Arc<bool>>;
+/// Per-microphone headphone volume (`0x8360`) load state. See [`Load`]. The
+/// volume is not saved, so the read is the only record.
+pub type HeadphoneVolumeLoad = Load<Arc<HeadphoneVolume>>;
+/// Per-microphone blend (`0x8350`) load state. See [`Load`]. The blend is
+/// not saved, so the read is the only record.
+pub type MicBlendLoad = Load<Arc<MicBlend>>;
+/// Per-microphone polar pattern (`0x8330`) load state. See [`Load`]. The
+/// pattern is not saved, so the read is the only record.
+pub type MicPatternLoad = Load<Arc<MicPattern>>;
 /// Per-device press-force (`0x19c0`) load state. See [`Load`]. The read is
 /// the force the button clicks at now, the range the device accepts, and
 /// whether software may change it.

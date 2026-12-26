@@ -6059,6 +6059,7 @@ dependencies = [
  "gethostname",
  "image",
  "objc2-core-media-io",
+ "openlogi-audio",
  "openlogi-core",
  "openlogi-device",
  "openlogi-device-registry",
@@ -6112,6 +6113,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "openlogi-audio"
+version = "0.9.0"
+dependencies = [
+ "objc2-core-audio",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "openlogi-core",
+ "openlogi-device-registry",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "openlogi-camera"
 version = "0.9.0"
 dependencies = [
@@ -6143,6 +6157,7 @@ dependencies = [
  "clap",
  "futures",
  "openlogi-assets",
+ "openlogi-audio",
  "openlogi-camera",
  "openlogi-core",
  "openlogi-device",
@@ -6225,6 +6240,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "url",
  "walkdir",
  "winreg",

@@ -492,6 +492,7 @@ fn kind_label(kind: DeviceKind) -> &'static str {
         DeviceKind::Camera => "camera",
         DeviceKind::Unknown => "unknown",
         DeviceKind::Light => "light",
+        DeviceKind::Microphone => "microphone",
     }
 }
 
@@ -696,6 +697,11 @@ mod tests {
                         m_keys: false,
                         macro_record: false,
                         change_host: false,
+                        mic_gain: false,
+                        mic_mute: false,
+                        headphone_volume: false,
+                        mic_pattern: false,
+                        mic_blend: false,
                     }),
                     dpi: Some("1600 dpi (range 200–8000, 5 steps)".to_string()),
                     config_key: "4082d".to_string(),

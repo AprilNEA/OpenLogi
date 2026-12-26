@@ -31,9 +31,9 @@ use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDevice
 use openlogi_hid::{
     BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
     DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, GamingWanted, HidppOperation, HostOs, PointerSpeed, ReportRate,
-    ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError, commands_for_light_settings,
-    is_reserved_keyboard_control, key_display_for,
+    ForceSensingInfo, GamingWanted, HeadphoneVolume, HidppOperation, HostOs, MicBlend, MicGain,
+    MicPattern, PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
+    WriteError, commands_for_light_settings, is_reserved_keyboard_control, key_display_for,
 };
 #[cfg(test)]
 use openlogi_ipc::ChosenLight;
@@ -51,6 +51,7 @@ use crate::hardware::{
     DeviceAccess, DeviceOp, HardwareContext, KeptOsLayouts, VolatileMouseSettings, WriteOrder,
     show_precision_led, write_pointer_speed_in_background,
 };
+use crate::microphones::Microphones;
 use crate::notices::LowBatteryWatch;
 use crate::observable::ObservableState;
 use crate::pointer_speed::{AppWrite, ReloadChange, SavedSpeed, SpeedMouse, SpeedWrite};
@@ -127,6 +128,12 @@ impl AgentDevice {
     }
 }
 
+/// The pointer context until the pointer watcher reports one.
+const UNIDENTIFIED_POINTER: openlogi_hook::PointerContext = openlogi_hook::PointerContext {
+    app: None,
+    target: openlogi_hook::PointerTarget::Unavailable,
+};
+
 /// Cheaply cloneable handles handed to hooks and background managers.
 /// The orchestrator remains the sole producer for its watch-backed projections;
 /// consumers receive only read capabilities through this type.
@@ -188,6 +195,8 @@ pub struct SharedHandles {
     pub linked_host_switch: LinkedHostSwitch,
     /// The online lights to watch for changes made on the light itself.
     pub watched_lights: WatchedLights,
+    /// The USB microphones the host's audio stack drives.
+    pub microphones: Microphones,
     /// Orders every path's Fn-lock writes per keyboard.
     fn_lock_order: WriteOrder,
     /// Orders the GUI's report-rate writes and the reconnect reapply's per
@@ -200,6 +209,16 @@ pub struct SharedHandles {
     force_sensing_order: WriteOrder,
     /// Orders the GUI's sidetone writes per headset.
     sidetone_order: WriteOrder,
+    /// Orders the GUI's microphone gain writes per microphone.
+    mic_gain_order: WriteOrder,
+    /// Orders the GUI's microphone mute writes per microphone.
+    mic_mute_order: WriteOrder,
+    /// Orders the GUI's headphone volume writes per microphone.
+    headphone_volume_order: WriteOrder,
+    /// Orders the GUI's polar pattern writes per microphone.
+    mic_pattern_order: WriteOrder,
+    /// Orders the GUI's blend writes per microphone.
+    mic_blend_order: WriteOrder,
     /// Orders the GUI's backlight writes per keyboard.
     backlight_order: WriteOrder,
     /// Orders host renames per device.
@@ -318,6 +337,54 @@ impl SharedHandles {
             .await
     }
 
+    /// Read the input gain of the microphone at `route`.
+    pub async fn read_mic_gain(&self, route: &DeviceRoute) -> Result<MicGain, WriteError> {
+        self.device(route)
+            .run(HidppOperation::ReadMicGain, |c| async move {
+                openlogi_hid::get_mic_gain_on(&c).await
+            })
+            .await
+    }
+
+    /// Read whether the microphone at `route` is muted.
+    pub async fn read_mic_mute(&self, route: &DeviceRoute) -> Result<bool, WriteError> {
+        self.device(route)
+            .run(HidppOperation::ReadMicMute, |c| async move {
+                openlogi_hid::get_mic_mute_on(&c).await
+            })
+            .await
+    }
+
+    /// Read the headphone output level of the microphone at `route`.
+    pub async fn read_headphone_volume(
+        &self,
+        route: &DeviceRoute,
+    ) -> Result<HeadphoneVolume, WriteError> {
+        self.device(route)
+            .run(HidppOperation::ReadHeadphoneVolume, |c| async move {
+                openlogi_hid::get_headphone_volume_on(&c).await
+            })
+            .await
+    }
+
+    /// Read the polar pattern of the microphone at `route`.
+    pub async fn read_mic_pattern(&self, route: &DeviceRoute) -> Result<MicPattern, WriteError> {
+        self.device(route)
+            .run(HidppOperation::ReadMicPattern, |c| async move {
+                openlogi_hid::get_mic_pattern_on(&c).await
+            })
+            .await
+    }
+
+    /// Read what the headphone output of the microphone at `route` plays.
+    pub async fn read_mic_blend(&self, route: &DeviceRoute) -> Result<MicBlend, WriteError> {
+        self.device(route)
+            .run(HidppOperation::ReadMicBlend, |c| async move {
+                openlogi_hid::get_mic_blend_on(&c).await
+            })
+            .await
+    }
+
     /// Read the DPI and the DPI values of the mouse at `route`.
     pub async fn read_dpi(&self, route: &DeviceRoute) -> Result<DpiInfo, WriteError> {
         self.device(route)
@@ -352,16 +419,9 @@ impl SharedHandles {
     ) -> Result<FnLockState, WriteError> {
         let ticket = self.fn_lock_order.request(route);
         self.keyboard_device(route)
-            .run_in_turn(
-                HidppOperation::WriteFnLock,
-                &ticket,
-                |c| async move { openlogi_hid::set_fn_lock_on(&c, fn_lock).await },
-                |_| async {
-                    Err(WriteError::WriteSuperseded {
-                        operation: HidppOperation::WriteFnLock,
-                    })
-                },
-            )
+            .run_unless_superseded(HidppOperation::WriteFnLock, &ticket, |c| async move {
+                openlogi_hid::set_fn_lock_on(&c, fn_lock).await
+            })
             .await
     }
 
@@ -469,6 +529,85 @@ impl SharedHandles {
             .await
     }
 
+    /// Write `gain` to the microphone at `route` and return the gain it
+    /// confirms. When a newer gain write for the microphone is requested
+    /// before this one gets its turn, this one writes nothing and answers
+    /// [`WriteError::WriteSuperseded`]: the newer write decides the gain.
+    pub async fn set_mic_gain(
+        &self,
+        route: &DeviceRoute,
+        gain: MicGain,
+    ) -> Result<MicGain, WriteError> {
+        let ticket = self.mic_gain_order.request(route);
+        self.device(route)
+            .run_unless_superseded(HidppOperation::WriteMicGain, &ticket, |c| async move {
+                openlogi_hid::set_mic_gain_on(&c, gain).await
+            })
+            .await
+    }
+
+    /// Mute (`true`) or unmute the microphone at `route` and return the state
+    /// it confirms. A newer mute write supersedes it as in
+    /// [`Self::set_mic_gain`].
+    pub async fn set_mic_mute(&self, route: &DeviceRoute, mute: bool) -> Result<bool, WriteError> {
+        let ticket = self.mic_mute_order.request(route);
+        self.device(route)
+            .run_unless_superseded(HidppOperation::WriteMicMute, &ticket, |c| async move {
+                openlogi_hid::set_mic_mute_on(&c, mute).await
+            })
+            .await
+    }
+
+    /// Write `volume` to the headphone output of the microphone at `route`
+    /// and return the volume it confirms. A newer volume write supersedes it
+    /// as in [`Self::set_mic_gain`].
+    pub async fn set_headphone_volume(
+        &self,
+        route: &DeviceRoute,
+        volume: HeadphoneVolume,
+    ) -> Result<HeadphoneVolume, WriteError> {
+        let ticket = self.headphone_volume_order.request(route);
+        self.device(route)
+            .run_unless_superseded(
+                HidppOperation::WriteHeadphoneVolume,
+                &ticket,
+                |c| async move { openlogi_hid::set_headphone_volume_on(&c, volume).await },
+            )
+            .await
+    }
+
+    /// Select `pattern` on the microphone at `route` and return the pattern
+    /// it confirms. A newer pattern write supersedes it as in
+    /// [`Self::set_mic_gain`].
+    pub async fn set_mic_pattern(
+        &self,
+        route: &DeviceRoute,
+        pattern: MicPattern,
+    ) -> Result<MicPattern, WriteError> {
+        let ticket = self.mic_pattern_order.request(route);
+        self.device(route)
+            .run_unless_superseded(HidppOperation::WriteMicPattern, &ticket, |c| async move {
+                openlogi_hid::set_mic_pattern_on(&c, pattern).await
+            })
+            .await
+    }
+
+    /// Write what the headphone output of the microphone at `route` plays and
+    /// return the blend it confirms. A newer blend write supersedes it as in
+    /// [`Self::set_mic_gain`].
+    pub async fn set_mic_blend(
+        &self,
+        route: &DeviceRoute,
+        blend: MicBlend,
+    ) -> Result<MicBlend, WriteError> {
+        let ticket = self.mic_blend_order.request(route);
+        self.device(route)
+            .run_unless_superseded(HidppOperation::WriteMicBlend, &ticket, |c| async move {
+                openlogi_hid::set_mic_blend_on(&c, blend).await
+            })
+            .await
+    }
+
     /// Write `dpi` to the mouse at `route`. On a DPI mouse the write ends
     /// precision mode, so the pointer moves at the DPI the settings app
     /// shows, and darkens the DPI LED when the precision speed ends with it.
@@ -489,24 +628,15 @@ impl SharedHandles {
         let speeds = Arc::clone(&self.pointer_speeds);
         let result = self
             .device(route)
-            .run_in_turn(
-                HidppOperation::WriteDpi,
-                &ticket,
-                |c| async move {
-                    let started = tokio::time::Instant::now();
-                    openlogi_hid::set_dpi_on(&c, dpi).await?;
-                    if let Some(restore) = restore {
-                        show_precision_led(&c, false, started).await;
-                        speeds.restored(&restore);
-                    }
-                    Ok(())
-                },
-                |_| async {
-                    Err(WriteError::WriteSuperseded {
-                        operation: HidppOperation::WriteDpi,
-                    })
-                },
-            )
+            .run_unless_superseded(HidppOperation::WriteDpi, &ticket, |c| async move {
+                let started = tokio::time::Instant::now();
+                openlogi_hid::set_dpi_on(&c, dpi).await?;
+                if let Some(restore) = restore {
+                    show_precision_led(&c, false, started).await;
+                    speeds.restored(&restore);
+                }
+                Ok(())
+            })
             .await;
         // A rejected write leaves the mouse where it was, and a superseded
         // one where the newer write puts it, which only a reading of it can
@@ -919,11 +1049,17 @@ impl Orchestrator {
             linked_host_switch: LinkedHostSwitch::new(&host_switch_links),
             host_switch_links,
             watched_lights,
+            microphones: Microphones::new(Arc::clone(&observable)),
             fn_lock_order: WriteOrder::default(),
             report_rate_order: WriteOrder::default(),
             pointer_speeds: Arc::default(),
             force_sensing_order: WriteOrder::default(),
             sidetone_order: WriteOrder::default(),
+            mic_gain_order: WriteOrder::default(),
+            mic_mute_order: WriteOrder::default(),
+            headphone_volume_order: WriteOrder::default(),
+            mic_pattern_order: WriteOrder::default(),
+            mic_blend_order: WriteOrder::default(),
             backlight_order: WriteOrder::default(),
             host_name_order: WriteOrder::default(),
             host_switch_order: WriteOrder::default(),
@@ -937,10 +1073,7 @@ impl Orchestrator {
             devices: Vec::new(),
             current: 0,
             current_app: None,
-            pointer_context: openlogi_hook::PointerContext {
-                app: None,
-                target: openlogi_hook::PointerTarget::Unavailable,
-            },
+            pointer_context: UNIDENTIFIED_POINTER,
             inventory: InventoryState::Pending,
             forced_reapply: ForcedReapply::default(),
             capture_route_generations: HashMap::new(),

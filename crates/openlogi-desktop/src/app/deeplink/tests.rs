@@ -16,10 +16,12 @@ use crate::state::tests::device_list::snapshot_candidate;
 use crate::state::{AppState, ConfigPersistence, Sources};
 use crate::windows::{WindowRegistry, main_window};
 
-/// The canonical profile's Bolt mouse in slot 1, and its RGB keyboard, which
-/// has no per-application profile editor.
+/// The canonical profile's Bolt mouse in slot 1, and its RGB keyboard, whose
+/// only per-application profile editor is its Actions Ring.
 const MOUSE: &str = "unit:4f4c4401";
 const KEYBOARD: &str = "unit:4f4c4402";
+/// The Yeti X that [`with_yeti_x`] connects. It has no profile editor.
+const YETI_X: &str = "unit:4f4c4407";
 
 fn link(url: &str) -> DeeplinkCommand {
     DeeplinkCommand::parse_url(url).expect("a valid openlogi:// URL")
@@ -31,6 +33,20 @@ fn device_link(key: &str) -> DeeplinkCommand {
 
 fn profile() -> DeviceProfile {
     serde_json::from_str(CANONICAL_DEVICE_PROFILE_JSON).expect("canonical profile parses")
+}
+
+/// `snapshot` with the synthetic Yeti X connected too. Its profile gives it
+/// the canonical mouse's unit ID, so it gets one of its own here.
+fn with_yeti_x(mut snapshot: AgentSnapshot) -> AgentSnapshot {
+    let profile = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../openlogi-fixture/fixtures/devices/openlogi-yeti-x-synthetic-001/profile.json");
+    let profile = std::fs::read_to_string(profile).expect("the Yeti X profile is readable");
+    let mut profile: DeviceProfile =
+        serde_json::from_str(&profile).expect("the Yeti X profile parses");
+    let yeti_x = &mut profile.inventories[0].paired[0];
+    yeti_x.model_info.as_mut().unwrap().unit_id = [0x4f, 0x4c, 0x44, 0x07];
+    snapshot.inventory.append(&mut profile.inventories);
+    snapshot
 }
 
 /// The agent's snapshot while its first enumeration is still running.
@@ -46,7 +62,7 @@ fn scanning(profile: &DeviceProfile) -> AgentSnapshot {
 /// open.
 fn launch(config: Config, persistence: ConfigPersistence, cx: &mut App) {
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let resolver = AssetResolver::new();
+    let resolver = AssetResolver::empty();
     let state = cx.new(|_| {
         AppState::new(Sources {
             persistence,
@@ -61,13 +77,17 @@ fn launch(config: Config, persistence: ConfigPersistence, cx: &mut App) {
 /// does for every snapshot.
 fn deliver(snapshot: &AgentSnapshot, links: &mut Deeplinks, cx: &mut App) {
     AppState::update(cx, |state, _| {
-        let _ = state.apply_agent_snapshot(snapshot, &AssetResolver::new(), &[]);
+        let _ = state.apply_agent_snapshot(snapshot, &AssetResolver::empty(), &[]);
     });
     links.retry(cx);
 }
 
 /// What the main window shows: its route, and the tab a device page is on.
 fn page(cx: &mut App) -> (Route, DetailTab) {
+    update_view(cx, |view| (view.route.clone(), view.active_tab))
+}
+
+fn update_view<R>(cx: &mut App, update: impl FnOnce(&mut AppView) -> R) -> R {
     let main = cx
         .default_global::<WindowRegistry>()
         .main
@@ -78,8 +98,7 @@ fn page(cx: &mut App) -> (Route, DetailTab) {
             .clone()
             .downcast::<AppView>()
             .expect("the app view");
-        let view = view.read(cx);
-        (view.route.clone(), view.active_tab)
+        view.update(cx, |view, _| update(view))
     })
     .expect("the main window is live")
 }
@@ -186,19 +205,39 @@ fn an_app_profile_link_opens_the_profile_the_selected_device_runs_the_app_under(
         // Cold: which device is selected is unknown until the inventory.
         links.dispatch(profile_link.clone(), cx);
         assert_eq!(page(cx).0, Route::Home);
-        deliver(&snapshot_candidate(&profile()), &mut links, cx);
+        // Give the keyboard a Keys tab without relying on downloaded artwork.
+        let mut snapshot = with_yeti_x(snapshot_candidate(&profile()));
+        let keyboard = &mut snapshot.inventory[0].paired[2];
+        keyboard.capabilities.as_mut().unwrap().buttons = true;
+        deliver(&snapshot, &mut links, cx);
         assert_eq!(page(cx), (device_page(MOUSE), DetailTab::Buttons));
         let state = AppState::try_read(cx).unwrap();
         assert_eq!(state.editing_app(), Some("exe:photoshop.exe"));
         assert_eq!(state.button_bindings()[&ButtonId::Back], Action::Undo);
         assert_eq!(state.editing_action_ring_app(), Some(PHOTOSHOP));
 
-        // A selected device with no profile editor keeps its page.
+        // A keyboard's keys bind for every app, so its page moves to the tab
+        // that has app profiles.
         links.dispatch(device_link(KEYBOARD), cx);
-        let keyboard_page = page(cx);
+        assert_eq!(page(cx), (device_page(KEYBOARD), DetailTab::Keys));
+        links.dispatch(profile_link.clone(), cx);
+        assert_eq!(page(cx), (device_page(KEYBOARD), DetailTab::ActionsRing));
+        let state = AppState::try_read(cx).unwrap();
+        assert_eq!(state.editing_action_ring_app(), Some(PHOTOSHOP));
+
+        // A selected device with no profile editor keeps its page and tab.
+        links.dispatch(device_link(YETI_X), cx);
+        update_view(cx, |view| view.active_tab = DetailTab::Audio);
+        assert_eq!(selected(cx), YETI_X);
         links.dispatch(profile_link, cx);
-        assert_eq!(page(cx), keyboard_page);
-        assert_eq!(AppState::try_read(cx).unwrap().editing_app(), None);
+        assert_eq!(page(cx), (device_page(YETI_X), DetailTab::Audio));
+        let state = AppState::try_read(cx).unwrap();
+        assert_eq!(state.editing_app(), None);
+        assert_eq!(state.editing_action_ring_app(), None);
+        assert!(
+            state.current_device_is_persistent(),
+            "it could carry a profile, so only the missing editor stops the link"
+        );
     });
 }
 
@@ -253,7 +292,7 @@ fn camera_links_open_the_camera_on_its_preview_or_its_device_information(cx: &mu
         AppState::update(cx, |state, _| {
             let _ = state.apply_agent_snapshot(
                 &snapshot_candidate(&profile()),
-                &AssetResolver::new(),
+                &AssetResolver::empty(),
                 &[camera],
             );
         });

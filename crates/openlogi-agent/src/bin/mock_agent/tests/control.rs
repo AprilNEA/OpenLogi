@@ -3,7 +3,7 @@
 
 use openlogi_ipc::{AgentClient, FlowEdgeOff, FlowLinkState};
 
-use super::super::control::{Command, Fault, parse};
+use super::super::control::{Command, Fault, MicControl, parse};
 use super::super::flow::FlowCommand;
 use super::super::*;
 use super::{demo_state, mouse_route, test_state};
@@ -59,6 +59,10 @@ async fn read_dpi(agent: &MockAgent) -> Result<DpiInfo, WriteError> {
         .clone()
         .read_dpi(tarpc::context::current(), mouse_route())
         .await
+}
+
+fn turned(control: MicControl) -> Command {
+    Command::Microphone { device: 0, control }
 }
 
 #[test]
@@ -127,6 +131,24 @@ fn device_commands_parse() {
                 device: 0,
                 fault: None,
             }),
+        ),
+        (
+            "mic 1 gain 40",
+            Some(turned(MicControl::Gain(MicGain::clamped(40)))),
+        ),
+        ("mic 1 mute on", Some(turned(MicControl::Mute(true)))),
+        ("mic 1 mute off", Some(turned(MicControl::Mute(false)))),
+        (
+            "mic 1 volume 0",
+            Some(turned(MicControl::HeadphoneVolume(HeadphoneVolume::MIN))),
+        ),
+        (
+            "mic 1 blend 100",
+            Some(turned(MicControl::Blend(MicBlend::COMPUTER_ONLY))),
+        ),
+        (
+            "mic 1 pattern stereo",
+            Some(turned(MicControl::Pattern(MicPattern::Stereo))),
         ),
     ];
     for (line, expected) in cases {
@@ -206,6 +228,12 @@ fn malformed_commands_are_refused() {
         "offline -1",
         "fail 1",
         "fail 1 maybe",
+        "mic 1",
+        "mic gain 40",
+        "mic 1 gain 101",
+        "mic 1 mute maybe",
+        "mic 1 pattern shotgun",
+        "mic 1 gain 40 now",
         "lock caps",
         "lock shift on",
         "lock caps maybe",

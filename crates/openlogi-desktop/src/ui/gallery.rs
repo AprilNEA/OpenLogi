@@ -125,6 +125,9 @@ const ROW_DEFAULT: u8 = 14;
 
 impl ComponentGallery {
     fn new(cx: &mut Context<Self>) -> Self {
+        // The first translated text loads every locale catalog, in one very
+        // large stack frame. During layout the stack has no room for it.
+        let _ = rust_i18n::available_locales!();
         let slider_committed = 40;
         let slider = CommitSlider::new(
             SliderRange::new(0, 100),
@@ -331,6 +334,18 @@ impl ComponentGallery {
                          instead of pushing the toggle out.",
                     ),
                     Toggle::new("gallery-toggle-row-control")
+                        .selected(self.toggle_selected)
+                        .on_change(cx.listener(|this, selected: &bool, _, cx| {
+                            this.toggle_selected = *selected;
+                            cx.notify();
+                        })),
+                ))
+                .child(toggle_row(
+                    "gallery-toggle-row-captionless",
+                    pal,
+                    SharedString::from("Setting without a caption"),
+                    None,
+                    Toggle::new("gallery-toggle-row-captionless-control")
                         .selected(self.toggle_selected)
                         .on_change(cx.listener(|this, selected: &bool, _, cx| {
                             this.toggle_selected = *selected;
@@ -770,6 +785,7 @@ mod tests {
 
     #[gpui::test]
     fn gallery_renders_without_application_state(cx: &mut TestAppContext) {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
         cx.update(gpui_kit::init);
         cx.update(theme::register_builtin_themes);
         cx.update(install_openlogi_themes);
@@ -785,5 +801,30 @@ mod tests {
             Theme::change(ThemeMode::Dark, Some(window), cx);
             window.draw(cx).clear(cx);
         });
+    }
+
+    /// A row without a caption is drawn next to the one with a caption, so a
+    /// change to their spacing or alignment shows in both.
+    #[gpui::test]
+    fn the_gallery_shows_a_toggle_row_with_and_without_a_caption(cx: &mut TestAppContext) {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        cx.update(gpui_kit::init);
+        cx.update(theme::register_builtin_themes);
+        cx.update(install_openlogi_themes);
+        let (_, cx) = cx.add_window_view(|_, cx| ComponentGallery::new(cx));
+
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let mut bounds = |selector| {
+            cx.debug_bounds(selector)
+                .unwrap_or_else(|| panic!("the gallery shows no {selector}"))
+        };
+        let captioned = bounds("gallery-toggle-row");
+        let captionless = bounds("gallery-toggle-row-captionless");
+        let control = bounds("gallery-toggle-row-captionless-control");
+        assert!(captionless.size.height < captioned.size.height);
+        assert_eq!(captionless.right(), captioned.right());
+        assert_eq!(control.right(), captionless.right());
+        assert!((control.center().y - captionless.center().y).abs() < px(1.));
     }
 }

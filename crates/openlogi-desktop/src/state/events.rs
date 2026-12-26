@@ -71,6 +71,8 @@ pub(crate) enum StateEvent {
     PointerSpeedChanged(DeviceKey),
     /// The headset's sidetone read landed or changed.
     SidetoneChanged(DeviceKey),
+    /// The microphone's gain or mute read landed or changed.
+    MicrophoneChanged(DeviceKey),
     /// The device's press-force read landed or changed.
     ForceSensingChanged(DeviceKey),
     /// The keyboard's backlight read landed or changed.
@@ -85,6 +87,9 @@ pub(crate) enum StateEvent {
     LightingChanged(DeviceKey),
     /// Camera settings or activity changed.
     CameraChanged,
+    /// A microphone came or went, one of its controls read differently, or a
+    /// write to it was refused.
+    HostMicrophonesChanged,
     /// Host camera-permission status may have changed.
     #[cfg_attr(
         not(any(target_os = "macos", test)),
@@ -118,6 +123,7 @@ impl StateEvent {
             | Self::ReportRateChanged(key)
             | Self::PointerSpeedChanged(key)
             | Self::SidetoneChanged(key)
+            | Self::MicrophoneChanged(key)
             | Self::ForceSensingChanged(key)
             | Self::BacklightChanged(key)
             | Self::EasySwitchChanged(key)
@@ -132,6 +138,7 @@ impl StateEvent {
             | Self::DeviceRemovalFailed { .. }
             | Self::StalePairingRemovalFailed { .. }
             | Self::CameraChanged
+            | Self::HostMicrophonesChanged
             | Self::CameraPermissionChanged
             | Self::SettingsChanged
             | Self::FlowChanged
@@ -279,6 +286,7 @@ impl AppState {
             | StateEvent::ReportRateChanged(_)
             | StateEvent::PointerSpeedChanged(_)
             | StateEvent::SidetoneChanged(_)
+            | StateEvent::MicrophoneChanged(_)
             | StateEvent::ForceSensingChanged(_)
             | StateEvent::BacklightChanged(_)
             | StateEvent::EasySwitchChanged(_)
@@ -286,6 +294,7 @@ impl AppState {
             | StateEvent::OnboardChanged(_)
             | StateEvent::LightingChanged(_)
             | StateEvent::CameraChanged
+            | StateEvent::HostMicrophonesChanged
             | StateEvent::CameraPermissionChanged
             | StateEvent::DeviceConfigChanged(_)
             | StateEvent::SettingsChanged
