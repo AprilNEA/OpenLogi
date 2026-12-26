@@ -4,6 +4,13 @@ use std::sync::{Arc, Mutex};
 
 use openlogi_hid::{ChannelRegistry, DeviceRoute};
 
+/// `future`, or a failure that names the step that never finished.
+pub(crate) async fn bounded<T>(step: &str, future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(std::time::Duration::from_secs(10), future)
+        .await
+        .unwrap_or_else(|_| panic!("timed out: {step}"))
+}
+
 /// The HID++ `0x0003` unit ID a scripted device reports unless a test
 /// changes it.
 pub(crate) const UNIT: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
@@ -36,6 +43,77 @@ pub(crate) fn reporting_unit(
         }
         responder(request)
     }
+}
+
+/// An `0x8071` keyboard at `route` in `registry` with one cluster that offers
+/// Static. Every claim, paint and release it is sent is noted in order.
+/// `before_paint` runs on each paint before it answers.
+pub(crate) async fn publish_rgb_keyboard(
+    registry: &ChannelRegistry,
+    route: DeviceRoute,
+    before_paint: impl Fn() + Send + Sync + 'static,
+) -> Arc<Mutex<Vec<RgbWrite>>> {
+    const RGB: u8 = 8;
+    let writes = Arc::new(Mutex::new(Vec::new()));
+    let sent = Arc::clone(&writes);
+    openlogi_device::test_support::publish_scripted_channel(
+        registry,
+        "rgb-keyboard",
+        route,
+        reporting_unit(Arc::new(Mutex::new(UNIT)), move |request| {
+            let mut response = vec![0; 20];
+            response[..4].copy_from_slice(request.get(..4)?);
+            response[0] = 0x11;
+            match (request[2], request[3] >> 4) {
+                (0, 1) => response[4] = 4,
+                (0, 0) => {
+                    response[4] = if request[4..6] == [0x80, 0x71] {
+                        RGB
+                    } else {
+                        0
+                    }
+                }
+                // Device info, then cluster 0's, then its only effect: Static.
+                (RGB, 0) => {
+                    response[4..7].copy_from_slice(&request[4..7]);
+                    match (request[4], request[5]) {
+                        (0xff, 0xff) => response[6] = 1,
+                        (0, 0xff) => response[8] = 1,
+                        _ => response[7] = 1,
+                    }
+                }
+                (RGB, 1) => {
+                    before_paint();
+                    let color = [request[6], request[7], request[8]];
+                    sent.lock().unwrap().push(RgbWrite::Paint(color));
+                }
+                (RGB, 5) if request[4] == 0 => response[4..7].copy_from_slice(&[0, 0, 0]),
+                (RGB, 5) => {
+                    response[4..7].copy_from_slice(&request[4..7]);
+                    sent.lock().unwrap().push(if request[5] & 1 == 1 {
+                        RgbWrite::Claim
+                    } else {
+                        RgbWrite::Release
+                    });
+                }
+                _ => return None,
+            }
+            Some(response)
+        }),
+    )
+    .await;
+    writes
+}
+
+/// One write [`publish_rgb_keyboard`] was sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RgbWrite {
+    /// Software took the clusters.
+    Claim,
+    /// A cluster was painted.
+    Paint([u8; 3]),
+    /// The clusters went back to the firmware.
+    Release,
 }
 
 /// A `0x2201` mouse at `route` in `registry` with one sensor that lists 800

@@ -138,6 +138,26 @@ impl<B: PartialEq, L: Claim> WriteTicket<'_, B, L> {
     }
 }
 
+impl<B: Clone + PartialEq, L: Copy> WriteTicket<'_, B, L> {
+    /// The lease held on `route`, and the connection it was taken through.
+    pub(crate) fn held(&self, route: &DeviceRoute) -> Option<(B, L)> {
+        self.leases
+            .lock()
+            .get(&route.to_string())
+            .map(|held| (held.binding.clone(), held.lease))
+    }
+
+    /// The lease on `route` was handed back through `binding`. One taken
+    /// through another connection meanwhile is still owed.
+    pub(crate) fn forget(&self, route: &DeviceRoute, binding: &B) {
+        let mut held = self.leases.lock();
+        let key = route.to_string();
+        if held.get(&key).is_some_and(|held| held.binding == *binding) {
+            held.remove(&key);
+        }
+    }
+}
+
 impl<B, L> Drop for WriteTicket<'_, B, L> {
     fn drop(&mut self) {
         self.leases.gate.send_modify(|gate| gate.in_flight -= 1);
@@ -212,6 +232,19 @@ mod tests {
 
         let closed = leases.close(Instant::now()).await;
         assert_eq!(closed, [(route(1), 1, Lease(0x80, Some(9)))]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lease_handed_back_is_no_longer_owed_unless_another_connection_took_one() {
+        let leases = Leases::default();
+        record(&leases, 1, 1, Lease(0x82, Some(7)));
+        let ticket = leases.admit().unwrap();
+        assert_eq!(ticket.held(&route(1)), Some((1, Lease(0x82, Some(7)))));
+        assert_eq!(ticket.held(&route(2)), None);
+        ticket.forget(&route(1), &2);
+        assert!(ticket.held(&route(1)).is_some(), "owed through 1, not 2");
+        ticket.forget(&route(1), &1);
+        assert_eq!(ticket.held(&route(1)), None);
     }
 
     #[tokio::test(start_paused = true)]
