@@ -9,16 +9,29 @@
 
 use std::num::NonZeroU8;
 use std::sync::Arc;
+use std::time::Duration;
 
-use hidpp::channel::HidppChannel;
+use hidpp::channel::{ChannelError, HidppChannel};
 use hidpp::feature::CreatableFeature as _;
+use hidpp::feature::device_information::DeviceInformationFeature;
 use hidpp::feature::hires_wheel::{
     HiResWheelEvent, HiResWheelFeature, WheelEventTarget, WheelMode, WheelResolution,
 };
+use hidpp::feature::root::RootFeature;
 use hidpp::protocol::v20::{ErrorType, Hidpp20Error};
 use openlogi_core::config::ScrollResolution;
+use tokio::sync::watch;
+use tokio::time::Instant;
+use tracing::{debug, warn};
 
 use super::CapturedInput;
+
+/// How long one attempt to move the wheel's reports may take. The session
+/// cannot stop while it waits, so this stays far below the time every HID++
+/// request has.
+const MOVE_BUDGET: Duration = Duration::from_millis(500);
+/// How long to wait before moving them again after the wheel did not answer.
+const RETRY_DELAY: Duration = Duration::from_secs(1);
 
 /// The wheel mode a session writes along with the divert. The agent's own
 /// resolution and inversion re-apply stands down while a session owns the
@@ -63,7 +76,42 @@ pub(super) struct ArmedMainWheel {
     /// divert switches it to high for its own reports.
     pub(super) restore_resolution: Option<WheelResolution>,
     /// Where the reports go now, so a wake re-arm sends them there again.
-    pub(super) reports: MainWheelReports,
+    reports: MainWheelReports,
+    /// When to move them again, after an attempt the wheel did not answer.
+    retry_at: Option<Instant>,
+    /// Which mouse the wheel is on.
+    unit: Unit,
+}
+
+/// The mouse a session armed, told apart from another one paired into its
+/// receiver slot since.
+struct Unit {
+    chan: Arc<HidppChannel>,
+    slot: u8,
+    /// `None` for a device that does not report one.
+    id: Option<[u8; 4]>,
+}
+
+impl Unit {
+    async fn open(chan: &Arc<HidppChannel>, slot: u8) -> Result<Self, Hidpp20Error> {
+        let chan = Arc::clone(chan);
+        let id = unit_id(&chan, slot).await?;
+        Ok(Self { chan, slot, id })
+    }
+
+    async fn is_still_there(&self) -> Result<bool, Hidpp20Error> {
+        Ok(self.id.is_none() || unit_id(&self.chan, self.slot).await? == self.id)
+    }
+}
+
+/// The `0x0003` unit ID of the device in `slot`, if it reports one.
+async fn unit_id(chan: &Arc<HidppChannel>, slot: u8) -> Result<Option<[u8; 4]>, Hidpp20Error> {
+    let root = RootFeature::new(Arc::clone(chan), slot, 0);
+    let Some(info) = root.get_feature(DeviceInformationFeature::ID).await? else {
+        return Ok(None);
+    };
+    let information = DeviceInformationFeature::new(Arc::clone(chan), slot, info.index);
+    Ok(Some(information.get_device_info().await?.unit_id))
 }
 
 impl ArmedMainWheel {
@@ -97,17 +145,67 @@ impl ArmedMainWheel {
             divert,
             restore_resolution,
             reports: MainWheelReports::default(),
+            retry_at: None,
+            unit: Unit::open(chan, slot).await?,
             // A wheel reporting no multiplier cannot report in high
             // resolution; one unit per notch keeps its reports exact anyway.
             per_notch: NonZeroU8::new(capabilities.multiplier).unwrap_or(NonZeroU8::MIN),
         })
     }
 
+    /// Resolve once the reports should move to where `wanted` says, or are due
+    /// another try.
+    pub(super) async fn move_due(&self, mut wanted: watch::Receiver<MainWheelReports>) {
+        let moved = async {
+            let moved = wanted.wait_for(|reports| *reports != self.reports).await;
+            moved.is_ok()
+        };
+        let retry = async {
+            match self.retry_at {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            true = moved => {}
+            () = retry => {}
+        }
+    }
+
     /// Send the movement reports to `reports` from now on, a wake re-arm
     /// included, even when this attempt fails.
-    pub(super) async fn send_to(&mut self, reports: MainWheelReports) -> Result<(), Hidpp20Error> {
+    pub(super) async fn send_to(&mut self, reports: MainWheelReports) {
         self.reports = reports;
-        self.apply().await
+        let retrying = self.retry_at.take().is_some();
+        let attempt = async {
+            let same_mouse = self.unit.is_still_there().await?;
+            if same_mouse {
+                self.apply().await?;
+            }
+            Ok(same_mouse)
+        };
+        let moved = tokio::time::timeout(MOVE_BUDGET, attempt)
+            .await
+            .unwrap_or(Err(Hidpp20Error::Channel(ChannelError::Timeout)));
+        match moved {
+            Ok(true) => debug!(?reports, "main wheel reports moved"),
+            Ok(false) => warn!("another device took the mouse's place — its wheel is left alone"),
+            Err(error) if refused(&error) => {
+                warn!(?error, ?reports, "main wheel refused to move its reports");
+            }
+            // The mouse may be asleep or out of reach, which is no reason to
+            // give up its other controls.
+            Err(error) => {
+                if !retrying {
+                    warn!(
+                        ?error,
+                        ?reports,
+                        "moving the main wheel's reports failed — retrying"
+                    );
+                }
+                self.retry_at = Some(Instant::now() + RETRY_DELAY);
+            }
+        }
     }
 
     /// Write the mode that sends the reports where they should go, keeping
@@ -193,7 +291,7 @@ fn hidpp_resolution(resolution: ScrollResolution) -> WheelResolution {
 
 /// Whether the wheel answered `error` itself, so that asking again would get
 /// the same answer.
-pub(super) fn refused(error: &Hidpp20Error) -> bool {
+fn refused(error: &Hidpp20Error) -> bool {
     match error {
         Hidpp20Error::Feature(kind) => *kind != ErrorType::Busy,
         Hidpp20Error::UnsupportedResponse => true,

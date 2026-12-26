@@ -23,10 +23,42 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 /// See [`crate::posted_scroll_arrives`].
 pub(in crate::inject) fn posted_scroll_arrives() -> bool {
-    // SAFETY: GetForegroundWindow has no preconditions and may return null.
-    let focused = unsafe { GetForegroundWindow() };
+    arrives(&Live)
+}
+
+/// What Windows says about the windows and processes on the desktop.
+trait Desktop {
+    /// The process that owns the focused window, if there is one.
+    fn focused(&self) -> Option<u32>;
+    /// The process that owns the window under the pointer, if there is one.
+    fn hovered(&self) -> Option<u32>;
+    /// The integrity level of process `pid`, or the Win32 error that hid it.
+    fn integrity_level(&self, pid: u32) -> Result<u32, u32>;
+}
+
+struct Live;
+
+impl Desktop for Live {
+    fn focused(&self) -> Option<u32> {
+        // SAFETY: GetForegroundWindow has no preconditions and may return null.
+        owner(unsafe { GetForegroundWindow() })
+    }
+
+    fn hovered(&self) -> Option<u32> {
+        owner(hovered_window())
+    }
+
+    fn integrity_level(&self, pid: u32) -> Result<u32, u32> {
+        integrity_level(pid)
+    }
+}
+
+fn arrives(desktop: &impl Desktop) -> bool {
     // The hovered window is the one meant to scroll, so it counts as well.
-    !outranks(focused) && !outranks(hovered_window())
+    [desktop.focused(), desktop.hovered()]
+        .into_iter()
+        .flatten()
+        .all(|pid| !outranks_this_process(desktop, pid))
 }
 
 /// The window under the pointer, or null.
@@ -40,20 +72,20 @@ fn hovered_window() -> HWND {
     unsafe { WindowFromPoint(point) }
 }
 
-/// Whether the process that owns `window` runs above this one. A window that
-/// is gone, or none at all, does not.
-fn outranks(window: HWND) -> bool {
+/// The process that owns `window`, unless it is null or gone.
+fn owner(window: HWND) -> Option<u32> {
     let mut pid = 0;
     // SAFETY: a null or stale handle makes the call return 0; `pid` is a live
     // writable out-pointer.
     let thread = unsafe { GetWindowThreadProcessId(window, &raw mut pid) };
-    thread != 0 && outranks_this_process(pid)
+    (thread != 0).then_some(pid)
 }
 
 /// Whether process `pid` runs at a higher integrity level than this one, as an
 /// elevated application does.
-fn outranks_this_process(pid: u32) -> bool {
-    match (integrity_level(pid), integrity_level(std::process::id())) {
+fn outranks_this_process(desktop: &impl Desktop, pid: u32) -> bool {
+    let ours = desktop.integrity_level(std::process::id());
+    match (desktop.integrity_level(pid), ours) {
         (Ok(theirs), Ok(ours)) => theirs > ours,
         // Windows hides the processes of other accounts, such as one elevated
         // with an administrator's password. Not all of them run above this
@@ -117,23 +149,81 @@ fn last_error() -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
+
     use super::*;
+
+    /// A desktop whose processes are named after their integrity level.
+    #[derive(Default)]
+    struct Fake {
+        focused: Option<u32>,
+        hovered: Option<u32>,
+    }
+
+    const LOW: u32 = 0x1000;
+    const MEDIUM: u32 = 0x2000;
+    const HIGH: u32 = 0x3000;
+    const HIDDEN: u32 = 1;
+    const GONE: u32 = 2;
+
+    impl Desktop for Fake {
+        fn focused(&self) -> Option<u32> {
+            self.focused
+        }
+
+        fn hovered(&self) -> Option<u32> {
+            self.hovered
+        }
+
+        fn integrity_level(&self, pid: u32) -> Result<u32, u32> {
+            match pid {
+                HIDDEN => Err(ERROR_ACCESS_DENIED),
+                GONE => Err(ERROR_INVALID_PARAMETER),
+                LOW | MEDIUM | HIGH => Ok(pid),
+                _ => Ok(MEDIUM),
+            }
+        }
+    }
+
+    #[test]
+    fn posted_scroll_target_boundary() {
+        for (pid, reaches) in [
+            (None, true),
+            (Some(LOW), true),
+            (Some(MEDIUM), true),
+            (Some(HIGH), false),
+            (Some(HIDDEN), false),
+            (Some(GONE), true),
+        ] {
+            let focused = Fake {
+                focused: pid,
+                hovered: Some(MEDIUM),
+            };
+            let hovered = Fake {
+                focused: Some(MEDIUM),
+                hovered: pid,
+            };
+            assert_eq!(arrives(&focused), reaches, "focused {pid:x?}");
+            assert_eq!(arrives(&hovered), reaches, "hovered {pid:x?}");
+        }
+        assert!(arrives(&Fake::default()), "an empty desktop");
+    }
 
     #[test]
     fn a_process_does_not_outrank_itself() {
-        assert!(!outranks_this_process(std::process::id()));
+        assert!(!outranks_this_process(&Live, std::process::id()));
     }
 
     /// Process 4 is the System process, above even an elevated test run.
     #[test]
     fn the_system_process_outranks_this_one() {
-        assert!(outranks_this_process(4));
+        assert!(outranks_this_process(&Live, 4));
     }
 
     /// Process ids are multiples of four, so nothing runs as 3. A window
     /// whose process just ended must not read as one that refuses input.
     #[test]
     fn a_process_that_is_gone_does_not_outrank_this_one() {
-        assert!(!outranks_this_process(3));
+        assert!(!outranks_this_process(&Live, 3));
     }
 }

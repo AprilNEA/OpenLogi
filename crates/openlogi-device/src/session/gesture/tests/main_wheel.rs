@@ -14,6 +14,8 @@ use crate::replay::ReplayChannelHandle;
 
 /// Feature index [`wheel_device`] answers for `0x2121`.
 const HIRES: u8 = 3;
+/// The scripted index of `0x0003` `DeviceInformation`.
+const INFORMATION: u8 = 0x0c;
 /// `getWheelCapabilities` flag: the wheel can invert natively.
 const HAS_INVERT: u8 = 0x08;
 /// Mode byte 0 bits.
@@ -38,6 +40,9 @@ enum SetReply {
     LoseFirstHandBack,
     /// Fail every hand-back to native at the transport.
     FailHandBack,
+    /// Apply every mode, but from the second unit ID read on answer as
+    /// another mouse, paired into the same receiver slot.
+    ReplaceMouse,
     /// Answer every write with `InvalidArgument`, changing nothing.
     Refuse,
     /// Answer every request, the capability read included, with
@@ -79,6 +84,7 @@ fn wheel_device(
 ) {
     let state = Arc::new(Mutex::new([mode, PRIORITY, RATE]));
     let wheel = Arc::clone(&state);
+    let armed = AtomicBool::new(false);
     let lose = AtomicBool::new(matches!(reply, SetReply::LoseFirstHandBack));
     let responder = move |request: &[u8]| {
         if is_hand_back(request) && lose.swap(false, Ordering::Relaxed) {
@@ -91,9 +97,16 @@ fn wheel_device(
         match (request[2], request[3] >> 4) {
             (0, 1) => response[4] = 4,
             (0, 0) => {
-                if u16::from_be_bytes([request[4], request[5]]) == 0x2121 {
-                    response[4] = HIRES;
-                }
+                response[4] = match u16::from_be_bytes([request[4], request[5]]) {
+                    0x2121 => HIRES,
+                    0x0003 => INFORMATION,
+                    _ => 0,
+                };
+            }
+            (INFORMATION, 0) => {
+                let read_before = armed.swap(true, Ordering::Relaxed);
+                let replaced = read_before && matches!(reply, SetReply::ReplaceMouse);
+                response[5..9].copy_from_slice(&[0, 0, 0, if replaced { 2 } else { 1 }]);
             }
             (HIRES, _) if matches!(reply, SetReply::RefuseReads) => {
                 invalid_argument(request, &mut response);
@@ -110,7 +123,8 @@ fn wheel_device(
                 SetReply::Apply
                 | SetReply::IgnoreHandBack
                 | SetReply::LoseFirstHandBack
-                | SetReply::FailHandBack => {
+                | SetReply::FailHandBack
+                | SetReply::ReplaceMouse => {
                     mode.copy_from_slice(&request[4..7]);
                     response[4..7].copy_from_slice(&*mode);
                 }
@@ -664,13 +678,38 @@ async fn a_session_started_with_a_native_wheel_hands_it_over_at_once() {
 /// nothing else writes it while the session owns the wheel.
 #[tokio::test]
 async fn waking_with_a_native_wheel_restores_its_configured_mode() {
-    let mut armed = arm(HAS_INVERT, 0, SetReply::Apply, &smooth_inverted()).await;
-    armed.result.unwrap();
-    let wheel = armed.controls.main_wheel.as_mut().expect("armed");
-    wheel.send_to(MainWheelReports::Native).await.unwrap();
-    *armed.mode.lock().unwrap() = [0, PRIORITY, RATE];
-    assert!(armed.controls.rearm().await);
-    assert_eq!(*armed.mode.lock().unwrap(), [INVERTED, PRIORITY, RATE]);
+    let sequence = async {
+        let mut armed = arm(HAS_INVERT, 0, SetReply::Apply, &smooth_inverted()).await;
+        armed.result.unwrap();
+        let wheel = armed.controls.main_wheel.as_mut().expect("armed");
+        wheel.send_to(MainWheelReports::Native).await;
+        *armed.mode.lock().unwrap() = [0, PRIORITY, RATE];
+        assert!(armed.controls.rearm().await);
+        assert_eq!(*armed.mode.lock().unwrap(), [INVERTED, PRIORITY, RATE]);
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(2), sequence)
+        .await
+        .expect("the wheel is re-armed in time");
+}
+
+/// Another client can pair another mouse into the receiver slot before the
+/// inventory notices. Its wheel is not this session's to change.
+#[tokio::test]
+async fn wheel_retarget_rejects_reused_receiver_slot() {
+    let sequence = async {
+        let mut armed = arm(HAS_INVERT, 0, SetReply::ReplaceMouse, &smooth_inverted()).await;
+        armed.result.unwrap();
+        let wheel = armed.controls.main_wheel.as_mut().expect("armed");
+        wheel.send_to(MainWheelReports::Native).await;
+        assert_eq!(
+            mode_writes(&armed.handle),
+            [[DIVERTED | HIGH_RES | INVERTED, PRIORITY, RATE]],
+            "only arming wrote to the slot"
+        );
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(2), sequence)
+        .await
+        .expect("the wheel answers in time");
 }
 
 /// A mouse that cannot be reached when an elevated window takes the focus

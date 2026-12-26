@@ -30,14 +30,12 @@ mod spy;
 
 use std::num::NonZeroU8;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use hidpp::feature::hires_wheel::{self, HiResWheelEvent};
 use hidpp::protocol::v20;
 use openlogi_core::binding::{ButtonId, GestureDirection};
 use tokio::sync::{mpsc, watch};
-use tokio::time::Instant;
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 
 use crate::SharedChannel;
 use crate::channel::route::DeviceRoute;
@@ -249,10 +247,6 @@ pub async fn run_capture_session(
     Ok(run_capture(shared, GestureCapture::new(armed, wheel_reports), host).await)
 }
 
-/// How long to wait before moving the main wheel's reports again after the
-/// wheel did not answer.
-const WHEEL_RETRY_DELAY: Duration = Duration::from_secs(1);
-
 /// Gesture capture as [`run_capture`] drives it: the armed controls, and the
 /// accumulator their reports feed.
 struct GestureCapture {
@@ -266,8 +260,6 @@ struct GestureCapture {
     spy_edges: Arc<Mutex<SpyEdges>>,
     /// Where the owner wants the main wheel's reports.
     wheel_reports: watch::Receiver<MainWheelReports>,
-    /// When to move them again, after an attempt the wheel did not answer.
-    wheel_retry_at: Option<Instant>,
 }
 
 impl GestureCapture {
@@ -278,7 +270,6 @@ impl GestureCapture {
             thumb_status: Arc::new(Mutex::new(RotationStatus::Inactive)),
             spy_edges: Arc::default(),
             wheel_reports,
-            wheel_retry_at: None,
         }
     }
 }
@@ -440,45 +431,13 @@ impl ArmedCapture for GestureCapture {
         let Some(wheel) = &self.armed.main_wheel else {
             return std::future::pending().await;
         };
-        let mut wanted = self.wheel_reports.clone();
-        let moved = async {
-            let moved = wanted.wait_for(|reports| *reports != wheel.reports).await;
-            moved.is_ok()
-        };
-        let retry = async {
-            match self.wheel_retry_at {
-                Some(at) => tokio::time::sleep_until(at).await,
-                None => std::future::pending().await,
-            }
-        };
-        tokio::select! {
-            true = moved => {}
-            () = retry => {}
-        }
+        wheel.move_due(self.wheel_reports.clone()).await;
     }
 
     async fn retarget(&mut self) -> Result<(), CaptureError> {
         if let Some(wheel) = &mut self.armed.main_wheel {
             let reports = *self.wheel_reports.borrow();
-            let retrying = self.wheel_retry_at.take().is_some();
-            match wheel.send_to(reports).await {
-                Ok(()) => debug!(?reports, "main wheel reports moved"),
-                Err(error) if main_wheel::refused(&error) => {
-                    warn!(?error, ?reports, "main wheel refused to move its reports");
-                }
-                // The mouse may be asleep or out of reach, which is no reason
-                // to give up its other controls.
-                Err(error) => {
-                    if !retrying {
-                        warn!(
-                            ?error,
-                            ?reports,
-                            "moving the main wheel's reports failed — retrying"
-                        );
-                    }
-                    self.wheel_retry_at = Some(Instant::now() + WHEEL_RETRY_DELAY);
-                }
-            }
+            wheel.send_to(reports).await;
         }
         Ok(())
     }

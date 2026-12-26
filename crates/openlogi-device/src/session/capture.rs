@@ -184,9 +184,6 @@ pub(super) trait ArmedCapture {
     /// session through the normal teardown, which hands back every control
     /// this capture still owns. A capture that would rather keep its other
     /// controls returns `Ok` and asks for another try.
-    ///
-    /// The session drops this future when it stops, so whatever a write may
-    /// have changed is recorded as owned before the write.
     async fn retarget(&mut self) -> Result<(), CaptureError> {
         Ok(())
     }
@@ -416,47 +413,17 @@ async fn rearm_after_wake<A: ArmedCapture>(
 }
 
 /// Apply the owner's latest request for diverted controls. A failed write
-/// ends the session, and its teardown hands back every control it owns. That
-/// covers a change cut short too, so a `shutdown` request or a lost channel
-/// does not wait for one the device leaves unanswered.
-async fn retarget<A: ArmedCapture>(
-    context: &mut CaptureMonitor<'_, A>,
-    shutdown: Pin<&mut oneshot::Receiver<CaptureSessionStop>>,
-) -> Result<(), CaptureStop> {
-    let (registry, shared) = (context.registry, context.shared);
-    let retargeted = tokio::select! {
-        biased;
-        stop = wait_for_channel_change(registry, shared) => return Err(stop),
-        requested = shutdown => return Err(requested_stop(requested, registry, shared)),
-        retargeted = context.armed.retarget() => retargeted,
-    };
-    retargeted.map_err(|error| {
+/// ends the session, and its teardown hands back every control it owns.
+async fn retarget<A: ArmedCapture>(context: &mut CaptureMonitor<'_, A>) -> Result<(), CaptureStop> {
+    context.armed.retarget().await.map_err(|error| {
         warn!(
             ?error,
             index = context.device_index,
             capture = A::NAME,
             "changing the diverted controls failed — restarting capture"
         );
-        stop_for_current_publication(registry, shared)
+        stop_for_current_publication(context.registry, context.shared)
     })
-}
-
-/// Why capture stops once its owner `requested` it.
-///
-/// Shutdown and inventory replacement can become ready on the same turn.
-/// Prefer the typed channel transition so teardown never blindly writes
-/// through a transport already known to be obsolete. A handoff already names
-/// the successor route, so it must not fall back onto the transport the device
-/// left.
-fn requested_stop(
-    requested: Result<CaptureSessionStop, oneshot::error::RecvError>,
-    registry: &ChannelRegistry,
-    shared: &SharedChannel,
-) -> CaptureStop {
-    match requested {
-        Ok(CaptureSessionStop::Handoff(route)) => CaptureStop::Handoff(route),
-        Ok(CaptureSessionStop::Shutdown) | Err(_) => stop_for_current_publication(registry, shared),
-    }
 }
 
 /// When a watched channel has been idle for a full interval. Never resolves
@@ -517,7 +484,17 @@ async fn monitor<A: ArmedCapture>(
                 return transition;
             }
             requested = &mut shutdown => {
-                return requested_stop(requested, context.registry, context.shared);
+                // Shutdown and inventory replacement can become ready on the
+                // same turn. Prefer the typed channel transition so teardown
+                // never blindly writes through a transport already known to
+                // be obsolete. A handoff already names the successor route, so
+                // it must not fall back onto the transport the device left.
+                return match requested {
+                    Ok(CaptureSessionStop::Handoff(route)) => CaptureStop::Handoff(route),
+                    Ok(CaptureSessionStop::Shutdown) | Err(_) => {
+                        stop_for_current_publication(context.registry, context.shared)
+                    }
+                };
             }
             event = async {
                 match wake_events.as_ref() {
@@ -542,9 +519,7 @@ async fn monitor<A: ArmedCapture>(
             () = context.armed.retarget_requested() => {
                 // While I/O is suspended the request stays pending, and the
                 // gate at the top of the loop holds it until visible resume.
-                if device_io.allows_io()
-                    && let Err(stop) = retarget(&mut context, shutdown.as_mut()).await
-                {
+                if device_io.allows_io() && let Err(stop) = retarget(&mut context).await {
                     return stop;
                 }
             }
