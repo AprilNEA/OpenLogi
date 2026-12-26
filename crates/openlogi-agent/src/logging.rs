@@ -35,6 +35,7 @@ pub(crate) fn init() {
     };
     tracing_subscriber::registry()
         .with(filter)
+        .with(openlogi_core::logging::RepeatGate::default())
         .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
         .with(file_layer)
         .init();
