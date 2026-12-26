@@ -591,7 +591,11 @@ fn assert_side_gesture_capture_follows_platform_ownership_and_hook_availability(
         capture_plans
             .has_changed()
             .expect("publication remains open"),
-        cfg!(any(target_os = "macos", target_os = "windows")),
+        cfg!(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux"
+        )),
         "only a semantic capture-plan change should wake reconciliation"
     );
     let _ = capture_plans.borrow_and_update();
@@ -604,7 +608,11 @@ fn assert_side_gesture_capture_follows_platform_ownership_and_hook_availability(
         assert!(!hook_maps.bindings.contains_key(&button));
         assert!(!hook_maps.gestures.contains_key(&button));
         assert!(side_gesture_is_requested(&orch));
-    } else if cfg!(any(target_os = "macos", target_os = "windows")) {
+    } else if cfg!(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux"
+    )) {
         assert!(hook_maps.gestures.contains_key(&button));
         assert!(
             side_gesture_is_requested(&orch),
@@ -621,7 +629,11 @@ fn assert_side_gesture_capture_follows_platform_ownership_and_hook_availability(
         capture_plans
             .has_changed()
             .expect("publication remains open"),
-        cfg!(any(target_os = "macos", target_os = "windows")),
+        cfg!(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux"
+        )),
         "only a semantic capture-plan change should wake reconciliation"
     );
     assert!(
@@ -920,7 +932,7 @@ fn mouse_route(receiver_uid: &str, slot: u8) -> DeviceRoute {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[test]
 fn two_mouse_hidpp_plans_are_device_scoped_while_hook_fallback_is_selected_device_global() {
     let mut config = Config::default();
@@ -959,6 +971,6 @@ fn two_mouse_hidpp_plans_are_device_scoped_while_hook_fallback_is_selected_devic
     assert_eq!(hook_maps.selected_device.as_deref(), Some("selected"));
     assert!(
         hook_maps.gestures.contains_key(&ButtonId::Forward),
-        "the passive Windows fallback is one selected-device map, not a per-source map"
+        "the passive hook fallback is one selected-device map, not a per-source map"
     );
 }

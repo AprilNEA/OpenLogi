@@ -64,7 +64,7 @@ pub struct DispatchPlan {
     /// gestures.
     pub gesture_bindings: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     /// Back/Forward gesture maps resolved from device-owned HID++ raw XY.
-    /// On Windows the OS hook remains a passive fallback; these maps also
+    /// On Windows and Linux the OS hook remains a passive fallback; these maps also
     /// remain available while an old diversion is draining.
     pub side_gesture_bindings: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     /// This device's effective thumb-wheel sensitivity (device override or the
@@ -239,16 +239,21 @@ pub type SharedCapturePlans = watch::Receiver<Arc<CapturePublication>>;
 /// Middle/Back/Forward gesture maps eligible for device-specific HID++ capture.
 ///
 /// macOS gives these controls exclusively to HID++ because Bluetooth-direct
-/// CGEvents may carry no sender identity. Windows requests the same raw-XY
-/// capture opportunistically while retaining its native hook map as fallback.
+/// CGEvents may carry no sender identity. Windows and Linux request the same
+/// raw-XY capture opportunistically while retaining their native hook map as
+/// fallback. Raw XY also keeps the cursor still during the hold, which the hook
+/// cannot: it passes motion through.
 #[must_use]
 pub(crate) fn hidpp_side_gesture_maps_for(
     config: &Config,
     config_key: &str,
     app: Option<&str>,
 ) -> BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
-    if !cfg!(any(target_os = "macos", target_os = "windows"))
-        || !config.app_settings.capture_mouse_events
+    if !cfg!(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux"
+    )) || !config.app_settings.capture_mouse_events
     {
         return BTreeMap::new();
     }
@@ -329,7 +334,8 @@ pub fn plan_for_device(
     let bindings = button_bindings_for(config, Some(config_key), app, layout);
     // Gesture-mode OS-hook controls normally stay native so the hook sees the
     // press. Back/Forward may additionally request device-owned HID++ raw XY:
-    // macOS uses it exclusively, while Windows keeps the hook as fallback.
+    // macOS uses it exclusively, while Windows and Linux keep the hook as
+    // fallback.
     let oshook = oshook_gestures_for(config, Some(config_key), app);
     let side_gesture_bindings = hidpp_side_gesture_maps_for(config, config_key, app);
     // One direction map per HID++ source in gesture mode — several may
@@ -1165,7 +1171,11 @@ mod tests {
         cfg.set_gesture_mode("2b042", ButtonId::MiddleClick, true);
 
         let plan = plan_for_device(&cfg, "2b042", route(), None, 0, true);
-        if cfg!(any(target_os = "macos", target_os = "windows")) {
+        if cfg!(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux"
+        )) {
             assert_eq!(
                 plan.dispatch
                     .side_gesture_bindings
@@ -1341,7 +1351,11 @@ mod tests {
 
         let plan = plan_for_device(&cfg, "2b042", route(), None, 0, false);
         assert!(plan.target.spec.divert_gesture_buttons.is_empty());
-        if cfg!(any(target_os = "macos", target_os = "windows")) {
+        if cfg!(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux"
+        )) {
             assert!(
                 plan.dispatch
                     .side_gesture_bindings
