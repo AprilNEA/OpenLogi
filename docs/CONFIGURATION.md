@@ -752,6 +752,14 @@ in TOML. The GUI presents their `short` action; changing that button in the GUI
 replaces the whole pair with the selected single action. `per_app_bindings` and
 `keyboard.bindings` remain single-action maps.
 
+A gesture-direction map on `MiddleClick`, `Back`, or `Forward` keeps the cursor
+still while the button is held, when the mouse can report raw movement for that
+button: OpenLogi then reads the movement from the mouse over HID++ instead of
+following the cursor. On Linux and Windows, a button without raw movement falls
+back to the mouse hook. Its gestures still work, but the cursor moves with them.
+`openlogi diag controls` lists `divertable, raw-xy` for a button that supports
+this.
+
 A wheel-hold binding on `Back` or `Forward` turns the main scroll wheel into a
 virtual thumb wheel while the button is held, as Logi Options+ offers on mice
 without a thumb wheel such as the MX Anywhere family:
