@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
+use hidpp::protocol::v20::ErrorType;
+
 use super::*;
 use crate::device_io_channel;
 use crate::replay::ReplayChannelHandle;
@@ -32,7 +34,8 @@ struct Wheel {
     mode: u8,
     unit_id: [u8; 4],
     replace_after_button: bool,
-    fail_next: Option<(u8, u8)>,
+    button_errors: BTreeMap<(u16, u8), ErrorType>,
+    refuse_wheel_write: bool,
     suspend_on_status: Option<crate::DeviceIoSignal>,
 }
 
@@ -73,13 +76,14 @@ fn wireless_mouse(
         let id = u16::from_be_bytes([request[4], request[5]]);
         let mut state = state.lock().unwrap();
         let command = (request[2], request[3] >> 4);
-        if let Some(wheel) = &wheel {
-            let mut wheel = wheel.lock().unwrap();
-            if wheel.fail_next == Some(command) && (command.0 != REPROG_INDEX || id == GESTURE_CID)
-            {
-                wheel.fail_next = None;
-                return Some(crate::channel::scripted::feature_error(request, 0x08));
-            }
+        if let (REPROG_INDEX, function) = command
+            && let Some(wheel) = &wheel
+            && let Some(error) = wheel.lock().unwrap().button_errors.remove(&(id, function))
+        {
+            return Some(crate::channel::scripted::feature_error(
+                request,
+                error.into(),
+            ));
         }
         match command {
             (0, 1) => response[4] = 4,
@@ -100,7 +104,14 @@ fn wireless_mouse(
                 response[4] = wheel.mode;
             }
             (3, 2) => {
-                wheel.as_ref().unwrap().lock().unwrap().mode = request[4];
+                let mut wheel = wheel.as_ref().unwrap().lock().unwrap();
+                if std::mem::take(&mut wheel.refuse_wheel_write) {
+                    return Some(crate::channel::scripted::feature_error(
+                        request,
+                        ErrorType::Busy.into(),
+                    ));
+                }
+                wheel.mode = request[4];
                 return Some(request.to_vec());
             }
             (REPROG_INDEX, 0) => response[4] = 2,
@@ -571,7 +582,11 @@ async fn idle_probe_retries_failed_button_reads_and_writes_after_the_wheel_recov
     for function in [2, 3] {
         let (session, handle, state, wheel) = create_test_context().await;
         wheel.lock().unwrap().mode = 0;
-        wheel.lock().unwrap().fail_next = Some((REPROG_INDEX, function));
+        wheel
+            .lock()
+            .unwrap()
+            .button_errors
+            .insert((GESTURE_CID, function), ErrorType::Busy);
         state.lock().unwrap().insert(GESTURE_CID, (0, [0, 0]));
 
         advance_to_probe().await;
@@ -589,14 +604,100 @@ async fn idle_probe_retries_failed_button_reads_and_writes_after_the_wheel_recov
 }
 
 #[tokio::test]
+async fn a_foreign_change_does_not_retry_an_unsupported_repair() {
+    let (session, handle, state, wheel) = create_test_context().await;
+    state.lock().unwrap().insert(GESTURE_CID, (0, [0, 0]));
+    {
+        let mut wheel = wheel.lock().unwrap();
+        wheel.mode = 0;
+        wheel
+            .button_errors
+            .insert((GESTURE_CID, 3), ErrorType::Unsupported);
+    }
+    advance_to_probe().await;
+    written_until(&handle, "wheel repair", |_| wheel.lock().unwrap().mode == 1).await;
+    let before = handle.written_reports().len();
+
+    for cid in [GESTURE_CID, MIDDLE_CID] {
+        session
+            .incoming
+            .send(undivert_response(FOREIGN_SW_ID, cid, [0, 0]))
+            .unwrap();
+    }
+    written_until(&handle, "the following middle button read", |reports| {
+        !requests(&reports[before..], 2, MIDDLE_CID).is_empty()
+    })
+    .await;
+
+    let reports = handle.written_reports();
+    assert!(requests(&reports[before..], 2, GESTURE_CID).is_empty());
+    assert!(requests(&reports[before..], 3, GESTURE_CID).is_empty());
+    session.stop().await;
+}
+
+#[tokio::test]
+async fn idle_probe_retries_only_the_busy_button_after_a_definitive_error() {
+    for error in [
+        ErrorType::InvalidArgument,
+        ErrorType::LogitechInternal,
+        ErrorType::Unsupported,
+        ErrorType::InvalidFeatureIndex,
+        ErrorType::InvalidFunctionId,
+        ErrorType::OutOfRange,
+    ] {
+        for function in [2, 3] {
+            let (session, handle, state, wheel) = create_test_context().await;
+            for (flags, _) in state.lock().unwrap().values_mut() {
+                *flags = 0;
+            }
+            {
+                let mut wheel = wheel.lock().unwrap();
+                wheel.mode = 0;
+                wheel.button_errors.insert((GESTURE_CID, function), error);
+                wheel.button_errors.insert((MIDDLE_CID, 3), ErrorType::Busy);
+            }
+            advance_to_probe().await;
+            written_until(&handle, "wheel repair", |_| wheel.lock().unwrap().mode == 1).await;
+            assert!(wheel.lock().unwrap().button_errors.is_empty());
+            let before = handle.written_reports().len();
+
+            advance_to_probe().await;
+            written_until(&handle, "middle button retry", |_| {
+                state.lock().unwrap()[&MIDDLE_CID].0 & 1 != 0
+            })
+            .await;
+            // Another silent reset must still repair the supported button.
+            state.lock().unwrap().insert(MIDDLE_CID, (0, [0, 0]));
+            wheel.lock().unwrap().mode = 0;
+            advance_to_probe().await;
+            written_until(&handle, "second wheel repair", |_| {
+                wheel.lock().unwrap().mode == 1
+            })
+            .await;
+
+            let reports = handle.written_reports();
+            for op in [2, 3] {
+                assert!(
+                    requests(&reports[before..], op, GESTURE_CID).is_empty(),
+                    "{error:?} from function {function} triggered another call to {op}"
+                );
+            }
+            assert_eq!(requests(&reports[before..], 3, MIDDLE_CID).len(), 2);
+            assert_eq!(state.lock().unwrap()[&MIDDLE_CID].0 & 1, 1);
+            session.stop().await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn idle_probe_retries_a_refused_wheel_write() {
     let (session, handle, _, wheel) = create_test_context().await;
     wheel.lock().unwrap().mode = 0;
-    wheel.lock().unwrap().fail_next = Some((3, 2));
+    wheel.lock().unwrap().refuse_wheel_write = true;
 
     advance_to_probe().await;
     written_until(&handle, "first repair attempt", |_| {
-        wheel.lock().unwrap().fail_next.is_none()
+        !wheel.lock().unwrap().refuse_wheel_write
     })
     .await;
     assert_eq!(wheel.lock().unwrap().mode, 0);
