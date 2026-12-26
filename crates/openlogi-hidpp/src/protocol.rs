@@ -3,7 +3,9 @@
 use std::fmt::Debug;
 
 use crate::{
-    channel::{ChannelError, HidppChannel},
+    channel::{
+        AbandonedReply, ChannelError, FIXED_READ_ATTEMPT_TIMEOUT, FIXED_READ_ATTEMPTS, HidppChannel,
+    },
     nibble::{self, U4},
 };
 
@@ -113,7 +115,25 @@ async fn determine_version_with(
         false
     };
     let response = match completion {
-        WriteCompletion::Bounded => chan.send(msg.into(), matches).await,
+        WriteCompletion::Bounded => {
+            let mut attempt = 1;
+            loop {
+                // The protocol version never changes, so a late reply to an
+                // earlier attempt is as good as this attempt's own.
+                let outcome = chan
+                    .send_with(
+                        msg.into(),
+                        matches,
+                        FIXED_READ_ATTEMPT_TIMEOUT,
+                        AbandonedReply::AdoptIdentical,
+                    )
+                    .await;
+                match outcome {
+                    Err(ChannelError::Timeout) if attempt < FIXED_READ_ATTEMPTS => attempt += 1,
+                    outcome => break outcome,
+                }
+            }
+        }
         WriteCompletion::Drain => {
             chan.send_write_through(msg.into(), matches, crate::channel::SEND_RESPONSE_TIMEOUT)
                 .await

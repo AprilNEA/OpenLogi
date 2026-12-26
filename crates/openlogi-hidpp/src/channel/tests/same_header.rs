@@ -471,3 +471,69 @@ fn same_header_requests_are_answered_in_order() {
         assert_pending_empty(&channel);
     });
 }
+
+/// A version ping lost while a Bluetooth link is still coming back is asked
+/// again within the request timeout, so the device is found soon after it is
+/// reachable rather than after the whole timeout.
+#[test]
+fn a_lost_version_ping_is_asked_again_within_the_request_timeout() {
+    futures::executor::block_on(async {
+        let (raw, handle) = MockRawHidChannel::new();
+        let channel = channel_with_reader(raw).await;
+        let started = std::time::Instant::now();
+
+        let mut version = std::pin::pin!(crate::protocol::determine_version(&channel, 0xff));
+        while handle.written_reports().len() < 2 {
+            assert!(futures::poll!(version.as_mut()).is_pending());
+            assert!(started.elapsed() < Duration::from_secs(3), "no second ping");
+            futures_timer::Delay::new(Duration::from_millis(5)).await;
+        }
+        let pings = handle.written_reports();
+        assert_eq!(pings[0], pings[1], "the re-ask must be byte-identical");
+
+        let header = v20::Message::from(HidppMessage::read_raw(&pings[1]).unwrap()).header();
+        let reply = v20::Message::Short(header, [4, 5, 0]);
+        handle.send_incoming(reply.into()).await;
+        assert!(matches!(
+            version.await,
+            Ok(Some(crate::protocol::ProtocolVersion::V20 {
+                protocol_num: 4,
+                target_sw: 5,
+            }))
+        ));
+        assert!(started.elapsed() < SEND_RESPONSE_TIMEOUT);
+    });
+}
+
+/// One lost reply in a control-table walk is asked again soon. Waiting out the
+/// request timeout for it ended the whole keyboard session, which then had to
+/// start over.
+#[test]
+fn a_lost_control_table_row_is_asked_again_within_the_request_timeout() {
+    use crate::feature::{CreatableFeature as _, reprog_controls::ReprogControlsFeature};
+
+    futures::executor::block_on(async {
+        let (raw, handle) = MockRawHidChannel::new();
+        let channel = Arc::new(channel_with_reader(raw).await);
+        let controls = ReprogControlsFeature::new(Arc::clone(&channel), 0xff, 0x08);
+        let started = Instant::now();
+
+        let mut row = std::pin::pin!(controls.get_cid_info(3));
+        while handle.written_reports().len() < 2 {
+            assert!(futures::poll!(row.as_mut()).is_pending());
+            assert!(started.elapsed() < Duration::from_secs(3), "no second read");
+            futures_timer::Delay::new(Duration::from_millis(5)).await;
+        }
+        let reads = handle.written_reports();
+        assert_eq!(reads[0], reads[1], "the re-ask must be byte-identical");
+
+        let header = v20::Message::from(HidppMessage::read_raw(&reads[1]).unwrap()).header();
+        let mut payload = [0; 16];
+        payload[..2].copy_from_slice(&0x00c7u16.to_be_bytes());
+        handle
+            .send_incoming(v20::Message::Long(header, payload).into())
+            .await;
+        assert_eq!(row.await.unwrap().cid.0, 0x00c7);
+        assert!(started.elapsed() < SEND_RESPONSE_TIMEOUT);
+    });
+}

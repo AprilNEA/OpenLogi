@@ -78,6 +78,17 @@ const MAX_RAW_WRITE_LENGTH: usize = 4095;
 /// budget can use [`HidppChannel::send_with_timeout`].
 pub const SEND_RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How often a read of a fixed answer is asked before it counts as failed. The
+/// attempts together take as long as one request at [`SEND_RESPONSE_TIMEOUT`].
+pub(crate) const FIXED_READ_ATTEMPTS: u32 = 4;
+
+/// How long one read of a fixed answer waits before it is asked again.
+///
+/// A Bluetooth link drops single replies, and it loses requests sent while it
+/// is still coming back. Waiting out the whole request timeout for one of them
+/// delays a session by seconds although the device answers in milliseconds.
+pub(crate) const FIXED_READ_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(1250);
+
 /// How long a request abandoned unanswered — timed out, or cancelled by an
 /// outer deadline — keeps its reply header reserved. A reply that lands inside
 /// this window is discarded; one that never comes frees the header when the
