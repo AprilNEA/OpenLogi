@@ -86,7 +86,7 @@ impl RootPlugin for WindowActions {
     ) -> impl IntoElement {
         div()
             .size_full()
-            .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .on_action(|_: &CloseWindow, window, cx| crate::windows::request_close(window, cx))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
             .child(surface)

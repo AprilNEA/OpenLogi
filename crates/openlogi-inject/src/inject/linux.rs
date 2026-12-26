@@ -533,6 +533,12 @@ static VIRTUAL_INPUT: LazyLock<Option<Mutex<VirtualDevice>>> = LazyLock::new(|| 
     Some(Mutex::new(device))
 });
 
+/// Create the virtual input device and wait out its settle time, if that has
+/// not happened yet.
+pub(super) fn prepare_key_output() {
+    let _ = &*VIRTUAL_INPUT;
+}
+
 #[rustfmt::skip]
 const KEY_CAPABILITIES: &[KeyCode] = &[
     // Letters

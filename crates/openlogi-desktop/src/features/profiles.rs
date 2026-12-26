@@ -89,6 +89,8 @@ type ChangeProfile = dyn Fn(ProfileChoice, &mut Window, &mut App);
 /// Feature-owned behavior invoked by the profile selector shell.
 #[derive(Clone)]
 pub(super) struct ProfileScopeActions {
+    /// The device whose profiles these actions change.
+    device: DeviceKey,
     select: Rc<SelectProfile>,
     reset: Rc<ChangeProfile>,
     remove: Rc<ChangeProfile>,
@@ -97,17 +99,24 @@ pub(super) struct ProfileScopeActions {
 
 impl ProfileScopeActions {
     fn new(
+        device: DeviceKey,
         select: impl Fn(Option<String>, &mut App) + 'static,
         reset: impl Fn(ProfileChoice, &mut Window, &mut App) + 'static,
         remove: impl Fn(ProfileChoice, &mut Window, &mut App) + 'static,
         remove_all: impl Fn(ProfileChoice, &mut Window, &mut App) + 'static,
     ) -> Self {
         Self {
+            device,
             select: Rc::new(select),
             reset: Rc::new(reset),
             remove: Rc::new(remove),
             remove_all: Rc::new(remove_all),
         }
+    }
+
+    /// The device these actions were built for.
+    pub(super) fn device(&self) -> &DeviceKey {
+        &self.device
     }
 
     pub(super) fn select(&self, app: Option<String>, cx: &mut App) {
@@ -149,6 +158,7 @@ pub(crate) fn button_profile_scope_bar(
         .collect();
     let model = profile_scope_model(editing_app, profiles, &coverage, &recent_apps, catalog, cx);
     let actions = ProfileScopeActions::new(
+        key.clone(),
         |app, cx| {
             AppState::apply(cx, |state| state.set_editing_app(app));
         },
@@ -195,6 +205,7 @@ pub(crate) fn action_ring_profile_scope_bar(
         .collect();
     let model = profile_scope_model(editing_app, profiles, &coverage, &recent_apps, catalog, cx);
     let actions = ProfileScopeActions::new(
+        key.clone(),
         |app, cx| {
             AppState::apply(cx, |state| state.set_editing_action_ring_app(app));
         },

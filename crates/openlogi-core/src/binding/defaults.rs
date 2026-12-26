@@ -74,6 +74,11 @@ pub fn default_binding(button: ButtonId) -> Action {
         // per-press burst a button would get (see `watchers::gesture`).
         ButtonId::ThumbwheelScrollUp => Action::HorizontalScrollLeft,
         ButtonId::ThumbwheelScrollDown => Action::HorizontalScrollRight,
+        // The main wheel scrolls natively, and these defaults name that: the
+        // hook dispatches a notch only when its binding leaves them, so an
+        // untouched wheel is never intercepted.
+        ButtonId::WheelScrollUp => Action::ScrollUp,
+        ButtonId::WheelScrollDown => Action::ScrollDown,
         ButtonId::GestureButton => Action::MissionControl,
         ButtonId::HapticPanel => Action::ShowActionsRing,
         // A G-series button's stock function differs per model, so the

@@ -1975,6 +1975,7 @@ impl FunctionRowView {
             &on_pick,
             view,
             &pal,
+            &crate::features::binding_editor::saved_macro_names(cx),
         ));
 
         compact_panel(pal)
@@ -2069,6 +2070,7 @@ fn panel_action_rows(
     on_pick: &PickFn,
     view: &Entity<FunctionRowView>,
     pal: &Palette,
+    saved_macros: &[String],
 ) -> Vec<gpui::Div> {
     // A function key binds globally, so the agent cannot tell which keyboard
     // pressed it; every other target belongs to its device.
@@ -2082,6 +2084,7 @@ fn panel_action_rows(
         "",
         ActionOffer {
             hidden,
+            saved_macros,
             ..ActionOffer::default()
         },
         on_pick,

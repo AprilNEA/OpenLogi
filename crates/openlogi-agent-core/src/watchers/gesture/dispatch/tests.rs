@@ -23,18 +23,20 @@ fn replacement_session_does_not_inherit_progress_or_cooldown() {
     assert_eq!(
         wheels
             .for_session(&old)
+            .thumb
             .advance(rotation(threshold), &Action::NextTab, scale(), now,),
         WheelOutput::FireAction(1)
     );
     assert_eq!(
         wheels
             .for_session(&old)
+            .thumb
             .advance(rotation(threshold), &Action::NextTab, scale(), now,),
         WheelOutput::Idle,
         "the old session must still be cooling down"
     );
     assert_eq!(
-        wheels.for_session(&replacement).advance(
+        wheels.for_session(&replacement).thumb.advance(
             rotation(threshold),
             &Action::NextTab,
             scale(),
@@ -60,15 +62,21 @@ fn replacement_session_does_not_inherit_partial_progress() {
     let mut wheels = SessionWheels::default();
 
     assert_eq!(
-        wheels
-            .for_session(&old)
-            .advance(rotation(threshold - 1), &Action::VolumeUp, scale(), now,),
+        wheels.for_session(&old).thumb.advance(
+            rotation(threshold - 1),
+            &Action::VolumeUp,
+            scale(),
+            now,
+        ),
         WheelOutput::Idle
     );
     assert_eq!(
-        wheels
-            .for_session(&replacement)
-            .advance(rotation(1), &Action::VolumeUp, scale(), now,),
+        wheels.for_session(&replacement).thumb.advance(
+            rotation(1),
+            &Action::VolumeUp,
+            scale(),
+            now,
+        ),
         WheelOutput::Idle,
         "a new session must start with no action progress"
     );
@@ -142,6 +150,52 @@ fn inversion_and_natural_scrolling_each_reverse_a_diverted_main_wheel() {
             "inverted {inverted}, natural {natural}"
         );
     }
+}
+
+/// A bound direction of a diverted main wheel fires once per notch, however
+/// finely the wheel reports, and the other direction keeps scrolling.
+#[test]
+fn a_bound_main_wheel_direction_fires_per_notch_and_the_other_scrolls() {
+    let now = Instant::now();
+    let bound = Binding::Single(Action::Copy);
+    let mut wheel = MainWheel::default();
+    let up = |wheel: &mut MainWheel, ticks| match wheel.turn(
+        Some(&bound),
+        ButtonId::WheelScrollUp,
+        ticks,
+        now,
+    ) {
+        MainWheelTurn::Fire {
+            action,
+            notches,
+            ends_scroll,
+        } => {
+            assert_eq!(action, &Action::Copy);
+            (notches, ends_scroll)
+        }
+        MainWheelTurn::Scroll => panic!("a bound direction does not scroll"),
+    };
+    for _ in 0..7 {
+        assert_eq!(up(&mut wheel, 0.125), (0, false));
+    }
+    assert_eq!(up(&mut wheel, 0.125), (1, false));
+    assert_eq!(up(&mut wheel, 0.5), (0, false));
+
+    let native = Binding::Single(Action::ScrollDown);
+    for binding in [None, Some(&native)] {
+        assert_eq!(
+            wheel.turn(binding, ButtonId::WheelScrollDown, 1.0, now),
+            MainWheelTurn::Scroll
+        );
+    }
+    assert_eq!(
+        up(&mut wheel, 0.5),
+        (0, true),
+        "scrolling dropped the half notch, and is itself to be ended"
+    );
+    assert_eq!(up(&mut wheel, 0.5), (1, true), "until that succeeded");
+    wheel.scrolled = false;
+    assert_eq!(up(&mut wheel, 1.0), (1, false));
 }
 
 #[test]

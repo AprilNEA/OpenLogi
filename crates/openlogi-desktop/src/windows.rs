@@ -15,6 +15,7 @@
 
 pub mod add_device;
 pub mod flow;
+pub mod macros;
 pub mod main_window;
 pub mod settings;
 pub mod unpair_failed;
@@ -23,11 +24,14 @@ pub mod update_consent;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use crate::ui::theme::Typography as _;
 use gpui::{
-    App, AppContext as _, Bounds, Context, Decorations, Global, IntoElement, ParentElement as _,
-    Pixels, Point, Render, SharedString, Size, Styled as _, Subscription, TitlebarOptions, Window,
-    WindowBounds, WindowHandle, WindowOptions, div, px,
+    App, AppContext as _, Bounds, Context, Decorations, Global, ParentElement as _, Pixels, Point,
+    Render, SharedString, Size, Styled as _, Subscription, TitlebarOptions, Window, WindowBounds,
+    WindowHandle, WindowId, WindowOptions, div, px,
 };
 use gpui_kit::component::{ActiveTheme as _, Root, TitleBar};
 use openlogi_core::brand::APP_ID;
@@ -115,10 +119,47 @@ pub struct WindowRegistry {
     pub settings: Option<WindowHandle<Root>>,
     pub add_device: Option<WindowHandle<Root>>,
     pub flow: Option<WindowHandle<Root>>,
+    pub macros: Option<WindowHandle<Root>>,
     pub update_consent: Option<WindowHandle<Root>>,
 }
 
 impl Global for WindowRegistry {}
+
+/// Asks a window whether it may close now. One that answers `false` has shown
+/// the user why, and closes itself once they agree.
+type CloseGuard = Rc<dyn Fn(&mut App) -> bool>;
+
+/// The guards of the open windows that have one.
+#[derive(Default)]
+struct CloseGuards(HashMap<WindowId, CloseGuard>);
+
+impl Global for CloseGuards {}
+
+/// Have every way of closing `window` ask `guard` first: the system's close
+/// button, the close shortcut and the titlebar the app draws itself. The last
+/// two go through [`request_close`].
+pub fn guard_close(window: &Window, cx: &mut App, guard: impl Fn(&mut App) -> bool + 'static) {
+    let guard: CloseGuard = Rc::new(guard);
+    let id = window.window_handle().window_id();
+    let open: Vec<WindowId> = cx
+        .windows()
+        .iter()
+        .map(gpui::AnyWindowHandle::window_id)
+        .collect();
+    let guards = &mut cx.default_global::<CloseGuards>().0;
+    guards.retain(|id, _| open.contains(id));
+    guards.insert(id, Rc::clone(&guard));
+    window.on_window_should_close(cx, move |_, cx| guard(cx));
+}
+
+/// Close `window`, unless its guard says not yet.
+pub fn request_close(window: &mut Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    let guard = cx.default_global::<CloseGuards>().0.get(&id).cloned();
+    if guard.is_none_or(|guard| guard(cx)) {
+        window.remove_window();
+    }
+}
 
 /// Whether this window has to draw its own titlebar.
 ///
@@ -185,7 +226,7 @@ pub fn main_titlebar_options(title: impl Into<SharedString>) -> TitlebarOptions 
 /// layout so the window has a titlebar and controls on Linux, where the
 /// compositor declines server-side decorations and gpui's client-side fallback
 /// is otherwise unpainted. On macOS the widget reserves the traffic-light space.
-pub fn aux_title_bar(title: impl Into<SharedString>, cx: &App) -> impl IntoElement {
+pub fn aux_title_bar(title: impl Into<SharedString>, cx: &App) -> TitleBar {
     let title = title.into();
     TitleBar::new().child(
         div()
@@ -210,6 +251,7 @@ pub fn retitle_open(cx: &mut App) {
         (registry.settings, settings::window_title()),
         (registry.add_device, add_device::window_title()),
         (registry.flow, flow::window_title()),
+        (registry.macros, macros::window_title()),
     ];
     for (handle, title) in retitles {
         if let Some(handle) = handle {

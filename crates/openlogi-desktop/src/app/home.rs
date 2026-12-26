@@ -34,7 +34,7 @@ use super::AppView;
 use super::status::{loading_body, notice_body};
 use super::widgets::{
     Connectivity, add_device_button, bar_action, connection_summary, connectivity_dot, flow_button,
-    kind_label, receiver_slot_label, settings_button, top_bar,
+    kind_label, macros_button, receiver_slot_label, settings_button, top_bar,
 };
 use crate::features::lighting::visual as light_visual;
 use crate::services::assets::GlowGeometry;
@@ -86,6 +86,7 @@ pub(super) fn home_header(cx: &mut Context<AppView>) -> impl IntoElement {
                 .gap_3()
                 .child(views::device_view_switcher(current_mode, view))
                 .child(flow_button())
+                .child(macros_button())
                 .child(settings_button())
                 .child(add_device_button("header-add-device")),
         )
