@@ -11,6 +11,9 @@ use gpui::{
 };
 use gpui_kit::base::{Button as BaseButton, ElementExt as _};
 use gpui_kit::component::{
+    WindowExt as _,
+    button::{Button, ButtonVariant},
+    dialog::DialogButtonProps,
     h_flex,
     input::{InputEvent, InputState},
     v_flex,
@@ -714,9 +717,50 @@ fn workspace_layout(
                                     });
                                 }),
                         ),
+                )
+                .child(
+                    h_flex().justify_end().px_4().pb_3().child(
+                        Button::new("reset-all-bindings")
+                            .debug_selector(|| "reset-all-bindings".into())
+                            .compact()
+                            .outline()
+                            .label(tr!("actions.reset_all_buttons"))
+                            .on_click(|_, window, cx| confirm_reset_all_bindings(window, cx)),
+                    ),
                 ),
         )
         .child(inspector)
+}
+
+/// Ask before clearing every binding of the open scope: one stray click would
+/// otherwise lose them all. Matches the per-app reset in `features/profiles`.
+fn confirm_reset_all_bindings(window: &mut Window, cx: &mut App) {
+    // The scope is taken now: the selection can move (the tray opens another
+    // device) while the dialog waits, and OK must not clear that one.
+    let Some(scope) = AppState::global(cx).read(cx).binding_scope() else {
+        return;
+    };
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let scope = scope.clone();
+        alert
+            .title(
+                div()
+                    .debug_selector(|| "reset-all-bindings-confirmation".into())
+                    .child(tr!("actions.reset_all_buttons_question")),
+            )
+            .description(tr!("actions.reset_all_buttons_description"))
+            .button_props(
+                DialogButtonProps::default()
+                    .ok_text(tr!("actions.reset_all_buttons"))
+                    .ok_variant(ButtonVariant::Danger)
+                    .cancel_text(tr!("common.cancel"))
+                    .show_cancel(true),
+            )
+            .on_ok(move |_event, _window, cx| {
+                AppState::apply(cx, |state| state.reset_all_bindings(&scope));
+                true
+            })
+    });
 }
 
 struct ModelLayout {

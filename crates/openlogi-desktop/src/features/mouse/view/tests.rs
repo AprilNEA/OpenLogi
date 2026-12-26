@@ -1593,3 +1593,80 @@ fn thumbwheel_picker_reaches_its_last_action_in_a_scaled_minimum_window(cx: &mut
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
 }
+
+/// The reset sits below the canvas, so it stays reachable whether or not a
+/// button is selected — at the main window's minimum size and 125% scale too.
+/// Clicking it asks first; dismissing the question leaves the bindings alone.
+#[gpui::test]
+fn reset_all_buttons_is_reachable_and_asks_before_resetting(cx: &mut TestAppContext) {
+    use gpui_kit::component::Root;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    // The dialog slides in on the wall clock; reduced motion draws it at rest.
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update(|cx| {
+        let resolver = AssetResolver::new();
+        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let inventory = crate::state::tests::direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+        let state = cx.new(|_| {
+            AppState::new(Sources {
+                inventories: &[inventory],
+                ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+            })
+        });
+        AppState::set_global(state, cx);
+    });
+    let model = Rc::new(std::cell::RefCell::new(None));
+    let slot = model.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| MouseModelView::new(window, cx));
+        *slot.borrow_mut() = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let model = model.borrow_mut().take().expect("the view was built");
+    cx.simulate_resize(size(px(720.), px(680.)));
+    cx.update(|window, cx| {
+        crate::ui::theme::apply_scale(window, openlogi_core::config::UiScale::ExtraLarge);
+        AppState::update(cx, |state, cx| {
+            state
+                .commit_binding(ButtonId::Forward, Action::Copy)
+                .emit(cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    assert_forward_binding(cx, &Action::Copy);
+
+    for select_first in [false, true] {
+        if select_first {
+            model.update(cx, |view, _| {
+                view.select(MouseControlId::ThumbwheelRotation);
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let reset = cx
+            .debug_bounds("reset-all-bindings")
+            .expect("the reset button renders");
+        assert!(
+            reset.bottom() <= px(680.) && reset.right() <= px(720.),
+            "the reset button at {reset:?} must fit the minimum window"
+        );
+        click_picker_control(cx, "reset-all-bindings");
+        assert!(
+            cx.debug_bounds("reset-all-bindings-confirmation").is_some(),
+            "the reset asks first"
+        );
+        assert_forward_binding(cx, &Action::Copy);
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("reset-all-bindings-confirmation").is_none());
+        assert_forward_binding(cx, &Action::Copy);
+    }
+
+    drop(model);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}

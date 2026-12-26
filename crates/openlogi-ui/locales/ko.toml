@@ -398,6 +398,9 @@ momentum_use_general = "일반 설정 사용"
 momentum_override_count = "자체 설정이 있는 마우스: %{count}"
 
 [actions]
+reset_all_buttons = "기본 버튼으로 복원"
+reset_all_buttons_question = "기본 버튼으로 복원할까요?"
+reset_all_buttons_description = "편집 중인 프로필에서 이 기기의 모든 사용자 지정 버튼 할당을 삭제합니다. 기본 프로필은 출고 시 버튼으로 돌아가고, 앱 프로필은 기본 설정을 다시 상속합니다. 다른 프로필은 변경되지 않습니다."
 bind_control = "%{name} 지정"
 bind_control_in_app = "%{app}에서 %{name} 지정"
 unbound = "할당되지 않음"

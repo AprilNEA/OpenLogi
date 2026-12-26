@@ -398,6 +398,9 @@ momentum_use_general = "Använd allmänna inställningar"
 momentum_override_count = "Möss med egna inställningar: %{count}"
 
 [actions]
+reset_all_buttons = "Återställ standardknappar"
+reset_all_buttons_question = "Återställa standardknapparna?"
+reset_all_buttons_description = "Ta bort alla anpassade knappbindningar för den här enheten i profilen som redigeras. Standardprofilen får tillbaka fabriksknapparna; en appprofil ärver standardprofilen igen. Andra profiler ändras inte."
 bind_control = "Tilldela %{name}"
 bind_control_in_app = "Tilldela %{name} i %{app}"
 unbound = "Ej tilldelad"

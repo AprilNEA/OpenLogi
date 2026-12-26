@@ -224,6 +224,13 @@ Common device fields are:
   illustration continues to show the effective action, including inheritance.
   To undo an older GUI's Native selection that saved `None`, select Native again;
   existing `None` entries are not migrated because they may be intentional.
+  **Restore default buttons**, below the mouse illustration in the Buttons tab,
+  clears the device's assignments in the profile being edited, after asking.
+  In the default profile it removes `bindings`, the G-Shift layer and gesture
+  directions saved while a button used a single action, so every button does
+  its stock function again. In an app profile it removes only that app's
+  overrides, which inherit the default profile again; the default profile's
+  assignments are kept. Other profiles and the Actions Ring are unchanged.
   Naming one control under both spellings in the same table is an error, not a merge
 - `per_app_bindings`: sparse action overlays keyed by macOS bundle id (or the
   exact executable path for applications without a bundle id), Linux application

@@ -398,6 +398,9 @@ momentum_use_general = "Genel ayarları kullan"
 momentum_override_count = "Kendi ayarları olan fareler: %{count}"
 
 [actions]
+reset_all_buttons = "Varsayılan düğmeleri geri yükle"
+reset_all_buttons_question = "Varsayılan düğmeler geri yüklensin mi?"
+reset_all_buttons_description = "Düzenlenen profilde bu cihaza ait tüm özel düğme atamalarını kaldırın. Varsayılan profil fabrika düğmelerine döner; bir uygulama profili Varsayılan ayarları yeniden devralır. Diğer profiller değişmez."
 bind_control = "%{name} ata"
 bind_control_in_app = "%{app} içinde %{name} ata"
 unbound = "Atanmamış"
