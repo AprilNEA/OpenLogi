@@ -9,9 +9,10 @@
 
 use std::collections::BTreeMap;
 
-use super::Config;
+use super::{Config, WheelMode};
 use crate::app::{overlay_for, profile_key_for};
 use crate::binding::{Action, Binding, ButtonId};
+use crate::hid::Dpi;
 
 impl Config {
     /// Resolve the effective binding map for `device_key`, overlaying the
@@ -134,6 +135,81 @@ impl Config {
         )
     }
 
+    /// The SmartShift wheel mode to write to `device_key` when the foreground
+    /// application changes from `previous` to `current`, or `None` when the
+    /// change must leave the wheel alone.
+    ///
+    /// - entering an application with a [`per_app_wheel`] entry → its mode;
+    /// - leaving such an application for one without → the device's own
+    ///   [`smartshift`] mode (`None` when the device has none saved);
+    /// - moving between two applications without entries → `None`, so a manual
+    ///   free-spin toggle is not undone by a focus change.
+    ///
+    /// Matching goes through the same `exe:` and `app:<alias>` fallbacks as
+    /// per-app button profiles.
+    ///
+    /// [`per_app_wheel`]: crate::config::DeviceConfig::per_app_wheel
+    /// [`smartshift`]: crate::config::DeviceConfig::smartshift
+    #[must_use]
+    pub fn per_app_wheel_switch(
+        &self,
+        device_key: &str,
+        route_key: &str,
+        previous: Option<&str>,
+        current: Option<&str>,
+    ) -> Option<WheelMode> {
+        let device = self.devices.get(device_key)?;
+        self.per_app_value_switch(&device.per_app_wheel, previous, current, || {
+            device.effective_smartshift(route_key).map(|s| s.mode)
+        })
+    }
+
+    /// The sensor DPI to write to `device_key` when the foreground application
+    /// changes from `previous` to `current`, with the same enter / leave /
+    /// leave-alone rule as [`Self::per_app_wheel_switch`]. Leaving a listed
+    /// application restores the device's effective [`dpi`] on `route_key`.
+    ///
+    /// [`dpi`]: crate::config::DeviceConfig::dpi
+    #[must_use]
+    pub fn per_app_dpi_switch(
+        &self,
+        device_key: &str,
+        route_key: &str,
+        previous: Option<&str>,
+        current: Option<&str>,
+    ) -> Option<Dpi> {
+        let device = self.devices.get(device_key)?;
+        self.per_app_value_switch(&device.per_app_dpi, previous, current, || {
+            device.effective_dpi(route_key)
+        })
+    }
+
+    /// The one enter / leave / leave-alone decision behind every per-app
+    /// device value: entering an application listed in `rules` selects its
+    /// value; leaving one for an unlisted application selects `fallback`;
+    /// moving between unlisted applications selects nothing, so a manual
+    /// change survives the focus change.
+    fn per_app_value_switch<T: Copy>(
+        &self,
+        rules: &BTreeMap<String, T>,
+        previous: Option<&str>,
+        current: Option<&str>,
+        fallback: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        if rules.is_empty() {
+            return None;
+        }
+        let rule = |app: Option<&str>| {
+            app.and_then(|app| overlay_for(rules, &self.apps, app))
+                .copied()
+        };
+        match (rule(previous), rule(current)) {
+            (_, Some(value)) => Some(value),
+            (Some(_), None) => fallback(),
+            (None, None) => None,
+        }
+    }
+
     /// The first per-app profile, by device and then key, whose `app:` key
     /// names an alias [`Self::apps`] does not define, as `(device, key)`.
     /// Such a profile could never apply, so loading rejects it.
@@ -144,8 +220,132 @@ impl Config {
                 .per_app_bindings
                 .keys()
                 .chain(device.action_ring.per_app.keys())
+                .chain(device.per_app_wheel.keys())
+                .chain(device.per_app_dpi.keys())
                 .find(|key| self.apps.is_undefined_reference(key))
                 .map(|key| (device_key.as_str(), key.as_str()))
         })
+    }
+}
+
+#[cfg(test)]
+mod per_app_wheel_tests {
+    use super::super::{DeviceConfig, SmartShift};
+    use super::*;
+    use crate::hid::smartshift::SmartShiftAutoDisengage;
+
+    const DEV: &str = "serial:test";
+    const ROUTE: &str = "direct:046d:b034";
+
+    fn config(default_mode: Option<WheelMode>) -> Config {
+        let mut device = DeviceConfig::default();
+        device
+            .per_app_wheel
+            .insert("exe:brave.exe".to_owned(), WheelMode::Free);
+        device
+            .per_app_wheel
+            .insert("exe:code.exe".to_owned(), WheelMode::Ratchet);
+        device.smartshift = default_mode.map(|mode| SmartShift {
+            mode,
+            auto_disengage: SmartShiftAutoDisengage::Permanent,
+            tunable_torque: None,
+        });
+        let mut config = Config::default();
+        config.devices.insert(DEV.to_owned(), device);
+        config
+    }
+
+    #[test]
+    fn entering_a_listed_app_selects_its_mode() {
+        let c = config(Some(WheelMode::Ratchet));
+        assert_eq!(
+            c.per_app_wheel_switch(DEV, ROUTE, Some("exe:notepad.exe"), Some("exe:brave.exe")),
+            Some(WheelMode::Free)
+        );
+        assert_eq!(
+            c.per_app_wheel_switch(DEV, ROUTE, Some("exe:brave.exe"), Some("exe:code.exe")),
+            Some(WheelMode::Ratchet)
+        );
+    }
+
+    #[test]
+    fn leaving_a_listed_app_restores_the_device_mode() {
+        let c = config(Some(WheelMode::Ratchet));
+        assert_eq!(
+            c.per_app_wheel_switch(DEV, ROUTE, Some("exe:brave.exe"), Some("exe:notepad.exe")),
+            Some(WheelMode::Ratchet)
+        );
+        assert_eq!(
+            c.per_app_wheel_switch(DEV, ROUTE, Some("exe:brave.exe"), None),
+            Some(WheelMode::Ratchet)
+        );
+    }
+
+    #[test]
+    fn leaving_without_a_saved_device_mode_writes_nothing() {
+        let c = config(None);
+        assert_eq!(
+            c.per_app_wheel_switch(DEV, ROUTE, Some("exe:brave.exe"), Some("exe:notepad.exe")),
+            None
+        );
+    }
+
+    #[test]
+    fn unlisted_to_unlisted_leaves_a_manual_toggle_alone() {
+        let c = config(Some(WheelMode::Ratchet));
+        assert_eq!(
+            c.per_app_wheel_switch(
+                DEV,
+                ROUTE,
+                Some("exe:notepad.exe"),
+                Some("exe:explorer.exe")
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn windows_path_falls_back_to_the_exe_key() {
+        let c = config(Some(WheelMode::Ratchet));
+        assert_eq!(
+            c.per_app_wheel_switch(
+                DEV,
+                ROUTE,
+                None,
+                Some(r"c:\program files\bravesoftware\brave-browser\application\brave.exe")
+            ),
+            Some(WheelMode::Free)
+        );
+    }
+
+    #[test]
+    fn per_app_dpi_enters_restores_and_leaves_alone() {
+        let mut c = config(Some(WheelMode::Ratchet));
+        let device = c.devices.get_mut(DEV).expect("device");
+        device.dpi = Some(Dpi::new(3200));
+        device
+            .per_app_dpi
+            .insert("exe:photoshop.exe".to_owned(), Dpi::new(1200));
+        assert_eq!(
+            c.per_app_dpi_switch(DEV, ROUTE, Some("exe:brave.exe"), Some("exe:photoshop.exe")),
+            Some(Dpi::new(1200))
+        );
+        assert_eq!(
+            c.per_app_dpi_switch(DEV, ROUTE, Some("exe:photoshop.exe"), Some("exe:brave.exe")),
+            Some(Dpi::new(3200))
+        );
+        assert_eq!(
+            c.per_app_dpi_switch(DEV, ROUTE, Some("exe:brave.exe"), Some("exe:notepad.exe")),
+            None
+        );
+    }
+
+    #[test]
+    fn devices_without_rules_or_unknown_devices_write_nothing() {
+        let c = config(Some(WheelMode::Ratchet));
+        assert_eq!(
+            c.per_app_wheel_switch("serial:other", ROUTE, None, Some("exe:brave.exe")),
+            None
+        );
     }
 }
