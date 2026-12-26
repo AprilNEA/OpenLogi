@@ -449,6 +449,27 @@ impl Enumerator {
         }
     }
 
+    /// Unpublish channels after a watcher failure and keep them in the drain
+    /// ledger. Later passes can reopen a node only after all users of its old
+    /// channel release it, even if the OS still reports the same node.
+    pub fn retire_active_channels(&mut self) {
+        let nodes: Vec<_> = self
+            .channels
+            .active_iter()
+            .map(|(node, _)| node.clone())
+            .collect();
+        for node in nodes {
+            self.retire_channel(&node);
+        }
+    }
+
+    fn retire_channel(&mut self, node: &NodeId) -> bool {
+        if let Some(registry) = &self.registry {
+            registry.remove_node(node);
+        }
+        self.channels.evict(node)
+    }
+
     /// Retire the channels capture reported dead the way a node whose probes
     /// keep failing is retired, without first waiting for those probes to
     /// time out. The node replays its last inventory while the channel drains
@@ -468,8 +489,7 @@ impl Enumerator {
             .map(|(node, _)| node.clone())
             .collect();
         for node in nodes {
-            registry.remove_node(&node);
-            if self.channels.evict(&node) {
+            if self.retire_channel(&node) {
                 warn!("capture reported the channel dead — retiring it before reopen");
             }
         }
@@ -720,10 +740,7 @@ impl Enumerator {
             // then, with the ledger replaying its last-good inventory
             // meanwhile, so nothing disappears from the GUI in between.
             if let ChannelAction::Retire(retirement) = settled.channel {
-                if let Some(registry) = &self.registry {
-                    registry.remove_node(&node);
-                }
-                if self.channels.evict(&node) {
+                if self.retire_channel(&node) {
                     self.ledger.record_eviction(&node, retirement);
                     warn!("node probe keeps failing — retiring its channel before reopen");
                 }
