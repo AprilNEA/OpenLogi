@@ -163,7 +163,7 @@ Feature coverage depends on what each device reports; the app shows only the con
 | --- | --- | --- | --- |
 | Mouse button remapping and gestures | ✓ | ✓ | ✓ |
 | Dedicated keyboard keys (media, emoji, screenshot, …) | ✓ | ✓ | ✓ |
-| Keyboard F-key (F1–F12) remapping | ✓ | ✓ | — |
+| Keyboard F-key (F1–F12) remapping | ✓ | ✓ | Keys on a grabbed Logitech node ([details](docs/CONFIGURATION.md)) |
 | Per-application profiles | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME with the [companion extension](crates/openlogi-hook/gnome-shell-extension/README.md), KDE Plasma with the [companion KWin script](crates/openlogi-hook/kwin-script/README.md) |
 | Mouse profile follows the window under the pointer | ✓ | ✓ | X11 only |
 | Actions Ring at the cursor | ✓ | ✓ | ✓; GNOME Wayland needs the [companion extension](crates/openlogi-hook/gnome-shell-extension/README.md) |
