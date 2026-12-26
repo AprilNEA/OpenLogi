@@ -382,3 +382,50 @@ mod uinput_node {
         assert!(!probe_uinput_at(&Node::path("missing")));
     }
 }
+
+mod hidraw_nodes {
+    use std::io::ErrorKind;
+
+    use crate::linux::{HidrawProbe, fold_hidraw_access};
+
+    /// A USB device that opens must not mask a Bluetooth node the rules left
+    /// unreadable, whichever order the walk reaches them in.
+    #[test]
+    fn a_denied_node_outweighs_an_accessible_one_in_either_order() {
+        let denied_first = [Err(ErrorKind::PermissionDenied), Ok(())];
+        let accessible_first = [Ok(()), Err(ErrorKind::PermissionDenied)];
+        assert_eq!(fold_hidraw_access(denied_first), HidrawProbe::Denied);
+        assert_eq!(fold_hidraw_access(accessible_first), HidrawProbe::Denied);
+    }
+
+    #[test]
+    fn all_accessible_is_accessible() {
+        assert_eq!(
+            fold_hidraw_access([Ok(()), Ok(())]),
+            HidrawProbe::Accessible
+        );
+    }
+
+    #[test]
+    fn no_logitech_nodes_is_unknown() {
+        assert_eq!(fold_hidraw_access([]), HidrawProbe::NonePresent);
+    }
+
+    /// A device unplugged mid-walk is neither evidence of access nor of its
+    /// absence, so it must not decide the verdict on its own.
+    #[test]
+    fn non_permission_errors_are_ignored() {
+        assert_eq!(
+            fold_hidraw_access([Err(ErrorKind::NotFound)]),
+            HidrawProbe::NonePresent
+        );
+        assert_eq!(
+            fold_hidraw_access([Err(ErrorKind::NotFound), Ok(())]),
+            HidrawProbe::Accessible
+        );
+        assert_eq!(
+            fold_hidraw_access([Err(ErrorKind::NotFound), Err(ErrorKind::PermissionDenied)]),
+            HidrawProbe::Denied
+        );
+    }
+}
