@@ -187,6 +187,13 @@ pub const KNOWN_CONTROLS: &[KnownControl] = &[
         "Backlight Up Key",
         "keyboard.backlight_up_key",
     ),
+    // The Alto Keys K98M's F4 key, which cycles the keyboard backlight.
+    known(
+        0x01a7,
+        "KeyBacklight",
+        "Backlight Key",
+        "keyboard.backlight_key",
+    ),
     known(
         0x00e0,
         "KeyMissionControl",
@@ -468,6 +475,17 @@ mod tests {
         ] {
             assert_eq!(Cid::new(cid).config_name(), name);
         }
+    }
+
+    #[test]
+    fn the_k98m_backlight_key_is_named_and_still_loads_by_number() {
+        let cid = Cid::new(0x01a7);
+        assert_eq!(cid.config_name(), "KeyBacklight");
+        assert_eq!(cid.label(), "Backlight Key");
+        assert_eq!(cid.translation_key(), "keyboard.backlight_key");
+        assert_eq!(Cid::from_config_name("KeyBacklight"), Some(cid));
+        // A binding saved while the control was still unnamed keeps loading.
+        assert_eq!(Cid::from_config_name("control:0x01a7"), Some(cid));
     }
 
     #[test]
