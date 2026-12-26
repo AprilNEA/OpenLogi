@@ -165,6 +165,13 @@ impl DeviceRoute {
         }
     }
 
+    /// The wired G512 X 75 uses the lighting lease on config reload.
+    #[must_use]
+    pub fn is_g512_x_75(&self) -> bool {
+        matches!(self, Self::Direct { vendor_id, product_id }
+            if openlogi_device_registry::is_g512_x_75(*vendor_id, *product_id))
+    }
+
     /// The known keypad this route reaches, or `None` for any other device.
     ///
     /// Only a direct route carries the USB identity the keypad registry is
