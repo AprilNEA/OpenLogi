@@ -38,7 +38,7 @@ use super::capture_restore::{
     CaptureStop, PendingCaptureRestore, drop_listener_after, restore_after_stop,
     stop_for_current_publication, stop_for_dead_channel, wait_for_channel_change,
 };
-use super::gesture::CapturedInput;
+use super::gesture::{ArmedThumbwheel, CapturedInput};
 use crate::reprog_controls::{CidReportingChangeEcho, ReprogControlsV4};
 use crate::{ChannelRegistry, DeviceIoGate, DeviceRoute, SharedChannel};
 
@@ -160,6 +160,14 @@ pub(super) trait ArmedCapture {
     ) -> impl Fn(&[u8]) + Send + Sync + 'static {
         |_bytes| {}
     }
+
+    /// The captured `0x2150` wheel, if any.
+    fn captured_thumbwheel(&self) -> Option<(&ArmedThumbwheel, RepairTarget)> {
+        None
+    }
+
+    /// A change to wheel reporting ends a roll, but a button may still be held.
+    fn reset_thumbwheel_state(&self) {}
 
     /// Forget input state that a device power-cycle invalidated.
     fn reset_input_state(&self) {}
@@ -536,7 +544,7 @@ async fn monitor<A: ArmedCapture>(
                 {
                     continue;
                 }
-                let outcome = ping_outcome(context.root).await;
+                let outcome = probe_capture(&context, &mut changes, &device_io).await;
                 if watchdog.liveness.finish_ping(
                     Instant::now(),
                     watchdog.activity.seq(),
@@ -550,17 +558,109 @@ async fn monitor<A: ArmedCapture>(
     }
 }
 
-/// Ping the device through the session's channel, and classify the result.
-async fn ping_outcome(root: &RootFeature) -> PingOutcome {
-    match root.ping(0x5a).await {
-        Err(v20::Hidpp20Error::Channel(
+/// Inventory can keep the same channel published across a receiver slot swap.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RepairTarget {
+    Direct,
+    Receiver([u8; 4]),
+}
+
+impl RepairTarget {
+    /// Only a successful lookup can establish that a receiver has no usable ID.
+    /// A failed lookup at startup must let the supervisor retry before diversion.
+    pub(super) async fn identify(shared: &SharedChannel) -> Result<Option<Self>, CaptureError> {
+        match shared.route() {
+            DeviceRoute::Direct { .. } => Ok(Some(Self::Direct)),
+            DeviceRoute::Bolt { .. } | DeviceRoute::Unifying { .. } => {
+                let unit = crate::get_unit_id_on(shared, crate::HidppOperation::ResolveFeature)
+                    .await
+                    .map_err(|error| {
+                        CaptureError::Hidpp(format!("reading receiver unit ID: {error}"))
+                    })?;
+                Ok(unit.filter(|id| *id != [0; 4]).map(Self::Receiver))
+            }
+            DeviceRoute::RawHid { .. } => Ok(None),
+        }
+    }
+}
+
+struct RepairGuard<'a> {
+    target: RepairTarget,
+    shared: &'a SharedChannel,
+    registry: &'a ChannelRegistry,
+    device_io: &'a DeviceIoGate,
+}
+
+impl RepairGuard<'_> {
+    fn current(&self) -> bool {
+        self.device_io.allows_io() && self.registry.is_current(self.shared)
+    }
+
+    // A receiver slot can change during a button read or between repairs.
+    // Recheck publication after each identity read.
+    async fn can_write(&self) -> bool {
+        self.current()
+            && RepairTarget::identify(self.shared)
+                .await
+                .is_ok_and(|found| found == Some(self.target))
+            && self.current()
+    }
+}
+
+/// A mouse can still answer pings after losing its volatile settings without
+/// a reconnect broadcast. Use the wheel status as the idle probe when possible.
+async fn probe_capture<A: ArmedCapture>(
+    context: &CaptureMonitor<'_, A>,
+    changes: &mut ReportingChanges,
+    device_io: &DeviceIoGate,
+) -> PingOutcome {
+    let Some((wheel, target)) = context.armed.captured_thumbwheel() else {
+        return match context.root.ping(0x5a).await {
+            Ok(_) => PingOutcome::Delivered,
+            Err(error) => probe_error(&error),
+        };
+    };
+    let guard = RepairGuard {
+        target,
+        shared: context.shared,
+        registry: context.registry,
+        device_io,
+    };
+    let wheel_reset = match wheel.is_native().await {
+        Ok(native) => native,
+        Err(error) => return probe_error(&error),
+    };
+    if guard.current() {
+        changes
+            .verify_after_reset(&*context.armed, wheel_reset, &guard)
+            .await;
+    }
+    if wheel_reset && guard.can_write().await {
+        warn!(
+            index = context.device_index,
+            "thumb wheel reverted to native reporting, restoring capture"
+        );
+        context.armed.reset_thumbwheel_state();
+        if let Err(error) = wheel.repair().await {
+            warn!(
+                ?error,
+                "thumb wheel repair failed, will check again on idle"
+            );
+        }
+    }
+    PingOutcome::Delivered
+}
+
+/// A failed status read counts the same way as a failed root ping.
+fn probe_error(error: &v20::Hidpp20Error) -> PingOutcome {
+    match error {
+        v20::Hidpp20Error::Channel(
             hidpp::channel::ChannelError::Timeout | hidpp::channel::ChannelError::NoResponse,
-        )) => PingOutcome::AllSilent,
-        // A pong, feature error, or unsupported response all prove that this
-        // channel still receives device replies.
-        Ok(_) | Err(v20::Hidpp20Error::Feature(_) | v20::Hidpp20Error::UnsupportedResponse) => {
+        ) => PingOutcome::AllSilent,
+        // A feature error or unsupported response still proves delivery.
+        v20::Hidpp20Error::Feature(_) | v20::Hidpp20Error::UnsupportedResponse => {
             PingOutcome::Delivered
         }
-        Err(_) => PingOutcome::ChannelFailed,
+        _ => PingOutcome::ChannelFailed,
     }
 }
