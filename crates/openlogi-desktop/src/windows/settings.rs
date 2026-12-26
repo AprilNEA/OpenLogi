@@ -492,7 +492,7 @@ impl Render for SettingsView {
                 self.momentum_panel.clone(),
                 self.registration_status,
             ))
-            .page(updates::updates_page(self.updater.clone()));
+            .page(updates::updates_page(self.updater.clone(), cx));
         // Registered only where grants exist to manage — see the `mod
         // permissions` cfg for why Windows skips it.
         #[cfg(any(target_os = "macos", target_os = "linux"))]

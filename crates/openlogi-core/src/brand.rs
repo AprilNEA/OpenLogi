@@ -37,6 +37,15 @@ pub const APP_ID: &str = "org.openlogi.openlogi";
 /// holds the Accessibility grant, shipped as a nested login item.
 pub const AGENT_ID: &str = "org.openlogi.agent";
 
+/// Per-user registry location for the Windows elevated startup preference.
+pub const WINDOWS_AGENT_STARTUP_KEY: &str = r"Software\OpenLogi\Startup";
+/// Value committed after registering or removing the elevated startup task.
+pub const WINDOWS_ELEVATED_AGENT_VALUE: &str = "ElevatedAgent";
+/// Agent maintenance argument that registers the current user's task.
+pub const WINDOWS_ENABLE_ELEVATED_AGENT: &str = "--enable-elevated-agent";
+/// Agent maintenance argument that removes the current user's task.
+pub const WINDOWS_DISABLE_ELEVATED_AGENT: &str = "--disable-elevated-agent";
+
 /// The Actions Ring overlay's bundle identifier, the second nested login item.
 pub const OVERLAY_ID: &str = "org.openlogi.overlay";
 

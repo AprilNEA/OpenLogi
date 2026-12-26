@@ -17,6 +17,8 @@
 
 #[cfg(target_os = "macos")]
 mod activity_macos;
+#[cfg(target_os = "windows")]
+mod admin_startup;
 mod autostart;
 mod binary_watch;
 #[cfg(target_os = "macos")]
@@ -53,15 +55,26 @@ mod virtual_keyboard;
 use openlogi_core::config::Config;
 use tracing::{info, warn};
 
-fn main() {
+fn main() -> std::process::ExitCode {
     // A probe instance answers and leaves before any agent machinery — log,
     // singleton lock, devices — starts.
     #[cfg(target_os = "macos")]
     if input_monitoring::answer_probe_if_asked() {
-        return;
+        return std::process::ExitCode::SUCCESS;
     }
+    #[cfg(target_os = "windows")]
+    if let Some(code) = admin_startup::dispatch().initialize(logging::init, |error| {
+        warn!(%error, "elevated task unavailable, continuing ordinary startup");
+    }) {
+        return code;
+    }
+    #[cfg(not(target_os = "windows"))]
     logging::init();
+    run_agent();
+    std::process::ExitCode::SUCCESS
+}
 
+fn run_agent() {
     // Single-instance guard: the agent owns all device I/O, the CGEventTap, and
     // the IPC socket, so a second agent must never start — launchd's KeepAlive
     // racing the GUI's one-shot auto-spawn could otherwise bring up two, and the

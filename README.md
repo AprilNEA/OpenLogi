@@ -83,6 +83,11 @@ Things OpenLogi does that Options+ won't:
     <img src="https://assets.openlogi.org/screenshots/macos/light/devices-grid.png" width="860" alt="OpenLogi device list with six Logitech devices: mice, a keyboard, and a Litra light">
 </p>
 
+- **Mouse power saving** gradually reduces idle connection checks to once every
+  five minutes. [Setup and trade-offs](docs/CONFIGURATION.md#mouse-power-saving).
+- **Windows administrator startup** lets the background agent send mapped keys
+  to elevated apps. Requires the optional [all-users MSI](docs/CONFIGURATION.md#windows-administrator-startup).
+
 ### Devices
 
 - Logi Bolt and Unifying receivers, Bluetooth, and wired connections, with battery level and charge state

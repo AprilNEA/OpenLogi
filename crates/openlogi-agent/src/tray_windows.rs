@@ -24,6 +24,8 @@
     unsafe_code,
     reason = "raw win32: Shell_NotifyIconW + a hidden window's message pump — localized here"
 )]
+mod launch;
+
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -502,8 +504,8 @@ fn spawn_gui() {
         warn!(dir = %dir.display(), "no GUI binary found next to the agent");
         return;
     };
-    match std::process::Command::new(&gui).spawn() {
-        Ok(_) => info!(path = %gui.display(), "tray — launched the GUI"),
+    match launch::desktop(&gui) {
+        Ok(()) => info!(path = %gui.display(), "tray — launched the GUI"),
         Err(e) => warn!(error = %e, path = %gui.display(), "tray — could not launch the GUI"),
     }
 }

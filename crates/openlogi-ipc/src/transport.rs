@@ -12,11 +12,19 @@
 use std::io;
 
 use interprocess::local_socket::ListenerOptions;
+use interprocess::local_socket::tokio::Listener;
+#[cfg(unix)]
+use interprocess::local_socket::tokio::Stream;
+#[cfg(unix)]
 use interprocess::local_socket::tokio::prelude::*;
-use interprocess::local_socket::tokio::{Listener, Stream};
 use serde::{Serialize, de::DeserializeOwned};
 use tarpc::serde_transport::Transport;
 use tarpc::tokio_serde::formats::Bincode;
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+const WINDOWS_PIPE_NAME: &str = "openlogi-agent.sock";
 
 /// Resolve the IPC endpoint name.
 ///
@@ -42,10 +50,8 @@ pub fn endpoint_name() -> io::Result<interprocess::local_socket::Name<'static>> 
     #[cfg(windows)]
     {
         use interprocess::local_socket::{GenericNamespaced, ToNsName};
-        // A fixed per-machine pipe name. The default DACL grants the creating
-        // user + administrators, which is acceptable for a single-user desktop;
-        // per-user isolation on a shared machine is a future hardening point.
-        "openlogi-agent.sock".to_ns_name::<GenericNamespaced>()
+        // Keep the endpoint name stable for clients of earlier versions.
+        WINDOWS_PIPE_NAME.to_ns_name::<GenericNamespaced>()
     }
 }
 
@@ -72,10 +78,12 @@ pub fn bind() -> io::Result<Listener> {
     {
         std::fs::create_dir_all(parent)?;
     }
-    ListenerOptions::new()
+    let options = ListenerOptions::new()
         .name(endpoint_name()?)
-        .try_overwrite(true)
-        .create_tokio()
+        .try_overwrite(true);
+    #[cfg(windows)]
+    let options = windows::listener_security(options)?;
+    options.create_tokio()
 }
 
 /// Connect a client stream to the agent's IPC endpoint.
@@ -83,19 +91,29 @@ pub fn bind() -> io::Result<Listener> {
 /// # Errors
 ///
 /// Fails if the endpoint name can't be resolved or the agent isn't listening.
+#[cfg(unix)]
 pub async fn connect() -> io::Result<Stream> {
     Stream::connect(endpoint_name()?).await
 }
 
-/// Wrap a connected local-socket [`Stream`] in a tarpc transport with the
+/// Connect to the Windows agent with identification-only impersonation rights.
+///
+/// # Errors
+///
+/// Fails if the named pipe is unavailable or access is denied.
+#[cfg(windows)]
+pub async fn connect() -> io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    windows::connect(&format!(r"\\.\pipe\{WINDOWS_PIPE_NAME}")).await
+}
+
+/// Wrap a connected local socket or named pipe in a tarpc transport with the
 /// length-delimited + bincode framing both sides expect. The `Item`/`SinkItem`
 /// types are inferred by the caller (`BaseChannel` on the server, `*Client::new`
 /// on the client).
 #[must_use]
-pub fn wrap<Item, SinkItem>(
-    stream: Stream,
-) -> Transport<Stream, Item, SinkItem, Bincode<Item, SinkItem>>
+pub fn wrap<S, Item, SinkItem>(stream: S) -> Transport<S, Item, SinkItem, Bincode<Item, SinkItem>>
 where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite,
     Item: DeserializeOwned,
     SinkItem: Serialize,
 {

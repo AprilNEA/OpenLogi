@@ -6,6 +6,8 @@
 
   - Per-user scope: installs to %LocalAppData%\Programs\OpenLogi without
     elevation; raw HID access and the input hook need no admin rights.
+  - Set ProtectedInstall=yes to build a separate per-machine package for
+    Program Files. Remove the per-user package before installing this variant.
   - The packaged exe is the already-Authenticode-signed build from the
     `windows` job; the MSI itself is signed on top by the same job.
   - Build-time defines (passed via `wix build -d`):
@@ -29,10 +31,27 @@
   x64 and arm64 packages both as "64-bit", so a shared UpgradeCode would let
   FindRelatedProducts cross-grade one architecture over the other.
 -->
-<?if $(sys.BUILDARCH) = arm64 ?>
-  <?define UpgradeCode = "2A989A66-36FE-4999-ACE2-3E79AE02D12A" ?>
+<?ifndef ProtectedInstall ?>
+  <?define ProtectedInstall = "no" ?>
+<?endif?>
+<?if $(var.ProtectedInstall) = yes ?>
+  <?define InstallScope = "perMachine" ?>
+  <?define InstallRoot = "HKLM" ?>
+  <?define SystemPath = "yes" ?>
+  <?if $(sys.BUILDARCH) = arm64 ?>
+    <?define UpgradeCode = "6B2C967B-A1C1-4DB4-BE58-F5A62EF79A32" ?>
+  <?else?>
+    <?define UpgradeCode = "2BDC8DD7-956F-4402-843F-B6821A538EB2" ?>
+  <?endif?>
 <?else?>
-  <?define UpgradeCode = "981D0C70-179E-4EE8-8F1E-0EB6877EAE94" ?>
+  <?define InstallScope = "perUser" ?>
+  <?define InstallRoot = "HKCU" ?>
+  <?define SystemPath = "no" ?>
+  <?if $(sys.BUILDARCH) = arm64 ?>
+    <?define UpgradeCode = "2A989A66-36FE-4999-ACE2-3E79AE02D12A" ?>
+  <?else?>
+    <?define UpgradeCode = "981D0C70-179E-4EE8-8F1E-0EB6877EAE94" ?>
+  <?endif?>
 <?endif?>
 
 <!-- Resolved relative to this .wxs, so a plain
@@ -49,7 +68,7 @@
            Version="$(var.Version)"
            UpgradeCode="$(var.UpgradeCode)"
            Language="1033"
-           Scope="perUser"
+           Scope="$(var.InstallScope)"
            Compressed="yes">
 
     <!-- Windows Installer compares only the first three ProductVersion fields.
@@ -58,6 +77,25 @@
          would install side by side instead of one replacing the other. -->
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of OpenLogi is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <?if $(var.ProtectedInstall) = yes ?>
+    <!-- MSI major upgrades cannot cross installation contexts. -->
+    <Property Id="OPENLOGI_OTHER_INSTALL">
+      <RegistrySearch Id="FindOtherOpenLogi" Root="HKCU"
+                      Key="Software\OpenLogi" Name="Installed"
+                      Type="raw" Bitness="always64" />
+    </Property>
+    <Launch Condition="Installed OR NOT OPENLOGI_OTHER_INSTALL"
+            Message="Uninstall the current-user copy of OpenLogi before installing OpenLogi for all users." />
+    <?else?>
+    <Property Id="OPENLOGI_OTHER_INSTALL">
+      <RegistrySearch Id="FindOtherOpenLogi" Root="HKLM"
+                      Key="Software\OpenLogi" Name="Installed"
+                      Type="raw" Bitness="always64" />
+    </Property>
+    <Launch Condition="Installed OR NOT OPENLOGI_OTHER_INSTALL"
+            Message="Uninstall the all-users copy of OpenLogi before installing OpenLogi for the current user." />
+    <?endif?>
 
     <!--
       Start interactive installs immediately, but keep the standard progress
@@ -112,20 +150,22 @@
       <ui:WixUI Id="WixUI_Common" />
     </UI>
 
+    <?if $(var.ProtectedInstall) = yes ?>
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="OpenLogi" />
+    </StandardDirectory>
+    <?else?>
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsFolder" Name="Programs">
-        <Directory Id="INSTALLFOLDER" Name="OpenLogi">
-          <!-- The CLI cannot sit beside the GUI: Windows paths are
-               case-insensitive, so `openlogi.exe` and the GUI's `OpenLogi.exe`
-               are the same file name in one directory. WiX catches it as
-               duplicate component GUIDs (WIX0369) — and the portable zip's
-               staging would silently overwrite the GUI with the CLI. A `bin`
-               subdirectory keeps the documented command name intact, and it is
-               `bin` (not INSTALLFOLDER) that goes on PATH. -->
-          <Directory Id="BINFOLDER" Name="bin" />
-        </Directory>
+        <Directory Id="INSTALLFOLDER" Name="OpenLogi" />
       </Directory>
     </StandardDirectory>
+    <?endif?>
+    <DirectoryRef Id="INSTALLFOLDER">
+      <!-- The case-insensitive filesystem treats OpenLogi.exe (GUI) and
+           openlogi.exe (CLI) as the same name. Put only bin on PATH. -->
+      <Directory Id="BINFOLDER" Name="bin" />
+    </DirectoryRef>
 
     <ComponentGroup Id="App" Directory="INSTALLFOLDER">
       <Component Id="MainExecutable">
@@ -159,10 +199,8 @@
              directory (see BINFOLDER above).
 
              BINFOLDER joins the user's PATH so the command actually resolves
-             in a shell. System="no" keeps that to HKCU\Environment, matching
-             the package's perUser scope: no elevation, and an uninstall
-             removes the entry again (Permanent="no"). Part="last" appends
-             rather than shadowing anything already on PATH. -->
+             in a shell. PATH scope follows the package scope and uninstall
+             removes the entry. Part="last" appends to the existing PATH. -->
         <File Id="OpenLogiCliExe" Name="openlogi.exe" Source="$(var.CliExeFile)" KeyPath="yes" />
         <Environment Id="OpenLogiCliPath"
                      Name="PATH"
@@ -170,7 +208,7 @@
                      Action="set"
                      Part="last"
                      Permanent="no"
-                     System="no" />
+                     System="$(var.SystemPath)" />
       </Component>
     </ComponentGroup>
 
@@ -191,8 +229,8 @@
       agent.lock / openlogi.lock), so the only same-user copies that can be
       running — whichever install they came from — are exactly the ones
       holding the IPC pipe and the locks the upgraded install needs freed.
-      Other users' processes survive: this is a per-user package, and the
-      deferred close action runs without the rights to terminate them.
+      For the per-user package, the deferred close action lacks the rights
+      to terminate other users' processes.
     -->
     <util:CloseApplication Id="CloseOverlay"
                            Target="openlogi-overlay.exe"
@@ -222,21 +260,20 @@
                            TerminateProcess="0" />
 
     <StandardDirectory Id="ProgramMenuFolder">
-      <!-- Shortcuts cannot be a component KeyPath; the HKCU marker stands in,
-           which also fits the per-user scope. -->
+      <!-- The receipt shares the installation scope of the shortcut. -->
       <Component Id="StartMenuShortcut">
         <Shortcut Id="OpenLogiShortcut"
                   Name="OpenLogi"
                   Target="[INSTALLFOLDER]OpenLogi.exe"
                   WorkingDirectory="INSTALLFOLDER" />
-        <RegistryValue Root="HKCU"
+        <RegistryValue Root="$(var.InstallRoot)"
                        Key="Software\OpenLogi"
                        Name="Installed"
                        Type="integer"
                        Value="1"
                        KeyPath="yes" />
         <!-- Bind the receipt to this copy, not an unrelated portable GUI. -->
-        <RegistryValue Root="HKCU"
+        <RegistryValue Root="$(var.InstallRoot)"
                        Key="Software\OpenLogi"
                        Name="InstallLocation"
                        Type="string"

@@ -895,8 +895,10 @@ impl Orchestrator {
             receiver_access.clone(),
             hardware.device_io(),
         );
+        let device_io = hardware.device_io();
+        device_io.set_mouse_power_saving(config.app_settings.mouse_power_saving);
         let shared = SharedHandles {
-            device_io: hardware.device_io(),
+            device_io,
             channel_pool: hardware.channel_pool(),
             hardware,
             hook_maps: Arc::new(RwLock::new(HookMaps::default())),
@@ -2423,6 +2425,9 @@ impl Orchestrator {
             self.config.app_settings.vertical_scroll_sensitivity,
         );
         openlogi_inject::set_desktop_switch(desktop_switch(&self.config.app_settings));
+        self.shared
+            .device_io
+            .set_mouse_power_saving(self.config.app_settings.mouse_power_saving);
         self.observable
             .set_launch_at_login(self.config.app_settings.launch_at_login);
         let retained_overrides: HashSet<String> = self
