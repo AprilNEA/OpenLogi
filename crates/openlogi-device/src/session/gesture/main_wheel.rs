@@ -26,10 +26,11 @@ use tracing::{debug, warn};
 
 use super::CapturedInput;
 
-/// How long one attempt to move the wheel's reports may take. The session
-/// cannot stop while it waits, so this stays far below the time every HID++
-/// request has.
-const MOVE_BUDGET: Duration = Duration::from_millis(500);
+/// How long the wheel has to answer what a move asks first, and then the write.
+/// The session cannot stop while it waits, so this stays far below the time
+/// every HID++ request has. Only a native write may take longer: one that is
+/// given up on can still land, after cleanup handed the wheel back.
+const ANSWER_BUDGET: Duration = Duration::from_millis(500);
 /// How long to wait before moving them again after the wheel did not answer.
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 
@@ -177,17 +178,7 @@ impl ArmedMainWheel {
     pub(super) async fn send_to(&mut self, reports: MainWheelReports) {
         self.reports = reports;
         let retrying = self.retry_at.take().is_some();
-        let attempt = async {
-            let same_mouse = self.unit.is_still_there().await?;
-            if same_mouse {
-                self.apply().await?;
-            }
-            Ok(same_mouse)
-        };
-        let moved = tokio::time::timeout(MOVE_BUDGET, attempt)
-            .await
-            .unwrap_or(Err(Hidpp20Error::Channel(ChannelError::Timeout)));
-        match moved {
+        match self.try_move().await {
             Ok(true) => debug!(?reports, "main wheel reports moved"),
             Ok(false) => warn!("another device took the mouse's place — its wheel is left alone"),
             Err(error) if refused(&error) => {
@@ -208,11 +199,42 @@ impl ArmedMainWheel {
         }
     }
 
-    /// Write the mode that sends the reports where they should go, keeping
-    /// every firmware-owned field. Native reports come in the configured mode,
-    /// which a power cycle drops and nothing else writes while a session owns
-    /// the wheel.
+    /// Move the reports if the armed mouse is still in its slot, and say
+    /// whether it is.
+    async fn try_move(&self) -> Result<bool, Hidpp20Error> {
+        let reads = async {
+            if self.unit.is_still_there().await? {
+                self.modes().await.map(Some)
+            } else {
+                Ok(None)
+            }
+        };
+        let modes = tokio::time::timeout(ANSWER_BUDGET, reads)
+            .await
+            .unwrap_or(Err(Hidpp20Error::Channel(ChannelError::Timeout)))?;
+        let Some((current, request)) = modes else {
+            return Ok(false);
+        };
+        if documented(current) != documented(request) {
+            let write = self
+                .feature
+                .set_wheel_mode_write_through(request, ANSWER_BUDGET);
+            applied(write.await?, request)?;
+        }
+        Ok(true)
+    }
+
+    /// Write the mode that sends the reports where they should go.
     pub(super) async fn apply(&self) -> Result<(), Hidpp20Error> {
+        let (current, request) = self.modes().await?;
+        write_mode(&self.feature, current, request).await
+    }
+
+    /// The wheel's current mode, and the one that sends the reports where they
+    /// should go, keeping every firmware-owned field. Native reports come in
+    /// the configured mode, which a power cycle drops and nothing else writes
+    /// while a session owns the wheel.
+    async fn modes(&self) -> Result<(WheelMode, WheelMode), Hidpp20Error> {
         let current = self.feature.get_wheel_mode().await?;
         let mut request = diverted_mode(current, self.divert);
         if self.reports == MainWheelReports::Native {
@@ -221,7 +243,7 @@ impl ArmedMainWheel {
                 request.resolution = resolution;
             }
         }
-        write_mode(&self.feature, current, request).await
+        Ok((current, request))
     }
 }
 

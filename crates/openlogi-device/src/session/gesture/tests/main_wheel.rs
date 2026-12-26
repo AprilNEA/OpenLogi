@@ -755,3 +755,32 @@ async fn stopping_does_not_wait_for_an_unanswered_hand_over() {
         .await;
     running.session.stop().await;
 }
+
+/// Windows can keep a write going after its caller gave up on it. Cleanup
+/// waits for it, or the late divert would land on a wheel nobody listens to.
+#[tokio::test]
+async fn shutdown_during_wheel_divert_preserves_write_order() {
+    let diverted = DIVERTED | HIGH_RES | INVERTED;
+    let running = Running::start(SetReply::Apply, MainWheelReports::Native).await;
+    running.writes(&[diverted, INVERTED]).await;
+    let writes = running.handle.written_reports();
+    let divert = writes.iter().find(|report| is_mode_write(report)).unwrap();
+    let stalled = running
+        .handle
+        .hold_next_write_completion(openlogi_fixture::RequestMatch::Hidpp20, divert);
+    running.reports.send_replace(MainWheelReports::Diverted);
+    running.writes(&[diverted, INVERTED, diverted]).await;
+
+    let (handle, mode) = (running.handle.clone(), Arc::clone(&running.mode));
+    let stopping = tokio::spawn(running.session.stop());
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    assert_eq!(
+        mode_writes(&handle).len(),
+        3,
+        "nothing overtakes the stalled divert"
+    );
+    stalled.release();
+    stopping.await.expect("the session stops");
+    assert_eq!(mode_writes(&handle).len(), 4, "then the wheel goes back");
+    assert_eq!(*mode.lock().unwrap(), [INVERTED, PRIORITY, RATE]);
+}

@@ -1,5 +1,7 @@
 //! Implements functionality specific to HID++2.0.
 
+use std::time::Duration;
+
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 use thiserror::Error;
 
@@ -206,6 +208,18 @@ impl HidppChannel {
         msg: Message,
         matches_payload: impl Fn(&Message) -> bool + Send + 'static,
     ) -> Result<Message, Hidpp20Error> {
+        self.send_v20_write_through_within(msg, matches_payload, SEND_RESPONSE_TIMEOUT)
+            .await
+    }
+
+    /// [`Self::send_v20_write_through`], waiting up to `response_timeout` for
+    /// the response.
+    pub async fn send_v20_write_through_within(
+        &self,
+        msg: Message,
+        matches_payload: impl Fn(&Message) -> bool + Send + 'static,
+        response_timeout: Duration,
+    ) -> Result<Message, Hidpp20Error> {
         let matches_header = v20_response_predicate(msg.header());
         let response = self
             .send_write_through(
@@ -215,7 +229,7 @@ impl HidppChannel {
                     matches_header(raw)
                         && (response.header().feature_index == 0xff || matches_payload(&response))
                 },
-                SEND_RESPONSE_TIMEOUT,
+                response_timeout,
             )
             .await?;
         decode_v20_response(response)
