@@ -41,6 +41,7 @@ files; **keep this table in sync when you add or move one**:
 | `openlogi-hook/src/macos/probe.rs` | Flow's pointer probe: the modifier read (`CGEventSourceFlagsState`), `CGGetActiveDisplayList` / `CGDisplayBounds`, and the `CGWarpMouseCursorPosition` warp |
 | `openlogi-hook/src/macos/secure_input.rs` | the Secure Event Input read: `IsSecureEventInputEnabled` (hand-declared, see below) and the `kCGSSessionSecureInputPID` entry of `CGSessionCopyCurrentDictionary`, named through `foreground.rs`'s `NSRunningApplication` conversion |
 | `openlogi-hook/src/macos/sender.rs` | the HID sender-id lookup and the IOKit registry walk that resolves it to a device |
+| `openlogi-hook/src/macos/hid_watch.rs` | the `IOHIDManager` watcher of every mouse — device arrival/removal, wheel input values, and button element reads — on its own thread and run loop, never the tap's; the sender-less button and wheel attribution in `senderless_button.rs` / `translate.rs` above it is safe code |
 | `openlogi-inject/src/inject/macos.rs` | CGEvent key and click synthesis, media-key `NSEvent`s |
 | `openlogi-inject/src/inject/macos/scroll.rs` | CGEvent scroll synthesis, including the continuous-scroll phase fields, and the zoom retyping of wheel events while Accessibility Zoom's scroll modifiers are held (`+[NSEvent modifierFlags]` and the `com.apple.universalaccess` defaults) |
 | `openlogi-inject/src/inject/macos/ax.rs` | the shared `AXUIElement` attribute reads (`CFRetained` adoption of the Copy-rule out-pointer) and `AXChildren` iteration |
@@ -266,7 +267,7 @@ under a `SAFETY` comment. Where it currently lives on macOS:
   `AXIsProcessTrusted[WithOptions]` with the two extern statics they need
   (`kAXTrustedCheckOptionPrompt`, `kCFBooleanTrue`), and the `kern.sleeptime` /
   `kern.waketime` `sysctlbyname` reads the lifecycle watchdog gates its gap
-  discount on. Its module-wide `#![expect(unsafe_code)]` covers the three files
+  discount on. Its module-wide `#![expect(unsafe_code)]` covers the hook files
   below as well.
 - `hook/macos/foreground.rs` — the `NSWorkspace` activation-observer
   registration and typed notification payload, and `NSString::to_str(pool)`
@@ -274,6 +275,12 @@ under a `SAFETY` comment. Where it currently lives on macOS:
 - `hook/macos/secure_input.rs` — the `CGSession` dictionary cast.
 - `hook/macos/sender.rs` — the sender-id `extern` calls and the IOKit registry
   walk, including the Create-rule `CFString` / `CFNumber` wraps.
+- `hook/macos/hid_watch.rs` — the `IOHIDManager` setup and its C callbacks
+  (their context is the watched state, which the watcher thread keeps alive
+  until it has closed the manager), the unchecked element type, and the `Send`
+  impls that let the tap thread hold a retained device and wake the watcher's
+  run loop. Keep the `IOHIDDeviceGetValue` out-pointer nullable: the binding
+  types it as never null.
 - `hook/macos/probe.rs` — the `CGGetActiveDisplayList` out-pointers; the rest of
   Flow's pointer probe is safe `objc2-core-graphics`.
 - `inject/macos/ax.rs` — AX attribute-copy out-pointers and the unchecked

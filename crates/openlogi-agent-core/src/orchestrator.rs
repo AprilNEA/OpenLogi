@@ -83,7 +83,7 @@ use devices::{
     configured_wheel_mode, host_switch_links, is_hidpp_device, keeps_os_layout, main_wheel_divert,
     newly_kept_os_layouts, os_layout_appeared, pick_current, plan_disabled_keys_recovery,
     plan_reapply, published_inventories, reconnect_follower_cookies, same_device_lifecycle,
-    saved_speed, settings_moved, stable_id, wheel_inverted,
+    saved_speed, settings_moved, software_scroll_inversion, stable_id, wheel_inverted,
 };
 
 /// The minimal per-device facts the agent needs: the config key (binding /
@@ -115,6 +115,13 @@ struct AgentDevice {
     codename: Option<String>,
     /// The device's latest battery reading, `None` when it has none.
     battery: Option<BatteryInfo>,
+    /// The vendor and product id the OS reports for this device's input: its
+    /// own for a direct attachment, and for a paired one what
+    /// [`devices::PairedInput`] names. What the capture layer's events name as
+    /// their source, so software scroll inversion is keyed on it. `None` for a
+    /// standalone raw-HID device, and for a paired one whose source cannot be
+    /// named.
+    transport: Option<(u16, u16)>,
 }
 
 impl AgentDevice {
@@ -193,6 +200,11 @@ pub struct SharedHandles {
     /// Orders the GUI's report-rate writes and the reconnect reapply's per
     /// mouse.
     report_rate_order: WriteOrder,
+    /// Orders every path's native wheel-mode writes per mouse: the reconnect
+    /// reapply and the pushes after a config reload or a change to the
+    /// published software reversal. Newest wins: each computes the whole
+    /// configured mode.
+    wheel_order: WriteOrder,
     /// Precision mode of the mice whose speed `0x2205` scales, and the order
     /// of every path's pointer-speed writes.
     pointer_speeds: Arc<PointerSpeeds>,
@@ -744,8 +756,14 @@ pub struct Orchestrator {
     /// broader mouse-remapping path is available so losing the hook leaves the
     /// side buttons native.
     os_mouse_hook_available: bool,
+    /// The sources last published to the capture layer. Firmware invert
+    /// bits are written against it ([`configured_wheel_mode`]), so a change to
+    /// it is what rewrites them ([`Self::publish_scroll_inversion`]).
+    published_scroll_inversion: std::sync::Mutex<openlogi_hook::ScrollInversion>,
+    /// Every native wheel mode the agent wrote, by device config key, so
+    /// tests can see which mice a change reached.
     #[cfg(test)]
-    published_scroll_inversion: std::sync::atomic::AtomicBool,
+    wheel_writes: std::sync::Mutex<Vec<(String, crate::hardware::WheelModeChange)>>,
     /// Private producer halves for the read-only runtime projections in
     /// `shared`, keeping the orchestrator's single-writer contract structural.
     capture_plans_tx: watch::Sender<Arc<CapturePublication>>,
@@ -921,6 +939,7 @@ impl Orchestrator {
             watched_lights,
             fn_lock_order: WriteOrder::default(),
             report_rate_order: WriteOrder::default(),
+            wheel_order: WriteOrder::default(),
             pointer_speeds: Arc::default(),
             force_sensing_order: WriteOrder::default(),
             sidetone_order: WriteOrder::default(),
@@ -959,8 +978,9 @@ impl Orchestrator {
             follower_cookies: Arc::default(),
             keypad_pages: BTreeMap::new(),
             os_mouse_hook_available: false,
+            published_scroll_inversion: std::sync::Mutex::default(),
             #[cfg(test)]
-            published_scroll_inversion: std::sync::atomic::AtomicBool::new(false),
+            wheel_writes: std::sync::Mutex::default(),
             capture_plans_tx,
             keyboard_specs_tx,
             key_display_specs_tx,
@@ -1315,43 +1335,62 @@ impl Orchestrator {
 
     /// Rewrite every shared map from the current config + selected device.
     fn rebuild(&self) {
-        let key = self.current_key();
         self.publish_hook_maps(self.hook_maps_for(self.current_device()));
-        self.publish_scroll_inversion(key);
+        self.publish_scroll_inversion();
         self.publish_device_runtime();
     }
 
-    /// Tell the capture layer whether to reverse the wheel for the selected
-    /// device.
+    /// The sources whose wheel the capture layer reverses: none while the hook
+    /// cannot (it is not installed, or this platform has no software
+    /// inversion), so firmware inversion takes over.
+    fn software_scroll_inversion(&self) -> openlogi_hook::ScrollInversion {
+        self.software_scroll_inversion_among(&self.devices)
+    }
+
+    /// [`Self::software_scroll_inversion`] over `devices`, which may be an
+    /// inventory not yet adopted as `self.devices`.
+    fn software_scroll_inversion_among(
+        &self,
+        devices: &[AgentDevice],
+    ) -> openlogi_hook::ScrollInversion {
+        if self.os_mouse_hook_available && openlogi_hook::SOFTWARE_SCROLL_INVERSION {
+            software_scroll_inversion(&self.config, devices)
+        } else {
+            openlogi_hook::ScrollInversion::default()
+        }
+    }
+
+    /// Tell the capture layer which mice to reverse the wheel for, and bring
+    /// every firmware invert bit the change moved back in line with it.
     ///
-    /// The wheel's own `0x2121` invert bit is left clear
-    /// ([`configured_wheel_mode`]), because it would reverse the zoom macOS
-    /// derives from the same signal. Reversing here instead keeps the wheel
-    /// settings working and lets the hook leave a zooming wheel alone. A device
-    /// that is disabled, unselected or not asking for inversion turns the flag
-    /// off, so the hook stops transforming as soon as the setting is withdrawn.
-    fn publish_scroll_inversion(&self, key: Option<&str>) {
-        let wanted = self.os_mouse_hook_available
-            && openlogi_hook::SOFTWARE_SCROLL_INVERSION
-            && key.is_some_and(|key| {
-                if !self.config.device_enabled(key) {
-                    return false;
-                }
-                self.devices
-                    .iter()
-                    .find(|device| device.config_key == key)
-                    .is_some_and(|dev| {
-                        self.config.devices.get(key).is_some_and(|device| {
-                            device.effective_invert_scroll(&stable_id(dev).route_key())
-                        })
-                    })
-            });
+    /// Decided per mouse from the saved settings, never from the selected
+    /// device: the selection moves whenever a device sleeps or wakes, and a
+    /// reversal that followed it flipped direction mid-use. Each mouse's
+    /// `0x2121` invert bit is its wish XOR its source's software reversal
+    /// ([`configured_wheel_mode`]), so a source whose reversal changed — a
+    /// receiver whose mice now vote the other way, the hook coming or going —
+    /// has every online mouse on it rewritten here, whether or not that mouse
+    /// itself changed.
+    fn publish_scroll_inversion(&self) {
+        let inversion = self.software_scroll_inversion();
+        let previous = std::mem::replace(
+            &mut *self
+                .published_scroll_inversion
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            inversion.clone(),
+        );
+        if previous == inversion {
+            return;
+        }
+        // Parallel unit tests each observe their own publication instead.
         #[cfg(not(test))]
-        openlogi_hook::set_scroll_inversion(wanted);
-        // Parallel unit tests each observe their own hook publication.
-        #[cfg(test)]
-        self.published_scroll_inversion
-            .store(wanted, Ordering::Relaxed);
+        openlogi_hook::set_scroll_inversion(inversion.clone());
+        self.apply_native_wheel_modes_where(|dev| {
+            dev.transport.is_some_and(|(vendor, product)| {
+                previous.contains(vendor, product) != inversion.contains(vendor, product)
+            })
+        });
     }
 
     /// Republish the runtime views derived from the device set + config: the
@@ -1617,14 +1656,9 @@ impl Orchestrator {
         }
         self.os_mouse_hook_available = available;
         self.publish_capture_plans();
-        let key = self.current_key();
-        if available {
-            self.apply_native_wheel_modes();
-            self.publish_scroll_inversion(key);
-        } else {
-            self.publish_scroll_inversion(key);
-            self.apply_native_wheel_modes();
-        }
+        // The software reversal appears or goes with the hook, and the
+        // publication rewrites the firmware bit of every mouse it moved.
+        self.publish_scroll_inversion();
     }
 
     /// Apply a fresh inventory snapshot. Always refreshes the snapshot the IPC
@@ -1971,7 +2005,10 @@ impl Orchestrator {
         // supersedes it. The volatile reapply leaves the DPI out then.
         let dpi_overridden = matches!(saved, Some(SavedSpeed::Dpi(_))) && speed_write.is_some();
         let settings = VolatileMouseSettings {
-            wheel: self.wheel_mode_change(dev),
+            // Against the incoming inventory: `self.devices` is still the old
+            // one here, and a mouse first seen on a receiver changes that
+            // receiver's vote.
+            wheel: self.wheel_mode_change_among(dev, devices),
             dpi: device
                 .and_then(|d| d.effective_dpi(&route_key))
                 .filter(|_| !dpi_overridden),
@@ -1990,11 +2027,16 @@ impl Orchestrator {
                 cycles.reapplied(key, dpi);
             }
         }
+        #[cfg(test)]
+        if let Some(change) = settings.wheel {
+            self.note_wheel_write(dev, change);
+        }
         if !settings.is_empty() {
             crate::hardware::reapply_mouse_volatile_in_background(
                 &self.shared.device(&route),
                 settings,
                 &self.shared.report_rate_order,
+                &self.shared.wheel_order,
                 &self.shared.capture_plans,
             );
         }
@@ -2150,7 +2192,13 @@ impl Orchestrator {
     /// it on every reload costs at most one wheel-mode read per device — and
     /// still recovers a device whose earlier write timed out while it was waking.
     fn apply_native_wheel_modes(&self) {
-        for dev in self.devices.iter().filter(|dev| dev.online) {
+        self.apply_native_wheel_modes_where(|_| true);
+    }
+
+    /// [`Self::apply_native_wheel_modes`] for the online devices `select`
+    /// picks.
+    fn apply_native_wheel_modes_where(&self, select: impl Fn(&AgentDevice) -> bool) {
+        for dev in self.devices.iter().filter(|dev| dev.online && select(dev)) {
             let Some(route) = dev.route.clone() else {
                 continue;
             };
@@ -2158,8 +2206,11 @@ impl Orchestrator {
                 debug!("no configured wheel mode fields — write skipped");
                 continue;
             };
+            #[cfg(test)]
+            self.note_wheel_write(dev, change);
             crate::hardware::write_scroll_wheel_mode_in_background(
                 self.shared.device(&route),
+                self.shared.wheel_order.request(&route),
                 change,
                 self.shared.capture_plans.clone(),
             );
@@ -2172,12 +2223,30 @@ impl Orchestrator {
     /// fields with its divert, and a write here would select native
     /// reporting under it.
     fn wheel_mode_change(&self, dev: &AgentDevice) -> Option<crate::hardware::WheelModeChange> {
+        self.wheel_mode_change_among(dev, &self.devices)
+    }
+
+    /// [`Self::wheel_mode_change`] with the software reversal decided over
+    /// `devices`.
+    fn wheel_mode_change_among(
+        &self,
+        dev: &AgentDevice,
+        devices: &[AgentDevice],
+    ) -> Option<crate::hardware::WheelModeChange> {
         configured_wheel_mode(
             &self.config,
             dev,
             self.os_mouse_hook_available,
-            self.current_key(),
+            &self.software_scroll_inversion_among(devices),
         )
+    }
+
+    #[cfg(test)]
+    fn note_wheel_write(&self, dev: &AgentDevice, change: crate::hardware::WheelModeChange) {
+        self.wheel_writes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((dev.config_key.clone(), change));
     }
 
     /// The latest inventory snapshot (for the IPC `inventory()` poll). Empty

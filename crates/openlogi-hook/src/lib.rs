@@ -26,8 +26,9 @@
 //! ```
 
 use std::cfg_select;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use thiserror::Error;
 
@@ -105,15 +106,49 @@ impl EventDevice {
     }
 }
 
-/// Whether the capture layer is currently inverting the vertical wheel.
+/// The pointer sources whose vertical wheel the capture layer reverses.
 ///
-/// Software scroll inversion for devices whose firmware has no native
-/// `0x2121` invert bit (#694, #776). The flag is process-global and applies to
-/// every pointer this hook captures — the hook attributes events to a device,
-/// but nothing maps an OS event source back to the config key the setting is
-/// stored under, so a second Logitech mouse would follow the first. Documented
-/// rather than silently per-device.
-static INVERT_SCROLL: AtomicBool = AtomicBool::new(false);
+/// Software scroll inversion stands in for the firmware `0x2121` invert bit
+/// (#694, #776). Each source is the vendor and product id the OS reports for
+/// an event's sender: a directly attached mouse's own ids, or its receiver's
+/// for a mouse paired to one. Keying the reversal on the event's own source
+/// makes it follow the device that scrolled, not the device the UI selected,
+/// and keeps it in force while that device's HID++ link is still re-probing
+/// after a reconnect (the OS delivers its wheel first).
+///
+/// A receiver is one source for every device paired to it, so whoever builds
+/// the set decides what a receiver whose devices disagree should do.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScrollInversion(BTreeSet<(u32, u32)>);
+
+impl ScrollInversion {
+    /// Reverse the wheel of events whose sender reports these ids.
+    pub fn insert(&mut self, vendor_id: u16, product_id: u16) {
+        self.0.insert((u32::from(vendor_id), u32::from(product_id)));
+    }
+
+    /// Whether events from a sender reporting these ids are reversed.
+    #[must_use]
+    pub fn contains(&self, vendor_id: u16, product_id: u16) -> bool {
+        self.0
+            .contains(&(u32::from(vendor_id), u32::from(product_id)))
+    }
+
+    /// Whether `device`'s events are reversed.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn covers(&self, device: &EventDevice) -> bool {
+        matches!(
+            (device.vendor_id, device.product_id),
+            (Some(vendor), Some(product)) if self.0.contains(&(vendor, product))
+        )
+    }
+}
+
+/// The published [`ScrollInversion`]. Written only by [`set_scroll_inversion`];
+/// [`SCROLL_INVERSION_GENERATION`] moves after every write, so the capture
+/// thread re-reads the set only when it changed.
+static SCROLL_INVERSION: RwLock<ScrollInversion> = RwLock::new(ScrollInversion(BTreeSet::new()));
+static SCROLL_INVERSION_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Whether this platform can invert the wheel in software.
 ///
@@ -136,17 +171,54 @@ static INVERT_SCROLL: AtomicBool = AtomicBool::new(false);
 /// sees, so a replayed impulse follows it too (#2291).
 pub const SOFTWARE_SCROLL_INVERSION: bool = !cfg!(target_os = "windows");
 
-/// Turn software scroll inversion on or off for the captured pointers.
+/// Publish the sources whose wheel the capture layer reverses.
 ///
 /// Takes effect on the next scroll event; no restart of the hook is needed.
-pub fn set_scroll_inversion(inverted: bool) {
-    INVERT_SCROLL.store(inverted, Ordering::Relaxed);
+pub fn set_scroll_inversion(inversion: ScrollInversion) {
+    let mut published = SCROLL_INVERSION
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    if *published == inversion {
+        return;
+    }
+    *published = inversion;
+    drop(published);
+    SCROLL_INVERSION_GENERATION.fetch_add(1, Ordering::Release);
 }
 
-/// Whether [`set_scroll_inversion`] is currently on.
-#[must_use]
-pub fn scroll_inversion() -> bool {
-    INVERT_SCROLL.load(Ordering::Relaxed)
+/// Whether the wheel of events from `device` is reversed.
+///
+/// Called on the capture thread, which must never block: the thread keeps its
+/// own copy of the set and refreshes it only when the generation moved. A
+/// refresh that would wait for a writer keeps the previous copy for this one
+/// event, so a publish can never leave a wheel event unreversed for lack of a
+/// lock.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn inverts_scroll_from(device: Option<&EventDevice>) -> bool {
+    use std::cell::RefCell;
+    use std::sync::TryLockError;
+
+    thread_local! {
+        static SEEN: RefCell<(u64, ScrollInversion)> = RefCell::new((0, ScrollInversion::default()));
+    }
+    let Some(device) = device else {
+        return false;
+    };
+    SEEN.with_borrow_mut(|(generation, inversion)| {
+        let current = SCROLL_INVERSION_GENERATION.load(Ordering::Acquire);
+        if *generation != current {
+            let published = match SCROLL_INVERSION.try_read() {
+                Ok(published) => Some(published),
+                Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+                Err(TryLockError::WouldBlock) => None,
+            };
+            if let Some(published) = published {
+                inversion.clone_from(&published);
+                *generation = current;
+            }
+        }
+        inversion.covers(device)
+    })
 }
 
 /// Flip the vertical delta of a scroll [`MouseEvent`], leaving every other

@@ -175,7 +175,8 @@ struct BoltSlotIdentity {
     id: Option<CacheKey>,
     online: bool,
     register_kind: DeviceKind,
-    wpid: Option<u16>,
+    /// Wireless product id: the arrival event's, else the pairing register's.
+    wpid: u16,
 }
 
 /// Read one Bolt slot's identity from the receiver's pairing + codename
@@ -199,11 +200,11 @@ async fn read_bolt_slot_identity(
     // pairing register for sleeping devices that didn't reply.
     let online = event.map_or(pairing.online, |c| c.online);
     let bolt_kind = event.map_or(pairing.kind, |c| c.kind);
-    let wpid = event.map(|c| c.wpid);
+    let wpid = event.map_or(pairing.wpid, |c| c.wpid);
     debug!(
         slot,
         online,
-        ?wpid,
+        wpid = format_args!("{wpid:04x}"),
         ?bolt_kind,
         has_event = event.is_some(),
         codename = ?codename,
@@ -300,7 +301,7 @@ async fn walk_bolt_slot(
             .marketing_name
             .clone()
             .or_else(|| identity.codename.clone()),
-        wpid,
+        wpid: Some(wpid),
         // Prefer the device's own `0x0005` type; the register kind is the
         // offline fallback.
         kind: resolve_device_kind(probe.kind, register_kind),

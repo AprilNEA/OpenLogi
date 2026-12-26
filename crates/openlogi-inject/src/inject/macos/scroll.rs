@@ -48,17 +48,19 @@ enum WheelEventKind {
 impl WheelEventKind {
     /// The kind the keys held right now make of a wheel event.
     fn current() -> Self {
+        Self::for_modifiers(NSEvent::modifierFlags_class())
+    }
+
+    /// The kind the modifiers `held` make of a wheel event.
+    fn for_modifiers(held: NSEventModifierFlags) -> Self {
+        // Plain scrolling never reads the preferences.
+        if !held.intersects(ZoomGesture::KEYS) {
+            return Self::Scroll;
+        }
         // Posting runs on worker and hook threads with no pool of their own.
-        autoreleasepool(|_| {
-            let held = NSEvent::modifierFlags_class();
-            // Plain scrolling never reads the preferences.
-            if !held.intersects(ZoomGesture::KEYS) {
-                return Self::Scroll;
-            }
-            match ZoomGesture::read() {
-                Some(gesture) if gesture.engaged_by(held) => Self::Zoom,
-                _ => Self::Scroll,
-            }
+        autoreleasepool(|_| match ZoomGesture::read() {
+            Some(gesture) if gesture.engaged_by(held) => Self::Zoom,
+            _ => Self::Scroll,
         })
     }
 
@@ -71,15 +73,24 @@ impl WheelEventKind {
     }
 }
 
-/// Whether the keys held right now make a wheel turn zoom the screen: the
-/// gesture Accessibility Zoom is configured with is engaged.
+/// Whether a wheel event carrying `event_flags` (its `CGEventFlags` bits)
+/// zooms the screen: the gesture Accessibility Zoom is configured with is
+/// engaged by the modifiers the event itself records.
 ///
 /// Software scroll inversion leaves those turns alone. Options+ reverses wheel
 /// scrolling and still zooms the direction Accessibility Zoom expects, because
-/// the zoom is read from the same signal the reversal would flip.
+/// the zoom is read from the same signal the reversal would flip. The event's
+/// own flags are what the window server judges it by, and reading them needs
+/// no query of the live modifier state from the capture thread.
 #[must_use]
-pub fn zoom_gesture_engaged() -> bool {
-    WheelEventKind::current() == WheelEventKind::Zoom
+pub fn zoom_gesture_engaged_by(event_flags: u64) -> bool {
+    // The device-independent modifier bits share one layout in `CGEventFlags`
+    // and `NSEventModifierFlags`.
+    let held = usize::try_from(event_flags).map_or_else(
+        |_| NSEventModifierFlags::empty(),
+        NSEventModifierFlags::from_bits_truncate,
+    );
+    WheelEventKind::for_modifiers(held) == WheelEventKind::Zoom
 }
 
 /// Accessibility Zoom's "Use scroll gesture with modifier keys to zoom": the

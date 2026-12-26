@@ -143,10 +143,17 @@ fn sender_ids_classify_posted_senderless_and_attributed_events() {
     assert!(matches!(
         ButtonSender::from_sender_id(Some(7), |id| {
             assert_eq!(id, 7);
-            logitech()
+            Some(logitech())
         }),
         ButtonSender::Device { sender_id: 7, device } if device == logitech()
     ));
+    assert!(
+        matches!(
+            ButtonSender::from_sender_id(Some(7), |_| None),
+            ButtonSender::Pending
+        ),
+        "a sender whose lookup is still out is neither a device nor sender-less"
+    );
 }
 
 #[test]

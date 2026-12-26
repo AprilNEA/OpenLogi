@@ -6,10 +6,11 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use openlogi_core::config::{Config, DeviceConfig, ScrollResolution};
-use openlogi_core::device::{DeviceInventory, StandaloneDevice};
+use openlogi_core::device::{Capabilities, DeviceInventory, DeviceKind, StandaloneDevice};
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
 use openlogi_hid::session::gesture::MainWheelDivert;
 use openlogi_hid::{DIRECT_DEVICE_INDEX, DeviceRoute, Dpi, LeadCookie, ReportRate};
+use openlogi_hook::ScrollInversion;
 
 use super::AgentDevice;
 use crate::hardware::WheelModeChange;
@@ -27,33 +28,25 @@ pub(super) fn configured_wheel_mode(
     config: &Config,
     dev: &AgentDevice,
     os_mouse_hook_available: bool,
-    selected_key: Option<&str>,
+    software: &ScrollInversion,
 ) -> Option<WheelModeChange> {
     if main_wheel_divert(config, dev, os_mouse_hook_available).is_some() {
         return None;
     }
     let (resolution, wanted_inversion) = wheel_settings(config, dev)?;
-    // On the selected device, when the hook can reverse the wheel in software,
-    // leave the firmware invert bit clear: it would reverse the same signal
-    // macOS turns into Accessibility Zoom. The hook reverses scrolling instead
-    // (`Orchestrator::publish_scroll_inversion`) and can leave a zooming wheel
-    // alone. Every other native wheel keeps firmware inversion — unselected
-    // mice, Windows, and macOS without Accessibility — so direction does not
-    // depend on which device is selected.
-    let inverted = dev
-        .capabilities
-        .is_some_and(|capabilities| capabilities.scroll_inversion)
-        .then(|| {
-            let software_can_replace =
-                openlogi_hook::SOFTWARE_SCROLL_INVERSION && os_mouse_hook_available;
-            let is_selected = selected_key == Some(dev.config_key.as_str());
-            if software_can_replace && is_selected {
-                Some(false)
-            } else {
-                wanted_inversion
-            }
-        })
-        .flatten();
+    // Where the hook reverses this device's wheel in software, the firmware
+    // invert bit stays clear when the device wants inversion: the bit would
+    // reverse the same signal macOS turns into Accessibility Zoom, and set as
+    // well it would cancel the hook's reversal out. Every wheel the hook does
+    // not reverse keeps firmware inversion — Windows, macOS without
+    // Accessibility, and a receiver reversed for its other mice
+    // ([`software_scroll_inversion`]).
+    let reversed_in_software = dev
+        .transport
+        .is_some_and(|(vendor, product)| software.contains(vendor, product));
+    // The bit makes up what the software reversal does not: clear where it
+    // agrees with the wish, set where a shared receiver's reversal does not.
+    let inverted = wanted_inversion.map(|wanted| wanted != reversed_in_software);
     WheelModeChange::new(resolution, inverted)
 }
 
@@ -108,12 +101,178 @@ fn wheel_settings(
     Some((resolution, inverted))
 }
 
+/// The sources whose wheel the capture layer reverses in software.
+///
+/// Built from the saved settings as well as the live inventory, so a direct
+/// mouse whose HID++ link drops out of the inventory — asleep, reconnecting,
+/// or failing its re-probe while the OS already delivers its wheel — stays
+/// reversed. Its `links` record every route it was seen on, and a direct
+/// route names the ids the OS reports for it. A receiver's ids come only from
+/// the inventory; it stays listed while its mice sleep.
+///
+/// Where the OS reports a receiver's mice through the receiver's own node
+/// ([`PairedInput`]), the receiver is one source for all of them, so they
+/// share one software decision ([`reverse_source`]), and each mouse's
+/// firmware invert bit makes up the difference ([`configured_wheel_mode`]).
+/// Devices without a wheel (keyboards and the like) take no part.
+pub(super) fn software_scroll_inversion(
+    config: &Config,
+    devices: &[AgentDevice],
+) -> ScrollInversion {
+    let wants = |key: &str, route_key: &str| {
+        config.device_enabled(key)
+            && config
+                .devices
+                .get(key)
+                .is_some_and(|device| device.effective_invert_scroll(route_key))
+    };
+    // A disabled device gets no firmware writes, so its bit cannot help.
+    let invert_bit = |key: &str, capabilities: Option<Capabilities>| {
+        config.device_enabled(key) && capabilities.is_some_and(|caps| caps.scroll_inversion)
+    };
+    // Per source, each mouse reached through it, by config key: the live
+    // inventory entry replaces the saved one for the same mouse.
+    let mut sources: BTreeMap<(u16, u16), BTreeMap<&str, WheelVote>> = BTreeMap::new();
+    for (key, device) in &config.devices {
+        let wheel = device
+            .identity
+            .as_ref()
+            .is_none_or(|identity| has_wheel(identity.kind));
+        if !wheel {
+            continue;
+        }
+        for (route_key, link) in &device.links {
+            if let Some(DeviceRoute::Direct {
+                vendor_id,
+                product_id,
+            }) = DeviceStableId::direct_route_of_key(route_key)
+            {
+                let capabilities = link.capabilities.or_else(|| {
+                    device
+                        .identity
+                        .as_ref()
+                        .map(|identity| identity.capabilities)
+                });
+                sources.entry((vendor_id, product_id)).or_default().insert(
+                    key,
+                    WheelVote {
+                        wants: wants(key, route_key),
+                        invert_bit: invert_bit(key, capabilities),
+                    },
+                );
+            }
+        }
+    }
+    for dev in devices.iter().filter(|dev| has_wheel(dev.kind)) {
+        if let Some(source) = dev.transport {
+            sources.entry(source).or_default().insert(
+                &dev.config_key,
+                WheelVote {
+                    wants: wants(&dev.config_key, &stable_id(dev).route_key()),
+                    invert_bit: invert_bit(&dev.config_key, dev.capabilities),
+                },
+            );
+        }
+    }
+    let mut inversion = ScrollInversion::default();
+    for ((vendor, product), votes) in sources {
+        let votes: Vec<WheelVote> = votes.into_values().collect();
+        if reverse_source(&votes) {
+            inversion.insert(vendor, product);
+        }
+    }
+    inversion
+}
+
+/// Which node the OS reports a receiver-paired device's input from, and so
+/// which ids the capture layer's events name as its source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PairedInput {
+    /// The receiver's own node, for every device paired to it.
+    Receiver,
+    /// A node of the device's own, named by the receiver's vendor id and the
+    /// device's wireless product id.
+    OwnNode,
+}
+
+impl PairedInput {
+    /// This host's. Linux's `hid-logitech-dj` gives each device paired to a
+    /// receiver a child node of its own and reports the device's input from
+    /// it: the node `openlogi-hid` keeps out of HID++ enumeration
+    /// (`is_receiver_child_node`). macOS and Windows report it from the
+    /// receiver.
+    pub(super) const HOST: Self = if cfg!(target_os = "linux") {
+        Self::OwnNode
+    } else {
+        Self::Receiver
+    };
+
+    /// The vendor and product id the capture layer's events name for the
+    /// device with wireless product id `wpid` in `inv`, reached by `route`. A
+    /// direct device's node is its own, which `inv` lists in its receiver's
+    /// place. `None` for a device on a node of its own whose wireless id is
+    /// unknown: no source can be named for it, so the hook reverses none and
+    /// its firmware bit carries its inversion.
+    pub(super) fn source(
+        self,
+        inv: &DeviceInventory,
+        route: Option<&DeviceRoute>,
+        wpid: Option<u16>,
+    ) -> Option<(u16, u16)> {
+        let listed = (inv.receiver.vendor_id, inv.receiver.product_id);
+        match (self, route) {
+            (_, Some(DeviceRoute::Direct { .. })) | (Self::Receiver, _) => Some(listed),
+            (Self::OwnNode, _) => wpid.map(|wpid| (inv.receiver.vendor_id, wpid)),
+        }
+    }
+}
+
+/// One mouse's say in its source's software reversal.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct WheelVote {
+    /// Whether the mouse should scroll inverted.
+    pub(super) wants: bool,
+    /// Whether its firmware invert bit can be written, to make up a
+    /// difference from the source's software reversal.
+    pub(super) invert_bit: bool,
+}
+
+/// Whether to reverse one source in software, given its mice's votes.
+///
+/// A mouse whose wish differs from the source's reversal gets its firmware
+/// bit set, which keeps its scrolling right but also reverses the
+/// Accessibility Zoom macOS derives from its wheel. So the choice sets the
+/// fewest bits — none when the mice agree — and is valid only when every
+/// mouse that needs a bit has one; a tie keeps the wheel native. When neither
+/// choice can serve every mouse, the majority is served.
+pub(super) fn reverse_source(votes: &[WheelVote]) -> bool {
+    let wanting = votes.iter().filter(|vote| vote.wants).count();
+    let declining = votes.len() - wanting;
+    let reversal_works = votes.iter().all(|vote| vote.wants || vote.invert_bit);
+    let native_works = votes.iter().all(|vote| !vote.wants || vote.invert_bit);
+    match (reversal_works, native_works) {
+        (true, false) => true,
+        (false, true) => false,
+        // Both work, or neither does: the fewest bits, or the most mice
+        // served, is the larger side; a tie stays native.
+        _ => declining < wanting,
+    }
+}
+
+/// Whether a device of `kind` has a scroll wheel software inversion is for.
+fn has_wheel(kind: DeviceKind) -> bool {
+    matches!(
+        kind,
+        DeviceKind::Mouse | DeviceKind::Trackball | DeviceKind::Unknown
+    )
+}
+
 /// Whether the scrolling the agent posts for `dev`'s main wheel is reversed —
 /// a wheel-hold button's horizontal scroll and the diverted smooth wheel: the
 /// inversion its native wheel gets. A wheel with the native `0x2121`
 /// invert bit is written the value effective on the link `dev` is reached
 /// by ([`configured_wheel_mode`]); one without it is reversed by the hook
-/// from the device-level setting (`Orchestrator::publish_scroll_inversion`).
+/// ([`software_scroll_inversion`]).
 /// Unknown capabilities write and reverse nothing, so nothing is inverted.
 pub(super) fn wheel_inverted(config: &Config, dev: &AgentDevice) -> bool {
     match dev.capabilities {
@@ -228,6 +387,7 @@ pub(super) fn build_devices(
                 continue;
             };
             let route = DeviceRoute::for_slot(inv, paired.slot);
+            let transport = PairedInput::HOST.source(inv, route.as_ref(), paired.wpid);
             let stable_id = DeviceStableId::from_parts(
                 route.as_ref(),
                 paired.slot,
@@ -259,6 +419,7 @@ pub(super) fn build_devices(
                 settings_revision: paired.settings_revision,
                 codename: paired.codename.clone(),
                 battery: paired.battery.clone(),
+                transport,
             });
         }
     }
@@ -292,6 +453,7 @@ pub(super) fn build_devices(
             // Its name is its display name, and it reports no battery.
             codename: None,
             battery: None,
+            transport: None,
         });
     }
     // Order by the same canonical key the GUI carousel uses, so the
