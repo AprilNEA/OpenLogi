@@ -66,7 +66,7 @@ impl AppState {
         resolver: &AssetResolver,
         cameras: &[openlogi_camera::Camera],
     ) -> StateEvents {
-        let microphones = self.microphones().to_vec();
+        let microphones = self.microphones();
         let rebuild = |config: &Config| {
             build_device_list(
                 inventories,
@@ -138,7 +138,7 @@ impl AppState {
     /// that has not finished, or cannot, says nothing about them.
     pub(super) fn refresh_microphone_records(&mut self, resolver: &AssetResolver) -> StateEvents {
         let mut records: Vec<DeviceRecord> =
-            microphone_records(self.microphones(), resolver).collect();
+            microphone_records(&self.microphones(), resolver).collect();
         apply_custom_names(&mut records, &self.config);
         let others = &self.devices.records;
         records.extend(

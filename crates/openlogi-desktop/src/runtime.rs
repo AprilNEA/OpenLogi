@@ -371,7 +371,7 @@ impl Runtime {
             }
             ipc::GuiUpdate::MicrophoneWritten { id, write, result } => cx.update(|cx| {
                 AppState::apply(cx, |state| {
-                    state.apply_microphone_written(id, write, result)
+                    state.apply_microphone_written(&id, write, result)
                 });
             }),
             ipc::GuiUpdate::DisableKeysWriteResult { context, result } => cx.update(|cx| {

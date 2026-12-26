@@ -56,7 +56,7 @@ impl TestContext<'_> {
     fn answer(&mut self, write: &SetMicrophone, error: Option<MicrophoneError>) {
         self.cx.update(|_, cx| {
             AppState::apply(cx, |state| {
-                state.apply_microphone_written(write.id.clone(), write.write, error.map(Err))
+                state.apply_microphone_written(&write.id, write.write, error.map(Err))
             });
         });
         draw(self.cx);
