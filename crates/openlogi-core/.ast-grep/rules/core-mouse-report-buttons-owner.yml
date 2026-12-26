@@ -1,0 +1,31 @@
+# Owner: openlogi_core::binding::flash::REPORT_BUTTONS_MAX — a HID mouse
+# report carries buttons 1..=16, the field being 16 bits wide.
+id: core-mouse-report-buttons-owner
+language: rust
+severity: error
+message: Use REPORT_BUTTONS_MAX for the last mouse button a HID report carries.
+note: |
+  The button count was written out at every site that ranged over it: the
+  validator, the mask decoder, the agent-button range and the desktop's
+  action picker, whose copy stopped at 8 and hid the buttons the mouse's own
+  profiles press. See "Single source of truth" in AGENTS.md.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/binding/flash.rs
+  # The protocol crate decodes the register's own 16-bit field by hand.
+  - crates/openlogi-hidpp/**
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  any:
+    # A `match` arm.
+    - kind: range_pattern
+      regex: '(?:^|[^0-9])[19]\s*\.\.=\s*16\b'
+    # The same range as an expression: `for` and a `let`.
+    - kind: range_expression
+      regex: '(?:^|[^0-9])[19]\s*\.\.=\s*16\b'
+    # A macro argument is a token tree, which no expression or pattern node
+    # reaches.
+    - kind: token_tree
+      regex: '(?:^|[^0-9])[19]\s*\.\.=\s*16\b'

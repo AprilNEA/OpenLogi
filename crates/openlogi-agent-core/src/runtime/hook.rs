@@ -13,7 +13,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use openlogi_core::binding::{
-    Action, Binding, ButtonId, GestureDirection, SwipeAccumulator, default_binding,
+    Action, Binding, ButtonId, GestureDirection, MouseButtonNumber, SwipeAccumulator,
+    default_binding, flash::is_flash_bindings_input,
 };
 use openlogi_core::config::KeyTrigger;
 use openlogi_hid::DeviceRoute;
@@ -61,9 +62,69 @@ pub struct HookMaps {
     /// Devices with a G-Shift button held, set by HID++ capture. Survives map
     /// rebuilds like `diverted_buttons`.
     pub(crate) shift_held: BTreeSet<String>,
+    /// The bindings of the slots of each onboard profile of a
+    /// flash-bindings mouse (the G700), by the profile's flash page, for the
+    /// app in front. Configuration, rebuilt with the rest.
+    pub(crate) flash_slot_bindings: BTreeMap<u8, BTreeMap<ButtonId, Binding>>,
+    /// The flash mouse whose slots [`Self::flash_slot_bindings`] holds, and
+    /// the only one whose flash jobs publish [`Self::flash_routes`].
+    /// Configuration, rebuilt with the rest.
+    pub(crate) flash_owner: Option<DeviceRoute>,
+    /// The profile slot each agent button of that mouse stands for, as the
+    /// flash-write task last found or wrote its flash. A hardware
+    /// observation, so it survives map rebuilds that keep its owner.
+    pub(crate) flash_routes: BTreeMap<MouseButtonNumber, FlashRoute>,
+    /// The profile slots of that mouse the app under the pointer binds
+    /// otherwise than the focused app. Configuration, rebuilt with the rest.
+    pub(crate) flash_unlike_focus: BTreeSet<FlashRoute>,
+}
+
+/// The slot of one onboard profile an agent button stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct FlashRoute {
+    /// The flash page of the profile.
+    pub(crate) page: u8,
+    /// The slot's button.
+    pub(crate) slot: ButtonId,
 }
 
 impl HookMaps {
+    /// The binding of the profile slot that presses agent button `number`
+    /// on a flash-bindings mouse, if the flash routes one there, and the
+    /// pointer identity a press of it carries: the slot's own, as the app
+    /// under the pointer binds it alike or unlike the focused app.
+    fn flash_press(&self, number: MouseButtonNumber) -> Option<(Binding, Option<PointerPress>)> {
+        let route = self.flash_routes.get(&number)?;
+        let binding = self
+            .flash_slot_bindings
+            .get(&route.page)?
+            .get(&route.slot)
+            .cloned()?;
+        let pointer = self
+            .pointer
+            .as_ref()
+            .map(|pointer| pointer.press_bound(self.flash_unlike_focus.contains(route)));
+        Some((binding, pointer))
+    }
+
+    /// The directions of `id`'s gesture binding: a flash mouse's agent button
+    /// reads its profile slot's, every other button the selected device's.
+    fn gesture_directions(&self, id: ButtonId) -> Option<&BTreeMap<GestureDirection, Action>> {
+        if let ButtonId::Numbered(number) = id
+            && let Some(route) = self.flash_routes.get(&number.number())
+        {
+            return match self
+                .flash_slot_bindings
+                .get(&route.page)?
+                .get(&route.slot)?
+            {
+                Binding::Gesture(directions) => Some(directions),
+                _ => None,
+            };
+        }
+        self.gestures.get(&id)
+    }
+
     /// The held G-Shift layer's binding for `id`, which replaces the
     /// selected device's own binding and gestures for the press.
     fn shift_binding(&self, id: ButtonId) -> Option<&Binding> {
@@ -472,24 +533,28 @@ fn try_queue_action(
     }
 }
 
-/// Remap path for Middle/Back/Forward. Must stay lock-light and non-blocking.
-fn handle_button(
+/// Whether `device` is a mouse whose buttons its own flash binds. Every
+/// button it reports is already what its flash made of the press, so the
+/// hook leaves all of them alone except the agent buttons it routes.
+fn is_flash_source(device: Option<&EventDevice>) -> bool {
+    device.is_some_and(|device| {
+        let id = |id: Option<u32>| id.and_then(|id| u16::try_from(id).ok());
+        matches!(
+            (id(device.vendor_id), id(device.product_id)),
+            (Some(vendor), Some(product)) if is_flash_bindings_input(vendor, product)
+        )
+    })
+}
+
+/// An attributed press can lose its attribution mid-press (its holder became
+/// unreadable, was unplugged, or its release was ambiguous). The release that
+/// would end that press never arrives as that device's, so cancel only that
+/// device's hold or binding.
+fn cancel_invalidated(
     id: ButtonId,
-    pressed: bool,
-    device: Option<&EventDevice>,
     invalidated_sources: &[EventDevice],
-    hooks: &SharedHookMaps,
     dispatcher: &ActionDispatcher,
-    capture_safari_pid: impl FnOnce() -> Option<i32>,
-) -> EventDisposition {
-    // Primary L/R always pass through (suppressing them would brick the mouse).
-    if !id.is_os_hook_button() {
-        return EventDisposition::PassThrough;
-    }
-    // An attributed press can lose its attribution mid-press (its holder became
-    // unreadable, was unplugged, or its release was ambiguous). The release that
-    // would end that press never arrives as that device's, so cancel only that
-    // device's hold or binding.
+) {
     for source in invalidated_sources {
         let phase = PRESSES.with_borrow_mut(|presses| presses.take_source(id, source));
         match phase {
@@ -501,6 +566,29 @@ fn handle_button(
             }
             _ => {}
         }
+    }
+}
+
+/// Remap path for Middle/Back/Forward. Must stay lock-light and non-blocking.
+fn handle_button(
+    id: ButtonId,
+    pressed: bool,
+    device: Option<&EventDevice>,
+    invalidated_sources: &[EventDevice],
+    hooks: &SharedHookMaps,
+    dispatcher: &ActionDispatcher,
+    capture_safari_pid: impl FnOnce() -> Option<i32>,
+) -> EventDisposition {
+    // Before any early return: the event that reports a lost attribution
+    // may itself be unattributed, or a button the hook otherwise ignores,
+    // while the press it orphans is a flash mouse's agent button.
+    cancel_invalidated(id, invalidated_sources, dispatcher);
+    if is_flash_source(device) {
+        return handle_flash_button(id, pressed, device, hooks, dispatcher, capture_safari_pid);
+    }
+    // Primary L/R always pass through (suppressing them would brick the mouse).
+    if !id.is_os_hook_button() {
+        return EventDisposition::PassThrough;
     }
     if !button_source_may_remap(device) {
         return EventDisposition::PassThrough;
@@ -610,7 +698,7 @@ fn end_press(
                 let action = hooks
                     .try_read()
                     .ok()
-                    .map(|m| resolve_gesture_click(&m.gestures, id));
+                    .map(|m| resolve_gesture_click(m.gesture_directions(id), id));
                 if let Some(action) = action {
                     dispatcher.try_dispatch_while_pressed(&press, &action);
                 }
@@ -621,6 +709,58 @@ fn end_press(
             dispatcher.try_hook_button_up(device, id);
         }
         PressPhase::Diverted(_) | PressPhase::Passthrough => {}
+    }
+    disposition
+}
+
+/// A button of a flash-bindings mouse. Only an agent button the flash
+/// routes a slot to runs that slot's binding; every other button, the
+/// mouse's own Back and Forward among them, is what the user bound on the
+/// mouse and passes through.
+fn handle_flash_button(
+    id: ButtonId,
+    pressed: bool,
+    device: Option<&EventDevice>,
+    hooks: &SharedHookMaps,
+    dispatcher: &ActionDispatcher,
+    capture_safari_pid: impl FnOnce() -> Option<i32>,
+) -> EventDisposition {
+    let ButtonId::Numbered(number) = id else {
+        return EventDisposition::PassThrough;
+    };
+    if !pressed {
+        // Drop the PRESSES borrow before any queueing (re-entrancy freeze hazard).
+        let released = PRESSES.with_borrow_mut(|presses| presses.release_at(id, device));
+        return end_press(id, device, released, hooks, dispatcher);
+    }
+    // The slot's binding is the flash mouse's own, not a layer of the selected
+    // device, and so is the focus check its press carries.
+    let press = hooks
+        .try_read()
+        .ok()
+        .and_then(|maps| maps.flash_press(number.number()));
+    let phase = match press {
+        Some((binding, pointer)) => {
+            let is_gesture = matches!(binding, Binding::Gesture(_));
+            start_press(
+                id,
+                device,
+                Some(binding),
+                is_gesture,
+                ActionDispatchTarget::for_pointer(pointer, capture_safari_pid),
+                dispatcher,
+            )
+        }
+        None => PressPhase::Passthrough,
+    };
+    let disposition = phase.disposition();
+    let restarted = matches!(
+        phase,
+        PressPhase::HeldAsGesture { .. } | PressPhase::Suppressed { .. }
+    );
+    let displaced = PRESSES.with_borrow_mut(|presses| presses.press_at(id, device, phase));
+    if !restarted && let Some(PressPhase::HeldAsGesture { hold }) = displaced {
+        dispatcher.cancel_stale_hook_press(&hold.press);
     }
     disposition
 }
@@ -653,10 +793,10 @@ fn handle_moved(
     let commit = PRESSES.with_borrow_mut(|presses| presses.accumulate(delta_x, delta_y));
     if let Some((press, button, dir)) = commit {
         let action = hooks.try_read().ok().map(|m| {
-            m.gestures
-                .get(&button)
+            let directions = m.gesture_directions(button);
+            directions
                 .and_then(|dirs| dirs.get(&dir).cloned())
-                .unwrap_or_else(|| resolve_gesture_click(&m.gestures, button))
+                .unwrap_or_else(|| resolve_gesture_click(directions, button))
         });
         if let Some(action) = action {
             debug!(button = %button, ?dir, "gesture swipe committed");
@@ -823,11 +963,10 @@ pub fn start(
 /// left the gesture set mid-hold). The fallback guarantees a gesture button's
 /// suppressed press is never swallowed into nothing.
 fn resolve_gesture_click(
-    gestures: &BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
+    directions: Option<&BTreeMap<GestureDirection, Action>>,
     id: ButtonId,
 ) -> Action {
-    gestures
-        .get(&id)
+    directions
         .and_then(|m| m.get(&GestureDirection::Click).cloned())
         .unwrap_or_else(|| default_binding(id))
 }

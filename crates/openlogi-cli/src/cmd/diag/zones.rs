@@ -6,11 +6,10 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::Args;
 use openlogi_core::color::Rgb;
 use openlogi_hid::write::{LitZone, ZoneWalkStep};
-use openlogi_ipc::client::ConnectError;
 
 use crate::cmd::diag::select_device;
 
@@ -54,12 +53,7 @@ fn parse_answer(line: Option<&str>) -> Answer {
 pub async fn run(args: ZonesArgs) -> Result<()> {
     // The agent writes lighting whenever a device arrives; the walk does not
     // take its lighting lock, so they must not run together.
-    if !matches!(
-        crate::agent::connect().await,
-        Err(ConnectError::Endpoint(_))
-    ) {
-        bail!("the OpenLogi agent is running; quit it, then run this again");
-    }
+    let _agent = crate::agent::exclude().await?;
     let lit: Rgb = args.color.trim_start_matches('#').parse()?;
     let (route, name) = select_device(args.device.as_deref(), &[0x8081]).await?;
     println!("device: {name} ({route})");

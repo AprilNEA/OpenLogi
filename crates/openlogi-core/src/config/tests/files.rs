@@ -28,6 +28,31 @@ fn canonical_configuration_example_parses() {
     );
 }
 
+/// The documented G700 entry keeps each onboard profile's bindings by its
+/// flash page, and saves back as it was read.
+#[test]
+fn documented_flash_profile_config_round_trips() {
+    let body = include_str!("../../../../../docs/config.example.toml");
+    let config: Config = toml::from_str(body).expect("documented config must parse");
+    let key = "receiver:c531a1b2:slot:1";
+    assert_eq!(
+        config.flash_profile_pages(key),
+        std::collections::BTreeSet::from([2, 4])
+    );
+    let g6 = |config: &Config, page| {
+        config
+            .flash_profile_config(key, page)
+            .stored_bindings(key)
+            .get(&ButtonId::G6)
+            .cloned()
+    };
+    assert_eq!(g6(&config, 4), Some(Binding::Single(Action::Copy)));
+    assert_eq!(g6(&config, 2), Some(Binding::Single(Action::Paste)));
+    let saved = toml::to_string(&config.devices[key]).expect("serialize");
+    let back: DeviceConfig = toml::from_str(&saved).expect("parse");
+    assert_eq!(back, config.devices[key]);
+}
+
 #[test]
 fn first_save_preserves_the_previous_config_for_recovery() {
     let dir = tempfile::tempdir().expect("tempdir");

@@ -1,0 +1,113 @@
+{
+  "images": [
+    {
+      "key": "device_image",
+      "origin": {
+        "width": 973,
+        "height": 1600
+      },
+      "assignments": [
+        {
+          "slotId": "g700_g1_m1",
+          "marker": {
+            "x": 268,
+            "y": 211
+          }
+        },
+        {
+          "slotId": "g700_g2_m1",
+          "marker": {
+            "x": 714,
+            "y": 211
+          }
+        },
+        {
+          "slotId": "g700_g3_m1",
+          "marker": {
+            "x": 486,
+            "y": 324
+          }
+        },
+        {
+          "slotId": "g700_g8_m1",
+          "marker": {
+            "x": 138,
+            "y": 467
+          }
+        },
+        {
+          "slotId": "g700_g9_m1",
+          "marker": {
+            "x": 133,
+            "y": 357
+          }
+        },
+        {
+          "slotId": "g700_g10_m1",
+          "marker": {
+            "x": 143,
+            "y": 251
+          }
+        },
+        {
+          "slotId": "g700_g11_m1",
+          "marker": {
+            "x": 495,
+            "y": 709
+          }
+        },
+        {
+          "slotId": "g700_g12_m1",
+          "marker": {
+            "x": 414,
+            "y": 329
+          }
+        },
+        {
+          "slotId": "g700_g13_m1",
+          "marker": {
+            "x": 584,
+            "y": 329
+          }
+        }
+      ]
+    },
+    {
+      "key": "device_side",
+      "origin": {
+        "width": 669,
+        "height": 1600
+      },
+      "assignments": [
+        {
+          "slotId": "g700_g4_m1",
+          "marker": {
+            "x": 440,
+            "y": 797
+          }
+        },
+        {
+          "slotId": "g700_g5_m1",
+          "marker": {
+            "x": 440,
+            "y": 669
+          }
+        },
+        {
+          "slotId": "g700_g6_m1",
+          "marker": {
+            "x": 496,
+            "y": 797
+          }
+        },
+        {
+          "slotId": "g700_g7_m1",
+          "marker": {
+            "x": 491,
+            "y": 658
+          }
+        }
+      ]
+    }
+  ]
+}

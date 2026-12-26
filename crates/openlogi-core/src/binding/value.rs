@@ -237,6 +237,29 @@ impl Binding {
         }
     }
 
+    /// This binding, its shape kept, with each action it runs replaced by
+    /// `f` of it.
+    #[must_use]
+    pub fn map_actions(self, mut f: impl FnMut(Action) -> Action) -> Self {
+        match self {
+            Binding::Single(action) => Binding::Single(f(action)),
+            Binding::Gesture(map) => Binding::Gesture(
+                map.into_iter()
+                    .map(|(direction, action)| (direction, f(action)))
+                    .collect(),
+            ),
+            Binding::LongPress(LongPressBinding { short, long }) => {
+                Binding::LongPress(LongPressBinding::new(f(short), f(long)))
+            }
+            Binding::WheelHold(WheelHoldBinding { click, wheel }) => {
+                Binding::WheelHold(WheelHoldBinding {
+                    click: f(click),
+                    wheel,
+                })
+            }
+        }
+    }
+
     /// Fill any unbound directions of a [`Gesture`](Binding::Gesture) binding
     /// with their canonical [`default_gesture_binding`], so a button promoted to
     /// the gesture role always exposes the full five-direction set — rather than

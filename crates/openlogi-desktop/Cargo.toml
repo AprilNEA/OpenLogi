@@ -25,6 +25,7 @@ openlogi-assets = { path = "../openlogi-assets" }
 openlogi-ipc = { path = "../openlogi-ipc" }
 openlogi-permissions = { path = "../openlogi-permissions" }
 tarpc = { workspace = true }
+atomic-write-file = { workspace = true }
 gpui-kit = { workspace = true }
 swr-core = { workspace = true }
 swr-gpui = { workspace = true }

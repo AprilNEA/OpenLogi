@@ -87,7 +87,11 @@ impl AppState {
             self.store_inventory_snapshot(&snapshot.inventory);
         }
 
+        let reconnected = !matches!(self.agent.link, AgentLink::Ready(_));
         let agent = self.set_agent_link(AgentLink::Ready(snapshot.status.clone()));
+        if reconnected {
+            self.reread_awaited_flash_profiles();
+        }
         let camera = self.set_camera_active(snapshot.camera_active);
         let foreground = self.set_foreground(snapshot.foreground.clone());
         let lights = self.adopt_changes_on_lights(&snapshot.lights);
@@ -173,6 +177,7 @@ impl AppState {
     /// live agent keeps its last status but marks it as reconnecting; any
     /// other link has no live state to mark.
     pub fn agent_link_lost(&mut self) -> StateEvents {
+        self.agent_left_flash_edits();
         match &self.agent.link {
             AgentLink::Ready(status) => {
                 let status = status.clone();
