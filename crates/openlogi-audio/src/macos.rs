@@ -410,3 +410,52 @@ fn read_string(device: AudioObjectID, selector: AudioObjectPropertySelector) -> 
     let string = unsafe { CFRetained::from_raw(string) };
     Some(string.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read as _;
+    use std::sync::Mutex;
+
+    use super::{Control, Located};
+
+    #[test]
+    fn only_a_complete_microphone_write_is_logged_at_info() {
+        let mute = Located {
+            device: 42,
+            control: Control::Muted,
+            elements: vec![1, 2],
+        };
+        let (mut reader, writer) = std::io::pipe().expect("log pipe");
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(Mutex::new(writer))
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || {
+            let partial = mute.write_elements(0_u32, |_, address, _| {
+                if address.mElement == 2 {
+                    Err(-1)
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(partial, Err(-1));
+            mute.write_elements(1_u32, |_, _, _| Ok(()))
+                .expect("both channels");
+        });
+
+        let mut log = String::new();
+        reader.read_to_string(&mut log).expect("log text");
+        assert_eq!(log.lines().count(), 1, "{log}");
+        for field in [
+            "INFO",
+            "microphone control written",
+            "device=42",
+            "control=Muted",
+            "value=1",
+        ] {
+            assert!(log.contains(field), "missing {field} in {log}");
+        }
+    }
+}

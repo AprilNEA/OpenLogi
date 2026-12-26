@@ -6122,6 +6122,7 @@ dependencies = [
  "openlogi-core",
  "openlogi-device-registry",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
