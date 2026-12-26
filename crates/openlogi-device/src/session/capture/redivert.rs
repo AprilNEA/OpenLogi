@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use futures_lite::StreamExt as _;
+use hidpp::protocol::v20::{ErrorType, Hidpp20Error};
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
@@ -22,21 +23,24 @@ const WINDOW: Duration = Duration::from_mins(1);
 
 const REDIVERTS_PER_WINDOW: u8 = 3;
 
+/// What a [`ControlRecovery`] allows for one re-divert.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Redivert {
+enum Redivert {
     Allowed,
     Exhausted,
     StillExhausted,
 }
 
+/// One control's verification result and re-divert budget for this session.
 /// Two clients that each divert a control again after the other hands it back
 /// would trade `setCidReporting` writes as fast as the link carries them: the
 /// response to each write is the other client's trigger. The budget ends such
 /// a loop after a few rounds, and allows re-diverts again once the window
 /// passes.
 #[derive(Debug, Default)]
-pub(super) struct RedivertBudget {
-    windows: BTreeMap<ControlId, Window>,
+struct ControlRecovery {
+    window: Option<Window>,
+    verification: Verification,
 }
 
 #[derive(Debug)]
@@ -56,9 +60,10 @@ impl Window {
     }
 }
 
-impl RedivertBudget {
-    pub(super) fn take(&mut self, cid: ControlId, now: Instant) -> Redivert {
-        let window = self.windows.entry(cid).or_insert_with(|| Window::open(now));
+impl ControlRecovery {
+    /// Spend one re-divert at `now` if the window has one left.
+    fn take(&mut self, now: Instant) -> Redivert {
+        let window = self.window.get_or_insert_with(|| Window::open(now));
         if now.duration_since(window.opened) >= WINDOW {
             *window = Window::open(now);
         }
@@ -78,17 +83,14 @@ pub(super) struct ReportingChanges {
     /// `None` when the session armed no `0x1b04` control, or once the
     /// subscription has closed.
     changes: Option<ReportingChangeStream>,
-    budget: RedivertBudget,
-    // The wheel may recover before every control has answered.
-    verification_pending: bool,
+    recovery: BTreeMap<ControlId, ControlRecovery>,
 }
 
 impl ReportingChanges {
     pub(super) fn new(changes: Option<ReportingChangeStream>) -> Self {
         Self {
             changes,
-            budget: RedivertBudget::default(),
-            verification_pending: false,
+            recovery: BTreeMap::new(),
         }
     }
 
@@ -114,27 +116,15 @@ impl ReportingChanges {
         wheel_reset: bool,
         guard: &RepairGuard<'_>,
     ) {
-        if !wheel_reset && !self.verification_pending {
+        let Some((controls, reporting)) = armed.armed_reporting() else {
             return;
-        }
-        self.verification_pending = false;
-        if let Some((controls, reporting)) = armed.armed_reporting() {
-            for &owned in reporting {
-                if !guard.current() {
-                    self.verification_pending = true;
-                    break;
-                }
-                if !verify_control(
-                    controls,
-                    owned,
-                    &mut self.budget,
-                    A::NAME,
-                    Source::Wheel(guard),
-                )
-                .await
-                {
-                    self.verification_pending = true;
-                }
+        };
+        for &owned in reporting {
+            let recovery = self.recovery_for(owned.cid);
+            if wheel_reset || recovery.verification == Verification::Retry {
+                recovery
+                    .verify(controls, owned, A::NAME, Source::Wheel(guard))
+                    .await;
             }
         }
     }
@@ -144,37 +134,92 @@ impl ReportingChanges {
         armed: &A,
         echo: CidReportingChangeEcho,
     ) {
-        redivert_after(armed, echo, &mut self.budget).await;
+        let Some((controls, reporting)) = armed.armed_reporting() else {
+            return;
+        };
+        let cid = echo.cid;
+        let raw_cid = cid.0;
+        let Some(owned) = reporting.iter().find(|owned| owned.cid == cid).copied() else {
+            debug!(
+                cid = format_args!("{raw_cid:#06x}"),
+                capture = A::NAME,
+                ?echo,
+                "another client changed a control that capture does not divert"
+            );
+            return;
+        };
+        self.recovery_for(cid)
+            .verify(controls, owned, A::NAME, Source::Foreign(echo))
+            .await;
+    }
+
+    fn recovery_for(&mut self, cid: ControlId) -> &mut ControlRecovery {
+        self.recovery.entry(cid).or_default()
     }
 }
 
-/// Failures are logged, not propagated: the next reconnect re-arms every
-/// control.
-async fn redivert_after<A: ArmedCapture>(
-    armed: &A,
-    echo: CidReportingChangeEcho,
-    budget: &mut RedivertBudget,
-) {
-    let Some((controls, reporting)) = armed.armed_reporting() else {
-        return;
-    };
-    let cid = echo.cid;
-    let raw_cid = cid.0;
-    let Some(owned) = reporting.iter().find(|owned| owned.cid == cid).copied() else {
-        debug!(
+impl ControlRecovery {
+    async fn verify(
+        &mut self,
+        controls: &ReprogControlsV4,
+        owned: ArmedReporting,
+        capture: &'static str,
+        trigger: Source<'_>,
+    ) {
+        if self.verification == Verification::Unsupported {
+            return;
+        }
+        let idle = matches!(trigger, Source::Wheel(_));
+        let result = verify_control(controls, owned, self, capture, trigger).await;
+        // A foreign echo alone must not schedule idle work.
+        if idle || result != Verification::Retry {
+            self.verification = result;
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Verification {
+    #[default]
+    Complete,
+    Retry,
+    /// Neither a later reset nor another client's echo can make this
+    /// operation supported. A new capture session starts with a fresh map.
+    Unsupported,
+}
+
+impl Verification {
+    fn failed(
+        error: &Hidpp20Error,
+        cid: ControlId,
+        capture: &str,
+        source: &str,
+        operation: &str,
+    ) -> Self {
+        let raw_cid = cid.0;
+        let outcome = match error {
+            Hidpp20Error::Feature(
+                ErrorType::InvalidArgument
+                | ErrorType::LogitechInternal
+                | ErrorType::OutOfRange
+                | ErrorType::InvalidFeatureIndex
+                | ErrorType::InvalidFunctionId
+                | ErrorType::Unsupported,
+            )
+            | Hidpp20Error::UnsupportedResponse => Self::Unsupported,
+            _ => Self::Retry,
+        };
+        warn!(
+            capture,
+            source,
             cid = format_args!("{raw_cid:#06x}"),
-            capture = A::NAME,
-            ?echo,
-            "another client changed a control that capture does not divert"
+            operation,
+            ?error,
+            ?outcome,
+            "captured control operation failed"
         );
-        return;
-    };
-    debug!(
-        capture = A::NAME,
-        ?echo,
-        "checking a control changed by another client"
-    );
-    verify_control(controls, owned, budget, A::NAME, Source::Foreign(echo)).await;
+        outcome
+    }
 }
 
 enum Source<'a> {
@@ -182,26 +227,32 @@ enum Source<'a> {
     Foreign(CidReportingChangeEcho),
 }
 
-/// Return true if reporting was intact or the device accepted the repair.
 async fn verify_control(
     controls: &ReprogControlsV4,
     owned: ArmedReporting,
-    budget: &mut RedivertBudget,
+    budget: &mut ControlRecovery,
     capture: &'static str,
     trigger: Source<'_>,
-) -> bool {
+) -> Verification {
     let cid = owned.cid;
     let raw_cid = cid.0;
     let source = match trigger {
-        Source::Foreign(_) => "another client",
+        Source::Foreign(ref echo) => {
+            debug!(
+                capture,
+                ?echo,
+                "checking a control changed by another client"
+            );
+            "another client"
+        }
+        Source::Wheel(guard) if !guard.current() => return Verification::Retry,
         Source::Wheel(_) => "wheel recovery",
     };
     // Read the full state. A change notification contains only the fields written.
     let current = match controls.get_cid_reporting(cid).await {
         Ok(current) => current,
         Err(error) => {
-            warn!(capture, source, cid = format_args!("{raw_cid:#06x}"), %error, "cannot verify captured control");
-            return false;
+            return Verification::failed(&error, cid, capture, source, "getCidReporting");
         }
     };
     let Some(change) = owned.redivert_change(current) else {
@@ -210,14 +261,14 @@ async fn verify_control(
             cid = format_args!("{raw_cid:#06x}"),
             "control remains diverted"
         );
-        return true;
+        return Verification::Complete;
     };
     if let Source::Wheel(guard) = trigger
         && !guard.can_write().await
     {
-        return false;
+        return Verification::Retry;
     }
-    match budget.take(cid, Instant::now()) {
+    match budget.take(Instant::now()) {
         Redivert::Allowed => {}
         Redivert::Exhausted => {
             warn!(
@@ -226,9 +277,9 @@ async fn verify_control(
                 cid = format_args!("{raw_cid:#06x}"),
                 "control repeatedly lost diversion, leaving it native for now"
             );
-            return false;
+            return Verification::Retry;
         }
-        Redivert::StillExhausted => return false,
+        Redivert::StillExhausted => return Verification::Retry,
     }
     if let Source::Foreign(echo) = trigger {
         info!(
@@ -248,10 +299,9 @@ async fn verify_control(
     // before cleanup, or it can divert the control again after the restore.
     let repair = controls.clone().drain_writes();
     if let Err(error) = repair.set_cid_reporting(cid, change).await {
-        warn!(capture, source, cid = format_args!("{raw_cid:#06x}"), %error, "failed to restore control diversion");
-        return false;
+        return Verification::failed(&error, cid, capture, source, "setCidReporting");
     }
-    true
+    Verification::Complete
 }
 
 #[cfg(test)]
@@ -277,18 +327,16 @@ mod tests {
 
     #[test]
     fn budget_refuses_after_the_window_is_spent_and_warns_once() {
-        let mut budget = RedivertBudget::default();
+        let mut changes = ReportingChanges::new(None);
+        let mut take = |cid, now| changes.recovery_for(cid).take(now);
         let start = Instant::now();
         for _ in 0..REDIVERTS_PER_WINDOW {
-            assert_eq!(budget.take(CID, start), Redivert::Allowed);
+            assert_eq!(take(CID, start), Redivert::Allowed);
         }
-        assert_eq!(budget.take(CID, start), Redivert::Exhausted);
-        assert_eq!(
-            budget.take(CID, start + WINDOW / 2),
-            Redivert::StillExhausted
-        );
-        assert_eq!(budget.take(ControlId(CID.0 + 1), start), Redivert::Allowed);
-        assert_eq!(budget.take(CID, start + WINDOW), Redivert::Allowed);
+        assert_eq!(take(CID, start), Redivert::Exhausted);
+        assert_eq!(take(CID, start + WINDOW / 2), Redivert::StillExhausted);
+        assert_eq!(take(ControlId(CID.0 + 1), start), Redivert::Allowed);
+        assert_eq!(take(CID, start + WINDOW), Redivert::Allowed);
     }
 
     #[test]
