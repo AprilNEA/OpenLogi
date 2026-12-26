@@ -63,6 +63,8 @@ let
       # `cargo test --workspace` inside the Nix sandbox.
       (src + "/packaging/linux/nfpm.yaml")
       (src + "/xtask")
+      # Cargo resolves the Apple path override even for Linux builds.
+      (src + "/vendor/gpui-pre-apple")
     ];
   };
 

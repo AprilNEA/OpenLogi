@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+exclude = ["vendor/gpui-pre-apple"]
 members = [
     "crates/openlogi",
     "crates/openlogi-core",
@@ -172,3 +173,7 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+[patch.crates-io]
+# Remove once the workspace uses a GPUI release with command-buffer atlas retirement.
+gpui-pre-apple = { path = "vendor/gpui-pre-apple" }

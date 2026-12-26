@@ -25,6 +25,8 @@ PNGs = "PNGs"
 open_writeable = "open_writeable"
 SWCustomHighligt2 = "SWCustomHighligt2"
 udid = "udid"
+# mach_timebase_info_data_t numerator field.
+numer = "numer"
 
 [default.extend-words]
 # Technical terms and prefixes accepted in prose and compound identifiers.
