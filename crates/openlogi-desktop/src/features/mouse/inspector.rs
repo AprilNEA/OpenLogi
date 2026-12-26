@@ -17,6 +17,7 @@ use gpui_kit::component::{
 use openlogi_core::binding::{
     Action, ButtonId, GamingLayout, GestureDirection, default_binding, default_binding_on,
 };
+use openlogi_core::config::GestureHaptics;
 
 use super::editor_mode::Selection;
 use super::force_sensing::{PressForce, force_sensing_row};
@@ -49,6 +50,8 @@ pub(super) struct BindingInspectorData<'a> {
     pub virtual_thumbwheel: bool,
     /// Buttons that hold the wheel to scroll sideways, from the global profile.
     pub wheel_hold: &'a BTreeSet<ButtonId>,
+    /// What the device's gesture swipes play, `None` without a haptic engine.
+    pub gesture_haptics: Option<GestureHaptics>,
     pub editing_app: Option<&'a str>,
     pub overridden: Option<&'a BTreeMap<ButtonId, Action>>,
     /// The haptic panel's press-force row, present only while
@@ -390,6 +393,28 @@ fn wheel_hold_row(
     )
 }
 
+/// The haptic mouse's switch for a tap when a swipe runs its action. It
+/// covers every HID++ gesture source of the device, so each of their
+/// inspectors shows the same switch.
+fn gesture_haptics_row(haptics: GestureHaptics, pal: Palette) -> impl IntoElement {
+    toggle_row(
+        "inspector-gesture-haptics-row",
+        pal,
+        tr!("actions.gesture_haptics"),
+        tr!("actions.gesture_haptics_description"),
+        Toggle::new("inspector-gesture-haptics-toggle")
+            .selected(haptics != GestureHaptics::Off)
+            .on_change(|enabled, _window, cx| {
+                let haptics = if *enabled {
+                    GestureHaptics::Tap
+                } else {
+                    GestureHaptics::Off
+                };
+                AppState::apply(cx, |state| state.commit_gesture_haptics(haptics));
+            }),
+    )
+}
+
 fn inherited_gesture_inspector(
     button: ButtonId,
     app: &str,
@@ -505,6 +530,13 @@ fn gesture_inspector(
                         cx.notify();
                     });
                 }),
+        )
+        // Device-wide, so only the global profile offers it, as it does
+        // wheel hold; and only on HID++ gesture sources, whose swipes tap.
+        .when_some(
+            data.gesture_haptics
+                .filter(|_| data.editing_app.is_none() && button.is_hidpp_gesture_source()),
+            |panel, haptics| panel.child(gesture_haptics_row(haptics, pal)),
         )
         .children(
             data.press_force
@@ -1311,6 +1343,7 @@ mod tests {
             hidden_actions: &[],
             virtual_thumbwheel: true,
             wheel_hold,
+            gesture_haptics: None,
             editing_app: None,
             overridden: None,
             press_force: None,

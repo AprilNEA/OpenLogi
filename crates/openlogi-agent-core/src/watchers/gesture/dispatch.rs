@@ -217,10 +217,11 @@ impl InputDispatcher {
                     .and_then(|map| map.get(&direction))
                 {
                     debug!(key, %button, ?direction, action = %action.label(), "gesture → action");
+                    let tap = plan.gesture_tap(button, direction, action);
                     if !self
                         .outputs
                         .actions
-                        .try_dispatch_while_pressed(press, action)
+                        .try_dispatch_while_pressed(press, action, tap)
                     {
                         debug!(key, %button, ?direction, "gesture press no longer active — ignored");
                     }

@@ -357,6 +357,16 @@ Common device fields are:
   own force, and the agent never writes one. The desktop app sets it with the
   Press force slider in the Haptic Sense Panel's inspector on the mouse page,
   which saves the force the device reads back
+- `gesture_haptics` for mice with a haptic engine (HID++ `0x19b0`, the MX
+  Master 4): `"tap"` taps the mouse once when a swipe of one of its HID++
+  gesture sources (the gesture button, the DPI button, the Haptic Sense
+  Panel) runs its action. A click, a swipe with no action and a swipe bound
+  to "do nothing" tap nothing, and neither do Back, Forward or Middle-click
+  gestures. Taps play the way scripted haptics do: taps close together share
+  one arming of the engine, and an enable that arming made is handed back
+  once they stop. `"off"` (default) is silent and is omitted. The desktop app
+  sets it with the Haptic feedback switch in those buttons' gesture
+  inspectors on the mouse page
 - `g_key_owner` for G-series keyboards with HID++ `0x8010` G-keys:
   `"openlogi"` hands the whole G1–G5 row to OpenLogi, so every G-key runs its
   binding and an unbound one does nothing; absent or `"keyboard"` leaves the

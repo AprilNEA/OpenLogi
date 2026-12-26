@@ -87,6 +87,28 @@ pub struct DispatchPlan {
     pub(crate) pointer: Option<PointerSelection>,
     /// Bindings used while G-Shift is held.
     pub shift_bindings: BTreeMap<ButtonId, Binding>,
+    /// The mouse's route when it supports haptics and the user has opted in.
+    pub gesture_haptics: Option<DeviceRoute>,
+}
+
+impl DispatchPlan {
+    /// Which mouse to tap if the worker dispatches this gesture's action.
+    pub(crate) fn gesture_tap(
+        &self,
+        button: ButtonId,
+        direction: GestureDirection,
+        action: &Action,
+    ) -> Option<DeviceRoute> {
+        // Clicks already have physical feedback. Side gestures can also run
+        // through the OS hook, which never taps.
+        if !button.is_hidpp_gesture_source()
+            || direction == GestureDirection::Click
+            || *action == Action::None
+        {
+            return None;
+        }
+        self.gesture_haptics.clone()
+    }
 }
 
 /// One device's independently versioned hardware target and dispatch plan.
@@ -446,6 +468,7 @@ pub fn plan_for_device(
             momentum: config.momentum_scrolling(config_key),
             pointer: None,
             shift_bindings: shift_bindings_for(config, config_key),
+            gesture_haptics: None,
         },
     }
 }
@@ -464,6 +487,32 @@ mod tests {
         DeviceRoute::Bolt {
             receiver_uid: "cafe".into(),
             slot: 2,
+        }
+    }
+
+    #[test]
+    fn only_hidpp_swipes_with_an_action_can_tap() {
+        use ButtonId::{Back, DpiToggle, Forward, GestureButton, HapticPanel, MiddleClick};
+        use GestureDirection::{Click, Down, Left, Right, Up};
+
+        let mut plan =
+            plan_for_device(&Config::default(), "mouse", route(), None, 0, true).dispatch;
+        assert_eq!(plan.gesture_tap(GestureButton, Left, &Action::Copy), None);
+
+        plan.gesture_haptics = Some(route());
+        for button in [GestureButton, HapticPanel, DpiToggle] {
+            for direction in [Left, Right, Up, Down] {
+                assert_eq!(
+                    plan.gesture_tap(button, direction, &Action::Copy),
+                    Some(route()),
+                    "{button:?} swipe {direction}"
+                );
+            }
+            assert_eq!(plan.gesture_tap(button, Click, &Action::Copy), None);
+            assert_eq!(plan.gesture_tap(button, Left, &Action::None), None);
+        }
+        for button in [Back, Forward, MiddleClick] {
+            assert_eq!(plan.gesture_tap(button, Left, &Action::Copy), None);
         }
     }
 

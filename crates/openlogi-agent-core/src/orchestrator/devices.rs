@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use openlogi_core::config::{Config, DeviceConfig, ScrollResolution};
+use openlogi_core::config::{Config, DeviceConfig, GestureHaptics, ScrollResolution};
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
 use openlogi_hid::session::gesture::MainWheelDivert;
@@ -124,6 +124,18 @@ pub(super) fn wheel_inverted(config: &Config, dev: &AgentDevice) -> bool {
         Some(_) => config.invert_scroll(&dev.config_key),
         None => false,
     }
+}
+
+/// The route `dev`'s gesture swipes tap on: its own, while the user has
+/// gesture haptics on for it and it has a haptic engine. Unknown
+/// capabilities play nothing.
+pub(super) fn gesture_haptic_route(config: &Config, dev: &AgentDevice) -> Option<DeviceRoute> {
+    (config.gesture_haptics(&dev.config_key) != GestureHaptics::Off
+        && dev
+            .capabilities
+            .is_some_and(|capabilities| capabilities.haptic_feedback))
+    .then(|| dev.route.clone())
+    .flatten()
 }
 
 /// The saved report rate to push to `dev`: only to a device with a

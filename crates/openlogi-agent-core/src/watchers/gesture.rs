@@ -306,6 +306,8 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
         momentum,
         pointer: _,
         shift_bindings,
+        // Changing feedback alone must not cancel a held gesture.
+        gesture_haptics: _,
     } = a;
     *config_key == b.config_key
         && *bindings == b.bindings

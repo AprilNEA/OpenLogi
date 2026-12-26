@@ -18,7 +18,7 @@ use openlogi_core::binding::{Action, Binding, ButtonId, LONG_PRESS_THRESHOLD};
 use openlogi_hook::EventDevice;
 use tracing::warn;
 
-use super::ActionDispatchTarget;
+use super::{ActionDispatchTarget, DeviceRoute};
 
 /// OS-hook callbacks must fail open rather than block.
 const EVENT_QUEUE_CAPACITY: usize = 128;
@@ -346,6 +346,7 @@ pub(crate) enum ButtonRuntimeEvent {
     Triggered {
         press: ActivePress,
         action: Action,
+        tap: Option<DeviceRoute>,
     },
 }
 
@@ -360,6 +361,7 @@ enum ButtonInput {
     TriggerWhilePressed {
         token: PressToken,
         action: Action,
+        tap: Option<DeviceRoute>,
     },
     /// The wheel moved while the press `token` was down.
     WheelWhilePressed {
@@ -627,7 +629,12 @@ impl ButtonInputHandle {
         self.try_input(generation, ButtonInput::Pulse(press))
     }
 
-    pub(crate) fn try_trigger_while_pressed(&self, token: &PressToken, action: &Action) -> bool {
+    pub(crate) fn try_trigger_while_pressed(
+        &self,
+        token: &PressToken,
+        action: &Action,
+        tap: Option<DeviceRoute>,
+    ) -> bool {
         let generation = self.generation.load(Ordering::Acquire);
         if token.generation != generation {
             return false;
@@ -637,6 +644,7 @@ impl ButtonInputHandle {
             ButtonInput::TriggerWhilePressed {
                 token: token.clone(),
                 action: action.clone(),
+                tap,
             },
         )
     }

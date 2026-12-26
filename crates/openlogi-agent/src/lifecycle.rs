@@ -369,6 +369,9 @@ impl Armed {
                             .await
                             .switch_host_for_action(device_key.as_deref(), slot);
                     }
+                    ActionRequest::GestureTap { route } => {
+                        running.ring_haptics.play_gesture_tap(route, &running.inputs.ring);
+                    }
                     ActionRequest::SettingsWritten { route } => {
                         running
                             .orchestrator
