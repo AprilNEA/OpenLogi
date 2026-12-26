@@ -18,7 +18,8 @@ use openlogi_flow::frame::{FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
 use openlogi_flow::transport::{FlowConnection, TransportError, message_envelope};
 use openlogi_hid::{
-    ChannelPool, DeviceIoGate, HostSwitchError, PreparedHostSwitch, prepare_host_switch,
+    ChannelPool, DeviceIoGate, HostSwitchError, PrepareHostSwitchError, PreparedHostSwitch,
+    prepare_host_switch,
 };
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
@@ -116,8 +117,13 @@ pub(super) async fn acquire_and_prepare(
         return Err(SendReport::NotStarted("device I/O is suspended"));
     }
     let switches = prepare_all(devices, |device| async move {
-        let switch =
-            prepare_host_switch(&hardware.channel_pool, &device.route, device.slot.get()).await?;
+        let switch = prepare_host_switch(
+            &hardware.channel_pool,
+            &device.route,
+            device.slot.get(),
+            PREPARE_TIMEOUT,
+        )
+        .await?;
         Ok(switch.is_required().then_some(switch))
     })
     .await?;
@@ -129,32 +135,32 @@ pub(super) async fn acquire_and_prepare(
 ///
 /// A device that cannot switch keeps the whole transfer here: the request
 /// would list only the others, so the peer would report a complete transfer
-/// while a keyboard stayed behind its mouse.
+/// while a keyboard stayed behind its mouse. A claimed device that does not
+/// answer in time is left out instead: that is what tells that it is away.
 async fn prepare_all<'a, S, Prepare, Prepared>(
     devices: &'a [OutgoingDevice],
     prepare: Prepare,
 ) -> Result<Vec<(proto::DeviceIdentity, S)>, SendReport>
 where
     Prepare: Fn(&'a OutgoingDevice) -> Prepared,
-    Prepared: Future<Output = Result<Option<S>, HostSwitchError>>,
+    Prepared: Future<Output = Result<Option<S>, PrepareHostSwitchError>>,
 {
     let mut switches = Vec::with_capacity(devices.len());
     for device in devices {
-        match tokio::time::timeout(PREPARE_TIMEOUT, prepare(device)).await {
-            Ok(Ok(Some(switch))) => switches.push((device.identity.clone(), switch)),
-            Ok(Ok(None)) => debug!(route = %device.route, "device already on the peer's slot"),
-            Ok(Err(error)) => {
-                warn!(%error, route = %device.route, "cannot prepare the Flow switch; no device moves");
-                return Err(SendReport::NotStarted("a device could not be prepared"));
+        match prepare(device).await {
+            Err(PrepareHostSwitchError::NoAnswer(_)) if device.claimed => {
+                debug!(route = %device.route, "a device a Flow peer holds does not answer here");
             }
-            Err(_) => {
-                warn!(route = %device.route, "preparing the Flow switch timed out; no device moves");
+            Ok(Some(switch)) => switches.push((device.identity.clone(), switch)),
+            Ok(None) => debug!(route = %device.route, "device already on the peer's slot"),
+            Err(error) => {
+                warn!(%error, route = %device.route, "cannot prepare the Flow switch; no device moves");
                 return Err(SendReport::NotStarted("a device could not be prepared"));
             }
         }
     }
     if switches.is_empty() {
-        return Err(SendReport::NotStarted("every device is on the peer's slot"));
+        return Err(SendReport::NotStarted("no device here has to switch"));
     }
     Ok(switches)
 }

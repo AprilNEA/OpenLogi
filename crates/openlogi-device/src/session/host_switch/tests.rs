@@ -8,10 +8,11 @@ use tokio::sync::{mpsc, oneshot};
 use super::{
     ArmedControl, HostSwitchError, HostSwitchRestoreOutcome, HostSwitchSessionOutcome,
     HostSwitchStop, HostTable, HostTrigger, KeyboardHosts, KeyboardPosition,
-    PendingHostSwitchRestore, ReportingMode, announced_host, host_change_required, host_channel,
-    key_trigger, monitor_host_switch, prepare_host_change_on, prepare_host_switch_on,
-    queued_departure, restoration_change, rollback_host_switch_start, run_host_switch_session,
-    shares_channel, switch_host_on, switch_host_on_unit,
+    PendingHostSwitchRestore, PrepareHostSwitchError, ReportingMode, announced_host,
+    host_change_required, host_channel, key_trigger, monitor_host_switch, prepare_host_change_on,
+    prepare_host_change_within, prepare_host_switch_on, queued_departure, restoration_change,
+    rollback_host_switch_start, run_host_switch_session, shares_channel, switch_host_on,
+    switch_host_on_unit,
 };
 use crate::ChannelPool;
 use crate::backend::NodeId;
@@ -82,6 +83,22 @@ fn keyboard_erroring_on_slot_status(request: &[u8]) -> Option<Vec<u8>> {
 /// be switchable.
 fn keyboard_with_stuck_empty_status(request: &[u8]) -> Option<Vec<u8>> {
     scripted_keyboard(request, SlotStatus::StuckEmptyButNamed)
+}
+
+/// The same keyboard, too busy to say which host it is on.
+fn keyboard_busy_with_host_info(request: &[u8]) -> Option<Vec<u8>> {
+    if request.len() >= 4 && (request[2], request[3] >> 4) == (CHANGE_HOST_INDEX, 0x00) {
+        return Some(feature_error(request, BUSY));
+    }
+    scripted_keyboard(request, SlotStatus::Reported)
+}
+
+/// The same keyboard, which answers until it is asked for its host.
+fn keyboard_silent_on_host_info(request: &[u8]) -> Option<Vec<u8>> {
+    if request.len() >= 4 && (request[2], request[3] >> 4) == (CHANGE_HOST_INDEX, 0x00) {
+        return None;
+    }
+    scripted_keyboard(request, SlotStatus::Reported)
 }
 
 fn scripted_keyboard(request: &[u8], slot_status: SlotStatus) -> Option<Vec<u8>> {
@@ -160,7 +177,10 @@ async fn switching_to_an_unpaired_slot_is_refused() {
     };
 
     assert!(
-        matches!(error, HostSwitchError::HostSlotEmpty { host: 2 }),
+        matches!(
+            error,
+            PrepareHostSwitchError::CannotSwitch(HostSwitchError::HostSlotEmpty { host: 2 })
+        ),
         "got {error:?}"
     );
 }
@@ -352,6 +372,59 @@ async fn a_prepared_switch_writes_only_when_applied() {
     assert!(!wrote_set_current_host(&handle, 1));
     assert!(prepared.apply().await.expect("the write is acknowledged"));
     assert!(wrote_set_current_host(&handle, 1));
+}
+
+/// Flow leaves a device out of a handoff when it is away, but not when it is
+/// here and cannot switch right now, so the two failures must stay apart.
+#[tokio::test]
+async fn a_failed_preparation_tells_whether_the_device_is_here() {
+    let (busy, _handle) = shared_device(keyboard_busy_with_host_info).await;
+    let error = prepare_host_switch_on(&busy, 1).await.err();
+    assert!(
+        matches!(error, Some(PrepareHostSwitchError::CannotSwitch(_))),
+        "got {error:?}"
+    );
+
+    let (away, _handle) = shared_device(|_| None).await;
+    let error = prepare_host_switch_on(&away, 1).await.err();
+    assert!(
+        matches!(error, Some(PrepareHostSwitchError::NoAnswer(_))),
+        "got {error:?}"
+    );
+}
+
+/// The budget can run out after the device answered. It is still here then.
+#[tokio::test]
+async fn a_preparation_out_of_time_tells_whether_the_device_is_here() {
+    let quiet = scripted_channel(keyboard_silent_on_host_info).await;
+    let budget = std::time::Duration::from_secs(1);
+    let error = prepare_host_change_within(std::future::ready(Ok(quiet)), 1, 1, budget)
+        .await
+        .err();
+    assert!(
+        matches!(
+            error,
+            Some(PrepareHostSwitchError::CannotSwitch(
+                HostSwitchError::TimedOut { .. }
+            ))
+        ),
+        "got {error:?}"
+    );
+
+    let away = scripted_channel(|_| None).await;
+    let budget = std::time::Duration::from_millis(100);
+    let error = prepare_host_change_within(std::future::ready(Ok(away)), 1, 1, budget)
+        .await
+        .err();
+    assert!(
+        matches!(
+            error,
+            Some(PrepareHostSwitchError::NoAnswer(
+                HostSwitchError::TimedOut { .. }
+            ))
+        ),
+        "got {error:?}"
+    );
 }
 
 #[tokio::test]
