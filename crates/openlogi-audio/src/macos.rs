@@ -33,7 +33,7 @@ use openlogi_core::microphone::{
     GainStage, Microphone, MicrophoneChange, MicrophoneControls, MicrophoneError, MilliDecibels,
 };
 use openlogi_device_registry::microphone::{MicrophoneDescriptor, find_microphone};
-use tracing::debug;
+use tracing::info;
 
 use crate::identity::{device_stem, usb_ids_from_model_uid};
 use crate::{Control, ControlValue, control_for};
@@ -186,7 +186,7 @@ impl Located {
         for &element in &self.elements {
             set(self.device, address(selector, scope, element), value)?;
         }
-        debug!(device = self.device, control = ?self.control, ?value, "microphone control written");
+        info!(device = self.device, control = ?self.control, ?value, "microphone control written");
         Ok(())
     }
 }
