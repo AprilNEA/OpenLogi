@@ -1102,7 +1102,7 @@ impl RenderOnce for HotspotTrigger {
             .selected(selected)
             .accessibility_label(tr!(
                 "actions.bind_control",
-                name => tr!(btn.translation_key())
+                name => super::control_name(btn, cx)
             ))
             .aria_selected(selected)
             .flex()

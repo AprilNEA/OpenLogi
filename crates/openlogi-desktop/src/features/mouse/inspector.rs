@@ -232,7 +232,7 @@ fn button_inspector(
     v_flex()
         .gap_3()
         .child(inspector_heading(
-            tr!(button.translation_key()),
+            super::control_name(button.into(), cx),
             Some(button_status(button, &action, data, overridden)),
             pal,
         ))
@@ -410,7 +410,7 @@ fn inherited_gesture_inspector(
     v_flex()
         .gap_3()
         .child(inspector_heading(
-            tr!(button.translation_key()),
+            super::control_name(button.into(), cx),
             Some(tr!("profiles.inherited_from_default")),
             pal,
         ))
@@ -479,7 +479,7 @@ fn gesture_inspector(
     v_flex()
         .gap_3()
         .child(inspector_heading(
-            tr!(button.translation_key()),
+            super::control_name(button.into(), cx),
             Some(tr!("actions.five_directions")),
             pal,
         ))
