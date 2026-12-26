@@ -71,6 +71,10 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    // GPUI never calls `on_open_urls` on Linux: links arrive as arguments.
+    #[cfg(target_os = "linux")]
+    let launch_links = platform::url_handoff::links_in(std::env::args().skip(1));
+
     let _guard =
         match openlogi_core::single_instance::acquire(openlogi_core::single_instance::Role::Gui) {
             Ok(g) => g,
@@ -79,10 +83,21 @@ fn main() -> Result<()> {
                     path = %path.display(),
                     "another OpenLogi instance is already running — exiting"
                 );
+                #[cfg(target_os = "linux")]
+                if !launch_links.is_empty()
+                    && let Err(error) = platform::url_handoff::forward(&launch_links)
+                {
+                    warn!(%error, "could not hand openlogi:// links to the running instance");
+                }
                 return Ok(());
             }
             Err(e) => return Err(anyhow::Error::from(e).context("single-instance check")),
         };
+
+    // Opened before anything slow, so a link launched now waits the least.
+    let (deeplink_tx, deeplinks) = tokio::sync::mpsc::unbounded_channel::<DeeplinkCommand>();
+    #[cfg(target_os = "linux")]
+    platform::url_handoff::listen(&launch_links, deeplink_tx.clone());
 
     let (initial_config, config_persistence) = match ConfigFile::load_or_default() {
         Ok((config, file)) => (config, ConfigPersistence::UserFile(file)),
@@ -120,7 +135,6 @@ fn main() -> Result<()> {
     // URL scheme: `open openlogi://open-settings` from the agent's tray or
     // external apps. Works for both cold start (macOS launches the app then
     // delivers the URL) and warm reactivation (delivered to the running app).
-    let (deeplink_tx, deeplinks) = tokio::sync::mpsc::unbounded_channel::<DeeplinkCommand>();
     app.on_open_urls(move |urls| {
         for url in &urls {
             if let Some(cmd) = DeeplinkCommand::parse_url(url) {

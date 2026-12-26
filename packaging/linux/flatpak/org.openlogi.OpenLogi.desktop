@@ -2,7 +2,7 @@
 Type=Application
 Name=OpenLogi
 Comment=Logitech HID++ device control: remap buttons, DPI, SmartShift
-Exec=openlogi-desktop
+Exec=openlogi-desktop %u
 Icon=org.openlogi.OpenLogi
 Terminal=false
 # Ties the running window (Wayland xdg-toplevel app_id / X11 WM_CLASS) back to
@@ -13,3 +13,4 @@ StartupWMClass=org.openlogi.openlogi
 Categories=Settings;HardwareSettings;
 Keywords=logitech;mouse;hid;remap;dpi;
 StartupNotify=true
+MimeType=x-scheme-handler/openlogi;

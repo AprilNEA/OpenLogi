@@ -7,3 +7,5 @@ pub mod os;
 pub(crate) mod permission_guide;
 pub mod registration;
 pub mod updater;
+#[cfg(target_os = "linux")]
+pub mod url_handoff;
