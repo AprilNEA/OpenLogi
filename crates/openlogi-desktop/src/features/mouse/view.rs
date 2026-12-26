@@ -531,6 +531,12 @@ impl RecordsShortcut for MouseModelView {
                     });
                     drafts.invalid.shortcut = None;
                 }
+                Recording::Modifier(modifier) => {
+                    self.custom_shortcut_input.update(cx, |input, cx| {
+                        input.set_value(modifier.rendered_label(), window, cx);
+                    });
+                    drafts.invalid.shortcut = None;
+                }
                 Recording::Cancelled => {}
                 Recording::Unsupported => {
                     drafts.invalid.shortcut = Some(ShortcutError::Unrecognized);

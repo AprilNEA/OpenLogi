@@ -699,11 +699,11 @@ impl FunctionRowView {
                     self.editor = EditorState::Closed;
                     return EditorOutcome::Refused;
                 }
-                if let Ok(combo) = raw_text.parse::<openlogi_core::binding::KeyCombo>() {
+                if let Some(action) = Action::from_shortcut_text(&raw_text, false) {
                     self.editor = EditorState::Closed;
                     EditorOutcome::Commit {
                         target: expected_target.clone(),
-                        action: Action::CustomShortcut(combo),
+                        action,
                     }
                 } else {
                     if let EditorState::CustomShortcut { invalid, .. } = &mut self.editor {

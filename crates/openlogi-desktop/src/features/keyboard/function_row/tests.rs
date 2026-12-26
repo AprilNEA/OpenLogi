@@ -1255,7 +1255,7 @@ fn custom_shortcut_editor_binds_the_selected_key(cx: &mut gpui::TestAppContext) 
 }
 
 #[gpui::test]
-fn custom_shortcut_save_reports_missing_key(cx: &mut gpui::TestAppContext) {
+fn custom_shortcut_save_binds_lone_modifiers(cx: &mut gpui::TestAppContext) {
     use crate::services::i18n::LOCALE_LOCK;
     use gpui::{Modifiers, VisualTestContext};
 
@@ -1279,18 +1279,13 @@ fn custom_shortcut_save_reports_missing_key(cx: &mut gpui::TestAppContext) {
     cx.simulate_input("Ctrl+Shift");
     click(cx, "key-editor-save");
 
-    assert!(cx.debug_bounds("key-editor-text-error").is_some());
+    assert!(cx.debug_bounds("key-editor-text-error").is_none());
     view.read_with(cx, |view, cx| {
-        assert!(view.is_editor_invalid());
+        assert!(!view.is_editor_invalid());
         assert_eq!(
-            view.active_editor_kind(),
-            Some(PowerUserKind::CustomShortcut)
+            bound_action(AppState::try_read(cx).unwrap(), &f1),
+            Some(Action::HoldModifier("Ctrl+Shift".parse().unwrap()))
         );
-        assert_eq!(
-            view.text_state().expect("draft preserved").read(cx).value(),
-            "Ctrl+Shift"
-        );
-        assert_eq!(bound_action(AppState::try_read(cx).unwrap(), &f1), None);
     });
 
     drop(view);

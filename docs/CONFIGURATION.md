@@ -730,6 +730,13 @@ from other devices: hold it on the mouse, type on the keyboard, and the
 keystroke arrives modified. Combine modifiers with `+`, as in `HoldModifier =
 "Ctrl+Shift"`, using the chord modifier names above.
 
+In the desktop's custom-shortcut editor, typing `Ctrl`, `Ctrl+Shift` and so on,
+or pressing and releasing modifiers alone while **Record** listens, saves a
+`HoldModifier`. It is held for as long as the button whether **Tap** or
+**Hold** is selected, because a tapped modifier would modify nothing. The
+thumb wheel's custom section refuses it: a wheel turn has no release, so the
+modifier would never be held.
+
 On macOS the held modifier composes through the virtual HID keyboard that
 release builds type synthesized keys on: a modifier it holds is part of the
 hardware modifier state, exactly like one held on a real keyboard. Builds
