@@ -49,7 +49,7 @@ use crate::capture_plan::{
 use crate::flow::{FlowController, InventoryDevice};
 use crate::hardware::{
     DeviceAccess, DeviceOp, HardwareContext, KeptOsLayouts, VolatileMouseSettings, WriteOrder,
-    show_precision_led, write_pointer_speed_in_background,
+    WriteTicket, show_precision_led, write_pointer_speed_in_background,
 };
 use crate::notices::LowBatteryWatch;
 use crate::observable::ObservableState;
@@ -58,6 +58,7 @@ use crate::receiver_access::ReceiverAccess;
 use crate::runtime::hook::{HookMaps, SharedHookMaps};
 use crate::runtime::scroll::ScrollPreferences;
 use crate::runtime::{PageTurn, PointerSelection};
+use crate::watchers::gesture::CapturedWheels;
 use crate::watchers::host_switch::{HostSwitchLink, HostSwitchLinks, LinkedHostSwitch};
 use crate::watchers::inventory::InventoryRefresh;
 use crate::watchers::key_display::{KeyDisplaySpec, KeyFace, SharedKeyDisplaySpecs};
@@ -67,6 +68,7 @@ use crate::{DpiCycleState, DpiCycles, PointerSpeeds};
 
 mod devices;
 mod lights;
+mod reset;
 mod settings;
 
 pub use lights::{
@@ -150,6 +152,7 @@ pub struct SharedHandles {
     /// every online physical device. A disabled device stays out of the plans
     /// so capture leaves it native, but its route remains for restoration.
     pub capture_plans: SharedCapturePlans,
+    pub(crate) captured_wheels: CapturedWheels,
     pub capture_channel: CaptureChannelSlot,
     /// Exact-route channels owned and published by the inventory enumerator.
     pub channel_registry: ChannelRegistry,
@@ -351,10 +354,19 @@ impl SharedHandles {
         fn_lock: bool,
     ) -> Result<FnLockState, WriteError> {
         let ticket = self.fn_lock_order.request(route);
+        self.write_fn_lock(route, fn_lock, &ticket).await
+    }
+
+    async fn write_fn_lock(
+        &self,
+        route: &DeviceRoute,
+        fn_lock: bool,
+        ticket: &WriteTicket,
+    ) -> Result<FnLockState, WriteError> {
         self.keyboard_device(route)
             .run_in_turn(
                 HidppOperation::WriteFnLock,
-                &ticket,
+                ticket,
                 |c| async move { openlogi_hid::set_fn_lock_on(&c, fn_lock).await },
                 |_| async {
                     Err(WriteError::WriteSuperseded {
@@ -405,9 +417,18 @@ impl SharedHandles {
         route: &DeviceRoute,
         speed: PointerSpeed,
     ) -> Result<PointerSpeed, WriteError> {
-        let AppWrite { ticket, restore } = self
+        let write = self
             .pointer_speeds
             .app_write(route, SavedSpeed::Scaled(Some(speed)));
+        self.write_pointer_speed(route, speed, write).await
+    }
+
+    async fn write_pointer_speed(
+        &self,
+        route: &DeviceRoute,
+        speed: PointerSpeed,
+        AppWrite { ticket, restore }: AppWrite,
+    ) -> Result<PointerSpeed, WriteError> {
         let speeds = Arc::clone(&self.pointer_speeds);
         self.device(route)
             .run_in_turn(
@@ -427,6 +448,18 @@ impl SharedHandles {
             .await
     }
 
+    /// Read the current and default press force of the device at `route`.
+    pub async fn read_force_sensing(
+        &self,
+        route: &DeviceRoute,
+    ) -> Result<ForceSensingInfo, WriteError> {
+        self.device(route)
+            .run(HidppOperation::ReadForceSensing, |c| async move {
+                openlogi_hid::get_force_sensing_on(&c).await
+            })
+            .await
+    }
+
     /// Write `force` to the force-sensing button of the device at `route`
     /// and return what it reads back. When a newer press-force write for the
     /// device is requested before this one gets its turn, this one reads the
@@ -439,10 +472,19 @@ impl SharedHandles {
         force: u16,
     ) -> Result<ForceSensingInfo, WriteError> {
         let ticket = self.force_sensing_order.request(route);
+        self.write_force_sensing(route, force, &ticket).await
+    }
+
+    async fn write_force_sensing(
+        &self,
+        route: &DeviceRoute,
+        force: u16,
+        ticket: &WriteTicket,
+    ) -> Result<ForceSensingInfo, WriteError> {
         self.device(route)
             .run_in_turn(
                 HidppOperation::WriteForceSensing,
-                &ticket,
+                ticket,
                 |c| async move { openlogi_hid::set_force_sensing_on(&c, force).await },
                 |c| async move { openlogi_hid::get_force_sensing_on(&c).await },
             )
@@ -477,15 +519,30 @@ impl SharedHandles {
     /// nothing and answers [`WriteError::WriteSuperseded`], so its caller
     /// saves nothing: the newer write decides the DPI.
     pub async fn set_dpi(&self, route: &DeviceRoute, dpi: Dpi) -> Result<(), WriteError> {
-        let AppWrite { ticket, restore } = self
+        let write = self
             .pointer_speeds
             .app_write(route, SavedSpeed::Dpi(Some(dpi)));
+        self.write_dpi(route, Some(dpi), write).await.map(|_| ())
+    }
+
+    async fn write_dpi(
+        &self,
+        route: &DeviceRoute,
+        dpi: Option<Dpi>,
+        AppWrite { ticket, restore }: AppWrite,
+    ) -> Result<Option<Dpi>, WriteError> {
         // A DPI shift returns here, not to the last preset picked. Recorded
         // when the write is requested, as a preset pick is, so a pick made
         // while this write runs is not overwritten when it finishes.
-        if let Ok(mut cycles) = self.dpi_cycle.write() {
+        if let Some(dpi) = dpi
+            && let Ok(mut cycles) = self.dpi_cycle.write()
+        {
             cycles.reapplied_at(route, dpi);
         }
+        let target = dpi.map_or(
+            openlogi_hid::DpiTarget::Default,
+            openlogi_hid::DpiTarget::Value,
+        );
         let speeds = Arc::clone(&self.pointer_speeds);
         let result = self
             .device(route)
@@ -494,12 +551,12 @@ impl SharedHandles {
                 &ticket,
                 |c| async move {
                     let started = tokio::time::Instant::now();
-                    openlogi_hid::set_dpi_on(&c, dpi).await?;
+                    let written = openlogi_hid::set_dpi_target_on(&c, target).await?;
                     if let Some(restore) = restore {
                         show_precision_led(&c, false, started).await;
                         speeds.restored(&restore);
                     }
-                    Ok(())
+                    Ok(written)
                 },
                 |_| async {
                     Err(WriteError::WriteSuperseded {
@@ -512,6 +569,7 @@ impl SharedHandles {
         // one where the newer write puts it, which only a reading of it can
         // tell.
         if result.is_err()
+            && let Some(dpi) = dpi
             && let Ok(mut cycles) = self.dpi_cycle.write()
         {
             cycles.rejected_at(route, dpi);
@@ -526,9 +584,11 @@ impl SharedHandles {
         status: SmartShiftStatus,
     ) -> Result<(), WriteError> {
         self.device(route)
-            .run(HidppOperation::WriteSmartShift, |c| async move {
-                openlogi_hid::set_smartshift_on(&c, status).await
-            })
+            .run_in_order(
+                HidppOperation::WriteSmartShift,
+                self.transport_turns.wheel_order.request(route),
+                |c| async move { openlogi_hid::set_smartshift_on(&c, status).await },
+            )
             .await
     }
 
@@ -907,6 +967,7 @@ impl Orchestrator {
             )),
             dpi_cycle: Arc::new(RwLock::new(DpiCycles::default())),
             capture_plans,
+            captured_wheels: CapturedWheels::default(),
             capture_channel: Arc::new(RwLock::new(None)),
             channel_registry: ChannelRegistry::default(),
             keyboard_specs,

@@ -38,7 +38,7 @@ use openlogi_core::binding::{
     GridKey, GridSlot, KeyCombo, KeypadPage, ModeKey,
 };
 use openlogi_core::config::{
-    ConfigRevision, FlowPeerName, FlowPublicKey, Lighting, ScrollResolution,
+    ConfigRevision, DeviceResetField, FlowPeerName, FlowPublicKey, Lighting, ScrollResolution,
 };
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, ChangedOnLight, DeviceInventory,
@@ -119,7 +119,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 46);
+    assert_eq!(PROTOCOL_VERSION, 47);
 }
 
 #[test]
@@ -592,6 +592,37 @@ fn action_ring_types() {
     assert_wire(&ActionRingCommandError::SlotEmpty, "01");
     // Appended after the Flow pairing methods.
     assert_wire(&AgentRequest::ActionRingUnhover { session_id: 7 }, "3907");
+    for (field, bytes) in [
+        (DeviceResetField::Dpi, "00"),
+        (DeviceResetField::SmartShift, "01"),
+        (DeviceResetField::ScrollWheel, "02"),
+        (DeviceResetField::PointerSpeed, "03"),
+        (DeviceResetField::FnLock, "04"),
+        (DeviceResetField::Lighting, "05"),
+        (DeviceResetField::ReportRate, "06"),
+        (DeviceResetField::ForceSensing, "07"),
+        (DeviceResetField::DisabledKeys, "08"),
+        (DeviceResetField::OnboardMemory, "09"),
+        (DeviceResetField::ScrollInversion, "0a"),
+    ] {
+        assert_wire(&field, bytes);
+    }
+    assert_wire(
+        &AgentRequest::ApplyDeviceDefaults {
+            key: "mouse".into(),
+            revision: ConfigRevision::default(),
+            fields: vec![DeviceResetField::Dpi, DeviceResetField::SmartShift],
+        },
+        concat!(
+            "3a056d6f757365",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "020001"
+        ),
+    );
+    assert_wire(
+        &AgentResponse::ApplyDeviceDefaults(Ok(vec![DeviceResetField::FnLock])),
+        "3a000104",
+    );
     assert_wire(&HidppOperation::WriteFnLock, "0c");
     assert_wire(&HidppOperation::PlayHaptic, "0e");
     assert_wire(&HidppOperation::ReadFnLock, "0f");

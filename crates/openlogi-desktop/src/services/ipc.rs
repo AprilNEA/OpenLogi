@@ -71,13 +71,13 @@ use request::LinkLost;
 #[cfg(all(target_os = "macos", debug_assertions))]
 pub use request::PollEventMonitor;
 pub use request::{
-    CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, LoadConfig, PairDevice,
-    PairFlowPeer, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadFnLock,
-    ReadForceSensing, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
-    ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt, RetryConnection, SetBacklight,
-    SetDisableKeys, SetDpi, SetFnLock, SetForceSensing, SetLight, SetLightManualPower, SetLighting,
-    SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift, StartFlowPairing, StartPairing,
-    StopFlowPairing, UnpairDevice,
+    ApplyDeviceDefaults, CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, LoadConfig,
+    PairDevice, PairFlowPeer, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts,
+    ReadFnLock, ReadForceSensing, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone,
+    ReadSmartShift, ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt,
+    RetryConnection, SetBacklight, SetDisableKeys, SetDpi, SetFnLock, SetForceSensing, SetLight,
+    SetLightManualPower, SetLighting, SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift,
+    StartFlowPairing, StartPairing, StopFlowPairing, UnpairDevice,
 };
 
 /// Complete identity of one Disable Keys write/reload transaction.
@@ -344,9 +344,9 @@ impl Effects for System {
 /// carrying the last generation this client saw; the agent answers when its
 /// state differs from that, or after its hold window with the same state as a
 /// heartbeat. Commands share the connection — tarpc multiplexes requests, and
-/// non-pairing commands run concurrently in `in_flight` so a slow or sleeping
-/// device read never head-of-line blocks `observe` snapshots, config reloads,
-/// or controls for other devices.
+/// non-pairing commands run concurrently in `in_flight`. Settings writes for
+/// each resettable device follow dequeue order while `observe` snapshots,
+/// config reloads, and controls for other devices can still proceed.
 async fn observe_loop(
     effects: &mut impl Effects,
     update_tx: &mpsc::UnboundedSender<GuiUpdate>,
@@ -375,10 +375,15 @@ async fn observe_loop(
                 debug!(%error, "observe failed — reconnecting");
                 connection.lose(Instant::now(), update_tx).await;
             }
-            Woken::Connection(ConnectionEvent::CommandFinished(Ok((generation, delivery)))) => {
+            Woken::Connection(ConnectionEvent::CommandFinished(Ok((
+                generation,
+                delivery,
+                write_finished,
+            )))) => {
                 let _ = connection
                     .accept_reply(generation, delivery, update_tx, Instant::now())
                     .await;
+                drop(write_finished);
             }
             Woken::Connection(ConnectionEvent::CommandFinished(Err(error))) => {
                 if !error.is_cancelled() {
@@ -404,7 +409,16 @@ async fn observe_loop(
             Woken::Command(Some(cmd)) => {
                 let pairing_transition =
                     matches!(cmd, Command::StartPairing(_) | Command::CancelPairing(_));
-                let client = connection.ensure(effects, update_tx).await.cloned();
+                connection.ensure(effects, update_tx).await;
+                // A reset rewrites the whole device section: the reloads the
+                // agent still owes must reach it first, or it would read the
+                // file before the saves they stand for.
+                if matches!(cmd, Command::ApplyDeviceDefaults(_))
+                    && owed.deliver(&connection, update_tx).await.is_err()
+                {
+                    connection.lose(Instant::now(), update_tx).await;
+                }
+                let client = connection.client().cloned();
                 if pairing_transition {
                     // Pairing transitions must reset the `observe` cursor
                     // before the next buffered snapshot can be delivered.
@@ -545,8 +559,8 @@ mod tests {
 
     use std::sync::Mutex;
 
-    use openlogi_core::config::ConfigRevision;
-    use openlogi_core::hid::DeviceRoute;
+    use openlogi_core::config::{ConfigRevision, DeviceResetField};
+    use openlogi_core::hid::{DeviceRoute, Dpi};
     use openlogi_ipc::testing::in_memory_agent;
     use openlogi_ipc::{
         AgentRequest, AgentResponse, AgentStatus, ChosenLight, ForegroundApps, InventoryHealth,
@@ -1506,6 +1520,119 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), future)
             .await
             .unwrap_or_else(|_| panic!("{label} timed out"))
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scripted agent exchange covering the writes before, during and after the reset"
+    )]
+    async fn device_reset_waits_for_prior_writes_and_blocks_later_writes() {
+        #[derive(Debug, PartialEq, Eq)]
+        enum Started {
+            Dpi(Dpi),
+            Reset,
+        }
+
+        let release_write = Arc::new(tokio::sync::Notify::new());
+        let release_reset = Arc::new(tokio::sync::Notify::new());
+        let release_observe = Arc::new(tokio::sync::Notify::new());
+        let (started_tx, mut started) = mpsc::unbounded_channel();
+        let agent_write = Arc::clone(&release_write);
+        let agent_reset = Arc::clone(&release_reset);
+        let agent_observe = Arc::clone(&release_observe);
+        let agent = in_memory_agent(
+            move |request| {
+                let started = started_tx.clone();
+                let write = Arc::clone(&agent_write);
+                let reset = Arc::clone(&agent_reset);
+                let observe = Arc::clone(&agent_observe);
+                Box::pin(async move {
+                    match request {
+                        AgentRequest::SetDpi { dpi, .. } => {
+                            started.send(Started::Dpi(dpi)).unwrap();
+                            if dpi == Dpi::new(1200) {
+                                write.notified().await;
+                            }
+                            Ok(AgentResponse::SetDpi(Ok(())))
+                        }
+                        AgentRequest::ApplyDeviceDefaults { .. } => {
+                            started.send(Started::Reset).unwrap();
+                            reset.notified().await;
+                            Ok(AgentResponse::ApplyDeviceDefaults(Ok(vec![])))
+                        }
+                        AgentRequest::Observe { .. } => {
+                            observe.notified().await;
+                            Ok(AgentResponse::Observe(Observation {
+                                generation: 1,
+                                snapshot: snapshot(false),
+                            }))
+                        }
+                        other => panic!("unexpected agent request: {other:?}"),
+                    }
+                })
+            },
+            std::future::pending(),
+        );
+        let mut effects = ScriptedEffects::answering([Ok(agent)]);
+        let (update_tx, mut updates) = mpsc::unbounded_channel();
+        let (commands, mut cmd_rx) = mpsc::unbounded_channel();
+        let send_dpi = |key, slot, dpi| {
+            commands
+                .send(
+                    SetDpi {
+                        route: DeviceRoute::Bolt {
+                            receiver_uid: "rx".into(),
+                            slot,
+                        },
+                        dpi: Dpi::new(dpi),
+                        key: DeviceKey::from(key),
+                        write: u64::from(dpi),
+                    }
+                    .into(),
+                )
+                .unwrap();
+        };
+        send_dpi("mouse", 1, 1200);
+
+        tokio::select! {
+            () = observe_loop(&mut effects, &update_tx, &mut cmd_rx) => panic!("client stopped"),
+            () = bounded("reset ordering driver", async {
+                assert_eq!(started.recv().await, Some(Started::Dpi(Dpi::new(1200))));
+                let (reply, result) = oneshot::channel();
+                let reset = ApplyDeviceDefaults {
+                    key: "mouse".into(),
+                    revision: ConfigRevision::of("reset"),
+                    fields: vec![DeviceResetField::Dpi],
+                    reply,
+                };
+                commands.send(reset.into()).unwrap();
+
+                release_observe.notify_one();
+                assert!(matches!(updates.recv().await, Some(GuiUpdate::Snapshot(_))));
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(100), started.recv()).await.is_err(),
+                    "the reset must wait for the earlier DPI write"
+                );
+                release_write.notify_one();
+                assert_eq!(started.recv().await, Some(Started::Reset), "the reset starts next");
+
+                send_dpi("mouse", 1, 1600);
+                send_dpi("other mouse", 2, 2000);
+                assert_eq!(
+                    started.recv().await,
+                    Some(Started::Dpi(Dpi::new(2000))),
+                    "the other device can write during reset"
+                );
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(100), started.recv()).await.is_err(),
+                    "the later DPI write must wait for the reset"
+                );
+                release_reset.notify_one();
+                assert_eq!(result.await.unwrap(), Some(vec![]));
+                assert_eq!(started.recv().await, Some(Started::Dpi(Dpi::new(1600))));
+            }) => {}
+        }
     }
 
     #[tokio::test(start_paused = true)]

@@ -380,6 +380,34 @@ impl PointerSpeeds {
     /// this one then settles it and darkens the LED.
     pub(crate) fn app_write(&self, route: &DeviceRoute, saved: SavedSpeed) -> AppWrite {
         let mut state = self.lock();
+        let ticket = self.order.request(route);
+        Self::record_app_write(&mut state, route, saved, ticket)
+    }
+
+    /// DPI and pointer scaling in a single reset share one intent.
+    pub(crate) fn reserve_reset(&self, route: &DeviceRoute) -> WriteTicket {
+        self.order.request(route)
+    }
+
+    /// Keep a later precision press or settings pick in control of the saved speed and LED.
+    pub(crate) fn reset_write(
+        &self,
+        route: &DeviceRoute,
+        saved: SavedSpeed,
+        ticket: WriteTicket,
+    ) -> Option<AppWrite> {
+        let mut state = self.lock();
+        ticket
+            .is_current()
+            .then(|| Self::record_app_write(&mut state, route, saved, ticket))
+    }
+
+    fn record_app_write(
+        state: &mut State,
+        route: &DeviceRoute,
+        saved: SavedSpeed,
+        ticket: WriteTicket,
+    ) -> AppWrite {
         let keys: Vec<String> = state
             .online
             .iter()
@@ -396,10 +424,7 @@ impl PointerSpeeds {
                 mouse.saved = saved;
             }
         }
-        AppWrite {
-            ticket: self.order.request(route),
-            restore,
-        }
+        AppWrite { ticket, restore }
     }
 
     /// A place for a DPI shift's restore among the pointer-speed writes of

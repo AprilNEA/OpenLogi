@@ -85,6 +85,7 @@ pub use bindings::BindingLayer;
 mod camera;
 mod config;
 mod device_key;
+mod device_reset;
 mod device_session;
 mod device_store;
 mod devices;
@@ -411,12 +412,7 @@ impl AppState {
         // decides what shows next (`apply_dpi_written`).
         if let Some(dpi) = self
             .current_record()
-            .filter(|record| {
-                !self
-                    .pointer
-                    .pending_dpi_writes
-                    .contains_key(&record.device_key())
-            })
+            .filter(|record| !self.pointer.dpi_writes.pending(&record.device_key()))
             .and_then(|record| {
                 record
                     .persistent_config_key()

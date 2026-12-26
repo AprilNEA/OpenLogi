@@ -1,0 +1,14 @@
+id: gui-dpi-write-owner
+language: rust
+severity: error
+message: Use PointerState's DpiWrites to start, reset and finish DPI writes.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+ignores:
+  - crates/openlogi-desktop/src/state/pointer.rs
+rule:
+  any:
+    - kind: field_identifier
+      regex: ^(pending_dpi_writes|dpi_reset_cutoffs|next_dpi_write)$
+    - kind: type_identifier
+      regex: ^(DpiWriteEvent|DpiWriteState)$

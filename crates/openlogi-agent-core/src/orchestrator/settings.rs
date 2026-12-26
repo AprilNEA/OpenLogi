@@ -14,7 +14,9 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use openlogi_core::config::{ConfigError, DeviceEdit, DeviceEditError, DeviceSetting};
+use openlogi_core::config::{
+    ConfigError, ConfigRevision, DeviceEdit, DeviceEditError, DeviceResetField, DeviceSetting,
+};
 use openlogi_core::device_order::DeviceIdentity;
 use openlogi_hid::{DeviceRoute, DisableKeysMask, Dpi, LightCommand, SmartShiftStatus, WriteError};
 use openlogi_ipc::ConfigReloadError;
@@ -100,6 +102,20 @@ impl<R: ConfigReload> DeviceSettings<R> {
             path: Some(path),
             ..self
         }
+    }
+
+    /// Apply defaults only for the GUI save both the file and agent acknowledge.
+    pub async fn apply_device_defaults(
+        &self,
+        key: &str,
+        revision: ConfigRevision,
+        fields: Vec<DeviceResetField>,
+    ) -> Result<Vec<DeviceResetField>, ConfigReloadError> {
+        let reset = {
+            let orchestrator = self.orchestrator.lock().await;
+            orchestrator.prepare_device_defaults(self.path.as_deref(), key, revision, fields)?
+        };
+        Ok(reset.await)
     }
 
     /// Set the DPI of the mouse `device` — one of its `dpi_presets`, or any

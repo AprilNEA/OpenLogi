@@ -10,12 +10,13 @@
 //! about it, so a fresh outage starts with a clean slate by construction rather
 //! than by resetting flags at every reconnect site.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use openlogi_ipc::client::{ConnectError, Observer, ProtocolSkew};
 use openlogi_ipc::{AgentClient, AgentSnapshot, Observation};
 use tarpc::client::RpcError;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, warn};
 
 use super::request::{Command, PendingDelivery, UpdateSender};
@@ -32,8 +33,12 @@ pub(super) enum ConnectionEvent {
     /// boxed so the other wakes do not carry its size.
     Observed(Result<Option<Box<AgentSnapshot>>, RpcError>),
     /// A concurrently spawned device command finished.
-    CommandFinished(Result<(u64, PendingDelivery), tokio::task::JoinError>),
+    CommandFinished(Result<CommandCompletion, tokio::task::JoinError>),
 }
+
+/// Keep the write's completion sender alive until the loop accepts its reply
+/// or retires the link, so a failed RPC cannot start the next write on it.
+pub(super) type CommandCompletion = (u64, PendingDelivery, Option<oneshot::Sender<()>>);
 
 /// Whether a completed in-flight reply belonged to the current connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,7 +58,8 @@ pub(super) enum ReplyVerdict {
 pub(super) struct LiveConnection {
     generation: u64,
     observer: Observer<Observation>,
-    in_flight: tokio::task::JoinSet<(u64, PendingDelivery)>,
+    in_flight: tokio::task::JoinSet<CommandCompletion>,
+    write_tails: BTreeMap<String, oneshot::Receiver<()>>,
 }
 
 /// The connection to the agent, or the outage in its place.
@@ -202,7 +208,7 @@ impl ConnectionOwner {
                 drop(live.observer);
                 live.in_flight.abort_all();
                 while let Some(finished) = live.in_flight.join_next().await {
-                    if let Ok((_generation, delivery)) = finished {
+                    if let Ok((_generation, delivery, _write_finished)) = finished {
                         delivery.settle_retired(updates);
                     }
                 }
@@ -252,6 +258,7 @@ impl ConnectionOwner {
             generation,
             observer: Observer::state(client),
             in_flight: tokio::task::JoinSet::new(),
+            write_tails: BTreeMap::new(),
         });
     }
 
@@ -291,11 +298,25 @@ impl ConnectionOwner {
         };
         let generation = live.generation;
         let client = live.observer.client().clone();
+        // Link writes in dequeue order, before their tasks can be polled out of order.
+        let (previous_write, write_finished) = if let Some(key) = cmd.device_write_key() {
+            live.write_tails
+                .retain(|_, tail| tail.try_recv() == Err(oneshot::error::TryRecvError::Empty));
+            let (finished, tail) = oneshot::channel();
+            let previous = live.write_tails.insert(key.to_owned(), tail);
+            (previous, Some(finished))
+        } else {
+            (None, None)
+        };
         // Build the request future eagerly so its cancellation guard is live
         // even if `lose` aborts this task before Tokio polls it once.
         let future = cmd.execute(client, updates.clone());
-        live.in_flight
-            .spawn(async move { (generation, future.await) });
+        live.in_flight.spawn(async move {
+            if let Some(previous_write) = previous_write {
+                let _ = previous_write.await;
+            }
+            (generation, future.await, write_finished)
+        });
         Ok(())
     }
 
@@ -346,11 +367,12 @@ impl ConnectionOwner {
 mod tests {
     use std::sync::Arc;
 
+    use openlogi_core::config::{ConfigRevision, DeviceResetField};
     use openlogi_core::hid::{DeviceRoute, FnLockState, LightCommand, PointerSpeed, WriteError};
     use openlogi_ipc::testing::in_memory_agent;
     use openlogi_ipc::{AgentRequest, AgentResponse};
 
-    use super::super::request::{LinkLost, SetFnLock, SetLight};
+    use super::super::request::{ApplyDeviceDefaults, LinkLost, SetFnLock, SetLight};
     use super::*;
     use crate::state::DeviceKey;
 
@@ -549,6 +571,20 @@ mod tests {
             )
             .ok()
             .expect("up connection accepts commands");
+        let (reply, reset_result) = oneshot::channel();
+        owner
+            .spawn_command(
+                ApplyDeviceDefaults {
+                    key: "keyboard".into(),
+                    revision: ConfigRevision::default(),
+                    fields: vec![DeviceResetField::FnLock],
+                    reply,
+                }
+                .into(),
+                &update_tx,
+            )
+            .ok()
+            .expect("up connection accepts the waiting reset");
         tokio::task::yield_now().await;
 
         let lost_at = t0 + Duration::from_secs(1);
@@ -566,6 +602,11 @@ mod tests {
                 })
             ),
             "retiring a connection must settle its in-flight job as unavailable"
+        );
+        assert_eq!(
+            reset_result.await.unwrap(),
+            None,
+            "retiring a connection must also settle a reset waiting behind the write"
         );
         gate.notify_waiters();
         tokio::task::yield_now().await;

@@ -25,6 +25,7 @@ mod key_trigger;
 mod migrate;
 mod per_app;
 mod per_device;
+mod reset;
 mod revision;
 mod settings;
 mod wheel_hold;
@@ -51,6 +52,7 @@ pub use flow::{
 pub use function_key::FunctionKey;
 pub use identity::canonical_device_key;
 pub use key_trigger::{KeyModifiers, KeyTrigger, KeyboardConfig, ParseTriggerError};
+pub use reset::DeviceResetField;
 pub use revision::ConfigRevision;
 pub use settings::LightSettings;
 pub use settings::{

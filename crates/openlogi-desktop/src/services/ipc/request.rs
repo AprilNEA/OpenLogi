@@ -17,7 +17,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use openlogi_core::config::{ConfigRevision, Lighting};
+use openlogi_core::config::{ConfigRevision, DeviceResetField, Lighting};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
     EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, OnboardState, PointerSpeed,
@@ -244,6 +244,7 @@ impl Request for SetDpi {
 pub struct SetLighting {
     pub route: DeviceRoute,
     pub lighting: Lighting,
+    pub key: DeviceKey,
 }
 
 impl Request for SetLighting {
@@ -466,6 +467,7 @@ impl Request for RenameEasySwitchHost {
 pub struct SetSmartShift {
     pub route: DeviceRoute,
     pub status: SmartShiftStatus,
+    pub key: DeviceKey,
 }
 
 impl Request for SetSmartShift {
@@ -917,6 +919,44 @@ impl Request for ReloadConfig {
     }
 }
 
+/// Apply the device-side defaults after the saved settings have been loaded.
+pub struct ApplyDeviceDefaults {
+    pub key: String,
+    pub revision: ConfigRevision,
+    pub fields: Vec<DeviceResetField>,
+    pub reply: oneshot::Sender<Option<Vec<DeviceResetField>>>,
+}
+
+impl Request for ApplyDeviceDefaults {
+    type Answer = Result<Vec<DeviceResetField>, ConfigReloadError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        let mut context = context::current();
+        // One reset can make several bounded hardware reads and writes.
+        context.deadline += std::time::Duration::from_secs(30);
+        client
+            .apply_device_defaults(
+                context,
+                self.key.clone(),
+                self.revision,
+                self.fields.clone(),
+            )
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let fields = match outcome {
+            Ok(Ok(fields)) => Some(fields),
+            Ok(Err(error)) => {
+                warn!(message = %error.message, "agent could not apply device defaults");
+                None
+            }
+            Err(Unavailable) => None,
+        };
+        let _ = self.reply.send(fields);
+    }
+}
+
 /// Have the agent re-read a `config.toml` it did not see the GUI save, as at
 /// startup, so edits made while the GUI was closed apply
 /// ([`openlogi_ipc::Agent::reload_config`]). Held and answered like
@@ -1286,6 +1326,7 @@ commands! {
     SetDisableKeys,
     ReadOnboard,
     ReloadConfig,
+    ApplyDeviceDefaults,
     RequestAccessibilityPrompt,
     RetryConnection,
     StartPairing,
@@ -1299,6 +1340,27 @@ commands! {
     StopFlowPairing,
     #[cfg(all(target_os = "macos", debug_assertions))]
     PollEventMonitor,
+}
+
+impl Command {
+    /// Settings writes on resettable devices share the reset's config key,
+    /// even if the device changes routes.
+    pub(super) fn device_write_key(&self) -> Option<&str> {
+        Some(match self {
+            Self::SetDpi(write) => write.key.as_str(),
+            Self::SetLighting(write) => write.key.as_str(),
+            Self::SetSmartShift(write) => write.key.as_str(),
+            Self::SetFnLock(write) => write.key.as_str(),
+            Self::SetReportRate(write) => write.key.as_str(),
+            Self::SetPointerSpeed(write) => write.key.as_str(),
+            Self::SetForceSensing(write) => write.key.as_str(),
+            Self::SetBacklight(write) => write.key.as_str(),
+            Self::RenameEasySwitchHost(write) => write.key.as_str(),
+            Self::SetDisableKeys(write) => write.context.key.as_str(),
+            Self::ApplyDeviceDefaults(reset) => reset.key.as_str(),
+            _ => return None,
+        })
+    }
 }
 
 #[cfg(test)]
