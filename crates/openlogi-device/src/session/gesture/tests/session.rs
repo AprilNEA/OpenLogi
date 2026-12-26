@@ -1292,7 +1292,13 @@ async fn a_host_mode_session_reports_entering_host_mode() {
             registry: &registry,
             device_io,
         };
-        run_capture_session(route, spec, host).await
+        run_capture_session(
+            route,
+            spec,
+            watch::channel(MainWheelReports::default()).1,
+            host,
+        )
+        .await
     });
 
     let input = tokio::time::timeout(std::time::Duration::from_secs(2), inputs.recv())
@@ -1809,7 +1815,13 @@ async fn host_mode_without_a_layout_skips_the_spy() {
             registry: &registry,
             device_io,
         };
-        run_capture_session(route, spec, host).await
+        run_capture_session(
+            route,
+            spec,
+            watch::channel(MainWheelReports::default()).1,
+            host,
+        )
+        .await
     });
 
     let input = tokio::time::timeout(std::time::Duration::from_secs(2), inputs.recv())

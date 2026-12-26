@@ -199,6 +199,7 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
             capture_plans,
             receiver_requests: access.subscribe_requests(),
             access: device_access,
+            wheel_reports: watch::channel(MainWheelReports::default()).1,
             outputs: GestureOutputs::new(actions.dispatcher(), scroll.input(), Arc::default()),
             shutdown,
         }));

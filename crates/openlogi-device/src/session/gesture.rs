@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use hidpp::feature::hires_wheel::{self, HiResWheelEvent};
 use hidpp::protocol::v20;
 use openlogi_core::binding::{ButtonId, GestureDirection};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tracing::{debug, info};
 
 use crate::SharedChannel;
@@ -45,7 +45,7 @@ use super::capture::{ArmedCapture, Liveness, ReportingChangeStream, run_capture}
 use accum::CaptureAccum;
 pub(crate) use arm::enumerate_controls;
 use arm::{ArmedControls, ArmedThumb, ArmedThumbwheel, arm_controls};
-pub use main_wheel::MainWheelDivert;
+pub use main_wheel::{MainWheelDivert, MainWheelReports};
 pub(crate) use spy::HostRestore;
 use spy::{ArmedOnboard, SpyEdges};
 pub use spy::{HostMode, OnboardTarget, SlotRoute};
@@ -223,15 +223,17 @@ pub struct CaptureSpec {
 /// for `route`: sharing that connection avoids splitting HID++ replies and
 /// input reports across two readers, and a registry miss
 /// ([`CaptureError::DeviceNotFound`]) is retried by the caller after a later
-/// inventory publication. Diverts whichever of those controls the device
-/// exposes, and listens. Returns once `host.shutdown` fires (or its sender is
-/// dropped). A normal stop restores every diverted control before returning;
-/// transport replacement or loss may return
+/// inventory publication. `wheel_reports` moves a captured main wheel between
+/// the agent and the OS while the session runs. Diverts whichever of those
+/// controls the device exposes, and listens. Returns once `host.shutdown`
+/// fires (or its sender is dropped). A normal stop restores every diverted
+/// control before returning; transport replacement or loss may return
 /// [`CaptureSessionOutcome::RestorePending`] for the caller to retry on the
 /// current inventory channel.
 pub async fn run_capture_session(
     route: DeviceRoute,
     spec: CaptureSpec,
+    wheel_reports: watch::Receiver<MainWheelReports>,
     host: CaptureHost<'_>,
 ) -> Result<CaptureSessionOutcome, CaptureSessionFailure> {
     let shared = host.channel_for(&route)?;
@@ -242,7 +244,7 @@ pub async fn run_capture_session(
     if armed.onboard.as_ref().is_some_and(ArmedOnboard::is_host) {
         let _ = host.sink.send(CapturedInput::HostModeEntered);
     }
-    Ok(run_capture(shared, GestureCapture::new(armed), host).await)
+    Ok(run_capture(shared, GestureCapture::new(armed, wheel_reports), host).await)
 }
 
 /// Gesture capture as [`run_capture`] drives it: the armed controls, and the
@@ -256,15 +258,18 @@ struct GestureCapture {
     /// Behind a `Mutex` for the same reason as `accum`.
     thumb_status: Arc<Mutex<RotationStatus>>,
     spy_edges: Arc<Mutex<SpyEdges>>,
+    /// Where the owner wants the main wheel's reports.
+    wheel_reports: watch::Receiver<MainWheelReports>,
 }
 
 impl GestureCapture {
-    fn new(armed: ArmedControls) -> Self {
+    fn new(armed: ArmedControls, wheel_reports: watch::Receiver<MainWheelReports>) -> Self {
         Self {
             armed,
             accum: Arc::default(),
             thumb_status: Arc::new(Mutex::new(RotationStatus::Inactive)),
             spy_edges: Arc::default(),
+            wheel_reports,
         }
     }
 }
@@ -420,6 +425,21 @@ impl ArmedCapture for GestureCapture {
 
     async fn rearm(&self) -> bool {
         self.armed.rearm().await
+    }
+
+    async fn retarget_requested(&self) {
+        let Some(wheel) = &self.armed.main_wheel else {
+            return std::future::pending().await;
+        };
+        wheel.move_due(self.wheel_reports.clone()).await;
+    }
+
+    async fn retarget(&mut self) -> Result<(), CaptureError> {
+        if let Some(wheel) = &mut self.armed.main_wheel {
+            let reports = *self.wheel_reports.borrow();
+            wheel.send_to(reports).await;
+        }
+        Ok(())
     }
 
     fn armed_reporting(&self) -> Option<(&ReprogControlsV4, &[ArmedReporting])> {

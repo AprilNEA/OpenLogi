@@ -1,6 +1,6 @@
 //! Specific device feature implementations.
 
-use std::{any::Any, sync::Arc};
+use std::{any::Any, sync::Arc, time::Duration};
 
 use crate::{
     channel::{
@@ -272,6 +272,20 @@ impl FeatureEndpoint {
     ) -> Result<v20::Message, Hidpp20Error> {
         self.chan
             .send_v20_write_through(v20::Message::Short(self.header(function), args), |_| true)
+            .await
+    }
+
+    /// [`Self::call_write_through`], waiting up to `response_timeout` for the
+    /// response.
+    pub(crate) async fn call_write_through_within(
+        &self,
+        function: u8,
+        args: [u8; 3],
+        response_timeout: Duration,
+    ) -> Result<v20::Message, Hidpp20Error> {
+        let msg = v20::Message::Short(self.header(function), args);
+        self.chan
+            .send_v20_write_through_within(msg, |_| true, response_timeout)
             .await
     }
 
