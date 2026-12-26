@@ -83,12 +83,14 @@ pub enum InventoryEvent {
     /// A device reconnected without any reconciliation observing it offline:
     /// its `WirelessDeviceStatus` feature (`0x1d4b`) broadcast a reconnection
     /// — the firmware explicitly asking the host to reconfigure it after a
-    /// nap — or the enumerator replaced a channel it had retired for failing
-    /// probes, while the ledger kept replaying the device as online. Either
-    /// way the agent must not rely on an offline→online transition in the
-    /// snapshot that follows: it re-applies volatile settings on the next
-    /// snapshot, like [`Self::SystemWake`] but with the shorter link-race
-    /// confirm budget.
+    /// nap — the enumerator replaced a channel it had retired for failing
+    /// probes, or a direct device's OS node was opened anew after an earlier
+    /// pass (a Bluetooth-direct device can reconnect at a new node without
+    /// any snapshot showing it offline), while the ledger kept replaying the
+    /// device as online. Either way the agent must not rely on an
+    /// offline→online transition in the snapshot that follows: it re-applies
+    /// volatile settings on the next snapshot, like [`Self::SystemWake`] but
+    /// with the shorter link-race confirm budget.
     DeviceWake,
 }
 
@@ -556,7 +558,7 @@ impl InventoryWorker {
         result: Result<Vec<DeviceInventory>, openlogi_hid::InventoryError>,
         started: Instant,
     ) -> bool {
-        let (event, outcome, replaced) = match result {
+        let (event, outcome, replaced, direct_reconnected) = match result {
             Ok(inventories) => {
                 let standalone = self.hardware.enumerate_standalone().await;
                 let standalone_failed = standalone.is_err();
@@ -571,13 +573,20 @@ impl InventoryWorker {
                     || standalone_failed
                     || self.state.raw_nodes.has_pending_misses();
                 let replaced = self.enumerator.replaced_channels_last_tick();
+                let direct_reconnected = self.enumerator.direct_reconnected_last_tick();
                 (
                     Some(event),
                     ScanOutcome::Snapshot { needs_repair },
                     replaced,
+                    direct_reconnected,
                 )
             }
-            Err(error) => (self.state.classify(Err(error)), ScanOutcome::Failed, false),
+            Err(error) => (
+                self.state.classify(Err(error)),
+                ScanOutcome::Failed,
+                false,
+                false,
+            ),
         };
         if !self.device_io.allows_io() {
             debug!(
@@ -588,8 +597,12 @@ impl InventoryWorker {
         }
         // Request the reconnect re-apply before the snapshot that publishes
         // the replacement channel, so that snapshot carries it out.
-        if replaced {
-            info!("reopened a channel retired for failing probes — re-applying volatile settings");
+        if replaced || direct_reconnected {
+            info!(
+                replaced,
+                direct_reconnected,
+                "device reconnected without an offline snapshot — re-applying volatile settings"
+            );
             if self.events.send(InventoryEvent::DeviceWake).is_err() {
                 debug!("inventory watcher receiver dropped — exiting");
                 return false;
