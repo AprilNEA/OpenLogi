@@ -1295,6 +1295,81 @@ fn an_encrypted_colour_variant_is_drawn_as_the_base_model() {
     );
 }
 
+/// #2461 follow-up: a depot whose manifest keys its variants on the depot
+/// name (`g502_hero`, not a registry pid) and stores its side render under a
+/// nested path (`images/device/side_hero.png`) with no top-level `side.png`
+/// must still resolve its side view.
+#[test]
+fn depot_named_nested_side_view_resolves() {
+    let root = tempfile::tempdir().expect("create temp dir");
+    let dir = write_g502_hero_depot(root.path());
+    let resolver = resolver_over(&[root.path()], Some(g502_hero_index()));
+
+    let asset = resolver
+        .resolve(&g502_hero_model(), None)
+        .expect("depot-named side render resolves");
+    let side = asset.side_view.as_ref().expect("the side view");
+    assert_eq!(side.image_path, dir.join("images/device/side_hero.png"));
+    assert_eq!((side.png_width, side.png_height), (936, 2700));
+    assert_eq!(asset.image_path, dir.join("front.png"));
+}
+
+/// Wired G502 HERO model key: ext 0, USB pid `0xc08b`.
+fn g502_hero_model() -> DeviceModelInfo {
+    DeviceModelInfo {
+        model_ids: [0xc08b, 0, 0],
+        extended_model_id: 0,
+        ..bare_model()
+    }
+}
+
+fn g502_hero_index() -> Index {
+    index_of(
+        "g502_hero",
+        DeviceEntry {
+            model_id: "g502_hero".into(),
+            model_ids: vec!["c08b".into(), "aae6".into()],
+            display_name: "G502 HERO".into(),
+            kind: "MOUSE".into(),
+            asset_path: "v1/devices/g502_hero/".into(),
+            files: Vec::new(),
+        },
+    )
+}
+
+/// A depot whose manifest keys its renders on the depot name and keeps the
+/// side render under a nested path with no top-level `side.png`.
+fn write_g502_hero_depot(root: &Path) -> PathBuf {
+    let dir = root.join("g502_hero");
+    std::fs::create_dir_all(&dir).expect("create depot dir");
+    std::fs::create_dir_all(dir.join("images/device")).expect("create images dir");
+    std::fs::write(
+        dir.join("manifest.json"),
+        r#"{"devices":[
+            {"modelId":"g502_hero","resources":[
+                {"key":"device_image","src":"front.png"},
+                {"key":"device_side","src":"images/device/side_hero.png"},
+                {"key":"image_metadata","src":"metadata.json"}]}]}"#,
+    )
+    .expect("write manifest");
+    std::fs::write(
+        dir.join("metadata.json"),
+        r#"{"images":[
+            {"key":"device_image","origin":{"width":1391,"height":2700}},
+            {"key":"device_side","origin":{"width":936,"height":2700},
+             "assignments":[{"slotId":"g502hero_g4_m1",
+                          "marker":{"x":580,"y":1800}}]}]}"#,
+    )
+    .expect("write metadata.json");
+    std::fs::write(dir.join("front.png"), png_header(1391, 2700)).expect("write front");
+    std::fs::write(
+        dir.join("images/device/side_hero.png"),
+        png_header(936, 2700),
+    )
+    .expect("write side");
+    dir
+}
+
 #[test]
 fn a_drawable_colour_variant_keeps_its_renders_and_metadata() {
     let root = tempfile::tempdir().expect("create temp dir");
