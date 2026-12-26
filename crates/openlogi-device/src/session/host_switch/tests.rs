@@ -16,7 +16,8 @@ use super::{
 use crate::ChannelPool;
 use crate::backend::NodeId;
 use crate::channel::scripted::{
-    ScriptedBackend, ScriptedRawHidChannel, feature_error, scripted_channel as raw_scripted_channel,
+    ScriptedBackend, ScriptedRawHidChannel, feature_error, register_error,
+    scripted_channel as raw_scripted_channel,
 };
 use crate::replay::ReplayChannelHandle;
 use crate::reprog_controls::{
@@ -1295,6 +1296,117 @@ async fn a_switch_to_an_empty_keyboard_slot_leaves_the_mouse() {
             .any(|report| is_request(report, MOUSE_SLOT, MOUSE_CHANGE_HOST_INDEX, 1)),
         "slot 2 of the mouse belongs to another computer"
     );
+}
+
+/// How the mouse of [`bolt_pair`] answers when its keyboard leaves.
+#[derive(Clone, Copy)]
+enum MouseAnswer {
+    /// It answers and can be moved.
+    Moves,
+    /// It is on another computer: the receiver answers `ConnectFail` for it.
+    ConnectFail,
+    /// It answers the ping, then errors on the `ChangeHost` read.
+    FailsAfterPing,
+}
+
+/// Move the mouse of [`bolt_pair`] after its keyboard to host 1, with its
+/// slot published by inventory when `published`. Returns what became of it
+/// and every report written.
+async fn follow_with_mouse(published: bool, answer: MouseAnswer) -> (super::Follow, Vec<Vec<u8>>) {
+    let keyboard = PairedKeyboard {
+        change_host_version: 2,
+        announces: true,
+        hosts_info: false,
+        host_key: None,
+    };
+    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+        if request.len() >= 7 && request[1] == MOUSE_SLOT {
+            match answer {
+                MouseAnswer::ConnectFail => return Some(register_error(request, 0x04)),
+                MouseAnswer::FailsAfterPing if request[2] == MOUSE_CHANGE_HOST_INDEX => {
+                    // HID++ 2.0 error: hardware error.
+                    return Some(feature_error(request, 0x04));
+                }
+                MouseAnswer::Moves | MouseAnswer::FailsAfterPing => {}
+            }
+        }
+        bolt_pair(request, keyboard)
+    });
+    let channel = raw_scripted_channel(raw).await;
+    let registry = ChannelRegistry::default();
+    let routes = [bolt_route(KEYBOARD_SLOT), bolt_route(MOUSE_SLOT)];
+    let routes = if published { &routes[..] } else { &routes[..1] };
+    registry.replace_node(
+        NodeId::from("bolt-receiver".to_owned()),
+        routes.iter().cloned(),
+        Arc::clone(&channel),
+    );
+    let shared = SharedChannel::new(channel, bolt_route(KEYBOARD_SLOT));
+    let pool = ChannelPool::with_backend(ScriptedBackend::new(Vec::new()));
+    let follow = super::follow_target(
+        &bolt_route(MOUSE_SLOT),
+        super::Departure::new(&shared, None, 1),
+        &registry,
+        &pool,
+    )
+    .await;
+    (follow, handle.written_reports())
+}
+
+#[tokio::test]
+async fn a_linked_device_on_another_computer_is_not_a_failure() {
+    // Inventory withdrew the mouse's slot and the receiver cannot reach it:
+    // its own Easy-Switch channel already took it away (#2584).
+    let (follow, writes) = follow_with_mouse(false, MouseAnswer::ConnectFail).await;
+    assert!(
+        matches!(follow, super::Follow::NotOnThisHost(_)),
+        "logged as not on this host, got {follow:?}"
+    );
+    assert!(
+        !writes
+            .iter()
+            .any(|report| report[1] == MOUSE_SLOT && report[2] != 0x00),
+        "an unreachable mouse gets nothing past the ping"
+    );
+}
+
+#[tokio::test]
+async fn a_published_linked_device_that_cannot_be_reached_still_fails() {
+    // Inventory still publishes it, so nothing says it left.
+    let (follow, _) = follow_with_mouse(true, MouseAnswer::ConnectFail).await;
+    assert!(
+        matches!(follow, super::Follow::Failed(_)),
+        "logged as a failure, got {follow:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_returned_linked_device_that_fails_after_answering_still_fails() {
+    // It answered before inventory republished it, so it is here and the
+    // failure is real.
+    let (follow, writes) = follow_with_mouse(false, MouseAnswer::FailsAfterPing).await;
+    assert!(
+        matches!(follow, super::Follow::Failed(_)),
+        "logged as a failure, got {follow:?}"
+    );
+    assert!(!moves_mouse_to_host_1(&writes));
+}
+
+#[tokio::test]
+async fn a_linked_device_on_this_host_still_follows() {
+    let (follow, writes) = follow_with_mouse(true, MouseAnswer::Moves).await;
+    assert!(matches!(follow, super::Follow::Moved(1)), "got {follow:?}");
+    assert!(moves_mouse_to_host_1(&writes));
+}
+
+#[tokio::test]
+async fn a_linked_device_that_returned_before_inventory_saw_it_still_follows() {
+    let (follow, writes) = follow_with_mouse(false, MouseAnswer::Moves).await;
+    assert!(
+        matches!(follow, super::Follow::Moved(1)),
+        "a mouse that answers is moved even before its route is republished, got {follow:?}"
+    );
+    assert!(moves_mouse_to_host_1(&writes));
 }
 
 #[tokio::test]
