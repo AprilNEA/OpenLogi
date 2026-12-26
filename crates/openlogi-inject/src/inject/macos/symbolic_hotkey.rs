@@ -4,7 +4,7 @@ use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
 use super::super::space_switch::Direction;
-use super::{HeldKey, HeldModifiers, KeyPhase, app_services_symbol};
+use super::{HeldKey, HeldModifiers, KeyPhase, app_services_symbol, post_event};
 
 /// "Save picture of screen as a file", ⌘⇧3 by default.
 const SCREENSHOT_TO_FILE: u32 = 28;
@@ -285,14 +285,14 @@ fn post_key(vk: u16, modifiers: u32) {
     };
     let flags = CGEventFlags::from_bits_truncate(u64::from(modifiers));
     down.set_flags(flags);
-    down.post(CGEventTapLocation::Session);
+    post_event(&down, CGEventTapLocation::Session);
 
     let Ok(up) = CGEvent::new_keyboard_event(src, vk, false) else {
         tracing::warn!(vk, "CGEvent::new_keyboard_event(up) failed");
         return;
     };
     up.set_flags(flags);
-    up.post(CGEventTapLocation::Session);
+    post_event(&up, CGEventTapLocation::Session);
 }
 
 #[derive(Clone, Copy)]
