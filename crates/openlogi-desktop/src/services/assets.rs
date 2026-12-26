@@ -29,6 +29,7 @@ pub(crate) use self::glow::GlowGeometry;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -38,6 +39,7 @@ use openlogi_assets::{
     Metadata,
 };
 use openlogi_core::device::{DeviceKind, DeviceModelInfo};
+use openlogi_core::hid::ReceiverBrand;
 use tracing::{debug, warn};
 use walkdir::WalkDir;
 
@@ -312,19 +314,33 @@ impl AssetResolver {
         let index = self.index.as_ref()?;
         let (depot, entry) = resolve_in_index(index, model, codename)?;
         let extended_model_id = model.extended_model_id;
-        let mut asset = self.remembered(
-            AssetKey::Variant {
-                depot: depot.to_owned(),
-                extended_model_id,
-            },
-            || self.load_files(depot, entry, extended_model_id),
-        )?;
+        let mut asset = self.resolve_variant(depot, entry, extended_model_id)?;
         // Assets are shared by model variant; the firmware name belongs to
         // this device and must never overwrite another device's cached name.
         if let Some(name) = variant_display_name_override(&asset.display_name, codename) {
             asset.display_name = name;
         }
         Some(asset)
+    }
+
+    pub(crate) fn resolve_bolt_pairing(&self, wpid: NonZeroU16) -> Option<ResolvedAsset> {
+        let (depot, entry, ext) = bolt_pairing_in_index(self.index.as_ref()?, wpid)?;
+        self.resolve_variant(depot, entry, ext)
+    }
+
+    fn resolve_variant(
+        &self,
+        depot: &str,
+        entry: &DeviceEntry,
+        extended_model_id: u8,
+    ) -> Option<ResolvedAsset> {
+        self.remembered(
+            AssetKey::Variant {
+                depot: depot.to_owned(),
+                extended_model_id,
+            },
+            || self.load_files(depot, entry, extended_model_id),
+        )
     }
 
     /// Resolve a standalone device directly by its registry model id.
@@ -626,6 +642,21 @@ fn resolve_metadata(
         let path = safe_component_path(dir, &name, "asset file").ok()?;
         path.exists().then_some((name, path))
     })
+}
+
+pub(crate) fn bolt_pairing_wpid(
+    receiver_brand: Option<ReceiverBrand>,
+    wpid: Option<u16>,
+) -> Option<NonZeroU16> {
+    if receiver_brand != Some(ReceiverBrand::Bolt) {
+        return None;
+    }
+    NonZeroU16::new(wpid?)
+}
+
+fn bolt_pairing_in_index(index: &Index, wpid: NonZeroU16) -> Option<(&str, &DeviceEntry, u8)> {
+    let (depot, entry) = index.find_unique_by_model_id_suffix(&format!("{wpid:04x}"))?;
+    Some((depot, entry, 0))
 }
 
 /// Match a connected device's HID++ model info against a loaded index,

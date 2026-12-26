@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, HashSet};
 use openlogi_core::config::{Config, DeviceIdentity};
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
 use openlogi_core::device_order::PhysicalDeviceKey;
-use openlogi_core::hid::DeviceRoute;
+use openlogi_core::hid::{DeviceRoute, ReceiverBrand};
 use tracing::debug;
 
-use crate::services::assets::AssetResolver;
 use crate::services::assets::sync::{AssetTarget, model_key};
+use crate::services::assets::{AssetResolver, bolt_pairing_wpid};
 use crate::services::ipc::{UnpairDevice, UnpairFailure, UnpairIntent};
 use crate::state::devices::{
     DeviceRecord, adopt_transient_record, build_device_list, direct_key_prefix,
@@ -42,6 +42,10 @@ impl AppState {
                             model,
                             codename: record.codename.clone(),
                         })
+                    })
+                    .or_else(|| {
+                        bolt_pairing_wpid(record.receiver_brand, record.wpid)
+                            .map(|wpid| AssetTarget::BoltPairing { wpid })
                     })?;
                 seen.insert(model_key(&target)).then_some(target)
             })
@@ -332,7 +336,8 @@ impl AppState {
             // against the transient probe itself — the only proof available
             // for a same-model sibling that has never been adopted, since a
             // shared `direct:<vid>:<pid>` route can be indexed to at most one
-            // device at a time.
+            // device at a time. A Bolt slot with only a pairing WPID cannot
+            // identify which physical device answered the direct probe.
             let same_wire = |record: &DeviceRecord| {
                 record.is_persistent()
                     && (record.route_key == prefix
@@ -342,6 +347,8 @@ impl AppState {
                             .get(record.config_key.as_str())
                             .is_some_and(|device| device.links.contains_key(prefix))
                         || transient_wire_pid.is_some()
+                            && (record.receiver_brand != Some(ReceiverBrand::Bolt)
+                                || record.model_info.is_some())
                             && record_wire_pid(record) == transient_wire_pid)
             };
             // A live online sibling is accounted for and never a candidate,

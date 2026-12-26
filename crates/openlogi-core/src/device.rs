@@ -653,7 +653,8 @@ pub struct PairedDevice {
     pub slot: u8,
     /// Firmware codename (e.g. `"MX Master 3S"`), when reported.
     pub codename: Option<String>,
-    /// Wireless product ID. `None` for offline / unreachable devices on hidpp 0.2.
+    /// Wireless product ID from a connection event or the Bolt pairing record.
+    /// `None` when no ID is available.
     pub wpid: Option<u16>,
     /// Best-guess classification. Identity only — panel gating uses
     /// [`Self::capabilities`] instead, so a misread kind can't hide panels

@@ -150,8 +150,21 @@ async fn receiver_slots_interleave_on_one_channel_and_lifecycle_events_coalesce(
             slot: 3,
             online: false,
         },
+        BoltSlot {
+            slot: 4,
+            online: false,
+        },
     ];
-    let fixture = bolt_fixture("interleaved-slots", &slots, 1);
+    let mut fixture = bolt_fixture("interleaved-slots", &slots, 1);
+    let zero_wpid = fixture
+        .cassette
+        .exchanges
+        .iter_mut()
+        .find(|exchange| exchange.request == [0x10, 0xff, 0x83, 0xb5, 0x54, 0, 0])
+        .and_then(|exchange| exchange.response.as_mut())
+        .expect("pairing register response for slot 4");
+    zero_wpid[6..8].fill(0);
+    fixture.inventory.paired[3].wpid = None;
     let expected = fixture.inventory.clone();
     let node_id = fixture.node_id.clone();
     let backend = Arc::new(
@@ -182,11 +195,16 @@ async fn receiver_slots_interleave_on_one_channel_and_lifecycle_events_coalesce(
     let mut enumerator = Enumerator::with_backend(backend.clone()).with_event_notifier(notifier);
     enumerator.timeouts.arrival_drain = Duration::ZERO;
 
-    let (inventory, ()) = tokio::join!(enumerator.enumerate(), async {
-        tokio::join!(slot_one.request_written(), slot_two.request_written());
-        slot_two.release();
-        slot_one.release();
-    });
+    let replay_timeout = Duration::from_secs(2);
+    let (inventory, ()) = tokio::time::timeout(replay_timeout, async {
+        tokio::join!(enumerator.enumerate(), async {
+            tokio::join!(slot_one.request_written(), slot_two.request_written());
+            slot_two.release();
+            slot_one.release();
+        })
+    })
+    .await
+    .expect("interleaved Bolt slot probes timed out");
     let inventory = inventory.expect("receiver probe succeeds");
 
     assert_eq!(inventory, [expected]);
@@ -204,27 +222,21 @@ async fn receiver_slots_interleave_on_one_channel_and_lifecycle_events_coalesce(
             .expect("known channel")
             .written_reports
             .iter()
-            .all(|report| report.get(1) != Some(&3)),
-        "the sleeping slot must surface from pairing registers without feature probes"
+            .all(|report| !matches!(report.get(1), Some(3 | 4))),
+        "sleeping slots must surface from pairing registers without feature probes"
     );
     backend
         .require_complete()
         .expect("all interleaved receiver exchanges consumed");
 
     let notification = connection_notification(1);
-    assert_eq!(
-        backend
-            .emit_channel_report(BOLT_CHANNEL, &notification)
-            .expect("known channel"),
-        1
-    );
-    assert_eq!(
-        backend
-            .emit_channel_report(BOLT_CHANNEL, &notification)
-            .expect("known channel"),
-        1
-    );
-    observed.wait_for(2).await;
+    for _ in 0..2 {
+        let delivery = backend.emit_channel_report(BOLT_CHANNEL, &notification);
+        assert_eq!(delivery.expect("known channel"), 1);
+    }
+    tokio::time::timeout(replay_timeout, observed.wait_for(2))
+        .await
+        .expect("waiting for two Bolt connection notifications timed out");
     assert_eq!(events.try_recv(), Ok(HidppEventSource::ReceiverConnection));
     assert_eq!(events.try_recv(), Err(mpsc::error::TryRecvError::Empty));
 }

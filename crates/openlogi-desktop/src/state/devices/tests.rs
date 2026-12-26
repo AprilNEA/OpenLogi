@@ -737,6 +737,24 @@ fn same_model_placeholder_is_blocked_by_a_live_unit() {
 }
 
 #[test]
+fn a_sleeping_bolt_slot_suppresses_its_legacy_model_placeholder() {
+    let mut config = Config::ephemeral();
+    config.devices.entry("0b034".into()).or_default().identity =
+        Some(mouse_identity("MX Master 3S"));
+    assert_eq!(records_from(&config, &[]).len(), 1);
+
+    let mut paired = receiver_inventory();
+    paired.paired[0].model_info = None;
+    paired.paired[0].wpid = Some(0xb034);
+    paired.paired[0].online = false;
+
+    let records = records_from(&config, &[paired]);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].slot, 1);
+    assert!(!records[0].is_online());
+}
+
+#[test]
 fn legacy_same_model_placeholders_collapse_to_one_card() {
     // Two persisted identities of one model render identically — a second
     // offline card carries no information, only confusion.
