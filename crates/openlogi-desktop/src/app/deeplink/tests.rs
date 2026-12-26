@@ -205,7 +205,11 @@ fn an_app_profile_link_opens_the_profile_the_selected_device_runs_the_app_under(
         // Cold: which device is selected is unknown until the inventory.
         links.dispatch(profile_link.clone(), cx);
         assert_eq!(page(cx).0, Route::Home);
-        deliver(&with_yeti_x(snapshot_candidate(&profile())), &mut links, cx);
+        // Give the keyboard a Keys tab without relying on downloaded artwork.
+        let mut snapshot = with_yeti_x(snapshot_candidate(&profile()));
+        let keyboard = &mut snapshot.inventory[0].paired[2];
+        keyboard.capabilities.as_mut().unwrap().buttons = true;
+        deliver(&snapshot, &mut links, cx);
         assert_eq!(page(cx), (device_page(MOUSE), DetailTab::Buttons));
         let state = AppState::try_read(cx).unwrap();
         assert_eq!(state.editing_app(), Some("exe:photoshop.exe"));
