@@ -196,6 +196,9 @@ pub use succession::Identity;
 ///      button or an Actions Ring slot.
 /// v47: `FlowStatus::edge_off` and [`FlowEdgeOff`] appended — why moving the
 ///      pointer off a screen edge cannot switch from this computer.
+///      `Capabilities::{dpi_button, gesture_button, middle_button}` appended —
+///      whether the `0x1b04` control table has each button, so a mouse without a render
+///      is not drawn with buttons it lacks.
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the

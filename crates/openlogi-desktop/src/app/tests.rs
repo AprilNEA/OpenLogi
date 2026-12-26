@@ -1407,6 +1407,9 @@ fn tabs_prefer_buttons_when_a_keyboard_kind_measures_a_pointer() {
         m_keys: false,
         macro_record: false,
         change_host: false,
+        dpi_button: None,
+        gesture_button: None,
+        middle_button: None,
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
     assert!(
@@ -1450,6 +1453,9 @@ fn tabs_follow_capabilities_not_kind() {
         m_keys: false,
         macro_record: false,
         change_host: false,
+        dpi_button: None,
+        gesture_button: None,
+        middle_button: None,
     });
     // After 0x0005 kind-correction the record has kind=Mouse, not Keyboard.
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Mouse, caps));
@@ -1540,6 +1546,9 @@ fn keyboard_without_asset_hides_buttons_tab() {
         m_keys: false,
         macro_record: false,
         change_host: false,
+        dpi_button: None,
+        gesture_button: None,
+        middle_button: None,
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
     assert!(
@@ -1577,6 +1586,9 @@ fn keyboard_with_buttons_shows_keys_tab() {
         m_keys: false,
         macro_record: false,
         change_host: false,
+        dpi_button: None,
+        gesture_button: None,
+        middle_button: None,
     });
     let keyboard = record(DeviceKind::Keyboard, caps);
     let tabs = DetailTab::tabs_for(&keyboard);

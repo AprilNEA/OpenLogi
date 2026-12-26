@@ -1,0 +1,206 @@
+{
+  "schema_version": 1,
+  "id": "mobi-fold-001-profile",
+  "name": "Mobi Fold",
+  "inventories": [
+    {
+      "receiver": {
+        "name": "Mobi Fold",
+        "vendor_id": 1133,
+        "product_id": 45125,
+        "unique_id": null
+      },
+      "paired": [
+        {
+          "slot": 255,
+          "codename": "Mobi Fold",
+          "wpid": null,
+          "kind": "mouse",
+          "online": true,
+          "battery": {
+            "percentage": 80,
+            "level": "full",
+            "status": "discharging"
+          },
+          "model_info": {
+            "entity_count": 4,
+            "serial_number": "OL-SER-00001",
+            "unit_id": [
+              79,
+              76,
+              68,
+              1
+            ],
+            "transports": {
+              "usb": false,
+              "equad": false,
+              "btle": true,
+              "bluetooth": false
+            },
+            "model_ids": [
+              45125,
+              0,
+              0
+            ],
+            "extended_model_id": 0
+          },
+          "capabilities": {
+            "buttons": true,
+            "pointer": true,
+            "lighting": false,
+            "scroll_inversion": false,
+            "hires_wheel": false,
+            "thumbwheel": false,
+            "haptic_feedback": false,
+            "haptic_panel": false,
+            "dpi_gestures": false,
+            "fn_lock": false,
+            "os_layout": false,
+            "report_rate": false,
+            "backlight": false,
+            "easy_switch": true,
+            "virtual_thumbwheel": false,
+            "pointer_scaling": false,
+            "force_sensing": false,
+            "disable_keys": false,
+            "onboard_profiles": false,
+            "button_spy": false,
+            "sidetone": false
+          },
+          "settings_revision": 0,
+          "hidpp10": false
+        }
+      ]
+    }
+  ],
+  "standalone": [],
+  "settings": [
+    {
+      "route": {
+        "Direct": {
+          "vendor_id": 1133,
+          "product_id": 45125
+        }
+      },
+      "dpi": {
+        "support": "supported",
+        "value": {
+          "current": 800,
+          "capabilities": {
+            "values": [
+              400,
+              500,
+              600,
+              700,
+              800,
+              900,
+              1000,
+              1100,
+              1200,
+              1300,
+              1400,
+              1500,
+              1600,
+              1700,
+              1800,
+              1900,
+              2000,
+              2100,
+              2200,
+              2300,
+              2400,
+              2500,
+              2600,
+              2700,
+              2800,
+              2900,
+              3000,
+              3100,
+              3200,
+              3300,
+              3400,
+              3500,
+              3600,
+              3700,
+              3800,
+              3900,
+              4000
+            ]
+          }
+        }
+      },
+      "smartshift": {
+        "support": "unsupported"
+      },
+      "wheel": {
+        "support": "unsupported"
+      },
+      "backlight": {
+        "support": "unsupported"
+      },
+      "fn_lock": {
+        "support": "unsupported"
+      },
+      "report_rate": {
+        "support": "unsupported"
+      },
+      "easy_switch": {
+        "support": "supported",
+        "value": {
+          "current": 1,
+          "slots": [
+            {
+              "index": 0,
+              "paired": true,
+              "connection": "Bluetooth",
+              "name": "Computer 1",
+              "name_max_len": 24,
+              "os": {
+                "kind": "Windows",
+                "major": 11,
+                "minor": 0,
+                "patch": 26100
+              }
+            },
+            {
+              "index": 1,
+              "paired": true,
+              "connection": "Bluetooth",
+              "name": "Computer 2",
+              "name_max_len": 24,
+              "os": null
+            },
+            {
+              "index": 2,
+              "paired": true,
+              "connection": "Bluetooth",
+              "name": "Computer 3",
+              "name_max_len": 24,
+              "os": {
+                "kind": "Windows",
+                "major": 11,
+                "minor": 0,
+                "patch": 26300
+              }
+            }
+          ],
+          "can_rename": true
+        }
+      },
+      "pointer_speed": {
+        "support": "unsupported"
+      },
+      "force_sensing": {
+        "support": "unsupported"
+      },
+      "disable_keys": {
+        "support": "unsupported"
+      },
+      "sidetone": {
+        "support": "unsupported"
+      },
+      "lighting": "unsupported",
+      "light": "unsupported"
+    }
+  ]
+}

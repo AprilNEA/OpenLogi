@@ -247,6 +247,24 @@ pub struct Capabilities {
     /// identity.
     #[serde(default)]
     pub change_host: bool,
+    /// Whether the device's `0x1b04` control table has a divertable
+    /// DPI/ModeShift button. `None` until a complete control walk has answered,
+    /// so an unprobed mouse is not mistaken for one without the button.
+    /// Appended: crosses the IPC and the persisted identity.
+    #[serde(default)]
+    pub dpi_button: Option<bool>,
+    /// Whether the device's `0x1b04` control table has a divertable dedicated
+    /// gesture button. `None` as for [`Self::dpi_button`]. Appended: crosses
+    /// the IPC and the persisted identity.
+    #[serde(default)]
+    pub gesture_button: Option<bool>,
+    /// Whether the device has a middle button. `Some(false)` only when its
+    /// `0x1b04` control table lists the left click but not the classic middle
+    /// button (`0x0052`); a table without the primary clicks says nothing
+    /// about the middle one, so it stays `None`. Appended: crosses the IPC and
+    /// the persisted identity.
+    #[serde(default)]
+    pub middle_button: Option<bool>,
 }
 
 impl Capabilities {
@@ -307,6 +325,10 @@ impl Capabilities {
             m_keys: ids.contains(&0x8020),
             macro_record: ids.contains(&0x8030),
             change_host: ids.contains(&0x1814),
+            // Set by the `0x1b04` control walk, like `virtual_thumbwheel`.
+            dpi_button: None,
+            gesture_button: None,
+            middle_button: None,
         }
     }
 
@@ -937,6 +959,9 @@ mod tests {
                     m_keys: false,
                     macro_record: false,
                     change_host: false,
+                    dpi_button: None,
+                    gesture_button: None,
+                    middle_button: None,
                 }),
                 settings_revision: 0,
                 hidpp10: false,
@@ -1066,6 +1091,9 @@ mod tests {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                dpi_button: None,
+                gesture_button: None,
+                middle_button: None,
             }
         );
         assert!(!Capabilities::from_feature_ids(&[0x0003, 0x1b04]).thumbwheel);
@@ -1099,6 +1127,9 @@ mod tests {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                dpi_button: None,
+                gesture_button: None,
+                middle_button: None,
             }
         );
         // A G713: the gaming-key features and onboard profiles, no

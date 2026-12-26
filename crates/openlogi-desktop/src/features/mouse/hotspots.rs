@@ -4,6 +4,7 @@
 //! drag in `gpui` types.
 
 use openlogi_core::binding::ButtonId;
+use openlogi_core::device::Capabilities;
 
 /// One visual target in the mouse diagram.
 ///
@@ -65,6 +66,60 @@ impl Hotspot {
     #[must_use]
     pub fn center(&self) -> (f32, f32) {
         (self.x + self.w * 0.5, self.y + self.h * 0.5)
+    }
+}
+
+/// The body the synthetic silhouette draws for a mouse without a render.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum SilhouetteShape {
+    /// A scroll wheel, and Back and Forward on the left side.
+    #[default]
+    Standard,
+    /// A touch strip instead of the wheel, with Forward under its front half
+    /// and Back under its rear half, and no side buttons.
+    TouchStrip,
+}
+
+impl SilhouetteShape {
+    /// The shape of the model with this HID++ model key.
+    pub(super) fn for_model_key(model_key: &str) -> Self {
+        match model_key {
+            // Mobi Fold. The strip's buttons use the ordinary Back and Forward
+            // control IDs, so nothing it reports gives their place away.
+            "0b045" => Self::TouchStrip,
+            _ => Self::Standard,
+        }
+    }
+}
+
+/// What the synthetic silhouette needs to know about a mouse without a render.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct FallbackModel {
+    pub capabilities: Capabilities,
+    pub shape: SilhouetteShape,
+}
+
+/// The touch strip's `(x, y, w, h)` on [`SilhouetteShape::TouchStrip`], in
+/// [`MOUSE_MODEL_SIZE`] coordinates.
+pub(super) const TOUCH_STRIP: (f32, f32, f32, f32) = (190., 80., 40., 200.);
+
+/// Move Back and Forward from the side onto the touch strip.
+pub(super) fn place_on_touch_strip(hotspots: &mut [Hotspot]) {
+    let (x, y, w, strip_h) = TOUCH_STRIP;
+    let h = strip_h / 2.;
+    for hotspot in hotspots {
+        let y = match hotspot.id.button() {
+            Some(ButtonId::Forward) => y,
+            Some(ButtonId::Back) => y + h,
+            _ => continue,
+        };
+        *hotspot = Hotspot {
+            id: hotspot.id,
+            x,
+            y,
+            w,
+            h,
+        };
     }
 }
 

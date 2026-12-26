@@ -7,6 +7,7 @@ use gpui::{
 };
 use openlogi_core::binding::default_binding;
 use openlogi_core::config::Config;
+use openlogi_core::device::Capabilities;
 
 use super::ShortcutError::{ShiftedSymbol, Unrecognized};
 use super::*;
@@ -862,10 +863,20 @@ fn active_thumbwheel_directions_highlight_the_paired_control() {
     );
 }
 
+fn thumbwheel(thumbwheel: bool) -> FallbackModel {
+    FallbackModel {
+        capabilities: Capabilities {
+            thumbwheel,
+            ..Capabilities::default()
+        },
+        ..FallbackModel::default()
+    }
+}
+
 #[test]
 fn fallback_model_only_adds_thumbwheel_when_capability_is_measured() {
-    let without = model_hotspots(None, None, false, MOUSE_MODEL_SIZE);
-    let with = model_hotspots(None, None, true, MOUSE_MODEL_SIZE);
+    let without = model_hotspots(None, None, thumbwheel(false), MOUSE_MODEL_SIZE);
+    let with = model_hotspots(None, None, thumbwheel(true), MOUSE_MODEL_SIZE);
     assert_eq!(
         without
             .iter()
@@ -1192,7 +1203,7 @@ fn a_crowded_side_keeps_every_card_on_the_canvas() {
     let room = size(416., 526.);
     let g502 = GamingLayout::for_model_key("0407f");
     for widest in [80., 400.] {
-        let layout = model_layout(None, g502, room, 960., false, values(widest));
+        let layout = model_layout(None, g502, room, 960., thumbwheel(false), values(widest));
         assert_eq!(layout.labels.len(), 9);
         assert_eq!(layout.card.value_lines, 1);
         assert!(layout.mouse_h < 9. * LABEL_H, "model {}", layout.mouse_h);
@@ -1211,7 +1222,7 @@ fn a_shrunk_fallback_model_keeps_its_cards_apart() {
         None,
         size(MODEL_CONTENT_MAX_W, target_h),
         1200.,
-        false,
+        thumbwheel(false),
         values(80.),
     );
     assert!((layout.mouse_h - target_h).abs() < 0.01);
@@ -1235,7 +1246,7 @@ fn english_values_fit_on_one_line_beside_a_model_that_fits_the_room() {
         None,
         DEFAULT_ROOM,
         1256.,
-        true,
+        thumbwheel(true),
         values(WIDEST_ENGLISH_VALUE),
     );
     assert_eq!(layout.labels.len(), 6);
@@ -1265,7 +1276,14 @@ fn english_values_fit_on_one_line_beside_a_model_that_fits_the_room() {
 /// the room allows, and the taller cards still fit beside the model.
 #[test]
 fn a_value_too_long_for_the_widest_card_wraps_to_two_lines() {
-    let layout = model_layout(None, None, DEFAULT_ROOM, 1256., true, values(267.));
+    let layout = model_layout(
+        None,
+        None,
+        DEFAULT_ROOM,
+        1256.,
+        thumbwheel(true),
+        values(267.),
+    );
     let two_sided_w = (DEFAULT_ROOM.width - MODEL_MIN_IMAGE_W) / 2. - SIDE_GAP;
     assert!(
         (layout.card.w - two_sided_w).abs() < 0.01,
@@ -1309,7 +1327,7 @@ fn the_longest_translated_value_wraps_to_three_lines(cx: &mut TestAppContext) {
     let cx = cx.add_empty_window();
     let (layout, lines_needed) = cx.update(|window, _| {
         let values = ValueMetrics::measure(shown, window);
-        let layout = model_layout(None, None, DEFAULT_ROOM, 1256., true, values);
+        let layout = model_layout(None, None, DEFAULT_ROOM, 1256., thumbwheel(true), values);
         // How the value text wraps the longest value at the card's width.
         let wrapped = window
             .text_system()
