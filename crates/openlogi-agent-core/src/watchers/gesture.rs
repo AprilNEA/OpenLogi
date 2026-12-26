@@ -89,6 +89,15 @@ impl GestureOutputs {
         }
     }
 
+    fn post_magnify(&self, session: &HidppSessionId, magnification: f64) {
+        // The scroll worker is the sole owner of magnification gesture phases
+        // (`Began` / `Changed` / `Ended`). When the queue is saturated or the
+        // worker is unavailable, drop the tick instead of posting a direct
+        // `Began`/`Ended` burst from this thread that would interleave into an
+        // in-flight gesture; `try_hidpp_magnify` already logs the rejection.
+        let _ = self.scroll.try_hidpp_magnify(session, magnification);
+    }
+
     /// Post a diverted main wheel's scroll, eased by the scroll runtime
     /// under its device's resolved momentum-scrolling settings.
     fn post_main_wheel_scroll(
