@@ -430,16 +430,13 @@ pub(super) fn fallback_hotspots(
     layout: Option<&GamingLayout>,
     model: FallbackModel,
 ) -> Vec<Hotspot> {
-    let capabilities = model.capabilities;
-    let mut hotspots = super::hotspots::default_hotspots(capabilities.thumbwheel);
+    let mut hotspots = super::hotspots::default_hotspots(model.capabilities.thumbwheel);
     hotspots.retain(|hotspot| {
         on_fallback(layout, hotspot)
-            && match hotspot.id.button() {
-                Some(ButtonId::MiddleClick) => capabilities.middle_button != Some(false),
-                Some(ButtonId::DpiToggle) => capabilities.dpi_button != Some(false),
-                Some(ButtonId::GestureButton) => capabilities.gesture_button != Some(false),
-                _ => true,
-            }
+            && !hotspot
+                .id
+                .button()
+                .is_some_and(|button| model.lacks(button))
     });
     for button in layout.into_iter().flat_map(GamingLayout::remappable) {
         if !hotspots

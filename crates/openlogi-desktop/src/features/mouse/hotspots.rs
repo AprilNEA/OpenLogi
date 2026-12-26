@@ -99,6 +99,19 @@ pub(super) struct FallbackModel {
     pub shape: SilhouetteShape,
 }
 
+impl FallbackModel {
+    /// Whether a completed control read showed that the mouse has no `button`.
+    pub(super) fn lacks(self, button: ButtonId) -> bool {
+        let present = match button {
+            ButtonId::MiddleClick => self.capabilities.middle_button,
+            ButtonId::DpiToggle => self.capabilities.dpi_button,
+            ButtonId::GestureButton => self.capabilities.gesture_button,
+            _ => None,
+        };
+        present == Some(false)
+    }
+}
+
 /// The touch strip's `(x, y, w, h)` on [`SilhouetteShape::TouchStrip`], in
 /// [`MOUSE_MODEL_SIZE`] coordinates.
 pub(super) const TOUCH_STRIP: (f32, f32, f32, f32) = (190., 80., 40., 200.);

@@ -18,6 +18,7 @@ use crate::features::mouse::thumbwheel::ThumbwheelDirection;
 use crate::services::assets::AssetResolver;
 use crate::services::i18n::LOCALE_LOCK;
 use crate::state::Sources;
+use crate::state::tests::device_list::snapshot_candidate;
 
 fn install_app_state(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -27,6 +28,78 @@ fn install_app_state(cx: &mut TestAppContext) {
             cx.new(|_| AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands)));
         AppState::set_global(state, cx);
     });
+}
+
+/// Report the contributed Mobi Fold to the app, with its middle, DPI and
+/// gesture buttons as recorded or, before a completed control read, unknown.
+/// Returns `false` without the repository corpus.
+fn report_mobi_fold(controls_read: bool, cx: &mut App) -> bool {
+    let Some(corpus) = openlogi_fixture::fs::repository_corpus().expect("valid corpus") else {
+        return false;
+    };
+    let fixture = corpus
+        .into_iter()
+        .find(|fixture| fixture.manifest().id == "mobi-fold-001")
+        .expect("the Mobi Fold is in the corpus");
+    let mut snapshot = snapshot_candidate(fixture.profile());
+    if !controls_read {
+        let capabilities = snapshot.inventory[0].paired[0]
+            .capabilities
+            .as_mut()
+            .expect("the profile records capabilities");
+        capabilities.middle_button = None;
+        capabilities.dpi_button = None;
+        capabilities.gesture_button = None;
+    }
+    // No downloaded depots: a render would replace the generic model.
+    let assets = tempfile::tempdir().expect("asset root");
+    let resolver = AssetResolver::isolated(assets.path());
+    AppState::global(cx).update(cx, |state, cx| {
+        let _ = state.apply_agent_snapshot(&snapshot, &resolver, &[]);
+        cx.notify();
+    });
+    true
+}
+
+/// The recorded Mobi Fold shows only Back and Forward, and a button picked
+/// before its controls were read closes its editor once the read shows the
+/// mouse does not have it.
+#[gpui::test]
+fn a_completed_control_read_closes_the_editor_of_a_missing_button(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    if !cx.update(|cx| report_mobi_fold(false, cx)) {
+        return;
+    }
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1000.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    click_picker_control(cx, "label-card-Button(MiddleClick)");
+    click_picker_control(cx, "inspector-current-action");
+    view.read_with(cx, |view, _| assert!(picker_open(view)));
+
+    cx.update(|window, cx| {
+        report_mobi_fold(true, cx);
+        window.draw(cx).clear(cx);
+    });
+    view.read_with(cx, |view, _| assert!(view.mode.control().is_none()));
+    assert!(cx.debug_bounds("inspector-current-action").is_none());
+    for (selector, shown) in [
+        ("label-card-Button(Back)", true),
+        ("label-card-Button(Forward)", true),
+        ("label-card-Button(MiddleClick)", false),
+        ("label-card-Button(DpiToggle)", false),
+        ("label-card-Button(GestureButton)", false),
+    ] {
+        assert_eq!(cx.debug_bounds(selector).is_some(), shown, "{selector}");
+    }
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
 }
 
 fn picker_open(view: &MouseModelView) -> bool {

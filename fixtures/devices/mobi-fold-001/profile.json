@@ -65,7 +65,10 @@
             "disable_keys": false,
             "onboard_profiles": false,
             "button_spy": false,
-            "sidetone": false
+            "sidetone": false,
+            "dpi_button": false,
+            "gesture_button": false,
+            "middle_button": false
           },
           "settings_revision": 0,
           "hidpp10": false

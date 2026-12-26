@@ -495,10 +495,25 @@ impl MouseModelView {
         );
     }
 
-    /// Follow a device change, then keep a selected haptic panel's
-    /// press-force slider in step with the device. Runs before `render` reads
-    /// the state for the frame, since the slider sync needs the context
-    /// mutably.
+    /// Close the editor, dropping its drafts, when a completed control read
+    /// shows that the mouse lacks the selected button. The generic model no
+    /// longer draws it, so it could not be selected again either.
+    fn drop_missing_selection(&mut self, cx: &App) {
+        let Some(button) = self.mode.control().and_then(MouseControlId::button) else {
+            return;
+        };
+        if MouseWorkspaceData::read(cx)
+            .is_some_and(|data| data.asset.is_none() && data.fallback.lacks(button))
+        {
+            self.mode = EditorMode::Idle;
+            self.hovered = None;
+        }
+    }
+
+    /// Follow a device change and drop a button the mouse lacks, then keep a
+    /// selected haptic panel's press-force slider in step with the device. Runs
+    /// before `render` reads the state for the frame, since the slider sync
+    /// needs the context mutably.
     fn sync_selection(
         &mut self,
         window: &mut Window,
@@ -509,6 +524,7 @@ impl MouseModelView {
                 .and_then(AppState::current_record)
                 .map(DeviceRecord::device_key),
         );
+        self.drop_missing_selection(cx);
         let press_force = self.mode.press_force_mut()?;
         let facts = ForceSensingFacts::current(cx);
         ForceSensingSlider::sync(press_force, facts.as_ref(), window, cx);
