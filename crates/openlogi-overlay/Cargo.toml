@@ -22,7 +22,7 @@ openlogi-ui = { path = "../openlogi-ui" }
 anyhow = { workspace = true }
 gpui = { workspace = true }
 gpui_platform = { workspace = true }
-rust-i18n = "4"
+rust-i18n = "4.2.4"
 succession = "0.2"
 tarpc = { workspace = true }
 tokio = { workspace = true }

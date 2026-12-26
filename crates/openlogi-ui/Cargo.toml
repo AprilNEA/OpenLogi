@@ -19,6 +19,9 @@ openlogi-core = { path = "../openlogi-core" }
 # linking a UI toolkit; both GPUI frontends take the default.
 gpui = { workspace = true, optional = true }
 
+[dev-dependencies]
+rust-i18n = "4.2.4"
+
 [features]
 default = ["gpui"]
 gpui = ["dep:gpui"]
