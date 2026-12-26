@@ -355,6 +355,26 @@ impl Config {
         }
     }
 
+    /// Whether `other` is this config but for the SmartShift wheels it saves,
+    /// device-wide and per link: no binding, setting or device differs. A
+    /// config that cannot be compared is not.
+    #[must_use]
+    pub fn same_apart_from_smartshift(&self, other: &Self) -> bool {
+        fn without_smartshift(config: &Config) -> Option<String> {
+            let mut config = config.clone();
+            for device in config.devices.values_mut() {
+                device.smartshift = None;
+                for link in device.links.values_mut() {
+                    link.overrides.smartshift = None;
+                }
+            }
+            toml::to_string(&config).ok()
+        }
+        without_smartshift(self)
+            .zip(without_smartshift(other))
+            .is_some_and(|(this, other)| this == other)
+    }
+
     /// The SmartShift wheel config for `device_key`, or `None` if never set.
     #[must_use]
     pub fn smartshift(&self, device_key: &str) -> Option<SmartShift> {

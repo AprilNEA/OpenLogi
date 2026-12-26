@@ -452,6 +452,7 @@ pub async fn toggle_smartshift(
         toggle_smartshift_on_channel(&channel, index).await
     })
     .await
+    .map(|status| status.mode)
 }
 
 /// The SmartShift toggle itself, on an already-open channel at HID++ `index`.
@@ -463,14 +464,17 @@ pub async fn toggle_smartshift(
 /// it rather than toggling again: the first write may have landed even when
 /// its reply did not confirm it, and a second read-and-flip would turn the
 /// mode back.
+///
+/// Returns the wheel as the toggle left it: the new mode, with the threshold
+/// and torque the wheel reported, which the toggle does not change.
 pub(super) async fn toggle_smartshift_on_channel(
     channel: &Arc<HidppChannel>,
     index: u8,
-) -> Result<SmartShiftMode, WriteError> {
+) -> Result<SmartShiftStatus, WriteError> {
     let mut device = Device::new(Arc::clone(channel), index)
         .await
         .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    let (smartshift, target) = retry_transient_toggle(index, async || {
+    let (smartshift, target, torque) = retry_transient_toggle(index, async || {
         let smartshift = SmartShift::open(&mut device).await?;
         let status = smartshift.status().await?;
         let target = SmartShiftStatus {
@@ -478,12 +482,15 @@ pub(super) async fn toggle_smartshift_on_channel(
             tunable_torque: None,
             ..status
         };
-        Ok((smartshift, target))
+        Ok((smartshift, target, status.tunable_torque))
     })
     .await?;
     retry_transient_toggle(index, async || smartshift.set_status(target).await).await?;
     debug!(index, next = ?target.mode, "wrote SmartShift mode");
-    Ok(target.mode)
+    Ok(SmartShiftStatus {
+        tunable_torque: torque,
+        ..target
+    })
 }
 
 /// Run one step of the toggle, and once more after a transient error.
@@ -591,6 +598,16 @@ pub(super) async fn set_smartshift_on_channel(
 
 /// Toggle SmartShift on an already-open [`SharedChannel`].
 pub async fn toggle_smartshift_on(shared: &SharedChannel) -> Result<SmartShiftMode, WriteError> {
+    toggle_smartshift_status_on(shared)
+        .await
+        .map(|status| status.mode)
+}
+
+/// [`toggle_smartshift_on`], answering the whole wheel as the toggle left
+/// it, so a caller that saves the result needs no second read.
+pub async fn toggle_smartshift_status_on(
+    shared: &SharedChannel,
+) -> Result<SmartShiftStatus, WriteError> {
     toggle_smartshift_on_channel(shared.channel(), shared.device_index()).await
 }
 

@@ -80,6 +80,7 @@ windows-sys = { workspace = true, features = [
 workspace = true
 
 [dev-dependencies]
+openlogi-agent-core = { path = "../openlogi-agent-core", features = ["test-support"] }
 openlogi-fixture = { workspace = true, features = ["fs"] }
 openlogi-device = { path = "../openlogi-device", features = ["test-support"] }
 tempfile = "3.27.0"

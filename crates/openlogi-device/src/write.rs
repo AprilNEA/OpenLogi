@@ -111,6 +111,7 @@ pub use sidetone::{get_sidetone, get_sidetone_on, set_sidetone, set_sidetone_on}
 pub use smartshift::{
     get_smartshift_status, get_smartshift_status_on, set_smartshift, set_smartshift_on,
     set_smartshift_sensitivity, set_smartshift_torque, toggle_smartshift, toggle_smartshift_on,
+    toggle_smartshift_status_on,
 };
 pub use unit_id::get_unit_id_on;
 

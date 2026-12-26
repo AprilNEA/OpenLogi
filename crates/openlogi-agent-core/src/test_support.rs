@@ -87,3 +87,57 @@ pub(crate) async fn publish_dpi_mouse(
     .await;
     unit
 }
+
+/// The tunable torque, in percent, [`publish_smartshift_wheel`]'s wheel reports.
+pub(crate) const WHEEL_TORQUE: u8 = 35;
+
+/// A `0x2111` SmartShift wheel at `route` in `registry` that starts in
+/// `mode` with a threshold of 20 and a torque of [`WHEEL_TORQUE`], and keeps
+/// the mode of the last write. Its mode is also the one the returned cell
+/// holds. Answers the [`UNIT`] through `0x0003`.
+pub(crate) async fn publish_smartshift_wheel(
+    registry: &ChannelRegistry,
+    route: DeviceRoute,
+    mode: u8,
+) -> Arc<Mutex<u8>> {
+    const SMARTSHIFT: u8 = 6;
+    const GET_CAPABILITIES: u8 = 0;
+    const GET_STATUS: u8 = 1;
+    const SET_STATUS: u8 = 2;
+    const TORQUE: u8 = WHEEL_TORQUE;
+    let mode = Arc::new(Mutex::new(mode));
+    let wheel = Arc::clone(&mode);
+    openlogi_device::test_support::publish_scripted_channel(
+        registry,
+        "smartshift-wheel",
+        route,
+        reporting_unit(Arc::new(Mutex::new(UNIT)), move |request| {
+            let mut response = vec![0; 20];
+            response[..4].copy_from_slice(request.get(..4)?);
+            response[0] = 0x11;
+            let mut mode = wheel.lock().unwrap();
+            match (request[2], request[3] >> 4) {
+                (0, 1) => response[4] = 4,
+                (0, 0) => {
+                    response[4] = if request[4..6] == [0x21, 0x11] {
+                        SMARTSHIFT
+                    } else {
+                        0
+                    }
+                }
+                (SMARTSHIFT, GET_CAPABILITIES) => response[4..8].copy_from_slice(&[0, 0x1e, 50, 0]),
+                (SMARTSHIFT, GET_STATUS) => response[4..7].copy_from_slice(&[*mode, 20, TORQUE]),
+                (SMARTSHIFT, SET_STATUS) => {
+                    if request[4] != 0 {
+                        *mode = request[4];
+                    }
+                    response[4..7].copy_from_slice(&[*mode, 20, TORQUE]);
+                }
+                _ => return None,
+            }
+            Some(response)
+        }),
+    )
+    .await;
+    mode
+}
