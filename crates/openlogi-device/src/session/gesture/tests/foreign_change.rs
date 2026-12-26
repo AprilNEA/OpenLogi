@@ -144,7 +144,7 @@ fn requests(reports: &[Vec<u8>], function: u8, cid: u16) -> Vec<Vec<u8>> {
 }
 
 /// Wait until `done` holds for the reports written so far.
-async fn written_until(
+pub(super) async fn written_until(
     handle: &ReplayChannelHandle,
     what: &str,
     done: impl Fn(&[Vec<u8>]) -> bool,
@@ -160,9 +160,9 @@ async fn written_until(
 
 /// A running gesture capture session over `raw`: the gesture button diverted
 /// with raw XY, then the middle button diverted plainly.
-struct Session {
+pub(super) struct Session {
     shutdown: oneshot::Sender<CaptureSessionStop>,
-    task: tokio::task::JoinHandle<Result<CaptureSessionOutcome, CaptureSessionFailure>>,
+    pub(super) task: tokio::task::JoinHandle<Result<CaptureSessionOutcome, CaptureSessionFailure>>,
 }
 
 impl Session {
@@ -188,15 +188,24 @@ impl Session {
     }
 
     fn on_published_route(route: DeviceRoute, registry: ChannelRegistry) -> Self {
+        let spec = CaptureSpec {
+            divert_gesture_sources: vec![GESTURE_CID],
+            divert_buttons: vec![(MIDDLE_CID, ButtonId::MiddleClick)],
+            ..CaptureSpec::default()
+        };
+        Self::capturing(spec, route, registry)
+    }
+
+    /// A running session that diverts what `spec` selects.
+    pub(super) fn capturing(
+        spec: CaptureSpec,
+        route: DeviceRoute,
+        registry: ChannelRegistry,
+    ) -> Self {
         let (shutdown, shutdown_rx) = oneshot::channel();
         let task = tokio::spawn(async move {
             let (sink, _inputs) = mpsc::unbounded_channel();
             let (_signal, device_io) = device_io_channel();
-            let spec = CaptureSpec {
-                divert_gesture_sources: vec![GESTURE_CID],
-                divert_buttons: vec![(MIDDLE_CID, ButtonId::MiddleClick)],
-                ..CaptureSpec::default()
-            };
             let host = CaptureHost {
                 sink,
                 shutdown: shutdown_rx,
@@ -210,7 +219,7 @@ impl Session {
     }
 
     /// Stop the session and require that it handed every control back.
-    async fn stop(self) {
+    pub(super) async fn stop(self) {
         self.shutdown.send(CaptureSessionStop::Shutdown).unwrap();
         let outcome = tokio::time::timeout(Duration::from_secs(2), self.task)
             .await

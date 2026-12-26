@@ -1043,6 +1043,47 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
     actions.shutdown();
 }
 
+/// Reports that waited behind another device's restore arrive together, but the
+/// wheel rested between them: each rest settles what the push before it left.
+#[test]
+fn a_direct_wheels_queued_reports_keep_their_pauses() {
+    use std::time::{Duration, Instant};
+
+    use openlogi_core::config::{MainWheelMotion, WheelMode};
+    use openlogi_core::scroll::ScrollDelta;
+
+    let (mut dispatcher, mut actions, mut scroll) = live_dispatcher();
+    let mut direct = plan();
+    direct.dispatch.main_wheel_motion = MainWheelMotion::Direct;
+    let session = live_session_from_plan(7, direct);
+    let id = session.id().clone();
+    let start = Instant::now();
+    for (seconds, delta) in [(0, 10), (2, -5), (4, 5)] {
+        let push = CapturedInput::MainWheel {
+            delta,
+            per_notch: std::num::NonZeroU8::new(20).unwrap(),
+            mode: WheelMode::Ratchet,
+            at: start + Duration::from_secs(seconds),
+        };
+        dispatcher.dispatch(&id, session.dispatch(), push);
+    }
+    let up = if openlogi_inject::natural_scrolling() {
+        -0.3
+    } else {
+        0.3
+    };
+    let next = dispatcher.direct_wheels.follow(
+        &id,
+        ScrollDelta::wheel_ticks(0.0, up),
+        WheelMode::Ratchet,
+        start + Duration::from_millis(4_010),
+    );
+    assert_eq!(next, None, "only the last push counts towards this click");
+
+    scroll.shutdown();
+    actions.shutdown();
+}
+
 /// A per-app profile that takes over as the pointer crosses into another
 /// window does not turn the wheel: the click under way still counts.
 #[test]
@@ -1072,6 +1113,7 @@ fn a_direct_wheels_click_outlives_a_binding_change_but_not_an_interruption() {
         delta: 1,
         per_notch: std::num::NonZeroU8::new(2).unwrap(),
         mode: WheelMode::Ratchet,
+        at: std::time::Instant::now(),
     };
     dispatcher.dispatch(&id, session.dispatch(), half_a_click);
     let mut rebound = direct;

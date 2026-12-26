@@ -9,6 +9,7 @@
 
 use std::num::NonZeroU8;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use hidpp::channel::{ChannelError, HidppChannel};
 use hidpp::feature::CreatableFeature as _;
@@ -21,6 +22,11 @@ use openlogi_core::config::{self, ScrollResolution};
 use tracing::warn;
 
 use super::CapturedInput;
+
+/// How long a ratchet read may take. The state only refines how the wheel
+/// scrolls, and the session answers nobody while it waits, so this stays far
+/// below the time a HID++ request has.
+const RATCHET_READ_BUDGET: Duration = Duration::from_millis(500);
 
 /// The wheel mode a session writes along with the divert. The agent's own
 /// resolution and inversion re-apply stands down while a session owns the
@@ -54,7 +60,7 @@ pub(super) struct LiveWheelMode(Arc<Mutex<Ratchet>>);
 
 #[derive(Debug)]
 struct Ratchet {
-    state: WheelRatchetState,
+    mode: config::WheelMode,
     /// How many switches the wheel has announced.
     announced: u64,
 }
@@ -62,7 +68,7 @@ struct Ratchet {
 impl Default for Ratchet {
     fn default() -> Self {
         Self {
-            state: WheelRatchetState::Ratchet,
+            mode: config::WheelMode::Ratchet,
             announced: 0,
         }
     }
@@ -74,9 +80,9 @@ impl LiveWheelMode {
     }
 
     /// Record a switch the wheel announced.
-    pub(super) fn announce(&self, state: WheelRatchetState) {
+    pub(super) fn announce(&self, mode: config::WheelMode) {
         let mut ratchet = self.ratchet();
-        ratchet.state = state;
+        ratchet.mode = mode;
         ratchet.announced += 1;
     }
 
@@ -85,19 +91,47 @@ impl LiveWheelMode {
         self.ratchet().announced
     }
 
-    /// Record a `state` read from the wheel, asked for after `asked`
+    /// Record a `mode` read from the wheel, asked for after `asked`
     /// announcements. One that arrived since is at least as new.
-    pub(super) fn settle(&self, asked: u64, state: WheelRatchetState) {
+    pub(super) fn settle(&self, asked: u64, mode: config::WheelMode) {
         let mut ratchet = self.ratchet();
         if ratchet.announced == asked {
-            ratchet.state = state;
+            ratchet.mode = mode;
         }
     }
 
     pub(super) fn get(&self) -> config::WheelMode {
-        match self.ratchet().state {
-            WheelRatchetState::Ratchet => config::WheelMode::Ratchet,
-            _ => config::WheelMode::Free,
+        self.ratchet().mode
+    }
+}
+
+/// What a wheel in ratchet `state` does.
+pub(super) fn ratchet_mode(state: WheelRatchetState) -> Result<config::WheelMode, Hidpp20Error> {
+    match state {
+        WheelRatchetState::Ratchet => Ok(config::WheelMode::Ratchet),
+        WheelRatchetState::Freespin => Ok(config::WheelMode::Free),
+        _ => Err(Hidpp20Error::UnsupportedResponse),
+    }
+}
+
+/// How a session learns whether its wheel ratchets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RatchetTracking {
+    /// From announcements alone; the wheel is never asked.
+    AnnouncementsOnly,
+    /// The wheel is asked once the session listens, so no switch falls between
+    /// the answer and the first announcement.
+    NeedsInitialRead,
+    /// Asked already, and again only after a power cycle.
+    Tracking,
+}
+
+impl RatchetTracking {
+    /// The initial read is over, whatever it answered.
+    pub(super) fn after_initial_read(self) -> Self {
+        match self {
+            Self::NeedsInitialRead => Self::Tracking,
+            Self::AnnouncementsOnly | Self::Tracking => self,
         }
     }
 }
@@ -115,8 +149,7 @@ pub(super) struct ArmedMainWheel {
     /// divert switches it to high for its own reports.
     pub(super) restore_resolution: Option<WheelResolution>,
     pub(super) mode: LiveWheelMode,
-    /// Whether the session has yet to read the ratchet it arms with.
-    pub(super) ratchet_unread: bool,
+    pub(super) tracking: RatchetTracking,
 }
 
 impl ArmedMainWheel {
@@ -151,7 +184,11 @@ impl ArmedMainWheel {
             divert,
             restore_resolution,
             mode: LiveWheelMode::default(),
-            ratchet_unread: divert.track_ratchet,
+            tracking: if divert.track_ratchet {
+                RatchetTracking::NeedsInitialRead
+            } else {
+                RatchetTracking::AnnouncementsOnly
+            },
             // A wheel reporting no multiplier cannot report in high
             // resolution; one unit per notch keeps its reports exact anyway.
             per_notch: NonZeroU8::new(capabilities.multiplier).unwrap_or(NonZeroU8::MIN),
@@ -170,16 +207,27 @@ impl ArmedMainWheel {
         self.read_ratchet().await
     }
 
+    /// Read the ratchet the session arms with.
+    pub(super) async fn read_initial_ratchet(&mut self) -> Result<(), Hidpp20Error> {
+        self.read_ratchet().await?;
+        self.tracking = self.tracking.after_initial_read();
+        Ok(())
+    }
+
     /// Read the ratchet of a tracked wheel. One that refuses, or whose answer
     /// is lost, keeps the state it last announced: the mode only refines how
     /// the wheel scrolls, and is no reason to give up the other controls.
-    pub(super) async fn read_ratchet(&self) -> Result<(), Hidpp20Error> {
-        if !self.divert.track_ratchet {
+    async fn read_ratchet(&self) -> Result<(), Hidpp20Error> {
+        if self.tracking == RatchetTracking::AnnouncementsOnly {
             return Ok(());
         }
         let asked = self.mode.announced();
-        match self.feature.get_ratchet_switch_state().await {
-            Ok(state) => self.mode.settle(asked, state),
+        let read = async { ratchet_mode(self.feature.get_ratchet_switch_state().await?) };
+        let answer = tokio::time::timeout(RATCHET_READ_BUDGET, read)
+            .await
+            .unwrap_or(Err(Hidpp20Error::Channel(ChannelError::Timeout)));
+        match answer {
+            Ok(mode) => self.mode.settle(asked, mode),
             Err(
                 error @ (Hidpp20Error::Channel(ChannelError::Timeout | ChannelError::NoResponse)
                 | Hidpp20Error::Feature(_)
@@ -290,6 +338,7 @@ pub(super) fn movement_input(
     event: HiResWheelEvent,
     per_notch: NonZeroU8,
     mode: config::WheelMode,
+    at: Instant,
 ) -> Option<CapturedInput> {
     let HiResWheelEvent::WheelMovement(movement) = event else {
         return None;
@@ -304,5 +353,6 @@ pub(super) fn movement_input(
             _ => NonZeroU8::MIN,
         },
         mode,
+        at,
     })
 }

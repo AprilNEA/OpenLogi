@@ -30,6 +30,7 @@ mod spy;
 
 use std::num::NonZeroU8;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use hidpp::feature::hires_wheel::{self, HiResWheelEvent};
 use hidpp::protocol::v20;
@@ -47,6 +48,7 @@ use accum::CaptureAccum;
 pub(crate) use arm::enumerate_controls;
 use arm::{ArmedControls, ArmedThumb, ArmedThumbwheel, arm_controls};
 pub use main_wheel::MainWheelDivert;
+use main_wheel::RatchetTracking;
 pub(crate) use spy::HostRestore;
 use spy::{ArmedOnboard, SpyEdges};
 pub use spy::{HostMode, OnboardTarget, SlotRoute};
@@ -120,6 +122,9 @@ pub enum CapturedInput {
         /// Ratcheting until then, unless [`MainWheelDivert::track_ratchet`]
         /// had the wheel asked.
         mode: WheelMode,
+        /// When the report arrived. Reports can wait to be dispatched, and the
+        /// pauses between them tell a click from a spin.
+        at: Instant,
     },
     /// The device power-cycled. Presses still held are over, but nobody let
     /// go: they end without the action a release would run. State the device
@@ -402,10 +407,12 @@ impl ArmedCapture for GestureCapture {
                     // Not input. The inventory's listener on this channel
                     // counts it as a setting change, so clients re-read
                     // SmartShift.
-                    mode.announce(state);
+                    if let Ok(announced) = main_wheel::ratchet_mode(state) {
+                        mode.announce(announced);
+                    }
                     debug!(index = device_index, ?state, "wheel ratchet switched");
                 } else if let Some(input) =
-                    main_wheel::movement_input(event, *per_notch, mode.get())
+                    main_wheel::movement_input(event, *per_notch, mode.get(), Instant::now())
                 {
                     let _ = sink.send(input);
                 }
@@ -433,15 +440,14 @@ impl ArmedCapture for GestureCapture {
 
     async fn retarget_requested(&self) {
         let wheel = self.armed.main_wheel.as_ref();
-        if !wheel.is_some_and(|wheel| wheel.ratchet_unread) {
+        if !wheel.is_some_and(|wheel| wheel.tracking == RatchetTracking::NeedsInitialRead) {
             std::future::pending::<()>().await;
         }
     }
 
     async fn retarget(&mut self) -> Result<(), CaptureError> {
         if let Some(wheel) = &mut self.armed.main_wheel {
-            wheel.read_ratchet().await?;
-            wheel.ratchet_unread = false;
+            wheel.read_initial_ratchet().await?;
         }
         Ok(())
     }

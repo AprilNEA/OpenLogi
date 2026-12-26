@@ -26,6 +26,9 @@ const ROUNDING: f64 = 1e-6;
 /// A ratcheting wheel left alone this long is resting in a notch, or a finger
 /// is holding it between two.
 const REST: Duration = Duration::from_secs(1);
+/// A silence this long is a pause between two clicks, not part of one turning
+/// the wheel at an ordinary speed.
+const PAUSE: Duration = Duration::from_millis(100);
 /// A silence this long ends a coast. In high resolution a coasting wheel
 /// reports every few milliseconds until it all but stands still.
 const COAST_END: Duration = Duration::from_millis(100);
@@ -34,15 +37,59 @@ const COAST_END: Duration = Duration::from_millis(100);
 /// stopped the wheel starts far slower.
 const COAST_RESUMES: f64 = 0.5;
 
+/// Signed notches a ratcheting wheel has turned without scrolling them yet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Travel {
+    /// Counted from a notch.
+    FromNotch(f64),
+    /// Counted from somewhere that may not be one: the ratchet engages at an
+    /// unknown position, and travel left over at a rest is a click held
+    /// halfway or a miscount. The next rest drops it.
+    Adrift(f64),
+}
+
+impl Default for Travel {
+    fn default() -> Self {
+        Self::FromNotch(0.0)
+    }
+}
+
+impl Travel {
+    fn notches(self) -> f64 {
+        match self {
+            Self::FromNotch(notches) | Self::Adrift(notches) => notches,
+        }
+    }
+
+    /// Turn the wheel by `notches`, or scroll them with a negative count.
+    fn turned(self, notches: f64) -> Self {
+        match self {
+            Self::FromNotch(travel) => Self::FromNotch(travel + notches),
+            Self::Adrift(travel) => Self::Adrift(travel + notches),
+        }
+    }
+
+    /// What the count says once the wheel stood still for `silence`. Standing
+    /// still with nothing left over, it stands in the notch it counts from.
+    fn after(self, silence: Duration) -> Self {
+        match self {
+            Self::Adrift(travel) if silence >= PAUSE && travel.abs() <= ROUNDING => {
+                Self::FromNotch(travel)
+            }
+            Self::Adrift(_) if silence >= REST => Self::FromNotch(0.0),
+            Self::FromNotch(travel) if silence >= REST && travel.abs() > ROUNDING => {
+                Self::Adrift(travel)
+            }
+            unchanged => unchanged,
+        }
+    }
+}
+
 /// One directly scrolled main wheel.
 #[derive(Default)]
 pub struct DirectWheel {
-    /// Signed travel from the last notch, in notches; zero in free spin.
-    travel: f64,
-    /// Whether `travel` may count from somewhere other than a notch: the
-    /// ratchet engages at an unknown position, and travel left over at a rest
-    /// is a click held halfway or a miscount. The next rest drops it.
-    adrift: bool,
+    /// Zero in free spin.
+    travel: Travel,
     /// Sees SmartShift release the ratchet while the wheel's mode still says
     /// it ratchets.
     release: FreeSpinDetector,
@@ -55,7 +102,7 @@ impl DirectWheel {
     pub fn report(&mut self, at: Instant, notches: f64, mode: WheelMode) -> f64 {
         if mode == WheelMode::Free {
             *self = Self {
-                adrift: true,
+                travel: Travel::Adrift(0.0),
                 ..Self::default()
             };
             return notches;
@@ -66,25 +113,20 @@ impl DirectWheel {
             .map_or((Duration::ZERO, 0.0), |(last, before)| {
                 (at.saturating_duration_since(last), before)
             });
-        if silence >= REST {
-            if self.adrift {
-                self.travel = 0.0;
-            }
-            self.adrift = self.travel.abs() > ROUNDING;
-        }
-        self.travel += notches;
+        self.travel = self.travel.after(silence).turned(notches);
+        let travel = self.travel.notches();
         if self.coasts(at, notches, silence, before) {
-            self.adrift = true;
             // The first report of the spin also scrolls the travel the
             // ratchet still held back.
-            return std::mem::take(&mut self.travel);
+            self.travel = Travel::Adrift(0.0);
+            return travel;
         }
-        let whole = (self.travel.abs() + 1.0 - STEP_AT).floor();
+        let whole = (travel.abs() + 1.0 - STEP_AT).floor();
         if whole == 0.0 {
             return 0.0;
         }
-        let step = whole.copysign(self.travel);
-        self.travel -= step;
+        let step = whole.copysign(travel);
+        self.travel = self.travel.turned(-step);
         step
     }
 
@@ -260,6 +302,37 @@ mod tests {
         let at = |ms| start + Duration::from_millis(ms);
         assert_eq!(wheel.report(at(4_000), 0.5, WheelMode::Ratchet), 0.0);
         assert_eq!(wheel.report(at(5_500), 0.5, WheelMode::Ratchet), 1.0);
+    }
+
+    #[test]
+    fn travel_changes_what_it_counts_from_only_when_a_silence_says_so() {
+        use Travel::{Adrift, FromNotch};
+        let moment = PAUSE / 2;
+        for (travel, silence, after) in [
+            (FromNotch(0.5), moment, FromNotch(0.5)),
+            (FromNotch(0.5), PAUSE, FromNotch(0.5)),
+            (FromNotch(0.5), REST, Adrift(0.5)),
+            (FromNotch(0.0), REST, FromNotch(0.0)),
+            (Adrift(0.0), moment, Adrift(0.0)),
+            (Adrift(0.0), PAUSE, FromNotch(0.0)),
+            (Adrift(0.5), PAUSE, Adrift(0.5)),
+            (Adrift(0.5), REST, FromNotch(0.0)),
+        ] {
+            assert_eq!(travel.after(silence), after, "{travel:?} after {silence:?}");
+        }
+    }
+
+    /// The first click after a free spin that ends in a notch shows where the
+    /// notches are, so the next one may be held as long as any other.
+    #[test]
+    fn a_click_held_halfway_soon_after_a_free_spin_still_scrolls_its_notch() {
+        let mut wheel = DirectWheel::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert_eq!(wheel.report(at(0), 0.3, WheelMode::Free), 0.3);
+        assert_eq!(wheel.report(at(500), 1.0, WheelMode::Ratchet), 1.0);
+        assert_eq!(wheel.report(at(600), 0.5, WheelMode::Ratchet), 0.0);
+        assert_eq!(wheel.report(at(2_100), 0.5, WheelMode::Ratchet), 1.0);
     }
 
     /// A slow deliberate click pauses between reports without coming to rest.

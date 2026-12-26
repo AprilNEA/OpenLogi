@@ -306,6 +306,7 @@ impl InputDispatcher {
                 delta,
                 per_notch,
                 mode,
+                at,
             } => {
                 let turned = main_wheel_scroll(
                     delta,
@@ -313,7 +314,7 @@ impl InputDispatcher {
                     plan.invert_wheel,
                     openlogi_inject::natural_scrolling(),
                 );
-                self.dispatch_main_wheel(session, plan.main_wheel_motion, turned, mode);
+                self.dispatch_main_wheel(session, plan.main_wheel_motion, turned, mode, at);
             }
             CapturedInput::Interrupted => self.cancel_session(session),
             CapturedInput::HostModeEntered => self.outputs.actions.host_mode_entered(key),
@@ -385,10 +386,10 @@ impl InputDispatcher {
         motion: MainWheelMotion,
         turned: ScrollDelta,
         mode: WheelMode,
+        at: Instant,
     ) {
         let scroll = if motion == MainWheelMotion::Direct {
-            let now = Instant::now();
-            self.direct_wheels.follow(session, turned, mode, now)
+            self.direct_wheels.follow(session, turned, mode, at)
         } else {
             Some(turned)
         };
