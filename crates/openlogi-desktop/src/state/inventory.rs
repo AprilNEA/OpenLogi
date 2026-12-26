@@ -13,7 +13,8 @@ use crate::services::assets::sync::{AssetTarget, model_key};
 use crate::services::ipc::{UnpairDevice, UnpairFailure, UnpairIntent};
 use crate::state::devices::{
     DeviceRecord, adopt_transient_record, build_device_list, direct_key_prefix,
-    fold_by_inventory_key, persisted_display_name, record_wire_pid, sort_device_list,
+    fold_by_inventory_key, persistable_selection, persisted_display_name, pick_initial_device,
+    record_wire_pid, sort_device_list,
 };
 
 use super::device_key::DeviceKey;
@@ -47,11 +48,32 @@ impl AppState {
             })
             .collect()
     }
+
+    /// Persist the first launch's device once a snapshot gives it a choice.
+    ///
+    /// A production window starts with an empty inventory (`runtime.rs`), so
+    /// `AppState::new` had nothing to save. The first snapshot is the first
+    /// moment a device can be chosen: without this write the agent — which has
+    /// no inventory of its own — falls back on its enumeration order and
+    /// remaps a different device than the gallery shows.
+    fn adopt_first_selection(&mut self, list: &[DeviceRecord], index: usize) {
+        if self.config.selected_device().is_some() {
+            return;
+        }
+        let Some(key) = list.get(index).and_then(persistable_selection) else {
+            return;
+        };
+        self.config
+            .edit(|config| config.set_selected_device(Some(key)));
+        self.persist_and_reload("selected device");
+    }
+
     /// Replace the merged device catalog from a fresh inventory snapshot,
     /// preserving the active device by `config_key` when possible. If
     /// the previously-selected device disappeared, the selection falls back
-    /// to index 0. Reports [`StateEvent::InventoryChanged`] when anything
-    /// actually changed.
+    /// to the device the agent would also pick, as `adopt_first_selection`
+    /// does on a first launch. Reports [`StateEvent::InventoryChanged`] when
+    /// anything actually changed.
     ///
     /// No-op (reporting nothing) when the rebuilt list equals the current one,
     /// so the caller skips the window refresh. The comparison is whole-record,
@@ -135,11 +157,13 @@ impl AppState {
             return receiver_events;
         }
 
+        let saved = self.config.selected_device().map(str::to_owned);
         let previous_key = self.current_record().map(DeviceRecord::inventory_key);
         let new_index = previous_key
             .as_deref()
             .and_then(|k| merged_list.iter().position(|r| r.inventory_key() == k))
-            .unwrap_or(0);
+            .unwrap_or_else(|| pick_initial_device(&merged_list, saved.as_deref()));
+        self.adopt_first_selection(&merged_list, new_index);
         let connected_keys = merged_list
             .iter()
             .map(|r| r.config_key.as_str())

@@ -50,6 +50,13 @@ impl PhysicalDeviceKey {
 /// disk right now. [`Config::resolve_device_key`] may legitimately answer with
 /// a different, pre-upgrade key while the settings still live there; this is
 /// the key those settings are folded onto by [`Config::adopt_route`].
+///
+/// A device whose snapshot is identity-free — a `0x0003` v0 device (see
+/// [`DeviceModelInfo::is_identity_free`]) — never reports an identity, so its
+/// wire route is the only stable handle that can name the entry; that case is
+/// [`canonical_route_scoped_device_key`].
+///
+/// [`DeviceModelInfo::is_identity_free`]: crate::device::DeviceModelInfo::is_identity_free
 #[must_use]
 pub fn canonical_device_key(
     stable: &DeviceStableId,
@@ -59,6 +66,24 @@ pub fn canonical_device_key(
         .and_then(DeviceIdentity::config_key)
         .and_then(|key| PhysicalDeviceKey::parse(&key))
         .or_else(|| stable.physical_key())
+}
+
+/// [`canonical_device_key`] for a route-scoped device: a snapshot that is
+/// identity-free (see [`DeviceModelInfo::is_identity_free`]), whose wire
+/// route is the only stable handle it will ever report, so the route names
+/// the entry once no identity does.
+///
+/// Every capable device stays on [`canonical_device_key`], which keeps a
+/// transient half-read probe — one that still carries its model id — a
+/// non-key.
+///
+/// [`DeviceModelInfo::is_identity_free`]: crate::device::DeviceModelInfo::is_identity_free
+#[must_use]
+pub fn canonical_route_scoped_device_key(
+    stable: &DeviceStableId,
+    identity: Option<&DeviceIdentity>,
+) -> Option<PhysicalDeviceKey> {
+    canonical_device_key(stable, identity).or_else(|| stable.route_named_key())
 }
 
 impl Config {
@@ -122,6 +147,11 @@ impl Config {
     /// the route is resolved through the persisted `links` index, then finally
     /// through the route-derived key that every entry used before this
     /// indirection existed.
+    ///
+    /// A device that will never report an identity is keyed by its wire route
+    /// instead — see [`Self::resolve_route_scoped_device_key`]. Every capable
+    /// device uses this method, which keeps a transient half-read probe a
+    /// non-key.
     #[must_use]
     pub fn resolve_device_key(
         &self,
@@ -159,6 +189,22 @@ impl Config {
             return Some(key);
         }
         stable.physical_key()
+    }
+
+    /// [`Self::resolve_device_key`] for a route-scoped device (see
+    /// [`DeviceStableId::route_named_key`]): a snapshot that is identity-free
+    /// — a `0x0003` v0 device — never reports an identity, so the wire route
+    /// is its config key once no entry owns the route yet. The route is only
+    /// the last resort: an entry the ordinary resolution already found still
+    /// wins.
+    #[must_use]
+    pub fn resolve_route_scoped_device_key(
+        &self,
+        stable: &DeviceStableId,
+        identity: Option<&DeviceIdentity>,
+    ) -> Option<PhysicalDeviceKey> {
+        self.resolve_device_key(stable, identity)
+            .or_else(|| stable.route_named_key())
     }
 
     /// Record that the device keyed `canonical` was reached by `route_key`,
@@ -211,16 +257,22 @@ impl Config {
             .devices
             .entry(canonical.as_str().to_string())
             .or_default();
-        if !device.links.contains_key(route_key) {
-            changed = true;
-        }
-        let link = device.links.entry(route_key.to_string()).or_default();
-        // Only a probe that actually answered may overwrite the record, and
-        // only when it says something new — rewriting an identical value on
-        // every poll would persist the config on every tick.
-        if capabilities.is_some() && link.capabilities != capabilities {
-            link.capabilities = capabilities;
-            changed = true;
+        // A route-scoped device is keyed *by* its route, so indexing that
+        // route here would write a self-link (`links."direct:…"` inside the
+        // entry named `direct:…`). The route names the entry itself; a link
+        // table is only for routes that reach an entry keyed another way.
+        if route_key != canonical.as_str() {
+            if !device.links.contains_key(route_key) {
+                changed = true;
+            }
+            let link = device.links.entry(route_key.to_string()).or_default();
+            // Only a probe that actually answered may overwrite the record,
+            // and only when it says something new — rewriting an identical
+            // value on every poll would persist the config on every tick.
+            if capabilities.is_some() && link.capabilities != capabilities {
+                link.capabilities = capabilities;
+                changed = true;
+            }
         }
         let Some(legacy) = legacy else {
             return changed;
@@ -708,6 +760,28 @@ mod tests {
     }
 
     #[test]
+    fn an_identity_free_direct_device_is_named_by_its_route() {
+        // A 0x0003 v0 device (the G302) can never report an identity or a
+        // model id; its direct route is the only stable handle left.
+        let config = Config::default();
+        let anonymous = DeviceStableId::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xc07f,
+            identity: DeviceIdentity::Unit([0; 4]),
+        };
+        assert_eq!(
+            config
+                .resolve_route_scoped_device_key(&anonymous, None)
+                .map(PhysicalDeviceKey::into_string),
+            Some("direct:046d:c07f".to_string())
+        );
+        assert_eq!(
+            canonical_route_scoped_device_key(&anonymous, None).map(PhysicalDeviceKey::into_string),
+            Some("direct:046d:c07f".to_string())
+        );
+    }
+
+    #[test]
     fn folding_takes_a_custom_name_the_canonical_entry_lacks() {
         // The alias is the one field in an entry the user typed by hand. A
         // legacy entry carrying it must not lose it to a canonical entry that
@@ -897,6 +971,25 @@ mod tests {
         let canonical = PhysicalDeviceKey::parse("unit:6be9d300").expect("valid");
 
         assert!(!config.adopt_route(&canonical, "direct:046d:c08d", None));
+    }
+
+    #[test]
+    fn a_route_named_key_does_not_index_itself_as_a_link() {
+        // An identity-free direct device is keyed by its own route. Folding
+        // that route in must not write `links."direct:…"` inside the entry
+        // named `direct:…` — a self-link that communicates nothing and made
+        // the GUI persist a new one on every sighting.
+        let mut config = Config::default();
+        let canonical = PhysicalDeviceKey::parse("direct:046d:c07f").expect("valid");
+        let capabilities = Capabilities {
+            hires_wheel: true,
+            ..Capabilities::default()
+        };
+
+        assert!(!config.adopt_route(&canonical, "direct:046d:c07f", Some(capabilities)));
+        let device = &config.devices["direct:046d:c07f"];
+        assert!(device.links.is_empty(), "the route names the entry itself");
+        assert!(!config.adopt_route(&canonical, "direct:046d:c07f", None));
     }
 
     #[test]

@@ -161,6 +161,13 @@ settle on one `serial:` key instead. Moving settings between machines still
 requires the same identity the file already uses; hand-editing route-only keys
 does not rename an existing `unit:` block to `serial:`.
 
+A device whose `0x0003` device information reports no serial, no unit id, and
+no model id — a v0 device such as the G302 — never gains an identity, so its
+entry is keyed by its connection route instead:
+`direct:<vendor-id>:<product-id>`. That key names the wire rather than the
+unit, so two identical devices of such a model share one entry and all of its
+settings.
+
 A camera without a USB serial has no unique port-stable identity. Its
 `custom_name` key therefore follows the OS capture id so two same-model cameras
 remain distinguishable; moving it to another USB port may require naming it

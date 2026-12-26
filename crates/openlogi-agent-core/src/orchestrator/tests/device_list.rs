@@ -123,6 +123,22 @@ fn build_devices_still_finds_settings_left_under_a_pre_upgrade_receiver_key() {
 }
 
 #[test]
+fn build_devices_keys_identity_free_direct_device_by_route() {
+    // A 0x0003 v0 device (the G302) reports no model id, no unit id, and no
+    // serial; its direct route is the key the GUI writes and the hook reads.
+    let mut inventory = direct_inventory_state(0xc07f, None, [0; 4], true);
+    if let Some(model) = inventory.paired[0].model_info.as_mut() {
+        model.model_ids = [0, 0, 0];
+        model.extended_model_id = 0;
+    }
+
+    let devices = build_devices(&Config::default(), &[inventory], &[]);
+
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].config_key, "direct:046d:c07f");
+}
+
+#[test]
 fn build_devices_skips_transient_zero_unit_direct_identity() {
     assert!(build_devices(&Config::default(), &[direct_inventory(None, [0; 4])], &[]).is_empty());
 
