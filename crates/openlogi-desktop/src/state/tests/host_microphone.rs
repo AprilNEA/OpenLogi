@@ -415,12 +415,15 @@ fn an_unmatched_reply_cannot_settle_a_pending_write() {
     let _ = state.apply_agent_snapshot(&snapshot(vec![yeti(false)]), &AssetResolver::new(), &[]);
     let mute = change(&mut state, &mut rx, MicrophoneChange::Muted(true));
 
-    for (id, number) in [("other", mute), (BLUE_YETI_ID, mute + 1)] {
-        let ignored = state.apply_microphone_written(
-            id.into(),
-            number,
-            Some(Err(MicrophoneError::Rejected(-1))),
-        );
+    let mut other = yeti(false);
+    other.id = "other".into();
+    let refused = Err(MicrophoneError::Rejected(-1));
+    for (id, number, reply) in [
+        ("other", mute, refused.clone()),
+        (BLUE_YETI_ID, mute + 1, refused),
+        (BLUE_YETI_ID, mute, Ok(other)),
+    ] {
+        let ignored = state.apply_microphone_written(id.into(), number, Some(reply));
         assert!(ignored.is_empty());
         assert_eq!(state.microphone_failure(id), None);
         assert_eq!(shown(&state), yeti(true));
