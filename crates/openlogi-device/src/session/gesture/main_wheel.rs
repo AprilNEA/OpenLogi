@@ -9,16 +9,30 @@
 
 use std::num::NonZeroU8;
 use std::sync::Arc;
+use std::time::Duration;
 
-use hidpp::channel::HidppChannel;
+use hidpp::channel::{ChannelError, HidppChannel};
 use hidpp::feature::CreatableFeature as _;
+use hidpp::feature::device_information::DeviceInformationFeature;
 use hidpp::feature::hires_wheel::{
     HiResWheelEvent, HiResWheelFeature, WheelEventTarget, WheelMode, WheelResolution,
 };
-use hidpp::protocol::v20::Hidpp20Error;
+use hidpp::feature::root::RootFeature;
+use hidpp::protocol::v20::{ErrorType, Hidpp20Error};
 use openlogi_core::config::ScrollResolution;
+use tokio::sync::watch;
+use tokio::time::Instant;
+use tracing::{debug, warn};
 
 use super::CapturedInput;
+
+/// How long the wheel has to answer what a move asks first, and then the write.
+/// The session cannot stop while it waits, so this stays far below the time
+/// every HID++ request has. Only a native write may take longer: one that is
+/// given up on can still land, after cleanup handed the wheel back.
+const ANSWER_BUDGET: Duration = Duration::from_millis(500);
+/// How long to wait before moving them again after the wheel did not answer.
+const RETRY_DELAY: Duration = Duration::from_secs(1);
 
 /// The wheel mode a session writes along with the divert. The agent's own
 /// resolution and inversion re-apply stands down while a session owns the
@@ -39,6 +53,17 @@ pub struct MainWheelDivert {
     pub high_resolution: bool,
 }
 
+/// Where a captured main wheel's movement reports go. Changing it leaves the
+/// session's other controls alone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MainWheelReports {
+    /// To the agent, which posts the scrolling.
+    #[default]
+    Diverted,
+    /// To the OS, for a window that would not receive what the agent posts.
+    Native,
+}
+
 /// The diverted main wheel of an armed session.
 pub(super) struct ArmedMainWheel {
     pub(super) feature: HiResWheelFeature,
@@ -51,6 +76,43 @@ pub(super) struct ArmedMainWheel {
     /// The resolution to restore when the wheel is handed back, when the
     /// divert switches it to high for its own reports.
     pub(super) restore_resolution: Option<WheelResolution>,
+    /// Where the reports go now, so a wake re-arm sends them there again.
+    reports: MainWheelReports,
+    /// When to move them again, after an attempt the wheel did not answer.
+    retry_at: Option<Instant>,
+    /// Which mouse the wheel is on.
+    unit: Unit,
+}
+
+/// The mouse a session armed, told apart from another one paired into its
+/// receiver slot since.
+struct Unit {
+    chan: Arc<HidppChannel>,
+    slot: u8,
+    /// `None` for a device that does not report one.
+    id: Option<[u8; 4]>,
+}
+
+impl Unit {
+    async fn open(chan: &Arc<HidppChannel>, slot: u8) -> Result<Self, Hidpp20Error> {
+        let chan = Arc::clone(chan);
+        let id = unit_id(&chan, slot).await?;
+        Ok(Self { chan, slot, id })
+    }
+
+    async fn is_still_there(&self) -> Result<bool, Hidpp20Error> {
+        Ok(self.id.is_none() || unit_id(&self.chan, self.slot).await? == self.id)
+    }
+}
+
+/// The `0x0003` unit ID of the device in `slot`, if it reports one.
+async fn unit_id(chan: &Arc<HidppChannel>, slot: u8) -> Result<Option<[u8; 4]>, Hidpp20Error> {
+    let root = RootFeature::new(Arc::clone(chan), slot, 0);
+    let Some(info) = root.get_feature(DeviceInformationFeature::ID).await? else {
+        return Ok(None);
+    };
+    let information = DeviceInformationFeature::new(Arc::clone(chan), slot, info.index);
+    Ok(Some(information.get_device_info().await?.unit_id))
 }
 
 impl ArmedMainWheel {
@@ -83,27 +145,115 @@ impl ArmedMainWheel {
             feature_index,
             divert,
             restore_resolution,
+            reports: MainWheelReports::default(),
+            retry_at: None,
+            unit: Unit::open(chan, slot).await?,
             // A wheel reporting no multiplier cannot report in high
             // resolution; one unit per notch keeps its reports exact anyway.
             per_notch: NonZeroU8::new(capabilities.multiplier).unwrap_or(NonZeroU8::MIN),
         })
     }
 
-    /// Divert the wheel's movement reports to HID++.
-    pub(super) async fn divert(&self) -> Result<(), Hidpp20Error> {
-        divert(&self.feature, self.divert).await
+    /// Resolve once the reports should move to where `wanted` says, or are due
+    /// another try.
+    pub(super) async fn move_due(&self, mut wanted: watch::Receiver<MainWheelReports>) {
+        let moved = async {
+            let moved = wanted.wait_for(|reports| *reports != self.reports).await;
+            moved.is_ok()
+        };
+        let retry = async {
+            match self.retry_at {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            true = moved => {}
+            () = retry => {}
+        }
+    }
+
+    /// Send the movement reports to `reports` from now on, a wake re-arm
+    /// included, even when this attempt fails.
+    pub(super) async fn send_to(&mut self, reports: MainWheelReports) {
+        self.reports = reports;
+        let retrying = self.retry_at.take().is_some();
+        match self.try_move().await {
+            Ok(true) => debug!(?reports, "main wheel reports moved"),
+            Ok(false) => warn!("another device took the mouse's place — its wheel is left alone"),
+            Err(error) if refused(&error) => {
+                warn!(?error, ?reports, "main wheel refused to move its reports");
+            }
+            // The mouse may be asleep or out of reach, which is no reason to
+            // give up its other controls.
+            Err(error) => {
+                if !retrying {
+                    warn!(
+                        ?error,
+                        ?reports,
+                        "moving the main wheel's reports failed — retrying"
+                    );
+                }
+                self.retry_at = Some(Instant::now() + RETRY_DELAY);
+            }
+        }
+    }
+
+    /// Move the reports if the armed mouse is still in its slot, and say
+    /// whether it is.
+    async fn try_move(&self) -> Result<bool, Hidpp20Error> {
+        let reads = async {
+            if self.unit.is_still_there().await? {
+                self.modes().await.map(Some)
+            } else {
+                Ok(None)
+            }
+        };
+        let modes = tokio::time::timeout(ANSWER_BUDGET, reads)
+            .await
+            .unwrap_or(Err(Hidpp20Error::Channel(ChannelError::Timeout)))?;
+        let Some((current, request)) = modes else {
+            return Ok(false);
+        };
+        if documented(current) != documented(request) {
+            let write = self
+                .feature
+                .set_wheel_mode_write_through(request, ANSWER_BUDGET);
+            applied(write.await?, request)?;
+        }
+        Ok(true)
+    }
+
+    /// Write the mode that sends the reports where they should go.
+    pub(super) async fn apply(&self) -> Result<(), Hidpp20Error> {
+        let (current, request) = self.modes().await?;
+        write_mode(&self.feature, current, request).await
+    }
+
+    /// The wheel's current mode, and the one that sends the reports where they
+    /// should go, keeping every firmware-owned field. Native reports come in
+    /// the configured mode, which a power cycle drops and nothing else writes
+    /// while a session owns the wheel.
+    async fn modes(&self) -> Result<(WheelMode, WheelMode), Hidpp20Error> {
+        let current = self.feature.get_wheel_mode().await?;
+        let mut request = diverted_mode(current, self.divert);
+        if self.reports == MainWheelReports::Native {
+            request.target = WheelEventTarget::Native;
+            if let Some(resolution) = self.restore_resolution {
+                request.resolution = resolution;
+            }
+        }
+        Ok((current, request))
     }
 }
 
-/// Read-modify-write `feature`'s mode to diverted reporting with `divert`'s
-/// fields, keeping every firmware-owned field, and check the echo. A wheel
-/// already in that mode is left untouched.
-pub(super) async fn divert(
+/// Write `request` unless the wheel's `current` mode already matches it, and
+/// check the echo.
+async fn write_mode(
     feature: &HiResWheelFeature,
-    divert: MainWheelDivert,
+    current: WheelMode,
+    request: WheelMode,
 ) -> Result<(), Hidpp20Error> {
-    let current = feature.get_wheel_mode().await?;
-    let request = diverted_mode(current, divert);
     if documented(current) == documented(request) {
         return Ok(());
     }
@@ -120,15 +270,10 @@ pub(crate) async fn undivert(
     resolution: Option<WheelResolution>,
 ) -> Result<(), Hidpp20Error> {
     let current = feature.get_wheel_mode().await?;
-    let resolution = resolution.unwrap_or(current.resolution);
-    if current.target == WheelEventTarget::Native && current.resolution == resolution {
-        return Ok(());
-    }
     let mut request = current;
     request.target = WheelEventTarget::Native;
-    request.resolution = resolution;
-    let echo = feature.set_wheel_mode(request).await?;
-    applied(echo, request)
+    request.resolution = resolution.unwrap_or(current.resolution);
+    write_mode(feature, current, request).await
 }
 
 /// The resolution native reporting had before this session, read from the
@@ -163,6 +308,16 @@ fn hidpp_resolution(resolution: ScrollResolution) -> WheelResolution {
     match resolution {
         ScrollResolution::Low => WheelResolution::Low,
         ScrollResolution::High => WheelResolution::High,
+    }
+}
+
+/// Whether the wheel answered `error` itself, so that asking again would get
+/// the same answer.
+fn refused(error: &Hidpp20Error) -> bool {
+    match error {
+        Hidpp20Error::Feature(kind) => *kind != ErrorType::Busy,
+        Hidpp20Error::UnsupportedResponse => true,
+        _ => false,
     }
 }
 

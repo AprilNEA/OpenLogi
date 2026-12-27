@@ -20,9 +20,10 @@ use openlogi_agent_core::runtime::{ActionDispatcher, ActionRequest, ActionRuntim
 use openlogi_agent_core::watchers::shutdown::{StopOutcome, WatcherHandle};
 use openlogi_agent_core::watchers::{self, gesture::GestureOutputs};
 use openlogi_core::config::Config;
+use openlogi_hid::session::gesture::MainWheelReports;
 #[cfg(target_os = "macos")]
 use openlogi_hook::Hook;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 use tracing::warn;
 
 use crate::server::AgentServer;
@@ -206,10 +207,12 @@ impl HidppWatcherHandles {
 pub(crate) fn spawn_hidpp_watchers(
     shared: &SharedHandles,
     inputs: &InputServices,
+    wheel_reports: watch::Receiver<MainWheelReports>,
 ) -> HidppWatcherHandles {
     let gesture = watchers::gesture::spawn(
         &shared.capture_plans,
         shared.device_access(),
+        wheel_reports,
         GestureOutputs::new(
             inputs.dispatcher.clone(),
             inputs.scroll_input.clone(),

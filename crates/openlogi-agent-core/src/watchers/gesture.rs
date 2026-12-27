@@ -29,6 +29,7 @@ use openlogi_core::binding::ButtonId;
 use openlogi_core::config::MomentumParams;
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_core::scroll::ScrollDelta;
+use openlogi_hid::session::gesture::MainWheelReports;
 use openlogi_hid::{
     CaptureHost, CaptureSessionOutcome, CaptureSessionStop, CapturedInput, DeviceRoute,
     PendingCaptureRestore, run_capture_session,
@@ -112,6 +113,7 @@ impl GestureOutputs {
 pub fn spawn(
     capture_plans: &SharedCapturePlans,
     access: DeviceAccess,
+    wheel_reports: watch::Receiver<MainWheelReports>,
     outputs: GestureOutputs,
 ) -> WatcherHandle {
     let plans = capture_plans.clone();
@@ -121,6 +123,7 @@ pub fn spawn(
             capture_plans: plans,
             access,
             receiver_requests,
+            wheel_reports,
             outputs,
             shutdown,
         })
@@ -158,12 +161,15 @@ struct SessionChannels {
     events: mpsc::UnboundedSender<SessionEvent>,
     access: DeviceAccess,
     hook_maps: SharedHookMaps,
+    wheel_reports: watch::Receiver<MainWheelReports>,
 }
 
 struct GestureManagerContext {
     capture_plans: SharedCapturePlans,
     access: DeviceAccess,
     receiver_requests: watch::Receiver<ReceiverRequestState>,
+    /// Where every session's captured main wheel reports to.
+    wheel_reports: watch::Receiver<MainWheelReports>,
     outputs: GestureOutputs,
     shutdown: oneshot::Receiver<()>,
 }
@@ -763,6 +769,7 @@ async fn manage(context: GestureManagerContext) -> ManagerCompletion {
         capture_plans,
         access,
         receiver_requests,
+        wheel_reports,
         outputs,
         shutdown,
     } = context;
@@ -780,6 +787,7 @@ async fn manage(context: GestureManagerContext) -> ManagerCompletion {
         events,
         access,
         hook_maps: outputs.hook_maps.clone(),
+        wheel_reports,
     };
     capture_manager::run(
         GestureManager {
@@ -834,6 +842,7 @@ fn spawn_session(
     let slot = Arc::clone(&channels.access.channel);
     let registry = channels.access.registry.clone();
     let device_io = channels.access.device_io.clone();
+    let wheel_reports = channels.wheel_reports.clone();
     // The session body runs in a task of its own so that even a panic in it
     // still reaches the completion report below (`settle_capture_task`).
     let session_task = tokio::spawn(async move {
@@ -841,6 +850,7 @@ fn spawn_session(
         match run_capture_session(
             session_route,
             session_spec,
+            wheel_reports,
             CaptureHost {
                 sink: session_tx,
                 shutdown: stop_rx,

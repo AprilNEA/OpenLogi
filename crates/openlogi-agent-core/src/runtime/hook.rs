@@ -17,9 +17,11 @@ use openlogi_core::binding::{
 };
 use openlogi_core::config::KeyTrigger;
 use openlogi_hid::DeviceRoute;
+use openlogi_hid::session::gesture::MainWheelReports;
 use openlogi_hook::{
     EventDevice, EventDisposition, Hook, HookEvent, KeyEvent, MouseEvent, source_is_remappable,
 };
+use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
 use super::button::PressControl;
@@ -435,8 +437,14 @@ fn button_source_may_remap(device: Option<&EventDevice>) -> bool {
 /// requires a known Logitech sender; Linux and Windows perform device
 /// selection before this callback and therefore admit their unattributed
 /// wheel events through the same policy as button remapping.
-fn scroll_source_may_intercept(from_trackpad: bool, device: Option<&EventDevice>) -> bool {
-    !from_trackpad && button_source_may_remap(device)
+fn scroll_source_may_intercept(
+    from_trackpad: bool,
+    device: Option<&EventDevice>,
+    reports: MainWheelReports,
+) -> bool {
+    // Taking a tick means posting its replacement, which is dropped exactly
+    // where a captured wheel reports natively.
+    !from_trackpad && button_source_may_remap(device) && reports == MainWheelReports::Diverted
 }
 
 /// Off-thread worker for bound actions so the tap callback never injects input
@@ -728,6 +736,7 @@ pub fn start(
     keyboard_bindings: SharedKeyboardBindings,
     dispatcher: ActionDispatcher,
     scroll: ScrollInputHandle,
+    wheel_reports: watch::Receiver<MainWheelReports>,
     monitor: SharedEventMonitor,
     flow: FlowInput,
 ) -> Option<Hook> {
@@ -784,7 +793,11 @@ pub fn start(
                     // ticks. A native horizontal tick therefore comes from
                     // another source, such as a touchpad pan or RDP input
                     // (#2242, #1708), which the hook cannot attribute.
-                    if scroll_source_may_intercept(from_trackpad, device.as_ref()) {
+                    if scroll_source_may_intercept(
+                        from_trackpad,
+                        device.as_ref(),
+                        *wheel_reports.borrow(),
+                    ) {
                         return queued_event_disposition(scroll.try_hook_scroll(delta));
                     }
                     EventDisposition::PassThrough

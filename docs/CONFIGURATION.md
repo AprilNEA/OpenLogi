@@ -179,7 +179,12 @@ Common device fields are:
   converted back to notches, so a notch scrolls the same distance at either
   resolution, and `vertical_scroll_sensitivity` is what makes it faster. It
   needs the input access the mouse hook needs (Accessibility on macOS) and
-  `capture_mouse_events` on; without them the wheel stays native. The agent
+  `capture_mouse_events` on; without them the wheel stays native. Windows drops
+  scrolling posted to an application running as administrator, so the wheel
+  also reports natively, unsmoothed, while such a window has the focus or is
+  under the pointer. The same goes for an application whose privileges Windows
+  hides, such as one run as another user. Horizontal scrolling the agent posts
+  for the thumb wheel or a held wheel button still does nothing there. The agent
   hands the wheel back to native reporting when the switch goes off, the mouse
   is disabled, or the agent exits. If the agent crashes first, the wheel does
   not scroll until the agent runs again (the launch-at-login service restarts

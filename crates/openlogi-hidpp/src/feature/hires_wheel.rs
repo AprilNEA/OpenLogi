@@ -2,6 +2,7 @@
 //! and using high-resolution scrolling.
 
 use std::hash::Hash;
+use std::time::Duration;
 
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 use openlogi_hidpp_derive::Feature;
@@ -112,6 +113,24 @@ impl HiResWheelFeature {
         let payload = self
             .endpoint
             .call(2, mode.to_request())
+            .await?
+            .extend_payload();
+        WheelMode::from_payload(&payload)
+    }
+
+    /// [`Self::set_wheel_mode`], finishing the native write however long it
+    /// takes and then waiting up to `response_timeout` for the echo.
+    ///
+    /// The caller must drive this future to completion; see
+    /// [`HidppChannel::send_write_through`](crate::channel::HidppChannel::send_write_through).
+    pub async fn set_wheel_mode_write_through(
+        &self,
+        mode: WheelMode,
+        response_timeout: Duration,
+    ) -> Result<WheelMode, Hidpp20Error> {
+        let payload = self
+            .endpoint
+            .call_write_through_within(2, mode.to_request(), response_timeout)
             .await?
             .extend_payload();
         WheelMode::from_payload(&payload)

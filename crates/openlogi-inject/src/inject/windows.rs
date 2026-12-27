@@ -25,7 +25,10 @@ use openlogi_core::scroll::ScrollDelta;
 
 use super::{HeldKey, HeldOutput, KeyPhase, ScrollQuantizer};
 
+mod integrity;
 mod keyboard_layout;
+
+pub(super) use integrity::posted_scroll_arrives;
 
 use keyboard_layout::ForegroundLayout;
 

@@ -1,5 +1,5 @@
 use hidpp::device::Device;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use super::accum::handle_reprog;
 use super::arm::arm_controls_into;

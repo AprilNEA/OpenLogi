@@ -12,7 +12,7 @@ use super::{
     ChannelConnection, NodePresence, OpenOutcome, RawWriterAvailability, ReplayBackend,
     ReplayChannel, ReplayNode, ReplayResponseBarrier, ReplayTopology,
 };
-use crate::session::gesture::CaptureSpec;
+use crate::session::gesture::{CaptureSpec, MainWheelReports};
 use crate::{
     CaptureChannelSlot, CaptureHost, CaptureSessionFailure, CaptureSessionOutcome,
     CaptureSessionStop, CapturedInput, ChannelRegistry, DeviceIoGate, DeviceIoSignal, DeviceRoute,
@@ -65,6 +65,7 @@ async fn gesture_capture_replay_restores_original_reporting_on_normal_shutdown()
             divert_gesture_sources: vec![GESTURE_CID],
             ..CaptureSpec::default()
         },
+        watch::channel(MainWheelReports::default()).1,
         host,
     );
 
@@ -379,6 +380,7 @@ async fn capture_replay_failed_wake_discovery_restores_before_retry() {
                             divert_gesture_sources: vec![cid],
                             ..CaptureSpec::default()
                         },
+                        watch::channel(MainWheelReports::default()).1,
                         host,
                     )
                     .await
@@ -411,6 +413,7 @@ async fn capture_replay_without_wake_feature_stays_active_until_shutdown() {
             divert_gesture_sources: vec![GESTURE_CID],
             ..CaptureSpec::default()
         },
+        watch::channel(MainWheelReports::default()).1,
         host,
     );
     tokio::pin!(capture);

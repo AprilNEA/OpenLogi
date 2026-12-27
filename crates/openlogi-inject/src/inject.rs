@@ -1041,6 +1041,17 @@ pub fn post_scroll(delta: ScrollDelta) {
     }
 }
 
+/// Whether scrolling [`post_scroll`] posts now reaches the window it is meant
+/// for. Windows silently drops it while the focused window, or the one under
+/// the pointer, belongs to a process running above this one.
+#[must_use]
+pub fn posted_scroll_arrives() -> bool {
+    cfg_select! {
+        target_os = "windows" => { windows::posted_scroll_arrives() }
+        _ => { true }
+    }
+}
+
 /// Lifecycle phase of one synthetic smooth-scroll frame.
 ///
 /// Part of the runtime contract — the motion engine emits a balanced
