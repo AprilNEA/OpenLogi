@@ -5,9 +5,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Args, Command, FromArgMatches, Id, ValueEnum};
 use openlogi_core::hid::WriteError;
-use openlogi_core::single_instance::{self, Role};
 use openlogi_hid::{HeadphoneVolume, MicBlend, MicGain, MicPattern};
-use openlogi_ipc::client::ConnectError;
 
 use crate::cmd::diag::select_device;
 
@@ -124,19 +122,7 @@ impl From<PatternArg> for MicPattern {
 }
 
 pub async fn run(args: MicArgs) -> Result<()> {
-    // The agent holds the microphone's channel and may write to it at any
-    // time. It takes this lock before any HID I/O, so holding it to the end
-    // keeps one from starting meanwhile; the endpoint check catches an agent
-    // that is already up.
-    let _agent_lock = single_instance::acquire(Role::Agent).context(
-        "could not take the agent's instance lock; quit the OpenLogi agent, then run this again",
-    )?;
-    if !matches!(
-        crate::agent::connect().await,
-        Err(ConnectError::Endpoint(_))
-    ) {
-        bail!("the OpenLogi agent is running; quit it, then run this again");
-    }
+    let _agent_lock = crate::agent::exclude().await?;
     let (route, name) = select_device(args.device.as_deref(), &[0x8370]).await?;
     println!("device: {name} ({route})");
 
