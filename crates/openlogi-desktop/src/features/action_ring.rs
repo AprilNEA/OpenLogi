@@ -53,7 +53,7 @@ pub struct ActionRingPanel {
     /// Why the name field was rejected, until it next changes.
     label_error: Option<ShortcutError>,
     /// The profile, slot, action and name the shortcut and name fields were
-    /// last filled from: a change to any of them refills both.
+    /// last filled from. See [`ActionRingPanel::seed_slot_drafts`].
     seeded_from: Option<SeedKey>,
     type_text_input: Option<Entity<InputState>>,
     applescript_input: Option<Entity<InputState>>,
@@ -136,11 +136,11 @@ impl ActionRingPanel {
         self.shortcut_recorder = None;
     }
 
-    /// Fill the shortcut and name fields from the selected slot whenever the
-    /// profile being edited, the slot, or its action or name differs from
-    /// what they were last filled from, so the fields edit what the slot
-    /// holds instead of starting blank, and drafts typed for one slot or
-    /// profile never carry over to another.
+    /// Fill the shortcut and name fields from the selected slot, so they edit
+    /// what the slot holds instead of starting blank. Another profile or slot
+    /// refills both, so its drafts never carry over. Within a slot, each field
+    /// refills only when its own saved value changes, so saving one keeps the
+    /// other's draft.
     fn seed_slot_drafts(
         &mut self,
         entry: Option<&ActionRingEntry>,
@@ -167,15 +167,25 @@ impl ActionRingPanel {
             // A recording belongs to the profile it was started for.
             self.shortcut_recorder = None;
         }
-        let chord = match &key.action {
-            Some(Action::CustomShortcut(shortcut)) => shortcut.combo().rendered_label(),
-            _ => String::new(),
-        };
-        let name = key.label.clone().unwrap_or_default();
-        shortcut.update(cx, |input, cx| input.set_value(chord, window, cx));
-        label.update(cx, |input, cx| input.set_value(name, window, cx));
-        self.shortcut_error = None;
-        self.label_error = None;
+        let same_slot = self
+            .seeded_from
+            .as_ref()
+            .filter(|seeded| seeded.owner == key.owner && seeded.slot == key.slot);
+        let refill_shortcut = same_slot.is_none_or(|seeded| seeded.action != key.action);
+        let refill_label = same_slot.is_none_or(|seeded| seeded.label != key.label);
+        if refill_shortcut {
+            let chord = match &key.action {
+                Some(Action::CustomShortcut(shortcut)) => shortcut.combo().rendered_label(),
+                _ => String::new(),
+            };
+            shortcut.update(cx, |input, cx| input.set_value(chord, window, cx));
+            self.shortcut_error = None;
+        }
+        if refill_label {
+            let name = key.label.clone().unwrap_or_default();
+            label.update(cx, |input, cx| input.set_value(name, window, cx));
+            self.label_error = None;
+        }
         self.seeded_from = Some(key);
     }
 

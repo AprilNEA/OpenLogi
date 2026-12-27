@@ -345,6 +345,29 @@ fn the_fields_follow_the_selected_slot(cx: &mut TestAppContext) {
     assert_eq!(fields(cx), ("Ctrl+K".to_string(), "Palette".to_string()));
 }
 
+/// Saving one field keeps what is typed in the other, in either order.
+#[gpui::test]
+fn saving_one_field_keeps_the_others_draft(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (_, cx) = draw_device_panel(cx);
+
+    type_into(cx, "ring-slot-name-input", "Palette");
+    type_into(cx, "ring-custom-shortcut-input", "Ctrl+K");
+    click(cx, "ring-add-shortcut");
+    click(cx, "ring-save-name");
+    let entry = top_entry(cx).expect("the top slot is populated");
+    assert_eq!(entry.action(), &shortcut("Ctrl+K"));
+    assert_eq!(entry.custom_label(), Some("Palette"));
+
+    type_into(cx, "ring-custom-shortcut-input", "Ctrl+J");
+    type_into(cx, "ring-slot-name-input", "Search");
+    click(cx, "ring-save-name");
+    click(cx, "ring-add-shortcut");
+    let entry = top_entry(cx).expect("the top slot is populated");
+    assert_eq!(entry.action(), &shortcut("Ctrl+J"));
+    assert_eq!(entry.custom_label(), Some("Search"));
+}
+
 #[gpui::test]
 fn drafts_and_recordings_stay_with_the_profile_they_were_made_in(cx: &mut TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
