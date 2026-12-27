@@ -598,3 +598,104 @@ fn requests_to_a_direct_device_take_turns() {
         }
     });
 }
+
+/// A short message to a directly connected device; all with the same
+/// `feature_index` share their header.
+fn direct_msg(feature_index: u8, payload: [u8; 3]) -> HidppMessage {
+    let header = v20::MessageHeader {
+        device_index: 0xff,
+        feature_index,
+        function_id: U4::from_lo(1),
+        software_id: U4::from_lo(2),
+    };
+    v20::Message::Short(header, payload).into()
+}
+
+/// Reads a fixed table row that [`direct_msg`] asks for.
+async fn read_row(
+    channel: &HidppChannel,
+    row: HidppMessage,
+    timeout: Duration,
+) -> Result<HidppMessage, ChannelError> {
+    channel
+        .send_with(
+            row,
+            move |reply| reply.header() == row.header(),
+            timeout,
+            AbandonedReply::AdoptIdentical,
+        )
+        .await
+}
+
+/// A re-asked read can be answered by the late reply to its first ask while it
+/// still waits for its turn. It must not go out after that: its own reply would
+/// land with nobody waiting for it, and once the grace is over it would answer
+/// the next lookup with the same header.
+#[test]
+fn adopted_reply_before_direct_turn_preserves_header() {
+    futures::executor::block_on(async {
+        let (raw, handle) = MockRawHidChannel::new();
+        let channel = channel_with_reader(raw).await;
+        let row = direct_msg(3, [1, 0, 0]);
+        let first_ask = read_row(&channel, row, Duration::from_millis(25)).await;
+        assert!(matches!(first_ask, Err(ChannelError::Timeout)));
+
+        // An unanswered request has the turn, so the re-ask waits, registered
+        // but not sent.
+        let mut ahead = std::pin::pin!(channel.send_with_timeout(
+            direct_msg(4, [0; 3]),
+            |_| false,
+            DIRECT_TURN_LIMIT * 2,
+        ));
+        assert!(futures::poll!(ahead.as_mut()).is_pending());
+        let mut re_ask = std::pin::pin!(read_row(&channel, row, SEND_RESPONSE_TIMEOUT));
+        assert!(futures::poll!(re_ask.as_mut()).is_pending());
+        assert_eq!(handle.written_reports().len(), 2);
+
+        let row_reply = direct_msg(3, [1, 0xaa, 0]);
+        handle.send_incoming(row_reply).await;
+        let (_, answer) = futures::join!(ahead, re_ask);
+        assert_eq!(answer.unwrap(), row_reply);
+        assert_eq!(
+            handle.written_reports().len(),
+            2,
+            "the re-ask was sent although it was already answered"
+        );
+
+        // Nothing is owed under the header, so the next lookup goes out at once
+        // and gets its own answer.
+        assert_eq!(pending_len(&channel), 0);
+        let other_reply = direct_msg(3, [2, 0xbb, 0]);
+        handle.queue_response(other_reply);
+        let other = read_row(&channel, direct_msg(3, [2, 0, 0]), SEND_RESPONSE_TIMEOUT).await;
+        assert_eq!(other.unwrap(), other_reply);
+        assert_eq!(
+            stale_len(&channel),
+            1,
+            "only the request ahead owes a reply"
+        );
+    });
+}
+
+/// A re-asked read that is answered while it waits returns at once. Waiting for
+/// a turn it no longer needs could use up its whole timeout.
+#[test]
+fn an_answered_re_ask_does_not_wait_for_its_turn() {
+    futures::executor::block_on(async {
+        let (raw, handle) = MockRawHidChannel::new();
+        let channel = channel_with_reader(raw).await;
+        let row = direct_msg(3, [1, 0, 0]);
+        let first_ask = read_row(&channel, row, Duration::from_millis(25)).await;
+        assert!(matches!(first_ask, Err(ChannelError::Timeout)));
+
+        // Never polled again, so it keeps the turn for the whole test.
+        let mut ahead = std::pin::pin!(channel.send(direct_msg(4, [0; 3]), |_| false));
+        assert!(futures::poll!(ahead.as_mut()).is_pending());
+        let mut re_ask = std::pin::pin!(read_row(&channel, row, Duration::from_secs(1)));
+        assert!(futures::poll!(re_ask.as_mut()).is_pending());
+
+        let row_reply = direct_msg(3, [1, 0xaa, 0]);
+        handle.send_incoming(row_reply).await;
+        assert_eq!(re_ask.await.unwrap(), row_reply);
+    });
+}

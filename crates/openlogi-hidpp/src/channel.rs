@@ -27,7 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures::{FutureExt, channel::oneshot, select};
+use futures::{FutureExt, channel::oneshot, select, select_biased};
 use tracing::trace;
 
 use crate::{nibble::U4, sync::lock};
@@ -602,7 +602,7 @@ impl HidppChannel {
         let completion = {
             let mut request = std::pin::pin!(
                 async move {
-                    let pending_request = PendingRequest::register_when_key_free(
+                    let mut pending_request = PendingRequest::register_when_key_free(
                         pending_id,
                         Arc::clone(&self.pending_messages),
                         msg,
@@ -610,17 +610,17 @@ impl HidppChannel {
                         response_predicate,
                     )
                     .await;
-                    let turn = self.direct_turn(dev).await;
+                    let turn = match self.turn_to_send(&mut pending_request, dev).await {
+                        Turn::Send(turn) => turn,
+                        Turn::Answered(reply) => return PendingRequestCompletion::from(reply),
+                    };
                     if let Err(error) = self.write_hidpp_report(msg, Some(pending_id)).await {
                         // Dropping the request abandons it as a timeout would;
                         // `PendingQueue::abandon` says why a failed write still
                         // leaves its header reserved.
                         return PendingRequestCompletion::WriteFailed(error);
                     }
-                    receive_in_turn(pending_request, turn).await.map_or(
-                        PendingRequestCompletion::NoResponse,
-                        PendingRequestCompletion::Response,
-                    )
+                    receive_in_turn(&mut pending_request, turn).await.into()
                 }
                 .fuse()
             );
@@ -666,7 +666,7 @@ impl HidppChannel {
 
         let pending_id = self.pending_message_id.fetch_add(1, Ordering::SeqCst);
         let observation = RequestObservation::new(self.observer.as_deref(), pending_id);
-        let pending_request = PendingRequest::register_when_key_free(
+        let mut pending_request = PendingRequest::register_when_key_free(
             pending_id,
             Arc::clone(&self.pending_messages),
             msg,
@@ -675,22 +675,24 @@ impl HidppChannel {
         )
         .await;
 
-        let turn = self.direct_turn(dev).await;
-        let completion = if let Err(error) = self.write_hidpp_report(msg, Some(pending_id)).await {
-            drop(pending_request);
-            PendingRequestCompletion::WriteFailed(error)
-        } else {
-            let mut response = std::pin::pin!(receive_in_turn(pending_request, turn).fuse());
-            select! {
-                response = response => response.map_or(
-                    PendingRequestCompletion::NoResponse,
-                    PendingRequestCompletion::Response,
-                ),
-                () = futures_timer::Delay::new(response_timeout).fuse() => {
-                    PendingRequestCompletion::TimedOut
-                },
+        let completion = match self.turn_to_send(&mut pending_request, dev).await {
+            Turn::Answered(reply) => reply.into(),
+            Turn::Send(turn) => {
+                if let Err(error) = self.write_hidpp_report(msg, Some(pending_id)).await {
+                    PendingRequestCompletion::WriteFailed(error)
+                } else {
+                    let mut response =
+                        std::pin::pin!(receive_in_turn(&mut pending_request, turn).fuse());
+                    select! {
+                        response = response => response.into(),
+                        () = futures_timer::Delay::new(response_timeout).fuse() => {
+                            PendingRequestCompletion::TimedOut
+                        },
+                    }
+                }
             }
         };
+        drop(pending_request);
 
         finish_request(completion, observation, dev, feat)
     }
@@ -717,6 +719,27 @@ impl HidppChannel {
             Some(self.direct_turns.lock().await)
         } else {
             None
+        }
+    }
+
+    /// Waits for the turn of the registered `request` and counts it as sent.
+    ///
+    /// A request that adopted replies can be answered by one of them while it
+    /// waits. It is then not sent: its own reply would land with nobody waiting
+    /// for it, and could answer the next request with the same header.
+    async fn turn_to_send(&self, request: &mut PendingRequest, device_index: u8) -> Turn<'_> {
+        let turn = {
+            let mut reply = std::pin::pin!(request.receive().fuse());
+            let mut turn = std::pin::pin!(self.direct_turn(device_index).fuse());
+            select_biased! {
+                reply = reply => return Turn::Answered(reply),
+                turn = turn => turn,
+            }
+        };
+        if request.begin_send() {
+            Turn::Send(turn)
+        } else {
+            Turn::Answered(request.receive().await)
         }
     }
 
@@ -842,10 +865,19 @@ impl HidppChannel {
 /// The exclusive turn of one request to a directly connected device.
 type DirectTurn<'a> = futures::lock::MutexGuard<'a, ()>;
 
+/// What comes next for a registered request, from
+/// [`HidppChannel::turn_to_send`].
+enum Turn<'a> {
+    /// It is written now, holding the turn if its device takes them.
+    Send(Option<DirectTurn<'a>>),
+    /// A reply it adopted already answered it.
+    Answered(Option<HidppMessage>),
+}
+
 /// Waits for the reply to `request`, giving up `turn` once it lands or after
 /// [`DIRECT_TURN_LIMIT`], whichever is first.
 async fn receive_in_turn(
-    request: PendingRequest,
+    request: &mut PendingRequest,
     turn: Option<DirectTurn<'_>>,
 ) -> Option<HidppMessage> {
     let mut reply = std::pin::pin!(request.receive().fuse());

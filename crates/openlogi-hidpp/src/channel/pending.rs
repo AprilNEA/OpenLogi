@@ -80,7 +80,8 @@ struct Correlation {
 ///
 /// - free → in flight: a request registers ([`PendingQueue::try_register`]).
 /// - in flight → free: its reply lands with nothing more owed
-///   ([`PendingQueue::resolve`]).
+///   ([`PendingQueue::resolve`]), or the requester gives up before anything
+///   was sent ([`PendingQueue::abandon`]).
 /// - in flight → stale: the requester gives up — a timeout, a cancellation,
 ///   a failed write ([`PendingQueue::abandon`]) — or its reply lands while
 ///   adopted replies are still owed ([`PendingQueue::resolve`]).
@@ -108,11 +109,13 @@ struct InFlight {
     /// Hands the reply to the waiting request.
     sender: oneshot::Sender<HidppMessage>,
 
-    /// Replies still owed to earlier, abandoned sends of this same request,
-    /// adopted on registration under [`AbandonedReply::AdoptIdentical`].
-    /// Whichever reply comes first answers this request; the rest are then
-    /// owed under a stale key.
-    extra_replies: usize,
+    /// How many replies are owed: one for this request once it is sent
+    /// ([`PendingQueue::begin_send`]), and those of earlier, abandoned sends of
+    /// the same request, adopted on registration under
+    /// [`AbandonedReply::AdoptIdentical`]. Whichever comes first answers this
+    /// request; the rest are then owed under a stale key. With none owed, no
+    /// report can be its reply.
+    owed: usize,
 }
 
 /// The stale state: replies owed to a request nobody waits for any more.
@@ -170,7 +173,7 @@ impl PendingQueue {
     /// Only a request that asks to ([`AbandonedReply::AdoptIdentical`]) and
     /// is byte-identical registers at once and adopts them — it is answered
     /// by whichever reply comes first, and the rest stay owed (see
-    /// [`InFlight::extra_replies`]).
+    /// [`InFlight::owed`]).
     fn try_register(
         &mut self,
         registration: Registration,
@@ -201,11 +204,26 @@ impl PendingQueue {
         Ok(())
     }
 
+    /// Counts the request with `id` as sent, so its own reply is owed from
+    /// here on, and returns whether it is to be sent at all: a request that
+    /// adopted replies may have been answered by one of them since it
+    /// registered. Its own reply would then land with nobody waiting for it.
+    fn begin_send(&mut self, id: u64) -> bool {
+        self.keys.iter_mut().any(|held| match &mut held.state {
+            KeyState::InFlight(in_flight) if in_flight.id == id => {
+                in_flight.owed += 1;
+                true
+            }
+            KeyState::InFlight(_) | KeyState::Stale(_) => false,
+        })
+    }
+
     /// Gives up on the request with `id`, if it is still awaiting its reply:
     /// it leaves the queue but its key stays stale for [`STALE_REPLY_GRACE`],
     /// so the reply — should it still come — is discarded rather than handed
-    /// to the next request with that key. Wakes parked requests so they
-    /// re-check what they are waiting for.
+    /// to the next request with that key. A request that is owed no reply,
+    /// because it was never sent, frees its key at once. Wakes parked requests
+    /// so they re-check what they are waiting for.
     ///
     /// A request whose write failed is abandoned the same way. The transport's
     /// error does not say whether the report left —
@@ -229,10 +247,13 @@ impl PendingQueue {
         let Some((pos, stale)) = found else {
             return;
         };
-        if let Some(mut held) = self.keys.remove(pos) {
-            // Drops the request's sender: its requester has given up.
-            held.state = KeyState::Stale(stale);
-            self.hold(held);
+        // Dropping the old state drops the request's sender: its requester has
+        // given up.
+        if let (Some(held), Some(stale)) = (self.keys.remove(pos), stale) {
+            self.hold(HeldKey {
+                state: KeyState::Stale(stale),
+                ..held
+            });
         }
         self.wake_key_waiters();
     }
@@ -248,7 +269,7 @@ impl PendingQueue {
         let Some(pos) = self
             .keys
             .iter()
-            .position(|held| matches!(held.state, KeyState::InFlight(_)) && accepts(held))
+            .position(|held| held.state.awaits_reply() && accepts(held))
             .or_else(|| {
                 self.keys
                     .iter()
@@ -335,6 +356,11 @@ impl PendingQueue {
 }
 
 impl KeyState {
+    /// Whether a request is in flight and a reply to it can arrive.
+    fn awaits_reply(&self) -> bool {
+        matches!(self, Self::InFlight(in_flight) if in_flight.owed > 0)
+    }
+
     /// Whether the key is stale and its grace has passed as of `now`.
     fn expired(&self, now: Instant) -> bool {
         matches!(self, Self::Stale(stale) if stale.expires <= now)
@@ -342,20 +368,20 @@ impl KeyState {
 }
 
 impl InFlight {
-    /// The stale state an abandoned request leaves its key in: its own reply
-    /// is owed, plus any it had adopted from earlier abandoned sends of the
-    /// same request.
-    fn abandoned(&self, now: Instant) -> Stale {
-        Stale::owing(NonZeroUsize::MIN.saturating_add(self.extra_replies), now)
+    /// The stale state an abandoned request leaves its key in, or `None` when
+    /// no reply is owed.
+    fn abandoned(&self, now: Instant) -> Option<Stale> {
+        NonZeroUsize::new(self.owed).map(|outstanding| Stale::owing(outstanding, now))
     }
 
     /// Hands `reply` to the waiting request, and returns the stale state the
-    /// key stays in while adopted replies are still owed.
+    /// key stays in while more replies are owed.
     fn answer(self, reply: HidppMessage, now: Instant) -> Option<Stale> {
         // The waiter may have given up meanwhile; the reply is consumed
         // either way.
         let _ = self.sender.send(reply);
-        NonZeroUsize::new(self.extra_replies).map(|outstanding| Stale::owing(outstanding, now))
+        NonZeroUsize::new(self.owed.saturating_sub(1))
+            .map(|outstanding| Stale::owing(outstanding, now))
     }
 }
 
@@ -393,7 +419,7 @@ impl Registration {
             state: KeyState::InFlight(InFlight {
                 id: self.id,
                 sender: self.sender,
-                extra_replies: adopted.map_or(0, |stale| stale.outstanding.get()),
+                owed: adopted.map_or(0, |stale| stale.outstanding.get()),
             }),
         }
     }
@@ -492,7 +518,13 @@ impl PendingRequest {
         }
     }
 
-    pub(super) async fn receive(mut self) -> Option<HidppMessage> {
+    /// Counts the request as sent. The caller writes it right after, unless
+    /// this returns `false`: it is already answered then, and must not go out.
+    pub(super) fn begin_send(&self) -> bool {
+        lock(&self.pending_messages).begin_send(self.id)
+    }
+
+    pub(super) async fn receive(&mut self) -> Option<HidppMessage> {
         (&mut self.receiver).await.ok()
     }
 }
@@ -508,6 +540,13 @@ pub(super) enum PendingRequestCompletion {
     WriteFailed(ChannelError),
     NoResponse,
     TimedOut,
+}
+
+impl From<Option<HidppMessage>> for PendingRequestCompletion {
+    /// What [`PendingRequest::receive`] resolved to.
+    fn from(reply: Option<HidppMessage>) -> Self {
+        reply.map_or(Self::NoResponse, Self::Response)
+    }
 }
 
 pub(super) fn finish_request(
