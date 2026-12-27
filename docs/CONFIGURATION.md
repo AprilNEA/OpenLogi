@@ -139,7 +139,7 @@ optional physical device key.
   one on screen. The state a keyboard reports when it connects is not
   announced. With the setting off the agent shows nothing, and an indicator
   already on screen still closes on its own. Fn Lock is not shown.
-- `action_feedback` (default `true`): when a mouse button or gesture runs an
+- `action_feedback` (default `false`): when a mouse button or gesture runs an
   action, the overlay shows what ran in a small pill just above the pointer
   (below it near the top of the screen). A custom shortcut shows its `label`,
   else its keys; any other action shows its name. Plain clicks, scrolling,
@@ -149,7 +149,7 @@ optional physical device key.
   own window there.
 - `action_feedback_duration` (default `500`): how long that pill shows, in
   milliseconds, from `100` to `5000`.
-- `gesture_hint` (default `true`): while a gesture button is held, the
+- `gesture_hint` (default `false`): while a gesture button is held, the
   overlay shows around the pointer what each of its gestures does: Up above
   it, Down below, Left and Right to either side, and the action a plain
   release (click) runs just under it. A custom shortcut shows its `label`,

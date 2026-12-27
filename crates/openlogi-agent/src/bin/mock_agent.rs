@@ -1392,6 +1392,8 @@ impl Agent for MockAgent {
                 .with_label(openlogi_core::binding::ShortcutLabel::try_new("Voice input").ok()),
             );
             let settings = AppSettings {
+                // Off by default, but the demo is there to show it.
+                action_feedback: true,
                 action_feedback_duration: openlogi_core::config::ActionFeedbackDuration::try_new(
                     openlogi_core::config::ACTION_FEEDBACK_MAX_MS,
                 )
@@ -1434,9 +1436,14 @@ impl Agent for MockAgent {
                     Action::CustomShortcut(shortcut("Ctrl+Shift+Space")),
                 ),
             ]);
-            let shown =
-                self.gesture_hint
-                    .begin(GestureHoldId::next(), &gestures, &(self.settings)());
+            let settings = AppSettings {
+                // Off by default, but the demo is there to show it.
+                gesture_hint: true,
+                ..(self.settings)()
+            };
+            let shown = self
+                .gesture_hint
+                .begin(GestureHoldId::next(), &gestures, &settings);
             info!(shown, "demo gesture hint for the overlay's first look");
         }
         self.gesture_hint.observe(since).await

@@ -616,8 +616,8 @@ fn the_gesture_hint_and_its_delay_persist_and_reload_only_when_changed() {
         Ok(crate::services::ipc::Command::LoadConfig(_))
     ));
     assert!(
-        state.app_settings().gesture_hint,
-        "the hint is on by default"
+        !state.app_settings().gesture_hint,
+        "the hint is off by default"
     );
     let reloaded = |receiver: &mut tokio::sync::mpsc::UnboundedReceiver<_>| {
         matches!(
@@ -627,11 +627,11 @@ fn the_gesture_hint_and_its_delay_persist_and_reload_only_when_changed() {
     };
 
     assert_eq!(
-        state.commit_gesture_hint(false),
+        state.commit_gesture_hint(true),
         [StateEvent::SettingsChanged]
     );
     assert!(reloaded(&mut receiver), "a save reloads the agent");
-    let _ = state.commit_gesture_hint(false);
+    let _ = state.commit_gesture_hint(true);
     assert!(
         receiver.try_recv().is_err(),
         "an unchanged setting must not reload"
@@ -647,6 +647,6 @@ fn the_gesture_hint_and_its_delay_persist_and_reload_only_when_changed() {
     assert!(receiver.try_recv().is_err());
 
     let saved = Config::load_from_path(&path).unwrap().app_settings;
-    assert!(!saved.gesture_hint);
+    assert!(saved.gesture_hint);
     assert_eq!(saved.gesture_hint_delay, delay);
 }

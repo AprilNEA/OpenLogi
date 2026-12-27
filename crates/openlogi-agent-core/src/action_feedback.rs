@@ -172,19 +172,15 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_indicator_shows_for_the_chosen_time_and_only_when_on() {
         let indicator = ActionFeedbackIndicator::default();
-        let off = AppSettings {
-            action_feedback: false,
-            ..AppSettings::default()
-        };
-        assert!(!indicator.announce(&Action::Copy, &off));
+        assert!(!indicator.announce(&Action::Copy, &AppSettings::default()));
         assert_eq!(indicator.published.borrow().generation, 1, "nothing shown");
 
         let on = AppSettings {
+            action_feedback: true,
             action_feedback_duration: ActionFeedbackDuration::try_new(300).expect("valid"),
             language: Some("uk".into()),
             ..AppSettings::default()
         };
-        assert!(on.action_feedback, "the indicator is on by default");
         assert!(indicator.announce(&Action::Copy, &on));
         let shown = indicator.observe(1).await;
         assert_eq!(
@@ -207,7 +203,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_newer_action_replaces_the_shown_one_and_keeps_its_own_time() {
         let indicator = ActionFeedbackIndicator::default();
-        let settings = AppSettings::default();
+        let settings = AppSettings {
+            action_feedback: true,
+            ..AppSettings::default()
+        };
         assert!(indicator.announce(&Action::Copy, &settings));
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_millis(400)).await;

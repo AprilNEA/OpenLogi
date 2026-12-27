@@ -275,6 +275,14 @@ mod tests {
         );
     }
 
+    /// Settings with the hint turned on, which it is not by default.
+    fn hint_on() -> AppSettings {
+        AppSettings {
+            gesture_hint: true,
+            ..AppSettings::default()
+        }
+    }
+
     #[test]
     fn a_button_without_swipes_has_no_hint() {
         let click_only = BTreeMap::from([
@@ -291,7 +299,7 @@ mod tests {
         let indicator = GestureHintIndicator::default();
         let settings = AppSettings {
             language: Some("uk".into()),
-            ..AppSettings::default()
+            ..hint_on()
         };
         let hold = GestureHoldId::next();
         assert!(indicator.begin(hold, &gestures(), &settings));
@@ -313,7 +321,7 @@ mod tests {
     async fn a_hold_that_ends_within_the_delay_never_shows() {
         let indicator = GestureHintIndicator::default();
         let hold = GestureHoldId::next();
-        assert!(indicator.begin(hold, &gestures(), &AppSettings::default()));
+        assert!(indicator.begin(hold, &gestures(), &hint_on()));
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_millis(100)).await;
         indicator.end(hold);
@@ -331,7 +339,7 @@ mod tests {
         let indicator = GestureHintIndicator::default();
         let settings = AppSettings {
             gesture_hint_delay: GestureHintDelay::try_new(0).expect("valid"),
-            ..AppSettings::default()
+            ..hint_on()
         };
         let first = GestureHoldId::next();
         let second = GestureHoldId::next();
@@ -350,7 +358,7 @@ mod tests {
         let indicator = GestureHintIndicator::default();
         let settings = AppSettings {
             gesture_hint_delay: GestureHintDelay::try_new(0).expect("valid"),
-            ..AppSettings::default()
+            ..hint_on()
         };
         assert!(indicator.begin(GestureHoldId::next(), &gestures(), &settings));
         tokio::task::yield_now().await;
@@ -365,7 +373,7 @@ mod tests {
     async fn canceling_every_press_ends_a_waiting_or_shown_hint() {
         let indicator = GestureHintIndicator::default();
         let waiting = GestureHoldId::next();
-        assert!(indicator.begin(waiting, &gestures(), &AppSettings::default()));
+        assert!(indicator.begin(waiting, &gestures(), &hint_on()));
         tokio::task::yield_now().await;
         indicator.cancel();
         tokio::time::advance(Duration::from_secs(1)).await;
@@ -373,7 +381,7 @@ mod tests {
 
         let settings = AppSettings {
             gesture_hint_delay: GestureHintDelay::try_new(0).expect("valid"),
-            ..AppSettings::default()
+            ..hint_on()
         };
         let showing = GestureHoldId::next();
         assert!(indicator.begin(showing, &gestures(), &settings));
@@ -389,12 +397,9 @@ mod tests {
     #[test]
     fn nothing_waits_when_the_hint_is_off_or_there_is_nothing_to_show() {
         let indicator = GestureHintIndicator::default();
-        let off = AppSettings {
-            gesture_hint: false,
-            ..AppSettings::default()
-        };
+        let off = AppSettings::default();
         assert!(!indicator.begin(GestureHoldId::next(), &gestures(), &off));
         let click_only = BTreeMap::from([(GestureDirection::Click, Action::Copy)]);
-        assert!(!indicator.begin(GestureHoldId::next(), &click_only, &AppSettings::default()));
+        assert!(!indicator.begin(GestureHoldId::next(), &click_only, &hint_on()));
     }
 }

@@ -318,18 +318,18 @@ pub struct AppSettings {
     pub animate_desktop_switch: bool,
     /// Whether the overlay briefly shows, beside the pointer, the action a
     /// mouse button or gesture just ran: a custom shortcut's name, else its
-    /// chord, else the action's own label. **On by default**, so a map full
-    /// of gestures says what each one did.
-    #[serde(default = "default_true")]
+    /// chord, else the action's own label. **Off by default**, so an update
+    /// never puts a new window beside the pointer unasked.
+    #[serde(default)]
     pub action_feedback: bool,
     /// How long that indicator shows, in milliseconds.
     #[serde(default)]
     pub action_feedback_duration: ActionFeedbackDuration,
     /// Whether the overlay shows, while a gesture button is held, every
     /// gesture that button has: each direction's action around the pointer
-    /// and the action a plain click runs. **On by default**, so a map of
-    /// gestures can be used without remembering it.
-    #[serde(default = "default_true")]
+    /// and the action a plain click runs. **Off by default**, as
+    /// [`Self::action_feedback`] is.
+    #[serde(default)]
     pub gesture_hint: bool,
     /// How long a gesture button must be held before that hint shows, in
     /// milliseconds, so a quick click or swipe does not flash it.
@@ -643,9 +643,9 @@ impl Default for AppSettings {
             low_battery_notifications: true,
             lock_key_notifications: true,
             animate_desktop_switch: true,
-            action_feedback: true,
+            action_feedback: false,
             action_feedback_duration: ActionFeedbackDuration::DEFAULT,
-            gesture_hint: true,
+            gesture_hint: false,
             gesture_hint_delay: GestureHintDelay::DEFAULT,
         }
     }
@@ -1203,19 +1203,31 @@ where
 mod tests {
     use super::*;
 
+    /// A config written before the pointer overlays existed, and a new one,
+    /// both leave them off.
     #[test]
-    fn the_gesture_hint_is_on_with_a_short_delay_unless_the_config_says_otherwise() {
+    fn the_pointer_overlays_stay_off_until_the_config_turns_them_on() {
+        let absent: AppSettings = toml::from_str("").expect("an empty table parses");
+        for settings in [absent, AppSettings::default()] {
+            assert!(!settings.action_feedback);
+            assert!(!settings.gesture_hint);
+        }
+        let on: AppSettings =
+            toml::from_str("action_feedback = true\ngesture_hint = true").expect("parse");
+        assert!(on.action_feedback);
+        assert!(on.gesture_hint);
+    }
+
+    #[test]
+    fn the_gesture_hint_has_a_short_delay_unless_the_config_says_otherwise() {
         let settings: AppSettings = toml::from_str("").expect("an empty table parses");
-        assert!(settings.gesture_hint);
         assert_eq!(settings.gesture_hint_delay, GestureHintDelay::DEFAULT);
         assert_eq!(
             settings.gesture_hint_delay.duration(),
             Duration::from_millis(200)
         );
 
-        let settings: AppSettings =
-            toml::from_str("gesture_hint = false\ngesture_hint_delay = 0").expect("parse");
-        assert!(!settings.gesture_hint);
+        let settings: AppSettings = toml::from_str("gesture_hint_delay = 0").expect("parse");
         assert_eq!(settings.gesture_hint_delay.into_inner(), 0);
 
         toml::from_str::<AppSettings>("gesture_hint_delay = 2001")

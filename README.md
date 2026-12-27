@@ -168,7 +168,7 @@ Feature coverage depends on what each device reports; the app shows only the con
 | Mouse profile follows the window under the pointer | ✓ | ✓ | X11 only |
 | Actions Ring at the cursor | ✓ | ✓ | ✓; GNOME Wayland needs the [companion extension](crates/openlogi-hook/gnome-shell-extension/README.md) |
 | Named custom shortcuts, and ring slots with your own name and icon | ✓ | ✓ | ✓ |
-| What a button or gesture ran, and a held gesture button's gestures, shown beside the pointer | ✓ | ✓ | ✓; on Wayland at the bottom of the screen |
+| What a button or gesture ran, and a held gesture button's gestures, shown beside the pointer (off by default) | ✓ | ✓ | ✓; on Wayland at the bottom of the screen |
 | Media keys | Native | Native | D-Bus MPRIS |
 | Window-manager actions (desktops, Mission Control, …) | Native | Native equivalents | GNOME, KDE (KWin), Hyprland; some macOS-only actions do nothing |
 | Menu-bar / tray icon | ✓ | ✓ | — |
