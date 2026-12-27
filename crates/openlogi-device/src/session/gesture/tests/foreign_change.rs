@@ -11,6 +11,7 @@ use openlogi_core::device::UnitId;
 use openlogi_fixture::RequestMatch;
 
 use super::*;
+use crate::channel::scripted::feature_error;
 use crate::device_io_channel;
 use crate::replay::{ReplayChannelHandle, ReplayWriteBarrier};
 
@@ -78,10 +79,7 @@ fn wireless_mouse(
             && let Some(wheel) = &wheel
             && let Some(error) = wheel.lock().unwrap().button_errors.remove(&(id, function))
         {
-            return Some(crate::channel::scripted::feature_error(
-                request,
-                error.into(),
-            ));
+            return Some(feature_error(request, error.into()));
         }
         match command {
             (0, 1) => response[4] = 4,
@@ -98,10 +96,7 @@ fn wireless_mouse(
             (3, 1) => {
                 let mut wheel = wheel.as_ref().unwrap().lock().unwrap();
                 if let Some(error) = wheel.status_error.take() {
-                    return Some(crate::channel::scripted::feature_error(
-                        request,
-                        error.into(),
-                    ));
+                    return Some(feature_error(request, error.into()));
                 }
                 if let Some(signal) = wheel.suspend_on_status.take() {
                     assert!(signal.suspend());
@@ -111,10 +106,7 @@ fn wireless_mouse(
             (3, 2) => {
                 let mut wheel = wheel.as_ref().unwrap().lock().unwrap();
                 if let Some(error) = wheel.write_error.take() {
-                    return Some(crate::channel::scripted::feature_error(
-                        request,
-                        error.into(),
-                    ));
+                    return Some(feature_error(request, error.into()));
                 }
                 wheel.mode = request[4];
                 return Some(request.to_vec());

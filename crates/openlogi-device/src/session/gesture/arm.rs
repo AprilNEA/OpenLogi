@@ -43,7 +43,7 @@ use crate::{ChannelRegistry, DeviceRoute, SharedChannel};
 
 #[derive(Default)]
 pub(super) struct ArmedControls {
-    /// Identity at arming, before any control was diverted.
+    /// Identity at arming, retained only when idle wheel recovery is possible.
     pub(super) repair_target: Option<RepairTarget>,
     pub(super) reprog: Option<DivertedControls>,
     pub(super) controls: Vec<CapturedControl>,
@@ -494,6 +494,10 @@ async fn arm_thumbwheel(
     let original = match feature.get_thumbwheel_status().await {
         Ok(status) => Some(status),
         Err(e) => {
+            if crate::session::capture::unsupported_operation(&e) {
+                // A wheel may accept diversion but have no readable status.
+                armed.repair_target = None;
+            }
             warn!(error = ?e, "thumb wheel getStatus failed; restore will select native reporting");
             None
         }

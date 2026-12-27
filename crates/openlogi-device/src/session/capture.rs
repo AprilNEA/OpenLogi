@@ -449,6 +449,11 @@ async fn monitor<A: ArmedCapture>(
     let mut wake_events = wireless.as_ref().map(EmittingFeature::listen);
     let mut shutdown = std::pin::pin!(shutdown);
     let mut watchdog = context.activity.map(Watchdog::new);
+    let mut probe = if context.armed.captured_thumbwheel().is_some() {
+        IdleProbe::WheelStatus
+    } else {
+        IdleProbe::Root
+    };
     loop {
         if !device_io.allows_io() {
             if !device_io.wait_until_allowed().await {
@@ -527,7 +532,7 @@ async fn monitor<A: ArmedCapture>(
                 {
                     continue;
                 }
-                let outcome = probe_capture(&context, &mut changes, &device_io).await;
+                let outcome = probe_capture(&context, &mut changes, &device_io, &mut probe).await;
                 if watchdog.liveness.finish_ping(
                     Instant::now(),
                     watchdog.activity.seq(),
@@ -590,25 +595,69 @@ impl RepairGuard<'_> {
     }
 }
 
+/// A definitive refusal applies to this operation for this capture session.
+pub(super) fn unsupported_operation(error: &v20::Hidpp20Error) -> bool {
+    use v20::{ErrorType, Hidpp20Error};
+
+    matches!(
+        error,
+        Hidpp20Error::Feature(
+            ErrorType::InvalidArgument
+                | ErrorType::LogitechInternal
+                | ErrorType::OutOfRange
+                | ErrorType::InvalidFeatureIndex
+                | ErrorType::InvalidFunctionId
+                | ErrorType::Unsupported
+        ) | Hidpp20Error::UnsupportedResponse
+    )
+}
+
+enum IdleProbe {
+    WheelStatus,
+    Root,
+}
+
 /// A mouse can still answer pings after losing its volatile settings without
 /// a reconnect broadcast. Use the wheel status as the idle probe when possible.
 async fn probe_capture<A: ArmedCapture>(
     context: &CaptureMonitor<'_, A>,
     changes: &mut ReportingChanges,
     device_io: &DeviceIoGate,
+    probe: &mut IdleProbe,
 ) -> PingOutcome {
-    let Some((wheel, target)) = context.armed.captured_thumbwheel() else {
-        return ping_outcome(context.shared).await;
+    let captured = context.armed.captured_thumbwheel();
+    let wheel_reset = if let Some((wheel, _)) = captured
+        && matches!(probe, IdleProbe::WheelStatus)
+    {
+        match wheel.is_native().await {
+            Ok(native) => native,
+            Err(error) => {
+                if unsupported_operation(&error) {
+                    *probe = IdleProbe::Root;
+                    warn!(
+                        ?error,
+                        "thumb wheel status unsupported, switching to root pings"
+                    );
+                }
+                return probe_error(&error);
+            }
+        }
+    } else {
+        let outcome = ping_outcome(context.shared).await;
+        if outcome != PingOutcome::Delivered {
+            return outcome;
+        }
+        // A pending button retry still needs a turn after a wheel refusal.
+        false
+    };
+    let Some((wheel, target)) = captured else {
+        return PingOutcome::Delivered;
     };
     let guard = RepairGuard {
         target,
         shared: context.shared,
         registry: context.registry,
         device_io,
-    };
-    let wheel_reset = match wheel.is_native().await {
-        Ok(native) => native,
-        Err(error) => return probe_error(&error),
     };
     if guard.current() {
         changes
@@ -622,10 +671,18 @@ async fn probe_capture<A: ArmedCapture>(
         );
         context.armed.reset_thumbwheel_state();
         if let Err(error) = wheel.repair().await {
-            warn!(
-                ?error,
-                "thumb wheel repair failed, will check again on idle"
-            );
+            if unsupported_operation(&error) {
+                *probe = IdleProbe::Root;
+                warn!(
+                    ?error,
+                    "thumb wheel repair unsupported, switching to root pings"
+                );
+            } else {
+                warn!(
+                    ?error,
+                    "thumb wheel repair failed, will check again on idle"
+                );
+            }
         }
     }
     PingOutcome::Delivered

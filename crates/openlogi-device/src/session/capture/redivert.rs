@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use futures_lite::StreamExt as _;
-use hidpp::protocol::v20::{ErrorType, Hidpp20Error};
+use hidpp::protocol::v20::Hidpp20Error;
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
@@ -197,17 +197,10 @@ impl Verification {
         operation: &str,
     ) -> Self {
         let raw_cid = cid.0;
-        let outcome = match error {
-            Hidpp20Error::Feature(
-                ErrorType::InvalidArgument
-                | ErrorType::LogitechInternal
-                | ErrorType::OutOfRange
-                | ErrorType::InvalidFeatureIndex
-                | ErrorType::InvalidFunctionId
-                | ErrorType::Unsupported,
-            )
-            | Hidpp20Error::UnsupportedResponse => Self::Unsupported,
-            _ => Self::Retry,
+        let outcome = if super::unsupported_operation(error) {
+            Self::Unsupported
+        } else {
+            Self::Retry
         };
         warn!(
             capture,

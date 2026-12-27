@@ -25,3 +25,20 @@ rule:
     - pattern: $CHAN.add_msg_listener_guarded($$$ARGS)
     - pattern: $CHAN.add_msg_listener($$$ARGS)
     - pattern: drop_listener_after($$$ARGS)
+---
+id: device-capture-retry-owner
+language: rust
+severity: error
+message: Use session::capture::unsupported_operation to decide when capture must stop retrying an operation.
+note: |
+  A button and a wheel can reject the same HID++ operation. Both must
+  stop retrying a permanent refusal for the rest of the session.
+files:
+  - crates/openlogi-device/src/session/**/*.rs
+ignores:
+  - crates/openlogi-device/src/session/capture.rs
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  kind: scoped_identifier
+  regex: 'ErrorType::(InvalidArgument|LogitechInternal|OutOfRange|InvalidFeatureIndex|InvalidFunctionId|Unsupported)$'
