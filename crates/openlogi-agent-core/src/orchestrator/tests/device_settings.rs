@@ -163,6 +163,7 @@ fn the_main_wheel_is_diverted_only_with_every_gate_open() {
             resolution: Some(ScrollResolution::High),
             inverted: Some(true),
             high_resolution: false,
+            track_ratchet: false,
         })
     );
     assert_eq!(
@@ -1679,4 +1680,24 @@ fn page_turns_need_pages_and_a_removed_page_falls_back_to_the_first() {
     assert_eq!(orch.keypad_page("keypad"), page(2));
     orch.config.set_keypad_pages("keypad", page(1));
     assert_eq!(orch.keypad_page("keypad"), page(1));
+}
+
+/// A direct wheel scrolls by fractions of a notch in free spin and by whole
+/// ones while it ratchets, with momentum scrolling on or off.
+#[test]
+fn a_direct_wheel_reports_in_high_resolution_and_tracks_its_ratchet() {
+    let mut config = Config::default();
+    config.set_smooth_wheel("a", true);
+    config.devices.entry("a".into()).or_default().wheel_motion =
+        openlogi_core::config::WheelMotion::Direct;
+    let mut device = dev("a", 1, true);
+    device.capabilities = Some(Capabilities {
+        hires_wheel: true,
+        ..Capabilities::default()
+    });
+    for momentum in [false, true] {
+        config.app_settings.momentum_scrolling.enabled = momentum;
+        let divert = main_wheel_divert(&config, &device, true).expect("the wheel is diverted");
+        assert!(divert.high_resolution && divert.track_ratchet, "{divert:?}");
+    }
 }

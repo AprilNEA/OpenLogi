@@ -170,7 +170,8 @@ pub(super) trait ArmedCapture {
     async fn rearm(&self) -> bool;
 
     /// Resolve when the session's owner asks this capture to divert a
-    /// different set of controls. Waiting does not consume the request: it
+    /// different set of controls, or the capture has device state to read now
+    /// that the session listens. Waiting does not consume the request: it
     /// stays pending until [`Self::retarget`] applies it, so a request that
     /// arrives while device I/O is suspended is applied after resume. Never
     /// resolves for a capture whose controls are fixed for its whole session.
@@ -179,7 +180,8 @@ pub(super) trait ArmedCapture {
     }
 
     /// Divert and hand back controls until the firmware matches the latest
-    /// request, writing only the controls that change. An error ends the
+    /// request, writing only the controls that change, and read what the
+    /// capture was waiting to. An error ends the
     /// session through the normal teardown, which hands back every control
     /// this capture still owns.
     async fn retarget(&mut self) -> Result<(), CaptureError> {
@@ -418,7 +420,7 @@ async fn retarget<A: ArmedCapture>(context: &mut CaptureMonitor<'_, A>) -> Resul
             ?error,
             index = context.device_index,
             capture = A::NAME,
-            "changing the diverted controls failed — restarting capture"
+            "updating the armed capture failed — restarting capture"
         );
         stop_for_current_publication(context.registry, context.shared)
     })

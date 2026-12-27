@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use openlogi_core::config::{Config, DeviceConfig, ScrollResolution};
+use openlogi_core::config::{Config, DeviceConfig, MainWheelMotion, ScrollResolution};
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
 use openlogi_hid::session::gesture::MainWheelDivert;
@@ -79,12 +79,15 @@ pub(super) fn main_wheel_divert(
         return None;
     }
     let (resolution, inverted) = wheel_settings(config, dev)?;
+    let motion = config.main_wheel_motion(&dev.config_key);
     Some(MainWheelDivert {
         resolution,
         inverted,
         // Momentum scrolling measures the wheel's speed: fractions of a notch
-        // make its glide smooth and let a finger stop show sooner.
-        high_resolution: config.momentum_scrolling(&dev.config_key).enabled,
+        // make its glide smooth and let a finger stop show sooner. A direct
+        // wheel scrolls those fractions as they are in free spin.
+        high_resolution: motion != MainWheelMotion::Eased,
+        track_ratchet: motion == MainWheelMotion::Direct,
     })
 }
 

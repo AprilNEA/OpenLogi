@@ -196,6 +196,7 @@ fn published_plans_divert_the_main_wheel_only_while_the_hook_runs() {
             resolution: None,
             inverted: None,
             high_resolution: false,
+            track_ratchet: false,
         })
     );
     orch.set_os_mouse_hook_available(false);

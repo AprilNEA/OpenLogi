@@ -10,7 +10,7 @@ use super::button_map::{deserialize_button_map, deserialize_button_maps_by_app};
 use super::settings::{
     CameraControls, CameraStreamMode, GKeyOwner, GamingKeyMode, GestureOwner, LightSettings,
     Lighting, MomentumScrolling, OnboardMemory, ScrollResolution, SmartShift,
-    ThumbwheelSensitivity, deserialize_gesture_owner,
+    ThumbwheelSensitivity, WheelMotion, deserialize_gesture_owner,
 };
 use crate::binding::{
     Action, ActionRingConfig, Binding, ButtonId, GKeyProfile, GestureDirection, KeypadPage,
@@ -334,6 +334,11 @@ pub struct DeviceConfig {
     /// native, and is omitted from `config.toml`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub smooth_wheel: bool,
+    /// How the smoothed main wheel moves the page. No effect while
+    /// `smooth_wheel` is off; [`WheelMotion::Direct`] takes the place of
+    /// momentum scrolling. The default is omitted from `config.toml`.
+    #[serde(default, skip_serializing_if = "is_default_wheel_motion")]
+    pub wheel_motion: WheelMotion,
     /// Per-device momentum-scrolling override for the smoothed main wheel.
     /// `None` falls back to the app-wide
     /// [`AppSettings::momentum_scrolling`](crate::config::AppSettings::momentum_scrolling).
@@ -513,6 +518,7 @@ impl Default for DeviceConfig {
             invert_scroll: false,
             scroll_resolution: None,
             smooth_wheel: false,
+            wheel_motion: WheelMotion::Smooth,
             momentum_scrolling: None,
             host_switch_targets: Vec::new(),
             fn_lock: None,
@@ -549,6 +555,15 @@ fn is_first_page(page: &KeypadPage) -> bool {
 )]
 fn is_default_gaming_key_mode(mode: &GamingKeyMode) -> bool {
     *mode == GamingKeyMode::default()
+}
+
+/// `skip_serializing_if` helper: eased scrolling stays out of the file.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes the field by reference"
+)]
+fn is_default_wheel_motion(motion: &WheelMotion) -> bool {
+    *motion == WheelMotion::default()
 }
 
 /// `skip_serializing_if` helper: the keyboard's own G-keys stay out of
@@ -678,6 +693,8 @@ struct RawDeviceConfig {
     #[serde(default)]
     smooth_wheel: bool,
     #[serde(default)]
+    wheel_motion: WheelMotion,
+    #[serde(default)]
     momentum_scrolling: Option<MomentumScrolling>,
     #[serde(default)]
     host_switch_targets: Vec<String>,
@@ -763,6 +780,7 @@ impl From<RawDeviceConfig> for DeviceConfig {
             invert_scroll: raw.invert_scroll,
             scroll_resolution: raw.scroll_resolution,
             smooth_wheel: raw.smooth_wheel,
+            wheel_motion: raw.wheel_motion,
             momentum_scrolling: raw.momentum_scrolling,
             host_switch_targets: raw.host_switch_targets,
             fn_lock: raw.fn_lock,

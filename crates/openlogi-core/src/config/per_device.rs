@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     CameraControls, CameraStreamMode, Config, DeviceIdentity, DisableKey, GKeyOwner, GamingKeyMode,
-    LightSettings, Lighting, MomentumScrolling, OnboardMemory, ScrollResolution, SmartShift,
-    ThumbwheelSensitivity,
+    LightSettings, Lighting, MainWheelMotion, MomentumScrolling, OnboardMemory, ScrollResolution,
+    SmartShift, ThumbwheelSensitivity, WheelMotion,
 };
 use crate::binding::{
     Action, ActionRingConfig, ActionRingIcon, ActionRingSize, ActionRingSlot, Binding, ButtonId,
@@ -746,6 +746,22 @@ impl Config {
     #[must_use]
     pub fn smooth_wheel(&self, device_key: &str) -> bool {
         self.devices.get(device_key).is_some_and(|d| d.smooth_wheel)
+    }
+
+    /// What `device_key`'s smoothed main wheel does with its reports: direct
+    /// scrolling takes the place of momentum scrolling.
+    #[must_use]
+    pub fn main_wheel_motion(&self, device_key: &str) -> MainWheelMotion {
+        let motion = self
+            .devices
+            .get(device_key)
+            .map_or_default(|d| d.wheel_motion);
+        let momentum = self.momentum_scrolling(device_key);
+        match motion {
+            WheelMotion::Direct => MainWheelMotion::Direct,
+            WheelMotion::Smooth if momentum.enabled => MainWheelMotion::Glide(momentum),
+            WheelMotion::Smooth => MainWheelMotion::Eased,
+        }
     }
 
     /// Turn `device_key`'s diverted smooth wheel on or off.

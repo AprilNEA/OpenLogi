@@ -16,13 +16,19 @@
 //! so the page keeps moving after the coast ends while reports are still
 //! arriving. A finger stopping the wheel ends the motion at once.
 //! Off, the wheel eases exactly as any other wheel does.
+//!
+//! A main wheel set to [`WheelMotion::Direct`](openlogi_core::config::WheelMotion)
+//! takes neither path: the worker posts what `DirectWheel` makes of its
+//! reports with no easing.
 
+mod direct;
 mod free_spin;
 mod glide;
 mod reverse_lock;
 mod velocity;
 mod worker;
 
+pub(crate) use direct::DirectWheel;
 pub use worker::{ScrollInputHandle, ScrollPreferences, ScrollRuntime};
 
 use std::collections::HashMap;

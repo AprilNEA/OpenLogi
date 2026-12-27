@@ -170,6 +170,11 @@ Common device fields are:
 
 - `custom_name`, `enabled`, `dpi`, `dpi_presets`, thumb-wheel sensitivity,
   scroll inversion, and scroll resolution
+- `wheel_motion` for a mouse whose `smooth_wheel` is on: `"smooth"` (default)
+  eases or glides as above. `"direct"` makes the page follow the wheel with no
+  easing: one whole notch per click while the wheel ratchets, and every
+  high-resolution report as it arrives while it spins freely, including after
+  SmartShift lets go. It takes the place of `momentum_scrolling` for that mouse
 - `smooth_wheel` for mice with a HID++ `0x2121` wheel: `true` smooths that
   mouse's main wheel in software, as Logi Options+ "Smooth scrolling" does,
   whatever `smooth_scroll` says. The agent switches the wheel to diverted
