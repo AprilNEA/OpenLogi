@@ -45,3 +45,11 @@ openlogi-fixture = { workspace = true, features = ["fs"] }
 openlogi-device-registry = { workspace = true }
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-media-io = { workspace = true, features = [
+    "std",
+    "CMIOHardwareDevice",
+    "CMIOHardwareObject",
+    "CMIOHardwareSystem",
+] }

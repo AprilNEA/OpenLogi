@@ -1013,3 +1013,40 @@ fn a_raw_hid_light_gets_no_capture_plan() {
         "a raw-HID light has no HID++ controls to restore, so it publishes no route"
     );
 }
+
+/// The keyboard session diverts and hands back keys in place as apps change
+/// (#2140). The gesture session on the same keyboard must neither restart for
+/// that nor clear a key the keyboard session diverts while it arms.
+#[test]
+fn a_keyboards_gesture_capture_ignores_the_keys_its_keyboard_session_diverts() {
+    let key = ButtonId::Control(openlogi_core::binding::Cid::RIGHT_PAGING);
+    let mut config = Config::default();
+    config.set_per_app_binding("keyboard", "editor", key, Some(Action::Undo));
+    let mut orch = orchestrator(config);
+    let mut keyboard = dev("keyboard", 2, true);
+    keyboard.kind = DeviceKind::Keyboard;
+    orch.devices = vec![dev("mouse", 1, true), keyboard];
+    let target = |orch: &Orchestrator, key: &str| {
+        let published = orch.shared.capture_plans.borrow();
+        published
+            .plans()
+            .iter()
+            .find(|plan| plan.dispatch.config_key == key)
+            .expect("a published plan")
+            .target
+            .clone()
+    };
+
+    orch.set_current_app(Some(ForegroundApp::unnamed("finder".into())));
+    let unbound = target(&orch, "keyboard");
+    let spec = sole_keyboard_spec(&orch).expect("the keyboard session stays up");
+    assert!(spec.wanted.is_empty());
+
+    orch.set_current_app(Some(ForegroundApp::unnamed("editor".into())));
+    let spec = sole_keyboard_spec(&orch).expect("the keyboard session stays up");
+    assert!(!spec.wanted.is_empty(), "the editor profile binds a key");
+    assert_eq!(target(&orch, "keyboard"), unbound);
+
+    assert!(!unbound.spec.release_leaks);
+    assert!(target(&orch, "mouse").spec.release_leaks);
+}

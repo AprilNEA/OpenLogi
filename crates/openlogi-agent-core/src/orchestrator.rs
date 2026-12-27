@@ -1137,7 +1137,9 @@ impl Orchestrator {
     ///
     /// A stale receiver slot for the same model (#1581) carries no bindings,
     /// so it publishes no spec and never shadows the keyboard that is
-    /// actually typing. Beyond that a spec deliberately does NOT require the
+    /// actually typing. One that shares its key with the live slot does
+    /// publish a spec, marked offline, and the manager backs off arming it.
+    /// Beyond that a spec deliberately does NOT require the
     /// keyboard to be online: an idle keyboard sleeps within minutes and
     /// probe timeouts can flap it offline, and tearing its capture session
     /// down on every nap would hand the diverted keys back to the firmware
@@ -1206,6 +1208,7 @@ impl Orchestrator {
             specs.push(KeyboardSpec {
                 config_key: chosen.dev.config_key.clone(),
                 route,
+                online: chosen.dev.online,
                 wanted: chosen.divert.wanted,
                 grid: chosen.divert.grid,
                 gaming: chosen.gaming,
@@ -1584,6 +1587,10 @@ impl Orchestrator {
             plan.dispatch.invert_wheel = wheel_inverted(&self.config, dev);
             plan.target.spec.divert_main_wheel =
                 main_wheel_divert(&self.config, dev, self.os_mouse_hook_available);
+            // A keyboard session diverts and hands back its keys while this
+            // one arms, and only the keyboard family gets one
+            // ([`Self::keyboard_specs_for`]).
+            plan.target.spec.release_leaks = !dev.kind.is_keyboard_family();
             let mut plan = plan.with_onboard(&self.config, layout);
             if let Some(keyboard) = keyboards
                 .iter()
