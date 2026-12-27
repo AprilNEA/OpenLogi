@@ -1,6 +1,6 @@
 //! Registry of HID++ channels owned by the persistent inventory enumerator.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
@@ -225,7 +225,12 @@ pub struct ChannelRegistry {
     inner: Registry<NodeId, Arc<HidppChannel>>,
     dead: Arc<DeadChannelReports>,
     failed_wake: Arc<Notify>,
+    key_owners: Arc<Mutex<HashMap<DeviceRoute, KeyOwnership>>>,
 }
+
+/// Locked by the session that owns the diversions of one keyboard's keys. See
+/// [`ChannelRegistry::key_ownership`].
+type KeyOwnership = Arc<tokio::sync::Mutex<()>>;
 
 impl Default for ChannelRegistry {
     fn default() -> Self {
@@ -233,6 +238,7 @@ impl Default for ChannelRegistry {
             inner: Registry::new(Arc::ptr_eq),
             dead: Arc::default(),
             failed_wake: Arc::default(),
+            key_owners: Arc::default(),
         }
     }
 }
@@ -334,6 +340,26 @@ impl ChannelRegistry {
     /// Coalesce failures until the inventory worker takes the request.
     pub(crate) async fn failed_wake_reported(&self) {
         self.failed_wake.notified().await;
+    }
+
+    /// The lock on the `0x1b04` diversions of the keys on `route`.
+    ///
+    /// A keyboard session diverts the bound keys. A gesture session on the
+    /// same keyboard releases leaked diversions while it arms, and cannot tell
+    /// a bound key from a leak. The agent asks for that release only while the
+    /// keyboard binds no key, but the first binding can arrive in the middle
+    /// of it. The keyboard session therefore holds this lock from before it
+    /// arms until it has handed its keys back, and waits for it. The gesture
+    /// session holds it while it arms with a release, and must only try to
+    /// take it: a keyboard session keeps it for as long as a key is bound.
+    pub(crate) fn key_ownership(&self, route: &DeviceRoute) -> KeyOwnership {
+        Arc::clone(
+            self.key_owners
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(route.clone())
+                .or_default(),
+        )
     }
 
     /// Tell inventory that capture stopped hearing from the device behind

@@ -1582,15 +1582,15 @@ impl Orchestrator {
             plan.dispatch.invert_wheel = wheel_inverted(&self.config, dev);
             plan.target.spec.divert_main_wheel =
                 main_wheel_divert(&self.config, dev, self.os_mouse_hook_available);
-            // A keyboard session diverts and hands back its keys while this
-            // one arms, and only the keyboard family gets one
-            // ([`Self::keyboard_specs_for`]).
-            plan.target.spec.release_leaks = !dev.kind.is_keyboard_family();
             let mut plan = plan.with_onboard(&self.config, layout);
-            if let Some(keyboard) = keyboards
+            let keyboard = keyboards
                 .iter()
-                .find(|keyboard| keyboard.route == plan.target.route)
-            {
+                .find(|keyboard| keyboard.route == plan.target.route);
+            // A keyboard session diverts and hands back its keys while this
+            // one arms. Whether there is one does not depend on the app in
+            // front, so an app change never restarts capture through this.
+            plan.target.spec.release_leaks = keyboard.is_none();
+            if let Some(keyboard) = keyboard {
                 plan.release_controls(&keyboard.wanted);
             }
             plans.push(plan);
