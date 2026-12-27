@@ -18,7 +18,7 @@ use tracing::{debug, info, warn};
 use super::link::NOTIFY_TIMEOUT;
 use super::sender::{self, FlowHardware, Negotiation, SendReport};
 use super::{Event, unix_millis};
-use crate::flow::devices::{InventoryDevice, LocalDevices};
+use crate::flow::devices::{InventoryDevice, Presence};
 use crate::flow::edge::{ArmedSides, EdgeCrossing, EdgeSide};
 use crate::flow::handoff::{
     ArmDecision, CancelOutcome, CompletedTransfer, IncomingLedger, entry_point,
@@ -76,7 +76,7 @@ pub(super) struct Actor {
     config: Arc<FlowConfig>,
     peers: Vec<ActorPeer>,
     inventory: watch::Receiver<Arc<[InventoryDevice]>>,
-    devices: LocalDevices,
+    presence: Presence,
     ledger: IncomingLedger,
     state: watch::Sender<TrustedInitialState>,
     revision: u64,
@@ -118,12 +118,12 @@ impl Actor {
             pointer_found,
             stop,
         } = inputs;
-        let devices = LocalDevices::join(&config, &inventory.borrow_and_update());
+        let presence = Presence::new(Arc::clone(&config), &inventory.borrow_and_update());
         let mut actor = Self {
             config,
             peers,
             inventory,
-            devices,
+            presence,
             ledger: IncomingLedger::default(),
             state,
             revision: initial_revision(),
@@ -205,6 +205,7 @@ impl Actor {
     fn handle(&mut self, event: Event) {
         match event {
             Event::Link { peer, state } => self.link_changed(peer, state),
+            Event::Connection { peer } => self.presence.connection_started(peer),
             Event::Request { peer, rpc } => self.request(peer, rpc),
             Event::Notification { peer, envelope } => self.notification(peer, &envelope),
             Event::Sent {
@@ -267,7 +268,7 @@ impl Actor {
             debug!(peer = %peer.name, "Flow peer not connected; crossing ignored");
             return;
         };
-        let devices = self.devices.outgoing(&peer.name);
+        let devices = self.presence.devices().outgoing(&peer.name);
         if devices.is_empty() {
             debug!(peer = %peer.name, "no device to hand to the Flow peer");
             return;
@@ -366,13 +367,16 @@ impl Actor {
         let decision = self.ledger.arm(
             peer,
             request,
-            &self.devices,
+            self.presence.devices(),
             self.config.enabled,
             Instant::now(),
         );
         match &decision {
             ArmDecision::Armed(accept) => {
                 info!(transfer = accept.transfer_id, "Flow handoff armed");
+                if self.presence.peer_holds(peer, &request.devices) {
+                    self.devices_changed();
+                }
                 message_envelope(FrameKind::HandoffAccept, accept)
             }
             ArmDecision::Duplicate(accept) => message_envelope(FrameKind::HandoffAccept, accept),
@@ -422,8 +426,29 @@ impl Actor {
                     })
                     .and_then(|outgoing| outgoing.result.take());
                 if let Some(waiting) = waiting {
+                    // Now, not when the sender reports back: it may still be
+                    // writing, and the peer can let go in the meantime.
+                    let arrived: Vec<_> = result
+                        .arrivals
+                        .iter()
+                        .filter(|arrival| arrival.arrived)
+                        .filter_map(|arrival| arrival.device.as_option().cloned())
+                        .collect();
+                    if self.presence.peer_holds(peer, &arrived) {
+                        self.devices_changed();
+                    }
                     // The sender may have given up already.
                     let _ = waiting.send(result);
+                }
+            }
+            FrameKind::PeerState => {
+                let Ok(state) = envelope.decode::<proto::PeerState>(InboundRole::Notification)
+                else {
+                    debug!("malformed Flow peer state");
+                    return;
+                };
+                if self.presence.peer_reported(peer, state) {
+                    self.devices_changed();
                 }
             }
             kind => debug!(?kind, "Flow notification ignored"),
@@ -432,8 +457,13 @@ impl Actor {
 
     fn inventory_changed(&mut self) {
         let inventory = Arc::clone(&self.inventory.borrow_and_update());
-        self.devices = LocalDevices::join(&self.config, &inventory);
-        let observation = self.ledger.observe(&self.devices, Instant::now());
+        self.presence.inventory_changed(&inventory);
+        self.devices_changed();
+    }
+
+    /// Settle the armed transfer with the devices now here, and tell the peers.
+    fn devices_changed(&mut self) {
+        let observation = self.ledger.observe(self.presence.devices(), Instant::now());
         if let Some(entry) = observation.entry {
             self.pointer.place(entry);
         }
@@ -484,10 +514,10 @@ impl Actor {
     fn publish_state(&mut self) {
         self.revision += 1;
         let state = TrustedInitialState {
-            announce_devices: self.devices.announce(self.revision),
+            announce_devices: self.presence.devices().announce(self.revision),
             peer_state: proto::PeerState {
                 flow_enabled: self.config.enabled,
-                held: self.devices.held(),
+                held: self.presence.devices().held(),
                 revision: self.revision,
                 ..Default::default()
             },
@@ -546,3 +576,6 @@ async fn sleep_until(deadline: Option<Instant>) {
         None => std::future::pending().await,
     }
 }
+
+#[cfg(test)]
+mod tests;

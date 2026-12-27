@@ -60,6 +60,9 @@ const CROSSING_QUEUE: usize = 1;
 enum Event {
     /// A peer's link state, sent once at start and on every change.
     Link { peer: PublicKey, state: LinkState },
+    /// A new connection with a peer, sent before anything it carries. A
+    /// connection can replace another without the link ever being lost.
+    Connection { peer: PublicKey },
     /// A request the peer opened; the actor owns the response.
     Request { peer: PublicKey, rpc: IncomingRpc },
     /// A notification the peer sent.
