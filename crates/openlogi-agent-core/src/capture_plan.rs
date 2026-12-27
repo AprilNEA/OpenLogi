@@ -433,6 +433,9 @@ pub fn plan_for_device(
                 // its current link, so the orchestrator fills it in.
                 divert_main_wheel: None,
                 onboard: None,
+                // Needs to know which sessions the device gets, so the
+                // orchestrator fills it in.
+                release_leaks: false,
             },
             rearm_generation,
         },
