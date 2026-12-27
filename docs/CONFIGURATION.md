@@ -310,6 +310,15 @@ Common device fields are:
   that turns an auto mode on keeps that auto mode on each value write, so a
   profile or reset does not silently drop Auto on focus, exposure, or white
   balance
+- on a digital pan/tilt camera such as the StreamCam, the Camera tab locks
+  **Pan** and **Tilt** while **Zoom** is at its minimum, and says so under the
+  Lens group. They move a crop window that fills the whole sensor at minimum
+  zoom, so a change there would be stored without moving the picture, which
+  would jump once zoom went up. Zooming in unlocks them. Only models confirmed
+  on real hardware to pan digitally are locked; any other camera, a motorised
+  PTZ camera (PTZ Pro, Rally) among them, keeps Pan and Tilt at every zoom.
+  An unlisted digital camera therefore still takes a pan at minimum zoom that
+  only shows once zoom goes up
 - standalone `light`: the agent writes it when the light connects, when a save
   changes it, and, with `auto_camera` on, when camera use starts or stops.
   Saving another setting leaves a change made with the light's own buttons in
@@ -564,11 +573,28 @@ key = "unit:0f1e2d3c"
 peer_channels = { self = 0, "work-laptop" = 1 }
 ```
 
+The Flow window shows "Can't switch yet" when moving the pointer off an edge
+cannot switch from this computer. Other computers can still switch to it. The
+window names the reason:
+
+- This session does not let OpenLogi read the pointer, as on Wayland. Switch
+  back with the device's Easy-Switch button.
+- `app_settings.capture_mouse_events` is `false`. Set it to `true`; it takes
+  effect when the background agent restarts.
+- The OS mouse hook is not running. On macOS and Linux, check Permissions in
+  Settings. On Windows, quit OpenLogi from its icon in the taskbar notification
+  area and open it again.
+
 The config stops loading when a peer name is empty, `self`, or has surrounding
 whitespace or control characters, two peers share a name or public key, two
 layout entries use the same edge, a layout entry or `peer_channels` names a
 peer that `[[flow.peers]]` does not define, two device entries share a key, a
 device has no `self` slot, or two machines share one slot.
+
+Update OpenLogi on every computer that shares devices through Flow. A computer
+on 0.9.0 still connects, but it refuses a handoff while its own device list
+wrongly shows the device as connected, so updating only the other one does not
+help.
 
 After a Flow handoff to Windows, the first wheel notch can scroll in the opposite
 direction if you scroll before the mouse accepts its saved scroll direction.
