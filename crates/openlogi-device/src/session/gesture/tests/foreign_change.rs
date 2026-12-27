@@ -37,7 +37,8 @@ struct Wheel {
     unit_id: UnitId,
     replace_after_button: bool,
     button_errors: BTreeMap<(u16, u8), ErrorType>,
-    refuse_wheel_write: bool,
+    status_error: Option<ErrorType>,
+    write_error: Option<ErrorType>,
     suspend_on_status: Option<crate::DeviceIoSignal>,
 }
 
@@ -96,6 +97,12 @@ fn wireless_mouse(
             (3, 0) => response[4..9].copy_from_slice(&[0, 20, 0, 120, 1]),
             (3, 1) => {
                 let mut wheel = wheel.as_ref().unwrap().lock().unwrap();
+                if let Some(error) = wheel.status_error.take() {
+                    return Some(crate::channel::scripted::feature_error(
+                        request,
+                        error.into(),
+                    ));
+                }
                 if let Some(signal) = wheel.suspend_on_status.take() {
                     assert!(signal.suspend());
                 }
@@ -103,10 +110,10 @@ fn wireless_mouse(
             }
             (3, 2) => {
                 let mut wheel = wheel.as_ref().unwrap().lock().unwrap();
-                if std::mem::take(&mut wheel.refuse_wheel_write) {
+                if let Some(error) = wheel.write_error.take() {
                     return Some(crate::channel::scripted::feature_error(
                         request,
-                        ErrorType::Busy.into(),
+                        error.into(),
                     ));
                 }
                 wheel.mode = request[4];
@@ -730,14 +737,88 @@ async fn idle_probe_retries_only_the_busy_button_after_a_definitive_error() {
 }
 
 #[tokio::test]
+async fn unsupported_wheel_status_at_arming_keeps_capture_and_uses_root_pings() {
+    let (raw, handle, _, wheel) = create_mouse();
+    wheel.lock().unwrap().status_error = Some(ErrorType::Unsupported);
+    let session = Session::start_on(raw, direct_route()).await;
+    wait_until_armed(&handle).await;
+    assert_eq!(wheel.lock().unwrap().mode, 1);
+
+    assert_idle_ping(&handle).await;
+    session.stop().await;
+    assert_eq!(wheel.lock().unwrap().mode, 0);
+}
+
+#[tokio::test]
+async fn idle_probe_stops_reading_a_refused_status_but_retries_a_busy_read() {
+    let (session, handle, _, wheel) = create_test_context().await;
+    for error in [ErrorType::Busy, ErrorType::InvalidFunctionId] {
+        wheel.lock().unwrap().status_error = Some(error);
+        advance_to_probe().await;
+        written_until(&handle, "wheel status read", |_| {
+            wheel.lock().unwrap().status_error.is_none()
+        })
+        .await;
+    }
+
+    assert_idle_ping(&handle).await;
+    session.stop().await;
+}
+
+#[tokio::test]
+async fn unsupported_wheel_repair_stops_writes_but_keeps_pending_button_retries() {
+    let (session, handle, state, wheel) = create_test_context().await;
+    state.lock().unwrap().insert(MIDDLE_CID, (0, [0, 0]));
+    {
+        let mut wheel = wheel.lock().unwrap();
+        wheel.mode = 0;
+        wheel.write_error = Some(ErrorType::InvalidArgument);
+        wheel.button_errors.insert((MIDDLE_CID, 3), ErrorType::Busy);
+    }
+    advance_to_probe().await;
+    written_until(&handle, "refused wheel repair", |_| {
+        wheel.lock().unwrap().write_error.is_none()
+    })
+    .await;
+    assert_eq!(state.lock().unwrap()[&MIDDLE_CID].0 & 1, 0);
+    let before = handle.written_reports().len();
+
+    advance_to_probe().await;
+    written_until(&handle, "pending button retry", |_| {
+        state.lock().unwrap()[&MIDDLE_CID].0 & 1 != 0
+    })
+    .await;
+    assert_idle_ping(&handle).await;
+    session.stop().await;
+    assert!(
+        !handle.written_reports()[before..]
+            .iter()
+            .any(|r| { r[2] == 3 && r[3] >> 4 == 2 && r[4] == 1 }),
+        "only the restore may write to the wheel"
+    );
+}
+
+async fn assert_idle_ping(handle: &ReplayChannelHandle) {
+    let before = handle.written_reports().len();
+    advance_to_probe().await;
+    written_until(handle, "idle liveness probe", |reports| {
+        reports.len() > before
+    })
+    .await;
+    let reports = handle.written_reports();
+    let probe = &reports[before];
+    assert_eq!((probe[2], probe[3] >> 4), (0, 1), "expected a root ping");
+}
+
+#[tokio::test]
 async fn idle_probe_retries_a_refused_wheel_write() {
     let (session, handle, _, wheel) = create_test_context().await;
     wheel.lock().unwrap().mode = 0;
-    wheel.lock().unwrap().refuse_wheel_write = true;
+    wheel.lock().unwrap().write_error = Some(ErrorType::Busy);
 
     advance_to_probe().await;
     written_until(&handle, "first repair attempt", |_| {
-        !wheel.lock().unwrap().refuse_wheel_write
+        wheel.lock().unwrap().write_error.is_none()
     })
     .await;
     assert_eq!(wheel.lock().unwrap().mode, 0);
