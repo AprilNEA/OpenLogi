@@ -556,6 +556,18 @@ impl ActionExecutor {
         }
     }
 
+    /// Tell the action indicator `action` ran, unless `feedback` keeps it
+    /// silent or the indicator would not show it.
+    fn announce(&self, action: &Action, device_key: Option<&str>, feedback: Feedback) {
+        if feedback == Feedback::Announce && crate::action_feedback::presentation(action).is_some()
+        {
+            let _ = self.requests.send(ActionRequest::ActionPerformed {
+                action: action.clone(),
+                device_key: device_key.map(str::to_owned),
+            });
+        }
+    }
+
     fn run(
         &self,
         action: &Action,
@@ -564,6 +576,11 @@ impl ActionExecutor {
         feedback: Feedback,
     ) {
         if let Some(request) = agent_request(action, device_key) {
+            // A keypad key turns pages, and the indicator is for mice. A host
+            // switch is announced first, because it takes the mouse away.
+            if matches!(request, ActionRequest::SwitchHost { .. }) {
+                self.announce(action, device_key, feedback);
+            }
             if self.requests.send(request).is_err() {
                 warn!(action = %action.label(), "agent runtime unavailable — request ignored");
             }
@@ -572,13 +589,7 @@ impl ActionExecutor {
         let Some(target) = target.resolve(action) else {
             return;
         };
-        if feedback == Feedback::Announce && crate::action_feedback::presentation(action).is_some()
-        {
-            let _ = self.requests.send(ActionRequest::ActionPerformed {
-                action: action.clone(),
-                device_key: device_key.map(str::to_owned),
-            });
-        }
+        self.announce(action, device_key, feedback);
 
         let next = match action {
             Action::CycleDpiPresets => {
@@ -1721,6 +1732,43 @@ mod tests {
             .filter(|request| matches!(request, ActionRequest::ActionPerformed { .. }))
             .count();
         assert_eq!(announced, 1, "only the button's action shows");
+    }
+
+    /// A host switch the agent runs itself is announced like any other
+    /// action, before the switch, and stays silent from a keyboard key.
+    #[test]
+    fn a_host_switch_is_announced_from_a_button_only() {
+        let (requests, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let executor = ActionExecutor {
+            requests,
+            ..executor_with(Arc::default())
+        };
+        let mut sent_by = |control| {
+            executor.dispatch_for(
+                &control,
+                &Action::EasySwitchChannel2,
+                Some("mouse"),
+                ActionDispatchTarget::Keyboard,
+            );
+            std::iter::from_fn(|| received.try_recv().ok()).collect::<Vec<_>>()
+        };
+        let switch = |device_key| {
+            agent_request(&Action::EasySwitchChannel2, device_key)
+                .expect("the agent runs a host switch")
+        };
+
+        assert_eq!(
+            sent_by(PressControl::Button(ButtonId::Back)),
+            [
+                ActionRequest::ActionPerformed {
+                    action: Action::EasySwitchChannel2,
+                    device_key: Some("mouse".to_owned()),
+                },
+                switch(Some("mouse")),
+            ]
+        );
+        // A hook key names no device.
+        assert_eq!(sent_by(PressControl::Key(0x7a)), [switch(None)]);
     }
 
     /// Canceling every press ends the gesture hint with them.
