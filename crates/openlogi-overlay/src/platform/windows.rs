@@ -400,6 +400,34 @@ mod tests {
     }
 
     #[test]
+    fn a_pointer_window_opens_once_as_a_bootstrap_with_its_own_options() {
+        let mut placement = PointerPlacement {
+            dpi: 144,
+            base: Some(WindowOptions {
+                app_id: Some("pointer-indicator".to_owned()),
+                show: false,
+                ..WindowOptions::default()
+            }),
+            ..at_pointer((960, 540), crate::platform::PointerAnchor::Above)
+        };
+        let mut windows = placement.openings().into_iter();
+        let options = windows.next().expect("a pointer indicator opens a window");
+        assert!(windows.next().is_none(), "it opens one window");
+        assert_eq!(options.app_id.as_deref(), Some("pointer-indicator"));
+        assert_eq!(options.display_id, Some(DisplayId::from(7)));
+        assert!(
+            options.show,
+            "GPUI only applies DWM transparency to a window created visible"
+        );
+        let Some(WindowBounds::Windowed(bounds)) = options.window_bounds else {
+            panic!("the indicator must request windowed bootstrap bounds");
+        };
+        let device = bounds.to_device_pixels(scale_factor(144));
+        assert!(placement.display.contains(&device.center()));
+        assert_eq!(device.size, size(DevicePixels(1), DevicePixels(1)));
+    }
+
+    #[test]
     fn a_notice_sits_centred_above_the_taskbar() {
         // 1920×1080 at 100%, with a 48px taskbar along the bottom.
         let bounds = notice((0, 0, 1920, 1080), (0, 0, 1920, 1032), 96).bounds(96);
