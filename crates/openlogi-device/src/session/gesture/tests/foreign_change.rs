@@ -2,6 +2,7 @@
 //! reporting changes it answers, and the ones it must not.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -34,7 +35,7 @@ fn native_controls() -> ReportingState {
 }
 
 /// A mouse with the gesture button and the middle button on `0x1b04` at
-/// [`REPROG_INDEX`], and no other feature. `setCidReporting` writes update
+/// [`REPROG_INDEX`] and wake reports at [`WIRELESS`]. `setCidReporting` writes update
 /// `state` and are echoed.
 ///
 /// When `other_client` holds a sender, the first write to the middle button
@@ -43,6 +44,16 @@ fn native_controls() -> ReportingState {
 fn mouse(
     state: ReportingState,
     other_client: OtherClient,
+) -> (ScriptedRawHidChannel, ReplayChannelHandle) {
+    wireless_mouse(state, other_client, Arc::default())
+}
+
+const WIRELESS: u8 = 3;
+
+fn wireless_mouse(
+    state: ReportingState,
+    other_client: OtherClient,
+    lose_write: Arc<AtomicBool>,
 ) -> (ScriptedRawHidChannel, ReplayChannelHandle) {
     ScriptedRawHidChannel::with_dynamic_responder(move |request| {
         let mut response = vec![0; 20];
@@ -54,6 +65,7 @@ fn mouse(
         match (request[2], request[3] >> 4) {
             (0, 1) => response[4] = 4,
             (0, 0) if id == reprog_controls::FEATURE_ID => response[4] = REPROG_INDEX,
+            (0, 0) if id == 0x1d4b => response[4] = WIRELESS,
             (0, 0) => {}
             (REPROG_INDEX, 0) => response[4] = 2,
             (REPROG_INDEX, 1) => {
@@ -75,6 +87,9 @@ fn mouse(
                 response[7..9].copy_from_slice(&remap);
             }
             (REPROG_INDEX, 3) => {
+                if lose_write.swap(false, Ordering::SeqCst) {
+                    return None;
+                }
                 let (flags, remap) = state.get_mut(&id).unwrap();
                 let written = request[6];
                 // Each valid bit sits one above the setting it guards.
@@ -156,12 +171,23 @@ impl Session {
             vendor_id: 0x046d,
             product_id: 0xb35b,
         };
-        let registry = ChannelRegistry::default();
+        Self::on_route(raw, route, ChannelRegistry::default()).await
+    }
+
+    async fn on_route(
+        raw: ScriptedRawHidChannel,
+        route: DeviceRoute,
+        registry: ChannelRegistry,
+    ) -> Self {
         registry.replace_node(
             NodeId::from("mouse-node".to_owned()),
             [route.clone()],
             scripted_channel(raw).await,
         );
+        Self::on_published_route(route, registry)
+    }
+
+    fn on_published_route(route: DeviceRoute, registry: ChannelRegistry) -> Self {
         let (shutdown, shutdown_rx) = oneshot::channel();
         let task = tokio::spawn(async move {
             let (sink, _inputs) = mpsc::unbounded_channel();
@@ -295,4 +321,89 @@ async fn a_change_while_arming_continues_is_answered_once_capture_runs() {
     assert_eq!(state.lock().unwrap()[&GESTURE_CID].0, DIVERTED_RAW_XY);
 
     session.stop().await;
+}
+
+/// A Bolt mouse power cycles without the receiver going away. Its first
+/// re-divert goes unanswered after it asks for software reconfiguration.
+async fn missed_wake_write() -> (Session, ChannelRegistry, ReplayChannelHandle) {
+    let lose_write = Arc::new(AtomicBool::new(false));
+    let state = native_controls();
+    let (raw, handle) = wireless_mouse(
+        Arc::clone(&state),
+        OtherClient::default(),
+        Arc::clone(&lose_write),
+    );
+    let incoming = raw.incoming_sender();
+    let registry = ChannelRegistry::default();
+    let route = DeviceRoute::Bolt {
+        receiver_uid: "receiver".to_owned(),
+        slot: 2,
+    };
+    let session = Session::on_route(raw, route, registry.clone()).await;
+    written_until(&handle, "the wake feature lookup", |reports| {
+        reports.iter().any(|r| r[2] == 0 && r[4..6] == [0x1d, 0x4b])
+    })
+    .await;
+    // The monitor answers a foreign change only after it has subscribed
+    // to wake reports. Wait for its read before sending the broadcast.
+    let mut echo = undivert_response(FOREIGN_SW_ID, GESTURE_CID, [0, 0]);
+    echo[1] = 2;
+    incoming.send(echo).unwrap();
+    written_until(&handle, "the monitor's read", |reports| {
+        requests(reports, 2, GESTURE_CID).len() == 2
+    })
+    .await;
+    for (flags, _) in state.lock().unwrap().values_mut() {
+        *flags = 0;
+    }
+    lose_write.store(true, Ordering::SeqCst);
+    let mut broadcast = vec![0; 20];
+    broadcast[..7].copy_from_slice(&[0x11, 2, WIRELESS, 0, 1, 1, 1]);
+    incoming.send(broadcast).unwrap();
+    written_until(&handle, "the first wake write", |reports| {
+        requests(reports, 3, GESTURE_CID).len() == 2
+    })
+    .await;
+    (session, registry, handle)
+}
+
+#[tokio::test]
+async fn bolt_wake_stops_writing_when_inventory_withdraws_the_route() {
+    let (session, registry, handle) = missed_wake_write().await;
+    registry.remove_node(&NodeId::from("mouse-node".to_owned()));
+    let outcome = tokio::time::timeout(Duration::from_secs(1), session.task)
+        .await
+        .expect("stop without waiting for a timeout for each control")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(outcome, CaptureSessionOutcome::RestorePending(_)));
+    assert_eq!(requests(&handle.written_reports(), 3, MIDDLE_CID).len(), 1);
+}
+
+#[tokio::test]
+async fn bolt_wake_cannot_leave_a_partly_armed_session_running() {
+    let (session, registry, handle) = missed_wake_write().await;
+    let outcome = tokio::time::timeout(Duration::from_secs(7), session.task)
+        .await
+        .expect("the manager must get a chance to arm the whole session again")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(outcome, CaptureSessionOutcome::Restored));
+    tokio::time::timeout(Duration::from_secs(1), registry.failed_wake_reported())
+        .await
+        .expect("the native wheel and other volatile settings need another pass");
+    let route = DeviceRoute::Bolt {
+        receiver_uid: "receiver".to_owned(),
+        slot: 2,
+    };
+    let successor = Session::on_published_route(route, registry);
+    written_until(&handle, "both successor diversions", |reports| {
+        [GESTURE_CID, MIDDLE_CID].into_iter().all(|cid| {
+            requests(reports, 3, cid)
+                .last()
+                .is_some_and(|write| write[6] & 1 != 0)
+        })
+    })
+    .await;
+    successor.stop().await;
 }

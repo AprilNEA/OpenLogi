@@ -10,7 +10,7 @@ use openlogi_flow::transport::{
     FlowConnection, FlowEndpoint, MachineIdentity, NotificationEvent, PeerTrust, RpcEvent,
     message_envelope,
 };
-use openlogi_hid::{DeviceIoSignal, HostSwitchError, device_io_channel};
+use openlogi_hid::{DeviceIoSignal, HostSwitchError, PrepareHostSwitchError, device_io_channel};
 use tokio::sync::{oneshot, watch};
 
 use super::{
@@ -384,7 +384,9 @@ async fn one_device_that_cannot_switch_keeps_every_device_here() {
         let prepared = if device.identity == devices[0].identity {
             Ok(Some(switch()))
         } else {
-            Err(HostSwitchError::HostSlotEmpty { host: 1 })
+            Err(PrepareHostSwitchError::CannotSwitch(
+                HostSwitchError::HostSlotEmpty { host: 1 },
+            ))
         };
         std::future::ready(prepared)
     })
@@ -404,6 +406,64 @@ async fn one_device_that_cannot_switch_keeps_every_device_here() {
     .expect("the mouse still needs its switch");
     assert_eq!(moved.len(), 1);
     assert_eq!(moved[0].0, devices[0].identity);
+}
+
+/// A keyboard the peer is said to hold goes along when it answers here. When
+/// it does not, it is away, and that must not keep the mouse here. One that
+/// answers but cannot switch is here, so the mouse stays with it.
+#[tokio::test]
+async fn a_claimed_device_goes_along_only_when_it_answers() {
+    let config = config(vec![
+        configured(MOUSE, Some(1)),
+        configured(KEYBOARD, Some(1)),
+    ]);
+    let records = [
+        record(MOUSE, DeviceKind::Mouse, 0x0a, true),
+        record(KEYBOARD, DeviceKind::Keyboard, 0x0b, true),
+    ];
+    let mut devices = LocalDevices::join(&config, &records).outgoing(&peer());
+    assert!(devices.iter().all(|device| !device.claimed));
+    devices[1].claimed = true;
+    let names = |switches: Vec<(proto::DeviceIdentity, ())>| -> Vec<String> {
+        switches
+            .into_iter()
+            .map(|(device, ())| device.name)
+            .collect()
+    };
+
+    let answered = prepare_all(&devices, |_| std::future::ready(Ok(Some(()))))
+        .await
+        .expect("both devices answer");
+    assert_eq!(names(answered), [MOUSE, KEYBOARD]);
+
+    let away = prepare_all(&devices, |device| {
+        std::future::ready(if device.claimed {
+            Err(PrepareHostSwitchError::NoAnswer(
+                HostSwitchError::TargetNotFound,
+            ))
+        } else {
+            Ok(Some(()))
+        })
+    })
+    .await
+    .expect("the mouse still moves");
+    assert_eq!(names(away), [MOUSE]);
+
+    let refused = prepare_all(&devices, |device| {
+        std::future::ready(if device.claimed {
+            Err(PrepareHostSwitchError::CannotSwitch(
+                HostSwitchError::Hidpp("busy".to_owned()),
+            ))
+        } else {
+            Ok(Some(()))
+        })
+    })
+    .await
+    .err();
+    assert_eq!(
+        refused,
+        Some(SendReport::NotStarted("a device could not be prepared"))
+    );
 }
 
 #[test]

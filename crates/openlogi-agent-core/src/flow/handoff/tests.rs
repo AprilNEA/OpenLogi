@@ -241,16 +241,6 @@ fn unacceptable_requests_are_rejected_without_arming() {
         ledger.arm(SENDER, &request(1, &[0x0a, 0x0a]), &offline, true, now),
         proto::HandoffRejectReason::UnknownDevice,
     ));
-    cases.push((
-        ledger.arm(
-            SENDER,
-            &request(1, &[0x0a]),
-            &devices(true, false),
-            true,
-            now,
-        ),
-        proto::HandoffRejectReason::NotReady,
-    ));
 
     for (decision, reason) in &cases {
         assert_eq!(reject_reason(decision), *reason, "{decision:?}");

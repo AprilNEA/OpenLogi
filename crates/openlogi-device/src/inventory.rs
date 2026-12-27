@@ -440,6 +440,15 @@ impl Enumerator {
         }
     }
 
+    /// Wait for capture to report a failed wake write. The same link
+    /// may have lost the concurrent settings writes without going offline.
+    pub async fn failed_wake_reported(&self) {
+        match &self.registry {
+            Some(registry) => registry.failed_wake_reported().await,
+            None => std::future::pending().await,
+        }
+    }
+
     /// Retire the channels capture reported dead the way a node whose probes
     /// keep failing is retired, without first waiting for those probes to
     /// time out. The node replays its last inventory while the channel drains

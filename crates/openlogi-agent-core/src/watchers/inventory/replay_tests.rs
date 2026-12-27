@@ -24,10 +24,75 @@ use crate::orchestrator::Orchestrator;
 
 use super::{InventoryEvent, InventoryWatcher, spawn_with_hardware};
 
+fn empty_worker(
+    registry: ChannelRegistry,
+) -> (
+    super::InventoryWorker,
+    tokio::sync::mpsc::UnboundedReceiver<InventoryEvent>,
+    openlogi_hid::DeviceIoSignal,
+) {
+    use super::schedule::{Schedule, WakeDetector};
+    use std::time::{Instant, SystemTime};
+
+    let backend = Arc::new(
+        ReplayBackend::new(
+            ReplayTopology {
+                nodes: vec![],
+                channels: vec![],
+            },
+            vec![],
+        )
+        .expect("empty replay topology"),
+    );
+    let (signal, device_io) = device_io_channel();
+    let hardware = HardwareContext::injected(backend.clone(), device_io.clone());
+    let (events, published) = tokio::sync::mpsc::unbounded_channel();
+    let (_refresh, refresh_requests) = tokio::sync::mpsc::channel(1);
+    let (_rescan, rescans) = tokio::sync::mpsc::channel(1);
+    let (_notifier, hid_events) = openlogi_hid::inventory::events::event_channel();
+    let start = Instant::now();
+    let worker = super::InventoryWorker {
+        events,
+        refresh_requests,
+        rescans,
+        enumerator: hardware.enumerator().with_registry(registry),
+        hardware,
+        state: super::WatchState::default(),
+        hotplug: None,
+        hid_events,
+        schedule: Schedule::new(start),
+        wake_detector: WakeDetector::new(SystemTime::now(), start),
+        device_io,
+        refresh_open: true,
+        rescans_open: true,
+    };
+    (worker, published, signal)
+}
+
+#[tokio::test]
+async fn failed_capture_wakes_request_one_settings_replay_before_the_snapshot() {
+    let registry = ChannelRegistry::default();
+    let (mut worker, mut published, _signal) = empty_worker(registry.clone());
+    registry.report_failed_wake();
+    registry.report_failed_wake();
+    let trigger = tokio::time::timeout(Duration::from_secs(1), worker.next_trigger())
+        .await
+        .expect("a capture failure wakes inventory");
+    assert!(worker.settle_trigger(trigger).await);
+    assert!(worker.reconcile(trigger).await);
+    assert!(matches!(
+        drain(&mut published).as_slice(),
+        [InventoryEvent::DeviceWake, InventoryEvent::Snapshot { .. }]
+    ));
+    tokio::time::timeout(Duration::from_millis(20), worker.next_trigger())
+        .await
+        .expect_err("duplicate reports must coalesce");
+}
+
 #[tokio::test]
 async fn failed_confirmation_and_repairs_keep_delayed_work_until_recovery() {
-    use super::schedule::{DeadlinePurpose, ReconcileTrigger, Schedule, WakeDetector};
-    use std::time::{Instant, SystemTime};
+    use super::schedule::{DeadlinePurpose, ReconcileTrigger};
+    use std::time::Instant;
 
     async fn fail(worker: &mut super::InventoryWorker, trigger: ReconcileTrigger) {
         assert!(
@@ -43,38 +108,8 @@ async fn failed_confirmation_and_repairs_keep_delayed_work_until_recovery() {
         );
     }
 
-    let backend = Arc::new(
-        ReplayBackend::new(
-            ReplayTopology {
-                nodes: vec![],
-                channels: vec![],
-            },
-            vec![],
-        )
-        .expect("empty replay topology"),
-    );
-    let (_signal, device_io) = device_io_channel();
-    let hardware = HardwareContext::injected(backend.clone(), device_io.clone());
-    let (events, mut published) = tokio::sync::mpsc::unbounded_channel();
-    let (_refresh, refresh_requests) = tokio::sync::mpsc::channel(1);
-    let (_rescan, rescans) = tokio::sync::mpsc::channel(1);
-    let (_notifier, hid_events) = openlogi_hid::inventory::events::event_channel();
+    let (mut worker, mut published, _signal) = empty_worker(ChannelRegistry::default());
     let start = Instant::now();
-    let mut worker = super::InventoryWorker {
-        events,
-        refresh_requests,
-        rescans,
-        enumerator: hardware.enumerator(),
-        hardware,
-        state: super::WatchState::default(),
-        hotplug: None,
-        hid_events,
-        schedule: Schedule::new(start),
-        wake_detector: WakeDetector::new(SystemTime::now(), start),
-        device_io,
-        refresh_open: true,
-        rescans_open: true,
-    };
     assert!(worker.reconcile(ReconcileTrigger::Initial).await);
     assert!(matches!(
         published.try_recv().unwrap(),

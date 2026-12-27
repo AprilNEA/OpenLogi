@@ -5691,6 +5691,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-core-media-io"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "705c4d968c0c4ca4827d6af083648809370c2276c286fe1ec468d339a0089fc0"
+dependencies = [
+ "objc2 0.6.4",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "objc2-core-services"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6048,6 +6058,7 @@ dependencies = [
  "futures-lite",
  "gethostname",
  "image",
+ "objc2-core-media-io",
  "openlogi-core",
  "openlogi-device",
  "openlogi-device-registry",
