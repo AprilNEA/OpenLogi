@@ -103,14 +103,12 @@ pub(super) fn action_library(
                 .p_1p5()
                 .pb(px(LIBRARY_FADE_H))
                 .when_some(current_action.as_ref(), |library, action| {
-                    library
-                        .child(name_editor(drafts, pal))
-                        .child(icon_editor(
-                            slot,
-                            action,
-                            current.and_then(ActionRingEntry::custom_icon),
-                            pal,
-                        ))
+                    library.child(name_editor(drafts, pal)).child(icon_editor(
+                        slot,
+                        action,
+                        current.and_then(ActionRingEntry::custom_icon),
+                        pal,
+                    ))
                 })
                 .child(path_editor(slot, application_input, pal))
                 .child(text_action_editor(
