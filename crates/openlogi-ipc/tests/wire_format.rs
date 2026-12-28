@@ -1516,12 +1516,29 @@ fn disable_keys_requests_are_appended() {
 fn microphone_indicator_request_and_response() {
     assert_wire(
         &AgentRequest::MicrophoneIndicator {
-            previous: openlogi_ipc::MicrophoneMuteState::Muted,
+            previous: openlogi_ipc::MicrophoneIndicatorObservation {
+                state: openlogi_ipc::MicrophoneMuteState::Muted,
+                ..Default::default()
+            },
         },
-        "3a02",
+        "3a02000102",
     );
     assert_wire(
-        &AgentResponse::MicrophoneIndicator((openlogi_ipc::MicrophoneMuteState::Muted, None)),
-        "3a0200",
+        &AgentResponse::MicrophoneIndicator(openlogi_ipc::MicrophoneIndicatorObservation {
+            state: openlogi_ipc::MicrophoneMuteState::Muted,
+            ..Default::default()
+        }),
+        "3a02000102",
+    );
+    assert_wire(
+        &AgentResponse::MicrophoneIndicator(openlogi_ipc::MicrophoneIndicatorObservation {
+            state: openlogi_ipc::MicrophoneMuteState::Muted,
+            appearance: openlogi_core::config::MicrophoneIndicatorAppearance {
+                show_text: false,
+                position: openlogi_core::config::MicrophoneIndicatorPosition::BottomCenter,
+            },
+            language: None,
+        }),
+        "3a02000006",
     );
 }

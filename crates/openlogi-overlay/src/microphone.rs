@@ -1,20 +1,25 @@
 //! Persistent, non-interactive badge for the agent's default-input mute state.
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext as _, AsyncApp, Bounds, Context, FontWeight, Hsla, IntoElement, ParentElement,
-    Render, Size, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, div, px, svg,
+    Pixels, Render, SharedString, Size, Styled, TextStyle, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, WindowTextSystem, div, px, svg,
 };
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSScreen;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
-use openlogi_ipc::MicrophoneMuteState;
+use openlogi_core::config::{MicrophoneIndicatorAppearance, MicrophoneIndicatorPosition};
+use openlogi_ipc::{MicrophoneIndicatorObservation, MicrophoneMuteState};
 use openlogi_ui::color::neutral;
 use tracing::warn;
 
 use crate::platform::{self, MacRingWindow};
 
-const WIDTH: f32 = 200.0;
+const ICON_SIZE: f32 = 18.0;
+const HORIZONTAL_PADDING: f32 = 12.0;
+const CONTENT_GAP: f32 = 8.0;
+const FONT_SIZE: f32 = 12.0;
 const HEIGHT: f32 = 36.0;
 const INSET: f64 = 14.0;
 const RED: Hsla = Hsla {
@@ -27,19 +32,19 @@ const RED: Hsla = Hsla {
 /// Follow agent state and reconcile its display windows on the GPUI thread.
 pub(crate) fn spawn(
     cx: &mut App,
-    mut microphone: tokio::sync::mpsc::UnboundedReceiver<(MicrophoneMuteState, Option<String>)>,
+    mut microphone: tokio::sync::mpsc::UnboundedReceiver<MicrophoneIndicatorObservation>,
 ) {
     cx.spawn(async move |cx| {
         let mut badge = Badge::default();
-        while let Some((muted, language)) = microphone.recv().await {
-            openlogi_core::locale::activate(language.as_deref());
-            if muted == MicrophoneMuteState::Muted
+        while let Some(observed) = microphone.recv().await {
+            openlogi_core::locale::activate(observed.language.as_deref());
+            if observed.state == MicrophoneMuteState::Muted
                 && let Err(error) = cx.update(crate::windowing::connect).await
             {
                 warn!(%error, "could not connect to the display for the microphone badge");
                 continue;
             }
-            let placements = badge.present(cx, muted, language).await;
+            let placements = badge.present(cx, observed.state, observed.appearance).await;
             for (window, frame) in placements {
                 window.show_microphone_badge(frame);
             }
@@ -48,32 +53,64 @@ pub(crate) fn spawn(
     .detach();
 }
 
-struct BadgeView;
+fn badge_text_style() -> TextStyle {
+    TextStyle {
+        font_size: px(FONT_SIZE).into(),
+        font_weight: FontWeight::SEMIBOLD,
+        ..TextStyle::default()
+    }
+}
+
+fn badge_width(
+    label: &SharedString,
+    appearance: MicrophoneIndicatorAppearance,
+    cx: &App,
+) -> Pixels {
+    if !appearance.show_text {
+        return px(HEIGHT);
+    }
+    let style = badge_text_style();
+    let text_system = WindowTextSystem::new(cx.text_system().clone());
+    let text = text_system.shape_line(
+        label.clone(),
+        px(FONT_SIZE),
+        &[style.to_run(label.len())],
+        None,
+    );
+    text.width.ceil() + px(HORIZONTAL_PADDING * 2.0 + ICON_SIZE + CONTENT_GAP)
+}
+
+fn badge_icon() -> gpui::Svg {
+    svg()
+        .path("action-icons/microphone-off.svg")
+        .size(px(ICON_SIZE))
+        .flex_none()
+        .text_color(neutral(1.0, 1.0))
+}
+
+struct BadgeView {
+    label: Option<SharedString>,
+    width: Pixels,
+}
 
 impl Render for BadgeView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .w(px(WIDTH))
+            .gap(px(CONTENT_GAP))
+            .justify_center()
+            .w(self.width)
             .h(px(HEIGHT))
-            .px(px(12.0))
             .rounded_full()
             .bg(RED)
             .text_color(neutral(1.0, 1.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(
-                svg()
-                    .path("action-icons/microphone-off.svg")
-                    .size(px(18.0))
-                    .flex_none(),
-            )
-            .child(
-                div()
-                    .truncate()
-                    .child(rust_i18n::t!("overlay.microphone_muted").into_owned()),
-            )
+            .font(badge_text_style().font())
+            .text_size(px(FONT_SIZE))
+            .child(badge_icon())
+            .when_some(self.label.clone(), |badge, label| {
+                badge.child(div().whitespace_nowrap().child(label))
+            })
     }
 }
 
@@ -82,17 +119,30 @@ impl Render for BadgeView {
 pub(crate) struct Badge {
     windows: Vec<WindowHandle<BadgeView>>,
     frames: Vec<NSRect>,
-    language: Option<String>,
+    label: Option<SharedString>,
+    appearance: MicrophoneIndicatorAppearance,
 }
 
-fn frame_for(visible: NSRect) -> NSRect {
-    NSRect::new(
-        NSPoint::new(
-            visible.origin.x + visible.size.width - f64::from(WIDTH) - INSET,
-            visible.origin.y + visible.size.height - f64::from(HEIGHT) - INSET,
-        ),
-        NSSize::new(f64::from(WIDTH), f64::from(HEIGHT)),
-    )
+fn frame_for(visible: NSRect, width: Pixels, position: MicrophoneIndicatorPosition) -> NSRect {
+    let width = f64::from(f32::from(width));
+    let height = f64::from(HEIGHT);
+    let left = visible.origin.x + INSET;
+    let center_x = visible.origin.x + (visible.size.width - width) / 2.0;
+    let right = visible.origin.x + visible.size.width - width - INSET;
+    let bottom = visible.origin.y + INSET;
+    let center_y = visible.origin.y + (visible.size.height - height) / 2.0;
+    let top = visible.origin.y + visible.size.height - height - INSET;
+    let (x, y) = match position {
+        MicrophoneIndicatorPosition::TopLeft => (left, top),
+        MicrophoneIndicatorPosition::TopCenter => (center_x, top),
+        MicrophoneIndicatorPosition::TopRight => (right, top),
+        MicrophoneIndicatorPosition::MiddleLeft => (left, center_y),
+        MicrophoneIndicatorPosition::MiddleRight => (right, center_y),
+        MicrophoneIndicatorPosition::BottomLeft => (left, bottom),
+        MicrophoneIndicatorPosition::BottomCenter => (center_x, bottom),
+        MicrophoneIndicatorPosition::BottomRight => (right, bottom),
+    };
+    NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
 }
 
 impl Badge {
@@ -104,20 +154,28 @@ impl Badge {
         &mut self,
         cx: &mut AsyncApp,
         muted: MicrophoneMuteState,
-        language: Option<String>,
+        appearance: MicrophoneIndicatorAppearance,
     ) -> Vec<(MacRingWindow, NSRect)> {
-        let frames = if muted == MicrophoneMuteState::Muted {
+        let label = (muted == MicrophoneMuteState::Muted)
+            .then(|| SharedString::from(rust_i18n::t!("overlay.microphone_muted").into_owned()));
+        let width = label
+            .as_ref()
+            .map(|label| cx.update(|cx| badge_width(label, appearance, cx)));
+        let frames = if let Some(width) = width {
             MainThreadMarker::new().map_or_default(|marker| {
                 NSScreen::screens(marker)
                     .to_vec()
                     .iter()
-                    .map(|screen| frame_for(screen.visibleFrame()))
+                    .map(|screen| frame_for(screen.visibleFrame(), width, appearance.position))
                     .collect()
             })
         } else {
             Vec::new()
         };
-        if self.frames == frames && self.language == language && self.windows.len() == frames.len()
+        if self.frames == frames
+            && self.label == label
+            && self.appearance == appearance
+            && self.windows.len() == frames.len()
         {
             return Vec::new();
         }
@@ -125,11 +183,14 @@ impl Badge {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
         self.frames.clear();
-        self.language = language;
+        self.label.clone_from(&label);
+        self.appearance = appearance;
+        let (Some(label), Some(width)) = (label, width) else {
+            return Vec::new();
+        };
         let mut placements = Vec::new();
         for frame in frames {
-            let bounds =
-                cx.update(|cx| Bounds::centered(None, Size::new(px(WIDTH), px(HEIGHT)), cx));
+            let bounds = cx.update(|cx| Bounds::centered(None, Size::new(width, px(HEIGHT)), cx));
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: None,
@@ -143,10 +204,14 @@ impl Badge {
                 app_id: Some("openlogi-microphone-muted".into()),
                 ..WindowOptions::default()
             };
+            let title = label.clone();
             let opened = cx
-                .open_window(options, |window, cx| {
-                    window.set_window_title(&rust_i18n::t!("overlay.microphone_muted"));
-                    cx.new(|_| BadgeView)
+                .open_window(options, move |window, cx| {
+                    window.set_window_title(&title);
+                    cx.new(|_| BadgeView {
+                        label: appearance.show_text.then_some(title),
+                        width,
+                    })
                 })
                 .await;
             match opened {
@@ -174,17 +239,88 @@ impl Badge {
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn badge_width_tracks_the_localized_label(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let english = SharedString::from(
+                rust_i18n::t!("overlay.microphone_muted", locale = "en").into_owned(),
+            );
+            let german = SharedString::from(
+                rust_i18n::t!("overlay.microphone_muted", locale = "de").into_owned(),
+            );
+            let english_width = badge_width(&english, MicrophoneIndicatorAppearance::default(), cx);
+            let german_width = badge_width(&german, MicrophoneIndicatorAppearance::default(), cx);
+            assert!(
+                english_width < px(160.0),
+                "English badge should fit its short label"
+            );
+            let icon_only = MicrophoneIndicatorAppearance {
+                show_text: false,
+                ..Default::default()
+            };
+            assert_eq!(badge_width(&english, icon_only, cx), px(HEIGHT));
+            assert_eq!(badge_width(&german, icon_only, cx), px(HEIGHT));
+            assert!(
+                german_width > english_width,
+                "a longer translation needs a wider window"
+            );
+            let area = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1920.0, 1080.0));
+            for width in [english_width, german_width] {
+                let frame = frame_for(area, width, MicrophoneIndicatorPosition::TopRight);
+                assert_eq!(frame.size.width, f64::from(f32::from(width)));
+                assert_eq!(frame.origin.x + frame.size.width, area.size.width - INSET);
+            }
+        });
+    }
+
     #[test]
-    fn badge_sits_inside_the_upper_right_visible_area() {
+    fn microphone_icon_has_a_paint_color() {
+        let mut icon = badge_icon();
+        assert_eq!(icon.text_style().color, Some(neutral(1.0, 1.0)));
+    }
+
+    #[test]
+    fn microphone_svg_has_visible_pixels() {
+        let renderer =
+            gpui::SvgRenderer::new(std::sync::Arc::new(openlogi_ui::action_icons::ActionIcons));
+        let bytes = openlogi_ui::action_icons::embedded_icon("action-icons/microphone-off.svg")
+            .expect("embedded microphone icon");
+        let image = renderer
+            .render_single_frame(bytes, 1.0)
+            .expect("microphone icon renders");
+        assert!(
+            image
+                .as_bytes(0)
+                .expect("icon frame")
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[3] != 0),
+            "microphone icon must have visible pixels"
+        );
+    }
+
+    #[test]
+    fn each_position_uses_the_display_visible_area() {
+        use MicrophoneIndicatorPosition as Position;
         let area = NSRect::new(NSPoint::new(-400.0, 23.0), NSSize::new(800.0, 600.0));
-        let badge = frame_for(area);
-        assert_eq!(
-            badge.origin.x + badge.size.width,
-            area.origin.x + area.size.width - INSET
-        );
-        assert_eq!(
-            badge.origin.y + badge.size.height,
-            area.origin.y + area.size.height - INSET
-        );
+        let cases = [
+            (Position::TopLeft, -386.0, 573.0),
+            (Position::TopCenter, -62.5, 573.0),
+            (Position::TopRight, 261.0, 573.0),
+            (Position::MiddleLeft, -386.0, 305.0),
+            (Position::MiddleRight, 261.0, 305.0),
+            (Position::BottomLeft, -386.0, 37.0),
+            (Position::BottomCenter, -62.5, 37.0),
+            (Position::BottomRight, 261.0, 37.0),
+        ];
+        for (position, x, y) in cases {
+            let frame = frame_for(area, px(125.0), position);
+            assert_eq!((frame.origin.x, frame.origin.y), (x, y), "{position:?}");
+            assert_eq!(
+                (frame.size.width, frame.size.height),
+                (125.0, f64::from(HEIGHT))
+            );
+        }
     }
 }

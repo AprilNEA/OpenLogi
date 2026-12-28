@@ -64,6 +64,8 @@ v11 adds the `[flow]` section. Older readers reject a v11 header before
 parsing its fields. A v10 file without the section loads with Flow disabled.
 v12 adds `clipboard` to `[flow]`. A v11 file without it loads with clipboard
 sync on.
+v12 also adds the microphone indicator settings. A v11 file without them loads
+with the indicator off.
 
 ## Shape
 
@@ -150,6 +152,14 @@ optional physical device key.
   one on screen. The state a keyboard reports when it connects is not
   announced. With the setting off the agent shows nothing, and an indicator
   already on screen still closes on its own. Fn Lock is not shown.
+- `microphone_mute_indicator` (default `false`, macOS only): show a badge while
+  the default input's Core Audio master mute property reports muted.
+  `microphone_indicator_show_text` (default `true`) includes the label; set it
+  to `false` for an icon-only badge. `microphone_indicator_position` defaults
+  to `top_right` and also accepts `top_left`, `top_center`, `middle_left`,
+  `middle_right`, `bottom_left`, `bottom_center`, and `bottom_right`. The badge
+  appears on each display. An app's own software mute may not change this
+  property, and an unreadable property hides the badge.
 - `animate_desktop_switch` (default `true`, macOS only): Previous Desktop and
   Next Desktop slide to the neighbouring Space. The agent types the "Move left
   a space" or "Move right a space" shortcut from System Settings → Keyboard →

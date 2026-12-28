@@ -277,3 +277,26 @@ fn microphone_mute_indicator_is_opt_in_and_persists() {
             .microphone_mute_indicator
     );
 }
+
+#[test]
+fn microphone_indicator_appearance_defaults_and_roundtrips() {
+    use crate::config::{MicrophoneIndicatorAppearance, MicrophoneIndicatorPosition};
+    let old: Config = toml::from_str("schema_version = 11\n[app_settings]\n").unwrap();
+    assert_eq!(
+        old.app_settings.microphone_indicator_appearance(),
+        MicrophoneIndicatorAppearance::default()
+    );
+    for position in MicrophoneIndicatorPosition::ALL {
+        let mut config = Config::default();
+        config.app_settings.microphone_indicator_show_text = false;
+        config.app_settings.microphone_indicator_position = position;
+        let loaded = write_and_read(&config);
+        assert_eq!(
+            loaded.app_settings.microphone_indicator_appearance(),
+            MicrophoneIndicatorAppearance {
+                show_text: false,
+                position
+            }
+        );
+    }
+}

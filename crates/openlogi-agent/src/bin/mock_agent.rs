@@ -865,6 +865,8 @@ struct MockAgent {
     lock_keys: LockKeyIndicator,
     backlight: BacklightOverlayManager,
     disconnects: Arc<watch::Sender<()>>,
+    /// Wakes indicator observations after a settings reload.
+    settings_reloaded: Arc<watch::Sender<()>>,
     /// Tests set their own.
     settings: fn() -> AppSettings,
 }
@@ -876,6 +878,7 @@ impl MockAgent {
             snapshot: snapshot_of(&state),
         };
         let (disconnects, _) = watch::channel(());
+        let (settings_reloaded, _) = watch::channel(());
         Self {
             state: Arc::new(Mutex::new(state)),
             served: Arc::new(Mutex::new(served)),
@@ -883,7 +886,22 @@ impl MockAgent {
             lock_keys: LockKeyIndicator::default(),
             backlight: BacklightOverlayManager::default(),
             disconnects: Arc::new(disconnects),
+            settings_reloaded: Arc::new(settings_reloaded),
             settings: app_settings,
+        }
+    }
+
+    fn microphone_indicator_state(&self) -> openlogi_ipc::MicrophoneIndicatorObservation {
+        let settings = (self.settings)();
+        let state = if settings.microphone_mute_indicator {
+            openlogi_ipc::MicrophoneMuteState::Muted
+        } else {
+            openlogi_ipc::MicrophoneMuteState::Unavailable
+        };
+        openlogi_ipc::MicrophoneIndicatorObservation {
+            state,
+            appearance: settings.microphone_indicator_appearance(),
+            language: settings.language,
         }
     }
 
@@ -934,18 +952,18 @@ impl Agent for MockAgent {
     async fn microphone_indicator(
         self,
         _: Context,
-        previous: openlogi_ipc::MicrophoneMuteState,
-    ) -> (openlogi_ipc::MicrophoneMuteState, Option<String>) {
-        let settings = (self.settings)();
-        let state = if settings.microphone_mute_indicator {
-            openlogi_ipc::MicrophoneMuteState::Muted
-        } else {
-            openlogi_ipc::MicrophoneMuteState::Unavailable
-        };
-        if state == previous {
-            tokio::time::sleep(Duration::from_secs(2)).await;
+        previous: openlogi_ipc::MicrophoneIndicatorObservation,
+    ) -> openlogi_ipc::MicrophoneIndicatorObservation {
+        let mut reloads = self.settings_reloaded.subscribe();
+        let current = self.microphone_indicator_state();
+        if current != previous {
+            return current;
         }
-        (state, settings.language)
+        tokio::select! {
+            _ = reloads.changed() => {}
+            () = tokio::time::sleep(Duration::from_secs(2)) => {}
+        }
+        self.microphone_indicator_state()
     }
 
     async fn protocol_version(self, _: Context) -> u32 {
@@ -982,6 +1000,7 @@ impl Agent for MockAgent {
             call = state.reload_calls,
             "reload_config (no-op in the mock)"
         );
+        self.settings_reloaded.send_replace(());
         Ok(())
     }
 
@@ -1279,6 +1298,7 @@ impl Agent for MockAgent {
         _saved: SavedConfig,
     ) -> Result<(), ConfigReloadError> {
         info!("reload_saved_config (no-op in the mock)");
+        self.settings_reloaded.send_replace(());
         Ok(())
     }
 
@@ -1288,6 +1308,7 @@ impl Agent for MockAgent {
         _saved: SavedConfig,
     ) -> Result<SavedConfigVerdict, ConfigReloadError> {
         info!("reload_saved_config_with_verdict (accepted no-op in the mock)");
+        self.settings_reloaded.send_replace(());
         Ok(SavedConfigVerdict::Accepted)
     }
     async fn observe_notices(self, _: Context, since: Generation) -> NoticeObservation {

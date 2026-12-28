@@ -11,7 +11,7 @@ use crate::ui::theme::Typography as _;
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::radio::{Radio, RadioGroup};
-use openlogi_core::config::MouseProfileTarget;
+use openlogi_core::config::{MicrophoneIndicatorPosition, MouseProfileTarget};
 
 use crate::features::pointer::momentum::MomentumPanel;
 use crate::platform::registration::ServiceStatus;
@@ -96,21 +96,26 @@ pub(super) fn general_page(
         .item(low_battery_notifications_item())
         .item(lock_key_notifications_item());
 
-    let group = if cfg!(target_os = "macos") {
-        group.item(microphone_mute_indicator_item())
-    } else {
-        group
-    };
-
     let momentum_group = SettingGroup::new()
         .title(tr!("pointer.momentum_title"))
         .description(tr!("pointer.momentum_general_description"))
         .item(SettingItem::render(move |_, _, _| momentum.clone()));
-    SettingPage::new(tr!("app.general"))
+    let page = SettingPage::new(tr!("app.general"))
         .icon(IconName::Settings)
         .resettable(false)
-        .group(group)
-        .group(momentum_group)
+        .group(group);
+    let page = if cfg!(target_os = "macos") {
+        page.group(
+            SettingGroup::new()
+                .title(tr!("app.microphone_mute_indicator"))
+                .item(microphone_mute_indicator_item())
+                .item(microphone_indicator_text_item())
+                .item(microphone_indicator_position_item()),
+        )
+    } else {
+        page
+    };
+    page.group(momentum_group)
 }
 
 fn mouse_profile_target_item() -> SettingItem {
@@ -211,7 +216,7 @@ fn lock_key_notifications_item() -> SettingItem {
 
 fn microphone_mute_indicator_item() -> SettingItem {
     SettingItem::new(
-        tr!("app.microphone_mute_indicator"),
+        tr!("common.enable"),
         SettingField::switch(
             |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().microphone_mute_indicator),
             |enabled, cx| {
@@ -220,6 +225,59 @@ fn microphone_mute_indicator_item() -> SettingItem {
         ),
     )
     .description(tr!("app.microphone_mute_indicator_description"))
+}
+
+/// Show the microphone badge label alongside its icon.
+fn microphone_indicator_text_item() -> SettingItem {
+    SettingItem::new(
+        tr!("app.microphone_indicator_show_text"),
+        SettingField::switch(
+            |cx| {
+                AppState::try_read(cx)
+                    .is_none_or(|s| s.app_settings().microphone_indicator_show_text)
+            },
+            |enabled, cx| {
+                AppState::apply(cx, |state| {
+                    state.commit_microphone_indicator_show_text(enabled)
+                });
+            },
+        ),
+    )
+}
+
+/// Place the badge at one of the eight positions around each display.
+fn microphone_indicator_position_item() -> SettingItem {
+    SettingItem::new(
+        tr!("app.microphone_indicator_position"),
+        SettingField::render(|_, _, cx| {
+            let selected = AppState::try_read(cx)
+                .map_or_else(MicrophoneIndicatorPosition::default, |state| {
+                    state.app_settings().microphone_indicator_position
+                });
+            let mut group = RadioGroup::vertical("microphone-indicator-position");
+            for (index, position) in MicrophoneIndicatorPosition::ALL.into_iter().enumerate() {
+                group = group.child(
+                    Radio::new(SharedString::from(format!("microphone-position-{index}")))
+                        .small()
+                        .label(rust_i18n::t!(position.translation_key()).into_owned()),
+                );
+            }
+            group
+                .selected_index(
+                    MicrophoneIndicatorPosition::ALL
+                        .iter()
+                        .position(|position| *position == selected),
+                )
+                .on_change(|index, _, cx| {
+                    if let Some(position) = MicrophoneIndicatorPosition::ALL.get(*index) {
+                        AppState::apply(cx, |state| {
+                            state.commit_microphone_indicator_position(*position)
+                        });
+                    }
+                })
+        }),
+    )
+    .layout(gpui::Axis::Vertical)
 }
 
 /// In the kit items' type step so it matches the switches above and below it. A

@@ -17,7 +17,7 @@ use std::{
 use openlogi_core::action_ring::DISPLAY_LIFETIME;
 use openlogi_core::binding::ActionRingSlot;
 #[cfg(target_os = "macos")]
-use openlogi_ipc::MicrophoneMuteState;
+use openlogi_ipc::MicrophoneIndicatorObservation;
 use openlogi_ipc::client::{self, ConnectError, Observer, Stamped};
 use openlogi_ipc::{
     ActionRingInvocation, AgentClient, BacklightObservation, ClientKind, LockKeyObservation,
@@ -63,7 +63,7 @@ pub(crate) struct Handle {
     pub(crate) lock_keys: mpsc::UnboundedReceiver<LockKeyObservation>,
     /// Default microphone mute state and configured language.
     #[cfg(target_os = "macos")]
-    pub(crate) microphone: mpsc::UnboundedReceiver<(MicrophoneMuteState, Option<String>)>,
+    pub(crate) microphone: mpsc::UnboundedReceiver<MicrophoneIndicatorObservation>,
     pub(crate) commands: mpsc::UnboundedSender<OverlayCommand>,
 }
 
@@ -635,18 +635,18 @@ mod tests;
 #[cfg(target_os = "macos")]
 async fn observe_microphone(
     mut link: SharedLink,
-    tx: mpsc::UnboundedSender<(MicrophoneMuteState, Option<String>)>,
+    tx: mpsc::UnboundedSender<MicrophoneIndicatorObservation>,
 ) {
     let mut last_connection = None;
     while let Some(connection) = link.wait_after(last_connection).await {
         last_connection = Some(connection.id);
-        let mut previous = MicrophoneMuteState::Unavailable;
+        let mut previous = MicrophoneIndicatorObservation::default();
         loop {
             tokio::select! {
-                result = connection.client.microphone_indicator(context::current(), previous) => {
+                result = connection.client.microphone_indicator(context::current(), previous.clone()) => {
                     match result {
                         Ok(state) => {
-                            previous = state.0;
+                            previous = state.clone();
                             if tx.send(state).is_err() { return; }
                         }
                         Err(error) => {
@@ -662,7 +662,7 @@ async fn observe_microphone(
                 }
             }
         }
-        if tx.send((MicrophoneMuteState::Unavailable, None)).is_err() {
+        if tx.send(MicrophoneIndicatorObservation::default()).is_err() {
             return;
         }
     }

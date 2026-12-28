@@ -55,10 +55,11 @@ pub use revision::ConfigRevision;
 pub use settings::LightSettings;
 pub use settings::{
     AppIcon, AppSettings, Appearance, AssetSourcePreference, CameraControls, CameraStreamMode,
-    DeviceViewMode, GKeyOwner, GamingKeyMode, GlideShape, Lighting, MomentumParams,
-    MomentumScrolling, MouseProfileTarget, OnboardMemory, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT,
-    SMARTSHIFT_MIN_AUTO_DISENGAGE, ScrollResolution, SmartShift, ThumbwheelSensitivity, UiScale,
-    VerticalScrollSensitivity, WheelMode,
+    DeviceViewMode, GKeyOwner, GamingKeyMode, GlideShape, Lighting, MicrophoneIndicatorAppearance,
+    MicrophoneIndicatorPosition, MomentumParams, MomentumScrolling, MouseProfileTarget,
+    OnboardMemory, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SMARTSHIFT_MIN_AUTO_DISENGAGE,
+    ScrollResolution, SmartShift, ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
+    WheelMode,
 };
 
 use crate::app::AppAliases;
@@ -76,7 +77,8 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// version only; git history has the earlier ones.
 ///
 /// v12 adds `clipboard` to the `[flow]` section. A file without it loads with
-/// clipboard sync on.
+/// clipboard sync on. It also adds the microphone indicator settings, off when
+/// absent.
 pub const SCHEMA_VERSION: u32 = 12;
 
 /// Top-level config document.
