@@ -70,6 +70,26 @@ pub(super) fn direct_fixture(open_outcome: OpenOutcome, probe_count: usize) -> D
     }
 }
 
+/// A direct device whose first probe answers the protocol ping but is refused
+/// by the feature walk, leaving the node unhealthy, and whose next probe
+/// succeeds on the same node. Exercises the production failed→healthy path.
+pub(super) fn direct_recovery_fixture() -> DirectFixture {
+    let mut fixture = direct_fixture(OpenOutcome::Hidpp, 1);
+    let healthy = direct_probe_exchanges();
+    let mut exchanges = vec![
+        healthy[0].clone(),
+        // HID++ 2.0 error response to the root feature lookup: the walk stops
+        // without completing, so the direct probe settles as failed.
+        h20(
+            short(0xff, 0x00, 0x00, [0x00, 0x01, 0]),
+            short(0xff, 0xff, 0x00, [0x00, 0x02, 0]),
+        ),
+    ];
+    exchanges.extend(std::mem::take(&mut fixture.cassette.exchanges));
+    fixture.cassette.exchanges = exchanges;
+    fixture
+}
+
 fn direct_probe_exchanges() -> Vec<CassetteExchange> {
     vec![
         h20(
