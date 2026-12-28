@@ -224,8 +224,37 @@ fn assert_other_caller_denied() {
 
 fn measure_motion() {
     // Run a real worker and count the pointer reads caused by a burst of hook notifications.
+    call("Mode", &["disable"]);
     let (crossings, _) = tokio::sync::mpsc::channel(1);
-    let thread = PointerThread::spawn(crossings).unwrap();
+    let (readiness, states) = std::sync::mpsc::channel();
+    let thread = PointerThread::start(true, crossings, move |ready| {
+        let _ = readiness.send(ready);
+    })
+    .unwrap();
+    let wait = Duration::from_secs(5);
+    assert_eq!(
+        states.recv_timeout(wait),
+        Ok(false),
+        "companion unavailable"
+    );
+    call("Mode", &["enable"]);
+    assert_eq!(
+        states.recv_timeout(wait),
+        Ok(true),
+        "layout becomes available"
+    );
+    call("Mode", &["lock"]);
+    assert_eq!(
+        states.recv_timeout(wait),
+        Ok(false),
+        "layout revoked on lock"
+    );
+    call("Mode", &["unlock"]);
+    assert_eq!(
+        states.recv_timeout(wait),
+        Ok(true),
+        "layout restored on unlock"
+    );
     thread.configure(right_edge(false));
     let waker = thread.waker();
     let start = std::time::Instant::now();

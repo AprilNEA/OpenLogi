@@ -527,8 +527,10 @@ under a profile. The desktop app does not create aliases; write them here.
 On GNOME Wayland, install and enable version 6 or later of the
 [OpenLogi Shell extension](../crates/openlogi-hook/gnome-shell-extension/README.md)
 to switch away at a screen edge and place the incoming cursor on the unlocked
-desktop. Without the extension, a paired peer can still switch the devices to
-the GNOME host.
+desktop. The Flow window shows that outgoing switching is unavailable
+while the companion has no usable layout. It updates when the extension
+becomes available or the session unlocks. A paired peer can still switch
+the devices to the GNOME host while outgoing switching is unavailable.
 
 `[flow]` holds the cross-machine device handoff settings. Without it, Flow is
 disabled. Pairing writes each peer with its pinned public key; write the layout

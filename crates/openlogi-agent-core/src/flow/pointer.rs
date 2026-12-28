@@ -119,18 +119,18 @@ pub(crate) struct PointerThread {
 impl PointerThread {
     /// Start the thread on this session's pointer, or with `probe` off on
     /// no pointer at all, as in a session that has no probe. Crossings go to
-    /// `crossings`; one that does not fit is dropped. The thread tells
-    /// `found` whether it opened a pointer before it reads anything; one
-    /// without a pointer then exits and drops `crossings`.
+    /// `crossings`; one that does not fit is dropped. The thread reports when
+    /// edges become usable or unavailable through `readiness`. A thread with
+    /// no pointer reports unavailable and exits.
     pub(crate) fn start(
         probe: bool,
         crossings: async_mpsc::Sender<EdgeCrossing>,
-        found: impl FnOnce(bool) + Send + 'static,
+        readiness: impl FnMut(bool) + Send + 'static,
     ) -> std::io::Result<Self> {
         if probe {
-            Self::spawn_with(PointerProbe::connect, crossings, found)
+            Self::spawn_with(PointerProbe::connect, crossings, readiness)
         } else {
-            Self::spawn_with(|| None::<PointerProbe>, crossings, found)
+            Self::spawn_with(|| None::<PointerProbe>, crossings, readiness)
         }
     }
 
@@ -138,7 +138,7 @@ impl PointerThread {
     fn spawn_with<P, F>(
         connect: F,
         crossings: async_mpsc::Sender<EdgeCrossing>,
-        found: impl FnOnce(bool) + Send + 'static,
+        mut readiness: impl FnMut(bool) + Send + 'static,
     ) -> std::io::Result<Self>
     where
         P: Pointer,
@@ -150,13 +150,12 @@ impl PointerThread {
         let join = thread::Builder::new()
             .name("openlogi-flow-pointer".to_owned())
             .spawn(move || {
-                let pointer = connect();
-                found(pointer.is_some());
-                let Some(pointer) = pointer else {
+                let Some(pointer) = connect() else {
+                    readiness(false);
                     warn!("Flow cannot read the pointer in this session; edge handoff is off");
                     return;
                 };
-                run(pointer, &receiver, &flag, &crossings);
+                run(pointer, &receiver, &flag, &crossings, readiness);
             })?;
         let waker = PointerWaker {
             moved,
@@ -215,9 +214,12 @@ fn run<P: Pointer>(
     commands: &mpsc::Receiver<Command>,
     moved: &AtomicBool,
     crossings: &async_mpsc::Sender<EdgeCrossing>,
+    mut readiness: impl FnMut(bool),
 ) {
     let epoch = Instant::now();
     let mut state = PointerLoop::new(pointer, Duration::ZERO);
+    let mut ready = state.edges_ready();
+    readiness(ready);
     let mut settle_at = None;
     loop {
         loop {
@@ -247,6 +249,11 @@ fn run<P: Pointer>(
             && crossings.try_send(crossing).is_err()
         {
             debug!("the Flow runtime is busy; dropped an edge crossing");
+        }
+        let current = state.edges_ready();
+        if current != ready {
+            ready = current;
+            readiness(ready);
         }
         // A wake that lands between the swap and the park leaves a token, so
         // the park returns at once.
@@ -285,6 +292,12 @@ impl<P: Pointer> PointerLoop<P> {
             gate_open: true,
             next_refresh: now + GEOMETRY_REFRESH,
         }
+    }
+
+    fn edges_ready(&self) -> bool {
+        self.pointer
+            .layout_generation()
+            .is_none_or(|generation| !generation.is_empty() && !self.edges.segments().is_empty())
     }
 
     fn configure(&mut self, settings: PointerSettings) {

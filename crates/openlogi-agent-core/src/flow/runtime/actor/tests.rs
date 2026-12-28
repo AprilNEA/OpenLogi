@@ -53,7 +53,7 @@ fn actor(online: bool) -> Actor {
     let (_device_io, hardware) = no_hardware();
     let (events_tx, events) = mpsc::channel(8);
     let (_stop, stop) = watch::channel(false);
-    let (_found, pointer_found) = oneshot::channel();
+    let (_ready, pointer_ready) = watch::channel(false);
     Actor::new(
         config,
         peers,
@@ -66,7 +66,7 @@ fn actor(online: bool) -> Actor {
             events,
             events_tx,
             crossings,
-            pointer_found,
+            pointer_ready,
             stop,
         },
     )

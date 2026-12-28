@@ -136,7 +136,8 @@ impl PointerProbe {
 
     /// Identity of the compositor layout last read by this probe. GNOME
     /// changes it across lock, restart and topology changes, even when the
-    /// rectangles match. Other backends identify layouts by bounds alone.
+    /// rectangles match and returns an empty token while no layout is
+    /// available. Other backends identify layouts by bounds alone.
     #[must_use]
     pub fn layout_generation(&self) -> Option<&str> {
         #[cfg(target_os = "linux")]

@@ -2,7 +2,8 @@
 
 Status: **partly implemented**. Pairing, the peer link, handoff at a screen edge
 on macOS, Windows and Linux X11, and the Flow window shipped in 0.9.0. Clipboard
-sync and outgoing handoffs on Wayland are not implemented; see
+sync is still a future milestone. GNOME Wayland handoffs use the Shell
+companion; see
 [Milestones](#milestones-demo-first). This document records the architecture,
 the protocol decisions and their rationale, and the prior-art research they rest
 on. Durable decisions graduate into [DECISIONS.md](DECISIONS.md).
@@ -434,11 +435,12 @@ detector, which reports "crossed edge E at normalized position t".
   the hook's `CursorPosition` space, which divides by each monitor's DPI scale.
 - Linux X11: `QueryPointer` and RandR monitors on the thread's own
   connection.
-- Linux Wayland: no global cursor, but two proven routes exist (wlroots
-  layer-shell 1 px edge surfaces + pointer constraints; InputCapture portal +
-  libei) — deferred to its own milestone, not excluded. The probe reports no
-  pointer there, so no edge fires. The runtime keeps running without the
-  pointer thread, and incoming handoffs still work.
+- GNOME Wayland: the Shell companion exposes the layout, pointer position,
+  and Control state and can place the incoming cursor. The pointer thread
+  keeps refreshing the layout while the companion is unavailable and reports
+  each readiness transition to its Flow generation.
+- Other Wayland sessions can receive devices. Outgoing handoffs need a backend
+  with compositor-wide pointer access or edge notifications.
 - The thread needs the OS mouse hook to wake it. With
   `app_settings.capture_mouse_events = false`, or without Accessibility on
   macOS, no edge fires; incoming handoffs still work.
