@@ -316,9 +316,14 @@ impl<P: Pointer> PointerLoop<P> {
         self.detector.dwell_deadline()
     }
 
-    /// Read the display layout again when the refresh is due.
+    /// Reconcile the detector with any layout the probe acquired during
+    /// placement before sampling motion or a pending dwell.
     fn refresh(&mut self, now: Duration) {
-        if now < self.next_refresh {
+        let generation_changed = self
+            .pointer
+            .layout_generation()
+            .is_some_and(|token| !token.is_empty() && Some(token) != self.generation.as_deref());
+        if !generation_changed && now < self.next_refresh {
             return;
         }
         self.next_refresh = now + GEOMETRY_REFRESH;

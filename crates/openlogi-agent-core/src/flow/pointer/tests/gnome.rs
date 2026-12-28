@@ -189,9 +189,43 @@ fn check_private_bus() {
             "tracker and listener released"
         );
     }
+    assert_rejected_placement_discards_old_edge(&mut state);
     drop(state);
 
     measure_motion();
+}
+
+fn assert_rejected_placement_discards_old_edge(state: &mut PointerLoop<PointerProbe>) {
+    let now = state.next_refresh();
+    state.refresh(now);
+    state.configure(right_edge(false));
+    call("Move", &["1919", "300", "false"]);
+    assert!(state.sample(now).is_none());
+    let dwell = state
+        .dwell_deadline()
+        .expect("contact on the old right edge");
+
+    // The entry uses the old layout. The probe's placement validation reads
+    // again and sees a new monitor on the right, turning that edge into a seam.
+    let before = call("Stats", &[]);
+    call("AddRightMonitorAfterNextLayout", &[]);
+    state.place(&entry(proto::Side::Right, 0.5));
+    assert_eq!(
+        call("Stats", &[]),
+        before,
+        "placement must not reach the seat"
+    );
+
+    assert!(dwell < state.next_refresh());
+    state.refresh(dwell);
+    assert!(
+        state.sample(dwell).is_none(),
+        "the old edge must not fire before the scheduled geometry refresh"
+    );
+    assert!(
+        state.dwell_deadline().is_none(),
+        "old contact was discarded"
+    );
 }
 
 fn assert_queued_placement_expires(pointer: &mut PointerProbe) {
