@@ -260,7 +260,8 @@ Common device fields are:
   On macOS, `G6` (the DPI button) of a G309 LIGHTSPEED can hold a gesture map.
   The input hook runs the swipes, so they need the Accessibility permission,
   and the mouse either selected or connected directly with no second one of its
-  model. Otherwise only its click runs
+  model. Otherwise only its click runs. While `G6` is held for a gesture the
+  pointer stays where it is, as it does for an MX mouse's gesture button
 - `action_ring`: default and complete per-application eight-slot layouts;
   `action_ring.per_app` takes the same selectors as `per_app_bindings`,
   including the Windows `exe:<filename>` fallback and `app:<alias>` keys

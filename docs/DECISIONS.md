@@ -4,6 +4,45 @@ Durable "why we did it this way" records that are not obvious from the code.
 Add a dated entry when a non-obvious architectural or dependency decision is
 made or revisited.
 
+## 2026-12: A held `G6` keeps the macOS pointer still by warping it
+
+An MX mouse diverts its motion over HID++ while its gesture button is held, so
+macOS never sees it and the pointer stays put. The G309's DPI button reaches
+OpenLogi through the input hook instead (#2941), where the mouse's motion
+still reaches macOS, so the pointer travelled with every swipe.
+
+- **Dropping the motion is not enough.** macOS moves the pointer it draws
+  before the tap sees the event. Dropping it holds only the position macOS
+  reports, and the two drift apart until the release.
+- **The pause after a warp holds the drawn pointer.** After
+  `CGWarpMouseCursorPosition`, macOS ignores the mouse for the local events
+  suppression interval, 0.25 s by default, while its motion still reaches the
+  tap, raw travel included. So each held move warps the pointer to where the
+  hold found it, which moves nothing and renews the pause. Mac Mouse Fix
+  freezes its pointer the same way. On release the hook sets the interval to
+  zero, warps once more and restores the interval, so the pointer answers at
+  once.
+- **The warps are made in the tap callback, though it should never wait.** A
+  Space change cancels the pause, and during one the window server takes 12 to
+  19 ms to answer a warp (about 0.1 ms otherwise). Measured with simulated
+  motion through real Space changes: warps queued to another thread let two to
+  four moves through per change, and warps made in the callback one at most.
+  The wait stays far inside `CALLBACK_STUCK_BUDGET`.
+- **A stray is put back with a sidestep.** macOS can ignore a warp to where it
+  already reports the pointer, so when a move arrives from off the spot the
+  hook warps one pixel either side first.
+- **No timer and nothing latched.** macOS reports motion as a drag while a
+  button is down, so a plain move the hook is told to drop means the hold's
+  release went missing: the hook ends the hold and reports
+  `CaptureInterrupted`. A pause that is not renewed runs out by itself, so an
+  agent that stalls or dies mid-hold cannot leave the pointer stuck.
+- **Tried and dropped.** `CGAssociateMouseAndMouseCursorPosition(false)` held
+  the pointer in test programs and did nothing inside the agent. Hiding the
+  pointer behind a still picture of it showed a second pointer flickering on
+  Space changes. Both also latch a state a stalled agent would leave in place.
+- **`G6` only.** Back and Forward held for a gesture through the hook still
+  move the pointer. The rule lives in `ButtonPresses::holds_pointer`.
+
 ## 2026-11: Every deliberate exit of the agent quits the GUI
 
 The agent is OpenLogi's lifetime: it is the always-on process, the GUI is
