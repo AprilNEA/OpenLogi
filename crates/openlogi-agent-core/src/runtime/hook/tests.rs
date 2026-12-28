@@ -209,6 +209,32 @@ fn motion_from_another_mouse_does_not_swipe() {
     );
 }
 
+/// Holding DPI is for swiping, so the pointer waits. Back keeps it moving.
+#[test]
+fn a_held_dpi_button_keeps_its_own_mouses_pointer_still() {
+    let mouse = |product_id| EventDevice {
+        vendor_id: Some(0x046d),
+        product_id: Some(product_id),
+        product_name: None,
+    };
+    let (g309, other) = (mouse(0xb03c), mouse(0xb042));
+    let mut presses = ButtonPresses::default();
+    assert!(!presses.holds_pointer(Some(&g309)));
+
+    let press = token(1, ButtonId::G6);
+    presses.press_at(ButtonId::G6, Some(&g309), held_for_swipe(press));
+    assert!(presses.holds_pointer(Some(&g309)));
+    assert!(presses.holds_pointer(None), "unnamed motion waits too");
+    assert!(!presses.holds_pointer(Some(&other)));
+
+    presses.release_at(ButtonId::G6, Some(&g309));
+    assert!(!presses.holds_pointer(Some(&g309)));
+
+    let press = token(2, ButtonId::Back);
+    presses.press_at(ButtonId::Back, Some(&g309), held_for_swipe(press));
+    assert!(!presses.holds_pointer(Some(&g309)));
+}
+
 #[test]
 fn a_same_button_repress_restarts_the_stale_hold() {
     let mut presses = ButtonPresses::default();

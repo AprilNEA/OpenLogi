@@ -6,6 +6,7 @@
 
 mod foreground;
 mod grant;
+mod hold;
 pub(crate) mod pointer;
 pub(crate) mod probe;
 mod secure_input;
@@ -370,7 +371,10 @@ fn run_tap_callback(
         // scroll (never a trackpad) is the only thing software inversion may
         // touch.
         let invert = crate::scroll_inversion() && wheel_scroll_to_invert(&hook_event);
-        dispatch(cb, hook_event, invert, event)
+        let kind = hold::EventKind::of(etype, &hook_event);
+        let result = dispatch(cb, hook_event, invert, event);
+        hold::after_dispatch(kind, matches!(result, CallbackResult::Drop), event, cb);
+        result
     }));
     if let Ok(disposition) = result {
         disposition
@@ -780,6 +784,8 @@ fn thread_main(
     run_loop.remove_source(&loop_source, unsafe { kCFRunLoopCommonModes });
     drop(loop_source);
     drop(tap);
+    // A hold cut short by the tap's end has no release left to end it.
+    hold::release();
     signals.publish(Transition::TapDestroyed);
 }
 

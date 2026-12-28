@@ -432,15 +432,37 @@ impl ButtonPresses {
                 PressPhase::HeldAsGesture { hold } => Some((key, hold)),
                 _ => None,
             })?;
-        if let (Some(held), Some(moved)) = (&key.1, source)
-            && held.differs_from(moved)
-        {
+        if from_another_mouse(key, source) {
             return None;
         }
         hold.swipe
             .accumulate(dx, dy)
             .map(|dir| (hold.press.clone(), key.clone(), dir))
     }
+
+    /// Whether motion from `source` leaves the pointer where it is: the DPI
+    /// button is held for a gesture on that mouse, as the MX mice keep the
+    /// pointer still by diverting their motion over HID++.
+    ///
+    /// A hold has no time limit here, long as some last. A lost button-up
+    /// cannot strand the pointer: once the OS reports every button up, the
+    /// hook says its capture was interrupted, which ends the hold.
+    fn holds_pointer(&self, source: Option<&EventDevice>) -> bool {
+        self.phases.iter().any(|(key, phase)| {
+            matches!(phase, PressPhase::HeldAsGesture { .. })
+                && key.0 == ButtonId::G6
+                && !from_another_mouse(key, source)
+        })
+    }
+}
+
+/// Whether motion from `source` certainly comes from a mouse other than the
+/// one `held` was pressed on.
+fn from_another_mouse(held: &PressKey, source: Option<&EventDevice>) -> bool {
+    held.1
+        .as_ref()
+        .zip(source)
+        .is_some_and(|(held, moved)| held.differs_from(moved))
 }
 
 thread_local! {
@@ -696,7 +718,8 @@ fn queued_event_disposition(queued: bool) -> EventDisposition {
     }
 }
 
-/// Feed an in-progress gesture hold; always pass motion through so the cursor moves.
+/// Feed an in-progress gesture hold. Motion passes through so the cursor moves,
+/// unless [`ButtonPresses::holds_pointer`] keeps it still.
 fn handle_moved(
     delta_x: i32,
     delta_y: i32,
@@ -704,7 +727,12 @@ fn handle_moved(
     hooks: &SharedHookMaps,
     dispatcher: &ActionDispatcher,
 ) -> EventDisposition {
-    let commit = PRESSES.with_borrow_mut(|presses| presses.accumulate(delta_x, delta_y, source));
+    let (held, commit) = PRESSES.with_borrow_mut(|presses| {
+        (
+            presses.holds_pointer(source),
+            presses.accumulate(delta_x, delta_y, source),
+        )
+    });
     if let Some((press, (button, source), dir)) = commit {
         let action = hooks.try_read().ok().map(|m| {
             let gestures = &m.maps_for(source.as_ref()).gestures;
@@ -718,7 +746,11 @@ fn handle_moved(
             dispatcher.try_dispatch_while_pressed(&press, &action);
         }
     }
-    EventDisposition::PassThrough
+    if held {
+        EventDisposition::Suppress
+    } else {
+        EventDisposition::PassThrough
+    }
 }
 
 /// Remap one function-key edge without blocking the hook callback.
