@@ -1,7 +1,6 @@
 use std::time::Duration;
 
 use super::*;
-use crate::receiver_access::ReceiverAccess;
 use crate::watchers::retry::wait_for_deadline;
 use openlogi_core::binding::{Action, Binding, ButtonId, GestureDirection};
 use openlogi_core::config::{ThumbwheelSensitivity, VerticalScrollSensitivity};
@@ -1041,4 +1040,116 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
 
     scroll.shutdown();
     actions.shutdown();
+}
+
+/// A mouse whose one `0x1b04` control, the middle button, can be diverted.
+fn middle_button_mouse(request: &[u8]) -> Vec<u8> {
+    const REPROG_CONTROLS: u8 = 2;
+    const DIVERTABLE: u8 = 0x20;
+
+    let mut response = vec![0; 20];
+    response[0] = 0x11;
+    response[1..4].copy_from_slice(&request[1..4]);
+    match (request[2], request[3] >> 4) {
+        (0, 1) => {
+            response[4] = 4; // HID++ protocol version
+            response[6] = request[6];
+        }
+        (0, 0) if request[4..6] == [0x1b, 0x04] => response[4] = REPROG_CONTROLS,
+        (REPROG_CONTROLS, 0) => response[4] = 1,
+        (REPROG_CONTROLS, 1) => {
+            response[4..6].copy_from_slice(&MIDDLE_BUTTON.to_be_bytes());
+            response[8] = DIVERTABLE;
+        }
+        (REPROG_CONTROLS, 2) => response[4..6].copy_from_slice(&request[4..6]),
+        (REPROG_CONTROLS, 3) => return request.to_vec(),
+        _ => {}
+    }
+    response
+}
+
+const MIDDLE_BUTTON: u16 = 0x0052;
+
+/// A mouse that moved to another receiver gets its buttons back through that
+/// receiver. A crossing from there must not take the mouse before that is done,
+/// or the other computer gets a mouse with a dead button.
+#[tokio::test]
+async fn a_crossing_waits_for_the_restore_on_the_receiver_the_mouse_moved_to() {
+    use openlogi_device::test_support::publish_scripted_channel;
+    use openlogi_fixture::RequestMatch;
+
+    use crate::receiver_access::ExclusiveAccessReason;
+
+    const WAIT: Duration = Duration::from_secs(2);
+
+    let next = DeviceRoute::Bolt {
+        receiver_uid: "receiver-b".to_owned(),
+        slot: 2,
+    };
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let access = DeviceAccess {
+        channel: CaptureChannelSlot::default(),
+        registry: openlogi_hid::ChannelRegistry::default(),
+        receiver_access: ReceiverAccess::default(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
+    let registry = &access.registry;
+    let mouse = |request: &[u8]| Some(middle_button_mouse(request));
+    let (_, first_wire) = publish_scripted_channel(registry, "first", route(), mouse).await;
+    let (_, next_wire) = publish_scripted_channel(registry, "next", next.clone(), mouse).await;
+    let [cid_high, cid_low] = MIDDLE_BUTTON.to_be_bytes();
+    let mut undivert = [0; 20];
+    undivert[..7].copy_from_slice(&[0x11, 2, 2, 0x30, cid_high, cid_low, 0x22]);
+    let restore = next_wire.hold_next_response(RequestMatch::Hidpp20, &undivert);
+
+    let (events, _event_rx) = mpsc::unbounded_channel();
+    let channels = SessionChannels {
+        events,
+        access: access.clone(),
+        hook_maps: SharedHookMaps::default(),
+    };
+    let mut plan = plan();
+    plan.target.spec.divert_buttons = vec![(MIDDLE_BUTTON, ButtonId::MiddleClick)];
+    let mut moved = plan.clone();
+    moved.target.route.clone_from(&next);
+    let lease = access
+        .receiver_access
+        .try_acquire_for_session(&[route()])
+        .expect("nothing else wants the mouse");
+    let mut session = spawn_session(session_id(7), plan, lease, &channels);
+    tokio::time::timeout(WAIT, async {
+        while !first_wire
+            .written_reports()
+            .iter()
+            .any(|report| report[2] == 2 && report[3] >> 4 == 3)
+        {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the session diverts the button");
+
+    session.reconcile_with(
+        Some((&moved.target, &moved.dispatch)),
+        stop_for_target_change,
+    );
+    tokio::time::timeout(WAIT, restore.request_written())
+        .await
+        .expect("the session restores the button through the next receiver");
+    let mut crossing = std::pin::pin!(
+        access
+            .receiver_access
+            .acquire_exclusive(ExclusiveAccessReason::HostTransition(vec![next]))
+    );
+    assert!(
+        futures_lite::future::poll_once(&mut crossing)
+            .await
+            .is_none(),
+        "the button is not back yet"
+    );
+    restore.release();
+    tokio::time::timeout(WAIT, crossing)
+        .await
+        .expect("the crossing goes ahead once the button is back");
 }

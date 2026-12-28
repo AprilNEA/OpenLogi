@@ -48,7 +48,7 @@ use crate::capture_plan::{
     CapturePublication, CaptureTarget, DeviceCapturePlan, DispatchPlan, SharedCapturePlans,
 };
 use crate::hardware::DeviceAccess;
-use crate::receiver_access::{ReceiverRequestState, SessionReceiverLease};
+use crate::receiver_access::{ReceiverAccess, ReceiverRequestState, SessionReceiverLease};
 use crate::runtime::hook::SharedHookMaps;
 use crate::runtime::scroll::ScrollInputHandle;
 use crate::runtime::{ActionDispatcher, HidppSessionId};
@@ -344,6 +344,23 @@ fn stop_for_target_change(
             CaptureSessionStop::Handoff(next.route.clone())
         }
         _ => CaptureSessionStop::Shutdown,
+    }
+}
+
+/// Lease the route that `stop` restores the controls through, for as long as the
+/// restore takes. When an exclusive operation already wants the device there, the
+/// session stops without that route, and the manager restores through it once
+/// the operation is over.
+fn lease_handoff(
+    stop: CaptureSessionStop,
+    receiver_access: &ReceiverAccess,
+) -> (CaptureSessionStop, Option<SessionReceiverLease>) {
+    let CaptureSessionStop::Handoff(route) = &stop else {
+        return (stop, None);
+    };
+    match receiver_access.try_acquire_for_session(std::slice::from_ref(route)) {
+        Some(lease) => (stop, Some(lease)),
+        None => (CaptureSessionStop::Shutdown, None),
     }
 }
 
@@ -817,23 +834,33 @@ fn spawn_session(
     let slot = Arc::clone(&channels.access.channel);
     let registry = channels.access.registry.clone();
     let device_io = channels.access.device_io.clone();
+    let receiver_access = channels.access.receiver_access.clone();
     // The session body runs in a task of its own so that even a panic in it
     // still reaches the completion report below (`settle_capture_task`).
     let session_task = tokio::spawn(async move {
         let _lease = lease;
-        match run_capture_session(
+        let (stop, shutdown) = oneshot::channel();
+        let mut session = std::pin::pin!(run_capture_session(
             session_route,
             session_spec,
             CaptureHost {
                 sink: session_tx,
-                shutdown: stop_rx,
+                shutdown,
                 channel_slot: slot,
                 registry: &registry,
                 device_io,
             },
-        )
-        .await
-        {
+        ));
+        let outcome = tokio::select! {
+            outcome = &mut session => outcome,
+            requested = stop_rx => {
+                let requested = requested.unwrap_or(CaptureSessionStop::Shutdown);
+                let (requested, _restoring) = lease_handoff(requested, &receiver_access);
+                let _ = stop.send(requested);
+                session.await
+            }
+        };
+        match outcome {
             Ok(CaptureSessionOutcome::Restored) => None,
             Ok(CaptureSessionOutcome::RestorePending(pending)) => Some(pending),
             Err(failure) => {

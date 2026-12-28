@@ -294,13 +294,21 @@ mod tests {
         ExclusiveAccessReason::HostTransition(slots.iter().copied().map(route).collect())
     }
 
+    /// Acquire for `reason`, which nothing holds up: fails instead of waiting.
+    async fn acquire_at_once(
+        access: &ReceiverAccess,
+        reason: ExclusiveAccessReason,
+    ) -> ExclusiveReceiverLease {
+        poll_once(access.acquire_exclusive(reason))
+            .await
+            .expect("nothing holds the request up")
+    }
+
     #[tokio::test]
     async fn pairing_request_blocks_new_capture_until_pairing_lease_drops() {
         let access = ReceiverAccess::default();
 
-        let pairing = access
-            .acquire_exclusive(ExclusiveAccessReason::Pairing)
-            .await;
+        let pairing = acquire_at_once(&access, ExclusiveAccessReason::Pairing).await;
 
         assert!(access.subscribe_requests().borrow().any());
         assert!(access.try_acquire_for_session(&[route(1)]).is_none());
@@ -365,20 +373,12 @@ mod tests {
         let mut requests = access.subscribe_requests();
 
         assert!(!requests.borrow_and_update().any());
-        let pairing = access
-            .acquire_exclusive(ExclusiveAccessReason::Pairing)
-            .await;
-        requests
-            .changed()
-            .await
-            .expect("access should publish the request");
+        let pairing = acquire_at_once(&access, ExclusiveAccessReason::Pairing).await;
+        assert!(requests.has_changed().expect("access is alive"));
         assert!(requests.borrow_and_update().any());
 
         drop(pairing);
-        requests
-            .changed()
-            .await
-            .expect("access should publish the release");
+        assert!(requests.has_changed().expect("access is alive"));
         assert!(!requests.borrow_and_update().any());
     }
 
@@ -388,12 +388,8 @@ mod tests {
         let _stays = access
             .try_acquire_for_session(&[route(3)])
             .expect("nothing is requested yet");
-        let _moving = tokio::time::timeout(
-            Duration::from_secs(1),
-            access.acquire_exclusive(moving(&[1, 2])),
-        )
-        .await
-        .expect("a session on another device does not hold the transition up");
+        // The session on the other device does not hold the transition up.
+        let _moving = acquire_at_once(&access, moving(&[1, 2])).await;
 
         let requests = access.subscribe_requests().borrow().clone();
         assert!(requests.covers(&route(1)) && requests.covers(&route(2)));
@@ -417,7 +413,7 @@ mod tests {
     #[tokio::test]
     async fn exclusive_operations_queue_only_behind_ones_that_share_a_device() {
         let access = ReceiverAccess::default();
-        let first = access.acquire_exclusive(moving(&[1, 2])).await;
+        let first = acquire_at_once(&access, moving(&[1, 2])).await;
         let mut overlapping = std::pin::pin!(access.acquire_exclusive(moving(&[2, 3])));
         let mut pairing = std::pin::pin!(access.acquire_exclusive(ExclusiveAccessReason::Pairing));
 
@@ -435,11 +431,7 @@ mod tests {
     #[tokio::test]
     async fn disjoint_host_transitions_run_together() {
         let access = ReceiverAccess::default();
-        let _first = access.acquire_exclusive(moving(&[1])).await;
-        assert!(
-            poll_once(access.acquire_exclusive(moving(&[2])))
-                .await
-                .is_some()
-        );
+        let _first = acquire_at_once(&access, moving(&[1])).await;
+        let _second = acquire_at_once(&access, moving(&[2])).await;
     }
 }

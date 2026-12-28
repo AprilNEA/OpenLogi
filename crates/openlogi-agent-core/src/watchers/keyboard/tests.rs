@@ -121,11 +121,11 @@ async fn publication_and_receiver_request_change_wanted_state_immediately() {
     let _ = exclusive.await;
     drop(session_lease);
 
-    let _moving = access
-        .acquire_exclusive(
-            crate::receiver_access::ExclusiveAccessReason::HostTransition(vec![target().route]),
-        )
-        .await;
+    let _moving = futures_lite::future::poll_once(access.acquire_exclusive(
+        crate::receiver_access::ExclusiveAccessReason::HostTransition(vec![target().route]),
+    ))
+    .await
+    .expect("nothing holds the transition up");
     assert_eq!(
         wanted_sessions(&requests.borrow(), &spec_rx.borrow())
             .iter()
