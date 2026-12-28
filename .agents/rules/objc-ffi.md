@@ -44,6 +44,7 @@ files; **keep this table in sync when you add or move one**:
 | `openlogi-hook/src/macos/hid_watch.rs` | the `IOHIDManager` watcher of every mouse — device arrival/removal, wheel input values, and button element reads — on its own thread and run loop, never the tap's; the sender-less button and wheel attribution in `senderless_button.rs` / `translate.rs` above it is safe code |
 | `openlogi-inject/src/inject/macos.rs` | media-key `NSEvent`s |
 | `openlogi-inject/src/inject/macos/event.rs` | `SyntheticEvent`: the creation, synthetic tag, and posting of every key, click, and scroll `CGEvent` |
+| `openlogi-inject/src/inject/macos/microphone.rs` | Core Audio default-input lookup, mute property reads and writes, and default-device and mute property listeners |
 | `openlogi-inject/src/inject/macos/scroll.rs` | CGEvent scroll synthesis, including the continuous-scroll phase fields, and the zoom retyping of wheel events while Accessibility Zoom's scroll modifiers are held (`+[NSEvent modifierFlags]` and the `com.apple.universalaccess` defaults) |
 | `openlogi-inject/src/inject/macos/ax.rs` | the shared `AXUIElement` attribute reads (`CFRetained` adoption of the Copy-rule out-pointer) and `AXChildren` iteration |
 | `openlogi-inject/src/inject/macos/browser.rs` | Safari's toolbar-button navigation over `ax.rs`, and the off-thread `NSWorkspace` Safari validation |
