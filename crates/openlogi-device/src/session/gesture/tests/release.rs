@@ -1,14 +1,20 @@
 //! Arming releases the `0x1b04` diversions no session owns: the write behind
 //! it, `release_change`, and the arm-time pass over a scripted mouse's table.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
+use openlogi_fixture::RequestMatch;
+use tokio::sync::watch;
+
+use super::foreign_change::{Session, written_until};
 use super::*;
 use crate::channel::scripted::{
     ScriptedControl, is_reporting_read_for, reporting_writes, scripted_mouse,
 };
 use crate::replay::ReplayChannelHandle;
 use crate::session::capture_restore::{CaptureSessionFailure, release_change};
+use crate::{KeyboardWanted, run_keyboard_capture_session};
 
 const DIVERTABLE: u16 = reprog_controls::CidFlags::DIVERTABLE.bits();
 const RAW_XY: u16 = reprog_controls::CidFlags::RAW_XY.bits();
@@ -419,5 +425,139 @@ async fn a_rejected_spec_divert_still_fails_arming() {
     assert!(
         armed.is_err(),
         "a spec divert that fails is fatal to arming"
+    );
+}
+
+/// Two function-row keys that a process which never tore down left diverted.
+const STALE_MUTE: ScriptedControl = ScriptedControl {
+    cid: 0x00e7,
+    task_id: 0,
+    flags: DIVERTABLE,
+    reporting: 0x01,
+};
+const STALE_VOLUME_DOWN: ScriptedControl = ScriptedControl {
+    cid: 0x00e8,
+    ..STALE_MUTE
+};
+/// divert=0 dvalid, rawXY=0 rvalid: a leak release.
+const RELEASED: u8 = 0x22;
+/// divert=1 dvalid: a keyboard session's divert.
+const KEY_DIVERTED: u8 = 0x03;
+/// divert=0 dvalid: a keyboard session's hand-back.
+const KEY_HANDED_BACK: u8 = 0x02;
+
+/// A keyboard with both stale keys, published on [`TEST_ROUTE`].
+async fn stale_keyboard() -> (ChannelRegistry, ReplayChannelHandle) {
+    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(scripted_mouse(
+        vec![STALE_MUTE, STALE_VOLUME_DOWN],
+        None,
+    ));
+    let registry = ChannelRegistry::default();
+    registry.replace_node(
+        NodeId::from("keyboard-node".to_owned()),
+        [TEST_ROUTE],
+        scripted_channel(raw).await,
+    );
+    (registry, handle)
+}
+
+/// Run the capture session that a keyboard on [`TEST_ROUTE`] gets: the keyboard
+/// session when it binds `bound`, else the gesture session that releases leaks.
+fn capture_keyboard(registry: &ChannelRegistry, bound: Option<u16>) -> Session {
+    let (shutdown, shutdown_rx) = oneshot::channel();
+    let registry = registry.clone();
+    let task = tokio::spawn(async move {
+        let (sink, _inputs) = mpsc::unbounded_channel();
+        let (_signal, device_io) = crate::device_io_channel();
+        let host = CaptureHost {
+            sink,
+            shutdown: shutdown_rx,
+            channel_slot: CaptureChannelSlot::default(),
+            registry: &registry,
+            device_io,
+        };
+        if let Some(cid) = bound {
+            let (_wanted, wanted) = watch::channel(KeyboardWanted {
+                controls: BTreeMap::from([(cid, ButtonId::control(cid))]),
+                ..KeyboardWanted::default()
+            });
+            run_keyboard_capture_session(TEST_ROUTE, wanted, host).await
+        } else {
+            let spec = CaptureSpec {
+                release_leaks: true,
+                ..CaptureSpec::default()
+            };
+            run_capture_session(TEST_ROUTE, spec, host).await
+        }
+    });
+    Session { shutdown, task }
+}
+
+/// A keyboard that binds no key gets its leaks released while capture arms.
+/// The first binding can start the keyboard session in the middle of that. It
+/// then diverts its key after the release, which would otherwise clear the
+/// new diversion as one more leak and leave the binding dead.
+#[tokio::test]
+async fn a_key_bound_during_the_release_is_diverted_after_it() {
+    let (registry, handle) = stale_keyboard().await;
+    let [cid_high, cid_low] = STALE_MUTE.cid.to_be_bytes();
+    let release = handle.hold_next_response(
+        RequestMatch::Hidpp20,
+        &[0x10, 0xff, 0x22, 0x20, cid_high, cid_low, 0x00],
+    );
+
+    let gesture = capture_keyboard(&registry, None);
+    tokio::time::timeout(Duration::from_secs(2), release.request_written())
+        .await
+        .expect("the release reads the first key");
+    let keyboard = capture_keyboard(&registry, Some(STALE_VOLUME_DOWN.cid));
+    // Long enough for a session that does not wait to divert its key.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    release.release();
+
+    written_until(&handle, "the bound key's divert", |_| {
+        reporting_writes(&handle).len() == 3
+    })
+    .await;
+    assert_eq!(
+        reporting_writes(&handle),
+        vec![
+            (STALE_MUTE.cid, RELEASED),
+            (STALE_VOLUME_DOWN.cid, RELEASED),
+            (STALE_VOLUME_DOWN.cid, KEY_DIVERTED),
+        ]
+    );
+    gesture.stop().await;
+    keyboard.stop().await;
+}
+
+/// While a keyboard session runs, a gesture session that was asked to release
+/// leaks arms without doing so: it neither clears the bound key nor waits for
+/// the keyboard session to end. Once that session has handed its key back, the
+/// next one to arm releases the leaks again.
+#[tokio::test]
+async fn a_running_keyboard_session_keeps_its_key_from_the_release() {
+    let (registry, handle) = stale_keyboard().await;
+    let keyboard = capture_keyboard(&registry, Some(STALE_VOLUME_DOWN.cid));
+    written_until(&handle, "the bound key's divert", |_| {
+        reporting_writes(&handle).len() == 1
+    })
+    .await;
+
+    capture_keyboard(&registry, None).stop().await;
+    assert_eq!(
+        reporting_writes(&handle),
+        vec![(STALE_VOLUME_DOWN.cid, KEY_DIVERTED)]
+    );
+
+    keyboard.stop().await;
+    capture_keyboard(&registry, None).stop().await;
+    assert_eq!(
+        reporting_writes(&handle)[1..],
+        [
+            (STALE_VOLUME_DOWN.cid, KEY_HANDED_BACK),
+            (STALE_MUTE.cid, RELEASED),
+            (STALE_VOLUME_DOWN.cid, RELEASED),
+        ]
     );
 }
