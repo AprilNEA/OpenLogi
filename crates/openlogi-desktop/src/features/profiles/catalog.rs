@@ -260,12 +260,9 @@ fn preferred_identity_kind(runtime: Option<IdentityKind>) -> IdentityKind {
         {
             return kind;
         }
-        let desktop = std::env::var("XDG_CURRENT_DESKTOP")
-            .unwrap_or_default()
-            .to_lowercase();
         let x11 = std::env::var("XDG_SESSION_TYPE").is_ok_and(|session| session == "x11")
             || std::env::var_os("WAYLAND_DISPLAY").is_none();
-        if x11 || desktop.contains("gnome") {
+        if x11 || openlogi_core::desktop::is_gnome() {
             IdentityKind::LinuxStartupWmClass
         } else {
             IdentityKind::LinuxWaylandAppId

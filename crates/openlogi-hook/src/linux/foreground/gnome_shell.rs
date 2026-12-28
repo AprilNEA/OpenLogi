@@ -51,6 +51,12 @@ trait Frontmost {
     fn focused_wm_class_changed(&self, wm_class: &str) -> zbus::Result<()>;
 }
 
+/// Whether the OpenLogi extension currently answers on the session bus.
+/// This is the same reachability probe backend selection uses.
+pub(super) fn extension_reachable() -> bool {
+    GnomeShellSource::connect().is_some()
+}
+
 /// Frontmost backend talking to the OpenLogi GNOME Shell extension over the
 /// session bus.
 struct GnomeShellSource {

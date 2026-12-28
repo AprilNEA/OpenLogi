@@ -31,6 +31,11 @@ use lifecycle::{ActiveSnapshot, Feed, ObserverLifecycle, Published, Start};
 use stop::{PollResult, StopControl, StopToken, poll_source_or_stop, stop_pair};
 pub(super) use x11::X11Source;
 
+/// Whether the OpenLogi GNOME Shell extension is loaded and answering.
+pub(crate) fn gnome_extension_reachable() -> bool {
+    gnome_shell::extension_reachable()
+}
+
 /// A backend that reports which application is currently frontmost.
 ///
 /// Implementations are display-server / desktop specific. The string returned
