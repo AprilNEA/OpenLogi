@@ -8,10 +8,11 @@ use tokio::sync::{mpsc, oneshot};
 use super::{
     ArmedControl, HostSwitchError, HostSwitchRestoreOutcome, HostSwitchSessionOutcome,
     HostSwitchStop, HostTable, HostTrigger, KeyboardHosts, KeyboardPosition,
-    PendingHostSwitchRestore, ReportingMode, announced_host, host_change_required, host_channel,
-    key_trigger, monitor_host_switch, prepare_host_change_on, prepare_host_switch_on,
-    queued_departure, restoration_change, rollback_host_switch_start, run_host_switch_session,
-    shares_channel, switch_host_on, switch_host_on_unit,
+    PendingHostSwitchRestore, PrepareHostSwitchError, ReportingMode, announced_host,
+    host_change_required, host_channel, key_trigger, monitor_host_switch, prepare_host_change_on,
+    prepare_host_change_within, prepare_host_switch_on, queued_departure, restoration_change,
+    rollback_host_switch_start, run_host_switch_session, shares_channel, switch_host_on,
+    switch_host_on_unit,
 };
 use crate::ChannelPool;
 use crate::backend::NodeId;
@@ -82,6 +83,22 @@ fn keyboard_erroring_on_slot_status(request: &[u8]) -> Option<Vec<u8>> {
 /// be switchable.
 fn keyboard_with_stuck_empty_status(request: &[u8]) -> Option<Vec<u8>> {
     scripted_keyboard(request, SlotStatus::StuckEmptyButNamed)
+}
+
+/// The same keyboard, too busy to say which host it is on.
+fn keyboard_busy_with_host_info(request: &[u8]) -> Option<Vec<u8>> {
+    if request.len() >= 4 && (request[2], request[3] >> 4) == (CHANGE_HOST_INDEX, 0x00) {
+        return Some(feature_error(request, BUSY));
+    }
+    scripted_keyboard(request, SlotStatus::Reported)
+}
+
+/// The same keyboard, which answers until it is asked for its host.
+fn keyboard_silent_on_host_info(request: &[u8]) -> Option<Vec<u8>> {
+    if request.len() >= 4 && (request[2], request[3] >> 4) == (CHANGE_HOST_INDEX, 0x00) {
+        return None;
+    }
+    scripted_keyboard(request, SlotStatus::Reported)
 }
 
 fn scripted_keyboard(request: &[u8], slot_status: SlotStatus) -> Option<Vec<u8>> {
@@ -160,7 +177,10 @@ async fn switching_to_an_unpaired_slot_is_refused() {
     };
 
     assert!(
-        matches!(error, HostSwitchError::HostSlotEmpty { host: 2 }),
+        matches!(
+            error,
+            PrepareHostSwitchError::CannotSwitch(HostSwitchError::HostSlotEmpty { host: 2 })
+        ),
         "got {error:?}"
     );
 }
@@ -343,7 +363,7 @@ async fn a_prepared_switch_writes_only_when_applied() {
     // preparation must not move this one.
     let (shared, handle) = shared_device(keyboard_with_an_empty_third_slot).await;
 
-    let prepared = prepare_host_switch_on(&shared, 1)
+    let prepared = prepare_host_switch_on(&shared, 1, std::time::Duration::from_secs(1))
         .await
         .expect("a paired slot must be switchable");
 
@@ -354,11 +374,68 @@ async fn a_prepared_switch_writes_only_when_applied() {
     assert!(wrote_set_current_host(&handle, 1));
 }
 
+/// Flow leaves a device out of a handoff when it is away, but not when it is
+/// here and cannot switch right now, so the two failures must stay apart.
+#[tokio::test]
+async fn a_failed_preparation_tells_whether_the_device_is_here() {
+    let (busy, _handle) = shared_device(keyboard_busy_with_host_info).await;
+    let error = prepare_host_switch_on(&busy, 1, std::time::Duration::from_secs(1))
+        .await
+        .err();
+    assert!(
+        matches!(error, Some(PrepareHostSwitchError::CannotSwitch(_))),
+        "got {error:?}"
+    );
+
+    let (away, _handle) = shared_device(|_| None).await;
+    let error = prepare_host_switch_on(&away, 1, std::time::Duration::from_secs(1))
+        .await
+        .err();
+    assert!(
+        matches!(error, Some(PrepareHostSwitchError::NoAnswer(_))),
+        "got {error:?}"
+    );
+}
+
+/// The budget can run out after the device answered. It is still here then.
+#[tokio::test]
+async fn a_preparation_out_of_time_tells_whether_the_device_is_here() {
+    let quiet = scripted_channel(keyboard_silent_on_host_info).await;
+    let budget = std::time::Duration::from_secs(1);
+    let error = prepare_host_change_within(std::future::ready(Ok(quiet)), 1, 1, budget)
+        .await
+        .err();
+    assert!(
+        matches!(
+            error,
+            Some(PrepareHostSwitchError::CannotSwitch(
+                HostSwitchError::TimedOut { .. }
+            ))
+        ),
+        "got {error:?}"
+    );
+
+    let away = scripted_channel(|_| None).await;
+    let budget = std::time::Duration::from_millis(100);
+    let error = prepare_host_change_within(std::future::ready(Ok(away)), 1, 1, budget)
+        .await
+        .err();
+    assert!(
+        matches!(
+            error,
+            Some(PrepareHostSwitchError::NoAnswer(
+                HostSwitchError::TimedOut { .. }
+            ))
+        ),
+        "got {error:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_prepared_switch_to_the_current_host_writes_nothing() {
     let (shared, handle) = shared_device(keyboard_with_an_empty_third_slot).await;
 
-    let prepared = prepare_host_switch_on(&shared, 0)
+    let prepared = prepare_host_switch_on(&shared, 0, std::time::Duration::from_secs(1))
         .await
         .expect("staying on the current host is always fine");
 
@@ -770,8 +847,11 @@ fn host_switch_errors_cross_ipc_as_the_easy_switch_vocabulary() {
     }
 }
 
+/// The bits read before arming are whatever a process that never tore down
+/// left in device RAM, and nothing but a host-switch session ever wants a
+/// host key diverted: cleanup lands on native instead of replaying them.
 #[test]
-fn diverted_cleanup_restores_only_the_original_temporary_bits() {
+fn diverted_cleanup_lands_on_native_even_when_found_diverted() {
     let change = restoration_change(ArmedControl {
         cid: 0x00d3,
         host: 2,
@@ -783,8 +863,8 @@ fn diverted_cleanup_restores_only_the_original_temporary_bits() {
         },
     });
 
-    assert_eq!(change.diverted, Some(true));
-    assert_eq!(change.raw_xy, Some(true));
+    assert_eq!(change.diverted, Some(false));
+    assert_eq!(change.raw_xy, Some(false));
     assert_eq!(change.analytics_key_events, None);
     assert_eq!(change.persistently_diverted, None);
     assert_eq!(change.remap, None);
@@ -1779,3 +1859,137 @@ fn a_rename_queued_before_a_departure_drops_the_old_slot_names() {
         "the linked devices keep their slot numbers"
     );
 }
+
+#[tokio::test]
+async fn bolt_arrival_reads_the_unit_on_the_announced_offline_slot() {
+    use std::time::Duration;
+
+    let (raw, _) = ScriptedRawHidChannel::with_responder(keyboard_with_the_expected_unit);
+    let incoming = raw.incoming_sender();
+    let channel = raw_scripted_channel(raw.presenting_as(0xc548)).await;
+    let route = DeviceRoute::Bolt {
+        receiver_uid: "test".to_owned(),
+        slot: 1,
+    };
+    let node = NodeId::from("receiver".to_owned());
+    let registry = ChannelRegistry::default();
+    registry.publish(node.clone(), vec![], vec![route.clone()], channel.clone());
+    assert!(
+        registry.lookup(&route).is_none(),
+        "offline slot cannot be used for writes"
+    );
+    let (signal, gate) = device_io_channel();
+    let mut arrival = Box::pin(
+        registry
+            .watch_bolt_link(&route, UNIT, true, gate.clone())
+            .unwrap(),
+    );
+    // An online report on the sibling slot, then a disconnect on our slot.
+    incoming
+        .send(vec![0x10, 2, 0x41, 0, 2, 0x34, 0x12])
+        .unwrap();
+    incoming
+        .send(vec![0x10, 1, 0x41, 0, 0x42, 0x34, 0x12])
+        .unwrap();
+    assert!(
+        futures_lite::future::poll_once(arrival.as_mut())
+            .await
+            .is_none()
+    );
+    incoming
+        .send(vec![0x10, 1, 0x41, 0, 2, 0x34, 0x12])
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), arrival)
+            .await
+            .unwrap()
+    );
+
+    // A missed receiver announcement still gets a live, identity-bound read.
+    let missed = registry
+        .watch_bolt_link(&route, UNIT, true, gate.clone())
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), missed)
+            .await
+            .unwrap()
+    );
+    let replacement = registry
+        .watch_bolt_link(&route, REPLACEMENT_UNIT, true, gate.clone())
+        .unwrap();
+    assert!(
+        !tokio::time::timeout(Duration::from_secs(1), replacement)
+            .await
+            .unwrap()
+    );
+
+    // The authoritative inventory wins the race to publish an online row.
+    // The physical return still owns exactly one settings replay in the agent.
+    let mut visible = crate::channel::scripted::bolt_inventory(UNIT, true);
+    registry.publish_scan(
+        node.clone(),
+        &mut visible,
+        channel,
+        std::time::Instant::now(),
+        true,
+    );
+    assert_eq!(
+        registry.reconcile_links(std::slice::from_mut(&mut visible)),
+        vec![(route.clone(), UNIT)]
+    );
+    assert!(
+        registry
+            .reconcile_links(std::slice::from_mut(&mut visible))
+            .is_empty()
+    );
+    let retired = registry
+        .watch_bolt_link(&route, UNIT, true, gate.clone())
+        .unwrap();
+    let suspended = registry.watch_bolt_link(&route, UNIT, true, gate).unwrap();
+    registry.remove_node(&node);
+    incoming
+        .send(vec![0x10, 1, 0x41, 0, 2, 0x34, 0x12])
+        .unwrap();
+    assert!(
+        !tokio::time::timeout(Duration::from_secs(1), retired)
+            .await
+            .unwrap()
+    );
+    assert!(signal.suspend());
+    assert!(
+        !tokio::time::timeout(Duration::from_secs(1), suspended)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_pre_arrival_read_lost_on_the_radio_does_not_consume_the_watch() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let first = AtomicBool::new(true);
+    let (raw, _) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+        if first.swap(false, Ordering::SeqCst) {
+            return None;
+        }
+        keyboard_with_the_expected_unit(request)
+    });
+    let channel = raw_scripted_channel(raw.presenting_as(0xc548)).await;
+    let route = DeviceRoute::Bolt {
+        receiver_uid: "test".to_owned(),
+        slot: 1,
+    };
+    let node = NodeId::from("receiver".to_owned());
+    let registry = ChannelRegistry::default();
+    registry.publish(node, vec![], vec![route.clone()], channel);
+    let (_signal, gate) = device_io_channel();
+    let watch = registry.watch_bolt_link(&route, UNIT, true, gate).unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), watch)
+            .await
+            .expect("radio return within Flow's advertised arrival window")
+    );
+}
+
+mod bolt_arrival;

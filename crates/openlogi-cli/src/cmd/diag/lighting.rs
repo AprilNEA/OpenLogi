@@ -55,7 +55,7 @@ pub async fn run(args: LightingArgs) -> Result<()> {
     let (route, name) = select_device(args.device.as_deref(), LIGHTING_FEATURES).await?;
 
     let _guard = if route.is_g512_x_75() {
-        Some(crate::agent::direct_access().await?)
+        Some(crate::agent::exclude().await?)
     } else {
         None
     };

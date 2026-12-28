@@ -32,7 +32,9 @@ pub struct HidppArgs {
 }
 
 pub async fn run(args: HidppArgs) -> Result<()> {
-    let _agent_lock = crate::agent::direct_access().await?;
+    // The agent holds the device's channel and may write to it at any time,
+    // including while a prompt waits.
+    let _agent_lock = crate::agent::exclude().await?;
     let (route, name) = select_device(args.device.as_deref(), &[args.feature]).await?;
     println!("device: {name} ({route})");
 

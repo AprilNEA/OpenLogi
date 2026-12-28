@@ -4,6 +4,9 @@
 //! way: what kind of client the CLI is — one a dormant agent serves without
 //! arming its input stack — and how long any one call may take once
 //! connected. The handshake's own timeout is `openlogi_ipc::client`'s.
+//!
+//! A subcommand that must not run beside the agent has one decision of its
+//! own: how to keep the agent away ([`exclude`]).
 
 use std::future::Future;
 use std::time::Duration;
@@ -50,6 +53,26 @@ pub(crate) async fn connect() -> Result<AgentClient, ConnectError> {
     client::connect_as(ClientKind::Cli).await
 }
 
+/// Keep the agent off the devices while the guard lives, or refuse because one
+/// is running. For a subcommand whose direct HID++ writes the agent would undo
+/// or fight over.
+///
+/// The agent takes this lock before any HID I/O, so holding it to the end
+/// keeps one from starting meanwhile; the endpoint check catches an agent that
+/// is already up. Only an absent endpoint counts as no agent: one that fails
+/// for any other reason may still have a holder behind it.
+pub(crate) async fn exclude() -> Result<InstanceGuard> {
+    let guard = single_instance::acquire(Role::Agent).context(
+        "could not take the agent's instance lock; quit the OpenLogi agent, then run this again",
+    )?;
+    match client::probe_version().await {
+        Err(ConnectError::Endpoint(error)) if endpoint_is_unreachable(&error) => Ok(guard),
+        Ok(_) | Err(_) => bail!(
+            "the OpenLogi agent is running or its endpoint did not answer; quit it, then run this again"
+        ),
+    }
+}
+
 /// The agent's device picture, or why it did not arrive.
 pub(crate) async fn snapshot(client: &AgentClient) -> Result<AgentSnapshot> {
     call(client.snapshot(context::current()))
@@ -62,17 +85,6 @@ pub(crate) async fn snapshot(client: &AgentClient) -> Result<AgentSnapshot> {
                 anyhow!("the running Agent disconnected while providing its device snapshot")
             }
         })
-}
-
-/// Exclude the agent for the entire direct diagnostic, including enumeration.
-pub(crate) async fn direct_access() -> Result<InstanceGuard> {
-    // An endpoint probe alone misses startup and relaunch after the probe.
-    let guard = single_instance::acquire(Role::Agent)
-        .context("quit the OpenLogi agent and any direct diagnostics before retrying")?;
-    match client::probe_version().await {
-        Err(ConnectError::Endpoint(error)) if endpoint_is_unreachable(&error) => Ok(guard),
-        Ok(_) | Err(_) => bail!("cannot confirm that the OpenLogi agent has stopped"),
-    }
 }
 
 fn endpoint_is_unreachable(error: &io::Error) -> bool {
