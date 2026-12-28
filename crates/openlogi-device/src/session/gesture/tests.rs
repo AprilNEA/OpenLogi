@@ -23,6 +23,7 @@ mod main_wheel;
 mod release;
 mod restore;
 mod session;
+mod stop;
 mod thumb_wheel;
 mod wheel_hold;
 

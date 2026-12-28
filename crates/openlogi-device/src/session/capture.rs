@@ -30,6 +30,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
+#[cfg(test)]
+pub(super) use liveness::IDLE_INTERVAL;
 use liveness::{CaptureLiveness, ChannelActivity, LivenessDecision, PingOutcome};
 use redivert::ReportingChanges;
 
@@ -284,7 +286,23 @@ pub(super) async fn run_capture<A: ArmedCapture>(
     // reconfigure. Re-arm on every broadcast, or the captured controls
     // silently revert to their native functions after the first nap.
     let root = RootFeature::new(Arc::clone(&chan), device_index, 0);
-    let stop = match root.get_feature(WirelessDeviceStatusFeature::ID).await {
+    let wake_feature = tokio::select! {
+        biased;
+        requested = &mut shutdown => Err(stop_as_requested(requested, registry, &shared)),
+        found = root.get_feature(WirelessDeviceStatusFeature::ID) => found.map_err(|error| {
+            // Only a successful lookup can establish that wake reports are
+            // unsupported. A transient failure must retire this epoch so its
+            // supervisor retries discovery before trusting capture again.
+            warn!(
+                ?error,
+                index = device_index,
+                capture = A::NAME,
+                "wake feature discovery failed — restarting capture"
+            );
+            stop_for_current_publication(registry, &shared)
+        }),
+    };
+    let stop = match wake_feature {
         Ok(info) => {
             let wireless = info.map(|info| {
                 WirelessDeviceStatusFeature::new(Arc::clone(&chan), device_index, info.index)
@@ -306,23 +324,7 @@ pub(super) async fn run_capture<A: ArmedCapture>(
             )
             .await
         }
-        Err(error) => {
-            // Only a successful lookup can establish that wake reports are
-            // unsupported. A transient failure must retire this epoch so its
-            // supervisor retries discovery before trusting capture again.
-            warn!(
-                ?error,
-                index = device_index,
-                capture = A::NAME,
-                "wake feature discovery failed — restarting capture"
-            );
-            match shutdown.try_recv() {
-                Ok(CaptureSessionStop::Handoff(route)) => CaptureStop::Handoff(route),
-                Ok(CaptureSessionStop::Shutdown) | Err(_) => {
-                    stop_for_current_publication(registry, &shared)
-                }
-            }
-        }
+        Err(stop) => stop,
     };
 
     // The slot is one last-writer-wins cell shared by every session, so a
@@ -349,6 +351,24 @@ pub(super) async fn run_capture<A: ArmedCapture>(
     .await;
     debug!(index = device_index, capture = A::NAME, "capture stopped");
     outcome
+}
+
+/// Why an armed session stops once its owner asked it to, or went away.
+///
+/// Shutdown and inventory replacement can become ready on the same turn. Prefer
+/// the typed channel transition so teardown never blindly writes through a
+/// transport already known to be obsolete. A handoff already names the
+/// successor route, so it must not fall back onto the transport the device
+/// left.
+fn stop_as_requested(
+    requested: Result<CaptureSessionStop, oneshot::error::RecvError>,
+    registry: &ChannelRegistry,
+    shared: &SharedChannel,
+) -> CaptureStop {
+    match requested {
+        Ok(CaptureSessionStop::Handoff(route)) => CaptureStop::Handoff(route),
+        Ok(CaptureSessionStop::Shutdown) | Err(_) => stop_for_current_publication(registry, shared),
+    }
 }
 
 /// Borrowed state used while monitoring one armed capture session.
@@ -501,17 +521,7 @@ async fn monitor<A: ArmedCapture>(
                 return transition;
             }
             requested = &mut shutdown => {
-                // Shutdown and inventory replacement can become ready on the
-                // same turn. Prefer the typed channel transition so teardown
-                // never blindly writes through a transport already known to
-                // be obsolete. A handoff already names the successor route, so
-                // it must not fall back onto the transport the device left.
-                return match requested {
-                    Ok(CaptureSessionStop::Handoff(route)) => CaptureStop::Handoff(route),
-                    Ok(CaptureSessionStop::Shutdown) | Err(_) => {
-                        stop_for_current_publication(context.registry, context.shared)
-                    }
-                };
+                return stop_as_requested(requested, context.registry, context.shared);
             }
             event = async {
                 match wake_events.as_ref() {
@@ -555,7 +565,13 @@ async fn monitor<A: ArmedCapture>(
                 {
                     continue;
                 }
-                let outcome = ping_outcome(context.root).await;
+                let outcome = tokio::select! {
+                    biased;
+                    requested = &mut shutdown => {
+                        return stop_as_requested(requested, context.registry, context.shared);
+                    }
+                    outcome = ping_outcome(context.root) => outcome,
+                };
                 if watchdog.liveness.finish_ping(
                     Instant::now(),
                     watchdog.activity.seq(),

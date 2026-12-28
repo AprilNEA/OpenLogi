@@ -437,25 +437,25 @@ async fn a_rejected_spec_divert_still_fails_arming() {
 }
 
 /// Two function-row keys that a process which never tore down left diverted.
-const STALE_MUTE: ScriptedControl = ScriptedControl {
+pub(super) const STALE_MUTE: ScriptedControl = ScriptedControl {
     cid: 0x00e7,
     task_id: 0,
     flags: DIVERTABLE,
     reporting: 0x01,
 };
-const STALE_VOLUME_DOWN: ScriptedControl = ScriptedControl {
+pub(super) const STALE_VOLUME_DOWN: ScriptedControl = ScriptedControl {
     cid: 0x00e8,
     ..STALE_MUTE
 };
 /// divert=0 dvalid, rawXY=0 rvalid: a leak release.
-const RELEASED: u8 = 0x22;
+pub(super) const RELEASED: u8 = 0x22;
 /// divert=1 dvalid: a keyboard session's divert.
-const KEY_DIVERTED: u8 = 0x03;
+pub(super) const KEY_DIVERTED: u8 = 0x03;
 /// divert=0 dvalid: a keyboard session's hand-back.
-const KEY_HANDED_BACK: u8 = 0x02;
+pub(super) const KEY_HANDED_BACK: u8 = 0x02;
 
 /// A keyboard with both stale keys, published on [`TEST_ROUTE`].
-async fn stale_keyboard() -> (ChannelRegistry, ReplayChannelHandle) {
+pub(super) async fn stale_keyboard() -> (ChannelRegistry, ReplayChannelHandle) {
     let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(scripted_mouse(
         vec![STALE_MUTE, STALE_VOLUME_DOWN],
         None,
@@ -471,7 +471,7 @@ async fn stale_keyboard() -> (ChannelRegistry, ReplayChannelHandle) {
 
 /// Run the capture session that a keyboard on [`TEST_ROUTE`] gets: the keyboard
 /// session when it binds `bound`, else the gesture session that releases leaks.
-fn capture_keyboard(registry: &ChannelRegistry, bound: Option<u16>) -> Session {
+pub(super) fn capture_keyboard(registry: &ChannelRegistry, bound: Option<u16>) -> Session {
     let (shutdown, shutdown_rx) = oneshot::channel();
     let registry = registry.clone();
     let task = tokio::spawn(async move {
@@ -503,7 +503,7 @@ fn capture_keyboard(registry: &ChannelRegistry, bound: Option<u16>) -> Session {
 
 /// Wait until `sessions` capture sessions have armed on the keyboard. Each
 /// looks up the wake feature once it has.
-async fn wait_until_armed(handle: &ReplayChannelHandle, sessions: usize) {
+pub(super) async fn wait_until_armed(handle: &ReplayChannelHandle, sessions: usize) {
     written_until(handle, "the wake feature lookup", |reports| {
         reports
             .iter()
@@ -585,74 +585,4 @@ async fn a_running_keyboard_session_keeps_its_key_from_the_release() {
             (STALE_VOLUME_DOWN.cid, RELEASED),
         ]
     );
-}
-
-/// Arming first reads the device, and an answer can be lost for good, as while
-/// the link comes up. A stop does not wait for it: nothing is diverted yet.
-#[tokio::test]
-async fn a_stop_does_not_wait_for_an_answer_that_arming_reads() {
-    for bound in [None, Some(STALE_VOLUME_DOWN.cid)] {
-        let (registry, handle) = stale_keyboard().await;
-        let count = handle.hold_next_response(
-            RequestMatch::Hidpp20,
-            &[0x10, 0xff, 0x22, 0x00, 0x00, 0x00, 0x00],
-        );
-        let session = capture_keyboard(&registry, bound);
-        tokio::time::timeout(Duration::from_secs(2), count.request_written())
-            .await
-            .expect("arming reads the control count");
-
-        session.shutdown.send(CaptureSessionStop::Shutdown).unwrap();
-        let outcome = tokio::time::timeout(Duration::from_secs(1), session.task)
-            .await
-            .expect("the session ends without the answer")
-            .expect("the session task does not panic");
-        let Err(failure) = outcome else {
-            panic!("the session never armed");
-        };
-        assert!(failure.into_parts().1.is_none(), "it owes no restore");
-        assert_eq!(reporting_writes(&handle), vec![]);
-    }
-}
-
-/// A stop does wait for a release that is already on its way. Otherwise a
-/// keyboard session that takes over could divert the key, and the release could
-/// land after that and leave the new binding dead.
-#[tokio::test]
-async fn a_stop_waits_for_a_release_on_its_way() {
-    let (registry, handle) = stale_keyboard().await;
-    let [cid_high, cid_low] = STALE_MUTE.cid.to_be_bytes();
-    let mut write = [0; 20];
-    write[..7].copy_from_slice(&[0x11, 0xff, 0x22, 0x30, cid_high, cid_low, RELEASED]);
-    let release = handle.hold_next_response(RequestMatch::Hidpp20, &write);
-
-    let mut gesture = capture_keyboard(&registry, None);
-    tokio::time::timeout(Duration::from_secs(2), release.request_written())
-        .await
-        .expect("arming releases the first key");
-    gesture.shutdown.send(CaptureSessionStop::Shutdown).unwrap();
-    let keyboard = capture_keyboard(&registry, Some(STALE_MUTE.cid));
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), &mut gesture.task)
-            .await
-            .is_err(),
-        "the release has not landed yet"
-    );
-    release.release();
-
-    let outcome = tokio::time::timeout(Duration::from_secs(1), gesture.task)
-        .await
-        .expect("the session stops once the release has landed")
-        .expect("the session task does not panic");
-    assert!(outcome.is_err(), "the session never armed");
-    written_until(&handle, "the bound key's divert", |_| {
-        reporting_writes(&handle).len() == 2
-    })
-    .await;
-    assert_eq!(
-        reporting_writes(&handle),
-        vec![(STALE_MUTE.cid, RELEASED), (STALE_MUTE.cid, KEY_DIVERTED)],
-        "the stop still ends the release of the other key"
-    );
-    keyboard.stop().await;
 }

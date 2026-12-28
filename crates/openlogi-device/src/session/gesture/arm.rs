@@ -277,6 +277,8 @@ pub(super) async fn arm_controls(
         && let Some(rc) = &armed.reprog
     {
         release_unarmed_controls(shared.route(), rc, &plan, shutdown).await?;
+        // A stop that came during the last release has no later read to end.
+        read_until_stopped(shutdown, async { Ok(()) }).await?;
     }
     if let Err(error) = divert_controls(&device, chan, slot, spec, plan, &mut armed).await {
         let pending = armed.into_pending(shared);

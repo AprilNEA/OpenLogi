@@ -7,7 +7,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 /// A channel must be wholly idle for this long before capture probes it.
-pub(super) const IDLE_INTERVAL: Duration = Duration::from_secs(20);
+pub(in crate::session) const IDLE_INTERVAL: Duration = Duration::from_secs(20);
 
 /// Consecutive all-silent probes after which capture replaces the channel.
 const SILENT_STRIKES_BEFORE_RESTART: u8 = 2;
