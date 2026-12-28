@@ -56,10 +56,13 @@ v10 adds the per-device `disabled_keys` policy. Older readers reject a v10
 header before parsing its fields. A v9 file without the policy still loads.
 v11 adds the `[flow]` section. Older readers reject a v11 header before
 parsing its fields. A v10 file without the section loads with Flow disabled.
+v12 adds `app_settings.pan_sensitivity`, `app_settings.pan_move_pointer`, and
+the `Pan` action. Older readers reject a v12 header before parsing it; a v11
+file without the settings loads with the 100% (1:1) default and pointer pinning.
 
 ## Shape
 
-`schema_version` is required and currently `11`. `selected_device` is an
+`schema_version` is required and currently `12`. `selected_device` is an
 optional physical device key.
 
 `[app_settings]` contains application-wide preferences:
@@ -75,6 +78,13 @@ optional physical device key.
   eases its main wheel either way
 - `vertical_scroll_sensitivity`, from `1` through `100` (`14` is 1×);
   continuous trackpad input remains native
+- `pan_sensitivity`, from `1` through `200`, scales the macOS `Pan` action's
+  scroll distance against pointer travel (`100` is the 1:1 default, and
+  `200` is 2×)
+- `pan_move_pointer` (off by default): while the macOS `Pan` action is held,
+  `false` pins the pointer where the press started and turns pointer travel
+  into scroll only; `true` lets the pointer move with the drag while the same
+  travel still scrolls
 - `thumbwheel_sensitivity`, from `1` through `100` (`14` is 1×)
 - `[app_settings.momentum_scrolling]` (off by default) is momentum scrolling
   for every mouse whose `smooth_wheel` is on; a device's own
@@ -193,6 +203,15 @@ Common device fields are:
   set back to the Settings › General value
 - `bindings`: a button maps to one action, an independent short/long action
   pair, or a gesture-direction map.
+  On macOS a standard mouse button can bind `Pan` to pan the content under the
+  pointer: while the button is held, pointer travel scrolls; the pointer stays
+  put unless `pan_move_pointer` is enabled, in which case it travels with the
+  drag. A press without travel keeps the button's native click. Pan is
+  handled by the OS input hook, so it needs `capture_mouse_events`; the
+  desktop offers it in the mouse button picker for Middle Click, Back, and
+  Forward on macOS. For example, `MiddleClick = "Pan"` replaces middle-click
+  panning the way Logi Options+ does it. Other platforms keep the button
+  native for now.
   `Thumbwheel` is the thumb wheel's capacitive tap, bindable from the wheel's
   entry in the Buttons panel alongside its rotation preset; it stays inert
   (`None`) by default, because the wheel reports taps from incidental thumb
