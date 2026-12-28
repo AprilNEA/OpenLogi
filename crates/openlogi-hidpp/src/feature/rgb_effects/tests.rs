@@ -486,7 +486,7 @@ fn identical_claim_retry_does_not_wait_for_quarantine() {
             )
         };
         claim().await.unwrap_err();
-        let mut retry = Box::pin(claim());
+        let mut retry = std::pin::pin!(claim());
         assert!(futures::poll!(retry.as_mut()).is_pending());
         assert_eq!(handle.written_reports().len(), 2);
     });
