@@ -194,8 +194,10 @@ pub use succession::Identity;
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
-/// v47: firmware effects, light bar, keys, startup, power and Game Mode
-///      appended to [`Lighting`], plus `HidppOperation::Analog`.
+/// v47: `FlowStatus::edge_off` and [`FlowEdgeOff`] appended — why moving the
+///      pointer off a screen edge cannot switch from this computer; firmware
+///      effects, light bar, keys, startup, power and Game Mode appended to
+///      [`Lighting`], plus `HidppOperation::Analog`.
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
@@ -379,6 +381,26 @@ pub struct FlowStatus {
     /// enabled. `None` while pairing is closed: never started, stopped,
     /// expired, or lost with an agent restart. See [`FlowPairingPhase`].
     pub pairing: Option<FlowPairingPhase>,
+    /// Why moving the pointer off a screen edge cannot switch from this
+    /// computer, or `None` while nothing is known to stop it. Other computers
+    /// can switch to this one either way. See [`FlowEdgeOff`].
+    pub edge_off: Option<FlowEdgeOff>,
+}
+
+/// Why moving the pointer off a screen edge cannot switch from this computer.
+///
+/// Append new variants only: the enum crosses the bincode IPC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FlowEdgeOff {
+    /// The session does not let OpenLogi read the pointer: a Wayland
+    /// session, or no display.
+    NoPointer,
+    /// `capture_mouse_events = false` keeps the OS mouse hook off, so
+    /// pointer motion never reaches Flow.
+    MouseCaptureOff,
+    /// The OS mouse hook is not running: Accessibility is not granted on
+    /// macOS, or the hook could not start.
+    NoMouseHook,
 }
 
 /// One configured Flow peer and the state of its session.

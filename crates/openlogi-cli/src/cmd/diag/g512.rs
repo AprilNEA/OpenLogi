@@ -68,7 +68,7 @@ pub async fn run(args: Args) -> Result<()> {
         Err(error) => return Err(error.into()),
     };
     let _guard = if client.is_none() {
-        Some(agent::direct_access().await?)
+        Some(agent::exclude().await?)
     } else {
         None
     };

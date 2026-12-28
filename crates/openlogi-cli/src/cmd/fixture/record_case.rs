@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use crate::agent::direct_access;
+use crate::agent::exclude;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, ValueEnum};
 use openlogi_core::device::DeviceInventory;
@@ -257,7 +257,7 @@ pub async fn run(args: RecordCaseArgs) -> Result<()> {
 }
 
 pub(super) async fn prepare_contribution_target(selector: Option<&str>) -> Result<CaptureTarget> {
-    let agent_guard = direct_access().await?;
+    let agent_guard = exclude().await?;
     eprintln!(
         "warning: fixture case capture reads hardware directly with this CLI process's own HID \
          permission and identity, not the OpenLogi agent"
@@ -512,7 +512,7 @@ mod tests {
             {
                 let _capture = CaptureTarget {
                     target: direct("Synthetic", 0xb034),
-                    _agent_guard: direct_access().await.unwrap(),
+                    _agent_guard: exclude().await.unwrap(),
                 };
                 let output = child("contender").output().unwrap();
                 assert!(
@@ -527,14 +527,14 @@ mod tests {
             // An endpoint accepting connections but not serving a handshake
             // must still fail closed, even when no agent holds the lock.
             let _listener = openlogi_ipc::transport::bind().unwrap();
-            direct_access()
+            exclude()
                 .await
                 .err()
                 .expect("an unresponsive endpoint must refuse capture");
             drop(single_instance::acquire(Role::Agent).unwrap());
 
             // Cancelling a pending admission also releases the acquired lock.
-            let mut pending = Box::pin(direct_access());
+            let mut pending = Box::pin(exclude());
             assert!(futures::poll!(&mut pending).is_pending());
             assert!(matches!(
                 single_instance::acquire(Role::Agent),
