@@ -144,7 +144,7 @@ fn requests(reports: &[Vec<u8>], function: u8, cid: u16) -> Vec<Vec<u8>> {
 }
 
 /// Wait until `done` holds for the reports written so far.
-async fn written_until(
+pub(super) async fn written_until(
     handle: &ReplayChannelHandle,
     what: &str,
     done: impl Fn(&[Vec<u8>]) -> bool,
@@ -158,11 +158,11 @@ async fn written_until(
     .unwrap_or_else(|_| panic!("the session never wrote {what}"));
 }
 
-/// A running gesture capture session over `raw`: the gesture button diverted
-/// with raw XY, then the middle button diverted plainly.
-struct Session {
-    shutdown: oneshot::Sender<CaptureSessionStop>,
-    task: tokio::task::JoinHandle<Result<CaptureSessionOutcome, CaptureSessionFailure>>,
+/// A running capture session. [`Self::start`] diverts the gesture button with
+/// raw XY, then the middle button plainly.
+pub(super) struct Session {
+    pub(super) shutdown: oneshot::Sender<CaptureSessionStop>,
+    pub(super) task: tokio::task::JoinHandle<Result<CaptureSessionOutcome, CaptureSessionFailure>>,
 }
 
 impl Session {
@@ -210,7 +210,7 @@ impl Session {
     }
 
     /// Stop the session and require that it handed every control back.
-    async fn stop(self) {
+    pub(super) async fn stop(self) {
         self.shutdown.send(CaptureSessionStop::Shutdown).unwrap();
         let outcome = tokio::time::timeout(Duration::from_secs(2), self.task)
             .await
