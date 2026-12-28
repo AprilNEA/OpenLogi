@@ -999,3 +999,100 @@ fn a_keyboards_gesture_capture_ignores_the_keys_its_keyboard_session_diverts() {
     assert!(!unbound.spec.release_leaks);
     assert!(target(&orch, "mouse").spec.release_leaks);
 }
+
+/// Every mouse may have a button 6, so the hook claims it only while the
+/// selected mouse's G6 is routed there. An app's "Do Nothing" is still a claim.
+#[test]
+#[cfg(target_os = "macos")]
+fn hook_maps_carry_g6_only_while_it_gestures_there() {
+    let g6 = |config: Config| {
+        let mut orch = orchestrator(config);
+        orch.devices = vec![dev("1b03c", 1, true)];
+        orch.current_app = Some("game".into());
+        orch.rebuild();
+        let maps = orch.shared.hook_maps.read().expect("hook maps");
+        (
+            maps.bindings.get(&ButtonId::G6).cloned(),
+            maps.gestures.contains_key(&ButtonId::G6),
+        )
+    };
+    assert_eq!(g6(Config::default()), (None, false));
+
+    let mut single = Config::default();
+    single.set_binding("1b03c", ButtonId::G6, Binding::Single(Action::Copy));
+    assert_eq!(g6(single), (None, false), "the spy has a single action");
+
+    let mut config = Config::default();
+    config.set_gesture_mode("1b03c", ButtonId::G6, true);
+    assert!(g6(config.clone()).1);
+    let mut onboard = config.clone();
+    onboard.set_onboard_memory(
+        "1b03c",
+        Some(openlogi_core::config::OnboardMemory::Profile(
+            openlogi_core::hid::ProfileIndex::new(1).unwrap(),
+        )),
+    );
+    assert_eq!(g6(onboard), (None, false), "an onboard profile has it");
+    config.app_settings.mouse_profile_target = openlogi_core::config::MouseProfileTarget::Focused;
+    config.set_per_app_binding("1b03c", "game", ButtonId::G6, Some(Action::None));
+    assert_eq!(g6(config), (Some(Binding::Single(Action::None)), false));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_g6_map_without_a_click_takes_the_layouts() {
+    use openlogi_core::binding::GestureDirection;
+    use std::collections::BTreeMap;
+
+    let mut config = Config::default();
+    config.set_binding(
+        "1b03c",
+        ButtonId::G6,
+        Binding::Gesture(BTreeMap::from([(
+            GestureDirection::Up,
+            Action::MissionControl,
+        )])),
+    );
+    let mut orch = orchestrator(config);
+    orch.devices = vec![dev("1b03c", 1, true)];
+    orch.rebuild();
+    let maps = orch.shared.hook_maps.read().expect("hook maps");
+    assert_eq!(
+        maps.gestures[&ButtonId::G6].get(&GestureDirection::Click),
+        Some(&Action::CycleDpiPresets)
+    );
+}
+
+/// The hook holds the selected mouse's bindings and needs Accessibility, so
+/// losing either hands a gesturing G6 back to the spy.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_gesturing_g6_goes_to_the_hook_only_while_the_hook_serves_its_mouse() {
+    use openlogi_hid::session::gesture::{OnboardTarget, SlotRoute};
+
+    let mut config = Config::default();
+    config.set_gesture_mode("1b03c", ButtonId::G6, true);
+    let mut orch = orchestrator(config);
+    orch.devices = vec![dev("1b03c", 1, true), dev("b", 2, true)];
+    let g6_route = |orch: &Orchestrator| {
+        let plans = orch.shared.capture_plans.borrow();
+        let plan = plans.plans().first().expect("the online device is planned");
+        let Some(OnboardTarget::Host(host)) = &plan.target.spec.onboard else {
+            panic!("a gesturing G6 needs host mode");
+        };
+        host.slots
+            .iter()
+            .find(|(button, _)| *button == ButtonId::G6)
+            .map(|&(_, route)| route)
+    };
+    orch.set_os_mouse_hook_available(true);
+    assert_eq!(g6_route(&orch), Some(SlotRoute::Native));
+    orch.current = 1;
+    orch.rebuild();
+    assert_eq!(g6_route(&orch), Some(SlotRoute::Captured), "not selected");
+    orch.current = 0;
+    orch.rebuild();
+    assert_eq!(g6_route(&orch), Some(SlotRoute::Native));
+    orch.set_os_mouse_hook_available(false);
+    assert_eq!(g6_route(&orch), Some(SlotRoute::Captured), "no hook");
+}

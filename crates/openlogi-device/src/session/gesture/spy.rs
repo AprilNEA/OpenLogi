@@ -518,6 +518,20 @@ mod tests {
         );
     }
 
+    /// A G309's own factory table sends button 6 from this slot.
+    #[test]
+    fn mapping_sends_button_six_for_a_native_g6() {
+        let host = HostMode {
+            slots: vec![
+                (ButtonId::Forward, SlotRoute::Native),
+                (ButtonId::G6, SlotRoute::Native),
+            ],
+            report_rate: None,
+        };
+        assert_eq!(host.mapping(), [5, 6]);
+        assert_eq!(host.captured().count(), 0);
+    }
+
     /// The G502 X LIGHTSPEED puts the sniper on slot 4 and Forward on slot 5;
     /// the mapping follows the button, not the slot index. Built by hand
     /// because the layout lives in `openlogi-core`'s gaming table.

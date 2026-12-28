@@ -181,8 +181,8 @@ pub fn hidpp_gesture_maps_for(
 
 /// Per-direction maps for every OS-hook button with a stored gesture binding on
 /// `config_key`, with `app_bundle`'s per-app overlay applied, for the OS hook to
-/// resolve a hold+swipe. Middle Click, Back, and Forward can each enter
-/// gesture mode through the GUI.
+/// resolve a hold+swipe. Middle Click, Back, Forward, and a G button the hook
+/// can see can each enter gesture mode through the GUI.
 /// Gesture mode is per-button (see [`Config::is_gesture_mode`]), so any number
 /// of entries may be live at once — concurrency between them is the hook's
 /// first-hold-wins policy, not a config concern.

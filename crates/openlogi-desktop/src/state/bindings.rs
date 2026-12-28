@@ -665,7 +665,8 @@ impl AppState {
     /// rebuild, and refreshes the projected maps the UI reads.
     pub fn commit_gesture_mode(&mut self, button: ButtonId, enabled: bool) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
-        if enabled && !button.supports_gesture_mode() {
+        let layout = self.current_gaming_layout();
+        if enabled && !GamingLayout::offers_gestures(layout, button) {
             debug!(?button, "gesture mode is not supported for this control");
             return events;
         }
@@ -699,7 +700,7 @@ impl AppState {
             return events;
         }
         self.config
-            .edit(|config| config.set_gesture_mode(&key, button, enabled));
+            .edit(|config| config.set_gesture_mode_on(&key, layout, button, enabled));
         // The mode change shuffles bindings between the single + gesture maps.
         self.refresh_binding_projections();
         self.persist_and_reload("gesture-mode change");

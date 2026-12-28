@@ -16,7 +16,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{
-    ActionRingIcon, Binding, ButtonId, GamingButtons, GamingLayout, GridKey, KeypadPage, ModeKey,
+    ActionRingIcon, Binding, ButtonId, GamingButtons, GamingLayout, GestureDirection, GridKey,
+    KeypadPage, ModeKey, default_binding_on,
 };
 use openlogi_core::bindings::{bindings_on_page, button_bindings_for, oshook_gestures_for};
 use openlogi_core::config::{
@@ -44,7 +45,7 @@ use tracing::{debug, info, warn};
 use crate::action_ring::ActionRingSessionSpec;
 use crate::capture_plan::{
     CapturePublication, PlanDevice, SharedCapturePlans, buttons_unlike_focus,
-    hidpp_side_gesture_maps_for, plan_for_device, shift_bindings_for,
+    g_button_gestures_on_hook, hidpp_side_gesture_maps_for, plan_for_device, shift_bindings_for,
 };
 use crate::flow::{FlowController, InventoryDevice};
 use crate::hardware::{
@@ -1050,10 +1051,24 @@ impl Orchestrator {
         }
         let (app, pointer_target) = self.mouse_context();
         let pointer = self.pointer_selection(key, app, pointer_target);
-        // The OS hook only sees standard HID buttons, whose defaults no
-        // G-series layout changes, so this map needs no layout.
-        let mut bindings = button_bindings_for(&self.config, key, app, None);
+        let layout = selected.and_then(|device| GamingLayout::for_model_key(&device.model_key));
+        let mut bindings = button_bindings_for(&self.config, key, app, layout);
         let mut gestures = oshook_gestures_for(&self.config, key, app);
+        // Any mouse may have a button 6. The hook claims it only while this
+        // one's G6 is routed there; otherwise the spy has it, and a press the
+        // hook sees is somebody else's.
+        if !key
+            .is_some_and(|key| g_button_gestures_on_hook(&self.config, key, layout, ButtonId::G6))
+        {
+            bindings.remove(&ButtonId::G6);
+            gestures.remove(&ButtonId::G6);
+        }
+        // A hand-written map may leave out the click, which only the layout
+        // knows for a G button.
+        if let Some(map) = gestures.get_mut(&ButtonId::G6) {
+            map.entry(GestureDirection::Click)
+                .or_insert_with(|| default_binding_on(layout, ButtonId::G6));
+        }
         if cfg!(target_os = "macos")
             && let Some(key) = key
             && !self.is_spy_only(key)
@@ -1586,7 +1601,11 @@ impl Orchestrator {
             // one arms, and only the keyboard family gets one
             // ([`Self::keyboard_specs_for`]).
             plan.target.spec.release_leaks = !dev.kind.is_keyboard_family();
-            let mut plan = plan.with_onboard(&self.config, layout);
+            // The hook holds the selected device's bindings only, so any other
+            // mouse keeps its G buttons with the spy.
+            let hook_serves_device =
+                self.os_mouse_hook_available && self.current_key() == Some(dev.config_key.as_str());
+            let mut plan = plan.with_onboard(&self.config, layout, hook_serves_device);
             if let Some(keyboard) = keyboards
                 .iter()
                 .find(|keyboard| keyboard.route == plan.target.route)

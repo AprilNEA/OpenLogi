@@ -256,7 +256,10 @@ Common device fields are:
   the mouse uses the buttons and DPI levels stored in that profile. When the
   field is absent, the agent selects host mode only if a setting needs it: a
   `report_rate`, a G-Shift binding, or a remapped button that the mouse
-  reports only in host mode. Otherwise the agent leaves the onboard mode alone
+  reports only in host mode. Otherwise the agent leaves the onboard mode alone.
+  On macOS, `G6` (the DPI button) of a G309 LIGHTSPEED can hold a gesture map.
+  The input hook runs the swipes, so they need the Accessibility permission and
+  the mouse to be the selected device. Without either, only its click runs
 - `action_ring`: default and complete per-application eight-slot layouts;
   `action_ring.per_app` takes the same selectors as `per_app_bindings`,
   including the Windows `exe:<filename>` fallback and `app:<alias>` keys

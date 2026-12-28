@@ -40,9 +40,9 @@ pub(crate) use diverted::DivertedButtons;
 pub struct HookMaps {
     /// Per-button immediate or threshold binding — the non-gesture dispatch path.
     pub bindings: BTreeMap<ButtonId, Binding>,
-    /// Per-direction maps for the OS-hook gesture buttons (Middle/Back/Forward in
-    /// gesture mode), so a hold+swipe resolves to a bound action. HID++
-    /// gesture sources use the gesture watcher's separate map instead.
+    /// Per-direction maps for the OS-hook buttons in gesture mode, so a
+    /// hold+swipe resolves to a bound action. HID++ gesture sources use the
+    /// gesture watcher's separate map instead.
     pub gestures: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     /// The pointer context that selected this snapshot, or `None` for the
     /// focused policy.
@@ -153,7 +153,7 @@ pub type SharedKeyboardBindings = Arc<RwLock<BTreeMap<KeyTrigger, Action>>>;
 /// interrupt to end it, see [`press_transition`]) leaves one lingering.
 const HOLD_STALE_AFTER: Duration = Duration::from_secs(10);
 
-/// A gesture button's (Middle/Back/Forward) press held for a swipe. The swipe
+/// An OS-hook gesture button's press held for a swipe. The swipe
 /// detection itself is the hold's own [`SwipeAccumulator`], which commits a
 /// swipe *mid-motion* like the HID++ gesture-button path in `openlogi-hid`; a
 /// hold that never commits a direction is a plain click, fired on release.
@@ -472,7 +472,7 @@ fn try_queue_action(
     }
 }
 
-/// Remap path for Middle/Back/Forward. Must stay lock-light and non-blocking.
+/// Remap path for the OS-hook buttons. Must stay lock-light and non-blocking.
 fn handle_button(
     id: ButtonId,
     pressed: bool,
@@ -845,8 +845,6 @@ fn is_native_click(id: ButtonId, action: &Action) -> bool {
             | (ButtonId::MiddleClick, Action::MiddleClick)
             | (ButtonId::Back, Action::MouseBack)
             | (ButtonId::Forward, Action::MouseForward)
-            // Another mouse's plain button 6. Nobody bound it, so hands off.
-            | (ButtonId::G6, Action::None)
     )
 }
 

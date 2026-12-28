@@ -408,6 +408,13 @@ mod tests {
         CGEvent::new_keyboard_event(source, vk, true).expect("a keyboard event")
     }
 
+    /// macOS counts buttons from 0, so HID button 6 arrives as 5.
+    #[test]
+    fn hid_button_six_is_g6() {
+        assert_eq!(super::button_number_to_id(5), Some(ButtonId::G6));
+        assert_eq!(super::button_number_to_id(6), None);
+    }
+
     #[test]
     fn a_key_openlogi_posted_is_not_translated() {
         let event = key_down(0x7a);

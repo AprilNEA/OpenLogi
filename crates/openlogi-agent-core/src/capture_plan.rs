@@ -98,9 +98,41 @@ pub struct DeviceCapturePlan {
     pub dispatch: DispatchPlan,
 }
 
+/// Whether G button `button` of the device at `key` gestures through the OS
+/// hook, so the mouse must report it natively and the hook must act on it.
+/// The capture plan and the hook's maps both ask here: if they disagreed, the
+/// button would fall down the gap between them.
+pub(crate) fn g_button_gestures_on_hook(
+    config: &Config,
+    key: &str,
+    layout: Option<&GamingLayout>,
+    button: ButtonId,
+) -> bool {
+    config.app_settings.capture_mouse_events
+        && GamingLayout::offers_gestures(layout, button)
+        && ButtonId::G_BUTTONS.contains(&button)
+        && matches!(
+            config.stored_bindings(key).get(&button),
+            Some(Binding::Gesture(_))
+        )
+        // A mouse running an onboard profile keeps its G buttons to itself.
+        && matches!(
+            config.effective_onboard_memory(key, layout),
+            Some(OnboardMemory::Off)
+        )
+}
+
 impl DeviceCapturePlan {
+    /// Give the plan its onboard mode and, in host mode, a route for every
+    /// button. `hook_serves_device` says whether the OS hook runs and holds
+    /// this device's bindings.
     #[must_use]
-    pub fn with_onboard(mut self, config: &Config, layout: Option<&GamingLayout>) -> Self {
+    pub fn with_onboard(
+        mut self,
+        config: &Config,
+        layout: Option<&GamingLayout>,
+        hook_serves_device: bool,
+    ) -> Self {
         let key = &self.dispatch.config_key;
         let shift = config.uses_gshift(key);
         // Spy reports carry no motion, so gesture buttons stay with the OS hook.
@@ -121,12 +153,12 @@ impl DeviceCapturePlan {
                     layout
                         .buttons()
                         .map(|button| {
-                            // A gesturing G6 has to reach the hook as a real
-                            // button: the spy knows it is held, but not where
-                            // the mouse is off to.
-                            let hook_gesture = config.app_settings.capture_mouse_events
-                                && button.is_os_hook_gesture_source()
-                                && keeps_gestures(button);
+                            // A gesturing G button has to reach the hook as a
+                            // real button: the spy knows it is held, but not
+                            // where the mouse is off to. With no hook to catch
+                            // it, the spy keeps it and the click still lands.
+                            let hook_gesture = hook_serves_device
+                                && g_button_gestures_on_hook(config, key, Some(layout), button);
                             let captured = (layout.needs_host_mode(button) && !hook_gesture)
                                 || (shift
                                     && may_capture(button)
@@ -461,7 +493,9 @@ pub fn plan_for_device(
 
 #[cfg(test)]
 mod tests {
-    use openlogi_core::binding::{Binding, LongPressBinding, WheelHoldBinding};
+    use openlogi_core::binding::{
+        Binding, G309_LIGHTSPEED, G502_LIGHTSPEED, LongPressBinding, WheelHoldBinding,
+    };
     use openlogi_core::hid::{ProfileIndex, ReportRate};
     use openlogi_hid::reprog_controls::{
         GESTURE_BUTTON_CID, HAPTIC_PANEL_CID, MULTIPLATFORM_GESTURE_BUTTON_CID,
@@ -541,24 +575,36 @@ mod tests {
         )
     }
 
-    /// The plan the orchestrator builds for a G502 LIGHTSPEED: its bindings
-    /// and its onboard target see the same layout.
-    fn g502_plan(config: &Config) -> DeviceCapturePlan {
-        let layout = &openlogi_core::binding::G502_LIGHTSPEED;
+    /// The plan the orchestrator builds for a mouse with `layout`: its
+    /// bindings and its onboard target see the same one.
+    fn gaming_plan(
+        config: &Config,
+        config_key: &str,
+        layout: &'static GamingLayout,
+        hook_serves_device: bool,
+    ) -> DeviceCapturePlan {
         super::plan_for_device(
             config,
             super::PlanDevice {
                 physical_key: PhysicalDeviceKey::parse("receiver:cafe:slot:2")
                     .expect("fixture should be a physical key"),
-                config_key: "g502",
+                config_key,
                 route: route(),
                 layout: Some(layout),
             },
             None,
             0,
-            true,
+            hook_serves_device,
         )
-        .with_onboard(config, Some(layout))
+        .with_onboard(config, Some(layout), hook_serves_device)
+    }
+
+    fn g502_plan(config: &Config) -> DeviceCapturePlan {
+        gaming_plan(config, "g502", &G502_LIGHTSPEED, true)
+    }
+
+    fn g309_plan(config: &Config, hook_serves_device: bool) -> DeviceCapturePlan {
+        gaming_plan(config, "g309", &G309_LIGHTSPEED, hook_serves_device)
     }
 
     /// Whether `plan` diverts `button` at all. The plan filters the divert
@@ -620,16 +666,45 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn a_gesturing_g6_enters_host_mode_and_stays_native_for_the_hook() {
         let mut cfg = Config::default();
-        cfg.set_gesture_mode("g502", ButtonId::G6, true);
-        let slots = host_slots(&g502_plan(&cfg)).expect("host mode");
+        cfg.set_gesture_mode("g309", ButtonId::G6, true);
+        let slots = host_slots(&g309_plan(&cfg, true)).expect("host mode");
         assert!(slots.contains(&(ButtonId::G6, SlotRoute::Native)));
-        assert!(slots.contains(&(ButtonId::G7, SlotRoute::Captured)));
 
         cfg.app_settings.capture_mouse_events = false;
-        let slots = host_slots(&g502_plan(&cfg)).expect("host mode");
+        let slots = host_slots(&g309_plan(&cfg, true)).expect("host mode");
         assert!(
             slots.contains(&(ButtonId::G6, SlotRoute::Captured)),
             "with no hook to swipe on, the spy keeps the button"
+        );
+    }
+
+    /// A hand-written gesture on a mouse nobody has checked must not strand
+    /// its G6 on a button number it may never send.
+    #[test]
+    fn a_gesturing_g6_stays_captured_on_an_unchecked_model() {
+        let mut cfg = Config::default();
+        cfg.set_gesture_mode("g502", ButtonId::G6, true);
+        let slots = host_slots(&g502_plan(&cfg)).expect("host mode");
+        assert!(slots.contains(&(ButtonId::G6, SlotRoute::Captured)));
+    }
+
+    #[test]
+    fn g6_hook_unavailable_falls_back_to_spy() {
+        let mut cfg = Config::default();
+        cfg.set_gesture_mode_on("g309", Some(&G309_LIGHTSPEED), ButtonId::G6, true);
+        let plan = g309_plan(&cfg, false);
+        assert!(
+            host_slots(&plan)
+                .expect("host mode")
+                .contains(&(ButtonId::G6, SlotRoute::Captured))
+        );
+        assert_eq!(
+            plan.dispatch
+                .bindings
+                .get(&ButtonId::G6)
+                .map(Binding::click_action),
+            Some(Action::CycleDpiPresets),
+            "the spy still has a click to run"
         );
     }
 
@@ -711,7 +786,8 @@ mod tests {
         cfg.set_binding("g403", ButtonId::Back, Binding::Single(Action::Copy));
         cfg.set_onboard_memory("g403", Some(OnboardMemory::Off));
         cfg.set_report_rate("g403", ReportRate::new(500));
-        let plan = plan_for_device(&cfg, "g403", route(), None, 0, true).with_onboard(&cfg, None);
+        let plan =
+            plan_for_device(&cfg, "g403", route(), None, 0, true).with_onboard(&cfg, None, true);
         assert_eq!(
             plan.target.spec.onboard,
             Some(OnboardTarget::Host(HostMode {

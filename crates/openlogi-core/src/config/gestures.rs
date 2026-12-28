@@ -8,8 +8,8 @@
 
 use super::Config;
 use crate::binding::{
-    Action, Binding, ButtonId, GestureDirection, default_binding, default_binding_for,
-    default_gesture_binding,
+    Action, Binding, ButtonId, GamingLayout, GestureDirection, default_binding_for,
+    default_binding_on, default_gesture_binding,
 };
 
 impl Config {
@@ -29,7 +29,7 @@ impl Config {
         direction: GestureDirection,
         action: Action,
     ) {
-        if let Binding::Gesture(map) = self.ensure_gesture_binding(device_key, button) {
+        if let Binding::Gesture(map) = self.ensure_gesture_binding(device_key, None, button) {
             map.insert(direction, action);
         }
     }
@@ -41,14 +41,23 @@ impl Config {
     /// ([`Binding::fill_gesture_defaults`]) or set just one. Shared by
     /// [`Self::set_gesture_mode`] and [`Self::set_gesture_direction`] so the two
     /// promote a button into gesture mode identically.
-    fn ensure_gesture_binding(&mut self, device_key: &str, button: ButtonId) -> &mut Binding {
+    fn ensure_gesture_binding(
+        &mut self,
+        device_key: &str,
+        layout: Option<&GamingLayout>,
+        button: ButtonId,
+    ) -> &mut Binding {
         let entry = self
             .devices
             .entry(device_key.to_string())
             .or_default()
             .bindings
             .entry(button)
-            .or_insert_with(|| default_binding_for(button));
+            .or_insert_with(|| {
+                layout
+                    .and_then(|layout| layout.stock_action(button))
+                    .map_or_else(|| default_binding_for(button), Binding::Single)
+            });
         entry.upgrade_to_gesture();
         entry
     }
@@ -98,19 +107,31 @@ impl Config {
     ///
     /// Off: stash the live map, then demote to a [`Binding::Single`] of the
     /// map's `Click` action, falling back to the button's canonical
-    /// [`default_binding`] when the map has no explicit `Click` — a demoted
+    /// [`default_binding_on`] when the map has no explicit `Click` — a demoted
     /// button always keeps a meaningful press. A button gesturing only by
     /// default (no stored binding) stashes its seeded default map and is
     /// pinned off with an explicit `Single` at its canonical default.
     ///
     /// [`DeviceConfig::disabled_gestures`]: super::DeviceConfig::disabled_gestures
     pub fn set_gesture_mode(&mut self, device_key: &str, button: ButtonId, enabled: bool) {
+        self.set_gesture_mode_on(device_key, None, button, enabled);
+    }
+
+    /// [`Self::set_gesture_mode`] for a G-series mouse, whose `layout` names
+    /// the click a G button starts gesturing with and goes back to.
+    pub fn set_gesture_mode_on(
+        &mut self,
+        device_key: &str,
+        layout: Option<&GamingLayout>,
+        button: ButtonId,
+        enabled: bool,
+    ) {
         if enabled {
             let device = self.devices.entry(device_key.to_string()).or_default();
             if let Some(map) = device.disabled_gestures.remove(&button) {
                 device.bindings.insert(button, Binding::Gesture(map));
             } else {
-                self.ensure_gesture_binding(device_key, button)
+                self.ensure_gesture_binding(device_key, layout, button)
                     .fill_gesture_defaults();
             }
             return;
@@ -121,7 +142,7 @@ impl Config {
                 if let Binding::Gesture(map) = binding {
                     device.disabled_gestures.insert(button, map.clone());
                 }
-                binding.demote_to_single(default_binding(button));
+                binding.demote_to_single(default_binding_on(layout, button));
             }
             None => {
                 if default_binding_for(button).is_gesture() {
@@ -135,7 +156,7 @@ impl Config {
                     );
                     device
                         .bindings
-                        .insert(button, Binding::Single(default_binding(button)));
+                        .insert(button, Binding::Single(default_binding_on(layout, button)));
                 }
             }
         }

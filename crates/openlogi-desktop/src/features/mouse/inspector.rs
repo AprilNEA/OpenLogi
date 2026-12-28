@@ -260,33 +260,38 @@ fn button_inspector(
                     }),
             )
         })
-        .when(can_enable_gestures(button, data.editing_app), |panel| {
-            let observer = picker.view.clone();
-            let unavailable = button == ButtonId::DpiToggle && !data.dpi_gestures;
-            panel
-                .child(
-                    control_button("inspector-use-gestures")
-                        .w_full()
-                        .icon(Icon::empty().path(GESTURE_BUTTON_ICON))
-                        .label(tr!("actions.use_gestures"))
-                        .disabled(unavailable)
-                        .on_click(move |_, _, cx| {
-                            AppState::apply(cx, |state| state.commit_gesture_mode(button, true));
-                            observer.update(cx, |view, cx| {
-                                view.select_gesture_direction(GestureDirection::Click);
-                                cx.notify();
-                            });
-                        }),
-                )
-                .when(unavailable, |panel| {
-                    panel.child(
-                        div()
-                            .text_body()
-                            .text_color(pal.text_muted)
-                            .child(tr!("actions.dpi_gestures_unavailable")),
+        .when(
+            can_enable_gestures(button, data.layout, data.editing_app),
+            |panel| {
+                let observer = picker.view.clone();
+                let unavailable = button == ButtonId::DpiToggle && !data.dpi_gestures;
+                panel
+                    .child(
+                        control_button("inspector-use-gestures")
+                            .w_full()
+                            .icon(Icon::empty().path(GESTURE_BUTTON_ICON))
+                            .label(tr!("actions.use_gestures"))
+                            .disabled(unavailable)
+                            .on_click(move |_, _, cx| {
+                                AppState::apply(cx, |state| {
+                                    state.commit_gesture_mode(button, true)
+                                });
+                                observer.update(cx, |view, cx| {
+                                    view.select_gesture_direction(GestureDirection::Click);
+                                    cx.notify();
+                                });
+                            }),
                     )
-                })
-        })
+                    .when(unavailable, |panel| {
+                        panel.child(
+                            div()
+                                .text_body()
+                                .text_color(pal.text_muted)
+                                .child(tr!("actions.dpi_gestures_unavailable")),
+                        )
+                    })
+            },
+        )
         .children(
             data.press_force
                 .map(|press_force| force_sensing_row(press_force, pal)),
@@ -600,8 +605,12 @@ fn gesture_directions(
 /// Whether the default-profile inspector may promote `button` into gesture
 /// mode. Per-app bindings are single-action overrides, so they cannot carry a
 /// direction map.
-fn can_enable_gestures(button: ButtonId, editing_app: Option<&str>) -> bool {
-    editing_app.is_none() && button.supports_gesture_mode()
+fn can_enable_gestures(
+    button: ButtonId,
+    layout: Option<&GamingLayout>,
+    editing_app: Option<&str>,
+) -> bool {
+    editing_app.is_none() && GamingLayout::offers_gestures(layout, button)
 }
 
 fn thumbwheel_body(
@@ -1272,7 +1281,7 @@ mod tests {
     fn default_profile_offers_gestures_for_every_supported_button() {
         let supported: Vec<_> = ButtonId::ALL
             .into_iter()
-            .filter(|button| can_enable_gestures(*button, None))
+            .filter(|button| can_enable_gestures(*button, None, None))
             .collect();
 
         assert_eq!(
@@ -1292,6 +1301,7 @@ mod tests {
     fn per_app_profile_does_not_offer_forward_gesture_mode() {
         assert!(!can_enable_gestures(
             ButtonId::Forward,
+            None,
             Some("com.apple.Safari")
         ));
     }
