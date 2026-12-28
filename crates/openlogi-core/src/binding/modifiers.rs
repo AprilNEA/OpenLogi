@@ -49,7 +49,8 @@ impl Modifiers {
     }
 
     /// Canonical user-facing label, or `None` for the empty set.
-    pub(super) fn rendered_label(self) -> Option<String> {
+    #[must_use]
+    pub fn rendered_label(self) -> Option<String> {
         let mut parts = Vec::new();
         if self.contains(Self::COMMAND) {
             parts.push("Cmd");

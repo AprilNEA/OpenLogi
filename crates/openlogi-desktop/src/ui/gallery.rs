@@ -2,21 +2,22 @@
 
 use super::theme::FocusRingStyle as _;
 use gpui::{
-    App, AppContext as _, Context, InteractiveElement, IntoElement, ParentElement, Render, Role,
-    SharedString, Size, StatefulInteractiveElement as _, Styled, Window, WindowOptions, div,
+    App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    Role, SharedString, Size, StatefulInteractiveElement as _, Styled, Window, WindowOptions, div,
     prelude::FluentBuilder as _, px, rems,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Root, Selectable as _, Sizable as _, Theme,
     ThemeMode, ThemeRegistry,
-    button::{Button, ButtonGroup, ButtonVariants as _},
+    button::{Button, ButtonVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
     slider::Slider,
     tag::Tag,
     v_flex,
 };
+use openlogi_core::binding::KeyCombo;
 use openlogi_core::brand::APP_ID;
 use openlogi_core::config::UiScale;
 use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
@@ -26,15 +27,17 @@ use super::carousel::Carousel;
 use super::choice_card::ChoiceCard;
 use super::commit_slider::{CommitSlider, SliderRange};
 use super::components::{
-    MenuRow, PanelCard, Pill, PresetChip, ProfileTab, Toggle, segment_track, stacked_row,
+    MenuRow, PanelCard, Pill, PresetChip, ProfileTab, Toggle, segment, segment_track, stacked_row,
     toggle_row,
 };
+use super::keycap::{ghost_keycap, keycap, keycap_row};
 use super::slider_row::{SliderRow, disabled_track};
 use super::status::{retry_line, status_line};
 use super::theme::{
     self, ContentWidth, OPENLOGI_DARK, OPENLOGI_LIGHT, Palette, PressableStyle as _,
     SelectableStyle as _, Typography as _,
 };
+use crate::features::binding_editor::{ShortcutField, ShortcutFieldState};
 
 const TITLE: &str = "OpenLogi Component Gallery";
 
@@ -65,7 +68,7 @@ pub(crate) fn run() {
         };
         let opened = cx.open_window(options, |window, cx| {
             theme::apply_scale(window, UiScale::Normal);
-            let view = cx.new(ComponentGallery::new);
+            let view = cx.new(|cx| ComponentGallery::new(window, cx));
             cx.new(|cx| Root::new(view, window, cx).bg(cx.theme().background))
         });
 
@@ -118,13 +121,15 @@ struct ComponentGallery {
     compact_slider: CommitSlider<u8>,
     entry_slider: CommitSlider<u8>,
     entry_auto: bool,
+    shortcut: Entity<ShortcutFieldState>,
+    shortcut_current: Option<KeyCombo>,
 }
 
 /// Where the gallery's slider row starts, and what it marks as the default.
 const ROW_DEFAULT: u8 = 14;
 
 impl ComponentGallery {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let slider_committed = 40;
         let slider = CommitSlider::new(
             SliderRange::new(0, 100),
@@ -164,6 +169,8 @@ impl ComponentGallery {
             compact_slider,
             entry_slider,
             entry_auto: true,
+            shortcut: cx.new(|cx| ShortcutFieldState::new(window, cx)),
+            shortcut_current: "Ctrl+Shift+K".parse().ok(),
         }
     }
 
@@ -243,6 +250,7 @@ impl ComponentGallery {
             .child(self.menu_panel(pal, cx))
             .child(self.profile_panel(pal, cx))
             .child(self.preset_panel(pal, cx))
+            .child(self.shortcut_panel(pal, cx))
             .child(self.pill_panel(pal, cx))
             .child(self.slider_panel(pal))
             .child(self.slider_row_panel(pal, cx))
@@ -345,21 +353,23 @@ impl ComponentGallery {
                         "A control too wide to share a narrow column with this caption sits \
                          under it at the leading edge.",
                     ),
-                    ButtonGroup::new("gallery-stacked-row-segment")
-                        .outline()
-                        .children(["Small", "Medium", "Large"].into_iter().enumerate().map(
+                    segment_track(pal).children(
+                        ["Small", "Medium", "Large"].into_iter().enumerate().map(
                             |(index, label)| {
                                 let selected = self.segment_selected == index;
-                                Button::new(("gallery-stacked-row-segment", index))
-                                    .label(label)
-                                    .selected(selected)
-                                    .selected_segment(selected, cx)
+                                segment(("gallery-stacked-row-segment", index), selected, pal)
+                                    .accessibility_label(label)
+                                    .h(rems(1.75))
+                                    .px_3()
+                                    .text_body()
+                                    .child(label)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.segment_selected = index;
                                         cx.notify();
                                     }))
                             },
-                        )),
+                        ),
+                    ),
                 )),
             pal,
         )
@@ -447,6 +457,32 @@ impl ComponentGallery {
                         .px_1()
                         .text_color(pal.text_muted)
                         .child(Icon::new(IconName::Close).size_3()),
+                ),
+            pal,
+        )
+    }
+
+    fn shortcut_panel(&self, pal: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let gallery = cx.entity();
+        gallery_panel(
+            "Keycaps and ShortcutField",
+            IconName::Settings,
+            v_flex()
+                .gap_3()
+                .child(
+                    keycap_row()
+                        .child(keycap("Ctrl", pal))
+                        .child(keycap("K", pal))
+                        .child(ghost_keycap("…", pal)),
+                )
+                .child(
+                    ShortcutField::new("gallery", &self.shortcut, move |combo, _, cx| {
+                        gallery.update(cx, |this, cx| {
+                            this.shortcut_current = Some(combo);
+                            cx.notify();
+                        });
+                    })
+                    .current(self.shortcut_current.clone()),
                 ),
             pal,
         )
@@ -773,7 +809,7 @@ mod tests {
         cx.update(gpui_kit::init);
         cx.update(theme::register_builtin_themes);
         cx.update(install_openlogi_themes);
-        let (view, cx) = cx.add_window_view(|_, cx| ComponentGallery::new(cx));
+        let (view, cx) = cx.add_window_view(ComponentGallery::new);
 
         cx.update(|window, cx| window.draw(cx).clear(cx));
         view.update(cx, |gallery, cx| {

@@ -3,45 +3,55 @@
 mod action_icons;
 mod editor;
 
+use std::rc::Rc;
+
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, Window, div, prelude::FluentBuilder as _, px, rgb, svg,
+    ParentElement, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled, Subscription, Toggled, Window, div, prelude::FluentBuilder as _, px, rems, rgb, svg,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Icon, IconName, Selectable as _,
-    button::{Button, ButtonGroup},
-    h_flex,
-    input::InputState,
+    Icon, IconName, Selectable as _, h_flex,
+    input::{InputEvent, InputState},
     tooltip::Tooltip,
     v_flex,
 };
 use openlogi_core::binding::{
-    ActionRingConfig, ActionRingEntry, ActionRingIcon, ActionRingLayout, ActionRingSize,
+    Action, ActionRingConfig, ActionRingEntry, ActionRingIcon, ActionRingLayout, ActionRingSize,
     ActionRingSlot,
 };
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
 
 use self::action_icons::action_icon_path;
-use self::editor::{PowerUserInputs, action_library};
-use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
-use crate::state::{AppState, StateEvent};
+use self::editor::{PowerUserInputs, SlotEditor, commit_action};
+use crate::features::binding_editor::{ShortcutField, ShortcutFieldState};
+use crate::features::keyboard::editors::PowerUserKind;
+use crate::state::{AppState, DeviceKey, DeviceRecord, StateEvent};
 use crate::ui::action::localized_action_label;
-use crate::ui::components::{Toggle, stacked_row, toggle_row};
-use crate::ui::theme::{self, Palette, PressableStyle as _, SelectableStyle as _, Typography as _};
+use crate::ui::components::{Toggle, segment, segment_track, stacked_row, toggle_row};
+use crate::ui::theme::{self, Palette, PressableStyle as _, Typography as _};
+
+/// The layout the panel edits: a device and, for an application layout, the
+/// application it is for.
+type Scope = (Option<DeviceKey>, Option<String>);
 
 /// Stateful Actions Ring editor. Ring configuration itself lives in
 /// [`AppState`]; this entity owns selection and editor input state.
 pub struct ActionRingPanel {
     focus_handle: FocusHandle,
     selected_slot: ActionRingSlot,
+    /// The device and profile whose layout the drafts below belong to.
+    scope: Option<Scope>,
+    search_input: Option<Entity<InputState>>,
     application_input: Option<Entity<InputState>>,
-    shortcut_input: Option<Entity<InputState>>,
+    shortcut: Option<Entity<ShortcutFieldState>>,
     type_text_input: Option<Entity<InputState>>,
     applescript_input: Option<Entity<InputState>>,
     shell_command_input: Option<Entity<InputState>>,
+    /// The custom-action field whose last Add had nothing to commit.
+    invalid: Option<PowerUserKind>,
     library_scroll: ScrollHandle,
     #[expect(dead_code, reason = "held to keep the AppState subscription alive")]
     state_obs: Subscription,
@@ -55,11 +65,14 @@ impl ActionRingPanel {
         Self {
             focus_handle: cx.focus_handle(),
             selected_slot: ActionRingSlot::Top,
+            scope: None,
+            search_input: None,
             application_input: None,
-            shortcut_input: None,
+            shortcut: None,
             type_text_input: None,
             applescript_input: None,
             shell_command_input: None,
+            invalid: None,
             library_scroll: ScrollHandle::new(),
             state_obs,
         }
@@ -73,24 +86,67 @@ impl ActionRingPanel {
         cx: &mut Context<Self>,
     ) -> PowerUserInputs {
         PowerUserInputs {
-            type_text: editor_input(
-                &mut self.type_text_input,
-                text_editor_placeholder(PowerUserKind::TypeText),
-                window,
-                cx,
-            ),
-            applescript: editor_input(
-                &mut self.applescript_input,
-                text_editor_placeholder(PowerUserKind::RunAppleScript),
-                window,
-                cx,
-            ),
-            shell_command: editor_input(
-                &mut self.shell_command_input,
-                text_editor_placeholder(PowerUserKind::RunShellCommand),
-                window,
-                cx,
-            ),
+            type_text: well_input_state(&mut self.type_text_input, window, cx),
+            applescript: well_input_state(&mut self.applescript_input, window, cx),
+            shell_command: well_input_state(&mut self.shell_command_input, window, cx),
+        }
+    }
+}
+
+impl ActionRingPanel {
+    /// Get-or-create the custom shortcut field's state.
+    fn shortcut(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ShortcutFieldState> {
+        self.shortcut
+            .get_or_insert_with(|| cx.new(|cx| ShortcutFieldState::new(window, cx)))
+            .clone()
+    }
+
+    /// Edit `slot`.
+    fn select_slot(&mut self, slot: ActionRingSlot, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_slot == slot {
+            return;
+        }
+        self.selected_slot = slot;
+        self.drop_drafts(window, cx);
+        cx.notify();
+    }
+
+    /// Drop the drafts when the panel starts editing another layout. Runs
+    /// before `render` reads them.
+    fn sync_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let scope = AppState::try_read(cx).map(|state| {
+            (
+                state.current_record().map(DeviceRecord::device_key),
+                state.editing_action_ring_app().map(str::to_owned),
+            )
+        });
+        if self.scope != scope {
+            self.scope = scope;
+            self.drop_drafts(window, cx);
+        }
+    }
+
+    /// Clear what was entered and not committed, so Use or Add never commits
+    /// to one slot what was entered for another.
+    fn drop_drafts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.invalid = None;
+        if let Some(shortcut) = &self.shortcut {
+            shortcut.update(cx, |shortcut, cx| shortcut.reset(window, cx));
+        }
+        for input in [
+            &self.application_input,
+            &self.type_text_input,
+            &self.applescript_input,
+            &self.shell_command_input,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
         }
     }
 }
@@ -103,23 +159,30 @@ impl Focusable for ActionRingPanel {
 
 impl Render for ActionRingPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_scope(window, cx);
         let pal = theme::palette(cx);
         let (ring, layout) = action_ring_editor_state(cx);
         let haptics_supported = current_device_supports_haptics(cx);
-        let application_input = editor_input(
-            &mut self.application_input,
-            tr!("action_ring.application_folder_path_or_url"),
+        let search_input = editor_input(
+            &mut self.search_input,
+            tr!("actions.search_actions"),
             window,
             cx,
         );
-        let shortcut_input = editor_input(
-            &mut self.shortcut_input,
-            tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p"),
-            window,
-            cx,
-        );
+        let application_input = well_input_state(&mut self.application_input, window, cx);
+        let shortcut = self.shortcut(window, cx);
+        let slot = self.selected_slot;
+        let current_chord = match layout.slots.get(&slot).map(ActionRingEntry::action) {
+            Some(Action::CustomShortcut(combo)) => Some(combo.clone()),
+            _ => None,
+        };
+        let shortcut = ShortcutField::new("ring", &shortcut, move |combo, _, cx| {
+            commit_action(slot, Action::CustomShortcut(combo), cx);
+        })
+        .current(current_chord);
         let power_user = self.power_user_inputs(window, cx);
         let view = cx.entity();
+        let invalid_view = view.clone();
 
         v_flex()
             .w_full()
@@ -158,17 +221,28 @@ impl Render for ActionRingPanel {
                             .w(px(PREVIEW_SIZE))
                             .gap_4()
                             .child(ring_preview(&layout, self.selected_slot, &view, pal))
-                            .child(ring_switches(&ring, haptics_supported, pal, cx)),
+                            .child(ring_switches(&ring, haptics_supported, pal)),
                     )
-                    .child(action_library(
-                        self.selected_slot,
-                        layout.slots.get(&self.selected_slot),
-                        &application_input,
-                        &shortcut_input,
-                        &power_user,
-                        &self.library_scroll,
-                        pal,
-                    )),
+                    .child(
+                        SlotEditor {
+                            slot,
+                            entry: layout.slots.get(&slot),
+                            shortcut,
+                            search: &search_input,
+                            application: &application_input,
+                            power_user: &power_user,
+                            invalid: self.invalid,
+                            on_invalid: Rc::new(move |kind, cx| {
+                                invalid_view.update(cx, |panel, cx| {
+                                    panel.invalid = Some(kind);
+                                    cx.notify();
+                                });
+                            }),
+                            library_scroll: &self.library_scroll,
+                            pal,
+                        }
+                        .render(cx),
+                    ),
             )
     }
 }
@@ -179,7 +253,6 @@ fn ring_switches(
     ring: &ActionRingConfig,
     haptics_supported: bool,
     pal: Palette,
-    cx: &App,
 ) -> impl IntoElement {
     v_flex()
         .gap_3()
@@ -201,7 +274,7 @@ fn ring_switches(
             pal,
             tr!("action_ring.ring_size"),
             tr!("action_ring.ring_size_description"),
-            size_segment(ring.size, cx),
+            size_segment(ring.size, pal),
         ))
         .when(haptics_supported, |switches| {
             switches.child(toggle_row(
@@ -233,6 +306,26 @@ fn action_ring_editor_state(cx: &Context<ActionRingPanel>) -> (ActionRingConfig,
     )
 }
 
+fn well_input_state(
+    state: &mut Option<Entity<InputState>>,
+    window: &mut Window,
+    cx: &mut Context<ActionRingPanel>,
+) -> Entity<InputState> {
+    state
+        .get_or_insert_with(|| {
+            let input = cx.new(|cx| InputState::new(window, cx));
+            cx.subscribe(&input, |panel, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    panel.invalid = None;
+                    cx.notify();
+                }
+            })
+            .detach();
+            input
+        })
+        .clone()
+}
+
 fn editor_input(
     state: &mut Option<Entity<InputState>>,
     placeholder: impl Into<SharedString>,
@@ -242,7 +335,15 @@ fn editor_input(
     let placeholder = placeholder.into();
     let state = state
         .get_or_insert_with(|| {
-            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()))
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()));
+            cx.subscribe(&input, |panel, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    panel.invalid = None;
+                    cx.notify();
+                }
+            })
+            .detach();
+            input
         })
         .clone();
     // Callers pass a per-render `tr!` string, so a cached input follows a live
@@ -251,26 +352,33 @@ fn editor_input(
     state
 }
 
-/// Small / Medium / Large. Each button commits its own size: the group's own
-/// `on_click` hears only pointer clicks, so Enter and Space on a focused
-/// segment would not reach it.
-fn size_segment(current: ActionRingSize, cx: &App) -> ButtonGroup {
-    ButtonGroup::new("ring-size")
-        .outline()
-        .children(ActionRingSize::ALL.map(|size| {
-            let (id, label) = match size {
-                ActionRingSize::Small => ("ring-size-small", tr!("action_ring.size_small")),
-                ActionRingSize::Medium => ("ring-size-medium", tr!("action_ring.size_medium")),
-                ActionRingSize::Large => ("ring-size-large", tr!("action_ring.size_large")),
-            };
-            Button::new(id)
-                .label(label)
-                .selected(current == size)
-                .selected_segment(current == size, cx)
-                .on_click(move |_, _, cx| {
-                    AppState::apply(cx, |state| state.commit_action_ring_size(size));
-                })
-        }))
+/// Small / Medium / Large in the shared neutral segmented track.
+fn size_segment(current: ActionRingSize, pal: Palette) -> gpui::Div {
+    segment_track(pal).children(ActionRingSize::ALL.map(|size| {
+        let (id, label) = match size {
+            ActionRingSize::Small => ("ring-size-small", tr!("action_ring.size_small")),
+            ActionRingSize::Medium => ("ring-size-medium", tr!("action_ring.size_medium")),
+            ActionRingSize::Large => ("ring-size-large", tr!("action_ring.size_large")),
+        };
+        let selected = current == size;
+        segment(id, selected, pal)
+            .debug_selector(move || id.into())
+            .role(Role::RadioButton)
+            .accessibility_label(label.clone())
+            .aria_toggled(if selected {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .aria_selected(selected)
+            .h(rems(1.75))
+            .px_3()
+            .text_body()
+            .child(label)
+            .on_click(move |_, _, cx| {
+                AppState::apply(cx, |state| state.commit_action_ring_size(size));
+            })
+    }))
 }
 
 fn current_device_supports_haptics(cx: &Context<ActionRingPanel>) -> bool {
@@ -360,6 +468,7 @@ fn slot_button(
     let selected_view = view.clone();
 
     BaseButton::new(("action-ring-slot", index))
+        .debug_selector(move || format!("ring-preview-slot-{slot:?}"))
         .selected(selected)
         .absolute()
         .left(px(left))
@@ -400,11 +509,8 @@ fn slot_button(
         })
         .pressable_fill(selected, pal)
         .focus_visible(move |style| style.focus_ring(pal))
-        .on_click(move |_, _, cx| {
-            selected_view.update(cx, |panel, cx| {
-                panel.selected_slot = slot;
-                cx.notify();
-            });
+        .on_click(move |_, window, cx| {
+            selected_view.update(cx, |panel, cx| panel.select_slot(slot, window, cx));
         })
 }
 

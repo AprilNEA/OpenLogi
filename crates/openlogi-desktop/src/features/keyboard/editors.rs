@@ -21,14 +21,15 @@ use super::function_row::{
     commit_key_action,
 };
 use crate::features::binding_editor::{
-    PickFn, application_editor, compact_panel, divider, editor_scroll_list, title,
+    FieldSpec, PickFn, ShortcutField, add_field, application_field, compact_panel,
+    editor_scroll_list,
 };
 use crate::state::AppState;
-use crate::ui::components::{MenuRow, control_input};
+use crate::ui::components::MenuRow;
 use crate::ui::theme::{self, Palette, Typography as _};
 use gpui::{
-    App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
+    App, Entity, FontWeight, IntoElement, ParentElement, RenderOnce,
+    StatefulInteractiveElement as _, Styled, Window, div, svg,
 };
 use gpui_kit::component::{
     Icon, IconName, Sizable as _,
@@ -76,9 +77,6 @@ pub(crate) fn text_editor_placeholder(kind: PowerUserKind) -> gpui::SharedString
 
 pub(crate) fn text_editor_seed(action: Option<&Action>, kind: PowerUserKind) -> String {
     match (action, kind) {
-        (Some(Action::CustomShortcut(combo)), PowerUserKind::CustomShortcut) => {
-            combo.rendered_label()
-        }
         (Some(Action::TypeText(text)), PowerUserKind::TypeText)
         | (Some(Action::RunAppleScript(text)), PowerUserKind::RunAppleScript)
         | (Some(Action::RunShellCommand(text)), PowerUserKind::RunShellCommand) => text.clone(),
@@ -102,88 +100,136 @@ pub(super) fn editor_card(
     editor: &EditorState,
     view: &Entity<FunctionRowView>,
     pal: Palette,
+    cx: &App,
 ) -> gpui::Div {
-    match editor {
-        EditorState::Closed => compact_panel(pal)
-            .w(px(300.))
-            .child(title(tr!("keyboard.editor_unavailable"), pal)),
-        EditorState::Workflow { steps, .. } => {
-            workflow_editor_card(target, steps.clone(), view, pal)
-        }
+    let key_name = target.label();
+    let kind = match editor {
+        EditorState::Closed => return compact_panel(pal),
+        EditorState::Workflow { .. } => PowerUserKind::Workflow,
+        EditorState::Application { .. } => PowerUserKind::OpenApplication,
+        EditorState::CustomShortcut { .. } => PowerUserKind::CustomShortcut,
+        EditorState::Text { kind, .. } => kind.power_user_kind(),
+    };
+    let cancel = view.clone();
+    let body = match editor {
+        EditorState::Closed => compact_panel(pal).child(tr!("keyboard.editor_unavailable")),
+        EditorState::Workflow { steps, .. } => workflow_editor_card(target, steps.clone(), view),
         EditorState::Application { input, invalid, .. } => match input.clone() {
             Some(state) => application_editor_card(target, state, *invalid, view, pal),
-            None => compact_panel(pal)
-                .w(px(300.))
-                .child(title(tr!("keyboard.editor_unavailable"), pal)),
+            None => v_flex().child(tr!("keyboard.editor_unavailable")),
         },
-        EditorState::CustomShortcut { input, invalid, .. } => match input.clone() {
-            Some(state) => text_editor_card(
-                target,
-                PowerUserKind::CustomShortcut,
-                state,
-                *invalid,
-                view,
-                pal,
-            ),
-            None => compact_panel(pal)
-                .w(px(300.))
-                .child(title(tr!("keyboard.editor_unavailable"), pal)),
-        },
-        EditorState::Text { kind, input, .. } => match input.clone() {
-            Some(state) => {
-                text_editor_card(target, kind.power_user_kind(), state, false, view, pal)
+        EditorState::CustomShortcut { field, .. } => match field {
+            Some(field) => {
+                let current =
+                    AppState::try_read(cx).and_then(|state| match bound_action(state, &target) {
+                        Some(Action::CustomShortcut(combo)) => Some(combo),
+                        _ => None,
+                    });
+                let view = view.clone();
+                v_flex().child(
+                    ShortcutField::new("key-editor", field, move |combo, _, cx| {
+                        let outcome = view.update(cx, |view, cx| {
+                            let outcome =
+                                view.transition_editor(EditorTransition::CommitShortcut {
+                                    expected_target: &target,
+                                    combo,
+                                });
+                            cx.notify();
+                            outcome
+                        });
+                        if let EditorOutcome::Commit { target, action } = outcome {
+                            AppState::apply(cx, |state| {
+                                commit_key_action(state, &target, Some(action))
+                            });
+                        }
+                    })
+                    .current(current),
+                )
             }
-            None => compact_panel(pal)
-                .w(px(300.))
-                .child(title(tr!("keyboard.editor_unavailable"), pal)),
+            None => v_flex().child(tr!("keyboard.editor_unavailable")),
         },
-    }
+        EditorState::Text { input, .. } => match input.clone() {
+            Some(state) => text_editor_card(target, kind, state, view, pal),
+            None => v_flex().child(tr!("keyboard.editor_unavailable")),
+        },
+    };
+    compact_panel(pal)
+        .w_full()
+        .min_w_0()
+        .max_h_full()
+        .p_4()
+        .gap_4()
+        .child(
+            h_flex()
+                .items_start()
+                .gap_2()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_subheading()
+                                .text_color(pal.text_primary)
+                                .child(tr!(kind.heading_key())),
+                        )
+                        .child(
+                            div()
+                                .text_caption()
+                                .text_color(pal.text_muted)
+                                .child(key_name),
+                        ),
+                )
+                .child(
+                    Button::new("editor-cancel")
+                        .ghost()
+                        .small()
+                        .label(tr!("common.cancel"))
+                        .on_click(move |_, _, cx| {
+                            cancel.update(cx, |view, cx| view.close_editor(cx));
+                        }),
+                ),
+        )
+        .child(body)
 }
 
-/// The Custom Shortcut / TypeText / RunAppleScript / RunShellCommand editors
-/// share a single text field; only the commit wrapping differs. Save rejects a
-/// shortcut that does not parse, and `invalid` then shows the field's error.
+/// The plain-text editors share a field and commit action.
 fn text_editor_card(
     target: KeyTarget,
     kind: PowerUserKind,
     text_state: Entity<InputState>,
-    invalid: bool,
     view: &Entity<FunctionRowView>,
     pal: Palette,
 ) -> gpui::Div {
-    let heading = tr!(kind.heading_key());
-    let key_name = target.label();
-
-    compact_panel(pal)
-        .w(px(300.))
-        .child(title(
-            tr!("actions.action_key_summary", action => heading, key => key_name),
-            pal,
-        ))
-        .child(divider(pal))
-        .child(
-            v_flex()
-                .p_2()
-                .gap_2()
-                .child(
-                    div()
-                        .debug_selector(|| "key-editor-text-input".into())
-                        .child(control_input(&text_state).cleanable(true)),
-                )
-                .when(invalid, |editor| {
-                    editor.child(
-                        div()
-                            .debug_selector(|| "key-editor-text-error".into())
-                            .text_caption()
-                            .text_color(pal.text_danger)
-                            .child(tr!("action_ring.custom_action_invalid_input")),
-                    )
-                })
-                .child(editor_action_row(target, view)),
-        )
+    let view = view.clone();
+    add_field(
+        FieldSpec {
+            id_prefix: "key-editor",
+            field: "text",
+            label: tr!(kind.heading_key()),
+            placeholder: text_editor_placeholder(kind),
+        },
+        &text_state,
+        false,
+        move |text, _, cx| {
+            let outcome = view.update(cx, |view, cx| {
+                let outcome = view.transition_editor(EditorTransition::CommitText {
+                    expected_target: &target,
+                    raw_text: text,
+                });
+                cx.notify();
+                outcome
+            });
+            if let EditorOutcome::Commit { target, action } = outcome {
+                AppState::apply(cx, |state| commit_key_action(state, &target, Some(action)));
+            }
+        },
+        pal,
+    )
 }
 
-/// The mouse inspector's "Open Application or Folder" editor, committing to
+/// The key inspector's "Open Application or Folder" editor, committing to
 /// the key on Add, with a Cancel back to the list.
 fn application_editor_card(
     target: KeyTarget,
@@ -192,8 +238,6 @@ fn application_editor_card(
     view: &Entity<FunctionRowView>,
     pal: Palette,
 ) -> gpui::Div {
-    let heading = tr!(PowerUserKind::OpenApplication.heading_key());
-    let key_name = target.label();
     let view_pick = view.clone();
     let commit_target = target.clone();
     let on_pick: PickFn = Rc::new(move |action, _window, cx| {
@@ -220,38 +264,14 @@ fn application_editor_card(
     let on_invalid = Rc::new(move |cx: &mut App| {
         view_invalid.update(cx, |v, vcx| v.mark_editor_invalid(vcx));
     });
-    let view_cancel = view.clone();
-
-    compact_panel(pal)
-        .w(px(300.))
-        .child(title(
-            tr!("actions.action_key_summary", action => heading, key => key_name),
-            pal,
-        ))
-        .child(divider(pal))
-        .child(
-            v_flex()
-                .p_2()
-                .gap_2()
-                .child(application_editor(
-                    "key-editor",
-                    &text_state,
-                    invalid,
-                    on_invalid,
-                    &on_pick,
-                    pal,
-                ))
-                .child(
-                    h_flex().justify_end().child(
-                        Button::new("editor-cancel")
-                            .ghost()
-                            .label(tr!("common.cancel"))
-                            .on_click(move |_e, _window, cx| {
-                                view_cancel.update(cx, |v, vcx| v.close_editor(vcx));
-                            }),
-                    ),
-                ),
-        )
+    v_flex().child(application_field(
+        "key-editor",
+        &text_state,
+        invalid,
+        on_invalid,
+        &on_pick,
+        pal,
+    ))
 }
 
 /// The shared editor only knows the path, so re-adding the bound path would
@@ -267,62 +287,13 @@ fn keep_application_name(bound: Option<Action>, picked: Action) -> Action {
     }
 }
 
-/// Cancel (back to list) + Save (commit the drafted text).
-fn editor_action_row(target: KeyTarget, view: &Entity<FunctionRowView>) -> impl IntoElement {
-    let view_save = view.clone();
-    let view_cancel = view.clone();
-
-    h_flex()
-        .gap_2()
-        .justify_end()
-        .child(
-            Button::new("editor-cancel")
-                .ghost()
-                .label(tr!("common.cancel"))
-                .on_click(move |_e, _window, cx| {
-                    view_cancel.update(cx, |v, vcx| v.close_editor(vcx));
-                }),
-        )
-        .child(
-            Button::new("editor-save")
-                .debug_selector(|| "key-editor-save".into())
-                .primary()
-                .label(tr!("common.save"))
-                .on_click(move |_e, _window, cx| {
-                    let text = view_save
-                        .read(cx)
-                        .text_state()
-                        .map_or_else(Default::default, |s| s.read(cx).value().to_string());
-                    let outcome = view_save.update(cx, |v, vcx| {
-                        let out = v.transition_editor(EditorTransition::CommitText {
-                            expected_target: &target,
-                            raw_text: text,
-                        });
-                        vcx.notify();
-                        out
-                    });
-                    if let EditorOutcome::Commit {
-                        target: committed,
-                        action,
-                    } = outcome
-                    {
-                        AppState::apply(cx, |state| {
-                            commit_key_action(state, &committed, Some(action))
-                        });
-                    }
-                }),
-        )
-}
-
 /// The Workflow editor: a list of steps with add/remove.
 fn workflow_editor_card(
     target: KeyTarget,
     steps: Vec<WorkflowStep>,
     view: &Entity<FunctionRowView>,
-    pal: Palette,
 ) -> gpui::Div {
-    let key_name = target.label();
-
+    let has_steps = !steps.is_empty();
     let rows = steps
         .into_iter()
         .enumerate()
@@ -332,23 +303,18 @@ fn workflow_editor_card(
             view: view.clone(),
         });
 
-    compact_panel(pal)
-        .w(px(320.))
-        .child(title(
-            tr!("actions.workflow_key_summary", key => key_name),
-            pal,
-        ))
-        .child(divider(pal))
-        .child(editor_scroll_list("workflow-steps", rows))
+    v_flex()
+        .gap_4()
+        .children(has_steps.then(|| editor_scroll_list("workflow-steps", rows)))
         .child(
             h_flex()
-                .p_2()
                 .gap_2()
                 .justify_between()
                 .child(
                     Button::new("wf-add-step")
                         .ghost()
                         .small()
+                        .px_0()
                         .label(tr!("actions.add_workflow_step"))
                         .on_click({
                             let v = view.clone();
@@ -518,22 +484,6 @@ mod tests {
                 Some(&Action::RunShellCommand("echo nope".into())),
                 PowerUserKind::RunAppleScript,
             ),
-            ""
-        );
-    }
-
-    /// The Custom Shortcut editor reopens on the bound chord, written so Save
-    /// parses it back to the same chord.
-    #[test]
-    fn custom_shortcut_seed_parses_back_to_the_bound_chord() {
-        let combo: KeyCombo = "Win+Shift+S".parse().expect("a valid chord");
-        let seed = text_editor_seed(
-            Some(&Action::CustomShortcut(combo.clone())),
-            PowerUserKind::CustomShortcut,
-        );
-        assert_eq!(seed.parse::<KeyCombo>(), Ok(combo));
-        assert_eq!(
-            text_editor_seed(Some(&Action::Copy), PowerUserKind::CustomShortcut),
             ""
         );
     }

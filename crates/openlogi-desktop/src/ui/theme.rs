@@ -172,6 +172,33 @@ pub struct Palette {
     /// reads at 4.5:1 on both the page and a card. `danger` itself is tuned as
     /// a fill and fails as caption text on the light page.
     pub text_danger: Hsla,
+    /// The brand accent as text, adjusted like [`Palette::text_danger`].
+    pub text_accent: Hsla,
+    /// Confirmation text: the theme's `success`, adjusted like
+    /// [`Palette::text_danger`].
+    pub text_success: Hsla,
+}
+
+impl Palette {
+    /// Fill of a keycap, from its top edge to its bottom one, lighter than the
+    /// recessed [`Palette::muted`] well a keycap sits in. Keys are lit from
+    /// above, so on a dark theme, whose control fills brighten as they deepen,
+    /// the deepest is on top.
+    #[must_use]
+    pub fn keycap_fill(&self) -> [Hsla; 2] {
+        if self.page.l > 0.5 {
+            let bottom = self.control.blend(self.control_hover.opacity(0.6));
+            [self.control, bottom]
+        } else {
+            [self.control_active, self.control_hover]
+        }
+    }
+
+    /// Border of a keycap, and the lip under it that reads as its thickness.
+    #[must_use]
+    pub fn keycap_edge(&self) -> Hsla {
+        self.border.blend(self.text_primary.opacity(0.1))
+    }
 }
 
 fn contrast_ratio(foreground: Hsla, background: Hsla) -> f32 {
@@ -348,6 +375,8 @@ pub fn palette(cx: &App) -> Palette {
         control_radius: t.radius,
         ring: t.ring,
         text_danger: legible_tint(t.danger, t.background, t.group_box),
+        text_accent: legible_tint(accent(), t.background, t.group_box),
+        text_success: legible_tint(t.success, t.background, t.group_box),
     }
 }
 
@@ -604,8 +633,15 @@ pub trait FocusRingStyle: Styled + Sized {
     /// Style a `focus_visible` refinement with the shared focus ring.
     #[must_use]
     fn focus_ring(self, pal: Palette) -> Self {
-        self.border_color(pal.ring).shadow(vec![BoxShadow {
-            color: pal.ring.opacity(0.5),
+        self.border_color(pal.ring).halo(pal.ring.opacity(0.5))
+    }
+
+    /// A solid halo of `color` outside the border, as wide as the focus ring,
+    /// for a control whose state needs to read from across the panel.
+    #[must_use]
+    fn halo(self, color: Hsla) -> Self {
+        self.shadow(vec![BoxShadow {
+            color,
             offset: gpui::point(px(0.), px(0.)),
             blur_radius: px(0.),
             spread_radius: FOCUS_RING_WIDTH,
