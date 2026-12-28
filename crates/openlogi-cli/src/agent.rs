@@ -4,11 +4,15 @@
 //! way: what kind of client the CLI is — one a dormant agent serves without
 //! arming its input stack — and how long any one call may take once
 //! connected. The handshake's own timeout is `openlogi_ipc::client`'s.
+//!
+//! A subcommand that must not run beside the agent has one decision of its
+//! own: how to keep the agent away ([`exclude`]).
 
 use std::future::Future;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
+use openlogi_core::single_instance::{self, InstanceGuard, Role};
 use openlogi_ipc::client::{self, ConnectError};
 use openlogi_ipc::{AgentClient, AgentSnapshot, ClientKind};
 use tarpc::client::RpcError;
@@ -46,6 +50,23 @@ pub(crate) async fn call<T>(
 /// serves the query without arming its whole input stack.
 pub(crate) async fn connect() -> Result<AgentClient, ConnectError> {
     client::connect_as(ClientKind::Cli).await
+}
+
+/// Keep the agent off the devices while the guard lives, or refuse because one
+/// is running. For a subcommand whose direct HID++ writes the agent would undo
+/// or fight over.
+///
+/// The agent takes this lock before any HID I/O, so holding it to the end
+/// keeps one from starting meanwhile; the endpoint check catches an agent that
+/// is already up.
+pub(crate) async fn exclude() -> Result<InstanceGuard> {
+    let guard = single_instance::acquire(Role::Agent).context(
+        "could not take the agent's instance lock; quit the OpenLogi agent, then run this again",
+    )?;
+    if !matches!(connect().await, Err(ConnectError::Endpoint(_))) {
+        bail!("the OpenLogi agent is running; quit it, then run this again");
+    }
+    Ok(guard)
 }
 
 /// The agent's device picture, or why it did not arrive.

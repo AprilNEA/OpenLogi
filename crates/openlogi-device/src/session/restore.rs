@@ -139,7 +139,14 @@ impl<P: RestorePlan> PendingRestore<P> {
         } else {
             self.retired_policy = RetiredChannelPolicy::CurrentAllowed;
         }
-        let restored = self.plan.restore_on(&current).await;
+        // The whole plan stays owed on a withdrawal, including any write
+        // in flight. Do not keep a retired channel alive through one timeout
+        // per remaining control while inventory waits for it to drain.
+        let restored = tokio::select! {
+            biased;
+            () = registry.wait_until_withdrawn(&current) => false,
+            restored = self.plan.restore_on(&current) => restored,
+        };
         if restored && registry.is_current(&current) {
             RestoreOutcome::Restored
         } else {
