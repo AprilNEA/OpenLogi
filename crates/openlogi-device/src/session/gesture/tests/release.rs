@@ -188,7 +188,8 @@ async fn arm_scripted(
         ScriptedRawHidChannel::with_dynamic_responder(scripted_mouse(controls, reject));
     let armed = tokio::time::timeout(Duration::from_secs(2), async {
         let shared = SharedChannel::new(scripted_channel(raw).await, route);
-        arm_controls(&shared, spec, &ChannelRegistry::default()).await
+        let (_stop, mut shutdown) = oneshot::channel();
+        arm_controls(&shared, spec, &ChannelRegistry::default(), &mut shutdown).await
     })
     .await
     .expect("arming a scripted mouse must not hang");
@@ -380,7 +381,14 @@ async fn a_silent_device_ends_the_release_before_anything_is_diverted() {
         hidpp::channel::SEND_RESPONSE_TIMEOUT + Duration::from_secs(2),
         async {
             let shared = SharedChannel::new(scripted_channel(raw).await, TEST_ROUTE);
-            arm_controls(&shared, &gesture_spec(), &ChannelRegistry::default()).await
+            let (_stop, mut shutdown) = oneshot::channel();
+            arm_controls(
+                &shared,
+                &gesture_spec(),
+                &ChannelRegistry::default(),
+                &mut shutdown,
+            )
+            .await
         },
     )
     .await
@@ -493,6 +501,19 @@ fn capture_keyboard(registry: &ChannelRegistry, bound: Option<u16>) -> Session {
     Session { shutdown, task }
 }
 
+/// Wait until `sessions` capture sessions have armed on the keyboard. Each
+/// looks up the wake feature once it has.
+async fn wait_until_armed(handle: &ReplayChannelHandle, sessions: usize) {
+    written_until(handle, "the wake feature lookup", |reports| {
+        reports
+            .iter()
+            .filter(|report| report[2..4] == [0, 0x01] && report[4..6] == [0x1d, 0x4b])
+            .count()
+            == sessions
+    })
+    .await;
+}
+
 /// A keyboard that binds no key gets its leaks released while capture arms.
 /// The first binding can start the keyboard session in the middle of that. It
 /// then diverts its key after the release, which would otherwise clear the
@@ -544,14 +565,18 @@ async fn a_running_keyboard_session_keeps_its_key_from_the_release() {
     })
     .await;
 
-    capture_keyboard(&registry, None).stop().await;
+    let gesture = capture_keyboard(&registry, None);
+    wait_until_armed(&handle, 2).await;
+    gesture.stop().await;
     assert_eq!(
         reporting_writes(&handle),
         vec![(STALE_VOLUME_DOWN.cid, KEY_DIVERTED)]
     );
 
     keyboard.stop().await;
-    capture_keyboard(&registry, None).stop().await;
+    let gesture = capture_keyboard(&registry, None);
+    wait_until_armed(&handle, 3).await;
+    gesture.stop().await;
     assert_eq!(
         reporting_writes(&handle)[1..],
         [
@@ -560,4 +585,32 @@ async fn a_running_keyboard_session_keeps_its_key_from_the_release() {
             (STALE_VOLUME_DOWN.cid, RELEASED),
         ]
     );
+}
+
+/// Arming first reads the device, and an answer can be lost for good, as while
+/// the link comes up. A stop does not wait for it: nothing is diverted yet.
+#[tokio::test]
+async fn a_stop_does_not_wait_for_an_answer_that_arming_reads() {
+    for bound in [None, Some(STALE_VOLUME_DOWN.cid)] {
+        let (registry, handle) = stale_keyboard().await;
+        let count = handle.hold_next_response(
+            RequestMatch::Hidpp20,
+            &[0x10, 0xff, 0x22, 0x00, 0x00, 0x00, 0x00],
+        );
+        let session = capture_keyboard(&registry, bound);
+        tokio::time::timeout(Duration::from_secs(2), count.request_written())
+            .await
+            .expect("arming reads the control count");
+
+        session.shutdown.send(CaptureSessionStop::Shutdown).unwrap();
+        let outcome = tokio::time::timeout(Duration::from_secs(1), session.task)
+            .await
+            .expect("the session ends without the answer")
+            .expect("the session task does not panic");
+        let Err(failure) = outcome else {
+            panic!("the session never armed");
+        };
+        assert!(failure.into_parts().1.is_none(), "it owes no restore");
+        assert_eq!(reporting_writes(&handle), vec![]);
+    }
 }

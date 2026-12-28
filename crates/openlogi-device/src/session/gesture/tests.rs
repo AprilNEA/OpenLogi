@@ -1,8 +1,9 @@
+use hidpp::channel::HidppChannel;
 use hidpp::device::Device;
 use tokio::sync::{mpsc, oneshot};
 
 use super::accum::handle_reprog;
-use super::arm::arm_controls_into;
+use super::arm::{divert_controls, plan_diverts};
 use super::*;
 use crate::backend::NodeId;
 use crate::channel::scripted::{ScriptedRawHidChannel, scripted_channel};
@@ -31,6 +32,19 @@ const TEST_ROUTE: DeviceRoute = DeviceRoute::Direct {
     vendor_id: 0x046d,
     product_id: 0xb35b,
 };
+
+/// Arm `spec` on `device` from the first read to the last divert.
+async fn arm_controls_into(
+    device: &Device,
+    chan: &Arc<HidppChannel>,
+    slot: u8,
+    route: &DeviceRoute,
+    spec: &CaptureSpec,
+    armed: &mut ArmedControls,
+) -> Result<(), CaptureError> {
+    let planned = plan_diverts(device, chan, slot, route, spec, armed).await?;
+    divert_controls(device, chan, slot, spec, planned, armed).await
+}
 
 fn reporting(
     diverted: bool,

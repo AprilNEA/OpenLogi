@@ -54,6 +54,9 @@ pub enum CaptureError {
     /// A HID++ feature call returned an error; inner string carries context.
     #[error("HID++ protocol error: {0}")]
     Hidpp(String),
+    /// The owner stopped the session before it diverted anything.
+    #[error("capture was stopped before it armed")]
+    Stopped,
 }
 
 impl From<Hidpp20Error> for CaptureError {

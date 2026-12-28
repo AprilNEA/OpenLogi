@@ -12,16 +12,20 @@ use hidpp::feature::{
 use hidpp::protocol::v20::Hidpp20Error;
 use hidpp::{channel::HidppChannel, device::Device};
 use openlogi_core::binding::ButtonId;
+use tokio::sync::oneshot;
 use tracing::{debug, info, warn};
 
 use super::CaptureSpec;
 use super::main_wheel::{self, ArmedMainWheel, MainWheelDivert};
 use super::spy::{self, ArmedOnboard};
 use crate::reprog_controls::{self, ReprogControlsV4};
-use crate::session::capture::{ReportingChangeStream, open_device, subscribe_reporting_changes};
+use crate::session::capture::{
+    ReportingChangeStream, open_device, read_until_stopped, subscribe_reporting_changes,
+};
 use crate::session::capture_restore::{
-    ArmedReporting, CaptureError, CaptureSessionFailure, HiResWheelRestore, PendingCaptureRestore,
-    PointerDivert, ReprogRestore, ThumbwheelRestore, release_unarmed_control,
+    ArmedReporting, CaptureError, CaptureSessionFailure, CaptureSessionStop, HiResWheelRestore,
+    PendingCaptureRestore, PointerDivert, ReprogRestore, ThumbwheelRestore,
+    release_unarmed_control,
 };
 use crate::session::host_switch::host_channel;
 use crate::session::restore::rollback_start;
@@ -251,18 +255,25 @@ impl ArmedControls {
 /// A failure mid-way tries to hand every possibly-diverted control back to the
 /// firmware. If compensation is incomplete, the returned failure carries an
 /// opaque restore capability for the manager to retain and retry.
+///
+/// A stop on `shutdown` ends arming before the first divert. After that, the
+/// caller hears it once the controls are armed.
 pub(super) async fn arm_controls(
     shared: &SharedChannel,
     spec: &CaptureSpec,
     registry: &ChannelRegistry,
+    shutdown: &mut oneshot::Receiver<CaptureSessionStop>,
 ) -> Result<ArmedControls, CaptureSessionFailure> {
-    let device = open_device(shared).await?;
     let chan = shared.channel();
     let slot = shared.device_index();
     let mut armed = ArmedControls::default();
-    if let Err(error) =
-        arm_controls_into(&device, chan, slot, shared.route(), spec, &mut armed).await
-    {
+    let (device, planned) = read_until_stopped(shutdown, async {
+        let device = open_device(shared).await?;
+        let planned = plan_diverts(&device, chan, slot, shared.route(), spec, &mut armed).await?;
+        Ok((device, planned))
+    })
+    .await?;
+    if let Err(error) = divert_controls(&device, chan, slot, spec, planned, &mut armed).await {
         let pending = armed.into_pending(shared);
         return Err(rollback_start(error, pending, registry).await);
     }
@@ -280,25 +291,24 @@ pub(super) async fn arm_controls(
     Ok(armed)
 }
 
-/// The fallible arming steps of [`arm_controls`], recording ownership before
-/// each write. A transport failure cannot prove whether firmware applied that
-/// write, so rollback deliberately includes the uncertain current control.
+/// The part of [`arm_controls`] that comes before the first divert: plan the
+/// `0x1b04` diverts, and do everything there that can wait on the device.
 ///
-/// The `0x1b04` part does everything that can wait on the device before the
-/// first divert: it reads the controls `spec` wants, then, with
+/// It reads the controls `spec` wants, then, with
 /// [`CaptureSpec::release_leaks`], hands the rest of the table back to the
 /// firmware ([`release_unarmed_controls`]; `route` says which diversions there
-/// are the host kernel's to keep). A session has no
-/// listener for diverted input and hears no stop until it is armed, so a slow
-/// device costs no press meanwhile, and a quit leaves nothing to hand back.
-pub(super) async fn arm_controls_into(
+/// are the host kernel's to keep). A session has no listener for diverted
+/// input until it is armed, so a slow device costs no press meanwhile, and a
+/// stop leaves nothing to hand back.
+pub(super) async fn plan_diverts(
     device: &Device,
     chan: &Arc<HidppChannel>,
     slot: u8,
     route: &DeviceRoute,
     spec: &CaptureSpec,
     armed: &mut ArmedControls,
-) -> Result<(), CaptureError> {
+) -> Result<Vec<PlannedDivert>, CaptureError> {
+    let mut planned = Vec::new();
     if let Some(info) = device
         .root()
         .get_feature(reprog_controls::FEATURE_ID)
@@ -310,7 +320,6 @@ pub(super) async fn arm_controls_into(
         // divert (including the first) can become a restore capability.
         armed.reprog = Some(rc.clone());
         armed.reporting_changes = Some(subscribe_reporting_changes(&rc));
-        let mut planned = Vec::new();
 
         // Divert each gesture-mode source; a source not listed stays native
         // (an idle HID++ control must not be captured-and-dropped).
@@ -385,6 +394,23 @@ pub(super) async fn arm_controls_into(
         if spec.release_leaks {
             release_unarmed_controls(route, &rc, &controls, &planned).await;
         }
+    }
+    Ok(planned)
+}
+
+/// Write the `planned` diverts, then arm the wheels and the onboard profile
+/// `spec` asks for. Ownership is recorded before each write: a transport
+/// failure cannot prove whether firmware applied that write, so rollback
+/// deliberately includes the uncertain current control.
+pub(super) async fn divert_controls(
+    device: &Device,
+    chan: &Arc<HidppChannel>,
+    slot: u8,
+    spec: &CaptureSpec,
+    planned: Vec<PlannedDivert>,
+    armed: &mut ArmedControls,
+) -> Result<(), CaptureError> {
+    if let Some(rc) = armed.reprog.clone() {
         for PlannedDivert { reporting, change } in planned {
             // Record ownership before the write: a transport error does not
             // prove the firmware rejected the command, so rollback must cover
@@ -538,7 +564,7 @@ async fn arm_main_wheel(
 
 /// One `0x1b04` divert that arming has read the control for and not written
 /// yet.
-struct PlannedDivert {
+pub(super) struct PlannedDivert {
     /// What teardown needs once the divert is written.
     reporting: ArmedReporting,
     change: reprog_controls::CidReportingChange,

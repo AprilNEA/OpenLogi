@@ -55,7 +55,8 @@ pub struct CaptureHost<'a> {
     pub sink: mpsc::UnboundedSender<CapturedInput>,
     /// Resolves, or is dropped, when the session should restore its controls
     /// and return. [`CaptureSessionStop::Handoff`] names the route that now
-    /// reaches the same physical device.
+    /// reaches the same physical device. A session that has not diverted
+    /// anything yet ends with [`CaptureError::Stopped`].
     pub shutdown: oneshot::Receiver<CaptureSessionStop>,
     /// Where the session publishes its open channel so bounded hardware
     /// writes reuse it instead of opening a second connection.
@@ -89,6 +90,24 @@ pub(super) async fn open_device(shared: &SharedChannel) -> Result<Device, Captur
     Device::new(Arc::clone(shared.channel()), device_index)
         .await
         .map_err(|_| CaptureError::DeviceUnreachable(device_index))
+}
+
+/// Run `read`, the part of arming that comes before the first divert, unless
+/// the session is asked to stop first.
+///
+/// An answer that `read` waits for can be lost for good, and the owner of a
+/// stopping session waits for its receiver lease. There is nothing to hand
+/// back yet, so the wait can simply end. Once a divert is on its way it must
+/// not: the write could then land after the one that undoes it.
+pub(super) async fn read_until_stopped<T>(
+    shutdown: &mut oneshot::Receiver<CaptureSessionStop>,
+    read: impl Future<Output = Result<T, CaptureError>>,
+) -> Result<T, CaptureError> {
+    tokio::select! {
+        biased;
+        _ = shutdown => Err(CaptureError::Stopped),
+        read = read => read,
+    }
 }
 
 /// Whether a session probes a channel that has gone quiet.
