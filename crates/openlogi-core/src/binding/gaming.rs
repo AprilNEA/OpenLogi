@@ -111,6 +111,28 @@ pub const G903_LIGHTSPEED: GamingLayout = GamingLayout {
     stock_dpi_presets: &[400, 800, 1600, 3200, 6400],
 };
 
+/// G502 X, the wired one (USB pid `0xc099`). Unlike the G502 LIGHTSPEED, the
+/// sniper sits between Back and Forward and the wheel tilts come before the
+/// other G buttons. The stock DPI levels are the setup guide's.
+pub const G502_X: GamingLayout = GamingLayout {
+    model_keys: &["0c099"],
+    slots: &[
+        Slot::native(ButtonId::LeftClick),
+        Slot::native(ButtonId::RightClick),
+        Slot::native(ButtonId::MiddleClick),
+        Slot::native(ButtonId::Back),
+        Slot::stock(ButtonId::G6, Action::DpiShift),
+        Slot::native(ButtonId::Forward),
+        Slot::silent(ButtonId::WheelTiltLeft),
+        Slot::silent(ButtonId::WheelTiltRight),
+        // G9 cycles the onboard profiles, which has no host equivalent.
+        Slot::stock(ButtonId::G9, Action::None),
+        Slot::stock(ButtonId::G8, Action::NextDpiPreset),
+        Slot::stock(ButtonId::G7, Action::PreviousDpiPreset),
+    ],
+    stock_dpi_presets: &[800, 1200, 1600, 2400, 3200],
+};
+
 /// A gaming mouse whose layout nobody has dumped. Its first five slots are
 /// the standard HID buttons, which the OS input hook remaps without host
 /// mode. G6 and up differ per model and are not guessed.
@@ -129,7 +151,7 @@ pub const STANDARD_BUTTONS: GamingLayout = GamingLayout {
     stock_dpi_presets: &[],
 };
 
-const LAYOUTS: &[&GamingLayout] = &[&G502_LIGHTSPEED, &G903_LIGHTSPEED];
+const LAYOUTS: &[&GamingLayout] = &[&G502_LIGHTSPEED, &G903_LIGHTSPEED, &G502_X];
 
 /// Whether a device is a G-series mouse, and which buttons it offers. The
 /// agent, the tabs and the Buttons panel all ask this one verdict.
@@ -328,6 +350,24 @@ mod tests {
             Some(Action::NextDpiPreset)
         );
         assert_eq!(layout.stock_action(ButtonId::WheelTiltLeft), None);
+    }
+
+    #[test]
+    fn g502_x_slots_match_the_hardware_dump() {
+        let layout = GamingLayout::for_model_key("0c099").unwrap();
+        assert_eq!(layout, &G502_X);
+        for (slot, button) in [
+            (3, ButtonId::Back),
+            (4, ButtonId::G6),
+            (5, ButtonId::Forward),
+            (6, ButtonId::WheelTiltLeft),
+            (7, ButtonId::WheelTiltRight),
+            (8, ButtonId::G9),
+            (9, ButtonId::G8),
+            (10, ButtonId::G7),
+        ] {
+            assert_eq!(layout.slot_of(button), Some(slot), "{button:?}");
+        }
     }
 
     #[test]
