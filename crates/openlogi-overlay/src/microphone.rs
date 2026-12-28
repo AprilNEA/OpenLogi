@@ -114,13 +114,21 @@ impl Render for BadgeView {
     }
 }
 
-/// Windows currently showing the badge, matched to each display's visible frame.
+/// A visible display owns its native placement and GPUI window together.
+struct BadgeDisplay {
+    frame: NSRect,
+    window: WindowHandle<BadgeView>,
+}
+
 #[derive(Default)]
-pub(crate) struct Badge {
-    windows: Vec<WindowHandle<BadgeView>>,
-    frames: Vec<NSRect>,
-    label: Option<SharedString>,
-    appearance: MicrophoneIndicatorAppearance,
+enum Badge {
+    #[default]
+    Hidden,
+    Muted {
+        label: SharedString,
+        appearance: MicrophoneIndicatorAppearance,
+        displays: Vec<BadgeDisplay>,
+    },
 }
 
 fn frame_for(visible: NSRect, width: Pixels, position: MicrophoneIndicatorPosition) -> NSRect {
@@ -172,22 +180,34 @@ impl Badge {
         } else {
             Vec::new()
         };
-        if self.frames == frames
-            && self.label == label
-            && self.appearance == appearance
-            && self.windows.len() == frames.len()
+        if let (
+            Self::Muted {
+                label: current_label,
+                appearance: current_appearance,
+                displays,
+            },
+            Some(label),
+        ) = (&*self, &label)
+            && current_label == label
+            && *current_appearance == appearance
+            && displays
+                .iter()
+                .map(|display| display.frame)
+                .eq(frames.iter().copied())
         {
             return Vec::new();
         }
-        for handle in self.windows.drain(..) {
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        if let Self::Muted { displays, .. } = std::mem::take(self) {
+            for display in displays {
+                let _ = display
+                    .window
+                    .update(cx, |_, window, _| window.remove_window());
+            }
         }
-        self.frames.clear();
-        self.label.clone_from(&label);
-        self.appearance = appearance;
         let (Some(label), Some(width)) = (label, width) else {
             return Vec::new();
         };
+        let mut displays = Vec::new();
         let mut placements = Vec::new();
         for frame in frames {
             let bounds = cx.update(|cx| Bounds::centered(None, Size::new(width, px(HEIGHT)), cx));
@@ -221,8 +241,10 @@ impl Badge {
                         .ok()
                         .flatten()
                     {
-                        self.frames.push(frame);
-                        self.windows.push(handle);
+                        displays.push(BadgeDisplay {
+                            frame,
+                            window: handle,
+                        });
                         placements.push((window, frame));
                     } else {
                         let _ = handle.update(cx, |_, window, _| window.remove_window());
@@ -231,6 +253,11 @@ impl Badge {
                 Err(error) => warn!(%error, "could not open microphone mute badge"),
             }
         }
+        *self = Self::Muted {
+            label,
+            appearance,
+            displays,
+        };
         placements
     }
 }
