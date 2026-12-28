@@ -79,6 +79,8 @@ struct Correlation {
 /// Every transition is a [`PendingQueue`] method:
 ///
 /// - free → in flight: a request registers ([`PendingQueue::try_register`]).
+/// - in flight, queued → sent: it is about to be written
+///   ([`PendingQueue::begin_send`]).
 /// - in flight → free: its reply lands with nothing more owed
 ///   ([`PendingQueue::resolve`]), or the requester gives up before anything
 ///   was sent ([`PendingQueue::abandon`]).
@@ -109,13 +111,31 @@ struct InFlight {
     /// Hands the reply to the waiting request.
     sender: oneshot::Sender<HidppMessage>,
 
-    /// How many replies are owed: one for this request once it is sent
-    /// ([`PendingQueue::begin_send`]), and those of earlier, abandoned sends of
-    /// the same request, adopted on registration under
-    /// [`AbandonedReply::AdoptIdentical`]. Whichever comes first answers this
-    /// request; the rest are then owed under a stale key. With none owed, no
-    /// report can be its reply.
-    owed: usize,
+    /// Whether the request went out yet, and the replies it can be answered
+    /// by.
+    phase: SendPhase,
+}
+
+/// Where an in-flight request is on its way to the device. It is sent at most
+/// once: only [`SendPhase::sent`] leads from one phase to the other.
+///
+/// Whichever reply comes first answers the request; the rest are then owed
+/// under a stale key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SendPhase {
+    /// Registered, but not sent yet.
+    Queued {
+        /// How many replies to earlier, abandoned sends of the same request it
+        /// took over on registration, under
+        /// [`AbandonedReply::AdoptIdentical`]. With none, no report can be its
+        /// reply.
+        adopted: usize,
+    },
+    /// Sent, or about to be.
+    Sent {
+        /// How many replies are owed: its own, and those it adopted.
+        owed: NonZeroUsize,
+    },
 }
 
 /// The stale state: replies owed to a request nobody waits for any more.
@@ -173,7 +193,7 @@ impl PendingQueue {
     /// Only a request that asks to ([`AbandonedReply::AdoptIdentical`]) and
     /// is byte-identical registers at once and adopts them — it is answered
     /// by whichever reply comes first, and the rest stay owed (see
-    /// [`InFlight::owed`]).
+    /// [`SendPhase`]).
     fn try_register(
         &mut self,
         registration: Registration,
@@ -204,18 +224,24 @@ impl PendingQueue {
         Ok(())
     }
 
-    /// Counts the request with `id` as sent, so its own reply is owed from
-    /// here on, and returns whether it is to be sent at all: a request that
-    /// adopted replies may have been answered by one of them since it
-    /// registered. Its own reply would then land with nobody waiting for it.
+    /// Moves the request with `id` from queued to sent, so its own reply is
+    /// owed from here on, and returns whether it is to be sent at all. It is
+    /// not when it was sent already, nor when a reply it adopted has answered
+    /// it since it registered: its own reply would then land with nobody
+    /// waiting for it.
     fn begin_send(&mut self, id: u64) -> bool {
-        self.keys.iter_mut().any(|held| match &mut held.state {
-            KeyState::InFlight(in_flight) if in_flight.id == id => {
-                in_flight.owed += 1;
-                true
-            }
-            KeyState::InFlight(_) | KeyState::Stale(_) => false,
-        })
+        let in_flight = self.keys.iter_mut().find_map(|held| match &mut held.state {
+            KeyState::InFlight(in_flight) if in_flight.id == id => Some(in_flight),
+            KeyState::InFlight(_) | KeyState::Stale(_) => None,
+        });
+        let Some(in_flight) = in_flight else {
+            return false;
+        };
+        let Some(sent) = in_flight.phase.sent() else {
+            return false;
+        };
+        in_flight.phase = sent;
+        true
     }
 
     /// Gives up on the request with `id`, if it is still awaiting its reply:
@@ -358,7 +384,7 @@ impl PendingQueue {
 impl KeyState {
     /// Whether a request is in flight and a reply to it can arrive.
     fn awaits_reply(&self) -> bool {
-        matches!(self, Self::InFlight(in_flight) if in_flight.owed > 0)
+        matches!(self, Self::InFlight(in_flight) if in_flight.phase.owed().is_some())
     }
 
     /// Whether the key is stale and its grace has passed as of `now`.
@@ -367,11 +393,33 @@ impl KeyState {
     }
 }
 
+impl SendPhase {
+    /// The phase once the request is sent, or `None` when it already was.
+    fn sent(self) -> Option<Self> {
+        match self {
+            Self::Queued { adopted } => Some(Self::Sent {
+                owed: NonZeroUsize::MIN.saturating_add(adopted),
+            }),
+            Self::Sent { .. } => None,
+        }
+    }
+
+    /// How many replies are owed, or `None` when there are none to come.
+    fn owed(self) -> Option<NonZeroUsize> {
+        match self {
+            Self::Queued { adopted } => NonZeroUsize::new(adopted),
+            Self::Sent { owed } => Some(owed),
+        }
+    }
+}
+
 impl InFlight {
     /// The stale state an abandoned request leaves its key in, or `None` when
     /// no reply is owed.
     fn abandoned(&self, now: Instant) -> Option<Stale> {
-        NonZeroUsize::new(self.owed).map(|outstanding| Stale::owing(outstanding, now))
+        self.phase
+            .owed()
+            .map(|outstanding| Stale::owing(outstanding, now))
     }
 
     /// Hands `reply` to the waiting request, and returns the stale state the
@@ -380,8 +428,9 @@ impl InFlight {
         // The waiter may have given up meanwhile; the reply is consumed
         // either way.
         let _ = self.sender.send(reply);
-        NonZeroUsize::new(self.owed.saturating_sub(1))
-            .map(|outstanding| Stale::owing(outstanding, now))
+        self.phase
+            .owed()
+            .and_then(|owed| Stale::owing(owed, now).discard_one())
     }
 }
 
@@ -419,7 +468,9 @@ impl Registration {
             state: KeyState::InFlight(InFlight {
                 id: self.id,
                 sender: self.sender,
-                owed: adopted.map_or(0, |stale| stale.outstanding.get()),
+                phase: SendPhase::Queued {
+                    adopted: adopted.map_or(0, |stale| stale.outstanding.get()),
+                },
             }),
         }
     }
@@ -518,8 +569,9 @@ impl PendingRequest {
         }
     }
 
-    /// Counts the request as sent. The caller writes it right after, unless
-    /// this returns `false`: it is already answered then, and must not go out.
+    /// Marks the request as sent. The caller writes it right after, unless
+    /// this returns `false`: it was sent or answered already then, and must not
+    /// go out.
     pub(super) fn begin_send(&self) -> bool {
         lock(&self.pending_messages).begin_send(self.id)
     }

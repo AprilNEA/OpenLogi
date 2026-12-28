@@ -108,7 +108,7 @@ fn refusal(
 #[derive(Debug, PartialEq, Eq)]
 enum Seen {
     Free,
-    InFlight { id: u64, owed: usize },
+    InFlight { id: u64, phase: SendPhase },
     Stale(Stale),
 }
 
@@ -118,12 +118,30 @@ fn seen(queue: &PendingQueue) -> Seen {
         None => Seen::Free,
         Some(KeyState::InFlight(in_flight)) => Seen::InFlight {
             id: in_flight.id,
-            owed: in_flight.owed,
+            phase: in_flight.phase,
         },
         Some(KeyState::Stale(stale)) => Seen::Stale(*stale),
     };
     assert!(held.next().is_none(), "{KEY:?} is held twice");
     state
+}
+
+/// Request `id` in flight, registered but not sent.
+fn queued(id: u64, adopted: usize) -> Seen {
+    Seen::InFlight {
+        id,
+        phase: SendPhase::Queued { adopted },
+    }
+}
+
+/// Request `id` in flight and sent.
+fn sent(id: u64, owed: usize) -> Seen {
+    Seen::InFlight {
+        id,
+        phase: SendPhase::Sent {
+            owed: NonZeroUsize::new(owed).unwrap(),
+        },
+    }
 }
 
 fn stale(outstanding: usize, expires: Instant) -> Seen {
@@ -162,7 +180,7 @@ fn a_free_key_goes_in_flight_and_refuses_the_next_request() {
 
     register(&mut queue, 1, ask(0), AbandonedReply::Quarantine, now);
 
-    assert_eq!(seen(&queue), Seen::InFlight { id: 1, owed: 1 });
+    assert_eq!(seen(&queue), sent(1, 1));
     assert_eq!(queue.in_flight_count(), 1);
     assert_eq!(
         refusal(&mut queue, ask(0), AbandonedReply::AdoptIdentical, now),
@@ -242,7 +260,7 @@ fn an_adopting_identical_re_ask_takes_over_a_stale_key() {
 
     register(&mut queue, 3, ask(0), AbandonedReply::AdoptIdentical, now);
 
-    assert_eq!(seen(&queue), Seen::InFlight { id: 3, owed: 3 });
+    assert_eq!(seen(&queue), sent(3, 3));
 }
 
 /// In flight → stale: a request that adopted owed replies is answered by the
@@ -285,6 +303,38 @@ fn a_request_answered_before_it_is_sent_owes_only_what_it_adopted() {
     assert_eq!(seen(&queue), stale(1, now + STALE_REPLY_GRACE));
 }
 
+/// Queued → sent, once: the request's own reply is then owed on top of those
+/// it adopted. A second send is refused and counts no other reply.
+#[test]
+fn a_request_is_sent_only_once() {
+    let now = Instant::now();
+    let mut queue = PendingQueue::default();
+    stale_owing_two(&mut queue, now);
+    let adopt = AbandonedReply::AdoptIdentical;
+    let _answer = register_unsent(&mut queue, 3, ask(0), adopt, now);
+    assert_eq!(seen(&queue), queued(3, 2));
+
+    assert!(queue.begin_send(3));
+    assert_eq!(seen(&queue), sent(3, 3));
+
+    assert!(!queue.begin_send(3));
+    assert_eq!(seen(&queue), sent(3, 3));
+}
+
+/// A request whose reply has come is not to be sent again: its key is free,
+/// and stays so.
+#[test]
+fn an_answered_request_is_not_sent_again() {
+    let now = Instant::now();
+    let mut queue = PendingQueue::default();
+    register(&mut queue, 1, ask(0), AbandonedReply::Quarantine, now);
+    assert_eq!(queue.resolve(reply(7), now), Resolution::Answered(1));
+
+    assert!(!queue.begin_send(1));
+
+    assert_eq!(seen(&queue), Seen::Free);
+}
+
 /// In flight → free: a request given up before it was sent owes nothing, so
 /// the next one does not wait out a grace for it.
 #[test]
@@ -312,7 +362,7 @@ fn a_request_that_was_not_sent_takes_no_reply() {
     assert_eq!(queue.resolve(reply(7), now), Resolution::Unmatched);
 
     assert_eq!(answer.try_recv(), Ok(None));
-    assert_eq!(seen(&queue), Seen::InFlight { id: 1, owed: 0 });
+    assert_eq!(seen(&queue), queued(1, 0));
 }
 
 /// Stale → stale: discarding one of several owed replies keeps the key
@@ -369,7 +419,7 @@ fn a_stale_key_frees_when_its_grace_runs_out() {
 
     register(&mut queue, 2, ask(1), AbandonedReply::Quarantine, expires);
 
-    assert_eq!(seen(&queue), Seen::InFlight { id: 2, owed: 1 });
+    assert_eq!(seen(&queue), sent(2, 1));
 }
 
 /// A reply goes to the oldest in-flight request that accepts it, even past
