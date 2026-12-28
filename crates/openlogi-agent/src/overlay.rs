@@ -22,15 +22,14 @@ use succession::{Role, Run};
 use tracing::{info, warn};
 
 /// Keep Wayland available to the foreground observer, including on reconnect.
-/// Hyprland can reject GPUI's layer surfaces on mixed-scale outputs. Use
-/// XWayland for the helper alone when the session offers it.
+/// Only opt the helper into X11 when requested and an X display is advertised.
 #[cfg(target_os = "linux")]
 fn configure_overlay_display(
     command: &mut Command,
-    hyprland: Option<&std::ffi::OsStr>,
+    request: Option<&std::ffi::OsStr>,
     display: Option<&std::ffi::OsStr>,
 ) {
-    if hyprland.is_some_and(|s| !s.is_empty()) && display.is_some_and(|s| !s.is_empty()) {
+    if request == Some(std::ffi::OsStr::new("1")) && display.is_some_and(|s| !s.is_empty()) {
         command
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("WAYLAND_SOCKET");
@@ -57,7 +56,7 @@ pub fn spawn() {
                 #[cfg(target_os = "linux")]
                 configure_overlay_display(
                     &mut command,
-                    std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").as_deref(),
+                    std::env::var_os("OPENLOGI_OVERLAY_X11").as_deref(),
                     std::env::var_os("DISPLAY").as_deref(),
                 );
                 command.env(RUN_ENV, mine.get().to_string()).spawn()
@@ -273,20 +272,22 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn only_hyprland_with_xwayland_overrides_the_overlay_display() {
+    fn overlay_x11_requires_explicit_opt_in_and_a_display() {
         use std::ffi::OsStr;
 
-        for (signature, display, use_x11) in [
-            (Some("instance"), Some(":1"), true),
+        for (request, display, use_x11) in [
+            (Some("1"), Some(":1"), true),
             (None, Some(":1"), false),
+            (Some("0"), Some(":1"), false),
+            (Some("invalid"), Some(":1"), false),
             (Some(""), Some(":1"), false),
-            (Some("instance"), None, false),
-            (Some("instance"), Some(""), false),
+            (Some("1"), None, false),
+            (Some("1"), Some(""), false),
         ] {
             let mut command = Command::new("openlogi-overlay");
             configure_overlay_display(
                 &mut command,
-                signature.map(OsStr::new),
+                request.map(OsStr::new),
                 display.map(OsStr::new),
             );
             let removed: Vec<_> = command
