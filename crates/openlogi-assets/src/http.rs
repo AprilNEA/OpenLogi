@@ -21,6 +21,7 @@ use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use tracing::{debug, warn};
 use ureq::Agent;
+use ureq::config::Config;
 use ureq::tls::{RootCerts, TlsConfig};
 
 use crate::error::AssetError;
@@ -105,7 +106,7 @@ impl AssetClient {
         }
     }
 
-    fn agent() -> Agent {
+    fn agent_config() -> Config {
         Agent::config_builder()
             .user_agent(USER_AGENT)
             // Validate against the OS trust store, not ureq's bundled Mozilla
@@ -120,7 +121,14 @@ impl AssetClient {
             )
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .build()
-            .into()
+    }
+
+    fn agent() -> Agent {
+        // ureq retries the remaining resolved addresses after an
+        // address-specific connect error such as ENETUNREACH (ureq #1195,
+        // #1230). The workspace floor is 3.6.1 so a broken preferred IPv6
+        // path falls back to IPv4 instead of failing the request (#2517).
+        Self::agent_config().into()
     }
 
     /// GET `<base>/index.json` and parse it.
@@ -458,5 +466,71 @@ mod tests {
         assert!(!is_retryable(&Error::StatusCode(404)));
         assert!(!is_retryable(&Error::StatusCode(400)));
         assert!(!is_retryable(&Error::StatusCode(403)));
+    }
+
+    #[test]
+    fn falls_back_to_ipv4_when_ipv6_connect_is_unreachable() {
+        // #2517: on a dual-stack host whose preferred IPv6 path is broken,
+        // the first resolved address fails with ENETUNREACH. The client must
+        // try the next resolved address instead of failing the request.
+        use std::io::{Read as _, Write as _};
+        use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6, TcpListener};
+        use ureq::Agent;
+        use ureq::config::Config;
+        use ureq::http::Uri;
+        use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
+        use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+
+        #[derive(Debug)]
+        struct UnreachableIpv6First {
+            port: u16,
+        }
+
+        impl Resolver for UnreachableIpv6First {
+            fn resolve(
+                &self,
+                _uri: &Uri,
+                _config: &Config,
+                _timeout: NextTimeout,
+            ) -> Result<ResolvedSocketAddrs, Error> {
+                let mut addrs =
+                    ResolvedSocketAddrs::from_fn(|_| SocketAddr::from(([127, 0, 0, 1], 0)));
+                // Documentation prefix with no route here: connect gives ENETUNREACH.
+                addrs.push(SocketAddr::V6(SocketAddrV6::new(
+                    Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 1),
+                    self.port,
+                    0,
+                    0,
+                )));
+                addrs.push(SocketAddr::from(([127, 0, 0, 1], self.port)));
+                Ok(addrs)
+            }
+        }
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind local test server");
+        let port = listener.local_addr().expect("local addr").port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .expect("write response");
+        });
+
+        let agent = Agent::with_parts(
+            super::AssetClient::agent_config(),
+            DefaultConnector::new(),
+            UnreachableIpv6First { port },
+        );
+        let body = agent
+            .get("http://fallback.test/")
+            .call()
+            .expect("request succeeds on the second address")
+            .body_mut()
+            .read_to_vec()
+            .expect("read body");
+        assert_eq!(body, b"ok");
+        server.join().expect("server thread");
     }
 }
