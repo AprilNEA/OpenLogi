@@ -17,15 +17,14 @@ use gpui_kit::component::{
 };
 use openlogi_core::binding::{Action, ButtonId, GamingLayout, GestureDirection};
 
+use super::drawn::DrawnMouse;
 use super::editor_mode::{EditorMode, PickerDrafts};
 use super::force_sensing::{ForceSensingFacts, ForceSensingSlider, PressForce};
 use super::geometry::{
     LABEL_H, LabelDistribution, asset_dimensions_for_png, asset_has_button_labels,
     asset_hotspots_for_png, fallback_hotspots, labels_fit, labels_from_hotspots, side_view_width,
 };
-use super::hotspots::{
-    FallbackModel, Hotspot, MOUSE_MODEL_SIZE, MouseControlId, SilhouetteShape, TOUCH_STRIP,
-};
+use super::hotspots::{FallbackModel, Hotspot, MOUSE_MODEL_SIZE, MouseControlId};
 use super::inspector::{
     ActionPickerContext, BindingInspectorData, ShortcutError, binding_inspector,
 };
@@ -132,7 +131,7 @@ impl<'a> MouseWorkspaceData<'a> {
                 .current_record()
                 .map_or_default(|record| FallbackModel {
                     capabilities: record.capabilities.unwrap_or_default(),
-                    shape: SilhouetteShape::for_model_key(&record.model_key),
+                    drawn: record.drawn_mouse(),
                 }),
             dpi_gestures: state
                 .current_record()
@@ -617,7 +616,7 @@ impl Render for MouseModelView {
         let labels_outer = labels.clone();
         let leader_canvas = leader_canvas(hotspots, labels, highlight, mouse_left, mouse_w);
         let breathing_art =
-            breathing_art(asset, fallback.shape, mouse_left, mouse_w, mouse_h, glow);
+            breathing_art(asset, fallback.drawn, mouse_left, mouse_w, mouse_h, glow);
         let model = ModelRect {
             left: mouse_left,
             width: mouse_w,
@@ -784,7 +783,7 @@ fn model_layout(
         0.
     };
     let max_image_w = (content_w - left_gutter - right_gutter).max(MODEL_MIN_CONTENT_W / 2.);
-    let (mouse_w, mouse_h) = model_size(asset, target_h, max_image_w);
+    let (mouse_w, mouse_h) = model_size(asset, fallback, target_h, max_image_w);
     let hotspots = model_hotspots(asset, layout, fallback, (mouse_w, mouse_h));
     let card = card_size(card_w, values, hotspots.len(), label_distribution, room_h);
     let labels = if has_labels {
@@ -872,19 +871,25 @@ fn card_size(
 }
 
 /// The model's size fit inside a `max_w` × `target_h` box at the render's
-/// aspect, or the synthetic silhouette's when there is no render.
-fn model_size(asset: Option<&ResolvedAsset>, target_h: f32, max_w: f32) -> (f32, f32) {
+/// aspect, or that of the canvas its fallback is authored in.
+fn model_size(
+    asset: Option<&ResolvedAsset>,
+    fallback: FallbackModel,
+    target_h: f32,
+    max_w: f32,
+) -> (f32, f32) {
     if let Some(a) = asset {
         asset_dimensions_for_png(a, target_h, max_w)
     } else {
-        let scale = (target_h / MOUSE_MODEL_SIZE.1).min(max_w / MOUSE_MODEL_SIZE.0);
-        (MOUSE_MODEL_SIZE.0 * scale, MOUSE_MODEL_SIZE.1 * scale)
+        let (w, h) = fallback.size();
+        let scale = (target_h / h).min(max_w / w);
+        (w * scale, h * scale)
     }
 }
 
 /// The model's hotspots at its `(w, h)` size (see [`model_size`]). A render
-/// recomputes them from its markers; the synthetic silhouette's authored
-/// coordinates are scaled to that size.
+/// recomputes them from its markers; the coordinates authored for a drawing or
+/// the synthetic silhouette are scaled to that size.
 fn model_hotspots(
     asset: Option<&ResolvedAsset>,
     layout: Option<&GamingLayout>,
@@ -894,7 +899,7 @@ fn model_hotspots(
     if let Some(a) = asset {
         asset_hotspots_for_png(a, layout, w, h)
     } else {
-        let scale = w / MOUSE_MODEL_SIZE.0;
+        let scale = w / fallback.size().0;
         fallback_hotspots(layout, fallback)
             .into_iter()
             .map(|hs| Hotspot {
@@ -938,14 +943,14 @@ fn leader_canvas(
 
 fn breathing_art(
     asset: Option<&ResolvedAsset>,
-    shape: SilhouetteShape,
+    drawn: Option<DrawnMouse>,
     mouse_left: f32,
     mouse_w: f32,
     mouse_h: f32,
     glow: Option<(Arc<GlowGeometry>, Hsla)>,
 ) -> impl IntoElement {
-    let device_art: AnyElement = match asset {
-        Some(a) => {
+    let device_art: AnyElement = match (asset, drawn) {
+        (Some(a), _) => {
             let side_w = side_view_width(a, mouse_h);
             let main_w = (mouse_w - side_w).max(1.);
             h_flex()
@@ -963,10 +968,10 @@ fn breathing_art(
                 ))
                 .into_any_element()
         }
-        None => Silhouette {
+        (None, Some(mouse)) => mouse.art().into_any_element(),
+        (None, None) => Silhouette {
             w: mouse_w,
             h: mouse_h,
-            shape,
         }
         .into_any_element(),
     };
@@ -1030,14 +1035,13 @@ fn hotspots_layer(
 struct Silhouette {
     w: f32,
     h: f32,
-    shape: SilhouetteShape,
 }
 
 impl RenderOnce for Silhouette {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { w, h, shape } = self;
+        let Self { w, h } = self;
         let pal = theme::palette(cx);
-        let body = div()
+        div()
             .absolute()
             .inset_0()
             .w(px(w))
@@ -1045,60 +1049,36 @@ impl RenderOnce for Silhouette {
             .rounded_3xl()
             .border_1()
             .border_color(pal.text_muted)
-            .bg(pal.muted);
-        if shape == SilhouetteShape::TouchStrip {
-            let scale = w / MOUSE_MODEL_SIZE.0;
-            let (x, y, strip_w, strip_h) = TOUCH_STRIP;
-            return body
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(w / 2.))
-                        .top(px(0.))
-                        .w(px(1.))
-                        .h(px(y * scale))
-                        .bg(pal.border),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(x * scale))
-                        .top(px(y * scale))
-                        .w(px(strip_w * scale))
-                        .h(px(strip_h * scale))
-                        .rounded_md()
-                        .bg(hsla(0., 0., 0.25, 1.0)),
-                );
-        }
-        body.child(
-            div()
-                .absolute()
-                .left(px(w / 2. - 14.))
-                .top(px(90.))
-                .w(px(28.))
-                .h(px(110.))
-                .rounded_md()
-                .bg(hsla(0., 0., 0.25, 1.0)),
-        )
-        .child(
-            div()
-                .absolute()
-                .left(px(w / 2.))
-                .top(px(20.))
-                .w(px(1.))
-                .h(px(240.))
-                .bg(pal.border),
-        )
-        .child(
-            div()
-                .absolute()
-                .left(px(8.))
-                .top(px(210.))
-                .w(px(34.))
-                .h(px(150.))
-                .rounded_md()
-                .bg(hsla(0., 0., 0.25, 1.0)),
-        )
+            .bg(pal.muted)
+            .child(
+                div()
+                    .absolute()
+                    .left(px(w / 2. - 14.))
+                    .top(px(90.))
+                    .w(px(28.))
+                    .h(px(110.))
+                    .rounded_md()
+                    .bg(hsla(0., 0., 0.25, 1.0)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(w / 2.))
+                    .top(px(20.))
+                    .w(px(1.))
+                    .h(px(240.))
+                    .bg(pal.border),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(8.))
+                    .top(px(210.))
+                    .w(px(34.))
+                    .h(px(150.))
+                    .rounded_md()
+                    .bg(hsla(0., 0., 0.25, 1.0)),
+            )
     }
 }
 

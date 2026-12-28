@@ -6,6 +6,8 @@
 use openlogi_core::binding::ButtonId;
 use openlogi_core::device::Capabilities;
 
+use super::drawn::DrawnMouse;
+
 /// One visual target in the mouse diagram.
 ///
 /// Most targets correspond to one physical button. Thumb-wheel rotation is a
@@ -69,37 +71,21 @@ impl Hotspot {
     }
 }
 
-/// The body the synthetic silhouette draws for a mouse without a render.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum SilhouetteShape {
-    /// A scroll wheel, and Back and Forward on the left side.
-    #[default]
-    Standard,
-    /// A touch strip instead of the wheel, with Forward under its front half
-    /// and Back under its rear half, and no side buttons.
-    TouchStrip,
-}
-
-impl SilhouetteShape {
-    /// The shape of the model with this HID++ model key.
-    pub(super) fn for_model_key(model_key: &str) -> Self {
-        match model_key {
-            // Mobi Fold. The strip's buttons use the ordinary Back and Forward
-            // control IDs, so nothing it reports gives their place away.
-            "0b045" => Self::TouchStrip,
-            _ => Self::Standard,
-        }
-    }
-}
-
-/// What the synthetic silhouette needs to know about a mouse without a render.
+/// What the canvas needs to know about a mouse without a render.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct FallbackModel {
     pub capabilities: Capabilities,
-    pub shape: SilhouetteShape,
+    /// OpenLogi's own drawing of the model, or `None` for the generic
+    /// silhouette.
+    pub drawn: Option<DrawnMouse>,
 }
 
 impl FallbackModel {
+    /// The canvas the drawing or the silhouette is authored in.
+    pub(super) fn size(self) -> (f32, f32) {
+        self.drawn.map_or(MOUSE_MODEL_SIZE, DrawnMouse::size)
+    }
+
     /// Whether a completed control read showed that the mouse has no `button`.
     pub(super) fn lacks(self, button: ButtonId) -> bool {
         let present = match button {
@@ -109,30 +95,6 @@ impl FallbackModel {
             _ => None,
         };
         present == Some(false)
-    }
-}
-
-/// The touch strip's `(x, y, w, h)` on [`SilhouetteShape::TouchStrip`], in
-/// [`MOUSE_MODEL_SIZE`] coordinates.
-pub(super) const TOUCH_STRIP: (f32, f32, f32, f32) = (190., 80., 40., 200.);
-
-/// Move Back and Forward from the side onto the touch strip.
-pub(super) fn place_on_touch_strip(hotspots: &mut [Hotspot]) {
-    let (x, y, w, strip_h) = TOUCH_STRIP;
-    let h = strip_h / 2.;
-    for hotspot in hotspots {
-        let y = match hotspot.id.button() {
-            Some(ButtonId::Forward) => y,
-            Some(ButtonId::Back) => y + h,
-            _ => continue,
-        };
-        *hotspot = Hotspot {
-            id: hotspot.id,
-            x,
-            y,
-            w,
-            h,
-        };
     }
 }
 

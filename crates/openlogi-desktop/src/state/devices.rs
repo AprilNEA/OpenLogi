@@ -19,6 +19,7 @@ use tracing::debug;
 
 use super::device_key::DeviceKey;
 use super::device_session::ObservedConnection;
+use crate::features::mouse::drawn::DrawnMouse;
 use crate::services::assets::{AssetResolver, ResolvedAsset};
 
 pub(super) mod presence;
@@ -128,6 +129,13 @@ pub struct DeviceRecord {
 }
 
 impl DeviceRecord {
+    /// OpenLogi's own drawing of this model, for when [`Self::asset`] has no
+    /// render to show.
+    #[must_use]
+    pub(crate) fn drawn_mouse(&self) -> Option<DrawnMouse> {
+        self.model_info.as_ref().and_then(DrawnMouse::for_model)
+    }
+
     /// [`Self::capabilities`], or the set presumed when none is measured:
     /// from the kind, or only the host-side set for a HID++ 1.0 device, whose
     /// DPI or lighting control would have no effect (#2161).
