@@ -87,7 +87,7 @@ async fn publication_and_receiver_request_change_wanted_state_immediately() {
         .changed()
         .await
         .expect("spec publication should remain open");
-    let wanted = wanted_sessions(*requests.borrow(), &spec_rx.borrow());
+    let wanted = wanted_sessions(&requests.borrow(), &spec_rx.borrow());
     assert_eq!(
         wanted
             .iter()
@@ -98,7 +98,7 @@ async fn publication_and_receiver_request_change_wanted_state_immediately() {
     );
 
     let session_lease = access
-        .try_acquire_for_session()
+        .try_acquire_for_session(&[target().route])
         .expect("the test session should hold shared access");
     let exclusive = tokio::spawn({
         let access = access.clone();
@@ -113,13 +113,27 @@ async fn publication_and_receiver_request_change_wanted_state_immediately() {
         .await
         .expect("request publication should remain open");
     assert!(
-        wanted_sessions(*requests.borrow(), &spec_rx.borrow()).is_empty(),
+        wanted_sessions(&requests.borrow(), &spec_rx.borrow()).is_empty(),
         "a queued request should retire every keyboard's capture without waiting for a tick"
     );
 
     exclusive.abort();
     let _ = exclusive.await;
     drop(session_lease);
+
+    let _moving = access
+        .acquire_exclusive(
+            crate::receiver_access::ExclusiveAccessReason::HostTransition(vec![target().route]),
+        )
+        .await;
+    assert_eq!(
+        wanted_sessions(&requests.borrow(), &spec_rx.borrow())
+            .iter()
+            .map(|(target, _)| target.route.clone())
+            .collect::<Vec<_>>(),
+        [keypad_route()],
+        "a host transition retires only the capture on the keyboard it moves"
+    );
 }
 
 #[test]
@@ -276,11 +290,11 @@ fn suspended_device_io_disables_retry_deadlines() {
     rearm.failed_online(&target().route, now);
 
     assert_eq!(
-        next_deadline(ReceiverRequestState::default(), true, &slots, &rearm),
+        next_deadline(&ReceiverRequestState::default(), true, &slots, &rearm),
         Some(retry_at),
     );
     assert_eq!(
-        next_deadline(ReceiverRequestState::default(), false, &slots, &rearm),
+        next_deadline(&ReceiverRequestState::default(), false, &slots, &rearm),
         None,
         "keyboard retries must stay dormant until visible resume",
     );
@@ -300,12 +314,12 @@ async fn exclusive_receiver_access_disables_expired_recovery_deadlines() {
     let restart_at = tokio::time::Instant::now();
 
     assert_eq!(
-        next_deadline(*requests.borrow(), true, &slots, &rearm),
+        next_deadline(&requests.borrow(), true, &slots, &rearm),
         None
     );
     drop(exclusive);
     assert_eq!(
-        next_deadline(*requests.borrow(), true, &slots, &rearm),
+        next_deadline(&requests.borrow(), true, &slots, &rearm),
         Some(restart_at),
         "release makes the retry actionable without adding another backoff"
     );
@@ -320,7 +334,7 @@ fn the_earliest_keyboard_retry_sets_the_deadline() {
     rearm.failed_online(&keypad_route(), now);
 
     assert_eq!(
-        next_deadline(ReceiverRequestState::default(), true, &slots, &rearm),
+        next_deadline(&ReceiverRequestState::default(), true, &slots, &rearm),
         Some(now + RETRY_DELAY)
     );
 }
@@ -446,7 +460,7 @@ async fn each_published_keyboard_runs_its_own_session() {
     ];
 
     state
-        .reconcile(ReceiverRequestState::default(), true, &both, &channels)
+        .reconcile(&ReceiverRequestState::default(), true, &both, &channels)
         .await;
     for route in [target().route, keypad_route()] {
         assert!(
@@ -460,7 +474,12 @@ async fn each_published_keyboard_runs_its_own_session() {
     }
 
     state
-        .reconcile(ReceiverRequestState::default(), true, &both[..1], &channels)
+        .reconcile(
+            &ReceiverRequestState::default(),
+            true,
+            &both[..1],
+            &channels,
+        )
         .await;
     assert!(
         state.slots[&target().route]
@@ -541,6 +560,7 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
     use openlogi_device::test_support::{republish_scripted_channel, withdraw_scripted_channel};
     use std::time::Duration;
 
+    let idle = ReceiverRequestState::default();
     let route = target().route;
     let registry = ChannelRegistry::default();
     let (shared, handle) = tokio::time::timeout(
@@ -577,12 +597,9 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
     let mut state = KeyboardManagerState::new(actions.dispatcher());
     let wait = Duration::from_secs(5);
 
-    tokio::time::timeout(
-        wait,
-        state.reconcile(ReceiverRequestState::default(), true, &published, &channels),
-    )
-    .await
-    .expect("the first reconcile arms the keyboard");
+    tokio::time::timeout(wait, state.reconcile(&idle, true, &published, &channels))
+        .await
+        .expect("the first reconcile arms the keyboard");
     tokio::time::timeout(wait, async {
         while search_key_writes(&handle).is_empty() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -613,12 +630,9 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
     // The production loop expedites owed restores on a registry change.
     republish_scripted_channel(&registry, "keyboard", &shared);
     state.expedite_pending_restores();
-    tokio::time::timeout(
-        wait,
-        state.reconcile(ReceiverRequestState::default(), true, &published, &channels),
-    )
-    .await
-    .expect("the reconcile after the republish finishes its restore");
+    tokio::time::timeout(wait, state.reconcile(&idle, true, &published, &channels))
+        .await
+        .expect("the reconcile after the republish finishes its restore");
     assert!(
         !state.has_pending_restores(),
         "the restore lands on the republished channel"
@@ -627,12 +641,9 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
 
     // Only the restart pacing remains; once it elapses the keyboard re-arms.
     tokio::time::sleep(RETRY_DELAY).await;
-    tokio::time::timeout(
-        wait,
-        state.reconcile(ReceiverRequestState::default(), true, &published, &channels),
-    )
-    .await
-    .expect("the reconcile after the restart pacing finishes");
+    tokio::time::timeout(wait, state.reconcile(&idle, true, &published, &channels))
+        .await
+        .expect("the reconcile after the restart pacing finishes");
     assert!(
         state
             .slots
@@ -806,7 +817,7 @@ impl UnreachableKeyboard {
     async fn reconcile(&mut self, spec: &KeyboardSpec) {
         self.state
             .reconcile(
-                ReceiverRequestState::default(),
+                &ReceiverRequestState::default(),
                 true,
                 std::slice::from_ref(spec),
                 &self.channels,
@@ -832,7 +843,7 @@ impl UnreachableKeyboard {
         );
         let deadline = self
             .state
-            .deadline(ReceiverRequestState::default(), true)
+            .deadline(&ReceiverRequestState::default(), true)
             .expect("the failed attempt is retried");
         deadline - tokio::time::Instant::now()
     }

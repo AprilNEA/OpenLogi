@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use super::*;
+use crate::receiver_access::ReceiverAccess;
 use crate::watchers::retry::wait_for_deadline;
 use openlogi_core::binding::{Action, Binding, ButtonId, GestureDirection};
 use openlogi_core::config::{ThumbwheelSensitivity, VerticalScrollSensitivity};
@@ -128,11 +129,11 @@ fn suspended_device_io_disables_retry_deadlines() {
     )]);
 
     assert_eq!(
-        next_deadline(ReceiverRequestState::default(), true, &slots),
+        next_deadline(&ReceiverRequestState::default(), true, &slots),
         Some(retry_at),
     );
     assert_eq!(
-        next_deadline(ReceiverRequestState::default(), false, &slots),
+        next_deadline(&ReceiverRequestState::default(), false, &slots),
         None,
         "capture retries must stay dormant until visible resume",
     );
@@ -151,10 +152,10 @@ async fn exclusive_receiver_access_disables_expired_recovery_deadlines() {
         GestureSlot::recovering(None, Some(restart_at)),
     )]);
 
-    assert_eq!(next_deadline(*requests.borrow(), true, &slots), None);
+    assert_eq!(next_deadline(&requests.borrow(), true, &slots), None);
     drop(exclusive);
     assert_eq!(
-        next_deadline(*requests.borrow(), true, &slots),
+        next_deadline(&requests.borrow(), true, &slots),
         Some(restart_at),
         "release makes the retry actionable without adding another backoff"
     );
@@ -425,7 +426,7 @@ fn accepts_inputs_from_the_current_session_until_teardown_finishes() {
 async fn exclusive_request_retires_capture_without_rejecting_owned_input() {
     let access = ReceiverAccess::default();
     let session_lease = access
-        .try_acquire_for_session()
+        .try_acquire_for_session(&[route()])
         .expect("capture should acquire the receiver before pairing");
     let pairing = tokio::spawn({
         let access = access.clone();
@@ -435,19 +436,15 @@ async fn exclusive_request_retires_capture_without_rejecting_owned_input() {
                 .await
         }
     });
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while !access.exclusive_requested() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("pairing should announce its exclusive request");
+    tokio::time::timeout(Duration::from_secs(1), access.requested_for(&route()))
+        .await
+        .expect("pairing should announce its exclusive request");
 
     let (plans, _) =
         tokio::sync::watch::channel(Arc::new(CapturePublication::from_plans(vec![plan()])));
     let plans = plans.subscribe();
     let requests = access.subscribe_requests();
-    assert!(wanted_sessions(*requests.borrow(), &plans).is_empty());
+    assert!(wanted_sessions(&requests.borrow(), &plans.borrow()).is_empty());
 
     let mut session = live_session_with_epoch(7);
     assert_eq!(
@@ -913,7 +910,14 @@ async fn pending_restore_follows_a_disabled_devices_latest_route() {
         receiver_uid: "receiver-c".to_owned(),
         slot: 1,
     };
-    let registry = openlogi_hid::ChannelRegistry::default();
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let access = DeviceAccess {
+        channel: CaptureChannelSlot::default(),
+        registry: openlogi_hid::ChannelRegistry::default(),
+        receiver_access: ReceiverAccess::default(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
     let key = physical_key();
     let recovering = |route: DeviceRoute| {
         HashMap::from([(
@@ -936,7 +940,13 @@ async fn pending_restore_follows_a_disabled_devices_latest_route() {
     };
 
     let mut stuck = recovering(stale.clone());
-    retry_pending_restores(&mut stuck, &registry, None, Instant::now()).await;
+    retry_pending_restores(
+        &mut stuck,
+        &access,
+        &CapturePublication::default(),
+        Instant::now(),
+    )
+    .await;
     assert_eq!(
         route_of(&stuck),
         Some(stale.clone()),
@@ -946,7 +956,7 @@ async fn pending_restore_follows_a_disabled_devices_latest_route() {
     let mut followed = recovering(stale);
     let publication =
         CapturePublication::new(Vec::new(), BTreeMap::from([(key.clone(), latest.clone())]));
-    retry_pending_restores(&mut followed, &registry, Some(&publication), Instant::now()).await;
+    retry_pending_restores(&mut followed, &access, &publication, Instant::now()).await;
     assert!(
         publication.plans().is_empty(),
         "capture stays disarmed while the device is disabled"

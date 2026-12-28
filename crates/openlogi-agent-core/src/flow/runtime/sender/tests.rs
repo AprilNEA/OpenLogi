@@ -22,6 +22,8 @@ use crate::flow::test_support::{
     KEYBOARD, MOUSE, config, configured, no_hardware, peer, record, unit_identity,
 };
 
+mod busy_receiver;
+
 const WAIT: Duration = Duration::from_secs(5);
 
 /// A scripted write: counts that it started, then takes `delay`.
