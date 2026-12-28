@@ -440,6 +440,23 @@ mod tests {
         );
     }
 
+    /// v47 shipped in `v0.9.1` and cannot decode the call-control ring
+    /// icons, so an agent still speaking it must never pass the handshake.
+    #[tokio::test]
+    async fn a_released_v47_agent_is_rejected() {
+        let (client, declared) = agent_speaking(47);
+
+        let Err(error) = connect_with(opened(client), ClientKind::Gui).await else {
+            panic!("a v47 agent cannot decode the call-control icons");
+        };
+
+        assert!(matches!(
+            error,
+            ConnectError::Skew(ProtocolSkew::AgentOlder { agent: 47 })
+        ));
+        assert!(declared.lock().unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn a_newer_agent_makes_this_client_the_stale_side() {
         let (client, declared) = agent_speaking(PROTOCOL_VERSION + 1);
