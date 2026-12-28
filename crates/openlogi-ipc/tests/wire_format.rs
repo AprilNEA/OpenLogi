@@ -119,7 +119,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 47);
+    assert_eq!(PROTOCOL_VERSION, 48);
 }
 
 #[test]
@@ -510,6 +510,12 @@ fn easy_switch_channel_actions() {
     assert_wire(&Action::EasySwitchChannel1, "3e");
     assert_wire(&Action::EasySwitchChannel2, "3f");
     assert_wire(&Action::EasySwitchChannel3, "40");
+}
+
+/// The microphone action follows the existing action variants on the wire.
+#[test]
+fn microphone_mute_action() {
+    assert_wire(&openlogi_core::binding::Action::MuteMicrophone, "41");
 }
 
 /// The Easy-Switch channel icons are unit variants appended after `Ban`, so

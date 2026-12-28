@@ -137,6 +137,8 @@ pub enum MediaKey {
     VolumeDown,
     /// Toggle system mute.
     Mute,
+    /// Toggle the default microphone mute.
+    MicrophoneMute,
 }
 
 /// A window-manager or power action with no shared cross-platform chord; a
@@ -225,6 +227,7 @@ impl Action {
             Action::VolumeUp => Effect::Media(MediaKey::VolumeUp),
             Action::VolumeDown => Effect::Media(MediaKey::VolumeDown),
             Action::MuteVolume => Effect::Media(MediaKey::Mute),
+            Action::MuteMicrophone => Effect::Media(MediaKey::MicrophoneMute),
 
             Action::CycleDpiPresets
             | Action::NextDpiPreset

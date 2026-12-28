@@ -4,6 +4,8 @@
     reason = "SendInput and the low-level keyboard hook are the Win32 APIs for synthetic input and for watching it"
 )]
 
+mod microphone;
+
 use std::mem::size_of;
 use std::os::windows::process::CommandExt;
 use std::sync::{LazyLock, Mutex};
@@ -280,6 +282,7 @@ fn dispatch_media(key: MediaKey) {
         MediaKey::VolumeUp => post_vk(VK_VOLUME_UP, &[]),
         MediaKey::VolumeDown => post_vk(VK_VOLUME_DOWN, &[]),
         MediaKey::Mute => post_vk(VK_VOLUME_MUTE, &[]),
+        MediaKey::MicrophoneMute => microphone::toggle(),
     }
 }
 
