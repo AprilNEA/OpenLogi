@@ -36,6 +36,7 @@ pub(crate) fn reply(r: &[u8]) -> Option<Vec<u8>> {
             reply[4] = match &r[4..6] {
                 [0, 3] => 6,
                 [0x80, 0x71] => 8,
+                [0x80, 0x81] => 7,
                 [0x81, 1] => 9,
                 [0x1b, 16] => 10,
                 [0x1b, 8] => 12,
@@ -43,6 +44,8 @@ pub(crate) fn reply(r: &[u8]) -> Option<Vec<u8>> {
             }
         }
         (6, 0) => reply[5..9].copy_from_slice(&[1, 2, 3, 4]),
+        // Every zone the per-key frame asks about is present.
+        (7, 0) => reply[6..].fill(255),
         (8, 0) if r[4] == 255 && r[5] == 255 => reply[6] = 2,
         (8, 0) if r[5] == 255 => reply[8] = 1,
         (8, 0) => reply[7] = 1,
