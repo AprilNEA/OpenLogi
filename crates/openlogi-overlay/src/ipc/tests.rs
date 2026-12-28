@@ -618,77 +618,81 @@ async fn shared_connection_driver_exits_once_all_consumers_drop() {
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn microphone_observer_follows_external_changes_and_hides_on_disconnect() {
-    use openlogi_core::config::{MicrophoneIndicatorAppearance, MicrophoneIndicatorPosition};
-    use openlogi_ipc::MicrophoneMuteState;
-    let initial = MicrophoneIndicatorObservation {
-        state: MicrophoneMuteState::Unmuted,
-        ..Default::default()
-    };
-    let (status_tx, status_rx) = watch::channel(initial.clone());
-    let (waiting_tx, mut waiting_rx) = mpsc::unbounded_channel();
-    let agent = in_memory_agent(
-        move |request| {
-            let mut status = status_rx.clone();
-            let waiting = waiting_tx.clone();
-            Box::pin(async move {
-                let AgentRequest::MicrophoneIndicator { previous } = request else {
-                    panic!("unexpected microphone request: {request:?}");
-                };
-                let current = status.borrow_and_update().clone();
-                if previous == current {
-                    let _ = waiting.send(());
-                    status.changed().await.expect("status remains available");
-                }
-                let current = status.borrow_and_update().clone();
-                Ok(AgentResponse::MicrophoneIndicator(current))
-            })
-        },
-        std::future::pending(),
-    );
-    let (link_tx, _disconnect_rx, link) = shared_link();
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let task = tokio::spawn(observe_microphone(link, tx));
-    link_tx.send_replace(Some(LiveConnection {
-        id: 1,
-        client: agent,
-    }));
-    assert_eq!(rx.recv().await, Some(initial.clone()));
-    waiting_rx
-        .recv()
-        .await
-        .expect("next observation is pending");
-    let muted = MicrophoneIndicatorObservation {
-        state: MicrophoneMuteState::Muted,
-        ..initial.clone()
-    };
-    status_tx.send_replace(muted.clone());
-    assert_eq!(rx.recv().await, Some(muted.clone()));
-    waiting_rx
-        .recv()
-        .await
-        .expect("next observation is pending");
-    let changed = MicrophoneIndicatorObservation {
-        appearance: MicrophoneIndicatorAppearance {
-            show_text: false,
-            position: MicrophoneIndicatorPosition::BottomCenter,
-        },
-        ..muted
-    };
-    status_tx.send_replace(changed.clone());
-    assert_eq!(rx.recv().await, Some(changed));
-    waiting_rx
-        .recv()
-        .await
-        .expect("next observation is pending");
-    status_tx.send_replace(MicrophoneIndicatorObservation::default());
-    assert_eq!(
-        rx.recv().await,
-        Some(MicrophoneIndicatorObservation::default())
-    );
-    link_tx.send_replace(None);
-    assert_eq!(
-        rx.recv().await,
-        Some(MicrophoneIndicatorObservation::default())
-    );
-    task.abort();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        use openlogi_core::config::{MicrophoneIndicatorAppearance, MicrophoneIndicatorPosition};
+        use openlogi_ipc::MicrophoneMuteState;
+        let initial = MicrophoneIndicatorObservation {
+            state: MicrophoneMuteState::Unmuted,
+            ..Default::default()
+        };
+        let (status_tx, status_rx) = watch::channel(initial.clone());
+        let (waiting_tx, mut waiting_rx) = mpsc::unbounded_channel();
+        let agent = in_memory_agent(
+            move |request| {
+                let mut status = status_rx.clone();
+                let waiting = waiting_tx.clone();
+                Box::pin(async move {
+                    let AgentRequest::MicrophoneIndicator { previous } = request else {
+                        panic!("unexpected microphone request: {request:?}");
+                    };
+                    let current = status.borrow_and_update().clone();
+                    if previous == current {
+                        let _ = waiting.send(());
+                        status.changed().await.expect("status remains available");
+                    }
+                    let current = status.borrow_and_update().clone();
+                    Ok(AgentResponse::MicrophoneIndicator(current))
+                })
+            },
+            std::future::pending(),
+        );
+        let (link_tx, _disconnect_rx, link) = shared_link();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(observe_microphone(link, tx));
+        link_tx.send_replace(Some(LiveConnection {
+            id: 1,
+            client: agent,
+        }));
+        assert_eq!(rx.recv().await, Some(initial.clone()));
+        waiting_rx
+            .recv()
+            .await
+            .expect("next observation is pending");
+        let muted = MicrophoneIndicatorObservation {
+            state: MicrophoneMuteState::Muted,
+            ..initial.clone()
+        };
+        status_tx.send_replace(muted.clone());
+        assert_eq!(rx.recv().await, Some(muted.clone()));
+        waiting_rx
+            .recv()
+            .await
+            .expect("next observation is pending");
+        let changed = MicrophoneIndicatorObservation {
+            appearance: MicrophoneIndicatorAppearance {
+                show_text: false,
+                position: MicrophoneIndicatorPosition::BottomCenter,
+            },
+            ..muted
+        };
+        status_tx.send_replace(changed.clone());
+        assert_eq!(rx.recv().await, Some(changed));
+        waiting_rx
+            .recv()
+            .await
+            .expect("next observation is pending");
+        status_tx.send_replace(MicrophoneIndicatorObservation::default());
+        assert_eq!(
+            rx.recv().await,
+            Some(MicrophoneIndicatorObservation::default())
+        );
+        link_tx.send_replace(None);
+        assert_eq!(
+            rx.recv().await,
+            Some(MicrophoneIndicatorObservation::default())
+        );
+        task.abort();
+    })
+    .await
+    .expect("microphone observer scenario must complete");
 }
