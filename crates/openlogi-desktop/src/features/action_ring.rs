@@ -554,7 +554,7 @@ fn slot_button(
             button
                 .border_dashed()
                 .border_color(theme::accent())
-                .bg(theme::accent_tint_hover())
+                .bg(theme::accent_tint())
         })
         .when_some(icon_path.filter(|_| !is_snap), |button, path| {
             button.child(svg().path(path).size(px(20.0)).text_color(if selected {
