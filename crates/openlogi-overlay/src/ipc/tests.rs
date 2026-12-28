@@ -614,3 +614,49 @@ async fn shared_connection_driver_exits_once_all_consumers_drop() {
         .expect("driver should stop once all SharedLink handles drop")
         .expect("driver must not panic");
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn microphone_observer_follows_external_changes_and_hides_on_disconnect() {
+    let (status_tx, status_rx) = watch::channel(MicrophoneMuteState::Unmuted);
+    let agent = in_memory_agent(
+        move |request| {
+            let mut status = status_rx.clone();
+            Box::pin(async move {
+                let AgentRequest::MicrophoneIndicator { previous } = request else {
+                    panic!("unexpected microphone request: {request:?}");
+                };
+                let current = *status.borrow_and_update();
+                if previous == current {
+                    status.changed().await.expect("status remains available");
+                }
+                let current = *status.borrow_and_update();
+                Ok(AgentResponse::MicrophoneIndicator((current, None)))
+            })
+        },
+        std::future::pending(),
+    );
+    let (link_tx, _disconnect_rx, link) = shared_link();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let task = tokio::spawn(observe_microphone(link, tx));
+    link_tx.send_replace(Some(LiveConnection {
+        id: 1,
+        client: agent,
+    }));
+    assert_eq!(rx.recv().await, Some((MicrophoneMuteState::Unmuted, None)));
+    status_tx.send_replace(MicrophoneMuteState::Muted);
+    assert_eq!(rx.recv().await, Some((MicrophoneMuteState::Muted, None)));
+    status_tx.send_replace(MicrophoneMuteState::Unavailable);
+    assert_eq!(
+        rx.recv().await,
+        Some((MicrophoneMuteState::Unavailable, None))
+    );
+    status_tx.send_replace(MicrophoneMuteState::Unmuted);
+    assert_eq!(rx.recv().await, Some((MicrophoneMuteState::Unmuted, None)));
+    link_tx.send_replace(None);
+    assert_eq!(
+        rx.recv().await,
+        Some((MicrophoneMuteState::Unavailable, None))
+    );
+    task.abort();
+}

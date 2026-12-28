@@ -36,7 +36,8 @@ pub use succession::Identity;
 /// The note below covers the current version only; git history has the earlier
 /// ones.
 ///
-/// v48: `Action::MuteMicrophone` appended for the default input mute action.
+/// v48: `Action::MuteMicrophone` and `Agent::microphone_indicator` appended for
+///      the default input mute action and indicator.
 pub const PROTOCOL_VERSION: u32 = 48;
 
 /// The agent hands a supervised helper the run token it will serve, so the
@@ -659,6 +660,18 @@ pub struct BacklightObservation {
     pub visible: bool,
 }
 
+/// Observed mute state of the default microphone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MicrophoneMuteState {
+    /// The indicator is disabled or the input mute state cannot be read.
+    #[default]
+    Unavailable,
+    /// The default input reports that it is not muted.
+    Unmuted,
+    /// The default input reports that it is muted.
+    Muted,
+}
+
 /// The agent owns how long the indicator shows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockKeyObservation {
@@ -999,4 +1012,10 @@ pub trait Agent {
     /// Releasing the held trigger then cancels instead of choosing the slot last
     /// reported by [`Agent::action_ring_hover`].
     async fn action_ring_unhover(session_id: u64) -> Result<(), ActionRingCommandError>;
+
+    /// Current enabled microphone indicator state and configured language.
+    /// `Unavailable` means disabled or unreadable and must hide the badge.
+    async fn microphone_indicator(
+        previous: MicrophoneMuteState,
+    ) -> (MicrophoneMuteState, Option<String>);
 }

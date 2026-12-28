@@ -371,6 +371,18 @@ impl AppState {
         self.persist_and_reload("lock-key notifications setting");
         StateEvent::SettingsChanged.into()
     }
+
+    /// Persist whether the microphone mute badge is enabled.
+    pub fn commit_microphone_mute_indicator(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.microphone_mute_indicator == enabled {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.microphone_mute_indicator = enabled);
+        self.persist_and_reload("microphone mute indicator setting");
+        StateEvent::SettingsChanged.into()
+    }
+
     /// The agent switches desktops, so it reads the new value on config reload.
     pub fn commit_animate_desktop_switch(&mut self, enabled: bool) -> StateEvents {
         if self.config.app_settings.animate_desktop_switch == enabled {

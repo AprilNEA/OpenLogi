@@ -74,6 +74,9 @@ pub(super) use keyboard::{hold_keys, press_combo, type_text};
 use keyboard_layout::layout_key;
 pub(super) use keycode::pressed_usage;
 use menu_shortcut::{MenuPress, MenuShortcut};
+pub(crate) use microphone::{
+    changed_notification as microphone_changed, muted as microphone_muted,
+};
 use scroll::dispatch_scroll;
 pub use scroll::zoom_gesture_engaged_by;
 pub(super) use scroll::{post_phased_scroll, post_scroll, post_smooth_scroll};

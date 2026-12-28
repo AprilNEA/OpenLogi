@@ -23,6 +23,8 @@ use openlogi_core::scroll::ScrollDelta;
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{VirtualKeyboard, is_virtual_keyboard_product, zoom_gesture_engaged_by};
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{microphone_changed, microphone_muted};
 
 #[cfg(any(target_os = "macos", test))]
 mod space_switch;

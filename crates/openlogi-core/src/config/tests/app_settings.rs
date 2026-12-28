@@ -257,3 +257,23 @@ fn an_unknown_update_channel_is_rejected() {
     .expect_err("an unknown channel must not load as another one");
     assert!(error.to_string().contains("nightly"), "{error}");
 }
+
+#[test]
+fn microphone_mute_indicator_is_opt_in_and_persists() {
+    let mut config = Config::default();
+    assert!(!config.app_settings.microphone_mute_indicator);
+    let predating: Config = toml::from_str("schema_version = 9\n[app_settings]\n").unwrap();
+    assert!(!predating.app_settings.microphone_mute_indicator);
+    config.app_settings.microphone_mute_indicator = true;
+    assert!(
+        write_and_read(&config)
+            .app_settings
+            .microphone_mute_indicator
+    );
+    config.app_settings.microphone_mute_indicator = false;
+    assert!(
+        !write_and_read(&config)
+            .app_settings
+            .microphone_mute_indicator
+    );
+}

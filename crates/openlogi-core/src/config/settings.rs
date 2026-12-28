@@ -261,6 +261,9 @@ pub struct AppSettings {
     /// as in Logi Options+; off switches instantly. Only macOS reads it.
     #[serde(default = "default_true")]
     pub animate_desktop_switch: bool,
+    /// Show a persistent badge while the default microphone is muted (macOS).
+    #[serde(default)]
+    pub microphone_mute_indicator: bool,
 }
 
 const SENSITIVITY_MIN: u8 = 1;
@@ -464,6 +467,7 @@ impl Default for AppSettings {
             low_battery_notifications: true,
             lock_key_notifications: true,
             animate_desktop_switch: true,
+            microphone_mute_indicator: false,
         }
     }
 }
