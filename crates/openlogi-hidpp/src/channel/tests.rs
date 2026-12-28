@@ -16,6 +16,7 @@ use crate::{
 };
 
 mod lease;
+mod pacing;
 mod raw_and_listeners;
 mod same_header;
 mod send;
