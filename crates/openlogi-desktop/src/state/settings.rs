@@ -6,8 +6,9 @@ use super::{AppState, StateEvent};
 use crate::platform::app_icon::AppIconExt as _;
 use gpui_kit::component::ThemeMode;
 use openlogi_core::config::{
-    AppIcon, AppSettings, Appearance, AssetSourcePreference, DeviceViewMode, MomentumScrolling,
-    MouseProfileTarget, ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
+    AppIcon, AppSettings, Appearance, AssetSourcePreference, DeviceViewMode,
+    MicrophoneIndicatorPosition, MomentumScrolling, MouseProfileTarget, ThumbwheelSensitivity,
+    UiScale, VerticalScrollSensitivity,
 };
 use openlogi_core::update_feed::UpdateChannel;
 
@@ -380,6 +381,31 @@ impl AppState {
         self.config
             .edit(|config| config.app_settings.microphone_mute_indicator = enabled);
         self.persist_and_reload("microphone mute indicator setting");
+        StateEvent::SettingsChanged.into()
+    }
+
+    /// Persist whether the microphone badge includes text.
+    pub fn commit_microphone_indicator_show_text(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.microphone_indicator_show_text == enabled {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.microphone_indicator_show_text = enabled);
+        self.persist_and_reload("microphone indicator text setting");
+        StateEvent::SettingsChanged.into()
+    }
+
+    /// Persist the microphone badge placement.
+    pub fn commit_microphone_indicator_position(
+        &mut self,
+        position: MicrophoneIndicatorPosition,
+    ) -> StateEvents {
+        if self.config.app_settings.microphone_indicator_position == position {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.microphone_indicator_position = position);
+        self.persist_and_reload("microphone indicator position setting");
         StateEvent::SettingsChanged.into()
     }
 

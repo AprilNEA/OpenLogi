@@ -617,3 +617,40 @@ fn microphone_indicator_setting_persists_and_reloads_the_agent() {
         assert!(receiver.try_recv().is_err());
     }
 }
+
+#[test]
+fn microphone_indicator_options_persist_and_reload_the_agent() {
+    use openlogi_core::config::MicrophoneIndicatorPosition;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+    let (config, file) = ConfigFile::load_from_path(&path).unwrap();
+    let resolver = AssetResolver::new();
+    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        persistence: ConfigPersistence::UserFile(file),
+        ..Sources::in_memory(config, &resolver, commands)
+    });
+    let _ = receiver.try_recv();
+    let _ = state.commit_microphone_indicator_show_text(false);
+    assert!(matches!(
+        receiver.try_recv(),
+        Ok(crate::services::ipc::Command::ReloadConfig(_))
+    ));
+    let _ = state.commit_microphone_indicator_position(MicrophoneIndicatorPosition::BottomCenter);
+    assert!(matches!(
+        receiver.try_recv(),
+        Ok(crate::services::ipc::Command::ReloadConfig(_))
+    ));
+    let loaded = Config::load_from_path(&path).unwrap();
+    assert!(!loaded.app_settings.microphone_indicator_show_text);
+    assert_eq!(
+        loaded.app_settings.microphone_indicator_position,
+        MicrophoneIndicatorPosition::BottomCenter
+    );
+    let _ = state.commit_microphone_indicator_show_text(false);
+    let _ = state.commit_microphone_indicator_position(MicrophoneIndicatorPosition::BottomCenter);
+    assert!(
+        receiver.try_recv().is_err(),
+        "unchanged options must not reload"
+    );
+}

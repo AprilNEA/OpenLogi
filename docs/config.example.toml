@@ -24,6 +24,12 @@ app_icon = "openlogi"
 # macOS only: Previous / Next Desktop slide like a three-finger swipe (default
 # true); false switches at once.
 animate_desktop_switch = true
+# macOS: show the mute badge, optionally without text, on each display.
+# Position: top_left, top_center, top_right, middle_left, middle_right,
+# bottom_left, bottom_center, or bottom_right.
+microphone_mute_indicator = false
+microphone_indicator_show_text = true
+microphone_indicator_position = "top_right"
 
 # Momentum scrolling for every mouse whose smooth_wheel is on. A device's own
 # momentum_scrolling table overrides it.

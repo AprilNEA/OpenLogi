@@ -67,8 +67,8 @@ pub struct AgentServer {
 }
 
 impl AgentServer {
-    async fn microphone_indicator_state(&self) -> (MicrophoneMuteState, Option<String>) {
-        let (enabled, language) = self
+    async fn microphone_indicator_state(&self) -> openlogi_ipc::MicrophoneIndicatorObservation {
+        let (enabled, appearance, language) = self
             .orchestrator
             .lock()
             .await
@@ -88,7 +88,11 @@ impl AgentServer {
             let _ = enabled;
             MicrophoneMuteState::Unavailable
         };
-        (muted, language)
+        openlogi_ipc::MicrophoneIndicatorObservation {
+            state: muted,
+            language,
+            appearance,
+        }
     }
 
     /// The second return is the demand channel the dormancy gate drains.
@@ -198,20 +202,28 @@ impl Agent for AgentServer {
     async fn microphone_indicator(
         self,
         _: Context,
-        previous: MicrophoneMuteState,
-    ) -> (MicrophoneMuteState, Option<String>) {
+        previous: openlogi_ipc::MicrophoneIndicatorObservation,
+    ) -> openlogi_ipc::MicrophoneIndicatorObservation {
+        // Subscribe before reading so a reload between the read and wait cannot be lost.
+        let mut updates = self.observable.subscribe();
+        let revision = updates.borrow_and_update().snapshot.config_revision;
         #[cfg(target_os = "macos")]
-        let changed = openlogi_inject::microphone_changed();
+        let audio_change = openlogi_inject::microphone_changed();
         let current = self.microphone_indicator_state().await;
-        if current.0 != previous {
+        if current != previous {
             return current;
         }
         #[cfg(target_os = "macos")]
-        {
-            let _ = tokio::time::timeout(Duration::from_secs(2), changed).await;
+        tokio::select! {
+            _ = updates.wait_for(|observation| observation.snapshot.config_revision != revision) => {}
+            () = audio_change => {}
+            () = tokio::time::sleep(Duration::from_secs(2)) => {}
         }
         #[cfg(not(target_os = "macos"))]
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::select! {
+            _ = updates.wait_for(|observation| observation.snapshot.config_revision != revision) => {}
+            () = tokio::time::sleep(Duration::from_secs(2)) => {}
+        }
         self.microphone_indicator_state().await
     }
 
