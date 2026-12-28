@@ -21,13 +21,14 @@ use crate::reprog_controls::{self, ReprogControlsV4};
 use crate::session::capture::{ReportingChangeStream, open_device, subscribe_reporting_changes};
 use crate::session::capture_restore::{
     ArmedReporting, CaptureError, CaptureSessionFailure, HiResWheelRestore, PendingCaptureRestore,
-    PointerDivert, ReprogRestore, ThumbwheelRestore,
+    PointerDivert, ReprogRestore, ThumbwheelRestore, release_unarmed_control,
 };
+use crate::session::host_switch::host_channel;
 use crate::session::restore::rollback_start;
 use crate::thumbwheel::{
     self, ReportingMode, Thumbwheel, ThumbwheelInfo, WheelDirection, WheelResolution,
 };
-use crate::{ChannelRegistry, SharedChannel};
+use crate::{ChannelRegistry, DeviceRoute, SharedChannel};
 
 /// The set of controls a session has diverted, kept so they can be handed back
 /// to the firmware on teardown.
@@ -259,7 +260,9 @@ pub(super) async fn arm_controls(
     let chan = shared.channel();
     let slot = shared.device_index();
     let mut armed = ArmedControls::default();
-    if let Err(error) = arm_controls_into(&device, chan, slot, spec, &mut armed).await {
+    if let Err(error) =
+        arm_controls_into(&device, chan, slot, shared.route(), spec, &mut armed).await
+    {
         let pending = armed.into_pending(shared);
         return Err(rollback_start(error, pending, registry).await);
     }
@@ -280,10 +283,19 @@ pub(super) async fn arm_controls(
 /// The fallible arming steps of [`arm_controls`], recording ownership before
 /// each write. A transport failure cannot prove whether firmware applied that
 /// write, so rollback deliberately includes the uncertain current control.
+///
+/// The `0x1b04` part does everything that can wait on the device before the
+/// first divert: it reads the controls `spec` wants, then, with
+/// [`CaptureSpec::release_leaks`], hands the rest of the table back to the
+/// firmware ([`release_unarmed_controls`]; `route` says which diversions there
+/// are the host kernel's to keep). A session has no
+/// listener for diverted input and hears no stop until it is armed, so a slow
+/// device costs no press meanwhile, and a quit leaves nothing to hand back.
 pub(super) async fn arm_controls_into(
     device: &Device,
     chan: &Arc<HidppChannel>,
     slot: u8,
+    route: &DeviceRoute,
     spec: &CaptureSpec,
     armed: &mut ArmedControls,
 ) -> Result<(), CaptureError> {
@@ -298,6 +310,7 @@ pub(super) async fn arm_controls_into(
         // divert (including the first) can become a restore capability.
         armed.reprog = Some(rc.clone());
         armed.reporting_changes = Some(subscribe_reporting_changes(&rc));
+        let mut planned = Vec::new();
 
         // Divert each gesture-mode source; a source not listed stays native
         // (an idle HID++ control must not be captured-and-dropped).
@@ -319,7 +332,7 @@ pub(super) async fn arm_controls_into(
                 );
                 PointerDivert::Plain
             };
-            arm_reprog_control(&rc, cid, divert, &mut armed.reporting).await?;
+            plan_divert(&rc, *control, divert, &mut planned).await?;
             armed.gesture_cids.push(cid);
         }
         for &(cid, button) in &spec.divert_gesture_buttons {
@@ -327,7 +340,7 @@ pub(super) async fn arm_controls_into(
                 && control.is_divertable()
                 && control.supports_raw_xy()
             {
-                arm_reprog_control(&rc, cid, PointerDivert::RawXy, &mut armed.reporting).await?;
+                plan_divert(&rc, *control, PointerDivert::RawXy, &mut planned).await?;
                 armed.gesture_button_cids.push((cid, button));
             }
         }
@@ -343,15 +356,15 @@ pub(super) async fn arm_controls_into(
                 // the configured click and the firmware action.
                 continue;
             }
-            if controls.iter().any(|c| c.cid == cid && c.is_divertable()) {
-                arm_reprog_control(&rc, cid, PointerDivert::Plain, &mut armed.reporting).await?;
+            if let Some(&control) = controls.iter().find(|c| c.cid == cid && c.is_divertable()) {
+                plan_divert(&rc, control, PointerDivert::Plain, &mut planned).await?;
                 armed.dpi_cids.push(cid);
             }
         }
         for &(cid, button) in &spec.divert_buttons {
             // The plan never lists a raw-XY-diverted gesture source, but
             // guard anyway: a plain (divert, no raw-XY) write here would strip
-            // the raw-XY reporting armed above.
+            // the raw-XY reporting planned above.
             if armed.gesture_cids.contains(&cid)
                 || armed
                     .gesture_button_cids
@@ -360,12 +373,25 @@ pub(super) async fn arm_controls_into(
             {
                 continue;
             }
-            if controls.iter().any(|c| c.cid == cid && c.is_divertable()) {
-                arm_reprog_control(&rc, cid, PointerDivert::Plain, &mut armed.reporting).await?;
+            if let Some(&control) = controls.iter().find(|c| c.cid == cid && c.is_divertable()) {
+                plan_divert(&rc, control, PointerDivert::Plain, &mut planned).await?;
                 armed.button_cids.push((cid, button));
             }
         }
-        arm_wheel_hold_controls(device, chan, slot, &rc, &controls, spec, armed).await?;
+        plan_wheel_hold_diverts(&rc, &controls, spec, armed, &mut planned).await?;
+        if !armed.wheel_button_cids.is_empty() {
+            armed.hires_per_notch = read_hires_per_notch(device, chan, slot).await?;
+        }
+        if spec.release_leaks {
+            release_unarmed_controls(route, &rc, &controls, &planned).await;
+        }
+        for PlannedDivert { reporting, change } in planned {
+            // Record ownership before the write: a transport error does not
+            // prove the firmware rejected the command, so rollback must cover
+            // this CID too.
+            armed.reporting.push(reporting);
+            rc.set_cid_reporting_full(reporting.cid, change).await?;
+        }
     }
 
     if spec.capture_thumbwheel
@@ -510,12 +536,22 @@ async fn arm_main_wheel(
     }
 }
 
-async fn arm_reprog_control(
+/// One `0x1b04` divert that arming has read the control for and not written
+/// yet.
+struct PlannedDivert {
+    /// What teardown needs once the divert is written.
+    reporting: ArmedReporting,
+    change: reprog_controls::CidReportingChange,
+}
+
+/// Read `control`'s reporting and plan its divert in the requested mode.
+async fn plan_divert(
     rc: &ReprogControlsV4,
-    cid: u16,
+    control: reprog_controls::CtrlIdInfo,
     divert: PointerDivert,
-    reporting: &mut Vec<ArmedReporting>,
+    planned: &mut Vec<PlannedDivert>,
 ) -> Result<(), CaptureError> {
+    let cid = control.cid;
     let original = rc.get_cid_reporting(cid).await?;
     if original.diverted {
         // Left over from a session that never tore down (agent killed, or
@@ -523,39 +559,77 @@ async fn arm_reprog_control(
         // replayed on restore, leaving the button dead.
         debug!(cid, "control was already diverted before arming");
     }
-    let armed = ArmedReporting::pointer(cid, original, divert);
-    // Record ownership before the write: a transport error does not prove the
-    // firmware rejected the command, so rollback must cover this CID too.
-    reporting.push(armed);
-    rc.set_cid_reporting_full(cid, armed.divert_change())
-        .await?;
+    let reporting = ArmedReporting::pointer(cid, original, divert);
+    let change = reprog_controls::CidReportingChange {
+        // Nothing in OpenLogi sets force raw-XY, the bit that takes the
+        // pointer with the diversion: a set bit is another process's leak,
+        // cleared here where the control advertises the capability. Firmware
+        // without it must never see the valid bit.
+        force_raw_xy: (original.force_raw_xy && control.supports_force_raw_xy()).then_some(false),
+        ..reporting.divert_change()
+    };
+    planned.push(PlannedDivert { reporting, change });
     Ok(())
 }
 
-/// Divert the wheel-hold buttons `spec` lists, with raw-wheel reporting where
-/// the control offers it, then read the main wheel's multiplier so a
-/// high-resolution report can be scaled to notches. Like every step of
-/// [`arm_controls_into`], ownership is recorded before each write.
-async fn arm_wheel_hold_controls(
-    device: &Device,
-    chan: &Arc<HidppChannel>,
-    slot: u8,
+/// Hand every divertable `0x1b04` control the session will not divert back to
+/// the firmware, best effort, except the host keys, which the host-switch
+/// session arms. The release itself keeps a diversion the host kernel made on
+/// `route`. A leaked diversion on any other control — a button the user has
+/// since unbound, one another OpenLogi version or another client diverted, one
+/// OpenLogi never models — would otherwise outlive every process that could
+/// clear it.
+///
+/// None of these controls are the session's, so a failure costs it nothing it
+/// does own. A control the device refuses is skipped. The first request the
+/// device does not answer ends the pass, so a silent device delays arming by
+/// one timeout, not one per control.
+async fn release_unarmed_controls(
+    route: &DeviceRoute,
+    rc: &ReprogControlsV4,
+    controls: &[reprog_controls::CtrlIdInfo],
+    planned: &[PlannedDivert],
+) {
+    for &control in controls {
+        let cid = control.cid;
+        let owned = planned.iter().any(|divert| divert.reporting.cid == cid)
+            || host_channel(control).is_some();
+        if !control.is_divertable() || owned {
+            continue;
+        }
+        if let Err(error) = release_unarmed_control(route, rc, control).await {
+            warn!(
+                cid = format_args!("{cid:#06x}"),
+                ?error,
+                "release not confirmed — the control may still be diverted"
+            );
+            if matches!(error, Hidpp20Error::Channel(_)) {
+                return;
+            }
+        }
+    }
+}
+
+/// Plan the diverts of the wheel-hold buttons `spec` lists, with raw-wheel
+/// reporting where the control offers it.
+async fn plan_wheel_hold_diverts(
     rc: &ReprogControlsV4,
     controls: &[reprog_controls::CtrlIdInfo],
     spec: &CaptureSpec,
     armed: &mut ArmedControls,
+    planned: &mut Vec<PlannedDivert>,
 ) -> Result<(), CaptureError> {
     for &(cid, button) in &spec.divert_wheel_buttons {
-        // A control armed earlier already has an owner; arming it twice
+        // A control planned earlier already has an owner; diverting it twice
         // would record a second restore for the same CID.
-        if armed.reporting.iter().any(|reporting| reporting.cid == cid) {
+        if planned.iter().any(|divert| divert.reporting.cid == cid) {
             continue;
         }
         let Some(control) = controls.iter().find(|c| c.cid == cid && c.is_divertable()) else {
             continue;
         };
         if control.supports_raw_wheel() {
-            arm_reprog_control(rc, cid, PointerDivert::RawWheel, &mut armed.reporting).await?;
+            plan_divert(rc, *control, PointerDivert::RawWheel, planned).await?;
             armed.wheel_button_cids.push((cid, button));
         } else {
             // Without raw-wheel reporting the button cannot scroll, but its
@@ -564,12 +638,9 @@ async fn arm_wheel_hold_controls(
                 cid,
                 "control lacks raw-wheel reporting — wheel-hold armed as a click"
             );
-            arm_reprog_control(rc, cid, PointerDivert::Plain, &mut armed.reporting).await?;
+            plan_divert(rc, *control, PointerDivert::Plain, planned).await?;
             armed.button_cids.push((cid, button));
         }
-    }
-    if !armed.wheel_button_cids.is_empty() {
-        armed.hires_per_notch = read_hires_per_notch(device, chan, slot).await?;
     }
     Ok(())
 }

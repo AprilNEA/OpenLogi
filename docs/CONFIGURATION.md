@@ -567,6 +567,11 @@ layout entries use the same edge, a layout entry or `peer_channels` names a
 peer that `[[flow.peers]]` does not define, two device entries share a key, a
 device has no `self` slot, or two machines share one slot.
 
+Update OpenLogi on every computer that shares devices through Flow. A computer
+on 0.9.0 still connects, but it refuses a handoff while its own device list
+wrongly shows the device as connected, so updating only the other one does not
+help.
+
 After a Flow handoff to Windows, the first wheel notch can scroll in the opposite
 direction if you scroll before the mouse accepts its saved scroll direction.
 See [Windows wheel direction after handoff](FLOW-PROTOCOL.md#windows-wheel-direction-after-handoff).
