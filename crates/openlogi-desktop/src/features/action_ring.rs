@@ -457,23 +457,23 @@ fn ring_preview(
 /// The ring's centre, where releasing the real ring cancels it.
 fn cancel_hub(pal: Palette) -> impl IntoElement {
     div()
-                .absolute()
-                .left(px(PREVIEW_SIZE / 2.0 - 24.0))
-                .top(px(PREVIEW_SIZE / 2.0 - 24.0))
-                .size(px(48.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(pal.muted)
-                // An `svg` paints only with its own text colour.
-                .child(
-                    svg()
-                        .path(RING_CANCEL_ICON)
-                        .size(px(20.0))
-                        .flex_none()
-                        .text_color(pal.text_muted),
-                )
+        .absolute()
+        .left(px(PREVIEW_SIZE / 2.0 - 24.0))
+        .top(px(PREVIEW_SIZE / 2.0 - 24.0))
+        .size(px(48.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(pal.muted)
+        // An `svg` paints only with its own text colour.
+        .child(
+            svg()
+                .path(RING_CANCEL_ICON)
+                .size(px(20.0))
+                .flex_none()
+                .text_color(pal.text_muted),
+        )
 }
 
 fn slot_button(
