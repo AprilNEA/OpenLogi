@@ -201,7 +201,7 @@ mod tests {
             let (raw, handle) = MockRawHidChannel::new();
             let feature =
                 ProfileManagementFeature::new(Arc::new(channel_with_reader(raw).await), 255, 9);
-            let mut work = Box::pin(async {
+            let mut work = std::pin::pin!(async {
                 assert_eq!(feature.active_slot().await.unwrap().unwrap().get(), 1);
                 feature.set_mode(OnboardMode::Onboard).await.unwrap();
                 assert_eq!(feature.read_file(0x101, 17).await.unwrap(), vec![7; 17]);
@@ -250,7 +250,7 @@ mod tests {
             handle.park_writes();
             // The caller serializes transfers: file B is read once file A's
             // read has returned, successfully or not.
-            let mut work = Box::pin(async {
+            let mut work = std::pin::pin!(async {
                 let a = feature.read_file(A, 16).await;
                 let b = feature.read_file(B, 16).await;
                 (a, b)
