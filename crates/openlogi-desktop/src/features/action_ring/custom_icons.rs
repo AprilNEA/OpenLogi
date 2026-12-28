@@ -13,6 +13,32 @@ use openlogi_ui::action_icons::register_custom_icon;
 
 use super::action_icons::action_icon_path;
 
+/// Orders folder scans that finish out of order: only the most recently
+/// started scan may replace the panel's list. A rescan begun before an import
+/// wrote its file but finishing after the import's own scan would otherwise
+/// put back a list without the new icon.
+#[derive(Debug, Default)]
+pub(super) struct ScanOrder {
+    issued: u64,
+}
+
+/// Identifies one scan for [`ScanOrder::is_latest`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ScanTicket(u64);
+
+impl ScanOrder {
+    /// Start a scan, superseding every earlier one.
+    pub(super) const fn issue(&mut self) -> ScanTicket {
+        self.issued += 1;
+        ScanTicket(self.issued)
+    }
+
+    /// Whether no scan was started after `ticket`'s.
+    pub(super) fn is_latest(&self, ticket: ScanTicket) -> bool {
+        ticket == ScanTicket(self.issued)
+    }
+}
+
 /// Scan the icons folder and make every valid icon drawable in this process.
 pub(super) fn scan_and_register() -> CustomIconScan {
     let scan = custom_icons::scan().unwrap_or_else(|error| {
@@ -88,6 +114,22 @@ mod tests {
         );
         layout.set_icon(slot, icon);
         layout.slots.remove(&slot).expect("slot populated")
+    }
+
+    #[test]
+    fn only_the_newest_scan_may_replace_the_list() {
+        let mut order = ScanOrder::default();
+        let rescan = order.issue();
+        let import = order.issue();
+        // The import's scan lands first, then the older rescan finishes.
+        assert!(order.is_latest(import));
+        assert!(
+            !order.is_latest(rescan),
+            "an older scan finishing late is dropped"
+        );
+        let next = order.issue();
+        assert!(!order.is_latest(import));
+        assert!(order.is_latest(next));
     }
 
     #[test]

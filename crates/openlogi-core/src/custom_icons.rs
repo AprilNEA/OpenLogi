@@ -8,6 +8,7 @@
 //! [`CustomIconSvg::validate`]'s decision, not this module's.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -44,6 +45,10 @@ pub enum IconRejection {
     /// The file could not be read.
     #[error("could not read the file: {0}")]
     Io(String),
+    /// Another file in the folder already provides an icon with this name,
+    /// differing only in the case of its `.svg` extension.
+    #[error("another file already provides the icon \"{0}\"")]
+    DuplicateName(CustomIconName),
 }
 
 impl IconRejection {
@@ -54,6 +59,7 @@ impl IconRejection {
             Self::Name(_) => "action_ring.icon_error_name",
             Self::Format(error) => error.translation_key(),
             Self::Io(_) => "action_ring.icon_error_unreadable",
+            Self::DuplicateName(_) => "action_ring.icon_error_duplicate",
         }
     }
 }
@@ -87,30 +93,56 @@ pub fn scan() -> Result<CustomIconScan, PathsError> {
 /// every `.svg` file is either listed or reported in
 /// [`CustomIconScan::rejected`]. An unreadable or missing folder yields an
 /// empty scan.
+///
+/// The extension matches in any case, so on a case-sensitive file system
+/// `zoom.svg` and `zoom.SVG` can both claim the name `zoom`. The one spelled
+/// `.svg` — the spelling [`import_into`] writes — provides the icon, and
+/// every other claimant is reported as [`IconRejection::DuplicateName`]
+/// rather than one silently shadowing the other.
 #[must_use]
 pub fn scan_dir(dir: &Path) -> CustomIconScan {
     let mut scan = CustomIconScan::default();
+    let mut paths = svg_files(dir);
+    // The canonical spelling first, then by path, so the winner of a name
+    // clash does not depend on directory order.
+    paths.sort_by_key(|path| (!has_canonical_extension(path), path.clone()));
+    for path in paths {
+        match load(&path) {
+            Ok((name, icon)) => match scan.icons.entry(name) {
+                Entry::Occupied(taken) => {
+                    let name = taken.key().clone();
+                    scan.rejected
+                        .push((path, IconRejection::DuplicateName(name)));
+                }
+                Entry::Vacant(free) => {
+                    free.insert(icon);
+                }
+            },
+            Err(rejection) => scan.rejected.push((path, rejection)),
+        }
+    }
+    scan.rejected.sort_by(|(a, _), (b, _)| a.cmp(b));
+    scan
+}
+
+/// Every file in `dir` whose extension is `svg` in any case.
+fn svg_files(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
-        return scan;
+        return Vec::new();
     };
-    let mut paths: Vec<PathBuf> = entries
+    entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| {
             path.extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case(CUSTOM_ICON_EXTENSION))
         })
-        .collect();
-    paths.sort();
-    for path in paths {
-        match load(&path) {
-            Ok((name, icon)) => {
-                scan.icons.insert(name, icon);
-            }
-            Err(rejection) => scan.rejected.push((path, rejection)),
-        }
-    }
-    scan
+        .collect()
+}
+
+fn has_canonical_extension(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext == CUSTOM_ICON_EXTENSION)
 }
 
 fn load(path: &Path) -> Result<(CustomIconName, CustomIconSvg), IconRejection> {
@@ -123,14 +155,41 @@ fn load(path: &Path) -> Result<(CustomIconName, CustomIconSvg), IconRejection> {
     Ok((name, CustomIconSvg::validate(&bytes)?))
 }
 
-/// Read a candidate icon, refusing to pull an oversized file into memory.
+/// Read a candidate icon, never holding more than one byte past the limit.
+///
+/// The file is opened once and read through a cap, so a file that grows or
+/// is swapped after a size check cannot pull more into memory. The size the
+/// file system reports is only used to name an oversized file's real size.
 fn read_bounded(path: &Path) -> Result<Vec<u8>, IconRejection> {
-    let metadata = fs::metadata(path).map_err(|e| IconRejection::Io(e.to_string()))?;
-    let size = usize::try_from(metadata.len()).unwrap_or(usize::MAX);
-    if size > MAX_CUSTOM_ICON_BYTES {
-        return Err(IconFormatError::TooLarge { size }.into());
+    let file = fs::File::open(path).map_err(|e| IconRejection::Io(e.to_string()))?;
+    let reported = file
+        .metadata()
+        .ok()
+        .and_then(|metadata| usize::try_from(metadata.len()).ok());
+    read_capped(file).map_err(|rejection| match (rejection, reported) {
+        (IconRejection::Format(IconFormatError::TooLarge { size }), Some(reported)) => {
+            IconFormatError::TooLarge {
+                size: size.max(reported),
+            }
+            .into()
+        }
+        (rejection, _) => rejection,
+    })
+}
+
+/// Read at most [`MAX_CUSTOM_ICON_BYTES`] + 1 bytes from `reader`; seeing that
+/// extra byte proves the source is over the limit.
+fn read_capped(reader: impl io::Read) -> Result<Vec<u8>, IconRejection> {
+    let cap = u64::try_from(MAX_CUSTOM_ICON_BYTES)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut bytes = Vec::new();
+    io::Read::read_to_end(&mut reader.take(cap), &mut bytes)
+        .map_err(|e| IconRejection::Io(e.to_string()))?;
+    if bytes.len() > MAX_CUSTOM_ICON_BYTES {
+        return Err(IconFormatError::TooLarge { size: bytes.len() }.into());
     }
-    fs::read(path).map_err(|e| IconRejection::Io(e.to_string()))
+    Ok(bytes)
 }
 
 /// Why [`import`] did not add a file to the icons folder.
@@ -182,13 +241,27 @@ pub fn import_into(dir: &Path, source: &Path) -> Result<CustomIconName, ImportEr
     let bytes = read_bounded(source)?;
     let icon = CustomIconSvg::validate(&bytes).map_err(IconRejection::from)?;
 
-    let target = dir.join(name.file_name());
-    match fs::read(&target) {
-        Ok(existing) if existing == icon.bytes() => return Ok(name),
-        Ok(_) => return Err(ImportError::AlreadyExists(name)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
+    // The scan accepts `.svg` in any case, so a clash is any file the scan
+    // would read under this name, not just the exact path about to be written.
+    // Names compare without case too: on a case-insensitive file system (the
+    // macOS default) writing `zoom.svg` would replace an existing `Zoom.svg`.
+    let claimants: Vec<PathBuf> = svg_files(dir)
+        .into_iter()
+        .filter(|path| {
+            path.file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|stem| stem.eq_ignore_ascii_case(name.as_str()))
+        })
+        .collect();
+    if !claimants.is_empty() {
+        for path in &claimants {
+            if fs::read(path)? != icon.bytes() {
+                return Err(ImportError::AlreadyExists(name));
+            }
+        }
+        return Ok(name);
     }
+    let target = dir.join(name.file_name());
     fs::create_dir_all(dir)?;
     let mut file = AtomicWriteFile::open(&target)?;
     io::Write::write_all(&mut file, icon.bytes())?;
@@ -290,6 +363,109 @@ mod tests {
         ));
         assert_eq!(
             fs::read_to_string(icons.path().join("zoom.svg")).expect("kept"),
+            OTHER
+        );
+    }
+
+    /// A reader that yields more bytes than any earlier size check reported:
+    /// the cap must hold however much the source turns out to contain.
+    #[test]
+    fn reads_stop_one_byte_past_the_limit() {
+        let endless = io::repeat(b' ');
+        assert!(matches!(
+            read_capped(endless),
+            Err(IconRejection::Format(IconFormatError::TooLarge { size }))
+                if size == MAX_CUSTOM_ICON_BYTES + 1
+        ));
+        let exact = vec![b' '; MAX_CUSTOM_ICON_BYTES];
+        assert_eq!(
+            read_capped(exact.as_slice()).expect("at the limit").len(),
+            MAX_CUSTOM_ICON_BYTES
+        );
+    }
+
+    #[test]
+    fn an_oversized_file_reports_its_real_size() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("big.svg");
+        fs::write(&path, vec![b' '; MAX_CUSTOM_ICON_BYTES * 3]).expect("write");
+        assert!(matches!(
+            read_bounded(&path),
+            Err(IconRejection::Format(IconFormatError::TooLarge { size }))
+                if size == MAX_CUSTOM_ICON_BYTES * 3
+        ));
+    }
+
+    /// Only a case-sensitive file system can hold both spellings at once.
+    fn holds_both_extension_cases(dir: &Path) -> bool {
+        fs::write(dir.join("probe.svg"), "a").expect("write");
+        fs::write(dir.join("probe.SVG"), "b").expect("write");
+        let distinct = fs::read(dir.join("probe.svg")).expect("read") == b"a";
+        let _ = fs::remove_file(dir.join("probe.svg"));
+        let _ = fs::remove_file(dir.join("probe.SVG"));
+        distinct
+    }
+
+    #[test]
+    fn extension_case_variants_of_one_name_are_reported_not_shadowed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        if !holds_both_extension_cases(dir.path()) {
+            return;
+        }
+        fs::write(dir.path().join("zoom.SVG"), OTHER).expect("write");
+        fs::write(dir.path().join("zoom.svg"), GLYPH).expect("write");
+
+        let scan = scan_dir(dir.path());
+        assert_eq!(
+            scan.get(&name("zoom")).map(CustomIconSvg::bytes),
+            Some(GLYPH.as_bytes()),
+            "the canonical .svg spelling provides the icon"
+        );
+        assert!(matches!(
+            scan.rejected.as_slice(),
+            [(path, IconRejection::DuplicateName(clash))]
+                if path.ends_with("zoom.SVG") && *clash == name("zoom")
+        ));
+    }
+
+    #[test]
+    fn importing_clashes_with_any_extension_case() {
+        let source_dir = tempfile::tempdir().expect("tempdir");
+        let icons = tempfile::tempdir().expect("tempdir");
+        fs::write(icons.path().join("zoom.SVG"), OTHER).expect("write");
+        let source = source_dir.path().join("zoom.svg");
+        fs::write(&source, GLYPH).expect("write");
+
+        assert!(matches!(
+            import_into(icons.path(), &source),
+            Err(ImportError::AlreadyExists(clash)) if clash == name("zoom")
+        ));
+        assert_eq!(
+            fs::read_to_string(icons.path().join("zoom.SVG")).expect("kept"),
+            OTHER
+        );
+        // Same bytes under the other spelling is already imported.
+        fs::write(&source, OTHER).expect("write");
+        assert_eq!(
+            import_into(icons.path(), &source).expect("idempotent"),
+            name("zoom")
+        );
+    }
+
+    #[test]
+    fn importing_never_replaces_an_icon_whose_name_differs_only_in_case() {
+        let source_dir = tempfile::tempdir().expect("tempdir");
+        let icons = tempfile::tempdir().expect("tempdir");
+        fs::write(icons.path().join("Zoom.svg"), OTHER).expect("write");
+        let source = source_dir.path().join("zoom.svg");
+        fs::write(&source, GLYPH).expect("write");
+
+        assert!(matches!(
+            import_into(icons.path(), &source),
+            Err(ImportError::AlreadyExists(_))
+        ));
+        assert_eq!(
+            fs::read_to_string(icons.path().join("Zoom.svg")).expect("kept"),
             OTHER
         );
     }

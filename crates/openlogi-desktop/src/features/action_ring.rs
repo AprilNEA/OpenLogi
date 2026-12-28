@@ -46,8 +46,17 @@ pub struct ActionRingPanel {
     applescript_input: Option<Entity<InputState>>,
     shell_command_input: Option<Entity<InputState>>,
     library_scroll: ScrollHandle,
-    /// The user's icons folder as last scanned: on open and after an import.
+    /// The user's icons folder as last scanned: when the panel is built, each
+    /// time its window becomes active, and after an import.
     custom_icons: CustomIconScan,
+    /// Which scan may still replace [`Self::custom_icons`].
+    scan_order: custom_icons::ScanOrder,
+    /// A rescan in progress. Replacing it cancels the previous one.
+    rescan_task: Option<Task<()>>,
+    /// Rescans when the window is activated, so a file dropped into the icons
+    /// folder from another app shows up on switching back. Subscribed on the
+    /// first render, the first moment the panel has a window.
+    window_activation: Option<Subscription>,
     /// Why the last import was refused, until the next one starts.
     import_error: Option<SharedString>,
     /// The file dialog and copy of an import in progress. Replacing it
@@ -72,9 +81,40 @@ impl ActionRingPanel {
             shell_command_input: None,
             library_scroll: ScrollHandle::new(),
             custom_icons: custom_icons::scan_and_register(),
+            scan_order: custom_icons::ScanOrder::default(),
+            rescan_task: None,
+            window_activation: None,
             import_error: None,
             import_task: None,
             state_obs,
+        }
+    }
+
+    /// Read the icons folder again off the main thread.
+    fn rescan_custom_icons(&mut self, cx: &mut Context<Self>) {
+        let ticket = self.scan_order.issue();
+        self.rescan_task = Some(cx.spawn(async move |this, cx| {
+            let scan = cx
+                .background_executor()
+                .spawn(async { custom_icons::scan_and_register() })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                if panel.scan_order.is_latest(ticket) && panel.custom_icons != scan {
+                    panel.custom_icons = scan;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn observe_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.window_activation.is_none() {
+            self.window_activation =
+                Some(cx.observe_window_activation(window, |panel, window, cx| {
+                    if window.is_window_active() {
+                        panel.rescan_custom_icons(cx);
+                    }
+                }));
         }
     }
 
@@ -83,6 +123,12 @@ impl ActionRingPanel {
     /// picker instead.
     fn import_icon(&mut self, slot: ActionRingSlot, cx: &mut Context<Self>) {
         self.import_error = None;
+        // The dialog and the copy take a while; the icon belongs to the layout
+        // showing now, not to whichever one is open when they finish.
+        let Some(target) = AppState::try_read(cx).and_then(AppState::action_ring_edit_target)
+        else {
+            return;
+        };
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -101,6 +147,9 @@ impl ActionRingPanel {
             let Some(path) = path else {
                 return;
             };
+            let Ok(ticket) = this.update(cx, |panel, _| panel.scan_order.issue()) else {
+                return;
+            };
             let outcome = cx
                 .background_executor()
                 .spawn(async move { custom_icons::import(&path) })
@@ -108,9 +157,15 @@ impl ActionRingPanel {
             let _ = this.update(cx, |panel, cx| {
                 match outcome {
                     Ok((scan, name)) => {
-                        panel.custom_icons = scan;
+                        if panel.scan_order.is_latest(ticket) {
+                            panel.custom_icons = scan;
+                        }
                         AppState::apply(cx, |state| {
-                            state.commit_action_ring_icon(slot, Some(RingIcon::Custom(name)))
+                            state.commit_action_ring_icon_to(
+                                &target,
+                                slot,
+                                Some(RingIcon::Custom(name)),
+                            )
                         });
                     }
                     Err(message) => panel.import_error = Some(message),
@@ -174,6 +229,7 @@ impl Render for ActionRingPanel {
             cx,
         );
         let power_user = self.power_user_inputs(window, cx);
+        self.observe_window_activation(window, cx);
         let view = cx.entity();
         let import_view = view.downgrade();
         let custom_icon_picker = CustomIconPicker {

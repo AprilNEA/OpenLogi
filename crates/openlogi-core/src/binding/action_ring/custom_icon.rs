@@ -54,9 +54,10 @@ const PAINT_ATTRIBUTES: &[&str] = &["fill", "stroke", "color", "stop-color"];
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum IconFormatError {
     /// The file exceeds [`MAX_CUSTOM_ICON_BYTES`].
-    #[error("the icon is {size} bytes; the limit is {MAX_CUSTOM_ICON_BYTES} bytes")]
+    #[error("the icon is at least {size} bytes; the limit is {MAX_CUSTOM_ICON_BYTES} bytes")]
     TooLarge {
-        /// Size of the rejected file in bytes.
+        /// Size of the rejected file in bytes, or — when reading stopped at
+        /// the cap — how much was read before it, a lower bound.
         size: usize,
     },
     /// The file is not UTF-8 text.

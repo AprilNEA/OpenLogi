@@ -5,7 +5,34 @@ use openlogi_core::binding::{
 use super::events::StateEvents;
 use super::{AppState, DeviceKey, DeviceRecord, StateEvent};
 
+/// The layout an Actions Ring edit lands in: one device's default layout, or
+/// one of its application profiles.
+///
+/// Edits made straight from a click resolve it at the moment they apply. An
+/// edit that finishes later — an icon import waits on a file dialog and a
+/// copy — captures it when it starts, so switching device or profile in the
+/// meantime cannot send the result into a layout the user never picked it for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionRingEditTarget {
+    device_key: String,
+    app: Option<String>,
+}
+
 impl AppState {
+    /// The layout the Actions Ring editor is showing, or `None` when no
+    /// device with a persistent config key is selected.
+    #[must_use]
+    pub fn action_ring_edit_target(&self) -> Option<ActionRingEditTarget> {
+        let device_key = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)?
+            .to_string();
+        Some(ActionRingEditTarget {
+            device_key,
+            app: self.editing_action_ring_app().map(str::to_string),
+        })
+    }
+
     /// Actions Ring settings for the active device, including its implicit
     /// default layout when nothing has been persisted yet.
     #[must_use]
@@ -74,22 +101,40 @@ impl AppState {
         })
     }
 
+    /// [`Self::commit_action_ring_icon`] into `target`, whichever layout the
+    /// editor shows by now.
+    pub fn commit_action_ring_icon_to(
+        &mut self,
+        target: &ActionRingEditTarget,
+        slot: ActionRingSlot,
+        icon: Option<RingIcon>,
+    ) -> StateEvents {
+        self.edit_action_ring_layout_at(target.clone(), "Actions Ring icon", |layout| {
+            layout.set_icon(slot, icon);
+        })
+    }
+
     fn edit_action_ring_layout(
         &mut self,
         what: &str,
         edit: impl FnOnce(&mut ActionRingLayout),
     ) -> StateEvents {
+        match self.action_ring_edit_target() {
+            Some(target) => self.edit_action_ring_layout_at(target, what, edit),
+            None => self.for_current_device(StateEvent::BindingsChanged),
+        }
+    }
+
+    fn edit_action_ring_layout_at(
+        &mut self,
+        target: ActionRingEditTarget,
+        what: &str,
+        edit: impl FnOnce(&mut ActionRingLayout),
+    ) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
-        let Some(key) = self
-            .current_record()
-            .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
-        else {
-            return events;
-        };
-        let app = self.editing_action_ring_app().map(str::to_string);
+        let ActionRingEditTarget { device_key, app } = target;
         self.config.edit(|config| {
-            let ring = &mut config.devices.entry(key).or_default().action_ring;
+            let ring = &mut config.devices.entry(device_key).or_default().action_ring;
             let layout = match app {
                 Some(app) => {
                     let inherited = ring.default.clone();

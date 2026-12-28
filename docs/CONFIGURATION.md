@@ -872,7 +872,12 @@ highlighted slot, so the file has to be in this format:
 
 Icons from [lucide](https://lucide.dev) meet these rules as downloaded. The
 editor says why a file was refused, and lists files in the folder it skipped.
-A slot whose custom icon is missing or invalid shows its action's own icon.
+It reads the folder again whenever you switch back to the OpenLogi window, so
+a file dropped in from a file manager appears without a restart; the ring
+itself picks it up the next time the configuration is saved. Two files whose
+names differ only in the case of `.svg` (`zoom.svg`, `zoom.SVG`) are one icon:
+`zoom.svg` is used and the other is listed as skipped. A slot whose custom
+icon is missing or invalid shows its action's own icon.
 
 The ring chooses a slot by direction. A slot lights up as soon as the pointer
 leaves the centre circle. Inside the circle nothing is chosen: a click there,
