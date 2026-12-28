@@ -160,7 +160,7 @@ OpenLogi 能做、而 Options+ 做不到的事：
 | --- | --- | --- | --- |
 | 鼠标按键映射和手势 | ✓ | ✓ | ✓ |
 | 键盘 F 键映射 | ✓ | ✓ | — |
-| 按应用配置 | ✓ | ✓ | X11、wlroots（sway、Hyprland），以及装有[配套扩展](../crates/openlogi-hook/gnome-shell-extension/README.md)的 GNOME |
+| 按应用配置 | ✓ | ✓ | X11、wlroots（sway、Hyprland），装有[配套扩展](../crates/openlogi-hook/gnome-shell-extension/README.md)的 GNOME，以及装有[配套脚本](../crates/openlogi-hook/kwin-script/README.md)的 KDE Plasma |
 | 鼠标配置跟随指针所在窗口 | ✓ | ✓ | 仅 X11 |
 | 媒体键 | 原生 | 原生 | D-Bus MPRIS |
 | 窗口管理动作（切换桌面、调度中心等） | 原生 | 原生对应功能 | GNOME、KDE（KWin）、Hyprland；部分 macOS 专属动作无效果 |

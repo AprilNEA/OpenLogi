@@ -160,7 +160,7 @@ OpenLogi にできて Options+ にできないこと：
 | --- | --- | --- | --- |
 | マウスボタンの再マッピングとジェスチャー | ✓ | ✓ | ✓ |
 | キーボードの F キー再マッピング | ✓ | ✓ | — |
-| アプリごとのプロファイル | ✓ | ✓ | X11、wlroots（sway、Hyprland）、GNOME（[コンパニオン拡張機能](../crates/openlogi-hook/gnome-shell-extension/README.md)が必要） |
+| アプリごとのプロファイル | ✓ | ✓ | X11、wlroots（sway、Hyprland）、GNOME（[コンパニオン拡張機能](../crates/openlogi-hook/gnome-shell-extension/README.md)が必要）、KDE Plasma（[コンパニオンスクリプト](../crates/openlogi-hook/kwin-script/README.md)が必要） |
 | マウスのプロファイルがポインター下のウィンドウに追従 | ✓ | ✓ | X11 のみ |
 | メディアキー | ネイティブ | ネイティブ | D-Bus MPRIS |
 | ウィンドウマネージャー操作（デスクトップ、Mission Control など） | ネイティブ | ネイティブの同等機能 | GNOME、KDE (KWin)、Hyprland。macOS 専用の一部操作は何もしない |

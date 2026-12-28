@@ -160,7 +160,7 @@ Les fonctionnalités disponibles dépendent de ce que chaque appareil signale ; 
 | --- | --- | --- | --- |
 | Remappage des boutons de souris et gestes | ✓ | ✓ | ✓ |
 | Remappage des touches F du clavier | ✓ | ✓ | — |
-| Profils par application | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME avec l'[extension compagnon](../crates/openlogi-hook/gnome-shell-extension/README.md) |
+| Profils par application | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME avec l'[extension compagnon](../crates/openlogi-hook/gnome-shell-extension/README.md), KDE Plasma avec le [script compagnon](../crates/openlogi-hook/kwin-script/README.md) |
 | Le profil de la souris suit la fenêtre sous le pointeur | ✓ | ✓ | X11 uniquement |
 | Touches multimédia | Natif | Natif | D-Bus MPRIS |
 | Actions du gestionnaire de fenêtres (bureaux, Mission Control, …) | Natif | Équivalents natifs | GNOME, KDE (KWin), Hyprland ; certaines actions propres à macOS sont sans effet |

@@ -159,7 +159,7 @@ A cobertura de recursos depende do que cada dispositivo informa; o app mostra s�
 | --- | --- | --- | --- |
 | Remapeamento de botões do mouse e gestos | ✓ | ✓ | ✓ |
 | Remapeamento das teclas F do teclado | ✓ | ✓ | — |
-| Perfis por aplicativo | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME com a [extensão complementar](../crates/openlogi-hook/gnome-shell-extension/README.md) |
+| Perfis por aplicativo | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME com a [extensão complementar](../crates/openlogi-hook/gnome-shell-extension/README.md), KDE Plasma com o [script complementar](../crates/openlogi-hook/kwin-script/README.md) |
 | Perfil do mouse segue a janela sob o ponteiro | ✓ | ✓ | Só X11 |
 | Teclas de mídia | Nativo | Nativo | D-Bus MPRIS |
 | Ações do gerenciador de janelas (áreas de trabalho, Mission Control, …) | Nativo | Equivalentes nativos | GNOME, KDE (KWin), Hyprland; algumas ações exclusivas do macOS não fazem nada |

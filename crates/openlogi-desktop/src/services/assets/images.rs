@@ -527,18 +527,21 @@ pub(crate) struct FileStamp {
 }
 
 impl FileStamp {
+    /// Read `path` once and compute its content-hashed stamp alongside the raw
+    /// bytes so callers can decode directly from memory without a second read.
     #[must_use]
-    pub fn of(path: &Path) -> Option<Self> {
+    pub fn read_with_bytes(path: &Path) -> Option<(Self, Vec<u8>)> {
         use std::hash::{Hash as _, Hasher as _};
-        let bytes = std::fs::read(path).ok()?;
         let meta = std::fs::metadata(path).ok()?;
+        let bytes = std::fs::read(path).ok()?;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         bytes.hash(&mut hasher);
-        Some(Self {
+        let stamp = Self {
             len: meta.len(),
             modified: meta.modified().ok(),
             content_hash: hasher.finish(),
-        })
+        };
+        Some((stamp, bytes))
     }
 }
 
@@ -614,6 +617,7 @@ struct ScaledCacheState {
     epoch: u64,
     next_ticket_id: u64,
     sources: HashMap<PathBuf, Arc<DecodedSource>>,
+    source_order: VecDeque<PathBuf>,
     slots: HashMap<ScaledKey, SlotState>,
     slot_order: VecDeque<ScaledKey>,
     fallbacks: VecDeque<(PathBuf, ScaledImageEntry)>,
@@ -637,8 +641,26 @@ impl ScaledCacheState {
         self.fallbacks.push_back((path, entry));
     }
 
+    fn touch_slot(&mut self, key: &ScaledKey) {
+        if self.slot_order.back() == Some(key) {
+            return;
+        }
+        self.slot_order.retain(|k| k != key);
+        self.slot_order.push_back(key.clone());
+    }
+
+    fn touch_source(&mut self, path: &Path) {
+        if self.source_order.back().is_some_and(|p| p == path) {
+            return;
+        }
+        self.source_order.retain(|p| p != path);
+        self.source_order.push_back(path.to_path_buf());
+    }
+
     fn insert_slot(&mut self, key: ScaledKey, state: SlotState) {
-        if !self.slots.contains_key(&key) {
+        if self.slots.contains_key(&key) {
+            self.touch_slot(&key);
+        } else {
             if self.slots.len() >= MAX_SCALED_CACHE_ENTRIES
                 && let Some(oldest) = self.slot_order.pop_front()
             {
@@ -655,6 +677,7 @@ impl ScaledCacheState {
             CacheTransition::Clear => {
                 self.epoch = self.epoch.wrapping_add(1);
                 self.sources.clear();
+                self.source_order.clear();
                 self.slots.clear();
                 self.slot_order.clear();
                 self.fallbacks.clear();
@@ -684,8 +707,15 @@ impl ScaledCacheState {
                 if epoch != self.epoch {
                     return TransitionOutcome::Published(false);
                 }
-                if self.sources.len() >= MAX_DECODED_SOURCES && !self.sources.contains_key(&path) {
-                    self.sources.clear();
+                if self.sources.contains_key(&path) {
+                    self.touch_source(&path);
+                } else {
+                    if self.sources.len() >= MAX_DECODED_SOURCES
+                        && let Some(oldest) = self.source_order.pop_front()
+                    {
+                        self.sources.remove(&oldest);
+                    }
+                    self.source_order.push_back(path.clone());
                 }
                 self.sources.insert(path.clone(), source);
                 let count = self.decode_counts.entry(path).or_insert(0);
@@ -707,6 +737,7 @@ impl ScaledCacheState {
                     needs_recheck,
                 } => {
                     if !needs_recheck {
+                        self.touch_slot(&key);
                         return RequestStep::Ready(image);
                     }
                     let ticket = self.issue_ticket();
@@ -867,9 +898,9 @@ impl ScaledImageCache {
         let path = key.0.as_path();
         #[cfg(test)]
         self.stamp_reads.fetch_add(1, Ordering::Relaxed);
-        let stamp = FileStamp::of(path)?;
+        let (stamp, bytes) = FileStamp::read_with_bytes(path)?;
         let (prev_ready, cached_source) = {
-            let guard = self.inner.lock().ok()?;
+            let mut guard = self.inner.lock().ok()?;
             if guard.epoch != ticket.epoch {
                 return None;
             }
@@ -886,6 +917,9 @@ impl ScaledImageCache {
                 .get(path)
                 .filter(|src| src.stamp == stamp)
                 .cloned();
+            if src.is_some() {
+                guard.touch_source(path);
+            }
             (prev, src)
         };
 
@@ -898,7 +932,7 @@ impl ScaledImageCache {
         let source = if let Some(src) = cached_source {
             src
         } else {
-            let decoded = Arc::new(decode_premultiplied_source(path, stamp)?);
+            let decoded = Arc::new(decode_premultiplied_source(&bytes, stamp)?);
             let mut guard = self.inner.lock().ok()?;
             if !matches!(
                 guard.transition(CacheTransition::StoreDecodedSource {
@@ -1216,9 +1250,8 @@ pub(crate) fn scaled_render_image(
     clippy::cast_possible_truncation,
     reason = "premultiplied RGBA channel math is bounded within 0..=255"
 )]
-fn decode_premultiplied_source(path: &Path, stamp: FileStamp) -> Option<DecodedSource> {
-    let mut premul_rgba = image::ImageReader::open(path)
-        .ok()?
+fn decode_premultiplied_source(bytes: &[u8], stamp: FileStamp) -> Option<DecodedSource> {
+    let mut premul_rgba = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?
         .decode()
@@ -1234,9 +1267,18 @@ fn decode_premultiplied_source(path: &Path, stamp: FileStamp) -> Option<DecodedS
     // during subsequent Lanczos-3 resizes.
     for p in premul_rgba.pixels_mut() {
         let a = u16::from(p[3]);
-        p[0] = ((u16::from(p[0]) * a + 127) / 255) as u8;
-        p[1] = ((u16::from(p[1]) * a + 127) / 255) as u8;
-        p[2] = ((u16::from(p[2]) * a + 127) / 255) as u8;
+        if a == 255 {
+            continue;
+        }
+        if a == 0 {
+            p[0] = 0;
+            p[1] = 0;
+            p[2] = 0;
+        } else {
+            p[0] = ((u16::from(p[0]) * a + 127) / 255) as u8;
+            p[1] = ((u16::from(p[1]) * a + 127) / 255) as u8;
+            p[2] = ((u16::from(p[2]) * a + 127) / 255) as u8;
+        }
     }
 
     Some(DecodedSource { stamp, premul_rgba })
@@ -1295,41 +1337,55 @@ fn resize_decoded_source(
     Some((render_img, dst_w, dst_h))
 }
 
+/// Apply a mild interior-only unsharp mask in place using a two-row sliding
+/// buffer instead of cloning the whole RGBA image.
 fn sharpen_opaque_interior(img: &mut image::RgbaImage) {
     let (w, h) = img.dimensions();
     if w < 3 || h < 3 {
         return;
     }
-    let src = img.clone();
+    let w = w as usize;
+    let h = h as usize;
+    let row_bytes = w * 4;
+    let raw: &mut [u8] = img.as_mut();
+    let mut prev_row = raw[..row_bytes].to_vec();
+    let mut curr_row = raw[row_bytes..row_bytes * 2].to_vec();
+
     for y in 1..(h - 1) {
+        let row_start = y * row_bytes;
+        let next_start = row_start + row_bytes;
+        let (before_next, after_row) = raw.split_at_mut(next_start);
+        let out_row = &mut before_next[row_start..];
+        let next_row = &after_row[..row_bytes];
+
         for x in 1..(w - 1) {
-            let center = src.get_pixel(x, y);
-            if center[3] < 245 {
+            let idx = x * 4;
+            if curr_row[idx + 3] < 245
+                || prev_row[idx + 3] < 245
+                || next_row[idx + 3] < 245
+                || curr_row[idx - 1] < 245
+                || curr_row[idx + 7] < 245
+            {
                 continue;
             }
-            let top = src.get_pixel(x, y - 1);
-            let bottom = src.get_pixel(x, y + 1);
-            let left = src.get_pixel(x - 1, y);
-            let right = src.get_pixel(x + 1, y);
-            if top[3] < 245 || bottom[3] < 245 || left[3] < 245 || right[3] < 245 {
-                continue;
-            }
-            let out = img.get_pixel_mut(x, y);
             for ch in 0..3 {
-                let c = i32::from(center[ch]);
-                let avg = (i32::from(top[ch])
-                    + i32::from(bottom[ch])
-                    + i32::from(left[ch])
-                    + i32::from(right[ch]))
+                let c = i32::from(curr_row[idx + ch]);
+                let avg = (i32::from(prev_row[idx + ch])
+                    + i32::from(next_row[idx + ch])
+                    + i32::from(curr_row[idx - 4 + ch])
+                    + i32::from(curr_row[idx + 4 + ch]))
                     / 4;
                 let diff = c - avg;
                 // Mild micro-contrast boost (0.35x) only for subtle legend transitions.
                 if diff.abs() <= 48 {
-                    out[ch] =
-                        u8::try_from((c + (diff * 35) / 100).clamp(0, 255)).unwrap_or(center[ch]);
+                    out_row[idx + ch] = u8::try_from((c + (diff * 35) / 100).clamp(0, 255))
+                        .unwrap_or(curr_row[idx + ch]);
                 }
             }
         }
+
+        std::mem::swap(&mut prev_row, &mut curr_row);
+        curr_row.copy_from_slice(next_row);
     }
 }
 
@@ -1455,5 +1511,107 @@ mod rendering_tests {
         let prepared = prepare_device_image(original.into(), 300);
         assert_eq!(prepared.dimensions(), (2, 3));
         assert_eq!(prepared.get_pixel(0, 0).0, [60, 40, 20, 128]);
+    }
+
+    #[test]
+    fn sharpen_opaque_interior_matches_reference_stencil_bit_for_bit() {
+        // Asymmetric channels, sharp interior edges, subtle legend transitions,
+        // and translucent border pixels so both skip and boost paths execute.
+        let mut actual = image::RgbaImage::from_fn(24, 18, |x, y| {
+            let r = u8::try_from((x * 11 + y * 5) % 256).unwrap_or(0);
+            let g = u8::try_from((x * 3 + y * 13) % 256).unwrap_or(0);
+            let b = u8::try_from((x * 7 + y * 17) % 256).unwrap_or(0);
+            let a = if x == 4 && y == 5 { 200 } else { 255 };
+            image::Rgba([r, g, b, a])
+        });
+        let src = actual.clone();
+        let mut expected = src.clone();
+        for y in 1..17 {
+            for x in 1..23 {
+                let center_px = src.get_pixel(x, y);
+                let top_px = src.get_pixel(x, y - 1);
+                let bottom_px = src.get_pixel(x, y + 1);
+                let left_px = src.get_pixel(x - 1, y);
+                let right_px = src.get_pixel(x + 1, y);
+                if center_px[3] < 245
+                    || top_px[3] < 245
+                    || bottom_px[3] < 245
+                    || left_px[3] < 245
+                    || right_px[3] < 245
+                {
+                    continue;
+                }
+                let out = expected.get_pixel_mut(x, y);
+                for ch in 0..3 {
+                    let center = i32::from(center_px[ch]);
+                    let avg = (i32::from(top_px[ch])
+                        + i32::from(bottom_px[ch])
+                        + i32::from(left_px[ch])
+                        + i32::from(right_px[ch]))
+                        / 4;
+                    let diff = center - avg;
+                    if diff.abs() <= 48 {
+                        out[ch] = u8::try_from((center + (diff * 35) / 100).clamp(0, 255))
+                            .unwrap_or(center_px[ch]);
+                    }
+                }
+            }
+        }
+
+        super::sharpen_opaque_interior(&mut actual);
+        assert_eq!(actual.as_raw(), expected.as_raw());
+    }
+
+    #[test]
+    fn decoded_source_cache_evicts_lru_instead_of_clearing_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = super::ScaledImageCache::new();
+        let total = super::MAX_DECODED_SOURCES + 2;
+        let mut paths = Vec::with_capacity(total);
+        for idx in 0..total {
+            let p = dir.path().join(format!("src_{idx}.png"));
+            let c = u8::try_from(idx % 250).unwrap_or(0);
+            image::RgbaImage::from_pixel(16, 16, image::Rgba([c, 80, 160, 255]))
+                .save(&p)
+                .unwrap();
+            paths.push(p);
+        }
+
+        for p in &paths[..super::MAX_DECODED_SOURCES] {
+            let _ = cache.get_or_build(p, 8, 8).unwrap();
+        }
+        // Touch path 0 by resizing it to another dimension so path 1 becomes LRU.
+        let _ = cache.get_or_build(&paths[0], 12, 12).unwrap();
+        assert_eq!(cache.decode_count(&paths[0]), 1);
+
+        // Insert two more paths past capacity: only paths[1] and paths[2] should
+        // be evicted; paths[0] and the remaining recent entries stay cached.
+        let _ = cache
+            .get_or_build(&paths[super::MAX_DECODED_SOURCES], 8, 8)
+            .unwrap();
+        let _ = cache
+            .get_or_build(&paths[super::MAX_DECODED_SOURCES + 1], 8, 8)
+            .unwrap();
+
+        let _ = cache.get_or_build(&paths[0], 10, 10).unwrap();
+        assert_eq!(
+            cache.decode_count(&paths[0]),
+            1,
+            "recently used source must survive LRU eviction"
+        );
+        let _ = cache
+            .get_or_build(&paths[super::MAX_DECODED_SOURCES - 1], 10, 10)
+            .unwrap();
+        assert_eq!(
+            cache.decode_count(&paths[super::MAX_DECODED_SOURCES - 1]),
+            1,
+            "recent sources must not be wiped when capacity is exceeded"
+        );
+        let _ = cache.get_or_build(&paths[1], 10, 10).unwrap();
+        assert_eq!(
+            cache.decode_count(&paths[1]),
+            2,
+            "the least-recently-used source should have been evicted"
+        );
     }
 }

@@ -53,11 +53,12 @@ pub use probe::{DesktopPoint, DisplayBounds, PointerProbe, PointerState, WarpErr
 /// sources (IOKit, evdev) hand it back as a `u32`.
 pub const LOGITECH_VENDOR_ID: u32 = openlogi_core::hid::LOGITECH_VENDOR_ID as u32;
 
-/// Cursor position in the operating system's global screen coordinate space,
-/// scaled so it lines up with GPUI's own logical (DIP) display bounds — the
-/// Windows backend divides physical `GetCursorPos` pixels by the cursor's
-/// monitor DPI scale to match; macOS `CGEvent` points and Linux root-window
-/// coordinates are already resolution-independent.
+/// Cursor position in the operating system's global screen coordinate space.
+/// The Windows backend divides physical `GetCursorPos` pixels by the cursor's
+/// monitor DPI scale to line up with GPUI's logical (DIP) display bounds, and
+/// macOS `CGEvent` points already do. Linux root-window coordinates are
+/// physical pixels: GPUI's X11 bounds are those divided by its scale factor,
+/// which `x11_root_size` lets a caller recover.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CursorPosition {
     /// Horizontal screen coordinate.
@@ -71,7 +72,7 @@ pub struct CursorPosition {
 /// Platform hooks fill the stable fields they can read cheaply from the native
 /// event. Consumers use this to apply host-side settings per device rather than
 /// through the currently selected UI device.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct EventDevice {
     /// USB/Bluetooth vendor id when the platform exposes it.
     pub vendor_id: Option<u32>,
@@ -279,6 +280,16 @@ pub enum MouseEvent {
         /// Best-effort physical source. `None` when the platform cannot
         /// attribute the event (Windows today) or it was synthetic.
         device: Option<EventDevice>,
+        /// The devices whose press of `id` this event left without a
+        /// recognizable release (macOS's sender-less-event resolver only): an
+        /// attribution evicted because its holder became unreadable, lost its
+        /// release (e.g. by being unplugged), or its release could not be
+        /// told apart from another press's; or an identified press this
+        /// sender-less release may have ended. Such a release never reaches
+        /// the code that would end the hold the device began, so the runtime
+        /// must cancel that hold here instead. Always empty on Linux/Windows
+        /// and for every other macOS button event.
+        invalidated_sources: Vec<EventDevice>,
     },
     /// A scroll-wheel tick or pixel-precise continuous scroll.
     Scroll {
@@ -827,6 +838,18 @@ pub fn watch_frontmost_application_activations(
 #[must_use]
 pub fn cursor_position() -> Option<CursorPosition> {
     Backend::cursor_position()
+}
+
+/// Size of the X11 root window in physical pixels, or `None` without a
+/// reachable X server.
+///
+/// GPUI reports the X screen as this size divided by its scale factor, so the
+/// ratio converts [`cursor_position`]'s physical root coordinates to GPUI's
+/// logical pixels.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn x11_root_size() -> Option<(f64, f64)> {
+    linux::x11_root_size()
 }
 
 #[cfg(target_os = "macos")]
