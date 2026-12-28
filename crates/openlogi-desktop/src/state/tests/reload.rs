@@ -580,3 +580,40 @@ fn adopting_another_writers_save_keeps_a_dpi_the_mouse_has_not_answered() {
     assert_eq!(saved.dpi(KNOWN_MOUSE_KEY), Some(requested));
     assert!(saved.invert_scroll(KNOWN_MOUSE_KEY));
 }
+
+#[test]
+fn microphone_indicator_setting_persists_and_reloads_the_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+    let (config, file) = ConfigFile::load_from_path(&path).unwrap();
+    let resolver = AssetResolver::new();
+    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        persistence: ConfigPersistence::UserFile(file),
+        ..Sources::in_memory(config, &resolver, commands)
+    });
+    let _ = receiver.try_recv();
+    assert!(!state.app_settings().microphone_mute_indicator);
+    for enabled in [true, false] {
+        assert_eq!(
+            state.commit_microphone_mute_indicator(enabled),
+            [StateEvent::SettingsChanged]
+        );
+        assert_eq!(
+            Config::load_from_path(&path)
+                .unwrap()
+                .app_settings
+                .microphone_mute_indicator,
+            enabled
+        );
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(crate::services::ipc::Command::ReloadConfig(_))
+        ));
+        assert_eq!(
+            state.commit_microphone_mute_indicator(enabled),
+            [StateEvent::SettingsChanged]
+        );
+        assert!(receiver.try_recv().is_err());
+    }
+}

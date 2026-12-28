@@ -32,9 +32,9 @@ use openlogi_ipc::transport;
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, Agent, AgentSnapshot, AgentStatus,
     BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
-    FlowPairingCommandError, Generation, Identity, LockKeyObservation, MonitorEvent,
-    NoticeObservation, Observation, PROTOCOL_VERSION, PairingCommandError, PairingFailure,
-    PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
+    FlowPairingCommandError, Generation, Identity, LockKeyObservation, MicrophoneMuteState,
+    MonitorEvent, NoticeObservation, Observation, PROTOCOL_VERSION, PairingCommandError,
+    PairingFailure, PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
 };
 use succession::Compat;
 
@@ -67,6 +67,30 @@ pub struct AgentServer {
 }
 
 impl AgentServer {
+    async fn microphone_indicator_state(&self) -> (MicrophoneMuteState, Option<String>) {
+        let (enabled, language) = self
+            .orchestrator
+            .lock()
+            .await
+            .microphone_indicator_settings();
+        #[cfg(target_os = "macos")]
+        let muted = if enabled {
+            match openlogi_inject::microphone_muted() {
+                Ok(true) => MicrophoneMuteState::Muted,
+                Ok(false) => MicrophoneMuteState::Unmuted,
+                Err(_) => MicrophoneMuteState::Unavailable,
+            }
+        } else {
+            MicrophoneMuteState::Unavailable
+        };
+        #[cfg(not(target_os = "macos"))]
+        let muted = {
+            let _ = enabled;
+            MicrophoneMuteState::Unavailable
+        };
+        (muted, language)
+    }
+
     /// The second return is the demand channel the dormancy gate drains.
     #[expect(
         clippy::too_many_arguments,
@@ -171,6 +195,26 @@ fn saved_config_verdict(saved: &SavedConfig, revision: ConfigRevision) -> SavedC
               future off a dozen of them with `std::future::ready`"
 )]
 impl Agent for AgentServer {
+    async fn microphone_indicator(
+        self,
+        _: Context,
+        previous: MicrophoneMuteState,
+    ) -> (MicrophoneMuteState, Option<String>) {
+        #[cfg(target_os = "macos")]
+        let changed = openlogi_inject::microphone_changed();
+        let current = self.microphone_indicator_state().await;
+        if current.0 != previous {
+            return current;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = tokio::time::timeout(Duration::from_secs(2), changed).await;
+        }
+        #[cfg(not(target_os = "macos"))]
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        self.microphone_indicator_state().await
+    }
+
     async fn protocol_version(self, _: Context) -> u32 {
         PROTOCOL_VERSION
     }

@@ -6736,6 +6736,7 @@ dependencies = [
  "openlogi-core",
  "serde",
  "shellexpand",
+ "tokio",
  "tracing",
  "tracing-subscriber",
  "windows 0.62.2",

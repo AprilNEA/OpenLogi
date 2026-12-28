@@ -931,6 +931,23 @@ fn snapshot_of(state: &State) -> AgentSnapshot {
               the real server impl, which is the point of the mock"
 )]
 impl Agent for MockAgent {
+    async fn microphone_indicator(
+        self,
+        _: Context,
+        previous: openlogi_ipc::MicrophoneMuteState,
+    ) -> (openlogi_ipc::MicrophoneMuteState, Option<String>) {
+        let settings = (self.settings)();
+        let state = if settings.microphone_mute_indicator {
+            openlogi_ipc::MicrophoneMuteState::Muted
+        } else {
+            openlogi_ipc::MicrophoneMuteState::Unavailable
+        };
+        if state == previous {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        (state, settings.language)
+    }
+
     async fn protocol_version(self, _: Context) -> u32 {
         PROTOCOL_VERSION
     }

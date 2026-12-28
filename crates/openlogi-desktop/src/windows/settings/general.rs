@@ -96,6 +96,12 @@ pub(super) fn general_page(
         .item(low_battery_notifications_item())
         .item(lock_key_notifications_item());
 
+    let group = if cfg!(target_os = "macos") {
+        group.item(microphone_mute_indicator_item())
+    } else {
+        group
+    };
+
     let momentum_group = SettingGroup::new()
         .title(tr!("pointer.momentum_title"))
         .description(tr!("pointer.momentum_general_description"))
@@ -201,6 +207,19 @@ fn lock_key_notifications_item() -> SettingItem {
     } else {
         tr!("app.lock_key_notifications_description")
     })
+}
+
+fn microphone_mute_indicator_item() -> SettingItem {
+    SettingItem::new(
+        tr!("app.microphone_mute_indicator"),
+        SettingField::switch(
+            |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().microphone_mute_indicator),
+            |enabled, cx| {
+                AppState::apply(cx, |state| state.commit_microphone_mute_indicator(enabled));
+            },
+        ),
+    )
+    .description(tr!("app.microphone_mute_indicator_description"))
 }
 
 /// In the kit items' type step so it matches the switches above and below it. A

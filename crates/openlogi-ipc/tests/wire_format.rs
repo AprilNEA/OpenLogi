@@ -1510,3 +1510,18 @@ fn disable_keys_requests_are_appended() {
         "2d000846303044434146450101",
     );
 }
+
+/// The indicator query is appended to the service and carries the last state.
+#[test]
+fn microphone_indicator_request_and_response() {
+    assert_wire(
+        &AgentRequest::MicrophoneIndicator {
+            previous: openlogi_ipc::MicrophoneMuteState::Muted,
+        },
+        "3a02",
+    );
+    assert_wire(
+        &AgentResponse::MicrophoneIndicator((openlogi_ipc::MicrophoneMuteState::Muted, None)),
+        "3a0200",
+    );
+}
