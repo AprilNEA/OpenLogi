@@ -1,10 +1,11 @@
 # Flow — cross-machine device handoff (design)
 
-Status: **proposal** — nothing here is implemented yet. This document records
-the intended architecture, the protocol decisions and their rationale, and the
-prior-art research they rest on, so implementation can start from settled
-ground. Once milestones land, durable decisions graduate into
-[DECISIONS.md](DECISIONS.md).
+Status: **partly implemented**. Pairing, the peer link, handoff at a screen edge
+on macOS, Windows and Linux X11, and the Flow window shipped in 0.9.0. Clipboard
+sync and outgoing handoffs on Wayland are not implemented; see
+[Milestones](#milestones-demo-first). This document records the architecture,
+the protocol decisions and their rationale, and the prior-art research they rest
+on. Durable decisions graduate into [DECISIONS.md](DECISIONS.md).
 
 The peer protocol itself is specified normatively in
 [FLOW-PROTOCOL.md](FLOW-PROTOCOL.md) (framing, stream binding, state
@@ -441,6 +442,8 @@ detector, which reports "crossed edge E at normalized position t".
 - The thread needs the OS mouse hook to wake it. With
   `app_settings.capture_mouse_events = false`, or without Accessibility on
   macOS, no edge fires; incoming handoffs still work.
+- The snapshot's `FlowStatus::edge_off` names which of these stops edges
+  firing, and the Flow window shows it instead of Ready.
 
 ## Agent runtime
 
@@ -463,7 +466,9 @@ An outgoing transfer (`flow/runtime/sender.rs`) has two phases:
 1. **Hardware.** Take the exclusive receiver lease (2 s), check that device
    I/O is allowed, and prepare each device's switch (1 s each). If any device
    cannot switch, no device moves, so a keyboard never stays behind its
-   mouse. The peer hears nothing until this phase succeeds.
+   mouse. A device that a peer is said to hold is the exception: when it does
+   not answer, it is away and is left out. The peer hears nothing until this
+   phase succeeds.
 2. **Negotiation.** Send the request (2 s). After an accept, start a write
    only while the first half of the peer's arm window is open, counted from
    when the request was sent, because the peer may open its window as soon

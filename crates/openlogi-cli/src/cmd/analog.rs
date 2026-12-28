@@ -56,7 +56,7 @@ pub async fn switches(target: Target) -> Result<()> {
 }
 
 pub async fn run(AnalogArgs { target, action }: AnalogArgs) -> Result<()> {
-    let _guard = crate::agent::direct_access().await?;
+    let _guard = crate::agent::exclude().await?;
     let feature = match action {
         Action::Scan | Action::Switches => 0x1b20,
         _ => 0x1b08,

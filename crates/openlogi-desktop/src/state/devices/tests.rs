@@ -221,6 +221,7 @@ pub(super) fn online_record(key: &str) -> DeviceRecord {
         route: None,
         receiver_brand: None,
         capture_id: None,
+        camera_pan_tilt: None,
         kind: DeviceKind::Mouse,
         capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Mouse)),
         hidpp10: false,
