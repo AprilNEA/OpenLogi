@@ -99,7 +99,11 @@ pub(super) fn general_page(
     let momentum_group = SettingGroup::new()
         .title(tr!("pointer.momentum_title"))
         .description(tr!("pointer.momentum_general_description"))
-        .item(SettingItem::render(move |_, _, _| momentum.clone()));
+        .item(SettingItem::render(move |_, _, _| {
+            gpui::div()
+                .debug_selector(|| "general-momentum".into())
+                .child(momentum.clone())
+        }));
     let page = SettingPage::new(tr!("app.general"))
         .icon(IconName::Settings)
         .resettable(false)
@@ -259,7 +263,8 @@ fn microphone_indicator_position_item() -> SettingItem {
                 group = group.child(
                     Radio::new(SharedString::from(format!("microphone-position-{index}")))
                         .small()
-                        .label(rust_i18n::t!(position.translation_key()).into_owned()),
+                        .label(rust_i18n::t!(position.translation_key()).into_owned())
+                        .debug_selector(move || format!("microphone-position-{index}")),
                 );
             }
             group
@@ -362,6 +367,83 @@ mod tests {
         AppContext as _, Bounds, Modifiers, TestAppContext, VisualTestContext, point, px, size,
     };
     use openlogi_core::config::{Config, UiScale};
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn general_microphone_controls_at_125_percent(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::register_builtin_themes(cx);
+        });
+        cx.update(|cx| {
+            let mut config = Config::ephemeral();
+            config.app_settings.ui_scale = UiScale::ExtraLarge;
+            let (commands, _) = tokio::sync::mpsc::unbounded_channel();
+            let resolver = AssetResolver::new();
+            AppState::set_global(
+                cx.new(|_| AppState::new(Sources::in_memory(config, &resolver, commands))),
+                cx,
+            );
+            settings::open(cx);
+        });
+        cx.run_until_parked();
+        let handle = cx.update(|cx| cx.global::<WindowRegistry>().settings.handle().unwrap());
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.simulate_resize(size(px(920.), px(640.)));
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(visual.update(|window, _| window.rem_size()), px(20.));
+        let viewport = Bounds::new(point(px(0.), px(0.)), size(px(920.), px(640.)));
+        let mut reached = false;
+        for _ in 0..30 {
+            if let Some(button) = visual.debug_bounds("microphone-position-7")
+                && viewport.contains(&button.origin)
+                && viewport.contains(&button.bottom_right())
+            {
+                visual.simulate_click(button.center(), Modifiers::default());
+                visual.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    assert_eq!(
+                        AppState::try_read(cx)
+                            .unwrap()
+                            .app_settings()
+                            .microphone_indicator_position,
+                        MicrophoneIndicatorPosition::BottomRight
+                    );
+                });
+                reached = true;
+                break;
+            }
+            visual.simulate_event(gpui::ScrollEvent {
+                position: point(px(700.), px(500.)),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-150.))),
+                ..Default::default()
+            });
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        assert!(reached, "bottom-right choice must be reachable");
+        let mut reached_momentum = false;
+        for _ in 0..20 {
+            if let Some(bounds) = visual.debug_bounds("general-momentum")
+                && viewport.contains(&bounds.origin)
+            {
+                reached_momentum = true;
+                break;
+            }
+            visual.simulate_event(gpui::ScrollEvent {
+                position: point(px(700.), px(500.)),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-150.))),
+                ..Default::default()
+            });
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        assert!(
+            reached_momentum,
+            "the following momentum group must be reachable"
+        );
+        visual.update(|window, _| window.remove_window());
+    }
 
     #[gpui::test]
     fn mouse_profile_target_choices_update_state_and_respect_failed_saves(cx: &mut TestAppContext) {
