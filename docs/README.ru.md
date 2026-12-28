@@ -107,7 +107,7 @@
     </tr>
     <tr>
         <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/actions-ring.png" width="400" alt="Редактор Actions Ring с восемью слотами вокруг курсора"></td>
-        <td width="50%"><b>Actions Ring</b><ul><li>Восемь действий кольцом вокруг курсора</li><li>Своя раскладка для каждого приложения</li></ul></td>
+        <td width="50%"><b>Actions Ring</b><ul><li>Восемь действий кольцом вокруг курсора</li><li>Своя раскладка для каждого приложения</li><li>Собственные SVG-значки для любого слота: импорт из редактора или файл в папке значков</li></ul></td>
     </tr>
     <tr>
         <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/keys.png" width="400" alt="MX Keys S с тремя клавишами, назначенными на Launchpad, блокировку экрана и снимок экрана"></td>
