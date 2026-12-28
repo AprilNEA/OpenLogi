@@ -52,6 +52,7 @@ pub use observation::{ChannelObservation, ChannelObserver, ObservedReport, Reque
 pub use raw::RawHidChannel;
 
 use observation::{RequestObservation, emit_report};
+pub use pending::RequestPacing;
 use pending::{PendingQueue, PendingRequest, PendingRequestCompletion, Resolution, finish_request};
 use raw::supports_short_long_hidpp;
 
@@ -434,6 +435,14 @@ impl HidppChannel {
     /// lease is returned only after its read thread and raw transport stop.
     pub fn set_sw_id_policy(&mut self, policy: SwIdPolicy) {
         self.sw_id_policy = policy;
+    }
+
+    /// Replace the pacing of outgoing requests that expect a reply.
+    ///
+    /// `&mut self` for the reason [`Self::set_sw_id_policy`] gives: it is
+    /// decided before the channel is shared.
+    pub fn set_request_pacing(&mut self, pacing: RequestPacing) {
+        lock(&self.pending_messages).pacing = pacing;
     }
 
     /// Provides a software ID that can be used to send a HID++ message across

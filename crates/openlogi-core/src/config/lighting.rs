@@ -151,8 +151,14 @@ impl Lighting {
     /// both clusters return to fixed colours.
     #[must_use]
     pub fn uses_per_key_frame(&self) -> bool {
-        !self.keys.is_empty()
-            && self.effect == LightingEffect::Fixed
+        !self.keys.is_empty() && self.is_fixed()
+    }
+
+    /// Whether every zone shows a fixed colour, so that one per-key frame can
+    /// describe the whole keyboard.
+    #[must_use]
+    pub fn is_fixed(&self) -> bool {
+        self.effect == LightingEffect::Fixed
             && self
                 .bar
                 .is_none_or(|bar| bar.effect == LightingEffect::Fixed)

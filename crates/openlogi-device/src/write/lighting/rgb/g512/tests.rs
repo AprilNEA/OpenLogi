@@ -114,6 +114,15 @@ fn payloads(reports: &[Vec<u8>], feature: u8, function: u8) -> Vec<&[u8]> {
         .collect()
 }
 
+/// The effect writes after the ones that turn both clusters off.
+fn effects_after_clearing(reports: &[Vec<u8>]) -> Vec<&[u8]> {
+    let mut effects = payloads(reports, 8, 1);
+    let rest = effects.split_off(2);
+    assert_eq!(effects[0][..2], [0, 0]);
+    assert_eq!(effects[1][..2], [1, 1]);
+    rest
+}
+
 #[tokio::test]
 async fn captured_programs_use_the_discovered_index_and_volatile_flag() {
     use LightingEffect::{Breathing, Cycle, OnDevice, Ripple, Wave};
@@ -152,7 +161,7 @@ async fn captured_programs_use_the_discovered_index_and_volatile_flag() {
     ] {
         lighting.effect = effect;
         let reports = apply_config(&lighting).await;
-        let effects = payloads(&reports, 8, 1);
+        let effects = effects_after_clearing(&reports);
         assert_eq!(effects.len(), 2, "{effect:?}");
         for (cluster, written) in effects.iter().enumerate() {
             assert_eq!(written[..2], [u8::try_from(cluster).unwrap(), index]);
@@ -163,7 +172,7 @@ async fn captured_programs_use_the_discovered_index_and_volatile_flag() {
     // Stored effects exist only in the multi-cluster list.
     lighting.effect = OnDevice(EffectSlot::try_new(1).unwrap());
     let reports = apply_config(&lighting).await;
-    let effects = payloads(&reports, 8, 1);
+    let effects = effects_after_clearing(&reports);
     assert_eq!(effects.len(), 1);
     assert_eq!(
         effects[0][..13],
@@ -176,7 +185,7 @@ async fn captured_programs_use_the_discovered_index_and_volatile_flag() {
     lighting.color = Rgb::new(94, 94, 94);
     let reports = apply_config(&lighting).await;
     assert_eq!(
-        payloads(&reports, 8, 1)[0][..13],
+        effects_after_clearing(&reports)[0][..13],
         [0, 5, 94, 94, 94, 255, 1, 0, 0, 20, 0, 0, 1]
     );
     lighting.bar = Some(LightingZone {
@@ -221,7 +230,7 @@ async fn signatures_and_distinct_bar_indices() {
         .await;
         // A signature shared by both zones goes to the multi-cluster list:
         // written per cluster, hardware animates only about half the keys.
-        let programs = payloads(&reports, 8, 1);
+        let programs = effects_after_clearing(&reports);
         assert_eq!(programs.len(), 1);
         assert_eq!(programs[0][..2], [255, 0]);
         assert_eq!(programs[0][2..8], palette);
@@ -232,7 +241,7 @@ async fn signatures_and_distinct_bar_indices() {
             ..Lighting::default()
         })
         .await;
-        let programs = payloads(&reports, 8, 1);
+        let programs = effects_after_clearing(&reports);
         assert_eq!(programs.len(), 1);
         assert_eq!(programs[0][..2], [255, 0]);
         // A different bar program keeps per-cluster writes.
@@ -245,7 +254,7 @@ async fn signatures_and_distinct_bar_indices() {
             ..Lighting::default()
         })
         .await;
-        let programs = payloads(&reports, 8, 1);
+        let programs = effects_after_clearing(&reports);
         assert_eq!(programs[0][..2], [0, 6]);
         assert_eq!(programs[1][..2], [1, 0]);
         assert_eq!(programs[0][2..8], palette);
@@ -269,11 +278,42 @@ async fn dormant_keys_resume_only_after_both_clusters_are_fixed() {
         });
         let reports = apply_config(&lighting).await;
         assert!(!reports.iter().any(|r| r[2] == 7));
-        assert_eq!(payloads(&reports, 8, 1).len(), 2);
+        assert_eq!(effects_after_clearing(&reports).len(), 2);
     }
     lighting.bar = Some(LightingZone::default());
     let reports = apply_config(&lighting).await;
     assert_eq!(payloads(&reports, 7, 7).len(), 1);
+}
+
+/// The keyboard shows an earlier per-key frame above any effect but off. A
+/// fixed colour covers it, without going dark on every colour change; any
+/// other program turns the clusters off first, which discards it.
+#[tokio::test]
+async fn an_earlier_frame_is_covered_by_a_colour_and_discarded_by_an_effect() {
+    let mut lighting = Lighting {
+        color: Rgb::new(0x12, 0x34, 0x56),
+        ..Lighting::default()
+    };
+    let written = |reports: &[Vec<u8>]| {
+        payloads(reports, 8, 1)
+            .iter()
+            .map(|p| [p[0], p[1]])
+            .collect::<Vec<_>>()
+    };
+    let reports = apply_config(&lighting).await;
+    assert_eq!(written(&reports), [[0, 1], [1, 0]]);
+    assert_eq!(
+        payloads(&reports, 7, 5)[0][..10],
+        [1, 111, 18, 52, 86, 160, 192, 18, 52, 86]
+    );
+    assert_eq!(payloads(&reports, 7, 7).len(), 1);
+
+    lighting.effect = LightingEffect::Breathing {
+        period_ms: 2000.try_into().unwrap(),
+    };
+    let reports = apply_config(&lighting).await;
+    assert_eq!(written(&reports), [[0, 0], [1, 1], [0, 2], [1, 2]]);
+    assert!(payloads(&reports, 7, 7).is_empty());
 }
 
 #[tokio::test]

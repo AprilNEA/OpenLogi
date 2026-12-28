@@ -12,7 +12,7 @@ use std::{
     collections::VecDeque,
     num::NonZeroUsize,
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use futures::{FutureExt, channel::oneshot, select};
@@ -34,10 +34,32 @@ mod tests;
 /// nothing on the wire can tell apart.
 type CorrelationKey = (u8, u8, u8);
 
+/// How many requests a channel keeps unanswered on the wire at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RequestPacing {
+    /// Requests with different headers overlap. The default: a receiver
+    /// fronts several devices, and one asleep must not hold up the others.
+    #[default]
+    Overlapping,
+    /// The next request goes out only once the previous one is answered,
+    /// given up on, or 100 ms old, for firmware that drops a request
+    /// arriving while it still works on another.
+    OneAtATime,
+}
+
+/// How long an unanswered request holds back the others under
+/// [`RequestPacing::OneAtATime`]. The G512 X 75 answers within two
+/// milliseconds; the bound keeps a lost reply or a wedged write from stalling
+/// every other request, a hand-back at shutdown included.
+pub(super) const PACED_TURN: Duration = Duration::from_millis(100);
+
 /// Every correlation key that is not free, plus the requests parked until
 /// theirs is.
 #[derive(Default)]
 pub(super) struct PendingQueue {
+    /// Whether requests with different headers may be in flight together.
+    pub(super) pacing: RequestPacing,
+
     /// Each held key with its state, in the order it entered that state —
     /// the order replies are matched in: a reply answers the oldest in-flight
     /// request that accepts it, or else is discarded against the oldest stale
@@ -105,6 +127,9 @@ struct InFlight {
     /// Unique ID used to find this request when its waiter goes away.
     id: u64,
 
+    /// When the request registered, just before its write.
+    since: Instant,
+
     /// Hands the reply to the waiting request.
     sender: oneshot::Sender<HidppMessage>,
 
@@ -143,6 +168,9 @@ struct Registration {
 enum Wait {
     /// A pending request with the same key; until it leaves the queue.
     InFlight,
+    /// Another request's turn under [`RequestPacing::OneAtATime`]; until it
+    /// leaves the queue, or the given instant at the latest.
+    Turn(Instant),
     /// An abandoned request's replies with this key are still outstanding;
     /// until they are discarded, or the given instant at the latest.
     Stale(Instant),
@@ -177,6 +205,9 @@ impl PendingQueue {
         now: Instant,
     ) -> Result<(), (Registration, Wait)> {
         self.keys.retain(|held| !held.state.expired(now));
+        if let Some(ends) = self.turn_ends(now) {
+            return Err((registration, Wait::Turn(ends)));
+        }
         let key = registration.correlation.key;
         let adopted = match self
             .keys
@@ -197,8 +228,23 @@ impl PendingQueue {
                 Some(stale)
             }
         };
-        self.hold(registration.register(adopted));
+        self.hold(registration.register(adopted, now));
         Ok(())
+    }
+
+    /// When the latest paced turn still running at `now` ends.
+    fn turn_ends(&self, now: Instant) -> Option<Instant> {
+        if self.pacing == RequestPacing::Overlapping {
+            return None;
+        }
+        self.keys
+            .iter()
+            .filter_map(|held| match &held.state {
+                KeyState::InFlight(in_flight) => Some(in_flight.since + PACED_TURN),
+                KeyState::Stale(_) => None,
+            })
+            .filter(|ends| *ends > now)
+            .max()
     }
 
     /// Gives up on the request with `id`, if it is still awaiting its reply:
@@ -387,11 +433,12 @@ impl Registration {
 
     /// Puts the key in flight for this request, taking over the replies
     /// still owed under `adopted`, if any.
-    fn register(self, adopted: Option<Stale>) -> HeldKey {
+    fn register(self, adopted: Option<Stale>, now: Instant) -> HeldKey {
         HeldKey {
             correlation: self.correlation,
             state: KeyState::InFlight(InFlight {
                 id: self.id,
+                since: now,
                 sender: self.sender,
                 extra_replies: adopted.map_or(0, |stale| stale.outstanding.get()),
             }),
@@ -416,8 +463,8 @@ impl PendingRequest {
     /// shares it, and no abandoned request's reply with it is still expected.
     ///
     /// Until then the request is parked and woken each time the queue changes
-    /// — and, while the key is merely stale, at the end of the grace at the
-    /// latest. The check and the registration happen under one lock, so two
+    /// — and, while the key is merely stale or another request has its turn,
+    /// at the end of that wait at the latest. The check and the registration happen under one lock, so two
     /// parked requests woken together cannot both slip in.
     pub(super) async fn register_when_key_free(
         id: u64,
@@ -440,25 +487,25 @@ impl PendingRequest {
         };
         loop {
             let now = Instant::now();
-            let (parked, stale_until) = {
+            let (parked, recheck_at) = {
                 let mut queue = lock(&pending_messages);
-                let stale_until = match queue.try_register(registration, now) {
+                let recheck_at = match queue.try_register(registration, now) {
                     Ok(()) => break,
                     Err((returned, Wait::InFlight)) => {
                         registration = returned;
                         None
                     }
-                    Err((returned, Wait::Stale(expires))) => {
+                    Err((returned, Wait::Stale(at) | Wait::Turn(at))) => {
                         registration = returned;
-                        Some(expires)
+                        Some(at)
                     }
                 };
                 let (wake, parked) = oneshot::channel();
                 queue.key_waiters.push(wake);
-                (parked, stale_until)
+                (parked, recheck_at)
             };
             let (dev, feat, func) = key;
-            match stale_until {
+            match recheck_at {
                 None => {
                     trace!(
                         dev,
@@ -468,19 +515,17 @@ impl PendingRequest {
                     // either way.
                     let _ = parked.await;
                 }
-                Some(expires) => {
+                Some(at) => {
                     trace!(
                         dev,
-                        feat,
-                        func,
-                        "hidpp request parked — replies with its header are still outstanding"
+                        feat, func, "hidpp request parked — owed replies or another request's turn"
                     );
                     let mut parked = parked.fuse();
-                    let mut grace =
-                        futures_timer::Delay::new(expires.saturating_duration_since(now)).fuse();
+                    let mut deadline =
+                        futures_timer::Delay::new(at.saturating_duration_since(now)).fuse();
                     select! {
                         _ = parked => {}
-                        () = grace => {}
+                        () = deadline => {}
                     }
                 }
             }
