@@ -651,7 +651,12 @@ Changing `clipboard` reconnects the computers.
 ## Actions
 
 Action names are the serialized Rust variant names, including `Copy`,
-`BrowserBack`, `PlayPause`, `CycleDpiPresets`, and `ShowActionsRing`.
+`BrowserBack`, `PlayPause`, `MuteMicrophone`, `CycleDpiPresets`, and `ShowActionsRing`.
+
+Bind `MuteMicrophone` to a button, keyboard key, or Actions Ring slot to toggle
+the default input device’s mute on macOS and Windows. Linux sends the native
+microphone mute key, which the desktop environment handles. The optional mute
+indicator is available on macOS only; see `[app_settings]` above.
 
 On Linux, `PlayPause`, `NextTrack`, and `PrevTrack` go over D-Bus MPRIS to
 the player in use: the first one playing, else the only paused one, else the
