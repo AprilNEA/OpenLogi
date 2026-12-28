@@ -394,7 +394,7 @@ pub fn plan_for_device(
                 let action = binding.click_action();
                 // Gesture sources have no host-visible firmware action, so any
                 // single binding needs the divert. `None` leaves them native.
-                if GESTURE_SOURCE_BUTTONS.iter().any(|(_, source)| source == button) {
+                if GESTURE_SOURCE_BUTTONS.map(|(_, b)| b).contains(button) {
                     action != Action::None
                 } else {
                     action != default_binding(*button)
@@ -433,6 +433,9 @@ pub fn plan_for_device(
                 // its current link, so the orchestrator fills it in.
                 divert_main_wheel: None,
                 onboard: None,
+                // Needs to know which sessions the device gets, so the
+                // orchestrator fills it in.
+                release_leaks: false,
             },
             rearm_generation,
         },
