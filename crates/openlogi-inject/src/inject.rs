@@ -1041,6 +1041,42 @@ pub fn post_scroll(delta: ScrollDelta) {
     }
 }
 
+/// Synthesise a pointer-driven pan frame.
+///
+/// A pan is a continuous grab gesture, never a wheel turn: on macOS it must
+/// not become Accessibility Zoom even while Zoom's scroll-gesture modifier is
+/// held. Linux and Windows have no zoom interception and behave like
+/// [`post_scroll`].
+pub fn post_pan_scroll(delta: ScrollDelta) {
+    if !delta.is_finite() || (delta.x() == 0.0 && delta.y() == 0.0) {
+        return;
+    }
+    cfg_select! {
+        target_os = "macos" => {
+            macos::post_pan_scroll(delta);
+        }
+        _ => {
+            post_scroll(delta);
+        }
+    }
+}
+
+/// End any active OS/browser scroll latch started by [`post_pan_scroll`].
+///
+/// On macOS, phaseless continuous scroll events keep Chromium's scroll-container
+/// latch alive for 500 ms and can hold AppKit/WebKit's predominant-axis lock
+/// while the pointer stays pinned. Posting a zero-delta `Began` + `Cancelled`
+/// pair synchronously flushes the active latch without triggering rubber-band
+/// overscroll, momentum, or browser history-swipe navigation.
+pub fn end_pan_scroll() {
+    cfg_select! {
+        target_os = "macos" => {
+            macos::end_pan_scroll();
+        }
+        _ => {}
+    }
+}
+
 /// Lifecycle phase of one synthetic smooth-scroll frame.
 ///
 /// Part of the runtime contract — the motion engine emits a balanced

@@ -90,7 +90,9 @@ pub(super) use keycode::pressed_usage;
 use menu_shortcut::{MenuPress, MenuShortcut};
 use scroll::dispatch_scroll;
 pub use scroll::zoom_gesture_engaged;
-pub(super) use scroll::{post_phased_scroll, post_scroll, post_smooth_scroll};
+pub(super) use scroll::{
+    end_pan_scroll, post_pan_scroll, post_phased_scroll, post_scroll, post_smooth_scroll,
+};
 pub(super) use spaces::{natural_scrolling, set_desktop_switch};
 use spaces::{next_desktop, previous_desktop};
 use symbolic_hotkey::{capture_region, screenshot};
