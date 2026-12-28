@@ -27,7 +27,12 @@ const SCROLL_DEAD_ZONE: i32 = 3;
 const ACTION_COOLDOWN: Duration = Duration::from_millis(200);
 
 /// Bound synchronous action dispatch for one captured event.
-const MAX_REPEATS_PER_EVENT: i32 = 20;
+const MAX_REPEATS_PER_EVENT: u32 = 20;
+
+/// Limit action bursts from both held main-wheel and thumb-wheel reports.
+pub(super) fn bounded_action_repeats(steps: i32) -> u32 {
+    steps.unsigned_abs().min(MAX_REPEATS_PER_EVENT)
+}
 
 /// Per-direction wheel state. Reversing the physical wheel must not cancel
 /// progress already earned in the other direction.
@@ -194,10 +199,10 @@ impl WheelDirection {
                 increments = 0;
             }
             increments += magnitude;
-            let repeats = (increments / threshold).min(MAX_REPEATS_PER_EVENT);
+            let repeats = bounded_action_repeats(increments / threshold);
             increments %= threshold;
             let output = if repeats > 0 {
-                WheelOutput::FireAction(repeats.cast_unsigned())
+                WheelOutput::FireAction(repeats)
             } else {
                 WheelOutput::Idle
             };

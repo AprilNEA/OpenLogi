@@ -281,6 +281,21 @@ fn binding_wheel_hold_roundtrips_without_overlapping_other_table_shapes() {
 }
 
 #[test]
+fn volume_wheel_hold_roundtrips_with_its_click() {
+    let source = r#"
+[bindings]
+Back = { click = "BrowserBack", wheel = "Volume" }
+"#;
+    let parsed: BindingWrapper = toml::from_str(source).expect("parse volume binding");
+    let binding = Binding::WheelHold(WheelHoldBinding::new(
+        Action::BrowserBack,
+        HeldWheel::Volume,
+    ));
+    assert_eq!(parsed.bindings[&ButtonId::Back], binding);
+    assert_eq!(binding_roundtrip(parsed.bindings)[&ButtonId::Back], binding);
+}
+
+#[test]
 fn binding_wheel_hold_requires_exact_click_and_wheel_fields() {
     // Lowercase `click` is not the `Click` gesture direction: without `wheel`
     // the table is no binding at all rather than a one-armed gesture map.
