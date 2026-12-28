@@ -804,3 +804,13 @@ or a held trigger released there, closes the ring. While the ring is open, aim
 at a slot and click the primary button to run that action, or click the centre
 cancel mark to close it without an action. A right click anywhere on the ring
 also closes it without running the slot it is aimed at.
+
+On Linux Wayland sessions, the agent starts the Actions Ring overlay helper
+natively by default. Setting `OPENLOGI_OVERLAY_X11=1` in the agent's
+environment while `DISPLAY` is nonempty clears `WAYLAND_DISPLAY` and
+`WAYLAND_SOCKET` for the overlay helper alone so it runs on XWayland, keeping
+the agent on Wayland for focused-application tracking and per-application
+profile switching. Unset or any other value leaves native display selection
+unchanged. See
+[Optional XWayland fallback for the Actions Ring](INSTALL-linux.md#optional-xwayland-fallback-for-the-actions-ring)
+for systemd setup and caveats.
