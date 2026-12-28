@@ -18,13 +18,14 @@ use std::time::Duration;
 
 use futures_lite::Stream;
 use hidpp::{
+    channel::ChannelError,
     device::Device,
     feature::{
         CreatableFeature, EmittingFeature,
         root::RootFeature,
         wireless_device_status::{WirelessDeviceStatusEvent, WirelessDeviceStatusFeature},
     },
-    protocol::v20,
+    protocol::{determine_version, v20},
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
@@ -311,7 +312,6 @@ pub(super) async fn run_capture<A: ArmedCapture>(
             monitor(
                 CaptureMonitor {
                     armed: &mut armed,
-                    root: &root,
                     device_index,
                     registry,
                     shared: &shared,
@@ -374,7 +374,6 @@ fn stop_as_requested(
 /// Borrowed state used while monitoring one armed capture session.
 struct CaptureMonitor<'a, A> {
     armed: &'a mut A,
-    root: &'a RootFeature,
     device_index: u8,
     registry: &'a ChannelRegistry,
     shared: &'a SharedChannel,
@@ -570,7 +569,7 @@ async fn monitor<A: ArmedCapture>(
                     requested = &mut shutdown => {
                         return stop_as_requested(requested, context.registry, context.shared);
                     }
-                    outcome = ping_outcome(context.root) => outcome,
+                    outcome = ping_outcome(context.shared) => outcome,
                 };
                 if watchdog.liveness.finish_ping(
                     Instant::now(),
@@ -586,16 +585,16 @@ async fn monitor<A: ArmedCapture>(
 }
 
 /// Ping the device through the session's channel, and classify the result.
-async fn ping_outcome(root: &RootFeature) -> PingOutcome {
-    match root.ping(0x5a).await {
-        Err(v20::Hidpp20Error::Channel(
-            hidpp::channel::ChannelError::Timeout | hidpp::channel::ChannelError::NoResponse,
-        )) => PingOutcome::AllSilent,
-        // A pong, feature error, or unsupported response all prove that this
-        // channel still receives device replies.
-        Ok(_) | Err(v20::Hidpp20Error::Feature(_) | v20::Hidpp20Error::UnsupportedResponse) => {
-            PingOutcome::Delivered
-        }
+///
+/// A stop can cancel this ping, and an abandoned request holds back a different
+/// one with the same header. So this is the probe that opening a device sends,
+/// which may go out at once.
+async fn ping_outcome(shared: &SharedChannel) -> PingOutcome {
+    match determine_version(shared.channel(), shared.device_index()).await {
+        Err(ChannelError::Timeout | ChannelError::NoResponse) => PingOutcome::AllSilent,
+        // A pong and an error reply both prove that this channel still
+        // receives device replies.
+        Ok(_) => PingOutcome::Delivered,
         Err(_) => PingOutcome::ChannelFailed,
     }
 }
