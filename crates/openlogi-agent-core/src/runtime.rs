@@ -10,6 +10,9 @@ pub mod hook;
 mod pointer;
 pub mod scroll;
 
+#[cfg(test)]
+pub(crate) mod testing;
+
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, mpsc};
@@ -1025,6 +1028,13 @@ impl ActionDispatcher {
     /// depend on Accessibility and remains active when the native hook stops.
     pub fn cancel_hook_buttons(&self) {
         self.buttons.cancel_hooks();
+    }
+
+    /// Cancel mouse presses owned by an OS-hook callback, for a mouse that can
+    /// no longer deliver their releases. Function keys come from a keyboard,
+    /// so their holds keep running.
+    pub fn cancel_hook_mouse_buttons(&self) {
+        self.buttons.cancel_hook_mouse_buttons();
     }
 }
 

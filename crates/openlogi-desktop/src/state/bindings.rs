@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use openlogi_core::binding::{
     Action, Binding, ButtonId, GamingLayout, GestureDirection, KeypadPage, LongPressBinding,
-    WheelHoldBinding,
+    VolumeDrag, WheelHoldBinding,
 };
 use openlogi_core::bindings::{
     bindings_for, button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for,
@@ -287,6 +287,14 @@ impl AppState {
     #[must_use]
     pub fn wheel_hold_buttons(&self) -> &BTreeSet<ButtonId> {
         &self.bindings.wheel_hold_buttons
+    }
+
+    /// How a held volume gesture on the selected device follows the pointer.
+    #[must_use]
+    pub fn volume_drag(&self) -> VolumeDrag {
+        self.current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map_or_else(VolumeDrag::default, |key| self.config.volume_drag(key))
     }
 
     /// Global keyboard F-key bindings.
@@ -749,6 +757,26 @@ impl AppState {
         // Leaving gesture mode moves the button between the projected maps.
         self.refresh_binding_projections();
         self.persist_and_reload("wheel-hold change");
+        events
+    }
+
+    /// Set how a held volume gesture on the current device follows the
+    /// pointer, persist it, and tell the agent to rebuild.
+    pub fn commit_volume_drag(&mut self, drag: VolumeDrag) -> StateEvents {
+        let events = self.for_current_device(StateEvent::BindingsChanged);
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            return events;
+        };
+        if self.config.volume_drag(&key) == drag {
+            return events;
+        }
+        self.config
+            .edit(|config| config.set_volume_drag(&key, drag));
+        self.persist_and_reload("volume-drag change");
         events
     }
 

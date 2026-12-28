@@ -124,6 +124,18 @@ pub enum CapturedInput {
     /// onboard mode, which loads the stored profile's DPI, so the agent
     /// writes the saved one again.
     HostModeEntered,
+    /// Raw motion after a held source has committed its first swipe. It
+    /// continues a volume gesture; other actions follow the further
+    /// [`Gesture`](Self::Gesture) events of the same hold. This is an internal
+    /// capture event, not part of the serialized IPC contract.
+    GestureMotion {
+        /// The held source whose initial swipe already committed.
+        button: ButtonId,
+        /// Horizontal raw-XY travel since the preceding report.
+        dx: i16,
+        /// Vertical raw-XY travel since the preceding report.
+        dy: i16,
+    },
 }
 
 /// HID++-divertable standard buttons: the `0x1b04` control ID and the

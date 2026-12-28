@@ -14,6 +14,7 @@ use super::settings::{
 };
 use crate::binding::{
     Action, ActionRingConfig, Binding, ButtonId, GKeyProfile, GestureDirection, KeypadPage,
+    VolumeDrag,
 };
 use crate::device::{Capabilities, DeviceKind, DeviceModelInfo, LightCapabilities};
 use crate::hid::{DisableKeysMask, Dpi, PointerSpeed, ReportRate};
@@ -340,6 +341,10 @@ pub struct DeviceConfig {
     /// The GUI clears it when the device is set back to the app-wide value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub momentum_scrolling: Option<MomentumScrolling>,
+    /// How a held volume gesture on this device follows the pointer. Omitted
+    /// from `config.toml` at its default.
+    #[serde(default, skip_serializing_if = "VolumeDrag::is_default")]
+    pub volume_drag: VolumeDrag,
     /// Physical config keys of pointing devices that follow this keyboard's
     /// host switch channel. The relationship is keyboard-initiated: pressing
     /// one of this device's host keys switches every listed target first, then
@@ -514,6 +519,7 @@ impl Default for DeviceConfig {
             scroll_resolution: None,
             smooth_wheel: false,
             momentum_scrolling: None,
+            volume_drag: VolumeDrag::default(),
             host_switch_targets: Vec::new(),
             fn_lock: None,
             keep_os_layout: None,
@@ -680,6 +686,8 @@ struct RawDeviceConfig {
     #[serde(default)]
     momentum_scrolling: Option<MomentumScrolling>,
     #[serde(default)]
+    volume_drag: VolumeDrag,
+    #[serde(default)]
     host_switch_targets: Vec<String>,
     #[serde(default)]
     fn_lock: Option<bool>,
@@ -764,6 +772,7 @@ impl From<RawDeviceConfig> for DeviceConfig {
             scroll_resolution: raw.scroll_resolution,
             smooth_wheel: raw.smooth_wheel,
             momentum_scrolling: raw.momentum_scrolling,
+            volume_drag: raw.volume_drag,
             host_switch_targets: raw.host_switch_targets,
             fn_lock: raw.fn_lock,
             keep_os_layout: raw.keep_os_layout,

@@ -318,6 +318,9 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
     if device.gaming_key_mode == GamingKeyMode::default() {
         device.gaming_key_mode = legacy.gaming_key_mode;
     }
+    if device.volume_drag.is_default() {
+        device.volume_drag = legacy.volume_drag;
+    }
 
     // Scalar values with no per-link override slot: take the legacy value
     // when the canonical side is unset. A genuine disagreement keeps the

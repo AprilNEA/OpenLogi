@@ -15,7 +15,7 @@ use super::{
 };
 use crate::binding::{
     Action, ActionRingConfig, ActionRingIcon, ActionRingSize, ActionRingSlot, Binding, ButtonId,
-    GKeyProfile, GamingLayout, KeypadPage, RingAction, default_binding_on,
+    GKeyProfile, GamingLayout, KeypadPage, RingAction, VolumeDrag, default_binding_on,
 };
 use crate::hid::{Dpi, PointerSpeed, ReportRate};
 
@@ -754,6 +754,22 @@ impl Config {
             .entry(device_key.to_string())
             .or_default()
             .smooth_wheel = enabled;
+    }
+
+    /// How a held volume gesture on `device_key` follows the pointer.
+    #[must_use]
+    pub fn volume_drag(&self, device_key: &str) -> VolumeDrag {
+        self.devices
+            .get(device_key)
+            .map_or_else(VolumeDrag::default, |d| d.volume_drag)
+    }
+
+    /// Set how a held volume gesture on `device_key` follows the pointer.
+    pub fn set_volume_drag(&mut self, device_key: &str, drag: VolumeDrag) {
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .volume_drag = drag;
     }
 }
 
