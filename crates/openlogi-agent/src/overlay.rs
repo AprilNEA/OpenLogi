@@ -21,6 +21,22 @@ use succession::supervision::{Event, Supervisor};
 use succession::{Role, Run};
 use tracing::{info, warn};
 
+/// Keep Wayland available to the foreground observer, including on reconnect.
+/// Hyprland can reject GPUI's layer surfaces on mixed-scale outputs. Use
+/// XWayland for the helper alone when the session offers it.
+#[cfg(target_os = "linux")]
+fn configure_overlay_display(
+    command: &mut Command,
+    hyprland: Option<&std::ffi::OsStr>,
+    display: Option<&std::ffi::OsStr>,
+) {
+    if hyprland.is_some_and(|s| !s.is_empty()) && display.is_some_and(|s| !s.is_empty()) {
+        command
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("WAYLAND_SOCKET");
+    }
+}
+
 /// Start the overlay supervisor on a dedicated thread.
 pub fn spawn() {
     let Some(binary) = overlay_binary_path() else {
@@ -37,9 +53,14 @@ pub fn spawn() {
         .name("openlogi-overlay-supervisor".into())
         .spawn(move || {
             let mut spawn = move || {
-                Command::new(&binary)
-                    .env(RUN_ENV, mine.get().to_string())
-                    .spawn()
+                let mut command = Command::new(&binary);
+                #[cfg(target_os = "linux")]
+                configure_overlay_display(
+                    &mut command,
+                    std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").as_deref(),
+                    std::env::var_os("DISPLAY").as_deref(),
+                );
+                command.env(RUN_ENV, mine.get().to_string()).spawn()
             };
             // The anonymous verdict repeats every poll for as long as the
             // tenant lives, and answering it walks the process table. Answer
@@ -249,6 +270,36 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_hyprland_with_xwayland_overrides_the_overlay_display() {
+        use std::ffi::OsStr;
+
+        for (signature, display, use_x11) in [
+            (Some("instance"), Some(":1"), true),
+            (None, Some(":1"), false),
+            (Some(""), Some(":1"), false),
+            (Some("instance"), None, false),
+            (Some("instance"), Some(""), false),
+        ] {
+            let mut command = Command::new("openlogi-overlay");
+            configure_overlay_display(
+                &mut command,
+                signature.map(OsStr::new),
+                display.map(OsStr::new),
+            );
+            let removed: Vec<_> = command
+                .get_envs()
+                .filter_map(|(k, v)| v.is_none().then_some(k))
+                .collect();
+            if use_x11 {
+                assert_eq!(removed, ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]);
+            } else {
+                assert!(removed.is_empty());
+            }
+        }
+    }
 
     /// The tenant that wedges the role is one started before an update, and
     /// after the helpers were renamed its image is a path that no longer
