@@ -44,7 +44,7 @@ thread_local! {
     /// The attribution does not expire: a mouse left still for any length of
     /// time is still the device under the user's hand, and any other pointing
     /// device that moves replaces it, so the remap policy judges that device.
-    static LAST_ATTRIBUTION: RefCell<Option<(u64, crate::EventDevice)>> =
+    static LAST_ATTRIBUTION: RefCell<Option<(u64, crate::EventDevice, bool)>> =
         const { RefCell::new(None) };
 
     /// The identity each held button's press resolved to, so its release is
@@ -53,30 +53,70 @@ thread_local! {
         const { RefCell::new(Vec::new()) };
 }
 
-/// Record a successful attribution for later unattributed events.
-fn remember_attribution(sender: u64, device: &crate::EventDevice) {
-    LAST_ATTRIBUTION.with_borrow_mut(|slot| *slot = Some((sender, device.clone())));
+/// Record a successful attribution for later unattributed events and return
+/// whether its source is remappable (cached so steady-state pointer motion
+/// never re-evaluates the policy or allocates).
+fn remember_attribution(sender: u64, device: &crate::EventDevice) -> bool {
+    let effective_sender = if sender == 0 {
+        // A sender-less press of the same device must not wipe the real sender
+        // id a pointer move or earlier button already recorded.
+        LAST_ATTRIBUTION.with_borrow(|slot| {
+            slot.as_ref()
+                .filter(|(_, existing, _)| existing == device)
+                .map_or(0, |(id, _, _)| *id)
+        })
+    } else {
+        sender
+    };
+    let remappable = crate::source_is_remappable(Some(device));
+    LAST_ATTRIBUTION.with_borrow_mut(|slot| {
+        *slot = Some((effective_sender, device.clone(), remappable));
+    });
+    remappable
+}
+
+/// The last attributed non-zero sender id, if one is known.
+fn last_attribution_source() -> Option<u64> {
+    LAST_ATTRIBUTION.with_borrow(|slot| {
+        slot.as_ref()
+            .and_then(|(sender, _, _)| (*sender != 0).then_some(*sender))
+    })
 }
 
 /// The device the tap most recently attributed an event to.
 fn last_attribution() -> Option<crate::EventDevice> {
-    LAST_ATTRIBUTION.with_borrow(|slot| slot.as_ref().map(|(_, device)| device.clone()))
+    LAST_ATTRIBUTION.with_borrow(|slot| slot.as_ref().map(|(_, device, _)| device.clone()))
 }
 
-/// Refresh the remembered attribution from an event that has a HID backing.
-/// Called from the pointer-move path so the fallback follows whichever device
-/// last moved the pointer, even when no attributable button was clicked. The
-/// device lookup only runs when the sender changes.
-fn refresh_attribution(event: &CGEvent) {
-    // Sender id 0 is a real HID event macOS 27 cannot attribute, not a device.
-    let Some(sender) = event_sender_id(event).filter(|sender| *sender != 0) else {
-        return;
+/// Whether the last attributed device may be remapped.
+fn last_attribution_remappable() -> bool {
+    LAST_ATTRIBUTION.with_borrow(|slot| slot.as_ref().is_some_and(|(_, _, remappable)| *remappable))
+}
+
+/// Resolve a pointer move's source policy and identity. A non-zero sender
+/// updates (or reuses) the cached attribution without cloning on unchanged
+/// moves. A sender-less move (macOS 27's sender id 0, or no IOHIDEvent) reuses
+/// the last known policy, matching the button fallback, and carries no source
+/// id (an active Pan still accepts it when one side is unattributed, while a
+/// second mouse's attributed move stays rejected).
+fn resolve_move_source(
+    sender: Option<u64>,
+    lookup: impl FnOnce(u64) -> crate::EventDevice,
+) -> (bool, Option<u64>) {
+    let Some(sender_id) = sender.filter(|sender| *sender != 0) else {
+        return (last_attribution_remappable(), None);
     };
-    let unchanged =
-        LAST_ATTRIBUTION.with_borrow(|slot| slot.as_ref().is_some_and(|(id, _)| *id == sender));
-    if !unchanged {
-        remember_attribution(sender, &sender_device_info(sender).event_device);
+    let cached = LAST_ATTRIBUTION.with_borrow(|slot| {
+        slot.as_ref()
+            .filter(|(id, _, _)| *id == sender_id)
+            .map(|(_, _, remappable)| *remappable)
+    });
+    if let Some(remappable) = cached {
+        return (remappable, Some(sender_id));
     }
+    let device = lookup(sender_id);
+    let remappable = remember_attribution(sender_id, &device);
+    (remappable, Some(sender_id))
 }
 
 /// Build a [`MouseEvent::Button`]. A nonzero HID sender keeps master's
@@ -92,23 +132,42 @@ fn button_event(
     let sender = ButtonSender::from_sender_id(event_sender_id(event), |sender_id| {
         sender_device_info(sender_id).event_device
     });
-    let (device, invalidated_sources) = match sender {
+    let (device, invalidated_sources, source_id) = match sender {
         // Primary clicks are never remapped, so they are not worth a poll.
         ButtonSender::Unidentified if id.is_os_hook_button() => {
             let device = resolver.resolve(button_number, pressed, ButtonSender::Unidentified);
-            (device, resolver.take_invalidated_sources())
+            let source_id = if let Some(device) = &device {
+                remember_attribution(0, device);
+                last_attribution_source()
+            } else {
+                None
+            };
+            (device, resolver.take_invalidated_sources(), source_id)
         }
         ButtonSender::Device { sender_id, device } => {
             remember_attribution(sender_id, &device);
-            (resolve_button_source(Some(device), id, pressed), Vec::new())
+            (
+                resolve_button_source(Some(device), id, pressed),
+                Vec::new(),
+                Some(sender_id),
+            )
         }
-        ButtonSender::Posted => (resolve_button_source(None, id, pressed), Vec::new()),
-        ButtonSender::Unidentified => (None, Vec::new()),
+        ButtonSender::Posted => {
+            let device = resolve_button_source(None, id, pressed);
+            let source_id = if pressed && device.is_some() {
+                last_attribution_source()
+            } else {
+                None
+            };
+            (device, Vec::new(), source_id)
+        }
+        ButtonSender::Unidentified => (None, Vec::new(), None),
     };
     MouseEvent::Button {
         id,
         pressed,
         device,
+        source_id,
         invalidated_sources,
     }
 }
@@ -283,7 +342,9 @@ pub(super) fn translate(
         | CGEventType::LeftMouseDragged
         | CGEventType::RightMouseDragged
         | CGEventType::OtherMouseDragged => {
-            refresh_attribution(event);
+            let (remappable, source_id) = resolve_move_source(event_sender_id(event), |sender| {
+                sender_device_info(sender).event_device
+            });
             let dx = event.get_integer_value_field(EventField::MOUSE_EVENT_DELTA_X);
             let dy = event.get_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y);
             #[expect(
@@ -293,6 +354,8 @@ pub(super) fn translate(
             Some(MouseEvent::Moved {
                 delta_x: dx as i32,
                 delta_y: dy as i32,
+                remappable,
+                source_id,
             })
         }
         CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput => {
@@ -396,8 +459,8 @@ mod tests {
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
     use super::{
-        LAST_ATTRIBUTION, last_attribution, remember_attribution, resolve_button_source,
-        translate_key,
+        LAST_ATTRIBUTION, last_attribution, last_attribution_source, remember_attribution,
+        resolve_button_source, resolve_move_source, translate_key,
     };
     use crate::ButtonId;
 
@@ -441,6 +504,74 @@ mod tests {
         assert_eq!(
             resolve_button_source(None, ButtonId::MiddleClick, true),
             Some(mouse)
+        );
+    }
+
+    /// Unchanged senders reuse the cached policy without looking the device up
+    /// again; sender-less moves fall back to that same policy, and a trackpad
+    /// sender updates the cache to non-remappable.
+    #[test]
+    fn move_source_reuses_cached_policy_and_handles_senderless_events() {
+        LAST_ATTRIBUTION.with_borrow_mut(|slot| *slot = None);
+        assert_eq!(
+            resolve_move_source(None, |_| panic!("senderless move needs no lookup")),
+            (false, None)
+        );
+        assert_eq!(
+            resolve_move_source(Some(0), |_| panic!("sender id 0 needs no lookup")),
+            (false, None)
+        );
+
+        let mouse = device(0xb034, "MX Anywhere 2S");
+        remember_attribution(7, &mouse);
+        assert_eq!(
+            resolve_move_source(Some(7), |_| panic!("cached sender must not be looked up")),
+            (true, Some(7))
+        );
+        assert_eq!(
+            resolve_move_source(Some(0), |_| panic!("senderless move reuses the policy")),
+            (true, None)
+        );
+
+        let trackpad = crate::EventDevice {
+            vendor_id: Some(0x05ac),
+            product_id: Some(0x0265),
+            product_name: Some("Magic Trackpad".into()),
+        };
+        assert_eq!(
+            resolve_move_source(Some(9), |sender| {
+                assert_eq!(sender, 9);
+                trackpad
+            }),
+            (false, Some(9))
+        );
+        assert_eq!(
+            resolve_move_source(None, |_| panic!("senderless moves now see the trackpad")),
+            (false, None)
+        );
+    }
+
+    #[test]
+    fn senderless_press_preserves_a_known_sender_for_the_same_device() {
+        LAST_ATTRIBUTION.with_borrow_mut(|slot| *slot = None);
+        let mouse = device(0xb025, "MX Anywhere 3");
+        assert!(remember_attribution(7, &mouse));
+        assert_eq!(last_attribution_source(), Some(7));
+        assert!(remember_attribution(0, &mouse));
+        assert_eq!(
+            last_attribution_source(),
+            Some(7),
+            "a senderless press must not erase the move's real sender id"
+        );
+
+        let other = device(0xb034, "MX Master 3S");
+        remember_attribution(8, &other);
+        assert_eq!(last_attribution_source(), Some(8));
+        remember_attribution(0, &mouse);
+        assert_eq!(
+            last_attribution_source(),
+            None,
+            "senderless press for a different device drops the stale sender"
         );
     }
 

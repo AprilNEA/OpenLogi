@@ -136,13 +136,17 @@ pub enum RingActionError {
     /// A ring cannot recursively open itself.
     #[error("Show Actions Ring cannot be assigned inside an Actions Ring")]
     RecursiveTrigger,
+    /// Pan needs a held mouse button and pointer travel, which an Actions Ring
+    /// slot cannot deliver.
+    #[error("Pan requires a held mouse button and cannot be assigned inside an Actions Ring")]
+    PanRequiresHold,
 }
 
 /// An action that is valid inside an Actions Ring.
 ///
 /// Construction and deserialization reject actions that would make the ring's
-/// state ambiguous (`None`) or recursively invoke another ring
-/// (`ShowActionsRing`).
+/// state ambiguous (`None`), recursively invoke another ring
+/// (`ShowActionsRing`), or need a held button (`Pan`).
 #[nutype(
     validate(with = validate_ring_action, error = RingActionError),
     derive(Clone, Debug, PartialEq, Eq, Hash, AsRef, TryFrom, Into, Serialize, Deserialize),
@@ -172,6 +176,7 @@ fn validate_ring_action(action: &Action) -> Result<(), RingActionError> {
     match action {
         Action::None => Err(RingActionError::EmptyAction),
         Action::ShowActionsRing => Err(RingActionError::RecursiveTrigger),
+        Action::Pan => Err(RingActionError::PanRequiresHold),
         _ => Ok(()),
     }
 }
@@ -468,6 +473,10 @@ mod tests {
         assert_eq!(
             RingAction::new(Action::ShowActionsRing),
             Err(RingActionError::RecursiveTrigger)
+        );
+        assert_eq!(
+            RingAction::new(Action::Pan),
+            Err(RingActionError::PanRequiresHold)
         );
     }
 

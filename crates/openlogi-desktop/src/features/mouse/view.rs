@@ -104,6 +104,7 @@ struct MouseWorkspaceData<'a> {
     virtual_thumbwheel: bool,
     wheel_hold: &'a BTreeSet<ButtonId>,
     editing_app: Option<String>,
+    binding_layer: BindingLayer,
     overridden: Option<&'a BTreeMap<ButtonId, Action>>,
     /// Actions the picker offers beyond the catalog.
     extra_actions: &'static [Action],
@@ -144,6 +145,7 @@ impl<'a> MouseWorkspaceData<'a> {
             } else {
                 state.editing_app().map(|app| profile_name(state, app))
             },
+            binding_layer: state.binding_layer(),
             overridden: state.editing_app_overrides(),
             extra_actions: held_actions(
                 state.current_gaming_layout().is_some()
@@ -177,6 +179,7 @@ impl<'a> MouseWorkspaceData<'a> {
             virtual_thumbwheel: false,
             wheel_hold: &NO_WHEEL_HOLD,
             editing_app: None,
+            binding_layer: BindingLayer::Normal,
             overridden: None,
             extra_actions: &[],
             hidden_actions: &[],
@@ -560,6 +563,7 @@ impl Render for MouseModelView {
             virtual_thumbwheel,
             wheel_hold,
             editing_app,
+            binding_layer,
             overridden,
             extra_actions,
             hidden_actions,
@@ -633,6 +637,7 @@ impl Render for MouseModelView {
                 virtual_thumbwheel,
                 wheel_hold,
                 editing_app: editing_app.as_deref(),
+                binding_layer,
                 overridden,
                 press_force: PressForce::of(force_sensing.as_ref(), self.press_force()),
                 extra_actions,

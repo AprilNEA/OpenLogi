@@ -377,7 +377,9 @@ impl AppState {
     ///
     /// In the global profile a long-press button keeps its long action and a
     /// wheel-hold button keeps holding the wheel: the picked action replaces
-    /// only the short or click action.
+    /// only the short or click action. [`Action::Pan`] is the exception —
+    /// it only runs as a direct single binding, so picking it replaces the
+    /// whole button binding.
     ///
     /// Disk failures restore the persisted projection and surface a config
     /// error instead of crashing the UI thread.
@@ -398,6 +400,7 @@ impl AppState {
         };
         let app = self.editing_app().map(str::to_string);
         let gshift = self.binding_layer() == BindingLayer::GShift;
+        let pan = action == Action::Pan;
         self.config.edit(|config| {
             // A per-app entry is `Action`-valued, so an override always
             // replaces the whole button — which is exactly what picking one
@@ -407,18 +410,30 @@ impl AppState {
             } else if gshift {
                 config.set_gshift_binding(&key, button, Some(action));
             } else {
-                let binding = match config.stored_bindings(&key).get(&button) {
-                    Some(Binding::LongPress(binding)) => {
-                        Binding::LongPress(LongPressBinding::new(action, binding.long().clone()))
+                let binding = if pan {
+                    // Pan owns the press-and-move lifecycle; the hook only
+                    // recognizes it as `Binding::Single`, never nested inside
+                    // a long-press short arm or a wheel-hold click.
+                    Binding::Single(action)
+                } else {
+                    match config.stored_bindings(&key).get(&button) {
+                        Some(Binding::LongPress(binding)) => Binding::LongPress(
+                            LongPressBinding::new(action, binding.long().clone()),
+                        ),
+                        Some(Binding::WheelHold(_)) => {
+                            Binding::WheelHold(WheelHoldBinding::horizontal_scroll(action))
+                        }
+                        _ => Binding::Single(action),
                     }
-                    Some(Binding::WheelHold(_)) => {
-                        Binding::WheelHold(WheelHoldBinding::horizontal_scroll(action))
-                    }
-                    _ => Binding::Single(action),
                 };
                 config.set_binding(&key, button, binding);
             }
         });
+        if pan {
+            // Picking Pan can replace a long-press or wheel-hold shape, so the
+            // wheel-hold and gesture projections follow before the agent reload.
+            self.refresh_binding_projections();
+        }
         // The agent owns the hook; have it rebuild its live map from config.
         self.persist_and_reload("binding");
         events
@@ -698,8 +713,12 @@ impl AppState {
         if self.config.is_gesture_mode(&key, button) == enabled {
             return events;
         }
-        self.config
-            .edit(|config| config.set_gesture_mode(&key, button, enabled));
+        self.config.edit(|config| {
+            config.set_gesture_mode(&key, button, enabled);
+            if enabled {
+                clear_conflicting_gshift_pan(config, &key, button);
+            }
+        });
         // The mode change shuffles bindings between the single + gesture maps.
         self.refresh_binding_projections();
         self.persist_and_reload("gesture-mode change");
@@ -744,8 +763,12 @@ impl AppState {
         if self.config.is_wheel_hold(&key, button) == enabled {
             return events;
         }
-        self.config
-            .edit(|config| config.set_wheel_hold(&key, button, enabled));
+        self.config.edit(|config| {
+            config.set_wheel_hold(&key, button, enabled);
+            if enabled {
+                clear_conflicting_gshift_pan(config, &key, button);
+            }
+        });
         // Leaving gesture mode moves the button between the projected maps.
         self.refresh_binding_projections();
         self.persist_and_reload("wheel-hold change");
@@ -811,5 +834,18 @@ impl AppState {
         // The agent owns the gesture watcher; have it rebuild from config.
         self.persist_and_reload("gesture binding");
         events
+    }
+}
+
+/// Drop a G-Shift `Pan` binding on `button` when the base layer switches to
+/// HID++-diverted gesture or wheel-hold mode, since the OS hook can no longer
+/// own that button's held press. Non-`Pan` G-Shift bindings stay intact.
+fn clear_conflicting_gshift_pan(config: &mut Config, key: &str, button: ButtonId) {
+    if config
+        .gshift_overrides(key)
+        .and_then(|layer| layer.get(&button))
+        == Some(&Action::Pan)
+    {
+        config.set_gshift_binding(key, button, None);
     }
 }

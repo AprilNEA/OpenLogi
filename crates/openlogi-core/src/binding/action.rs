@@ -264,6 +264,18 @@ pub enum Action {
     EasySwitchChannel2,
     /// Move the device to its third Easy-Switch channel.
     EasySwitchChannel3,
+    /// Hold the button and move the pointer to pan the content under it,
+    /// without moving the pointer itself. The OS-hook runtime turns pointer
+    /// travel into continuous scroll events; a press without travel keeps the
+    /// button's native click.
+    ///
+    /// Currently macOS-only and offered by the mouse button picker only for
+    /// OS-hook buttons
+    /// ([`ButtonId::is_os_hook_button`](crate::binding::ButtonId::is_os_hook_button))
+    /// as a direct single action: the hook emits the scroll relative to the
+    /// press point. Nested in a long-press/gesture/wheel-hold binding it does
+    /// nothing. Other platforms keep the button native.
+    Pan,
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -330,6 +342,7 @@ macro_rules! for_each_unit_action {
             MiddleClick "Middle Click" "actions.middle_click" Mouse Mouse,
             MouseBack "Back (Button 4)" "actions.back_button_4" Mouse MouseBack,
             MouseForward "Forward (Button 5)" "actions.forward_button_5" Mouse MouseForward,
+            Pan "Pan (Hold and Move)" "actions.pan" Mouse Mouse,
             GShift "G-Shift (Hold)" "actions.g_shift_hold" Mouse Layers not_pickable,
             // Editing
             Copy "Copy" "common.copy" Editing Copy,
@@ -558,6 +571,8 @@ impl Action {
 
     /// Whether the action lasts as long as its press. Only a source that
     /// delivers both edges can run it, so the catalog leaves these out.
+    /// [`Self::Pan`] is deliberately excluded: it needs pointer travel and is
+    /// owned directly by the OS-hook button path, not the held-action map.
     #[must_use]
     pub fn is_held(&self) -> bool {
         self.held_chord().is_some()

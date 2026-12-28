@@ -209,6 +209,7 @@ mod tests {
             id: ButtonId::Back,
             pressed: true,
             device: None,
+            source_id: None,
             invalidated_sources: Vec::new(),
         });
         assert!(!m.enabled());
@@ -221,11 +222,14 @@ mod tests {
         m.record(&MouseEvent::Moved {
             delta_x: 5,
             delta_y: 5,
+            remappable: false,
+            source_id: None,
         });
         m.record(&MouseEvent::Button {
             id: ButtonId::Forward,
             pressed: false,
             device: None,
+            source_id: None,
             invalidated_sources: Vec::new(),
         });
         assert_eq!(

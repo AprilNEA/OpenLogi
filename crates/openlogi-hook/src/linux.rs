@@ -431,6 +431,7 @@ fn translate(event: &evdev::InputEvent, hires_scroll: bool) -> Option<MouseEvent
                 id,
                 pressed: value != 0,
                 device: None,
+                source_id: None,
                 invalidated_sources: Vec::new(),
             })
         }
@@ -442,10 +443,14 @@ fn translate(event: &evdev::InputEvent, hires_scroll: bool) -> Option<MouseEvent
             RelativeAxisCode::REL_X => Some(MouseEvent::Moved {
                 delta_x: value,
                 delta_y: 0,
+                remappable: false,
+                source_id: None,
             }),
             RelativeAxisCode::REL_Y => Some(MouseEvent::Moved {
                 delta_x: 0,
                 delta_y: value,
+                remappable: false,
+                source_id: None,
             }),
             _ => {
                 let v = f64::from(value);
@@ -746,6 +751,7 @@ mod tests {
                 id: ButtonId::LeftClick,
                 pressed: true,
                 device: None,
+                source_id: None,
                 invalidated_sources,
             }) if invalidated_sources.is_empty()
         );
@@ -760,6 +766,7 @@ mod tests {
                 id: ButtonId::LeftClick,
                 pressed: false,
                 device: None,
+                source_id: None,
                 invalidated_sources,
             }) if invalidated_sources.is_empty()
         );
@@ -774,6 +781,7 @@ mod tests {
                 id: ButtonId::Back,
                 pressed: true,
                 device: None,
+                source_id: None,
                 invalidated_sources,
             }) if invalidated_sources.is_empty()
         );
@@ -788,6 +796,7 @@ mod tests {
                 id: ButtonId::Back,
                 pressed: true,
                 device: None,
+                source_id: None,
                 invalidated_sources,
             }) if invalidated_sources.is_empty()
         );
@@ -802,6 +811,7 @@ mod tests {
                 id: ButtonId::Forward,
                 pressed: true,
                 device: None,
+                source_id: None,
                 invalidated_sources,
             }) if invalidated_sources.is_empty()
         );
@@ -816,7 +826,8 @@ mod tests {
             translate(&event, false),
             Some(MouseEvent::Moved {
                 delta_x: 7,
-                delta_y: 0
+                delta_y: 0,
+                ..
             })
         );
     }
@@ -828,7 +839,8 @@ mod tests {
             translate(&event, false),
             Some(MouseEvent::Moved {
                 delta_x: 0,
-                delta_y: -4
+                delta_y: -4,
+                ..
             })
         );
     }

@@ -167,8 +167,43 @@ impl ScrollInput {
     }
 }
 
+/// One pan output emitted by the scroll worker.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum PanOutput {
+    Frame {
+        delta: ScrollDelta,
+        reset_latch: bool,
+    },
+    End,
+}
+
+impl PanOutput {
+    fn post(self) {
+        match self {
+            Self::Frame { delta, reset_latch } => {
+                if reset_latch {
+                    openlogi_inject::end_pan_scroll();
+                }
+                openlogi_inject::post_pan_scroll(delta);
+            }
+            Self::End => openlogi_inject::end_pan_scroll(),
+        }
+    }
+}
+
 enum ScrollCommand {
     Input(ScrollInput),
+    /// Pixel-precise pan output from an OS-hook drag. Posted as-is by the
+    /// worker, never smoothed or interpolated.
+    Pan {
+        generation: u64,
+        delta: ScrollDelta,
+        reset_latch: bool,
+    },
+    /// End any active OS/browser scroll latch when a pan drag finishes.
+    PanEnd {
+        generation: u64,
+    },
     /// Cancel both wheels of a HID++ capture session.
     CancelSession(HidppSessionId),
     Wake,
@@ -277,6 +312,62 @@ impl ScrollInputHandle {
             return false;
         };
         self.try_enqueue(ScrollSource::current_hook(), scaled, output)
+    }
+
+    /// Queue one pixel-precise pan frame from the current OS-hook thread.
+    ///
+    /// Unlike [`Self::try_hook_scroll`], pixel input is the only accepted unit:
+    /// panning follows the pointer exactly and must not be re-scaled as a
+    /// wheel. The worker posts the frame directly, off the callback thread.
+    #[must_use]
+    pub fn try_hook_pan_scroll(&self, delta: ScrollDelta, reset_latch: bool) -> bool {
+        if !self.accepting.load(Ordering::Acquire) {
+            return false;
+        }
+        let ScrollDelta::Pixels { x, y } = delta else {
+            return false;
+        };
+        if !x.is_finite() || !y.is_finite() || (x == 0.0 && y == 0.0) {
+            return false;
+        }
+        let generation = self.generation.load(Ordering::Acquire);
+        match self.commands.try_send(ScrollCommand::Pan {
+            generation,
+            delta,
+            reset_latch,
+        }) {
+            Ok(()) => true,
+            Err(mpsc::TrySendError::Full(_)) => {
+                warn!("scroll output queue full — pan frame rejected");
+                false
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                warn!("scroll output worker unavailable — pan frame rejected");
+                false
+            }
+        }
+    }
+
+    /// Queue a latch-ending pulse when a pan drag finishes so browsers and
+    /// AppKit release their scroll-container / axis lock immediately instead of
+    /// waiting out an idle timeout.
+    #[must_use]
+    pub fn try_hook_pan_end(&self) -> bool {
+        if !self.accepting.load(Ordering::Acquire) {
+            return false;
+        }
+        let generation = self.generation.load(Ordering::Acquire);
+        match self.commands.try_send(ScrollCommand::PanEnd { generation }) {
+            Ok(()) => true,
+            Err(mpsc::TrySendError::Full(_)) => {
+                warn!("scroll output queue full — pan end rejected");
+                false
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                warn!("scroll output worker unavailable — pan end rejected");
+                false
+            }
+        }
     }
 
     /// Queue one diverted thumb-wheel impulse from an active HID++ session.
@@ -428,13 +519,19 @@ pub struct ScrollRuntime {
 impl ScrollRuntime {
     /// Start the dedicated output worker using the live scroll settings.
     pub fn spawn(preferences: Arc<ScrollPreferences>) -> io::Result<Self> {
-        Self::spawn_with(preferences, ScrollFrame::post, WheelDelta::post)
+        Self::spawn_with(
+            preferences,
+            ScrollFrame::post,
+            WheelDelta::post,
+            PanOutput::post,
+        )
     }
 
     pub(super) fn spawn_with(
         preferences: Arc<ScrollPreferences>,
         mut emit_smooth: impl FnMut(ScrollFrame) + Send + 'static,
         mut emit_direct: impl FnMut(WheelDelta) + Send + 'static,
+        mut emit_pan: impl FnMut(PanOutput) + Send + 'static,
     ) -> io::Result<Self> {
         let (commands, command_rx) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
         let (controls, control_rx) = mpsc::channel();
@@ -456,6 +553,7 @@ impl ScrollRuntime {
                     &preferences,
                     &mut emit_smooth,
                     &mut emit_direct,
+                    &mut emit_pan,
                 );
             })?;
         Ok(Self {
@@ -518,6 +616,7 @@ fn run_worker(
     preferences: &ScrollPreferences,
     emit_smooth: &mut impl FnMut(ScrollFrame),
     emit_direct: &mut impl FnMut(WheelDelta),
+    emit_pan: &mut impl FnMut(PanOutput),
 ) {
     let mut engine = ScrollEngine {
         report_driven_momentum: cfg!(windows),
@@ -601,10 +700,28 @@ fn run_worker(
                     }
                 }
             }
+            Ok(ScrollCommand::Pan {
+                generation,
+                delta,
+                reset_latch,
+            }) if generation == shared_generation.load(Ordering::Acquire) => {
+                engine.cancel_all(emit_smooth);
+                emit_pan(PanOutput::Frame { delta, reset_latch });
+            }
+            Ok(ScrollCommand::PanEnd { generation })
+                if generation == shared_generation.load(Ordering::Acquire) =>
+            {
+                emit_pan(PanOutput::End);
+            }
             Ok(ScrollCommand::CancelSession(session)) => {
                 engine.cancel_session(&session, emit_smooth);
             }
-            Ok(ScrollCommand::Input(_) | ScrollCommand::Wake) => {}
+            Ok(
+                ScrollCommand::Pan { .. }
+                | ScrollCommand::PanEnd { .. }
+                | ScrollCommand::Input(_)
+                | ScrollCommand::Wake,
+            ) => {}
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 engine.advance_due(Instant::now(), emit_smooth);
             }
@@ -660,6 +777,31 @@ mod tests {
             panic!("expected scroll input");
         };
         input
+    }
+
+    #[test]
+    fn pan_submission_accepts_only_finite_nonzero_pixels() {
+        let (input, receiver, _controls) = standalone_input(
+            2,
+            preferences(false, u8::from(VerticalScrollSensitivity::DEFAULT)),
+        );
+        assert!(!input.try_hook_pan_scroll(ScrollDelta::wheel_ticks(1.0, 0.0), false));
+        assert!(!input.try_hook_pan_scroll(ScrollDelta::pixels(f64::NAN, 1.0), false));
+        assert!(!input.try_hook_pan_scroll(ScrollDelta::pixels(0.0, 0.0), false));
+        assert!(input.try_hook_pan_scroll(ScrollDelta::pixels(1.5, -2.0), true));
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(ScrollCommand::Pan {
+                delta,
+                reset_latch: true,
+                ..
+            }) if delta == ScrollDelta::pixels(1.5, -2.0)
+        ));
+        assert!(input.try_hook_pan_end());
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(ScrollCommand::PanEnd { .. })
+        ));
     }
 
     #[test]
@@ -826,6 +968,7 @@ mod tests {
                     .expect("test frame receiver remains open");
             },
             |_| {},
+            |_| {},
         )
         .expect("spawn scroll worker");
         let input = runtime.input();
@@ -860,6 +1003,7 @@ mod tests {
                     .send(frame)
                     .expect("test frame receiver remains open");
             },
+            |_| {},
             |_| {},
         )
         .expect("spawn scroll worker");
@@ -898,6 +1042,7 @@ mod tests {
                     .send(frame)
                     .expect("test frame receiver remains open");
             },
+            |_| {},
             |_| {},
         )
         .expect("spawn scroll worker");
@@ -953,6 +1098,7 @@ mod tests {
                         .expect("test frame receiver remains open");
                 },
                 &mut |_| panic!("horizontal HID++ input must carry scroll phases"),
+                &mut |_| {},
             );
         });
 
@@ -1030,6 +1176,7 @@ mod tests {
                         .expect("test frame receiver remains open");
                 },
                 &mut |_| panic!("a horizontal HID++ tick must keep its scroll phases"),
+                &mut |_| {},
             );
         });
 
@@ -1151,6 +1298,7 @@ mod tests {
             &preferences,
             &mut |frame| frames.push(frame),
             &mut |delta| direct.push(delta),
+            &mut |_| {},
         );
 
         assert!(
@@ -1248,6 +1396,7 @@ mod tests {
                     emitted.send(frame).expect("frame receiver remains open");
                 },
                 &mut |_| {},
+                &mut |_| {},
             );
         });
 
@@ -1338,6 +1487,7 @@ mod tests {
                 &worker_generation,
                 &preferences,
                 &mut |frame| emitted.send(frame).expect("frame receiver remains open"),
+                &mut |_| {},
                 &mut |_| {},
             );
         });
@@ -1439,6 +1589,7 @@ mod tests {
                 }
                 emitted.push(delta);
             },
+            &mut |_| {},
         );
 
         assert_eq!(
@@ -1450,7 +1601,7 @@ mod tests {
 
     #[test]
     fn idle_worker_shutdown_wakes_after_publishing_its_request() {
-        let mut runtime = ScrollRuntime::spawn_with(preferences(false, 14), |_| {}, |_| {})
+        let mut runtime = ScrollRuntime::spawn_with(preferences(false, 14), |_| {}, |_| {}, |_| {})
             .expect("spawn scroll worker");
         assert!(runtime.shutdown_with_timeout(Duration::from_millis(100)));
     }
@@ -1471,6 +1622,7 @@ mod tests {
                     .send(Ok(delta))
                     .expect("test output receiver remains open");
             },
+            |_| {},
         )
         .expect("spawn scroll worker");
         assert!(
@@ -1490,6 +1642,63 @@ mod tests {
     }
 
     #[test]
+    fn pan_output_cancels_wheel_motion_and_emits_pixels() {
+        let (outputs, received) = mpsc::channel();
+        let smooth_outputs = outputs.clone();
+        let mut runtime = ScrollRuntime::spawn_with(
+            preferences(true, 14),
+            move |frame| {
+                smooth_outputs
+                    .send(Err(frame))
+                    .expect("test output receiver remains open");
+            },
+            |_| {},
+            move |delta| {
+                outputs
+                    .send(Ok(delta))
+                    .expect("test output receiver remains open");
+            },
+        )
+        .expect("spawn scroll worker");
+        let input = runtime.input();
+        assert!(input.try_hook_scroll(ScrollDelta::wheel_ticks(0.0, 1.0)));
+        assert!(
+            matches!(
+                received
+                    .recv_timeout(Duration::from_secs(1))
+                    .expect("wheel motion begins"),
+                Err(frame) if frame.phase == openlogi_inject::SmoothScrollPhase::Began
+            ),
+            "the wheel must be animating before pan cancels it"
+        );
+
+        assert!(input.try_hook_pan_scroll(ScrollDelta::pixels(2.0, -3.0), true));
+        let emitted = loop {
+            if let Ok(output) = received
+                .recv_timeout(Duration::from_secs(1))
+                .expect("pan output arrives")
+            {
+                break output;
+            }
+        };
+        assert_eq!(
+            emitted,
+            PanOutput::Frame {
+                delta: ScrollDelta::pixels(2.0, -3.0),
+                reset_latch: true,
+            }
+        );
+        assert!(input.try_hook_pan_end());
+        assert_eq!(
+            received
+                .recv_timeout(Duration::from_secs(1))
+                .expect("pan end arrives"),
+            Ok(PanOutput::End)
+        );
+        runtime.shutdown();
+    }
+
+    #[test]
     fn generation_invalidation_cancels_started_output_out_of_band() {
         let (frames, received) = mpsc::channel();
         let mut runtime = ScrollRuntime::spawn_with(
@@ -1499,6 +1708,7 @@ mod tests {
                     .send(frame)
                     .expect("test frame receiver remains open");
             },
+            |_| {},
             |_| {},
         )
         .expect("spawn scroll worker");

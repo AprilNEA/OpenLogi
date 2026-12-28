@@ -350,13 +350,133 @@ fn invert_scroll_event(event: &CGEvent) {
     }
 }
 
+/// Event shape [`CursorPin`] needs to keep the OS pointer anchored during
+/// suppressed motion without reading `CGEvent::location` for non-pointer events.
+#[derive(Clone, Copy, Debug)]
+enum CursorPinInput {
+    Moved(CursorPosition),
+    ButtonDown(CursorPosition),
+    ButtonUp(CursorPosition),
+    CaptureInterrupted,
+    Other,
+}
+
+impl CursorPinInput {
+    fn from_event(hook_event: &HookEvent, event: &CGEvent) -> Self {
+        match hook_event {
+            HookEvent::Mouse(MouseEvent::Moved { .. }) => Self::Moved(event_location(event)),
+            HookEvent::Mouse(MouseEvent::Button { pressed: true, .. }) => {
+                Self::ButtonDown(event_location(event))
+            }
+            HookEvent::Mouse(MouseEvent::Button { pressed: false, .. }) => {
+                Self::ButtonUp(event_location(event))
+            }
+            HookEvent::Mouse(MouseEvent::CaptureInterrupted) => Self::CaptureInterrupted,
+            HookEvent::Mouse(MouseEvent::Scroll { .. }) | HookEvent::Key(_) => Self::Other,
+        }
+    }
+}
+
+fn event_location(event: &CGEvent) -> CursorPosition {
+    let point = event.location();
+    CursorPosition {
+        x: point.x,
+        y: point.y,
+    }
+}
+
+/// Pins WindowServer's internal HID cursor position while the callback
+/// suppresses pointer movement (such as middle-button pan with
+/// `pan_move_pointer = false`).
+///
+/// Returning `NULL` for `MouseMoved` / `*MouseDragged` at `kCGHIDEventTap`
+/// hides the event from applications, but WindowServer still advances its own
+/// internal cursor coordinates on each suppressed hardware delta. Without
+/// warping back to the anchor, releasing the hold makes the pointer jump to
+/// that drifted hardware position and long drags clamp against screen edges.
+///
+/// Kept pure so [`run_tap_callback`] and [`dispatch`] stay unit-testable
+/// without warping the live OS cursor; [`thread_main`] performs the warp.
+#[derive(Debug, Default)]
+struct CursorPin {
+    last_location: Option<CursorPosition>,
+    pinned: Option<CursorPosition>,
+}
+
+impl CursorPin {
+    fn clear(&mut self) {
+        self.pinned = None;
+    }
+
+    fn on_event(
+        &mut self,
+        input: CursorPinInput,
+        disposition: EventDisposition,
+    ) -> Option<CursorPosition> {
+        match input {
+            CursorPinInput::Moved(loc) => match disposition {
+                EventDisposition::Suppress => {
+                    let anchor = *self
+                        .pinned
+                        .get_or_insert_with(|| self.last_location.unwrap_or(loc));
+                    self.last_location = Some(anchor);
+                    Some(anchor)
+                }
+                EventDisposition::PassThrough => {
+                    self.pinned = None;
+                    self.last_location = Some(loc);
+                    None
+                }
+            },
+            CursorPinInput::ButtonDown(loc) => {
+                if self.pinned.is_none() {
+                    self.last_location = Some(loc);
+                }
+                None
+            }
+            CursorPinInput::ButtonUp(loc) => {
+                if disposition == EventDisposition::Suppress
+                    && let Some(anchor) = self.pinned.take()
+                {
+                    self.last_location = Some(anchor);
+                    return Some(anchor);
+                }
+                if self.pinned.is_none() {
+                    self.last_location = Some(loc);
+                }
+                None
+            }
+            CursorPinInput::CaptureInterrupted => {
+                self.pinned = None;
+                None
+            }
+            CursorPinInput::Other => None,
+        }
+    }
+}
+
+/// Tap verdict plus any cursor warp [`CursorPin`] requested to keep
+/// WindowServer's internal cursor anchored during suppressed motion.
+struct TapOutcome {
+    result: CallbackResult,
+    warp_to: Option<CursorPosition>,
+}
+
+impl TapOutcome {
+    const KEEP: Self = Self {
+        result: CallbackResult::Keep,
+        warp_to: None,
+    };
+}
+
 /// Invoke the user callback under `catch_unwind`, always failing open.
 fn run_tap_callback(
     cb: &dyn Fn(HookEvent) -> EventDisposition,
     etype: CGEventType,
     event: &CGEvent,
     resolver: &mut SenderlessButtonResolver,
-) -> CallbackResult {
+    pin: &mut CursorPin,
+) -> TapOutcome {
     let result = catch_unwind(AssertUnwindSafe(|| {
         // Mouse first, then keyboard; a given event type is one or the other.
         let hook_event = if let Some(mouse_event) = translate(etype, event, resolver) {
@@ -364,22 +484,23 @@ fn run_tap_callback(
         } else if let Some(key_event) = translate_key(etype, event) {
             HookEvent::Key(key_event)
         } else {
-            return CallbackResult::Keep;
+            return TapOutcome::KEEP;
         };
         // Decided before the callback consumes the event: a Logitech wheel
         // scroll (never a trackpad) is the only thing software inversion may
         // touch.
         let invert = crate::scroll_inversion() && wheel_scroll_to_invert(&hook_event);
-        dispatch(cb, hook_event, invert, event)
+        dispatch(cb, hook_event, invert, event, pin)
     }));
-    if let Ok(disposition) = result {
-        disposition
+    if let Ok(outcome) = result {
+        outcome
     } else {
+        pin.clear();
         error!(
             "OS mouse-hook callback panicked — passing event through to \
              avoid wedging system input"
         );
-        CallbackResult::Keep
+        TapOutcome::KEEP
     }
 }
 
@@ -395,15 +516,19 @@ fn dispatch(
     hook_event: HookEvent,
     invert: bool,
     event: &CGEvent,
-) -> CallbackResult {
+    pin: &mut CursorPin,
+) -> TapOutcome {
+    let pin_input = CursorPinInput::from_event(&hook_event, event);
     let delivery = Delivery::run(hook_event, invert, cb);
     if delivery.invert_native {
         invert_scroll_event(event);
     }
-    match delivery.disposition {
+    let warp_to = pin.on_event(pin_input, delivery.disposition);
+    let result = match delivery.disposition {
         EventDisposition::PassThrough => CallbackResult::Keep,
         EventDisposition::Suppress => CallbackResult::Drop,
-    }
+    };
+    TapOutcome { result, warp_to }
 }
 
 /// Sibling watchdog: if the callback is still entered past the budget, abort
@@ -672,6 +797,7 @@ fn thread_main(
 
     let callback_activity = Arc::new(CallbackActivity::default());
     let senderless_button_resolver = RefCell::new(SenderlessButtonResolver::new());
+    let cursor_pin = RefCell::new(CursorPin::default());
 
     let tap_result = {
         let callback_signals = Arc::clone(&signals);
@@ -707,14 +833,18 @@ fn thread_main(
                     crate::pointer::note_activity();
                 }
                 callback_activity.enter(callback_signals.now_millis());
-                let disposition = run_tap_callback(
+                let outcome = run_tap_callback(
                     cb.as_ref(),
                     etype,
                     event,
                     &mut senderless_button_resolver.borrow_mut(),
+                    &mut cursor_pin.borrow_mut(),
                 );
+                if let Some(pos) = outcome.warp_to {
+                    let _ = probe::warp_cursor(pos.x, pos.y);
+                }
                 callback_activity.exit();
-                disposition
+                outcome.result
             },
         )
     };
@@ -869,11 +999,12 @@ fn process_name(pid: i32) -> Option<String> {
 mod tests {
     use std::cell::Cell;
 
-    use core_graphics::event::ScrollEventUnit;
+    use core_graphics::event::{CGMouseButton, ScrollEventUnit};
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+    use core_graphics::geometry::CGPoint;
 
     use super::*;
-    use crate::ScrollDelta;
+    use crate::{ButtonId, ScrollDelta};
 
     #[test]
     fn tap_callback_suppresses_normally_and_passes_through_panics() {
@@ -881,25 +1012,28 @@ mod tests {
             .expect("CGEventSourceCreate must succeed");
         let event = CGEvent::new(source).expect("CGEventCreate must succeed");
         let mut resolver = SenderlessButtonResolver::unavailable();
+        let mut pin = CursorPin::default();
 
-        assert!(matches!(
-            run_tap_callback(
-                &|_| EventDisposition::Suppress,
-                CGEventType::MouseMoved,
-                &event,
-                &mut resolver,
-            ),
-            CallbackResult::Drop
-        ));
-        assert!(matches!(
-            run_tap_callback(
-                &|_| panic!("test callback panic"),
-                CGEventType::MouseMoved,
-                &event,
-                &mut resolver,
-            ),
-            CallbackResult::Keep
-        ));
+        let suppressed = run_tap_callback(
+            &|_| EventDisposition::Suppress,
+            CGEventType::MouseMoved,
+            &event,
+            &mut resolver,
+            &mut pin,
+        );
+        assert!(matches!(suppressed.result, CallbackResult::Drop));
+        assert!(suppressed.warp_to.is_some());
+
+        let panicked = run_tap_callback(
+            &|_| panic!("test callback panic"),
+            CGEventType::MouseMoved,
+            &event,
+            &mut resolver,
+            &mut pin,
+        );
+        assert!(matches!(panicked.result, CallbackResult::Keep));
+        assert_eq!(panicked.warp_to, None);
+        assert_eq!(pin.pinned, None);
     }
 
     /// A detented wheel notch of `lines`, as a synthetic event.
@@ -936,12 +1070,13 @@ mod tests {
     ) -> (Option<ScrollDelta>, CallbackResult, CGEvent) {
         let event = wheel_notch(3);
         let mut resolver = SenderlessButtonResolver::unavailable();
+        let mut pin = CursorPin::default();
         let hook_event = HookEvent::Mouse(
             translate(CGEventType::ScrollWheel, &event, &mut resolver)
                 .expect("a wheel notch translates"),
         );
         let seen = Cell::new(None);
-        let result = dispatch(
+        let outcome = dispatch(
             &|hook_event| {
                 if let HookEvent::Mouse(MouseEvent::Scroll { delta, .. }) = hook_event {
                     seen.set(Some(delta));
@@ -951,8 +1086,10 @@ mod tests {
             hook_event,
             invert,
             &event,
+            &mut pin,
         );
-        (seen.get(), result, event)
+        assert_eq!(outcome.warp_to, None);
+        (seen.get(), outcome.result, event)
     }
 
     /// The delta [`translate`] reads from an untouched wheel notch.
@@ -1024,5 +1161,278 @@ mod tests {
                 "unit {unit}, amount {amount}"
             );
         }
+    }
+
+    const fn pos(x: f64, y: f64) -> CursorPosition {
+        CursorPosition { x, y }
+    }
+
+    #[test]
+    fn cursor_pin_anchors_suppressed_pan_and_warps_on_release() {
+        let mut pin = CursorPin::default();
+
+        // Ordinary cursor movement records position without warping.
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::Moved(pos(480.0, 390.0)),
+                EventDisposition::PassThrough,
+            ),
+            None
+        );
+        // Button press captures the exact pre-drag anchor without warping.
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::ButtonDown(pos(500.0, 400.0)),
+                EventDisposition::Suppress,
+            ),
+            None
+        );
+        // Every suppressed drag warps back to the press anchor.
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::Moved(pos(512.0, 408.0)),
+                EventDisposition::Suppress,
+            ),
+            Some(pos(500.0, 400.0))
+        );
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::Moved(pos(530.0, 420.0)),
+                EventDisposition::Suppress,
+            ),
+            Some(pos(500.0, 400.0))
+        );
+        // Non-pointer events (scroll/key) leave the pin active and never warp.
+        assert_eq!(
+            pin.on_event(CursorPinInput::Other, EventDisposition::PassThrough),
+            None
+        );
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::Moved(pos(508.0, 395.0)),
+                EventDisposition::Suppress,
+            ),
+            Some(pos(500.0, 400.0))
+        );
+        // Suppressed release performs one final warp to absorb any micro-drift.
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::ButtonUp(pos(503.0, 401.0)),
+                EventDisposition::Suppress,
+            ),
+            Some(pos(500.0, 400.0))
+        );
+        // Next normal movement after release passes through without warping.
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::Moved(pos(505.0, 402.0)),
+                EventDisposition::PassThrough,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn cursor_pin_does_not_warp_clean_click_or_passthrough_pan() {
+        let mut pin = CursorPin::default();
+
+        // Clean middle click with zero drags never warps.
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::ButtonDown(pos(300.0, 200.0)),
+                EventDisposition::Suppress,
+            ),
+            None
+        );
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::ButtonUp(pos(300.0, 200.0)),
+                EventDisposition::Suppress,
+            ),
+            None
+        );
+
+        // Pan with `pan_move_pointer = true` passes moves through and never warps.
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::ButtonDown(pos(300.0, 200.0)),
+                EventDisposition::Suppress,
+            ),
+            None
+        );
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::Moved(pos(340.0, 250.0)),
+                EventDisposition::PassThrough,
+            ),
+            None
+        );
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::ButtonUp(pos(340.0, 250.0)),
+                EventDisposition::Suppress,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn cursor_pin_yields_to_passthrough_trackpad_motion_mid_pan() {
+        let mut pin = CursorPin::default();
+
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::ButtonDown(pos(500.0, 400.0)),
+                EventDisposition::Suppress,
+            ),
+            None
+        );
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::Moved(pos(510.0, 405.0)),
+                EventDisposition::Suppress,
+            ),
+            Some(pos(500.0, 400.0))
+        );
+        // Trackpad move passes through, clears the old pin, and moves the anchor.
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::Moved(pos(700.0, 600.0)),
+                EventDisposition::PassThrough,
+            ),
+            None
+        );
+        // Resuming suppressed pan pins at the trackpad's new position.
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::Moved(pos(710.0, 605.0)),
+                EventDisposition::Suppress,
+            ),
+            Some(pos(700.0, 600.0))
+        );
+        // Moving trackpad again and then releasing the mouse must not snap back.
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::Moved(pos(750.0, 650.0)),
+                EventDisposition::PassThrough,
+            ),
+            None
+        );
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::ButtonUp(pos(750.0, 650.0)),
+                EventDisposition::Suppress,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn cursor_pin_clears_on_capture_interrupted_and_ignores_passthrough_buttons() {
+        let mut pin = CursorPin::default();
+
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::ButtonDown(pos(500.0, 400.0)),
+                EventDisposition::Suppress,
+            ),
+            None
+        );
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::Moved(pos(515.0, 410.0)),
+                EventDisposition::Suppress,
+            ),
+            Some(pos(500.0, 400.0))
+        );
+        // Unrelated passthrough button clicks mid-pan leave the anchor intact.
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::ButtonDown(pos(520.0, 415.0)),
+                EventDisposition::PassThrough,
+            ),
+            None
+        );
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::ButtonUp(pos(520.0, 415.0)),
+                EventDisposition::PassThrough,
+            ),
+            None
+        );
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::Moved(pos(525.0, 420.0)),
+                EventDisposition::Suppress,
+            ),
+            Some(pos(500.0, 400.0))
+        );
+        // Tap disable/interruption clears the pin so a later release does not warp.
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::CaptureInterrupted,
+                EventDisposition::PassThrough,
+            ),
+            None
+        );
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::ButtonUp(pos(530.0, 425.0)),
+                EventDisposition::Suppress,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn dispatch_returns_press_anchor_for_suppressed_drag() {
+        let source = CGEventSource::new(CGEventSourceStateID::Private)
+            .expect("CGEventSourceCreate must succeed");
+        let press_event = CGEvent::new_mouse_event(
+            source.clone(),
+            CGEventType::OtherMouseDown,
+            CGPoint::new(240.0, 180.0),
+            CGMouseButton::Center,
+        )
+        .expect("CGEventCreateMouseEvent must succeed");
+        let drag_event = CGEvent::new_mouse_event(
+            source,
+            CGEventType::OtherMouseDragged,
+            CGPoint::new(265.0, 195.0),
+            CGMouseButton::Center,
+        )
+        .expect("CGEventCreateMouseEvent must succeed");
+
+        let mut pin = CursorPin::default();
+        let press_outcome = dispatch(
+            &|_| EventDisposition::Suppress,
+            HookEvent::Mouse(MouseEvent::Button {
+                id: ButtonId::MiddleClick,
+                pressed: true,
+                device: None,
+                source_id: Some(7),
+                invalidated_sources: Vec::new(),
+            }),
+            false,
+            &press_event,
+            &mut pin,
+        );
+        assert!(matches!(press_outcome.result, CallbackResult::Drop));
+        assert_eq!(press_outcome.warp_to, None);
+
+        let drag_outcome = dispatch(
+            &|_| EventDisposition::Suppress,
+            HookEvent::Mouse(MouseEvent::Moved {
+                delta_x: 25,
+                delta_y: 15,
+                remappable: true,
+                source_id: Some(7),
+            }),
+            false,
+            &drag_event,
+            &mut pin,
+        );
+        assert!(matches!(drag_outcome.result, CallbackResult::Drop));
+        assert_eq!(drag_outcome.warp_to, Some(pos(240.0, 180.0)));
     }
 }

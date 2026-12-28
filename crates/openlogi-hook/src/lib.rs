@@ -280,6 +280,11 @@ pub enum MouseEvent {
         /// Best-effort physical source. `None` when the platform cannot
         /// attribute the event (Windows today) or it was synthetic.
         device: Option<EventDevice>,
+        /// Platform sender id when the OS attributes this event to a specific
+        /// HID device (`None` for sender-less/synthetic/Linux/Windows events).
+        /// Lets a held Pan consume pointer motion only from the device that
+        /// pressed it.
+        source_id: Option<u64>,
         /// The devices whose press of `id` this event left without a
         /// recognizable release (macOS's sender-less-event resolver only): an
         /// attribution evicted because its holder became unreadable, lost its
@@ -318,6 +323,15 @@ pub enum MouseEvent {
         delta_x: i32,
         /// Positive = down, negative = up.
         delta_y: i32,
+        /// Whether the platform attributes this movement to a remappable
+        /// Logitech source (the same policy as [`source_is_remappable`]).
+        /// Non-Logitech devices, trackpads, and unattributed events are
+        /// `false`, so a panning hold never consumes their pointer motion.
+        remappable: bool,
+        /// Platform sender id for the move source (`None` when sender-less or
+        /// on Linux/Windows). A held Pan matches this against its press source
+        /// so a second mouse cannot drive or lose another mouse's pan.
+        source_id: Option<u64>,
     },
     /// The OS interrupted event capture (on macOS, the tap was disabled by a
     /// timeout or by competing user input). Any in-progress gesture hold must be

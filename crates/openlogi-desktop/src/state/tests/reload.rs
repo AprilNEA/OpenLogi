@@ -161,6 +161,25 @@ fn smooth_scroll_change_reloads_the_agent_once() {
 }
 
 #[test]
+fn pan_pointer_motion_change_reloads_the_agent_once() {
+    let resolver = AssetResolver::new();
+    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+    assert!(!state.app_settings().pan_move_pointer);
+
+    let _ = state.commit_pan_move_pointer(true);
+
+    assert!(state.app_settings().pan_move_pointer);
+    assert!(matches!(
+        receiver.try_recv(),
+        Ok(crate::services::ipc::Command::ReloadConfig(_))
+    ));
+
+    let _ = state.commit_pan_move_pointer(true);
+    assert!(receiver.try_recv().is_err());
+}
+
+#[test]
 fn momentum_scrolling_change_reloads_the_agent_once() {
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();

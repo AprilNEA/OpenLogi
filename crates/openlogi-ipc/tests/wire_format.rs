@@ -520,6 +520,14 @@ fn easy_switch_channel_actions() {
     assert_wire(&Action::EasySwitchChannel3, "40");
 }
 
+/// The Pan action is appended after the Easy-Switch channels, so every earlier
+/// index is unchanged.
+#[test]
+fn pan_action() {
+    use openlogi_core::binding::Action;
+    assert_wire(&Action::Pan, "41");
+}
+
 /// The Easy-Switch channel icons are unit variants appended after `Ban`, so
 /// every earlier index is unchanged.
 #[test]

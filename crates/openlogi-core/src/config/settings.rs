@@ -231,6 +231,19 @@ pub struct AppSettings {
     /// continuous pixel input is never scaled.
     #[serde(default)]
     pub vertical_scroll_sensitivity: VerticalScrollSensitivity,
+    /// Speed of the macOS [`Action::Pan`](crate::binding::Action::Pan)
+    /// hold-and-move action as a percentage of pointer travel, from `1`
+    /// through `200`. `100` ([`PanSensitivity::DEFAULT`]) is 1:1 and `200`
+    /// is 2×.
+    #[serde(default)]
+    pub pan_sensitivity: PanSensitivity,
+    /// Whether the macOS [`Action::Pan`](crate::binding::Action::Pan)
+    /// hold-and-move action also moves the pointer as it scrolls. **Off by
+    /// default**: the pointer stays pinned where the press started and its
+    /// travel becomes scroll distance. On passes the native pointer motion
+    /// through as well, so the pointer travels with the drag.
+    #[serde(default)]
+    pub pan_move_pointer: bool,
     /// Momentum scrolling for a smoothed main wheel: the default for every
     /// mouse, which a device's
     /// [`DeviceConfig::momentum_scrolling`](crate::config::DeviceConfig::momentum_scrolling)
@@ -321,6 +334,8 @@ pub struct AppSettings {
 const SENSITIVITY_MIN: u8 = 1;
 const SENSITIVITY_MAX: u8 = 100;
 const SENSITIVITY_DEFAULT: u8 = 14;
+/// Pan can exceed 1:1 pointer travel (where `100` is exact), up to 2×.
+const PAN_SENSITIVITY_MAX: u8 = 200;
 
 /// Traditional vertical mouse-wheel responsiveness on OpenLogi's `1..=100`
 /// scale.
@@ -368,7 +383,7 @@ impl VerticalScrollSensitivity {
     /// Round and clamp a floating-point slider value into the valid range.
     #[must_use]
     pub fn from_rounded(value: f32) -> Self {
-        let raw = rounded_sensitivity(value);
+        let raw = rounded_sensitivity(value, SENSITIVITY_MAX);
         let Ok(value) = Self::try_new(raw) else {
             unreachable!("clamped vertical scroll sensitivity is always valid");
         };
@@ -390,6 +405,74 @@ impl Default for VerticalScrollSensitivity {
 
 impl From<VerticalScrollSensitivity> for f32 {
     fn from(sensitivity: VerticalScrollSensitivity) -> Self {
+        Self::from(sensitivity.into_inner())
+    }
+}
+
+/// Panning speed on OpenLogi's `1..=200` scale, where `100` is 1:1 and
+/// `200` is 2×.
+#[nutype(
+    const_fn,
+    validate(greater_or_equal = SENSITIVITY_MIN, less_or_equal = PAN_SENSITIVITY_MAX),
+    derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        TryFrom,
+        Into,
+        Display,
+        Serialize,
+        Deserialize
+    )
+)]
+pub struct PanSensitivity(u8);
+
+impl PanSensitivity {
+    /// Slowest selectable panning speed.
+    pub const MIN: Self = match Self::try_new(SENSITIVITY_MIN) {
+        Ok(value) => value,
+        Err(_) => panic!("valid minimum pan sensitivity"),
+    };
+    /// Fastest selectable panning speed.
+    pub const MAX: Self = match Self::try_new(PAN_SENSITIVITY_MAX) {
+        Ok(value) => value,
+        Err(_) => panic!("valid maximum pan sensitivity"),
+    };
+    /// Default panning speed: 100% (1:1) of pointer travel.
+    pub const DEFAULT: Self = match Self::try_new(100) {
+        Ok(value) => value,
+        Err(_) => panic!("valid default pan sensitivity"),
+    };
+
+    /// Round and clamp a floating-point slider value into the valid range.
+    #[must_use]
+    pub fn from_rounded(value: f32) -> Self {
+        let raw = rounded_sensitivity(value, PAN_SENSITIVITY_MAX);
+        let Ok(value) = Self::try_new(raw) else {
+            unreachable!("clamped pan sensitivity is always valid");
+        };
+        value
+    }
+
+    /// Pixel-scroll multiplier relative to pointer travel.
+    #[must_use]
+    pub fn scroll_multiplier(self) -> f64 {
+        f64::from(self.into_inner()) / 100.0
+    }
+}
+
+impl Default for PanSensitivity {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl From<PanSensitivity> for f32 {
+    fn from(sensitivity: PanSensitivity) -> Self {
         Self::from(sensitivity.into_inner())
     }
 }
@@ -436,7 +519,7 @@ impl ThumbwheelSensitivity {
     /// Round and clamp a floating-point slider value into the valid range.
     #[must_use]
     pub fn from_rounded(value: f32) -> Self {
-        let raw = rounded_sensitivity(value);
+        let raw = rounded_sensitivity(value, SENSITIVITY_MAX);
         let Ok(value) = Self::try_new(raw) else {
             unreachable!("clamped thumb-wheel sensitivity is always valid");
         };
@@ -474,14 +557,14 @@ impl From<ThumbwheelSensitivity> for i32 {
     }
 }
 
-fn rounded_sensitivity(value: f32) -> u8 {
+fn rounded_sensitivity(value: f32, max: u8) -> u8 {
     let value = if value.is_nan() {
         f32::from(SENSITIVITY_MIN)
     } else {
         value
     };
     value
-        .clamp(f32::from(SENSITIVITY_MIN), f32::from(SENSITIVITY_MAX))
+        .clamp(f32::from(SENSITIVITY_MIN), f32::from(max))
         .round()
         .saturating_as::<u8>()
 }
@@ -507,6 +590,8 @@ impl Default for AppSettings {
             capture_mouse_events: true,
             smooth_scroll: false,
             vertical_scroll_sensitivity: VerticalScrollSensitivity::DEFAULT,
+            pan_sensitivity: PanSensitivity::DEFAULT,
+            pan_move_pointer: false,
             momentum_scrolling: MomentumScrolling::default(),
             auto_download_assets: true,
             asset_source: AssetSourcePreference::Automatic,
@@ -1200,5 +1285,26 @@ mod tests {
             VerticalScrollSensitivity::from_rounded(f32::INFINITY),
             VerticalScrollSensitivity::MAX
         );
+    }
+
+    #[test]
+    fn pan_sensitivity_rounds_saturates_and_maps_to_a_multiplier() {
+        assert_eq!(
+            PanSensitivity::from_rounded(49.6),
+            PanSensitivity::try_new(50).expect("valid sensitivity")
+        );
+        assert_eq!(PanSensitivity::from_rounded(199.6), PanSensitivity::MAX);
+        assert_eq!(PanSensitivity::from_rounded(f32::NAN), PanSensitivity::MIN);
+        assert_eq!(
+            PanSensitivity::from_rounded(f32::NEG_INFINITY),
+            PanSensitivity::MIN
+        );
+        assert_eq!(
+            PanSensitivity::from_rounded(f32::INFINITY),
+            PanSensitivity::MAX
+        );
+        assert!((PanSensitivity::MIN.scroll_multiplier() - 0.01).abs() < 1e-9);
+        assert!((PanSensitivity::DEFAULT.scroll_multiplier() - 1.0).abs() < 1e-9);
+        assert!((PanSensitivity::MAX.scroll_multiplier() - 2.0).abs() < 1e-9);
     }
 }

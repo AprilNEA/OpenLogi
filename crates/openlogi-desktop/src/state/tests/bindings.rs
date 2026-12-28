@@ -1,7 +1,7 @@
 //! Button, thumb-wheel, gesture and Actions Ring edits, global and per-app.
 
 use super::*;
-use openlogi_core::binding::LongPressBinding;
+use openlogi_core::binding::{LongPressBinding, WheelHoldBinding};
 
 #[test]
 fn picking_a_short_action_preserves_the_long_press_binding() {
@@ -65,6 +65,89 @@ fn picking_a_short_action_preserves_the_long_press_binding() {
                 [crate::services::ipc::Command::ReloadConfig(_)]
             ));
         }
+    }
+}
+
+#[test]
+fn picking_pan_replaces_wrapped_bindings_with_a_single_action() {
+    for (stored, wheel_hold) in [
+        (
+            Binding::LongPress(LongPressBinding::new(Action::Copy, Action::MissionControl)),
+            false,
+        ),
+        (
+            Binding::WheelHold(WheelHoldBinding::horizontal_scroll(Action::Copy)),
+            true,
+        ),
+    ] {
+        let mut config = Config::ephemeral();
+        config.set_binding(KNOWN_MOUSE_KEY, ButtonId::Back, stored);
+        let resolver = AssetResolver::new();
+        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = AppState::new(Sources {
+            inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+            ..Sources::in_memory(config, &resolver, commands)
+        });
+        if wheel_hold {
+            assert!(state.wheel_hold_buttons().contains(&ButtonId::Back));
+        }
+
+        let _ = state.commit_binding(ButtonId::Back, Action::Pan);
+
+        assert_eq!(
+            state
+                .config
+                .stored_bindings(KNOWN_MOUSE_KEY)
+                .get(&ButtonId::Back),
+            Some(&Binding::Single(Action::Pan)),
+            "Pan must be a direct single binding for the hook to run it"
+        );
+        assert_eq!(state.button_bindings()[&ButtonId::Back], Action::Pan);
+        assert!(
+            !state.wheel_hold_buttons().contains(&ButtonId::Back),
+            "Pan takes over the button's hold, leaving wheel-hold mode"
+        );
+    }
+}
+
+#[test]
+fn enabling_gesture_or_wheel_hold_clears_conflicting_gshift_pan() {
+    for use_wheel_hold in [false, true] {
+        let mut config = Config::ephemeral();
+        config.set_gshift_binding(KNOWN_MOUSE_KEY, ButtonId::Back, Some(Action::Pan));
+        config.set_gshift_binding(KNOWN_MOUSE_KEY, ButtonId::Forward, Some(Action::Copy));
+        let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+        inventory.paired[0]
+            .capabilities
+            .as_mut()
+            .expect("the fixture mouse has capabilities")
+            .virtual_thumbwheel = true;
+        let resolver = AssetResolver::new();
+        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = AppState::new(Sources {
+            inventories: &[inventory],
+            ..Sources::in_memory(config, &resolver, commands)
+        });
+
+        if use_wheel_hold {
+            let _ = state.commit_wheel_hold(ButtonId::Back, true);
+            let _ = state.commit_wheel_hold(ButtonId::Forward, true);
+        } else {
+            let _ = state.commit_gesture_mode(ButtonId::Back, true);
+            let _ = state.commit_gesture_mode(ButtonId::Forward, true);
+        }
+
+        let gshift = state.config.gshift_overrides(KNOWN_MOUSE_KEY);
+        assert_eq!(
+            gshift.and_then(|layer| layer.get(&ButtonId::Back)),
+            None,
+            "conflicting G-Shift Pan must be cleared when HID++ takes over the button"
+        );
+        assert_eq!(
+            gshift.and_then(|layer| layer.get(&ButtonId::Forward)),
+            Some(&Action::Copy),
+            "non-Pan G-Shift bindings remain intact"
+        );
     }
 }
 

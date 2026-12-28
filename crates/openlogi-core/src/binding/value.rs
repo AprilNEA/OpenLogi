@@ -198,6 +198,14 @@ impl Binding {
         matches!(self, Binding::WheelHold(_))
     }
 
+    /// Whether this binding is the OS-hook pan action. Panning needs the hook
+    /// to see the native press and pointer travel, so it must not be diverted
+    /// as a plain button.
+    #[must_use]
+    pub fn is_pan(&self) -> bool {
+        matches!(self, Binding::Single(Action::Pan))
+    }
+
     /// Whether the press holds the G-Shift layer. Only a plain binding does:
     /// the other shapes decide what the press was after it starts.
     #[must_use]
