@@ -358,9 +358,9 @@ enum CursorPinInput {
     ButtonDown(CursorPosition),
     ButtonUp(CursorPosition),
     CaptureInterrupted,
+    WarpFailed,
     Other,
 }
-
 impl CursorPinInput {
     fn from_event(hook_event: &HookEvent, event: &CGEvent) -> Self {
         match hook_event {
@@ -397,15 +397,31 @@ fn event_location(event: &CGEvent) -> CursorPosition {
 ///
 /// Kept pure so [`run_tap_callback`] and [`dispatch`] stay unit-testable
 /// without warping the live OS cursor; [`thread_main`] performs the warp.
-#[derive(Debug, Default)]
-struct CursorPin {
-    last_location: Option<CursorPosition>,
-    pinned: Option<CursorPosition>,
+/// Phase of [`CursorPin`]: `Unknown` before any pointer location is observed
+/// (or after a warp failure), `Tracking` during normal motion, and `Pinned`
+/// while suppressed motion keeps the cursor anchored at `anchor`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum CursorPin {
+    #[default]
+    Unknown,
+    Tracking {
+        position: CursorPosition,
+    },
+    Pinned {
+        anchor: CursorPosition,
+    },
 }
 
 impl CursorPin {
     fn clear(&mut self) {
-        self.pinned = None;
+        let _ = self.transition(
+            CursorPinInput::CaptureInterrupted,
+            EventDisposition::PassThrough,
+        );
+    }
+
+    fn on_warp_failed(&mut self) {
+        let _ = self.transition(CursorPinInput::WarpFailed, EventDisposition::PassThrough);
     }
 
     fn on_event(
@@ -413,46 +429,68 @@ impl CursorPin {
         input: CursorPinInput,
         disposition: EventDisposition,
     ) -> Option<CursorPosition> {
-        match input {
-            CursorPinInput::Moved(loc) => match disposition {
-                EventDisposition::Suppress => {
-                    let anchor = *self
-                        .pinned
-                        .get_or_insert_with(|| self.last_location.unwrap_or(loc));
-                    self.last_location = Some(anchor);
-                    Some(anchor)
-                }
-                EventDisposition::PassThrough => {
-                    self.pinned = None;
-                    self.last_location = Some(loc);
-                    None
-                }
-            },
-            CursorPinInput::ButtonDown(loc) => {
-                if self.pinned.is_none() {
-                    self.last_location = Some(loc);
-                }
-                None
-            }
-            CursorPinInput::ButtonUp(loc) => {
-                if disposition == EventDisposition::Suppress
-                    && let Some(anchor) = self.pinned.take()
-                {
-                    self.last_location = Some(anchor);
-                    return Some(anchor);
-                }
-                if self.pinned.is_none() {
-                    self.last_location = Some(loc);
-                }
-                None
-            }
-            CursorPinInput::CaptureInterrupted => {
-                self.pinned = None;
-                None
-            }
-            CursorPinInput::Other => None,
-        }
+        self.transition(input, disposition)
     }
+
+    fn transition(
+        &mut self,
+        input: CursorPinInput,
+        disposition: EventDisposition,
+    ) -> Option<CursorPosition> {
+        let (next, warp_to) = match (*self, input) {
+            (state, CursorPinInput::Moved(loc)) => match disposition {
+                EventDisposition::Suppress => {
+                    let anchor = match state {
+                        Self::Unknown => loc,
+                        Self::Tracking { position } => position,
+                        Self::Pinned { anchor } => anchor,
+                    };
+                    (Self::Pinned { anchor }, Some(anchor))
+                }
+                EventDisposition::PassThrough => (Self::Tracking { position: loc }, None),
+            },
+            (Self::Pinned { anchor }, CursorPinInput::ButtonUp(_))
+                if disposition == EventDisposition::Suppress =>
+            {
+                (Self::Tracking { position: anchor }, Some(anchor))
+            }
+            (
+                Self::Unknown | Self::Tracking { .. },
+                CursorPinInput::ButtonDown(loc) | CursorPinInput::ButtonUp(loc),
+            ) => (Self::Tracking { position: loc }, None),
+            // An unrelated button press or passthrough release mid-pan leaves
+            // the pinned anchor intact.
+            (
+                Self::Pinned { anchor },
+                CursorPinInput::ButtonDown(_) | CursorPinInput::ButtonUp(_),
+            ) => (Self::Pinned { anchor }, None),
+            (Self::Pinned { anchor }, CursorPinInput::CaptureInterrupted) => {
+                (Self::Tracking { position: anchor }, None)
+            }
+            (_, CursorPinInput::WarpFailed) => (Self::Unknown, None),
+            (state, CursorPinInput::CaptureInterrupted | CursorPinInput::Other) => (state, None),
+        };
+        *self = next;
+        warp_to
+    }
+}
+
+/// Apply a requested cursor warp, clearing the pin anchor on failure so later
+/// events stop claiming the cursor is still anchored or warping to a stale
+/// coordinate. Normal passthrough motion recovers into `Tracking`.
+fn apply_cursor_warp(
+    pin: &mut CursorPin,
+    warp_to: Option<CursorPosition>,
+    warp: impl FnOnce(f64, f64) -> Result<(), crate::WarpError>,
+) -> Result<(), crate::WarpError> {
+    let Some(pos) = warp_to else {
+        return Ok(());
+    };
+    if let Err(error) = warp(pos.x, pos.y) {
+        pin.on_warp_failed();
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Tap verdict plus any cursor warp [`CursorPin`] requested to keep
@@ -840,8 +878,12 @@ fn thread_main(
                     &mut senderless_button_resolver.borrow_mut(),
                     &mut cursor_pin.borrow_mut(),
                 );
-                if let Some(pos) = outcome.warp_to {
-                    let _ = probe::warp_cursor(pos.x, pos.y);
+                if let Err(error) = apply_cursor_warp(
+                    &mut cursor_pin.borrow_mut(),
+                    outcome.warp_to,
+                    probe::warp_cursor,
+                ) {
+                    warn!(?error, "cursor pin warp failed — clearing pin anchor");
                 }
                 callback_activity.exit();
                 outcome.result
@@ -1033,7 +1075,7 @@ mod tests {
         );
         assert!(matches!(panicked.result, CallbackResult::Keep));
         assert_eq!(panicked.warp_to, None);
-        assert_eq!(pin.pinned, None);
+        assert!(!matches!(pin, CursorPin::Pinned { .. }));
     }
 
     /// A detented wheel notch of `lines`, as a synthetic event.
@@ -1434,5 +1476,114 @@ mod tests {
         );
         assert!(matches!(drag_outcome.result, CallbackResult::Drop));
         assert_eq!(drag_outcome.warp_to, Some(pos(240.0, 180.0)));
+    }
+
+    #[test]
+    fn cursor_pin_refuses_invalid_anchor_transitions() {
+        let mut pin = CursorPin::default();
+        assert_eq!(pin, CursorPin::Unknown);
+
+        // Clearing or interrupting an unknown pin never fabricates an anchor.
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::CaptureInterrupted,
+                EventDisposition::PassThrough,
+            ),
+            None
+        );
+        assert_eq!(pin, CursorPin::Unknown);
+
+        // A suppressed release without a pinned anchor never warps.
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::ButtonUp(pos(100.0, 100.0)),
+                EventDisposition::Suppress,
+            ),
+            None
+        );
+        assert_eq!(
+            pin,
+            CursorPin::Tracking {
+                position: pos(100.0, 100.0),
+            }
+        );
+
+        // Pin at (100, 100) and verify an unrelated button press cannot replace it.
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::Moved(pos(120.0, 110.0)),
+                EventDisposition::Suppress,
+            ),
+            Some(pos(100.0, 100.0))
+        );
+        assert_eq!(
+            pin,
+            CursorPin::Pinned {
+                anchor: pos(100.0, 100.0),
+            }
+        );
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::ButtonDown(pos(900.0, 800.0)),
+                EventDisposition::PassThrough,
+            ),
+            None
+        );
+        assert_eq!(
+            pin,
+            CursorPin::Pinned {
+                anchor: pos(100.0, 100.0),
+            }
+        );
+    }
+
+    #[test]
+    fn cursor_pin_warp_failure() {
+        let mut pin = CursorPin::default();
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::ButtonDown(pos(300.0, 200.0)),
+                EventDisposition::Suppress,
+            ),
+            None
+        );
+        let warp_to = pin.on_event(
+            CursorPinInput::Moved(pos(320.0, 210.0)),
+            EventDisposition::Suppress,
+        );
+        assert_eq!(warp_to, Some(pos(300.0, 200.0)));
+
+        let err = apply_cursor_warp(&mut pin, warp_to, |_x, _y| {
+            Err(crate::WarpError::Rejected(std::io::Error::other(
+                "mock warp failure",
+            )))
+        })
+        .expect_err("failing warp must surface its error");
+        assert!(matches!(
+            &err,
+            crate::WarpError::Rejected(source)
+                if source.to_string().contains("mock warp failure")
+        ));
+        assert_eq!(
+            pin,
+            CursorPin::Unknown,
+            "failed warp clears the stale pin anchor"
+        );
+
+        // Releasing after a failed warp must not attempt another warp to the old anchor.
+        assert_eq!(
+            pin.on_event(
+                CursorPinInput::ButtonUp(pos(325.0, 215.0)),
+                EventDisposition::Suppress,
+            ),
+            None
+        );
+        assert_eq!(
+            pin,
+            CursorPin::Tracking {
+                position: pos(325.0, 215.0),
+            },
+            "subsequent pointer input recovers into Tracking"
+        );
     }
 }
