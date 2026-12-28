@@ -145,6 +145,9 @@ pub async fn run_keyboard_capture_session(
     wanted: watch::Receiver<KeyboardWanted>,
     host: CaptureHost<'_>,
 ) -> Result<CaptureSessionOutcome, CaptureSessionFailure> {
+    // Held until the keys are handed back. Waiting for it lets a leak release
+    // that is still running on this keyboard finish before a key is diverted.
+    let _keys = host.registry.key_ownership(&route).lock_owned().await;
     let shared = host.channel_for(&route)?;
     let armed = arm_keyboard(&shared, wanted, host.registry).await?;
     Ok(run_capture(shared, armed, host).await)

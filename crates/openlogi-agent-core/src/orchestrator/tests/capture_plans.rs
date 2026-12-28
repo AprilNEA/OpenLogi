@@ -965,7 +965,9 @@ fn two_mouse_hidpp_plans_are_device_scoped_while_hook_fallback_is_selected_devic
 
 /// The keyboard session diverts and hands back keys in place as apps change
 /// (#2140). The gesture session on the same keyboard must neither restart for
-/// that nor clear a key the keyboard session diverts while it arms.
+/// that nor clear a key the keyboard session diverts while it arms. A keyboard
+/// that binds no key has no such session, so its leaks are released like a
+/// mouse's (#917).
 #[test]
 fn a_keyboards_gesture_capture_ignores_the_keys_its_keyboard_session_diverts() {
     let key = ButtonId::Control(openlogi_core::binding::Cid::RIGHT_PAGING);
@@ -974,7 +976,9 @@ fn a_keyboards_gesture_capture_ignores_the_keys_its_keyboard_session_diverts() {
     let mut orch = orchestrator(config);
     let mut keyboard = dev("keyboard", 2, true);
     keyboard.kind = DeviceKind::Keyboard;
-    orch.devices = vec![dev("mouse", 1, true), keyboard];
+    let mut unbound_keyboard = dev("unbound keyboard", 3, true);
+    unbound_keyboard.kind = DeviceKind::Keyboard;
+    orch.devices = vec![dev("mouse", 1, true), keyboard, unbound_keyboard];
     let target = |orch: &Orchestrator, key: &str| {
         let published = orch.shared.capture_plans.borrow();
         published
@@ -998,6 +1002,7 @@ fn a_keyboards_gesture_capture_ignores_the_keys_its_keyboard_session_diverts() {
 
     assert!(!unbound.spec.release_leaks);
     assert!(target(&orch, "mouse").spec.release_leaks);
+    assert!(target(&orch, "unbound keyboard").spec.release_leaks);
 }
 
 /// Every mouse may have a button 6, so the hook claims it only while the

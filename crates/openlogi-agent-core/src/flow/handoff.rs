@@ -107,7 +107,7 @@ pub(crate) struct CompletedTransfer {
     pub(crate) result: proto::HandoffResult,
 }
 
-/// What one inventory update changed for the armed transfer.
+/// What one presence update changed for the armed transfer.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Observation {
     /// The first pointing device just arrived: place the cursor here.
@@ -228,7 +228,7 @@ impl IncomingLedger {
             }
             let Some(arrived) = devices
                 .iter()
-                .find(|device| *device.key() == expected.key && device.is_here())
+                .find(|device| device.key() == &expected.key && device.is_here())
             else {
                 continue;
             };

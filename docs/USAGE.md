@@ -51,14 +51,15 @@ Running `openlogi` with no subcommand defaults to `list`. Set
 
 `openlogi diag host-switch` asks the running agent to move one device to another Easy-Switch channel through HID++ `0x1814`. `--host` is zero-based, so `--host 1` is channel 2. `--device NAME` must match exactly one online device; a unique exact name wins over longer matches. The agent refuses a channel the device does not have and a channel the device reports as unpaired, before anything is written. Success means the agent sent the switch. It does not confirm that the device arrived, because the device then leaves this computer's radio link.
 
-A pointer or button that stays dead after OpenLogi was killed or uninstalled
-(the device keeps its HID++ diversion bits in RAM, across hosts) is recovered
-by `openlogi diag controls --reset`: it prints which controls were still
-diverted, releases them, and reads the table back. It refuses to run while the
-OpenLogi agent runs, and keeps the agent from starting until it exits. A
-running agent heals the same state itself when it next arms a mouse; on a
-keyboard, only the reset does. On Linux the reset leaves the diversion that the
-kernel itself puts on the Bluetooth Signature M650's Back and Forward.
+A pointer, button, or key that stays dead after OpenLogi or Options+ was killed
+or uninstalled (the device keeps its HID++ diversion bits in RAM, across hosts)
+is recovered by `openlogi diag controls --reset`: it prints which controls were
+still diverted, releases them, and reads the table back. It refuses to run while
+the OpenLogi agent runs, and keeps the agent from starting until it exits. A
+running agent heals the same state itself when it next arms a mouse, or a
+keyboard on which OpenLogi binds no key; on a keyboard with bound keys, only the
+reset does. On Linux the reset leaves the diversion that the kernel itself puts
+on the Bluetooth Signature M650's Back and Forward.
 
 ## Keyboard backlight
 

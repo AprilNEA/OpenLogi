@@ -23,6 +23,8 @@ use crate::flow::test_support::{
 };
 use crate::observable::ObservableState;
 
+mod bolt_round_trip;
+
 const WAIT: Duration = Duration::from_secs(5);
 
 fn loopback() -> SocketAddr {
