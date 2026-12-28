@@ -192,12 +192,9 @@ fn read_capped(reader: impl io::Read) -> Result<Vec<u8>, IconRejection> {
     Ok(bytes)
 }
 
-/// Why [`import`] did not add a file to the icons folder.
+/// Why [`import_into`] did not add a file to the icons folder.
 #[derive(Debug, Error)]
 pub enum ImportError {
-    /// The config directory could not be resolved.
-    #[error(transparent)]
-    Paths(#[from] PathsError),
     /// No valid icon name can be derived from the file's name.
     #[error("no valid icon name can be derived from {0}")]
     InvalidName(PathBuf),
@@ -212,16 +209,8 @@ pub enum ImportError {
     Io(#[from] io::Error),
 }
 
-/// Validate `source` and copy it into the user's icons folder, named after
-/// its file stem. Returns the name to reference it by.
-///
-/// # Errors
-/// See [`import_into`].
-pub fn import(source: &Path) -> Result<CustomIconName, ImportError> {
-    import_into(&icons_dir()?, source)
-}
-
-/// Validate `source` and copy it into `dir`, creating `dir` when needed.
+/// Validate `source` and copy it into `dir` (normally [`icons_dir`]), creating
+/// `dir` when needed. Returns the name to reference it by.
 ///
 /// The name is the file stem with every disallowed character replaced. A file
 /// already holding the same bytes under that name counts as imported, and the

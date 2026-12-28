@@ -46,7 +46,9 @@ pub struct ActionRingPanel {
     applescript_input: Option<Entity<InputState>>,
     shell_command_input: Option<Entity<InputState>>,
     library_scroll: ScrollHandle,
-    /// The user's icons folder as last scanned: when the panel is built, each
+    /// Where icons are listed from and imported into.
+    icons_dir: custom_icons::IconsDir,
+    /// The icons folder as last scanned: when the panel is built, each
     /// time its window becomes active, and after an import.
     custom_icons: CustomIconScan,
     /// Which scan may still replace [`Self::custom_icons`].
@@ -69,6 +71,10 @@ pub struct ActionRingPanel {
 impl ActionRingPanel {
     /// Create the editor and repaint it after any config/device change.
     pub fn new(cx: &mut Context<Self>) -> Self {
+        Self::with_icons_dir(custom_icons::user_icons_dir(), cx)
+    }
+
+    fn with_icons_dir(icons_dir: custom_icons::IconsDir, cx: &mut Context<Self>) -> Self {
         let state_obs =
             AppState::repaint_on(cx, |event| matches!(event, StateEvent::BindingsChanged(_)));
         Self {
@@ -80,7 +86,8 @@ impl ActionRingPanel {
             applescript_input: None,
             shell_command_input: None,
             library_scroll: ScrollHandle::new(),
-            custom_icons: custom_icons::scan_and_register(),
+            custom_icons: custom_icons::scan_and_register(icons_dir.as_deref()),
+            icons_dir,
             scan_order: custom_icons::ScanOrder::default(),
             rescan_task: None,
             window_activation: None,
@@ -93,10 +100,11 @@ impl ActionRingPanel {
     /// Read the icons folder again off the main thread.
     fn rescan_custom_icons(&mut self, cx: &mut Context<Self>) {
         let ticket = self.scan_order.issue();
+        let dir = self.icons_dir.clone();
         self.rescan_task = Some(cx.spawn(async move |this, cx| {
             let scan = cx
                 .background_executor()
-                .spawn(async { custom_icons::scan_and_register() })
+                .spawn(async move { custom_icons::scan_and_register(dir.as_deref()) })
                 .await;
             let _ = this.update(cx, |panel, cx| {
                 if panel.scan_order.is_latest(ticket) && panel.custom_icons != scan {
@@ -147,24 +155,19 @@ impl ActionRingPanel {
             let Some(path) = path else {
                 return;
             };
-            let Ok(ticket) = this.update(cx, |panel, _| panel.scan_order.issue()) else {
+            let Ok((ticket, dir)) = this.update(cx, |panel, _| {
+                (panel.scan_order.issue(), panel.icons_dir.clone())
+            }) else {
                 return;
             };
             let outcome = cx
                 .background_executor()
-                .spawn(async move { custom_icons::import(&path) })
+                .spawn(async move { custom_icons::import(dir.as_deref(), &path) })
                 .await;
             let _ = this.update(cx, |panel, cx| {
                 match outcome {
                     Ok((scan, name)) => {
-                        if panel.scan_order.is_latest(ticket) {
-                            panel.custom_icons = scan;
-                        } else {
-                            // A rescan started while the file was being copied
-                            // may have read the folder before it existed; one
-                            // issued now cannot miss it, and supersedes that one.
-                            panel.rescan_custom_icons(cx);
-                        }
+                        panel.settle_import_scan(ticket, scan, cx);
                         AppState::apply(cx, |state| {
                             state.commit_action_ring_icon_to(
                                 &target,
@@ -179,6 +182,23 @@ impl ActionRingPanel {
             });
         }));
         cx.notify();
+    }
+
+    /// Show the scan an import took right after writing its file, unless a
+    /// rescan started since. That rescan may have read the folder before the
+    /// file existed, so a fresh one replaces it: the list never ends up
+    /// missing an icon the import just added.
+    fn settle_import_scan(
+        &mut self,
+        ticket: custom_icons::ScanTicket,
+        scan: CustomIconScan,
+        cx: &mut Context<Self>,
+    ) {
+        if self.scan_order.is_latest(ticket) {
+            self.custom_icons = scan;
+        } else {
+            self.rescan_custom_icons(cx);
+        }
     }
 
     /// Split out of `render` to keep it under clippy's line budget.

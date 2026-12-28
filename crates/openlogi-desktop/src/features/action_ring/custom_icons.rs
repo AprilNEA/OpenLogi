@@ -5,6 +5,7 @@
 //! source) and turns an import's outcome into copy the editor can show.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use gpui::SharedString;
 use openlogi_core::binding::{ActionRingEntry, CustomIconName, RingIcon};
@@ -39,12 +40,24 @@ impl ScanOrder {
     }
 }
 
-/// Scan the icons folder and make every valid icon drawable in this process.
-pub(super) fn scan_and_register() -> CustomIconScan {
-    let scan = custom_icons::scan().unwrap_or_else(|error| {
-        tracing::warn!(%error, "cannot locate the custom Actions Ring icons folder");
-        CustomIconScan::default()
-    });
+/// The folder the editor lists and imports icons from: the user's icons
+/// folder, or `None` when the config directory cannot be resolved, which
+/// lists nothing and refuses every import.
+pub(super) type IconsDir = Option<Arc<Path>>;
+
+/// The user's icons folder, as the editor uses it outside tests.
+pub(super) fn user_icons_dir() -> IconsDir {
+    custom_icons::icons_dir()
+        .map_err(|error| {
+            tracing::warn!(%error, "cannot locate the custom Actions Ring icons folder");
+        })
+        .ok()
+        .map(Arc::from)
+}
+
+/// Scan `dir` and make every valid icon drawable in this process.
+pub(super) fn scan_and_register(dir: Option<&Path>) -> CustomIconScan {
+    let scan = dir.map_or_default(custom_icons::scan_dir);
     register(&scan);
     scan
 }
@@ -69,11 +82,16 @@ pub(super) fn slot_icon_path(entry: &ActionRingEntry, scan: &CustomIconScan) -> 
     }
 }
 
-/// Import `source` into the icons folder and rescan. Returns the fresh scan
-/// and the imported name, or the user-facing reason it was refused.
-pub(super) fn import(source: &Path) -> Result<(CustomIconScan, CustomIconName), SharedString> {
-    let name = custom_icons::import(source).map_err(|error| import_error_message(&error))?;
-    Ok((scan_and_register(), name))
+/// Import `source` into `dir` and rescan it. Returns the fresh scan and the
+/// imported name, or the user-facing reason it was refused.
+pub(super) fn import(
+    dir: Option<&Path>,
+    source: &Path,
+) -> Result<(CustomIconScan, CustomIconName), SharedString> {
+    let dir = dir.ok_or_else(|| tr!("action_ring.icon_error_unreadable"))?;
+    let name =
+        custom_icons::import_into(dir, source).map_err(|error| import_error_message(&error))?;
+    Ok((scan_and_register(Some(dir)), name))
 }
 
 /// One line telling the user why an icon was refused and what the format is.
@@ -84,9 +102,7 @@ pub(super) fn import_error_message(error: &ImportError) -> SharedString {
             tr!("action_ring.icon_error_exists", name => name.as_str())
         }
         ImportError::InvalidName(_) => tr!("action_ring.icon_error_name"),
-        ImportError::Paths(_) | ImportError::Io(_) => {
-            tr!("action_ring.icon_error_unreadable")
-        }
+        ImportError::Io(_) => tr!("action_ring.icon_error_unreadable"),
     }
 }
 
