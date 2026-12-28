@@ -256,6 +256,26 @@ impl Paint {
         scope.check()
     }
 
+    async fn turn_off(
+        &self,
+        scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
+    ) -> Result<(), WriteError> {
+        for &(cluster, index) in &self.off {
+            scope.check()?;
+            self.feature
+                .set_rgb_cluster_effect(
+                    cluster,
+                    index,
+                    [0; 10],
+                    RgbPersistence::VOLATILE,
+                    PowerModeTarget::FullPower,
+                )
+                .await
+                .map_err(classify)?;
+        }
+        scope.check()
+    }
+
     /// Drive to completion under the same route lock and publication check
     /// as [`configure`]. Never replay non-volatile settings on wake.
     pub async fn repaint(
@@ -307,20 +327,7 @@ impl Paint {
             }
             Repaint::Idle => Events::EFFECTS_SYNC | Events::USER_ACTIVITY,
             Repaint::Sleep => {
-                for &(cluster, index) in &self.off {
-                    scope.check()?;
-                    self.feature
-                        .set_rgb_cluster_effect(
-                            cluster,
-                            index,
-                            [0; 10],
-                            RgbPersistence::VOLATILE,
-                            PowerModeTarget::FullPower,
-                        )
-                        .await
-                        .map_err(classify)?;
-                }
-                return scope.check();
+                return self.turn_off(scope).await;
             }
         };
         // The first request on wake can be silently discarded. Retry only
@@ -412,18 +419,21 @@ async fn apply_on(
     let power = lighting
         .power_saving
         .filter(openlogi_core::config::lighting::PowerSaving::enabled);
-    let off = if power.is_some_and(|p| p.off_seconds > 0) {
-        plan.resolve_off(feature, scope).await?
-    } else {
-        Vec::new()
-    };
-    let frame = if lighting.enabled && lighting.brightness > 0 && lighting.uses_per_key_frame() {
+    // The keyboard shows an earlier per-key frame above any effect but off,
+    // which discards it. Fixed colours cover it with a frame of their own
+    // instead: turning the lights off for each colour change would flicker.
+    let frame = if lighting.enabled && lighting.brightness > 0 && lighting.is_fixed() {
         Some(frame::Frame::new(
             scope.read(PerKeyV2Target::open(channel, index)).await?,
             lighting,
         )?)
     } else {
         None
+    };
+    let off = if frame.is_none() || power.is_some_and(|p| p.off_seconds > 0) {
+        plan.resolve_off(feature, scope).await?
+    } else {
+        Vec::new()
     };
     let paint = Paint {
         profile,
@@ -444,6 +454,9 @@ async fn apply_on(
         None
     };
     let lease = under_host_mode_control(&claim, &paint.profile, index, scope, async || {
+        if paint.frame.is_none() {
+            paint.turn_off(scope).await?;
+        }
         paint.draw(lighting.brightness, scope).await?;
         // Zero clears timeouts retained from an earlier host policy.
         let (idle, off) = power.map_or((0, 0), |p| (p.idle_seconds, p.off_seconds));
