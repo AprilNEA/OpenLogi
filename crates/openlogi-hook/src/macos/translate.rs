@@ -91,6 +91,33 @@ fn refresh_attribution(event: &CGEvent) -> bool {
     true
 }
 
+/// `kCGEventUnacceleratedPointerMovementX` and `…Y`, which `EventField` does
+/// not name.
+const UNACCELERATED_DELTA_X: CGEventField = 170;
+const UNACCELERATED_DELTA_Y: CGEventField = 171;
+
+/// How far the mouse itself travelled, before pointer acceleration.
+///
+/// A swipe starts slowly, which is just when acceleration holds the pointer
+/// back, so the pointer's own travel commits it late. The HID++ gesture path
+/// measures raw travel against the same threshold. A posted event carries no
+/// raw travel and keeps its pointer delta.
+fn motion_delta(event: &CGEvent) -> (i32, i32) {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "per-event pointer deltas are small numbers, far within i32"
+    )]
+    let raw = |field| event.get_double_value_field(field).round() as i32;
+    let travel = (raw(UNACCELERATED_DELTA_X), raw(UNACCELERATED_DELTA_Y));
+    if travel != (0, 0) {
+        return travel;
+    }
+    (
+        raw(EventField::MOUSE_EVENT_DELTA_X),
+        raw(EventField::MOUSE_EVENT_DELTA_Y),
+    )
+}
+
 /// The device a pointer move may be held against, given whether the move
 /// `named` one. A guessed press stays silent: the guess is the last mouse that
 /// moved, so the mouse really held would look like the stranger and lose its
@@ -310,15 +337,10 @@ pub(super) fn translate(
         | CGEventType::RightMouseDragged
         | CGEventType::OtherMouseDragged => {
             let named = refresh_attribution(event);
-            let dx = event.get_integer_value_field(EventField::MOUSE_EVENT_DELTA_X);
-            let dy = event.get_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y);
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "per-event pointer deltas are small integers, far within i32"
-            )]
+            let (delta_x, delta_y) = motion_delta(event);
             Some(MouseEvent::Moved {
-                delta_x: dx as i32,
-                delta_y: dy as i32,
+                delta_x,
+                delta_y,
                 device: motion_source(named),
             })
         }
@@ -438,6 +460,20 @@ mod tests {
     fn hid_button_six_is_g6() {
         assert_eq!(super::button_number_to_id(5), Some(ButtonId::G6));
         assert_eq!(super::button_number_to_id(6), None);
+    }
+
+    #[test]
+    fn a_move_reports_raw_travel_and_falls_back_to_the_pointers() {
+        let source = CGEventSource::new(CGEventSourceStateID::Private).expect("an event source");
+        let event = CGEvent::new(source).expect("an event");
+        event.set_type(CGEventType::OtherMouseDragged);
+        event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_X, 3);
+        event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y, -1);
+        assert_eq!(super::motion_delta(&event), (3, -1), "a posted move");
+
+        event.set_double_value_field(super::UNACCELERATED_DELTA_X, 9.0);
+        event.set_double_value_field(super::UNACCELERATED_DELTA_Y, -4.0);
+        assert_eq!(super::motion_delta(&event), (9, -4), "a hand's move");
     }
 
     #[test]
