@@ -222,9 +222,94 @@ fn pan_hold_subpixel_drag_without_output_does_not_mark_emitted_scroll() {
         false,
     );
     assert_eq!(hold.moved(4, 0, now), None);
-    assert!(hold.dragged);
-    assert!(!hold.emitted_scroll);
+    assert_eq!(hold.phase, PanPhase::DraggingWithoutOutput);
+    assert!(!hold.emitted_scroll());
     assert!(!hold.end().1);
+}
+
+#[test]
+fn pan_click_slop_preserves_jittery_clicks() {
+    let now = Instant::now();
+    let press = token(14, ButtonId::MiddleClick);
+    let mut hold = PanHold::new(press.clone(), now, 1.0, None, false);
+    for (dx, dy) in [
+        (1, 0),
+        (-1, 0),
+        (1, 0),
+        (-1, 0),
+        (1, 1),
+        (-1, -1),
+        (3, 0),
+        (-3, 0),
+    ] {
+        assert_eq!(hold.moved(dx, dy, now), None);
+        assert!(
+            matches!(hold.phase, PanPhase::Pending { .. }),
+            "jitter within click slop must stay Pending: ({dx}, {dy})"
+        );
+    }
+    let (ended, was_click) = hold.end();
+    assert!(
+        was_click,
+        "jittery press within click slop must remain a click"
+    );
+    assert_eq!(ended, press);
+}
+
+#[test]
+fn pan_phase_refuses_invalid_transitions() {
+    let mut pending = PanPhase::Pending {
+        offset_x: 0,
+        offset_y: 0,
+    };
+    assert_eq!(
+        pending.transition(PanTransition::ScrollAccepted {
+            axis: PanAxis::Horizontal,
+            cross_travel: 0,
+        }),
+        Err(PanTransitionError::NotDragging),
+        "scrolling before crossing click slop must be refused"
+    );
+    assert_eq!(
+        pending,
+        PanPhase::Pending {
+            offset_x: 0,
+            offset_y: 0,
+        }
+    );
+
+    pending
+        .transition(PanTransition::CrossedSlop)
+        .expect("pending -> dragging is valid");
+    assert_eq!(pending, PanPhase::DraggingWithoutOutput);
+    assert_eq!(
+        pending.transition(PanTransition::Moved {
+            offset_x: 0,
+            offset_y: 0,
+        }),
+        Err(PanTransitionError::AlreadyDragging),
+        "dragging must not return to Pending without a new press"
+    );
+
+    pending
+        .transition(PanTransition::ScrollAccepted {
+            axis: PanAxis::Vertical,
+            cross_travel: 0,
+        })
+        .expect("dragging -> scrolling is valid");
+    assert_eq!(
+        pending.transition(PanTransition::Moved {
+            offset_x: 0,
+            offset_y: 0,
+        }),
+        Err(PanTransitionError::AlreadyDragging),
+        "scrolling must not return to Pending without a new press"
+    );
+    assert_eq!(
+        pending.transition(PanTransition::CrossedSlop),
+        Err(PanTransitionError::AlreadyDragging),
+        "scrolling must not regress to DraggingWithoutOutput"
+    );
 }
 
 #[test]
@@ -357,13 +442,81 @@ fn pan_move_pointer_lets_native_pointer_motion_through_while_scrolling() {
         EventDisposition::PassThrough,
         "configured Pan scrolls while letting the native pointer move too"
     );
-    let dragged = PRESSES.with_borrow(|presses| {
+    let phase = PRESSES.with_borrow(|presses| {
         presses.phases.values().find_map(|phase| match phase {
-            PressPhase::HeldAsPan { hold } => Some(hold.dragged),
+            PressPhase::HeldAsPan { hold } => Some(hold.phase),
             _ => None,
         })
     });
-    assert_eq!(dragged, Some(true), "the motion still drives the pan");
+    assert_eq!(
+        phase,
+        Some(PanPhase::DraggingWithoutOutput),
+        "the motion still drives the pan past click slop"
+    );
+    assert_eq!(
+        press_button_with_source(
+            ButtonId::MiddleClick,
+            false,
+            Some(&mouse),
+            7,
+            &hooks,
+            &dispatcher,
+            || panic!("release does not retarget")
+        ),
+        EventDisposition::Suppress
+    );
+    assert!(owner.shutdown());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn pan_queue_rejection_fails_open() {
+    let (dispatcher, mut owner, _events) = test_dispatcher();
+    let hooks = Arc::new(RwLock::new(HookMaps {
+        bindings: BTreeMap::from([(ButtonId::MiddleClick, Action::Pan.into())]),
+        ..HookMaps::default()
+    }));
+    let mouse = EventDevice {
+        vendor_id: Some(0x046d),
+        product_name: Some("Logitech MX Anywhere 2S".into()),
+        ..EventDevice::default()
+    };
+    let (scroll, _rx) = ScrollInputHandle::standalone_for_test(
+        ScrollInputHandle::TEST_QUEUE_CAPACITY,
+        false,
+        openlogi_core::config::VerticalScrollSensitivity::DEFAULT,
+    );
+    for _ in 0..ScrollInputHandle::TEST_QUEUE_CAPACITY {
+        assert!(scroll.try_hook_pan_scroll(ScrollDelta::pixels(1.0, 0.0), false));
+    }
+    assert_eq!(
+        press_button_with_source(
+            ButtonId::MiddleClick,
+            true,
+            Some(&mouse),
+            7,
+            &hooks,
+            &dispatcher,
+            || None
+        ),
+        EventDisposition::Suppress
+    );
+    assert_eq!(
+        handle_moved(4, 0, true, Some(7), &hooks, &dispatcher, Some(&scroll)),
+        EventDisposition::PassThrough,
+        "rejected pan frame must fail open so pointer movement is never swallowed"
+    );
+    let phase = PRESSES.with_borrow(|presses| {
+        presses.phases.values().find_map(|phase| match phase {
+            PressPhase::HeldAsPan { hold } => Some(hold.phase),
+            _ => None,
+        })
+    });
+    assert_eq!(
+        phase,
+        Some(PanPhase::DraggingWithoutOutput),
+        "a rejected frame must not mark the hold as Scrolling"
+    );
     assert_eq!(
         press_button_with_source(
             ButtonId::MiddleClick,

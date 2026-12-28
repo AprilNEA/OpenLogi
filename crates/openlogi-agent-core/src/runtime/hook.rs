@@ -191,6 +191,80 @@ struct PanPress {
     source_id: Option<u64>,
 }
 
+/// Explicit lifecycle phase of a [`PanHold`]. Every mutation goes through
+/// [`PanPhase::transition`], making invalid combinations (such as scrolling
+/// before crossing the click slop or tracking cross-axis travel without a
+/// latched axis) unrepresentable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanPhase {
+    /// Below [`PAN_CLICK_SLOP`] net displacement from the press point;
+    /// releasing fires the button's native click.
+    Pending { offset_x: i32, offset_y: i32 },
+    /// Past click slop (so release will not click), but no scroll frame has
+    /// been accepted by the worker yet.
+    DraggingWithoutOutput,
+    /// At least one scroll frame has been accepted, so ending the hold must
+    /// send a latch-ending pulse.
+    Scrolling { axis: PanAxis, cross_travel: i32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanTransition {
+    Moved { offset_x: i32, offset_y: i32 },
+    CrossedSlop,
+    ScrollAccepted { axis: PanAxis, cross_travel: i32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanTransitionError {
+    AlreadyDragging,
+    NotDragging,
+}
+
+impl PanPhase {
+    fn transition(&mut self, event: PanTransition) -> Result<(), PanTransitionError> {
+        let next = match (*self, event) {
+            (Self::Pending { .. }, PanTransition::Moved { offset_x, offset_y }) => {
+                Self::Pending { offset_x, offset_y }
+            }
+            (Self::Pending { .. }, PanTransition::CrossedSlop) => Self::DraggingWithoutOutput,
+            (
+                Self::DraggingWithoutOutput | Self::Scrolling { .. },
+                PanTransition::ScrollAccepted { axis, cross_travel },
+            ) => Self::Scrolling { axis, cross_travel },
+            (
+                Self::DraggingWithoutOutput | Self::Scrolling { .. },
+                PanTransition::Moved { .. } | PanTransition::CrossedSlop,
+            ) => return Err(PanTransitionError::AlreadyDragging),
+            (Self::Pending { .. }, PanTransition::ScrollAccepted { .. }) => {
+                return Err(PanTransitionError::NotDragging);
+            }
+        };
+        *self = next;
+        Ok(())
+    }
+
+    fn is_click(self) -> bool {
+        matches!(self, Self::Pending { .. })
+    }
+
+    fn emitted_scroll(self) -> bool {
+        matches!(self, Self::Scrolling { .. })
+    }
+}
+
+/// A scroll frame prepared by [`PanHold::plan_move`] but not yet committed to
+/// [`PanPhase::Scrolling`] or sub-pixel residuals. Callers commit only after
+/// the scroll worker accepts the frame, so rejected moves neither lie about
+/// active scroll latches nor lose/double-count residuals.
+struct PendingPanFrame {
+    press: PressToken,
+    frame: PanFrame,
+    next_phase: PanTransition,
+    next_residual_x: f64,
+    next_residual_y: f64,
+}
+
 /// A pan press: pointer travel becomes scroll distance, the pointer stays
 /// pinned unless `move_pointer` is set, and a release without travel becomes
 /// the button's native click.
@@ -201,13 +275,9 @@ struct PanHold {
     scroll_scale: f64,
     move_pointer: bool,
     source_id: Option<u64>,
-    travel: i32,
-    dragged: bool,
-    emitted_scroll: bool,
+    phase: PanPhase,
     residual_x: f64,
     residual_y: f64,
-    latched_axis: Option<PanAxis>,
-    cross_travel: i32,
 }
 
 impl PanHold {
@@ -224,32 +294,39 @@ impl PanHold {
             scroll_scale,
             move_pointer,
             source_id,
-            travel: 0,
-            dragged: false,
-            emitted_scroll: false,
+            phase: PanPhase::Pending {
+                offset_x: 0,
+                offset_y: 0,
+            },
             residual_x: 0.0,
             residual_y: 0.0,
-            latched_axis: None,
-            cross_travel: 0,
         }
     }
 
-    /// Feed pointer travel (positive right/down) and return the scroll to post.
-    /// Travel below the click slop is held back, so a slightly shaky click does
-    /// not also scroll.
-    fn moved(&mut self, dx: i32, dy: i32, now: Instant) -> Option<PanFrame> {
+    /// Feed pointer travel (positive right/down) and prepare a scroll frame
+    /// without committing [`PanPhase::Scrolling`] until the worker accepts it.
+    /// Net displacement below [`PAN_CLICK_SLOP`] from the press point stays in
+    /// [`PanPhase::Pending`], so small hand jitter never swallows a click.
+    fn plan_move(&mut self, dx: i32, dy: i32, now: Instant) -> Option<PendingPanFrame> {
         if dx == 0 && dy == 0 {
             return None;
         }
         self.last_activity_at = now;
-        self.travel = self
-            .travel
-            .saturating_add(dx.saturating_abs())
-            .saturating_add(dy.saturating_abs());
-        if !self.dragged && self.travel < PAN_CLICK_SLOP {
-            return None;
+        if let PanPhase::Pending { offset_x, offset_y } = self.phase {
+            let next_x = offset_x.saturating_add(dx);
+            let next_y = offset_y.saturating_add(dy);
+            let displacement = next_x
+                .saturating_abs()
+                .saturating_add(next_y.saturating_abs());
+            if displacement < PAN_CLICK_SLOP {
+                let _ = self.phase.transition(PanTransition::Moved {
+                    offset_x: next_x,
+                    offset_y: next_y,
+                });
+                return None;
+            }
+            let _ = self.phase.transition(PanTransition::CrossedSlop);
         }
-        self.dragged = true;
         // Grab panning follows the pointer on both axes. This relies on macOS's
         // raw CGEvent Axis 2 pass-through, where positive horizontal scroll moves
         // the content right/left as documented: positive x scrolls the viewport
@@ -257,60 +334,63 @@ impl PanHold {
         // maps to positive vertical scroll (content down). `ScrollDelta` describes
         // +x as scrolling right for the other platform adapters; a non-macOS Pan
         // implementation must normalize that x sign.
-        let mut x = quantize_pan_axis(&mut self.residual_x, dx, self.scroll_scale);
-        let mut y = quantize_pan_axis(&mut self.residual_y, dy, self.scroll_scale);
+        let mut next_residual_x = self.residual_x;
+        let mut next_residual_y = self.residual_y;
+        let mut x = quantize_pan_axis(&mut next_residual_x, dx, self.scroll_scale);
+        let mut y = quantize_pan_axis(&mut next_residual_y, dy, self.scroll_scale);
         if x == 0 && y == 0 {
+            self.residual_x = next_residual_x;
+            self.residual_y = next_residual_y;
             return None;
         }
-        self.emitted_scroll = true;
-        let reset_latch = self.update_axis_latch(&mut x, &mut y);
-        Some(PanFrame {
-            delta: ScrollDelta::pixels(f64::from(x), f64::from(y)),
-            reset_latch,
+        let latch = match self.phase {
+            PanPhase::Scrolling { axis, cross_travel } => Some((axis, cross_travel)),
+            PanPhase::Pending { .. } | PanPhase::DraggingWithoutOutput => None,
+        };
+        let (reset_latch, next_axis, next_cross_travel) = next_axis_latch(
+            latch,
+            &mut x,
+            &mut y,
+            &mut next_residual_x,
+            &mut next_residual_y,
+        );
+        Some(PendingPanFrame {
+            press: self.press.clone(),
+            frame: PanFrame {
+                delta: ScrollDelta::pixels(f64::from(x), f64::from(y)),
+                reset_latch,
+            },
+            next_phase: PanTransition::ScrollAccepted {
+                axis: next_axis,
+                cross_travel: next_cross_travel,
+            },
+            next_residual_x,
+            next_residual_y,
         })
     }
 
-    /// Detect when a drag clearly switches between vertical and horizontal
-    /// motion so the scroll worker can break Chromium's / AppKit's active
-    /// scroll latch before posting the frame. True 2D diagonal panning never
-    /// triggers resets, and any minor orthogonal component deferred on the
-    /// single re-latch frame is carried back into its sub-pixel residual.
-    fn update_axis_latch(&mut self, x: &mut i32, y: &mut i32) -> bool {
-        let ax = x.saturating_abs();
-        let ay = y.saturating_abs();
-        let Some(axis) = self.latched_axis else {
-            self.latched_axis = Some(if ax >= ay {
-                PanAxis::Horizontal
-            } else {
-                PanAxis::Vertical
-            });
-            return false;
-        };
-        let (same, cross, other) = match axis {
-            PanAxis::Horizontal => (ax, ay, PanAxis::Vertical),
-            PanAxis::Vertical => (ay, ax, PanAxis::Horizontal),
-        };
-        if cross >= same.saturating_mul(2) {
-            self.cross_travel = self.cross_travel.saturating_add(cross);
-            if self.cross_travel >= PAN_AXIS_SWITCH_TRAVEL {
-                self.latched_axis = Some(other);
-                self.cross_travel = 0;
-                match other {
-                    PanAxis::Horizontal => {
-                        self.residual_y += f64::from(*y);
-                        *y = 0;
-                    }
-                    PanAxis::Vertical => {
-                        self.residual_x += f64::from(*x);
-                        *x = 0;
-                    }
-                }
-                return true;
-            }
-        } else {
-            self.cross_travel = 0;
+    /// Commit a frame returned by [`Self::plan_move`] once the scroll worker
+    /// accepts it.
+    fn commit_frame(&mut self, pending: &PendingPanFrame) {
+        if self.press != pending.press {
+            return;
         }
-        false
+        if self.phase.transition(pending.next_phase).is_ok() {
+            self.residual_x = pending.next_residual_x;
+            self.residual_y = pending.next_residual_y;
+        }
+    }
+
+    #[cfg(test)]
+    fn moved(&mut self, dx: i32, dy: i32, now: Instant) -> Option<PanFrame> {
+        let pending = self.plan_move(dx, dy, now)?;
+        let frame = pending.frame;
+        self.commit_frame(&pending);
+        Some(frame)
+    }
+
+    fn emitted_scroll(&self) -> bool {
+        self.phase.emitted_scroll()
     }
 
     /// A pan with no pointer activity for [`HOLD_STALE_AFTER`] has lost its
@@ -321,8 +401,54 @@ impl PanHold {
 
     /// End the hold, returning its exact token and whether it was a click.
     fn end(self) -> (PressToken, bool) {
-        (self.press, !self.dragged)
+        (self.press, self.phase.is_click())
     }
+}
+
+/// Detect when a drag clearly switches between vertical and horizontal motion
+/// so the scroll worker can break Chromium's / AppKit's active scroll latch
+/// before posting the frame. True 2D diagonal panning never triggers resets,
+/// and any minor orthogonal component deferred on the single re-latch frame is
+/// carried back into its sub-pixel residual.
+fn next_axis_latch(
+    current: Option<(PanAxis, i32)>,
+    x: &mut i32,
+    y: &mut i32,
+    residual_x: &mut f64,
+    residual_y: &mut f64,
+) -> (bool, PanAxis, i32) {
+    let ax = x.saturating_abs();
+    let ay = y.saturating_abs();
+    let Some((axis, cross_travel)) = current else {
+        let initial = if ax >= ay {
+            PanAxis::Horizontal
+        } else {
+            PanAxis::Vertical
+        };
+        return (false, initial, 0);
+    };
+    let (same, cross, other) = match axis {
+        PanAxis::Horizontal => (ax, ay, PanAxis::Vertical),
+        PanAxis::Vertical => (ay, ax, PanAxis::Horizontal),
+    };
+    if cross >= same.saturating_mul(2) {
+        let next_cross = cross_travel.saturating_add(cross);
+        if next_cross >= PAN_AXIS_SWITCH_TRAVEL {
+            match other {
+                PanAxis::Horizontal => {
+                    *residual_y += f64::from(*y);
+                    *y = 0;
+                }
+                PanAxis::Vertical => {
+                    *residual_x += f64::from(*x);
+                    *x = 0;
+                }
+            }
+            return (true, other, 0);
+        }
+        return (false, axis, next_cross);
+    }
+    (false, axis, 0)
 }
 
 #[expect(
@@ -345,7 +471,7 @@ fn quantize_pan_axis(residual: &mut f64, delta: i32, scale: f64) -> i32 {
 /// cannot stay locked forever.
 enum PanMotion {
     Active {
-        frame: Option<PanFrame>,
+        pending: Option<PendingPanFrame>,
         move_pointer: bool,
     },
     Stale {
@@ -541,7 +667,7 @@ impl ButtonPresses {
         for key in ended {
             if matches!(
                 self.phases.remove(&key),
-                Some(PressPhase::HeldAsPan { hold }) if hold.emitted_scroll
+                Some(PressPhase::HeldAsPan { hold }) if hold.emitted_scroll()
             ) {
                 had_dragged_pan = true;
             }
@@ -640,9 +766,18 @@ impl ButtonPresses {
             return None;
         }
         Some(PanMotion::Active {
-            frame: hold.moved(dx, dy, now),
+            pending: hold.plan_move(dx, dy, now),
             move_pointer: hold.move_pointer,
         })
+    }
+
+    fn commit_pan_frame(&mut self, pending: &PendingPanFrame) {
+        if let Some(hold) = self.phases.values_mut().find_map(|phase| match phase {
+            PressPhase::HeldAsPan { hold } => Some(hold),
+            _ => None,
+        }) {
+            hold.commit_frame(pending);
+        }
     }
 }
 
@@ -854,7 +989,7 @@ fn cancel_abandoned_pan(
     dispatcher: &ActionDispatcher,
     scroll: Option<&ScrollInputHandle>,
 ) {
-    if hold.emitted_scroll
+    if hold.emitted_scroll()
         && let Some(scroll) = scroll
     {
         let _ = scroll.try_hook_pan_end();
@@ -978,7 +1113,7 @@ fn end_press(
             dispatcher.try_hook_button_up(device, id);
         }
         PressPhase::HeldAsPan { hold } => {
-            let emitted_scroll = hold.emitted_scroll;
+            let emitted_scroll = hold.emitted_scroll();
             let (press, was_click) = hold.end();
             if was_click {
                 dispatcher.try_dispatch_while_pressed(&press, &default_binding(id));
@@ -1029,11 +1164,17 @@ fn handle_moved(
     if remappable {
         match PRESSES.with_borrow_mut(|presses| presses.pan_moved(delta_x, delta_y, source_id)) {
             Some(PanMotion::Active {
-                frame,
+                pending,
                 move_pointer,
             }) => {
-                if let (Some(frame), Some(scroll)) = (frame, scroll) {
-                    let _ = scroll.try_hook_pan_scroll(frame.delta, frame.reset_latch);
+                if let Some(pending) = pending {
+                    let queued = scroll.is_some_and(|scroll| {
+                        scroll.try_hook_pan_scroll(pending.frame.delta, pending.frame.reset_latch)
+                    });
+                    if !queued {
+                        return EventDisposition::PassThrough;
+                    }
+                    PRESSES.with_borrow_mut(|presses| presses.commit_pan_frame(&pending));
                 }
                 return if move_pointer {
                     EventDisposition::PassThrough

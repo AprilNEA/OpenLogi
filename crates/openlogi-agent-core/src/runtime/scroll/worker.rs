@@ -283,6 +283,35 @@ pub struct ScrollInputHandle {
     preferences: Arc<ScrollPreferences>,
 }
 
+#[cfg(all(test, target_os = "macos"))]
+#[expect(
+    dead_code,
+    reason = "holds the receiving end open so tests observe a full queue instead of Disconnected"
+)]
+pub(crate) struct TestScrollQueue(mpsc::Receiver<ScrollCommand>);
+
+#[cfg(all(test, target_os = "macos"))]
+impl ScrollInputHandle {
+    pub(crate) fn standalone_for_test(
+        capacity: usize,
+        smooth_scroll: bool,
+        vertical_sensitivity: VerticalScrollSensitivity,
+    ) -> (Self, TestScrollQueue) {
+        let (commands, receiver) = mpsc::sync_channel(capacity);
+        let (controls, _control_rx) = mpsc::channel();
+        let handle = Self {
+            commands,
+            controls,
+            generation: Arc::new(AtomicU64::new(0)),
+            accepting: Arc::new(AtomicBool::new(true)),
+            preferences: Arc::new(ScrollPreferences::new(smooth_scroll, vertical_sensitivity)),
+        };
+        (handle, TestScrollQueue(receiver))
+    }
+
+    pub(crate) const TEST_QUEUE_CAPACITY: usize = INPUT_QUEUE_CAPACITY;
+}
+
 impl ScrollInputHandle {
     /// Queue one ordinary wheel impulse from the current OS-hook thread.
     ///
