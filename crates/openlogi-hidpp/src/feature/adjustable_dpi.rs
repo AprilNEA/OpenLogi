@@ -304,7 +304,7 @@ mod tests {
             let (raw, handle) = MockRawHidChannel::new();
             let channel = Arc::new(channel_with_reader(raw).await);
             let feature = super::AdjustableDpiFeature::new(channel, 0xff, 18);
-            let mut write = Box::pin(feature.set_sensor_dpi(0, 2300));
+            let mut write = std::pin::pin!(feature.set_sensor_dpi(0, 2300));
             assert!(futures::poll!(write.as_mut()).is_pending());
 
             let reports = handle.written_reports();
