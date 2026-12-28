@@ -1714,19 +1714,7 @@ impl Orchestrator {
             hid_open_failures,
         };
         self.publish_inventory();
-        // Retire departing routes before forgetting them. Offline routes that
-        // remain in inventory still observe config changes without doing I/O.
-        for old in &self.devices {
-            let Some(route) = &old.route else { continue };
-            let next = devices.iter().find(|dev| same_device_lifecycle(old, dev));
-            if next.is_none() {
-                self.shared.disabled_keys_order.retire(route);
-            }
-            if next.is_none_or(|dev| old.online && !dev.online) {
-                self.shared.transport_turns.retire_lighting(route);
-                self.shared.analog_order.retire(route);
-            }
-        }
+        self.retire_departing_routes(&devices);
         self.disabled_keys_recovery =
             carry_lifecycle_budgets(&self.devices, &devices, &self.disabled_keys_recovery);
         for dev in &devices {
@@ -1827,6 +1815,23 @@ impl Orchestrator {
         self.devices = devices;
         self.current = next_current;
         self.rebuild();
+    }
+
+    /// Retire departing routes before `devices` replaces the current set.
+    /// Offline routes that remain in inventory still observe config changes
+    /// without doing I/O.
+    fn retire_departing_routes(&self, devices: &[AgentDevice]) {
+        for old in &self.devices {
+            let Some(route) = &old.route else { continue };
+            let next = devices.iter().find(|dev| same_device_lifecycle(old, dev));
+            if next.is_none() {
+                self.shared.disabled_keys_order.retire(route);
+            }
+            if next.is_none_or(|dev| old.online && !dev.online) {
+                self.shared.transport_turns.retire_lighting(route);
+                self.shared.analog_order.retire(route);
+            }
+        }
     }
 
     /// Start each planned Disable Keys recovery and announce it to clients,
