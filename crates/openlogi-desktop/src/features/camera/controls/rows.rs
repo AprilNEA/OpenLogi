@@ -277,8 +277,8 @@ fn control_row(
         // handlers: the thumb's mouse-down stops propagation (a bubbled click
         // never fires), and a track click would jump the value and then
         // re-commit it from its deferred Release event after the reset ran.
-        .capture_any_mouse_down(cx.listener(
-            move |panel, event: &MouseDownEvent, window, cx| {
+        .capture_any_mouse_down(
+            cx.listener(move |panel, event: &MouseDownEvent, window, cx| {
                 // A locked control takes no reset either: it would store a
                 // value the picture shows only once zoom goes up.
                 if event.button == MouseButton::Left
@@ -288,8 +288,8 @@ fn control_row(
                     cx.stop_propagation();
                     panel.reset_control(ix, window, cx);
                 }
-            },
-        ))
+            }),
+        )
         .child(label_cell)
         .child(
             div()

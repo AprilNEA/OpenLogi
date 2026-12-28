@@ -4,7 +4,9 @@
 //! Shared because more than one module needs a device with a feature table of
 //! its choosing — `write` drives DPI and lighting against one, `host_switch`
 //! needs a keyboard whose host slots it can dictate. Each module keeps its own
-//! responder; only the plumbing lives here.
+//! responder; only the plumbing lives here, plus the one device two modules
+//! drive: the `scripted_mouse` whose `0x1b04` table capture arming and the
+//! diagnostics both reconcile.
 
 use std::sync::Arc;
 
@@ -70,6 +72,45 @@ pub(crate) async fn scripted_channel(raw: impl RawHidChannel) -> Arc<HidppChanne
     )
 }
 
+/// A known Bolt mouse with one verified physical identity, for exercising
+/// registry publications across the slot's online and offline transitions.
+#[cfg(test)]
+pub(crate) fn bolt_inventory(
+    unit_id: [u8; 4],
+    online: bool,
+) -> openlogi_core::device::DeviceInventory {
+    use openlogi_core::device::{
+        DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports, PairedDevice, ReceiverInfo,
+    };
+    DeviceInventory {
+        receiver: ReceiverInfo {
+            name: "Bolt".into(),
+            vendor_id: 0x046d,
+            product_id: 0xc548,
+            unique_id: Some("test".into()),
+        },
+        paired: vec![PairedDevice {
+            slot: 1,
+            codename: None,
+            wpid: None,
+            kind: DeviceKind::Mouse,
+            online,
+            battery: None,
+            capabilities: None,
+            settings_revision: 0,
+            hidpp10: false,
+            model_info: Some(DeviceModelInfo {
+                entity_count: 1,
+                serial_number: None,
+                unit_id,
+                transports: DeviceTransports::default(),
+                model_ids: [0; 3],
+                extended_model_id: 0,
+            }),
+        }],
+    }
+}
+
 /// Build a route-bound scripted channel for a higher-layer test.
 #[cfg(feature = "test-support")]
 pub async fn scripted_shared_channel(
@@ -77,6 +118,11 @@ pub async fn scripted_shared_channel(
     responder: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static,
 ) -> (SharedChannel, ReplayChannelHandle) {
     let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(responder);
+    let raw = if matches!(route, DeviceRoute::Bolt { .. }) {
+        raw.presenting_as(0xc548)
+    } else {
+        raw
+    };
     let channel = scripted_channel(raw).await;
     (SharedChannel::new(channel, route), handle)
 }
@@ -118,6 +164,84 @@ pub fn republish_scripted_channel(
         [shared.route().clone()],
         Arc::clone(shared.channel()),
     );
+}
+
+/// One scripted `0x1b04` control row: identity, capability flags, and the
+/// volatile reporting byte a dead process may have left behind.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) struct ScriptedControl {
+    pub(crate) cid: u16,
+    pub(crate) task_id: u16,
+    pub(crate) flags: u16,
+    pub(crate) reporting: u8,
+}
+
+/// A HID++ 2.0 mouse whose `0x1b04` (at feature index `0x22`) exposes
+/// `controls`; every `setCidReporting` is echoed back, except that writes to
+/// `reject` fail with a feature error.
+#[cfg(test)]
+pub(crate) fn scripted_mouse(
+    controls: Vec<ScriptedControl>,
+    reject: Option<u16>,
+) -> impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static {
+    move |request| {
+        let mut response = vec![0u8; 20];
+        response[0] = 0x11;
+        response[1..4].copy_from_slice(&request[1..4]);
+        match (request[2], request[3] >> 4) {
+            (0, 1) => response[4] = 4,
+            (0, 0) => response[4] = 0x22,
+            (0x22, 0) => response[4] = u8::try_from(controls.len()).expect("small table"),
+            (0x22, 1) => {
+                let row = controls[usize::from(request[4])];
+                response[4..6].copy_from_slice(&row.cid.to_be_bytes());
+                response[6..8].copy_from_slice(&row.task_id.to_be_bytes());
+                let [additional, primary] = row.flags.to_be_bytes();
+                response[8] = primary;
+                response[12] = additional;
+            }
+            (0x22, 2) => {
+                let cid = u16::from_be_bytes([request[4], request[5]]);
+                let row = controls
+                    .iter()
+                    .find(|row| row.cid == cid)
+                    .expect("reporting is only read for exposed controls");
+                response[4..6].copy_from_slice(&request[4..6]);
+                response[6] = row.reporting;
+            }
+            (0x22, 3) => {
+                let cid = u16::from_be_bytes([request[4], request[5]]);
+                if reject == Some(cid) {
+                    return Some(feature_error(request, 0x08));
+                }
+                return Some(request.to_vec());
+            }
+            _ => return None,
+        }
+        Some(response)
+    }
+}
+
+/// True for a `getCidReporting` request on the [`scripted_mouse`] for `cid`.
+#[cfg(test)]
+pub(crate) fn is_reporting_read_for(request: &[u8], cid: u16) -> bool {
+    request.len() >= 6
+        && request[2] == 0x22
+        && request[3] >> 4 == 2
+        && u16::from_be_bytes([request[4], request[5]]) == cid
+}
+
+/// `(cid, reporting byte)` of every `setCidReporting` the [`scripted_mouse`]
+/// received, in order.
+#[cfg(test)]
+pub(crate) fn reporting_writes(handle: &crate::replay::ReplayChannelHandle) -> Vec<(u16, u8)> {
+    handle
+        .written_reports()
+        .into_iter()
+        .filter(|request| request[2] == 0x22 && request[3] >> 4 == 3)
+        .map(|request| (u16::from_be_bytes([request[4], request[5]]), request[6]))
+        .collect()
 }
 
 /// Outcome produced when the scripted backend opens a listed node.
