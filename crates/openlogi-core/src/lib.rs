@@ -21,6 +21,8 @@ pub mod bindings;
 pub mod brand;
 pub mod color;
 pub mod config;
+#[cfg(feature = "fs")]
+pub mod custom_icons;
 pub mod device;
 pub mod device_order;
 pub mod diagnostics;

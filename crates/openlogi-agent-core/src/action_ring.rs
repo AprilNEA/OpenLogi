@@ -6,13 +6,15 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use openlogi_core::action_ring::DISPLAY_LIFETIME;
 use openlogi_core::binding::{
-    Action, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot,
+    Action, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot, CustomIconSvg,
+    RingIcon,
 };
+use openlogi_core::custom_icons::CustomIconScan;
 use openlogi_hid::DeviceRoute;
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, Generation, OBSERVE_HOLD,
@@ -53,6 +55,35 @@ pub struct ActionRingSessionSpec {
     pub language: Option<String>,
     /// How large the overlay draws the ring.
     pub size: ActionRingSize,
+    /// The icons folder as last scanned, to resolve custom slot glyphs from.
+    pub custom_icons: Arc<CustomIconScan>,
+}
+
+/// The glyph the overlay draws for one slot: the user's choice when it
+/// resolves, otherwise the action's own icon.
+///
+/// A custom icon that went missing or stopped validating since it was chosen
+/// falls back to the action's glyph rather than leaving the slot blank.
+fn resolve_icon(
+    action: &Action,
+    chosen: Option<RingIcon>,
+    custom_icons: &CustomIconScan,
+) -> (ActionRingIcon, Option<CustomIconSvg>) {
+    let fallback = ActionRingIcon::for_action(action);
+    match chosen {
+        None => (fallback, None),
+        Some(RingIcon::Builtin(icon)) => (icon, None),
+        Some(RingIcon::Custom(name)) => {
+            let svg = custom_icons.get(&name).cloned();
+            if svg.is_none() {
+                tracing::warn!(
+                    icon = %name,
+                    "custom Actions Ring icon is missing or invalid; using the action's icon"
+                );
+            }
+            (fallback, svg)
+        }
+    }
 }
 
 /// A validated slot activation returned to the action dispatcher.
@@ -175,12 +206,14 @@ impl ActionRingManager {
         for (slot, entry) in spec.layout.slots {
             let (action, custom_icon, custom_label) = entry.into_parts();
             let literal = custom_label.is_some();
+            let (icon, custom_svg) = resolve_icon(&action, custom_icon, &spec.custom_icons);
             slots.insert(
                 slot,
                 ActionRingPresentation {
                     label: custom_label.unwrap_or_else(|| action.label()),
                     literal,
-                    icon: custom_icon.unwrap_or_else(|| ActionRingIcon::for_action(&action)),
+                    icon,
+                    custom_svg,
                 },
             );
             actions.insert(slot, action);
@@ -372,6 +405,8 @@ impl ActionRingManager {
 
 #[cfg(test)]
 mod tests {
+    use openlogi_core::binding::CustomIconName;
+
     use super::*;
     use openlogi_core::binding::ActionRingConfig;
 
@@ -382,6 +417,7 @@ mod tests {
             layout: ActionRingConfig::default().default,
             language: None,
             size: ActionRingSize::default(),
+            custom_icons: Arc::default(),
         }
     }
 
@@ -400,7 +436,7 @@ mod tests {
         let manager = ActionRingManager::default();
         let mut spec = spec();
         spec.layout
-            .set_icon(ActionRingSlot::Top, Some(ActionRingIcon::Keyboard));
+            .set_icon(ActionRingSlot::Top, Some(ActionRingIcon::Keyboard.into()));
         spec.language = Some("fr".to_string());
         spec.size = ActionRingSize::Large;
         let invocation = manager.begin(spec);
@@ -410,10 +446,48 @@ mod tests {
                 label: "Cut".to_string(),
                 literal: false,
                 icon: ActionRingIcon::Keyboard,
+                custom_svg: None,
             }
         );
         assert_eq!(invocation.language.as_deref(), Some("fr"));
         assert_eq!(invocation.size, ActionRingSize::Large);
+    }
+
+    const CUSTOM_GLYPH: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="4" height="4"/></svg>"#;
+
+    #[test]
+    fn a_custom_icon_reaches_the_overlay_as_validated_svg() {
+        let manager = ActionRingManager::default();
+        let name = CustomIconName::new("zoom").expect("valid name");
+        let svg = CustomIconSvg::validate(CUSTOM_GLYPH.as_bytes()).expect("valid glyph");
+        let mut spec = spec();
+        spec.layout
+            .set_icon(ActionRingSlot::Top, Some(RingIcon::Custom(name.clone())));
+        let mut scan = CustomIconScan::default();
+        scan.icons.insert(name, svg.clone());
+        spec.custom_icons = Arc::new(scan);
+
+        let invocation = manager.begin(spec);
+        let top = &invocation.slots[&ActionRingSlot::Top];
+        assert_eq!(top.custom_svg.as_ref(), Some(&svg));
+        // The built-in fallback is still the action's own glyph.
+        assert_eq!(top.icon, ActionRingIcon::for_action(&Action::Cut));
+    }
+
+    #[test]
+    fn a_missing_custom_icon_falls_back_to_the_action_icon() {
+        let manager = ActionRingManager::default();
+        let mut spec = spec();
+        spec.layout.set_icon(
+            ActionRingSlot::Top,
+            Some(RingIcon::Custom(
+                CustomIconName::new("gone").expect("valid name"),
+            )),
+        );
+        let invocation = manager.begin(spec);
+        let top = &invocation.slots[&ActionRingSlot::Top];
+        assert_eq!(top.custom_svg, None);
+        assert_eq!(top.icon, ActionRingIcon::for_action(&Action::Cut));
     }
 
     #[tokio::test]

@@ -14,9 +14,68 @@ use thiserror::Error;
 use super::Action;
 use crate::app::{AppAliases, overlay_for, profile_key_for};
 
+mod custom_icon;
 mod icon;
 
+pub use custom_icon::{
+    CUSTOM_ICON_ASSET_PREFIX, CUSTOM_ICON_EXTENSION, CustomIconName, CustomIconNameError,
+    CustomIconSvg, IconFormatError, MAX_CUSTOM_ICON_BYTES, MAX_CUSTOM_ICON_NAME_LEN,
+};
 pub use icon::ActionRingIcon;
+
+/// The icon a user chose for a ring slot: one of the built-in glyphs, or a
+/// custom SVG from the icons folder, referenced by name.
+///
+/// In TOML a built-in glyph is its variant name (`icon = "Keyboard"`, the
+/// format every earlier config used) and a custom one is a table
+/// (`icon = { custom = "zoom" }`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "RingIconRepr", into = "RingIconRepr")]
+pub enum RingIcon {
+    /// A glyph shipped with OpenLogi.
+    Builtin(ActionRingIcon),
+    /// A user-supplied SVG, by its name in the icons folder.
+    Custom(CustomIconName),
+}
+
+impl From<ActionRingIcon> for RingIcon {
+    fn from(icon: ActionRingIcon) -> Self {
+        Self::Builtin(icon)
+    }
+}
+
+/// `RingIcon`'s TOML shape. Untagged so a bare string stays a built-in glyph;
+/// the custom form is a one-key table, which a string can never match.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum RingIconRepr {
+    Builtin(ActionRingIcon),
+    Custom(CustomIconRef),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CustomIconRef {
+    custom: CustomIconName,
+}
+
+impl From<RingIconRepr> for RingIcon {
+    fn from(repr: RingIconRepr) -> Self {
+        match repr {
+            RingIconRepr::Builtin(icon) => Self::Builtin(icon),
+            RingIconRepr::Custom(CustomIconRef { custom }) => Self::Custom(custom),
+        }
+    }
+}
+
+impl From<RingIcon> for RingIconRepr {
+    fn from(icon: RingIcon) -> Self {
+        match icon {
+            RingIcon::Builtin(icon) => Self::Builtin(icon),
+            RingIcon::Custom(custom) => Self::Custom(CustomIconRef { custom }),
+        }
+    }
+}
 
 /// Variant names are part of the TOML schema and must remain stable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -175,7 +234,7 @@ fn validate_ring_action(action: &Action) -> Result<(), RingActionError> {
 pub struct ActionRingEntry {
     action: RingAction,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    icon: Option<ActionRingIcon>,
+    icon: Option<RingIcon>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<String>,
 }
@@ -199,8 +258,8 @@ impl ActionRingEntry {
 
     /// User-selected icon, or `None` to derive it from [`Self::action`].
     #[must_use]
-    pub const fn custom_icon(&self) -> Option<ActionRingIcon> {
-        self.icon
+    pub const fn custom_icon(&self) -> Option<&RingIcon> {
+        self.icon.as_ref()
     }
 
     /// `None` derives one from [`Self::action`]. Free text: the overlay's
@@ -213,7 +272,7 @@ impl ActionRingEntry {
 
     /// Consume the entry into its action, custom icon, and custom label.
     #[must_use]
-    pub fn into_parts(self) -> (Action, Option<ActionRingIcon>, Option<String>) {
+    pub fn into_parts(self) -> (Action, Option<RingIcon>, Option<String>) {
         (self.action.into_action(), self.icon, self.label)
     }
 
@@ -221,7 +280,7 @@ impl ActionRingEntry {
         self.action = action;
     }
 
-    fn set_icon(&mut self, icon: Option<ActionRingIcon>) {
+    fn set_icon(&mut self, icon: Option<RingIcon>) {
         self.icon = icon;
     }
 
@@ -255,7 +314,7 @@ impl ActionRingLayout {
     }
 
     /// Set a custom icon for a populated slot. Empty slots remain empty.
-    pub fn set_icon(&mut self, slot: ActionRingSlot, icon: Option<ActionRingIcon>) {
+    pub fn set_icon(&mut self, slot: ActionRingSlot, icon: Option<RingIcon>) {
         if let Some(entry) = self.slots.get_mut(&slot) {
             entry.set_icon(icon);
         }
@@ -503,7 +562,7 @@ mod tests {
     #[test]
     fn clearing_a_slot_cannot_leave_an_orphan_icon() {
         let mut layout = ActionRingLayout::default();
-        layout.set_icon(ActionRingSlot::Top, Some(ActionRingIcon::Keyboard));
+        layout.set_icon(ActionRingSlot::Top, Some(ActionRingIcon::Keyboard.into()));
         layout.set_action(ActionRingSlot::Top, None);
         assert!(!layout.slots.contains_key(&ActionRingSlot::Top));
     }
@@ -511,7 +570,7 @@ mod tests {
     #[test]
     fn custom_icons_roundtrip_without_changing_slot_actions() {
         let mut layout = ActionRingLayout::default();
-        layout.set_icon(ActionRingSlot::Top, Some(ActionRingIcon::Keyboard));
+        layout.set_icon(ActionRingSlot::Top, Some(ActionRingIcon::Keyboard.into()));
         let encoded = toml::to_string(&layout).expect("could not serialize ring layout");
         let decoded = toml::from_str::<ActionRingLayout>(&encoded)
             .expect("could not deserialize ring layout");
@@ -519,7 +578,7 @@ mod tests {
         assert_eq!(decoded.slots[&ActionRingSlot::Top].action(), &Action::Cut);
         assert_eq!(
             decoded.slots[&ActionRingSlot::Top].custom_icon(),
-            Some(ActionRingIcon::Keyboard)
+            Some(&RingIcon::Builtin(ActionRingIcon::Keyboard))
         );
     }
 
@@ -536,12 +595,50 @@ Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
         assert_eq!(layout.slots[&ActionRingSlot::Top].action(), &Action::Copy);
         assert_eq!(
             layout.slots[&ActionRingSlot::Top].custom_icon(),
-            Some(ActionRingIcon::Keyboard)
+            Some(&RingIcon::Builtin(ActionRingIcon::Keyboard))
         );
         assert!(matches!(
             layout.slots[&ActionRingSlot::Bottom].action(),
             Action::CustomShortcut(_)
         ));
+    }
+
+    #[test]
+    fn custom_icon_references_roundtrip_beside_builtin_ones() {
+        let layout = toml::from_str::<ActionRingLayout>(
+            r#"
+[slots]
+Top = { action = "Copy", icon = "Keyboard" }
+Bottom = { action = "Paste", icon = { custom = "zoom-mute" } }
+"#,
+        )
+        .expect("custom icon layout failed");
+        let zoom = CustomIconName::new("zoom-mute").expect("valid name");
+        assert_eq!(
+            layout.slots[&ActionRingSlot::Bottom].custom_icon(),
+            Some(&RingIcon::Custom(zoom))
+        );
+        let encoded = toml::to_string(&layout).expect("could not serialize ring layout");
+        assert!(encoded.contains(r#"icon = "Keyboard""#), "{encoded}");
+        let decoded = toml::from_str::<ActionRingLayout>(&encoded)
+            .expect("could not deserialize ring layout");
+        assert_eq!(decoded, layout);
+    }
+
+    #[test]
+    fn malformed_custom_icon_references_fail_deserialization() {
+        for icon in [
+            r#"{ custom = "../escape" }"#,
+            r#"{ custom = "" }"#,
+            r#"{ custom = "zoom", extra = 1 }"#,
+            r#""NotAGlyph""#,
+        ] {
+            let source = format!("action = \"Copy\"\nicon = {icon}\n");
+            assert!(
+                toml::from_str::<ActionRingEntry>(&source).is_err(),
+                "{icon} must not deserialize"
+            );
+        }
     }
 
     #[test]

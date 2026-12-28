@@ -6508,6 +6508,7 @@ dependencies = [
  "openlogi-device-registry",
  "percent-encoding",
  "plist",
+ "roxmltree 0.20.0",
  "rust-i18n",
  "serde",
  "sha2 0.10.9",

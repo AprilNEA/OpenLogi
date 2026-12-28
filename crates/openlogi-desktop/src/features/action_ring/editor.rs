@@ -1,21 +1,26 @@
 //! Categorized action, shortcut, path, and icon editor for one ring slot.
 
 use gpui::{
-    Entity, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle,
+    Entity, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled, div, linear_color_stop, linear_gradient,
     prelude::FluentBuilder as _, px, rgb, svg,
 };
 use gpui_kit::base::ScrollBounce;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     Icon, IconName, Selectable as _, button::Button, h_flex, input::InputState,
     scroll::ScrollableElement as _, v_flex,
 };
 use openlogi_core::binding::{
     Action, ActionRingEntry, ActionRingIcon, ActionRingSlot, ApplicationTarget, Category, KeyCombo,
-    RingAction,
+    RingAction, RingIcon,
 };
+use openlogi_core::custom_icons::CustomIconScan;
+
+use std::rc::Rc;
 
 use super::action_icons::action_icon_path;
+use super::custom_icons::rejection_message;
 use crate::features::binding_editor::editor_section;
 use crate::features::keyboard::editors::PowerUserKind;
 use crate::state::AppState;
@@ -35,9 +40,25 @@ pub(super) struct PowerUserInputs {
     pub(super) shell_command: Entity<InputState>,
 }
 
+/// Starts an import for a slot; the panel owns the file dialog and its task.
+pub(super) type ImportIcon = Rc<dyn Fn(ActionRingSlot, &mut gpui::App)>;
+
+/// What the icon picker shows beyond the built-in gallery: the user's icons
+/// folder, how to import into it, and the last import's refusal.
+pub(super) struct CustomIconPicker<'a> {
+    pub(super) scan: &'a CustomIconScan,
+    pub(super) import_error: Option<SharedString>,
+    pub(super) on_import: ImportIcon,
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one borrowed view-state handle per editor section the library lays out"
+)]
 pub(super) fn action_library(
     slot: ActionRingSlot,
     current: Option<&ActionRingEntry>,
+    custom_icons: &CustomIconPicker<'_>,
     application_input: &Entity<InputState>,
     shortcut_input: &Entity<InputState>,
     power_user: &PowerUserInputs,
@@ -95,6 +116,7 @@ pub(super) fn action_library(
                         slot,
                         action,
                         current.and_then(ActionRingEntry::custom_icon),
+                        custom_icons,
                         pal,
                     ))
                 })
@@ -196,7 +218,8 @@ fn action_rows_scroller(
 fn icon_editor(
     slot: ActionRingSlot,
     action: &Action,
-    current: Option<ActionRingIcon>,
+    current: Option<&RingIcon>,
+    custom_icons: &CustomIconPicker<'_>,
     pal: Palette,
 ) -> impl IntoElement {
     let default_path = action_icon_path(action);
@@ -222,18 +245,108 @@ fn icon_editor(
                             ("ring-custom-icon", index),
                             icon.asset_path(),
                             rust_i18n::t!(icon.translation_key()),
-                            current == Some(icon),
+                            current == Some(&RingIcon::Builtin(icon)),
                             pal,
                         )
-                        .on_click(move |_, _, cx| commit_icon(slot, Some(icon), cx))
+                        .on_click(move |_, _, cx| commit_icon(slot, Some(icon.into()), cx))
                     }),
             ),
         )
+        .child(custom_icon_editor(slot, current, custom_icons, pal))
+}
+
+/// The user's own icons, the import button, the format they must follow, and
+/// why the last import or any file in the folder was refused.
+fn custom_icon_editor(
+    slot: ActionRingSlot,
+    current: Option<&RingIcon>,
+    picker: &CustomIconPicker<'_>,
+    pal: Palette,
+) -> impl IntoElement {
+    let on_import = Rc::clone(&picker.on_import);
+    let import = Button::new("ring-import-icon")
+        .debug_selector(|| "ring-import-icon".into())
+        .size(px(32.0))
+        .rounded(px(16.0))
+        .icon(IconName::Plus)
+        .tooltip(tr!("action_ring.import_icon"))
+        .on_click(move |_, _, cx| on_import(slot, cx));
+    let skipped: Vec<String> = picker
+        .scan
+        .rejected
+        .iter()
+        .map(|(path, why)| {
+            let file = path
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+            format!("{file}: {}", rejection_message(why))
+        })
+        .collect();
+
+    v_flex()
+        .debug_selector(|| "ring-custom-icons".into())
+        .gap_1()
+        .child(editor_section(tr!("action_ring.custom_icons"), pal))
+        .child(
+            h_flex()
+                .flex_wrap()
+                .gap_1()
+                .children(
+                    picker
+                        .scan
+                        .icons
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (name, svg))| {
+                            let choice = RingIcon::Custom(name.clone());
+                            let selected = current == Some(&choice);
+                            icon_button(
+                                ("ring-user-icon", index),
+                                svg.asset_path().to_owned(),
+                                name.to_string(),
+                                selected,
+                                pal,
+                            )
+                            .on_click(move |_, _, cx| commit_icon(slot, Some(choice.clone()), cx))
+                        }),
+                )
+                .child(import),
+        )
+        .child(
+            div()
+                .px_2()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("action_ring.custom_icons_format")),
+        )
+        .when_some(picker.import_error.clone(), |section, error| {
+            section.child(
+                div()
+                    .debug_selector(|| "ring-import-error".into())
+                    .px_2()
+                    .text_caption()
+                    .text_color(pal.text_danger)
+                    .child(error),
+            )
+        })
+        .when(!skipped.is_empty(), |section| {
+            let count = skipped.len().to_string();
+            let details: SharedString = skipped.join("\n").into();
+            section.child(
+                div()
+                    .id("ring-icons-skipped")
+                    .px_2()
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child(tr!("action_ring.custom_icons_skipped", count => count))
+                    .tooltip(move |window, cx| Tooltip::new(details.clone()).build(window, cx)),
+            )
+        })
 }
 
 fn icon_button(
     id: impl Into<gpui::ElementId>,
-    path: &'static str,
+    path: impl Into<SharedString>,
     label: impl Into<gpui::SharedString>,
     selected: bool,
     pal: Palette,
@@ -441,7 +554,7 @@ fn commit_slot(slot: ActionRingSlot, action: Option<RingAction>, cx: &mut gpui::
     AppState::apply(cx, |state| state.commit_action_ring_slot(slot, action));
 }
 
-fn commit_icon(slot: ActionRingSlot, icon: Option<ActionRingIcon>, cx: &mut gpui::App) {
+fn commit_icon(slot: ActionRingSlot, icon: Option<RingIcon>, cx: &mut gpui::App) {
     AppState::apply(cx, |state| state.commit_action_ring_icon(slot, icon));
 }
 
@@ -460,6 +573,9 @@ mod tests {
         shortcut: Entity<InputState>,
         power_user: PowerUserInputs,
         library_scroll: ScrollHandle,
+        custom_icons: CustomIconScan,
+        import_error: Option<SharedString>,
+        on_import: ImportIcon,
     }
 
     impl Render for SlotEditorView {
@@ -468,6 +584,11 @@ mod tests {
             h_flex().w(px(640.0)).items_start().child(action_library(
                 ActionRingSlot::Top,
                 Some(&ActionRingEntry::new(cut)),
+                &CustomIconPicker {
+                    scan: &self.custom_icons,
+                    import_error: self.import_error.clone(),
+                    on_import: Rc::clone(&self.on_import),
+                },
                 &self.application,
                 &self.shortcut,
                 &self.power_user,
@@ -651,6 +772,9 @@ mod tests {
                         shell_command: input(),
                     },
                     library_scroll,
+                    custom_icons: CustomIconScan::default(),
+                    import_error: None,
+                    on_import: Rc::new(|_, _| {}),
                 }
             }
         });
@@ -675,6 +799,69 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(library_scroll.offset().y < px(0.0), "the library scrolls");
         assert_eq!(cx.debug_bounds("ring-custom-shortcut"), Some(shortcut));
+    }
+
+    #[gpui::test]
+    fn the_icon_picker_lists_user_icons_and_reports_refusals(cx: &mut TestAppContext) {
+        use std::cell::Cell;
+
+        use openlogi_core::binding::{CustomIconName, CustomIconSvg, IconFormatError};
+        use openlogi_core::custom_icons::IconRejection;
+
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        cx.update(gpui_kit::init);
+        let glyph = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="8" height="8"/></svg>"#;
+        let mut scan = CustomIconScan::default();
+        scan.icons.insert(
+            CustomIconName::new("zoom").expect("valid name"),
+            CustomIconSvg::validate(glyph).expect("valid glyph"),
+        );
+        scan.rejected.push((
+            "red.svg".into(),
+            IconRejection::Format(IconFormatError::NoShapes),
+        ));
+        let imports = Rc::new(Cell::new(0_u32));
+        let (_, cx) = cx.add_window_view({
+            let imports = Rc::clone(&imports);
+            move |window, cx| {
+                let mut input = || cx.new(|cx| InputState::new(window, cx));
+                SlotEditorView {
+                    application: input(),
+                    shortcut: input(),
+                    power_user: PowerUserInputs {
+                        type_text: input(),
+                        applescript: input(),
+                        shell_command: input(),
+                    },
+                    library_scroll: ScrollHandle::new(),
+                    custom_icons: scan,
+                    import_error: Some("The icon doesn't draw any shapes.".into()),
+                    on_import: Rc::new(move |slot, _| {
+                        assert_eq!(slot, ActionRingSlot::Top);
+                        imports.set(imports.get() + 1);
+                    }),
+                }
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!(cx.debug_bounds("ring-custom-icons").is_some());
+        assert!(cx.debug_bounds("ring-import-error").is_some());
+        let card = cx
+            .debug_bounds("ring-slot-editor")
+            .expect("the slot editor renders");
+        // The picker follows the built-in gallery, just below the fold.
+        cx.simulate_event(ScrollEvent {
+            position: card.center(),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-200.0))),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let import = cx
+            .debug_bounds("ring-import-icon")
+            .expect("the import button renders");
+        cx.simulate_click(import.center(), gpui::Modifiers::default());
+        assert_eq!(imports.get(), 1, "the import button starts an import");
     }
 
     #[test]

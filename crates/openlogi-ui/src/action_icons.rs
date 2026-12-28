@@ -9,6 +9,10 @@
 
 #[cfg(feature = "gpui")]
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+
+use openlogi_core::binding::{CUSTOM_ICON_ASSET_PREFIX, CustomIconSvg};
 
 #[cfg(feature = "gpui")]
 use gpui::{AssetSource, Result, SharedString};
@@ -120,14 +124,56 @@ pub fn embedded_icon(path: &str) -> Option<&'static [u8]> {
         .map(|(_, bytes)| *bytes)
 }
 
-/// GPUI asset source for the embedded ring glyphs, and nothing else.
+/// Validated user icons this process has been handed, by asset path.
+///
+/// Neither frontend embeds a user's glyph, so it is registered here the
+/// moment the process learns it — the settings app from its folder scan, the
+/// overlay from the ring the agent hands it — and [`ActionIcons`] serves it
+/// under [`CUSTOM_ICON_ASSET_PREFIX`] like any built-in glyph. Paths are
+/// content hashes, so an entry never changes meaning and is never evicted:
+/// a ring that reopens with the same icon finds it already here.
+static CUSTOM_ICONS: LazyLock<RwLock<HashMap<String, Arc<[u8]>>>> = LazyLock::new(RwLock::default);
+
+/// Make `icon` drawable at [`CustomIconSvg::asset_path`] in this process.
+/// Registering the same icon again is a no-op.
+pub fn register_custom_icon(icon: &CustomIconSvg) {
+    let known = CUSTOM_ICONS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains_key(icon.asset_path());
+    if !known {
+        CUSTOM_ICONS
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(icon.asset_path().to_owned(), icon.shared_bytes());
+    }
+}
+
+/// The bytes of a registered custom icon, or `None` for any other path.
+#[must_use]
+pub fn custom_icon(path: &str) -> Option<Arc<[u8]>> {
+    if !path.starts_with(CUSTOM_ICON_ASSET_PREFIX) {
+        return None;
+    }
+    CUSTOM_ICONS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(path)
+        .cloned()
+}
+
+/// GPUI asset source for the embedded ring glyphs and the registered custom
+/// ones, and nothing else.
 #[cfg(feature = "gpui")]
 pub struct ActionIcons;
 
 #[cfg(feature = "gpui")]
 impl AssetSource for ActionIcons {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        Ok(embedded_icon(path).map(Cow::Borrowed))
+        if let Some(bytes) = embedded_icon(path) {
+            return Ok(Some(Cow::Borrowed(bytes)));
+        }
+        Ok(custom_icon(path).map(|bytes| Cow::Owned(bytes.to_vec())))
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
@@ -171,6 +217,41 @@ mod tests {
     fn the_lock_key_indicator_icon_is_embedded() {
         let loaded = ActionIcons.load(LOCK_KEY_ICON);
         assert!(matches!(loaded, Ok(Some(_))), "{LOCK_KEY_ICON} is missing");
+    }
+
+    /// The custom-icon format rule is meant to admit exactly what the
+    /// built-in gallery already is; a built-in glyph it refused would mean
+    /// the rule is stricter than the artwork it was written to match.
+    #[test]
+    fn every_ring_gallery_icon_meets_the_custom_icon_format() {
+        for icon in ActionRingIcon::ALL {
+            let bytes = embedded_icon(icon.asset_path()).expect("embedded");
+            if let Err(error) = CustomIconSvg::validate(bytes) {
+                panic!("{icon:?} ({}) fails the format: {error}", icon.asset_path());
+            }
+        }
+    }
+
+    #[test]
+    fn registered_custom_icons_are_served_under_their_prefix() {
+        let source = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="7" height="7"/></svg>"#;
+        let icon = CustomIconSvg::validate(source).expect("valid glyph");
+        assert_eq!(custom_icon(icon.asset_path()), None);
+        register_custom_icon(&icon);
+        register_custom_icon(&icon);
+        assert_eq!(custom_icon(icon.asset_path()).as_deref(), Some(&source[..]));
+        // A built-in path never resolves through the custom registry.
+        assert_eq!(custom_icon(RING_CANCEL_ICON), None);
+    }
+
+    #[cfg(feature = "gpui")]
+    #[test]
+    fn the_asset_source_serves_registered_custom_icons() {
+        let source = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="9" height="9"/></svg>"#;
+        let icon = CustomIconSvg::validate(source).expect("valid glyph");
+        register_custom_icon(&icon);
+        let served = ActionIcons.load(icon.asset_path()).expect("load succeeds");
+        assert_eq!(served.as_deref(), Some(&source[..]));
     }
 
     #[test]

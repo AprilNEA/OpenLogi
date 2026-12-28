@@ -127,6 +127,7 @@ fn test_invocation() -> openlogi_ipc::ActionRingInvocation {
                 label: "Copy".to_string(),
                 literal: true,
                 icon: openlogi_core::binding::ActionRingIcon::Copy,
+                custom_svg: None,
             },
         )]
         .into(),

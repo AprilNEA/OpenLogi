@@ -1,5 +1,5 @@
 use openlogi_core::binding::{
-    ActionRingConfig, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot, RingAction,
+    ActionRingConfig, ActionRingLayout, ActionRingSize, ActionRingSlot, RingAction, RingIcon,
 };
 
 use super::events::StateEvents;
@@ -67,7 +67,7 @@ impl AppState {
     pub fn commit_action_ring_icon(
         &mut self,
         slot: ActionRingSlot,
-        icon: Option<ActionRingIcon>,
+        icon: Option<RingIcon>,
     ) -> StateEvents {
         self.edit_action_ring_layout("Actions Ring icon", |layout| {
             layout.set_icon(slot, icon);

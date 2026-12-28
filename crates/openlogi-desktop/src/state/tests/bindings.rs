@@ -255,13 +255,14 @@ fn an_action_ring_icon_edit_targets_the_open_application_layout() {
     let mut state = state_with_a_known_mouse();
     let _ = state.set_editing_action_ring_app(Some("com.apple.Safari".into()));
 
-    let _ = state.commit_action_ring_icon(ActionRingSlot::Top, Some(ActionRingIcon::Keyboard));
+    let _ =
+        state.commit_action_ring_icon(ActionRingSlot::Top, Some(ActionRingIcon::Keyboard.into()));
 
     let ring = state.current_action_ring();
     assert_eq!(ring.default.slots[&ActionRingSlot::Top].custom_icon(), None);
     assert_eq!(
         ring.per_app["com.apple.Safari"].slots[&ActionRingSlot::Top].custom_icon(),
-        Some(ActionRingIcon::Keyboard)
+        Some(&ActionRingIcon::Keyboard.into())
     );
 }
 

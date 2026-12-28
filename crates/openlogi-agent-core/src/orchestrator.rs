@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::KeypadPage;
 use openlogi_core::config::{Config, MouseProfileTarget, canonical_device_key};
+use openlogi_core::custom_icons::CustomIconScan;
 use openlogi_core::device::{BatteryInfo, Capabilities, DeviceKind, LightCapabilities};
 use openlogi_core::device_order::{DeviceIdentity, PhysicalDeviceKey};
 use openlogi_hid::DeviceRoute;
@@ -108,6 +109,10 @@ impl AgentDevice {
 /// Owns the config + device selection and keeps [`SharedHandles`] in sync.
 pub struct Orchestrator {
     config: Config,
+    /// The custom Actions Ring icons folder as last scanned. Filled by the
+    /// caller that reads `config.toml`, beside it, so the orchestrator itself
+    /// stays free of file I/O.
+    custom_icons: Arc<CustomIconScan>,
     devices: Vec<AgentDevice>,
     current: usize,
     current_app: Option<String>,
@@ -161,6 +166,7 @@ impl Orchestrator {
         let shared = SharedHandles::new(&config, &observable, hardware, &publications);
         let orch = Self {
             config,
+            custom_icons: Arc::default(),
             devices: Vec::new(),
             current: 0,
             current_app: None,
@@ -305,6 +311,7 @@ impl Orchestrator {
             layout,
             language: self.config.app_settings.language.clone(),
             size: ring.size,
+            custom_icons: Arc::clone(&self.custom_icons),
         })
     }
 

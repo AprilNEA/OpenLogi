@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use openlogi_core::app::ForegroundApp;
-use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot};
+use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot, CustomIconSvg};
 use openlogi_core::config::{ConfigRevision, FlowPeerName, FlowPublicKey, Lighting};
 use openlogi_core::device::{
     BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
@@ -36,9 +36,9 @@ pub use succession::Identity;
 /// The note below covers the current version only; git history has the earlier
 /// ones.
 ///
-/// v47: `FlowStatus::edge_off` and [`FlowEdgeOff`] appended — why moving the
-///      pointer off a screen edge cannot switch from this computer.
-pub const PROTOCOL_VERSION: u32 = 47;
+/// v48: `ActionRingPresentation::custom_svg` appended — a slot's validated
+///      user-supplied SVG glyph.
+pub const PROTOCOL_VERSION: u32 = 48;
 
 /// The agent hands a supervised helper the run token it will serve, so the
 /// helper knows which agent it belongs to before it has spoken to one. Absent
@@ -616,8 +616,13 @@ pub struct ActionRingPresentation {
     /// without this a custom label that collides with a localization key
     /// ("Copy") would be translated on non-English locales.
     pub literal: bool,
-    /// Fully resolved; the overlay does not need the executable action.
+    /// Fully resolved built-in icon; the overlay does not need the executable
+    /// action. Drawn when [`Self::custom_svg`] is `None`.
     pub icon: ActionRingIcon,
+    /// The user's own glyph for this slot, already read from the icons folder
+    /// and validated by the agent, so the overlay never touches the config
+    /// directory. Deserializing re-runs the format check.
+    pub custom_svg: Option<CustomIconSvg>,
 }
 
 /// One request for the overlay helper to display an Actions Ring.

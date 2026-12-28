@@ -34,8 +34,8 @@ use std::fmt::Write;
 use bincode::Options;
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{
-    Action, ActionRingIcon, ActionRingSize, ActionRingSlot, ButtonId, GKey, GKeyProfile, GKeySlot,
-    GridKey, GridSlot, KeyCombo, KeypadPage, ModeKey,
+    Action, ActionRingIcon, ActionRingSize, ActionRingSlot, ButtonId, CustomIconSvg, GKey,
+    GKeyProfile, GKeySlot, GridKey, GridSlot, KeyCombo, KeypadPage, ModeKey,
 };
 use openlogi_core::config::{
     ConfigRevision, FlowPeerName, FlowPublicKey, Lighting, ScrollResolution,
@@ -66,6 +66,10 @@ use openlogi_ipc::{
     VirtualKeyboardStatus,
 };
 use succession::{Compat, Run};
+
+/// Smallest glyph the custom icon format rule accepts.
+const CUSTOM_GLYPH: &str =
+    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="1"/></svg>"#;
 
 /// Exactly as the transport does (`tokio_serde::formats::Bincode` with its
 /// default `O = bincode::DefaultOptions`).
@@ -119,7 +123,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 47);
+    assert_eq!(PROTOCOL_VERSION, 48);
 }
 
 #[test]
@@ -542,22 +546,37 @@ fn action_ring_types() {
                     label: "Cut".to_string(),
                     literal: false,
                     icon: ActionRingIcon::Keyboard,
+                    custom_svg: None,
                 },
             )]),
             language: Some("fr".to_string()),
             size: ActionRingSize::Large,
         },
         // The size is one trailing byte after the locale.
-        "2a01000343757400070102667202",
+        "2a0100034375740007000102667202",
     );
-    // The literal flag is one byte between label and icon.
+    // The literal flag is one byte between label and icon; an absent custom
+    // glyph is one trailing byte.
     assert_wire(
         &ActionRingPresentation {
             label: "Cut".to_string(),
             literal: true,
             icon: ActionRingIcon::Keyboard,
+            custom_svg: None,
         },
-        "034375740107",
+        "03437574010700",
+    );
+    // A custom glyph trails as its length-prefixed SVG bytes.
+    assert_wire(
+        &ActionRingPresentation {
+            label: "Cut".to_string(),
+            literal: true,
+            icon: ActionRingIcon::Keyboard,
+            custom_svg: Some(
+                CustomIconSvg::validate(CUSTOM_GLYPH.as_bytes()).expect("valid custom glyph"),
+            ),
+        },
+        "03437574010701533c73766720786d6c6e733d22687474703a2f2f7777772e77332e6f72672f323030302f737667222076696577426f783d22302030203234203234223e3c726563742077696474683d2231222f3e3c2f7376673e",
     );
     assert_wire(&ActionRingSize::Small, "00");
     assert_wire(&ActionRingSize::Large, "02");
