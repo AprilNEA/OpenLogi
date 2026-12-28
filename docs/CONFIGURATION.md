@@ -258,8 +258,9 @@ Common device fields are:
   `report_rate`, a G-Shift binding, or a remapped button that the mouse
   reports only in host mode. Otherwise the agent leaves the onboard mode alone.
   On macOS, `G6` (the DPI button) of a G309 LIGHTSPEED can hold a gesture map.
-  The input hook runs the swipes, so they need the Accessibility permission and
-  the mouse to be the selected device. Without either, only its click runs
+  The input hook runs the swipes, so they need the Accessibility permission,
+  and the mouse either selected or connected directly with no second one of its
+  model. Otherwise only its click runs
 - `action_ring`: default and complete per-application eight-slot layouts;
   `action_ring.per_app` takes the same selectors as `per_app_bindings`,
   including the Windows `exe:<filename>` fallback and `app:<alias>` keys
@@ -640,8 +641,10 @@ that fires it is the one that moves.
   which keyboard pressed it. The editor does not offer these actions there, and
   the agent passes such a key through if a hand edit binds one.
 - A button that the OS input hook delivers, rather than HID++ diversion, names
-  no device. Its bindings belong to the selected device, so the action moves
-  the selected one.
+  its mouse only on macOS and Linux, and only when the mouse is connected
+  directly and is the only connected one of its model. It then runs that
+  mouse's bindings and moves that mouse. Any other press runs the selected
+  device's bindings, so the action moves the selected one.
 - If the device's receiver slot is paired to another device before the request
   runs, the request is refused.
 

@@ -279,11 +279,11 @@ fn pointer_profiles_switch_to_desktop_without_changing_keyboard_focus() {
     {
         let maps = orch.shared.hook_maps.read().expect("hook maps");
         assert_eq!(
-            maps.bindings[&ButtonId::Back].click_action(),
+            maps.selected.bindings[&ButtonId::Back].click_action(),
             Action::PreviousDesktop
         );
         assert_eq!(
-            maps.pointer.as_ref().map(PointerSelection::target),
+            maps.selected.pointer.as_ref().map(PointerSelection::target),
             Some(PointerTarget::Desktop)
         );
     }
@@ -306,7 +306,12 @@ fn pointer_profiles_switch_to_desktop_without_changing_keyboard_focus() {
     orch.reload_config(config);
     assert_eq!(published_back_binding(&orch), Some(Action::BrowserBack));
     assert_eq!(
-        orch.shared.hook_maps.read().expect("hook maps").pointer,
+        orch.shared
+            .hook_maps
+            .read()
+            .expect("hook maps")
+            .selected
+            .pointer,
         None
     );
 }
@@ -326,7 +331,14 @@ fn pointer_selection_names_the_buttons_bound_unlike_the_focused_app() {
     let mut orch = orchestrator(config);
     orch.devices = vec![dev("a", 1, true)];
     let unlike_focus = |orch: &Orchestrator| {
-        let hook = orch.shared.hook_maps.read().expect("maps").pointer.clone();
+        let hook = orch
+            .shared
+            .hook_maps
+            .read()
+            .expect("maps")
+            .selected
+            .pointer
+            .clone();
         let plan = orch
             .shared
             .capture_plans
@@ -383,7 +395,14 @@ fn unidentified_pointer_context_uses_the_focused_profile_never_the_desktop() {
     orch.devices = vec![dev("a", 1, true)];
     orch.set_current_app(Some(ForegroundApp::unnamed("browser".into())));
     let published_pointer_target = |orch: &Orchestrator| {
-        let hook = orch.shared.hook_maps.read().expect("maps").pointer.clone();
+        let hook = orch
+            .shared
+            .hook_maps
+            .read()
+            .expect("maps")
+            .selected
+            .pointer
+            .clone();
         let plan = orch
             .shared
             .capture_plans
@@ -472,6 +491,7 @@ fn unidentified_pointer_context_without_a_focused_app_uses_the_global_bindings()
             .hook_maps
             .read()
             .expect("maps")
+            .selected
             .pointer
             .as_ref()
             .map(PointerSelection::target),
@@ -486,7 +506,10 @@ fn unidentified_pointer_context_without_a_focused_app_uses_the_global_bindings()
     orch.set_current_app(None);
     orch.rebuild();
     assert_eq!(published_back_binding(&orch), Some(Action::PreviousDesktop));
-    assert_eq!(orch.shared.hook_maps.read().expect("maps").pointer, None);
+    assert_eq!(
+        orch.shared.hook_maps.read().expect("maps").selected.pointer,
+        None
+    );
 }
 
 #[test]
@@ -497,7 +520,7 @@ fn hook_maps_publish_selection_and_preserve_capture_observations() {
 
     {
         let mut maps = orch.shared.hook_maps.write().expect("hook maps");
-        assert_eq!(maps.selected_device.as_deref(), Some("a"));
+        assert_eq!(maps.selected.device.as_deref(), Some("a"));
         maps.shift_held.insert("a".to_owned());
     }
 
@@ -505,7 +528,7 @@ fn hook_maps_publish_selection_and_preserve_capture_observations() {
     // remain in the same atomically published snapshot.
     orch.reload_config(Config::default());
     let maps = orch.shared.hook_maps.read().expect("hook maps");
-    assert_eq!(maps.selected_device.as_deref(), Some("a"));
+    assert_eq!(maps.selected.device.as_deref(), Some("a"));
     assert!(maps.shift_held.contains("a"));
 }
 
@@ -520,7 +543,7 @@ fn hook_maps_name_the_selected_route_its_diversions_are_kept_under() {
     let route = mouse_route("AA00", 1);
     {
         let mut maps = orch.shared.hook_maps.write().expect("hook maps");
-        assert_eq!(maps.selected_device.as_deref(), Some("a"));
+        assert_eq!(maps.selected.device.as_deref(), Some("a"));
         assert_eq!(maps.selected_route.as_ref(), Some(&route));
         maps.diverted_buttons.record(
             &crate::runtime::HidppSessionId::with_epoch("a", 3),
@@ -601,17 +624,17 @@ fn assert_side_gesture_capture_follows_platform_ownership_and_hook_availability(
         .read()
         .expect("hook maps should not be poisoned");
     if cfg!(target_os = "macos") && button != ButtonId::MiddleClick {
-        assert!(!hook_maps.bindings.contains_key(&button));
-        assert!(!hook_maps.gestures.contains_key(&button));
+        assert!(!hook_maps.selected.bindings.contains_key(&button));
+        assert!(!hook_maps.selected.gestures.contains_key(&button));
         assert!(side_gesture_is_requested(&orch));
     } else if cfg!(any(target_os = "macos", target_os = "windows")) {
-        assert!(hook_maps.gestures.contains_key(&button));
+        assert!(hook_maps.selected.gestures.contains_key(&button));
         assert!(
             side_gesture_is_requested(&orch),
             "{button} must request HID++ raw XY while retaining the passive hook fallback"
         );
     } else {
-        assert!(hook_maps.gestures.contains_key(&button));
+        assert!(hook_maps.selected.gestures.contains_key(&button));
         assert!(!side_gesture_is_requested(&orch));
     }
     drop(hook_maps);
@@ -646,7 +669,7 @@ fn a_spy_only_mouse_keeps_its_side_gestures_in_the_os_hook() {
         .hook_maps
         .read()
         .expect("hook maps should not be poisoned");
-    assert!(hook_maps.gestures.contains_key(&ButtonId::Back));
+    assert!(hook_maps.selected.gestures.contains_key(&ButtonId::Back));
 }
 
 #[test]
@@ -956,9 +979,9 @@ fn two_mouse_hidpp_plans_are_device_scoped_while_hook_fallback_is_selected_devic
         .hook_maps
         .read()
         .expect("hook maps should not be poisoned");
-    assert_eq!(hook_maps.selected_device.as_deref(), Some("selected"));
+    assert_eq!(hook_maps.selected.device.as_deref(), Some("selected"));
     assert!(
-        hook_maps.gestures.contains_key(&ButtonId::Forward),
+        hook_maps.selected.gestures.contains_key(&ButtonId::Forward),
         "the passive Windows fallback is one selected-device map, not a per-source map"
     );
 }
@@ -1012,8 +1035,8 @@ fn hook_maps_carry_g6_only_while_it_gestures_there() {
         orch.rebuild();
         let maps = orch.shared.hook_maps.read().expect("hook maps");
         (
-            maps.bindings.get(&ButtonId::G6).cloned(),
-            maps.gestures.contains_key(&ButtonId::G6),
+            maps.selected.bindings.get(&ButtonId::G6).cloned(),
+            maps.selected.gestures.contains_key(&ButtonId::G6),
         )
     };
     assert_eq!(g6(Config::default()), (None, false));
@@ -1058,7 +1081,7 @@ fn a_g6_map_without_a_click_takes_the_layouts() {
     orch.rebuild();
     let maps = orch.shared.hook_maps.read().expect("hook maps");
     assert_eq!(
-        maps.gestures[&ButtonId::G6].get(&GestureDirection::Click),
+        maps.selected.gestures[&ButtonId::G6].get(&GestureDirection::Click),
         Some(&Action::CycleDpiPresets)
     );
 }
@@ -1095,4 +1118,133 @@ fn a_gesturing_g6_goes_to_the_hook_only_while_the_hook_serves_its_mouse() {
     assert_eq!(g6_route(&orch), Some(SlotRoute::Native));
     orch.set_os_mouse_hook_available(false);
     assert_eq!(g6_route(&orch), Some(SlotRoute::Captured), "no hook");
+}
+
+fn direct_mouse(key: &str, product_id: u16) -> AgentDevice {
+    AgentDevice {
+        route: Some(DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id,
+        }),
+        serial: Some(format!("serial{product_id:04x}")),
+        ..dev(key, 0, true)
+    }
+}
+
+/// The keys of the mice the hook keeps maps for besides the selected one, with
+/// what their Forward button does.
+fn other_hook_maps(orch: &Orchestrator) -> Vec<(Option<Arc<str>>, Option<Action>)> {
+    let maps = orch.shared.hook_maps.read().expect("hook maps");
+    maps.others
+        .iter()
+        .map(|(_, maps)| {
+            (
+                maps.device.clone(),
+                maps.bindings
+                    .get(&ButtonId::Forward)
+                    .map(Binding::click_action),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_hook_keeps_maps_for_every_mouse_it_can_name() {
+    let mut config = Config::default();
+    config.set_binding("b", ButtonId::Forward, Binding::Single(Action::Copy));
+    config.set_binding("off", ButtonId::Forward, Binding::Single(Action::Copy));
+    config.set_device_enabled("off", false);
+    let mut orch = orchestrator(config);
+    let mut keyboard = direct_mouse("keyboard", 0xb004);
+    keyboard.kind = DeviceKind::Keyboard;
+    orch.devices = vec![
+        direct_mouse("a", 0xb001),
+        direct_mouse("b", 0xb002),
+        direct_mouse("off", 0xb003),
+        keyboard,
+        dev("behind a receiver", 2, true),
+    ];
+    orch.rebuild();
+    assert_eq!(
+        other_hook_maps(&orch),
+        [(Some("b".into()), Some(Action::Copy)), (None, None)],
+        "the disabled mouse is named, so its presses pass through untouched"
+    );
+}
+
+/// The OS gives both units the same ids, so neither may answer for the other.
+#[test]
+fn two_mice_of_one_model_fall_back_to_the_selected_one() {
+    let mut orch = orchestrator(Config::default());
+    orch.devices = vec![
+        direct_mouse("a", 0xb001),
+        direct_mouse("b", 0xb002),
+        direct_mouse("c", 0xb002),
+        direct_mouse("d", 0xb001),
+    ];
+    orch.rebuild();
+    assert!(other_hook_maps(&orch).is_empty());
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_g6_gestures_on_an_unselected_mouse_the_hook_can_name() {
+    use openlogi_hid::session::gesture::{OnboardTarget, SlotRoute};
+
+    let mut config = Config::default();
+    config.set_gesture_mode("1b03c", ButtonId::G6, true);
+    let mut orch = orchestrator(config);
+    orch.devices = vec![direct_mouse("a", 0xb001), direct_mouse("1b03c", 0xb03c)];
+    orch.set_os_mouse_hook_available(true);
+    orch.rebuild();
+    let plans = orch.shared.capture_plans.borrow();
+    let plan = plans
+        .plans()
+        .iter()
+        .find(|plan| plan.dispatch.config_key == "1b03c")
+        .expect("the G309 is planned");
+    let Some(OnboardTarget::Host(host)) = &plan.target.spec.onboard else {
+        panic!("a gesturing G6 needs host mode");
+    };
+    assert!(host.slots.contains(&(ButtonId::G6, SlotRoute::Native)));
+    let maps = orch.shared.hook_maps.read().expect("hook maps");
+    assert!(maps.others[0].1.gestures.contains_key(&ButtonId::G6));
+}
+
+/// A mouse that wakes changes nothing but its `online` flag, and the hook can
+/// name it only from then on.
+#[test]
+fn a_mouse_that_wakes_gets_its_hook_maps() {
+    let mouse = |product_id: u16, serial: &str, online| {
+        let mut inventory = direct_inventory(Some(serial), [1, 2, 3, 4]);
+        inventory.receiver.product_id = product_id;
+        inventory.paired[0].online = online;
+        inventory
+    };
+    // Seen before, so it goes by one key asleep and awake.
+    let mut config = Config::default();
+    config
+        .devices
+        .entry("serial:bbb222".to_owned())
+        .or_default()
+        .links
+        .insert("direct:046d:b002".to_owned(), LinkConfig::default());
+    let mut orch = orchestrator(config);
+    let selected = mouse(0xb001, "AAA111", true);
+    orch.refresh_inventory(
+        &[selected.clone(), mouse(0xb002, "BBB222", false)],
+        &[],
+        false,
+    );
+    assert!(other_hook_maps(&orch).is_empty(), "asleep");
+    let keys = |orch: &Orchestrator| -> Vec<String> {
+        orch.devices
+            .iter()
+            .map(|dev| dev.config_key.clone())
+            .collect()
+    };
+    let asleep = keys(&orch);
+    orch.refresh_inventory(&[selected, mouse(0xb002, "BBB222", true)], &[], false);
+    assert_eq!(keys(&orch), asleep, "only the flag changed");
+    assert_eq!(other_hook_maps(&orch).len(), 1, "awake");
 }

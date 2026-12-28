@@ -153,7 +153,11 @@ fn accumulate_tags_a_committed_swipe_with_the_held_press() {
 
     assert_eq!(
         presses.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0),
-        Some((press.clone(), ButtonId::Back, GestureDirection::Right))
+        Some((
+            press.clone(),
+            (ButtonId::Back, None),
+            GestureDirection::Right
+        ))
     );
     assert_eq!(
         presses.accumulate(50, 0),
@@ -187,7 +191,7 @@ fn a_same_button_repress_restarts_the_stale_hold() {
     presses.press(ButtonId::Back, held_for_swipe(replacement.clone()));
     assert_eq!(
         presses.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0),
-        Some((replacement, ButtonId::Back, GestureDirection::Right))
+        Some((replacement, (ButtonId::Back, None), GestureDirection::Right))
     );
 }
 
@@ -222,7 +226,11 @@ fn an_aged_hold_yields_to_a_new_buttons_press() {
     presses.press(ButtonId::Forward, held_for_swipe(replacement.clone()));
     assert_eq!(
         presses.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0),
-        Some((replacement, ButtonId::Forward, GestureDirection::Right))
+        Some((
+            replacement,
+            (ButtonId::Forward, None),
+            GestureDirection::Right
+        ))
     );
     assert!(
         presses.release(ButtonId::Back).is_none(),
@@ -252,7 +260,11 @@ fn begin_is_first_wins_while_a_hold_is_active() {
 
     assert_eq!(
         presses.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0),
-        Some((first.clone(), ButtonId::Back, GestureDirection::Right))
+        Some((
+            first.clone(),
+            (ButtonId::Back, None),
+            GestureDirection::Right
+        ))
     );
     assert!(matches!(
         presses.release(ButtonId::Forward),
@@ -518,11 +530,14 @@ fn mouse_press_uses_the_target_published_with_its_binding_not_frontmost_safari()
 
     let (dispatcher, mut owner, events) = test_dispatcher();
     let hooks = Arc::new(RwLock::new(HookMaps {
-        bindings: BTreeMap::from([(ButtonId::Back, Action::PreviousDesktop.into())]),
-        pointer: Some(PointerSelection::new(
-            PointerTarget::Desktop,
-            BTreeSet::from([ButtonId::Back]),
-        )),
+        selected: DeviceHookMaps {
+            bindings: BTreeMap::from([(ButtonId::Back, Action::PreviousDesktop.into())]),
+            pointer: Some(PointerSelection::new(
+                PointerTarget::Desktop,
+                BTreeSet::from([ButtonId::Back]),
+            )),
+            ..DeviceHookMaps::default()
+        },
         ..HookMaps::default()
     }));
     let mouse = EventDevice {
@@ -561,6 +576,7 @@ fn mouse_press_uses_the_target_published_with_its_binding_not_frontmost_safari()
     hooks
         .write()
         .expect("maps")
+        .selected
         .bindings
         .insert(ButtonId::Back, Action::MouseBack.into());
     assert_eq!(
@@ -598,6 +614,7 @@ fn mouse_press_uses_the_target_published_with_its_binding_not_frontmost_safari()
     hooks
         .write()
         .expect("maps")
+        .selected
         .bindings
         .insert(ButtonId::Back, Action::PreviousDesktop.into());
     assert_eq!(
@@ -620,28 +637,31 @@ fn pointer_press_judges_the_binding_layer_that_the_press_reads() {
     use openlogi_hook::PointerTarget;
 
     let mut maps = HookMaps {
-        bindings: BTreeMap::from([(ButtonId::Back, Action::BrowserBack.into())]),
-        shift_bindings: BTreeMap::from([(ButtonId::Back, Action::Copy.into())]),
-        selected_device: Some("mouse".into()),
-        pointer: Some(PointerSelection::new(
-            PointerTarget::Desktop,
-            BTreeSet::from([ButtonId::Back]),
-        )),
+        selected: DeviceHookMaps {
+            bindings: BTreeMap::from([(ButtonId::Back, Action::BrowserBack.into())]),
+            shift_bindings: BTreeMap::from([(ButtonId::Back, Action::Copy.into())]),
+            device: Some("mouse".into()),
+            pointer: Some(PointerSelection::new(
+                PointerTarget::Desktop,
+                BTreeSet::from([ButtonId::Back]),
+            )),
+            ..DeviceHookMaps::default()
+        },
         ..HookMaps::default()
     };
-    let focus = |maps: &HookMaps, id| maps.pointer_press(id).map(|press| press.focus);
+    let focus = |maps: &HookMaps, id| maps.pointer_press(id, None).map(|press| press.focus);
     assert_eq!(focus(&maps, ButtonId::Back), Some(FocusBinding::Distinct));
     assert_eq!(focus(&maps, ButtonId::Forward), Some(FocusBinding::Shared));
     // No app profile changes the G-Shift layer, so focus shares its binding
     // even where the base layer differs.
     maps.shift_held.insert("mouse".into());
     assert_eq!(
-        maps.press_binding(ButtonId::Back).0,
+        maps.press_binding(ButtonId::Back, None).0,
         Some(Action::Copy.into())
     );
     assert_eq!(focus(&maps, ButtonId::Back), Some(FocusBinding::Shared));
-    maps.pointer = None;
-    assert_eq!(maps.pointer_press(ButtonId::Back), None);
+    maps.selected.pointer = None;
+    assert_eq!(maps.pointer_press(ButtonId::Back, None), None);
 }
 
 #[test]
@@ -664,11 +684,14 @@ fn queued_unidentified_pointer_action_retains_its_press_time_target() {
     ] {
         let (dispatcher, mut owner, events) = test_dispatcher();
         let hooks = Arc::new(RwLock::new(HookMaps {
-            bindings: BTreeMap::from([(ButtonId::Back, Action::BrowserBack.into())]),
-            pointer: Some(PointerSelection::new(
-                PointerTarget::Unavailable,
-                BTreeSet::new(),
-            )),
+            selected: DeviceHookMaps {
+                bindings: BTreeMap::from([(ButtonId::Back, Action::BrowserBack.into())]),
+                pointer: Some(PointerSelection::new(
+                    PointerTarget::Unavailable,
+                    BTreeSet::new(),
+                )),
+                ..DeviceHookMaps::default()
+            },
             ..HookMaps::default()
         }));
         let focused_safari = Cell::new(pressed_safari);
@@ -741,10 +764,13 @@ fn queued_unidentified_pointer_action_retains_its_press_time_target() {
 fn safari_target_never_relaxes_device_isolation() {
     let (dispatcher, mut owner, events) = test_dispatcher();
     let hooks = Arc::new(RwLock::new(HookMaps {
-        bindings: BTreeMap::from([
-            (ButtonId::Back, Action::BrowserBack.into()),
-            (ButtonId::Forward, Action::BrowserForward.into()),
-        ]),
+        selected: DeviceHookMaps {
+            bindings: BTreeMap::from([
+                (ButtonId::Back, Action::BrowserBack.into()),
+                (ButtonId::Forward, Action::BrowserForward.into()),
+            ]),
+            ..DeviceHookMaps::default()
+        },
         ..HookMaps::default()
     }));
     let sources = [
@@ -840,24 +866,32 @@ fn resolve_gesture_click_falls_back_when_click_is_absent() {
 #[test]
 fn held_gshift_replaces_a_gesture_button_with_its_shifted_binding() {
     let mut maps = HookMaps {
-        selected_device: Some("g502".into()),
+        selected: DeviceHookMaps {
+            device: Some("g502".into()),
+            ..DeviceHookMaps::default()
+        },
         ..HookMaps::default()
     };
-    maps.gestures.insert(ButtonId::Back, BTreeMap::new());
-    maps.shift_bindings
+    maps.selected
+        .gestures
+        .insert(ButtonId::Back, BTreeMap::new());
+    maps.selected
+        .shift_bindings
         .insert(ButtonId::Back, Binding::Single(Action::Copy));
 
-    let (binding, is_gesture) = maps.press_binding(ButtonId::Back);
+    let (binding, is_gesture) = maps.press_binding(ButtonId::Back, None);
     assert!(is_gesture && binding.is_none());
 
     maps.shift_held.insert("g502".into());
-    let (binding, is_gesture) = maps.press_binding(ButtonId::Back);
+    let (binding, is_gesture) = maps.press_binding(ButtonId::Back, None);
     assert!(!is_gesture);
     assert_eq!(binding, Some(Binding::Single(Action::Copy)));
 
     // A button with no shifted binding keeps its gestures under G-Shift.
-    maps.gestures.insert(ButtonId::Forward, BTreeMap::new());
-    assert!(maps.press_binding(ButtonId::Forward).1);
+    maps.selected
+        .gestures
+        .insert(ButtonId::Forward, BTreeMap::new());
+    assert!(maps.press_binding(ButtonId::Forward, None).1);
 }
 
 /// A Signature M650 L connected over Bluetooth, as evdev reports it (#2158).
@@ -957,7 +991,10 @@ fn an_echo_of_a_hidpp_diverted_press_is_dropped_on_both_edges() {
     use super::super::button::ButtonRuntimeEvent;
     let (dispatcher, mut owner, events) = test_dispatcher();
     let mut maps = HookMaps {
-        bindings: BTreeMap::from([(ButtonId::Back, Action::NextTab.into())]),
+        selected: DeviceHookMaps {
+            bindings: BTreeMap::from([(ButtonId::Back, Action::NextTab.into())]),
+            ..DeviceHookMaps::default()
+        },
         ..HookMaps::default()
     };
     maps.diverted_buttons
@@ -1032,7 +1069,10 @@ fn an_echo_of_a_hidpp_diverted_press_is_dropped_on_both_edges() {
 fn an_echoed_press_keeps_its_release_after_the_session_ends() {
     let (dispatcher, mut owner, events) = test_dispatcher();
     let mut maps = HookMaps {
-        bindings: BTreeMap::from([(ButtonId::Back, Action::NextTab.into())]),
+        selected: DeviceHookMaps {
+            bindings: BTreeMap::from([(ButtonId::Back, Action::NextTab.into())]),
+            ..DeviceHookMaps::default()
+        },
         ..HookMaps::default()
     };
     maps.diverted_buttons
@@ -1087,8 +1127,11 @@ fn bolt_route(slot: u8) -> openlogi_hid::DeviceRoute {
 /// Ring, with its capture session having diverted Middle.
 fn mx_master_3s_diverting_middle() -> HookMaps {
     let mut maps = HookMaps {
-        bindings: BTreeMap::from([(ButtonId::MiddleClick, Action::ShowActionsRing.into())]),
-        selected_device: Some("mx-master-3s".into()),
+        selected: DeviceHookMaps {
+            bindings: BTreeMap::from([(ButtonId::MiddleClick, Action::ShowActionsRing.into())]),
+            device: Some("mx-master-3s".into()),
+            ..DeviceHookMaps::default()
+        },
         selected_route: Some(bolt_route(2)),
         ..HookMaps::default()
     };
@@ -1216,7 +1259,10 @@ fn assert_stale_hold_ended(
 fn a_refused_gesture_press_after_a_lost_release_passes_both_edges() {
     let (dispatcher, mut owner, _events) = test_dispatcher();
     let hooks = Arc::new(RwLock::new(HookMaps {
-        bindings: BTreeMap::from([(ButtonId::Back, Action::NextTab.into())]),
+        selected: DeviceHookMaps {
+            bindings: BTreeMap::from([(ButtonId::Back, Action::NextTab.into())]),
+            ..DeviceHookMaps::default()
+        },
         ..HookMaps::default()
     }));
     let mouse = m650_bluetooth();
@@ -1237,6 +1283,7 @@ fn a_refused_gesture_press_after_a_lost_release_passes_both_edges() {
     hooks
         .write()
         .expect("maps")
+        .selected
         .gestures
         .insert(ButtonId::Back, BTreeMap::new());
     assert!(owner.shutdown());
@@ -1253,7 +1300,10 @@ fn a_native_press_after_a_lost_hold_passes_both_edges() {
     use super::super::button::ButtonRuntimeEvent;
     let (dispatcher, mut owner, events) = test_dispatcher();
     let hooks = Arc::new(RwLock::new(HookMaps {
-        gestures: BTreeMap::from([(ButtonId::Back, BTreeMap::new())]),
+        selected: DeviceHookMaps {
+            gestures: BTreeMap::from([(ButtonId::Back, BTreeMap::new())]),
+            ..DeviceHookMaps::default()
+        },
         ..HookMaps::default()
     }));
     let mouse = m650_bluetooth();
@@ -1275,7 +1325,7 @@ fn a_native_press_after_a_lost_hold_passes_both_edges() {
         panic!("started");
     };
     // That release is lost, and Back goes back to its native click.
-    hooks.write().expect("maps").gestures.clear();
+    hooks.write().expect("maps").selected.gestures.clear();
     assert_eq!(back(true), EventDisposition::PassThrough);
     assert_stale_hold_ended(&events, &hold);
     assert_eq!(back(false), EventDisposition::PassThrough);
@@ -1293,7 +1343,10 @@ fn a_re_press_ends_a_lost_hold_before_its_motion_commits_a_phantom_swipe() {
 
     let (dispatcher, mut owner, events) = test_dispatcher();
     let hooks = Arc::new(RwLock::new(HookMaps {
-        gestures: BTreeMap::from([(ButtonId::Back, BTreeMap::new())]),
+        selected: DeviceHookMaps {
+            gestures: BTreeMap::from([(ButtonId::Back, BTreeMap::new())]),
+            ..DeviceHookMaps::default()
+        },
         ..HookMaps::default()
     }));
     let m650 = m650_bluetooth();
@@ -1382,7 +1435,10 @@ fn g6_press(maps: HookMaps) -> ([EventDisposition; 2], Option<Action>) {
 #[cfg(target_os = "macos")]
 fn g6_per_app_none_suppresses_native_edges() {
     let (edges, _) = g6_press(HookMaps {
-        bindings: BTreeMap::from([(ButtonId::G6, Action::None.into())]),
+        selected: DeviceHookMaps {
+            bindings: BTreeMap::from([(ButtonId::G6, Action::None.into())]),
+            ..DeviceHookMaps::default()
+        },
         ..HookMaps::default()
     });
     assert_eq!(edges, [EventDisposition::Suppress; 2]);
@@ -1400,15 +1456,181 @@ fn an_unclaimed_button_six_passes_through() {
 #[cfg(target_os = "macos")]
 fn a_gesturing_g6_released_without_a_swipe_runs_its_click() {
     let (edges, triggered) = g6_press(HookMaps {
-        gestures: BTreeMap::from([(
-            ButtonId::G6,
-            BTreeMap::from([
-                (GestureDirection::Click, Action::CycleDpiPresets),
-                (GestureDirection::Left, Action::NextDesktop),
-            ]),
-        )]),
+        selected: DeviceHookMaps {
+            gestures: BTreeMap::from([(
+                ButtonId::G6,
+                BTreeMap::from([
+                    (GestureDirection::Click, Action::CycleDpiPresets),
+                    (GestureDirection::Left, Action::NextDesktop),
+                ]),
+            )]),
+            ..DeviceHookMaps::default()
+        },
         ..HookMaps::default()
     });
     assert_eq!(edges, [EventDisposition::Suppress; 2]);
     assert_eq!(triggered, Some(Action::CycleDpiPresets));
+}
+
+/// Each mouse the hook can name runs its own binding. Anything else runs the
+/// selected device's, as it always has.
+#[test]
+fn a_press_runs_the_bindings_of_the_mouse_it_came_from() {
+    let direct = |product_id| {
+        DirectDevice::of(&DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id,
+        })
+        .expect("a direct route names its device")
+    };
+    let maps_with = |action: Action, swipe: Action| DeviceHookMaps {
+        bindings: BTreeMap::from([(ButtonId::Back, action.into())]),
+        gestures: BTreeMap::from([(
+            ButtonId::Forward,
+            BTreeMap::from([(GestureDirection::Click, swipe)]),
+        )]),
+        ..DeviceHookMaps::default()
+    };
+    let maps = HookMaps {
+        selected: maps_with(Action::Copy, Action::Copy),
+        others: vec![(direct(0xb03c), maps_with(Action::Paste, Action::Paste))],
+        ..HookMaps::default()
+    };
+    let source = |product_id| EventDevice {
+        vendor_id: Some(0x046d),
+        product_id: Some(product_id),
+        product_name: Some("Logitech".into()),
+    };
+    let own = source(0xb03c);
+    let unknown = source(0xc548);
+    for (source, expected) in [
+        (Some(&own), Action::Paste),
+        (Some(&unknown), Action::Copy),
+        (None, Action::Copy),
+    ] {
+        assert_eq!(
+            maps.press_binding(ButtonId::Back, source).0,
+            Some(expected.clone().into())
+        );
+        assert_eq!(
+            resolve_gesture_click(&maps.maps_for(source).gestures, ButtonId::Forward),
+            expected
+        );
+    }
+}
+
+/// A swipe names the mouse that is held, so it fires that mouse's action.
+#[test]
+fn a_committed_swipe_names_the_mouse_held() {
+    let mouse = EventDevice {
+        vendor_id: Some(0x046d),
+        product_id: Some(0xb03c),
+        product_name: Some("G309 LIGHTSPEED".into()),
+    };
+    let press = token(1, ButtonId::Back);
+    let mut presses = ButtonPresses::default();
+    presses.press_at(ButtonId::Back, Some(&mouse), held_for_swipe(press.clone()));
+    assert_eq!(
+        presses.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0),
+        Some((
+            press,
+            (ButtonId::Back, Some(mouse)),
+            GestureDirection::Right
+        ))
+    );
+}
+
+/// Press, release and swipe on an unselected mouse all use its own maps, and
+/// what they trigger acts on that mouse rather than the selected one.
+#[test]
+fn an_unselected_mouse_acts_on_itself_from_press_to_release() {
+    use super::super::button::ButtonRuntimeEvent;
+    use openlogi_core::binding::GESTURE_HOLD_FOR_SWIPE;
+
+    let own = DeviceHookMaps {
+        gestures: BTreeMap::from([(
+            ButtonId::Back,
+            BTreeMap::from([
+                (GestureDirection::Click, Action::CycleDpiPresets),
+                (GestureDirection::Right, Action::NextDesktop),
+            ]),
+        )]),
+        device: Some("g309".into()),
+        ..DeviceHookMaps::default()
+    };
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0xb03c,
+    };
+    let hooks = Arc::new(RwLock::new(HookMaps {
+        selected: DeviceHookMaps {
+            bindings: BTreeMap::from([(ButtonId::Back, Action::Copy.into())]),
+            device: Some("master".into()),
+            ..DeviceHookMaps::default()
+        },
+        others: vec![(DirectDevice::of(&route).expect("direct"), own)],
+        ..HookMaps::default()
+    }));
+    let source = |product_id| EventDevice {
+        vendor_id: Some(0x046d),
+        product_id: Some(product_id),
+        product_name: Some("Logitech".into()),
+    };
+    let (dispatcher, mut owner, events) = test_dispatcher();
+    let back = |mouse: &EventDevice, pressed| {
+        handle_button(
+            ButtonId::Back,
+            pressed,
+            Some(mouse),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None,
+        )
+    };
+    let next = || {
+        events
+            .recv_timeout(Duration::from_secs(1))
+            .expect("an event")
+    };
+    let triggered = |event| match event {
+        ButtonRuntimeEvent::Triggered { press, action } => {
+            (press.device_key().map(str::to_owned), action)
+        }
+        ButtonRuntimeEvent::Started(_) | ButtonRuntimeEvent::Ended { .. } => {
+            panic!("expected an action")
+        }
+    };
+    let g309 = source(0xb03c);
+
+    assert_eq!(back(&g309, true), EventDisposition::Suppress);
+    assert!(matches!(next(), ButtonRuntimeEvent::Started(_)));
+    assert_eq!(back(&g309, false), EventDisposition::Suppress);
+    assert_eq!(
+        triggered(next()),
+        (Some("g309".into()), Action::CycleDpiPresets)
+    );
+    assert!(matches!(next(), ButtonRuntimeEvent::Ended { .. }));
+
+    assert_eq!(back(&g309, true), EventDisposition::Suppress);
+    assert!(matches!(next(), ButtonRuntimeEvent::Started(_)));
+    thread::sleep(GESTURE_HOLD_FOR_SWIPE);
+    handle_moved(GESTURE_SWIPE_THRESHOLD + 10, 0, &hooks, &dispatcher);
+    assert_eq!(
+        triggered(next()),
+        (Some("g309".into()), Action::NextDesktop)
+    );
+    assert_eq!(back(&g309, false), EventDisposition::Suppress);
+    assert!(matches!(next(), ButtonRuntimeEvent::Ended { .. }));
+
+    // A mouse behind a receiver has no name of its own: the selected one it is.
+    let unnamed = source(0xc548);
+    assert_eq!(back(&unnamed, true), EventDisposition::Suppress);
+    let ButtonRuntimeEvent::Started(press) = next() else {
+        panic!("started");
+    };
+    assert_eq!(press.start_action(), Some(&Action::Copy));
+    assert_eq!(press.device_key(), None);
+    assert_eq!(back(&unnamed, false), EventDisposition::Suppress);
+    assert!(owner.shutdown());
 }

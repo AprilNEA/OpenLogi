@@ -180,6 +180,10 @@ pub(crate) struct ActivePress {
     token: PressToken,
     behavior: PressBehavior,
     target: ActionDispatchTarget,
+    /// Config key of the mouse an OS-hook press came from, when the hook can
+    /// name it. An action that acts on a device then acts on that one, not on
+    /// the selected one.
+    hook_device_key: Option<Arc<str>>,
 }
 
 /// Runtime-only state of the action semantics attached to one active press.
@@ -285,7 +289,11 @@ impl ActivePress {
     }
 
     pub(crate) fn device_key(&self) -> Option<&str> {
-        self.token.key.source.device_key()
+        self.token
+            .key
+            .source
+            .device_key()
+            .or(self.hook_device_key.as_deref())
     }
 
     /// Whether the OS input hook, rather than an HID++ session, captured it.
@@ -533,17 +541,24 @@ impl ButtonInputHandle {
         button: ButtonId,
         binding: Option<&Binding>,
     ) -> Option<PressToken> {
-        self.try_hook_down_with_target(None, button, binding, ActionDispatchTarget::capture())
+        self.try_hook_down_with_target(None, None, button, binding, ActionDispatchTarget::capture())
     }
 
     pub(crate) fn try_hook_down_with_target(
         &self,
         device: Option<&EventDevice>,
+        device_key: Option<Arc<str>>,
         button: ButtonId,
         binding: Option<&Binding>,
         target: ActionDispatchTarget,
     ) -> Option<PressToken> {
-        self.try_down(ButtonSource::hook_device(device), button, binding, target)
+        self.try_down(
+            ButtonSource::hook_device(device),
+            device_key,
+            button,
+            binding,
+            target,
+        )
     }
 
     pub(crate) fn try_hook_up(&self, device: Option<&EventDevice>, button: ButtonId) -> bool {
@@ -600,6 +615,7 @@ impl ButtonInputHandle {
     ) -> Option<PressToken> {
         self.try_down(
             ButtonSource::Hidpp(session.clone()),
+            None,
             button,
             binding,
             target,
@@ -688,17 +704,21 @@ impl ButtonInputHandle {
     fn try_down(
         &self,
         source: ButtonSource,
+        hook_device_key: Option<Arc<str>>,
         button: ButtonId,
         binding: Option<&Binding>,
         target: ActionDispatchTarget,
     ) -> Option<PressToken> {
         let generation = self.generation.load(Ordering::Acquire);
-        let press = self.new_press(
-            PressKey::new(source, button),
-            PressBehavior::new(binding, Instant::now()),
-            generation,
-            target,
-        );
+        let press = ActivePress {
+            hook_device_key,
+            ..self.new_press(
+                PressKey::new(source, button),
+                PressBehavior::new(binding, Instant::now()),
+                generation,
+                target,
+            )
+        };
         let token = press.token.clone();
         self.try_input(generation, ButtonInput::Down(press))
             .then_some(token)
@@ -731,6 +751,7 @@ impl ButtonInputHandle {
             },
             behavior,
             target,
+            hook_device_key: None,
         }
     }
 

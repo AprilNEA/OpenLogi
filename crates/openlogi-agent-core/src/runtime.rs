@@ -896,16 +896,19 @@ impl ActionDispatcher {
     }
 
     /// Queue one OS-hook down edge from `device` without blocking the
-    /// callback. The returned token uniquely identifies this accepted press.
+    /// callback. `device_key` is the mouse its device actions act on, the
+    /// selected device if `None`. The returned token uniquely identifies this
+    /// accepted press.
     pub(crate) fn try_hook_button_down(
         &self,
         device: Option<&openlogi_hook::EventDevice>,
+        device_key: Option<Arc<str>>,
         button: ButtonId,
         binding: Option<&Binding>,
         target: ActionDispatchTarget,
     ) -> Option<PressToken> {
         self.buttons
-            .try_hook_down_with_target(device, button, binding, target)
+            .try_hook_down_with_target(device, device_key, button, binding, target)
     }
 
     /// Queue one OS-hook up edge from `device` without blocking the callback.

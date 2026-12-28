@@ -24,7 +24,7 @@ use crate::runtime::HidppSessionId;
 /// The vendor and product ids a directly connected device reports both on its
 /// HID++ route and as an OS input source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct DirectDevice {
+pub(crate) struct DirectDevice {
     vendor_id: u16,
     product_id: u16,
 }
@@ -33,7 +33,7 @@ impl DirectDevice {
     /// The OS input identity of `route`. Only a direct route names one: a
     /// receiver route names the receiver and a slot, not the ids the OS
     /// reports for the paired device.
-    fn of(route: &DeviceRoute) -> Option<Self> {
+    pub(crate) fn of(route: &DeviceRoute) -> Option<Self> {
         match *route {
             DeviceRoute::Direct {
                 vendor_id,
@@ -48,7 +48,7 @@ impl DirectDevice {
 
     /// Whether `source` is this device's OS input source. Two connected units
     /// of one model report the same ids, so they cannot be told apart here.
-    fn is_source_of(self, source: &EventDevice) -> bool {
+    pub(crate) fn is_source_of(self, source: &EventDevice) -> bool {
         source.vendor_id == Some(u32::from(self.vendor_id))
             && source.product_id == Some(u32::from(self.product_id))
     }

@@ -9,6 +9,7 @@ use crate::runtime::PointerPress;
 
 fn hook_press(id: u64, button: ButtonId) -> ActivePress {
     ActivePress {
+        hook_device_key: None,
         token: PressToken::hook_for_test(id, button),
         behavior: PressBehavior::Immediate(Action::Copy),
         target: ActionDispatchTarget::Keyboard,
@@ -25,6 +26,7 @@ fn wheel_hold(click: Action) -> Binding {
 
 fn hook_press_bound(id: u64, binding: &Binding) -> ActivePress {
     ActivePress {
+        hook_device_key: None,
         token: PressToken::hook_for_test(id, ButtonId::Back),
         behavior: PressBehavior::new(Some(binding), Instant::now()),
         target: ActionDispatchTarget::Keyboard,
@@ -205,6 +207,7 @@ fn cancellation_is_scoped_to_one_session() {
     let first_source = ButtonSource::Hidpp(HidppSessionId::with_epoch("mouse-a", 7));
     let second_source = ButtonSource::Hidpp(HidppSessionId::with_epoch("mouse-b", 3));
     let first = ActivePress {
+        hook_device_key: None,
         token: PressToken {
             id: PressId(1),
             key: PressKey::new(first_source.clone(), ButtonId::Back),
@@ -214,6 +217,7 @@ fn cancellation_is_scoped_to_one_session() {
         target: ActionDispatchTarget::Keyboard,
     };
     let second = ActivePress {
+        hook_device_key: None,
         token: PressToken {
             id: PressId(2),
             key: PressKey::new(second_source, ButtonId::Back),
@@ -235,6 +239,7 @@ fn g_key_cancellation_leaves_the_sessions_other_keys_down() {
     let mut state = ButtonState::default();
     let session = ButtonSource::Hidpp(HidppSessionId::with_epoch("g915", 4));
     let press = |id, button| ActivePress {
+        hook_device_key: None,
         token: PressToken {
             id: PressId(id),
             key: PressKey::new(session.clone(), button),
@@ -257,6 +262,7 @@ fn hook_cancellation_leaves_hidpp_presses_active() {
     let mut state = ButtonState::default();
     let hook = hook_press(1, ButtonId::Back);
     let hidpp = ActivePress {
+        hook_device_key: None,
         token: PressToken {
             id: PressId(2),
             key: PressKey::new(
@@ -328,7 +334,7 @@ fn hook_actions_retain_the_press_time_target_across_focus_changes() {
     let input = owner.input();
     let target = ActionDispatchTarget::SafariProcess(417);
     let token = input
-        .try_hook_down_with_target(None, ButtonId::Back, None, target)
+        .try_hook_down_with_target(None, None, ButtonId::Back, None, target)
         .expect("Safari down should be queued");
     let ButtonRuntimeEvent::Started(started) = recv_event(&received) else {
         panic!("down should start the press lifecycle");
@@ -338,6 +344,7 @@ fn hook_actions_retain_the_press_time_target_across_focus_changes() {
     input
         .try_hook_down_with_target(
             None,
+            None,
             ButtonId::Forward,
             None,
             ActionDispatchTarget::Keyboard,
@@ -346,6 +353,7 @@ fn hook_actions_retain_the_press_time_target_across_focus_changes() {
     assert!(matches!(
         recv_event(&received),
         ButtonRuntimeEvent::Started(ActivePress {
+            hook_device_key: None,
             target: ActionDispatchTarget::Keyboard,
             ..
         })
@@ -426,6 +434,7 @@ fn pointer_change_cancels_old_target_but_preserves_keyboard_and_new_target() {
         let old_press = input
             .try_hook_down_with_target(
                 None,
+                None,
                 ButtonId::Back,
                 Some(&bound),
                 ActionDispatchTarget::for_pointer(Some(PointerPress::distinct(old)), || Some(417)),
@@ -433,6 +442,7 @@ fn pointer_change_cancels_old_target_but_preserves_keyboard_and_new_target() {
             .expect("old down");
         let new_press = input
             .try_hook_down_with_target(
+                None,
                 None,
                 ButtonId::Forward,
                 None,
@@ -484,6 +494,7 @@ fn pointer_change_retargets_a_gesture_hold_instead_of_canceling_it() {
     let current = PointerTarget::Desktop;
     let hold = input
         .try_hook_down_with_target(
+            None,
             None,
             ButtonId::GestureButton,
             None,
@@ -668,6 +679,7 @@ fn release_before_long_press_threshold_fires_only_the_short_action() {
     let mut state = ButtonState::default();
     let pressed_at = Instant::now();
     let press = ActivePress {
+        hook_device_key: None,
         token: PressToken::hook_for_test(1, ButtonId::Back),
         behavior: PressBehavior::new(Some(&binding), pressed_at),
         target: ActionDispatchTarget::Keyboard,
@@ -707,6 +719,7 @@ fn threshold_fires_long_once_and_suppresses_short_on_release() {
     let mut state = ButtonState::default();
     let pressed_at = Instant::now();
     let press = ActivePress {
+        hook_device_key: None,
         token: PressToken::hook_for_test(1, ButtonId::Back),
         behavior: PressBehavior::new(Some(&binding), pressed_at),
         target: ActionDispatchTarget::Keyboard,
@@ -756,6 +769,7 @@ fn cancellation_never_fires_a_pending_short_or_long_action() {
     let mut state = ButtonState::default();
     let pressed_at = Instant::now();
     let press = ActivePress {
+        hook_device_key: None,
         token: PressToken::hook_for_test(1, ButtonId::Back),
         behavior: PressBehavior::new(Some(&binding), pressed_at),
         target: ActionDispatchTarget::Keyboard,
@@ -867,6 +881,7 @@ fn the_worker_waits_only_for_the_earliest_pending_long_press_threshold() {
     let pressed_at = Instant::now();
     let pressed_later = pressed_at + Duration::from_millis(100);
     let long_press_on = |id, button, at| ActivePress {
+        hook_device_key: None,
         token: PressToken::hook_for_test(id, button),
         behavior: PressBehavior::new(Some(&binding), at),
         target: ActionDispatchTarget::Keyboard,
@@ -1039,6 +1054,7 @@ fn overdue_long_press_precedes_unrelated_queued_actions() {
         .expect("test process should have run beyond the long-press threshold");
     let mut state = ButtonState::default();
     let press = ActivePress {
+        hook_device_key: None,
         token: PressToken::hook_for_test(1, ButtonId::Back),
         behavior: PressBehavior::new(Some(&binding), pressed_at),
         target: ActionDispatchTarget::Keyboard,
@@ -1099,6 +1115,7 @@ fn overdue_long_press(id: u64, button: ButtonId) -> ActivePress {
         .checked_sub(LONG_PRESS_THRESHOLD)
         .expect("test process should have run beyond the long-press threshold");
     ActivePress {
+        hook_device_key: None,
         token: PressToken::hook_for_test(id, button),
         behavior: PressBehavior::new(Some(&long_press(Action::Copy, Action::Paste)), pressed_at),
         target: ActionDispatchTarget::Keyboard,
@@ -1240,6 +1257,7 @@ fn continuous_commands_cannot_starve_a_long_press_deadline() {
         .send(ButtonCommand::Input {
             generation: 0,
             input: ButtonInput::Down(ActivePress {
+                hook_device_key: None,
                 token: PressToken::hook_for_test(1, ButtonId::Back),
                 behavior: PressBehavior::new(Some(&binding), pressed_at),
                 target: ActionDispatchTarget::Keyboard,

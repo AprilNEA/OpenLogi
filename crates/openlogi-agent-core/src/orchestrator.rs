@@ -56,7 +56,7 @@ use crate::notices::LowBatteryWatch;
 use crate::observable::ObservableState;
 use crate::pointer_speed::{AppWrite, ReloadChange, SavedSpeed, SpeedMouse, SpeedWrite};
 use crate::receiver_access::ReceiverAccess;
-use crate::runtime::hook::{HookMaps, SharedHookMaps};
+use crate::runtime::hook::{DeviceHookMaps, DirectDevice, HookMaps, SharedHookMaps};
 use crate::runtime::scroll::ScrollPreferences;
 use crate::runtime::{PageTurn, PointerSelection};
 use crate::watchers::host_switch::{HostSwitchLink, HostSwitchLinks, LinkedHostSwitch};
@@ -1036,22 +1036,65 @@ impl Orchestrator {
         })
     }
 
-    /// Build the OS-hook callback's maps for the `selected` device and its mouse
-    /// context. Both hook sub-maps are app-scoped (a per-app override can demote
-    /// the gesture owner), so they're built together here and published under
-    /// one lock — keeping `rebuild` and `set_current_app` from drifting into a
-    /// half-populated write.
+    /// Build the OS-hook callback's maps for the `selected` device and for every
+    /// other mouse the hook can name, in the current mouse context. They're
+    /// built together here and published under one lock — keeping `rebuild` and
+    /// `set_current_app` from drifting into a half-populated write.
     fn hook_maps_for(&self, selected: Option<&AgentDevice>) -> HookMaps {
-        let key = selected.map(|device| device.config_key.as_str());
-        // A disabled selected device gets empty maps: the OS hook then passes
-        // its events through untouched instead of applying remaps to a device
-        // the user asked OpenLogi to leave alone.
+        HookMaps {
+            selected: self.device_hook_maps(selected),
+            others: self
+                .devices
+                .iter()
+                .filter(|dev| selected.is_none_or(|selected| selected.config_key != dev.config_key))
+                .filter_map(|dev| {
+                    Some((self.hook_identity(dev)?, self.device_hook_maps(Some(dev))))
+                })
+                .collect(),
+            // The selected entry's own link: another entry under the same key
+            // names a link its capture session is not on.
+            selected_route: selected
+                .filter(|device| self.config.device_enabled(&device.config_key))
+                .and_then(|device| device.route.clone()),
+            ..HookMaps::default()
+        }
+    }
+
+    /// How the hook recognises a press from `dev`, or `None` where it cannot: a
+    /// mouse behind a receiver, or two connected units of one model, which look
+    /// the same to the OS. Those presses run the selected device's bindings.
+    fn hook_identity(&self, dev: &AgentDevice) -> Option<DirectDevice> {
+        let identity = |dev: &AgentDevice| {
+            dev.route
+                .as_ref()
+                .and_then(DirectDevice::of)
+                .filter(|_| dev.online)
+        };
+        if dev.kind.is_keyboard_family() {
+            return None;
+        }
+        let own = identity(dev)?;
+        let twins = self
+            .devices
+            .iter()
+            .filter(|other| identity(other) == Some(own))
+            .count();
+        (twins == 1).then_some(own)
+    }
+
+    /// One device's side of the hook maps. Both sub-maps are app-scoped: a
+    /// per-app override can demote a gesture button.
+    fn device_hook_maps(&self, device: Option<&AgentDevice>) -> DeviceHookMaps {
+        let key = device.map(|device| device.config_key.as_str());
+        // A disabled device gets empty maps: the OS hook then passes its events
+        // through untouched instead of applying remaps to a device the user
+        // asked OpenLogi to leave alone.
         if key.is_some_and(|k| !self.config.device_enabled(k)) {
-            return HookMaps::default();
+            return DeviceHookMaps::default();
         }
         let (app, pointer_target) = self.mouse_context();
         let pointer = self.pointer_selection(key, app, pointer_target);
-        let layout = selected.and_then(|device| GamingLayout::for_model_key(&device.model_key));
+        let layout = device.and_then(|device| GamingLayout::for_model_key(&device.model_key));
         let mut bindings = button_bindings_for(&self.config, key, app, layout);
         let mut gestures = oshook_gestures_for(&self.config, key, app);
         // Any mouse may have a button 6. The hook claims it only while this
@@ -1088,16 +1131,12 @@ impl Orchestrator {
         let shift_bindings = key.map_or_else(Default::default, |key| {
             shift_bindings_for(&self.config, key)
         });
-        HookMaps {
+        DeviceHookMaps {
             bindings,
             gestures,
             pointer,
-            selected_device: key.map(str::to_owned),
-            // The selected entry's own link: another entry under the same key
-            // names a link its capture session is not on.
-            selected_route: selected.and_then(|device| device.route.clone()),
+            device: key.map(Arc::from),
             shift_bindings,
-            ..HookMaps::default()
         }
     }
 
@@ -1293,9 +1332,9 @@ impl Orchestrator {
     /// device linked to a keyboard, moves with the rest of its link, as when
     /// the keyboard's host key is pressed: `slot` is then the keyboard's.
     ///
-    /// A press the OS input hook delivers names no device: the hook's maps
-    /// are the selected device's, so the selected device is the one that
-    /// fired. A global function key reaches the hook too, but its binding
+    /// `None` is a press the OS input hook could not put down to a particular
+    /// mouse. It ran the selected device's maps, so the selected device is the
+    /// one that fired. A global function key reaches the hook too, but its binding
     /// never carries these actions (`Action::needs_firing_device`).
     pub fn switch_host_for_action(&self, device_key: Option<&str>, slot: u8) {
         let Some(key) = device_key.or_else(|| self.current_key()) else {
@@ -1601,10 +1640,11 @@ impl Orchestrator {
             // one arms, and only the keyboard family gets one
             // ([`Self::keyboard_specs_for`]).
             plan.target.spec.release_leaks = !dev.kind.is_keyboard_family();
-            // The hook holds the selected device's bindings only, so any other
-            // mouse keeps its G buttons with the spy.
-            let hook_serves_device =
-                self.os_mouse_hook_available && self.current_key() == Some(dev.config_key.as_str());
+            // The hook serves the selected device and any other mouse it can
+            // name. The rest keep their G buttons with the spy.
+            let hook_serves_device = self.os_mouse_hook_available
+                && (self.current_key() == Some(dev.config_key.as_str())
+                    || self.hook_identity(dev).is_some());
             let mut plan = plan.with_onboard(&self.config, layout, hook_serves_device);
             if let Some(keyboard) = keyboards
                 .iter()
@@ -1788,7 +1828,10 @@ impl Orchestrator {
             // republish them even here or a woken device would get neither its
             // capture session nor its DPI-cycle slot. A rearm generation bump
             // also lands through this republish.
+            // The hook can name a mouse only while it is online, so its maps
+            // follow these flags too.
             self.devices = devices;
+            self.publish_hook_maps(self.hook_maps_for(self.current_device()));
             self.publish_device_runtime();
             return;
         }
