@@ -43,7 +43,7 @@ fn one_at_a_time_moves_on_from_an_unanswered_request() {
         let mut channel = channel_with_reader(raw).await;
         channel.set_request_pacing(RequestPacing::OneAtATime);
 
-        let mut unanswered = Box::pin(channel.send(short_msg(0x10), |_| false));
+        let mut unanswered = std::pin::pin!(channel.send(short_msg(0x10), |_| false));
         assert!(futures::poll!(unanswered.as_mut()).is_pending());
 
         let reply = short_msg(0x21);
