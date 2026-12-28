@@ -442,10 +442,12 @@ fn translate(event: &evdev::InputEvent, hires_scroll: bool) -> Option<MouseEvent
             RelativeAxisCode::REL_X => Some(MouseEvent::Moved {
                 delta_x: value,
                 delta_y: 0,
+                device: None,
             }),
             RelativeAxisCode::REL_Y => Some(MouseEvent::Moved {
                 delta_x: 0,
                 delta_y: value,
+                device: None,
             }),
             _ => {
                 let v = f64::from(value);
@@ -530,7 +532,8 @@ fn dispatch(
 ) -> Option<InputEvent> {
     let delivery = translate(&event, hires_scroll)
         .map(|mut mouse| {
-            if let MouseEvent::Button { device, .. } = &mut mouse {
+            if let MouseEvent::Button { device, .. } | MouseEvent::Moved { device, .. } = &mut mouse
+            {
                 *device = Some(source.clone());
             }
             mouse
@@ -816,7 +819,8 @@ mod tests {
             translate(&event, false),
             Some(MouseEvent::Moved {
                 delta_x: 7,
-                delta_y: 0
+                delta_y: 0,
+                device: None,
             })
         );
     }
@@ -828,7 +832,8 @@ mod tests {
             translate(&event, false),
             Some(MouseEvent::Moved {
                 delta_x: 0,
-                delta_y: -4
+                delta_y: -4,
+                device: None,
             })
         );
     }

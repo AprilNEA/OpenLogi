@@ -152,7 +152,7 @@ fn accumulate_tags_a_committed_swipe_with_the_held_press() {
     presses.press(ButtonId::Back, held_for_swipe(press.clone()));
 
     assert_eq!(
-        presses.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0),
+        presses.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0, None),
         Some((
             press.clone(),
             (ButtonId::Back, None),
@@ -160,13 +160,52 @@ fn accumulate_tags_a_committed_swipe_with_the_held_press() {
         ))
     );
     assert_eq!(
-        presses.accumulate(50, 0),
+        presses.accumulate(50, 0, None),
         None,
         "continuing the same swipe does not repeat"
     );
     assert_eq!(
         ended_hold(presses.release(ButtonId::Back)),
         Some((press, false))
+    );
+}
+
+/// Two mice, one swipe: only the mouse whose button is held may finish it.
+#[test]
+fn motion_from_another_mouse_does_not_swipe() {
+    let mouse = |product_id| EventDevice {
+        vendor_id: Some(0x046d),
+        product_id: Some(product_id),
+        product_name: None,
+    };
+    let (held, other) = (mouse(0xb03c), mouse(0xb042));
+    let far = GESTURE_SWIPE_THRESHOLD + 10;
+    let hold = |source: Option<&EventDevice>| {
+        let mut presses = ButtonPresses::default();
+        let press = token(1, ButtonId::G6);
+        presses.press_at(ButtonId::G6, source, held_for_swipe(press));
+        presses
+    };
+    let swiped = |commit: Option<(PressToken, PressKey, GestureDirection)>| {
+        commit.map(|(_, _, direction)| direction)
+    };
+
+    let mut presses = hold(Some(&held));
+    assert_eq!(swiped(presses.accumulate(far, 0, Some(&other))), None);
+    assert_eq!(
+        swiped(presses.accumulate(-far, 0, Some(&held))),
+        Some(GestureDirection::Left),
+        "the stranger's motion left nothing behind"
+    );
+    assert_eq!(
+        swiped(hold(Some(&held)).accumulate(far, 0, None)),
+        Some(GestureDirection::Right),
+        "unnamed motion still counts"
+    );
+    assert_eq!(
+        swiped(hold(None).accumulate(far, 0, Some(&other))),
+        Some(GestureDirection::Right),
+        "so does any motion under an unnamed press"
     );
 }
 
@@ -190,7 +229,7 @@ fn a_same_button_repress_restarts_the_stale_hold() {
     );
     presses.press(ButtonId::Back, held_for_swipe(replacement.clone()));
     assert_eq!(
-        presses.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0),
+        presses.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0, None),
         Some((replacement, (ButtonId::Back, None), GestureDirection::Right))
     );
 }
@@ -225,7 +264,7 @@ fn an_aged_hold_yields_to_a_new_buttons_press() {
     assert_eq!(stale, token(1, ButtonId::Back));
     presses.press(ButtonId::Forward, held_for_swipe(replacement.clone()));
     assert_eq!(
-        presses.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0),
+        presses.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0, None),
         Some((
             replacement,
             (ButtonId::Forward, None),
@@ -259,7 +298,7 @@ fn begin_is_first_wins_while_a_hold_is_active() {
     );
 
     assert_eq!(
-        presses.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0),
+        presses.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0, None),
         Some((
             first.clone(),
             (ButtonId::Back, None),
@@ -303,7 +342,10 @@ fn an_interrupt_ends_the_hold_before_it_commits_a_phantom_swipe() {
     );
     presses.interrupt();
 
-    assert_eq!(presses.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0), None);
+    assert_eq!(
+        presses.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0, None),
+        None
+    );
     assert!(
         presses.release(ButtonId::Back).is_none(),
         "the hold's late release is a stray"
@@ -1378,7 +1420,7 @@ fn a_re_press_ends_a_lost_hold_before_its_motion_commits_a_phantom_swipe() {
 
     thread::sleep(GESTURE_HOLD_FOR_SWIPE);
     assert_eq!(
-        handle_moved(GESTURE_SWIPE_THRESHOLD + 10, 0, &hooks, &dispatcher),
+        handle_moved(GESTURE_SWIPE_THRESHOLD + 10, 0, None, &hooks, &dispatcher),
         EventDisposition::PassThrough
     );
     assert!(
@@ -1531,7 +1573,7 @@ fn a_committed_swipe_names_the_mouse_held() {
     let mut presses = ButtonPresses::default();
     presses.press_at(ButtonId::Back, Some(&mouse), held_for_swipe(press.clone()));
     assert_eq!(
-        presses.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0),
+        presses.accumulate(GESTURE_SWIPE_THRESHOLD + 10, 0, None),
         Some((
             press,
             (ButtonId::Back, Some(mouse)),
@@ -1615,7 +1657,7 @@ fn an_unselected_mouse_acts_on_itself_from_press_to_release() {
     assert_eq!(back(&g309, true), EventDisposition::Suppress);
     assert!(matches!(next(), ButtonRuntimeEvent::Started(_)));
     thread::sleep(GESTURE_HOLD_FOR_SWIPE);
-    handle_moved(GESTURE_SWIPE_THRESHOLD + 10, 0, &hooks, &dispatcher);
+    handle_moved(GESTURE_SWIPE_THRESHOLD + 10, 0, None, &hooks, &dispatcher);
     assert_eq!(
         triggered(next()),
         (Some("g309".into()), Action::NextDesktop)

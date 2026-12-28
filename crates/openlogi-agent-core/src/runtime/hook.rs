@@ -416,7 +416,15 @@ impl ButtonPresses {
     /// Feed a pointer-move delta into the hold, tagging a committed swipe with
     /// its exact press token and the button and device held. Returns `None`
     /// while still too short, already fired, or not holding.
-    fn accumulate(&mut self, dx: i32, dy: i32) -> Option<(PressToken, PressKey, GestureDirection)> {
+    ///
+    /// A swipe belongs to the hand on the button, so motion from another mouse
+    /// is left out. Motion or a press nobody can name still counts.
+    fn accumulate(
+        &mut self,
+        dx: i32,
+        dy: i32,
+        source: Option<&EventDevice>,
+    ) -> Option<(PressToken, PressKey, GestureDirection)> {
         let (key, hold) = self
             .phases
             .iter_mut()
@@ -424,6 +432,11 @@ impl ButtonPresses {
                 PressPhase::HeldAsGesture { hold } => Some((key, hold)),
                 _ => None,
             })?;
+        if let (Some(held), Some(moved)) = (&key.1, source)
+            && held.differs_from(moved)
+        {
+            return None;
+        }
         hold.swipe
             .accumulate(dx, dy)
             .map(|dir| (hold.press.clone(), key.clone(), dir))
@@ -687,10 +700,11 @@ fn queued_event_disposition(queued: bool) -> EventDisposition {
 fn handle_moved(
     delta_x: i32,
     delta_y: i32,
+    source: Option<&EventDevice>,
     hooks: &SharedHookMaps,
     dispatcher: &ActionDispatcher,
 ) -> EventDisposition {
-    let commit = PRESSES.with_borrow_mut(|presses| presses.accumulate(delta_x, delta_y));
+    let commit = PRESSES.with_borrow_mut(|presses| presses.accumulate(delta_x, delta_y, source));
     if let Some((press, (button, source), dir)) = commit {
         let action = hooks.try_read().ok().map(|m| {
             let gestures = &m.maps_for(source.as_ref()).gestures;
@@ -803,9 +817,13 @@ pub fn start(
                     &dispatcher,
                     openlogi_hook::frontmost_safari_pid,
                 ),
-                MouseEvent::Moved { delta_x, delta_y } => {
+                MouseEvent::Moved {
+                    delta_x,
+                    delta_y,
+                    device,
+                } => {
                     flow.moved();
-                    handle_moved(delta_x, delta_y, &hooks, &dispatcher)
+                    handle_moved(delta_x, delta_y, device.as_ref(), &hooks, &dispatcher)
                 }
                 MouseEvent::CaptureInterrupted => {
                     PRESSES.with_borrow_mut(ButtonPresses::interrupt);

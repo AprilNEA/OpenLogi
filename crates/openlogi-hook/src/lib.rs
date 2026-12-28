@@ -83,6 +83,17 @@ pub struct EventDevice {
 }
 
 impl EventDevice {
+    /// Whether `other` is certainly a different model. Both must report their
+    /// ids: two units of one model look the same here, and so are not told
+    /// apart.
+    #[must_use]
+    pub fn differs_from(&self, other: &Self) -> bool {
+        let ids = |device: &Self| device.vendor_id.zip(device.product_id);
+        ids(self)
+            .zip(ids(other))
+            .is_some_and(|(mine, theirs)| mine != theirs)
+    }
+
     /// Whether this looks like a trackpad/touchpad (must never be remapped).
     #[must_use]
     pub fn is_trackpad_like(&self) -> bool {
@@ -318,6 +329,10 @@ pub enum MouseEvent {
         delta_x: i32,
         /// Positive = down, negative = up.
         delta_y: i32,
+        /// Best-effort physical source of the movement, so a held gesture
+        /// button can tell its own mouse from another. `None` means the
+        /// platform could not say, or the held button's own source is a guess.
+        device: Option<EventDevice>,
     },
     /// The OS interrupted event capture (on macOS, the tap was disabled by a
     /// timeout or by competing user input). Any in-progress gesture hold must be
