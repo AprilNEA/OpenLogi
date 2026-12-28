@@ -180,7 +180,7 @@ fn motion_from_another_mouse_does_not_swipe() {
     };
     let (held, other) = (mouse(0xb03c), mouse(0xb042));
     let far = GESTURE_SWIPE_THRESHOLD + 10;
-    let hold = |source: Option<&EventDevice>| {
+    let dpi_down = |source: Option<&EventDevice>| {
         let mut presses = ButtonPresses::default();
         let press = token(1, ButtonId::G6);
         presses.press_at(ButtonId::G6, source, held_for_swipe(press));
@@ -190,7 +190,7 @@ fn motion_from_another_mouse_does_not_swipe() {
         commit.map(|(_, _, direction)| direction)
     };
 
-    let mut presses = hold(Some(&held));
+    let mut presses = dpi_down(Some(&held));
     assert_eq!(swiped(presses.accumulate(far, 0, Some(&other))), None);
     assert_eq!(
         swiped(presses.accumulate(-far, 0, Some(&held))),
@@ -198,12 +198,12 @@ fn motion_from_another_mouse_does_not_swipe() {
         "the stranger's motion left nothing behind"
     );
     assert_eq!(
-        swiped(hold(Some(&held)).accumulate(far, 0, None)),
+        swiped(dpi_down(Some(&held)).accumulate(far, 0, None)),
         Some(GestureDirection::Right),
         "unnamed motion still counts"
     );
     assert_eq!(
-        swiped(hold(None).accumulate(far, 0, Some(&other))),
+        swiped(dpi_down(None).accumulate(far, 0, Some(&other))),
         Some(GestureDirection::Right),
         "so does any motion under an unnamed press"
     );
