@@ -13,7 +13,7 @@ use openlogi_core::binding::{
     Action, Effect, KeyCombo, KeyboardUsage, MediaKey, MouseButton, NativeAction, Shortcut,
 };
 
-use super::{HeldKey, HeldModifiers, KeyPhase};
+use super::{HeldKey, HeldModifiers, KeyPhase, KeyboardModifiers};
 
 #[expect(
     unsafe_code,
@@ -69,6 +69,7 @@ mod spaces;
 mod symbolic_hotkey;
 #[cfg(test)]
 mod tests;
+mod user_modifiers;
 mod virtual_keyboard;
 
 use app_services::symbol as app_services_symbol;
@@ -84,6 +85,10 @@ pub(super) use scroll::{post_phased_scroll, post_scroll, post_smooth_scroll};
 pub(super) use spaces::{natural_scrolling, set_desktop_switch};
 use spaces::{next_desktop, previous_desktop};
 use symbolic_hotkey::{capture_region, screenshot};
+pub use user_modifiers::{
+    JOINING_EVENT_USER_DATA, forget_keyboard_modifiers, is_synthetic_event,
+    join_keyboard_modifiers, keyboard_modifier_changed,
+};
 pub use virtual_keyboard::{VirtualKeyboard, is_virtual_keyboard_product};
 
 // NX_KEYTYPE_* constants from <IOKit/hidsystem/ev_keymap.h>.
@@ -94,7 +99,7 @@ const NX_KEYTYPE_PLAY: i32 = 16;
 const NX_KEYTYPE_NEXT: i32 = 17;
 const NX_KEYTYPE_PREVIOUS: i32 = 18;
 
-pub(super) fn execute(action: &Action) {
+pub(super) fn execute(action: &Action, keyboard: KeyboardModifiers) {
     match action.effect() {
         // Suppressed input: captured but deliberately produces no event.
         Effect::None => {}
@@ -106,6 +111,7 @@ pub(super) fn execute(action: &Action) {
             press_menu_shortcut(&combo(shortcut));
         }
         Effect::Shortcut(shortcut) => press_combo(&combo(shortcut)),
+        Effect::Key(combo) if keyboard == KeyboardModifiers::Join => press_combo_joined(combo),
         Effect::Key(combo) | Effect::HeldKey(combo) => press_combo(combo),
         Effect::Scroll { dx, dy } => dispatch_scroll(dx, dy),
         // Media/volume controls are NX system-defined keys, not ordinary
@@ -371,6 +377,7 @@ pub(super) struct PostedCgEvent {
     pub(super) keycode: i64,
     pub(super) down: bool,
     pub(super) flags: CGEventFlags,
+    pub(super) user_data: i64,
 }
 
 #[cfg(test)]
@@ -408,11 +415,23 @@ fn record_posted_cg_event(event: &CGEvent) {
             keycode,
             down,
             flags: event.get_flags(),
+            user_data: event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA),
         });
     });
 }
 
-fn key_event(vk: u16, mut flags: CGEventFlags, phase: KeyPhase) -> Option<CGEvent> {
+fn key_event(vk: u16, flags: CGEventFlags, phase: KeyPhase) -> Option<CGEvent> {
+    tagged_key_event(vk, flags, phase, super::SYNTHETIC_EVENT_USER_DATA)
+}
+
+/// An event keeps the first tag it is given, so a different one has to be set
+/// here.
+fn tagged_key_event(
+    vk: u16,
+    mut flags: CGEventFlags,
+    phase: KeyPhase,
+    user_data: i64,
+) -> Option<CGEvent> {
     let Ok(src) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
         tracing::warn!("CGEventSource::new failed");
         return None;
@@ -428,7 +447,7 @@ fn key_event(vk: u16, mut flags: CGEventFlags, phase: KeyPhase) -> Option<CGEven
         flags |= CGEventFlags::CGEventFlagNumericPad;
     }
     event.set_flags(flags);
-    tag_synthetic(&event);
+    event.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, user_data);
     Some(event)
 }
 
@@ -491,6 +510,45 @@ pub(super) fn press_combo(combo: &KeyCombo) {
         return;
     };
     post_key(vk, combo_flags(combo));
+}
+
+/// Press `combo` together with the modifiers held on the user's keyboard.
+///
+/// They join the key's `CGEvent` in the hook's tap (see [`user_modifiers`]),
+/// so the virtual keyboard cannot carry it. What held chords keep down stays
+/// with them, as it does on the virtual keyboard.
+fn press_combo_joined(combo: &KeyCombo) {
+    if user_modifiers::on_keyboard().is_empty() {
+        press_combo(combo);
+        return;
+    }
+    let Some(vk) = joined_key(combo.has_command() || combo.has_super(), |command| {
+        key_for(combo.key(), command)
+    }) else {
+        tracing::warn!(
+            usage = combo.key().code(),
+            "shortcut usage has no macOS mapping"
+        );
+        return;
+    };
+    symbolic_hotkey::post_joining_keystroke(vk, combo_flags(combo));
+}
+
+/// The key `lookup` gives for a shortcut the keyboard's modifiers join, whose
+/// argument selects the layout's Command layer.
+///
+/// A lookup can wait for the main thread. Command is read after it, so letting
+/// go meanwhile does not leave a key of the wrong layer.
+fn joined_key(command: bool, lookup: impl Fn(bool) -> Option<u16>) -> Option<u16> {
+    if command {
+        return lookup(true);
+    }
+    let (plain, with_command) = (lookup(false), lookup(true));
+    if user_modifiers::on_keyboard().contains(CGEventFlags::CGEventFlagCommand) {
+        with_command
+    } else {
+        plain
+    }
 }
 
 /// Keys a layout never moves, and characters it types only with Shift or

@@ -124,6 +124,37 @@ pub(super) fn post_keystroke(virtual_key: u16, flags: CGEventFlags) {
     });
 }
 
+/// [`post_keystroke`] that takes the modifiers of the user's keyboard, and
+/// keeps those of held chords.
+pub(super) fn post_joining_keystroke(virtual_key: u16, flags: CGEventFlags) {
+    super::super::with_held_modifiers(|held| {
+        let Some(edges) = joining_keystroke(virtual_key, flags, held) else {
+            tracing::warn!(virtual_key, "could not build the shortcut's key events");
+            return;
+        };
+        for edge in edges {
+            super::post_synthetic_keyboard_cg_event(&edge.event);
+        }
+    });
+}
+
+fn joining_keystroke(
+    virtual_key: u16,
+    flags: CGEventFlags,
+    held: HeldModifiers,
+) -> Option<Vec<KeyEdge>> {
+    let mut edges = keystroke(virtual_key, flags | super::held_modifier_flags(held), held)?;
+    for edge in &mut edges {
+        edge.event = super::tagged_key_event(
+            edge.virtual_key,
+            edge.event.get_flags(),
+            edge.phase,
+            super::JOINING_EVENT_USER_DATA,
+        )?;
+    }
+    Some(edges)
+}
+
 struct KeyEdge {
     virtual_key: u16,
     phase: KeyPhase,
@@ -335,8 +366,8 @@ mod tests {
         clear_posted_cg_events, take_posted_cg_events, virtual_keyboard::FakeVirtualKeyboard,
     };
     use super::{
-        HeldKey, HeldModifiers, HotkeyRestore, KeyEdge, KeyPhase, SpaceShortcut, keystroke,
-        needs_arrow_flags,
+        HeldKey, HeldModifiers, HotkeyRestore, KeyEdge, KeyPhase, SpaceShortcut, joining_keystroke,
+        keystroke, needs_arrow_flags,
     };
 
     const NONE: CGEventFlags = CGEventFlags::CGEventFlagNull;
@@ -534,6 +565,22 @@ mod tests {
             [
                 (0x7c, Down, CONTROL | FN | PAD),
                 (0x7c, Up, CONTROL | FN | PAD),
+            ]
+        );
+    }
+
+    /// One button holds Control, the user holds Shift, another button is bound
+    /// to Up: Control must reach the key too, without an edge.
+    #[test]
+    fn a_joining_keystroke_keeps_held_modifiers_down() {
+        let mut held = HeldModifiers::default();
+        held.set(HeldKey::Control, true);
+        let posted = joining_keystroke(0x7e, NONE, held).expect("the keystroke's events");
+        assert_eq!(
+            edges(&posted),
+            [
+                (0x7e, Edge::Down, CONTROL | FN | PAD),
+                (0x7e, Edge::Up, CONTROL | FN | PAD),
             ]
         );
     }

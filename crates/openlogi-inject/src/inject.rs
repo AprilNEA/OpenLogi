@@ -22,7 +22,11 @@ use openlogi_core::scroll::ScrollDelta;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{VirtualKeyboard, is_virtual_keyboard_product, zoom_gesture_engaged_by};
+pub use macos::{
+    JOINING_EVENT_USER_DATA, VirtualKeyboard, forget_keyboard_modifiers, is_synthetic_event,
+    is_virtual_keyboard_product, join_keyboard_modifiers, keyboard_modifier_changed,
+    zoom_gesture_engaged_by,
+};
 
 #[cfg(any(target_os = "macos", test))]
 mod space_switch;
@@ -399,7 +403,7 @@ fn run_workflow(steps: &[WorkflowStep]) {
 /// it would need to intercept the OS event queue. Smoke-test it manually:
 /// bind a button to any action in the GUI and confirm the expected system event
 /// fires when the button is pressed (or use the `inject_action` example).
-pub fn execute(action: &Action) {
+pub fn execute(action: &Action, keyboard: KeyboardModifiers) {
     if let Action::OpenApplication(target) = action {
         let expanded = shellexpand::tilde(target.path());
         // On Linux an executable path or a bare command name has to be spawned;
@@ -420,21 +424,41 @@ pub fn execute(action: &Action) {
 
     cfg_select! {
         target_os = "macos" => {
-            macos::execute(action);
+            macos::execute(action, keyboard);
         }
         target_os = "linux" => {
+            let _ = keyboard;
             linux::execute(action);
         }
         target_os = "windows" => {
+            let _ = keyboard;
             windows::execute(action);
         }
         _ => {
+            let _ = keyboard;
             tracing::warn!(
                 action = action.label(),
                 "execute unsupported on this platform"
             );
         }
     }
+}
+
+/// What a recorded shortcut does with the modifiers the user holds on a real
+/// keyboard while it is pressed.
+///
+/// Only macOS reads this. It takes a key event's modifiers from the event
+/// itself, so a synthesized key arrives without the user's Shift unless the
+/// injector adds it. Linux and Windows combine the modifier state of every
+/// keyboard themselves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyboardModifiers {
+    /// Join them, as pressing the shortcut's key on that keyboard would:
+    /// Shift and a button bound to Up press Shift+Up.
+    Join,
+    /// Leave them out, because they are part of what triggered the action:
+    /// `cmd+f5` bound to A presses A, not Command-A.
+    Omit,
 }
 
 /// How [`Action::PreviousDesktop`] and [`Action::NextDesktop`] reach the

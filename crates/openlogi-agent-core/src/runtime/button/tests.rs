@@ -1536,3 +1536,17 @@ fn a_press_says_whether_the_os_hook_captured_it() {
     assert!(!hidpp.captured_by_os_hook());
     assert!(owner.shutdown());
 }
+
+/// `cmd+f5` bound to A must press A: the Command that matched the trigger is
+/// not one the user adds to the shortcut. A button has no such modifiers.
+#[test]
+fn only_a_button_joins_the_keyboards_modifiers() {
+    assert_eq!(
+        PressControl::Button(ButtonId::Back).keyboard_modifiers(),
+        KeyboardModifiers::Join
+    );
+    assert_eq!(
+        PressControl::Key(0x60).keyboard_modifiers(),
+        KeyboardModifiers::Omit
+    );
+}

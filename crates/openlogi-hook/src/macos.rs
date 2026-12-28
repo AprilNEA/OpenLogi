@@ -347,6 +347,7 @@ fn run_tap_callback(
     resolver: &mut SenderlessButtonResolver,
 ) -> CallbackResult {
     let result = catch_unwind(AssertUnwindSafe(|| {
+        translate::track_modifiers(etype, event);
         // A given event type is one or the other.
         let hook_event = if let Some(mouse_event) = translate(etype, event, resolver) {
             HookEvent::Mouse(mouse_event)
@@ -619,6 +620,10 @@ fn service_tap(tap: &CGEventTap<'_>, signals: &WatchdogSignals, probe: &ProbeCue
         // sleep/wake edge where CoreGraphics disables the tap without one.
         // Either one consumes the same bounded re-arm budget.
         let was_disabled = signals.take_os_disabled() || !tap_is_enabled(tap);
+        if was_disabled {
+            // A modifier released meanwhile would join keys as if still held.
+            openlogi_inject::forget_keyboard_modifiers();
+        }
         if was_disabled && !rearm.allow(signals.now()) {
             error!(
                 "the OS keeps disabling the HID tap — releasing it instead of \
@@ -755,6 +760,7 @@ fn thread_main(
     // so input recovers immediately rather than whenever CF happens to
     // release the port.
     disable_tap(&tap);
+    openlogi_inject::forget_keyboard_modifiers();
     // SAFETY: framework-provided static CFStringRef, 'static.
     run_loop.remove_source(&loop_source, unsafe { kCFRunLoopCommonModes });
     drop(loop_source);
@@ -845,7 +851,7 @@ fn process_name(pid: i32) -> Option<String> {
 mod tests {
     use std::cell::Cell;
 
-    use core_graphics::event::ScrollEventUnit;
+    use core_graphics::event::{CGEventFlags, EventField, ScrollEventUnit};
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
     use super::*;
@@ -876,6 +882,42 @@ mod tests {
             ),
             CallbackResult::Keep
         ));
+    }
+
+    /// Holding Shift and pressing a button bound to Up, as the tap sees it.
+    #[test]
+    fn tap_callback_adds_the_keyboards_shift_to_a_joining_key() {
+        let _serial = translate::tests::keyboard_modifiers_lock();
+        let up = |tag| {
+            let event = translate::tests::key_down(0x7e);
+            event.set_flags(CGEventFlags::empty());
+            event.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, tag);
+            event
+        };
+        let shift = translate::tests::key_down(0x38);
+        shift.set_flags(CGEventFlags::from_bits_retain(0x2_0002));
+        shift.set_integer_value_field(EventField::EVENT_SOURCE_UNIX_PROCESS_ID, 0);
+        let key = up(openlogi_inject::JOINING_EVENT_USER_DATA);
+        let plain = up(openlogi_inject::SYNTHETIC_EVENT_USER_DATA);
+
+        let mut resolver = SenderlessButtonResolver::unavailable();
+        for (etype, event) in [
+            (CGEventType::FlagsChanged, &shift),
+            (CGEventType::KeyDown, &key),
+            (CGEventType::KeyDown, &plain),
+        ] {
+            let result = run_tap_callback(
+                &|_| panic!("the hook must not see these events"),
+                etype,
+                event,
+                &mut resolver,
+            );
+            assert!(matches!(result, CallbackResult::Keep));
+        }
+        openlogi_inject::forget_keyboard_modifiers();
+
+        assert_eq!(key.get_flags(), CGEventFlags::CGEventFlagShift);
+        assert_eq!(plain.get_flags(), CGEventFlags::empty());
     }
 
     fn wheel_notch(lines: i32) -> CGEvent {

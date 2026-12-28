@@ -253,10 +253,7 @@ pub(super) fn translate_key(etype: CGEventType, event: &CGEvent) -> Option<KeyEv
         CGEventType::KeyUp => false,
         _ => return None,
     };
-    if event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA)
-        == openlogi_inject::SYNTHETIC_EVENT_USER_DATA
-        || from_virtual_keyboard(event)
-    {
+    if is_synthetic(event) || from_virtual_keyboard(event) {
         return None;
     }
     let keycode = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
@@ -268,6 +265,38 @@ pub(super) fn translate_key(etype: CGEventType, event: &CGEvent) -> Option<KeyEv
     })
 }
 
+/// Keep the injector's view of the user's modifiers current, and add them to
+/// a key it posted to take them. Runs in the tap, so both follow event order.
+pub(super) fn track_modifiers(etype: CGEventType, event: &CGEvent) {
+    match etype {
+        CGEventType::FlagsChanged if from_device(event) => {
+            openlogi_inject::keyboard_modifier_changed(
+                event,
+                // Taking a sender still being looked up for the virtual keyboard
+                // would drop a Shift the user holds until they press it again.
+                sent_by_virtual_keyboard(event).unwrap_or(false),
+            );
+        }
+        // A posted modifier edge arrives as `FlagsChanged` too.
+        CGEventType::KeyDown | CGEventType::KeyUp | CGEventType::FlagsChanged => {
+            openlogi_inject::join_keyboard_modifiers(event);
+        }
+        _ => {}
+    }
+}
+
+/// Whether a device sent `event`, not a process that posted it.
+fn from_device(event: &CGEvent) -> bool {
+    event.get_integer_value_field(EventField::EVENT_SOURCE_UNIX_PROCESS_ID) == 0
+}
+
+/// Whether OpenLogi posted `event`.
+fn is_synthetic(event: &CGEvent) -> bool {
+    openlogi_inject::is_synthetic_event(
+        event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA),
+    )
+}
+
 /// Keys from OpenLogi's virtual HID keyboard carry no source user data, because
 /// the HID event system, not OpenLogi, creates their `CGEvent`s; the device's
 /// product name identifies them.
@@ -276,18 +305,22 @@ pub(super) fn translate_key(etype: CGEventType, event: &CGEvent) -> Option<KeyEv
 /// treated as one: its keys pass through unremapped rather than risk a
 /// shortcut OpenLogi typed firing a binding.
 fn from_virtual_keyboard(event: &CGEvent) -> bool {
+    sent_by_virtual_keyboard(event).unwrap_or(true)
+}
+
+/// `None` while the sender's registry walk is still out.
+fn sent_by_virtual_keyboard(event: &CGEvent) -> Option<bool> {
     // Sender id zero is a physical key macOS 27 cannot attribute, not a
     // device whose walk is out.
-    event_sender_id(event)
-        .filter(|sender| *sender != 0)
-        .is_some_and(|sender| {
-            sender_device_info(sender).is_none_or(|info| {
-                info.event_device
-                    .product_name
-                    .as_deref()
-                    .is_some_and(openlogi_inject::is_virtual_keyboard_product)
-            })
-        })
+    let Some(sender) = event_sender_id(event).filter(|sender| *sender != 0) else {
+        return Some(false);
+    };
+    sender_device_info(sender).map(|info| {
+        info.event_device
+            .product_name
+            .as_deref()
+            .is_some_and(openlogi_inject::is_virtual_keyboard_product)
+    })
 }
 
 pub(super) fn translate(
@@ -309,10 +342,7 @@ pub(super) fn translate(
             | CGEventType::OtherMouseUp
             | CGEventType::ScrollWheel
     );
-    if can_be_synthetic
-        && event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA)
-            == openlogi_inject::SYNTHETIC_EVENT_USER_DATA
-    {
+    if can_be_synthetic && is_synthetic(event) {
         return None;
     }
     match etype {
@@ -487,17 +517,19 @@ fn line_scroll_delta(event: &CGEvent, axis: ScrollAxisFields) -> f64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use core_graphics::event::{CGEvent, CGEventType, EventField};
+pub(super) mod tests {
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    use core_graphics::event::{CGEvent, CGEventFlags, CGEventType, EventField};
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
     use super::{
         LAST_ATTRIBUTION, LAST_WHEEL, SenderDeviceInfo, WheelEvidence, last_attribution,
-        remember_attribution, resolve_button_source, translate_key, wheel_source,
+        remember_attribution, resolve_button_source, track_modifiers, translate_key, wheel_source,
     };
     use crate::{ButtonId, EventDevice};
 
-    fn key_down(vk: u16) -> CGEvent {
+    pub(in crate::macos) fn key_down(vk: u16) -> CGEvent {
         let source = CGEventSource::new(CGEventSourceStateID::Private).expect("an event source");
         CGEvent::new_keyboard_event(source, vk, true).expect("a keyboard event")
     }
@@ -512,6 +544,44 @@ mod tests {
             openlogi_inject::SYNTHETIC_EVENT_USER_DATA,
         );
         assert!(translate_key(CGEventType::KeyDown, &event).is_none());
+    }
+
+    /// Serializes the tests that change the injector's view of the keyboard.
+    pub(in crate::macos) fn keyboard_modifiers_lock() -> MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Only a keyboard's own modifier event counts. Shift posted by a program,
+    /// OpenLogi included, must neither join a key nor end the user's hold.
+    #[test]
+    fn a_posted_modifier_event_does_not_change_the_users_modifiers() {
+        let _serial = keyboard_modifiers_lock();
+        let modifier_event = |flags: u64, pid: i64| {
+            let event = key_down(0x38);
+            event.set_flags(CGEventFlags::from_bits_retain(flags));
+            event.set_integer_value_field(EventField::EVENT_SOURCE_UNIX_PROCESS_ID, pid);
+            event
+        };
+        let joined = || {
+            let event = key_down(0x7e);
+            event.set_flags(CGEventFlags::empty());
+            event.set_integer_value_field(
+                EventField::EVENT_SOURCE_USER_DATA,
+                openlogi_inject::JOINING_EVENT_USER_DATA,
+            );
+            track_modifiers(CGEventType::KeyDown, &event);
+            event.get_flags()
+        };
+
+        track_modifiers(CGEventType::FlagsChanged, &modifier_event(0x2_0002, 42));
+        assert_eq!(joined(), CGEventFlags::empty());
+        track_modifiers(CGEventType::FlagsChanged, &modifier_event(0x2_0002, 0));
+        assert_eq!(joined(), CGEventFlags::CGEventFlagShift);
+        track_modifiers(CGEventType::FlagsChanged, &modifier_event(0, 42));
+        assert_eq!(joined(), CGEventFlags::CGEventFlagShift);
+        track_modifiers(CGEventType::FlagsChanged, &modifier_event(0, 0));
+        assert_eq!(joined(), CGEventFlags::empty());
     }
 
     fn device(product_id: u32, name: &str) -> crate::EventDevice {

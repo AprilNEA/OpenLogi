@@ -398,7 +398,12 @@ fn spawn_action_worker(dispatcher: ActionDispatcher) -> mpsc::SyncSender<QueuedA
         .spawn(move || {
             while let Ok((action, target, control)) = rx.recv() {
                 log_bound_action(&control, &action);
-                dispatcher.executor.dispatch_to(&action, None, target);
+                dispatcher.executor.dispatch_to(
+                    &action,
+                    None,
+                    target,
+                    control.keyboard_modifiers(),
+                );
             }
         });
     tx

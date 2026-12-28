@@ -1,20 +1,27 @@
 use std::sync::PoisonError;
 
 use core_graphics::event::{CGEventFlags, CGEventType, EventField};
-use openlogi_core::binding::{KeyboardUsage, Shortcut};
+use openlogi_core::binding::{Action, KeyboardUsage, Shortcut};
 
 use super::{
     HELD_KEY_PRESSES, LOCK_SCREEN_CHORD, TYPED_TEXT_KEYS, clear_posted_cg_events, combo,
     held_key_event, hid_usage_to_macos, key_event, post_key, take_posted_cg_events, text_events,
     typed_text_key, virtual_keyboard,
 };
-use crate::inject::{HeldKey, HeldModifiers, KeyPhase, parse_shortcut};
+use super::{
+    JOINING_EVENT_USER_DATA, PostedCgEvent, execute, forget_keyboard_modifiers, is_synthetic_event,
+    join_keyboard_modifiers, joined_key, keyboard_modifier_changed, tagged_key_event,
+};
+use crate::inject::{HeldKey, HeldModifiers, KeyPhase, KeyboardModifiers, parse_shortcut};
 
 const CONTROL: CGEventFlags = CGEventFlags::CGEventFlagControl;
 const FN: CGEventFlags = CGEventFlags::CGEventFlagSecondaryFn;
 const PAD: CGEventFlags = CGEventFlags::CGEventFlagNumericPad;
 const LEFT_ARROW: u16 = 0x7b;
 const RIGHT_ARROW: u16 = 0x7c;
+/// Shift as a keyboard's left Shift key reports it, `NX_DEVICELSHIFTKEYMASK`
+/// included.
+const LEFT_SHIFT: CGEventFlags = CGEventFlags::from_bits_retain(0x2_0002);
 
 /// Reverting `macos.rs` `post_key`'s `needs_arrow_flags` guard restores the bug:
 /// ⌃←/⌃→ go through the installed virtual HID keyboard and lose arrow flags.
@@ -49,6 +56,111 @@ fn post_key_control_arrows_use_cg_events_without_virtual_hid() {
             );
         }
     }
+}
+
+/// The tap sees the modifier key `vk` change on a keyboard that reports `flags`.
+fn modifier_event(vk: u16, flags: CGEventFlags, virtual_keyboard: bool) {
+    let event = key_event(vk, CGEventFlags::empty(), KeyPhase::Down).expect("a key event");
+    event.set_flags(flags);
+    keyboard_modifier_changed(&event, virtual_keyboard);
+}
+
+/// What `execute` posts as `CGEvent`s for a button bound to Up while the
+/// keyboard's left Shift is down. The caller's fake virtual keyboard keeps
+/// tests that set the keyboard's modifiers apart.
+fn press_up_with_shift(
+    _serial: &virtual_keyboard::FakeVirtualKeyboard,
+    keyboard: KeyboardModifiers,
+) -> Vec<PostedCgEvent> {
+    clear_posted_cg_events();
+    modifier_event(0x38, LEFT_SHIFT, false);
+    execute(&Action::CustomShortcut(parse_shortcut("Up")), keyboard);
+    forget_keyboard_modifiers();
+    take_posted_cg_events()
+}
+
+/// The report in #2564. The key goes out without Shift: if the user lets go
+/// before it passes the tap, a Shift it carried would stay down.
+#[test]
+fn a_recorded_shortcut_leaves_the_users_shift_to_the_tap() {
+    let fake_vk = virtual_keyboard::FakeVirtualKeyboard::install();
+    let posted = press_up_with_shift(&fake_vk, KeyboardModifiers::Join);
+    assert_eq!(fake_vk.hid_report_count(), 0);
+    assert_eq!(posted.len(), 2);
+    for edge in posted {
+        assert_eq!((edge.keycode, edge.flags), (0x7e, FN | PAD));
+        assert_ne!(edge.user_data, crate::SYNTHETIC_EVENT_USER_DATA);
+        assert!(is_synthetic_event(edge.user_data));
+    }
+}
+
+#[test]
+fn a_triggers_modifiers_leave_the_key_on_the_virtual_keyboard() {
+    let fake_vk = virtual_keyboard::FakeVirtualKeyboard::install();
+    assert_eq!(press_up_with_shift(&fake_vk, KeyboardModifiers::Omit), []);
+    assert!(fake_vk.hid_report_count() > 0);
+}
+
+#[test]
+fn the_tap_adds_what_the_keyboard_holds_when_the_key_passes() {
+    let _serial = virtual_keyboard::FakeVirtualKeyboard::install();
+    let flags_after_tap = |joins: bool| {
+        let user_data = if joins {
+            JOINING_EVENT_USER_DATA
+        } else {
+            crate::SYNTHETIC_EVENT_USER_DATA
+        };
+        let event = tagged_key_event(0x7e, CGEventFlags::empty(), KeyPhase::Down, user_data)
+            .expect("a key event");
+        join_keyboard_modifiers(&event);
+        event.get_flags()
+    };
+
+    modifier_event(0x38, LEFT_SHIFT, false);
+    assert_eq!(flags_after_tap(true), CGEventFlags::CGEventFlagShift);
+    assert_eq!(flags_after_tap(false), CGEventFlags::empty());
+    // Released before the key passes.
+    modifier_event(0x38, CGEventFlags::empty(), false);
+    assert_eq!(flags_after_tap(true), CGEventFlags::empty());
+    // A flag no keyboard key backs is another program's, or our own.
+    modifier_event(0x38, CGEventFlags::CGEventFlagShift, false);
+    assert_eq!(flags_after_tap(true), CGEventFlags::empty());
+    // Our virtual keyboard holds Control, and the event of the user's Shift
+    // shows it too.
+    let left_control = CGEventFlags::from_bits_retain(0x4_0001);
+    modifier_event(0x3b, left_control, true);
+    modifier_event(0x38, LEFT_SHIFT | left_control, false);
+    assert_eq!(flags_after_tap(true), CGEventFlags::CGEventFlagShift);
+    // The user presses Control as well. It is up once the virtual keyboard's
+    // release shows it up.
+    modifier_event(0x3b, LEFT_SHIFT | left_control, false);
+    assert_eq!(
+        flags_after_tap(true),
+        CGEventFlags::CGEventFlagShift | CONTROL
+    );
+    modifier_event(0x3b, LEFT_SHIFT, true);
+    assert_eq!(flags_after_tap(true), CGEventFlags::CGEventFlagShift);
+    forget_keyboard_modifiers();
+}
+
+/// Dvorak-QWERTY ⌘ types a character with another key while Command is down.
+#[test]
+fn modifier_change_during_layout_lookup() {
+    let _serial = virtual_keyboard::FakeVirtualKeyboard::install();
+    let left_command = CGEventFlags::from_bits_retain(0x10_0008);
+    let key_after = |before, during| {
+        modifier_event(0x37, before, false);
+        joined_key(false, |command| {
+            modifier_event(0x37, during, false);
+            Some(u16::from(command))
+        })
+    };
+
+    let up = CGEventFlags::empty();
+    assert_eq!(key_after(left_command, left_command), Some(1));
+    assert_eq!(key_after(left_command, up), Some(0));
+    assert_eq!(key_after(up, left_command), Some(1));
+    forget_keyboard_modifiers();
 }
 
 #[test]
