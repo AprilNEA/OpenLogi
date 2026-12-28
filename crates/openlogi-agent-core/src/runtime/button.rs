@@ -18,12 +18,16 @@ use openlogi_core::binding::{Action, Binding, ButtonId, LONG_PRESS_THRESHOLD};
 use openlogi_hook::EventDevice;
 use tracing::warn;
 
-use super::ActionDispatchTarget;
+use super::{ActionDispatchTarget, is_repeatable};
 
 /// OS-hook callbacks must fail open rather than block.
 const EVENT_QUEUE_CAPACITY: usize = 128;
 /// Bounds how long graceful process exit waits for terminal handlers.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long a volume press is held before it starts repeating.
+const REPEAT_DELAY: Duration = Duration::from_millis(400);
+/// Time between the repeats of a held volume press.
+const REPEAT_INTERVAL: Duration = Duration::from_millis(80);
 
 /// Process-unique identity of one HID++ hardware capture incarnation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -189,6 +193,8 @@ enum PressBehavior {
     LifecycleOnly,
     /// Existing behavior: fire once when the press starts.
     Immediate(Action),
+    /// Fire when the press starts, then again at each `next` until it ends.
+    Repeating { action: Action, next: Instant },
     /// Wait for either release or the threshold, whichever occurs first.
     LongPressPending {
         short: Action,
@@ -208,6 +214,10 @@ impl PressBehavior {
     fn new(binding: Option<&Binding>, pressed_at: Instant) -> Self {
         match binding {
             None => Self::LifecycleOnly,
+            Some(Binding::Single(action)) if is_repeatable(action) => Self::Repeating {
+                action: action.clone(),
+                next: pressed_at + REPEAT_DELAY,
+            },
             Some(Binding::Single(action)) => Self::Immediate(action.clone()),
             Some(binding @ Binding::Gesture(_)) => Self::Immediate(binding.click_action()),
             Some(Binding::LongPress(binding)) => Self::LongPressPending {
@@ -224,6 +234,7 @@ impl PressBehavior {
     fn deadline(&self) -> Option<Instant> {
         match self {
             Self::LongPressPending { deadline, .. } => Some(*deadline),
+            Self::Repeating { next, .. } => Some(*next),
             Self::LifecycleOnly
             | Self::Immediate(_)
             | Self::LongPressFired
@@ -234,7 +245,7 @@ impl PressBehavior {
 
     fn start_action(&self) -> Option<&Action> {
         match self {
-            Self::Immediate(action) => Some(action),
+            Self::Immediate(action) | Self::Repeating { action, .. } => Some(action),
             Self::LifecycleOnly
             | Self::LongPressPending { .. }
             | Self::LongPressFired
@@ -249,6 +260,7 @@ impl PressBehavior {
             Self::WheelHoldPending { click } => Some(click),
             Self::LifecycleOnly
             | Self::Immediate(_)
+            | Self::Repeating { .. }
             | Self::LongPressFired
             | Self::WheelHoldScrolled => None,
         }
@@ -262,7 +274,16 @@ impl PressBehavior {
         }
     }
 
-    fn fire_long(&mut self, now: Instant) -> Option<Action> {
+    /// The action owed at `now`: a repeat, or the long action.
+    fn fire_due(&mut self, now: Instant) -> Option<Action> {
+        if let Self::Repeating { action, next } = self {
+            if now < *next {
+                return None;
+            }
+            // From `now`, so a stalled worker does not catch up in a burst.
+            *next = now + REPEAT_INTERVAL;
+            return Some(action.clone());
+        }
         let Self::LongPressPending { long, deadline, .. } = self else {
             return None;
         };
@@ -305,8 +326,8 @@ impl ActivePress {
         self.behavior.release_action()
     }
 
-    fn fire_long(&mut self, now: Instant) -> Option<Action> {
-        self.behavior.fire_long(now)
+    fn fire_due(&mut self, now: Instant) -> Option<Action> {
+        self.behavior.fire_due(now)
     }
 }
 
@@ -473,12 +494,12 @@ impl ButtonState {
                 if press.token != *token {
                     return None;
                 }
-                press.fire_long(now).map(|action| (press.clone(), action))
+                press.fire_due(now).map(|action| (press.clone(), action))
             })
             .collect()
     }
 
-    /// The earliest long-press threshold still pending, which is the only
+    /// The earliest long-press threshold or repeat still pending, the only
     /// reason the worker has to wake without a command.
     fn next_deadline(&self) -> Option<Instant> {
         self.active

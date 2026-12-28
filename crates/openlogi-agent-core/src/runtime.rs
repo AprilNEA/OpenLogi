@@ -613,6 +613,12 @@ fn log_bound_action(control: &PressControl, action: &Action) {
     }
 }
 
+/// Whether `action` repeats while its button is held and with thumb-wheel
+/// distance: only the volume steps do.
+pub(crate) fn is_repeatable(action: &Action) -> bool {
+    matches!(action, Action::VolumeUp | Action::VolumeDown)
+}
+
 /// Held DPI-shift presses per device.
 ///
 /// Releasing the last one returns to the DPI config or an action last set, so

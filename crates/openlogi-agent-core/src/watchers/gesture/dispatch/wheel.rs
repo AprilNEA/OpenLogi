@@ -13,6 +13,8 @@ use openlogi_core::config::ThumbwheelSensitivity;
 use openlogi_core::scroll::ScrollDelta;
 use openlogi_hid::thumbwheel::WheelResolution;
 
+use crate::runtime::is_repeatable;
+
 /// Idle gap after which a partly accumulated discrete action or scroll dead
 /// zone is forgotten, so slow intermittent nudges do not eventually cross it.
 const ACTION_DECAY: Duration = Duration::from_millis(300);
@@ -281,11 +283,6 @@ fn advance_non_repeatable(
             },
         )
     }
-}
-
-/// Only volume actions repeat with thumb-wheel distance.
-fn is_repeatable(action: &Action) -> bool {
-    matches!(action, Action::VolumeUp | Action::VolumeDown)
 }
 
 /// Mutually exclusive state for one physical wheel direction.
