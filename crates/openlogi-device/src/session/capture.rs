@@ -92,13 +92,13 @@ pub(super) async fn open_device(shared: &SharedChannel) -> Result<Device, Captur
         .map_err(|_| CaptureError::DeviceUnreachable(device_index))
 }
 
-/// Run `read`, the part of arming that comes before the first divert, unless
-/// the session is asked to stop first.
+/// Run `read`, which arming does before the first divert, unless the session is
+/// asked to stop first.
 ///
 /// An answer that `read` waits for can be lost for good, and the owner of a
 /// stopping session waits for its receiver lease. There is nothing to hand
-/// back yet, so the wait can simply end. Once a divert is on its way it must
-/// not: the write could then land after the one that undoes it.
+/// back yet, so the wait can simply end. `read` must not write to the device: a
+/// write dropped on its way could land after the next session's.
 pub(super) async fn read_until_stopped<T>(
     shutdown: &mut oneshot::Receiver<CaptureSessionStop>,
     read: impl Future<Output = Result<T, CaptureError>>,

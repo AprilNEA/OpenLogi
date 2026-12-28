@@ -614,3 +614,45 @@ async fn a_stop_does_not_wait_for_an_answer_that_arming_reads() {
         assert_eq!(reporting_writes(&handle), vec![]);
     }
 }
+
+/// A stop does wait for a release that is already on its way. Otherwise a
+/// keyboard session that takes over could divert the key, and the release could
+/// land after that and leave the new binding dead.
+#[tokio::test]
+async fn a_stop_waits_for_a_release_on_its_way() {
+    let (registry, handle) = stale_keyboard().await;
+    let [cid_high, cid_low] = STALE_MUTE.cid.to_be_bytes();
+    let mut write = [0; 20];
+    write[..7].copy_from_slice(&[0x11, 0xff, 0x22, 0x30, cid_high, cid_low, RELEASED]);
+    let release = handle.hold_next_response(RequestMatch::Hidpp20, &write);
+
+    let mut gesture = capture_keyboard(&registry, None);
+    tokio::time::timeout(Duration::from_secs(2), release.request_written())
+        .await
+        .expect("arming releases the first key");
+    gesture.shutdown.send(CaptureSessionStop::Shutdown).unwrap();
+    let keyboard = capture_keyboard(&registry, Some(STALE_MUTE.cid));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut gesture.task)
+            .await
+            .is_err(),
+        "the release has not landed yet"
+    );
+    release.release();
+
+    let outcome = tokio::time::timeout(Duration::from_secs(1), gesture.task)
+        .await
+        .expect("the session stops once the release has landed")
+        .expect("the session task does not panic");
+    assert!(outcome.is_err(), "the session never armed");
+    written_until(&handle, "the bound key's divert", |_| {
+        reporting_writes(&handle).len() == 2
+    })
+    .await;
+    assert_eq!(
+        reporting_writes(&handle),
+        vec![(STALE_MUTE.cid, RELEASED), (STALE_MUTE.cid, KEY_DIVERTED)],
+        "the stop still ends the release of the other key"
+    );
+    keyboard.stop().await;
+}

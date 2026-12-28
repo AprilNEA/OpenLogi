@@ -72,8 +72,10 @@ The fix reads the device and asserts the wanted state; it persists nothing:
   divert until it is armed, a session has no listener for diverted input and
   hears no stop, so a press there is lost and a quit there leaks. The spec's
   controls are therefore read first, the rest of the table is released next,
-  and the diverts follow back to back. A stop during the reads ends the
-  session at once: nothing is diverted yet, and a Flow crossing waits for it.
+  and the diverts follow back to back. Before the first divert, a stop ends
+  the session at the next read: nothing is diverted yet, and a Flow crossing
+  waits for it. A release already on its way lands first, because a keyboard
+  session can divert the same key next.
 - **What another owner diverts is left alone, by identity.** The release skips
   the host-switch session's keys (`host_channel`) and a diversion the host
   kernel made on that route (`kernel_diverts`). There is no ownership table

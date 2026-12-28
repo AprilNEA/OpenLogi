@@ -24,8 +24,7 @@ use crate::session::capture::{
 };
 use crate::session::capture_restore::{
     ArmedReporting, CaptureError, CaptureSessionFailure, CaptureSessionStop, HiResWheelRestore,
-    PendingCaptureRestore, PointerDivert, ReprogRestore, ThumbwheelRestore,
-    release_unarmed_control,
+    PendingCaptureRestore, PointerDivert, ReprogRestore, ThumbwheelRestore, release_change,
 };
 use crate::session::host_switch::host_channel;
 use crate::session::restore::rollback_start;
@@ -256,8 +255,9 @@ impl ArmedControls {
 /// firmware. If compensation is incomplete, the returned failure carries an
 /// opaque restore capability for the manager to retain and retry.
 ///
-/// A stop on `shutdown` ends arming before the first divert. After that, the
-/// caller hears it once the controls are armed.
+/// A stop on `shutdown` ends arming before the first divert, though never in the
+/// middle of a write. After that, the caller hears it once the controls are
+/// armed.
 pub(super) async fn arm_controls(
     shared: &SharedChannel,
     spec: &CaptureSpec,
@@ -267,13 +267,18 @@ pub(super) async fn arm_controls(
     let chan = shared.channel();
     let slot = shared.device_index();
     let mut armed = ArmedControls::default();
-    let (device, planned) = read_until_stopped(shutdown, async {
+    let (device, plan) = read_until_stopped(shutdown, async {
         let device = open_device(shared).await?;
-        let planned = plan_diverts(&device, chan, slot, shared.route(), spec, &mut armed).await?;
-        Ok((device, planned))
+        let plan = plan_diverts(&device, chan, slot, spec, &mut armed).await?;
+        Ok((device, plan))
     })
     .await?;
-    if let Err(error) = divert_controls(&device, chan, slot, spec, planned, &mut armed).await {
+    if spec.release_leaks
+        && let Some(rc) = &armed.reprog
+    {
+        release_unarmed_controls(shared.route(), rc, &plan, shutdown).await?;
+    }
+    if let Err(error) = divert_controls(&device, chan, slot, spec, plan, &mut armed).await {
         let pending = armed.into_pending(shared);
         return Err(rollback_start(error, pending, registry).await);
     }
@@ -291,31 +296,41 @@ pub(super) async fn arm_controls(
     Ok(armed)
 }
 
-/// The part of [`arm_controls`] that comes before the first divert: plan the
-/// `0x1b04` diverts, and do everything there that can wait on the device.
+/// What arming has read of a device's `0x1b04` controls before it writes any.
+#[derive(Default)]
+pub(super) struct DivertPlan {
+    /// Every control the device lists.
+    controls: Vec<reprog_controls::CtrlIdInfo>,
+    /// The diverts `spec` asks for, in the order they are written.
+    diverts: Vec<PlannedDivert>,
+}
+
+/// Read the device and plan the `0x1b04` diverts `spec` asks for. Writes
+/// nothing.
 ///
-/// It reads the controls `spec` wants, then, with
-/// [`CaptureSpec::release_leaks`], hands the rest of the table back to the
-/// firmware ([`release_unarmed_controls`]; `route` says which diversions there
-/// are the host kernel's to keep). A session has no listener for diverted
-/// input until it is armed, so a slow device costs no press meanwhile, and a
-/// stop leaves nothing to hand back.
+/// [`arm_controls`] does everything that can wait on the device before the first
+/// divert: this, then [`release_unarmed_controls`]. A session has no listener
+/// for diverted input until it is armed, so a slow device costs no press
+/// meanwhile, and a stop leaves nothing to hand back.
 pub(super) async fn plan_diverts(
     device: &Device,
     chan: &Arc<HidppChannel>,
     slot: u8,
-    route: &DeviceRoute,
     spec: &CaptureSpec,
     armed: &mut ArmedControls,
-) -> Result<Vec<PlannedDivert>, CaptureError> {
-    let mut planned = Vec::new();
+) -> Result<DivertPlan, CaptureError> {
+    let mut plan = DivertPlan::default();
     if let Some(info) = device
         .root()
         .get_feature(reprog_controls::FEATURE_ID)
         .await?
     {
         let rc = ReprogControlsV4::new(Arc::clone(chan), slot, info.index);
-        let controls = enumerate_controls(&rc).await?;
+        plan.controls = enumerate_controls(&rc).await?;
+        let DivertPlan {
+            controls,
+            diverts: planned,
+        } = &mut plan;
         // Register an accessor before the first divert, so a failure on any
         // divert (including the first) can become a restore capability.
         armed.reprog = Some(rc.clone());
@@ -341,7 +356,7 @@ pub(super) async fn plan_diverts(
                 );
                 PointerDivert::Plain
             };
-            plan_divert(&rc, *control, divert, &mut planned).await?;
+            plan_divert(&rc, *control, divert, planned).await?;
             armed.gesture_cids.push(cid);
         }
         for &(cid, button) in &spec.divert_gesture_buttons {
@@ -349,7 +364,7 @@ pub(super) async fn plan_diverts(
                 && control.is_divertable()
                 && control.supports_raw_xy()
             {
-                plan_divert(&rc, *control, PointerDivert::RawXy, &mut planned).await?;
+                plan_divert(&rc, *control, PointerDivert::RawXy, planned).await?;
                 armed.gesture_button_cids.push((cid, button));
             }
         }
@@ -366,7 +381,7 @@ pub(super) async fn plan_diverts(
                 continue;
             }
             if let Some(&control) = controls.iter().find(|c| c.cid == cid && c.is_divertable()) {
-                plan_divert(&rc, control, PointerDivert::Plain, &mut planned).await?;
+                plan_divert(&rc, control, PointerDivert::Plain, planned).await?;
                 armed.dpi_cids.push(cid);
             }
         }
@@ -383,22 +398,19 @@ pub(super) async fn plan_diverts(
                 continue;
             }
             if let Some(&control) = controls.iter().find(|c| c.cid == cid && c.is_divertable()) {
-                plan_divert(&rc, control, PointerDivert::Plain, &mut planned).await?;
+                plan_divert(&rc, control, PointerDivert::Plain, planned).await?;
                 armed.button_cids.push((cid, button));
             }
         }
-        plan_wheel_hold_diverts(&rc, &controls, spec, armed, &mut planned).await?;
+        plan_wheel_hold_diverts(&rc, controls, spec, armed, planned).await?;
         if !armed.wheel_button_cids.is_empty() {
             armed.hires_per_notch = read_hires_per_notch(device, chan, slot).await?;
         }
-        if spec.release_leaks {
-            release_unarmed_controls(route, &rc, &controls, &planned).await;
-        }
     }
-    Ok(planned)
+    Ok(plan)
 }
 
-/// Write the `planned` diverts, then arm the wheels and the onboard profile
+/// Write the diverts of `plan`, then arm the wheels and the onboard profile
 /// `spec` asks for. Ownership is recorded before each write: a transport
 /// failure cannot prove whether firmware applied that write, so rollback
 /// deliberately includes the uncertain current control.
@@ -407,11 +419,11 @@ pub(super) async fn divert_controls(
     chan: &Arc<HidppChannel>,
     slot: u8,
     spec: &CaptureSpec,
-    planned: Vec<PlannedDivert>,
+    plan: DivertPlan,
     armed: &mut ArmedControls,
 ) -> Result<(), CaptureError> {
     if let Some(rc) = armed.reprog.clone() {
-        for PlannedDivert { reporting, change } in planned {
+        for PlannedDivert { reporting, change } in plan.diverts {
             // Record ownership before the write: a transport error does not
             // prove the firmware rejected the command, so rollback must cover
             // this CID too.
@@ -564,7 +576,7 @@ async fn arm_main_wheel(
 
 /// One `0x1b04` divert that arming has read the control for and not written
 /// yet.
-pub(super) struct PlannedDivert {
+struct PlannedDivert {
     /// What teardown needs once the divert is written.
     reporting: ArmedReporting,
     change: reprog_controls::CidReportingChange,
@@ -604,36 +616,65 @@ async fn plan_divert(
 /// `route`. A leaked diversion on any other control — a button the user has
 /// since unbound, one another OpenLogi version or another client diverted, one
 /// OpenLogi never models — would otherwise outlive every process that could
-/// clear it.
+/// clear it, and leave the control, or with raw XY the pointer, dead until the
+/// device power-cycles. Reading first keeps this a no-op on the common,
+/// already-native control.
 ///
 /// None of these controls are the session's, so a failure costs it nothing it
 /// does own. A control the device refuses is skipped. The first request the
 /// device does not answer ends the pass, so a silent device delays arming by
 /// one timeout, not one per control.
+///
+/// A stop on `shutdown` ends the pass at the next read, never during a write:
+/// another session may divert the control once this one is over, and a release
+/// still on its way could then land after that.
 async fn release_unarmed_controls(
     route: &DeviceRoute,
     rc: &ReprogControlsV4,
-    controls: &[reprog_controls::CtrlIdInfo],
-    planned: &[PlannedDivert],
-) {
-    for &control in controls {
+    plan: &DivertPlan,
+    shutdown: &mut oneshot::Receiver<CaptureSessionStop>,
+) -> Result<(), CaptureError> {
+    for &control in &plan.controls {
         let cid = control.cid;
-        let owned = planned.iter().any(|divert| divert.reporting.cid == cid)
+        let owned = plan
+            .diverts
+            .iter()
+            .any(|divert| divert.reporting.cid == cid)
             || host_channel(control).is_some();
         if !control.is_divertable() || owned {
             continue;
         }
-        if let Err(error) = release_unarmed_control(route, rc, control).await {
+        let found = read_until_stopped(shutdown, async { Ok(rc.get_cid_reporting(cid).await) });
+        let released = match found.await? {
+            Ok(current) => match release_change(route, control, current) {
+                Some(change) => {
+                    info!(
+                        cid = format_args!("{cid:#06x}"),
+                        diverted = current.diverted,
+                        raw_xy = current.raw_xy,
+                        force_raw_xy = current.force_raw_xy,
+                        "releasing a diversion no session owns"
+                    );
+                    rc.set_cid_reporting_full(cid, change).await.map(drop)
+                }
+                None => Ok(()),
+            },
+            Err(error) => Err(error),
+        };
+        // An error does not say what the reporting is now: the read may have
+        // failed, or only the reply to an applied write.
+        if let Err(error) = released {
             warn!(
                 cid = format_args!("{cid:#06x}"),
                 ?error,
                 "release not confirmed — the control may still be diverted"
             );
             if matches!(error, Hidpp20Error::Channel(_)) {
-                return;
+                break;
             }
         }
     }
+    Ok(())
 }
 
 /// Plan the diverts of the wheel-hold buttons `spec` lists, with raw-wheel

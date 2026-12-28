@@ -33,17 +33,16 @@ const TEST_ROUTE: DeviceRoute = DeviceRoute::Direct {
     product_id: 0xb35b,
 };
 
-/// Arm `spec` on `device` from the first read to the last divert.
+/// Arm `spec` on `device`, without the release of leaked diversions.
 async fn arm_controls_into(
     device: &Device,
     chan: &Arc<HidppChannel>,
     slot: u8,
-    route: &DeviceRoute,
     spec: &CaptureSpec,
     armed: &mut ArmedControls,
 ) -> Result<(), CaptureError> {
-    let planned = plan_diverts(device, chan, slot, route, spec, armed).await?;
-    divert_controls(device, chan, slot, spec, planned, armed).await
+    let plan = plan_diverts(device, chan, slot, spec, armed).await?;
+    divert_controls(device, chan, slot, spec, plan, armed).await
 }
 
 fn reporting(
