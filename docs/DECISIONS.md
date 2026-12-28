@@ -76,18 +76,27 @@ The fix reads the device and asserts the wanted state; it persists nothing:
 - **What another owner diverts is left alone, by identity.** The release skips
   the host-switch session's keys (`host_channel`) and a diversion the host
   kernel made on that route (`kernel_diverts`). There is no ownership table
-  beyond these two checks: everything else divertable on a mouse is capture's
-  to release. The kernel check sits inside `release_change`, so the CLI's
-  reset keeps that diversion too; raw XY left on top of it is still cleared.
-- **Keyboards are not swept.** A keyboard has a second `0x1b04` session, which
-  diverts and hands back keys in place as apps change. A list of its keys in
-  the gesture session's spec went stale while that session armed, so a newly
-  bound key could be cleared as a leak, and it restarted the gesture session on
-  every app change that altered the list. The agent therefore sets
-  `CaptureSpec::release_leaks` only for devices outside the keyboard family. A
-  leak on a key the keyboard session does not bind waits for `--reset`; #917
-  is about mice. Healing keyboards at arm would need one live owner of each
-  control across the sessions.
+  beyond these two checks: while a device has no keyboard session, everything
+  else divertable on it is capture's to release. The kernel check sits inside
+  `release_change`, so the CLI's reset keeps that diversion too; raw XY left on
+  top of it is still cleared.
+- **A keyboard is released only while it binds no key.** That covers the ERGO
+  K860 reported on #917: an uninstalled Options+ had left 16 of its keys
+  diverted, Lock among them, and OpenLogi bound none. A keyboard that binds a
+  key in any profile, or hands its G-key row over, has a second `0x1b04`
+  session, which diverts and hands back keys in place as apps change. A list
+  of those keys in the gesture session's spec went stale while that session
+  armed, so a newly bound key could be cleared as a leak, and it restarted the
+  gesture session on every app change that altered the list. The agent
+  therefore sets `CaptureSpec::release_leaks` only for a device without a
+  keyboard session. A leak on another key of a keyboard that has one waits for
+  `--reset`.
+- **The first binding waits for a release in progress.** It starts the keyboard
+  session while the gesture session may still be arming with the release. The
+  keyboard session holds `ChannelRegistry::key_ownership` for as long as it
+  runs, and waits for it to start. The gesture session only tries to take it,
+  and arms without the release when it cannot: waiting could last as long as
+  the binding does, and an arming session hears no stop.
 - **A release never writes the remap.** It sends `remap: None`, which the
   device reads as "keep the current remap". The remap read beforehand may be
   older than another client's change, most of all in `--reset`, which reads the
