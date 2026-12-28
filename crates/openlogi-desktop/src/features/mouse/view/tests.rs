@@ -8,8 +8,8 @@ use gpui::{
 use openlogi_core::binding::default_binding;
 use openlogi_core::config::Config;
 
-use super::ShortcutError::{ShiftedSymbol, Unrecognized};
 use super::*;
+use crate::features::binding_editor::ShortcutError::{ShiftedSymbol, Unrecognized};
 use crate::features::mouse::editor_mode::Selection;
 use crate::features::mouse::inspector::{InvalidDrafts, ShortcutMode};
 use crate::features::mouse::leader_lines::Side;
@@ -226,7 +226,9 @@ fn action_picker_renders_after_opening_through_the_inspector(cx: &mut TestAppCon
 
     click_picker_control(cx, "inspector-current-action");
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.custom_shortcut_input.read(cx).value(), "");
+        // Reopened on the shortcut it just bound, the editor starts from it.
+        let bound = Action::CustomShortcut("Cmd+K".parse().unwrap()).label();
+        assert_eq!(view.custom_shortcut_input.read(cx).value(), bound);
         assert_eq!(view.custom_application_input.read(cx).value(), "");
         assert!(!picker_drafts(view).invalid.application);
     });
@@ -583,6 +585,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 open: true,
                 search: &view.action_search,
                 shortcut_input: &view.custom_shortcut_input,
+                shortcut_label_input: &view.custom_shortcut_label_input,
                 application_input: &view.custom_application_input,
                 command_input: &view.custom_command_input,
                 shortcut_mode: ShortcutMode::Tap,
@@ -845,6 +848,63 @@ fn reopening_the_picker_clears_every_custom_action_draft(cx: &mut TestAppContext
         assert_eq!(view.custom_command_input.read(cx).value(), "");
         assert_eq!(picker_drafts(view), PickerDrafts::default());
     });
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// Click into the picker field at `selector` and replace its text.
+fn type_into_picker(cx: &mut VisualTestContext, selector: &'static str, text: &str) {
+    click_picker_control(cx, selector);
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a backspace"
+    } else {
+        "ctrl-a backspace"
+    });
+    cx.simulate_input(text);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+#[gpui::test]
+fn reopening_a_shortcut_fills_its_chord_and_name(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1000.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let fields = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            (
+                view.custom_shortcut_input.read(cx).value().to_string(),
+                view.custom_shortcut_label_input
+                    .read(cx)
+                    .value()
+                    .to_string(),
+            )
+        })
+    };
+    let combo: openlogi_core::binding::KeyCombo = "Alt+Shift+F".parse().expect("valid chord");
+
+    click_picker_control(cx, "label-card-Button(Forward)");
+    click_picker_control(cx, "inspector-current-action");
+    type_into_picker(cx, "inspector-action-custom-shortcut-input", "Alt+Shift+F");
+    type_into_picker(cx, "inspector-action-custom-shortcut-name", "Voice input");
+    click_picker_control(cx, "inspector-action-custom-shortcut-add");
+    view.read_with(cx, |view, _| assert!(!picker_open(view)));
+
+    click_picker_control(cx, "inspector-current-action");
+    assert_eq!(
+        fields(cx),
+        (combo.rendered_label(), "Voice input".to_string())
+    );
+
+    // A shortcut without a name clears the name left from the last one.
+    type_into_picker(cx, "inspector-action-custom-shortcut-name", "");
+    click_picker_control(cx, "inspector-action-custom-shortcut-add");
+    click_picker_control(cx, "inspector-current-action");
+    assert_eq!(fields(cx), (combo.rendered_label(), String::new()));
     drop(view);
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();

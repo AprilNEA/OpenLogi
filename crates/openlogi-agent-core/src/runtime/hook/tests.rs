@@ -63,14 +63,14 @@ fn test_dispatcher() -> (
 /// A hold of `press` begun now.
 fn held(press: PressToken) -> PressPhase {
     PressPhase::HeldAsGesture {
-        hold: GestureHold::new(press, Instant::now()),
+        hold: GestureHold::new(press, Instant::now(), None),
     }
 }
 
 /// A hold of `press` already past the swipe gate, so its next long-enough
 /// motion commits.
 fn held_for_swipe(press: PressToken) -> PressPhase {
-    let mut hold = GestureHold::new(press, Instant::now());
+    let mut hold = GestureHold::new(press, Instant::now(), None);
     hold.swipe.backdate_hold_for_test();
     PressPhase::HeldAsGesture { hold }
 }
@@ -198,7 +198,7 @@ fn an_aged_hold_yields_to_a_new_buttons_press() {
     presses.press(
         ButtonId::Back,
         PressPhase::HeldAsGesture {
-            hold: GestureHold::new(token(1, ButtonId::Back), pressed_at),
+            hold: GestureHold::new(token(1, ButtonId::Back), pressed_at, None),
         },
     );
     assert!(
@@ -1334,4 +1334,49 @@ fn a_re_press_ends_a_lost_hold_before_its_motion_commits_a_phantom_swipe() {
     );
     assert_eq!(back(false), EventDisposition::Suppress);
     assert!(owner.shutdown());
+}
+
+/// An OS-hook gesture hold ends its hint on the swipe that commits, and a
+/// hold that ends without one ends it as it goes.
+#[test]
+fn a_hook_gesture_holds_hint_ends_with_its_first_swipe_or_the_hold() {
+    use crate::gesture_hint::GestureHoldId;
+    use crate::runtime::{ActionRequest, GestureHintLease};
+
+    let (requests, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let lease = |hold| GestureHintLease {
+        hold,
+        requests: requests.clone(),
+    };
+    let swiped = GestureHoldId::next();
+    let mut hold = GestureHold::new(
+        token(1, ButtonId::Back),
+        Instant::now(),
+        Some(lease(swiped)),
+    );
+    hold.swipe.backdate_hold_for_test();
+    let mut presses = ButtonPresses::default();
+    presses.press(ButtonId::Back, PressPhase::HeldAsGesture { hold });
+    assert!(received.try_recv().is_err(), "a hold keeps its hint");
+    let committed = presses.accumulate(GESTURE_SWIPE_THRESHOLD * 2, 0);
+    assert!(committed.is_some(), "the swipe commits");
+    assert_eq!(
+        received.try_recv().ok(),
+        Some(ActionRequest::GestureHoldEnded { hold: swiped })
+    );
+    drop(presses.release(ButtonId::Back));
+    assert!(received.try_recv().is_err(), "the hint ended only once");
+
+    let released = GestureHoldId::next();
+    let hold = GestureHold::new(
+        token(2, ButtonId::Back),
+        Instant::now(),
+        Some(lease(released)),
+    );
+    presses.press(ButtonId::Back, PressPhase::HeldAsGesture { hold });
+    drop(presses.release(ButtonId::Back));
+    assert_eq!(
+        received.try_recv().ok(),
+        Some(ActionRequest::GestureHoldEnded { hold: released })
+    );
 }

@@ -1493,3 +1493,58 @@ fn switching_the_app_profile_drops_a_draft_for_the_old_one(cx: &mut gpui::TestAp
         });
     });
 }
+
+#[gpui::test]
+fn a_new_chord_keeps_the_name_of_the_bound_shortcut(cx: &mut gpui::TestAppContext) {
+    use crate::services::i18n::LOCALE_LOCK;
+    use gpui::{Modifiers, VisualTestContext};
+    use openlogi_core::binding::{CustomShortcut, ShortcutLabel};
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        redraw(cx);
+    }
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, cx) = keys_tab(cx);
+    let f1 = key_slots(None, None)[1].target.clone();
+    let named = |chord: &str| {
+        Action::CustomShortcut(
+            CustomShortcut::new(chord.parse().expect("a valid chord")).with_label(Some(
+                ShortcutLabel::try_new("Terminal").expect("a valid name"),
+            )),
+        )
+    };
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| {
+            commit_key_action(state, &f1, Some(named("Ctrl+Alt+T")))
+        });
+    });
+    view.update(cx, |view, cx| {
+        view.select_key(Some(1), cx);
+        view.open_editor(PowerUserKind::CustomShortcut, cx);
+    });
+    redraw(cx);
+
+    click(cx, "key-editor-text-input");
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a backspace"
+    } else {
+        "ctrl-a backspace"
+    });
+    cx.simulate_input("Ctrl+Alt+Y");
+    click(cx, "key-editor-save");
+
+    cx.update(|_, cx| {
+        assert_eq!(
+            bound_action(AppState::try_read(cx).unwrap(), &f1),
+            Some(named("Ctrl+Alt+Y"))
+        );
+    });
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}

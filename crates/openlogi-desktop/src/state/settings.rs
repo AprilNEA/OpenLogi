@@ -414,6 +414,64 @@ impl AppState {
         self.persist_and_reload("lock-key notifications setting");
         StateEvent::SettingsChanged.into()
     }
+    /// Toggle the overlay's action indicator and persist it. The agent
+    /// decides what the indicator shows, so it reads the new value on config
+    /// reload; while off it shows nothing. An already-set value writes nothing
+    /// and is still reported; disk failures restore the persisted value.
+    pub fn commit_action_feedback(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.action_feedback == enabled {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.action_feedback = enabled);
+        self.persist_and_reload("action indicator setting");
+        StateEvent::SettingsChanged.into()
+    }
+    /// Set how long the overlay's action indicator shows and persist it. The
+    /// agent times the indicator, so the next action it shows uses it. An
+    /// already-set value writes nothing and is still reported; disk failures
+    /// restore the persisted value.
+    pub fn commit_action_feedback_duration(
+        &mut self,
+        duration: openlogi_core::config::ActionFeedbackDuration,
+    ) -> StateEvents {
+        if self.config.app_settings.action_feedback_duration == duration {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.action_feedback_duration = duration);
+        self.persist_and_reload("action indicator duration setting");
+        StateEvent::SettingsChanged.into()
+    }
+    /// Toggle the overlay's gesture hint and persist it. The agent decides
+    /// when the hint shows, so it reads the new value on config reload; while
+    /// off it shows nothing. An already-set value writes nothing and is still
+    /// reported; disk failures restore the persisted value.
+    pub fn commit_gesture_hint(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.gesture_hint == enabled {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.gesture_hint = enabled);
+        self.persist_and_reload("gesture hint setting");
+        StateEvent::SettingsChanged.into()
+    }
+    /// Set how long a gesture button is held before its hint shows, and
+    /// persist it. The agent times the hint, so the next hold uses it. An
+    /// already-set value writes nothing and is still reported; disk failures
+    /// restore the persisted value.
+    pub fn commit_gesture_hint_delay(
+        &mut self,
+        delay: openlogi_core::config::GestureHintDelay,
+    ) -> StateEvents {
+        if self.config.app_settings.gesture_hint_delay == delay {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.gesture_hint_delay = delay);
+        self.persist_and_reload("gesture hint delay setting");
+        StateEvent::SettingsChanged.into()
+    }
     /// Toggle the Previous/Next Desktop slide and persist it. The agent
     /// switches desktops, so it reads the new value on config reload; the
     /// next switch uses it. An already-set value writes nothing and is still

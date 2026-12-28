@@ -33,6 +33,8 @@ use openlogi_ipc::{
 };
 use tokio::sync::watch;
 
+use crate::action_feedback::ActionFeedbackIndicator;
+use crate::gesture_hint::GestureHintIndicator;
 use crate::lock_keys::LockKeyIndicator;
 use crate::notices::NoticeBoard;
 
@@ -45,6 +47,8 @@ pub struct ObservableState {
     flow_edge: Mutex<FlowEdge>,
     notices: NoticeBoard,
     lock_keys: LockKeyIndicator,
+    action_feedback: ActionFeedbackIndicator,
+    gesture_hint: GestureHintIndicator,
 }
 
 /// The facts besides the hook state that decide [`FlowStatus::edge_off`].
@@ -129,6 +133,8 @@ impl ObservableState {
             flow_edge: Mutex::new(flow_edge),
             notices: NoticeBoard::default(),
             lock_keys: LockKeyIndicator::default(),
+            action_feedback: ActionFeedbackIndicator::default(),
+            gesture_hint: GestureHintIndicator::default(),
         }
     }
 
@@ -142,6 +148,18 @@ impl ObservableState {
     #[must_use]
     pub fn lock_keys(&self) -> &LockKeyIndicator {
         &self.lock_keys
+    }
+
+    /// The action indicator the overlay shows.
+    #[must_use]
+    pub fn action_feedback(&self) -> &ActionFeedbackIndicator {
+        &self.action_feedback
+    }
+
+    /// The gesture hint the overlay shows.
+    #[must_use]
+    pub fn gesture_hint(&self) -> &GestureHintIndicator {
+        &self.gesture_hint
     }
 
     /// Clone the whole current state.

@@ -10,13 +10,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use openlogi_core::action_ring::DISPLAY_LIFETIME;
-use openlogi_core::binding::{
-    Action, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot,
-};
+use openlogi_core::binding::{Action, ActionRingLayout, ActionRingSize, ActionRingSlot};
 use openlogi_hid::DeviceRoute;
 use openlogi_ipc::{
-    ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, Generation, OBSERVE_HOLD,
-    RingObservation,
+    ActionRingCommandError, ActionRingInvocation, Generation, OBSERVE_HOLD, RingObservation,
 };
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -183,15 +180,18 @@ impl ActionRingManager {
         let mut slots = BTreeMap::new();
         for (slot, entry) in spec.layout.slots {
             let (action, custom_icon, custom_label) = entry.into_parts();
-            let literal = custom_label.is_some();
-            slots.insert(
-                slot,
-                ActionRingPresentation {
-                    label: custom_label.unwrap_or_else(|| action.label()),
-                    literal,
-                    icon: custom_icon.unwrap_or_else(|| ActionRingIcon::for_action(&action)),
-                },
-            );
+            // A slot's own name and icon win; otherwise the slot shows its
+            // action as every indicator does, a named shortcut verbatim.
+            let mut presentation = crate::action_feedback::describe(&action);
+            if let Some(label) = custom_label {
+                presentation.label = label;
+                presentation.literal = true;
+                presentation.template = None;
+            }
+            if let Some(icon) = custom_icon {
+                presentation.icon = icon;
+            }
+            slots.insert(slot, presentation);
             actions.insert(slot, action);
         }
         let invocation = ActionRingInvocation {
@@ -393,7 +393,8 @@ impl ActionRingManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openlogi_core::binding::ActionRingConfig;
+    use openlogi_core::binding::{ActionRingConfig, ActionRingIcon};
+    use openlogi_ipc::ActionRingPresentation;
 
     fn spec() -> ActionRingSessionSpec {
         ActionRingSessionSpec {
@@ -430,6 +431,7 @@ mod tests {
                 label: "Cut".to_string(),
                 literal: false,
                 icon: ActionRingIcon::Keyboard,
+                template: Action::Cut.label_template(),
             }
         );
         assert_eq!(invocation.language.as_deref(), Some("fr"));
@@ -473,6 +475,26 @@ mod tests {
         // Custom labels are literal so the overlay renders them verbatim even
         // when they collide with a localization key.
         assert!(invocation.slots[&ActionRingSlot::Top].literal);
+    }
+
+    /// A shortcut's own name is the user's text, so the overlay shows it
+    /// verbatim even when it reads like a catalog label ("Copy").
+    #[test]
+    fn a_named_shortcut_without_a_slot_label_shows_its_name_verbatim() {
+        use openlogi_core::binding::{CustomShortcut, RingAction, ShortcutLabel};
+
+        let manager = ActionRingManager::default();
+        let mut spec = spec();
+        let named = CustomShortcut::new("Ctrl+Shift+C".parse().expect("valid chord"))
+            .with_label(Some(ShortcutLabel::try_new("Copy").expect("valid name")));
+        spec.layout.set_action(
+            ActionRingSlot::Top,
+            Some(RingAction::new(Action::CustomShortcut(named)).expect("a ring action")),
+        );
+        let invocation = manager.begin(spec);
+        let top = &invocation.slots[&ActionRingSlot::Top];
+        assert_eq!(top.label, "Copy");
+        assert!(top.literal);
     }
 
     #[test]

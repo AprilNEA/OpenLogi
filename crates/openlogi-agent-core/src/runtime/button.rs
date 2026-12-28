@@ -275,13 +275,20 @@ impl PressBehavior {
     }
 }
 
+impl PressToken {
+    /// The physical control this press came from.
+    pub(crate) fn control(&self) -> &PressControl {
+        &self.key.control
+    }
+}
+
 impl ActivePress {
     pub(crate) fn token(&self) -> &PressToken {
         &self.token
     }
 
     pub(crate) fn control(&self) -> &PressControl {
-        &self.token.key.control
+        self.token.control()
     }
 
     pub(crate) fn device_key(&self) -> Option<&str> {
