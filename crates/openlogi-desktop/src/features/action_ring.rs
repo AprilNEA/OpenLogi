@@ -159,6 +159,11 @@ impl ActionRingPanel {
                     Ok((scan, name)) => {
                         if panel.scan_order.is_latest(ticket) {
                             panel.custom_icons = scan;
+                        } else {
+                            // A rescan started while the file was being copied
+                            // may have read the folder before it existed; one
+                            // issued now cannot miss it, and supersedes that one.
+                            panel.rescan_custom_icons(cx);
                         }
                         AppState::apply(cx, |state| {
                             state.commit_action_ring_icon_to(

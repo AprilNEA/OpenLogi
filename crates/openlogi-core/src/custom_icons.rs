@@ -224,8 +224,9 @@ pub fn import(source: &Path) -> Result<CustomIconName, ImportError> {
 /// Validate `source` and copy it into `dir`, creating `dir` when needed.
 ///
 /// The name is the file stem with every disallowed character replaced. A file
-/// already holding the same bytes under that name counts as imported; one
-/// holding different bytes is never overwritten.
+/// already holding the same bytes under that name counts as imported, and the
+/// name returned is the one the scan lists it under, which may differ in case;
+/// one holding different bytes is never overwritten.
 ///
 /// # Errors
 /// [`ImportError::InvalidName`] when no name can be derived,
@@ -255,11 +256,18 @@ pub fn import_into(dir: &Path, source: &Path) -> Result<CustomIconName, ImportEr
         .collect();
     if !claimants.is_empty() {
         for path in &claimants {
-            if fs::read(path)? != icon.bytes() {
+            if read_bounded(path).ok().as_deref() != Some(icon.bytes()) {
                 return Err(ImportError::AlreadyExists(name));
             }
         }
-        return Ok(name);
+        // The icon is already there, perhaps as `Zoom.svg` for an incoming
+        // `zoom.svg`: answer with the name the scan lists it under, so a slot
+        // given that name resolves.
+        return scan_dir(dir)
+            .icons
+            .into_keys()
+            .find(|listed| listed.as_str().eq_ignore_ascii_case(name.as_str()))
+            .ok_or(ImportError::AlreadyExists(name));
     }
     let target = dir.join(name.file_name());
     fs::create_dir_all(dir)?;
@@ -468,6 +476,21 @@ mod tests {
             fs::read_to_string(icons.path().join("Zoom.svg")).expect("kept"),
             OTHER
         );
+    }
+
+    #[test]
+    fn reimporting_under_another_name_case_returns_the_listed_name() {
+        let source_dir = tempfile::tempdir().expect("tempdir");
+        let icons = tempfile::tempdir().expect("tempdir");
+        fs::write(icons.path().join("Zoom.svg"), GLYPH).expect("write");
+        let source = source_dir.path().join("zoom.svg");
+        fs::write(&source, GLYPH).expect("write");
+
+        let imported = import_into(icons.path(), &source).expect("already imported");
+        assert_eq!(imported, name("Zoom"));
+        let scan = scan_dir(icons.path());
+        assert!(scan.get(&imported).is_some(), "the returned name resolves");
+        assert_eq!(scan.icons.len(), 1, "no second copy was written");
     }
 
     #[test]
