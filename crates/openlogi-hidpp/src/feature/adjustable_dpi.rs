@@ -93,11 +93,14 @@ impl AdjustableDpiFeature {
     }
 
     /// Sets the DPI for `sensor_index`.
+    ///
+    /// Sent as a long report: the G502 X answers the short one, which has no
+    /// room for the DPI level after the value, with `InvalidArgument`.
     pub async fn set_sensor_dpi(&self, sensor_index: u8, dpi: u16) -> Result<(), Hidpp20Error> {
         let [dpi_hi, dpi_lo] = dpi.to_be_bytes();
-        self.endpoint
-            .call(3, [sensor_index, dpi_hi, dpi_lo])
-            .await?;
+        let mut args = [0; 16];
+        args[..3].copy_from_slice(&[sensor_index, dpi_hi, dpi_lo]);
+        self.endpoint.call_long(3, args).await?;
 
         Ok(())
     }
@@ -288,6 +291,28 @@ mod tests {
         reply[1..3].copy_from_slice(&1600u16.to_be_bytes());
         let dpi = answer(2, |dpi| async move { dpi.get_sensor_dpi(1).await }, reply);
         assert_matches!(dpi, Ok(1600));
+    }
+
+    #[test]
+    fn dpi_write_is_a_long_report() {
+        use std::sync::Arc;
+
+        use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
+        use crate::feature::CreatableFeature;
+
+        futures::executor::block_on(async {
+            let (raw, handle) = MockRawHidChannel::new();
+            let channel = Arc::new(channel_with_reader(raw).await);
+            let feature = super::AdjustableDpiFeature::new(channel, 0xff, 18);
+            let mut write = Box::pin(feature.set_sensor_dpi(0, 2300));
+            assert!(futures::poll!(write.as_mut()).is_pending());
+
+            let reports = handle.written_reports();
+            assert_eq!(reports.len(), 1);
+            assert_eq!(reports[0][0], 0x11, "long report id");
+            assert_eq!(reports[0].len(), 20);
+            assert_eq!(reports[0][4..8], [0, 0x08, 0xfc, 0]);
+        });
     }
 
     #[test]
