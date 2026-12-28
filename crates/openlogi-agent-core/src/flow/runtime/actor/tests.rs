@@ -78,6 +78,7 @@ async fn the_end_of_a_transfer_does_not_undo_a_later_release() {
         transfer_id: 9,
         result: Some(result_tx),
         task: tokio::spawn(std::future::pending()),
+        _departures: tokio::task::JoinSet::new(),
     });
     let mut arrival = proto::DeviceArrival {
         arrived: true,

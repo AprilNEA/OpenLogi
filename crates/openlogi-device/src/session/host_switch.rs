@@ -1088,7 +1088,8 @@ pub async fn switch_linked_hosts(
 /// count, [`HostSwitchError::HostSlotEmpty`] for an unpaired slot, and the
 /// transport or timeout variants when the device does not answer.
 pub async fn switch_host_on(shared: &SharedChannel, host: u8) -> Result<bool, HostSwitchError> {
-    prepare_host_switch_on(shared, host).await?.apply().await
+    let change = prepare_host_change_on(shared.channel(), shared.device_index(), host).await?;
+    apply_host_change(change).await
 }
 
 /// [`switch_host_on`] for a device that must still be the one with `unit_id`.
@@ -1207,7 +1208,8 @@ impl From<PrepareHostSwitchError> for HostSwitchError {
 }
 
 /// Run every read-only check for moving one device on an already-open shared
-/// channel to the zero-based `host`. [`PreparedHostSwitch::apply`] writes.
+/// channel to the zero-based `host`, within the same budget as [`prepare_host_switch`].
+/// [`PreparedHostSwitch::apply`] writes.
 ///
 /// # Errors
 ///
@@ -1215,10 +1217,16 @@ impl From<PrepareHostSwitchError> for HostSwitchError {
 pub async fn prepare_host_switch_on(
     shared: &SharedChannel,
     host: u8,
+    budget: Duration,
 ) -> Result<PreparedHostSwitch, PrepareHostSwitchError> {
-    prepare_host_change_on(shared.channel(), shared.device_index(), host)
-        .await
-        .map(PreparedHostSwitch)
+    prepare_host_change_within(
+        std::future::ready(Ok(Arc::clone(shared.channel()))),
+        shared.device_index(),
+        host,
+        budget,
+    )
+    .await
+    .map(PreparedHostSwitch)
 }
 
 /// Open `route` from `channel_pool` and run every read-only check for moving

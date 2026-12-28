@@ -11,7 +11,7 @@
 //! - its `HandoffResult` says that the device arrived there.
 //!
 //! That ends when the peer's `PeerState` stops listing the device, when
-//! another peer holds it, or when the inventory here sees it connect.
+//! another peer holds it, or this host confirms that it reconnected.
 //!
 //! States, requests and results travel on separate streams, so they can arrive
 //! in another order than they were sent, and no clocks are compared between
@@ -23,6 +23,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use openlogi_core::config::FlowConfig;
+use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_flow::generated as proto;
 use openlogi_flow::identity::same_device;
 use openlogi_flow::sas::PublicKey;
@@ -63,6 +64,20 @@ impl Presence {
                 _ => Holder::Unclaimed,
             }
         });
+    }
+
+    /// A verified radio link is fresh evidence even when the inventory stayed
+    /// online throughout the handoff. Publish the local hold to peers.
+    pub(crate) fn local_arrived(&mut self, key: &PhysicalDeviceKey) {
+        if let Some(device) = self
+            .devices
+            .listed
+            .iter_mut()
+            .find(|device| device.key() == key)
+        {
+            device.online = true;
+            device.holder = Holder::Unclaimed;
+        }
     }
 
     /// Take a peer's `PeerState`. A state older than the last one is ignored:

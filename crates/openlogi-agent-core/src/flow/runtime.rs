@@ -128,6 +128,10 @@ pub(crate) struct FlowRuntime {
     endpoint: Arc<FlowEndpoint>,
     waker: PointerWaker,
     advertiser: Option<MdnsAdvertiser>,
+    #[cfg(test)]
+    crossings: mpsc::Sender<super::edge::EdgeCrossing>,
+    #[cfg(test)]
+    published_state: watch::Receiver<TrustedInitialState>,
 }
 
 /// Start the three tasks of each configured peer: link-state forwarding,
@@ -227,6 +231,8 @@ impl FlowRuntime {
         let (events_tx, events_rx) = mpsc::channel(EVENT_QUEUE);
         let (crossings_tx, crossings_rx) = mpsc::channel(CROSSING_QUEUE);
         let (state_tx, state_rx) = watch::channel(TrustedInitialState::default());
+        #[cfg(test)]
+        let crossings = crossings_tx.clone();
         // Through the actor, not straight to the observable: the thread of a
         // generation that fails to start can answer after the next one's.
         let (found_tx, pointer_found) = oneshot::channel();
@@ -284,6 +290,10 @@ impl FlowRuntime {
             endpoint,
             waker,
             advertiser,
+            #[cfg(test)]
+            crossings,
+            #[cfg(test)]
+            published_state: state_rx,
         })
     }
 
