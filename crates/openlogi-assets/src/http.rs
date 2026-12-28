@@ -509,6 +509,26 @@ mod tests {
 
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind local test server");
         let port = listener.local_addr().expect("local addr").port();
+
+        // This test needs a host with no IPv6 route to the documentation prefix
+        // so the first connect fails with ENETUNREACH. Skip explicitly where the
+        // network condition is different (for example an IPv6-default-route host).
+        let probe = SocketAddr::V6(SocketAddrV6::new(
+            Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 1),
+            port,
+            0,
+            0,
+        ));
+        match std::net::TcpStream::connect_timeout(&probe, std::time::Duration::from_millis(300)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NetworkUnreachable => {}
+            _ => {
+                eprintln!(
+                    "skipping: host routing does not return ENETUNREACH for the IPv6 documentation prefix"
+                );
+                return;
+            }
+        }
+
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept");
             let mut request = [0u8; 1024];
