@@ -78,24 +78,76 @@ fn default_address() -> AudioObjectPropertyAddress {
     }
 }
 
-/// Ensure listeners follow the current input before reading its state.
-fn listen_to(device: u32) {
-    let mut listeners = LISTENERS.lock().unwrap_or_else(PoisonError::into_inner);
-    if !listeners.system {
-        listeners.system = listen(
+trait MicrophoneBackend {
+    fn default_input(&mut self) -> Result<u32, String>;
+    fn read_mute(&mut self, device: u32) -> Result<bool, String>;
+    fn write_mute(&mut self, device: u32, muted: bool) -> Result<(), String>;
+    fn system_listener(&mut self) -> bool;
+    fn device_listener(&mut self, device: u32, operation: ListenerOperation) -> bool;
+}
+
+struct CoreAudio;
+
+impl MicrophoneBackend for CoreAudio {
+    fn default_input(&mut self) -> Result<u32, String> {
+        default_input()
+    }
+    fn read_mute(&mut self, device: u32) -> Result<bool, String> {
+        Ok(read(device, mute_address())? != 0)
+    }
+    fn write_mute(&mut self, device: u32, muted: bool) -> Result<(), String> {
+        write_mute(device, muted)
+    }
+    fn system_listener(&mut self) -> bool {
+        listen(
             kAudioObjectSystemObject as u32,
             default_address(),
             ListenerOperation::Register,
-        );
+        )
     }
-    if listeners.device != Some(device) {
-        if let Some(old) = listeners.device.take() {
-            let _ = listen(old, mute_address(), ListenerOperation::Remove);
+    fn device_listener(&mut self, device: u32, operation: ListenerOperation) -> bool {
+        listen(device, mute_address(), operation)
+    }
+}
+
+impl Listeners {
+    /// Follow the current input and retry any failed listener operation.
+    fn listen_to(&mut self, backend: &mut impl MicrophoneBackend, device: u32) {
+        if !self.system {
+            self.system = backend.system_listener();
         }
-        if listen(device, mute_address(), ListenerOperation::Register) {
-            listeners.device = Some(device);
+        if self.device != Some(device) {
+            if let Some(old) = self.device {
+                if !backend.device_listener(old, ListenerOperation::Remove) {
+                    return;
+                }
+                self.device = None;
+            }
+            if backend.device_listener(device, ListenerOperation::Register) {
+                self.device = Some(device);
+            }
         }
     }
+}
+
+fn read_muted(
+    backend: &mut impl MicrophoneBackend,
+    listeners: &mut Listeners,
+) -> Result<bool, String> {
+    let device = backend.default_input()?;
+    listeners.listen_to(backend, device);
+    // Recheck the default after registering, to close the device-switch race.
+    let current = backend.default_input()?;
+    if current != device {
+        listeners.listen_to(backend, current);
+    }
+    backend.read_mute(current)
+}
+
+fn toggle_with(backend: &mut impl MicrophoneBackend) -> Result<(), String> {
+    let device = backend.default_input()?;
+    let muted = backend.read_mute(device)?;
+    backend.write_mute(device, !muted)
 }
 
 /// Wait for a Core Audio default-input or input-mute notification.
@@ -143,9 +195,8 @@ fn mute_address() -> AudioObjectPropertyAddress {
 }
 
 #[expect(unsafe_code, reason = "Core Audio property access requires FFI")]
-fn toggle_inner() -> Result<(), String> {
-    let device = default_input()?;
-    let mut value = u32::from(read(device, mute_address())? == 0);
+fn write_mute(device: u32, muted: bool) -> Result<(), String> {
+    let mut value = u32::from(muted);
     let mut address = mute_address();
     // SAFETY: the property address and input value remain valid for the duration of the call.
     let status = unsafe {
@@ -167,18 +218,12 @@ fn toggle_inner() -> Result<(), String> {
 
 /// Read the default input master mute state.
 pub(crate) fn muted() -> Result<bool, String> {
-    let device = default_input()?;
-    listen_to(device);
-    // Recheck the default after registering, to close the device-switch race.
-    let current = default_input()?;
-    if current != device {
-        listen_to(current);
-    }
-    Ok(read(current, mute_address())? != 0)
+    let mut listeners = LISTENERS.lock().unwrap_or_else(PoisonError::into_inner);
+    read_muted(&mut CoreAudio, &mut listeners)
 }
 
 pub(super) fn toggle() {
-    if let Err(error) = super::super::serialize_microphone_toggle(toggle_inner) {
+    if let Err(error) = super::super::serialize_microphone_toggle(|| toggle_with(&mut CoreAudio)) {
         tracing::warn!(%error, "could not toggle microphone mute");
     }
 }
@@ -186,6 +231,106 @@ pub(super) fn toggle() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct FakeBackend {
+        devices: std::collections::VecDeque<Result<u32, String>>,
+        muted: Result<bool, String>,
+        writes: Vec<(u32, bool)>,
+        operations: Vec<(u32, bool)>,
+        system_ok: bool,
+        listener_ok: bool,
+    }
+
+    impl MicrophoneBackend for FakeBackend {
+        fn default_input(&mut self) -> Result<u32, String> {
+            self.devices.pop_front().expect("scripted lookup")
+        }
+        fn read_mute(&mut self, _: u32) -> Result<bool, String> {
+            self.muted.clone()
+        }
+        fn write_mute(&mut self, device: u32, muted: bool) -> Result<(), String> {
+            self.writes.push((device, muted));
+            Ok(())
+        }
+        fn system_listener(&mut self) -> bool {
+            self.system_ok
+        }
+        fn device_listener(&mut self, device: u32, operation: ListenerOperation) -> bool {
+            self.operations
+                .push((device, matches!(operation, ListenerOperation::Register)));
+            self.listener_ok
+        }
+    }
+
+    fn fake(devices: &[u32]) -> FakeBackend {
+        FakeBackend {
+            devices: devices.iter().copied().map(Ok).collect(),
+            muted: Ok(false),
+            system_ok: true,
+            listener_ok: true,
+            writes: vec![],
+            operations: vec![],
+        }
+    }
+
+    #[test]
+    fn follows_default_input_switch_during_listener_registration() {
+        let mut backend = fake(&[1, 2]);
+        let mut listeners = Listeners {
+            system: false,
+            device: None,
+        };
+        assert!(!read_muted(&mut backend, &mut listeners).unwrap());
+        assert_eq!(listeners.device, Some(2));
+        assert_eq!(backend.operations, [(1, true), (1, false), (2, true)]);
+    }
+
+    #[test]
+    fn retries_failed_listener_changes() {
+        let mut backend = fake(&[]);
+        let mut listeners = Listeners {
+            system: false,
+            device: Some(1),
+        };
+        backend.system_ok = false;
+        backend.listener_ok = false;
+        listeners.listen_to(&mut backend, 2);
+        assert!(!listeners.system);
+        assert_eq!(listeners.device, Some(1));
+        backend.system_ok = true;
+        backend.listener_ok = true;
+        listeners.listen_to(&mut backend, 2);
+        assert!(listeners.system);
+        assert_eq!(listeners.device, Some(2));
+        assert_eq!(backend.operations, [(1, false), (1, false), (2, true)]);
+    }
+
+    #[test]
+    fn failed_listener_registration_is_retried() {
+        let mut backend = fake(&[]);
+        let mut listeners = Listeners {
+            system: true,
+            device: None,
+        };
+        backend.listener_ok = false;
+        listeners.listen_to(&mut backend, 3);
+        assert_eq!(listeners.device, None);
+        backend.listener_ok = true;
+        listeners.listen_to(&mut backend, 3);
+        assert_eq!(listeners.device, Some(3));
+        assert_eq!(backend.operations, [(3, true), (3, true)]);
+    }
+
+    #[test]
+    fn failed_reads_do_not_write_and_successful_toggle_writes_inverse() {
+        let mut backend = fake(&[4, 4]);
+        backend.muted = Err("read failed".into());
+        assert!(toggle_with(&mut backend).is_err());
+        assert!(backend.writes.is_empty());
+        backend.muted = Ok(true);
+        toggle_with(&mut backend).unwrap();
+        assert_eq!(backend.writes, [(4, false)]);
+    }
 
     #[tokio::test]
     #[expect(
