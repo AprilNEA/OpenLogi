@@ -845,6 +845,8 @@ fn is_native_click(id: ButtonId, action: &Action) -> bool {
             | (ButtonId::MiddleClick, Action::MiddleClick)
             | (ButtonId::Back, Action::MouseBack)
             | (ButtonId::Forward, Action::MouseForward)
+            // Another mouse's plain button 6. Nobody bound it, so hands off.
+            | (ButtonId::G6, Action::None)
     )
 }
 

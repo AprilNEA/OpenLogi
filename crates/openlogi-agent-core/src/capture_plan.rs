@@ -121,7 +121,13 @@ impl DeviceCapturePlan {
                     layout
                         .buttons()
                         .map(|button| {
-                            let captured = layout.needs_host_mode(button)
+                            // A gesturing G6 has to reach the hook as a real
+                            // button: the spy knows it is held, but not where
+                            // the mouse is off to.
+                            let hook_gesture = config.app_settings.capture_mouse_events
+                                && button.is_os_hook_gesture_source()
+                                && keeps_gestures(button);
+                            let captured = (layout.needs_host_mode(button) && !hook_gesture)
                                 || (shift
                                     && may_capture(button)
                                     && !keeps_gestures(button)
@@ -607,6 +613,23 @@ mod tests {
             host_slots(&plan)
                 .unwrap()
                 .contains(&(ButtonId::Back, SlotRoute::Captured))
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_gesturing_g6_enters_host_mode_and_stays_native_for_the_hook() {
+        let mut cfg = Config::default();
+        cfg.set_gesture_mode("g502", ButtonId::G6, true);
+        let slots = host_slots(&g502_plan(&cfg)).expect("host mode");
+        assert!(slots.contains(&(ButtonId::G6, SlotRoute::Native)));
+        assert!(slots.contains(&(ButtonId::G7, SlotRoute::Captured)));
+
+        cfg.app_settings.capture_mouse_events = false;
+        let slots = host_slots(&g502_plan(&cfg)).expect("host mode");
+        assert!(
+            slots.contains(&(ButtonId::G6, SlotRoute::Captured)),
+            "with no hook to swipe on, the spy keeps the button"
         );
     }
 

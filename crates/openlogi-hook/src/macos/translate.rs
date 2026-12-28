@@ -17,7 +17,8 @@ use crate::{ButtonId, KeyEvent, KeyModifiers, MouseEvent, ScrollDelta};
 /// Translate a raw OS button number to a [`ButtonId`].
 ///
 /// Logi's convention: button 0 = left, 1 = right, 2 = middle, 3 = back,
-/// 4 = forward. Numbers ≥5 don't map to a `ButtonId` we track.
+/// 4 = forward. 5 is HID button 6, which a G-series mouse in host mode sends
+/// for its G6. Higher numbers don't map to a `ButtonId` we track.
 fn button_number_to_id(n: i64) -> Option<ButtonId> {
     match n {
         0 => Some(ButtonId::LeftClick),
@@ -25,6 +26,7 @@ fn button_number_to_id(n: i64) -> Option<ButtonId> {
         2 => Some(ButtonId::MiddleClick),
         3 => Some(ButtonId::Back),
         4 => Some(ButtonId::Forward),
+        5 => Some(ButtonId::G6),
         _ => None,
     }
 }

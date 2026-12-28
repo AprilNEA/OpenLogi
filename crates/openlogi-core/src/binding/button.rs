@@ -119,6 +119,10 @@ pub enum ButtonId {
     ModeKey(ModeKey),
 }
 
+/// Whether the OS hook can see G6. Host mode can send it as HID button 6, one
+/// more than most mice get, and only the macOS hook translates that one.
+const OS_HOOK_SEES_G6: bool = cfg!(target_os = "macos");
+
 impl ButtonId {
     /// Every rebindable mouse button in declaration (physical front-to-side)
     /// order — the iteration source for default-binding seeding and the
@@ -197,28 +201,29 @@ impl ButtonId {
     }
 
     /// Whether this button is one the OS hook (macOS `CGEventTap` / Linux evdev)
-    /// remaps: Middle, Back, or Forward. The primary L/R clicks always pass
-    /// through (suppressing them would brick the mouse), and the DPI / thumb /
-    /// dedicated gesture controls aren't visible to the OS hook at all (they're
-    /// captured over HID++). Stored gesture bindings also project through this
-    /// set, including Middle Click gestures.
+    /// remaps: Middle, Back, Forward, or on macOS a G-series G6. The primary
+    /// L/R clicks always pass through (suppressing them would brick the mouse),
+    /// and the DPI / thumb / dedicated gesture controls aren't visible to the
+    /// OS hook at all (they're captured over HID++). Stored gesture bindings
+    /// also project through this set, including Middle Click gestures.
     #[must_use]
     pub fn is_os_hook_button(self) -> bool {
         matches!(
             self,
             ButtonId::MiddleClick | ButtonId::Back | ButtonId::Forward
-        )
+        ) || (OS_HOOK_SEES_G6 && self == ButtonId::G6)
     }
 
     /// Whether this button may use the OS hook's hold-and-swipe gesture path.
-    /// Middle, Back, and Forward are eligible controls. Wheel rotation and
-    /// tilt remain single-action controls.
+    /// Middle, Back, and Forward are eligible controls, and so is a G-series
+    /// mouse's G6 where the hook can see it. Wheel rotation and tilt remain
+    /// single-action controls.
     #[must_use]
     pub fn is_os_hook_gesture_source(self) -> bool {
         matches!(
             self,
             ButtonId::MiddleClick | ButtonId::Back | ButtonId::Forward
-        )
+        ) || (OS_HOOK_SEES_G6 && self == ButtonId::G6)
     }
 
     /// Whether holding this button may turn the main wheel into a virtual

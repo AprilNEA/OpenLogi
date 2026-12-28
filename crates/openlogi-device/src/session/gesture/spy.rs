@@ -71,7 +71,8 @@ impl HostMode {
 }
 
 // Checked on a G502 LIGHTSPEED: only these send anything natively. Other
-// models' factory tables are unverified.
+// models' factory tables are unverified. G6 is the exception: a G309 LIGHTSPEED
+// ships with button 6 on it, and it is routed natively only to gesture.
 fn native_hid_button(button: ButtonId) -> u8 {
     match button {
         ButtonId::LeftClick => 1,
@@ -79,6 +80,7 @@ fn native_hid_button(button: ButtonId) -> u8 {
         ButtonId::MiddleClick => 3,
         ButtonId::Back => 4,
         ButtonId::Forward => 5,
+        ButtonId::G6 => 6,
         _ => 0,
     }
 }
