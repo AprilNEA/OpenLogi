@@ -35,6 +35,7 @@ pub(crate) struct SliderRow {
     marker: Option<AnyElement>,
     /// The button the value becomes when it can be typed in exactly.
     entry: Option<BaseButton>,
+    value_reset: Option<(BaseButton, bool)>,
     description: Option<SharedString>,
     hint: Option<AnyElement>,
     disabled: bool,
@@ -54,6 +55,7 @@ impl SliderRow {
             widest: Vec::new(),
             marker: None,
             entry: None,
+            value_reset: None,
             description: None,
             hint: None,
             disabled: false,
@@ -102,6 +104,13 @@ impl SliderRow {
                 .accessibility_label(label)
                 .on_click(on_click),
         );
+        self
+    }
+
+    /// Show Reset beside a changed value. Reserve its space at the default value.
+    #[must_use]
+    pub(crate) fn value_reset(mut self, button: BaseButton, changed: bool) -> Self {
+        self.value_reset = Some((button, changed));
         self
     }
 
@@ -181,6 +190,33 @@ impl RenderOnce for SliderRow {
                 )
                 .child(number)
         });
+        let value = match self.value_reset {
+            Some((button, changed)) => Some(
+                h_flex()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .child({
+                        let label = tr!("appearance.reset_opacity");
+                        button
+                            .accessibility_label(label.clone())
+                            .disabled(self.disabled || !changed)
+                            .when(!changed, Styled::invisible)
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(pal.control_radius)
+                            .text_caption()
+                            .text_color(text)
+                            .when(!self.disabled && changed, |button| {
+                                button.cursor_pointer().pressable_fill(false, pal)
+                            })
+                            .focus_visible(move |style| style.focus_ring(pal))
+                            .child(label)
+                    })
+                    .children(value)
+                    .into_any_element(),
+            ),
+            None => value.map(IntoElement::into_any_element),
+        };
         v_flex()
             .w_full()
             .gap_2()

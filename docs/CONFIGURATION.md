@@ -68,6 +68,13 @@ optional physical device key.
 - `asset_source`: `automatic`, `openlogi`, `cloudflare`, or `fastly`
 - `language`, `appearance`, `device_view_mode` (`grid`, `list`, or `carousel`),
   optional theme names, and optional UI radius
+- On macOS, set `acrylic_glass = true` to blur the background behind windows
+  and popups. The default is `false`. Reduce Transparency and Increase Contrast
+  each force an opaque background.
+- `acrylic_opacity` sets the opacity of the glass background on macOS. Use a
+  whole percentage from `0` to `100`. The default is `75`.
+  OpenLogi omits both glass settings when they have their default values.
+  Remove both keys before you use the file with a build that predates Acrylic Glass.
 - `smooth_scroll` toggles finite animation for traditional mouse-wheel input. With it
   off, a diverted horizontal thumb wheel still scrolls as a phased gesture (ended after
   120 ms idle) so apps that reveal content on horizontal swipes, like Messages, react;

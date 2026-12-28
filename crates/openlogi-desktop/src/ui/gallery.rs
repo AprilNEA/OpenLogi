@@ -8,8 +8,8 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Root, Selectable as _, Sizable as _, Theme,
-    ThemeMode, ThemeRegistry,
+    Disableable as _, Icon, IconName, Selectable as _, Sizable as _, Theme, ThemeMode,
+    ThemeRegistry,
     button::{Button, ButtonGroup, ButtonVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
@@ -40,6 +40,7 @@ const TITLE: &str = "OpenLogi Component Gallery";
 
 /// Run the isolated development gallery application.
 pub(crate) fn run() {
+    openlogi_core::locale::activate(None);
     let app = gpui_kit::application().with_assets(crate::app_assets::AppAssets);
     app.run(|cx| {
         gpui_kit::init(cx);
@@ -66,7 +67,8 @@ pub(crate) fn run() {
         let opened = cx.open_window(options, |window, cx| {
             theme::apply_scale(window, UiScale::Normal);
             let view = cx.new(ComponentGallery::new);
-            cx.new(|cx| Root::new(view, window, cx).bg(cx.theme().background))
+            theme::apply_preview_material(window, view.read(cx).glass, cx);
+            cx.new(|cx| crate::windows::window_root(view, window, cx))
         });
 
         match opened {
@@ -100,8 +102,13 @@ fn install_openlogi_themes(cx: &mut App) {
     Theme::change(ThemeMode::Light, None, cx);
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent states of unrelated controls in the component gallery"
+)]
 struct ComponentGallery {
     mode: ThemeMode,
+    glass: bool,
     scale: UiScale,
     choice_selected: usize,
     toggle_selected: bool,
@@ -148,6 +155,7 @@ impl ComponentGallery {
         );
         Self {
             mode: ThemeMode::Light,
+            glass: std::env::var("OPENLOGI_GALLERY_GLASS").as_deref() == Ok("1"),
             scale: UiScale::Normal,
             choice_selected: 0,
             toggle_selected: true,
@@ -204,6 +212,7 @@ impl ComponentGallery {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.mode = ThemeMode::Light;
                                 Theme::change(ThemeMode::Light, Some(window), cx);
+                                theme::apply_preview_material(window, this.glass, cx);
                                 cx.notify();
                             })),
                     )
@@ -215,9 +224,23 @@ impl ComponentGallery {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.mode = ThemeMode::Dark;
                                 Theme::change(ThemeMode::Dark, Some(window), cx);
+                                theme::apply_preview_material(window, this.glass, cx);
                                 cx.notify();
                             })),
                     )
+                    .when(cfg!(target_os = "macos"), |row| {
+                        row.child(
+                            Button::new("gallery-glass")
+                                .outline()
+                                .label(tr!("appearance.acrylic_glass"))
+                                .selected(self.glass)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.glass = !this.glass;
+                                    theme::apply_preview_material(window, this.glass, cx);
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .children(UiScale::ALL.map(|candidate| {
                         Button::new(("gallery-scale", u32::from(candidate.percent())))
                             .outline()
@@ -520,6 +543,16 @@ impl ComponentGallery {
                         Slider::new(self.row_slider.slider()).horizontal(),
                     )
                     .value(shown.to_string(), ["100"])
+                    .value_reset(
+                        BaseButton::new("gallery-slider-reset").on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.row_committed = ROW_DEFAULT;
+                                this.row_slider.seat(ROW_DEFAULT, window, cx);
+                                cx.notify();
+                            },
+                        )),
+                        shown != ROW_DEFAULT,
+                    )
                     .when(shown == ROW_DEFAULT, |row| row.marker("Default"))
                     .description(
                         "The value column keeps the width of the widest value, so dragging \
@@ -700,7 +733,7 @@ impl Render for ComponentGallery {
         let pal = theme::palette(cx);
         v_flex()
             .size_full()
-            .bg(pal.page)
+            .bg(theme::page_background(cx))
             .text_color(pal.text_primary)
             .child(crate::windows::aux_title_bar(TITLE, cx))
             .child(self.toolbar(pal, cx))
@@ -770,6 +803,7 @@ mod tests {
 
     #[gpui::test]
     fn gallery_renders_without_application_state(cx: &mut TestAppContext) {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
         cx.update(gpui_kit::init);
         cx.update(theme::register_builtin_themes);
         cx.update(install_openlogi_themes);
@@ -779,11 +813,19 @@ mod tests {
         view.update(cx, |gallery, cx| {
             gallery.mode = ThemeMode::Dark;
             gallery.scale = UiScale::ExtraLarge;
+            gallery.row_committed = ROW_DEFAULT + 1;
             cx.notify();
         });
         cx.update(|window, cx| {
             Theme::change(ThemeMode::Dark, Some(window), cx);
+            let previous = rust_i18n::locale().to_string();
+            openlogi_core::locale::activate(Some("de"));
             window.draw(cx).clear(cx);
+            rust_i18n::set_locale(&previous);
+            let reset =
+                gpui_kit::base::test_support::find(window, &[], &"gallery-slider-reset".into())
+                    .expect("gallery Reset button");
+            assert_eq!(reset.label(), Some("Zurücksetzen"));
         });
     }
 }
