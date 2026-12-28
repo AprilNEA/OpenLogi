@@ -75,8 +75,11 @@ impl KeyboardUsage {
             0x36 => ",".to_string(),
             0x37 => ".".to_string(),
             0x38 => "/".to_string(),
+            0x39 => "CapsLock".to_string(),
             0x3a..=0x45 => format!("F{}", code - 0x3a + 1),
             0x46 => "PrintScreen".to_string(),
+            0x47 => "ScrollLock".to_string(),
+            0x48 => "Pause".to_string(),
             0x49 => "Insert".to_string(),
             0x4a => "Home".to_string(),
             0x4b => "PageUp".to_string(),
@@ -87,6 +90,7 @@ impl KeyboardUsage {
             0x50 => "Left".to_string(),
             0x51 => "Down".to_string(),
             0x52 => "Up".to_string(),
+            0x53 => "NumLock".to_string(),
             0x54 => "NumpadDivide".to_string(),
             0x55 => "NumpadMultiply".to_string(),
             0x56 => "NumpadMinus".to_string(),
@@ -95,6 +99,7 @@ impl KeyboardUsage {
             0x59..=0x61 => format!("Numpad{}", code - 0x58),
             0x62 => "Numpad0".to_string(),
             0x63 => "NumpadDecimal".to_string(),
+            0x65 => "Menu".to_string(),
             0x67 => "NumpadEquals".to_string(),
             0x68..=0x6f => format!("F{}", code - 0x68 + 13),
             _ => format!("Usage 0x{code:02X}"),
@@ -114,7 +119,7 @@ pub struct KeyboardUsageError(pub u8);
 const fn validate_keyboard_usage(value: &u8) -> Result<(), KeyboardUsageError> {
     if matches!(
         value,
-        0x04..=0x31 | 0x33..=0x38 | 0x3a..=0x46 | 0x49..=0x52 | 0x54..=0x63 | 0x67..=0x6f
+        0x04..=0x31 | 0x33..=0x63 | 0x65 | 0x67..=0x6f
     ) {
         Ok(())
     } else {
@@ -370,6 +375,12 @@ fn parse_key(token: &str) -> Result<KeyboardUsage, KeyComboParseError> {
             "space" => 0x2c,
             "printscreen" | "print-screen" | "print" | "prtsc" | "prtscn" | "prtscr" => 0x46,
             "insert" | "ins" => 0x49,
+            // GPUI names these after their X keysyms (`scroll_lock`).
+            "scrolllock" | "scroll_lock" | "scroll-lock" | "scrlk" | "scrolllk" => 0x47,
+            "pause" | "break" => 0x48,
+            "capslock" | "caps_lock" | "caps-lock" | "caps" => 0x39,
+            "numlock" | "num_lock" | "num-lock" => 0x53,
+            "menu" | "application" | "apps" | "contextmenu" => 0x65,
             "home" => 0x4a,
             "pageup" | "page-up" | "pgup" => 0x4b,
             "delete" | "del" => 0x4c,
@@ -388,6 +399,27 @@ fn parse_key(token: &str) -> Result<KeyboardUsage, KeyComboParseError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_lock_pause_and_menu_keys() {
+        for (names, code, label) in [
+            (
+                &["ScrollLock", "scroll_lock", "ScrLk"][..],
+                0x47,
+                "ScrollLock",
+            ),
+            (&["Pause", "pause", "Break"][..], 0x48, "Pause"),
+            (&["CapsLock", "caps_lock"][..], 0x39, "CapsLock"),
+            (&["NumLock", "num_lock"][..], 0x53, "NumLock"),
+            (&["Menu", "Apps"][..], 0x65, "Menu"),
+        ] {
+            for name in names {
+                let combo = name.parse::<KeyCombo>().expect("key must parse");
+                assert_eq!(combo.key().code(), code, "{name}");
+                assert_eq!(combo.rendered_label(), label, "{name}");
+            }
+        }
+    }
 
     #[test]
     fn ascii_char_names_the_character_a_layout_can_move() {
@@ -576,7 +608,7 @@ mod tests {
                 "{label}"
             );
         }
-        for unknown in ["Numpad", "Numpad10", "Numpad01", "NumpadClear", "NumLock"] {
+        for unknown in ["Numpad", "Numpad10", "Numpad01", "NumpadClear"] {
             assert!(
                 matches!(
                     unknown.parse::<KeyCombo>(),
@@ -585,9 +617,9 @@ mod tests {
                 "{unknown}"
             );
         }
-        // Num Lock / Clear (0x53), Keypad Clear (0xd8), and the unsupported
-        // 0x64..=0x66 stay rejected.
-        for code in [0x53, 0x64, 0x65, 0x66, 0xd8] {
+        // Keypad Clear (0xd8), the non-US backslash (0x64) and Power (0x66)
+        // stay rejected; Num Lock (0x53) and Menu (0x65) are keys of their own.
+        for code in [0x64, 0x66, 0xd8] {
             assert!(KeyboardUsage::try_new(code).is_err(), "{code:#04x}");
         }
     }
