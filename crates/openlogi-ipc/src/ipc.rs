@@ -39,7 +39,8 @@ pub use succession::Identity;
 /// ones.
 ///
 /// v48: `Action::MuteMicrophone` and `Agent::microphone_indicator` appended for
-///      the default input mute action and indicator.
+///      the default input mute action and indicator, including its display
+///      options.
 pub const PROTOCOL_VERSION: u32 = 48;
 
 /// The agent hands a supervised helper the run token it will serve, so the

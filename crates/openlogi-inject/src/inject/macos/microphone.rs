@@ -178,7 +178,7 @@ pub(crate) fn muted() -> Result<bool, String> {
 }
 
 pub(super) fn toggle() {
-    if let Err(error) = toggle_inner() {
+    if let Err(error) = super::super::serialize_microphone_toggle(toggle_inner) {
         tracing::warn!(%error, "could not toggle microphone mute");
     }
 }
