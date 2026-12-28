@@ -1933,7 +1933,11 @@ mod tests {
     fn mouse_holds_are_armed_only_where_the_backend_posts_single_edges() {
         assert_eq!(
             super::mouse_output_armed(),
-            cfg!(any(target_os = "linux", target_os = "windows"))
+            cfg!(any(
+                target_os = "linux",
+                target_os = "macos",
+                target_os = "windows"
+            ))
         );
     }
 
