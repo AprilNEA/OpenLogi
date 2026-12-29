@@ -188,10 +188,10 @@ impl DeviceRoute {
     /// The known dialpad this route reaches, or `None` for any other device.
     ///
     /// Only a direct route carries a product identity. A dialpad paired to a
-    /// receiver is told by the model IDs it reports instead
-    /// ([`dialpad_with_model_ids`]). Everything that needs "is this that
-    /// dialpad" — which roller is the dial, where its keys sit — asks one of
-    /// the two rather than matching against the registry itself.
+    /// receiver is named by its paired product IDs instead
+    /// ([`paired_dialpad`]). Everything that needs "is this that dialpad" —
+    /// which roller is the dial, where its keys sit — asks one of the two
+    /// rather than matching against the registry itself.
     #[must_use]
     pub fn dialpad(&self) -> Option<&'static DialpadDescriptor> {
         let Self::Direct {
@@ -251,16 +251,26 @@ impl DeviceRoute {
     }
 }
 
-/// The known dialpad that reports `model_ids` through HID++ `0x0003`
-/// (`DeviceModelInfo::model_ids`), or `None` for any other device.
+/// The product IDs that may name a device paired to a receiver, whose route
+/// carries only a pairing slot: its wireless PID, then the model IDs it
+/// reports through HID++ `0x0003` (`DeviceModelInfo::model_ids`).
 ///
-/// This names a dialpad paired to a receiver, whose route carries only a
-/// pairing slot; [`DeviceRoute::dialpad`] answers for a direct one.
+/// A Bolt device's wireless PID is its Bluetooth PID, so the registry entry
+/// that names a product on a direct route names it here too. An asleep slot
+/// has no wireless PID, and a slot whose probe failed has no model IDs, so
+/// either names the device alone. The inventory's kind and
+/// [`paired_dialpad`] both read this list, so a slot listed as a known
+/// product is also recognized as one.
+pub fn paired_product_ids(wpid: Option<u16>, model_ids: &[u16]) -> impl Iterator<Item = u16> + '_ {
+    wpid.into_iter().chain(model_ids.iter().copied())
+}
+
+/// The known dialpad a device paired to a receiver is, named by
+/// [`paired_product_ids`], or `None` for any other device.
+/// [`DeviceRoute::dialpad`] answers for a direct one.
 #[must_use]
-pub fn dialpad_with_model_ids(model_ids: &[u16]) -> Option<&'static DialpadDescriptor> {
-    model_ids
-        .iter()
-        .find_map(|&id| find_dialpad(LOGITECH_VENDOR_ID, id))
+pub fn paired_dialpad(wpid: Option<u16>, model_ids: &[u16]) -> Option<&'static DialpadDescriptor> {
+    paired_product_ids(wpid, model_ids).find_map(|id| find_dialpad(LOGITECH_VENDOR_ID, id))
 }
 
 impl fmt::Display for DeviceRoute {
@@ -294,7 +304,7 @@ mod tests {
     use crate::device::{DeviceInventory, ReceiverInfo};
 
     use super::{
-        DIRECT_DEVICE_INDEX, DeviceRoute, RECEIVERS, ReceiverProtocol, dialpad_with_model_ids,
+        DIRECT_DEVICE_INDEX, DeviceRoute, RECEIVERS, ReceiverProtocol, paired_dialpad,
         receiver_display_name,
     };
 
@@ -389,15 +399,16 @@ mod tests {
         assert_eq!(r.to_string(), "slot 3 on receiver AABBCC");
     }
 
+    /// Awake, a paired dialpad's wireless PID names it even when its probe
+    /// read no model IDs; asleep, the model IDs it reported do.
     #[test]
-    fn a_dialpad_is_known_by_the_model_ids_it_reports() {
-        assert_eq!(
-            dialpad_with_model_ids(&[0xbc00, 0, 0]).map(|dialpad| dialpad.name),
-            Some("MX Creative Dialpad")
-        );
-        // An MX Master 3S, and a device that reports no model.
-        assert_eq!(dialpad_with_model_ids(&[0xb034, 0, 0]), None);
-        assert_eq!(dialpad_with_model_ids(&[0, 0, 0]), None);
+    fn a_paired_dialpad_is_known_by_its_wireless_pid_or_its_model_ids() {
+        let name = |wpid, model_ids: &[u16]| paired_dialpad(wpid, model_ids).map(|d| d.name);
+        assert_eq!(name(Some(0xbc00), &[]), Some("MX Creative Dialpad"));
+        assert_eq!(name(None, &[0xbc00, 0, 0]), Some("MX Creative Dialpad"));
+        // An MX Master 3S, and a device that reports nothing.
+        assert_eq!(name(Some(0xb034), &[0xb034, 0, 0]), None);
+        assert_eq!(name(None, &[0, 0, 0]), None);
     }
 
     #[test]

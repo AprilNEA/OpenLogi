@@ -19,14 +19,17 @@ pub(crate) fn dialpad_state() -> (AppState, tokio::sync::mpsc::UnboundedReceiver
         },
         openlogi_core::hid::DIRECT_DEVICE_INDEX,
         None,
+        Some([0xbc00, 0, 0]),
     )
 }
 
-/// [`dialpad_state`], for a dialpad in `slot` of `receiver`.
+/// [`dialpad_state`], for a dialpad in `slot` of `receiver` that reports
+/// `wpid`, and `model_ids` when its probe read them.
 fn dialpad_state_on(
     receiver: ReceiverInfo,
     slot: u8,
     wpid: Option<u16>,
+    model_ids: Option<[u16; 3]>,
 ) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
     let inventory = DeviceInventory {
         receiver,
@@ -37,12 +40,12 @@ fn dialpad_state_on(
             kind: DeviceKind::Dialpad,
             online: true,
             battery: None,
-            model_info: Some(DeviceModelInfo {
+            model_info: model_ids.map(|model_ids| DeviceModelInfo {
                 entity_count: 3,
                 serial_number: Some("DIALPAD-0001".to_string()),
                 unit_id: [0x4f, 0x4c, 0x44, 0x04],
                 transports: DeviceTransports::default(),
-                model_ids: [0xbc00, 0, 0],
+                model_ids,
                 extended_model_id: 0,
             }),
             capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Dialpad)),
@@ -80,30 +83,40 @@ fn the_dialpad_is_the_dialpad_and_the_keypad_is_not() {
 }
 
 /// A dialpad paired to a Bolt receiver: its route names a slot, not a
-/// product, so the model ID it reports names it.
+/// product, so its wireless PID or the model IDs it reported name it, as they
+/// name its kind in the inventory. Awake, a slot whose probe read no model
+/// IDs still has its wireless PID; asleep, it has only its model IDs.
 #[test]
 fn a_dialpad_on_a_bolt_receiver_is_the_dialpad() {
-    let (state, _commands) = dialpad_state_on(
-        ReceiverInfo {
-            name: "Logi Bolt Receiver".to_string(),
-            vendor_id: 0x046d,
-            product_id: 0xc548,
-            unique_id: Some("AABBCC".to_string()),
-        },
-        3,
-        Some(0xbc00),
-    );
-    assert_eq!(
-        state.current_record().unwrap().route,
-        Some(openlogi_core::hid::DeviceRoute::Bolt {
-            receiver_uid: "AABBCC".to_string(),
-            slot: 3,
-        })
-    );
-    assert_eq!(
-        state.current_dialpad().map(|dialpad| dialpad.name),
-        Some("MX Creative Dialpad")
-    );
+    for (wpid, model_ids) in [
+        (Some(0xbc00), Some([0xbc00, 0, 0])),
+        (Some(0xbc00), None),
+        (None, Some([0xbc00, 0, 0])),
+    ] {
+        let (state, _commands) = dialpad_state_on(
+            ReceiverInfo {
+                name: "Logi Bolt Receiver".to_string(),
+                vendor_id: 0x046d,
+                product_id: 0xc548,
+                unique_id: Some("AABBCC".to_string()),
+            },
+            3,
+            wpid,
+            model_ids,
+        );
+        assert_eq!(
+            state.current_record().unwrap().route,
+            Some(openlogi_core::hid::DeviceRoute::Bolt {
+                receiver_uid: "AABBCC".to_string(),
+                slot: 3,
+            })
+        );
+        assert_eq!(
+            state.current_dialpad().map(|dialpad| dialpad.name),
+            Some("MX Creative Dialpad"),
+            "wireless PID {wpid:04x?}, model IDs {model_ids:04x?}"
+        );
+    }
 }
 
 /// A sleeping dialpad has no live route; the route its saved entry records

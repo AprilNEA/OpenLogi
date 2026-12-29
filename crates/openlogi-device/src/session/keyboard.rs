@@ -48,7 +48,7 @@ use hidpp::feature::multi_roller::{
 };
 use hidpp::protocol::v20;
 use openlogi_core::binding::{ButtonId, GKey, ModeKey, Rotary};
-use openlogi_core::hid::{DIRECT_DEVICE_INDEX, DialpadDescriptor, dialpad_with_model_ids};
+use openlogi_core::hid::{DIRECT_DEVICE_INDEX, DialpadDescriptor, paired_dialpad};
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 
@@ -117,11 +117,12 @@ pub struct KeyboardWanted {
     /// which keys above it to listen to.
     pub gaming: GamingWanted,
     /// Dialpad rotary controls to divert over `0x4610` MultiRoller. Only a
-    /// known dialpad ([`DeviceRoute::dialpad`], or the model IDs a device
-    /// behind a receiver reports) says which roller is which control; on any
-    /// other device they are skipped with a debug log.
+    /// known dialpad ([`DeviceRoute::dialpad`], or [`paired_dialpad`] for
+    /// the model IDs a device behind a receiver reports) says which roller is
+    /// which control; on any other device they are skipped with a debug log.
     ///
     /// [`DeviceRoute::dialpad`]: openlogi_core::hid::DeviceRoute::dialpad
+    /// [`paired_dialpad`]: openlogi_core::hid::paired_dialpad
     pub rotary: BTreeSet<Rotary>,
 }
 
@@ -282,7 +283,8 @@ async fn arm_rollers(
     }))
 }
 
-/// The known dialpad the device says it is through `0x0003`.
+/// The known dialpad the device says it is through `0x0003`. A session has
+/// no wireless PID to offer: it asks the device itself.
 async fn reported_dialpad(
     shared: &SharedChannel,
     device: &hidpp::device::Device,
@@ -303,7 +305,7 @@ async fn reported_dialpad(
     .get_device_info()
     .await
     .map_err(CaptureError::from)?;
-    Ok(dialpad_with_model_ids(&reported.model_id))
+    Ok(paired_dialpad(None, &reported.model_id))
 }
 
 /// A dialpad's `0x4610` rollers, and which of its rotary controls the session

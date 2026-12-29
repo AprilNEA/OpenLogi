@@ -18,7 +18,7 @@ use hidpp::register::battery::{
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, DeviceKind, DeviceModelInfo,
 };
-use openlogi_core::hid::LOGITECH_VENDOR_ID;
+use openlogi_core::hid::{LOGITECH_VENDOR_ID, paired_product_ids};
 use openlogi_device_registry::dialpad::find_dialpad;
 use openlogi_device_registry::keypad::find_keypad;
 
@@ -115,7 +115,8 @@ pub(crate) fn resolve_device_kind(probed: Option<DeviceKind>, register: DeviceKi
 
 /// The direct path's register: a per-product kind claim over the identity
 /// registry, for attached devices that answer HID++ but report no usable
-/// `0x0005` type and have no pairing register to fall back on. Without it
+/// `0x0005` type and have no pairing register to fall back on. The Bolt path
+/// asks it of a slot's paired product IDs ([`bolt_identity_kind`]). Without it
 /// such a device classifies `Unknown` and silently leaves the keyboard capture
 /// plane, so its bound keys stay native (the MX Creative Keypad, whose
 /// `DeviceType` is `None`, is why this exists). Unknown products return
@@ -132,9 +133,8 @@ pub(crate) fn direct_identity_kind(vendor_id: u16, product_id: u16) -> DeviceKin
 }
 
 /// The Bolt path's register: the pairing register's kind, unless the slot's
-/// wireless PID or reported model IDs name a product the identity registry
-/// claims. A Bolt device's wireless PID is its Bluetooth PID, so one registry
-/// entry covers both transports.
+/// paired product IDs ([`paired_product_ids`]) name a product the identity
+/// registry claims.
 ///
 /// The MX Creative Dialpad needs this: its pairing register says `Headset`
 /// and its `0x0005` type is one we don't model. An asleep slot has no
@@ -144,8 +144,8 @@ pub(crate) fn bolt_identity_kind(
     model_info: Option<&DeviceModelInfo>,
     register: DeviceKind,
 ) -> DeviceKind {
-    wpid.into_iter()
-        .chain(model_info.into_iter().flat_map(|model| model.model_ids))
+    let model_ids = model_info.map_or(&[][..], |model| &model.model_ids[..]);
+    paired_product_ids(wpid, model_ids)
         .map(|id| direct_identity_kind(LOGITECH_VENDOR_ID, id))
         .find(|&kind| kind != DeviceKind::Unknown)
         .unwrap_or(register)
