@@ -88,6 +88,12 @@ optional physical device key.
     turns acceleration off. On macOS it only affects wheels OpenLogi reads
     directly, such as a `smooth_wheel` mouse's main wheel: other wheel input
     already carries the system's own acceleration and is not accelerated again
+
+  On macOS a quick change of direction is scaled down, because the system's
+  acceleration carries over from the old direction. This applies to smoothed
+  input that comes through the system, not to wheels OpenLogi reads directly.
+  The system does not say which mouse a tick came from, so two such mice
+  scrolled opposite ways less than 400 ms apart slow each other down
 - `vertical_scroll_sensitivity`, from `1` through `100` (`14` is 1×);
   continuous trackpad input remains native
 - `thumbwheel_sensitivity`, from `1` through `100` (`14` is 1×)
