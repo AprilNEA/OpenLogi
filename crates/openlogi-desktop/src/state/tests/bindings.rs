@@ -4,6 +4,82 @@ use super::*;
 use openlogi_core::binding::LongPressBinding;
 
 #[test]
+fn control_binding_edit_persists_and_keeps_plain_action() {
+    use openlogi_core::config::ConfigFile;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+    let (mut config, mut file) = ConfigFile::load_from_path(&path).unwrap();
+    config.set_binding(
+        KNOWN_MOUSE_KEY,
+        ButtonId::Back,
+        Binding::Single(Action::CustomShortcut("Escape".parse().unwrap())),
+    );
+    file.save(&config).unwrap();
+    let resolver = AssetResolver::new();
+    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        persistence: ConfigPersistence::UserFile(file),
+        ..Sources::in_memory(config, &resolver, commands)
+    });
+    super::fn_lock::drain(&mut receiver);
+
+    let plain = state.button_bindings()[&ButtonId::Back].clone();
+    assert_eq!(
+        state.commit_mouse_modifier_binding(
+            openlogi_core::config::MouseModifier::Control,
+            ButtonId::Back,
+            Some(Action::ScrollDown)
+        ),
+        [StateEvent::BindingsChanged(DeviceKey::from(
+            KNOWN_MOUSE_KEY
+        ))]
+    );
+    assert_eq!(
+        state.control_bindings()[&ButtonId::Back],
+        Action::ScrollDown
+    );
+    assert_eq!(state.button_bindings()[&ButtonId::Back], plain);
+    assert_eq!(
+        Config::load_from_path(&path)
+            .unwrap()
+            .mouse_modifier_overrides(
+                KNOWN_MOUSE_KEY,
+                openlogi_core::config::MouseModifier::Control
+            )
+            .unwrap()[&ButtonId::Back],
+        Action::ScrollDown
+    );
+    assert!(matches!(
+        super::fn_lock::drain(&mut receiver).as_slice(),
+        [crate::services::ipc::Command::ReloadConfig(_)]
+    ));
+
+    assert_eq!(
+        state.commit_mouse_modifier_binding(
+            openlogi_core::config::MouseModifier::Control,
+            ButtonId::Back,
+            None
+        ),
+        [StateEvent::BindingsChanged(DeviceKey::from(
+            KNOWN_MOUSE_KEY
+        ))]
+    );
+    assert!(!state.control_bindings().contains_key(&ButtonId::Back));
+    assert!(
+        Config::load_from_path(&path)
+            .unwrap()
+            .mouse_modifier_overrides(
+                KNOWN_MOUSE_KEY,
+                openlogi_core::config::MouseModifier::Control
+            )
+            .is_none()
+    );
+    assert_eq!(state.button_bindings()[&ButtonId::Back], plain);
+}
+
+#[test]
 fn picking_a_short_action_preserves_the_long_press_binding() {
     use openlogi_core::config::ConfigFile;
 

@@ -141,6 +141,7 @@ impl ZoomGesture {
 /// phased event is a gesture whose phases an app must see, and stays a
 /// scroll.
 fn post_wheel_event(event: &CGEvent, phase: Option<SmoothScrollPhase>) {
+    super::mask_mouse_modifier_flags(event);
     if phase.is_none() {
         WheelEventKind::current().stamp(event);
     }

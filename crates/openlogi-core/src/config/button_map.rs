@@ -12,6 +12,7 @@ use std::marker::PhantomData;
 
 use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
 
+use super::MouseModifier;
 use crate::binding::ButtonId;
 
 /// Deserialize a `ButtonId`-keyed table, failing on a control that appears
@@ -37,6 +38,21 @@ where
 {
     let maps = BTreeMap::<String, ButtonMap<V>>::deserialize(deserializer)?;
     Ok(maps.into_iter().map(|(app, map)| (app, map.0)).collect())
+}
+
+/// Deserialize each modifier's button map with duplicate-control detection.
+pub(super) fn deserialize_button_maps_by_modifier<'de, D, V>(
+    deserializer: D,
+) -> Result<BTreeMap<MouseModifier, BTreeMap<ButtonId, V>>, D::Error>
+where
+    D: Deserializer<'de>,
+    V: Deserialize<'de>,
+{
+    let maps = BTreeMap::<MouseModifier, ButtonMap<V>>::deserialize(deserializer)?;
+    Ok(maps
+        .into_iter()
+        .map(|(modifier, map)| (modifier, map.0))
+        .collect())
 }
 
 struct ButtonMap<V>(BTreeMap<ButtonId, V>);

@@ -1,6 +1,30 @@
 use std::time::Duration;
 
 use super::*;
+
+#[test]
+fn queued_press_modifier_snapshot() {
+    struct FakeReader(std::sync::Mutex<KeyModifiers>);
+    impl crate::runtime::ModifierReader for FakeReader {
+        fn read(&self) -> KeyModifiers {
+            *self.0.lock().expect("fake state")
+        }
+    }
+
+    let reader = FakeReader(std::sync::Mutex::new(KeyModifiers {
+        command: true,
+        ..KeyModifiers::default()
+    }));
+    let sampled = modifiers_on_input(CapturedInput::ButtonDown(ButtonId::Back), &reader)
+        .expect("down edge samples modifiers");
+    *reader.0.lock().expect("fake state") = KeyModifiers::default();
+    assert!(sampled.command, "the queued event keeps press-time state");
+    assert_eq!(
+        modifiers_on_input(CapturedInput::ButtonUp(ButtonId::Back), &reader),
+        None,
+        "release does not reselect a layer"
+    );
+}
 use crate::watchers::retry::wait_for_deadline;
 use openlogi_core::binding::{Action, Binding, ButtonId, GestureDirection};
 use openlogi_core::config::{ThumbwheelSensitivity, VerticalScrollSensitivity};
@@ -992,10 +1016,11 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
     );
     let mut session = live_session_from_plan(7, held.clone());
     let id = session.id().clone();
-    dispatcher.dispatch(
+    dispatcher.dispatch_sampled(
         &id,
         session.dispatch(),
         CapturedInput::ButtonDown(ButtonId::GestureButton),
+        openlogi_core::config::KeyModifiers::default(),
     );
     assert!(dispatcher.holds_gesture_press(&id, ButtonId::GestureButton));
 

@@ -1643,13 +1643,15 @@ async fn a_read_after_a_notification_replaces_an_older_write_reading() {
     // Let the press notification reach the watcher before it next looks, so
     // the notification is taken before the write's reading.
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let mut reported = Vec::new();
+    let mut reported = vec![
+        next_change(&mut watch)
+            .await
+            .expect("the button press is reported"),
+    ];
     while let Ok(change) = tokio::time::timeout(Duration::from_millis(200), watch.next()).await {
         reported.push(change.expect("the link stays"));
     }
-    let Some(last) = reported.last() else {
-        panic!("the button press is reported");
-    };
+    let last = reported.last().expect("one change was collected");
     assert_eq!(
         *last,
         LightChange {

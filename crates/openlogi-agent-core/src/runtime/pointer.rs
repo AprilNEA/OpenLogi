@@ -119,13 +119,19 @@ impl ActionDispatchTarget {
         is_focused: impl FnOnce(PointerTarget) -> bool,
         frontmost_safari_pid: impl FnOnce() -> Option<i32>,
     ) -> Option<Self> {
-        let Self::Pointer {
-            target,
-            focus,
-            fallback_safari_pid,
-        } = self
-        else {
-            return Some(self);
+        let (target, focus, fallback_safari_pid, modifier_mask) = match self {
+            Self::ModifiedPointer {
+                target,
+                focus,
+                fallback_safari_pid,
+                modifier_mask,
+            } => (target, focus, fallback_safari_pid, Some(modifier_mask)),
+            Self::Pointer {
+                target,
+                focus,
+                fallback_safari_pid,
+            } => (target, focus, fallback_safari_pid, None),
+            other => return Some(other),
         };
         let current = current();
         let press = PointerPress { target, focus };
@@ -133,7 +139,7 @@ impl ActionDispatchTarget {
             debug!(action = %action.label(), captured = ?target, ?current, ?focus, "mouse action target unavailable, moved, or not focused — skipped");
             return None;
         };
-        Some(match (route, target) {
+        let resolved = match (route, target) {
             // The Safari that was frontmost at the press, as focused mode
             // captures it.
             (PointerRoute::Focus, _) | (PointerRoute::Selected, PointerTarget::Unavailable) => {
@@ -150,7 +156,8 @@ impl ActionDispatchTarget {
                 }
             }
             (PointerRoute::Selected, _) => Self::Keyboard,
-        })
+        };
+        Some(modifier_mask.map_or(resolved, |mask| resolved.with_modifier_mask(mask)))
     }
 }
 
@@ -203,6 +210,7 @@ fn needs_focus(action: &Action) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openlogi_core::config::KeyModifiers;
 
     const BROWSER: PointerTarget = PointerTarget::Window {
         process_id: 41,
@@ -242,6 +250,30 @@ mod tests {
         assert_eq!(
             selection.press(ButtonId::Forward),
             press(PointerTarget::Desktop, FocusBinding::Shared)
+        );
+    }
+
+    #[test]
+    fn pointer_resolution_keeps_the_press_time_modifier_layer() {
+        let target = ActionDispatchTarget::for_pointer(
+            Some(press(PointerTarget::Desktop, FocusBinding::Shared)),
+            || None,
+        )
+        .with_modifier_mask(KeyModifiers {
+            control: true,
+            ..KeyModifiers::default()
+        });
+        assert_eq!(
+            target.resolve_with(
+                &Action::ScrollDown,
+                || PointerTarget::Desktop,
+                |_| true,
+                || None,
+            ),
+            Some(ActionDispatchTarget::ModifiedKeyboard(KeyModifiers {
+                control: true,
+                ..KeyModifiers::default()
+            }))
         );
     }
 

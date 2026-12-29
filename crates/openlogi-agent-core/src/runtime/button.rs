@@ -456,7 +456,7 @@ impl ButtonState {
                 *target = current;
             }
         }
-        self.active.extract_if(|_, press| matches!(press.target, ActionDispatchTarget::Pointer { target, .. } if target != current))
+        self.active.extract_if(|_, press| matches!(press.target, ActionDispatchTarget::Pointer { target, .. } | ActionDispatchTarget::ModifiedPointer { target, .. } if target != current))
             .map(|(_, press)| press)
             .collect()
     }

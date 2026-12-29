@@ -316,6 +316,7 @@ fn post_click(button: CGMouseButton) {
     };
     for (kind, phase) in [(down, "down"), (up, "up")] {
         if let Ok(ev) = CGEvent::new_mouse_event(src.clone(), kind, location, button) {
+            mask_mouse_modifier_flags(&ev);
             tag_synthetic(&ev);
             ev.post(CGEventTapLocation::HID);
         } else {
@@ -346,6 +347,7 @@ fn post_other_button(button_number: i64) {
         if let Ok(ev) = CGEvent::new_mouse_event(src.clone(), kind, location, CGMouseButton::Center)
         {
             ev.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, button_number);
+            mask_mouse_modifier_flags(&ev);
             tag_synthetic(&ev);
             ev.post(CGEventTapLocation::HID);
         } else {
@@ -372,7 +374,7 @@ fn tag_synthetic(ev: &CGEvent) {
 /// keyboard ignores `flags`, because it already holds the modifier keys
 /// whose edges preceded this one.
 fn post_key_phase(vk: u16, flags: CGEventFlags, phase: KeyPhase) {
-    if !virtual_keyboard::edge(vk, phase) {
+    if super::output_modifier_mask().is_some() || !virtual_keyboard::edge(vk, phase) {
         post_cg_key_phase(vk, flags, phase);
     }
 }
@@ -469,9 +471,32 @@ fn key_event(vk: u16, mut flags: CGEventFlags, phase: KeyPhase) -> Option<CGEven
 /// releases each modifier as a key of its own (see
 /// [`symbolic_hotkey::post_keystroke`]).
 fn post_key(vk: u16, flags: CGEventFlags) {
-    if symbolic_hotkey::needs_arrow_flags(vk, flags) || !virtual_keyboard::tap(vk, flags) {
+    if super::output_modifier_mask().is_some()
+        || symbolic_hotkey::needs_arrow_flags(vk, flags)
+        || !virtual_keyboard::tap(vk, flags)
+    {
         symbolic_hotkey::post_keystroke(vk, flags);
     }
+}
+
+pub(super) fn mask_mouse_modifier_flags(event: &CGEvent) {
+    let Some(mask) = super::output_modifier_mask() else {
+        return;
+    };
+    let mut flags = event.get_flags();
+    if mask.shift {
+        flags.remove(CGEventFlags::CGEventFlagShift);
+    }
+    if mask.control {
+        flags.remove(CGEventFlags::CGEventFlagControl);
+    }
+    if mask.option {
+        flags.remove(CGEventFlags::CGEventFlagAlternate);
+    }
+    if mask.command {
+        flags.remove(CGEventFlags::CGEventFlagCommand);
+    }
+    event.set_flags(flags);
 }
 
 /// The keys a typed character can go down on: A, S, D. The unicode payload

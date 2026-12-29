@@ -645,6 +645,98 @@ fn pointer_press_judges_the_binding_layer_that_the_press_reads() {
 }
 
 #[test]
+fn modifier_input_producer_boundary() {
+    use super::super::button::ButtonRuntimeEvent;
+    use openlogi_hook::PointerTarget;
+
+    struct FakeReader(std::sync::Mutex<KeyModifiers>);
+    impl super::super::ModifierReader for FakeReader {
+        fn read(&self) -> KeyModifiers {
+            *self.0.lock().expect("fake modifier state")
+        }
+    }
+
+    let reader = FakeReader(std::sync::Mutex::new(KeyModifiers {
+        control: true,
+        shift: true,
+        ..KeyModifiers::default()
+    }));
+    let (dispatcher, mut owner, events) = test_dispatcher();
+    let hooks = Arc::new(RwLock::new(HookMaps {
+        bindings: BTreeMap::from([(ButtonId::Back, Action::PreviousDesktop.into())]),
+        modifier_bindings: BTreeMap::from([(
+            openlogi_core::config::MouseModifier::Control,
+            BTreeMap::from([(ButtonId::Back, Action::Copy)]),
+        )]),
+        pointer: Some(PointerSelection::new(
+            PointerTarget::Desktop,
+            BTreeSet::from([ButtonId::Back]),
+        )),
+        ..HookMaps::default()
+    }));
+    let mouse = EventDevice {
+        vendor_id: Some(0x046d),
+        product_name: Some("Logitech MX Master 3".into()),
+        ..EventDevice::default()
+    };
+    assert_eq!(
+        handle_button_with_reader(
+            ButtonId::Back,
+            true,
+            Some(&mouse),
+            &[],
+            &hooks,
+            &dispatcher,
+            ButtonLookups {
+                modifiers: &reader,
+                safari_pid: || None,
+            },
+        ),
+        EventDisposition::Suppress
+    );
+    let ButtonRuntimeEvent::Started(press) = events
+        .recv_timeout(Duration::from_secs(1))
+        .expect("modified down")
+    else {
+        panic!("expected started press");
+    };
+    assert_eq!(press.start_action(), Some(&Action::Copy));
+    assert!(matches!(
+        press.target(),
+        ActionDispatchTarget::ModifiedPointer {
+            focus: FocusBinding::Shared,
+            modifier_mask: KeyModifiers {
+                control: true,
+                shift: true,
+                ..
+            },
+            ..
+        }
+    ));
+    *reader.0.lock().expect("fake modifier state") = KeyModifiers::default();
+    assert_eq!(
+        handle_button_with_reader(
+            ButtonId::Back,
+            false,
+            Some(&mouse),
+            &[],
+            &hooks,
+            &dispatcher,
+            ButtonLookups {
+                modifiers: &reader,
+                safari_pid: || None,
+            },
+        ),
+        EventDisposition::Suppress
+    );
+    assert!(matches!(
+        events.recv_timeout(Duration::from_secs(1)),
+        Ok(ButtonRuntimeEvent::Ended { .. })
+    ));
+    assert!(owner.shutdown());
+}
+
+#[test]
 fn queued_unidentified_pointer_action_retains_its_press_time_target() {
     use super::super::button::ButtonRuntimeEvent;
     use openlogi_hook::PointerTarget;

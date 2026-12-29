@@ -1490,7 +1490,7 @@ mod tests {
     }
 
     #[test]
-    fn generation_invalidation_cancels_started_output_out_of_band() {
+    fn generation_invalidation_terminates_started_output_out_of_band() {
         let (frames, received) = mpsc::channel();
         let mut runtime = ScrollRuntime::spawn_with(
             preferences(true, 14),
@@ -1518,7 +1518,13 @@ mod tests {
                 .recv_timeout(Duration::from_secs(1))
                 .expect("cancellation frame")
                 .phase;
-            if phase == openlogi_inject::SmoothScrollPhase::Cancelled {
+            // An already due animation may finish before the worker observes
+            // cancellation. Either terminal phase must stop further frames.
+            if matches!(
+                phase,
+                openlogi_inject::SmoothScrollPhase::Cancelled
+                    | openlogi_inject::SmoothScrollPhase::Ended
+            ) {
                 break;
             }
             assert_eq!(phase, openlogi_inject::SmoothScrollPhase::Changed);
