@@ -6,7 +6,7 @@ use gpui::{
     Entity, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
     StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px,
 };
-use gpui_kit::base::ScrollBounce;
+use gpui_kit::base::{InteractiveElementExt as _, ScrollBounce};
 use gpui_kit::component::{
     Icon, Selectable as _, button::Button, h_flex, input::InputState,
     scroll::ScrollableElement as _, v_flex,
@@ -228,6 +228,7 @@ fn action_rows_scroller(
                 .size_full()
                 .track_scroll(scroll)
                 .overflow_y_scroll()
+                .lock_scroll_axis()
                 .child(content),
         ))
         // Fade the cut-off bottom edge into the card so a partly visible row

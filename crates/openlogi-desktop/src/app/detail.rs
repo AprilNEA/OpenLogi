@@ -1190,9 +1190,10 @@ mod tests {
     }
 
     /// The slot card has a fixed height, so a long command in its header must
-    /// not push the pinned shortcut field out of it.
+    /// not push the pinned shortcut field out of it, nor leave the library
+    /// between them too short to scroll to its last action.
     #[gpui::test]
-    fn a_long_ring_command_leaves_the_shortcut_reachable_in_the_minimum_window(
+    fn a_long_ring_command_leaves_the_slot_card_usable_in_the_minimum_window(
         cx: &mut TestAppContext,
     ) {
         use openlogi_core::binding::{Action, ActionRingSlot, RingAction};
@@ -1248,6 +1249,35 @@ mod tests {
         assert!(
             shortcut.top() >= px(0.) && shortcut.bottom() <= MIN_WINDOW.height,
             "scrolling did not reach the shortcut field: {shortcut:?}"
+        );
+
+        let last = crate::features::binding_editor::grouped_catalog()
+            .into_iter()
+            .flat_map(|(_, actions)| actions)
+            .rfind(|action| RingAction::new(action.clone()).is_ok())
+            .expect("the library lists an action");
+        // `debug_bounds` takes a static name.
+        let last: &'static str = format!("ring-action-{last:?}").leak();
+        let before = cx.debug_bounds(last).expect("the last action renders");
+        assert!(
+            before.top() > shortcut.top(),
+            "the last action starts in view, so scrolling proves nothing: {before:?}"
+        );
+        // A new swipe: the page keeps the one that scrolled it.
+        cx.simulate_event(ScrollEvent {
+            position: point(
+                card.center().x,
+                payload.bottom() + (shortcut.top() - payload.bottom()) / 2.,
+            ),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-10_000.))),
+            touch_phase: gpui::TouchPhase::Started,
+            ..Default::default()
+        });
+        draw(cx);
+        let after = cx.debug_bounds(last).expect("the last action renders");
+        assert!(
+            after.top() >= payload.bottom() && after.bottom() <= shortcut.top(),
+            "scrolling the library did not reach its last action: {after:?} between {payload:?} and {shortcut:?}"
         );
     }
 
