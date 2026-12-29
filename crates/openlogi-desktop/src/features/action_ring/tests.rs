@@ -73,6 +73,7 @@ fn draw_narrow_panel(cx: &mut TestAppContext) -> &mut VisualTestContext {
 
 #[gpui::test]
 fn the_slot_editor_wraps_below_the_ring_in_a_narrow_column(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let cx = draw_narrow_panel(cx);
 
     let editor = cx
@@ -166,6 +167,7 @@ fn blank_ring_commands_show_an_error_and_valid_commands_clear_it(cx: &mut TestAp
 /// Beside the text, the segment would leave the caption a few words per line.
 #[gpui::test]
 fn the_ring_size_segment_sits_under_its_caption(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let cx = draw_narrow_panel(cx);
 
     let row = cx
@@ -232,6 +234,15 @@ fn redraw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
+/// Click the middle of the control `selector` names, then draw the result.
+fn click(selector: &str, cx: &mut VisualTestContext) {
+    // `debug_bounds` takes a static name; the tests leak a handful.
+    let name: &'static str = selector.to_owned().leak();
+    let bounds = cx.debug_bounds(name).expect("the control renders");
+    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    redraw(cx);
+}
+
 /// The text in the shell command and shortcut fields.
 fn field_text(panel: &Entity<ActionRingPanel>, cx: &VisualTestContext) -> (String, String) {
     panel.read_with(cx, |panel, cx| {
@@ -248,6 +259,7 @@ fn field_text(panel: &Entity<ActionRingPanel>, cx: &VisualTestContext) -> (Strin
 
 #[gpui::test]
 fn the_slot_editor_shows_the_selected_slots_value(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let (panel, cx) = draw_bound_panel(cx);
 
     assert_eq!(
@@ -265,11 +277,10 @@ fn the_slot_editor_shows_the_selected_slots_value(cx: &mut TestAppContext) {
         "the command {payload:?} stays inside the card {card:?}"
     );
 
-    panel.update(cx, |panel, cx| {
-        panel.selected_slot = ActionRingSlot::TopRight;
-        cx.notify();
-    });
-    redraw(cx);
+    click(
+        &format!("ring-slot-{}", ActionRingSlot::TopRight.index()),
+        cx,
+    );
     assert_eq!(field_text(&panel, cx), (String::new(), "Ctrl+Alt+T".into()));
     assert!(
         cx.debug_bounds("ring-slot-payload").is_none(),
@@ -279,17 +290,21 @@ fn the_slot_editor_shows_the_selected_slots_value(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_draft_survives_an_icon_change_but_not_a_new_binding(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let (panel, cx) = draw_bound_panel(cx);
     let input = panel.read_with(cx, |panel, _| {
         panel.shell_command_input.clone().expect("rendered")
     });
     cx.update(|window, cx| {
         input.update(cx, |input, cx| input.set_value("draft", window, cx));
-        AppState::apply(cx, |state| {
-            state.commit_action_ring_icon(ActionRingSlot::Top, Some(ActionRingIcon::ALL[0]))
-        });
     });
-    redraw(cx);
+    click("ring-custom-icon-0", cx);
+    let icon = cx.read(|cx| {
+        AppState::try_read(cx).and_then(|state| {
+            state.current_action_ring_layout().slots[&ActionRingSlot::Top].custom_icon()
+        })
+    });
+    assert_eq!(icon, Some(ActionRingIcon::ALL[0]), "the click set the icon");
     assert_eq!(field_text(&panel, cx).0, "draft");
 
     cx.update(|_, cx| bind(ActionRingSlot::Top, shell("pwd"), cx));

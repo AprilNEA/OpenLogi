@@ -1159,7 +1159,7 @@ mod tests {
             before.bottom() > MIN_WINDOW.height,
             "the last control starts on screen, so scrolling proves nothing: {before:?} body {body_before:?}"
         );
-        scroll_camera_page(cx);
+        scroll_tab_body(cx);
         let after = cx
             .debug_bounds(last)
             .expect("the last control stays rendered");
@@ -1167,6 +1167,87 @@ mod tests {
         assert!(
             after.top() >= px(0.) && after.bottom() <= MIN_WINDOW.height + px(1.),
             "scrolling the camera page did not reach the last control: {after:?} from {before:?} body {body_before:?} -> {body_after:?}"
+        );
+    }
+
+    /// The Actions Ring tab beside the rail.
+    struct ActionRingPage {
+        panel: gpui::Entity<super::ActionRingPanel>,
+    }
+
+    impl Render for ActionRingPage {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            theme::apply_ui_scale(window, cx);
+            gpui_kit::component::h_flex()
+                .size_full()
+                .child(div().w(px(super::DETAIL_RAIL_W)).flex_shrink_0())
+                .child(super::tab_body(
+                    super::DetailTab::ActionsRing,
+                    super::ContentWidth::Medium,
+                    self.panel.clone(),
+                ))
+        }
+    }
+
+    /// The slot card has a fixed height, so a long command in its header must
+    /// not push the pinned shortcut field out of it.
+    #[gpui::test]
+    fn a_long_ring_command_leaves_the_shortcut_reachable_in_the_minimum_window(
+        cx: &mut TestAppContext,
+    ) {
+        use openlogi_core::binding::{Action, ActionRingSlot, RingAction};
+        use openlogi_core::config::UiScale;
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let resolver = AssetResolver::new();
+            let (commands, _sent) = tokio::sync::mpsc::unbounded_channel();
+            let mut config = Config::default();
+            config.app_settings.ui_scale = UiScale::ExtraLarge;
+            let state = cx.new(|_| {
+                AppState::new(Sources {
+                    inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
+                    ..Sources::in_memory(config, &resolver, commands)
+                })
+            });
+            AppState::set_global(state, cx);
+            let command = Action::RunShellCommand("open -a Kitty && ".repeat(60));
+            let command = RingAction::new(command).expect("a valid ring action");
+            AppState::apply(cx, |state| {
+                state.commit_action_ring_slot(ActionRingSlot::Top, Some(command))
+            });
+        });
+        let (_view, cx) = cx.add_window_view(|_window, cx| ActionRingPage {
+            panel: cx.new(super::ActionRingPanel::new),
+        });
+        cx.simulate_resize(MIN_WINDOW);
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        scroll_tab_body(cx);
+
+        let card = cx
+            .debug_bounds("ring-slot-editor")
+            .expect("the slot editor renders");
+        let payload = cx
+            .debug_bounds("ring-slot-payload")
+            .expect("the header shows the command");
+        let shortcut = cx
+            .debug_bounds("ring-custom-shortcut")
+            .expect("the custom shortcut editor renders");
+        assert!(
+            payload.left() >= card.left() && payload.right() <= card.right(),
+            "the command {payload:?} leaves the slot card {card:?}"
+        );
+        assert!(
+            shortcut.top() >= payload.bottom() && shortcut.bottom() <= card.bottom(),
+            "the shortcut field {shortcut:?} is cut off by the slot card {card:?}"
+        );
+        assert!(
+            shortcut.top() >= px(0.) && shortcut.bottom() <= MIN_WINDOW.height,
+            "scrolling did not reach the shortcut field: {shortcut:?}"
         );
     }
 
@@ -1186,11 +1267,11 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
     }
 
-    fn scroll_camera_page(cx: &mut VisualTestContext) {
+    fn scroll_tab_body(cx: &mut VisualTestContext) {
         for _ in 0..2 {
             let body = cx
                 .debug_bounds("detail-tab-body")
-                .expect("the camera page scrolls");
+                .expect("the tab body scrolls");
             // The body's center can sit past the window once the columns have wrapped.
             cx.simulate_event(ScrollEvent {
                 position: point(body.left() + px(8.), px(300.)),

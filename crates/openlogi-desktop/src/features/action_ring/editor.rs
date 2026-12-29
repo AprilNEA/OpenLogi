@@ -269,6 +269,7 @@ fn icon_editor(
                             current == Some(icon),
                             pal,
                         )
+                        .debug_selector(move || format!("ring-custom-icon-{index}"))
                         .on_click(move |_, _, cx| commit_icon(slot, Some(icon), cx))
                     }),
             ),
