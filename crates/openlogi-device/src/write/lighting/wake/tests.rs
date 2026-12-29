@@ -76,6 +76,7 @@ fn listener(events: Vec<RgbEffectsEvent>) -> RgbWakeListener {
     RgbWakeListener {
         events: stream::iter(events).boxed(),
         idle: false,
+        power_resets_left: 0,
         _feature: None,
     }
 }
@@ -182,6 +183,61 @@ async fn a_burst_of_activity_after_idle_wakes_once() {
 #[tokio::test]
 async fn activity_without_idle_gives_no_wake() {
     assert_eq!(wake_writes(listener(vec![ACTIVE])).await, 0);
+}
+
+/// Every [`RgbWake`] that `events` give, in order.
+async fn wakes(events: Vec<RgbEffectsEvent>) -> Vec<RgbWake> {
+    let mut listener = listener(events);
+    let mut wakes = Vec::new();
+    while let Some(wake) = listener.next_wake().await {
+        wakes.push(wake);
+    }
+    wakes
+}
+
+fn power_set(mode: Option<RgbPowerMode>) -> RgbEffectsEvent {
+    RgbEffectsEvent::PowerModeSetElsewhere { mode }
+}
+
+#[tokio::test]
+async fn full_power_set_elsewhere_after_a_wake_asks_for_the_lighting_again() {
+    for mode in [Some(RgbPowerMode::FullRgb), None] {
+        assert_eq!(
+            wakes(vec![IDLE, ACTIVE, ACTIVE, power_set(mode)]).await,
+            [RgbWake::Activity, RgbWake::PowerReset],
+            "{mode:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn full_power_set_elsewhere_counts_only_between_a_wake_and_the_next_idle() {
+    let full = power_set(Some(RgbPowerMode::FullRgb));
+    assert_eq!(wakes(vec![full, ACTIVE, full]).await, []);
+    // The wake that follows writes the lighting anyway.
+    assert_eq!(wakes(vec![IDLE, full, ACTIVE]).await, [RgbWake::Activity]);
+    assert_eq!(
+        wakes(vec![IDLE, ACTIVE, IDLE, full]).await,
+        [RgbWake::Activity]
+    );
+}
+
+#[tokio::test]
+async fn a_lower_power_mode_set_elsewhere_gives_no_wake() {
+    for mode in [RgbPowerMode::PowerSave, RgbPowerMode::PowerOff] {
+        assert_eq!(
+            wakes(vec![IDLE, ACTIVE, power_set(Some(mode))]).await,
+            [RgbWake::Activity]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_device_that_answers_every_paint_with_full_power_stops_getting_paints() {
+    let mut events = vec![IDLE, ACTIVE];
+    events.extend([power_set(Some(RgbPowerMode::FullRgb)); 50]);
+    let wakes = wakes(events).await;
+    assert_eq!(wakes.len(), 1 + usize::from(MAX_POWER_RESETS));
 }
 
 #[tokio::test]

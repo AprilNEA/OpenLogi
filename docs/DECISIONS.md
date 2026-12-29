@@ -646,6 +646,14 @@ able to take it until a power cycle.
   switches the event byte by state (`01 03 04` active, `01 03 02` idle), runs
   its own sleep timer and dim ramp, and releases with `01 00 00`. Here the
   firmware does the sleep part, and the release keeps the event flags.
+- **Full power set elsewhere after a wake repeats the paint.** A PRO X TKL
+  LIGHTSPEED on its cable sends a `setRgbPowerMode` response nobody asked for
+  (software id `0xf`) when it wakes, and again about 4 s later, and then shows
+  its onboard effect. The listener treats that response as a request to write
+  the lighting again, without another full-power write. It does so at most
+  four times per wake and not after the next idle event, so a device or
+  another client that answers each paint with full power cannot keep the
+  agent painting. A timer would have to guess the 4 s.
 - **The standalone CLI keeps the colour, not power control.** Leaving a
   colour set is the point of `openlogi diag lighting`, so only the agent's
   exit consumes the leases. Its claim takes `ALL_CLUSTERS` and keeps the found

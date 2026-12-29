@@ -33,7 +33,7 @@ mod rgb;
 mod wake;
 
 pub use rgb::RgbControlLease;
-pub use wake::{RgbWakeListener, WAKE_BUDGET, wake_rgb};
+pub use wake::{RgbWake, RgbWakeListener, WAKE_BUDGET, wake_rgb};
 
 /// HID++ `PerKeyLighting` (`0x8080`) — streams each key's colour individually.
 /// Its feature *index* varies per device, so it's resolved at runtime.

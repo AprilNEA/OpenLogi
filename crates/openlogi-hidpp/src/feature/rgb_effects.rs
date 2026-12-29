@@ -32,6 +32,7 @@ pub use types::{
     SlotInfoType, SwControlFlags,
 };
 
+use self::event::MANAGE_POWER_MODE;
 use self::types::{ALL_CLUSTERS, ALL_EFFECTS, GetOrSet, be16};
 use crate::{
     feature::{EventSource, FeatureEndpoint},
@@ -331,7 +332,7 @@ impl RgbEffectsFeature {
     pub async fn get_power_mode(&self) -> Result<RgbPowerMode, Hidpp20Error> {
         let payload = self
             .endpoint
-            .call(8, [GetOrSet::Get.into(), 0, 0])
+            .call(MANAGE_POWER_MODE, [GetOrSet::Get.into(), 0, 0])
             .await?
             .extend_payload();
         RgbPowerMode::try_from(payload[1]).map_err(|_| Hidpp20Error::UnsupportedResponse)
@@ -341,7 +342,7 @@ impl RgbEffectsFeature {
     /// [`Self::set_sw_control`]).
     pub async fn set_power_mode(&self, mode: RgbPowerMode) -> Result<(), Hidpp20Error> {
         self.endpoint
-            .call(8, [GetOrSet::Set.into(), mode.into(), 0])
+            .call(MANAGE_POWER_MODE, [GetOrSet::Set.into(), mode.into(), 0])
             .await?;
         Ok(())
     }

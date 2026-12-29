@@ -188,6 +188,14 @@ impl Link {
         }
     }
 
+    /// Report full power with software id `0xf`, as a wired PRO X TKL
+    /// LIGHTSPEED does about 4 s after a wake.
+    fn send_power_reset(&self) {
+        let mut report = vec![0; 20];
+        report[..5].copy_from_slice(&[0x11, self.index, RGB, 0x8f, 1]);
+        self.opened.reports.send(report).unwrap();
+    }
+
     /// Go idle and press a key until the listener wakes the keyboard: events
     /// sent before it subscribed are lost.
     async fn wake(&self) {
@@ -337,6 +345,34 @@ async fn a_wake_paints_the_configured_lighting_again_once() {
         keyboard.link.repaints_of(COLOR),
         1,
         "one Static effect per cluster"
+    );
+}
+
+#[tokio::test]
+async fn full_power_reported_after_a_wake_paints_the_lighting_again() {
+    let keyboard = keyboard("rgb-wake-power-reset").await;
+    keyboard.link.wake().await;
+    assert!(
+        until(|| keyboard.link.repaints_of(COLOR) > 0).await,
+        "no repaint"
+    );
+    bounded("the repaint to finish", SESSION.settled()).await;
+
+    // The colour of a reload since the wake is the one to paint.
+    crate::hardware::set_rgb_repaint(&keyboard.route, Some(lighting(RELOADED)), true);
+    keyboard.link.send_power_reset();
+    assert!(
+        until(|| keyboard.link.repaints_of(RELOADED) > 0).await,
+        "no second repaint"
+    );
+    bounded("the second repaint to finish", SESSION.settled()).await;
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(keyboard.link.repaints_of(RELOADED), 1);
+    assert_eq!(keyboard.link.repaints_of(COLOR), 1);
+    assert_eq!(
+        keyboard.link.full_power_writes(),
+        1,
+        "the keyboard already has full power"
     );
 }
 

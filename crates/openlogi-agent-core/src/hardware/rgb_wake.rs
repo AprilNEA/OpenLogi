@@ -1,9 +1,10 @@
 //! Wake the `0x8071` lighting of a device the agent holds, on the first key
-//! press after the firmware dimmed it for inactivity, and paint it again.
+//! press after the firmware dimmed it for inactivity, and paint it again, also
+//! when the firmware replaces that paint after the wake.
 
 use openlogi_hid::lighting::LightingJob;
 use openlogi_hid::write::{
-    RgbControlLease, RgbWakeListener, WAKE_BUDGET, release_power_control, wake_rgb,
+    RgbControlLease, RgbWake, RgbWakeListener, WAKE_BUDGET, release_power_control, wake_rgb,
 };
 use openlogi_hid::{
     ChannelRegistry, DeviceRoute, HidppOperation, SharedChannel, WeakSharedChannel,
@@ -27,8 +28,9 @@ mod tests;
 /// lighting lock, then writes the lighting `painted` holds, if any, again
 /// through [`super::DeviceOp::repaint_lighting`]. Both check that the device
 /// on the route still reports the unit ID of `claim`, and send nothing to
-/// another one. `claim` is the lease of the claim, with the flags from before
-/// it.
+/// another one. When something else sets full power after a wake, only the
+/// lighting is written again. `claim` is the lease of the claim, with the
+/// flags from before it.
 ///
 /// The listener keeps the connection open only while inventory publishes it:
 /// a connection that inventory retires has no other holder, so inventory can
@@ -109,10 +111,10 @@ async fn listen(
         loop {
             tokio::select! {
                 wake = listener.next_wake() => {
-                    if wake.is_none() {
+                    let Some(wake) = wake else {
                         debug!(%route, "0x8071 user-activity events stopped");
                         return;
-                    }
+                    };
                     // The select can take an event that came with the end of the lease.
                     if painted.has_changed().is_err() {
                         return;
@@ -121,8 +123,17 @@ async fn listen(
                         debug!(%route, "device disabled: wake ignored");
                         continue;
                     }
-                    info!(%route, "user activity after idle: waking the lighting");
-                    if wake_up(&route, &channel, &access, unit).await {
+                    let powered = match wake {
+                        RgbWake::Activity => {
+                            info!(%route, "user activity after idle: waking the lighting");
+                            wake_up(&route, &channel, &access, unit).await
+                        }
+                        RgbWake::PowerReset => {
+                            info!(%route, "full power set again after the wake: painting again");
+                            true
+                        }
+                    };
+                    if powered {
                         // The repaint replaces this paint, so no borrow may live across it.
                         let paint = painted.borrow_and_update().clone();
                         if paint.enabled

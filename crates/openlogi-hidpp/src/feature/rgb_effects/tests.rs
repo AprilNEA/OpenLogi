@@ -277,6 +277,40 @@ fn ignores_unknown_event_sub_id() {
     }
 }
 
+/// A `setRgbPowerMode` response another client, or the firmware, caused. Reads
+/// of the mode and responses of other functions stay dropped.
+#[test]
+fn decodes_only_a_foreign_power_mode_write() {
+    use super::RgbEffectsEvent::PowerModeSetElsewhere;
+    use crate::feature::DecodeEvent as _;
+    use crate::nibble::U4;
+    use crate::protocol::v20::{Message, MessageHeader};
+
+    let decode = |function, payload: [u8; 3]| {
+        let header = MessageHeader {
+            device_index: 0xff,
+            feature_index: 7,
+            function_id: U4::from_lo(function),
+            software_id: U4::from_lo(0xf),
+        };
+        RgbEffectsEvent::decode_foreign_response(&Message::Short(header, payload))
+    };
+    for (second, mode) in [
+        (0, None),
+        (1, Some(RgbPowerMode::FullRgb)),
+        (2, Some(RgbPowerMode::PowerSave)),
+        (3, Some(RgbPowerMode::PowerOff)),
+        (4, None),
+    ] {
+        assert_eq!(
+            decode(8, [1, second, 0]),
+            Some(PowerModeSetElsewhere { mode })
+        );
+    }
+    assert_eq!(decode(8, [0, 1, 0]), None);
+    assert_eq!(decode(1, [1, 1, 0]), None);
+}
+
 /// Receives the next event, or fails the test when none arrives within one
 /// second. The feature keeps the sender alive, so a bare `recv` would hang.
 async fn next_event(events: &async_channel::Receiver<RgbEffectsEvent>) -> RgbEffectsEvent {
