@@ -200,7 +200,7 @@ fn a_query_changes_nothing() {
 }
 
 #[test]
-fn merging_with_this_keyboard_keeps_its_setting_and_takes_the_copys_binding() {
+fn merging_with_this_keyboard_keeps_its_setting_and_takes_the_binding_of_the_copy() {
     let (mut state, _commands) =
         state_with(config_with_copy(), &[keyboard(Some(SERIAL), bluetooth())]);
     let key = online_key(&state);
@@ -261,7 +261,7 @@ fn a_winner_that_is_not_a_copy_changes_nothing() {
 }
 
 #[test]
-fn merging_removes_the_copys_card() {
+fn merging_removes_the_card_of_the_copy() {
     let (mut state, _commands) =
         state_with(config_with_copy(), &[keyboard(Some(SERIAL), bluetooth())]);
     let key = online_key(&state);
@@ -285,6 +285,36 @@ fn merging_removes_the_copys_card() {
             .devices()
             .iter()
             .any(|record| record.config_key == CANONICAL)
+    );
+}
+
+#[test]
+fn merging_away_the_selected_copy_selects_the_keyboard_it_merged_into() {
+    let (mut state, _commands) = state_with(
+        config_with_copy(),
+        &[
+            keyboard_inventory(true),
+            keyboard(Some(SERIAL), bluetooth()),
+        ],
+    );
+    let key = record_key(&state, CANONICAL);
+    let copy = state
+        .devices()
+        .iter()
+        .position(|record| record.config_key == COPY)
+        .expect("the copy is listed");
+    let _events = state.select_device(copy);
+
+    let _events = state.commit_merge_leftovers(&key, &LeftoverWinner::ThisKeyboard);
+
+    assert_ne!(
+        state.devices()[0].config_key,
+        CANONICAL,
+        "the first card is another keyboard"
+    );
+    assert_eq!(
+        state.current_record().expect("selected").config_key,
+        CANONICAL
     );
 }
 

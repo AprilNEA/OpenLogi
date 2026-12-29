@@ -34,8 +34,8 @@ pub(in crate::inventory) fn preferred_direct_codename(
 /// leaving `model_info.serial_number` as `None` and yielding an ephemeral
 /// unit id across reconnects. Backfill with the host transport's stable serial
 /// (e.g. Bluetooth MAC address or USB descriptor serial) only while the unit id
-/// is all zero; see `docs/CONFIGURATION.md` for how that maps to `serial:` vs
-/// `unit:` configuration keys.
+/// is ephemeral (see [`unit_id_is_physical`]). `docs/CONFIGURATION.md` describes
+/// how that maps to `serial:` vs `unit:` configuration keys.
 pub(in crate::inventory) fn backfill_direct_serial(
     model_info: &mut Option<DeviceModelInfo>,
     outcome: &mut CacheOutcome,

@@ -858,9 +858,7 @@ impl AppState {
     /// merge dialog. Empty unless [`leftover_target`] names the keyboard.
     pub fn device_leftovers(&self, key: &DeviceKey) -> Vec<Leftover> {
         self.devices
-            .records
-            .iter()
-            .find(|record| record.device_key() == *key)
+            .record(key)
             .and_then(|record| leftover_target(record, &self.devices.records))
             .map_or_else(Vec::new, |(stable, canonical)| {
                 self.config.settled_leftovers(&stable, &canonical)
@@ -876,12 +874,7 @@ impl AppState {
         key: &DeviceKey,
         winner: &LeftoverWinner,
     ) -> StateEvents {
-        let Some(record) = self
-            .devices
-            .records
-            .iter()
-            .find(|record| record.device_key() == *key)
-        else {
+        let Some(record) = self.devices.record(key) else {
             return StateEvents::none();
         };
         let Some((stable, canonical)) = leftover_target(record, &self.devices.records) else {
@@ -890,6 +883,7 @@ impl AppState {
         // The survivor's own route and Fn-lock control, as they are before the
         // merge: the merged setting is written to that keyboard, not to the
         // selected one.
+        let survivor = record.inventory_key();
         let writable_route = record.addressable_route().cloned();
         let fn_lock_capable = record
             .capabilities
@@ -932,7 +926,7 @@ impl AppState {
         if !saved {
             return events;
         }
-        self.drop_merged_copy_cards(&removed);
+        self.drop_merged_copy_cards(&removed, &survivor);
         self.refresh_display_names(|record_key| record_key == canonical.as_str());
         self.restore_config_projections();
         if let Some(fn_lock) = merged_fn_lock
@@ -947,13 +941,10 @@ impl AppState {
 
     /// Remove the cards of the copies `removed` names: their config entries
     /// are gone, so the cards must not stay as offline devices that could
-    /// write settings back under a removed key.
-    fn drop_merged_copy_cards(&mut self, removed: &[String]) {
-        let selected = self
-            .devices
-            .selected_index()
-            .and_then(|index| self.devices.records.get(index))
-            .map(DeviceRecord::device_key);
+    /// write settings back under a removed key. When the selected card is one
+    /// of them, the selection moves to `survivor`, the keyboard they merged into.
+    fn drop_merged_copy_cards(&mut self, removed: &[String], survivor: &str) {
+        let selected = self.current_record().map(DeviceRecord::inventory_key);
         let mut records = self.devices.records.clone();
         let mut gone = Vec::new();
         records.retain(|record| {
@@ -966,7 +957,8 @@ impl AppState {
             !merged
         });
         let selected = selected
-            .and_then(|key| records.iter().position(|record| record.device_key() == key))
+            .and_then(|key| records.iter().position(|r| r.inventory_key() == key))
+            .or_else(|| records.iter().position(|r| r.inventory_key() == survivor))
             .unwrap_or(0);
         self.devices.replace(records, selected);
         for device_key in &gone {
