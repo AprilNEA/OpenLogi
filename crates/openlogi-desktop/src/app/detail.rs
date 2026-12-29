@@ -228,8 +228,8 @@ fn detail_navigation(
                 .selected(selected)
                 .accessibility_label(label.clone())
                 .aria_selected(selected)
-                // A long localized name at a large scale clips; the tip
-                // carries the whole word.
+                // A long localized name wraps to a second line; past that, at
+                // a large scale, it clips and the tip carries the whole name.
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .w_full()
                 .flex()
@@ -258,7 +258,14 @@ fn detail_navigation(
                         .size_4()
                         .flex_none(),
                 )
-                .child(div().flex_1().min_w_0().truncate().child(label))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .line_clamp(2)
+                        .child(label),
+                )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.active_tab = tab;
                     if tab == DetailTab::Pointer {

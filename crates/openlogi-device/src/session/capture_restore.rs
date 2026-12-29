@@ -552,6 +552,68 @@ pub(crate) async fn drop_listener_after<T, R>(listener: T, teardown: impl Future
     result
 }
 
+/// The `setCidReporting` write that lands a control on native reporting, or
+/// `None` when `current` holds nothing leaked on `route`.
+///
+/// This is how arming heals what a previous process left in device RAM
+/// instead of trusting it: a diversion from a killed agent, an older version,
+/// or another Logitech client. Only `diverted`, `raw_xy`, and `force_raw_xy`
+/// are compared and cleared. Nothing in OpenLogi turns `force_raw_xy` on, so
+/// a set bit is always someone else's leak, but it is cleared only where the
+/// control advertises the capability: firmware without it never sees the
+/// valid bit. A diversion the host kernel made on `route` is not a leak and
+/// stays; raw XY on top of it is one.
+///
+/// Every other setting is left unchanged. That includes the remap
+/// (`remap: None`, which the device reads as "keep the current remap"):
+/// writing back the remap read in `current` would undo one that another
+/// client sets between that read and this write.
+pub(crate) fn release_change(
+    route: &DeviceRoute,
+    info: reprog_controls::CtrlIdInfo,
+    current: reprog_controls::CidReporting,
+) -> Option<reprog_controls::CidReportingChange> {
+    let kernels = kernel_diverts(route, info.cid);
+    let clear_force_raw_xy = current.force_raw_xy && info.supports_force_raw_xy();
+    let leaked = (current.diverted && !kernels) || current.raw_xy || clear_force_raw_xy;
+    leaked.then(|| reprog_controls::CidReportingChange {
+        diverted: (!kernels).then_some(false),
+        raw_xy: Some(false),
+        force_raw_xy: clear_force_raw_xy.then_some(false),
+        ..Default::default()
+    })
+}
+
+/// Land a divertable control the session did not arm on native reporting.
+///
+/// The half of arming that heals what a process that never tore down left in
+/// device RAM — the state that used to leave a button, or with raw-XY the
+/// pointer, dead until the device power-cycled. Reading first keeps this a
+/// no-op on the common, already-native control.
+///
+/// An error does not say what the control's reporting is now: the read may
+/// have failed, or only the reply to an applied write.
+pub(crate) async fn release_unarmed_control(
+    route: &DeviceRoute,
+    controls: &ReprogControlsV4,
+    control: reprog_controls::CtrlIdInfo,
+) -> Result<(), Hidpp20Error> {
+    let cid = control.cid;
+    let current = controls.get_cid_reporting(cid).await?;
+    let Some(change) = release_change(route, control, current) else {
+        return Ok(());
+    };
+    tracing::info!(
+        cid = format_args!("{cid:#06x}"),
+        diverted = current.diverted,
+        raw_xy = current.raw_xy,
+        force_raw_xy = current.force_raw_xy,
+        "releasing a diversion no session owns"
+    );
+    controls.set_cid_reporting_full(cid, change).await?;
+    Ok(())
+}
+
 /// Divert a control in the requested mode while preserving its remap target.
 pub(crate) fn divert_change(
     reporting: reprog_controls::CidReporting,
