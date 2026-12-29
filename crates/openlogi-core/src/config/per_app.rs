@@ -2,16 +2,17 @@
 //! application, and how the application in front is matched to them.
 //!
 //! An override replaces a whole button with a single action; a profile may
-//! also give a keypad's LCD keys their own faces. Editing addresses
-//! a profile by its exact key; matching goes through [`overlay_for`], which
-//! also falls back from a Windows executable path to that executable's
-//! `exe:<filename>` key, and then to the `app:<alias>` key of the
-//! [`Config::apps`] alias that lists the application.
+//! also give a keypad's LCD keys their own faces. A profile's overrides and
+//! faces share its key and apply as one. Editing addresses a profile by its
+//! exact key; matching goes through [`profile_key_across`], which also falls
+//! back from a Windows executable path to that executable's `exe:<filename>`
+//! key, and then to the `app:<alias>` key of the [`Config::apps`] alias that
+//! lists the application.
 
 use std::collections::BTreeMap;
 
 use super::{Config, DeviceConfig, KeyFaceStyle};
-use crate::app::{overlay_for, profile_key_for};
+use crate::app::profile_key_across;
 use crate::binding::{Action, Binding, ButtonId};
 
 impl Config {
@@ -32,8 +33,9 @@ impl Config {
             return BTreeMap::new();
         };
         let mut out = device.bindings.clone();
-        if let Some(bid) = bundle_id
-            && let Some(overlay) = overlay_for(&device.per_app_bindings, &self.apps, bid)
+        if let Some(overlay) = bundle_id
+            .and_then(|bid| self.running_profile(device, bid))
+            .and_then(|profile| device.per_app_bindings.get(profile))
         {
             for (k, v) in overlay {
                 out.insert(*k, Binding::Single(v.clone()));
@@ -122,9 +124,9 @@ impl Config {
     }
 
     /// The face the LCD key at grid `slot` of `device_key` shows while `app`
-    /// is in front (`None`: no application known), with the profile matched
-    /// as [`Self::effective_bindings`] matches it. `None` is the default face:
-    /// the icon of the action the key runs.
+    /// is in front (`None`: no application known), under the profile whose
+    /// overrides [`Self::effective_bindings`] applies. `None` is the default
+    /// face: the icon of the action the key runs.
     ///
     /// A profile's own face for the key wins. A key whose action the profile
     /// overrides without giving it a face shows that action's icon, not the
@@ -138,8 +140,9 @@ impl Config {
         app: Option<&str>,
     ) -> Option<&KeyFaceStyle> {
         let device = self.devices.get(device_key)?;
-        let faces = app.and_then(|app| overlay_for(&device.per_app_key_faces, &self.apps, app));
-        let overrides = app.and_then(|app| overlay_for(&device.per_app_bindings, &self.apps, app));
+        let profile = app.and_then(|app| self.running_profile(device, app));
+        let faces = profile.and_then(|profile| device.per_app_key_faces.get(profile));
+        let overrides = profile.and_then(|profile| device.per_app_bindings.get(profile));
         face_under_profile(device, slot, faces, overrides)
     }
 
@@ -207,19 +210,29 @@ impl Config {
     #[must_use]
     pub fn has_app_override(&self, device_key: &str, app: &str) -> bool {
         self.devices.get(device_key).is_some_and(|d| {
-            overlay_for(&d.per_app_bindings, &self.apps, app)
+            self.running_profile(d, app)
+                .and_then(|profile| d.per_app_bindings.get(profile))
                 .is_some_and(|overlay| !overlay.is_empty())
         })
     }
 
     /// The key of the profile `device_key` runs the foreground application
-    /// `app` under, matched as [`Self::effective_bindings`] matches it — the
-    /// exact key, an `exe:<filename>` key, or an `app:<alias>` key — or `None`
-    /// when the global bindings apply.
+    /// `app` under — the exact key, an `exe:<filename>` key, or an
+    /// `app:<alias>` key, of its button overrides or key faces — or `None`
+    /// when the global bindings and faces apply.
     #[must_use]
     pub fn app_profile_for(&self, device_key: &str, app: &str) -> Option<&str> {
-        profile_key_for(
-            &self.devices.get(device_key)?.per_app_bindings,
+        self.running_profile(self.devices.get(device_key)?, app)
+    }
+
+    /// The key of the one profile `device` runs `app` under: the most
+    /// specific key that holds its button overrides or its key faces. Both
+    /// halves are read from that profile alone, so a key it rebinds never
+    /// shows a face a less specific profile gave it for another action.
+    fn running_profile<'a>(&self, device: &'a DeviceConfig, app: &str) -> Option<&'a str> {
+        profile_key_across(
+            &device.per_app_bindings,
+            &device.per_app_key_faces,
             &self.apps,
             app,
         )

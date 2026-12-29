@@ -528,6 +528,9 @@ The keypad's LCD keys have four more per-device settings:
   label = "Next tab"
   ```
 
+  A profile's `per_app_bindings` and `per_app_key_faces` under one key are one
+  profile: the application runs under the most specific key either of them
+  holds, and takes both its bindings and its faces from that profile alone.
   A profile's own face wins. A key whose action the profile overrides in
   `per_app_bindings` without a face of its own shows that action's icon, not
   the `key_faces` label, which names a different action. Every other key
@@ -597,7 +600,9 @@ The most specific key wins, in this order:
 4. the alias that lists `exe:<filename>`
 
 A key in the platform's own namespace therefore wins over an alias profile for
-the same application.
+the same application. A profile's `per_app_bindings` and `per_app_key_faces`
+share its key, so a key that holds only key faces wins the same way, and the
+application then runs the device-wide bindings.
 
 The config stops loading when an `app:` key names an alias that `[apps]` does
 not define. It also stops loading when two aliases list the same identifier

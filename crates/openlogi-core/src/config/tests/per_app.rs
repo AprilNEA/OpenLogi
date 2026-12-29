@@ -514,3 +514,70 @@ fn a_profile_may_hold_only_key_faces() {
     assert_eq!(reset.app_profiles("pad").count(), 0);
     assert!(reset.devices["pad"].per_app_key_faces.is_empty());
 }
+
+/// One profile runs an application: the most specific key that holds button
+/// overrides or key faces. An exact profile that rebinds a key without a face
+/// therefore shows the new action's icon, not a face an alias profile gave the
+/// key for an action that no longer runs, and the editor's preview of the
+/// exact profile agrees.
+#[test]
+fn exact_binding_profile_does_not_inherit_an_alias_face() {
+    let config = load(&on_this_platform(
+        r#"schema_version = 11
+[devices.pad.bindings]
+gridMiddle = "Cut"
+[devices.pad.per_app_bindings."app:editor"]
+gridMiddle = "Copy"
+[devices.pad.per_app_key_faces."app:editor".gridMiddle]
+label = "Copy"
+[devices.pad.per_app_bindings."com.example.editor"]
+gridMiddle = "Paste"
+[apps.editor]
+PLATFORM = "com.example.editor"
+"#,
+    ))
+    .expect("both profiles must load");
+    let middle = "gridMiddle".parse::<ButtonId>().expect("grid slot");
+    let app = "com.example.editor";
+    assert_eq!(
+        config.effective_bindings("pad", Some(app)).get(&middle),
+        Some(&Binding::Single(Action::Paste))
+    );
+    assert_eq!(config.key_face_in_front("pad", middle, Some(app)), None);
+    assert_eq!(config.key_face_in_profile("pad", middle, Some(app)), None);
+}
+
+/// The other half of one running profile: an exact profile that only styles
+/// keys is the one the application runs under, so it runs the device-wide
+/// bindings the editor shows for that profile — not an alias profile's
+/// overrides its faces were never made for.
+#[test]
+fn an_exact_face_profile_runs_the_app_under_it() {
+    let config = load(&on_this_platform(
+        r#"schema_version = 11
+[devices.pad.bindings]
+gridMiddle = "Cut"
+[devices.pad.per_app_bindings."app:editor"]
+gridMiddle = "Copy"
+[devices.pad.per_app_key_faces."com.example.editor".gridMiddle]
+label = "Cut"
+[apps.editor]
+PLATFORM = "com.example.editor"
+"#,
+    ))
+    .expect("both profiles must load");
+    let middle = "gridMiddle".parse::<ButtonId>().expect("grid slot");
+    let app = "com.example.editor";
+    assert_eq!(config.app_profile_for("pad", app), Some(app));
+    assert!(!config.has_app_override("pad", app));
+    assert_eq!(
+        config.effective_bindings("pad", Some(app)).get(&middle),
+        Some(&Binding::Single(Action::Cut))
+    );
+    assert_eq!(
+        config
+            .key_face_in_front("pad", middle, Some(app))
+            .and_then(|face| face.label.as_deref()),
+        Some("Cut")
+    );
+}

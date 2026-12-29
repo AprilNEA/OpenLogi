@@ -99,6 +99,31 @@ pub fn profile_key_for<'a, T>(
     )
 }
 
+/// The key [`profile_key_for`] would resolve `app` to if `first` and `second`
+/// were one map: the most specific selector either of them holds. A profile
+/// stored across two maps under one key — a device's button overrides and its
+/// key faces — applies as one profile, so neither map's entry for a less
+/// specific key leaks in.
+#[must_use]
+pub fn profile_key_across<'a, A, B>(
+    first: &'a BTreeMap<String, A>,
+    second: &'a BTreeMap<String, B>,
+    aliases: &AppAliases,
+    app: &str,
+) -> Option<&'a str> {
+    entry_for(
+        |key| {
+            first
+                .get_key_value(key)
+                .map(|(key, _)| key.as_str())
+                .or_else(|| second.get_key_value(key).map(|(key, _)| key.as_str()))
+        },
+        aliases,
+        AppPlatform::CURRENT,
+        app,
+    )
+}
+
 /// Whether a profile keyed `key` applies to the foreground application `app`
 /// when no other profile does: `key` is `app` itself, its `exe:<filename>`, or
 /// the `app:<alias>` of the alias that lists either. Matched as
