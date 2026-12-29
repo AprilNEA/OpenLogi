@@ -79,6 +79,15 @@ const INTERACTIVE: [UIA_CONTROLTYPE_ID; 11] = [
 /// alone before the next hover re-reads that status.
 const STATUS_RETRY: Duration = Duration::from_secs(5);
 
+/// What came of a hover play the device did not refuse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Played {
+    Sent,
+    /// The route changed while the play waited for the device, so nothing was
+    /// sent.
+    Stale,
+}
+
 /// The running watcher; dropping it stops the thread, the route refresh and
 /// the player.
 pub(crate) struct UiHover {
@@ -111,23 +120,33 @@ pub(crate) fn spawn(
         ROUTE_REFRESH,
     ));
     let (ticks, rx) = tokio::sync::watch::channel(None::<DeviceRoute>);
-    let player = tokio::spawn(play_ticks(rx, move |route, fresh_status| {
-        let shared = shared.clone();
-        async move {
-            shared
-                .device(&route)
-                .run(HidppOperation::PlayHaptic, move |c| async move {
-                    openlogi_hid::play_hover_haptic_on(
-                        &c,
-                        HapticWaveform::SubtleCollision,
-                        fresh_status,
-                        HOVER_REPLY_TIMEOUT,
-                    )
+    let current = Arc::clone(&route);
+    let player = tokio::spawn(play_ticks(
+        rx,
+        Arc::clone(&route),
+        move |tick, fresh_status| {
+            let shared = shared.clone();
+            let current = Arc::clone(&current);
+            async move {
+                shared
+                    .device(&tick)
+                    .run(HidppOperation::PlayHaptic, |c| async move {
+                        if !is_current(&current, &tick) {
+                            return Ok(Played::Stale);
+                        }
+                        openlogi_hid::play_hover_haptic_on(
+                            &c,
+                            HapticWaveform::SubtleCollision,
+                            fresh_status,
+                            HOVER_REPLY_TIMEOUT,
+                        )
+                        .await?;
+                        Ok(Played::Sent)
+                    })
                     .await
-                })
-                .await
-        }
-    }));
+            }
+        },
+    ));
     let thread_stop = Arc::clone(&stop);
     let spawned = thread::Builder::new()
         .name("openlogi-ui-hover".into())
@@ -162,30 +181,46 @@ async fn refresh_route<F, Fut>(
 }
 
 /// Play the newest tick, one at a time; ticks queued behind a play collapse
-/// into one. `play` sends one hover tick to a route, re-reading the haptic
-/// status first when asked. After a
-/// status refusal the device is left alone for [`STATUS_RETRY`], then the next
-/// tick re-reads the status.
-async fn play_ticks<P, Fut>(mut rx: tokio::sync::watch::Receiver<Option<DeviceRoute>>, mut play: P)
-where
+/// into one, and one whose route is no longer `current` (setting turned off,
+/// another device selected) is dropped. `play` sends one hover tick to a route,
+/// re-reading the haptic status first when asked. After a status refusal that
+/// device alone is left alone for [`STATUS_RETRY`], then its next tick re-reads
+/// the status.
+async fn play_ticks<P, Fut>(
+    mut rx: tokio::sync::watch::Receiver<Option<DeviceRoute>>,
+    current: Arc<Mutex<Option<DeviceRoute>>>,
+    mut play: P,
+) where
     P: FnMut(DeviceRoute, bool) -> Fut,
-    Fut: Future<Output = Result<(), WriteError>>,
+    Fut: Future<Output = Result<Played, WriteError>>,
 {
-    let mut retry_at: Option<tokio::time::Instant> = None;
+    let mut refused: Option<(DeviceRoute, tokio::time::Instant)> = None;
     while rx.changed().await.is_ok() {
         let Some(route) = rx.borrow_and_update().clone() else {
             continue;
         };
-        let fresh_status = match retry_at {
-            Some(at) if tokio::time::Instant::now() < at => continue,
-            Some(_) => true,
-            None => false,
+        if !is_current(&current, &route) {
+            continue;
+        }
+        let fresh_status = match &refused {
+            Some((device, retry_at)) if *device == route => {
+                if tokio::time::Instant::now() < *retry_at {
+                    continue;
+                }
+                true
+            }
+            _ => false,
         };
-        match play(route, fresh_status).await {
-            Ok(()) => retry_at = None,
+        match play(route.clone(), fresh_status).await {
+            Ok(Played::Sent) => {
+                if fresh_status {
+                    refused = None;
+                }
+            }
+            Ok(Played::Stale) => {}
             Err(WriteError::HapticsUnavailable { status }) => {
                 debug!(status, "UI hover haptics refused by the device's status");
-                retry_at = Some(tokio::time::Instant::now() + STATUS_RETRY);
+                refused = Some((route, tokio::time::Instant::now() + STATUS_RETRY));
             }
             Err(error) => debug!(%error, "UI hover haptic not sent"),
         }
@@ -194,6 +229,10 @@ where
 
 fn lock(route: &Mutex<Option<DeviceRoute>>) -> std::sync::MutexGuard<'_, Option<DeviceRoute>> {
     route.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn is_current(current: &Mutex<Option<DeviceRoute>>, route: &DeviceRoute) -> bool {
+    lock(current).as_ref() == Some(route)
 }
 
 /// What the sampling loop remembers between samples.
@@ -235,7 +274,7 @@ impl Tracker {
             Self::Unseen => None,
         };
         let element = lookup();
-        if lock(route).as_ref() != Some(&current) {
+        if !is_current(route, &current) {
             *self = Self::default();
             return None;
         }
@@ -492,7 +531,8 @@ mod tests {
         let (ticks, rx) = tokio::sync::watch::channel(None);
         let calls = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&calls);
-        let player = tokio::spawn(play_ticks(rx, move |_, fresh_status| {
+        let current = Arc::new(Mutex::new(Some(mouse(0xb042))));
+        let player = tokio::spawn(play_ticks(rx, current, move |_, fresh_status| {
             let mut seen = seen.lock().expect("calls");
             seen.push(fresh_status);
             let refused = seen.len() == 1;
@@ -500,7 +540,7 @@ mod tests {
                 if refused {
                     Err(WriteError::HapticsUnavailable { status: 2 })
                 } else {
-                    Ok(())
+                    Ok(Played::Sent)
                 }
             }
         }));
@@ -529,6 +569,88 @@ mod tests {
             *calls.lock().expect("calls"),
             vec![false, true, false],
             "and plays resume"
+        );
+        player.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn queued_hover_is_discarded_after_disable() {
+        let (ticks, rx) = tokio::sync::watch::channel(None);
+        let current = Arc::new(Mutex::new(Some(mouse(0xb042))));
+        let plays = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&plays);
+        let release = Arc::new(tokio::sync::Notify::new());
+        let held = Arc::clone(&release);
+        let player = tokio::spawn(play_ticks(rx, Arc::clone(&current), move |_, _| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let held = Arc::clone(&held);
+            async move {
+                held.notified().await;
+                Ok(Played::Sent)
+            }
+        }));
+
+        ticks.send(Some(mouse(0xb042))).expect("player listens");
+        tokio::task::yield_now().await;
+        assert_eq!(plays.load(Ordering::SeqCst), 1, "the first play is held");
+        ticks.send(Some(mouse(0xb042))).expect("player listens");
+        *lock(&current) = None;
+        release.notify_one();
+        tokio::task::yield_now().await;
+        assert_eq!(
+            plays.load(Ordering::SeqCst),
+            1,
+            "the queued tick is dropped"
+        );
+
+        *lock(&current) = Some(mouse(0xb042));
+        ticks.send(Some(mouse(0xb042))).expect("player listens");
+        tokio::task::yield_now().await;
+        assert_eq!(plays.load(Ordering::SeqCst), 2, "the player still runs");
+        player.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hover_refusal_does_not_pause_another_device() {
+        let (ticks, rx) = tokio::sync::watch::channel(None);
+        let current = Arc::new(Mutex::new(None));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&calls);
+        let player = tokio::spawn(play_ticks(
+            rx,
+            Arc::clone(&current),
+            move |route, fresh_status| {
+                let refused = route == mouse(0xb042);
+                seen.lock().expect("calls").push((route, fresh_status));
+                async move {
+                    if refused {
+                        Err(WriteError::HapticsUnavailable { status: 2 })
+                    } else {
+                        Ok(Played::Sent)
+                    }
+                }
+            },
+        ));
+        let tick = |product_id| {
+            *lock(&current) = Some(mouse(product_id));
+            ticks.send(Some(mouse(product_id))).expect("player listens");
+            tokio::task::yield_now()
+        };
+
+        tick(0xb042).await;
+        tick(0xb034).await;
+        tick(0xb042).await;
+        assert_eq!(
+            *calls.lock().expect("calls"),
+            vec![(mouse(0xb042), false), (mouse(0xb034), false)],
+            "the ready mouse plays while the refusing one stays paused"
+        );
+        tokio::time::advance(STATUS_RETRY).await;
+        tick(0xb042).await;
+        assert_eq!(
+            calls.lock().expect("calls").last(),
+            Some(&(mouse(0xb042), true)),
+            "then its status is re-read"
         );
         player.abort();
     }
