@@ -2317,35 +2317,30 @@ impl Orchestrator {
     /// divert set is part of its identity) over nothing. The observable cell
     /// still gets the whole value — it dedupes on its own, and its recent list
     /// is the only source a client has for these identifiers. Returns whether
-    /// effective bindings changed and old presses must be invalidated.
+    /// the app transition involves a per-app override and can invalidate old
+    /// presses.
     pub fn set_current_app(&mut self, app: Option<ForegroundApp>) -> bool {
         let id = app.as_ref().map(|app| app.id.clone());
         self.observable.set_foreground(app);
         if id == self.current_app {
             return false;
         }
-        let previous = self.hook_maps_for(self.current_device());
-        let previous_keys = self
-            .shared
-            .keyboard_bindings
-            .read()
-            .ok()
-            .map(|keys| keys.clone());
-        self.current_app = id;
+        let previous = std::mem::replace(&mut self.current_app, id);
         self.publish_hook_maps(self.hook_maps_for(self.current_device()));
         // Capture plans are app-scoped (per-app binding overlays); republish
         // them with the keyboard's effective bindings.
         self.publish_device_runtime();
-        let next = self.hook_maps_for(self.current_device());
-        previous.bindings != next.bindings
-            || previous.gestures != next.gestures
-            || previous_keys
-                != self
-                    .shared
-                    .keyboard_bindings
-                    .read()
-                    .ok()
-                    .map(|keys| keys.clone())
+        // An override can change admission with a stationary pointer or change
+        // bindings on a device other than the one selected in the GUI.
+        let overridden = |app: Option<&str>| {
+            app.is_some_and(|app| {
+                self.config
+                    .devices
+                    .keys()
+                    .any(|key| self.config.has_app_override(key, app))
+            })
+        };
+        overridden(previous.as_deref()) || overridden(self.current_app.as_deref())
     }
 
     /// Publish a pointer-window change separately from keyboard focus. The
