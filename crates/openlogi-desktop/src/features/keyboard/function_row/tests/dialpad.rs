@@ -67,6 +67,7 @@ fn the_dialpad_shows_its_keys_and_both_directions_of_each_rotary() {
 /// centre.
 #[test]
 fn dialpad_parts_sit_where_the_device_has_them() {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let dialpad = mx_dialpad();
     let (w, h) = dialpad_canvas();
     let slots = dialpad_slots();
@@ -148,6 +149,7 @@ fn dialpad_parts_sit_where_the_device_has_them() {
 /// whatever its depot marks: no marker names a turning direction.
 #[test]
 fn a_dialpad_is_drawn_even_when_its_depot_marks_its_keys() {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let asset = asset_with_controls(&[(0x0053, 20., 20.), (0x0056, 80., 20.)]);
 
     let surface = key_surface(Some(&asset), None, Some(mx_dialpad()), None);
@@ -262,6 +264,7 @@ fn the_dialpad_render_puts_every_part_on_the_photo() {
 /// in rather than landing the parts off the device.
 #[test]
 fn a_restaged_dialpad_render_falls_back_to_the_drawing() {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let surface = key_surface(
         Some(&dialpad_asset((1200, 1180))),
         None,
