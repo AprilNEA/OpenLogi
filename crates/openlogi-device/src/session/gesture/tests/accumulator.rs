@@ -967,11 +967,11 @@ fn raw_wheel_that_cannot_be_attributed_or_scaled_is_dropped() {
 
 #[test]
 fn reconnect_reset_preserves_gesture_timing_and_retires_old_edges() {
-    use openlogi_core::binding::Action;
+    use openlogi_core::binding::{Action, GESTURE_REPEAT_DISTANCE};
     use std::time::{Duration, Instant};
-    for (direction, action, dx, dy) in [
-        (GestureDirection::Up, Action::VolumeUp, 0, -100),
-        (GestureDirection::Right, Action::NextDesktop, 100, 0),
+    for (direction, action, x, y) in [
+        (GestureDirection::Up, Action::VolumeUp, 0, -1),
+        (GestureDirection::Right, Action::NextDesktop, 1, 0),
     ] {
         let policy = GesturePolicy::for_bindings(&BTreeMap::from([(direction, action)]));
         let mut acc =
@@ -994,24 +994,45 @@ fn reconnect_reset_preserves_gesture_timing_and_retires_old_edges() {
             Ok(CapturedInput::ButtonDown(ButtonId::GestureButton)),
             "a reconnected hold has a fresh edge"
         );
-        for _ in 0..3 {
-            acc.on_event_at(now, RawControlEvent::RawXy { dx, dy }, routes, &tx);
+        for _ in 0..2 {
+            acc.on_event_at(
+                now,
+                RawControlEvent::RawXy {
+                    dx: 100 * x,
+                    dy: 100 * y,
+                },
+                routes,
+                &tx,
+            );
         }
         assert_eq!(
             rx.try_recv(),
             Ok(CapturedInput::Gesture(ButtonId::GestureButton, direction))
         );
-        for _ in 0..2 {
-            acc.on_event_at(
-                now + Duration::from_millis(1),
-                RawControlEvent::RawXy { dx, dy },
-                routes,
-                &tx,
-            );
-        }
+        let repeat = i16::try_from(GESTURE_REPEAT_DISTANCE).unwrap();
+        acc.on_event_at(
+            now + Duration::from_millis(1),
+            RawControlEvent::RawXy {
+                dx: repeat * x,
+                dy: repeat * y,
+            },
+            routes,
+            &tx,
+        );
         assert!(
             rx.try_recv().is_err(),
             "reconnect must retain the configured post-action delay"
+        );
+        acc.on_event_at(
+            now + Duration::from_millis(400),
+            RawControlEvent::RawXy { dx: x, dy: y },
+            routes,
+            &tx,
+        );
+        assert_eq!(
+            rx.try_recv(),
+            Ok(CapturedInput::Gesture(ButtonId::GestureButton, direction)),
+            "a continuation can emit the pending repeat once the interval has elapsed"
         );
     }
 }
