@@ -1522,6 +1522,80 @@ fn picture_revision_reads_do_not_block_device_updates() {
     );
 }
 
+/// The keypad shows the faces of the application in front and repaints when
+/// another comes forward: the app's own face, its action's icon on a key the
+/// app rebinds without a face, and the device-wide face elsewhere.
+#[test]
+fn key_display_faces_follow_the_app_in_front() {
+    use crate::watchers::key_display::KeyFace;
+    use openlogi_core::app::ForegroundApp;
+    use openlogi_core::binding::ActionRingIcon;
+    use openlogi_core::config::KeyFaceStyle;
+
+    let editor = "com.example.editor";
+    let labelled = |label: &str| {
+        Some(KeyFaceStyle {
+            label: Some(label.into()),
+            ..KeyFaceStyle::default()
+        })
+    };
+    let (labelled_key, rebound_key) = (GridKey::BottomRight, GridKey::Middle);
+    let mut config = Config::default();
+    for (key, action, label) in [
+        (labelled_key, Action::NextTab, "Next tab"),
+        (rebound_key, Action::Copy, "Copy"),
+    ] {
+        let slot = ButtonId::grid(key);
+        config.set_binding("keypad", slot, Binding::Single(action));
+        config.set_key_face_style("keypad", slot, labelled(label));
+    }
+    config.set_per_app_binding(
+        "keypad",
+        editor,
+        ButtonId::grid(labelled_key),
+        Some(Action::Undo),
+    );
+    config.set_per_app_binding(
+        "keypad",
+        editor,
+        ButtonId::grid(rebound_key),
+        Some(Action::Paste),
+    );
+    config.set_key_face_in_profile(
+        "keypad",
+        ButtonId::grid(labelled_key),
+        Some(editor),
+        labelled("Best\nPractices"),
+    );
+    let mut orch = orchestrator(config);
+    orch.devices = vec![wired_keypad("keypad", true)];
+    let face = |orch: &Orchestrator, key| {
+        let specs = orch.key_display_specs_for();
+        let [spec] = specs.as_slice() else {
+            panic!("one keypad publishes one spec: {specs:?}");
+        };
+        match &spec.faces[&key] {
+            KeyFace::Styled(face) => face.label.clone().unwrap_or_default(),
+            KeyFace::Icon(icon) => format!("icon {icon:?}"),
+            KeyFace::Blank => "blank".into(),
+        }
+    };
+
+    assert_eq!(face(&orch, labelled_key), "Next tab");
+    assert_eq!(face(&orch, rebound_key), "Copy");
+
+    orch.set_current_app(Some(ForegroundApp::unnamed(editor.into())));
+    assert_eq!(face(&orch, labelled_key), "Best\nPractices");
+    assert_eq!(
+        face(&orch, rebound_key),
+        format!("icon {:?}", ActionRingIcon::for_action(&Action::Paste)),
+        "a rebound key without a face of its own shows its new action, not the old label"
+    );
+
+    orch.set_current_app(Some(ForegroundApp::unnamed("com.example.other".into())));
+    assert_eq!(face(&orch, labelled_key), "Next tab");
+}
+
 /// Only a device whose panel the registry describes gets a spec — a bound
 /// numpad-kind device on another route does not — and a keypad that is
 /// offline or disabled publishes nothing to paint.

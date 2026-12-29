@@ -1593,7 +1593,9 @@ impl Orchestrator {
     /// What each online, enabled keypad's LCD keys should show: the glyph of
     /// the action each grid key is bound to, or nothing for an unbound key —
     /// the same effective bindings (per-app overlay included) the keyboard
-    /// capture session dispatches, under the same "bound" rule.
+    /// capture session dispatches, under the same "bound" rule — styled by
+    /// the face the application in front gives the key
+    /// ([`Config::key_face_in_front`]).
     ///
     /// Only a device whose panel the registry describes qualifies; no kind
     /// gate stands in for that identity fact.
@@ -1613,7 +1615,11 @@ impl Orchestrator {
                     .into_iter()
                     .map(|key| {
                         let slot = ButtonId::Grid(GridSlot { page, key });
-                        let style = self.config.key_face_style(&dev.config_key, slot);
+                        let style = self.config.key_face_in_front(
+                            &dev.config_key,
+                            slot,
+                            self.current_app.as_deref(),
+                        );
                         let live = self
                             .config
                             .devices
