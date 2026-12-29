@@ -792,6 +792,7 @@ impl UnreachableKeyboard {
             Arc::default(),
             device_access.clone(),
             ring,
+            Arc::default(),
         )
         .unwrap();
         let (events, event_rx) = mpsc::unbounded_channel();
