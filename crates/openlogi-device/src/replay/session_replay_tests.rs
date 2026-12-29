@@ -266,11 +266,11 @@ async fn roller_restore_rejects_previous_mode_reply() {
         let replay = dialpad_dial_replay("unconfirmed dial restore", wrong_echo).await;
         let (sink, _captured) = mpsc::unbounded_channel();
         let (shutdown, host) = replay.host(sink);
-        let capture = run_keyboard_capture_session(
+        let capture = std::pin::pin!(run_keyboard_capture_session(
             replay.route.clone(),
             watch::channel(dial_wanted()).1,
             host,
-        );
+        ));
         let (outcome, ()) = tokio::time::timeout(DIALPAD_DEADLINE, async {
             tokio::join!(capture, replay.stop_after_arm(shutdown))
         })
