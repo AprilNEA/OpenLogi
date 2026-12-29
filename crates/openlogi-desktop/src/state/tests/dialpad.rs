@@ -189,6 +189,67 @@ fn a_key_face_saves_per_key_and_page_and_resets_away() {
     assert_eq!(reloads(&mut receiver), 1);
 }
 
+/// With an app profile open, the Keys tab edits that profile's faces: the
+/// face saves under the app, the device-wide face stays, and a key the app
+/// rebinds shows its new action's icon until the app gives it a face.
+#[test]
+fn a_key_face_edited_in_an_app_profile_stays_in_that_profile() {
+    use openlogi_core::binding::{Action, GridKey, GridSlot, KeypadPage};
+    use openlogi_core::config::KeyFaceStyle;
+
+    let (mut state, mut receiver) = super::keypad_pages::keypad_state();
+    let key = state
+        .current_record()
+        .and_then(DeviceRecord::persistent_config_key)
+        .unwrap()
+        .to_owned();
+    let slot = GridSlot {
+        page: KeypadPage::FIRST,
+        key: GridKey::BottomRight,
+    };
+    let labelled = |label: &str| KeyFaceStyle {
+        label: Some(label.into()),
+        ..KeyFaceStyle::default()
+    };
+    let _ = state.commit_key_face(slot, labelled("Next tab"));
+    let app = "com.anthropic.claudefordesktop";
+    let _ = state.set_editing_app(Some(app.into()));
+    assert_eq!(
+        state.current_key_face(slot),
+        labelled("Next tab"),
+        "inherited"
+    );
+    let _ = reloads(&mut receiver);
+
+    let _ = state.commit_key_face(slot, labelled("Best\nPractices"));
+    assert_eq!(state.current_key_face(slot), labelled("Best\nPractices"));
+    assert_eq!(reloads(&mut receiver), 1, "the agent repaints the key");
+    assert_eq!(
+        state
+            .config
+            .key_face_in_profile(&key, ButtonId::Grid(slot), None),
+        Some(&labelled("Next tab")),
+        "the device-wide face is untouched"
+    );
+    assert!(
+        state.app_profiles().any(|(saved, _)| saved == app),
+        "a profile that only styles keys is listed"
+    );
+
+    let _ = state.commit_key_face(slot, KeyFaceStyle::default());
+    assert_eq!(state.current_key_face(slot), labelled("Next tab"));
+    state.config.edit(|config| {
+        config.set_per_app_binding(&key, app, ButtonId::Grid(slot), Some(Action::Undo));
+    });
+    assert!(
+        state.current_key_face(slot).is_default(),
+        "a rebound key shows its new action, not the old label"
+    );
+
+    let _ = state.set_editing_app(None);
+    assert_eq!(state.current_key_face(slot), labelled("Next tab"));
+}
+
 /// A live key is saved per grid key: making it live has the agent reload,
 /// the same live key again writes nothing, and `None` makes it a plain key
 /// again without leaving an entry behind.

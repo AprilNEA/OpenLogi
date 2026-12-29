@@ -500,11 +500,12 @@ impl AppState {
     /// save restores both sections and leaves both editor selections intact.
     pub fn remove_all_app_profiles(&mut self, key: &DeviceKey, app: &str) -> StateEvents {
         let changed = self.config.edit(|config| {
-            let Some(device) = config.devices.get_mut(key.as_str()) else {
-                return false;
-            };
-            let buttons = device.per_app_bindings.remove(app).is_some();
-            let ring = device.action_ring.per_app.remove(app).is_some();
+            let buttons = config.app_profiles(key.as_str()).any(|saved| saved == app);
+            config.remove_app_profile(key.as_str(), app);
+            let ring = config
+                .devices
+                .get_mut(key.as_str())
+                .is_some_and(|device| device.action_ring.per_app.remove(app).is_some());
             buttons || ring
         });
         if changed && !self.persist_and_reload("all application profiles") {

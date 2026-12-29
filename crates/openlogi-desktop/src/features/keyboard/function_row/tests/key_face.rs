@@ -353,8 +353,9 @@ fn the_live_tab_scrolls_to_its_last_field_in_a_short_window(cx: &mut gpui::TestA
 }
 
 /// The file chooser answers after the user may have moved on: its picture
-/// is applied only to the device and key it was asked for. Another selected
-/// device, another key, or a closed editor drops it.
+/// is applied only to the device, profile and key it was asked for. Another
+/// selected device, another open app profile, another key, or a closed editor
+/// drops it.
 #[test]
 fn key_image_pick_rejects_changed_device() {
     let slot = GridSlot {
@@ -365,20 +366,29 @@ fn key_image_pick_rejects_changed_device() {
         page: KeypadPage::FIRST,
         key: GridKey::TopLeft,
     };
-    let pick = FacePick::new("keypad-a".into(), slot);
+    let target =
+        |device: &str, profile: Option<&str>| (device.to_owned(), profile.map(str::to_owned));
+    let pick = FacePick::new(target("keypad-a", None), slot);
 
-    assert!(pick.is_current(Some("keypad-a"), Some(slot)));
+    assert!(pick.is_current(Some(&target("keypad-a", None)), Some(slot)));
     assert!(
-        !pick.is_current(Some("keypad-b"), Some(slot)),
+        !pick.is_current(Some(&target("keypad-b", None)), Some(slot)),
         "another device was selected while the chooser was open"
+    );
+    assert!(
+        !pick.is_current(
+            Some(&target("keypad-a", Some("com.example.App"))),
+            Some(slot)
+        ),
+        "an app profile was opened while the chooser was open"
     );
     assert!(!pick.is_current(None, Some(slot)), "no device is selected");
     assert!(
-        !pick.is_current(Some("keypad-a"), Some(other_slot)),
+        !pick.is_current(Some(&target("keypad-a", None)), Some(other_slot)),
         "another key is being edited"
     );
     assert!(
-        !pick.is_current(Some("keypad-a"), None),
+        !pick.is_current(Some(&target("keypad-a", None)), None),
         "the editor was closed"
     );
 }

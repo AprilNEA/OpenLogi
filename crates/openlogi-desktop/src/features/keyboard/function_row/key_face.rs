@@ -181,32 +181,43 @@ impl AppearanceState {
     }
 }
 
-/// A picture asked for one grid key's face on one device. The file chooser
-/// answers asynchronously, so its answer is applied only while the editor
-/// still edits what it was asked for: a device or key changed meanwhile
-/// would otherwise get the picture.
+/// A picture asked for one grid key's face on one device, in one profile.
+/// The file chooser answers asynchronously, so its answer is applied only
+/// while the editor still edits what it was asked for: a device, app profile
+/// or key changed meanwhile would otherwise get the picture.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct FacePick {
-    device: String,
+    target: FaceTarget,
     slot: GridSlot,
 }
 
+/// Where a key face edit saves to: the device's config key and the app
+/// profile open on it (`None`: device-wide).
+pub(super) type FaceTarget = (String, Option<String>);
+
 impl FacePick {
-    /// A pick for `slot` on the device with config key `device`.
-    pub(super) fn new(device: String, slot: GridSlot) -> Self {
-        Self { device, slot }
+    /// A pick for `slot` saving to `target`.
+    pub(super) fn new(target: FaceTarget, slot: GridSlot) -> Self {
+        Self { target, slot }
     }
 
-    /// Whether the selected `device` and the face being `editing` are still
+    /// Whether the selected `target` and the face being `editing` are still
     /// the ones this pick was asked for.
-    pub(super) fn is_current(&self, device: Option<&str>, editing: Option<GridSlot>) -> bool {
-        device == Some(self.device.as_str()) && editing == Some(self.slot)
+    pub(super) fn is_current(
+        &self,
+        target: Option<&FaceTarget>,
+        editing: Option<GridSlot>,
+    ) -> bool {
+        target == Some(&self.target) && editing == Some(self.slot)
     }
 }
 
-/// The device a key face edit saves to now ([`AppState::key_face_device`]).
-fn selected_device(cx: &App) -> Option<String> {
-    AppState::try_read(cx)?.key_face_device().map(str::to_owned)
+/// Where a key face edit saves to now: the device
+/// ([`AppState::key_face_device`]) and the profile open on it.
+fn selected_target(cx: &App) -> Option<FaceTarget> {
+    let state = AppState::try_read(cx)?;
+    let device = state.key_face_device()?.to_owned();
+    Some((device, state.editing_app().map(str::to_owned)))
 }
 
 impl FunctionRowView {
@@ -312,13 +323,13 @@ impl FunctionRowView {
 
     /// Ask for a picture and put it on `slot`'s face; a file the agent
     /// cannot draw is refused with a note instead. The answer is dropped
-    /// when the selected device or the key being edited changed while the
-    /// chooser was open (see [`FacePick`]).
+    /// when the selected device, its open profile or the key being edited
+    /// changed while the chooser was open (see [`FacePick`]).
     fn choose_face_image(slot: GridSlot, cx: &mut Context<Self>) {
-        let Some(device) = selected_device(cx) else {
+        let Some(target) = selected_target(cx) else {
             return;
         };
-        let pick = FacePick::new(device, slot);
+        let pick = FacePick::new(target, slot);
         let selected = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -333,9 +344,9 @@ impl FunctionRowView {
                 return;
             };
             let _ = view.update(cx, |view, cx| {
-                let device = selected_device(cx);
+                let target = selected_target(cx);
                 let editing = view.appearance.draft().map(|draft| draft.slot);
-                if !pick.is_current(device.as_deref(), editing) {
+                if !pick.is_current(target.as_ref(), editing) {
                     debug!(
                         ?pick,
                         "key picture chosen for a face no longer edited — dropped"

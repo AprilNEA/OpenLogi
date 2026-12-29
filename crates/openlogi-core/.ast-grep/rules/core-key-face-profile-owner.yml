@@ -1,0 +1,37 @@
+# Owner: openlogi_core::config (per_app.rs) — which face a keypad LCD key
+# shows under an app profile: Config::key_face_in_front for the application
+# in front, Config::key_face_in_profile / set_key_face_in_profile for the
+# profile an editor has open.
+id: core-key-face-profile-owner
+language: rust
+severity: error
+message: Which face a keypad key shows under an app profile is openlogi_core::config's (key_face_in_front, key_face_in_profile, set_key_face_in_profile); call those instead of reading or writing the key_faces maps or the device-wide key_face_style here.
+note: |
+  The agent drew every key with its device-wide face while the key's action
+  followed the application in front, so a label named one app's action in
+  every other app. A face read straight from `key_faces` here would bring that
+  back, and a second copy of the fallback (a rebound key without a face of its
+  own shows its new action's icon; a live key keeps its device-wide face)
+  would let the keypad and the app's preview disagree. See "Single source of
+  truth" in AGENTS.md.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/config/**
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  all:
+    - any:
+        - pattern: $CONFIG.key_face_style($$$)
+        - pattern: $CONFIG.set_key_face_style($$$)
+        - pattern: $DEVICE.key_faces
+        - pattern: $DEVICE.per_app_key_faces
+    # Inline `mod tests` set up configs by hand, as the test files do.
+    - not:
+        inside:
+          kind: mod_item
+          has:
+            field: name
+            regex: '^tests$'
+          stopBy: end
