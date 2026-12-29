@@ -348,30 +348,17 @@ fn advanced_click(click: AdvancedClick) {
     let count = click.count.get();
     cfg_select! {
         target_os = "macos" => {
-            // The same event-ordering cursor as `hold_transition`: it starts
-            // at the held state and must end there, since the burst owns
-            // nothing once it returns.
-            let held = output.modifiers();
-            let pressed = macos::hold_keys(&modifiers, KeyPhase::Down, held);
-            macos::post_clicks(click.button, count, pressed);
-            let released = macos::hold_keys(&modifiers, KeyPhase::Up, pressed);
-            debug_assert_eq!(released, held);
+            macos::advanced_click(click.button, count, &modifiers, output.modifiers());
         }
         _ => {
-            let button = MouseButton::from(click.button);
-            // The clicks would post nothing, and a modifier tapped alone acts
-            // on its own: Alt focuses the menu bar, Super opens the launcher.
-            if mouse_button_owned(button) {
-                return;
-            }
             #[cfg(target_os = "windows")]
             {
                 let down = windows::held_modifiers_down(&output);
                 modifiers.retain(|key| !down.contains(key));
             }
-            platform::hold_keys(&modifiers, KeyPhase::Down);
-            click_mouse(button, count);
-            platform::hold_keys(&modifiers, KeyPhase::Up);
+            click_burst(MouseButton::from(click.button), count, |phase| {
+                platform::hold_keys(&modifiers, phase);
+            });
         }
     }
 }
@@ -860,14 +847,14 @@ fn mouse_hold_transition(button: MouseButton, phase: KeyPhase) {
         KeyPhase::Down => MouseEdge::Down(button),
         KeyPhase::Up => MouseEdge::Up(button),
     };
-    let _ = with_mouse_owners(|owners| {
-        let sent = owners.transition(edge);
-        ((), sent.into_iter().collect())
+    let _ = with_mouse_owners(|owners, post| {
+        if let Some(edge) = owners.transition(edge) {
+            post(&[edge]);
+        }
     });
 }
 
-/// Post `count` one-shot clicks of `button` in a row, unless an owner already
-/// holds it.
+/// Post a one-shot click of `button`, unless an owner already holds it.
 ///
 /// The check and the edges share the lock (or the test recorder) that
 /// [`press_mouse_hold`] uses, so a click cannot land its up edge between a
@@ -882,24 +869,29 @@ fn mouse_hold_transition(button: MouseButton, phase: KeyPhase) {
         reason = "Linux and Windows one-shot clicks go through here; tests call it on every host"
     )
 )]
-pub(super) fn click_mouse(button: MouseButton, count: u8) {
-    let _ = with_mouse_owners(|owners| {
-        let edges = owners
-            .click(button)
-            .map_or_default(|click| click.repeat(usize::from(count)));
-        ((), edges)
+pub(super) fn click_mouse(button: MouseButton) {
+    click_burst(button, 1, |_| {});
+}
+
+/// Post `count` one-shot clicks of `button` in a row, with `hold` called for
+/// the edges of whatever is held around them.
+///
+/// Nothing is posted while an owner holds `button`, and `hold` is not called
+/// either: a modifier tapped alone acts on its own, as Alt focuses the menu bar
+/// and Super opens the launcher. The check, both `hold` calls, and the clicks
+/// share one lock, so no hold can start between them.
+fn click_burst(button: MouseButton, count: u8, hold: impl Fn(KeyPhase)) {
+    let _ = with_mouse_owners(|owners, post| {
+        if let Some(click) = owners.click(button) {
+            hold(KeyPhase::Down);
+            post(&click.repeat(usize::from(count)));
+            hold(KeyPhase::Up);
+        }
     });
 }
 
-/// Whether an owner keeps `button` down, so a one-shot click of it posts
-/// nothing.
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-fn mouse_button_owned(button: MouseButton) -> bool {
-    with_mouse_owners(|owners| (owners.click(button).is_none(), Vec::new())).unwrap_or(false)
-}
-
-/// Run `body` against the mouse-owner map and post the edges it returns
-/// before releasing that map.
+/// Run `body` against the mouse-owner map, with the sender for the edges it
+/// posts. The map stays locked until `body` returns.
 #[cfg_attr(
     any(target_os = "linux", target_os = "windows"),
     expect(
@@ -908,42 +900,25 @@ fn mouse_button_owned(button: MouseButton) -> bool {
     )
 )]
 fn with_mouse_owners<R>(
-    body: impl FnOnce(&mut MouseButtonOwners) -> (R, Vec<MouseEdge>),
+    body: impl FnOnce(&mut MouseButtonOwners, &mut dyn FnMut(&[MouseEdge])) -> R,
 ) -> Option<R> {
     if let Some(session) = MOUSE_SESSION.with(|cell| cell.borrow().clone()) {
         let mut session = session.borrow_mut();
-        let (result, edges) = body(&mut session.owners);
-        session.edges.extend(edges);
-        Some(result)
+        let MouseSession { owners, edges } = &mut *session;
+        Some(body(owners, &mut |posted| edges.extend_from_slice(posted)))
     } else {
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
-            Some(apply_mouse_owners(body))
+            let mut owners = HELD_MOUSE_BUTTONS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            Some(body(&mut owners, &mut platform::post_mouse_edges))
         }
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
-            apply_mouse_owners(body)
+            None
         }
     }
-}
-
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-fn apply_mouse_owners<R>(body: impl FnOnce(&mut MouseButtonOwners) -> (R, Vec<MouseEdge>)) -> R {
-    let mut owners = HELD_MOUSE_BUTTONS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let (result, edges) = body(&mut owners);
-    if !edges.is_empty() {
-        platform::post_mouse_edges(&edges);
-    }
-    result
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
-fn apply_mouse_owners<R>(
-    _body: impl FnOnce(&mut MouseButtonOwners) -> (R, Vec<MouseEdge>),
-) -> Option<R> {
-    None
 }
 
 /// Run `post` with the synthetic modifiers held chords keep down, under the
@@ -1232,6 +1207,8 @@ fn hid_usage_to_windows(usage: u8) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+
     use openlogi_core::scroll::ScrollDelta;
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -1239,7 +1216,7 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     use super::{HeldChordKind, HeldKey, HeldOutput, HoldTransition};
-    use super::{MouseButton, QuantizedScroll, ScrollQuantizer};
+    use super::{KeyPhase, MouseButton, QuantizedScroll, ScrollQuantizer};
 
     /// Synthetic high-resolution input: eight eighth-ticks must total exactly
     /// one Windows/Linux wheel detent (120 raw units). This is deterministic
@@ -2020,9 +1997,9 @@ mod tests {
         let recorder = super::record_mouse_edges();
         let held = super::press_mouse_hold(MouseButton::Middle).expect("held output");
 
-        super::click_mouse(MouseButton::Middle, 1);
+        super::click_mouse(MouseButton::Middle);
         // A different button is not the held one, so its click still lands.
-        super::click_mouse(MouseButton::Left, 1);
+        super::click_mouse(MouseButton::Left);
 
         assert_eq!(
             recorder.edges(),
@@ -2070,12 +2047,15 @@ mod tests {
     }
 
     /// A burst repeats the whole down/up pair, which the OS counts as one
-    /// double or triple click.
+    /// double or triple click, inside whatever is held around it.
     #[test]
-    fn a_click_burst_posts_every_pair_in_order() {
+    fn a_click_burst_posts_every_pair_between_the_hold_edges() {
         let recorder = super::record_mouse_edges();
+        let holds = RefCell::new(Vec::new());
 
-        super::click_mouse(MouseButton::Left, 2);
+        super::click_burst(MouseButton::Left, 2, |phase| {
+            holds.borrow_mut().push(phase);
+        });
 
         assert_eq!(
             recorder.edges(),
@@ -2085,16 +2065,19 @@ mod tests {
             ]
             .repeat(2)
         );
+        assert_eq!(holds.into_inner(), [KeyPhase::Down, KeyPhase::Up]);
     }
 
     /// A double click bound to one button must not end a drag another button
-    /// holds with the same mouse button.
+    /// holds with the same mouse button, nor tap its modifiers alone.
     #[test]
-    fn a_click_burst_does_not_release_a_button_an_owner_holds() {
+    fn a_click_burst_posts_nothing_while_an_owner_holds_the_button() {
         let recorder = super::record_mouse_edges();
         let _held = super::press_mouse_hold(MouseButton::Left).expect("held output");
 
-        super::click_mouse(MouseButton::Left, 2);
+        super::click_burst(MouseButton::Left, 2, |phase| {
+            panic!("{phase:?} edge of a modifier around no click");
+        });
 
         assert_eq!(
             recorder.edges(),
@@ -2102,11 +2085,33 @@ mod tests {
         );
     }
 
+    /// A mouse hold that started between the ownership check and the clicks
+    /// would skip the clicks and leave the modifiers tapped alone. The owner
+    /// map stays locked through both modifier edges, so none can.
+    #[test]
+    fn advanced_click_racing_mouse_hold_never_taps_modifiers_alone() {
+        let _recorder = super::record_mouse_edges();
+        let calls = Cell::new(0);
+
+        super::click_burst(MouseButton::Left, 2, |phase| {
+            calls.set(calls.get() + 1);
+            let session = super::MOUSE_SESSION
+                .with(|cell| cell.borrow().clone())
+                .expect("the recorder is installed");
+            assert!(
+                session.try_borrow_mut().is_err(),
+                "a hold could start at the {phase:?} edge"
+            );
+        });
+
+        assert_eq!(calls.get(), 2);
+    }
+
     #[test]
     fn a_one_shot_click_posts_both_edges_when_the_button_is_free() {
         let recorder = super::record_mouse_edges();
 
-        super::click_mouse(MouseButton::Left, 1);
+        super::click_mouse(MouseButton::Left);
 
         assert_eq!(
             recorder.edges(),

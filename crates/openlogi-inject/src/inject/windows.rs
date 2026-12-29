@@ -214,7 +214,7 @@ fn posts_virtual_key_alone(vk: u16) -> bool {
 pub(super) fn execute(action: &Action) {
     match action.effect() {
         Effect::None => {}
-        Effect::Click(button) => super::click_mouse(button, 1),
+        Effect::Click(button) => super::click_mouse(button),
         Effect::AdvancedClick(click) => super::advanced_click(click),
         Effect::Shortcut(shortcut) => press_shortcut(shortcut),
         Effect::Key(combo) | Effect::HeldKey(combo) => press_combo(combo),
