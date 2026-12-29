@@ -119,28 +119,19 @@ impl ActionDispatchTarget {
         is_focused: impl FnOnce(PointerTarget) -> bool,
         frontmost_safari_pid: impl FnOnce() -> Option<i32>,
     ) -> Option<Self> {
-        if let Self::ModifiedPointer {
-            target,
-            focus,
-            fallback_safari_pid,
-            modifier_mask,
-        } = self
-        {
-            return Self::Pointer {
+        let (target, focus, fallback_safari_pid, modifier_mask) = match self {
+            Self::ModifiedPointer {
                 target,
                 focus,
                 fallback_safari_pid,
-            }
-            .resolve_with(action, current, is_focused, frontmost_safari_pid)
-            .map(|resolved| resolved.with_modifier_mask(modifier_mask));
-        }
-        let Self::Pointer {
-            target,
-            focus,
-            fallback_safari_pid,
-        } = self
-        else {
-            return Some(self);
+                modifier_mask,
+            } => (target, focus, fallback_safari_pid, Some(modifier_mask)),
+            Self::Pointer {
+                target,
+                focus,
+                fallback_safari_pid,
+            } => (target, focus, fallback_safari_pid, None),
+            other => return Some(other),
         };
         let current = current();
         let press = PointerPress { target, focus };
@@ -148,7 +139,7 @@ impl ActionDispatchTarget {
             debug!(action = %action.label(), captured = ?target, ?current, ?focus, "mouse action target unavailable, moved, or not focused — skipped");
             return None;
         };
-        Some(match (route, target) {
+        let resolved = match (route, target) {
             // The Safari that was frontmost at the press, as focused mode
             // captures it.
             (PointerRoute::Focus, _) | (PointerRoute::Selected, PointerTarget::Unavailable) => {
@@ -165,7 +156,8 @@ impl ActionDispatchTarget {
                 }
             }
             (PointerRoute::Selected, _) => Self::Keyboard,
-        })
+        };
+        Some(modifier_mask.map_or(resolved, |mask| resolved.with_modifier_mask(mask)))
     }
 }
 
