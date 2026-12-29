@@ -729,7 +729,8 @@ mod tests {
         );
     }
 
-    /// Removing a page drops the key faces styled on it with its bindings.
+    /// Removing a page drops the key faces styled on it with its bindings,
+    /// in every app profile too, and a profile left with no face goes.
     #[test]
     fn shrinking_the_pages_drops_their_key_faces() {
         use crate::binding::GridKey;
@@ -745,6 +746,25 @@ mod tests {
         };
         cfg.set_key_face_style("keypad", slot(1, GridKey::TopLeft), labelled("kept"));
         cfg.set_key_face_style("keypad", slot(3, GridKey::TopLeft), labelled("dropped"));
+        let app_face = |app, page, label| {
+            Some(KeyFaceStyle {
+                image: Some(format!("/pictures/{label}.png").into()),
+                ..labelled(label).unwrap()
+            })
+            .map(|style| (app, slot(page, GridKey::TopLeft), style))
+        };
+        for (app, button, style) in [
+            app_face("com.example.kept", 1, "app-kept"),
+            app_face("com.example.kept", 3, "app-dropped"),
+            app_face("com.example.gone", 3, "gone"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            cfg.set_key_face_in_profile("keypad", button, Some(app), Some(style));
+        }
+        assert!(cfg.keypad_page_has_settings("keypad", page(3)));
+        assert_eq!(cfg.key_picture_paths().len(), 3);
 
         cfg.set_keypad_pages("keypad", page(2));
 
@@ -755,6 +775,14 @@ mod tests {
         assert!(
             cfg.key_face_style("keypad", slot(3, GridKey::TopLeft))
                 .is_none()
+        );
+        assert_eq!(
+            cfg.app_profiles("keypad").collect::<Vec<_>>(),
+            ["com.example.kept"]
+        );
+        assert_eq!(
+            cfg.key_picture_paths(),
+            [std::path::PathBuf::from("/pictures/app-kept.png")].into()
         );
     }
 

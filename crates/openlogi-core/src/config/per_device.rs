@@ -673,6 +673,12 @@ impl Config {
         for overlay in device.per_app_bindings.values_mut() {
             overlay.retain(|button, _| kept(button));
         }
+        for faces in device.per_app_key_faces.values_mut() {
+            faces.retain(|button, _| kept(button));
+        }
+        device
+            .per_app_key_faces
+            .retain(|_, faces| !faces.is_empty());
     }
 
     /// Whether shrinking past `page` of `device_key`
@@ -695,6 +701,11 @@ impl Config {
                 .flatten()
                 .any(|(button, action)| on_page(button) && *action != Action::None)
             || device.key_faces.keys().any(on_page)
+            || device
+                .per_app_key_faces
+                .values()
+                .flat_map(BTreeMap::keys)
+                .any(on_page)
             || device.live_keys.keys().any(on_page)
     }
 
@@ -717,7 +728,12 @@ impl Config {
     pub fn key_picture_paths(&self) -> std::collections::BTreeSet<std::path::PathBuf> {
         self.devices
             .values()
-            .flat_map(|device| device.key_faces.values())
+            .flat_map(|device| {
+                device
+                    .key_faces
+                    .values()
+                    .chain(device.per_app_key_faces.values().flat_map(BTreeMap::values))
+            })
             .filter_map(|style| style.image.clone())
             .collect()
     }

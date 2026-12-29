@@ -411,6 +411,13 @@ pub struct DeviceConfig {
     /// icon, white on black.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub key_faces: BTreeMap<ButtonId, KeyFaceStyle>,
+    /// Key faces for one application, keyed like [`Self::per_app_bindings`]
+    /// and matched to the application in front the same way. Which face a key
+    /// shows under a profile is [`Config::key_face_in_front`]'s decision.
+    ///
+    /// [`Config::key_face_in_front`]: super::Config::key_face_in_front
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_key_faces: BTreeMap<String, BTreeMap<ButtonId, KeyFaceStyle>>,
     /// Keypad keys that show a live value, by (page-qualified) grid key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub live_keys: BTreeMap<ButtonId, super::LiveKey>,
@@ -539,6 +546,7 @@ impl Default for DeviceConfig {
             keypad_pages: KeypadPage::FIRST,
             key_display_brightness: None,
             key_faces: BTreeMap::new(),
+            per_app_key_faces: BTreeMap::new(),
             live_keys: BTreeMap::new(),
             g_key_owner: GKeyOwner::Keyboard,
             gaming_key_mode: GamingKeyMode::Profiles,
@@ -717,6 +725,8 @@ struct RawDeviceConfig {
     key_display_brightness: Option<KeyDisplayBrightness>,
     #[serde(default, deserialize_with = "deserialize_button_map")]
     key_faces: BTreeMap<ButtonId, KeyFaceStyle>,
+    #[serde(default, deserialize_with = "deserialize_button_maps_by_app")]
+    per_app_key_faces: BTreeMap<String, BTreeMap<ButtonId, KeyFaceStyle>>,
     #[serde(default, deserialize_with = "deserialize_button_map")]
     live_keys: BTreeMap<ButtonId, super::LiveKey>,
     #[serde(default)]
@@ -798,6 +808,7 @@ impl From<RawDeviceConfig> for DeviceConfig {
             keypad_pages: raw.keypad_pages,
             key_display_brightness: raw.key_display_brightness,
             key_faces: raw.key_faces,
+            per_app_key_faces: raw.per_app_key_faces,
             live_keys: raw.live_keys,
             g_key_owner: raw.g_key_owner,
             gaming_key_mode: raw.gaming_key_mode,

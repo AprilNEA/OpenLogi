@@ -451,21 +451,22 @@ fn a_control_named_under_two_spellings_is_rejected() {
 }
 
 /// `page02:gridMiddle` and `page2:gridMiddle` are one keypad slot, so the
-/// key faces and live keys refuse both spellings as the bindings do, instead
-/// of loading one of the two and saving the loss.
+/// key faces, an app profile's key faces and the live keys refuse both
+/// spellings as the bindings do, instead of loading one of the two and saving
+/// the loss.
 #[test]
 fn duplicate_key_face_and_live_slots_are_rejected() {
     for (table, entry) in [
         ("key_faces", "label = \"Build\""),
+        ("per_app_key_faces.\"com.example.App\"", "label = \"Build\""),
         ("live_keys", "source = \"Clock\""),
     ] {
         let config = format!(
-            "schema_version = {SCHEMA_VERSION}
-             [devices.\"unit:1\".{table}.\"page02:gridMiddle\"]
-             {entry}
-             [devices.\"unit:1\".{table}.\"page2:gridMiddle\"]
-             {entry}
-"
+            "schema_version = {SCHEMA_VERSION}\n\
+             [devices.\"unit:1\".{table}.\"page02:gridMiddle\"]\n\
+             {entry}\n\
+             [devices.\"unit:1\".{table}.\"page2:gridMiddle\"]\n\
+             {entry}\n"
         );
         let err = toml::from_str::<Config>(&config)
             .expect_err("one slot configured under two names must not load");

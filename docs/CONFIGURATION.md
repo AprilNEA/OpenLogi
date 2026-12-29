@@ -56,9 +56,9 @@ v10 adds the per-device `disabled_keys` policy. Older readers reject a v10
 header before parsing its fields. A v9 file without the policy still loads.
 v11 adds the `[flow]` section. Older readers reject a v11 header before
 parsing its fields. A v10 file without the section loads with Flow disabled.
-The MX Creative Keypad's per-device `key_display_brightness`, `key_faces` and
-`live_keys` are optional v11 fields: each is omitted while unset, so a file
-that never sets one stays readable by every v11 build.
+The MX Creative Keypad's per-device `key_display_brightness`, `key_faces`,
+`per_app_key_faces` and `live_keys` are optional v11 fields: each is omitted
+while unset, so a file that never sets one stays readable by every v11 build.
 
 ## Shape
 
@@ -483,7 +483,7 @@ tab. Their bindings live in the device's `bindings` like any other key:
 - A single-page keypad keeps its two paging keys native unless it has a live
   key (below), whose value they adjust.
 
-The keypad's LCD keys have three more per-device settings:
+The keypad's LCD keys have four more per-device settings:
 
 - `key_display_brightness`, `1` through `100` (percent of the range the keypad
   reports, never its bottom value). The agent writes it when the keypad
@@ -513,6 +513,29 @@ The keypad's LCD keys have three more per-device settings:
   `{ emoji = "…" }`, and `icon` keeps the action's icon. A picture file
   replaced at the same path is drawn again within a second. A key styled on a
   page that `keypad_pages` later removes loses its style with its binding.
+- `per_app_key_faces`, by application and then grid key: the faces a key shows
+  while that application is in front, in the same form as `key_faces`. The
+  keys are those of `per_app_bindings` and match the application the same way
+  (see [Application aliases](#application-aliases)), so a key's label can
+  follow its per-app action.
+
+  ```toml
+  [devices."unit:01020304".per_app_key_faces."com.anthropic.claudefordesktop".gridBottomRight]
+  label = "Best\nPractices"
+  symbol = { lucide = "star" }
+
+  [devices."unit:01020304".per_app_key_faces."app:chrome".gridBottomRight]
+  label = "Next tab"
+  ```
+
+  A profile's own face wins. A key whose action the profile overrides in
+  `per_app_bindings` without a face of its own shows that action's icon, not
+  the `key_faces` label, which names a different action. Every other key
+  shows its `key_faces` entry. A live key shows one value in every
+  application, so it always uses its `key_faces` entry. With an app profile
+  open, the Keys tab's Appearance edits that profile's faces; Reset returns
+  the key to what the profile inherits. Removing the app profile removes its
+  faces with its bindings.
 - `live_keys`, by grid key: a key that shows a value instead of running a
   binding.
 
@@ -561,8 +584,8 @@ windows = "exe:chrome.exe"
 Back = "PrevTab"
 ```
 
-A profile keyed `app:<alias>` in `per_app_bindings` or `action_ring.per_app`
-applies when the application in front has one of the alias's identifiers for
+A profile keyed `app:<alias>` in `per_app_bindings`, `per_app_key_faces` or
+`action_ring.per_app` applies when the application in front has one of the alias's identifiers for
 the running platform. On a platform the alias lists no identifier for, the
 profile stays in the file and does not apply.
 
