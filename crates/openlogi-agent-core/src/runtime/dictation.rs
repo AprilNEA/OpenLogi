@@ -61,11 +61,18 @@ impl StartWindows {
         }
     }
 
-    /// Take the window `exe`'s dictation started in, if one is remembered.
-    fn take(&mut self, exe: &str) -> Option<PointerTarget> {
+    /// The window `exe`'s dictation started in, if one is remembered.
+    fn window_of(&self, exe: &str) -> Option<PointerTarget> {
         match self {
             Self::Idle => None,
-            Self::Watching(windows) => windows.remove(exe).map(|started| started.window),
+            Self::Watching(windows) => windows.get(exe).map(|started| started.window),
+        }
+    }
+
+    /// Forget the window `exe`'s dictation started in.
+    fn forget(&mut self, exe: &str) {
+        if let Self::Watching(windows) = self {
+            windows.remove(exe);
         }
     }
 
@@ -300,11 +307,12 @@ impl DictationToggles {
     }
 
     /// End `app`'s running dictation, in the window it started in when it
-    /// listens only there.
+    /// listens only there. That window stays remembered while none can be
+    /// activated, so the next press tries it again.
     fn stop(&mut self, desktop: &mut impl Desktop, app: &DictationApp) {
         let exe = app.exe.to_lowercase();
         if app.focus {
-            let started_in = self.start_windows().take(&exe);
+            let started_in = self.start_windows().window_of(&exe);
             let focused = started_in.is_some_and(|window| desktop.focus(window))
                 || desktop
                     .top_window_of(&exe)
@@ -313,6 +321,7 @@ impl DictationToggles {
                 warn!(%exe, "dictation is running but its window cannot be activated — press ignored");
                 return;
             }
+            self.start_windows().forget(&exe);
         }
         info!(%exe, "dictation is running → ending it");
         desktop.send(app);
@@ -469,7 +478,7 @@ mod tests {
             Verdict::HandledWatching
         );
         assert_eq!(desktop.sent, ["Claude.exe"]);
-        assert_eq!(toggles.start_windows().take("claude.exe"), Some(FIRST));
+        assert_eq!(toggles.start_windows().window_of("claude.exe"), Some(FIRST));
     }
 
     #[test]
@@ -556,6 +565,30 @@ mod tests {
             Verdict::Handled
         );
         assert!(desktop.sent.is_empty());
+    }
+
+    #[test]
+    fn dictation_failed_focus_retry_boundary() {
+        let mut toggles = toggles();
+        press(&mut toggles, &mut claude_in_front(), "Ctrl+D");
+        let mut desktop = Fake {
+            top: Some(SECOND),
+            refuses_focus: vec![FIRST, SECOND],
+            ..recording("claude.exe")
+        };
+        press(&mut toggles, &mut desktop, "Ctrl+Space");
+        assert!(desktop.sent.is_empty());
+
+        desktop.refuses_focus.clear();
+        desktop.focused.clear();
+        press(&mut toggles, &mut desktop, "Ctrl+Space");
+        assert_eq!(desktop.focused, [FIRST], "the retry still targets it");
+        assert_eq!(desktop.sent, ["Claude.exe"]);
+        assert_eq!(
+            toggles.start_windows().window_of("claude.exe"),
+            None,
+            "an ended dictation forgets its window"
+        );
     }
 
     #[test]
@@ -704,7 +737,7 @@ mod tests {
             !windows.look(Some(&[][..]), now),
             "no watcher runs for nothing"
         );
-        assert_eq!(windows.take("claude.exe"), None);
+        assert_eq!(windows.window_of("claude.exe"), None);
 
         assert!(
             windows.remember("claude.exe".into(), started_at(FIRST, now)),
@@ -718,13 +751,16 @@ mod tests {
             windows.look(None, now + START_GRACE),
             "an unread microphone drops nothing"
         );
-        assert_eq!(windows.take("claude.exe"), Some(FIRST));
-        assert_eq!(windows.take("handy.exe"), Some(SECOND));
+        assert_eq!(windows.window_of("claude.exe"), Some(FIRST));
+        windows.forget("claude.exe");
+        assert_eq!(windows.window_of("handy.exe"), Some(SECOND));
+        windows.forget("handy.exe");
         assert!(
             !windows.remember("claude.exe".into(), started_at(FIRST, now)),
             "an emptied map keeps its watcher until it looks"
         );
-        assert_eq!(windows.take("claude.exe"), Some(FIRST));
+        assert_eq!(windows.window_of("claude.exe"), Some(FIRST));
+        windows.forget("claude.exe");
         assert!(
             !windows.look(None, now),
             "the watcher ends once nothing is left"
