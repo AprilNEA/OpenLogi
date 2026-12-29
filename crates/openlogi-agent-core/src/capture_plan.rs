@@ -430,7 +430,9 @@ pub fn plan_for_device(
         })
         .filter(|(_, button)| !oshook.contains_key(button))
         .filter(|entry| !divert_wheel_buttons.contains(entry))
-        .filter(|(_, button)| should_plain_divert(&bindings, &shift_bindings, *button, pan_available))
+        .filter(|(_, button)| {
+            should_plain_divert(&bindings, &shift_bindings, *button, pan_available)
+        })
         .collect();
     let thumbwheel_bindings_nondefault = [
         ButtonId::Thumbwheel,
