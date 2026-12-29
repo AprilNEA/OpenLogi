@@ -73,6 +73,21 @@ optional physical device key.
   120 ms idle) so apps that reveal content on horizontal swipes, like Messages, react;
   vertical wheel output stays a plain wheel. A mouse whose `smooth_wheel` is on
   eases its main wheel either way
+- `smooth_scroll_step`, `smooth_scroll_duration_ms`, and
+  `smooth_scroll_acceleration` tune that animation. They also shape the main
+  wheel of a mouse whose `smooth_wheel` is on, unless momentum scrolling moves
+  it:
+  - `smooth_scroll_step`, `1` through `20` (default `1`): how far a tick
+    scrolls, as a multiple of the distance it reports: lines on macOS, wheel
+    notches on Windows and Linux. `1` leaves that distance as it is, before
+    any acceleration
+  - `smooth_scroll_duration_ms`, `80` through `1000` (default `360`): how long
+    one tick's animation runs. It changes the feel, never the distance
+  - `smooth_scroll_acceleration`, `1` through `10` (default `7`): the most a
+    tick is multiplied by, on top of the step, when the wheel spins fast; `1`
+    turns acceleration off. On macOS it only affects wheels OpenLogi reads
+    directly, such as a `smooth_wheel` mouse's main wheel: other wheel input
+    already carries the system's own acceleration and is not accelerated again
 - `vertical_scroll_sensitivity`, from `1` through `100` (`14` is 1×);
   continuous trackpad input remains native
 - `thumbwheel_sensitivity`, from `1` through `100` (`14` is 1×)
@@ -177,7 +192,9 @@ Common device fields are:
   scroll inversion and `vertical_scroll_sensitivity`. While it is on,
   `scroll_resolution` only sets how finely the wheel reports: each report is
   converted back to notches, so a notch scrolls the same distance at either
-  resolution, and `vertical_scroll_sensitivity` is what makes it faster. It
+  resolution. `vertical_scroll_sensitivity` scales that distance; without
+  momentum scrolling so does `smooth_scroll_step`, and
+  `smooth_scroll_acceleration` adds to it on fast spins. A smooth wheel
   needs the input access the mouse hook needs (Accessibility on macOS) and
   `capture_mouse_events` on; without them the wheel stays native. The agent
   hands the wheel back to native reporting when the switch goes off, the mouse
