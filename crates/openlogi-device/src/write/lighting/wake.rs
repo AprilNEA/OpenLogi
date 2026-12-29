@@ -44,31 +44,63 @@ pub enum RgbWake {
 /// another client that answers each lighting write with full power.
 const MAX_POWER_RESETS: u8 = 4;
 
+/// What a device's `0x8071` events say about its lighting so far.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WakeState {
+    /// The device timed out, or may have: the next user activity is a wake.
+    Idle,
+    /// The device is awake. The last wake allows this many more
+    /// [`RgbWake::PowerReset`]s.
+    Active { power_resets_left: u8 },
+}
+
+impl WakeState {
+    /// Take in `event`, and return what the lighting needs now.
+    fn advance(&mut self, event: &RgbEffectsEvent) -> Option<RgbWake> {
+        match (*self, event) {
+            (_, RgbEffectsEvent::UserActivity(ActivityEventType::NoActivityTimeoutReached)) => {
+                *self = Self::Idle;
+                None
+            }
+            (
+                Self::Idle,
+                RgbEffectsEvent::UserActivity(ActivityEventType::UserActivityDetected),
+            ) => {
+                *self = Self::Active {
+                    power_resets_left: MAX_POWER_RESETS,
+                };
+                Some(RgbWake::Activity)
+            }
+            (
+                Self::Active { power_resets_left },
+                RgbEffectsEvent::PowerModeSetElsewhere {
+                    mode: None | Some(RgbPowerMode::FullRgb),
+                },
+            ) => {
+                *self = Self::Active {
+                    power_resets_left: power_resets_left.checked_sub(1)?,
+                };
+                Some(RgbWake::PowerReset)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// The `0x8071` events of one device that decide when its lighting needs a
 /// wake or a new lighting write.
 pub struct RgbWakeListener {
     events: Boxed<RgbEffectsEvent>,
-    /// Whether the device went idle since the last wake.
-    idle: bool,
-    /// How many more [`RgbWake::PowerReset`]s the last wake allows.
-    power_resets_left: u8,
+    state: WakeState,
     /// Keeps the event subscription registered on the channel.
     _feature: Option<Arc<RgbEffectsFeature>>,
 }
 
 impl RgbWakeListener {
-    /// Treat the device as idle now, so the next user activity is a wake. A
-    /// caller that reopens a listener after a gap calls this: the idle event
-    /// can have come while no subscription existed.
-    #[must_use]
-    pub fn assume_idle(mut self) -> Self {
-        self.idle = true;
-        self
-    }
-
     /// Subscribe to the `0x8071` events of the device on `shared`. Events
-    /// that arrive before this call are not seen. `available` must reject
-    /// retired publications and suspended host I/O.
+    /// that arrive before this call are not seen, so the device can be idle
+    /// already: the first user activity the listener sees is a wake.
+    /// `available` must reject retired publications and suspended host I/O.
     pub async fn open(
         shared: &SharedChannel,
         available: impl Fn() -> bool,
@@ -76,14 +108,13 @@ impl RgbWakeListener {
         let feature = open_engine(shared, &scope(available)).await?;
         Ok(Self {
             events: feature.listen().boxed(),
-            idle: false,
-            power_resets_left: 0,
+            state: WakeState::Idle,
             _feature: Some(feature),
         })
     }
 
-    /// Wait for the next [`RgbWake`]. The first user activity after the
-    /// no-activity timeout is a wake. Later activity gives no wake until the
+    /// Wait for the next [`RgbWake`]. The first user activity after the open or
+    /// the no-activity timeout is a wake. Later activity gives no wake until the
     /// device times out again, so a burst of key presses wakes it once. Full
     /// power that this channel did not set counts only between a wake and the
     /// next timeout, a limited number of times. A listener from [`Self::open`]
@@ -91,33 +122,23 @@ impl RgbWakeListener {
     /// drop it to stop listening.
     pub async fn next_wake(&mut self) -> Option<RgbWake> {
         loop {
-            match self.events.next().await? {
+            let event = self.events.next().await?;
+            let before = self.state;
+            let wake = self.state.advance(&event);
+            match event {
                 RgbEffectsEvent::UserActivity(ActivityEventType::NoActivityTimeoutReached) => {
                     debug!("0x8071 lighting idle");
-                    self.idle = true;
-                    self.power_resets_left = 0;
                 }
                 RgbEffectsEvent::UserActivity(ActivityEventType::UserActivityDetected) => {
-                    debug!(wake = self.idle, "0x8071 user activity");
-                    if std::mem::take(&mut self.idle) {
-                        self.power_resets_left = MAX_POWER_RESETS;
-                        return Some(RgbWake::Activity);
-                    }
+                    debug!(wake = wake.is_some(), "0x8071 user activity");
                 }
                 RgbEffectsEvent::PowerModeSetElsewhere { mode } => {
-                    debug!(
-                        ?mode,
-                        left = self.power_resets_left,
-                        "0x8071 power mode set elsewhere"
-                    );
-                    if matches!(mode, None | Some(RgbPowerMode::FullRgb))
-                        && let Some(left) = self.power_resets_left.checked_sub(1)
-                    {
-                        self.power_resets_left = left;
-                        return Some(RgbWake::PowerReset);
-                    }
+                    debug!(?mode, ?before, "0x8071 power mode set elsewhere");
                 }
                 _ => {}
+            }
+            if wake.is_some() {
+                return wake;
             }
         }
     }

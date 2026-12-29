@@ -71,12 +71,11 @@ async fn keyboard_with(
     (SharedChannel::new(channel, route), handle, events)
 }
 
-/// A listener that sees `events`, then stops.
+/// A listener that sees `events` from its open on, then stops.
 fn listener(events: Vec<RgbEffectsEvent>) -> RgbWakeListener {
     RgbWakeListener {
         events: stream::iter(events).boxed(),
-        idle: false,
-        power_resets_left: 0,
+        state: WakeState::Idle,
         _feature: None,
     }
 }
@@ -181,8 +180,9 @@ async fn a_burst_of_activity_after_idle_wakes_once() {
 }
 
 #[tokio::test]
-async fn activity_without_idle_gives_no_wake() {
-    assert_eq!(wake_writes(listener(vec![ACTIVE])).await, 0);
+async fn the_first_activity_after_the_open_wakes_once() {
+    // The device can have gone idle before the listener subscribed.
+    assert_eq!(wake_writes(listener(vec![ACTIVE, ACTIVE])).await, 1);
 }
 
 /// Every [`RgbWake`] that `events` give, in order.
@@ -213,8 +213,8 @@ async fn full_power_set_elsewhere_after_a_wake_asks_for_the_lighting_again() {
 #[tokio::test]
 async fn full_power_set_elsewhere_counts_only_between_a_wake_and_the_next_idle() {
     let full = power_set(Some(RgbPowerMode::FullRgb));
-    assert_eq!(wakes(vec![full, ACTIVE, full]).await, []);
     // The wake that follows writes the lighting anyway.
+    assert_eq!(wakes(vec![full, ACTIVE]).await, [RgbWake::Activity]);
     assert_eq!(wakes(vec![IDLE, full, ACTIVE]).await, [RgbWake::Activity]);
     assert_eq!(
         wakes(vec![IDLE, ACTIVE, IDLE, full]).await,
@@ -236,6 +236,9 @@ async fn a_lower_power_mode_set_elsewhere_gives_no_wake() {
 async fn a_device_that_answers_every_paint_with_full_power_stops_getting_paints() {
     let mut events = vec![IDLE, ACTIVE];
     events.extend([power_set(Some(RgbPowerMode::FullRgb)); 50]);
+    // More activity without an idle event allows no new paints.
+    events.push(ACTIVE);
+    events.push(power_set(Some(RgbPowerMode::FullRgb)));
     let wakes = wakes(events).await;
     assert_eq!(wakes.len(), 1 + usize::from(MAX_POWER_RESETS));
 }

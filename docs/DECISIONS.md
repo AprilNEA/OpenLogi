@@ -646,6 +646,12 @@ able to take it until a power cycle.
   switches the event byte by state (`01 03 04` active, `01 03 02` idle), runs
   its own sleep timer and dim ramp, and releases with `01 00 00`. Here the
   firmware does the sleep part, and the release keeps the event flags.
+- **A new listener assumes the keyboard is idle.** The first user activity it
+  sees is a wake. The idle event can come between the claim and the
+  subscription. The keyboard can also be idle before the claim, and nothing
+  says that it repeats the event for a new claim. Subscribing before the
+  claim would cover only the first case. The cost is one extra wake when the
+  keyboard was not idle.
 - **Full power set elsewhere after a wake repeats the paint.** A PRO X TKL
   LIGHTSPEED on its cable sends a `setRgbPowerMode` response nobody asked for
   (software id `0xf`) when it wakes, and again about 4 s later, and then shows

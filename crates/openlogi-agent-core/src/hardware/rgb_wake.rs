@@ -67,7 +67,6 @@ async fn listen(
     let unit = claim.unit();
     let replaced = replaced(&access.registry, &route, &connection);
     tokio::pin!(replaced);
-    let mut gap = false;
     loop {
         // Waiting holds no strong handle: only a published connection is held.
         let channel = tokio::select! {
@@ -89,12 +88,10 @@ async fn listen(
             Ok(listener) => listener,
             Err(error) if withdrawn || !access.registry.is_current(&channel) => {
                 debug!(%route, ?error, "connection unpublished while the wake listener opened: waiting");
-                gap = true;
                 continue;
             }
             Err(error) if !access.device_io.allows_io() => {
                 debug!(%route, ?error, "host device I/O suspended while the wake listener opened: trying again");
-                gap = true;
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 continue;
             }
@@ -104,9 +101,6 @@ async fn listen(
                 return;
             }
         };
-        if std::mem::take(&mut gap) {
-            listener = listener.assume_idle();
-        }
         debug!(%route, "listening for 0x8071 user activity");
         loop {
             tokio::select! {
@@ -153,7 +147,6 @@ async fn listen(
                 }
                 () = unpublished(&access.registry, &channel) => {
                     debug!(%route, "connection no longer published: letting it go");
-                    gap = true;
                     break;
                 }
             }

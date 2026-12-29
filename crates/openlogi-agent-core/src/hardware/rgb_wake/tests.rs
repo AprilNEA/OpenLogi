@@ -180,12 +180,23 @@ impl Link {
             .collect()
     }
 
+    fn send_idle(&self) {
+        self.send_user_activity(0);
+    }
+
+    fn send_activity(&self) {
+        self.send_user_activity(1);
+    }
+
+    fn send_user_activity(&self, kind: u8) {
+        let mut report = vec![0; 20];
+        report[..5].copy_from_slice(&[0x11, self.index, RGB, 0x10, kind]);
+        self.opened.reports.send(report).unwrap();
+    }
+
     fn send_idle_and_activity(&self) {
-        for activity in [0, 1] {
-            let mut report = vec![0; 20];
-            report[..5].copy_from_slice(&[0x11, self.index, RGB, 0x10, activity]);
-            self.opened.reports.send(report).unwrap();
-        }
+        self.send_idle();
+        self.send_activity();
     }
 
     /// Report full power with software id `0xf`, as a wired PRO X TKL
@@ -598,6 +609,42 @@ async fn an_unpublish_during_the_listener_start_waits_for_the_same_connection() 
             .contains(&(HANDED_BACK_CONTROL, FOUND_EVENTS)),
         "an unpublished route keeps power control"
     );
+}
+
+#[tokio::test]
+async fn a_key_press_wakes_a_keyboard_that_went_idle_during_the_claim() {
+    let keyboard = unclaimed("rgb-wake-idle-in-claim").await;
+    // Nothing listens until the claim is done, so this idle event is lost.
+    let link = Link {
+        opened: Arc::clone(&keyboard.link.opened),
+        index: keyboard.link.index,
+    };
+    *keyboard
+        .script
+        .on_engine_lookup
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Box::new(move || link.send_idle()));
+    paint(&keyboard.access, &keyboard.route, COLOR).await;
+    keyboard.listening(2).await;
+
+    bounded("a key press to wake the keyboard", async {
+        loop {
+            // The keyboard repeats the event; one sent before the subscription is lost too.
+            keyboard.link.send_activity();
+            if keyboard.link.full_power_writes() > 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        until(|| keyboard.link.repaints_of(COLOR) > 0).await,
+        "no repaint"
+    );
+    // The rest of the burst is the same wake.
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(keyboard.link.full_power_writes(), 1);
 }
 
 #[tokio::test]
