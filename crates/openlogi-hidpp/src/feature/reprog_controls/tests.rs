@@ -117,6 +117,39 @@ fn decodes_events() {
     );
 }
 
+/// Every `getCidReporting` shares one header, so the CID in the payload is the
+/// only thing that ties a reply to the control it describes.
+#[test]
+fn cid_reporting_refuses_a_reply_for_another_control() {
+    use std::sync::Arc;
+
+    use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
+    use crate::feature::CreatableFeature as _;
+    use crate::protocol::v20::{Message, MessageHeader};
+
+    futures::executor::block_on(async {
+        let (raw, handle) = MockRawHidChannel::new();
+        let channel = Arc::new(channel_with_reader(raw).await);
+        let feature = ReprogControlsFeature::new(channel, 2, 7);
+        let header = MessageHeader {
+            device_index: 2,
+            feature_index: 7,
+            function_id: U4::from_lo(2),
+            software_id: U4::from_lo(1),
+        };
+        let mut diverted = [0; 16];
+        diverted[..3].copy_from_slice(&[0x00, 0xc3, 0b1]);
+
+        handle.queue_response(Message::Long(header, diverted).into());
+        let own = feature.get_cid_reporting(ControlId(0x00c3)).await;
+        assert!(own.expect("the reply names this control").diverted);
+
+        handle.queue_response(Message::Long(header, diverted).into());
+        let other = feature.get_cid_reporting(ControlId(0x0053)).await;
+        std::assert_matches!(other, Err(Hidpp20Error::UnsupportedResponse));
+    });
+}
+
 /// Another client's `setCidReporting` reaches this channel only as a response
 /// that matches none of its requests. The event stream publishes it as a
 /// reporting change. This channel's own response is never published, matched

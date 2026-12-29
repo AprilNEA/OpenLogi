@@ -357,7 +357,10 @@ impl RenderOnce for PhotoKey {
             // The key being configured carries a heavier ring and a halo.
             .when(state == KeyState::Selected, |key| {
                 key.border(px(PHOTO_SELECTED_RING_W))
-                    .child(super::selected_picture_halo(ring_radii, PHOTO_SELECTED_RING_W))
+                    .child(super::selected_picture_halo(
+                        ring_radii,
+                        PHOTO_SELECTED_RING_W,
+                    ))
             })
             .cursor_pointer()
             .children(face)
