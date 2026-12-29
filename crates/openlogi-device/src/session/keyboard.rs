@@ -1167,45 +1167,65 @@ mod tests {
     use crate::channel::scripted::{ScriptedRawHidChannel, ping_reply, scripted_channel};
     use openlogi_core::binding::{GridKey, KNOWN_CONTROLS};
 
-    /// The `0x4610` rollers a session resolves for a device with
-    /// `MultiRoller` in pairing slot 3 of a Bolt receiver, which reports
-    /// `model_id` through `0x0003`.
-    async fn rollers_behind_a_receiver(model_id: u16) -> Option<BTreeMap<Rotary, (RollerId, u16)>> {
+    /// The `0x4610` rollers a session resolves for a device in pairing slot 3
+    /// of a Bolt receiver that reports `model_id` through `0x0003`, with or
+    /// without `MultiRoller`, and how many `0x0003` lookups and reads the
+    /// session sent.
+    async fn rollers_behind_a_receiver(
+        model_id: u16,
+        has_rollers: bool,
+    ) -> (Option<BTreeMap<Rotary, (RollerId, u16)>>, usize) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
         const INFO_INDEX: u8 = 0x02;
         const ROLLER_INDEX: u8 = 0x0d;
-        let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
-            if let Some(reply) = ping_reply(request) {
-                return Some(reply);
-            }
-            let mut reply = vec![0; 20];
-            reply[0] = 0x11;
-            reply[1..4].copy_from_slice(&request[1..4]);
-            match (request[2], request[3] >> 4) {
-                (0x00, 0) => {
-                    reply[4] = match u16::from_be_bytes([request[4], request[5]]) {
-                        DeviceInformationFeature::ID => INFO_INDEX,
-                        MultiRollerFeature::ID => ROLLER_INDEX,
-                        _ => 0,
-                    };
+        let info_requests = Arc::new(AtomicUsize::new(0));
+        let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder({
+            let info_requests = Arc::clone(&info_requests);
+            move |request| {
+                if let Some(reply) = ping_reply(request) {
+                    return Some(reply);
                 }
-                (INFO_INDEX, 0) => reply[11..13].copy_from_slice(&model_id.to_be_bytes()),
-                (ROLLER_INDEX, 1) => reply[4] = if request[4] == 1 { 0xb4 } else { 0x28 },
-                _ => return None,
+                let mut reply = vec![0; 20];
+                reply[0] = 0x11;
+                reply[1..4].copy_from_slice(&request[1..4]);
+                match (request[2], request[3] >> 4) {
+                    (0x00, 0) => {
+                        reply[4] = match u16::from_be_bytes([request[4], request[5]]) {
+                            DeviceInformationFeature::ID => {
+                                info_requests.fetch_add(1, Ordering::Relaxed);
+                                INFO_INDEX
+                            }
+                            MultiRollerFeature::ID if has_rollers => ROLLER_INDEX,
+                            _ => 0,
+                        };
+                    }
+                    (INFO_INDEX, 0) => {
+                        info_requests.fetch_add(1, Ordering::Relaxed);
+                        reply[11..13].copy_from_slice(&model_id.to_be_bytes());
+                    }
+                    (ROLLER_INDEX, 1) => reply[4] = if request[4] == 1 { 0xb4 } else { 0x28 },
+                    _ => return None,
+                }
+                Some(reply)
             }
-            Some(reply)
         });
-        let shared = SharedChannel::new(
-            scripted_channel(raw).await,
-            DeviceRoute::Bolt {
-                receiver_uid: "AABBCC".into(),
-                slot: 3,
-            },
-        );
-        let device = open_device(&shared).await.expect("the device answers");
-        arm_rollers(&shared, &device)
-            .await
-            .expect("every lookup is answered")
-            .map(|armed| armed.rollers)
+        let resolved = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let shared = SharedChannel::new(
+                scripted_channel(raw).await,
+                DeviceRoute::Bolt {
+                    receiver_uid: "AABBCC".into(),
+                    slot: 3,
+                },
+            );
+            let device = open_device(&shared).await.expect("the device answers");
+            arm_rollers(&shared, &device)
+                .await
+                .expect("every lookup is answered")
+                .map(|armed| armed.rollers)
+        })
+        .await
+        .expect("the rollers resolve before the test deadline");
+        (resolved, info_requests.load(Ordering::Relaxed))
     }
 
     /// A Bolt route names no product, so the dialpad's own model ID says
@@ -1213,7 +1233,7 @@ mod tests {
     #[tokio::test]
     async fn a_dialpad_behind_a_receiver_resolves_its_dial_and_roller() {
         assert_eq!(
-            rollers_behind_a_receiver(0xbc00).await,
+            rollers_behind_a_receiver(0xbc00, true).await.0,
             Some(BTreeMap::from([
                 (Rotary::Dial, (RollerId(1), 180)),
                 (Rotary::Roller, (RollerId(0), 40)),
@@ -1224,7 +1244,14 @@ mod tests {
     /// Rollers alone don't make a dialpad: an unknown product's stay native.
     #[tokio::test]
     async fn an_unknown_device_with_rollers_behind_a_receiver_stays_native() {
-        assert_eq!(rollers_behind_a_receiver(0xb034).await, None);
+        assert_eq!(rollers_behind_a_receiver(0xb034, true).await.0, None);
+    }
+
+    /// A receiver keyboard without `0x4610` costs its session one feature
+    /// lookup: it is never asked which product it is.
+    #[tokio::test]
+    async fn a_keyboard_without_rollers_behind_a_receiver_is_not_asked_its_model() {
+        assert_eq!(rollers_behind_a_receiver(0xbc00, false).await, (None, 0));
     }
 
     /// The keyboard catalog names keys; the mouse capture path owns the
