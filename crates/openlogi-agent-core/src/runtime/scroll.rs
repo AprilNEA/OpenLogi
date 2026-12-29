@@ -441,7 +441,7 @@ impl Pulse {
 }
 
 /// The two instants a reversal is measured from.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Flip {
     /// Last tick of the direction scrolled away from: the cooldown ramp's
     /// reference.
@@ -451,21 +451,64 @@ struct Flip {
     started_at: Instant,
 }
 
-/// A run of ticks in one direction that has not yet crossed
-/// [`REVERSAL_COMMIT`]: against the committed direction, or either way while
-/// none is committed.
-#[derive(Clone, Copy)]
-struct PendingFlip {
-    /// Sign of the run.
-    sign: i8,
-    /// The flip it would commit, or `None` when there is no warm direction
-    /// to depart from, leaving nothing to cool.
-    flip: Option<Flip>,
-    /// The run's raw distance so far.
+/// Which way an axis scrolls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Heading {
+    Positive,
+    Negative,
+}
+
+impl Heading {
+    fn of(value: f64) -> Self {
+        if value > 0.0 {
+            Self::Positive
+        } else {
+            Self::Negative
+        }
+    }
+
+    fn opposite(self) -> Self {
+        match self {
+            Self::Positive => Self::Negative,
+            Self::Negative => Self::Positive,
+        }
+    }
+}
+
+/// Ticks one way that have not yet taken the direction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Run {
+    /// Raw distance so far, always short of [`REVERSAL_COMMIT`].
     distance: f64,
-    /// Arrival of the run's latest tick. A run that stops for a full
+    /// Arrival of the latest tick. A run that stops for a full
     /// [`REVERSAL_COOLDOWN`] was jitter, and is dropped.
     last_at: Instant,
+}
+
+impl Run {
+    /// Add one tick to `run`, or start a run with it. `None` once the run
+    /// has crossed the commit floor, and so takes the direction.
+    fn extend(run: Option<Self>, value: f64, at: Instant) -> Option<Self> {
+        let distance = run.map_or(0.0, |run| run.distance) + value.abs();
+        (distance < REVERSAL_COMMIT - REVERSAL_COMMIT_SLACK).then_some(Self {
+            distance,
+            last_at: at,
+        })
+    }
+}
+
+/// A committed scroll direction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Travel {
+    heading: Heading,
+    /// Arrival of this direction's latest tick. The axis goes cold when it is
+    /// a full [`REVERSAL_COOLDOWN`] old, however busy the source's other axis
+    /// has been meanwhile: sub-commit jitter back the other way is not
+    /// scrolling, so it never refreshes this.
+    last_at: Instant,
+    /// The flip that took this direction, while the burst it started is
+    /// still recovering ([`REVERSAL_RECOVERY`]).
+    recovering: Option<Flip>,
 }
 
 /// One axis of cold-start attenuation for quick direction reversals of
@@ -479,23 +522,29 @@ struct PendingFlip {
 /// [`REVERSAL_COOLDOWN`], reproduces the measured cold-start ramp on quick
 /// flips and leaves leisurely reversals (which arrive cold anyway) exactly
 /// unscaled.
-#[derive(Default)]
-struct ReversalCooldown {
-    /// Sign of the committed scroll direction; `0` while none is: before
-    /// any input, and again once the axis has gone cold.
-    dir: i8,
-    /// Arrival of the committed direction's most recent tick; `None` while
-    /// no direction is committed. The axis goes cold when this is a full
-    /// [`REVERSAL_COOLDOWN`] old, however busy the source's other axis has
-    /// been meanwhile: sub-commit jitter back the other way is not
-    /// scrolling, so it never refreshes this.
-    last_at: Option<Instant>,
-    /// A committed reversal still within [`REVERSAL_RECOVERY`]. It is kept
-    /// apart from `pending`, so a sub-commit tick back the old way during the
-    /// recovery cannot discard it.
-    recovering: Option<Flip>,
-    /// Ticks that have not yet committed a direction.
-    pending: Option<PendingFlip>,
+///
+/// [`Self::attenuate`] is the only writer: every tick first lets time pass
+/// ([`Self::settled`]), then moves the axis on ([`Self::ticked`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum ReversalCooldown {
+    /// No direction and no run toward one: before any input, and again once
+    /// the axis has gone cold.
+    #[default]
+    Cold,
+    /// No direction yet, but ticks toward one. There is nothing to reverse,
+    /// so they pass whole.
+    Starting { heading: Heading, run: Run },
+    /// Scrolling in a committed direction.
+    Scrolling(Travel),
+    /// Ticks against a direction that is still warm. They are cooled, but
+    /// until they cross the commit floor they may be free-spin jitter, so
+    /// `from` is kept, a recovery of its own included.
+    Flipping {
+        from: Travel,
+        /// Arrival of the flip's first tick.
+        started_at: Instant,
+        run: Run,
+    },
 }
 
 impl ReversalCooldown {
@@ -520,72 +569,105 @@ impl ReversalCooldown {
         value.signum() * (compressed + (magnitude - compressed) * recovery)
     }
 
+    /// Take one tick and return what is left of it.
     fn attenuate(&mut self, value: f64, at: Instant) -> f64 {
         if value == 0.0 {
             return value;
         }
+        let (next, scaled) = self.settled(at).ticked(value, at);
+        *self = next;
+        scaled
+    }
+
+    /// The state once time alone has passed, up to `at`.
+    fn settled(self, at: Instant) -> Self {
         let cold = |last: Instant| at.saturating_duration_since(last) >= REVERSAL_COOLDOWN;
-        if self.last_at.is_some_and(cold) {
-            // Cold axis: the departed direction's acceleration has decayed
-            // and any flip is over, so the axis is uncommitted again, as
-            // before any input, and this tick starts exactly unscaled. A
-            // flip still under way keeps its distance, though not its warm
-            // references, so a slow flip still commits.
-            self.dir = 0;
-            self.last_at = None;
-            self.recovering = None;
-            if let Some(pending) = &mut self.pending {
-                pending.flip = None;
+        match self {
+            Self::Starting { run, .. } if cold(run.last_at) => Self::Cold,
+            Self::Scrolling(travel) if cold(travel.last_at) => Self::Cold,
+            // The departed direction's acceleration has decayed, so there is
+            // nothing left to reverse. The run keeps its distance, though not
+            // its warm references, so a slow flip still commits. The worker's
+            // clock never runs backwards, so a run is never older than the
+            // direction it opposes and cannot go cold before it.
+            Self::Flipping { from, run, .. } if cold(from.last_at) => {
+                if cold(run.last_at) {
+                    Self::Cold
+                } else {
+                    Self::Starting {
+                        heading: from.heading.opposite(),
+                        run,
+                    }
+                }
             }
+            warm => warm,
         }
-        if self.pending.is_some_and(|pending| cold(pending.last_at)) {
-            self.pending = None;
-        }
-        let sign: i8 = if value > 0.0 { 1 } else { -1 };
-        if sign == self.dir {
-            self.last_at = Some(at);
-            // Opposing ticks that never committed were free-spin jitter, and
-            // the main direction resumed: drop them. A committed reversal
-            // still recovering keeps rescaling until its compression has
-            // fully faded.
-            self.pending = None;
-            return match self.recovering {
-                Some(flip) if at.saturating_duration_since(flip.started_at) < REVERSAL_RECOVERY => {
-                    Self::rescale(value, flip, at)
-                }
-                _ => {
-                    self.recovering = None;
-                    value
-                }
-            };
-        }
-        // Opposing tick, or any tick while no direction is committed: it
-        // takes the direction only once its run crosses the commit floor, so
-        // jitter never does. Keep the run's references, or start a fresh run
-        // from the departed direction's last arrival, if there is one.
-        if self.pending.is_some_and(|pending| pending.sign != sign) {
-            self.pending = None;
-        }
-        let departed_at = self.last_at;
-        let pending = self.pending.get_or_insert_with(|| PendingFlip {
-            sign,
-            flip: departed_at.map(|departed_at| Flip {
-                departed_at,
-                started_at: at,
+    }
+
+    /// The state after a nonzero tick, and what is left of the tick.
+    fn ticked(self, value: f64, at: Instant) -> (Self, f64) {
+        let heading = Heading::of(value);
+        let (from, started_at, run) = match self {
+            Self::Cold => return (Self::start(None, value, at), value),
+            Self::Starting { heading: way, run } => {
+                let run = (way == heading).then_some(run);
+                return (Self::start(run, value, at), value);
+            }
+            // The direction goes on. Opposing ticks that never committed
+            // were free-spin jitter, and are dropped; a reversal still
+            // recovering keeps rescaling until its compression has faded.
+            Self::Scrolling(travel) | Self::Flipping { from: travel, .. }
+                if travel.heading == heading =>
+            {
+                let recovering = travel.recovering.filter(|flip| {
+                    at.saturating_duration_since(flip.started_at) < REVERSAL_RECOVERY
+                });
+                let next = Self::Scrolling(Travel {
+                    heading,
+                    last_at: at,
+                    recovering,
+                });
+                let scaled = recovering.map_or(value, |flip| Self::rescale(value, flip, at));
+                return (next, scaled);
+            }
+            Self::Scrolling(from) => (from, at, None),
+            Self::Flipping {
+                from,
+                started_at,
+                run,
+            } => (from, started_at, Some(run)),
+        };
+        let flip = Flip {
+            departed_at: from.last_at,
+            started_at,
+        };
+        let next = match Run::extend(run, value, at) {
+            Some(run) => Self::Flipping {
+                from,
+                started_at,
+                run,
+            },
+            None => Self::Scrolling(Travel {
+                heading,
+                last_at: at,
+                recovering: Some(flip),
             }),
-            distance: 0.0,
-            last_at: at,
-        });
-        pending.distance += value.abs();
-        pending.last_at = at;
-        let flip = pending.flip;
-        if pending.distance >= REVERSAL_COMMIT - REVERSAL_COMMIT_SLACK {
-            self.dir = sign;
-            self.last_at = Some(at);
-            self.recovering = flip;
-            self.pending = None;
+        };
+        (next, Self::rescale(value, flip, at))
+    }
+
+    /// The state after a tick with no direction to reverse: still a run
+    /// toward one, or committed with nothing to recover from.
+    fn start(run: Option<Run>, value: f64, at: Instant) -> Self {
+        let heading = Heading::of(value);
+        match Run::extend(run, value, at) {
+            Some(run) => Self::Starting { heading, run },
+            None => Self::Scrolling(Travel {
+                heading,
+                last_at: at,
+                recovering: None,
+            }),
         }
-        flip.map_or(value, |flip| Self::rescale(value, flip, at))
     }
 }
 

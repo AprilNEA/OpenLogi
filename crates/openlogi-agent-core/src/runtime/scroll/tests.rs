@@ -2931,6 +2931,193 @@ fn reversal_cooldown_scales_by_time_since_the_departed_direction() {
     assert!((cooldown.attenuate(4.0, at(2068)) - 4.0).abs() < EPSILON);
 }
 
+/// Instants, in milliseconds, for the reversal state tables below.
+struct Reversals {
+    base: Instant,
+}
+
+impl Reversals {
+    /// When every tick of the tables arrives.
+    const NOW: u64 = 1000;
+
+    fn at(&self, millis: u64) -> Instant {
+        self.base + Duration::from_millis(millis)
+    }
+
+    fn flip(&self, departed_at: u64, started_at: u64) -> Flip {
+        Flip {
+            departed_at: self.at(departed_at),
+            started_at: self.at(started_at),
+        }
+    }
+
+    fn run(&self, distance: f64, last_at: u64) -> Run {
+        Run {
+            distance,
+            last_at: self.at(last_at),
+        }
+    }
+
+    fn starting(&self, heading: Heading, distance: f64, last_at: u64) -> ReversalCooldown {
+        ReversalCooldown::Starting {
+            heading,
+            run: self.run(distance, last_at),
+        }
+    }
+
+    fn travel(&self, heading: Heading, last_at: u64, recovering: Option<Flip>) -> Travel {
+        Travel {
+            heading,
+            last_at: self.at(last_at),
+            recovering,
+        }
+    }
+
+    /// The state a tick of the tables leaves when it goes on in, or takes, a
+    /// direction.
+    fn scrolling(&self, heading: Heading, recovering: Option<Flip>) -> ReversalCooldown {
+        ReversalCooldown::Scrolling(self.travel(heading, Self::NOW, recovering))
+    }
+
+    fn flipping(&self, from: Travel, started_at: u64, run: Run) -> ReversalCooldown {
+        ReversalCooldown::Flipping {
+            from,
+            started_at: self.at(started_at),
+            run,
+        }
+    }
+
+    /// Check what +0.125, −0.125, +1 and −1 lead to from `state`, and that
+    /// neither an empty tick nor time short of a cooldown moves it.
+    fn assert_edges(&self, state: ReversalCooldown, nexts: &[ReversalCooldown; 4]) {
+        let now = self.at(Self::NOW);
+        for (value, expected) in [0.125, -0.125, 1.0, -1.0].into_iter().zip(nexts) {
+            let mut cooldown = state;
+            cooldown.attenuate(value, now);
+            assert_eq!(cooldown, *expected, "{state:?} after {value}");
+        }
+        let mut cooldown = state;
+        cooldown.attenuate(0.0, self.at(5000));
+        assert_eq!(cooldown, state, "an empty tick changes nothing");
+        assert_eq!(state.settled(now), state, "{state:?} is still warm");
+    }
+}
+
+#[test]
+fn an_axis_without_a_direction_takes_one_only_at_the_commit_floor() {
+    use Heading::{Negative, Positive};
+    const NOW: u64 = Reversals::NOW;
+
+    let t = Reversals {
+        base: Instant::now(),
+    };
+    t.assert_edges(
+        ReversalCooldown::Cold,
+        &[
+            t.starting(Positive, 0.125, NOW),
+            t.starting(Negative, 0.125, NOW),
+            t.scrolling(Positive, None),
+            t.scrolling(Negative, None),
+        ],
+    );
+    t.assert_edges(
+        t.starting(Positive, 0.25, 950),
+        &[
+            t.starting(Positive, 0.375, NOW),
+            t.starting(Negative, 0.125, NOW),
+            t.scrolling(Positive, None),
+            t.scrolling(Negative, None),
+        ],
+    );
+    // Small ticks take the direction together.
+    let mut summed = t.starting(Positive, 0.4, 950);
+    summed.attenuate(0.125, t.at(NOW));
+    assert_eq!(summed, t.scrolling(Positive, None));
+}
+
+#[test]
+fn a_committed_direction_yields_only_to_a_committed_flip() {
+    use Heading::{Negative, Positive};
+    const NOW: u64 = Reversals::NOW;
+
+    let t = Reversals {
+        base: Instant::now(),
+    };
+    for recovering in [None, Some(t.flip(800, 850))] {
+        let from = t.travel(Positive, 900, recovering);
+        t.assert_edges(
+            ReversalCooldown::Scrolling(from),
+            &[
+                t.scrolling(Positive, recovering),
+                t.flipping(from, NOW, t.run(0.125, NOW)),
+                t.scrolling(Positive, recovering),
+                t.scrolling(Negative, Some(t.flip(900, NOW))),
+            ],
+        );
+        t.assert_edges(
+            t.flipping(from, 920, t.run(0.25, 950)),
+            &[
+                t.scrolling(Positive, recovering),
+                t.flipping(from, 920, t.run(0.375, NOW)),
+                t.scrolling(Positive, recovering),
+                t.scrolling(Negative, Some(t.flip(900, 920))),
+            ],
+        );
+        // Small ticks take the direction together, the flip dated from the first.
+        let mut summed = t.flipping(from, 920, t.run(0.4, 950));
+        summed.attenuate(-0.125, t.at(NOW));
+        assert_eq!(summed, t.scrolling(Negative, Some(t.flip(900, 920))));
+    }
+}
+
+#[test]
+fn time_alone_only_ever_cools_an_axis_down() {
+    use Heading::{Negative, Positive};
+
+    let t = Reversals {
+        base: Instant::now(),
+    };
+    for recovering in [None, Some(t.flip(800, 850))] {
+        let from = t.travel(Positive, 900, recovering);
+        let flipping = t.flipping(from, 920, t.run(0.25, 950));
+        assert_eq!(flipping.settled(t.at(1299)), flipping);
+        // The departed direction goes cold before the run against it does:
+        // the run goes on, with nothing left to reverse, for a full cooldown
+        // from its latest tick.
+        for millis in [1300, 1349] {
+            assert_eq!(
+                flipping.settled(t.at(millis)),
+                t.starting(Negative, 0.25, 950)
+            );
+        }
+        assert_eq!(flipping.settled(t.at(1350)), ReversalCooldown::Cold);
+        let scrolling = ReversalCooldown::Scrolling(from);
+        assert_eq!(scrolling.settled(t.at(1299)), scrolling);
+        assert_eq!(scrolling.settled(t.at(1300)), ReversalCooldown::Cold);
+    }
+    let starting = t.starting(Positive, 0.25, 950);
+    assert_eq!(starting.settled(t.at(1349)), starting);
+    assert_eq!(starting.settled(t.at(1350)), ReversalCooldown::Cold);
+
+    // A recovery lasts its full window from the flip's first tick, and is
+    // dropped when its direction goes on after that.
+    let recovering = Some(t.flip(800, 850));
+    let from = t.travel(Positive, 2800, recovering);
+    for state in [
+        ReversalCooldown::Scrolling(from),
+        t.flipping(from, 2810, t.run(0.25, 2820)),
+    ] {
+        for (millis, kept) in [(2849, recovering), (2850, None)] {
+            let mut cooldown = state;
+            cooldown.attenuate(1.0, t.at(millis));
+            assert_eq!(
+                cooldown,
+                ReversalCooldown::Scrolling(t.travel(Positive, millis, kept))
+            );
+        }
+    }
+}
+
 #[test]
 fn jitter_during_a_committed_reversal_keeps_its_recovery() {
     const EPSILON: f64 = 1.0e-9;
