@@ -104,16 +104,19 @@ dispatch2 = "0.3.1"
 # grant watchers wake on; compiles to a heartbeat-only watch elsewhere.
 axwatch = "0.1"
 
-# Version-aligned GPUI snapshots. Keep the core and platform on one release so
-# the desktop, overlay, and their integrations share the same GPUI types.
-gpui = { package = "gpui-pre", version = "=0.3.10" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10", features = ["font-kit", "x11", "wayland"] }
-# Keep Kit on a release checkout: build.rs embeds its repository-level themes.
-# Use the default upstream GPUI backend, without the experimental gpui-fast feature.
-gpui-kit = { git = "https://github.com/longbridge/gpui-kit", tag = "v0.8.1" }
+# Official GPUI, on the release Kit pins. Keep the core and platform on one
+# release so the desktop, overlay, and their integrations share the same GPUI
+# types.
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "x11", "wayland"] }
+# Keep Kit on a git checkout: build.rs embeds its repository-level themes.
+# In v1.2.0 a wheel scroll never shows an auto-hiding scrollbar. This commit is
+# the fix (longbridge/gpui-kit#5287); return to a tag at the next Kit release.
+# Use the default GPUI backend, without the experimental gpui-fast feature.
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "0e11398908127d4063964aa374ae8a934224fbb6" }
 
-swr-core = "0.1"
-swr-gpui = { package = "swr-gpui-pre", version = "0.1" }
+swr-core = "0.4"
+swr-gpui = "0.4"
 
 [workspace.lints.rust]
 # Denied workspace-wide, but `deny` (not `forbid`) so a crate that genuinely

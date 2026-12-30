@@ -43,7 +43,7 @@ fn scanning(profile: &DeviceProfile) -> AgentSnapshot {
 }
 
 /// Start the way the event loop does: no device list yet, the main window
-/// open.
+/// asked for. It is open once the test parks.
 fn launch(config: Config, persistence: ConfigPersistence, cx: &mut App) {
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let resolver = AssetResolver::new();
@@ -71,6 +71,7 @@ fn page(cx: &mut App) -> (Route, DetailTab) {
     let main = cx
         .default_global::<WindowRegistry>()
         .main
+        .handle()
         .expect("the main window is open");
     main.update(cx, |root, _, cx| {
         let view = root
@@ -101,9 +102,9 @@ fn a_device_link_opens_that_device_cold_and_warm_and_never_its_replacement(
     cx: &mut TestAppContext,
 ) {
     cx.update(gpui_kit::init);
+    let profile = profile();
+    let dir = tempfile::tempdir().unwrap();
     cx.update(|cx| {
-        let profile = profile();
-        let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
         let (mut config, mut file) = ConfigFile::load_from_path(&path).unwrap();
         // Saved under the mouse's pairing slot, before the GUI moved the
@@ -112,6 +113,9 @@ fn a_device_link_opens_that_device_cold_and_warm_and_never_its_replacement(
         config.devices.entry(slot.into()).or_default().dpi = Some(Dpi::new(1600));
         file.save(&config).unwrap();
         launch(config, ConfigPersistence::UserFile(file), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
         let mut links = Deeplinks::default();
 
         // Cold: macOS delivers the URL before the agent's first complete
@@ -180,6 +184,9 @@ fn an_app_profile_link_opens_the_profile_the_selected_device_runs_the_app_under(
         );
         config.set_selected_device(Some(MOUSE.into()));
         launch(config, ConfigPersistence::MemoryOnly, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
         let mut links = Deeplinks::default();
         let profile_link = DeeplinkCommand::OpenAppProfile(PHOTOSHOP.into());
 
@@ -205,15 +212,22 @@ fn an_app_profile_link_opens_the_profile_the_selected_device_runs_the_app_under(
 #[gpui::test]
 fn window_links_open_their_window_and_replace_a_waiting_device_link(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    cx.update(|cx| {
-        launch(Config::ephemeral(), ConfigPersistence::MemoryOnly, cx);
-        let mut links = Deeplinks::default();
+    let mut links = Deeplinks::default();
+    cx.update(|cx| launch(Config::ephemeral(), ConfigPersistence::MemoryOnly, cx));
+    cx.run_until_parked();
 
+    cx.update(|cx| {
         links.dispatch(device_link(MOUSE), cx);
         links.dispatch(link("openlogi://add-device"), cx);
-        let add_device = cx.default_global::<WindowRegistry>().add_device;
+        // The window is still opening, so a second link must not open another.
+        links.dispatch(link("openlogi://add-device"), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let add_device = cx.default_global::<WindowRegistry>().add_device.handle();
         assert!(add_device.is_some());
         assert_eq!(cx.active_window(), add_device.map(Into::into));
+        assert_eq!(cx.windows().len(), 2);
         deliver(&snapshot_candidate(&profile()), &mut links, cx);
         assert_eq!(
             page(cx).0,
@@ -222,10 +236,36 @@ fn window_links_open_their_window_and_replace_a_waiting_device_link(cx: &mut Tes
         );
 
         links.dispatch(link("openlogi://open-flow"), cx);
-        let flow = cx.default_global::<WindowRegistry>().flow;
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let flow = cx.default_global::<WindowRegistry>().flow.handle();
         assert!(flow.is_some());
         assert_eq!(cx.active_window(), flow.map(Into::into));
         assert_eq!(cx.windows().len(), 3);
+    });
+}
+
+/// A cold launch can deliver a link and the device list before GPUI has opened
+/// the main window the launch asked for.
+#[gpui::test]
+fn a_link_followed_while_the_main_window_opens_shows_its_page(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        launch(Config::ephemeral(), ConfigPersistence::MemoryOnly, cx);
+        let mut links = Deeplinks::default();
+        deliver(&snapshot_candidate(&profile()), &mut links, cx);
+        links.dispatch(device_link(KEYBOARD), cx);
+        assert!(cx.windows().is_empty(), "the main window is still opening");
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(page(cx).0, device_page(KEYBOARD));
+        assert_eq!(
+            cx.windows().len(),
+            1,
+            "the link waits for the launch's window"
+        );
     });
 }
 
@@ -233,8 +273,9 @@ fn window_links_open_their_window_and_replace_a_waiting_device_link(cx: &mut Tes
 fn camera_links_open_the_camera_on_its_preview_or_its_device_information(cx: &mut TestAppContext) {
     const KEY: &str = "camera:046d:0893:serial:ab12";
     cx.update(gpui_kit::init);
+    cx.update(|cx| launch(Config::ephemeral(), ConfigPersistence::MemoryOnly, cx));
+    cx.run_until_parked();
     cx.update(|cx| {
-        launch(Config::ephemeral(), ConfigPersistence::MemoryOnly, cx);
         let mut links = Deeplinks::default();
         let camera = openlogi_camera::Camera {
             name: "StreamCam".into(),

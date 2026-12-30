@@ -21,7 +21,11 @@ use tracing::warn;
 
 use crate::app::AppView;
 use crate::ui::theme;
-use crate::windows::{WindowFit, WindowRegistry, main_titlebar_options};
+use crate::windows::{
+    SlotOf, WindowFit, WindowRegistry, WindowSlot, main_titlebar_options, open_in_slot, when_open,
+};
+
+const SLOT: SlotOf = |registry| &mut registry.main;
 
 /// The client size a fresh main window opens at when the work area holds it.
 pub(super) const PREFERRED_SIZE: Size<Pixels> = Size {
@@ -224,7 +228,7 @@ pub fn persist_bounds(cx: &mut App) {
     if !persistence_supported() {
         return;
     }
-    let Some(handle) = cx.default_global::<WindowRegistry>().main else {
+    let Some(handle) = cx.default_global::<WindowRegistry>().main.handle() else {
         return;
     };
     let Ok(WindowBounds::Windowed(bounds)) =
@@ -269,8 +273,11 @@ fn window_options(cx: &App) -> (WindowOptions, Option<WindowState>) {
 
 /// Open the main window — or focus the one already open.
 pub fn open(cx: &mut App) {
-    let existing = cx.default_global::<WindowRegistry>().main;
-    if let Some(handle) = existing
+    let entry = &cx.default_global::<WindowRegistry>().main;
+    if matches!(entry, WindowSlot::Opening(_)) {
+        return;
+    }
+    if let Some(handle) = entry.handle()
         && handle
             .update(cx, |_, window, _| window.activate_window())
             .is_ok()
@@ -283,7 +290,7 @@ pub fn open(cx: &mut App) {
     if let Some(state) = seeded {
         cx.default_global::<WindowRegistry>().last_saved_main_frame = Some(state);
     }
-    let opened = cx.open_window(options, |window, cx| {
+    let build = |window: &mut Window, cx: &mut App| {
         theme::apply_from_settings(Some(window), cx);
 
         let view = cx.new(|cx| AppView::new(window, cx));
@@ -299,16 +306,9 @@ pub fn open(cx: &mut App) {
         });
 
         cx.new(|cx| Root::new(view, window, cx).bg(cx.theme().background))
-    });
-
-    match opened {
-        Ok(handle) => {
-            let _ = handle.update(cx, |_, window, _| window.activate_window());
-            cx.default_global::<WindowRegistry>().main = Some(handle);
-            cx.activate(true);
-        }
-        Err(e) => warn!(error = %e, "could not open the main window"),
-    }
+    };
+    open_in_slot(SLOT, options, build, cx);
+    when_open(SLOT, |cx| cx.activate(true), cx);
 }
 
 /// Open the main window as the session anchor when no window is currently open.
@@ -323,9 +323,16 @@ pub fn ensure(cx: &mut App) {
 
 /// Focus or create the main window, then let its root view move to another
 /// page.
-pub(crate) fn navigate(cx: &mut App, to: impl FnOnce(&mut AppView, &mut Context<AppView>)) {
+pub(crate) fn navigate(
+    cx: &mut App,
+    to: impl FnOnce(&mut AppView, &mut Context<AppView>) + 'static,
+) {
     open(cx);
-    let Some(handle) = cx.default_global::<WindowRegistry>().main else {
+    when_open(SLOT, move |cx| show_page(to, cx), cx);
+}
+
+fn show_page(to: impl FnOnce(&mut AppView, &mut Context<AppView>), cx: &mut App) {
+    let Some(handle) = cx.default_global::<WindowRegistry>().main.handle() else {
         return;
     };
     let navigated = handle.update(cx, |root, _, cx| {

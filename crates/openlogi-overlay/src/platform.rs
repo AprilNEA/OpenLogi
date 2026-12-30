@@ -52,23 +52,23 @@ impl IndicatorBackend {
 /// window that fails to open must not sink the others; a set that opens none
 /// gives way to the next. A refusal the compositor repeats for the rest of the
 /// process ends its set at once.
-pub(crate) fn open_first<W, H>(
+pub(crate) async fn open_first<W, H>(
     alternatives: Vec<Vec<W>>,
-    open: impl FnMut(W) -> anyhow::Result<H>,
+    open: impl AsyncFnMut(W) -> anyhow::Result<H>,
 ) -> Option<H> {
-    open_first_with(alternatives, open, refused_for_good)
+    open_first_with(alternatives, open, refused_for_good).await
 }
 
-fn open_first_with<W, H>(
+async fn open_first_with<W, H>(
     alternatives: Vec<Vec<W>>,
-    mut open: impl FnMut(W) -> anyhow::Result<H>,
+    mut open: impl AsyncFnMut(W) -> anyhow::Result<H>,
     refused_for_good: impl Fn(&anyhow::Error) -> bool,
 ) -> Option<H> {
     let last = alternatives.len().saturating_sub(1);
     for (index, windows) in alternatives.into_iter().enumerate() {
         let mut first = None;
         for window in windows {
-            match open(window) {
+            match open(window).await {
                 Ok(handle) => {
                     first.get_or_insert(handle);
                 }
@@ -449,6 +449,8 @@ pub fn usable_area(_display: &CursorDisplay) -> Option<gpui::Bounds<gpui::Pixels
 mod tests {
     use std::cell::RefCell;
 
+    use futures_lite::future::block_on;
+
     use super::*;
 
     /// A window that opens as `name`, or fails to with `reason`.
@@ -461,14 +463,14 @@ mod tests {
         refusal: &'static str,
     ) -> (Option<&'static str>, Vec<&'static str>) {
         let tried = RefCell::new(Vec::new());
-        let opened = open_first_with(
+        let opened = block_on(open_first_with(
             alternatives,
-            |(name, outcome)| {
+            async |(name, outcome)| {
                 tried.borrow_mut().push(name);
                 outcome.map(|()| name).map_err(anyhow::Error::msg)
             },
             |error| error.to_string() == refusal,
-        );
+        ));
         (opened, tried.into_inner())
     }
 
@@ -546,16 +548,19 @@ mod tests {
     fn a_layer_shell_refusal_ends_its_set_and_is_remembered() {
         assert!(!refused_for_good(&anyhow::anyhow!("lost its output")));
         let mut tried = Vec::new();
-        let opened = open_first(vec![vec!["left", "right"], vec!["fallback"]], |name| {
-            tried.push(name);
-            if name == "fallback" {
-                Ok(name)
-            } else {
-                Err(anyhow::Error::from(
-                    gpui::layer_shell::LayerShellNotSupportedError,
-                ))
-            }
-        });
+        let opened = block_on(open_first(
+            vec![vec!["left", "right"], vec!["fallback"]],
+            async |name| {
+                tried.push(name);
+                if name == "fallback" {
+                    Ok(name)
+                } else {
+                    Err(anyhow::Error::from(
+                        gpui::layer_shell::LayerShellNotSupportedError,
+                    ))
+                }
+            },
+        ));
         assert_eq!(opened, Some("fallback"));
         assert_eq!(tried, ["left", "fallback"]);
         assert!(layer_shell_refused());

@@ -7,7 +7,7 @@ build instructions, see the [README](../README.md).
 
 - Stable Rust (Edition 2024, MSRV 1.100 — the floor tracks current stable)
 - macOS: Xcode 26+ with the optional **Metal Toolchain** component. The Metal
-  Toolchain is what GPUI's `gpui_macos` build script compiles shaders with; the
+  Toolchain is what GPUI's `gpui_platform_apple` build script compiles shaders with; the
   version floor is `actool`, which packaging uses to compile the app icon from
   its Icon Composer document. `OPENLOGI_DEVELOPER_DIR` overrides which Xcode is
   used when several are installed.
@@ -59,7 +59,7 @@ After a `devenv.nix` change, reload direnv so the new env takes effect:
 direnv reload    # or: exit your shell and `cd` back in
 ```
 
-Without that, GPUI's `gpui_macos` build script can't find Apple's `metal`
+Without that, GPUI's `gpui_platform_apple` build script can't find Apple's `metal`
 shader compiler, and link errors about missing `_write` / `_sysconf` /
 `_waitpid` symbols show up because the Nix `apple-sdk-14.4` stub doesn't
 expose `libSystem` the way Apple's real linker wants.

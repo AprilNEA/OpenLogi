@@ -107,9 +107,11 @@ fn permissions_page(
         });
         crate::windows::settings::open(cx);
     });
+    cx.run_until_parked();
     let handle = cx.update(|cx| {
         cx.global::<crate::windows::WindowRegistry>()
             .settings
+            .handle()
             .expect("Settings opened")
     });
     let mut visual = VisualTestContext::from_window(handle.into(), cx);

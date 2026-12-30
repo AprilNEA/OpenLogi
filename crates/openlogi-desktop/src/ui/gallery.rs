@@ -69,16 +69,20 @@ pub(crate) fn run() {
             cx.new(|cx| Root::new(view, window, cx).bg(cx.theme().background))
         });
 
-        match opened {
-            Ok(handle) => {
-                let _ = handle.update(cx, |_, window, _| window.activate_window());
-                cx.activate(true);
-            }
-            Err(error) => {
-                tracing::error!(%error, "could not open component gallery");
-                cx.quit();
-            }
-        }
+        cx.spawn(async move |cx| {
+            let opened = opened.await;
+            cx.update(|cx| match opened {
+                Ok(handle) => {
+                    let _ = handle.update(cx, |_, window, _| window.activate_window());
+                    cx.activate(true);
+                }
+                Err(error) => {
+                    tracing::error!(%error, "could not open component gallery");
+                    cx.quit();
+                }
+            });
+        })
+        .detach();
     });
 }
 

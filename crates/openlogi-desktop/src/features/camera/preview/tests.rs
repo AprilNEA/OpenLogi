@@ -148,6 +148,13 @@ fn draw(view: &Entity<CameraPreview>, cx: &mut VisualTestContext) {
     );
 }
 
+/// Draw the window without the preview, as leaving its tab does.
+fn draw_elsewhere(cx: &mut VisualTestContext) {
+    cx.draw(point(px(0.), px(0.)), size(px(1.), px(1.)), |_, _| {
+        gpui::Empty
+    });
+}
+
 #[gpui::test]
 fn permission_event_starts_the_waiting_target_exactly_once(cx: &mut TestAppContext) {
     let (view, capture) = preview(cx);
@@ -503,12 +510,14 @@ fn textures_follow_frame_generation_and_are_released_without_another_render(
             }
         ));
     });
+    draw_elsewhere(cx);
     assert!(!cx.update(|window, _| window.has_image_atlas_entry(&latest)));
     capture.frames.borrow()[1].publish(vec![7; 8]);
     draw(&view, cx);
     let replacement = view.read_with(cx, |view, _| view.current_image.clone().unwrap());
     assert!(cx.update(|window, _| window.has_image_atlas_entry(&replacement)));
     view.update(cx, |view, cx| view.set_target(None, cx));
+    draw_elsewhere(cx);
     assert!(!cx.update(|window, _| window.has_image_atlas_entry(&replacement)));
     view.read_with(cx, |view, _| assert!(view.current_image.is_none()));
 }
