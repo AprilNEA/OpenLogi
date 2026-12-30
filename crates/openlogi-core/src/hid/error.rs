@@ -137,9 +137,9 @@ pub enum WriteError {
         /// The rejected rate.
         requested: ReportRate,
     },
-    /// The device acknowledged a report-rate write but reads back a
-    /// different rate — for instance a gaming mouse whose onboard profile
-    /// owns the rate.
+    /// The device acknowledged or refused a report-rate write of a rate it
+    /// lists, and reads back a different rate — for instance a gaming mouse
+    /// whose onboard profile owns the rate.
     #[error("device reports {actual} Hz after a write of {requested} Hz")]
     ReportRateNotApplied {
         /// The rate that was written.
