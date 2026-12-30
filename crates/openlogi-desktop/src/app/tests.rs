@@ -188,31 +188,43 @@ fn open_device_detail(
     inventory: openlogi_core::device::DeviceInventory,
     config: openlogi_core::config::Config,
 ) -> (gpui::Entity<super::AppView>, &mut gpui::VisualTestContext) {
+    use gpui::AppContext as _;
+
+    use crate::services::assets::AssetResolver;
+    use crate::state::{AppState, Sources};
+
+    cx.update(|cx| {
+        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let resolver = AssetResolver::new();
+        let state = cx.new(|_| {
+            AppState::new(Sources {
+                inventories: &[inventory],
+                ..Sources::in_memory(config, &resolver, commands)
+            })
+        });
+        AppState::set_global(state, cx);
+    });
+    open_first_device(cx)
+}
+
+/// Open the main window as [`open_device_detail`] does, on the first device of
+/// the state already installed. Callers hold `LOCALE_LOCK`.
+pub(super) fn open_first_device(
+    cx: &mut gpui::TestAppContext,
+) -> (gpui::Entity<super::AppView>, &mut gpui::VisualTestContext) {
     use std::{cell::RefCell, rc::Rc};
 
     use gpui::AppContext as _;
     use gpui_kit::component::Root;
 
     use super::AppView;
-    use crate::services::assets::AssetResolver;
-    use crate::state::{AgentLink, AppState, Sources};
+    use crate::state::{AgentLink, AppState};
 
     rust_i18n::set_locale("en");
     cx.update(gpui_kit::init);
     cx.update(|cx| {
-        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-        let resolver = AssetResolver::new();
-        let state = cx.new(|_| {
-            let mut state = AppState::new(Sources {
-                inventories: &[inventory],
-                ..Sources::in_memory(config, &resolver, commands)
-            });
-            let _ = state.set_agent_link(AgentLink::Ready(status_with(
-                openlogi_ipc::SecureInput::Off,
-            )));
-            state
-        });
-        AppState::set_global(state, cx);
+        let healthy = status_with(openlogi_ipc::SecureInput::Off);
+        AppState::apply(cx, |state| state.set_agent_link(AgentLink::Ready(healthy)));
     });
     let hosted = Rc::new(RefCell::new(None));
     let slot = Rc::clone(&hosted);

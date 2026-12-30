@@ -12,10 +12,9 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::*;
 use crate::services::i18n::LOCALE_LOCK;
-use crate::services::ipc::{
-    Command, ReadHeadphoneVolume, ReadMicBlend, ReadMicGain, ReadMicMute, ReadMicPattern,
-};
-use crate::state::tests::{microphone::yeti_x_state, pointer_speed::install};
+use crate::services::ipc::Command;
+use crate::state::tests::install;
+use crate::state::tests::microphone::{KNOBS, Knobs, answer_every_read, yeti_x_state};
 use crate::ui::test_pointer::{click, draw, slide};
 
 /// The window's page, which shows the Audio tab or another one.
@@ -32,24 +31,6 @@ impl Render for Page {
             .when(self.on_audio_tab, |page| page.child(self.panel.clone()))
     }
 }
-
-/// What the microphone's own controls are set to.
-#[derive(Clone, Copy)]
-struct Knobs {
-    gain: u8,
-    muted: bool,
-    volume: u8,
-    blend: u8,
-    pattern: MicPattern,
-}
-
-const KNOBS: Knobs = Knobs {
-    gain: 62,
-    muted: false,
-    volume: 94,
-    blend: 51,
-    pattern: MicPattern::Bidirectional,
-};
 
 struct TestContext<'a> {
     page: Entity<Page>,
@@ -85,28 +66,7 @@ impl TestContext<'_> {
     /// Answer the reads the app has queued with `knobs`, and return how many
     /// there were.
     fn answer_reads(&mut self, knobs: Knobs) -> usize {
-        let mut answered = 0;
-        for command in self.sent() {
-            match command {
-                Command::ReadMicGain(ReadMicGain { reply, .. }) => {
-                    let _ = reply.send(Ok(MicGain::clamped(knobs.gain)));
-                }
-                Command::ReadMicMute(ReadMicMute { reply, .. }) => {
-                    let _ = reply.send(Ok(knobs.muted));
-                }
-                Command::ReadHeadphoneVolume(ReadHeadphoneVolume { reply, .. }) => {
-                    let _ = reply.send(Ok(HeadphoneVolume::clamped(knobs.volume)));
-                }
-                Command::ReadMicBlend(ReadMicBlend { reply, .. }) => {
-                    let _ = reply.send(Ok(MicBlend::clamped(knobs.blend)));
-                }
-                Command::ReadMicPattern(ReadMicPattern { reply, .. }) => {
-                    let _ = reply.send(Ok(knobs.pattern));
-                }
-                _ => continue,
-            }
-            answered += 1;
-        }
+        let answered = answer_every_read(self.sent(), knobs);
         draw(self.cx);
         answered
     }

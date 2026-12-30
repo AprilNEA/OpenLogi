@@ -8,8 +8,8 @@ mod connection;
 use super::fn_lock::drain;
 use super::*;
 use crate::services::ipc::{
-    Command, ReadHeadphoneVolume, ReadMicGain, ReadMicMute, ReadMicPattern, SetHeadphoneVolume,
-    SetMicBlend, SetMicGain, SetMicMute, SetMicPattern,
+    Command, ReadHeadphoneVolume, ReadMicBlend, ReadMicGain, ReadMicMute, ReadMicPattern,
+    SetHeadphoneVolume, SetMicBlend, SetMicGain, SetMicMute, SetMicPattern,
 };
 use crate::state::{HeadphoneVolumeLoad, MicBlendLoad, MicGainLoad, MicMuteLoad, MicPatternLoad};
 use crate::state::{StateEvents, WriteId};
@@ -51,6 +51,52 @@ pub(crate) fn yeti_x_state(
         ..Capabilities::default()
     });
     state_over(inventory, config)
+}
+
+/// What the microphone's own controls are set to.
+#[derive(Clone, Copy)]
+pub(crate) struct Knobs {
+    pub(crate) gain: u8,
+    pub(crate) muted: bool,
+    pub(crate) volume: u8,
+    pub(crate) blend: u8,
+    pub(crate) pattern: MicPattern,
+}
+
+pub(crate) const KNOBS: Knobs = Knobs {
+    gain: 62,
+    muted: false,
+    volume: 94,
+    blend: 51,
+    pattern: MicPattern::Bidirectional,
+};
+
+/// Answer the microphone reads among `commands` with `knobs`, and return how
+/// many there were.
+pub(crate) fn answer_every_read(commands: Vec<Command>, knobs: Knobs) -> usize {
+    let mut answered = 0;
+    for command in commands {
+        match command {
+            Command::ReadMicGain(ReadMicGain { reply, .. }) => {
+                let _ = reply.send(Ok(MicGain::clamped(knobs.gain)));
+            }
+            Command::ReadMicMute(ReadMicMute { reply, .. }) => {
+                let _ = reply.send(Ok(knobs.muted));
+            }
+            Command::ReadHeadphoneVolume(ReadHeadphoneVolume { reply, .. }) => {
+                let _ = reply.send(Ok(HeadphoneVolume::clamped(knobs.volume)));
+            }
+            Command::ReadMicBlend(ReadMicBlend { reply, .. }) => {
+                let _ = reply.send(Ok(MicBlend::clamped(knobs.blend)));
+            }
+            Command::ReadMicPattern(ReadMicPattern { reply, .. }) => {
+                let _ = reply.send(Ok(knobs.pattern));
+            }
+            _ => continue,
+        }
+        answered += 1;
+    }
+    answered
 }
 
 /// The write number of the one microphone write `commands` holds; other
