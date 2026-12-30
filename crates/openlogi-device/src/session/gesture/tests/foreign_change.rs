@@ -527,6 +527,51 @@ async fn idle_probe_recovers_a_silent_reset_on_a_responsive_mouse() {
 }
 
 #[tokio::test]
+async fn idle_probe_recovers_buttons_lost_before_the_wheel_reads_native() {
+    let (mut session, handle, state, wheel) = create_test_context().await;
+    while let Ok(input) = session.inputs.try_recv() {
+        assert!(matches!(input, CapturedInput::ButtonDiverted(_)));
+    }
+    let armed = handle.written_reports();
+    let is_status_read = |r: &&Vec<u8>| (r[2], r[3] >> 4) == (3, 1);
+    let status_read = armed.iter().find(is_status_read).unwrap();
+    let held = handle.hold_next_response(openlogi_fixture::RequestMatch::Hidpp20, status_read);
+
+    // An MX Master 4 read native on every button while its wheel still read
+    // diverted. The wheel read native only at the next check.
+    for (flags, _) in state.lock().unwrap().values_mut() {
+        *flags = 0;
+    }
+    advance_to_probe().await;
+    tokio::time::timeout(Duration::from_secs(2), held.request_written())
+        .await
+        .expect("the first probe reads the diverted wheel");
+    held.release();
+    // The channel delivers this roll after the held answer. Once it arrives,
+    // the monitor has that answer too, and the next advance starts a new probe.
+    let mut roll = vec![0; 20];
+    roll[..6].copy_from_slice(&[0x11, 0xff, 3, 0, 0, 1]);
+    session.incoming.send(roll).unwrap();
+    let input = tokio::time::timeout(Duration::from_secs(2), session.inputs.recv()).await;
+    assert!(matches!(input, Ok(Some(CapturedInput::Scroll { .. }))));
+
+    wheel.lock().unwrap().mode = 0;
+    advance_to_probe().await;
+    written_until(&handle, "the wheel and button repairs", |_| {
+        let state = state.lock().unwrap();
+        wheel.lock().unwrap().mode == 1
+            && state[&GESTURE_CID].0 == DIVERTED_RAW_XY
+            && state[&MIDDLE_CID].0 == 0x01
+    })
+    .await;
+
+    let reports = handle.written_reports();
+    let probes = reports[armed.len()..].iter().filter(is_status_read).count();
+    assert_eq!(probes, 2, "the second probe found the native wheel");
+    session.stop().await;
+}
+
+#[tokio::test]
 async fn idle_probe_leaves_a_healthy_mouse_alone() {
     let (session, handle, _, _) = create_test_context().await;
     let before = handle.written_reports().len();
