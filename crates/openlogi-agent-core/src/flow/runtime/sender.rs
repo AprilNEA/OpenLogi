@@ -19,8 +19,8 @@ use openlogi_flow::frame::{FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
 use openlogi_flow::transport::{FlowConnection, TransportError, message_envelope};
 use openlogi_hid::{
-    ChannelPool, ChannelRegistry, DeviceIoGate, HostSwitchError, PrepareHostSwitchError,
-    PreparedHostSwitch, prepare_host_switch, prepare_host_switch_on,
+    ChannelPool, ChannelRegistry, DeviceIoGate, DeviceRoute, HostSwitchError,
+    PrepareHostSwitchError, PreparedHostSwitch, prepare_host_switch, prepare_host_switch_on,
 };
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
@@ -113,7 +113,8 @@ pub(super) async fn acquire_and_prepare(
     SendReport,
 > {
     let started = Instant::now();
-    let lease = acquire(&hardware.receiver_access)
+    let routes = devices.iter().map(|device| device.route.clone()).collect();
+    let lease = acquire(&hardware.receiver_access, routes)
         .await
         .ok_or(SendReport::NotStarted("the receivers stayed busy"))?;
     if !hardware.device_io.allows_io() {
@@ -185,10 +186,13 @@ where
     Ok(switches)
 }
 
-async fn acquire(access: &ReceiverAccess) -> Option<ExclusiveReceiverLease> {
+async fn acquire(
+    access: &ReceiverAccess,
+    routes: Vec<DeviceRoute>,
+) -> Option<ExclusiveReceiverLease> {
     tokio::time::timeout(
         LEASE_BUDGET,
-        access.acquire_exclusive(ExclusiveAccessReason::HostTransition),
+        access.acquire_exclusive(ExclusiveAccessReason::HostTransition(routes)),
     )
     .await
     .ok()

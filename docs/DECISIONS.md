@@ -68,11 +68,14 @@ The fix reads the device and asserts the wanted state; it persists nothing:
   capture must not cost it the ones it does. An already-native table costs one
   read per control and no write. The first request the device leaves
   unanswered ends the pass; the next arm tries again.
-- **Nothing is diverted until every `0x1b04` read is done.** A session has no
-  listener for diverted input and hears no stop until it is armed, so a press
-  between a divert and the end of arming is lost, and a quit there leaks. The
-  spec's controls are therefore read first, the rest of the table is released
-  next, and the diverts follow back to back.
+- **Nothing is diverted until every `0x1b04` read is done.** From the first
+  divert until it is armed, a session has no listener for diverted input and
+  hears no stop, so a press there is lost and a quit there leaks. The spec's
+  controls are therefore read first, the rest of the table is released next,
+  and the diverts follow back to back. Before the first divert, a stop ends
+  the session at the next read: nothing is diverted yet, and a Flow crossing
+  waits for it. A release already on its way lands first, because a keyboard
+  session can divert the same key next.
 - **What another owner diverts is left alone, by identity.** The release skips
   the host-switch session's keys (`host_channel`) and a diversion the host
   kernel made on that route (`kernel_diverts`). There is no ownership table
@@ -96,7 +99,7 @@ The fix reads the device and asserts the wanted state; it persists nothing:
   keyboard session holds `ChannelRegistry::key_ownership` for as long as it
   runs, and waits for it to start. The gesture session only tries to take it,
   and arms without the release when it cannot: waiting could last as long as
-  the binding does, and an arming session hears no stop.
+  the binding does.
 - **A release never writes the remap.** It sends `remap: None`, which the
   device reads as "keep the current remap". The remap read beforehand may be
   older than another client's change, most of all in `--reset`, which reads the
