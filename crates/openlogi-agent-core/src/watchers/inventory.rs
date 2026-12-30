@@ -657,7 +657,10 @@ impl InventoryWorker {
                             break ReconcileTrigger::SettingsConfirmation;
                         }
                         DeadlinePurpose::RecoveryScan => {
-                            break ReconcileTrigger::RecoveryScan;
+                            let last_input = openlogi_hook::last_mouse_input();
+                            if !self.schedule.hold_recovery(Instant::now(), last_input) {
+                                break ReconcileTrigger::RecoveryScan;
+                            }
                         }
                     }
                 }

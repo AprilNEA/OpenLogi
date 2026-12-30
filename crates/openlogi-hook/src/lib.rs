@@ -44,7 +44,7 @@ pub use openlogi_core::scroll::ScrollDelta;
 
 mod pointer;
 pub use pointer::{
-    PointerContext, PointerTarget, pointer_context, pointer_context_supported,
+    PointerContext, PointerTarget, last_mouse_input, pointer_context, pointer_context_supported,
     pointer_target_is_focused,
 };
 
