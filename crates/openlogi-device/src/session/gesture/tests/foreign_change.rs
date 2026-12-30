@@ -943,6 +943,47 @@ async fn idle_repair_checks_the_receiver_unit_before_each_write() {
 }
 
 #[tokio::test]
+async fn shutdown_cancels_the_idle_wheel_read() {
+    assert_shutdown_cancels_recovery_read(3, 1).await;
+}
+
+#[tokio::test]
+async fn shutdown_cancels_the_button_reporting_read() {
+    assert_shutdown_cancels_recovery_read(REPROG_INDEX, 2).await;
+}
+
+#[tokio::test]
+async fn shutdown_cancels_the_receiver_identity_read_before_repair() {
+    assert_shutdown_cancels_recovery_read(4, 0).await;
+}
+
+async fn assert_shutdown_cancels_recovery_read(feature: u8, function: u8) {
+    let (session, handle, state, wheel) = create_test_context_on(bolt_route()).await;
+    let armed = handle.written_reports();
+    let request = armed
+        .iter()
+        .find(|r| (r[2], r[3] >> 4) == (feature, function))
+        .expect("arming reads the same setting as idle recovery");
+    let held = handle.hold_next_response(openlogi_fixture::RequestMatch::Hidpp20, request);
+    wheel.lock().unwrap().mode = 0;
+    state
+        .lock()
+        .unwrap()
+        .values_mut()
+        .for_each(|(flags, _)| *flags = 0);
+
+    advance_to_probe().await;
+    tokio::time::timeout(Duration::from_secs(2), held.request_written())
+        .await
+        .expect("idle recovery requested the setting");
+    let before = handle.written_reports().len();
+    let outcome = super::stop::stop_promptly(session.capture).await;
+
+    assert!(matches!(outcome, Ok(CaptureSessionOutcome::Restored)));
+    assert_eq!(repair_count(&handle.written_reports()[before..]), 0);
+}
+
+#[tokio::test]
 async fn shutdown_waits_for_the_wheel_repair_write() {
     assert_shutdown_waits_for_repair(3).await;
 }

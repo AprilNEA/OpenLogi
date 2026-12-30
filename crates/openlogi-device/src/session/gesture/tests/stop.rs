@@ -13,7 +13,7 @@ use crate::channel::scripted::reporting_writes;
 use crate::session::capture::IDLE_INTERVAL;
 use crate::session::capture_restore::CaptureSessionFailure;
 
-async fn stop_promptly(
+pub(super) async fn stop_promptly(
     session: CaptureTask,
 ) -> Result<CaptureSessionOutcome, CaptureSessionFailure> {
     session.shutdown.send(CaptureSessionStop::Shutdown).unwrap();
