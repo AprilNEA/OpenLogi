@@ -93,8 +93,8 @@ fn profile_scope_content(shell: ProfileScopeShell, pal: Palette) -> impl IntoEle
                 selected,
                 pal,
             )
-            .on_click(move |_event, _window, cx| {
-                actions.select(Some(app.clone()), cx);
+            .on_click(move |_event, window, cx| {
+                actions.select(Some(app.clone()), window, cx);
             })
         })
         .collect::<Vec<_>>();
@@ -136,8 +136,8 @@ fn profile_scope_content(shell: ProfileScopeShell, pal: Palette) -> impl IntoEle
                         default_selected,
                         pal,
                     )
-                    .on_click(move |_event, _window, cx| {
-                        default_actions.select(None, cx);
+                    .on_click(move |_event, window, cx| {
+                        default_actions.select(None, window, cx);
                     }),
                 )
                 .children(profile_tabs),

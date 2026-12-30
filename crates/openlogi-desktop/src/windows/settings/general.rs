@@ -15,6 +15,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use openlogi_core::config::MouseProfileTarget;
 
+use super::dictation::DictationPanel;
 use crate::features::pointer::momentum::MomentumPanel;
 use crate::platform::registration::ServiceStatus;
 
@@ -28,6 +29,7 @@ pub(super) struct SensitivitySliders {
 pub(super) fn general_page(
     sliders: SensitivitySliders,
     momentum: Entity<MomentumPanel>,
+    dictation: Entity<DictationPanel>,
     registration_status: ServiceStatus,
 ) -> SettingPage {
     let SensitivitySliders {
@@ -104,11 +106,18 @@ pub(super) fn general_page(
         .title(tr!("pointer.momentum_title"))
         .description(tr!("pointer.momentum_general_description"))
         .item(SettingItem::render(move |_, _, _| momentum.clone()));
-    SettingPage::new(tr!("app.general"))
+    let page = SettingPage::new(tr!("app.general"))
         .icon(IconName::Settings)
         .resettable(false)
-        .group(group)
-        .group(momentum_group)
+        .group(group);
+    // Only the Windows agent sees which application records, so only Windows
+    // shows the card; `cfg!` keeps it compiled everywhere.
+    let page = if cfg!(target_os = "windows") {
+        page.group(SettingGroup::new().item(SettingItem::render(move |_, _, _| dictation.clone())))
+    } else {
+        page
+    };
+    page.group(momentum_group)
 }
 
 fn mouse_profile_target_item() -> SettingItem {
