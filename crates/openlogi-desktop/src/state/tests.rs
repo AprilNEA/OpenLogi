@@ -164,3 +164,34 @@ fn app(id: &str, display_name: &str) -> ForegroundApp {
         display_name: display_name.to_string(),
     }
 }
+
+#[test]
+fn saved_g512_lighting_uses_only_reload_while_transient_edits_still_apply() {
+    use crate::services::ipc::Command;
+    for (product_id, unit, expected) in [
+        (0xc35f, [1; 4], (1, 0)),
+        (0xc35f, [0; 4], (0, 1)),
+        (0xc33c, [1; 4], (1, 1)),
+    ] {
+        let resolver = AssetResolver::new();
+        let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut inventory = direct_inventory(unit);
+        inventory.receiver.product_id = product_id;
+        inventory.paired[0].kind = DeviceKind::Keyboard;
+        let mut state = AppState::new(Sources {
+            inventories: &[inventory],
+            ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        });
+        while receiver.try_recv().is_ok() {}
+        let _ = state.commit_lighting(openlogi_core::config::Lighting::default());
+        let mut counts = (0, 0);
+        while let Ok(command) = receiver.try_recv() {
+            match command {
+                Command::ReloadConfig(_) => counts.0 += 1,
+                Command::SetLighting(_) => counts.1 += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(counts, expected);
+    }
+}

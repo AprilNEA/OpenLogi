@@ -215,7 +215,12 @@ impl Agent for AgentServer {
         route: DeviceRoute,
         lighting: Lighting,
     ) -> Result<(), WriteError> {
-        self.shared.device(&route).lighting(&lighting)?.wait().await
+        let job = self
+            .orchestrator
+            .lock()
+            .await
+            .start_lighting(&route, &lighting)?;
+        job.wait().await
     }
 
     async fn set_smartshift(

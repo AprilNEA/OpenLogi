@@ -53,6 +53,21 @@ fn contributed_corpus_projects_identity_battery_capabilities_and_detail_tabs() {
                     "{}",
                     fixture.manifest().id
                 );
+                // Existing corpus devices (G915, G915 TKL, G815, classic G512,
+                // PRO, mice) do not carry per-cluster 0x8071 effect metadata in
+                // the snapshot and must keep the stock solid-colour Lighting UI.
+                let index = state
+                    .devices()
+                    .iter()
+                    .position(|entry| entry.route.as_ref() == Some(&route))
+                    .expect("device index");
+                let _ = state.select_device(index);
+                assert_eq!(
+                    state.lighting_effects_capabilities(),
+                    None,
+                    "{} must keep stock lighting UI until per-cluster capabilities are measured",
+                    fixture.manifest().id
+                );
             }
         }
         // A sleeping device retains measured feature availability and stable identity.

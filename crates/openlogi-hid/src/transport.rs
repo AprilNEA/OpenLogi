@@ -21,7 +21,9 @@ use async_hid::{DeviceInfo, HidBackend};
 use futures_lite::{Stream, StreamExt as _};
 #[cfg(not(target_os = "windows"))]
 use hidpp::async_trait;
-use hidpp::channel::{ChannelObserver, HidppChannel, RawHidChannel, RequestSwId, SwIdPolicy};
+use hidpp::channel::{
+    ChannelObserver, HidppChannel, RawHidChannel, RequestPacing, RequestSwId, SwIdPolicy,
+};
 use hidpp::nibble::U4;
 #[cfg(not(target_os = "windows"))]
 use tokio::sync::Mutex;
@@ -518,6 +520,16 @@ fn configure_channel_sw_ids(channel: &mut HidppChannel, node: &NodeId) -> Result
     Ok(())
 }
 
+/// The G512 X 75 answers one request at a time and silently drops one that
+/// arrives before the reply to the last.
+fn request_pacing(vendor_id: u16, product_id: u16) -> RequestPacing {
+    if openlogi_device_registry::is_g512_x_75(vendor_id, product_id) {
+        RequestPacing::OneAtATime
+    } else {
+        RequestPacing::Overlapping
+    }
+}
+
 pub(crate) async fn open_hidpp_channel(
     dev: &async_hid::Device,
     device_io: DeviceIoGate,
@@ -556,6 +568,7 @@ async fn open_hidpp_channel_inner(
         let channel = match hidpp_channel_from_raw(raw, observer).await {
             Ok(mut c) => {
                 configure_channel_sw_ids(&mut c, &node_id(&info))?;
+                c.set_request_pacing(request_pacing(info.vendor_id, info.product_id));
                 Arc::new(c)
             }
             Err(e) => {
@@ -577,6 +590,7 @@ async fn open_hidpp_channel_inner(
         let channel = match hidpp_channel_from_raw(raw, observer).await {
             Ok(mut c) => {
                 configure_channel_sw_ids(&mut c, &node_id(&info))?;
+                c.set_request_pacing(request_pacing(info.vendor_id, info.product_id));
                 Arc::new(c)
             }
             Err(e) => {

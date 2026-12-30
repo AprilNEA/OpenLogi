@@ -1,0 +1,15 @@
+id: device-g512-rgb-owner
+language: rust
+severity: error
+message: Only the lighting RGB lease may switch G512 host mode or claim RGB software control.
+files: [crates/**/*.rs]
+ignores:
+  - crates/openlogi-device/src/write/lighting/rgb.rs
+  - crates/openlogi-device/src/write/lighting/rgb/g512.rs
+  - crates/openlogi-hidpp/**
+rule:
+  any:
+    - pattern: $PROFILE.enter_host_mode()
+    - pattern: $PROFILE.enter_onboard_mode()
+    - pattern: $RGB.set_sw_control($CONTROL, $EVENTS)
+    - pattern: $RGB.set_sw_control_with_timeout($$$)

@@ -199,6 +199,7 @@ async fn replay_inventory_and_authoritative_read_share_one_injected_backend() {
         } => (inventories, standalone, hid_open_failures),
         InventoryEvent::Unavailable
         | InventoryEvent::SystemWake
+        | InventoryEvent::SwitchScanComplete(_)
         | InventoryEvent::DeviceWake
         | InventoryEvent::BacklightChanged { .. }
         | InventoryEvent::LockKeyChanged(_) => {
@@ -431,6 +432,7 @@ async fn published_within(
                 Some(
                     InventoryEvent::Snapshot { .. }
                     | InventoryEvent::SystemWake
+                    | InventoryEvent::SwitchScanComplete(_)
                     | InventoryEvent::DeviceWake
                     | InventoryEvent::BacklightChanged { .. }
                     | InventoryEvent::LockKeyChanged(_),

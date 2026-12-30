@@ -94,6 +94,21 @@ impl WeakSharedChannel {
     }
 }
 
+impl std::fmt::Debug for WeakSharedChannel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use std::hash::{BuildHasher, RandomState};
+        use std::sync::LazyLock;
+
+        // Correlate requests within this process without logging addresses
+        // or serial numbers. Identity checks always use pointer equality.
+        static HASH: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+        let id = HASH.hash_one(self.channel.as_ptr());
+        f.debug_struct("WeakSharedChannel")
+            .field("connection", &id)
+            .finish_non_exhaustive()
+    }
+}
+
 impl PartialEq for WeakSharedChannel {
     fn eq(&self, other: &Self) -> bool {
         self.route == other.route && Weak::ptr_eq(&self.channel, &other.channel)
@@ -122,7 +137,7 @@ mod tests {
         let receiver = connection().await;
         let shared = SharedChannel::new(Arc::clone(&receiver), route(1));
         let weak = shared.downgrade();
-        assert!(weak == shared.downgrade());
+        assert_eq!(weak, shared.downgrade());
         assert!(
             weak.upgrade()
                 .is_some_and(|channel| channel.matches(&route(1)))

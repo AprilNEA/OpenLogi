@@ -13,7 +13,9 @@ use std::time::{Instant, SystemTime};
 
 use futures_lite::StreamExt as _;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
-use openlogi_hid::inventory::events::{BacklightUpdate, HidppEventSource, LockKeyUpdate};
+use openlogi_hid::inventory::events::{
+    BacklightUpdate, HidppEventSource, LockKeyUpdate, SwitchScan, SwitchScanUpdate,
+};
 use openlogi_hid::{ChannelRegistry, DeviceIoGate};
 use openlogi_ipc::LockKeyChange;
 use tokio::sync::{mpsc, watch};
@@ -80,6 +82,9 @@ pub enum InventoryEvent {
     /// A keyboard's `LockKeyState` feature (`0x4220`) reported a lock key
     /// turning on or off.
     LockKeyChanged(LockKeyChange),
+    /// Restore the keyboard after a switch scan. Also the repaint hook for
+    /// lighting, which the scan animation leaves dark.
+    SwitchScanComplete(SwitchScanUpdate),
     /// A device reconnected without any reconciliation observing it offline:
     /// its `WirelessDeviceStatus` feature (`0x1d4b`) broadcast a reconnection
     /// — the firmware explicitly asking the host to reconfigure it after a
@@ -350,6 +355,8 @@ async fn run_watcher(
     let (event_notifier, mut hid_events) = openlogi_hid::inventory::events::event_channel();
     let backlight_events = hid_events.backlights();
     let lock_key_events = hid_events.take_lock_keys();
+    let scans = hid_events.take_switch_scans();
+    let scan_tx = events.clone();
     let mut enumerator = hardware.enumerator().with_event_notifier(event_notifier);
     if let Some(registry) = registry {
         enumerator = enumerator.with_registry(registry);
@@ -368,6 +375,7 @@ async fn run_watcher(
     let device_io = hardware.device_io();
     let backlight_io = device_io.clone();
     let backlight_tx = events.clone();
+    let scan_io = device_io.clone();
     let lock_key_io = device_io.clone();
     let lock_key_tx = events.clone();
     let mut worker = InventoryWorker {
@@ -387,8 +395,75 @@ async fn run_watcher(
     };
     tokio::select! {
         () = worker.run() => {}
+        () = forward_switch_scans(scans, scan_tx, scan_io) => {}
         () = forward_backlights(backlight_events, backlight_tx, backlight_io) => {}
         () = forward_lock_keys(lock_key_events, lock_key_tx, lock_key_io) => {}
+    }
+}
+
+/// The configuration event arrives at the start of the ~5.3 second
+/// animation. Prefer the actual finish, with a bounded fallback when only
+/// the first event arrived. A finish alone is sufficient on a late attach.
+async fn forward_switch_scans(
+    scans: Option<mpsc::Receiver<SwitchScanUpdate>>,
+    events: mpsc::UnboundedSender<InventoryEvent>,
+    device_io: DeviceIoGate,
+) {
+    use std::time::Duration;
+    use tokio::time::{Instant as Clock, sleep_until};
+    // Give the observed 5.3s animation room to finish. A late finish
+    // belongs to the fallback unless a new change starts another scan.
+    const FALLBACK: Duration = Duration::from_secs(9);
+    const LATE_FINISH: Duration = Duration::from_secs(3);
+    let Some(mut scans) = scans else {
+        return pending().await;
+    };
+    let mut waiting: Vec<(Clock, SwitchScanUpdate)> = Vec::new();
+    let mut recovered: Vec<(Clock, SwitchScanUpdate)> = Vec::new();
+    loop {
+        let next_timeout = async {
+            if let Some((at, _)) = waiting.first() {
+                sleep_until(*at).await;
+            } else {
+                pending::<()>().await;
+            }
+        };
+        let update = tokio::select! {
+            phase = scans.recv() => {
+                let Some(update) = phase else { return };
+                waiting.retain(|(_, old)| !old.same_device(&update));
+                let now = Clock::now();
+                recovered.retain(|(until, _)| *until > now);
+                if !device_io.allows_io() {
+                    continue;
+                }
+                if update.phase == SwitchScan::Changed {
+                    recovered.retain(|(_, old)| !old.same_device(&update));
+                    waiting.push((now + FALLBACK, update));
+                    continue;
+                }
+                if recovered.iter().any(|(_, old)| old.same_device(&update)) {
+                    continue;
+                }
+                update
+            }
+            () = next_timeout => {
+                let update = waiting.remove(0).1;
+                if !device_io.allows_io() {
+                    continue;
+                }
+                update
+            },
+        };
+        // Duplicate finishes and finishes arriving just after the fallback
+        // are the same animation. A new Changed phase resets this window.
+        recovered.push((Clock::now() + LATE_FINISH, update.clone()));
+        if events
+            .send(InventoryEvent::SwitchScanComplete(update))
+            .is_err()
+        {
+            return;
+        }
     }
 }
 
@@ -715,6 +790,53 @@ mod tests {
     use openlogi_hid::{BackendError, InventoryError};
 
     use super::{INITIAL_FAILURE_LIMIT, InventoryEvent, WatchState};
+
+    #[tokio::test(start_paused = true)]
+    async fn switch_scan_coalesces_phases_and_recovers_a_missing_finish() {
+        use super::{SwitchScan, SwitchScanUpdate, forward_switch_scans};
+        use tokio::sync::mpsc;
+        let (keyboard, _) = openlogi_device::test_support::scripted_shared_channel(
+            openlogi_hid::DeviceRoute::Direct {
+                vendor_id: 0x046d,
+                product_id: 0xc35f,
+            },
+            |_| None,
+        )
+        .await;
+        let (tx, rx) = mpsc::channel(8);
+        let (events, mut out) = mpsc::unbounded_channel();
+        let (signal, gate) = openlogi_hid::device_io_channel();
+        let task = tokio::spawn(forward_switch_scans(Some(rx), events, gate));
+        let send = async |phase| {
+            tx.send(SwitchScanUpdate::scripted(&keyboard, phase))
+                .await
+                .unwrap();
+        };
+        send(SwitchScan::Changed).await;
+        send(SwitchScan::Finished).await;
+        send(SwitchScan::Finished).await;
+        assert_matches!(out.recv().await,Some(InventoryEvent::SwitchScanComplete(update)) if update.phase==SwitchScan::Finished);
+        tokio::task::yield_now().await;
+        assert!(out.try_recv().is_err(), "burst of finishing reports");
+        tokio::time::advance(std::time::Duration::from_secs(7)).await;
+        send(SwitchScan::Finished).await;
+        send(SwitchScan::Finished).await;
+        assert_matches!(out.recv().await,Some(InventoryEvent::SwitchScanComplete(update)) if update.phase==SwitchScan::Finished);
+        let start = tokio::time::Instant::now();
+        send(SwitchScan::Changed).await;
+        assert_matches!(out.recv().await,Some(InventoryEvent::SwitchScanComplete(update)) if update.phase==SwitchScan::Changed);
+        assert_eq!(start.elapsed(), std::time::Duration::from_secs(9));
+        send(SwitchScan::Finished).await;
+        send(SwitchScan::Changed).await;
+        tokio::task::yield_now().await;
+        assert!(signal.suspend());
+        tokio::time::advance(std::time::Duration::from_secs(10)).await;
+        tokio::task::yield_now().await;
+        send(SwitchScan::Finished).await;
+        drop(tx);
+        task.await.unwrap();
+        assert!(out.recv().await.is_none());
+    }
 
     /// A transport-level enumerate failure — what the watcher's `Err` arm now
     /// sees (a partial per-node read is replayed by the hid ledger as `Ok`).

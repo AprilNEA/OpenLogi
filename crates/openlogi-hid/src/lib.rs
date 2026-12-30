@@ -38,8 +38,8 @@ pub use host::{
     read_battery_raw, read_litra_state, release_reprog_controls, set_dpi, set_fn_lock,
     set_keyboard_color, set_keyboard_color_with, set_pointer_scaling, set_scroll_inversion,
     set_scroll_resolution, set_scroll_wheel_mode, set_sidetone, set_smartshift,
-    set_smartshift_sensitivity, set_smartshift_torque, toggle_smartshift, update_backlight,
-    walk_per_key_zones, watch_button_spy, watch_hotplug, watch_litra,
+    set_smartshift_sensitivity, set_smartshift_torque, stored_rgb_effects, toggle_smartshift,
+    update_backlight, walk_per_key_zones, watch_button_spy, watch_hotplug, watch_litra,
 };
 pub use lighting::{set_keyboard_color_on, set_keyboard_color_with_on};
 pub use probe_cache::FileProbeCacheStore;
