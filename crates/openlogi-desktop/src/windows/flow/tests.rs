@@ -295,6 +295,13 @@ fn the_switch_trigger_and_removal_write_the_flow_table(cx: &mut TestAppContext) 
 
     click(visual, "flow-trigger-modifier");
     assert!(flow(visual).require_modifier);
+    // The agent syncs the clipboard on some operating systems only.
+    if openlogi_clipboard::available() {
+        click(visual, "flow-clipboard-control");
+        assert!(!flow(visual).clipboard);
+    } else {
+        assert!(visual.debug_bounds("flow-clipboard").is_none());
+    }
     click(visual, "flow-enabled");
     assert!(!flow(visual).enabled);
     assert_eq!(health(visual), FlowHealth::Off);

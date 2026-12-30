@@ -6552,6 +6552,7 @@ dependencies = [
  "opener",
  "openlogi-assets",
  "openlogi-camera",
+ "openlogi-clipboard",
  "openlogi-core",
  "openlogi-device",
  "openlogi-fixture",

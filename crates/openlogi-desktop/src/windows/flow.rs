@@ -30,7 +30,7 @@ use openlogi_ipc::{FlowEdgeOff, FlowLinkState};
 use crate::state::{
     AppState, FlowDeviceRow, FlowHealth, FlowHost, FlowIssue, FlowReadiness, StateEvent,
 };
-use crate::ui::components::Toggle;
+use crate::ui::components::{Toggle, toggle_row};
 use crate::ui::theme::{self, Palette, Typography as _};
 use crate::windows::{self, AuxWindow};
 
@@ -251,7 +251,8 @@ fn toolbar(model: &FlowModel, pal: Palette, cx: &Context<FlowView>) -> impl Into
         )
 }
 
-/// The readiness summary and the trigger choice, under the arrangement.
+/// The readiness summary, the trigger choice, and what else goes along, under
+/// the arrangement.
 fn footer(model: &FlowModel, pal: Palette) -> impl IntoElement {
     let require_modifier = model.config.require_modifier;
     v_flex()
@@ -296,6 +297,20 @@ fn footer(model: &FlowModel, pal: Palette) -> impl IntoElement {
                         }),
                 ),
         )
+        .when(openlogi_clipboard::available(), |footer| {
+            footer.child(toggle_row(
+                "flow-clipboard",
+                pal,
+                tr!("flow.clipboard"),
+                tr!("flow.clipboard_description"),
+                Toggle::new("flow-clipboard")
+                    .selected(model.config.clipboard)
+                    .on_change(|synced, _, cx| {
+                        let synced = *synced;
+                        AppState::apply(cx, |state| state.commit_flow_clipboard(synced));
+                    }),
+            ))
+        })
 }
 
 /// What Flow does now, and what keeps each peer that does not work from

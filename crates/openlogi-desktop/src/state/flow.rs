@@ -471,6 +471,15 @@ impl AppState {
         })
     }
 
+    /// Take copied text along when the pointer crosses, or not.
+    pub(crate) fn commit_flow_clipboard(&mut self, synced: bool) -> StateEvents {
+        self.commit_flow("Flow clipboard", |flow| {
+            let mut flow = flow.clone();
+            flow.clipboard = synced;
+            Ok(flow)
+        })
+    }
+
     /// Put `peer` beyond `edge` of this computer's screen.
     pub(crate) fn commit_flow_edge(&mut self, peer: &FlowPeerName, edge: FlowEdge) -> StateEvents {
         self.commit_flow("Flow arrangement", |flow| placed(flow, peer, edge))
