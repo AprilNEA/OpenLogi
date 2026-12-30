@@ -1340,8 +1340,8 @@ fn the_longest_translated_value_wraps_to_three_lines(cx: &mut TestAppContext) {
     assert_cards_on_the_canvas(&layout);
 }
 
-/// The mouse view below chrome taller than the fixed reserve it used to
-/// assume, as the app's header, profile bar and status line together are.
+/// The mouse view below tall chrome, as the app's header, profile bar and
+/// status line together are.
 struct UnderChrome {
     model: Entity<MouseModelView>,
 }

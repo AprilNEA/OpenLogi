@@ -278,9 +278,8 @@ impl PassContext<'_> {
 }
 
 /// One node probe's verdict about its own trustworthiness. An enum on
-/// purpose: the old `healthy`/`complete` bool pair could also express
-/// "couldn't check, but the check is complete", which no probe path means —
-/// the invariant lived in a comment at every construction site.
+/// purpose: a `healthy`/`complete` bool pair could also express "couldn't
+/// check, but the check is complete", which no probe path means.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ProbeVerdict {
     /// The node could not be checked (budget timeout, an unanswered liveness

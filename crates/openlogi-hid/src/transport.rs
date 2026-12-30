@@ -36,11 +36,9 @@ use openlogi_device::{DeviceIoGate, DeviceIoSignal, device_io_channel};
 /// Collapses `async-hid`'s error taxonomy into the backend-agnostic
 /// [`BackendError`] every caller above this module sees.
 ///
-/// A named function, not a `From` impl: both types are foreign to this crate
-/// now that the contract lives in `openlogi-device`, which is the orphan rule
-/// saying out loud what the layering already did — an adapter belongs to the
-/// backend it adapts. `Disconnected` and `NotConnected` fold together; nothing
-/// above the transport acts on the distinction.
+/// A named function, not a `From` impl: both types are foreign to this crate,
+/// so the orphan rule forbids one. `Disconnected` and `NotConnected` fold
+/// together; nothing above the transport acts on the distinction.
 fn backend_error(error: async_hid::HidError) -> BackendError {
     match error {
         async_hid::HidError::Disconnected | async_hid::HidError::NotConnected => {

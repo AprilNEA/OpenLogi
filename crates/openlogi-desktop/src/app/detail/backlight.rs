@@ -17,7 +17,7 @@ use openlogi_core::hid::{
 };
 
 use crate::state::{AppState, BacklightLoad, DeviceKey, DurationSteps};
-use crate::ui::components::{PanelCard, Pill, Toggle, toggle_row};
+use crate::ui::components::{PanelCard, Pill, Toggle, divided_rows, toggle_row};
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{Palette, Typography as _};
 
@@ -49,7 +49,7 @@ impl BacklightFacts {
 }
 
 /// The card, or `None` to hide it: no control, a keyboard that turned out not
-/// to have one, or an offline keyboard (the details card already says it is
+/// to have one, or an offline keyboard (the page header already says it is
 /// offline, and there is no reading to show).
 pub(super) fn backlight_card(facts: Option<BacklightFacts>, pal: Palette) -> Option<AnyElement> {
     let BacklightFacts {
@@ -88,45 +88,45 @@ fn backlight_rows(state: BacklightState, steps: DurationSteps, pal: Palette) -> 
             .selected(state.enabled)
             .on_change(|on, _window, cx| commit(cx, BacklightChange::Enabled(*on))),
     );
-    v_flex()
-        .gap_4()
-        .child(lit_row)
-        .when(
-            state.controls.contains(BacklightControls::AUTOMATIC),
-            |rows| {
-                rows.child(toggle_row(
-                    "automatic-brightness-row",
-                    pal,
-                    tr!("device.automatic_brightness"),
-                    tr!("device.automatic_brightness_description"),
-                    Toggle::new("automatic-brightness-toggle")
-                        .selected(state.is_automatic())
-                        .disabled(!state.enabled)
-                        .on_change(|on, _window, cx| commit(cx, BacklightChange::Automatic(*on))),
-                ))
-            },
+    let automatic_row = || {
+        toggle_row(
+            "automatic-brightness-row",
+            pal,
+            tr!("device.automatic_brightness"),
+            tr!("device.automatic_brightness_description"),
+            Toggle::new("automatic-brightness-toggle")
+                .selected(state.is_automatic())
+                .disabled(!state.enabled)
+                .on_change(|on, _window, cx| commit(cx, BacklightChange::Automatic(*on))),
         )
-        .when(state.controls.contains(BacklightControls::LEVEL), |rows| {
-            rows.child(level_row(state, pal))
-        })
-        .when(
-            state.controls.contains(BacklightControls::POWER_SAVE),
-            |rows| {
-                rows.child(toggle_row(
-                    "battery-saving-row",
-                    pal,
-                    tr!("device.battery_saving"),
-                    tr!("device.battery_saving_description"),
-                    Toggle::new("battery-saving-toggle")
-                        .selected(state.power_save)
-                        .on_change(|on, _window, cx| commit(cx, BacklightChange::PowerSave(*on))),
-                ))
-            },
+        .into_any_element()
+    };
+    let battery_saving_row = || {
+        toggle_row(
+            "battery-saving-row",
+            pal,
+            tr!("device.battery_saving"),
+            tr!("device.battery_saving_description"),
+            Toggle::new("battery-saving-toggle")
+                .selected(state.power_save)
+                .on_change(|on, _window, cx| commit(cx, BacklightChange::PowerSave(*on))),
         )
-        .when(
-            state.controls.contains(BacklightControls::DURATION),
-            |rows| rows.child(duration_row(state, steps, pal)),
-        )
+        .into_any_element()
+    };
+    let accepts = |control| state.controls.contains(control);
+    divided_rows(
+        [
+            Some(lit_row.into_any_element()),
+            accepts(BacklightControls::AUTOMATIC).then(automatic_row),
+            accepts(BacklightControls::LEVEL).then(|| level_row(state, pal).into_any_element()),
+            accepts(BacklightControls::POWER_SAVE).then(battery_saving_row),
+            accepts(BacklightControls::DURATION)
+                .then(|| duration_row(state, steps, pal).into_any_element()),
+        ]
+        .into_iter()
+        .flatten(),
+        pal,
+    )
 }
 
 /// Why the keys are dark when the firmware, not the user, turned them off;

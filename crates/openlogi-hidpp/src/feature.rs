@@ -149,12 +149,9 @@ pub(crate) trait DecodeEvent: Clone + Send + Sync + 'static {
 /// Owns the [`EventEmitter`] and message listener backing an
 /// [`EmittingFeature`] implementation.
 ///
-/// Every emitting feature used to hand-roll the same listener ceremony in its
-/// `CreatableFeature::new`: build an `Arc<EventEmitter<E>>`, register a
-/// guarded message listener, filter the raw report through [`inbound_report`],
-/// and emit whatever the feature's own decode step produced. A feature now
-/// holds one `EventSource<E>` field, builds it with [`Self::attach`], and
-/// implements [`EmittingFeature`] with a one-line [`Self::listen`] delegate.
+/// A feature holds one `EventSource<E>` field, builds it with
+/// [`Self::attach`], and implements [`EmittingFeature`] with a one-line
+/// [`Self::listen`] delegate.
 pub(crate) struct EventSource<E: DecodeEvent> {
     emitter: Arc<EventEmitter<E>>,
 
@@ -206,10 +203,8 @@ impl<E: DecodeEvent> EventSource<E> {
 
 /// A feature's addressable `(device, feature)` endpoint on a channel.
 ///
-/// Embedding this in a feature replaces the three loose `chan` / `device_index`
-/// / `feature_index` fields every implementation used to carry, and centralises
-/// the HID++2.0 request framing that was otherwise hand-written at every call
-/// site.
+/// A feature embeds this instead of loose `chan` / `device_index` /
+/// `feature_index` fields. It owns the HID++2.0 request framing.
 #[derive(Clone)]
 pub(crate) struct FeatureEndpoint {
     /// The underlying HID++ channel.
@@ -560,9 +555,7 @@ mod tests {
     fn gates_on_software_id_only_not_sub_id() {
         // Only the software id tells a broadcast from a response: a nonzero
         // function id is a valid event sub-id the caller dispatches on and
-        // must still pass as a broadcast. This is the invariant the old per-feature
-        // `nibble::combine(software_id, function_id) != 0` guard got right only
-        // by accident (those features happened to emit a single sub-id 0 event).
+        // must still pass as a broadcast.
         assert!(matches!(
             inbound_report(report(2, 5, 7, 0), false, 2, 5, own()),
             Some(InboundReport::Broadcast(..))

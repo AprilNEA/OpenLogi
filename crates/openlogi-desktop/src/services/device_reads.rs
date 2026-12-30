@@ -41,10 +41,9 @@ const BACKLIGHT: &str = "backlight";
 const EASY_SWITCH: &str = "easy-switch";
 const ONBOARD: &str = "onboard";
 
-/// Preserve the old budget: one initial attempt and two retries.
+/// One initial attempt and two retries.
 const READ_RETRY_POLICY: RetryPolicy = RetryPolicy {
-    // The previous cache retried immediately. Keeping a zero interval changes
-    // the owner of retry policy without adding latency to device tabs.
+    // Retry at once: a wait would add latency to device tabs.
     interval: Duration::ZERO,
     max_retries: Some(2),
 };
@@ -201,7 +200,7 @@ impl DeviceReads {
         .retry_if(|error| !dpi_error_is_permanent(error));
         let handle = client.subscribe(query_key(DPI, &key), fetcher, QueryOptions::immutable());
         read_through(&client, DPI, &key, &handle);
-        let query = Query::new(&client, handle, cx);
+        let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), dpi_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
@@ -303,7 +302,7 @@ impl DeviceReads {
         } else {
             read_through(&client, SMARTSHIFT, &key, &handle);
         }
-        let query = Query::new(&client, handle, cx);
+        let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), smartshift_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
@@ -368,7 +367,7 @@ impl DeviceReads {
         .retry_if(|error| !fn_lock_error_is_permanent(error));
         let handle = client.subscribe(query_key(FN_LOCK, &key), fetcher, QueryOptions::immutable());
         read_through(&client, FN_LOCK, &key, &handle);
-        let query = Query::new(&client, handle, cx);
+        let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), fn_lock_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
@@ -424,7 +423,7 @@ impl DeviceReads {
         .retry_if(|error| !fn_lock_error_is_permanent(error));
         let handle = client.subscribe(query_key(ONBOARD, &key), fetcher, QueryOptions::immutable());
         read_through(&client, ONBOARD, &key, &handle);
-        let query = Query::new(&client, handle, cx);
+        let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), fn_lock_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
@@ -527,7 +526,7 @@ impl DeviceReads {
             QueryOptions::immutable(),
         );
         read_through(&client, REPORT_RATE, &key, &handle);
-        let query = Query::new(&client, handle, cx);
+        let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), report_rate_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
@@ -661,7 +660,7 @@ impl DeviceReads {
             QueryOptions::immutable(),
         );
         read_through(&client, POINTER_SPEED, &key, &handle);
-        let query = Query::new(&client, handle, cx);
+        let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), unsupported_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
@@ -769,7 +768,7 @@ impl DeviceReads {
             QueryOptions::immutable(),
         );
         read_through(&client, SIDETONE, &key, &handle);
-        let query = Query::new(&client, handle, cx);
+        let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), unsupported_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
@@ -881,7 +880,7 @@ impl DeviceReads {
             QueryOptions::immutable(),
         );
         read_through(&client, FORCE_SENSING, &key, &handle);
-        let query = Query::new(&client, handle, cx);
+        let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), unsupported_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
@@ -989,7 +988,7 @@ impl DeviceReads {
             QueryOptions::immutable(),
         );
         read_through(&client, BACKLIGHT, &key, &handle);
-        let query = Query::new(&client, handle, cx);
+        let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), unsupported_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
@@ -1100,7 +1099,9 @@ impl DeviceReads {
                     );
                 }
             }
-            None => read.query.revalidate(),
+            None => {
+                read.query.revalidate();
+            }
         }
         true
     }
@@ -1165,7 +1166,7 @@ impl DeviceReads {
             QueryOptions::immutable(),
         );
         read_through(&client, EASY_SWITCH, &key, &handle);
-        let query = Query::new(&client, handle, cx);
+        let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), easy_switch_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
@@ -1869,6 +1870,8 @@ mod tests {
             error,
             is_loading,
             is_validating,
+            is_optimistic: false,
+            is_mutating: false,
             updated_at: None,
         }
     }

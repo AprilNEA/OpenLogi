@@ -4,7 +4,8 @@ use std::fmt::Debug;
 
 use crate::{
     channel::{
-        AbandonedReply, ChannelError, FIXED_READ_ATTEMPT_TIMEOUT, FIXED_READ_ATTEMPTS, HidppChannel,
+        AbandonedReply, ChannelError, FIXED_READ_ATTEMPT_TIMEOUT, FIXED_READ_ATTEMPTS,
+        HidppChannel, SEND_RESPONSE_TIMEOUT,
     },
     nibble::{self, U4},
 };
@@ -118,8 +119,10 @@ async fn determine_version_with(
         WriteCompletion::Bounded => {
             let mut attempt = 1;
             loop {
-                // The protocol version never changes, so a late reply to an
-                // earlier attempt is as good as this attempt's own.
+                // Every probe asks the same thing, and a write cannot change
+                // the answer. A late reply to an earlier attempt or an earlier
+                // probe is as good as this attempt's own, and a ping lost while
+                // the link came up does not hold the next one back.
                 let outcome = chan
                     .send_with(
                         msg.into(),
@@ -135,7 +138,7 @@ async fn determine_version_with(
             }
         }
         WriteCompletion::Drain => {
-            chan.send_write_through(msg.into(), matches, crate::channel::SEND_RESPONSE_TIMEOUT)
+            chan.send_write_through(msg.into(), matches, SEND_RESPONSE_TIMEOUT)
                 .await
         }
     }?;

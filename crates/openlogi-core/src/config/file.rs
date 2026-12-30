@@ -327,10 +327,7 @@ fn parse_config(path: &Path, source: &str) -> Result<(Config, u32), ConfigError>
     if header.schema_version <= 3 {
         config.migrate_owner_locked_gestures();
     }
-    // v5 is the schema this change is part of, so every *released* schema —
-    // v4 and below — is what needs the rename. A file already declaring v5 was
-    // written by an unpublished build of this branch and is not something users
-    // have on disk.
+    // v5 is the first schema that keys a direct device by its identity alone.
     if header.schema_version <= 4 {
         config.migrate_transport_scoped_keys();
     }

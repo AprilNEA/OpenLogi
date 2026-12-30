@@ -256,10 +256,7 @@ pub struct KeyEvent {
     pub modifiers: KeyModifiers,
 }
 
-/// Anything the OS hook can observe. `Mouse` preserves the existing callback
-/// payload; `Key` is the keyboard path added by the function-key remapper.
-/// Wrapping both in a union means `Hook::start`'s callback widens once and
-/// stays stable as further event classes arrive.
+/// Anything the OS hook can observe.
 #[derive(Clone, Debug)]
 pub enum HookEvent {
     /// Mouse button / scroll / move event.
@@ -564,15 +561,15 @@ impl Hook {
     /// Install the input hook and start delivering events to `cb`.
     ///
     /// The callback runs on a private background thread for every mouse
-    /// button, scroll, or (macOS / Windows) keyboard event. It must return
+    /// button, scroll, or keyboard event. On Linux the only keyboard events are
+    /// the function-row keys of a grabbed mouse node. It must return
     /// [`EventDisposition`] quickly — blocking it stalls input delivery
     /// system-wide.
     ///
     /// On macOS, returns [`HookError::AccessibilityDenied`] when Accessibility
     /// permission has not been granted. On Linux, returns
-    /// `HookError::NoDeviceFound` when no mouse device is accessible (key
-    /// events are not yet captured there). On Windows, installs `WH_MOUSE_LL`
-    /// and `WH_KEYBOARD_LL` low-level hooks.
+    /// `HookError::NoDeviceFound` when no mouse device is accessible. On
+    /// Windows, installs `WH_MOUSE_LL` and `WH_KEYBOARD_LL` low-level hooks.
     pub fn start(
         cb: impl Fn(HookEvent) -> EventDisposition + Send + Sync + 'static,
     ) -> Result<Self, HookError> {

@@ -5,8 +5,8 @@ use std::time::{Duration, Instant, SystemTime};
 use openlogi_hid::inventory::PROBE_CACHE_FRESHNESS;
 use openlogi_hid::inventory::events::HidppEventSource;
 
-/// A bounded repair/confirmation retry delay. This keeps the old two-second
-/// cadence only while an explicit lifecycle contract still needs it.
+/// The delay between bounded repair/confirmation passes, used only while an
+/// explicit lifecycle contract needs them.
 pub(super) const FAST_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 /// Pause after an OS node event while the HID interface set settles.

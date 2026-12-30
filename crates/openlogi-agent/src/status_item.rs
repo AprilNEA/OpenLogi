@@ -2,8 +2,8 @@
 //! used by [`crate::tray`] to host the menu-bar item from the headless agent.
 //!
 //! Ownership is a value: every object is a [`Retained<T>`] that releases on
-//! `Drop`, so the issue-#99 `CFString` leak (the old raw-`id` path) can't be
-//! written. The only `unsafe` calls — `initWithTitle:action:keyEquivalent:` and
+//! `Drop`, so a leak like issue #99's `CFString` can't be written. The only
+//! `unsafe` calls — `initWithTitle:action:keyEquivalent:` and
 //! `setTarget:` (raw selector + a *weak* target reference), and the
 //! attributed-string calls whose attribute dictionaries objc2 cannot type —
 //! are wrapped here.

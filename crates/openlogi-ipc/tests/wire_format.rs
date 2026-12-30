@@ -1140,8 +1140,7 @@ fn device_settings_payloads() {
     let smartshift: Result<SmartShiftStatus, WriteError> = Ok(representative_smartshift_status());
     assert_wire(&smartshift, "0001103c");
 
-    // `Rgb` serializes as the same hex string the field used to hold raw, so
-    // the pinned bytes are identical to the pre-newtype encoding.
+    // `Rgb` serializes as a hex string, not as three bytes.
     assert_wire(
         &Lighting {
             enabled: true,
@@ -1190,9 +1189,8 @@ fn semantic_read_payloads() {
             | BacklightControls::LEVEL
             | BacklightControls::DURATION,
     });
-    // v36 appends `power_save` and `controls`; the timer's `duration` and
-    // `duration` ride v41 as the controls bit set (30 seconds) — the
-    // validated timer now serializes as an `Option` tag plus its seconds.
+    // `controls` is one bit set, and the validated timer an `Option` tag plus
+    // its seconds (30).
     assert_wire(&backlight, "000101020408010b011e");
 
     let fn_lock: Result<FnLockState, WriteError> = Ok(FnLockState {

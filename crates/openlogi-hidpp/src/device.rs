@@ -216,8 +216,8 @@ fn insert_feature<F: Feature>(
 /// Per-attempt deadline for one feature-table read during enumeration.
 ///
 /// The channel's default [`crate::channel::SEND_RESPONSE_TIMEOUT`] (5s) is
-/// longer than the budget most callers give the whole walk, so one dropped
-/// report used to consume the caller's entire probe budget and abort
+/// longer than the budget most callers give the whole walk, so with it one
+/// dropped report would consume the caller's entire probe budget and abort
 /// enumeration. A HID++ round trip that is going to answer answers in tens of
 /// milliseconds; past this the report is lost, and re-asking beats waiting.
 const FEATURE_READ_TIMEOUT: Duration = Duration::from_millis(700);

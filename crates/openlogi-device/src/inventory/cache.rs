@@ -19,8 +19,8 @@ use crate::host_lock::ReceiverRegisterPhase;
 /// a self-healing pass (e.g. a firmware update reshuffling the feature table).
 /// The volatile battery does NOT ride this window: cache hits re-read it every
 /// reconciliation through the memoized feature index (see [`read_battery`]).
-/// Elapsed time rather than scan count preserves cache freshness now that
-/// event-driven scans are intentionally irregular.
+/// It counts elapsed time rather than scans, because event-driven scans are
+/// intentionally irregular.
 pub(super) const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 /// How long a due refresh may re-read a known device after the device answered

@@ -22,9 +22,7 @@ use crate::support::manifest::workspace_package;
 /// ring-free agent/leaf subset; CI covers the rest natively. The GUI crates are
 /// out because GPUI has no Windows backend.
 ///
-/// A crate missing here is a crate whose Windows paths nothing checks until CI
-/// — which is how three `chunks_exact` sites in `openlogi-camera` survived a
-/// whole lint sweep.
+/// A crate missing here is a crate whose Windows paths nothing checks until CI.
 const WINDOWS_LINT_CRATES: [&str; 8] = [
     "openlogi-core",
     "openlogi-hidpp",

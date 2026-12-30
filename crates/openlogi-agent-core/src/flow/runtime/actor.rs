@@ -9,7 +9,9 @@ use openlogi_flow::frame::{Envelope, FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
 use openlogi_flow::sas::PublicKey;
 use openlogi_flow::session::{LinkState, PeerSessionHandle, SessionManager, TrustedInitialState};
-use openlogi_flow::transport::{IncomingRpc, TransportError, error_envelope, message_envelope};
+use openlogi_flow::transport::{
+    FlowConnection, IncomingRpc, TransportError, error_envelope, message_envelope,
+};
 use openlogi_ipc::{FlowLinkState, FlowPeerStatus};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
@@ -19,8 +21,9 @@ use tracing::{debug, info, warn};
 use super::link::NOTIFY_TIMEOUT;
 use super::sender::{self, FlowHardware, Negotiation, SendReport};
 use super::{Event, unix_millis};
-use crate::flow::devices::{InventoryDevice, Presence};
+use crate::flow::devices::{InventoryDevice, OutgoingDevice, Presence};
 use crate::flow::edge::{ArmedSides, EdgeCrossing, EdgeSide};
+use crate::flow::follow_up::{FollowUp, Validity};
 use crate::flow::handoff::{
     ArmDecision, CancelOutcome, CompletedTransfer, IncomingLedger, entry_point,
 };
@@ -48,6 +51,14 @@ impl ActorPeer {
             frames,
             handle: None,
         }
+    }
+
+    /// The connection to send a transfer on, while the peer is connected.
+    fn connection(&self) -> Option<Arc<FlowConnection>> {
+        self.handle
+            .as_ref()
+            .filter(|_| self.link == LinkState::Connected)
+            .and_then(PeerSessionHandle::connection)
     }
 }
 
@@ -87,6 +98,9 @@ pub(super) struct Actor {
     observable: Arc<ObservableState>,
     hardware: FlowHardware,
     outgoing: Option<Outgoing>,
+    /// The devices that missed the last crossing here, until none is left, the
+    /// peer goes away, or a peer sends devices here.
+    follow_up: Option<FollowUp>,
     events: mpsc::Receiver<Event>,
     events_tx: mpsc::Sender<Event>,
     crossings: mpsc::Receiver<EdgeCrossing>,
@@ -135,6 +149,7 @@ impl Actor {
             observable,
             hardware,
             outgoing: None,
+            follow_up: None,
             events,
             events_tx,
             crossings,
@@ -158,7 +173,12 @@ impl Actor {
 
     pub(super) async fn run(mut self) {
         loop {
+            self.follow_up();
             let deadline = self.ledger.deadline();
+            if deadline.is_none() && !self.arrivals.is_empty() {
+                // No device is expected: stop listening for link changes.
+                self.arrivals = JoinSet::new();
+            }
             tokio::select! {
                 biased;
                 _ = self.stop.changed() => break,
@@ -179,9 +199,7 @@ impl Actor {
                     }
                 }
                 proof = self.arrivals.join_next(), if !self.arrivals.is_empty() => {
-                    if let Some(Ok(Some(device))) = proof
-                        && self.ledger.deadline().is_some_and(|end| Instant::now() < end)
-                    {
+                    if let Some(Ok(Some(device))) = proof {
                         self.presence.local_arrived(&device);
                         self.devices_changed();
                     }
@@ -234,6 +252,11 @@ impl Actor {
         if peer.link != state {
             info!(peer = %peer.name, ?state, "Flow peer link changed");
             peer.link = state;
+            if state == LinkState::Lost {
+                // A device that connects here meanwhile is used here. It must
+                // not leave the user when the peer comes back.
+                self.follow_up.take_if(|follow_up| follow_up.peer() == key);
+            }
             self.publish_status();
             self.arm_pointer();
         }
@@ -257,10 +280,11 @@ impl Actor {
         });
     }
 
-    /// Start handing the devices to the peer beyond the crossed edge. One
-    /// transfer runs at a time, in either direction.
+    /// Start handing the devices to the peer beyond the crossed edge. A
+    /// crossing waits for the transfer that is being sent, and for the pointing
+    /// device of one that is arriving.
     fn crossed(&mut self, crossing: &EdgeCrossing) {
-        if self.outgoing.is_some() || self.ledger.deadline().is_some() {
+        if self.outgoing.is_some() || self.ledger.awaits_pointer() {
             debug!(?crossing.side, "Flow transfer in progress; crossing ignored");
             return;
         }
@@ -273,10 +297,7 @@ impl Actor {
         else {
             return;
         };
-        let connection = (peer.link == LinkState::Connected)
-            .then(|| peer.handle.as_ref().and_then(PeerSessionHandle::connection))
-            .flatten();
-        let Some(connection) = connection else {
+        let Some(connection) = peer.connection() else {
             debug!(peer = %peer.name, "Flow peer not connected; crossing ignored");
             return;
         };
@@ -285,6 +306,61 @@ impl Actor {
             debug!(peer = %peer.name, "no device to hand to the Flow peer");
             return;
         }
+        if let Some(done) = self.ledger.leave() {
+            self.finish(&done);
+        }
+        let entry = entry_point(crossing);
+        let now = Instant::now();
+        self.follow_up = Some(FollowUp::new(
+            peer.key,
+            entry.clone(),
+            &devices,
+            self.presence.resting_here(&peer.name, now),
+            now,
+        ));
+        self.outgoing = Some(self.send_devices(peer, connection, devices, entry, None));
+    }
+
+    /// Send on the devices that missed the last crossing and are here now.
+    fn follow_up(&mut self) {
+        let Some(follow_up) = self.follow_up.as_mut() else {
+            return;
+        };
+        if !follow_up.observe(&self.presence, Instant::now()) {
+            self.follow_up = None;
+            return;
+        }
+        if self.outgoing.is_some() {
+            return;
+        }
+        let Some((peer, connection)) = self
+            .peers
+            .iter()
+            .find(|peer| peer.key == follow_up.peer())
+            .and_then(|peer| Some((peer, peer.connection()?)))
+        else {
+            return;
+        };
+        let devices = follow_up.take_due(&self.presence, &peer.name);
+        if devices.is_empty() {
+            return;
+        }
+        info!(peer = %peer.name, "sending on devices that missed the crossing");
+        let entry = follow_up.entry().clone();
+        let follows = Some(follow_up.validity());
+        self.outgoing = Some(self.send_devices(peer, connection, devices, entry, follows));
+    }
+
+    /// Start a transfer of `devices` to `peer`. `follows` is set when they only
+    /// follow an earlier crossing.
+    fn send_devices(
+        &self,
+        peer: &ActorPeer,
+        connection: Arc<FlowConnection>,
+        devices: Vec<OutgoingDevice>,
+        entry: proto::EntryPoint,
+        follows: Option<Validity>,
+    ) -> Outgoing {
         let mut departures = JoinSet::new();
         for outgoing in &devices {
             if let Some((route, unit)) = self
@@ -311,7 +387,6 @@ impl Actor {
         );
         let (result_tx, result_rx) = oneshot::channel();
         let hardware = self.hardware.clone();
-        let entry = entry_point(crossing);
         let stop = self.stop.clone();
         let events = self.events_tx.clone();
         let task = tokio::spawn(async move {
@@ -323,6 +398,7 @@ impl Actor {
                         entry,
                         switches,
                         result: result_rx,
+                        follows,
                         stop,
                         device_io: hardware.device_io.clone(),
                     };
@@ -338,13 +414,13 @@ impl Actor {
                 })
                 .await;
         });
-        self.outgoing = Some(Outgoing {
+        Outgoing {
             peer: peer.key,
             transfer_id,
             result: Some(result_tx),
             _departures: departures,
             task,
-        });
+        }
     }
 
     fn sent(&mut self, transfer_id: u64, report: &SendReport) {
@@ -394,12 +470,13 @@ impl Actor {
         peer: PublicKey,
         request: &proto::HandoffRequest,
     ) -> Result<Envelope, TransportError> {
+        let now = Instant::now();
         let decision = self.ledger.arm(
             peer,
             request,
             self.presence.devices(),
             self.config.enabled,
-            Instant::now(),
+            now,
         );
         match &decision {
             ArmDecision::Armed(accept) => {
@@ -423,7 +500,8 @@ impl Actor {
                     }
                 }
                 info!(transfer = accept.transfer_id, "Flow handoff armed");
-                if self.presence.peer_holds(peer, &request.devices) {
+                self.follow_up = None;
+                if self.presence.peer_sends(peer, request, now) {
                     self.devices_changed();
                 }
                 message_envelope(FrameKind::HandoffAccept, accept)
@@ -448,9 +526,10 @@ impl Actor {
                     debug!("malformed Flow handoff cancel");
                     return;
                 };
+                // Also when a crossing here ended the transfer already.
+                self.presence.peer_keeps(peer, cancel.transfer_id);
                 match self.ledger.cancel(peer, cancel.transfer_id) {
                     CancelOutcome::Disarmed => {
-                        self.arrivals = JoinSet::new();
                         info!(transfer = cancel.transfer_id, "Flow handoff cancelled");
                     }
                     CancelOutcome::Ignored => {
@@ -515,6 +594,7 @@ impl Actor {
     fn devices_changed(&mut self) {
         let observation = self.ledger.observe(self.presence.devices(), Instant::now());
         if let Some(entry) = observation.entry {
+            debug!("the first pointing device arrived; placing the cursor");
             self.pointer.place(entry);
         }
         if let Some(done) = observation.completed {
@@ -529,8 +609,7 @@ impl Actor {
         }
     }
 
-    fn finish(&mut self, done: &CompletedTransfer) {
-        self.arrivals = JoinSet::new();
+    fn finish(&self, done: &CompletedTransfer) {
         info!(
             transfer = done.result.transfer_id,
             outcome = ?done.result.outcome,

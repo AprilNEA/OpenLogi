@@ -177,17 +177,18 @@ fn settle_unhealthy_node<Node: Eq + Hash + Clone>(
 /// Enumerate all Logitech HID++ receivers visible to the current process and
 /// the devices paired to each.
 ///
-/// Combines two data sources per receiver:
+/// Combines two data sources per Bolt receiver:
 ///
-/// - `trigger_device_arrival` events — the only path to a device's wireless
-///   PID in hidpp 0.2 (the `wpid` field on `BoltDevicePairingInformation` is
-///   private). Only online, responsive devices show up here.
+/// - `trigger_device_arrival` events — the live link status, kind and wireless
+///   PID of each device that responds.
 /// - `get_device_pairing_information` polled per slot — covers paired-but-
 ///   offline devices (sleeping mice, devices on a different host) that the
-///   arrival ping doesn't wake. No wpid for these.
+///   arrival ping doesn't wake. The inventory reports a wireless PID only from
+///   an event, so these have none.
 ///
 /// We merge the two so an MX Master that's been asleep still shows up with
-/// its codename and kind even before you click it.
+/// its codename and kind even before you click it. A Unifying receiver's slots
+/// come from its arrival events alone.
 pub async fn enumerate(
     backend: Arc<dyn HidBackend>,
 ) -> Result<Vec<DeviceInventory>, InventoryError> {
