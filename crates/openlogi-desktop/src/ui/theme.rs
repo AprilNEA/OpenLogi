@@ -645,8 +645,17 @@ pub trait Typography: Styled + Sized {
             .line_height(relative(1.3))
     }
 
-    /// Card / group title and item names — a heading one rung down, sitting
-    /// inside a card rather than titling a screen.
+    /// A panel card's title, one step above the body text it heads. At the body
+    /// size, weight alone does not set a CJK title apart from its first row.
+    #[must_use]
+    fn text_card_title(self) -> Self {
+        self.text_size(rems(1.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .line_height(relative(1.4))
+    }
+
+    /// Group title and item names — a heading at the body size, for a compact
+    /// region or a name in a list.
     #[must_use]
     fn text_subheading(self) -> Self {
         self.text_size(rems(0.875))
@@ -665,6 +674,13 @@ pub trait Typography: Styled + Sized {
     #[must_use]
     fn text_caption(self) -> Self {
         self.text_size(rems(0.75)).line_height(relative(1.4))
+    }
+
+    /// What a setting does, under its title: the caption size with the looser
+    /// leading that text wrapping over several lines needs.
+    #[must_use]
+    fn text_description(self) -> Self {
+        self.text_size(rems(0.75)).line_height(relative(1.5))
     }
 }
 

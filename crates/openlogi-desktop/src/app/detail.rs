@@ -42,7 +42,7 @@ use crate::features::profiles::{
 };
 use crate::state::{AppState, BindingLayer, DeviceRecord, Load, StateEvents};
 use crate::ui::battery::{BatteryIndicator, glance_hint};
-use crate::ui::components::{PanelCard, Toggle, divided_rows, toggle_row};
+use crate::ui::components::{PanelCard, Toggle, divided_rows, setting_text, toggle_row};
 use crate::ui::section::section_label;
 use crate::ui::theme::{
     self, ContentWidth, DETAIL_RAIL_W, Palette, PressableStyle as _, SCREEN_PAD,
@@ -538,28 +538,14 @@ fn onboard_card(pal: Palette, cx: &mut Context<AppView>) -> Option<impl IntoElem
 }
 
 fn setting_row(
-    title: impl Into<SharedString>,
-    description: impl Into<SharedString>,
+    title: SharedString,
+    description: SharedString,
     control: impl IntoElement,
     pal: Palette,
 ) -> impl IntoElement {
     v_flex()
         .gap_2()
-        .child(
-            v_flex()
-                .child(
-                    div()
-                        .text_body()
-                        .text_color(pal.text_primary)
-                        .child(title.into()),
-                )
-                .child(
-                    div()
-                        .text_caption()
-                        .text_color(pal.text_muted)
-                        .child(description.into()),
-                ),
-        )
+        .child(setting_text(pal, title, description))
         .child(control)
 }
 
@@ -669,37 +655,19 @@ fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
     });
     let smooth_wheel = AppState::try_read(cx).is_some_and(AppState::current_smooth_wheel);
     let inversion_description = inversion_description(inversion_supported, inversion_is_software);
-    let inversion_row = h_flex()
-        .justify_between()
-        .items_center()
-        .gap_4()
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .text_body()
-                        .text_color(pal.text_primary)
-                        .child(tr!("pointer.invert_scroll_direction")),
-                )
-                .child(
-                    div()
-                        .text_caption()
-                        .text_color(pal.text_muted)
-                        .child(inversion_description),
-                ),
-        )
-        .child(
-            Toggle::new("invert-scroll-toggle")
-                .selected(inverted)
-                .disabled(!inversion_supported)
-                .accessibility_label(tr!("pointer.invert_scroll_direction"))
-                .label((!inversion_supported).then(|| tr!("common.unavailable")))
-                .on_change(|inverted, _window, cx| {
-                    AppState::apply(cx, |state| state.commit_invert_scroll(*inverted));
-                }),
-        );
+    let inversion_row = toggle_row(
+        "invert-scroll-row",
+        pal,
+        tr!("pointer.invert_scroll_direction"),
+        inversion_description,
+        Toggle::new("invert-scroll-toggle")
+            .selected(inverted)
+            .disabled(!inversion_supported)
+            .label((!inversion_supported).then(|| tr!("common.unavailable")))
+            .on_change(|inverted, _window, cx| {
+                AppState::apply(cx, |state| state.commit_invert_scroll(*inverted));
+            }),
+    );
     let resolution_description = match hires {
         HiresWheel::Here => match resolution {
             None => tr!("pointer.wheel_resolution_device_default_description"),
@@ -713,28 +681,12 @@ fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
         }
         HiresWheel::Nowhere => tr!("pointer.wheel_resolution_unsupported"),
     };
-    let resolution_row = v_flex()
-        .gap_2()
-        .child(
-            v_flex()
-                .child(
-                    div()
-                        .text_body()
-                        .text_color(pal.text_primary)
-                        .child(tr!("pointer.wheel_resolution")),
-                )
-                .child(
-                    div()
-                        .text_caption()
-                        .text_color(pal.text_muted)
-                        .child(resolution_description),
-                ),
-        )
-        .child(wheel_resolution_control(
-            resolution,
-            hires == HiresWheel::Here,
-            cx,
-        ));
+    let resolution_row = setting_row(
+        tr!("pointer.wheel_resolution"),
+        resolution_description,
+        wheel_resolution_control(resolution, hires == HiresWheel::Here, cx),
+        pal,
+    );
     PanelCard::new(
         tr!("pointer.scrolling"),
         Icon::empty().path("action-icons/mouse.svg"),
@@ -1131,7 +1083,7 @@ fn configuration_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoEleme
         .unwrap_or(true);
     let (binding_count, gesture_count, preset_count, app_profile) = AppState::try_read(cx)
         .map_or_else(
-            || (0, 0, 0, tr!("profiles.default_profile").to_string()),
+            || (0, 0, 0, tr!("common.default").to_string()),
             |state| {
                 (
                     state.button_bindings().len(),
@@ -1139,10 +1091,9 @@ fn configuration_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoEleme
                     // device, and a per-app profile holds no gestures at all.
                     state.device_gesture_binding_count(),
                     state.dpi_presets().len(),
-                    state.active_profile_name().map_or_else(
-                        || tr!("profiles.default_profile").to_string(),
-                        str::to_owned,
-                    ),
+                    state
+                        .active_profile_name()
+                        .map_or_else(|| tr!("common.default").to_string(), str::to_owned),
                 )
             },
         );
@@ -1241,22 +1192,23 @@ fn device_detail_rows(record: DeviceRecord, pal: Palette) -> impl IntoElement {
     )
 }
 
-/// One fact: its muted label on the leading edge and its value on the trailing
-/// edge, where the other rows of the tab keep their switch or button. The
-/// label keeps its full width in every language (#1856); a long value wraps.
+/// One fact: its label on the leading edge, in the same colour as a setting's
+/// title so the tab's rows read as one column, and its muted value on the
+/// trailing edge, where the other rows keep their switch or button. The label
+/// keeps its full width in every language (#1856); a long value wraps.
 fn detail_row(label: SharedString, value: String, pal: Palette) -> impl IntoElement {
     h_flex()
         .w_full()
         .items_start()
         .gap_4()
         .text_body()
-        .child(div().flex_none().text_color(pal.text_muted).child(label))
+        .child(div().flex_none().text_color(pal.text_primary).child(label))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .text_right()
-                .text_color(pal.text_primary)
+                .text_color(pal.text_muted)
                 .child(value),
         )
 }

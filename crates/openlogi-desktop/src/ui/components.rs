@@ -285,19 +285,28 @@ pub(crate) fn divided_rows(
             div()
                 .w_full()
                 .when(index > 0, |slot| {
-                    slot.mt_2p5().pt_2p5().border_t_1().border_color(pal.border)
+                    slot.mt_2p5()
+                        .pt_2p5()
+                        .border_t_1()
+                        .border_color(pal.border.opacity(0.6))
                 })
                 .child(row)
         }))
 }
 
-/// The title and caption shared by [`toggle_row`] and [`stacked_row`].
-fn setting_text(pal: theme::Palette, title: SharedString, description: SharedString) -> Div {
+/// A setting's title over what it does: the text of [`toggle_row`] and
+/// [`stacked_row`], and of a row that lays out its own control.
+pub(crate) fn setting_text(
+    pal: theme::Palette,
+    title: SharedString,
+    description: SharedString,
+) -> Div {
     v_flex()
+        .gap_0p5()
         .child(div().text_body().text_color(pal.text_primary).child(title))
         .child(
             div()
-                .text_caption()
+                .text_description()
                 .text_color(pal.text_muted)
                 .child(description),
         )
@@ -366,7 +375,7 @@ impl RenderOnce for PanelCard {
                                 .gap_2()
                                 .text_color(pal.text_primary)
                                 .child(self.icon.size_4().text_color(pal.text_muted))
-                                .child(div().text_subheading().child(self.title))
+                                .child(div().text_card_title().child(self.title))
                                 .children(self.title_suffix),
                         )
                     })
