@@ -26,13 +26,10 @@ use crate::{
     frame::{FrameKind, InboundRole},
     generated as proto,
     sas::PublicKey,
-    transport::{
-        ConnectionDirection, FlowConnection, FlowEndpoint, SessionTrust, message_envelope,
-    },
+    transport::{ConnectionDirection, FlowConnection, FlowEndpoint, message_envelope},
 };
 
 const INCOMING_QUEUE: usize = 4;
-const TRUST_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// Inbound handshakes allowed to run at once; further dials are refused
 /// before TLS until one finishes or hits the endpoint's handshake deadline.
 const MAX_PENDING_HANDSHAKES: usize = 16;
@@ -116,7 +113,7 @@ impl fmt::Debug for PeerConfig {
     }
 }
 
-/// Whole-state payloads sent once whenever a session becomes trusted.
+/// Whole-state payloads sent once at the start of every connection.
 #[derive(Clone, Debug, Default)]
 pub struct TrustedInitialState {
     /// Complete current device inventory.
@@ -195,7 +192,8 @@ impl SessionManager {
     /// Starts accepting and dialing sessions on `endpoint`.
     ///
     /// The endpoint's TLS trust policy remains the source of peer identity;
-    /// configured candidate addresses never grant trust.
+    /// configured candidate addresses never grant trust. Every configured peer
+    /// must be pinned there: a connection that still needs pairing is closed.
     pub fn start(
         endpoint: Arc<FlowEndpoint>,
         peers: impl IntoIterator<Item = PeerConfig>,
@@ -578,18 +576,12 @@ async fn run_connection(
     let mut last_pong = now;
     let mut highest_sent = 0_u64;
     let mut highest_pong = 0_u64;
-    let mut announced = false;
-    if send_initial_state(connection, provider, &mut announced)
-        .await
-        .is_err()
-    {
+    if send_initial_state(connection, provider).await.is_err() {
         return LiveOutcome::Closed;
     }
 
     let mut heartbeat = tokio::time::interval_at(now + policy.ping_interval, policy.ping_interval);
     heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut trust = tokio::time::interval(TRUST_POLL_INTERVAL);
-    trust.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             datagram = connection.read_datagram() => {
@@ -650,11 +642,6 @@ async fn run_connection(
                     return LiveOutcome::Closed;
                 }
             }
-            _ = trust.tick() => {
-                if send_initial_state(connection, provider, &mut announced).await.is_err() {
-                    return LiveOutcome::Closed;
-                }
-            }
             () = connection.wait_closed() => return LiveOutcome::Closed,
             _ = shutdown.changed() => return LiveOutcome::Shutdown,
         }
@@ -664,19 +651,13 @@ async fn run_connection(
 async fn send_initial_state(
     connection: &FlowConnection,
     provider: &dyn TrustedStateProvider,
-    announced: &mut bool,
 ) -> Result<(), ()> {
-    if *announced || connection.trust() != SessionTrust::Trusted {
-        return Ok(());
-    }
     let initial = provider.initial_state(connection.peer_key());
     let announce =
         message_envelope(FrameKind::AnnounceDevices, &initial.announce_devices).map_err(|_| ())?;
     connection.notify(announce).await.map_err(|_| ())?;
     let peer_state = message_envelope(FrameKind::PeerState, &initial.peer_state).map_err(|_| ())?;
-    connection.notify(peer_state).await.map_err(|_| ())?;
-    *announced = true;
-    Ok(())
+    connection.notify(peer_state).await.map_err(|_| ())
 }
 
 fn retry_delay(policy: SessionPolicy, peer_key: PublicKey, attempt: u32) -> Duration {

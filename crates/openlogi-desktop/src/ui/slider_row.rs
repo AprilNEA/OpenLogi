@@ -162,7 +162,10 @@ impl RenderOnce for SliderRow {
                     .text_color(pal.text_muted)
                     .child(description)
             } else {
-                caption(description.into_any_element())
+                div()
+                    .text_description()
+                    .text_color(pal.text_muted)
+                    .child(description)
             }
         });
         let value = self.value.map(|value| {
@@ -186,6 +189,7 @@ impl RenderOnce for SliderRow {
             .gap_2()
             .child(
                 v_flex()
+                    .when(!compact, Styled::gap_0p5)
                     .child(
                         // Top-aligned rather than on the baseline: a label that
                         // wraps keeps the value on its first line.

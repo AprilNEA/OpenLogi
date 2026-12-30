@@ -304,6 +304,7 @@ mod tests {
                 route: None,
                 receiver_brand: None,
                 capture_id: None,
+                camera_pan_tilt: None,
                 kind: DeviceKind::Mouse,
                 capabilities: None,
                 hidpp10: false,

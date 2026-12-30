@@ -1,6 +1,12 @@
 //! Tests for Linux systemd unit ownership and autostart reconciliation.
 
+use std::io;
+use std::path::{Path, PathBuf};
+
 use super::*;
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 
 #[test]
 fn rendered_unit_targets_agent_and_restarts_on_failure() {
@@ -304,6 +310,20 @@ impl Drop for TempDir {
     }
 }
 
+#[cfg(unix)]
+struct RestoreDirMode<'a>(&'a Path, u32);
+
+#[cfg(unix)]
+impl Drop for RestoreDirMode<'_> {
+    fn drop(&mut self) {
+        if let Ok(meta) = std::fs::metadata(self.0) {
+            let mut perms = meta.permissions();
+            perms.set_mode(self.1);
+            let _ = std::fs::set_permissions(self.0, perms);
+        }
+    }
+}
+
 /// A claim held from an earlier reconcile must survive a transient enable
 /// failure — no session bus yet at login, say. Dropping it would leave an
 /// enablement this app owns with nothing able to withdraw it, so `Launch at
@@ -585,5 +605,366 @@ fn xdg_base_lists_expand_in_order() {
         dirs.iter()
             .all(|dir| dir.is_absolute() && dir.ends_with("systemd/user")),
         "every expanded entry is an absolute unit directory: {dirs:?}"
+    );
+}
+
+#[test]
+fn rendered_xdg_autostart_starts_systemd_unit_and_is_hidden() {
+    let body = render_xdg_autostart();
+    assert!(body.contains("[Desktop Entry]"));
+    assert!(body.contains("Type=Application"));
+    assert!(body.contains("Exec=systemctl --user start openlogi-agent.service"));
+    assert!(body.contains("X-GNOME-Autostart-enabled=true"));
+    assert!(body.contains("NoDisplay=true"));
+    assert!(is_generated_xdg_autostart(&body));
+}
+
+#[test]
+fn xdg_autostart_path_lives_under_xdg_config_autostart() {
+    let path = xdg_autostart_path().expect("autostart path resolves");
+    let config_home = openlogi_core::paths::xdg_config_home().expect("config home resolves");
+    assert!(path.starts_with(&config_home), "{}", path.display());
+    assert!(path.ends_with(AUTOSTART_ENTRY_NAME));
+    assert!(path.to_string_lossy().contains("autostart"));
+}
+
+#[test]
+fn xdg_autostart_reconcile_writes_and_removes_generated_entry() {
+    let dir = TempDir::new("xdg-autostart");
+    let entry = dir.path("autostart/openlogi-agent.desktop");
+
+    reconcile_xdg_autostart_at(&entry, true).expect("enable writes entry");
+    assert_eq!(
+        std::fs::read_to_string(&entry).expect("entry exists"),
+        render_xdg_autostart()
+    );
+    assert!(
+        staged_files(entry.parent().unwrap()).is_empty(),
+        "a successful publish must not leave a staged file behind"
+    );
+
+    // Re-running while enabled is idempotent.
+    reconcile_xdg_autostart_at(&entry, true).expect("re-enable is idempotent");
+    assert!(entry.exists());
+
+    reconcile_xdg_autostart_at(&entry, false).expect("disable removes generated entry");
+    assert!(!entry.exists());
+
+    // Disabling again when already absent is a no-op.
+    reconcile_xdg_autostart_at(&entry, false).expect("disable when absent");
+    assert!(!entry.exists());
+}
+
+/// Staged `*.tmp` files left in `dir`.
+fn staged_files(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "tmp"))
+        .collect()
+}
+
+#[test]
+fn xdg_autostart_staging_paths_are_unique_per_call() {
+    let entry = Path::new("/tmp/autostart/openlogi-agent.desktop");
+    let first = staged_xdg_autostart_path(entry);
+    let second = staged_xdg_autostart_path(entry);
+    assert_ne!(first, second);
+    assert_eq!(first.parent(), entry.parent());
+    assert!(first.extension().is_some_and(|ext| ext == "tmp"));
+}
+
+#[test]
+fn xdg_autostart_repairs_interrupted_write() {
+    let dir = TempDir::new("xdg-interrupted");
+    let entry = dir.path("autostart/openlogi-agent.desktop");
+    std::fs::create_dir_all(entry.parent().unwrap()).expect("autostart dir");
+    let torn = "[Desktop Entry]\nType=Application\nName=OpenLogi Ag";
+    assert!(is_interrupted_generated_xdg_autostart(torn));
+    std::fs::write(&entry, torn).expect("write torn entry");
+
+    reconcile_xdg_autostart_at(&entry, true).expect("enable repairs torn entry");
+    assert_eq!(
+        std::fs::read_to_string(&entry).expect("entry repaired"),
+        render_xdg_autostart()
+    );
+}
+
+#[test]
+fn xdg_autostart_preserves_removed_trailing_directive() {
+    let dir = TempDir::new("xdg-trailing-edit");
+    let entry = dir.path("autostart/openlogi-agent.desktop");
+    std::fs::create_dir_all(entry.parent().unwrap()).expect("autostart dir");
+    let generated = render_xdg_autostart();
+    let edited = generated
+        .strip_suffix("NoDisplay=true\n")
+        .expect("trim final line");
+    assert!(!is_generated_xdg_autostart(edited));
+    std::fs::write(&entry, edited).expect("write edited entry");
+
+    reconcile_xdg_autostart_at(&entry, true).expect("enable leaves hand-edited entry");
+    assert_eq!(
+        std::fs::read_to_string(&entry).expect("entry preserved"),
+        edited,
+        "reconcile while enabled must not overwrite a hand-edited entry"
+    );
+
+    reconcile_xdg_autostart_at(&entry, false).expect("disable leaves hand-edited entry");
+    assert_eq!(
+        std::fs::read_to_string(&entry).expect("entry still present"),
+        edited,
+        "reconcile while disabled must not remove a hand-edited entry"
+    );
+}
+
+#[test]
+fn xdg_autostart_failed_publication() {
+    let dir = TempDir::new("xdg-failed-publication");
+
+    // A parent that cannot be a directory must not leave a torn file behind.
+    let blocked_parent = dir.path("blocked-parent");
+    std::fs::write(&blocked_parent, b"not a directory").expect("write blocker");
+    let absent_target = dir.path("blocked-parent/openlogi-agent.desktop");
+    assert!(!absent_target.exists());
+    assert!(reconcile_xdg_autostart_at(&absent_target, true).is_err());
+    assert!(!absent_target.exists());
+    assert!(
+        staged_files(&dir.0).is_empty(),
+        "a failed publish must not leave a staged file behind"
+    );
+
+    // A present generated entry must survive a failed disable attempt.
+    let keep_dir = dir.path("keep");
+    std::fs::create_dir_all(&keep_dir).expect("keep dir");
+    let existing = keep_dir.join(AUTOSTART_ENTRY_NAME);
+    let generated = render_xdg_autostart();
+    std::fs::write(&existing, &generated).expect("write generated entry");
+    let before = std::fs::read_to_string(&existing).expect("read generated entry");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let original = std::fs::metadata(&keep_dir)
+            .expect("keep dir metadata")
+            .permissions()
+            .mode();
+        {
+            let mut perms = std::fs::metadata(&keep_dir)
+                .expect("keep dir metadata")
+                .permissions();
+            perms.set_mode(0o555);
+            std::fs::set_permissions(&keep_dir, perms).expect("seal keep dir");
+            let _restore = RestoreDirMode(&keep_dir, original);
+            assert!(reconcile_xdg_autostart_at(&existing, false).is_err());
+            assert_eq!(
+                std::fs::read_to_string(&existing).expect("entry preserved"),
+                before,
+                "a failed publish must not change the final file"
+            );
+            assert_eq!(std::fs::read_to_string(&existing).unwrap(), generated);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (&existing, &before, generated);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn xdg_autostart_unreadable_entry_preserved() {
+    let dir = TempDir::new("xdg-unreadable");
+    let entry = dir.path(AUTOSTART_ENTRY_NAME);
+    let custom = "[Desktop Entry]\nType=Application\nExec=/usr/local/bin/openlogi-agent\n";
+    std::fs::write(&entry, custom).expect("write custom entry");
+
+    let mut perms = std::fs::metadata(&entry)
+        .expect("entry metadata")
+        .permissions();
+    perms.set_mode(0o000);
+    std::fs::set_permissions(&entry, perms).expect("make entry unreadable");
+
+    let error = reconcile_xdg_autostart_at(&entry, true).expect_err("unreadable entry");
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+
+    let mut restore = std::fs::metadata(&entry)
+        .expect("entry metadata")
+        .permissions();
+    restore.set_mode(0o600);
+    std::fs::set_permissions(&entry, restore).expect("restore entry permissions");
+    assert_eq!(
+        std::fs::read_to_string(&entry).expect("custom entry preserved"),
+        custom
+    );
+}
+
+/// Snapshot `systemctl --user is-enabled` for the agent unit, if a session bus
+/// is available. `None` when the query itself cannot be run.
+fn host_openlogi_unit_enabled() -> Option<String> {
+    let output = std::process::Command::new("systemctl")
+        .args(["--user", "is-enabled", UNIT_NAME])
+        .output()
+        .ok()?;
+    match output.status.code() {
+        Some(0 | 1 | 3) => {
+            let text = String::from_utf8_lossy(&output.stdout);
+            Some(text.trim().to_owned())
+        }
+        _ => None,
+    }
+}
+
+/// A `systemctl` that appends each invocation to `log` and exits successfully.
+fn install_fake_systemctl(bin_dir: &Path, log: &Path) -> io::Result<()> {
+    let script = bin_dir.join("systemctl");
+    let log = log.display();
+    let body = format!(
+        "#!/bin/sh\n\
+        printf '%s\\n' \"systemctl $*\" >> '{log}'\n\
+        exit 0\n"
+    );
+    std::fs::write(&script, body)?;
+    #[cfg(unix)]
+    {
+        let mut perms = std::fs::metadata(&script)?.permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms)?;
+    }
+    Ok(())
+}
+
+/// Run `test_name` in a child with isolated XDG directories and a stub
+/// `systemctl` ahead of the host `PATH`. Returns the config home directory
+/// (still on disk) and the stub log path.
+struct IsolatedLinuxReconcileRun {
+    config: tempfile::TempDir,
+    _data: tempfile::TempDir,
+    _stub_bin: tempfile::TempDir,
+    systemctl_log: PathBuf,
+}
+
+impl IsolatedLinuxReconcileRun {
+    fn entry_path(&self) -> PathBuf {
+        self.config
+            .path()
+            .join("autostart")
+            .join(AUTOSTART_ENTRY_NAME)
+    }
+
+    fn systemctl_calls(&self) -> String {
+        std::fs::read_to_string(&self.systemctl_log).expect("stub systemctl log")
+    }
+}
+
+fn run_isolated_linux_reconcile_subprocess(test_name: &str) -> IsolatedLinuxReconcileRun {
+    let config = tempfile::tempdir().expect("isolated config home");
+    let data = tempfile::tempdir().expect("isolated data home");
+    let stub_bin = tempfile::tempdir().expect("stub systemctl bin");
+    let log = config.path().join("systemctl-stub.log");
+    install_fake_systemctl(stub_bin.path(), &log).expect("stub systemctl");
+
+    let path = match std::env::var_os("PATH") {
+        Some(host) => {
+            let mut combined = stub_bin.path().as_os_str().to_owned();
+            combined.push(":");
+            combined.push(host);
+            combined
+        }
+        None => stub_bin.path().as_os_str().to_owned(),
+    };
+
+    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args(["--exact", test_name, "--nocapture"])
+        .env("OPENLOGI_LINUX_RECONCILE_XDG_CHILD", "1")
+        .env("PATH", path)
+        .env("XDG_CONFIG_HOME", config.path())
+        .env("XDG_DATA_HOME", data.path())
+        .output()
+        .expect("isolated reconcile subprocess");
+    assert!(
+        output.status.success(),
+        "reconcile subprocess failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    IsolatedLinuxReconcileRun {
+        config,
+        _data: data,
+        _stub_bin: stub_bin,
+        systemctl_log: log,
+    }
+}
+
+/// Production path: `linux::reconcile` must install the XDG autostart entry.
+/// Counter-proof: removing the `reconcile_xdg_autostart` call in
+/// [`super::reconcile`] leaves this test failing while the direct
+/// `reconcile_xdg_autostart_at` tests still pass.
+#[test]
+fn linux_reconcile_manages_xdg_autostart() {
+    const TEST: &str = "autostart::linux::tests::linux_reconcile_manages_xdg_autostart";
+    if std::env::var_os("OPENLOGI_LINUX_RECONCILE_XDG_CHILD").is_none() {
+        let run = run_isolated_linux_reconcile_subprocess(TEST);
+        assert_eq!(
+            std::fs::read_to_string(run.entry_path()).expect("XDG autostart entry exists"),
+            render_xdg_autostart()
+        );
+        let calls = run.systemctl_calls();
+        assert!(
+            calls.contains("daemon-reload"),
+            "reconcile must reload systemd in the isolated home, not the host"
+        );
+        assert!(
+            calls.contains("enable"),
+            "reconcile must enable the unit via the stub, not host systemctl"
+        );
+        return;
+    }
+
+    reconcile(true);
+}
+
+/// The production-path reconcile test must not reach the host session's
+/// `systemctl --user` — only the stub records calls.
+#[test]
+fn linux_reconcile_does_not_touch_host_systemd() {
+    const TEST: &str = "autostart::linux::tests::linux_reconcile_does_not_touch_host_systemd";
+    if std::env::var_os("OPENLOGI_LINUX_RECONCILE_XDG_CHILD").is_none() {
+        let before = host_openlogi_unit_enabled();
+        let run = run_isolated_linux_reconcile_subprocess(TEST);
+        let after = host_openlogi_unit_enabled();
+        assert_eq!(
+            before, after,
+            "reconcile must not change the host unit state"
+        );
+        let calls = run.systemctl_calls();
+        assert!(
+            !calls.is_empty(),
+            "reconcile must talk only to the stub systemctl"
+        );
+        return;
+    }
+
+    reconcile(true);
+}
+
+#[test]
+fn xdg_autostart_reconcile_leaves_hand_edited_entry_untouched() {
+    let dir = TempDir::new("xdg-autostart-custom");
+    let entry = dir.path("openlogi-agent.desktop");
+    let custom = "[Desktop Entry]\nType=Application\nExec=/usr/local/bin/openlogi-agent\n";
+    std::fs::write(&entry, custom).expect("write custom entry");
+
+    reconcile_xdg_autostart_at(&entry, true).expect("enable leaves custom entry");
+    assert_eq!(
+        std::fs::read_to_string(&entry).expect("custom entry preserved"),
+        custom
+    );
+
+    reconcile_xdg_autostart_at(&entry, false).expect("disable leaves custom entry");
+    assert_eq!(
+        std::fs::read_to_string(&entry).expect("custom entry still preserved"),
+        custom
     );
 }

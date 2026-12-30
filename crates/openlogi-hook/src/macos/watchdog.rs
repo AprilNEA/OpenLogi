@@ -1683,7 +1683,7 @@ mod tests {
             })
         );
         // With no transition at all, the same delayed sighting is charged in
-        // full, as before the epoch read became lazy.
+        // full.
         let mut awake = CallbackWatchdog::watching_since(0, epoch(0));
         for tick in 1..=50 {
             assert_eq!(awake.evaluate(tick * poll, None, || epoch(0)), None);

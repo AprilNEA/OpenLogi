@@ -19,8 +19,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::hook::{Backend, MessageLoopExit, message_loop};
-use super::pointer::note_activity;
 use super::worker::{ForegroundChanges, NotificationLatch, WorkerEvent, WorkerPhase, WorkerStatus};
+use crate::pointer::note_activity;
 use crate::{ForegroundApp, HookBackend};
 
 /// Thread message asking the observer pump to take an authoritative foreground

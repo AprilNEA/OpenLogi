@@ -253,6 +253,7 @@ impl Wanted {
             demand,
         } = core;
         observable.set_virtual_keyboard(virtual_keyboard.status());
+        observable.set_mouse_capture(capture_mouse_events);
         // Closing the channel turns post-arming declarations into no-ops in
         // the server's `declare_client` handler.
         drop(demand);
@@ -328,6 +329,7 @@ impl Armed {
         running.shared.flow.arm();
         let (mut watchers, inventory_refresh) = startup::spawn_state_watchers(&running.shared);
         let mut ring = running.inputs.ring.subscribe();
+        let mut links = running.shared.channel_registry.subscribe_links();
 
         info!("openlogi-agent started");
         loop {
@@ -384,6 +386,13 @@ impl Armed {
                             .onboard_mode_set(&route, moved);
                     }
                 },
+                Ok(()) = links.changed() => {
+                    let mut orchestrator = running.orchestrator.lock().await;
+                    orchestrator.apply_confirmed_links();
+                    if orchestrator.needs_reapply_confirmation() {
+                        inventory_refresh.request_settings_confirmation();
+                    }
+                }
                 Ok(()) = ring.changed() => {
                     running.apply_held_pointer().await;
                 }

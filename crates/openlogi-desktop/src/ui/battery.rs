@@ -1,8 +1,8 @@
 //! Theme-aware battery visuals and readouts.
 //!
-//! The device gallery, detail header, and device-information panel all use
-//! this component so charge thresholds, status labels, and the cold-start
-//! charging state stay visually consistent.
+//! The device gallery and the detail header use this component, and the
+//! device-details card its words, so charge thresholds, status labels, and the
+//! cold-start charging state stay consistent.
 
 use gpui::{
     App, BorderStyle, Bounds, Corners, FontWeight, Hsla, IntoElement, ParentElement, PathBuilder,
@@ -55,7 +55,6 @@ enum Presentation {
     Inline,
     Glance,
     Status { online: bool },
-    Summary,
 }
 
 impl BatteryIndicator {
@@ -83,14 +82,6 @@ impl BatteryIndicator {
             presentation: Presentation::Status { online },
         }
     }
-
-    /// A larger readout for the device-information panel.
-    pub(crate) fn summary(battery: &BatteryInfo) -> Self {
-        Self {
-            battery: battery.clone(),
-            presentation: Presentation::Summary,
-        }
-    }
 }
 
 impl RenderOnce for BatteryIndicator {
@@ -102,7 +93,6 @@ impl RenderOnce for BatteryIndicator {
             Presentation::Status { online } => {
                 status_readout(&self.battery, online, pal).into_any_element()
             }
-            Presentation::Summary => summary_readout(&self.battery, pal).into_any_element(),
         }
     }
 }
@@ -112,7 +102,7 @@ fn inline_readout(battery: &BatteryInfo, pal: Palette) -> impl IntoElement {
         .items_center()
         .gap_2()
         .text_caption()
-        .child(battery_glyph(battery, pal, GlyphSize::Compact, pal.page))
+        .child(battery_glyph(battery, pal, pal.page))
         .child(
             gpui::div()
                 .font_weight(FontWeight::MEDIUM)
@@ -126,16 +116,7 @@ fn glance_readout(battery: &BatteryInfo, pal: Palette) -> impl IntoElement {
         .items_center()
         .gap_2()
         .text_caption()
-        .child(battery_glyph(battery, pal, GlyphSize::Compact, pal.panel))
-    // The number is hidden for now — the glyph's fill carries it, and
-    // [`glance_hint`] repeats it on hover. Re-enable if the glyph alone
-    // proves too coarse.
-    // .child(
-    //     gpui::div()
-    //         .font_weight(FontWeight::MEDIUM)
-    //         .text_color(pal.text_primary)
-    //         .child(value_label(battery)),
-    // )
+        .child(battery_glyph(battery, pal, pal.panel))
 }
 
 fn status_readout(battery: &BatteryInfo, online: bool, pal: Palette) -> impl IntoElement {
@@ -144,7 +125,7 @@ fn status_readout(battery: &BatteryInfo, online: bool, pal: Palette) -> impl Int
         .items_center()
         .gap_2()
         .text_caption()
-        .child(battery_glyph(battery, pal, GlyphSize::Compact, pal.panel))
+        .child(battery_glyph(battery, pal, pal.panel))
         .child(
             gpui::div()
                 .font_weight(FontWeight::MEDIUM)
@@ -154,26 +135,6 @@ fn status_readout(battery: &BatteryInfo, online: bool, pal: Palette) -> impl Int
         .when_some(context_label(battery, online), |row, label| {
             row.child(gpui::div().text_color(pal.text_muted).child(label))
         })
-}
-
-fn summary_readout(battery: &BatteryInfo, pal: Palette) -> impl IntoElement {
-    h_flex()
-        .w_full()
-        .items_center()
-        .gap_4()
-        .child(battery_glyph(battery, pal, GlyphSize::Summary, pal.panel))
-        .child(
-            gpui::div()
-                .text_heading()
-                .text_color(pal.text_primary)
-                .child(ValueSlot::new(battery)),
-        )
-        .child(
-            gpui::div()
-                .text_caption()
-                .text_color(pal.text_muted)
-                .child(summary_label(battery)),
-        )
 }
 
 /// [`value_label`] in a slot at least as wide as the widest percentage,
@@ -256,8 +217,8 @@ fn secondary_label(battery: &BatteryInfo) -> Option<gpui::SharedString> {
     label.filter(|label| label.as_ref() != value_label(battery))
 }
 
-/// Everything a [`BatteryIndicator::glance`] does not show — the value plus
-/// the status and last-known words — for its caller's hover tip.
+/// The reading in words — the value plus the status and last-known words —
+/// for a [`BatteryIndicator::glance`]'s hover tip and the device-details card.
 pub(crate) fn glance_hint(battery: &BatteryInfo, online: bool) -> String {
     match context_label(battery, online) {
         Some(context) => format!("{} · {context}", value_label(battery)),
@@ -271,30 +232,6 @@ fn context_label(battery: &BatteryInfo, online: bool) -> Option<String> {
         (true, None) => Some(tr!("device.last_known_battery").to_string()),
         (false, Some(status)) => Some(status.to_string()),
         (false, None) => None,
-    }
-}
-
-fn summary_label(battery: &BatteryInfo) -> gpui::SharedString {
-    if battery_charging_no_reading(battery) {
-        return tr!("device.battery");
-    }
-    let label = match battery.status {
-        BatteryStatus::Charging | BatteryStatus::ChargingSlow => tr!("device.charging"),
-        BatteryStatus::Full => tr!("device.full"),
-        BatteryStatus::Error => tr!("device.battery_error"),
-        BatteryStatus::Discharging | BatteryStatus::Unknown => {
-            if battery.needs_attention() {
-                tr!("device.low_battery")
-            } else {
-                tr!("device.battery")
-            }
-        }
-    };
-    // The caption names the reading; it must not repeat the headline.
-    if label.as_ref() == value_label(battery) {
-        tr!("device.battery")
-    } else {
-        label
     }
 }
 
@@ -330,20 +267,9 @@ fn tone_color(tone: BatteryTone, pal: Palette) -> Hsla {
     }
 }
 
-#[derive(Clone, Copy)]
-enum GlyphSize {
-    Compact,
-    Summary,
-}
-
-impl GlyphSize {
-    const fn dimensions(self) -> (f32, f32) {
-        match self {
-            Self::Compact => (27., 14.),
-            Self::Summary => (46., 22.),
-        }
-    }
-}
+/// The glyph's box, in pixels.
+const GLYPH_W: f32 = 27.;
+const GLYPH_H: f32 = 14.;
 
 #[derive(Clone, Copy)]
 enum GlyphMark {
@@ -363,12 +289,7 @@ struct GlyphPaint {
     mark_contrast: Hsla,
 }
 
-fn battery_glyph(
-    battery: &BatteryInfo,
-    pal: Palette,
-    glyph_size: GlyphSize,
-    background: Hsla,
-) -> impl IntoElement {
+fn battery_glyph(battery: &BatteryInfo, pal: Palette, background: Hsla) -> impl IntoElement {
     let tone = battery_tone(battery);
     let color = tone_color(tone, pal);
     let mark = match battery.status {
@@ -387,21 +308,19 @@ fn battery_glyph(
         mark_color: color,
         mark_contrast: background,
     };
-    let (width, height) = glyph_size.dimensions();
     canvas(
         move |_, _, _| paint,
         move |bounds, paint, window, _| paint_battery(bounds, paint, window),
     )
     .flex_none()
-    .w(px(width))
-    .h(px(height))
+    .w(px(GLYPH_W))
+    .h(px(GLYPH_H))
 }
 
 fn paint_battery(bounds: Bounds<gpui::Pixels>, paint: GlyphPaint, window: &mut Window) {
     let width = f32::from(bounds.size.width);
     let height = f32::from(bounds.size.height);
-    let large = height > 14.;
-    let cap_width = if large { 3. } else { 2. };
+    let cap_width = 2.;
     let body_height = height - 2.;
     let body_width = width - cap_width;
     let body_x = f32::from(bounds.origin.x);
@@ -427,7 +346,7 @@ fn paint_battery(bounds: Bounds<gpui::Pixels>, paint: GlyphPaint, window: &mut W
         BorderStyle::default(),
     ));
 
-    let radius = px(if large { 4. } else { 3. });
+    let radius = px(3.);
     window.paint_quad(quad(
         body,
         radius,
@@ -446,7 +365,7 @@ fn paint_battery(bounds: Bounds<gpui::Pixels>, paint: GlyphPaint, window: &mut W
             origin: point(px(body_x + inset), px(body_y + inset)),
             size: size(px(fill_width), px(inner_height)),
         };
-        let fill_radius: f32 = if large { 2.5 } else { 1.5 };
+        let fill_radius: f32 = 1.5;
         let left_radius = px(fill_radius.min(fill_width / 2.));
         let right_radius = px(if percentage >= 96 { fill_radius } else { 0.5 });
         window.paint_quad(quad(

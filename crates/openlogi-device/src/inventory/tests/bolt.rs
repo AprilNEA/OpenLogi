@@ -34,7 +34,7 @@ fn bolt_probe_is_complete_when_count_matches_readable_slots() {
 }
 
 #[test]
-fn bolt_probe_suppresses_offline_duplicate_pairing_slot() {
+fn bolt_probe_publishes_offline_duplicate_pairing_slot() {
     let unit_id = [0x4e, 0x51, 0x01, 0xc4];
     let probe = assemble_bolt_probe(
         bolt_receiver_info(),
@@ -48,18 +48,22 @@ fn bolt_probe_suppresses_offline_duplicate_pairing_slot() {
     assert_eq!(
         probe.verdict,
         ProbeVerdict::Healthy { complete: true },
-        "deduplication must not make a complete walk unhealthy"
+        "every readable slot keeps the probe healthy"
     );
-    assert_eq!(paired_slots(&probe), vec![2], "the online slot wins");
+    assert_eq!(
+        paired_slots(&probe),
+        vec![2, 3],
+        "Settings → Receivers must see both occupied slots"
+    );
     assert_eq!(
         probe.outcomes.len(),
         2,
-        "both raw slots still contribute their cache outcome"
+        "one cache outcome per readable slot"
     );
 }
 
 #[test]
-fn bolt_probe_replaces_earlier_offline_duplicate_with_online_slot() {
+fn bolt_probe_keeps_earlier_offline_duplicate_before_online_slot() {
     let unit_id = [0x4e, 0x51, 0x01, 0xc4];
     let probe = assemble_bolt_probe(
         bolt_receiver_info(),
@@ -72,8 +76,8 @@ fn bolt_probe_replaces_earlier_offline_duplicate_with_online_slot() {
 
     assert_eq!(
         paired_slots(&probe),
-        vec![3],
-        "a later online slot replaces the stale route"
+        vec![2, 3],
+        "both slots stay in the inventory the GUI folds"
     );
 }
 
@@ -124,8 +128,8 @@ fn bolt_probe_is_incomplete_when_a_counted_slot_is_unreadable() {
     );
     assert_eq!(
         probe.verdict,
-        ProbeVerdict::Failed,
-        "an incomplete Bolt walk is not authoritative"
+        ProbeVerdict::Partial,
+        "an incomplete Bolt walk is not authoritative, but the receiver answered"
     );
 }
 
@@ -593,5 +597,26 @@ async fn a_lost_second_codename_chunk_keeps_the_probe_inside_its_budget() {
     assert_eq!(
         inventory.paired[0].codename.as_deref(),
         Some("MX Anywhere 3")
+    );
+}
+
+#[test]
+fn arrival_wait_shortens_once_all_expected_pairings_have_reported() {
+    use super::super::probe::arrival_wait;
+
+    let full = Duration::from_millis(1500);
+    // Still waiting for a second paired slot keeps the full idle timeout.
+    assert_eq!(arrival_wait(0, 2, full), full);
+    assert_eq!(arrival_wait(1, 2, full), full);
+    // Once all paired slots (or a zero-pairing receiver) are accounted for,
+    // wait only the short settle tail instead of 1.5 s.
+    assert_eq!(arrival_wait(2, 2, full), Duration::from_millis(50));
+    assert_eq!(arrival_wait(3, 2, full), Duration::from_millis(50));
+    assert_eq!(arrival_wait(0, 0, full), Duration::from_millis(50));
+    // Never lengthen an explicit shorter test timeout.
+    assert_eq!(arrival_wait(2, 2, Duration::ZERO), Duration::ZERO);
+    assert_eq!(
+        arrival_wait(2, 2, Duration::from_millis(10)),
+        Duration::from_millis(10)
     );
 }

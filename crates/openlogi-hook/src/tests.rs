@@ -27,6 +27,7 @@ fn mouse_event_clone_and_debug() {
             id: ButtonId::Back,
             pressed: true,
             device: None,
+            invalidated_sources: Vec::new(),
         },
         MouseEvent::Scroll {
             delta: ScrollDelta::wheel_ticks(1.0, -1.5),
@@ -153,12 +154,20 @@ fn source_is_remappable_policy() {
         product_name: Some("Logitech USB Receiver".into()),
     };
     assert!(source_is_remappable(Some(&logi_by_name)));
+
+    // A Logitech touchpad exposing a mouse HID interface must stay excluded
+    // by name even though its vendor id alone would make `is_logitech` true —
+    // trackpad exclusion has to be checked before, not instead of, brand.
+    let logi_trackpad = EventDevice {
+        vendor_id: Some(LOGITECH_VENDOR_ID),
+        product_id: Some(0xb00c),
+        product_name: Some("Logitech Trackpad".into()),
+    };
+    assert!(!source_is_remappable(Some(&logi_trackpad)));
 }
 
 /// On unsupported targets (not macOS, Linux, or Windows), `Hook::start`
-/// returns `Unsupported`. The cfg predates the Windows port (#167) — Windows
-/// belongs with the supported targets below, where this stale form made
-/// `cargo test` fail on every real Windows box.
+/// returns `Unsupported`.
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 #[test]
 fn unsupported_start_returns_unsupported() {

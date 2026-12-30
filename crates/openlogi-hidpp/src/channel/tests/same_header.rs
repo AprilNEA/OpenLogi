@@ -1,6 +1,7 @@
 //! Same-header requests: waiting, quarantine after a timeout, adoption, and ordering.
 
 use super::*;
+use crate::protocol::{ProtocolVersion, determine_version};
 
 /// A request with the same header as one still in flight waits for it. Two
 /// such requests get replies nothing on the wire tells apart, and a wireless
@@ -27,7 +28,7 @@ fn a_request_waits_while_the_same_header_is_in_flight() {
         // Same device/feature/function bytes as `first`, different payload:
         // must not reach the wire, and must not be registered, while `first`
         // is pending.
-        let mut same_header = Box::pin(channel.send(same_header_msg(0x10, 0xa2), |_| true));
+        let mut same_header = std::pin::pin!(channel.send(same_header_msg(0x10, 0xa2), |_| true));
         for _ in 0..5 {
             assert!(futures::poll!(same_header.as_mut()).is_pending());
             futures_timer::Delay::new(Duration::from_millis(5)).await;
@@ -41,8 +42,9 @@ fn a_request_waits_while_the_same_header_is_in_flight() {
 
         // A different header is unaffected.
         let other_reply = short_msg(0x21);
-        let mut other =
-            Box::pin(channel.send(short_msg(0x20), move |candidate| *candidate == other_reply));
+        let mut other = std::pin::pin!(
+            channel.send(short_msg(0x20), move |candidate| *candidate == other_reply)
+        );
         assert!(futures::poll!(other.as_mut()).is_pending());
         assert_eq!(handle.written_reports().len(), 2);
         assert_eq!(pending_len(&channel), 2);
@@ -325,6 +327,37 @@ fn an_identical_re_ask_may_adopt_the_outstanding_reply_when_it_says_so() {
     });
 }
 
+/// A probe whose ping got lost, as on a link that has only just come up, does
+/// not hold the next probe back.
+#[test]
+fn a_protocol_probe_goes_out_right_after_an_unanswered_one() {
+    futures::executor::block_on(async {
+        let (raw, handle) = MockRawHidChannel::new();
+        let channel = channel_with_reader(raw).await;
+
+        {
+            let mut lost = std::pin::pin!(determine_version(&channel, 0x01));
+            assert!(futures::poll!(lost.as_mut()).is_pending());
+        }
+        assert_eq!(handle.written_reports().len(), 1);
+        assert_eq!(stale_len(&channel), 1);
+
+        let mut again = std::pin::pin!(determine_version(&channel, 0x01));
+        assert!(futures::poll!(again.as_mut()).is_pending());
+        assert_eq!(handle.written_reports().len(), 2, "the second ping waited");
+        handle
+            .send_incoming(HidppMessage::Short([0x01, 0x00, 0x11, 4, 5, 0]))
+            .await;
+        assert_eq!(
+            again.await.unwrap(),
+            Some(ProtocolVersion::V20 {
+                protocol_num: 4,
+                target_sw: 5,
+            })
+        );
+    });
+}
+
 /// Adoption is the re-ask's choice, not the abandoned request's: an
 /// identical re-ask that does not opt in is quarantined like any other.
 /// (The byte-identical case with the default policy is
@@ -348,7 +381,7 @@ fn adoption_is_decided_by_the_re_ask_not_the_abandoned_request() {
         assert!(matches!(err, ChannelError::Timeout));
         assert_eq!(stale_len(&channel), 1);
 
-        let mut retry = Box::pin(channel.send(short_msg(0x10), |_| true));
+        let mut retry = std::pin::pin!(channel.send(short_msg(0x10), |_| true));
         for _ in 0..5 {
             assert!(futures::poll!(retry.as_mut()).is_pending());
             futures_timer::Delay::new(Duration::from_millis(5)).await;

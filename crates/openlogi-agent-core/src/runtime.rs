@@ -916,21 +916,26 @@ impl ActionDispatcher {
         );
     }
 
-    /// Queue one OS-hook down edge without blocking the callback. The returned
-    /// token uniquely identifies this accepted press.
+    /// Queue one OS-hook down edge from `device` without blocking the
+    /// callback. The returned token uniquely identifies this accepted press.
     pub(crate) fn try_hook_button_down(
         &self,
+        device: Option<&openlogi_hook::EventDevice>,
         button: ButtonId,
         binding: Option<&Binding>,
         target: ActionDispatchTarget,
     ) -> Option<PressToken> {
         self.buttons
-            .try_hook_down_with_target(button, binding, target)
+            .try_hook_down_with_target(device, button, binding, target)
     }
 
-    /// Queue one OS-hook up edge without blocking the callback.
-    pub(crate) fn try_hook_button_up(&self, button: ButtonId) -> bool {
-        self.buttons.try_hook_up(button)
+    /// Queue one OS-hook up edge from `device` without blocking the callback.
+    pub(crate) fn try_hook_button_up(
+        &self,
+        device: Option<&openlogi_hook::EventDevice>,
+        button: ButtonId,
+    ) -> bool {
+        self.buttons.try_hook_up(device, button)
     }
 
     /// Queue one function-key down edge without blocking the hook callback.
@@ -1340,7 +1345,7 @@ mod tests {
         buttons
             .try_hook_down(ButtonId::MiddleClick, Some(&ring))
             .expect("the press must be accepted");
-        assert!(buttons.try_hook_up(ButtonId::MiddleClick));
+        assert!(buttons.try_hook_up(None, ButtonId::MiddleClick));
         assert_eq!(received.blocking_recv(), Some(opened.clone()));
         assert_eq!(
             received.blocking_recv(),
@@ -1495,7 +1500,7 @@ mod tests {
 
     /// Hosts without held mouse output keep the one-shot click: the press
     /// does not take an owner.
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     #[test]
     fn mouse_clicks_stay_one_shot_where_held_output_is_absent() {
         let press = PressToken::hook_for_test(1, ButtonId::Forward);

@@ -214,8 +214,9 @@ impl CameraPreview {
         cx.notify();
     }
 
-    /// Free the frame on screen and its GPU texture at once — not in `render`,
-    /// which stops running the moment the preview leaves the screen.
+    /// Give up the frame on screen. GPUI frees its GPU texture with the next
+    /// frame the window draws without it. Not in `render`, which stops running
+    /// the moment the preview leaves the screen.
     fn drop_frame(&mut self, cx: &mut Context<Self>) {
         if let Some(old) = self.current_image.take() {
             cx.drop_image(old, None);

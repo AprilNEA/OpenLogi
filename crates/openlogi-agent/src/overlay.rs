@@ -21,6 +21,34 @@ use succession::supervision::{Event, Supervisor};
 use succession::{Role, Run};
 use tracing::{info, warn};
 
+/// Keep Wayland available to the foreground observer, including on reconnect.
+/// Only opt the helper into X11 when requested and an X display is advertised.
+#[cfg(target_os = "linux")]
+fn configure_overlay_display(
+    command: &mut Command,
+    request: Option<&std::ffi::OsStr>,
+    display: Option<&std::ffi::OsStr>,
+) {
+    if request == Some(std::ffi::OsStr::new("1")) && display.is_some_and(|s| !s.is_empty()) {
+        command
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("WAYLAND_SOCKET");
+    }
+}
+
+/// Build the overlay helper command with its run token and display environment.
+fn overlay_command(binary: &Path, run: Run) -> Command {
+    let mut command = Command::new(binary);
+    #[cfg(target_os = "linux")]
+    configure_overlay_display(
+        &mut command,
+        std::env::var_os("OPENLOGI_OVERLAY_X11").as_deref(),
+        std::env::var_os("DISPLAY").as_deref(),
+    );
+    command.env(RUN_ENV, run.get().to_string());
+    command
+}
+
 /// Start the overlay supervisor on a dedicated thread.
 pub fn spawn() {
     let Some(binary) = overlay_binary_path() else {
@@ -36,11 +64,7 @@ pub fn spawn() {
     let result = std::thread::Builder::new()
         .name("openlogi-overlay-supervisor".into())
         .spawn(move || {
-            let mut spawn = move || {
-                Command::new(&binary)
-                    .env(RUN_ENV, mine.get().to_string())
-                    .spawn()
-            };
+            let mut spawn = move || overlay_command(&binary, mine).spawn();
             // The anonymous verdict repeats every poll for as long as the
             // tenant lives, and answering it walks the process table. Answer
             // once per spell of anonymity and stay quiet until the role
@@ -250,6 +274,19 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn overlay_command_passes_run_token() {
+        let run = Run::mint();
+        let command = overlay_command(Path::new("openlogi-overlay"), run);
+        let run_env = command
+            .get_envs()
+            .find_map(|(k, v)| (k == RUN_ENV).then_some(v));
+        assert_eq!(
+            run_env,
+            Some(Some(std::ffi::OsStr::new(&run.get().to_string())))
+        );
+    }
+
     /// The tenant that wedges the role is one started before an update, and
     /// after the helpers were renamed its image is a path that no longer
     /// exists. macOS keeps reporting that path for the life of the process, so
@@ -295,5 +332,361 @@ mod tests {
                 "/Applications/OpenLogi.app/Contents/Library/LoginItems/OpenLogi Overlay.app/Contents/MacOS/openlogi-overlay"
             )
         );
+    }
+}
+
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+mod linux_tests {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::process::Command;
+
+    use serde_json::{Value, json};
+
+    use super::{RUN_ENV, Run, configure_overlay_display, overlay_command};
+
+    const PROBE_STAGE_ENV: &str = "OPENLOGI_OVERLAY_ENV_PROBE_STAGE";
+    const PROBE_PREFIX: &str = "OPENLOGI_OVERLAY_ENV_PROBE:";
+
+    struct AgentEnvSpec<'a> {
+        wayland_display: Option<&'a str>,
+        wayland_socket: Option<&'a str>,
+        display: Option<&'a str>,
+        hyprland_signature: Option<&'a str>,
+        overlay_x11: Option<&'a str>,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct OverlayEnvReport {
+        agent_wayland_display: Option<String>,
+        agent_wayland_socket: Option<String>,
+        child_wayland_display: Option<String>,
+        child_wayland_socket: Option<String>,
+        child_display: Option<String>,
+        child_hyprland_signature: Option<String>,
+        child_run_token: Option<String>,
+        expected_run_token: String,
+    }
+
+    fn set_or_remove_env(command: &mut Command, key: &str, value: Option<&str>) {
+        if let Some(value) = value {
+            command.env(key, value);
+        } else {
+            command.env_remove(key);
+        }
+    }
+
+    fn parse_probe_json(stdout: &[u8]) -> Value {
+        let text = String::from_utf8_lossy(stdout);
+        let payload = text
+            .lines()
+            .find_map(|line| line.strip_prefix(PROBE_PREFIX))
+            .unwrap_or_else(|| panic!("missing probe line in stdout:\n{text}"));
+        serde_json::from_str(payload).expect("valid probe JSON")
+    }
+
+    fn field_opt_string(value: &Value, key: &str) -> Option<String> {
+        value[key].as_str().map(str::to_owned)
+    }
+
+    fn run_overlay_env_scenario(
+        test_name: &str,
+        spec: &AgentEnvSpec<'_>,
+        verify: impl FnOnce(OverlayEnvReport),
+    ) {
+        match std::env::var(PROBE_STAGE_ENV).ok().as_deref() {
+            Some("overlay") => {
+                let payload = json!({
+                    "wayland_display": std::env::var("WAYLAND_DISPLAY").ok(),
+                    "wayland_socket": std::env::var("WAYLAND_SOCKET").ok(),
+                    "display": std::env::var("DISPLAY").ok(),
+                    "hyprland_signature": std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok(),
+                    "run_token": std::env::var(RUN_ENV).ok(),
+                });
+                println!("{PROBE_PREFIX}{payload}");
+            }
+            Some("agent") => {
+                let exe = std::env::current_exe().expect("test executable");
+                let run = Run::mint();
+                let mut command = overlay_command(&exe, run);
+                let output = command
+                    .args(["--exact", test_name, "--nocapture"])
+                    .env(PROBE_STAGE_ENV, "overlay")
+                    .output()
+                    .expect("spawn overlay child");
+                assert!(
+                    output.status.success(),
+                    "overlay child failed:\nstdout:\n{}\nstderr:\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let child = parse_probe_json(&output.stdout);
+                let payload = json!({
+                    "agent_wayland_display": std::env::var("WAYLAND_DISPLAY").ok(),
+                    "agent_wayland_socket": std::env::var("WAYLAND_SOCKET").ok(),
+                    "child_wayland_display": child["wayland_display"],
+                    "child_wayland_socket": child["wayland_socket"],
+                    "child_display": child["display"],
+                    "child_hyprland_signature": child["hyprland_signature"],
+                    "child_run_token": child["run_token"],
+                    "expected_run_token": run.get().to_string(),
+                });
+                println!("{PROBE_PREFIX}{payload}");
+            }
+            None => {
+                let mut agent = Command::new(std::env::current_exe().expect("test executable"));
+                agent
+                    .args(["--exact", test_name, "--nocapture"])
+                    .env(PROBE_STAGE_ENV, "agent")
+                    .env_remove(RUN_ENV);
+                set_or_remove_env(&mut agent, "WAYLAND_DISPLAY", spec.wayland_display);
+                set_or_remove_env(&mut agent, "WAYLAND_SOCKET", spec.wayland_socket);
+                set_or_remove_env(&mut agent, "DISPLAY", spec.display);
+                set_or_remove_env(
+                    &mut agent,
+                    "HYPRLAND_INSTANCE_SIGNATURE",
+                    spec.hyprland_signature,
+                );
+                set_or_remove_env(&mut agent, "OPENLOGI_OVERLAY_X11", spec.overlay_x11);
+
+                let output = agent.output().expect("spawn agent subprocess");
+                assert!(
+                    output.status.success(),
+                    "agent subprocess failed:\nstdout:\n{}\nstderr:\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let parsed = parse_probe_json(&output.stdout);
+                verify(OverlayEnvReport {
+                    agent_wayland_display: field_opt_string(&parsed, "agent_wayland_display"),
+                    agent_wayland_socket: field_opt_string(&parsed, "agent_wayland_socket"),
+                    child_wayland_display: field_opt_string(&parsed, "child_wayland_display"),
+                    child_wayland_socket: field_opt_string(&parsed, "child_wayland_socket"),
+                    child_display: field_opt_string(&parsed, "child_display"),
+                    child_hyprland_signature: field_opt_string(&parsed, "child_hyprland_signature"),
+                    child_run_token: field_opt_string(&parsed, "child_run_token"),
+                    expected_run_token: field_opt_string(&parsed, "expected_run_token")
+                        .expect("expected_run_token"),
+                });
+            }
+            Some(other) => panic!("unexpected probe stage: {other}"),
+        }
+    }
+
+    #[test]
+    fn overlay_x11_requires_explicit_opt_in_and_a_display() {
+        for (request, display, use_x11) in [
+            (Some("1"), Some(":0"), true),
+            (Some("1"), Some(":1"), true),
+            (Some("1"), Some("localhost:10.0"), true),
+            (None, Some(":1"), false),
+            (Some(""), Some(":1"), false),
+            (Some("0"), Some(":1"), false),
+            (Some("false"), Some(":1"), false),
+            (Some("no"), Some(":1"), false),
+            (Some("off"), Some(":1"), false),
+            (Some("true"), Some(":1"), false),
+            (Some("TRUE"), Some(":1"), false),
+            (Some("yes"), Some(":1"), false),
+            (Some("on"), Some(":1"), false),
+            (Some("2"), Some(":1"), false),
+            (Some(" 1"), Some(":1"), false),
+            (Some("1 "), Some(":1"), false),
+            (Some("invalid"), Some(":1"), false),
+            (Some("1"), None, false),
+            (Some("1"), Some(""), false),
+        ] {
+            let mut command = Command::new("openlogi-overlay");
+            configure_overlay_display(
+                &mut command,
+                request.map(OsStr::new),
+                display.map(OsStr::new),
+            );
+            let added: Vec<_> = command
+                .get_envs()
+                .filter_map(|(k, v)| v.is_some().then_some(k))
+                .collect();
+            assert!(
+                added.is_empty(),
+                "request={request:?} display={display:?} should not add env vars: {added:?}"
+            );
+            let removed: Vec<_> = command
+                .get_envs()
+                .filter_map(|(k, v)| v.is_none().then_some(k))
+                .collect();
+            if use_x11 {
+                assert_eq!(
+                    removed,
+                    ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"],
+                    "request={request:?} display={display:?}"
+                );
+            } else {
+                assert!(
+                    removed.is_empty(),
+                    "request={request:?} display={display:?} unexpectedly removed {removed:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn overlay_x11_rejects_non_utf8_opt_in_value() {
+        let mut command = Command::new("openlogi-overlay");
+        configure_overlay_display(
+            &mut command,
+            Some(OsStr::from_bytes(&[0xff])),
+            Some(OsStr::new(":1")),
+        );
+        assert_eq!(command.get_envs().count(), 0);
+    }
+
+    #[test]
+    fn overlay_x11_opt_in_clears_wayland_only_for_child_and_preserves_agent_wayland() {
+        const TEST: &str = "overlay::linux_tests::overlay_x11_opt_in_clears_wayland_only_for_child_and_preserves_agent_wayland";
+        let spec = AgentEnvSpec {
+            wayland_display: Some("wayland-1"),
+            wayland_socket: Some("7"),
+            display: Some(":1"),
+            hyprland_signature: Some("hypr-sig"),
+            overlay_x11: Some("1"),
+        };
+        run_overlay_env_scenario(TEST, &spec, |report| {
+            assert_eq!(report.agent_wayland_display.as_deref(), Some("wayland-1"));
+            assert_eq!(report.agent_wayland_socket.as_deref(), Some("7"));
+            assert_eq!(report.child_wayland_display, None);
+            assert_eq!(report.child_wayland_socket, None);
+            assert_eq!(report.child_display.as_deref(), Some(":1"));
+            assert_eq!(report.child_hyprland_signature.as_deref(), Some("hypr-sig"));
+            assert_eq!(
+                report.child_run_token.as_deref(),
+                Some(report.expected_run_token.as_str())
+            );
+        });
+    }
+
+    #[test]
+    fn overlay_x11_opt_in_applies_without_hyprland() {
+        const TEST: &str = "overlay::linux_tests::overlay_x11_opt_in_applies_without_hyprland";
+        let spec = AgentEnvSpec {
+            wayland_display: Some("wayland-1"),
+            wayland_socket: Some("7"),
+            display: Some(":0"),
+            hyprland_signature: None,
+            overlay_x11: Some("1"),
+        };
+        run_overlay_env_scenario(TEST, &spec, |report| {
+            assert_eq!(report.agent_wayland_display.as_deref(), Some("wayland-1"));
+            assert_eq!(report.agent_wayland_socket.as_deref(), Some("7"));
+            assert_eq!(report.child_wayland_display, None);
+            assert_eq!(report.child_wayland_socket, None);
+            assert_eq!(report.child_display.as_deref(), Some(":0"));
+            assert_eq!(report.child_hyprland_signature, None);
+            assert_eq!(
+                report.child_run_token.as_deref(),
+                Some(report.expected_run_token.as_str())
+            );
+        });
+    }
+
+    #[test]
+    fn hyprland_without_opt_in_keeps_native_wayland_for_overlay() {
+        const TEST: &str =
+            "overlay::linux_tests::hyprland_without_opt_in_keeps_native_wayland_for_overlay";
+        let spec = AgentEnvSpec {
+            wayland_display: Some("wayland-1"),
+            wayland_socket: Some("7"),
+            display: Some(":1"),
+            hyprland_signature: Some("hypr-sig"),
+            overlay_x11: None,
+        };
+        run_overlay_env_scenario(TEST, &spec, |report| {
+            assert_eq!(report.agent_wayland_display.as_deref(), Some("wayland-1"));
+            assert_eq!(report.agent_wayland_socket.as_deref(), Some("7"));
+            assert_eq!(report.child_wayland_display.as_deref(), Some("wayland-1"));
+            assert_eq!(report.child_wayland_socket.as_deref(), Some("7"));
+            assert_eq!(report.child_display.as_deref(), Some(":1"));
+            assert_eq!(report.child_hyprland_signature.as_deref(), Some("hypr-sig"));
+        });
+    }
+
+    #[test]
+    fn overlay_x11_non_one_values_keep_native_wayland() {
+        const TEST: &str = "overlay::linux_tests::overlay_x11_non_one_values_keep_native_wayland";
+        if std::env::var_os(PROBE_STAGE_ENV).is_some() {
+            let dummy = AgentEnvSpec {
+                wayland_display: None,
+                wayland_socket: None,
+                display: None,
+                hyprland_signature: None,
+                overlay_x11: None,
+            };
+            run_overlay_env_scenario(TEST, &dummy, |_| {});
+            return;
+        }
+        for value in ["0", "false", "true", "yes", ""] {
+            let spec = AgentEnvSpec {
+                wayland_display: Some("wayland-1"),
+                wayland_socket: Some("7"),
+                display: Some(":1"),
+                hyprland_signature: Some("hypr-sig"),
+                overlay_x11: Some(value),
+            };
+            run_overlay_env_scenario(TEST, &spec, |report| {
+                assert_eq!(
+                    report.child_wayland_display.as_deref(),
+                    Some("wayland-1"),
+                    "OPENLOGI_OVERLAY_X11={value:?} must not clear WAYLAND_DISPLAY"
+                );
+                assert_eq!(
+                    report.child_wayland_socket.as_deref(),
+                    Some("7"),
+                    "OPENLOGI_OVERLAY_X11={value:?} must not clear WAYLAND_SOCKET"
+                );
+                assert_eq!(report.agent_wayland_display.as_deref(), Some("wayland-1"));
+                assert_eq!(report.agent_wayland_socket.as_deref(), Some("7"));
+            });
+        }
+    }
+
+    #[test]
+    fn overlay_x11_without_x_display_keeps_native_wayland() {
+        const TEST: &str =
+            "overlay::linux_tests::overlay_x11_without_x_display_keeps_native_wayland";
+        if std::env::var_os(PROBE_STAGE_ENV).is_some() {
+            let dummy = AgentEnvSpec {
+                wayland_display: None,
+                wayland_socket: None,
+                display: None,
+                hyprland_signature: None,
+                overlay_x11: None,
+            };
+            run_overlay_env_scenario(TEST, &dummy, |_| {});
+            return;
+        }
+        for display in [None, Some("")] {
+            let spec = AgentEnvSpec {
+                wayland_display: Some("wayland-1"),
+                wayland_socket: Some("7"),
+                display,
+                hyprland_signature: Some("hypr-sig"),
+                overlay_x11: Some("1"),
+            };
+            run_overlay_env_scenario(TEST, &spec, |report| {
+                assert_eq!(
+                    report.child_wayland_display.as_deref(),
+                    Some("wayland-1"),
+                    "DISPLAY={display:?} must not clear WAYLAND_DISPLAY"
+                );
+                assert_eq!(
+                    report.child_wayland_socket.as_deref(),
+                    Some("7"),
+                    "DISPLAY={display:?} must not clear WAYLAND_SOCKET"
+                );
+                assert_eq!(report.child_display.as_deref(), display);
+                assert_eq!(report.agent_wayland_display.as_deref(), Some("wayland-1"));
+                assert_eq!(report.agent_wayland_socket.as_deref(), Some("7"));
+            });
+        }
     }
 }

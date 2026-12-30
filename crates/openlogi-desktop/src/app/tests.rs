@@ -230,6 +230,88 @@ fn open_device_detail(
     (app_view, cx)
 }
 
+/// Show the Device tab of the known mouse in a window of `size`.
+fn open_device_tab(
+    cx: &mut gpui::TestAppContext,
+    size: gpui::Size<gpui::Pixels>,
+) -> &mut gpui::VisualTestContext {
+    use crate::state::tests::direct_inventory;
+
+    let (app_view, cx) = open_device_detail(
+        cx,
+        direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
+        openlogi_core::config::Config::ephemeral(),
+    );
+    cx.simulate_resize(size);
+    cx.update(|window, cx| {
+        app_view.update(cx, |view, cx| {
+            view.active_tab = DetailTab::Device;
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+    });
+    cx
+}
+
+/// The photo fills the card's height beside the facts, and moves above them in
+/// the minimum window, where the two do not fit side by side.
+#[gpui::test]
+fn the_device_photo_sits_beside_the_facts_where_both_fit(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+
+    use crate::services::i18n::LOCALE_LOCK;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let cx = open_device_tab(cx, size(px(1280.), px(820.)));
+    let photo = cx.debug_bounds("device-photo").expect("the photo renders");
+    let facts = cx.debug_bounds("device-facts").expect("the facts render");
+    assert!(photo.right() <= facts.left(), "{photo:?} beside {facts:?}");
+    assert_eq!(photo.size.height, facts.size.height);
+
+    let narrow = size(px(720.), px(680.));
+    cx.simulate_resize(narrow);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let photo = cx.debug_bounds("device-photo").expect("the photo renders");
+    let facts = cx.debug_bounds("device-facts").expect("the facts render");
+    assert!(photo.bottom() <= facts.top(), "{photo:?} above {facts:?}");
+    assert!(
+        facts.right() <= narrow.width,
+        "{facts:?} ends in the window"
+    );
+}
+
+#[gpui::test]
+fn the_device_page_renames_its_device(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, px, size};
+
+    use crate::services::i18n::LOCALE_LOCK;
+    use crate::state::AppState;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    // The dialog slides in on the wall clock; see
+    // `the_device_rename_dialog_offers_save_and_cancel`.
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let cx = open_device_tab(cx, size(px(1280.), px(820.)));
+    let rename = cx
+        .debug_bounds("device-rename")
+        .expect("the page offers a rename");
+    cx.simulate_click(rename.center(), Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_input("Desk");
+    let save = cx
+        .debug_bounds("dialog-save")
+        .expect("the rename opens its dialog");
+    cx.simulate_click(save.center(), Modifiers::none());
+    cx.run_until_parked();
+    let name = cx.update(|_, cx| {
+        AppState::try_read(cx)
+            .and_then(AppState::current_record)
+            .and_then(|record| record.custom_name().map(str::to_owned))
+    });
+    assert_eq!(name.as_deref(), Some("Desk"));
+}
+
 /// The Pointer tab's Scrolling card carries the smooth-wheel switch, shows the
 /// saved setting (a smooth wheel turned on earlier switches off) and knows this
 /// link has `0x2121` (so it switches back on).
@@ -331,6 +413,95 @@ fn a_tab_opens_at_its_top_after_another_tab_scrolled(cx: &mut gpui::TestAppConte
         ring_top,
         "the Actions Ring opens at its top"
     );
+}
+
+/// A section name too long for the fixed-width rail takes a second line inside
+/// its row. The Spanish Actions Ring is one: cut to a single line, it reads
+/// "Anillo de acc…".
+#[gpui::test]
+fn a_long_section_name_wraps_inside_the_rail(cx: &mut gpui::TestAppContext) {
+    use crate::services::i18n::LOCALE_LOCK;
+    use crate::state::tests::direct_inventory;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let (_view, cx) = open_device_detail(
+        cx,
+        direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
+        openlogi_core::config::Config::ephemeral(),
+    );
+    rust_i18n::set_locale("es");
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let short = cx.debug_bounds("detail-navigation-Buttons");
+    let long = cx.debug_bounds("detail-navigation-ActionsRing");
+    rust_i18n::set_locale("en");
+
+    let short = short.expect("the rail lists the Buttons tab");
+    let long = long.expect("the rail lists the Actions Ring tab");
+    assert!(
+        long.size.height > short.size.height,
+        "the long name takes a second line: {long:?} against {short:?}"
+    );
+    assert_eq!(
+        long.size.width, short.size.width,
+        "the row keeps the rail's width"
+    );
+}
+
+/// The wrapped name makes the rail taller. At 125% in the minimum window, the
+/// rail still fits: its last section is on screen and a click opens it.
+#[gpui::test]
+fn the_last_section_opens_below_a_wrapped_name_in_the_minimum_window(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{Modifiers, px, size};
+    use openlogi_core::config::{Config, UiScale};
+
+    use super::DetailTab;
+    use crate::services::i18n::LOCALE_LOCK;
+    use crate::state::tests::direct_inventory;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let window_size = size(px(720.), px(680.));
+    let mut config = Config::ephemeral();
+    config.app_settings.ui_scale = UiScale::ExtraLarge;
+    let (view, cx) = open_device_detail(cx, direct_inventory([0xa3, 0x93, 0xca, 0xe0]), config);
+    rust_i18n::set_locale("es");
+    cx.simulate_resize(window_size);
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let short = cx.debug_bounds("detail-navigation-Buttons");
+    let long = cx.debug_bounds("detail-navigation-ActionsRing");
+    let last = cx.debug_bounds("detail-navigation-Device");
+    let before = view.read_with(cx, |view, _| view.active_tab);
+    if let Some(last) = last {
+        cx.simulate_click(last.center(), Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    let after = view.read_with(cx, |view, _| view.active_tab);
+    rust_i18n::set_locale("en");
+
+    let short = short.expect("the rail lists the Buttons tab");
+    let long = long.expect("the rail lists the Actions Ring tab");
+    let last = last.expect("the rail lists the Device tab");
+    assert!(
+        long.size.height > short.size.height,
+        "the long name takes a second line: {long:?} against {short:?}"
+    );
+    assert_eq!(
+        long.size.width, short.size.width,
+        "the row keeps the rail's width"
+    );
+    assert!(
+        last.top() >= long.bottom() && last.bottom() <= window_size.height,
+        "the last section is on screen below the wrapped one: {last:?} after {long:?}"
+    );
+    assert_ne!(before, DetailTab::Device, "another section opens first");
+    assert_eq!(after, DetailTab::Device, "the click opens the last section");
 }
 
 /// #2506: a profile strip wider than the window scrolls inside its bar. With
@@ -534,22 +705,16 @@ fn connection_icon_matches_route() {
         ),
         ConnectionGlyph::Cable
     );
-    // An all-false table is "unknown", not "wired".
+    // An all-false table is a 0x0003 v0 snapshot: no transport bits at all.
+    // On a live direct route that is an old wired product (the G302), so it
+    // reads as a cable rather than Bluetooth. See
+    // `connection_icon_reads_an_all_false_transport_table_as_a_live_cable`.
     let direct_unknown_pid = DeviceRoute::Direct {
         vendor_id: 0x046d,
-        product_id: 0xffff,
+        product_id: 0xc07f,
     };
-    assert_eq!(
-        connection_glyph(
-            Some(&direct_unknown_pid),
-            None,
-            Some(&model_with_pids(DeviceTransports::default(), &[])),
-            None
-        ),
-        ConnectionGlyph::Bluetooth
-    );
     // Product id doesn't match a live slot (stale/unknown info): falls back
-    // to guessing from the static flags, same as before this fix.
+    // to guessing from the static flags.
     assert_eq!(
         connection_glyph(
             Some(&direct_unknown_pid),
@@ -568,7 +733,7 @@ fn connection_icon_matches_route() {
         ),
         ConnectionGlyph::Bluetooth
     );
-    // Unknown transports (no 0x0003 snapshot) keep the old default.
+    // Unknown transports (no 0x0003 snapshot) default to Bluetooth.
     assert_eq!(
         connection_glyph(Some(&direct_unknown_pid), None, None, None),
         ConnectionGlyph::Bluetooth
@@ -576,6 +741,28 @@ fn connection_icon_matches_route() {
     // No route and no model information means the default icon.
     assert_eq!(
         connection_glyph(None, None, None, None),
+        ConnectionGlyph::Unknown
+    );
+}
+
+#[test]
+fn connection_icon_reads_an_all_false_transport_table_as_a_live_cable() {
+    let direct = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0xc07f,
+    };
+    let v0_model = model_with_pids(DeviceTransports::default(), &[]);
+    // A 0x0003 v0 snapshot reports no transport bits at all. On a live direct
+    // route that is an old wired product (the G302), so it reads as a cable
+    // rather than Bluetooth.
+    assert_eq!(
+        connection_glyph(Some(&direct), None, Some(&v0_model), None),
+        ConnectionGlyph::Cable
+    );
+    // The same table without a live route stays neutral: radio capabilities
+    // of an offline model do not identify a connection.
+    assert_eq!(
+        connection_glyph(None, None, Some(&v0_model), None),
         ConnectionGlyph::Unknown
     );
 }
@@ -1142,6 +1329,7 @@ fn record(kind: DeviceKind, capabilities: Option<Capabilities>) -> DeviceRecord 
         route: None,
         receiver_brand: None,
         capture_id: None,
+        camera_pan_tilt: None,
         kind,
         capabilities,
         hidpp10: false,

@@ -48,6 +48,8 @@
     <img alt="Português" src="https://img.shields.io/badge/Portugu%C3%AAs-lightgrey?style=flat"></a>
     <a href="README.tr.md">
     <img alt="Türkçe" src="https://img.shields.io/badge/T%C3%BCrk%C3%A7e-lightgrey?style=flat"></a>
+    <a href="README.fa.md">
+    <img alt="فارسی" src="https://img.shields.io/badge/%D9%81%D8%A7%D8%B1%D8%B3%DB%8C-lightgrey?style=flat"></a>
 </div>
 
 <p align="center">
@@ -159,7 +161,7 @@
 | --- | --- | --- | --- |
 | Переназначение кнопок мыши и жесты | ✓ | ✓ | ✓ |
 | Переназначение F-клавиш клавиатуры | ✓ | ✓ | — |
-| Профили по приложениям | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME с [расширением-компаньоном](../crates/openlogi-hook/gnome-shell-extension/README.md) |
+| Профили по приложениям | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME с [расширением-компаньоном](../crates/openlogi-hook/gnome-shell-extension/README.md), KDE Plasma со [скриптом-компаньоном](../crates/openlogi-hook/kwin-script/README.md) |
 | Профиль мыши следует за окном под указателем | ✓ | ✓ | Только X11 |
 | Медиаклавиши | Нативно | Нативно | D-Bus MPRIS |
 | Действия оконного менеджера (рабочие столы, Mission Control, …) | Нативно | Нативные эквиваленты | GNOME, KDE (KWin), Hyprland; часть действий только для macOS ничего не делает |

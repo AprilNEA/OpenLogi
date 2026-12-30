@@ -7,9 +7,7 @@
 //! grant to. Wrapping the build in a real bundle fixes all four — and doing it
 //! here rather than in the cargo runner means the dev and shipped bundles are
 //! assembled by the same code: one identity table ([`identity::Channel`]), one
-//! helper table ([`HELPERS`]), one set of `Info.plist` templates. The
-//! two used to be separate implementations, which is how the dev overlay ended
-//! up with no icon and the dev identity had to be renamed twice.
+//! helper table ([`HELPERS`]), one set of `Info.plist` templates.
 //!
 //! The runner keeps only what must stay cheap: it is invoked for every binary
 //! of every `cargo run`/`test`/`bench`, and everything but `openlogi-desktop`

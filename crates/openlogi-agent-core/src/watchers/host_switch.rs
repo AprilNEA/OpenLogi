@@ -31,6 +31,16 @@ pub struct HostSwitchLink {
     pub targets: Vec<DeviceRoute>,
 }
 
+impl HostSwitchLink {
+    /// Every device of the link: its session and its transition talk to all.
+    fn routes(&self) -> Vec<DeviceRoute> {
+        std::iter::once(&self.keyboard)
+            .chain(&self.targets)
+            .cloned()
+            .collect()
+    }
+}
+
 /// Read-only, lossless, coalescing view of resolved links.
 pub type HostSwitchLinks = watch::Receiver<std::sync::Arc<Vec<HostSwitchLink>>>;
 
@@ -370,7 +380,11 @@ impl HostSwitchManagerState {
         })
     }
 
-    fn deadline(&self, requests: ReceiverRequestState, device_io_allowed: bool) -> Option<Instant> {
+    fn deadline(
+        &self,
+        requests: &ReceiverRequestState,
+        device_io_allowed: bool,
+    ) -> Option<Instant> {
         if requests.any() || !device_io_allowed {
             return None;
         }
@@ -408,7 +422,7 @@ impl HostSwitchManagerState {
     fn reconcile_recoveries(
         &mut self,
         published: &[HostSwitchLink],
-        requests: ReceiverRequestState,
+        requests: &ReceiverRequestState,
         services: &SessionServices,
         terminal: bool,
     ) {
@@ -435,8 +449,11 @@ impl HostSwitchManagerState {
             if *retry_at > now || requests.any() {
                 continue;
             }
-            let Some(lease) = services.receiver_access.try_acquire_for_session() else {
-                break;
+            let Some(lease) = services
+                .receiver_access
+                .try_acquire_for_session(&recovery.link.routes())
+            else {
+                continue;
             };
             let epoch = recovery.epoch;
             let RestorePhase::Ready { token, .. } =
@@ -469,8 +486,11 @@ impl HostSwitchManagerState {
             if self.owns_keyboard(&link.keyboard) {
                 continue;
             }
-            let Some(lease) = services.receiver_access.try_acquire_for_session() else {
-                break;
+            let Some(lease) = services
+                .receiver_access
+                .try_acquire_for_session(&link.routes())
+            else {
+                continue;
             };
             self.last_epoch = self.last_epoch.next();
             self.slots.push(HostSwitchSlot::Running(spawn_session(
@@ -617,23 +637,27 @@ async fn manage(context: HostSwitchManagerContext) -> ManagerCompletion {
     let mut switch_requests_open = true;
 
     loop {
-        let requests = *receiver_requests.borrow_and_update();
+        let requests = receiver_requests.borrow_and_update().clone();
         let published = std::sync::Arc::clone(&links.borrow_and_update());
         let io_allowed = device_io.allows_io();
         state.reconcile_transition(&published, terminal);
-        let wanted = if terminal || requests.any() || state.transition.is_some() {
-            &[][..]
+        let wanted: Vec<_> = if terminal || state.transition.is_some() {
+            Vec::new()
         } else {
-            published.as_slice()
+            published
+                .iter()
+                .filter(|link| !link.routes().iter().any(|route| requests.covers(route)))
+                .cloned()
+                .collect()
         };
         if io_allowed || terminal {
             let reason = stop_reason(terminal, requests.any(), state.transition.is_some());
-            state.stop_sessions(wanted, terminal, reason);
+            state.stop_sessions(&wanted, terminal, reason);
         }
         if io_allowed {
-            state.reconcile_recoveries(&published, requests, &services, terminal);
+            state.reconcile_recoveries(&published, &requests, &services, terminal);
             if !terminal && state.transition.is_none() {
-                state.spawn_successors(wanted, &services);
+                state.spawn_successors(&wanted, &services);
             }
         }
         if let Some(completion) = state.terminal_completion(terminal) {
@@ -641,7 +665,7 @@ async fn manage(context: HostSwitchManagerContext) -> ManagerCompletion {
         }
         maybe_spawn_transition(&mut state, &links, &services, terminal);
 
-        let deadline = state.deadline(*receiver_requests.borrow(), device_io.allows_io());
+        let deadline = state.deadline(&receiver_requests.borrow(), device_io.allows_io());
         if deadline.is_some_and(|deadline| deadline <= Instant::now()) {
             continue;
         }
@@ -801,7 +825,7 @@ async fn run_transition(
     intent: TransitionIntent,
 ) {
     let _lease = receiver_access
-        .acquire_exclusive(ExclusiveAccessReason::HostTransition)
+        .acquire_exclusive(ExclusiveAccessReason::HostTransition(intent.link.routes()))
         .await;
     if !device_io.allows_io() || !links.borrow().contains(&intent.link) {
         return;
@@ -1280,7 +1304,7 @@ mod tests {
         let _session = spawn_session(
             link(2),
             SessionEpoch(1),
-            access.try_acquire_for_session().unwrap(),
+            access.try_acquire_for_session(&link(2).routes()).unwrap(),
             &services,
         );
         let _exclusive = tokio::time::timeout(
@@ -1305,10 +1329,13 @@ mod tests {
         });
 
         assert_eq!(
-            state.deadline(ReceiverRequestState::default(), true),
+            state.deadline(&ReceiverRequestState::default(), true),
             Some(retry_at)
         );
-        assert_eq!(state.deadline(ReceiverRequestState::default(), false), None);
+        assert_eq!(
+            state.deadline(&ReceiverRequestState::default(), false),
+            None
+        );
     }
 
     fn departed(
@@ -1363,7 +1390,7 @@ mod tests {
         let services = services();
         state.reconcile_recoveries(
             &[link(2)],
-            ReceiverRequestState::default(),
+            &ReceiverRequestState::default(),
             &services,
             false,
         );
@@ -1372,7 +1399,7 @@ mod tests {
             "the link is still published"
         );
 
-        state.reconcile_recoveries(&[], ReceiverRequestState::default(), &services, false);
+        state.reconcile_recoveries(&[], &ReceiverRequestState::default(), &services, false);
         assert!(
             !state.owns_keyboard(&route(1)),
             "a returning keyboard arms a fresh session"
@@ -1387,7 +1414,7 @@ mod tests {
             panic!("a departed session leaves a departing slot");
         };
         assert_eq!(
-            state.deadline(ReceiverRequestState::default(), true),
+            state.deadline(&ReceiverRequestState::default(), true),
             Some(*until),
             "the manager wakes when the wait ends"
         );

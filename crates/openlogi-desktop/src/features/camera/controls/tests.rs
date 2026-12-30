@@ -1,16 +1,25 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use gpui::{Entity, TestAppContext, VisualTestContext, point, size};
+use gpui::{
+    Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext,
+    VisualTestContext, point, size,
+};
+use gpui_kit::component::Root;
 use openlogi_camera::{AutoState, Camera, CameraState, ControlError};
 use openlogi_core::config::Config;
 
 use super::*;
 use crate::services::assets::AssetResolver;
+use crate::services::i18n::LOCALE_LOCK;
 use crate::state::Sources;
 
 const UID: &str = "0x1123000046d0893";
 const KEY: &str = "camera:046d:0893";
+/// The StreamCam, whose pan and tilt the registry confirms are digital.
+const STREAMCAM: u16 = 0x0893;
+/// A Logitech model the registry does not list as panning digitally.
+const UNCONFIRMED: u16 = 0x085e;
 
 /// Scripted UVC: each read pops the next queued state (an empty queue reads
 /// as an unplugged camera); `reject` fails every batched write.
@@ -102,6 +111,15 @@ fn panel(
     cx: &mut TestAppContext,
     uvc: Arc<FakeUvc>,
 ) -> (Entity<CameraControlsPanel>, &mut VisualTestContext) {
+    panel_for(cx, uvc, STREAMCAM)
+}
+
+/// [`panel`] over the camera model `product_id`.
+fn panel_for(
+    cx: &mut TestAppContext,
+    uvc: Arc<FakeUvc>,
+    product_id: u16,
+) -> (Entity<CameraControlsPanel>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
     cx.update(|cx| {
         let camera = Camera {
@@ -109,7 +127,7 @@ fn panel(
             unique_id: UID.to_string(),
             serial_number: None,
             vendor_id: 0x046d,
-            product_id: 0x0893,
+            product_id,
             max_resolution: None,
             max_fps: None,
         };
@@ -308,6 +326,258 @@ fn a_failed_write_rebuilds_from_a_fresh_background_read(cx: &mut TestAppContext)
     draw(&view, cx);
     cx.run_until_parked();
     assert_eq!(shown(&view, cx)[2], ("ExposureAuto".into(), 0));
+}
+
+/// Pan and tilt move a digital crop window, which fills the sensor at the
+/// minimum zoom: there they are locked, and zooming in frees them.
+#[gpui::test]
+fn pan_and_tilt_are_locked_while_zoom_is_at_its_minimum(cx: &mut TestAppContext) {
+    // The panel renders its localized rows.
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let uvc = Arc::new(FakeUvc::default());
+    uvc.queue(CameraState {
+        controls: vec![
+            (CameraControl::Zoom, range(100, 400, 100)),
+            (CameraControl::Pan, range(-36000, 36000, 0)),
+            (CameraControl::Tilt, range(-36000, 36000, 0)),
+            (CameraControl::Focus, range(0, 255, 0)),
+        ],
+        autos: vec![],
+    });
+    let (view, cx) = panel(cx, uvc);
+    draw(&view, cx);
+    cx.run_until_parked();
+
+    let locked = |view: &Entity<CameraControlsPanel>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |panel, cx| {
+            [
+                CameraControl::Zoom,
+                CameraControl::Pan,
+                CameraControl::Tilt,
+                CameraControl::Focus,
+            ]
+            .map(|control| panel.pan_tilt_locked(control, cx))
+        })
+    };
+    assert_eq!(locked(&view, cx), [false, true, true, false]);
+
+    cx.update(|window, cx| {
+        view.update(cx, |panel, cx| panel.sliders[0].seat(200, window, cx));
+    });
+    assert_eq!(locked(&view, cx), [false; 4]);
+}
+
+/// A StreamCam-like lens group: zoom at its minimum, digital pan and tilt,
+/// and focus, in that slider order.
+fn streamcam_lens() -> CameraState {
+    CameraState {
+        controls: vec![
+            (CameraControl::Zoom, range(100, 400, 100)),
+            (CameraControl::Pan, range(-36000, 36000, 0)),
+            (CameraControl::Tilt, range(-36000, 36000, 0)),
+            (CameraControl::Focus, range(0, 255, 0)),
+        ],
+        autos: vec![],
+    }
+}
+
+/// The lens rows as the Camera tab shows them: the part under the preview,
+/// beside the panel whose render loads and keeps the rows.
+struct LensTab {
+    lens: Entity<CameraPanelPart>,
+    panel: Entity<CameraControlsPanel>,
+}
+
+impl Render for LensTab {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .size_full()
+            .child(self.lens.clone())
+            .child(self.panel.clone())
+    }
+}
+
+/// A window whose root is the lens group over `uvc`'s camera, loaded.
+/// Callers hold `LOCALE_LOCK`: the rows lay out in the current locale, and a
+/// parallel test switching it between a press and its release moves them.
+fn lens_window(
+    cx: &mut TestAppContext,
+    uvc: Arc<FakeUvc>,
+) -> (Entity<CameraControlsPanel>, &mut VisualTestContext) {
+    lens_window_for(cx, uvc, STREAMCAM)
+}
+
+/// [`lens_window`] over the camera model `product_id`.
+fn lens_window_for(
+    cx: &mut TestAppContext,
+    uvc: Arc<FakeUvc>,
+    product_id: u16,
+) -> (Entity<CameraControlsPanel>, &mut VisualTestContext) {
+    let (panel, _) = panel_for(cx, uvc, product_id);
+    let (_, visual) = cx.add_window_view(|window, cx| {
+        let lens = cx.new(|cx| CameraPanelPart::lens(panel.clone(), cx));
+        let tab = cx.new(|_| LensTab {
+            lens,
+            panel: panel.clone(),
+        });
+        Root::new(tab, window, cx)
+    });
+    redraw(visual);
+    (panel, visual)
+}
+
+fn redraw(visual: &mut VisualTestContext) {
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+/// Click a slider's track `fraction` of the way along it.
+fn click_slider(visual: &mut VisualTestContext, ix: usize, fraction: f32) {
+    let selector: &'static str = Box::leak(format!("camera-control-slider-{ix}").into_boxed_str());
+    let track = visual
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("`{selector}` is drawn"));
+    let at = point(
+        track.origin.x + track.size.width * fraction,
+        track.center().y,
+    );
+    visual.simulate_click(at, Modifiers::none());
+    redraw(visual);
+}
+
+/// Double-click a control row on its label, as a user resetting it does.
+fn double_click_row(visual: &mut VisualTestContext, ix: usize) {
+    let selector: &'static str = Box::leak(format!("camera-control-row-{ix}").into_boxed_str());
+    let row = visual
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("`{selector}` is drawn"));
+    let at = point(row.origin.x + px(24.), row.center().y);
+    for click_count in 1..=2 {
+        visual.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        visual.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count,
+        });
+    }
+    redraw(visual);
+}
+
+fn value_of(
+    view: &Entity<CameraControlsPanel>,
+    visual: &mut VisualTestContext,
+    control: CameraControl,
+) -> i32 {
+    view.read_with(visual, |panel, cx| {
+        panel
+            .sliders
+            .iter()
+            .find(|s| s.control == control)
+            .map(|s| s.value(cx))
+            .expect("the camera has the control")
+    })
+}
+
+/// On a digital pan/tilt camera at minimum zoom, neither a click on the pan
+/// slider nor a double-click reset moves pan or writes it; zooming in from
+/// the zoom slider frees it, and the same click then pans.
+#[gpui::test]
+fn minimum_zoom_blocks_pan_tilt_input(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let uvc = Arc::new(FakeUvc::default());
+    uvc.queue(streamcam_lens());
+    let (view, visual) = lens_window(cx, uvc.clone());
+    let pan_writes = |uvc: &FakeUvc| {
+        uvc.calls()
+            .into_iter()
+            .filter(|call| call.contains("Pan"))
+            .collect::<Vec<_>>()
+    };
+    let (zoom, pan, focus) = (0, 1, 3);
+
+    click_slider(visual, pan, 0.9);
+    assert_eq!(value_of(&view, visual, CameraControl::Pan), 0);
+    double_click_row(visual, pan);
+    assert_eq!(value_of(&view, visual, CameraControl::Pan), 0);
+    assert_eq!(
+        pan_writes(&uvc),
+        Vec::<String>::new(),
+        "a locked row writes nothing"
+    );
+
+    click_slider(visual, focus, 0.9);
+    assert!(
+        value_of(&view, visual, CameraControl::Focus) > 0,
+        "focus is not locked"
+    );
+
+    click_slider(visual, zoom, 0.9);
+    assert!(value_of(&view, visual, CameraControl::Zoom) > 100);
+    click_slider(visual, pan, 0.9);
+    assert!(
+        value_of(&view, visual, CameraControl::Pan) > 0,
+        "zoomed in, the same click pans"
+    );
+    assert!(
+        !pan_writes(&uvc).is_empty(),
+        "and the pan reaches the camera"
+    );
+}
+
+/// The lock says why under the Lens group, and the note goes once zoom is
+/// raised.
+#[gpui::test]
+fn minimum_zoom_explains_pan_tilt_lock(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let uvc = Arc::new(FakeUvc::default());
+    uvc.queue(streamcam_lens());
+    let (_view, visual) = lens_window(cx, uvc);
+
+    assert!(
+        visual.debug_bounds("camera-pan-tilt-hint").is_some(),
+        "the lock is explained at minimum zoom"
+    );
+    click_slider(visual, 0, 0.9);
+    assert!(
+        visual.debug_bounds("camera-pan-tilt-hint").is_none(),
+        "the note goes with the lock"
+    );
+}
+
+/// A camera not confirmed to pan digitally, a motorised PTZ camera among
+/// them, may pan at minimum zoom: the same click that a StreamCam ignores pans
+/// it and reaches the camera, and no lock note is shown.
+#[gpui::test]
+fn an_unconfirmed_camera_pans_at_minimum_zoom(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let uvc = Arc::new(FakeUvc::default());
+    uvc.queue(streamcam_lens());
+    let (view, visual) = lens_window_for(cx, uvc.clone(), UNCONFIRMED);
+    let pan = 1;
+
+    assert!(
+        visual.debug_bounds("camera-pan-tilt-hint").is_none(),
+        "nothing is locked, so nothing is explained"
+    );
+    click_slider(visual, pan, 0.9);
+    assert_eq!(
+        value_of(&view, visual, CameraControl::Zoom),
+        100,
+        "zoom is still at its minimum"
+    );
+    assert!(value_of(&view, visual, CameraControl::Pan) > 0);
+    assert!(
+        uvc.calls().iter().any(|call| call.contains("Pan")),
+        "the pan reaches the camera"
+    );
 }
 
 #[test]

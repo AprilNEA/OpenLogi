@@ -17,7 +17,7 @@ use crate::ChannelRegistry;
 use crate::backend::{BackendError, HidBackend, NodeId, NodeInfo};
 use crate::channel::route::{DeviceRoute, find_receiver};
 use crate::pairing::ReceiverIdentityCache;
-use ledger::{NodeLedger, SettledNode};
+use ledger::{ChannelAction, NodeLedger, SettledNode};
 
 mod cache;
 mod channel_cache;
@@ -130,14 +130,17 @@ struct PreparedNodes {
     retiring: Vec<NodeId>,
 }
 
-fn routes_for_inventories(inventories: &[DeviceInventory]) -> Vec<DeviceRoute> {
+pub(crate) fn routes_for_inventories(
+    inventories: &[DeviceInventory],
+    online: bool,
+) -> Vec<DeviceRoute> {
     inventories
         .iter()
         .flat_map(|inventory| {
             inventory
                 .paired
                 .iter()
-                .filter(|paired| paired.online)
+                .filter(|paired| paired.online == online)
                 .filter_map(|paired| DeviceRoute::for_slot(inventory, paired.slot))
         })
         .collect()
@@ -155,6 +158,7 @@ fn settle_probe<Node: Eq + Hash + Clone>(
     match verdict {
         ProbeVerdict::Deferred => ledger.defer(node),
         ProbeVerdict::AliveButIncomplete => ledger.settle_arrival_replay_failure(node),
+        ProbeVerdict::Partial => ledger.settle_incomplete(node, inventory),
         verdict => ledger.settle(node, verdict.is_healthy(), inventory),
     }
 }
@@ -167,23 +171,24 @@ fn settle_unhealthy_node<Node: Eq + Hash + Clone>(
 ) -> Option<DeviceInventory> {
     *all_complete = false;
     *all_healthy = false;
-    ledger.settle(node, false, None).inventory
+    ledger.settle_without_channel(node).inventory
 }
 
 /// Enumerate all Logitech HID++ receivers visible to the current process and
 /// the devices paired to each.
 ///
-/// Combines two data sources per receiver:
+/// Combines two data sources per Bolt receiver:
 ///
-/// - `trigger_device_arrival` events — the only path to a device's wireless
-///   PID in hidpp 0.2 (the `wpid` field on `BoltDevicePairingInformation` is
-///   private). Only online, responsive devices show up here.
+/// - `trigger_device_arrival` events — the live link status, kind and wireless
+///   PID of each device that responds.
 /// - `get_device_pairing_information` polled per slot — covers paired-but-
 ///   offline devices (sleeping mice, devices on a different host) that the
-///   arrival ping doesn't wake. No wpid for these.
+///   arrival ping doesn't wake. The inventory reports a wireless PID only from
+///   an event, so these have none.
 ///
 /// We merge the two so an MX Master that's been asleep still shows up with
-/// its codename and kind even before you click it.
+/// its codename and kind even before you click it. A Unifying receiver's slots
+/// come from its arrival events alone.
 pub async fn enumerate(
     backend: Arc<dyn HidBackend>,
 ) -> Result<Vec<DeviceInventory>, InventoryError> {
@@ -439,6 +444,15 @@ impl Enumerator {
         }
     }
 
+    /// Wait for capture to report a failed wake write. The same link
+    /// may have lost the concurrent settings writes without going offline.
+    pub async fn failed_wake_reported(&self) {
+        match &self.registry {
+            Some(registry) => registry.failed_wake_reported().await,
+            None => std::future::pending().await,
+        }
+    }
+
     /// Retire the channels capture reported dead the way a node whose probes
     /// keep failing is retired, without first waiting for those probes to
     /// time out. The node replays its last inventory while the channel drains
@@ -689,7 +703,7 @@ impl Enumerator {
             {
                 identities.observe(&node, &inventory.receiver);
             }
-            let settled = settle_probe(&mut self.ledger, &node, probe.verdict, probe.inventory);
+            let mut settled = settle_probe(&mut self.ledger, &node, probe.verdict, probe.inventory);
             // A replacement whose probe exhausted the replay grace with nothing
             // to show surfaces the node offline in this very snapshot: its
             // return is an ordinary offline→online transition. A partial live
@@ -709,27 +723,25 @@ impl Enumerator {
             // really is dead times out again on the repair pass and is replaced
             // then, with the ledger replaying its last-good inventory
             // meanwhile, so nothing disappears from the GUI in between.
-            if settled.evict_channel {
+            if let ChannelAction::Retire(retirement) = settled.channel {
                 if let Some(registry) = &self.registry {
                     registry.remove_node(&node);
                 }
                 if self.channels.evict(&node) {
-                    self.ledger.record_eviction(&node);
+                    self.ledger.record_eviction(&node, retirement);
                     warn!("node probe keeps failing — retiring its channel before reopen");
                 }
             } else if let Some(registry) = &self.registry {
-                let routes = settled
-                    .inventory
-                    .as_ref()
-                    .map_or_else(Vec::new, |inventory| {
-                        routes_for_inventories(std::slice::from_ref(inventory))
-                    });
-                if settled.inventory.is_none() {
-                    registry.remove_node(&node);
+                if let Some(inventory) = settled.inventory.as_mut() {
+                    registry.publish_scan(
+                        node.clone(),
+                        inventory,
+                        channel,
+                        now,
+                        probe.verdict.is_healthy(),
+                    );
                 } else {
-                    // A healthy receiver may have no online slots. Keep its
-                    // USB transport published while withdrawing those routes.
-                    registry.replace_node(node.clone(), routes, channel);
+                    registry.remove_node(&node);
                 }
             }
             inventories.extend(settled.inventory);

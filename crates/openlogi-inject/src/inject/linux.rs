@@ -44,7 +44,7 @@ pub(super) fn execute(action: &Action) {
         Effect::None => {}
         // Extra mouse buttons: BTN_SIDE/BTN_EXTRA are the evdev side
         // buttons ("back"/"forward") browsers handle natively.
-        Effect::Click(button) => click(mouse_button_code(button)),
+        Effect::Click(button) => super::click_mouse(button),
         Effect::Shortcut(shortcut) => press_combo(&combo(shortcut)),
         Effect::Key(combo) | Effect::HeldKey(combo) => press_combo(combo),
         Effect::Scroll { dx, dy } => dispatch_scroll(dx, dy),
@@ -695,10 +695,14 @@ fn held_key_events(keys: &[KeyCode], phase: KeyPhase) -> Vec<InputEvent> {
     events
 }
 
-/// Inject a button-down in one SYN frame and button-up in a second.
-fn click(button: KeyCode) {
-    emit(&[key_ev(button, 1), syn()]);
-    emit(&[key_ev(button, 0), syn()]);
+/// Post one isolated edge of `button` in its own SYN frame. A held button
+/// posts its two edges apart; a one-shot click posts them back to back.
+pub(super) fn post_mouse_edge(button: MouseButton, phase: KeyPhase) {
+    emit(&mouse_edge_events(button, phase));
+}
+
+fn mouse_edge_events(button: MouseButton, phase: KeyPhase) -> Vec<InputEvent> {
+    held_key_events(&[mouse_button_code(button)], phase)
 }
 
 pub(super) fn post_scroll(delta: ScrollDelta) {
@@ -777,12 +781,10 @@ pub(super) fn device_node() -> Option<std::path::PathBuf> {
     None
 }
 
-/// Convert a [`KeyCombo`] modifier bitmask
-/// to the evdev keys to hold.
+/// Convert the modifiers of a [`KeyCombo`] to the evdev keys to hold.
 ///
-/// macOS Cmd (`MOD_CMD`) and Ctrl (`MOD_CTRL`) both map to `KEY_LEFTCTRL`;
-/// the bitwise-OR check deduplicates them so at most one Ctrl is pushed.
-/// Order is canonical: Ctrl → Shift → Alt.
+/// Command and Control both map to `KEY_LEFTCTRL`, which is pushed once.
+/// Order is canonical: Ctrl → Shift → Alt → Super.
 fn modifiers_to_keycodes(combo: &openlogi_core::binding::KeyCombo) -> Vec<KeyCode> {
     let mut modifiers = Vec::new();
     if combo.has_command() || combo.has_control() {
@@ -1709,7 +1711,9 @@ mod tests {
     use std::process::Command;
 
     use evdev::{KeyCode, RelativeAxisCode};
-    use openlogi_core::binding::{HeldKeys, KeyCombo, KeyboardUsage, NativeAction, Shortcut};
+    use openlogi_core::binding::{
+        HeldKeys, KeyCombo, KeyboardUsage, MouseButton, NativeAction, Shortcut,
+    };
 
     use std::path::PathBuf;
     use std::process::Stdio;
@@ -1722,10 +1726,35 @@ mod tests {
         generic_linux_lock_fallback_chord, hid_usage_to_linux, hyprland_helper,
         hyprland_lock_fallback_chord, hyprland_lock_helper, hyprland_session_from_signature,
         is_executable, key_ev, key_phase_events, launch_entry_with, launch_program,
-        modifiers_to_keycodes, on_path, pick_player, rel_ev, resolve_allowlisted_under,
-        scroll_events, spawn_first, syn, try_mpris_command, unheld_modifiers, wait_with_retry,
+        modifiers_to_keycodes, mouse_edge_events, on_path, pick_player, rel_ev,
+        resolve_allowlisted_under, scroll_events, spawn_first, syn, try_mpris_command,
+        unheld_modifiers, wait_with_retry,
     };
     use crate::inject::{HeldChordKind, HeldOutput, KeyPhase};
+
+    /// A held button is one edge per frame, so the release can come later. The
+    /// kernel drops a code the device never registered, so check that too.
+    #[test]
+    fn a_mouse_edge_is_one_registered_button_event_in_its_own_frame() {
+        for (button, code) in [
+            (MouseButton::Left, KeyCode::BTN_LEFT),
+            (MouseButton::Right, KeyCode::BTN_RIGHT),
+            (MouseButton::Middle, KeyCode::BTN_MIDDLE),
+            (MouseButton::Back, KeyCode::BTN_SIDE),
+            (MouseButton::Forward, KeyCode::BTN_EXTRA),
+        ] {
+            assert!(KEY_CAPABILITIES.contains(&code), "{code:?} not registered");
+            for (phase, value) in [(KeyPhase::Down, 1), (KeyPhase::Up, 0)] {
+                let events: Vec<_> = mouse_edge_events(button, phase)
+                    .iter()
+                    .map(|event| (event.event_type(), event.code(), event.value()))
+                    .collect();
+                let expected = [key_ev(code, value), syn()]
+                    .map(|event| (event.event_type(), event.code(), event.value()));
+                assert_eq!(events, expected, "{button:?} {phase:?}");
+            }
+        }
+    }
 
     fn players(list: &[(&str, Option<&str>)]) -> Vec<(String, Option<String>)> {
         list.iter()
@@ -2139,17 +2168,6 @@ mod tests {
         }
     }
 
-    /// Quote a path for use as a shell redirection target in `/bin/sh`.
-    fn sh_redirect_target(path: &Path) -> String {
-        format!(
-            "\"{}\"",
-            path.display()
-                .to_string()
-                .replace('\\', "\\\\")
-                .replace('"', "\\\"")
-        )
-    }
-
     impl Drop for TempDir {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.0).ok();
@@ -2256,25 +2274,26 @@ mod tests {
     /// fall back to the opener.
     #[test]
     fn a_desktop_entry_goes_to_the_first_installed_launcher() {
-        let space_parent =
-            std::env::temp_dir().join(format!("openlogi test launchers-{}", std::process::id()));
-        std::fs::create_dir_all(&space_parent).expect("create spaced parent");
-        let cases: Vec<(TempDir, bool)> = vec![
-            (TempDir::new("launchers"), false),
-            (TempDir::new_in(&space_parent, "launchers"), true),
-        ];
-        for (bin, spaced) in cases {
+        const LAUNCHER: &str = r#"#!/bin/sh
+printf '%s %s %s' "${0##*/}" "$1" "$2" > "${0%/*}/ran"
+"#;
+        for tag in ["launchers", "launchers with spaces"] {
+            let bin = TempDir::new(tag);
             let log = bin.0.join("ran");
             for name in ["gio", "kioclient"] {
                 let path = bin.0.join(name);
-                std::fs::write(
-                    &path,
-                    format!(
-                        "#!/bin/sh\nprintf '%s %s %s' \"$(basename \"$0\")\" \"$1\" \"$2\" > {}\n",
-                        sh_redirect_target(&log)
-                    ),
-                )
-                .expect("write launcher");
+                // Open the script for writing in a child so other tests cannot inherit its fd.
+                let status = Command::new("/bin/sh")
+                    .args([
+                        "-c",
+                        r#"printf '%s' "$1" > "$2""#,
+                        "write-launcher",
+                        LAUNCHER,
+                    ])
+                    .arg(&path)
+                    .status()
+                    .expect("write launcher");
+                assert!(status.success(), "writing the launcher failed: {status}");
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
                     .expect("make launcher executable");
             }
@@ -2289,7 +2308,7 @@ mod tests {
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
-                panic!("no launcher ran (spaced parent: {spaced})");
+                panic!("no launcher ran ({tag})");
             };
 
             let installed = |names: &'static [&'static str]| {
@@ -2298,28 +2317,20 @@ mod tests {
             };
             assert!(
                 launch_entry_with(entry, installed(&["gio", "kioclient"])),
-                "spaced parent: {spaced}"
+                "{tag}"
             );
-            assert_eq!(
-                ran(),
-                format!("gio launch {}", entry.display()),
-                "spaced parent: {spaced}"
-            );
-            assert!(
-                launch_entry_with(entry, installed(&["kioclient"])),
-                "spaced parent: {spaced}"
-            );
+            assert_eq!(ran(), format!("gio launch {}", entry.display()), "{tag}");
+            assert!(launch_entry_with(entry, installed(&["kioclient"])), "{tag}");
             assert_eq!(
                 ran(),
                 format!("kioclient exec {}", entry.display()),
-                "spaced parent: {spaced}"
+                "{tag}"
             );
             assert!(
                 !launch_entry_with(entry, installed(&[])),
-                "no launcher sends the entry to the opener (spaced parent: {spaced})"
+                "no launcher sends the entry to the opener ({tag})"
             );
         }
-        std::fs::remove_dir_all(&space_parent).ok();
     }
 
     #[test]

@@ -796,6 +796,8 @@ pub struct Orchestrator {
     /// broader mouse-remapping path is available so losing the hook leaves the
     /// side buttons native.
     os_mouse_hook_available: bool,
+    #[cfg(test)]
+    published_scroll_inversion: std::sync::atomic::AtomicBool,
     /// Private producer halves for the read-only runtime projections in
     /// `shared`, keeping the orchestrator's single-writer contract structural.
     capture_plans_tx: watch::Sender<Arc<CapturePublication>>,
@@ -938,9 +940,11 @@ impl Orchestrator {
         let (watched_lights_tx, watched_lights) = watch::channel(Arc::new(Vec::new()));
         openlogi_inject::set_desktop_switch(desktop_switch(&config.app_settings));
         let receiver_access = ReceiverAccess::default();
+        let channel_registry = ChannelRegistry::default();
         let flow = FlowController::new(
             &config.flow,
             Arc::clone(&observable),
+            channel_registry.clone(),
             hardware.channel_pool(),
             receiver_access.clone(),
             hardware.device_io(),
@@ -958,7 +962,7 @@ impl Orchestrator {
             dpi_cycle: Arc::new(RwLock::new(DpiCycles::default())),
             capture_plans,
             capture_channel: Arc::new(RwLock::new(None)),
-            channel_registry: ChannelRegistry::default(),
+            channel_registry,
             keyboard_specs,
             keyboard_channel: Arc::new(RwLock::new(None)),
             key_display_specs,
@@ -1010,6 +1014,8 @@ impl Orchestrator {
             follower_cookies: Arc::default(),
             keypad_pages: BTreeMap::new(),
             os_mouse_hook_available: false,
+            #[cfg(test)]
+            published_scroll_inversion: std::sync::atomic::AtomicBool::new(false),
             capture_plans_tx,
             keyboard_specs_tx,
             key_display_specs_tx,
@@ -1112,9 +1118,10 @@ impl Orchestrator {
                 .filter(|&&button| button != ButtonId::MiddleClick)
             {
                 // macOS gives HID++ exclusive ownership of both edges of
-                // Back/Forward. Windows, and macOS for the wheel button whose
-                // raw-XY support varies by device, keep this global map as a
-                // passive fallback when the physical control cannot arm raw XY.
+                // Back/Forward. Windows and Linux, and macOS for the wheel
+                // button whose raw-XY support varies by device, keep this
+                // global map as a passive fallback when the physical control
+                // cannot arm raw XY.
                 bindings.remove(button);
                 gestures.remove(button);
             }
@@ -1186,7 +1193,9 @@ impl Orchestrator {
     ///
     /// A stale receiver slot for the same model (#1581) carries no bindings,
     /// so it publishes no spec and never shadows the keyboard that is
-    /// actually typing. Beyond that a spec deliberately does NOT require the
+    /// actually typing. One that shares its key with the live slot does
+    /// publish a spec, marked offline, and the manager backs off arming it.
+    /// Beyond that a spec deliberately does NOT require the
     /// keyboard to be online: an idle keyboard sleeps within minutes and
     /// probe timeouts can flap it offline, and tearing its capture session
     /// down on every nap would hand the diverted keys back to the firmware
@@ -1255,6 +1264,7 @@ impl Orchestrator {
             specs.push(KeyboardSpec {
                 config_key: chosen.dev.config_key.clone(),
                 route,
+                online: chosen.dev.online,
                 wanted: chosen.divert.wanted,
                 grid: chosen.divert.grid,
                 gaming: chosen.gaming,
@@ -1370,26 +1380,34 @@ impl Orchestrator {
     /// Tell the capture layer whether to reverse the wheel for the selected
     /// device.
     ///
-    /// Only for devices with no native `0x2121` invert bit: one that has it
-    /// gets the firmware write from [`configured_wheel_mode`] instead, and
-    /// doing both would cancel out. A device that is disabled, unselected or
-    /// not asking for inversion turns the flag off, so the hook stops
-    /// transforming as soon as the setting is withdrawn.
+    /// The wheel's own `0x2121` invert bit is left clear
+    /// ([`configured_wheel_mode`]), because it would reverse the zoom macOS
+    /// derives from the same signal. Reversing here instead keeps the wheel
+    /// settings working and lets the hook leave a zooming wheel alone. A device
+    /// that is disabled, unselected or not asking for inversion turns the flag
+    /// off, so the hook stops transforming as soon as the setting is withdrawn.
     fn publish_scroll_inversion(&self, key: Option<&str>) {
-        let wanted = key.is_some_and(|key| {
-            self.config.device_enabled(key)
-                && self.config.invert_scroll(key)
-                && self
-                    .devices
+        let wanted = self.os_mouse_hook_available
+            && openlogi_hook::SOFTWARE_SCROLL_INVERSION
+            && key.is_some_and(|key| {
+                if !self.config.device_enabled(key) {
+                    return false;
+                }
+                self.devices
                     .iter()
                     .find(|device| device.config_key == key)
-                    .is_some_and(|device| {
-                        device
-                            .capabilities
-                            .is_some_and(|capabilities| !capabilities.scroll_inversion)
+                    .is_some_and(|dev| {
+                        self.config.devices.get(key).is_some_and(|device| {
+                            device.effective_invert_scroll(&stable_id(dev).route_key())
+                        })
                     })
-        });
+            });
+        #[cfg(not(test))]
         openlogi_hook::set_scroll_inversion(wanted);
+        // Parallel unit tests each observe their own hook publication.
+        #[cfg(test)]
+        self.published_scroll_inversion
+            .store(wanted, Ordering::Relaxed);
     }
 
     /// Republish the runtime views derived from the device set + config: the
@@ -1621,10 +1639,14 @@ impl Orchestrator {
             plan.target.spec.divert_main_wheel =
                 main_wheel_divert(&self.config, dev, self.os_mouse_hook_available);
             let mut plan = plan.with_onboard(&self.config, layout);
-            if let Some(keyboard) = keyboards
+            let keyboard = keyboards
                 .iter()
-                .find(|keyboard| keyboard.route == plan.target.route)
-            {
+                .find(|keyboard| keyboard.route == plan.target.route);
+            // A keyboard session diverts and hands back its keys while this
+            // one arms. Whether there is one does not depend on the app in
+            // front, so an app change never restarts capture through this.
+            plan.target.spec.release_leaks = keyboard.is_none();
+            if let Some(keyboard) = keyboard {
                 plan.release_controls(&keyboard.wanted);
             }
             plans.push(plan);
@@ -1655,6 +1677,32 @@ impl Orchestrator {
         }
         self.os_mouse_hook_available = available;
         self.publish_capture_plans();
+        let key = self.current_key();
+        if available {
+            self.apply_native_wheel_modes();
+            self.publish_scroll_inversion(key);
+        } else {
+            self.publish_scroll_inversion(key);
+            self.apply_native_wheel_modes();
+        }
+    }
+
+    /// Publish a confirmed Flow radio transition and reapply settings through
+    /// the normal inventory lifecycle without waiting for other slot probes.
+    pub fn apply_confirmed_links(&mut self) {
+        let InventoryState::Ready {
+            inventories,
+            standalone,
+            hid_open_failures,
+        } = &self.inventory
+        else {
+            return;
+        };
+        self.refresh_inventory(
+            &inventories.clone(),
+            &standalone.clone(),
+            *hid_open_failures,
+        );
     }
 
     /// Apply a fresh inventory snapshot. Always refreshes the snapshot the IPC
@@ -1694,16 +1742,30 @@ impl Orchestrator {
         hid_open_failures: bool,
         confirm_reapply: bool,
     ) {
+        // A finished scan may have queued its snapshot just before a radio
+        // transition. Read the newest confirmed state before rebuilding maps.
+        let mut merged = inventories.to_vec();
+        let returned = self.shared.channel_registry.reconcile_links(&mut merged);
+        // The physical link went down and came back, even when coalesced
+        // inventory events left the previous published row online. Supply
+        // that fact to the normal reconnect planner and capture rearming.
+        for previous in &mut self.devices {
+            if returned.iter().any(|(route, unit)| {
+                previous.route.as_ref() == Some(route) && previous.unit_id == *unit
+            }) {
+                previous.online = false;
+            }
+        }
+        let devices = build_devices(&self.config, &merged, standalone);
         // Even an empty snapshot is a *completed* enumeration — the watcher
         // skips failed ticks — so the device set is now known either way (and
         // a recovered backend upgrades `Unavailable` back to live data).
         self.inventory = InventoryState::Ready {
-            inventories: inventories.to_vec(),
+            inventories: merged,
             standalone: standalone.to_vec(),
             hid_open_failures,
         };
         self.publish_inventory();
-        let devices = build_devices(&self.config, inventories, standalone);
         // Retire departing routes before forgetting them. Offline routes that
         // remain in inventory still observe config changes without doing I/O.
         for old in &self.devices {
@@ -2251,7 +2313,12 @@ impl Orchestrator {
     /// fields with its divert, and a write here would select native
     /// reporting under it.
     fn wheel_mode_change(&self, dev: &AgentDevice) -> Option<crate::hardware::WheelModeChange> {
-        configured_wheel_mode(&self.config, dev, self.os_mouse_hook_available)
+        configured_wheel_mode(
+            &self.config,
+            dev,
+            self.os_mouse_hook_available,
+            self.current_key(),
+        )
     }
 
     /// The latest inventory snapshot (for the IPC `inventory()` poll). Empty

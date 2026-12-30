@@ -45,7 +45,7 @@ use hidpp::feature::macro_record::{self, MacroRecordEvent};
 use hidpp::feature::onboard_profiles::OnboardProfilesFeature;
 use hidpp::protocol::v20;
 use openlogi_core::binding::{ButtonId, GKey, ModeKey};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
 
 use crate::keypad_vendor::{VendorFunction, input_payload};
@@ -54,11 +54,11 @@ use hidpp::channel::HidppChannel;
 use hidpp::feature::root::RootFeature;
 
 use super::capture::{
-    ArmedCapture, CaptureHost, Liveness, ReportingChangeStream, open_device, run_capture,
-    subscribe_reporting_changes,
+    ArmedCapture, CaptureHost, Liveness, ReportingChangeStream, open_device, read_until_stopped,
+    run_capture, subscribe_reporting_changes,
 };
 use super::capture_restore::{
-    ArmedReporting, GKeyRow, ModeMoves, ReprogRestore, divert_keyboard_key,
+    ArmedReporting, CaptureSessionStop, GKeyRow, ModeMoves, ReprogRestore, divert_keyboard_key,
 };
 use super::gesture::{
     CaptureError, CaptureSessionFailure, CaptureSessionOutcome, CapturedInput,
@@ -147,14 +147,28 @@ pub struct GamingWanted {
 pub async fn run_keyboard_capture_session(
     route: DeviceRoute,
     wanted: watch::Receiver<KeyboardWanted>,
-    host: CaptureHost<'_>,
+    mut host: CaptureHost<'_>,
 ) -> Result<CaptureSessionOutcome, CaptureSessionFailure> {
+    // Held until the keys are handed back. Waiting for it lets a leak release
+    // that is still running on this keyboard finish before a key is diverted.
+    let ownership = host.registry.key_ownership(&route);
+    let _keys = read_until_stopped(&mut host.shutdown, async {
+        Ok(ownership.lock_owned().await)
+    })
+    .await?;
     let shared = host.channel_for(&route)?;
     // A failed arming's rollback and a teardown move the keyboard too, so
     // each is reported whatever else became of it.
     let moves = ModeMoves::default();
     let sink = host.sink.clone();
-    let armed = arm_keyboard(&shared, wanted, host.registry, moves.clone()).await;
+    let armed = arm_keyboard(
+        &shared,
+        wanted,
+        host.registry,
+        &mut host.shutdown,
+        moves.clone(),
+    )
+    .await;
     report_move(&moves, &sink);
     let outcome = run_capture(shared, armed?, host).await;
     report_move(&moves, &sink);
@@ -173,20 +187,39 @@ fn report_move(moves: &ModeMoves, sink: &mpsc::UnboundedSender<CapturedInput>) {
 /// A failure mid-way tries to hand every possibly-diverted control back to the
 /// firmware. If compensation is incomplete, the returned failure carries an
 /// opaque restore capability for the manager to retain and retry.
+///
+/// A stop on `shutdown` ends arming before the first divert. After that, the
+/// caller hears it once the keys are armed.
 async fn arm_keyboard(
     shared: &SharedChannel,
     wanted: watch::Receiver<KeyboardWanted>,
     registry: &ChannelRegistry,
+    shutdown: &mut oneshot::Receiver<CaptureSessionStop>,
     moves: ModeMoves,
 ) -> Result<ArmedKeys, CaptureSessionFailure> {
+    let mut armed = read_until_stopped(shutdown, read_keyboard(shared, wanted, moves)).await?;
+    // Arming is the first change, from no key captured to the wanted set.
+    if let Err(error) = armed.retarget().await {
+        let pending = armed.into_pending(shared);
+        return Err(rollback_start(error, pending, registry).await);
+    }
+    Ok(armed)
+}
+
+/// Look up what arming needs to know about the keyboard behind `shared`, with
+/// no key diverted yet.
+async fn read_keyboard(
+    shared: &SharedChannel,
+    wanted: watch::Receiver<KeyboardWanted>,
+    moves: ModeMoves,
+) -> Result<ArmedKeys, CaptureError> {
     let device = open_device(shared).await?;
     let root = device.root();
     // A G713 has the gaming cluster and no `0x1b04` at all: its controls are
     // then simply never divertable.
     let controls = root
         .get_feature(reprog_controls::FEATURE_ID)
-        .await
-        .map_err(CaptureError::from)?
+        .await?
         .map(|info| {
             ReprogControlsV4::new(
                 Arc::clone(shared.channel()),
@@ -201,7 +234,7 @@ async fn arm_keyboard(
     // Subscribed before the first diversion write (see
     // `subscribe_reporting_changes`).
     let reporting_changes = controls.as_ref().map(subscribe_reporting_changes);
-    let mut armed = ArmedKeys {
+    Ok(ArmedKeys {
         controls,
         table,
         reporting: Vec::new(),
@@ -214,13 +247,7 @@ async fn arm_keyboard(
         moves,
         reporting_changes,
         wanted,
-    };
-    // Arming is the first change, from no key captured to the wanted set.
-    if let Err(error) = armed.retarget().await {
-        let pending = armed.into_pending(shared);
-        return Err(rollback_start(error, pending, registry).await);
-    }
-    Ok(armed)
+    })
 }
 
 /// The keys a session dispatches, and which of them are held. The report
@@ -1779,6 +1806,29 @@ mod tests {
     /// Run one session that stops as soon as it is armed, on a keyboard that
     /// refuses `refused`: the moves it reported, all through the keyboard's
     /// connection, and whether it armed and restored.
+    /// Run `session` to its end and send `stop` once it has reported its first
+    /// input, which arming does when it moves the keyboard. Returns the inputs
+    /// seen while it ran.
+    async fn stop_after_first_input<F: std::future::Future + Unpin>(
+        mut session: F,
+        inputs: &mut mpsc::UnboundedReceiver<CapturedInput>,
+        stop: tokio::sync::oneshot::Sender<crate::CaptureSessionStop>,
+    ) -> (F::Output, Vec<CapturedInput>) {
+        let mut stop = Some(stop);
+        let mut seen = Vec::new();
+        loop {
+            tokio::select! {
+                outcome = &mut session => return (outcome, seen),
+                Some(input) = inputs.recv() => {
+                    seen.push(input);
+                    if let Some(stop) = stop.take() {
+                        let _ = stop.send(crate::CaptureSessionStop::Shutdown);
+                    }
+                }
+            }
+        }
+    }
+
     async fn session_moves(refused: Option<(u8, u8)>) -> (Vec<OnboardMode>, Option<bool>) {
         let keyboard = Scripted::new(true).await;
         *keyboard.refused.lock().unwrap() = refused;
@@ -1793,7 +1843,6 @@ mod tests {
         let (sink, mut inputs) = mpsc::unbounded_channel();
         let (stop, shutdown) = tokio::sync::oneshot::channel();
         let (_signal, device_io) = crate::device_io_channel();
-        stop.send(crate::CaptureSessionStop::Shutdown).unwrap();
         let session = run_keyboard_capture_session(
             keyboard.shared.route().clone(),
             wanted.1,
@@ -1805,11 +1854,18 @@ mod tests {
                 device_io,
             },
         );
-        let outcome = bounded("running the capture session", session).await;
+        // A stop that is already there ends arming before the first write, so
+        // it goes out once arming has reported its move.
+        let (outcome, mut seen) = bounded(
+            "running the capture session",
+            stop_after_first_input(Box::pin(session), &mut inputs, stop),
+        )
+        .await;
         let restored = outcome
             .ok()
             .map(|outcome| matches!(outcome, CaptureSessionOutcome::Restored));
-        let moves = drain(&mut inputs).into_iter().map(|input| match input {
+        seen.extend(drain(&mut inputs));
+        let moves = seen.into_iter().map(|input| match input {
             CapturedInput::OnboardModeSet(moved) => {
                 assert!(moved.is_through(&keyboard.shared));
                 moved.mode
@@ -1831,7 +1887,11 @@ mod tests {
             (Some(ONBOARD_MODE), (vec![host], Some(false))),
             (Some(TAKE), (vec![onboard], None)),
         ] {
-            assert_eq!(session_moves(refused).await, expected, "{refused:?}");
+            assert_eq!(
+                Box::pin(session_moves(refused)).await,
+                expected,
+                "{refused:?}"
+            );
         }
     }
 
