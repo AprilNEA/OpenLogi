@@ -230,9 +230,7 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
                     }
                 }
                 // Unguarded: we hold a live `sync_tx`, so this arm simply pends
-                // between downloads. The old guard existed to let `else => break`
-                // fire, which the always-armed camera timer above already makes
-                // unreachable. Manual commands no longer queue behind a sync —
+                // between downloads. A manual command need not wait for one:
                 // per-key in-flight state makes the exclusion the cache's job.
                 Some(()) = sync_done.recv() => {
                     assets::refresh_scaled_image_cache();
@@ -657,7 +655,7 @@ impl Runtime {
     /// shared registry, plus every device model we want art for.
     ///
     /// One subscription per model rather than one batch: each key carries its
-    /// own in-flight state, so a slow depot no longer holds up the rest and a
+    /// own in-flight state, so a slow depot does not hold up the rest and a
     /// failure retries on its own schedule instead of stalling every model
     /// behind one shared backoff. The fetchers run on the background executor —
     /// the HTTP layer blocks, and must never do so on the UI thread.

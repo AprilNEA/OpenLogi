@@ -24,10 +24,9 @@ const PACKAGE_NAME: &str = "openlogi";
 
 /// The binaries `packaging/linux/nfpm.yaml` installs into `/usr/bin`.
 ///
-/// One list drives both the build and the existence check below. They used to
-/// be written out separately and drifted: the build stopped one short of the
-/// package, so `openlogi-overlay` only ever reached a `.deb` when a cached
-/// `target/release` happened to still hold one from an earlier run.
+/// One list drives both the build and the existence check below. A binary the
+/// build skipped could otherwise pass the check on a copy an earlier run left
+/// in `target/release`.
 const PACKAGED_BINS: [&str; 4] = [
     openlogi_core::brand::CLI_EXECUTABLE,
     openlogi_core::brand::GUI_EXECUTABLE,

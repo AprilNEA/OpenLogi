@@ -295,9 +295,8 @@ fn native_chord(native: NativeAction) -> Option<(u16, &'static [u16])> {
         // Win+PrtScn saves a full-screen capture straight to
         // `Pictures\Screenshots` with no further click, like ⌘⇧3 on macOS.
         NativeAction::Screenshot => Some((VK_SNAPSHOT, &[VK_LWIN])),
-        // Win+Shift+S opens the snip overlay, which waits for a region. It
-        // used to serve `Screenshot` too, so the two actions behaved the
-        // same (#1864).
+        // Win+Shift+S opens the snip overlay, which waits for a region, so
+        // `Screenshot` must not use it (#1864).
         NativeAction::CaptureRegion => Some((VK_S, &[VK_LWIN, VK_LSHIFT])),
         // Suspending reliably needs `SetSuspendState` (powrprof.dll), which
         // hibernates instead when hibernation is enabled — no clean win from

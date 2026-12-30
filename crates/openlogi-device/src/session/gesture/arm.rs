@@ -595,8 +595,8 @@ async fn plan_divert(
     let original = rc.get_cid_reporting(cid).await?;
     if original.diverted {
         // Left over from a session that never tore down (agent killed, or
-        // another Logitech app). Worth a line: it is the state that used to be
-        // replayed on restore, leaving the button dead.
+        // another Logitech app). Worth a line: replaying this state on restore
+        // would leave the button dead.
         debug!(cid, "control was already diverted before arming");
     }
     let reporting = ArmedReporting::pointer(cid, original, divert);

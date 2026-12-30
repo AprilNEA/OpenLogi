@@ -532,7 +532,7 @@ fn await_first_push(cached: &Cached, pace: &impl Pace) -> Result<(), ReloadError
 
 /// Serve the push endpoint and load the companion script, or `None` when this
 /// is not a KWin session, the script is not installed, or the bus is
-/// unreachable — in which case backend selection falls through as before.
+/// unreachable — in which case backend selection falls through.
 pub(super) fn candidate() -> Option<Box<dyn FrontmostSource>> {
     let path = find_script(&data_dirs(), Path::exists).or_else(|| {
         debug!("kwin-script: no companion script installed under any XDG data directory");

@@ -15,7 +15,7 @@
 //! `protocol_version` handshake is wire-stable across versions (method 0,
 //! plain `u32`), so this works against any past agent. A holder that is the
 //! same version or newer means *we* are the duplicate (or the stale one),
-//! and we exit as before.
+//! and we exit.
 //!
 //! SIGTERM, not a polite RPC: past protocols have no quit method. A holder
 //! too old to handle the signal dies by it, which under launchd is a

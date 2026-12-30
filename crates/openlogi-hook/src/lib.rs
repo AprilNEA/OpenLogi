@@ -256,10 +256,7 @@ pub struct KeyEvent {
     pub modifiers: KeyModifiers,
 }
 
-/// Anything the OS hook can observe. `Mouse` preserves the existing callback
-/// payload; `Key` is the keyboard path added by the function-key remapper.
-/// Wrapping both in a union means `Hook::start`'s callback widens once and
-/// stays stable as further event classes arrive.
+/// Anything the OS hook can observe.
 #[derive(Clone, Debug)]
 pub enum HookEvent {
     /// Mouse button / scroll / move event.

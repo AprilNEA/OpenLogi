@@ -41,10 +41,9 @@ const BACKLIGHT: &str = "backlight";
 const EASY_SWITCH: &str = "easy-switch";
 const ONBOARD: &str = "onboard";
 
-/// Preserve the old budget: one initial attempt and two retries.
+/// One initial attempt and two retries.
 const READ_RETRY_POLICY: RetryPolicy = RetryPolicy {
-    // The previous cache retried immediately. Keeping a zero interval changes
-    // the owner of retry policy without adding latency to device tabs.
+    // Retry at once: a wait would add latency to device tabs.
     interval: Duration::ZERO,
     max_retries: Some(2),
 };

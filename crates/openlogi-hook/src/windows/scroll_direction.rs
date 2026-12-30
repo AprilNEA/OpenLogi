@@ -94,7 +94,7 @@ impl ScrollDirection {
     ///
     /// A missing value (a build before 24H2, or a user who never changed it)
     /// and a failed read are both [`Self::Standard`]: the replay then keeps
-    /// the hook's delta, as it did before this setting existed.
+    /// the hook's delta.
     #[cfg(target_os = "windows")]
     #[expect(
         unsafe_code,

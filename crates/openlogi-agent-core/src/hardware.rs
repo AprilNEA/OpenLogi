@@ -102,10 +102,10 @@ struct TransportEntry {
 
 /// Per-transport FIFO turns for agent-owned HID requests.
 ///
-/// Callers used to start the device-response timeout before the HID writer
-/// was free. A slow wheel reconciliation could then spend a queued SmartShift
-/// or DPI write's whole budget, including the round trip that confirms the
-/// device's reply. Waiting for the turn happens before that budget starts.
+/// A caller waits for its turn before its device-response budget starts.
+/// Otherwise a slow wheel reconciliation could spend a queued SmartShift or DPI
+/// write's whole budget, including the round trip that confirms the device's
+/// reply.
 #[derive(Clone, Default)]
 pub(crate) struct TransportTurns {
     inner: Arc<Mutex<Vec<TransportEntry>>>,
@@ -1364,20 +1364,18 @@ impl VolatileMouseSettings {
 /// Re-apply every volatile mouse setting for `op`'s device on a **single**
 /// background thread, sequentially, on the current inventory-owned channel.
 ///
-/// Agent-start reapply used to fire DPI / SmartShift / wheel-mode each on its
-/// own thread, and each opened a fresh HID++ channel when capture was not yet
-/// ready. Concurrent opens of the same Bolt/Unifying node share the OS input
+/// This deliberately does NOT decompose into one [`DeviceOp::detach`] call per
+/// setting. Concurrent opens of the same Bolt/Unifying node share the OS input
 /// stream while correlating responses only by software id — they cross-talk and
-/// produce the intermittent SmartShift `InvalidArgument` seen in #485. One
-/// sequential writer removes that self-race, so this deliberately does NOT
-/// decompose into three [`DeviceOp::detach`] calls: the lease is held for the
-/// whole sequence, and every write below runs on the one OS thread spawned
-/// here. When an exclusive operation wants the mouse, the sequence stops and
-/// starts over afterwards (see [`replay`]). Each write resolves the current
-/// channel only after it holds the transport turn, so a connection retired
-/// while the sequence is queued is not pinned. Takes `op` by reference (unlike every other function here)
-/// because it only ever reads its fields — it never hands the operation
-/// itself to [`DeviceOp::run`] or [`DeviceOp::detach`].
+/// produce the intermittent SmartShift `InvalidArgument` seen in #485. So the
+/// lease is held for the whole sequence, and every write below runs on the one
+/// OS thread spawned here. When an exclusive operation wants the mouse, the
+/// sequence stops and starts over afterwards (see [`replay`]). Each write
+/// resolves the current channel only after it holds the transport turn, so a
+/// connection retired while the sequence is queued is not pinned. Takes `op` by
+/// reference (unlike every other function here) because it only ever reads its
+/// fields — it never hands the operation itself to [`DeviceOp::run`] or
+/// [`DeviceOp::detach`].
 ///
 /// The report rate is the one setting here the GUI also writes on its own, so
 /// its write is numbered in `report_rate_order` now, as the reapply is

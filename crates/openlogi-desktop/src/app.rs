@@ -123,11 +123,10 @@ impl DetailTab {
         // Keyboards get the Keys panel instead, even when they expose ReprogControls.
         // `caps.pointer` (a measured HID++ DPI feature) settles it on its own
         // when kind resolution itself is wrong (#1699: a Bluetooth-direct MX
-        // Master 3S measured buttons+pointer capabilities but still carried
-        // kind=Keyboard, so this function picked Keys over Buttons despite
-        // its own stated "gated on Capabilities, not DeviceKind" design) — a
-        // real keyboard never reports a pointer sensor, so trusting a
-        // positive measured reading here can't misfire the other way.
+        // Master 3S measured buttons+pointer capabilities but carried
+        // kind=Keyboard). A real keyboard never reports a pointer sensor, so
+        // trusting a positive measured reading here can't misfire the other
+        // way.
         let can_show_mouse_model =
             caps.pointer || matches!(record.kind, DeviceKind::Mouse | DeviceKind::Trackball);
         let mut tabs = Vec::new();

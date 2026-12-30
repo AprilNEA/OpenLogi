@@ -714,7 +714,7 @@ fn connection_icon_matches_route() {
         product_id: 0xc07f,
     };
     // Product id doesn't match a live slot (stale/unknown info): falls back
-    // to guessing from the static flags, same as before this fix.
+    // to guessing from the static flags.
     assert_eq!(
         connection_glyph(
             Some(&direct_unknown_pid),
@@ -733,7 +733,7 @@ fn connection_icon_matches_route() {
         ),
         ConnectionGlyph::Bluetooth
     );
-    // Unknown transports (no 0x0003 snapshot) keep the old default.
+    // Unknown transports (no 0x0003 snapshot) default to Bluetooth.
     assert_eq!(
         connection_glyph(Some(&direct_unknown_pid), None, None, None),
         ConnectionGlyph::Bluetooth

@@ -43,9 +43,9 @@ static WATCHER: Mutex<Option<Thread>> = Mutex::new(None);
 ///
 /// On macOS and Windows the worker sleeps until the system-wide input hook
 /// reports mouse input or the foreground window changes, re-checking a resting
-/// pointer once a second and a surface that can vanish unannounced as often as
-/// it used to poll; on Linux (where evdev grabs only Logitech mice) it polls
-/// over a persistent X11 connection. It parks entirely while
+/// pointer every `IDLE_RECHECK` and a surface that can vanish unannounced
+/// every `MOTION_INTERVAL`; on Linux (where evdev grabs only Logitech mice)
+/// it polls over a persistent X11 connection. It parks entirely while
 /// [`set_profile_target`] says mouse profiles follow focus.
 #[must_use]
 pub fn spawn() -> watch::Receiver<PointerContext> {
@@ -218,8 +218,8 @@ fn wait_for_activity(
         // made with the keyboard alone.
         #[cfg(target_os = "windows")]
         Surface::Away => IDLE_RECHECK,
-        // Poll as before while the surface can vanish unannounced, or while no
-        // hook reports mouse input at all.
+        // Poll while the surface can vanish unannounced, or while no hook
+        // reports mouse input at all.
         Surface::Fleeting => MOTION_INTERVAL,
         Surface::Settled if !PointerContext::motion_is_tracked() => MOTION_INTERVAL,
         Surface::Settled => idle_wait,

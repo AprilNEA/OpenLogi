@@ -60,14 +60,12 @@ impl<Channel> ChannelState<Channel> {
 }
 
 /// Per-node channel lifecycle, generic so ownership transitions can be tested
-/// without constructing a platform HID node. One map on purpose: a node
-/// holding an active *and* a retiring channel — two live opens of one OS
-/// node, the state the macOS dead-delivery hazard rides on — used to be
-/// representable across two maps and guarded only by a release-silent
-/// `debug_assert`; keyed by node in a single map, it cannot exist. The
-/// failed-channel retirement and the replacement it leads to live here for
-/// the same reason: kept as node sets beside the map, they could mark a node
-/// whose channel still served, or one both evicted and just replaced.
+/// without constructing a platform HID node. One map on purpose: keyed by
+/// node, it cannot hold an active *and* a retiring channel for the same node —
+/// two live opens of one OS node, the state the macOS dead-delivery hazard
+/// rides on. The failed-channel retirement and the replacement it leads to live
+/// here for the same reason: kept as node sets beside the map, they could mark
+/// a node whose channel still served, or one both evicted and just replaced.
 pub(super) struct ChannelCache<Node, Channel> {
     channels: HashMap<Node, ChannelState<Channel>>,
 }

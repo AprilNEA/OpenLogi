@@ -246,10 +246,9 @@ fn when_open(slot: SlotOf, then: impl FnOnce(&mut App) + 'static, cx: &mut App) 
 ///
 /// Only when the compositor actually declined server-side decorations. GNOME's
 /// Mutter does not implement `xdg-decoration`, so gpui falls back to
-/// client-side and nothing paints the chrome unless we do — which is why the
-/// titlebar used to be drawn on Linux unconditionally. KWin *does* implement
-/// it and hands back a real server-side titlebar, so that blanket rule put a
-/// second one underneath it (#890).
+/// client-side and nothing paints the chrome unless we do. KWin *does*
+/// implement it and hands back a real server-side titlebar, so drawing ours on
+/// Linux unconditionally would put a second one underneath it (#890).
 ///
 /// macOS and Windows always report `Server` here, so the single check covers
 /// every platform without a `cfg`.
