@@ -5,11 +5,12 @@
 //! (missing group membership or udev rule) every call logs a `warn` and returns
 //! without panicking.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
-    LazyLock, Mutex,
+    LazyLock, Mutex, PoisonError,
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
@@ -20,11 +21,13 @@ use evdev::{AttributeSet, EventType, InputEvent, KeyCode, RelativeAxisCode};
 use zbus::blocking::Connection as DbusConn;
 
 use openlogi_core::binding::{
-    Action, Effect, KeyCombo, MediaKey, MouseButton, NativeAction, Shortcut,
+    Action, Effect, KeyCombo, KeyboardUsage, MediaKey, MouseButton, NativeAction, Shortcut,
 };
 use openlogi_core::scroll::ScrollDelta;
 
 use super::{HeldKey, HeldOutput, KeyPhase, QuantizedScroll, ScrollQuantizer};
+
+mod layout;
 
 const HIGH_RES_UNITS_PER_TICK: f64 = 120.0;
 
@@ -108,18 +111,30 @@ fn combo(shortcut: Shortcut) -> KeyCombo {
 }
 
 pub(super) fn press_combo(combo: &KeyCombo) {
-    let Some(key) = hid_usage_to_linux(combo.key().code()) else {
+    let Some(key) = key_for(combo.key()) else {
         tracing::warn!(
             usage = combo.key().code(),
             "shortcut usage has no Linux mapping — press ignored"
         );
         return;
     };
-    press_key(&modifiers_to_keycodes(combo), key);
+    let mut mods = modifiers_to_keycodes(combo);
+    for modifier in layout_modifiers(combo)
+        .into_iter()
+        .filter_map(modifier_keycode)
+    {
+        if !mods.contains(&modifier) {
+            mods.push(modifier);
+        }
+    }
+    press_key(&mods, key);
 }
 
 pub(super) fn hold_keys(keys: &[HeldKey], phase: KeyPhase) {
-    let keys: Vec<_> = keys.iter().filter_map(|key| held_keycode(*key)).collect();
+    let keys: Vec<_> = keys
+        .iter()
+        .filter_map(|key| held_keycode(*key, phase))
+        .collect();
     if !keys.is_empty() {
         emit(&held_key_events(&keys, phase));
     }
@@ -167,7 +182,7 @@ fn dispatch_generic_linux_native(action: &Action, native: NativeAction) {
             if is_kde() {
                 kwin_invoke_shortcut(action, "Overview");
             } else {
-                gnome_key_or_skip(action, &[], KeyCode::KEY_LEFTMETA);
+                gnome_or_skip(action, || press_key(&[], KeyCode::KEY_LEFTMETA));
             }
         }
         // KWin's "Expose windows of current class" effect keeps the
@@ -189,12 +204,12 @@ fn dispatch_generic_linux_native(action: &Action, native: NativeAction) {
             if is_kde() {
                 kwin_toggle_show_desktop(action);
             } else {
-                gnome_key_or_skip(action, &[KeyCode::KEY_LEFTMETA], KeyCode::KEY_D);
+                gnome_or_skip(action, || press_combo(&super::parse_shortcut("Super+D")));
             }
         }
         // GNOME's default "Show Applications" keybinding.
         NativeAction::LaunchpadShow => {
-            gnome_key_or_skip(action, &[KeyCode::KEY_LEFTMETA], KeyCode::KEY_A);
+            gnome_or_skip(action, || press_combo(&super::parse_shortcut("Super+A")));
         }
         NativeAction::PreviousDesktop => {
             kwin_switch_desktop("previousDesktop").unwrap_or_else(|| {
@@ -447,9 +462,9 @@ fn resolve_allowlisted_under(name: &str, prefixes: &[&str]) -> Option<PathBuf> {
 }
 
 /// Super-based bindings vary by desktop, so every other desktop skips.
-fn gnome_key_or_skip(action: &Action, mods: &[KeyCode], key: KeyCode) {
+fn gnome_or_skip(action: &Action, press: impl FnOnce()) {
     if is_gnome() {
-        press_key(mods, key);
+        press();
     } else {
         tracing::debug!(
             action = action.label(),
@@ -530,7 +545,8 @@ const KEY_CAPABILITIES: &[KeyCode] = &[
     KeyCode::KEY_MINUS,      KeyCode::KEY_EQUAL,   KeyCode::KEY_LEFTBRACE,
     KeyCode::KEY_RIGHTBRACE, KeyCode::KEY_BACKSLASH, KeyCode::KEY_SEMICOLON,
     KeyCode::KEY_APOSTROPHE, KeyCode::KEY_GRAVE,   KeyCode::KEY_COMMA,
-    KeyCode::KEY_DOT,        KeyCode::KEY_SLASH,
+    KeyCode::KEY_DOT,        KeyCode::KEY_SLASH,     KeyCode::KEY_102ND,
+    KeyCode::KEY_RO,         KeyCode::KEY_YEN,
     KeyCode::KEY_LEFT,  KeyCode::KEY_RIGHT, KeyCode::KEY_UP,       KeyCode::KEY_DOWN,
     KeyCode::KEY_HOME,  KeyCode::KEY_END,   KeyCode::KEY_PAGEUP,   KeyCode::KEY_PAGEDOWN,
     KeyCode::KEY_TAB,   KeyCode::KEY_ENTER, KeyCode::KEY_BACKSPACE, KeyCode::KEY_DELETE,
@@ -541,6 +557,8 @@ const KEY_CAPABILITIES: &[KeyCode] = &[
     KeyCode::KEY_KPSLASH, KeyCode::KEY_KPASTERISK, KeyCode::KEY_KPMINUS, KeyCode::KEY_KPPLUS,
     KeyCode::KEY_KPENTER, KeyCode::KEY_KPDOT,      KeyCode::KEY_KPEQUAL,
     KeyCode::KEY_LEFTCTRL, KeyCode::KEY_LEFTSHIFT, KeyCode::KEY_LEFTALT, KeyCode::KEY_LEFTMETA,
+    KeyCode::KEY_RIGHTALT, KeyCode::KEY_CAPSLOCK, KeyCode::KEY_RIGHTCTRL,
+    KeyCode::KEY_RIGHTMETA, KeyCode::KEY_COMPOSE,
     KeyCode::KEY_F1,  KeyCode::KEY_F2,  KeyCode::KEY_F3,  KeyCode::KEY_F4,
     KeyCode::KEY_F5,  KeyCode::KEY_F6,  KeyCode::KEY_F7,  KeyCode::KEY_F8,
     KeyCode::KEY_F9,  KeyCode::KEY_F10, KeyCode::KEY_F11, KeyCode::KEY_F12,
@@ -625,16 +643,12 @@ fn press_key(mods: &[KeyCode], key: KeyCode) {
 }
 
 fn unheld_modifiers(mods: &[KeyCode], held: &HeldOutput) -> Vec<KeyCode> {
-    let held: Vec<KeyCode> = [
-        HeldKey::Control,
-        HeldKey::Shift,
-        HeldKey::Alt,
-        HeldKey::Super,
-    ]
-    .into_iter()
-    .filter(|&key| held.owns(key))
-    .filter_map(held_keycode)
-    .collect();
+    let held: Vec<KeyCode> = held
+        .owners
+        .keys()
+        .copied()
+        .filter_map(modifier_keycode)
+        .collect();
     mods.iter()
         .copied()
         .filter(|code| !held.contains(code))
@@ -758,22 +772,85 @@ fn modifiers_to_keycodes(combo: &openlogi_core::binding::KeyCombo) -> Vec<KeyCod
     modifiers
 }
 
-fn held_keycode(key: HeldKey) -> Option<KeyCode> {
+/// The modifiers the user's keyboard layout needs to type the character of
+/// `combo`'s key: AZERTY types `/` with Shift, QWERTZ types `[` with `AltGr`.
+pub(super) fn layout_modifiers(combo: &KeyCombo) -> Vec<HeldKey> {
+    combo
+        .key()
+        .ascii_char()
+        .and_then(layout::layout_key)
+        .map_or_else(Vec::new, |key| key.modifiers)
+}
+
+/// The layout's modifiers go down before the ordinary key, and up after it.
+pub(super) fn with_layout_modifiers(mut keys: Vec<HeldKey>, modifiers: &[HeldKey]) -> Vec<HeldKey> {
+    for modifier in modifiers {
+        if !keys.contains(modifier) {
+            keys.insert(0, *modifier);
+        }
+    }
+    keys
+}
+
+/// The key that types `usage`'s character under the user's keyboard layout;
+/// keys a layout never moves, and characters it does not type, keep their US
+/// position (see [`layout`]).
+fn key_for(usage: KeyboardUsage) -> Option<KeyCode> {
+    usage
+        .ascii_char()
+        .and_then(layout::layout_key)
+        .map(|key| key.code)
+        .or_else(|| hid_usage_to_linux(usage.code()))
+}
+
+/// The key each held chord key went down on, so its release lifts the same
+/// key even if the keyboard layout changed while it was held.
+static HELD_KEY_PRESSES: LazyLock<Mutex<HashMap<KeyboardUsage, KeyCode>>> =
+    LazyLock::new(Mutex::default);
+
+fn held_keycode(key: HeldKey, phase: KeyPhase) -> Option<KeyCode> {
+    let HeldKey::Key(usage) = key else {
+        return modifier_keycode(key);
+    };
+    // The map only caches posted keys; a panic elsewhere leaves it consistent.
+    let mut presses = HELD_KEY_PRESSES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let key = held_key(&mut presses, usage, phase, key_for);
+    if key.is_none() {
+        tracing::warn!(
+            usage = usage.code(),
+            "held shortcut usage has no Linux mapping — edge ignored"
+        );
+    }
+    key
+}
+
+fn held_key(
+    presses: &mut HashMap<KeyboardUsage, KeyCode>,
+    usage: KeyboardUsage,
+    phase: KeyPhase,
+    resolve: impl Fn(KeyboardUsage) -> Option<KeyCode>,
+) -> Option<KeyCode> {
+    match phase {
+        KeyPhase::Down => {
+            let key = resolve(usage)?;
+            presses.insert(usage, key);
+            Some(key)
+        }
+        KeyPhase::Up => presses.remove(&usage).or_else(|| resolve(usage)),
+    }
+}
+
+/// The evdev key of a held modifier; `None` for an ordinary key.
+fn modifier_keycode(key: HeldKey) -> Option<KeyCode> {
     match key {
         HeldKey::Control => Some(KeyCode::KEY_LEFTCTRL),
         HeldKey::Shift => Some(KeyCode::KEY_LEFTSHIFT),
         HeldKey::Alt => Some(KeyCode::KEY_LEFTALT),
+        HeldKey::AltGr(code) => Some(code),
         HeldKey::Super => Some(KeyCode::KEY_LEFTMETA),
-        HeldKey::Key(usage) => {
-            let key = hid_usage_to_linux(usage.code());
-            if key.is_none() {
-                tracing::warn!(
-                    usage = usage.code(),
-                    "held shortcut usage has no Linux mapping — edge ignored"
-                );
-            }
-            key
-        }
+        HeldKey::Key(_) => None,
     }
 }
 
@@ -1610,14 +1687,15 @@ mod tests {
     use super::{
         HELPER_PREFIXES, KEY_CAPABILITIES, Launch, MediaQueue, MprisBus, ScrollOutput, Spawn,
         action_scroll, capture_region_mods, classify, combo, desktop_switch_mods, find_entry_in,
-        generic_linux_lock_fallback_chord, hid_usage_to_linux, hyprland_helper,
+        generic_linux_lock_fallback_chord, held_key, hid_usage_to_linux, hyprland_helper,
         hyprland_lock_fallback_chord, hyprland_lock_helper, hyprland_session_from_signature,
         is_executable, key_ev, key_phase_events, launch_entry_with, launch_program,
         modifiers_to_keycodes, mouse_edge_events, on_path, pick_player, rel_ev,
         resolve_allowlisted_under, scroll_events, spawn_first, syn, try_mpris_command,
-        unheld_modifiers, wait_with_retry,
+        unheld_modifiers, wait_with_retry, with_layout_modifiers,
     };
-    use crate::inject::{HeldChordKind, HeldOutput, KeyPhase};
+    use crate::inject::tests::held_chord;
+    use crate::inject::{HeldChordKind, HeldKey, HeldOutput, KeyPhase};
 
     /// A held button is one edge per frame, so the release can come later. The
     /// kernel drops a code the device never registered, so check that too.
@@ -1841,7 +1919,7 @@ mod tests {
 
         let mut output = HeldOutput::default();
         let chord: KeyCombo = "Cmd+X".parse().expect("test chord must be valid");
-        let chord = HeldChordKind::Chord(chord, HeldKeys::ModifiersOnly);
+        let chord = held_chord(&chord, HeldKeys::ModifiersOnly);
         let _ = output.transition(None, Some(&chord));
         assert_eq!(
             unheld_modifiers(&mods, &output),
@@ -1855,6 +1933,58 @@ mod tests {
             mods,
             "a released chord no longer keeps its Ctrl out"
         );
+    }
+
+    /// QWERTZ types `[` with `AltGr`. A held chord owns it like its own
+    /// modifiers, so a tap in between leaves it down and the release lifts it.
+    #[test]
+    fn a_held_chord_owns_its_layout_modifier() {
+        let chord = HeldChordKind::Chord {
+            combo: "Ctrl+[".parse().expect("test chord must be valid"),
+            keys: HeldKeys::ModifiersOnly,
+            layout_modifiers: vec![HeldKey::AltGr(KeyCode::KEY_RIGHTALT)],
+        };
+        let mut held = HeldOutput::default();
+        let pressed = held.transition(None, Some(&chord));
+        assert_eq!(
+            pressed.down,
+            [HeldKey::AltGr(KeyCode::KEY_RIGHTALT), HeldKey::Control]
+        );
+        assert_eq!(
+            unheld_modifiers(&[KeyCode::KEY_RIGHTALT, KeyCode::KEY_LEFTSHIFT], &held),
+            [KeyCode::KEY_LEFTSHIFT]
+        );
+        let released = held.transition(Some(&chord), None);
+        assert_eq!(released.up, pressed.down);
+    }
+
+    /// A chord that names Shift itself holds it once.
+    #[test]
+    fn a_layout_modifier_the_chord_names_is_not_repeated() {
+        let keys = vec![HeldKey::Shift, HeldKey::Alt];
+        assert_eq!(with_layout_modifiers(keys.clone(), &[HeldKey::Shift]), keys);
+    }
+
+    /// The layout can change between the two edges of a held chord. The release
+    /// lifts the key that went down, not the one the new layout would press.
+    #[test]
+    fn a_held_key_is_released_where_it_was_pressed() {
+        let usage = "Ctrl+Z"
+            .parse::<KeyCombo>()
+            .expect("test chord must be valid")
+            .key();
+        let mut presses = std::collections::HashMap::new();
+        let german = |_| Some(KeyCode::KEY_Y);
+        let us = |_| Some(KeyCode::KEY_Z);
+        assert_eq!(
+            held_key(&mut presses, usage, KeyPhase::Down, german),
+            Some(KeyCode::KEY_Y)
+        );
+        assert_eq!(
+            held_key(&mut presses, usage, KeyPhase::Up, us),
+            Some(KeyCode::KEY_Y)
+        );
+        assert!(presses.is_empty(), "a released key is forgotten");
     }
 
     /// #775: configuring `/usr/bin/nautilus` (or bare `nautilus`) did

@@ -74,6 +74,10 @@ enum HeldKey {
     Control,
     Shift,
     Alt,
+    /// The key that is `AltGr` in the user's keyboard layout. Only the layout
+    /// asks for it, never a chord by name.
+    #[cfg(target_os = "linux")]
+    AltGr(evdev::KeyCode),
     Key(KeyboardUsage),
 }
 
@@ -86,23 +90,57 @@ enum HeldKey {
     expect(dead_code, reason = "only a synthesis backend reads the hold")
 )]
 enum HeldChordKind {
-    Chord(KeyCombo, HeldKeys),
+    Chord {
+        combo: KeyCombo,
+        keys: HeldKeys,
+        /// The modifiers the keyboard layout needs to type the ordinary key's
+        /// character. Kept from the press, so a layout switched during the hold
+        /// cannot leave one down.
+        #[cfg(target_os = "linux")]
+        layout_modifiers: Vec<HeldKey>,
+    },
     Modifiers(BareModifiers),
+}
+
+impl HeldChordKind {
+    fn chord(combo: &KeyCombo, keys: HeldKeys) -> Self {
+        Self::Chord {
+            combo: combo.clone(),
+            keys,
+            #[cfg(target_os = "linux")]
+            layout_modifiers: linux::layout_modifiers(combo),
+        }
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 impl HeldChordKind {
     fn held_keys(&self) -> Vec<HeldKey> {
         match self {
-            Self::Chord(combo, keys) => held_keys(combo, *keys),
+            #[cfg(target_os = "linux")]
+            Self::Chord {
+                combo,
+                keys,
+                layout_modifiers,
+            } => linux::with_layout_modifiers(held_keys(combo, *keys), layout_modifiers),
+            #[cfg(not(target_os = "linux"))]
+            Self::Chord { combo, keys } => held_keys(combo, *keys),
             Self::Modifiers(mods) => held_keys_for_modifiers(mods.modifiers()),
         }
     }
 
     fn tapped_key(&self) -> Option<HeldKey> {
         match self {
-            Self::Chord(combo, HeldKeys::ModifiersOnly) => Some(HeldKey::key(combo.key())),
-            Self::Chord(_, HeldKeys::WholeChord) | Self::Modifiers(_) => None,
+            Self::Chord {
+                combo,
+                keys: HeldKeys::ModifiersOnly,
+                ..
+            } => Some(HeldKey::key(combo.key())),
+            Self::Chord {
+                keys: HeldKeys::WholeChord,
+                ..
+            }
+            | Self::Modifiers(_) => None,
         }
     }
 }
@@ -254,11 +292,6 @@ impl HeldOutput {
             // here is another hold keeping that key down. Leave it alone.
             tap: tapped.filter(|key| !self.owners.contains_key(key)),
         }
-    }
-
-    #[cfg(target_os = "linux")]
-    fn owns(&self, key: HeldKey) -> bool {
-        self.owners.contains_key(&key)
     }
 
     #[cfg(target_os = "macos")]
@@ -504,7 +537,7 @@ impl HeldChord {
     /// A replacement is a fresh hold of `combo`, so a [`HeldKeys::ModifiersOnly`]
     /// replacement taps its ordinary key the same way the original press did.
     pub fn replace(&mut self, combo: &KeyCombo, keys: HeldKeys) {
-        let old = std::mem::replace(&mut self.kind, HeldChordKind::Chord(combo.clone(), keys));
+        let old = std::mem::replace(&mut self.kind, HeldChordKind::chord(combo, keys));
         hold_transition(Some(&old), Some(&self.kind));
     }
 
@@ -528,7 +561,7 @@ pub fn press_hold(combo: &KeyCombo, keys: HeldKeys) -> HeldChord {
     // Construct the owner before posting the edge so unwinding from the
     // platform backend still balances any ownership transition it completed.
     let held = HeldChord {
-        kind: HeldChordKind::Chord(combo.clone(), keys),
+        kind: HeldChordKind::chord(combo, keys),
     };
     hold_transition(None, Some(&held.kind));
     held
@@ -1266,14 +1299,25 @@ mod tests {
         label.parse().expect("test shortcut must be valid")
     }
 
+    /// A chord that does not depend on the layout of the machine under test.
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    pub(super) fn held_chord(combo: &KeyCombo, keys: HeldKeys) -> HeldChordKind {
+        HeldChordKind::Chord {
+            combo: combo.clone(),
+            keys,
+            #[cfg(target_os = "linux")]
+            layout_modifiers: Vec::new(),
+        }
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     fn whole(combo: &KeyCombo) -> HeldChordKind {
-        HeldChordKind::Chord(combo.clone(), HeldKeys::WholeChord)
+        held_chord(combo, HeldKeys::WholeChord)
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     fn tapping(combo: &KeyCombo) -> HeldChordKind {
-        HeldChordKind::Chord(combo.clone(), HeldKeys::ModifiersOnly)
+        held_chord(combo, HeldKeys::ModifiersOnly)
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]

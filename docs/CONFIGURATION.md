@@ -780,6 +780,17 @@ platform's logo key — Command on macOS, the Windows key, `KEY_LEFTMETA` on Lin
 so `Win+L` locks Windows and `Super+End` reaches GNOME and KDE shortcuts bound to
 Super.
 
+A chord names the character, not the key's position: `Ctrl+Z` presses the key
+that types `z` under the active keyboard layout. On Linux a chord also gets the
+modifier the layout needs for a symbol, such as Shift for `/` on QWERTZ and
+AZERTY or `AltGr` for `[`. A digit presses its key in the digit row without a
+modifier, also where the layout types it only with one. A character the layout
+does not type keeps the key's US position.
+
+On Linux the layout comes from the Wayland compositor or the X server. With
+several layouts in a Wayland session, only KDE Plasma tells OpenLogi which one
+is active; other desktops use the first.
+
 A chord has exactly one other key, and it may stand alone (`PageUp` with no
 modifier): a letter, a digit, `` - = [ ] \ ; ' ` , . / ``, `F1` to `F20`,
 `Enter`, `Escape` (`Esc`), `Backspace`, `Tab`, `Space`, the arrows `Left`,
