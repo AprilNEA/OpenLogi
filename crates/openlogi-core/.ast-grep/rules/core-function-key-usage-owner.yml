@@ -1,0 +1,28 @@
+# Owner: openlogi_core::config::FunctionKey — the HID Keyboard/Keypad usage of
+# each Esc/F1–F21 key (hid_usage, from_hid_usage).
+id: core-function-key-usage-owner
+language: rust
+severity: error
+message: The Esc/F1–F21 HID usages are openlogi_core::config::FunctionKey's (hid_usage, from_hid_usage); ask it instead of numbering the row here.
+note: |
+  The macOS injector numbered the row in its own two private functions, and
+  the macOS F21 listener repeated F21's usage beside them. Test modules may
+  state expected usages. The Windows and Linux shortcut tables translate any
+  usage to a platform key and never name a FunctionKey, so they are not
+  copies. See "Single source of truth" in AGENTS.md.
+files:
+  - crates/**/*.rs
+  - xtask/**/*.rs
+ignores:
+  - crates/openlogi-core/**
+rule:
+  not:
+    inside:
+      kind: mod_item
+      regex: '^(#\[cfg\(test\)\]\s*)?mod tests\b'
+      stopBy: end
+  any:
+    - kind: function_item
+      regex: '(?s)FunctionKey.*\b0x(3[aA]|68)\b|\b0x(3[aA]|68)\b.*FunctionKey'
+    - kind: const_item
+      regex: '(?i)^(pub(\([^)]*\))?\s+)?const\s+(ESCAPE|F\d{1,2})(_USAGE)?\s*:\s*u(8|16|32)\s*=\s*0x(29|3[a-f]|4[0-5]|6[89a-f]|70)\s*;'
