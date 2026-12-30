@@ -103,15 +103,18 @@ pub fn default_hotspots(thumbwheel: bool) -> Vec<Hotspot> {
             w: 60.,
             h: 90.,
         },
+        // Logitech side buttons put Forward at the front and Back behind it
+        // (the G302's own markers sit that way), and the silhouette's top is
+        // the front, so Forward takes the upper slot.
         Hotspot {
-            id: ButtonId::Back.into(),
+            id: ButtonId::Forward.into(),
             x: 0.,
             y: 220.,
             w: 40.,
             h: 60.,
         },
         Hotspot {
-            id: ButtonId::Forward.into(),
+            id: ButtonId::Back.into(),
             x: 0.,
             y: 290.,
             w: 40.,
@@ -173,6 +176,22 @@ mod tests {
                 .filter(|hotspot| hotspot.id == MouseControlId::ThumbwheelRotation)
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn default_hotspots_put_forward_in_front_of_back() {
+        let hotspots = default_hotspots(false);
+        let y = |button| {
+            hotspots
+                .iter()
+                .find(|hotspot| hotspot.id == MouseControlId::Button(button))
+                .expect("both side buttons are present")
+                .y
+        };
+        assert!(
+            y(ButtonId::Forward) < y(ButtonId::Back),
+            "the front side button is Forward on Logitech mice"
         );
     }
 
