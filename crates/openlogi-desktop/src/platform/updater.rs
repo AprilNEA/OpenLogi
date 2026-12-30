@@ -50,7 +50,7 @@ use gpui_updater_sparkle::{SparkleDriver, SparkleOptions, StagedUpdatePolicy};
 use openlogi_core::config::AppSettings;
 use openlogi_core::update_feed::UpdateChannel;
 
-use crate::platform::installation::{Installation, InstallationSource};
+use crate::platform::installation::Installation;
 use crate::state::AppState;
 
 /// The update host, embedded at build time by the release workflow. A build
@@ -249,14 +249,12 @@ pub fn shared(cx: &App) -> Option<Entity<Updater>> {
 ///
 /// A portable Windows copy waits for "Restart to Update" instead. Its update is
 /// the MSI, which installs a second copy (#2298), and closing the window must
-/// not do that.
+/// not do that. Until the startup probe has found the installation source, any
+/// copy may be a portable one and waits too.
 pub(crate) fn download_update(updater: &Entity<Updater>, cx: &mut App) {
-    let portable = matches!(
-        cx.try_global::<Installation>(),
-        Some(Installation::Detected(InstallationSource::WindowsPortable))
-    );
+    let wait_for_restart = cx.global::<Installation>().may_be_portable();
     updater.update(cx, |updater, cx| {
-        if portable {
+        if wait_for_restart {
             updater.download_and_install(cx);
         } else {
             updater.download_and_install_on_quit(cx);

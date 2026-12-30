@@ -501,8 +501,10 @@ The desktop app probes once in the background and publishes the typed
 Settings → Updates displays the result as **Installation source**, separately
 from the update download source. An open window refreshes when detection
 completes or the interface language changes.
-This is an ownership snapshot, not download provenance or an update policy;
-the updater does not yet change behavior based on it.
+This is an ownership snapshot, not download provenance. The updater uses it for
+one decision: a portable Windows copy, or any copy while detection is pending,
+does not install an update on quit (see
+[Windows: the MSI installs on quit](#windows-the-msi-installs-on-quit)).
 
 - **Homebrew:** matches the installed receipt and Caskroom app back-link to
   the running bundle, distinguishing `openlogi` from `openlogi@latest`. It
