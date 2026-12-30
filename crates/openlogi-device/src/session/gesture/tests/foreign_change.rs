@@ -54,6 +54,12 @@ enum RepairWrite {
 
 /// What happens to the mouse right after it applies a write.
 enum Disruption {
+    /// The mouse silently resets again.
+    Reset,
+    /// The computer suspends device I/O.
+    Suspend(crate::DeviceIoSignal),
+    /// The receiver stops naming the mouse.
+    HideUnit,
     /// Another mouse, with native settings, takes the receiver slot.
     ReplaceMouse,
 }
@@ -62,6 +68,9 @@ impl Wheel {
     fn applied(&mut self, write: RepairWrite, buttons: &mut Reporting) {
         if let Some((_, disruption)) = self.disrupt_after.take_if(|(after, _)| *after == write) {
             match disruption {
+                Disruption::Reset => self.reset(buttons),
+                Disruption::Suspend(signal) => assert!(signal.suspend()),
+                Disruption::HideUnit => self.unit_id = UnitId::UNKNOWN,
                 Disruption::ReplaceMouse => {
                     self.unit_id = REPLACEMENT_UNIT;
                     self.reset(buttons);
@@ -576,6 +585,55 @@ async fn idle_probe_recovers_buttons_lost_before_the_wheel_reads_native() {
 
     assert_captured(&state, &wheel);
     session.stop().await;
+}
+
+#[tokio::test]
+async fn idle_probe_recovers_from_a_second_reset_after_any_repair_write() {
+    for write in [
+        RepairWrite::Wheel,
+        RepairWrite::Button(GESTURE_CID),
+        RepairWrite::Button(MIDDLE_CID),
+    ] {
+        let (mut session, handle, state, wheel) = create_test_context().await;
+        lose_buttons(&state);
+        wheel.lock().unwrap().mode = 0;
+        wheel.lock().unwrap().disrupt_after = Some((write, Disruption::Reset));
+
+        run_idle_probe(&mut session, &handle).await;
+        assert!(wheel.lock().unwrap().disrupt_after.is_none());
+        run_idle_probe(&mut session, &handle).await;
+
+        assert_eq!(lost_controls(&state, &wheel), [], "reset after {write:?}");
+        session.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn idle_probe_recovers_buttons_when_repair_was_blocked_after_the_wheel_write() {
+    for suspend in [true, false] {
+        let (mut session, handle, state, wheel) = create_test_context_on(bolt_route()).await;
+        let before = handle.written_reports().len();
+        lose_buttons(&state);
+        wheel.lock().unwrap().mode = 0;
+        let disruption = if suspend {
+            Disruption::Suspend(session.signal.clone())
+        } else {
+            Disruption::HideUnit
+        };
+        wheel.lock().unwrap().disrupt_after = Some((RepairWrite::Wheel, disruption));
+
+        run_idle_probe(&mut session, &handle).await;
+        assert_last_repair(&handle.written_reports()[before..], RepairWrite::Wheel);
+        if suspend {
+            assert!(session.signal.resume());
+        } else {
+            wheel.lock().unwrap().unit_id = ORIGINAL_UNIT;
+        }
+        run_idle_probe(&mut session, &handle).await;
+
+        assert_eq!(lost_controls(&state, &wheel), [], "suspend: {suspend}");
+        session.stop().await;
+    }
 }
 
 #[tokio::test]
@@ -1121,10 +1179,26 @@ fn lose_buttons(state: &ReportingState) {
 }
 
 fn assert_captured(state: &ReportingState, wheel: &Mutex<Wheel>) {
+    assert_eq!(lost_controls(state, wheel), []);
+}
+
+/// The captured controls that the mouse does not report over HID++.
+fn lost_controls(state: &ReportingState, wheel: &Mutex<Wheel>) -> Vec<RepairWrite> {
     let state = state.lock().unwrap();
-    assert_eq!(state[&GESTURE_CID].0, DIVERTED_RAW_XY);
-    assert_eq!(state[&MIDDLE_CID].0, 0x01);
-    assert_eq!(wheel.lock().unwrap().mode, 1);
+    [
+        (RepairWrite::Wheel, wheel.lock().unwrap().mode == 1),
+        (
+            RepairWrite::Button(GESTURE_CID),
+            state[&GESTURE_CID].0 == DIVERTED_RAW_XY,
+        ),
+        (
+            RepairWrite::Button(MIDDLE_CID),
+            state[&MIDDLE_CID].0 == 0x01,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(control, captured)| (!captured).then_some(control))
+    .collect()
 }
 
 fn bolt_route() -> DeviceRoute {
