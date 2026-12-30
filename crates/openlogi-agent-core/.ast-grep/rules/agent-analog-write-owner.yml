@@ -1,0 +1,15 @@
+id: agent-analog-write-owner
+language: rust
+severity: error
+message: Only hardware::AnalogWrites may start an ordered live analog transfer.
+files:
+  - crates/openlogi-agent-core/**/*.rs
+  - crates/openlogi-agent/**/*.rs
+ignores:
+  - crates/openlogi-agent-core/src/hardware.rs
+rule:
+  all:
+    - kind: call_expression
+    - has:
+        field: function
+        regex: '(^|::)(analog::apply(_on)?|g512::apply_analog)$'

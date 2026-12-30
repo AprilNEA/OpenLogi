@@ -1,0 +1,33 @@
+id: switch-scan-owner
+language: rust
+severity: error
+message: SwitchScan::animation owns decoding of the switch-scan completion report.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-hidpp/src/feature/switch_swapability.rs
+# Structural, so a string or comment that spells the comparison is not matched.
+rule:
+  any:
+    - pattern: $REPORT == [$A, $B, $C]
+    - pattern: $REPORT != [$A, $B, $C]
+    - pattern: '[$A, $B, $C] == $REPORT'
+    - pattern: '[$A, $B, $C] != $REPORT'
+    - pattern:
+        context: let _ = $REPORT == &[$A, $B, $C];
+        selector: binary_expression
+    - pattern:
+        context: let _ = $REPORT != &[$A, $B, $C];
+        selector: binary_expression
+    - pattern: '&[$A, $B, $C] == $REPORT'
+    - pattern: '&[$A, $B, $C] != $REPORT'
+    - pattern: $REPORT.starts_with(&[$A, $B, $C])
+    # Macro arguments are token trees, not slice_pattern nodes.
+    - pattern: matches!($REPORT, [$A, $B, $C, ..])
+    - pattern:
+        context: 'match report { [$A, $B, $C, ..] => () }'
+        selector: slice_pattern
+constraints:
+  A: { regex: '^(2|0x0?2)(_?u8)?$' }
+  B: { regex: '^(0|0x0{1,2})(_?u8)?$' }
+  C: { regex: '^(128|0x80)(_?u8)?$' }

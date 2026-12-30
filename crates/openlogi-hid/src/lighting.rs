@@ -23,13 +23,25 @@ static LIGHTING_LOCKS: LazyLock<Mutex<HashMap<String, RouteLock>>> =
 mod tests;
 
 /// Cancellation read by the transaction owner between native requests.
-pub struct LightingCancellation(Arc<AtomicBool>);
+#[derive(Clone)]
+pub struct LightingCancellation {
+    requested: Arc<AtomicBool>,
+    current: Arc<dyn Fn() -> bool + Send + Sync>,
+}
 
 impl LightingCancellation {
-    /// Whether the foreground caller stopped waiting for this transaction.
+    /// Whether the requester left or a newer intent superseded this one.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.requested.load(Ordering::Acquire) || !(self.current)()
+    }
+
+    fn deadline_error(&self) -> WriteError {
+        if self.is_cancelled() {
+            superseded()
+        } else {
+            timed_out()
+        }
     }
 }
 
@@ -38,7 +50,7 @@ impl LightingCancellation {
 /// destroying the worker. Use [`Self::detach`] for background reapplication.
 #[must_use = "wait for lighting or explicitly detach it"]
 pub struct LightingJob {
-    cancel: Option<Arc<AtomicBool>>,
+    cancel: Option<LightingCancellation>,
     result: oneshot::Receiver<Result<(), WriteError>>,
 }
 
@@ -52,14 +64,31 @@ impl LightingJob {
         F: FnOnce(LightingCancellation) -> Fut + Send + 'static,
         Fut: Future<Output = Result<(), WriteError>>,
     {
+        Self::spawn_while_current(route, || true, operation)
+    }
+
+    /// Keep the intent check available to both the worker and the caller.
+    /// A superseded worker can still be queued when the caller's wait ends.
+    pub fn spawn_while_current<F, Fut>(
+        route: &DeviceRoute,
+        current: impl Fn() -> bool + Send + Sync + 'static,
+        operation: F,
+    ) -> Result<Self, WriteError>
+    where
+        F: FnOnce(LightingCancellation) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), WriteError>>,
+    {
         let lock = LIGHTING_LOCKS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .entry(route.to_string())
             .or_default()
             .clone();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let cancellation = LightingCancellation(Arc::clone(&cancel));
+        let cancel = LightingCancellation {
+            requested: Arc::default(),
+            current: Arc::new(current),
+        };
+        let cancellation = cancel.clone();
         let (sender, result) = oneshot::channel();
         let route = route.clone();
         std::thread::Builder::new()
@@ -67,14 +96,24 @@ impl LightingJob {
             .spawn(move || {
                 let result = match openlogi_core::worker::runtime() {
                     Ok(runtime) => runtime.block_on(async {
-                        let _guard = tokio::time::timeout(WAIT_TIMEOUT, lock.lock_owned())
-                            .await
-                            .map_err(|_| timed_out())?;
+                        // A G512 lighting worker can be queued behind a full
+                        // analog upload. Never expire a pending hand-back or
+                        // configuration while that transaction drains.
+                        let _guard = if route.is_g512_x_75() {
+                            lock.lock_owned().await
+                        } else {
+                            tokio::time::timeout(WAIT_TIMEOUT, lock.lock_owned())
+                                .await
+                                .map_err(|_| cancellation.deadline_error())?
+                        };
                         if cancellation.is_cancelled() {
-                            return Err(timed_out());
+                            return Err(superseded());
                         }
                         // No timeout around this future: it owns native writes.
-                        operation(cancellation).await
+                        match operation(cancellation.clone()).await {
+                            Err(WriteError::RequestTimedOut { .. }) => Err(cancellation.deadline_error()),
+                            result => result,
+                        }
                     }),
                     Err(error) => Err(WriteError::RuntimeInit {
                         message: error.to_string(),
@@ -82,6 +121,9 @@ impl LightingJob {
                 };
                 match &result {
                     Ok(()) => debug!(%route, "lighting transaction completed"),
+                    Err(WriteError::WriteSuperseded { .. }) => {
+                        debug!(%route, requester_cancelled = cancellation.requested.load(Ordering::Acquire), superseded = !(cancellation.current)(), "lighting cancelled or superseded");
+                    }
                     Err(error) => warn!(%route, ?error, "lighting transaction failed"),
                 }
                 // A cancelled/detached requester may have dropped its receiver.
@@ -103,7 +145,11 @@ impl LightingJob {
     pub async fn wait(mut self) -> Result<(), WriteError> {
         tokio::time::timeout(WAIT_TIMEOUT, &mut self.result)
             .await
-            .map_err(|_| timed_out())?
+            .map_err(|_| {
+                self.cancel
+                    .as_ref()
+                    .map_or_else(timed_out, LightingCancellation::deadline_error)
+            })?
             .map_err(|_| WriteError::AgentUnavailable)?
     }
 
@@ -126,8 +172,14 @@ impl LightingJob {
 impl Drop for LightingJob {
     fn drop(&mut self) {
         if let Some(cancel) = &self.cancel {
-            cancel.store(true, Ordering::Release);
+            cancel.requested.store(true, Ordering::Release);
         }
+    }
+}
+
+fn superseded() -> WriteError {
+    WriteError::WriteSuperseded {
+        operation: HidppOperation::Lighting,
     }
 }
 

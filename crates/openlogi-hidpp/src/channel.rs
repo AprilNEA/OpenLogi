@@ -52,6 +52,7 @@ pub use observation::{ChannelObservation, ChannelObserver, ObservedReport, Reque
 pub use raw::RawHidChannel;
 
 use observation::{RequestObservation, emit_report};
+pub use pending::RequestPacing;
 use pending::{PendingQueue, PendingRequest, PendingRequestCompletion, Resolution, finish_request};
 use raw::supports_short_long_hidpp;
 
@@ -436,6 +437,14 @@ impl HidppChannel {
         self.sw_id_policy = policy;
     }
 
+    /// Replace the pacing of outgoing requests that expect a reply.
+    ///
+    /// `&mut self` for the reason [`Self::set_sw_id_policy`] gives: it is
+    /// decided before the channel is shared.
+    pub fn set_request_pacing(&mut self, pacing: RequestPacing) {
+        lock(&self.pending_messages).pacing = pacing;
+    }
+
     /// Provides a software ID that can be used to send a HID++ message across
     /// the channel.
     ///
@@ -626,6 +635,24 @@ impl HidppChannel {
         response_predicate: impl Fn(&HidppMessage) -> bool + Send + 'static,
         response_timeout: Duration,
     ) -> Result<HidppMessage, ChannelError> {
+        self.send_write_through_with(
+            msg,
+            response_predicate,
+            response_timeout,
+            AbandonedReply::Quarantine,
+        )
+        .await
+    }
+
+    /// As `send_write_through`, with explicit reply ownership for an
+    /// idempotent retry that validates the echoed payload.
+    pub(crate) async fn send_write_through_with(
+        &self,
+        msg: HidppMessage,
+        response_predicate: impl Fn(&HidppMessage) -> bool + Send + 'static,
+        response_timeout: Duration,
+        abandoned: AbandonedReply,
+    ) -> Result<HidppMessage, ChannelError> {
         let msg = self.normalize_outgoing(msg);
         if !self.supports_msg(&msg) {
             return Err(ChannelError::MessageTypeNotSupported);
@@ -640,7 +667,7 @@ impl HidppChannel {
             pending_id,
             Arc::clone(&self.pending_messages),
             msg,
-            AbandonedReply::Quarantine,
+            abandoned,
             response_predicate,
         )
         .await;

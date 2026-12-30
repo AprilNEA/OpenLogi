@@ -1,0 +1,8 @@
+id: agent-lighting-settings-owner
+valid:
+  - 'configured_lighting(&config, device)'
+  - 'fn configured_lighting() { device.effective_lighting(key) }'
+  - 'config.set_effective_lighting(key, link, lighting)'
+invalid:
+  - 'device.effective_lighting(&route_key)'
+  - 'fn reload() { config.devices.get(key)?.effective_lighting(link) }'
