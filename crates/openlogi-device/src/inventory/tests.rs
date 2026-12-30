@@ -10,15 +10,15 @@ use openlogi_core::device::{
 };
 
 use super::cache::{
-    CACHE_MISS_GRACE, CacheKey, CacheOutcome, Cached, REFRESH_INTERVAL, backfill_identity,
-    is_stale, keep_known_capabilities,
+    CACHE_MISS_GRACE, CacheKey, CacheOutcome, Cached, ProbeReuse, REFRESH_INTERVAL,
+    backfill_identity, is_stale, keep_known_capabilities, needs_blocking_refresh,
 };
 use super::events::EventFeatureIndices;
 use super::features::{ProbedFeatures, ProbedProtocol};
 use super::ledger;
 use super::probe::{
     NodeProbe, PassContext, ProbeVerdict, assemble_bolt_probe, assemble_unifying_device,
-    parse_codename, preferred_direct_codename, probe_one, probe_unifying_slot,
+    direct_cache_key, parse_codename, preferred_direct_codename, probe_one, probe_unifying_slot,
     retry_arrival_trigger, unifying_probe_budget,
 };
 use super::{
@@ -47,7 +47,7 @@ fn cache_entry() -> Cached {
         probe: ProbedFeatures::default(),
         battery: None,
         events: EventFeatureIndices::default(),
-        probed_at: Instant::now(),
+        reuse: ProbeReuse::probed(Instant::now()),
     }
 }
 

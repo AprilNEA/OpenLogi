@@ -46,11 +46,29 @@ pub(super) enum CacheKey {
     /// two receivers whose serials share a common prefix (e.g. "DA2699E1" and
     /// "DA2604F2" share "DA2").
     UnifyingSlot { receiver_uid: String, slot: u8 },
-    /// Direct (Bluetooth/USB): the OS-assigned HID node id (macOS registry-entry
-    /// id, Linux dev path, Windows interface path). Unique *per node*, so two
-    /// units of the same model never collide, and stable while connected so the
-    /// cache still hits across ticks.
+    /// Direct (Bluetooth/USB) with a serial the backend could read. For a
+    /// Bluetooth device that is its address, which survives both the device
+    /// leaving for another host and the machine rebooting.
+    DirectSerial(String),
+    /// Direct (Bluetooth/USB) with no readable serial: the OS-assigned HID node
+    /// id (macOS registry-entry id, Linux dev path, Windows interface path).
+    /// Unique *per node*, so two units of the same model never collide, but
+    /// only stable while connected.
     Direct(NodeId),
+}
+
+impl CacheKey {
+    /// Whether what this key memoizes stays true however long its device is
+    /// away.
+    ///
+    /// A direct device's serial can never be handed to a different physical
+    /// device, and nothing but the device's own return says it is gone for
+    /// good. A pairing slot or an OS node id can belong to something else the
+    /// moment this device leaves, and a Bolt unit id that stops being reported
+    /// means its pairing was removed, so those age out instead.
+    pub(super) fn outlives_absence(&self) -> bool {
+        matches!(self, Self::DirectSerial(_))
+    }
 }
 
 /// Enumeration ticks a device may be missing before its cache entry is evicted.
@@ -69,7 +87,70 @@ pub(super) struct Cached {
     pub(super) battery: Option<BatteryProbe>,
     /// Event-capable feature indexes found by the same immutable table walk.
     pub(super) events: EventFeatureIndices,
-    pub(super) probed_at: Instant,
+    /// When the table was last walked and whether the device is away.
+    pub(super) reuse: ProbeReuse,
+}
+
+/// A memoized probe's lifecycle: the last walk time and the device's presence.
+///
+/// An away entry's return is served from cache without blocking on a stale
+/// refresh; `probed_at` still decides when the self-healing re-walk is due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ProbeReuse {
+    /// Seen on the latest pass; a stale entry blocks on a refresh.
+    Present { probed_at: Instant },
+    /// Absent since its last sighting; its return carries one-shot grace.
+    Away { probed_at: Instant },
+}
+
+impl ProbeReuse {
+    /// A present entry whose table was walked at `probed_at`.
+    pub(super) fn probed(probed_at: Instant) -> Self {
+        Self::Present { probed_at }
+    }
+
+    /// The instant the table was last walked.
+    pub(super) fn probed_at(self) -> Instant {
+        match self {
+            Self::Present { probed_at } | Self::Away { probed_at } => probed_at,
+        }
+    }
+
+    /// Whether the device is away with return grace armed.
+    #[cfg(test)]
+    pub(super) fn is_away(self) -> bool {
+        matches!(self, Self::Away { .. })
+    }
+
+    /// Whether an online probe should block on a full refresh.
+    pub(super) fn needs_blocking_refresh(self, now: Instant) -> bool {
+        match self {
+            Self::Present { probed_at } => super::probe_cache_is_stale(probed_at, now),
+            Self::Away { .. } => false,
+        }
+    }
+
+    /// Marks the device away; returns false when it already was.
+    pub(super) fn leave(&mut self) -> bool {
+        match *self {
+            Self::Present { probed_at } => {
+                *self = Self::Away { probed_at };
+                true
+            }
+            Self::Away { .. } => false,
+        }
+    }
+
+    /// Marks the device seen, consuming return grace; returns false when none was armed.
+    pub(super) fn arrive(&mut self) -> bool {
+        match *self {
+            Self::Away { probed_at } => {
+                *self = Self::Present { probed_at };
+                true
+            }
+            Self::Present { .. } => false,
+        }
+    }
 }
 
 /// Carry the last-known percentage through a charge for battery sources that
@@ -170,6 +251,9 @@ pub(super) enum CacheOutcome {
     Fresh(CacheKey, Cached),
     Update(CacheKey, Cached),
     Seen(CacheKey),
+    /// Like [`Seen`], but the memoized probe was served without a blocking
+    /// refresh, so one-shot reconnect grace is consumed.
+    Served(CacheKey),
     Unkeyed,
 }
 
@@ -177,10 +261,17 @@ impl CacheOutcome {
     /// The entry this outcome keeps alive, if it has one.
     pub(super) fn key(&self) -> Option<&CacheKey> {
         match self {
-            Self::Fresh(key, _) | Self::Update(key, _) | Self::Seen(key) => Some(key),
+            Self::Fresh(key, _) | Self::Update(key, _) | Self::Seen(key) | Self::Served(key) => {
+                Some(key)
+            }
             Self::Unkeyed => None,
         }
     }
+}
+
+/// `Served` when the device has a stable key, else `Unkeyed`.
+pub(super) fn served(id: Option<CacheKey>) -> CacheOutcome {
+    id.map_or(CacheOutcome::Unkeyed, CacheOutcome::Served)
 }
 
 /// `Seen` when the device has a stable key, else `Unkeyed`.
@@ -202,7 +293,13 @@ pub(super) struct ProbeTarget<'a> {
 
 /// Whether `cached` is stale enough that the device should be re-probed.
 pub(super) fn is_stale(cached: &Cached, now: Instant) -> bool {
-    super::probe_cache_is_stale(cached.probed_at, now)
+    super::probe_cache_is_stale(cached.reuse.probed_at(), now)
+}
+
+/// Whether an online probe should block on a full refresh rather than serving
+/// the memoized entry immediately.
+pub(super) fn needs_blocking_refresh(cached: &Cached, now: Instant) -> bool {
+    cached.reuse.needs_blocking_refresh(now)
 }
 
 /// Decide a device's probe: reuse a fresh cache, or (online + miss/stale)
@@ -253,7 +350,7 @@ async fn probe_or_reuse_registered(
     if let (Some(cached), Some(subscriptions)) = (cached, subscriptions) {
         subscriptions.register_device(index, cached.events);
     }
-    if online && cached.is_none_or(|c| is_stale(c, now)) {
+    if online && cached.is_none_or(|c| needs_blocking_refresh(c, now)) {
         let probed = match cached {
             None => probe_features(channel, index, subscriptions, registers).await,
             // The ping tells a re-read that did not finish apart from a
@@ -314,7 +411,7 @@ async fn probe_or_reuse_registered(
                         probe: fresh.clone(),
                         battery,
                         events,
-                        probed_at: now,
+                        reuse: ProbeReuse::probed(now),
                     };
                     (fresh, CacheOutcome::Fresh(key, value))
                 }
@@ -346,7 +443,7 @@ async fn probe_or_reuse_registered(
                     refresh_battery(channel, index, probe, registers, Some(&c.probe)).await;
                 return (entry.probe.clone(), CacheOutcome::Update(key, entry));
             }
-            (c.probe.clone(), seen(id))
+            (c.probe.clone(), served(id))
         }
         None => (ProbedFeatures::default(), seen(id)),
     }
