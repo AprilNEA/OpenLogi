@@ -40,7 +40,7 @@ impl ReprogControlsFeature {
         params[0] = index;
         let payload = self
             .endpoint
-            .read_fixed_long(1, params)
+            .read_table_row(1, params)
             .await?
             .extend_payload();
         Ok(CidInfo::from_payload(payload))

@@ -30,7 +30,7 @@ use std::{
 use futures::{FutureExt, channel::oneshot, select, select_biased};
 use tracing::trace;
 
-use crate::{nibble::U4, sync::lock};
+use crate::{nibble::U4, protocol::v20, sync::lock};
 
 mod error;
 mod message;
@@ -80,14 +80,14 @@ pub const SEND_RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How often a read of a fixed answer is asked before it counts as failed. The
 /// attempts together take as long as one request at [`SEND_RESPONSE_TIMEOUT`].
-pub(crate) const FIXED_READ_ATTEMPTS: u32 = 4;
+const FIXED_READ_ATTEMPTS: u32 = 4;
 
 /// How long one read of a fixed answer waits before it is asked again.
 ///
 /// A Bluetooth link drops single replies, and it loses requests sent while it
 /// is still coming back. Waiting out the whole request timeout for one of them
 /// delays a session by seconds although the device answers in milliseconds.
-pub(crate) const FIXED_READ_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(1250);
+const FIXED_READ_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(1250);
 
 /// The device index of a device that is itself the HID node: connected over
 /// Bluetooth or a cable, with no receiver in between.
@@ -155,6 +155,10 @@ type MessageListener = Arc<dyn Fn(HidppMessage, bool) + Send + Sync + 'static>;
 /// that share a node with the HID++ protocol and never parse as HID++
 /// messages. (OpenLogi local addition.)
 type RawReportListener = Arc<dyn Fn(&[u8]) + Send + Sync + 'static>;
+
+/// One table row of a directly connected device: its answer, once read. Locked
+/// while it is being read, so sessions that ask together share one read.
+type TableRow = Arc<futures::lock::Mutex<Option<v20::Message>>>;
 
 /// Removes a HID++ message listener when dropped.
 pub struct MessageListenerGuard {
@@ -318,6 +322,10 @@ pub struct HidppChannel {
     /// [`DIRECT_TURN_LIMIT`]).
     direct_turns: futures::lock::Mutex<()>,
 
+    /// The table rows read from a directly connected device (see
+    /// [`Self::send_v20_table_read`]).
+    table_rows: Mutex<HashMap<v20::Message, TableRow>>,
+
     /// The request ID assigned to the next pending message.
     pending_message_id: AtomicU64,
 
@@ -440,6 +448,7 @@ impl HidppChannel {
             sw_id_policy: SwIdPolicy::default(),
             pending_messages: pending_messages_rc,
             direct_turns: futures::lock::Mutex::new(()),
+            table_rows: Mutex::default(),
             pending_message_id: AtomicU64::new(1),
             next_listener_hdl: AtomicU32::new(1),
             message_listeners: message_listeners_rc,
@@ -634,6 +643,32 @@ impl HidppChannel {
         finish_request(completion, observation, dev, feat)
     }
 
+    /// [`Self::send`] for a read whose answer is fixed for the life of the
+    /// connection. An unanswered attempt is asked again soon instead of using
+    /// up the whole request timeout, and a late reply to an earlier one counts
+    /// as the answer.
+    pub(crate) async fn send_fixed_read(
+        &self,
+        msg: HidppMessage,
+        response_predicate: impl Fn(&HidppMessage) -> bool + Copy + Send + 'static,
+    ) -> Result<HidppMessage, ChannelError> {
+        let mut attempt = 1;
+        loop {
+            let outcome = self
+                .send_with(
+                    msg,
+                    response_predicate,
+                    FIXED_READ_ATTEMPT_TIMEOUT,
+                    AbandonedReply::AdoptIdentical,
+                )
+                .await;
+            match outcome {
+                Err(ChannelError::Timeout) if attempt < FIXED_READ_ATTEMPTS => attempt += 1,
+                outcome => return outcome,
+            }
+        }
+    }
+
     /// Sends a HID++ message without timing out its transport write, then
     /// waits at most `response_timeout` for a matching response.
     ///
@@ -709,6 +744,13 @@ impl HidppChannel {
 
         let _turn = self.direct_turn(msg.header().0).await;
         self.write_hidpp_report(msg, None).await
+    }
+
+    /// The entry for the table row that `request` reads, or `None` when the
+    /// device is not connected directly.
+    pub(crate) fn table_row(&self, request: v20::Message) -> Option<TableRow> {
+        (request.header().device_index == DIRECT_DEVICE_INDEX)
+            .then(|| Arc::clone(lock(&self.table_rows).entry(request).or_default()))
     }
 
     /// Waits until no other request to a directly connected device is waiting

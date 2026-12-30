@@ -586,6 +586,96 @@ fn a_lost_control_table_row_is_asked_again_within_the_request_timeout() {
     });
 }
 
+/// The reply to the control-table read `written`, for control `cid`.
+fn control_row(written: &[u8], cid: u16) -> HidppMessage {
+    let header = v20::Message::from(HidppMessage::read_raw(written).unwrap()).header();
+    let mut payload = [0; 16];
+    payload[..2].copy_from_slice(&cid.to_be_bytes());
+    v20::Message::Long(header, payload).into()
+}
+
+/// The sessions of one keyboard walk the same control table at the same time.
+/// A directly connected device is asked for each row once; a slot of a receiver
+/// can be paired to another device, so it is asked every time.
+#[test]
+fn sessions_share_the_table_rows_of_a_direct_device() {
+    use crate::feature::{CreatableFeature as _, reprog_controls::ReprogControlsFeature};
+
+    futures::executor::block_on(async {
+        for (device, reads) in [(0xff, 1), (0x01, 3)] {
+            let (raw, handle) = MockRawHidChannel::new();
+            let channel = Arc::new(channel_with_reader(raw).await);
+            let mouse = ReprogControlsFeature::new(Arc::clone(&channel), device, 0x08);
+            let keys = ReprogControlsFeature::new(Arc::clone(&channel), device, 0x08);
+
+            let answer_every_read = async {
+                let mut answered = 0;
+                loop {
+                    let unanswered = handle.written_reports().get(answered).cloned();
+                    if let Some(read) = unanswered {
+                        handle.send_incoming(control_row(&read, 0x00c7)).await;
+                        answered += 1;
+                    }
+                    futures_timer::Delay::new(Duration::from_millis(1)).await;
+                }
+            };
+            let walk = async {
+                let (first, second) = futures::join!(mouse.get_cid_info(3), keys.get_cid_info(3));
+                (first, second, mouse.get_cid_info(3).await)
+            };
+            let (first, second, later) = futures::select_biased! {
+                rows = std::pin::pin!(walk.fuse()) => rows,
+                () = std::pin::pin!(answer_every_read.fuse()) => unreachable!("answers forever"),
+            };
+
+            for row in [first, second, later] {
+                assert_eq!(row.unwrap().cid.0, 0x00c7);
+            }
+            assert_eq!(handle.written_reports().len(), reads, "device {device:#x}");
+        }
+    });
+}
+
+/// Only an answer is shared: a row whose read was given up or refused is asked
+/// again.
+#[test]
+fn a_table_row_that_was_not_answered_is_read_again() {
+    use crate::feature::{CreatableFeature as _, reprog_controls::ReprogControlsFeature};
+
+    futures::executor::block_on(async {
+        let (raw, handle) = MockRawHidChannel::new();
+        let channel = Arc::new(channel_with_reader(raw).await);
+        let controls = ReprogControlsFeature::new(Arc::clone(&channel), 0xff, 0x08);
+
+        {
+            let mut given_up = std::pin::pin!(controls.get_cid_info(3));
+            assert!(futures::poll!(given_up.as_mut()).is_pending());
+        }
+        {
+            let mut refused = std::pin::pin!(controls.get_cid_info(3));
+            assert!(futures::poll!(refused.as_mut()).is_pending());
+            let written = handle.written_reports().pop().unwrap();
+            let mut error = [0; 20];
+            error[..6].copy_from_slice(&[0x11, 0xff, 0xff, written[2], written[3], 0x02]);
+            handle
+                .send_incoming(HidppMessage::read_raw(&error).unwrap())
+                .await;
+            refused.await.unwrap_err();
+        }
+
+        let before = handle.written_reports().len();
+        futures_timer::Delay::new(STALE_REPLY_GRACE).await;
+        let mut read = std::pin::pin!(controls.get_cid_info(3));
+        assert!(futures::poll!(read.as_mut()).is_pending());
+        let written = handle.written_reports();
+        assert_eq!(written.len(), before + 1);
+        handle
+            .send_incoming(control_row(&written[before], 0x00c7))
+            .await;
+        assert_eq!(read.await.unwrap().cid.0, 0x00c7);
+    });
+}
+
 /// A directly connected device gets the next request only after it answered the
 /// one before: an MX Keys drops one of two that arrive together. A device that
 /// stays silent holds the next request back only briefly.

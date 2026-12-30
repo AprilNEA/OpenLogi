@@ -3,10 +3,7 @@
 use std::fmt::Debug;
 
 use crate::{
-    channel::{
-        AbandonedReply, ChannelError, FIXED_READ_ATTEMPT_TIMEOUT, FIXED_READ_ATTEMPTS,
-        HidppChannel, SEND_RESPONSE_TIMEOUT,
-    },
+    channel::{ChannelError, HidppChannel, SEND_RESPONSE_TIMEOUT},
     nibble::{self, U4},
 };
 
@@ -116,27 +113,10 @@ async fn determine_version_with(
         false
     };
     let response = match completion {
-        WriteCompletion::Bounded => {
-            let mut attempt = 1;
-            loop {
-                // Every probe asks the same thing, and a write cannot change
-                // the answer. A late reply to an earlier attempt or an earlier
-                // probe is as good as this attempt's own, and a ping lost while
-                // the link came up does not hold the next one back.
-                let outcome = chan
-                    .send_with(
-                        msg.into(),
-                        matches,
-                        FIXED_READ_ATTEMPT_TIMEOUT,
-                        AbandonedReply::AdoptIdentical,
-                    )
-                    .await;
-                match outcome {
-                    Err(ChannelError::Timeout) if attempt < FIXED_READ_ATTEMPTS => attempt += 1,
-                    outcome => break outcome,
-                }
-            }
-        }
+        // Every probe asks the same thing, and a write cannot change the
+        // answer, so a ping lost while the link came up does not hold the next
+        // one back.
+        WriteCompletion::Bounded => chan.send_fixed_read(msg.into(), matches).await,
         WriteCompletion::Drain => {
             chan.send_write_through(msg.into(), matches, SEND_RESPONSE_TIMEOUT)
                 .await
