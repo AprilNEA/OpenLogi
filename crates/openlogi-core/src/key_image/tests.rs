@@ -69,6 +69,92 @@ fn rendering_center_crops_composites_alpha_and_encodes_a_square_jpeg() {
 }
 
 #[test]
+fn resizing_never_bleeds_hidden_png_colors_into_the_icon() {
+    let source = RgbaImage::from_fn(32, 32, |x, y| {
+        if (x + y) % 2 == 0 {
+            Rgba([255, 0, 0, 255])
+        } else {
+            Rgba([0, 255, 0, 0])
+        }
+    });
+    let png = encode(&DynamicImage::ImageRgba8(source), ImageFormat::Png);
+    for size in [8, 118] {
+        let jpeg = render_key_image(&png, size).unwrap();
+        let tile = image::load_from_memory(&jpeg).unwrap().into_rgb8();
+        let center = u32::from(size) / 2;
+        let [red, green, blue] = tile.get_pixel(center, center).0;
+        assert!(red > 90, "the opaque red subject was dimmed: {red}");
+        assert!(green < 20 && blue < 20, "color fringe: {green}, {blue}");
+    }
+}
+
+#[test]
+fn rendering_applies_jpeg_exif_rotation_and_mirroring() {
+    let source = image::GrayImage::from_fn(48, 32, |x, y| {
+        image::Luma([match (x < 24, y < 16) {
+            (true, true) => 0,
+            (false, true) => 80,
+            (true, false) => 160,
+            (false, false) => 240,
+        }])
+    });
+    for (orientation, expected) in [
+        (6, [160, 0, 240, 80]), // 90 degrees clockwise
+        (5, [0, 160, 80, 240]), // 90 degrees clockwise, then mirror horizontally
+    ] {
+        let mut jpeg = Vec::new();
+        let mut encoder = JpegEncoder::new(&mut jpeg);
+        // Little-endian TIFF header with one SHORT entry: Orientation (0x0112).
+        encoder
+            .set_exif_metadata(vec![
+                b'I',
+                b'I',
+                42,
+                0,
+                8,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0x12,
+                1,
+                3,
+                0,
+                1,
+                0,
+                0,
+                0,
+                orientation,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ])
+            .expect("set EXIF orientation");
+        encoder.encode_image(&source).expect("encode JPEG");
+
+        let rendered = render_key_image(&jpeg, 16).expect("render tile");
+        let tile = image::load_from_memory(&rendered)
+            .expect("decode tile")
+            .into_luma8();
+        for ((x, y), shade) in [(4, 4), (12, 4), (4, 12), (12, 12)]
+            .into_iter()
+            .zip(expected)
+        {
+            let actual = tile.get_pixel(x, y)[0];
+            assert!(
+                actual.abs_diff(shade) < 10,
+                "orientation {orientation} at ({x}, {y}): expected {shade}, got {actual}"
+            );
+        }
+    }
+}
+
+#[test]
 fn file_reads_are_bounded_before_decoding() {
     let directory = tempfile::tempdir().expect("tempdir");
     let path = directory.path().join("huge.png");

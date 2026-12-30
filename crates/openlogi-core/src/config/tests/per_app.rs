@@ -420,6 +420,43 @@ fn an_image_only_profile_shares_the_binding_profile_identity() {
 }
 
 #[test]
+fn an_exact_artwork_only_profile_shadows_alias_bindings() {
+    use crate::binding::{GridKey, GridSlot, KeypadPage};
+    use crate::bindings::button_bindings_with_profile;
+
+    let mut config = load(&on_this_platform(
+        "schema_version = 9\n[apps.editor]\nPLATFORM = \"editor\"\n",
+    ))
+    .expect("valid alias");
+    let page = KeypadPage::new(2).unwrap();
+    let button = ButtonId::Grid(GridSlot {
+        page,
+        key: GridKey::Middle,
+    });
+    let image = KeyImageSource::Custom("images/editor.png".into());
+    config.set_keypad_pages("keypad", page);
+    config.set_binding("keypad", button, Binding::Single(Action::Copy));
+    config.set_per_app_binding("keypad", "app:editor", button, Some(Action::Paste));
+    config.set_key_image_source("keypad", Some("editor"), button, Some(image.clone()));
+
+    let (profile, bindings) =
+        button_bindings_with_profile(&config, Some("keypad"), Some("editor"), None);
+    assert_eq!(profile, Some("editor"));
+    assert_eq!(bindings[&button], Binding::Single(Action::Copy));
+    assert!(!config.has_app_override("keypad", "editor"));
+    assert_eq!(
+        config.effective_key_image_source_for_profile("keypad", profile, button),
+        image
+    );
+
+    config.set_key_image_source("keypad", Some("editor"), button, None);
+    let (profile, bindings) =
+        button_bindings_with_profile(&config, Some("keypad"), Some("editor"), None);
+    assert_eq!(profile, Some("app:editor"));
+    assert_eq!(bindings[&button], Binding::Single(Action::Paste));
+}
+
+#[test]
 fn app_image_sources_override_and_inherit_the_default_face() {
     use crate::binding::GridKey;
 

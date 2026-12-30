@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use openlogi_device_registry::keypad::KEYPADS;
 
 use super::*;
-use crate::binding::{GridKey, GridSlot};
+use crate::binding::{GestureDirection, GridKey, GridSlot};
 use crate::config::DeviceConfig;
 use crate::device_order::PhysicalDeviceKey;
 
@@ -196,6 +196,13 @@ fn activation_pruning_restores_alias_fallback_and_preserves_inactive_profiles() 
             DeviceConfig {
                 keypad_pages: KeypadPage::new(2).expect("second page"),
                 keypad_profiles: BTreeMap::from([("target".to_string(), target.clone())]),
+                disabled_gestures: BTreeMap::from([
+                    (kept, BTreeMap::from([(GestureDirection::Up, Action::Copy)])),
+                    (
+                        removed,
+                        BTreeMap::from([(GestureDirection::Up, Action::Undo)]),
+                    ),
+                ]),
                 ..DeviceConfig::default()
             },
         )]),
@@ -210,6 +217,13 @@ fn activation_pruning_restores_alias_fallback_and_preserves_inactive_profiles() 
     );
     config.set_per_app_binding("keypad", exact, removed, Some(Action::Redo));
     config.set_per_app_binding("keypad", alias, kept, Some(Action::Undo));
+    config.set_per_app_binding("keypad", alias, removed, Some(Action::Paste));
+    config.set_key_image_source(
+        "keypad",
+        Some(alias),
+        removed,
+        Some(KeyImageSource::Custom("images/removed.png".into())),
+    );
     config.set_key_image_source(
         "keypad",
         Some(exact),
@@ -228,6 +242,13 @@ fn activation_pruning_restores_alias_fallback_and_preserves_inactive_profiles() 
         .expect("activate target profile");
 
     let device = &config.devices["keypad"];
+    assert_eq!(
+        device.disabled_gestures[&kept][&GestureDirection::Up],
+        Action::Copy
+    );
+    assert!(!device.disabled_gestures.contains_key(&removed));
+    assert!(!device.per_app_bindings[alias].contains_key(&removed));
+    assert!(!device.per_app_key_images[alias].contains_key(&removed));
     assert!(!device.per_app_bindings.contains_key(exact));
     assert!(!device.per_app_key_images.contains_key(exact));
     assert_eq!(device.keypad_profiles["target"], target);
@@ -266,6 +287,103 @@ fn route_adoption_carries_the_inactive_library() {
             .contains_key("library")
     );
     assert!(!config.devices.contains_key(route));
+}
+
+#[test]
+fn route_adoption_preserves_distinct_library_entries_with_colliding_ids() {
+    let route = "direct:046d:c354";
+    let canonical = PhysicalDeviceKey::parse("serial:keypad-0001").unwrap();
+    let mut config = Config::default();
+    let original = profile("Editing", None, 1);
+    let mut imported = original.clone();
+    imported
+        .bindings
+        .insert(grid(1, GridKey::TopLeft), Action::Paste);
+    let reserved = profile("Second", None, 2);
+    let id = "x".repeat(128);
+    let saved = &mut config
+        .devices
+        .entry(canonical.as_str().into())
+        .or_default()
+        .keypad_profiles;
+    saved.insert("editing".into(), original.clone());
+    saved.insert(id.clone(), original.clone());
+    saved.insert("same".into(), original.clone());
+    let incoming = &mut config
+        .devices
+        .entry(route.into())
+        .or_default()
+        .keypad_profiles;
+    incoming.insert("editing".into(), imported.clone());
+    incoming.insert("editing-2".into(), reserved.clone());
+    incoming.insert(id.clone(), profile("Other", None, 3));
+    incoming.insert("same".into(), original.clone());
+
+    assert!(config.adopt_route(&canonical, route, None));
+    let serialized = toml::to_string(&config).unwrap();
+    let loaded: Config = toml::from_str(&serialized).unwrap();
+    let library = &loaded.devices[canonical.as_str()].keypad_profiles;
+    assert_eq!(library["editing"], original);
+    assert_eq!(library[&id], original);
+    assert_eq!(library["editing-2"], reserved);
+    assert!(library.values().any(|entry| entry == &imported));
+    assert!(library.values().any(|entry| entry.metadata.name == "Other"));
+    assert_eq!(library.len(), 6, "identical copies should coalesce");
+}
+
+#[cfg(feature = "fs")]
+#[test]
+fn route_adoption_keeps_later_app_images_and_canonical_overrides_after_save() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("config.toml");
+    std::fs::write(
+        &path,
+        r#"schema_version = 12
+[devices."serial:keypad-0001".key_images]
+gridTopLeft = { custom = "images/default.png" }
+[devices."serial:keypad-0001".per_app_bindings."com.example.Editor"]
+gridTopLeft = "Undo"
+[devices."serial:keypad-0001".per_app_key_images."com.example.Editor"]
+gridTopLeft = "action_icon"
+
+[devices."direct:046d:c354"]
+keypad_pages = 2
+[devices."direct:046d:c354".per_app_bindings."com.example.Editor"]
+gridTopLeft = "Copy"
+"page2:gridTopLeft" = "Paste"
+[devices."direct:046d:c354".per_app_key_images."com.example.Editor"]
+gridTopLeft = { custom = "images/old.png" }
+"page2:gridTopLeft" = { custom = "images/paste.png" }
+"#,
+    )
+    .expect("write config");
+
+    let (mut config, mut file) = crate::config::ConfigFile::load_from_path(&path).expect("load");
+    let canonical = PhysicalDeviceKey::parse("serial:keypad-0001").expect("valid key");
+    assert!(config.adopt_route(&canonical, "direct:046d:c354", None));
+    file.save(&config).expect("save adopted keypad");
+    let (saved, _) = file.reload().expect("reload");
+
+    let key = canonical.as_str();
+    let app = Some("com.example.Editor");
+    assert_eq!(saved.keypad_pages(key), KeypadPage::new(2).unwrap());
+    let actions = saved.effective_bindings(key, app);
+    assert_eq!(
+        actions.get(&grid(1, GridKey::TopLeft)),
+        Some(&Binding::Single(Action::Undo))
+    );
+    assert_eq!(
+        actions.get(&grid(2, GridKey::TopLeft)),
+        Some(&Binding::Single(Action::Paste))
+    );
+    assert_eq!(
+        saved.effective_key_image_source(key, app, grid(1, GridKey::TopLeft)),
+        KeyImageSource::ActionIcon
+    );
+    assert_eq!(
+        saved.effective_key_image_source(key, app, grid(2, GridKey::TopLeft)),
+        KeyImageSource::Custom("images/paste.png".into())
+    );
 }
 
 #[cfg(feature = "fs")]

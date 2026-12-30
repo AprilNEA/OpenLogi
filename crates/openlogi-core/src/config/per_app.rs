@@ -3,14 +3,14 @@
 //!
 //! An override replaces a whole button with a single action. Editing addresses
 //! a profile by its exact key; matching goes through
-//! [`crate::app::overlay_for`], which also falls back from a Windows executable
+//! the same matcher as [`crate::app::overlay_for`], falling back from a Windows executable
 //! path to that executable's `exe:<filename>` key, and then to the `app:<alias>`
 //! key of the [`Config::apps`] alias that lists the application.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Config, KeyImageSource};
-use crate::app::profile_key_for_keys;
+use crate::app::{AppPlatform, entry_for};
 use crate::binding::{Action, Binding, ButtonId};
 
 impl Config {
@@ -27,19 +27,28 @@ impl Config {
         device_key: &str,
         bundle_id: Option<&str>,
     ) -> BTreeMap<ButtonId, Binding> {
+        self.effective_bindings_with_profile(device_key, bundle_id)
+            .1
+    }
+
+    /// Return the matched profile alongside its bindings so the panel can use
+    /// the same profile for every image without repeating the foreground match.
+    pub(crate) fn effective_bindings_with_profile(
+        &self,
+        device_key: &str,
+        bundle_id: Option<&str>,
+    ) -> (Option<&str>, BTreeMap<ButtonId, Binding>) {
         let Some(device) = self.devices.get(device_key) else {
-            return BTreeMap::new();
+            return (None, BTreeMap::new());
         };
+        let profile = bundle_id.and_then(|app| self.app_profile_for(device_key, app));
         let mut out = device.bindings.clone();
-        if let Some(bid) = bundle_id
-            && let Some(profile) = self.app_profile_for(device_key, bid)
-            && let Some(overlay) = device.per_app_bindings.get(profile)
-        {
+        if let Some(overlay) = profile.and_then(|key| device.per_app_bindings.get(key)) {
             for (k, v) in overlay {
                 out.insert(*k, Binding::Single(v.clone()));
             }
         }
-        out
+        (profile, out)
     }
 
     /// The image source for `button` under the same profile identity used by
@@ -52,15 +61,11 @@ impl Config {
         bundle_id: Option<&str>,
         button: ButtonId,
     ) -> KeyImageSource {
-        match bundle_id.and_then(|app| self.app_profile_for(device_key, app)) {
-            Some(profile) => {
-                self.effective_key_image_source_for_profile(device_key, Some(profile), button)
-            }
-            None => self.effective_key_image_source_for_profile(device_key, None, button),
-        }
+        let profile = bundle_id.and_then(|app| self.app_profile_for(device_key, app));
+        self.effective_key_image_source_for_profile(device_key, profile, button)
     }
 
-    /// Resolve an image for the exact editor-selected profile, without foreground
+    /// Resolve an image for an already matched or editor-selected profile, without foreground
     /// app or alias matching. The exact app override wins, then the device default,
     /// then the action icon. `app = None` selects the device default directly.
     #[must_use]
@@ -243,9 +248,8 @@ impl Config {
     }
 
     /// Whether `device_key` has a non-empty per-app binding overlay for the
-    /// foreground app `app`. Drives the menu-bar popover's "override
-    /// active" badge — when the current app has its own bindings for this
-    /// device, the global bindings are (partly) overridden.
+    /// foreground app `app`. An artwork-only match changes the active
+    /// profile but must not cancel held buttons on a focus change.
     #[must_use]
     pub fn has_app_override(&self, device_key: &str, app: &str) -> bool {
         let Some(profile) = self.app_profile_for(device_key, app) else {
@@ -260,17 +264,23 @@ impl Config {
     /// The key of the profile `device_key` runs the foreground application
     /// `app` under, matched as [`Self::effective_bindings`] matches it — the
     /// exact key, an `exe:<filename>` key, or an `app:<alias>` key — or `None`
-    /// when the global bindings apply.
+    /// when no profile applies. Bindings and images share a single winner:
+    /// an exact image-only profile inherits device bindings, not alias bindings.
     #[must_use]
     pub fn app_profile_for(&self, device_key: &str, app: &str) -> Option<&str> {
         let device = self.devices.get(device_key)?;
-        profile_key_for_keys(
-            device
-                .per_app_bindings
-                .keys()
-                .chain(device.per_app_key_images.keys())
-                .map(String::as_str),
+        entry_for(
+            |selector| {
+                if let Some((key, _)) = device.per_app_bindings.get_key_value(selector) {
+                    return Some(key.as_str());
+                }
+                device
+                    .per_app_key_images
+                    .get_key_value(selector)
+                    .map(|(key, _)| key.as_str())
+            },
             &self.apps,
+            AppPlatform::CURRENT,
             app,
         )
     }

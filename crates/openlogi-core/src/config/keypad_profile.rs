@@ -12,7 +12,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
 
 use super::button_map::deserialize_button_map;
-use super::{Config, DeviceConfig, KeyImageSource, is_safe_relative_image_path};
+use super::{Config, KeyImageSource, is_safe_relative_image_path};
 use crate::binding::{Action, Binding, ButtonId, KeypadPage};
 
 /// Human-facing metadata carried by a stored or portable keypad profile.
@@ -233,7 +233,6 @@ impl Config {
                     device_key: device_key.to_string(),
                 })?;
 
-        device.keypad_pages = profile.pages;
         match profile.app.as_deref() {
             None => {
                 replace_default_bindings(&mut device.bindings, &profile.bindings);
@@ -257,7 +256,7 @@ impl Config {
                 );
             }
         }
-        prune_active_pages(device, profile.pages);
+        self.set_keypad_pages(device_key, profile.pages);
         Ok(())
     }
 
@@ -371,21 +370,6 @@ fn replace_images(
     );
 }
 
-fn prune_active_pages(device: &mut DeviceConfig, last: KeypadPage) {
-    let kept = |button: &ButtonId| button.grid_slot().is_none_or(|slot| slot.page <= last);
-    device.bindings.retain(|button, _| kept(button));
-    device.disabled_gestures.retain(|button, _| kept(button));
-    device.key_images.retain(|button, _| kept(button));
-    device.per_app_bindings.retain(|_, overlay| {
-        overlay.retain(|button, _| kept(button));
-        !overlay.is_empty()
-    });
-    device.per_app_key_images.retain(|_, overlay| {
-        overlay.retain(|button, _| kept(button));
-        !overlay.is_empty()
-    });
-}
-
 pub(super) fn deserialize_keypad_profiles<'de, D>(
     deserializer: D,
 ) -> Result<BTreeMap<String, StoredKeypadProfile>, D::Error>
@@ -403,12 +387,33 @@ where
     Ok(profiles)
 }
 
+const MAX_PROFILE_ID_LEN: usize = 128;
+
 pub(crate) fn valid_profile_id(id: &str) -> bool {
     !id.is_empty()
-        && id.len() <= 128
+        && id.len() <= MAX_PROFILE_ID_LEN
         && id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+/// Keep a valid library ID when possible, reserving suffix space on collisions.
+pub(crate) fn unique_profile_id(mut base: String, occupied: impl Fn(&str) -> bool) -> String {
+    if !occupied(&base) {
+        return base;
+    }
+    let base_len = base.len();
+    let mut suffix = 2_u64;
+    loop {
+        let ending = format!("-{suffix}");
+        // IDs contain only ASCII, so truncation always lands on a character boundary.
+        base.truncate(base_len.min(MAX_PROFILE_ID_LEN - ending.len()));
+        base.push_str(&ending);
+        if !occupied(&base) {
+            return base;
+        }
+        suffix += 1;
+    }
 }
 
 #[cfg(test)]

@@ -19,6 +19,14 @@ use crate::binding::{
 };
 use crate::hid::{Dpi, PointerSpeed, ReportRate};
 
+impl super::DeviceConfig {
+    /// Merging routes keeps both active page ranges. Unlike an explicit page
+    /// edit, it must not prune other profiles or infer pages from inactive keys.
+    pub(super) fn adopt_keypad_pages(&mut self, legacy: &Self) {
+        self.keypad_pages = self.keypad_pages.max(legacy.keypad_pages);
+    }
+}
+
 impl Config {
     /// The bindings stored for `device_key` as they were committed, or an
     /// empty map when the device has none yet. The effective per-button map,
@@ -659,10 +667,9 @@ impl Config {
             .map_or(KeypadPage::FIRST, |device| device.keypad_pages)
     }
 
-    /// Give `device_key` pages `1..=last`. Shrinking drops every grid binding
-    /// and image source on a removed page — device-wide and in each per-app
-    /// overlay — so a page re-added later starts empty instead of resurrecting
-    /// old keys or faces.
+    /// Give `device_key` pages `1..=last`. Shrinking drops active bindings,
+    /// disabled gestures and images on removed pages, including per-app
+    /// overrides. Inactive profiles keep their own pages.
     pub fn set_keypad_pages(&mut self, device_key: &str, last: KeypadPage) {
         let device = self.devices.entry(device_key.to_string()).or_default();
         device.keypad_pages = last;
@@ -680,9 +687,9 @@ impl Config {
         });
     }
 
-    /// Whether any grid key on `page` of `device_key` has a binding or image
-    /// source — device-wide or in any per-app overlay — i.e. whether shrinking
-    /// past `page` ([`Self::set_keypad_pages`]) would drop configuration.
+    /// Whether shrinking past `page` would discard a binding, a stashed
+    /// gesture, an image or an app override. Only a default `None` is empty:
+    /// an explicit app `None` masks inheritance.
     #[must_use]
     pub fn keypad_page_binds(&self, device_key: &str, page: KeypadPage) -> bool {
         let Some(device) = self.devices.get(device_key) else {
@@ -693,17 +700,16 @@ impl Config {
             .bindings
             .iter()
             .any(|(button, binding)| on_page(button) && *binding != Binding::Single(Action::None))
+            || device.disabled_gestures.keys().any(&on_page)
             || device
                 .per_app_bindings
                 .values()
-                .flatten()
-                .any(|(button, action)| on_page(button) && *action != Action::None)
+                .any(|overlay| overlay.keys().any(&on_page))
             || device.key_images.keys().any(&on_page)
             || device
                 .per_app_key_images
                 .values()
-                .flatten()
-                .any(|(button, _)| on_page(button))
+                .any(|overlay| overlay.keys().any(&on_page))
     }
 
     /// The effective thumb-wheel sensitivity for `device_key`: the device's

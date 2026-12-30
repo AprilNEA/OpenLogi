@@ -5,6 +5,7 @@ use image::{DynamicImage, Rgba, RgbaImage};
 use super::*;
 use crate::binding::{GridKey, KeypadPage, LongPressBinding};
 use crate::config::DeviceConfig;
+use crate::config::keypad_profile::valid_profile_id;
 
 fn keypad() -> &'static KeypadDescriptor {
     KEYPADS.first().expect("MX Creative Keypad descriptor")
@@ -267,6 +268,9 @@ fn active_export_is_a_full_exact_profile_snapshot() {
             app.to_string(),
             BTreeMap::from([(grid(GridKey::TopLeft), Action::Paste)]),
         );
+        device
+            .bindings
+            .insert(grid(GridKey::TopMiddle), Binding::Single(Action::Copy));
         device.key_images.insert(
             grid(GridKey::TopMiddle),
             KeyImageSource::Custom(source.to_path_buf()),
@@ -300,6 +304,63 @@ fn active_export_is_a_full_exact_profile_snapshot() {
             .expect("packaged default image")
             .starts_with("images/")
     );
+}
+
+#[test]
+fn active_export_skips_dormant_images_after_clearing_an_action() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let mut config = config();
+    let id = config
+        .import_keypad_package("keypad", keypad(), &valid_package(None), root)
+        .unwrap();
+    config
+        .activate_keypad_profile("keypad", keypad(), &id)
+        .unwrap();
+    let app = "com.example.Editor";
+    let cleared = grid(GridKey::TopLeft);
+    let missing = grid(GridKey::TopMiddle);
+    let visible = grid(GridKey::TopRight);
+    config.set_per_app_binding("keypad", app, cleared, Some(Action::None));
+    config.set_key_image_source(
+        "keypad",
+        Some(app),
+        missing,
+        Some(KeyImageSource::Custom("images/missing.png".into())),
+    );
+    let mut original = Cursor::new(Vec::new());
+    DynamicImage::new_rgb8(2, 2)
+        .write_to(&mut original, ImageFormat::Jpeg)
+        .unwrap();
+    let original = original.into_inner();
+    let source = materialize_keypad_image(root, &original).unwrap();
+    config.set_binding("keypad", visible, Binding::Single(Action::Paste));
+    config.set_key_image_source(
+        "keypad",
+        None,
+        visible,
+        Some(KeyImageSource::Custom(source)),
+    );
+
+    let path = root.join("active.openlogi");
+    config
+        .export_active_keypad_package("keypad", keypad(), Some(app), profile(None).metadata, root)
+        .unwrap()
+        .write_to_path(&path)
+        .unwrap();
+    let archive = ZipArchive::new(File::open(&path).unwrap()).unwrap();
+    assert_eq!(archive.len(), 2, "only the manifest and the visible image");
+    let loaded = KeypadPackage::read_from_path(&path).unwrap();
+    let exported = &loaded.manifest().profile;
+    for button in [cleared, missing] {
+        assert_eq!(exported.bindings[&button], Action::None);
+        assert_eq!(exported.images[&button], KeyImageSource::ActionIcon);
+    }
+    let packed = exported.images[&visible].custom_path().unwrap();
+    assert_eq!(loaded.images[packed].bytes, original);
+    let stored = &config.devices["keypad"].keypad_profiles[&id];
+    let dormant = stored.images[&cleared].custom_path().unwrap();
+    assert_eq!(fs::read(root.join(dormant)).unwrap(), png());
 }
 
 #[test]
@@ -362,6 +423,78 @@ fn model_and_geometry_mismatches_are_structured_and_non_mutating() {
     ));
     assert_eq!(active_snapshot(&config), before);
     assert!(config.devices["keypad"].keypad_profiles.is_empty());
+}
+
+#[test]
+fn explicit_zip_directories_are_accepted_and_count_towards_the_entry_limit() {
+    let encoded = toml::to_string_pretty(&manifest(profile(None))).unwrap();
+    let bytes = zip_bytes(Some(&encoded), vec![("images/key.png", png())]);
+    let mut archive = ZipWriter::new_append(Cursor::new(bytes)).unwrap();
+    let options = SimpleFileOptions::default();
+    archive.add_directory("images/", options).unwrap();
+    archive.add_directory("images/nested/", options).unwrap();
+    let bytes = archive.finish().unwrap().into_inner();
+    let package = read_bytes(bytes.clone()).unwrap();
+    assert_eq!(package.images[Path::new("images/key.png")].bytes, png());
+
+    let mut archive = ZipWriter::new_append(Cursor::new(bytes)).unwrap();
+    for i in 4..=MAX_PACKAGE_ENTRIES {
+        archive
+            .add_directory(format!("images/{i}/"), options)
+            .unwrap();
+    }
+    assert!(matches!(
+        read_bytes(archive.finish().unwrap().into_inner()),
+        Err(KeypadPackageError::TooManyEntries { .. })
+    ));
+}
+
+#[test]
+fn unsafe_zip_directories_links_and_disguised_data_are_rejected() {
+    for name in [
+        "../",
+        "/images/",
+        "images/../",
+        "images//",
+        "C:/",
+        "images\\",
+    ] {
+        assert!(matches!(
+            read_bytes(zip_bytes(None, vec![(name, Vec::new())])),
+            Err(KeypadPackageError::UnsafePath(_))
+        ));
+    }
+    assert!(matches!(
+        read_bytes(zip_bytes(None, vec![("images/", png())])),
+        Err(KeypadPackageError::EntryTooLarge { limit: 0, .. })
+    ));
+
+    let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+    archive
+        .add_symlink("images/", "", SimpleFileOptions::default())
+        .unwrap();
+    assert!(matches!(
+        read_bytes(archive.finish().unwrap().into_inner()),
+        Err(KeypadPackageError::UnsafePath(_))
+    ));
+}
+
+#[test]
+fn duplicate_directory_entries_are_rejected_despite_zip_name_deduplication() {
+    let mut bytes = zip_bytes(
+        None,
+        vec![("images/a/", Vec::new()), ("images/b/", Vec::new())],
+    );
+    // ZipWriter forbids duplicate names; change both headers after writing.
+    while let Some(start) = bytes.windows(9).position(|name| name == b"images/b/") {
+        bytes[start + 7] = b'a';
+    }
+    assert!(matches!(
+        read_bytes(bytes),
+        Err(KeypadPackageError::Zip(
+            zip::result::ZipError::InvalidArchive(_)
+        ))
+    ));
 }
 
 #[test]
@@ -476,23 +609,18 @@ fn oversized_manifest_is_rejected_before_toml_parsing() {
 }
 
 #[test]
-fn native_image_materialization_reuses_content_and_offers_cleanup() {
+fn native_image_materialization_reuses_content() {
     let directory = tempfile::tempdir().expect("tempdir");
     let bytes = png();
-    let (relative, cleanup) =
-        materialize_keypad_image(directory.path(), &bytes).expect("materialize");
+    let relative = materialize_keypad_image(directory.path(), &bytes).expect("materialize");
     assert!(relative.starts_with(KEYPAD_ASSET_DIR));
     assert!(is_safe_relative_image_path(&relative));
     let absolute = directory.path().join(&relative);
     assert_eq!(fs::read(&absolute).expect("written image"), bytes);
-    let cleanup = cleanup.expect("first write has a cleanup token");
 
-    let (same_relative, second_cleanup) =
-        materialize_keypad_image(directory.path(), &bytes).expect("reuse");
+    let same_relative = materialize_keypad_image(directory.path(), &bytes).expect("reuse");
     assert_eq!(same_relative, relative);
-    assert!(second_cleanup.is_none());
-    cleanup_new_keypad_asset(cleanup).expect("cleanup new asset");
-    assert!(!absolute.exists());
+    assert_eq!(fs::read(&absolute).expect("reused image"), bytes);
 
     assert!(matches!(
         materialize_keypad_image(directory.path(), b"invalid"),
@@ -522,8 +650,7 @@ fn undefined_app_alias_is_rejected_before_mutation_or_asset_writes() {
 #[test]
 fn shared_source_image_is_packaged_once_for_multiple_keys() {
     let directory = tempfile::tempdir().expect("tempdir");
-    let (first_relative, _cleanup) =
-        materialize_keypad_image(directory.path(), &png()).expect("materialize");
+    let first_relative = materialize_keypad_image(directory.path(), &png()).expect("materialize");
     let second_relative = PathBuf::from("images/keypad/copy.png");
     fs::write(directory.path().join(&second_relative), png()).expect("duplicate source");
     let mut config = config();

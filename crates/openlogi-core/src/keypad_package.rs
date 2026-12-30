@@ -22,7 +22,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use crate::app::{AppAliases, AppPlatform, executable_selector};
 use crate::binding::{Action, Binding, ButtonId, GridKey, GridSlot};
 use crate::config::keypad_profile::{
-    ensure_app_defined, ensure_compatible, valid_profile_id, validate_profile,
+    ensure_app_defined, ensure_compatible, unique_profile_id, validate_profile,
 };
 use crate::config::{
     Config, DeviceConfig, KeyImageSource, KeypadProfileError, KeypadProfileMetadata,
@@ -85,6 +85,10 @@ impl KeypadPackage {
             });
         }
         let mut archive = ZipArchive::new(file)?;
+        // Indexed iteration exposes only one entry for each raw name.
+        if archive.has_duplicate_names() {
+            return Err(zip::result::ZipError::InvalidArchive("duplicate ZIP names".into()).into());
+        }
         if archive.len() > MAX_PACKAGE_ENTRIES {
             return Err(KeypadPackageError::TooManyEntries {
                 found: archive.len(),
@@ -99,18 +103,29 @@ impl KeypadPackage {
         for index in 0..archive.len() {
             let mut entry = archive.by_index(index)?;
             let name = entry.name()?.into_owned();
-            validate_package_path(&name)?;
-            if !names.insert(name.clone()) {
+            let directory = name.strip_suffix('/');
+            let path = directory.unwrap_or(&name);
+            validate_package_path(path)?;
+            if !names.insert(path.to_owned()) {
                 return Err(KeypadPackageError::DuplicateEntry(name));
             }
-            let is_manifest = name == "profile.toml";
-            if !is_manifest && !name.starts_with("images/") {
-                return Err(KeypadPackageError::UnexpectedEntry(name));
+            // ZIP writers may omit type bits. Never follow links or accept special files.
+            let kind = entry.unix_mode().unwrap_or_default() & 0o170_000;
+            if !matches!(
+                (directory.is_some(), kind),
+                (_, 0 | 0o100_000) | (true, 0o040_000)
+            ) {
+                return Err(KeypadPackageError::UnsafePath(name));
             }
-            let limit = if is_manifest {
+            let is_manifest = name == "profile.toml";
+            let limit = if directory.is_some() {
+                0
+            } else if is_manifest {
                 MAX_MANIFEST_BYTES
-            } else {
+            } else if name.starts_with("images/") {
                 byte_count(MAX_IMAGE_BYTES)
+            } else {
+                return Err(KeypadPackageError::UnexpectedEntry(name));
             };
             if entry.size() > limit {
                 return Err(KeypadPackageError::EntryTooLarge {
@@ -126,6 +141,9 @@ impl KeypadPackage {
                 });
             }
             let bytes = read_bounded(&mut entry, &name, limit, &mut total_bytes)?;
+            if directory.is_some() {
+                continue;
+            }
             if is_manifest {
                 manifest = Some(bytes);
                 continue;
@@ -385,46 +403,21 @@ pub enum KeypadPackageError {
     },
 }
 
-/// Cleanup token for a newly created, not-yet-committed managed image.
-///
-/// The path is private so cleanup cannot be turned into an arbitrary file
-/// deletion API. Dropping this token intentionally leaves the asset in place.
-#[derive(Debug)]
-pub struct NewKeypadAsset {
-    path: PathBuf,
-}
-
 /// Validate and materialize one PNG/JPEG below [`KEYPAD_ASSET_DIR`].
 ///
-/// Returns the safe config-relative path for [`Config::set_key_image_source`]
-/// and a cleanup token only when this call created a new file. Identical
-/// existing content is reused and returns `None` for the token. This does not
-/// mutate `Config` or persist `config.toml`.
+/// Returns a config-relative path for [`Config::set_key_image_source`].
+/// Published content is shared: even a newly written file may restore a
+/// missing image referenced by another key, so abandoning an edit must not
+/// remove it.
 pub fn materialize_keypad_image(
     config_dir: &Path,
     bytes: &[u8],
-) -> Result<(PathBuf, Option<NewKeypadAsset>), KeypadPackageError> {
+) -> Result<PathBuf, KeypadPackageError> {
     let info = validate_image(bytes).map_err(|source| KeypadPackageError::InvalidImage {
         entry: "image picker input".to_string(),
         source,
     })?;
     materialize_validated_image(config_dir, bytes, info)
-}
-
-/// Remove a newly written asset after an uncommitted config edit is abandoned.
-///
-/// Missing files are already clean. Callers must not use this for an asset that
-/// another config revision may already reference; leaving an orphan is safer.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "consuming the token prevents a second cleanup through the same value"
-)]
-pub fn cleanup_new_keypad_asset(asset: NewKeypadAsset) -> Result<(), KeypadPackageError> {
-    match fs::remove_file(&asset.path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(source) => Err(io_error(&asset.path, source)),
-    }
 }
 
 fn remap_profile_images(
@@ -481,12 +474,13 @@ impl Config {
                     .ok_or_else(|| KeypadProfileError::DeviceNotFound {
                         device_key: device_key.to_string(),
                     })?;
-            unique_profile_id(&device.keypad_profiles, &profile)
+            unique_profile_id(profile_id_base(&profile), |id| {
+                device.keypad_profiles.contains_key(id)
+            })
         };
 
         remap_profile_images(&mut profile, package, |_, image| {
             materialize_validated_image(config_dir, &image.bytes, image.info)
-                .map(|(stored_path, _cleanup)| stored_path)
         })?;
         validate_profile(&profile_id, &profile)?;
         self.devices
@@ -520,11 +514,15 @@ impl Config {
         for page in device.keypad_pages.through() {
             for key in GridKey::ALL {
                 let button = ButtonId::Grid(GridSlot { page, key });
-                bindings.insert(button, active_action(device, app, button)?);
-                images.insert(
-                    button,
-                    self.effective_key_image_source_for_profile(device_key, app, button),
-                );
+                let action = active_action(device, app, button)?;
+                let image = if action == Action::None {
+                    // Mask inheritance without reading or sharing a dormant image.
+                    KeyImageSource::ActionIcon
+                } else {
+                    self.effective_key_image_source_for_profile(device_key, app, button)
+                };
+                bindings.insert(button, action);
+                images.insert(button, image);
             }
         }
         let app = app
@@ -773,7 +771,7 @@ fn materialize_validated_image(
     config_dir: &Path,
     bytes: &[u8],
     info: ImageInfo,
-) -> Result<(PathBuf, Option<NewKeypadAsset>), KeypadPackageError> {
+) -> Result<PathBuf, KeypadPackageError> {
     let relative = PathBuf::from(format!(
         "{KEYPAD_ASSET_DIR}/{}",
         asset_filename(bytes, info)?
@@ -786,7 +784,7 @@ fn materialize_validated_image(
         if size == byte_count(bytes.len()) {
             let existing = fs::read(&absolute).map_err(|source| io_error(&absolute, source))?;
             if existing == bytes {
-                return Ok((relative, None));
+                return Ok(relative);
             }
         }
         return Err(KeypadPackageError::AssetConflict { path: absolute });
@@ -802,7 +800,7 @@ fn materialize_validated_image(
     output
         .commit()
         .map_err(|source| io_error(&absolute, source))?;
-    Ok((relative, Some(NewKeypadAsset { path: absolute })))
+    Ok(relative)
 }
 
 fn packaged_image_path(bytes: &[u8], info: ImageInfo) -> Result<PathBuf, KeypadPackageError> {
@@ -852,24 +850,6 @@ fn read_bounded(
         });
     }
     Ok(bytes)
-}
-
-fn unique_profile_id(
-    profiles: &BTreeMap<String, StoredKeypadProfile>,
-    profile: &StoredKeypadProfile,
-) -> String {
-    let base = profile_id_base(profile);
-    if !profiles.contains_key(&base) {
-        return base;
-    }
-    let mut suffix = 2_u64;
-    loop {
-        let candidate = format!("{base}-{suffix}");
-        if valid_profile_id(&candidate) && !profiles.contains_key(&candidate) {
-            return candidate;
-        }
-        suffix = suffix.saturating_add(1);
-    }
 }
 
 fn profile_id_base(profile: &StoredKeypadProfile) -> String {

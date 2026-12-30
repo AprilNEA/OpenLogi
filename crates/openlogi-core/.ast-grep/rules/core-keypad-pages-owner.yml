@@ -1,0 +1,13 @@
+id: core-keypad-pages-owner
+language: rust
+severity: error
+message: Use openlogi_core::config::Config::set_keypad_pages to update the active page count and prune all active maps together.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/config/per_device.rs
+  - crates/openlogi-core/src/keypad_package/tests.rs
+rule:
+  any:
+    - pattern: $DEVICE.keypad_pages = $LAST
+    - pattern: $BUTTON.grid_slot().is_none_or(|$SLOT| $SLOT.page <= $LAST)

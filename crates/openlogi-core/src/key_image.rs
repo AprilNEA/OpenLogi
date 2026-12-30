@@ -8,9 +8,10 @@ use std::fs::File;
 use std::io::{self, Cursor, Read as _};
 use std::path::{Path, PathBuf};
 
-use image::ImageEncoder as _;
 use image::codecs::jpeg::JpegEncoder;
-use image::{DynamicImage, ExtendedColorType, ImageFormat, ImageReader, Limits, Rgba, RgbaImage};
+use image::metadata::Orientation;
+use image::{DynamicImage, ExtendedColorType, ImageFormat, ImageReader, Limits, Rgba};
+use image::{ImageDecoder, ImageEncoder as _};
 use thiserror::Error;
 
 /// Largest encoded PNG or JPEG accepted from config or a community package.
@@ -145,29 +146,56 @@ impl ImageInfo {
 
 /// Decode and validate one PNG or JPEG without retaining the pixel buffer.
 pub fn validate_image(bytes: &[u8]) -> Result<ImageInfo, KeyImageError> {
-    decode(bytes).map(|(_, info)| info)
+    let (decoder, info) = image_decoder(bytes)?;
+    DynamicImage::from_decoder(decoder)
+        .map_err(|error| KeyImageError::Decode(error.to_string()))?;
+    Ok(info)
 }
 
-/// Decode an image, center-crop it to a square, composite alpha over black,
-/// and encode a baseline JPEG tile of `size` pixels per side.
+/// Decode an image, apply JPEG EXIF orientation, center-crop to a square,
+/// composite alpha over black, and encode a baseline JPEG tile of `size` pixels per side.
 pub fn render_key_image(bytes: &[u8], size: u16) -> Result<Vec<u8>, KeyImageError> {
     if size == 0 || size > MAX_TILE_SIZE {
         return Err(KeyImageError::TileSize(size));
     }
-    let (image, _) = decode(bytes)?;
+    let (mut decoder, info) = image_decoder(bytes)?;
+    let orientation = if info.format == ImageFormat::Jpeg {
+        decoder
+            .orientation()
+            .map_err(|error| KeyImageError::Decode(error.to_string()))?
+    } else {
+        Orientation::NoTransforms
+    };
+    let mut image = DynamicImage::from_decoder(decoder)
+        .map_err(|error| KeyImageError::Decode(error.to_string()))?;
+    image.apply_orientation(orientation);
     let crop_side = image.width().min(image.height());
     let x = (image.width() - crop_side) / 2;
     let y = (image.height() - crop_side) / 2;
-    let resized = image.crop_imm(x, y, crop_side, crop_side).resize_exact(
-        u32::from(size),
-        u32::from(size),
-        image::imageops::FilterType::Lanczos3,
-    );
-    let rgba = resized.to_rgba8();
-    let mut background =
-        RgbaImage::from_pixel(u32::from(size), u32::from(size), Rgba([0, 0, 0, 255]));
-    image::imageops::overlay(&mut background, &rgba, 0, 0);
-    let rgb = DynamicImage::ImageRgba8(background).to_rgb8();
+    let mut square = if image.width() == image.height() {
+        image
+    } else {
+        image.crop_imm(x, y, crop_side, crop_side)
+    };
+    // Filter the visible colors, not the hidden RGB of transparent PNG pixels.
+    if square.color().has_alpha() {
+        let mut rgba = square.into_rgba8();
+        for pixel in rgba.pixels_mut() {
+            if pixel[3] != 255 {
+                let mut black = Rgba([0, 0, 0, 255]);
+                image::Pixel::blend(&mut black, pixel);
+                *pixel = black;
+            }
+        }
+        square = DynamicImage::ImageRgba8(rgba);
+    }
+    let rgb = square
+        .resize_exact(
+            u32::from(size),
+            u32::from(size),
+            image::imageops::FilterType::Lanczos3,
+        )
+        .into_rgb8();
     let mut output = Cursor::new(Vec::new());
     JpegEncoder::new_with_quality(&mut output, JPEG_QUALITY)
         .write_image(
@@ -180,7 +208,7 @@ pub fn render_key_image(bytes: &[u8], size: u16) -> Result<Vec<u8>, KeyImageErro
     Ok(output.into_inner())
 }
 
-fn decode(bytes: &[u8]) -> Result<(DynamicImage, ImageInfo), KeyImageError> {
+fn image_decoder(bytes: &[u8]) -> Result<(impl ImageDecoder + '_, ImageInfo), KeyImageError> {
     if bytes.is_empty() {
         return Err(KeyImageError::Empty);
     }
@@ -200,19 +228,23 @@ fn decode(bytes: &[u8]) -> Result<(DynamicImage, ImageInfo), KeyImageError> {
     limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
     limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
     limits.max_alloc = Some(MAX_DECODE_ALLOC);
-    reader.limits(limits);
-    let image = reader
-        .decode()
-        .map_err(|error| KeyImageError::Decode(error.to_string()))?;
-    let (width, height) = (image.width(), image.height());
+    reader.limits(limits.clone());
+    let decode_error = |error: image::ImageError| KeyImageError::Decode(error.to_string());
+    let mut decoder = reader.into_decoder().map_err(decode_error)?;
+    let (width, height) = decoder.dimensions();
     if width == 0
         || height == 0
         || u64::from(width).saturating_mul(u64::from(height)) > MAX_IMAGE_PIXELS
     {
         return Err(KeyImageError::Dimensions { width, height });
     }
+    // Unlike ImageReader::decode, into_decoder does not budget the output buffer.
+    limits
+        .reserve(decoder.total_bytes())
+        .map_err(decode_error)?;
+    decoder.set_limits(limits).map_err(decode_error)?;
     Ok((
-        image,
+        decoder,
         ImageInfo {
             width,
             height,
