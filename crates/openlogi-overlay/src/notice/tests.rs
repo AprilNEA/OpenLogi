@@ -131,6 +131,7 @@ fn a_dismissed_card_makes_room_for_one_that_was_waiting() {
 }
 
 /// The cards each open notice window shows.
+#[cfg(not(target_os = "windows"))]
 fn on_screen(cx: &mut TestAppContext) -> Vec<Vec<u64>> {
     cx.update(|cx| {
         cx.windows()
@@ -143,6 +144,10 @@ fn on_screen(cx: &mut TestAppContext) -> Vec<Vec<u64>> {
 
 /// GPUI opens a window after `present` returns, so newer cards can arrive
 /// while the window for the older ones is still on its way.
+///
+/// Placing a notice on Windows needs an HWND, which a test window does not
+/// have, so `present` would close every window there.
+#[cfg(not(target_os = "windows"))]
 #[gpui::test]
 fn newer_cards_replace_a_window_that_is_still_opening(cx: &mut TestAppContext) {
     let _locale = crate::tests::LOCALE_LOCK
