@@ -94,6 +94,51 @@ impl WindowFit {
     }
 }
 
+impl WindowFit {
+    /// The clamped window bounds for this fit.
+    pub(crate) const fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+
+    /// Fit a remembered `saved` frame into `work_area` while preserving
+    /// [`FRAME_ALLOWANCE`] margins for the native window chrome and lowering
+    /// `min_size` to what this display can hold.
+    pub(crate) fn saved_within(
+        work_area: Bounds<Pixels>,
+        saved: Bounds<Pixels>,
+        min_size: Size<Pixels>,
+    ) -> Self {
+        let room = Size {
+            width: (work_area.size.width - FRAME_ALLOWANCE.width).max(Pixels::ZERO),
+            height: (work_area.size.height - FRAME_ALLOWANCE.height).max(Pixels::ZERO),
+        };
+        let floor = min_size.min(&room);
+        let size =
+            Size {
+                width: px(f32::from(saved.size.width)
+                    .clamp(f32::from(floor.width), f32::from(room.width))),
+                height: px(f32::from(saved.size.height)
+                    .clamp(f32::from(floor.height), f32::from(room.height))),
+            };
+        let half_w = (FRAME_ALLOWANCE.width / 2.).min(work_area.size.width / 2.);
+        let half_h = (FRAME_ALLOWANCE.height / 2.).min(work_area.size.height / 2.);
+        let min_x = f32::from(work_area.origin.x + half_w);
+        let min_y = f32::from(work_area.origin.y + half_h);
+        let max_x =
+            f32::from(work_area.origin.x + work_area.size.width - half_w - size.width).max(min_x);
+        let max_y =
+            f32::from(work_area.origin.y + work_area.size.height - half_h - size.height).max(min_y);
+        let origin = Point::new(
+            px(f32::from(saved.origin.x).clamp(min_x, max_x)),
+            px(f32::from(saved.origin.y).clamp(min_y, max_y)),
+        );
+        Self {
+            bounds: Bounds::new(origin, size),
+            min_size: floor,
+        }
+    }
+}
+
 impl From<WindowFit> for WindowOptions {
     fn from(fit: WindowFit) -> Self {
         Self {
@@ -112,6 +157,7 @@ pub struct WindowRegistry {
     /// it back after the user closes it while the app keeps running in the
     /// background (mouse hook + watchers).
     pub main: Option<WindowHandle<Root>>,
+    pub(crate) last_saved_main_frame: Option<main_window::WindowState>,
     pub settings: Option<WindowHandle<Root>>,
     pub add_device: Option<WindowHandle<Root>>,
     pub flow: Option<WindowHandle<Root>>,

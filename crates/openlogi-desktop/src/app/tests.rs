@@ -333,6 +333,95 @@ fn a_tab_opens_at_its_top_after_another_tab_scrolled(cx: &mut gpui::TestAppConte
     );
 }
 
+/// A section name too long for the fixed-width rail takes a second line inside
+/// its row. The Spanish Actions Ring is one: cut to a single line, it reads
+/// "Anillo de acc…".
+#[gpui::test]
+fn a_long_section_name_wraps_inside_the_rail(cx: &mut gpui::TestAppContext) {
+    use crate::services::i18n::LOCALE_LOCK;
+    use crate::state::tests::direct_inventory;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let (_view, cx) = open_device_detail(
+        cx,
+        direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
+        openlogi_core::config::Config::ephemeral(),
+    );
+    rust_i18n::set_locale("es");
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let short = cx.debug_bounds("detail-navigation-Buttons");
+    let long = cx.debug_bounds("detail-navigation-ActionsRing");
+    rust_i18n::set_locale("en");
+
+    let short = short.expect("the rail lists the Buttons tab");
+    let long = long.expect("the rail lists the Actions Ring tab");
+    assert!(
+        long.size.height > short.size.height,
+        "the long name takes a second line: {long:?} against {short:?}"
+    );
+    assert_eq!(
+        long.size.width, short.size.width,
+        "the row keeps the rail's width"
+    );
+}
+
+/// The wrapped name makes the rail taller. At 125% in the minimum window, the
+/// rail still fits: its last section is on screen and a click opens it.
+#[gpui::test]
+fn the_last_section_opens_below_a_wrapped_name_in_the_minimum_window(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{Modifiers, px, size};
+    use openlogi_core::config::{Config, UiScale};
+
+    use super::DetailTab;
+    use crate::services::i18n::LOCALE_LOCK;
+    use crate::state::tests::direct_inventory;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let window_size = size(px(720.), px(680.));
+    let mut config = Config::ephemeral();
+    config.app_settings.ui_scale = UiScale::ExtraLarge;
+    let (view, cx) = open_device_detail(cx, direct_inventory([0xa3, 0x93, 0xca, 0xe0]), config);
+    rust_i18n::set_locale("es");
+    cx.simulate_resize(window_size);
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let short = cx.debug_bounds("detail-navigation-Buttons");
+    let long = cx.debug_bounds("detail-navigation-ActionsRing");
+    let last = cx.debug_bounds("detail-navigation-Device");
+    let before = view.read_with(cx, |view, _| view.active_tab);
+    if let Some(last) = last {
+        cx.simulate_click(last.center(), Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    let after = view.read_with(cx, |view, _| view.active_tab);
+    rust_i18n::set_locale("en");
+
+    let short = short.expect("the rail lists the Buttons tab");
+    let long = long.expect("the rail lists the Actions Ring tab");
+    let last = last.expect("the rail lists the Device tab");
+    assert!(
+        long.size.height > short.size.height,
+        "the long name takes a second line: {long:?} against {short:?}"
+    );
+    assert_eq!(
+        long.size.width, short.size.width,
+        "the row keeps the rail's width"
+    );
+    assert!(
+        last.top() >= long.bottom() && last.bottom() <= window_size.height,
+        "the last section is on screen below the wrapped one: {last:?} after {long:?}"
+    );
+    assert_ne!(before, DetailTab::Device, "another section opens first");
+    assert_eq!(after, DetailTab::Device, "the click opens the last section");
+}
+
 /// #2506: a profile strip wider than the window scrolls inside its bar. With
 /// the Buttons tab at its automatic minimum width, the strip's full width
 /// became the tab's, which ran past the window's right edge and cut off the
@@ -534,20 +623,14 @@ fn connection_icon_matches_route() {
         ),
         ConnectionGlyph::Cable
     );
-    // An all-false table is "unknown", not "wired".
+    // An all-false table is a 0x0003 v0 snapshot: no transport bits at all.
+    // On a live direct route that is an old wired product (the G302), so it
+    // reads as a cable rather than Bluetooth. See
+    // `connection_icon_reads_an_all_false_transport_table_as_a_live_cable`.
     let direct_unknown_pid = DeviceRoute::Direct {
         vendor_id: 0x046d,
-        product_id: 0xffff,
+        product_id: 0xc07f,
     };
-    assert_eq!(
-        connection_glyph(
-            Some(&direct_unknown_pid),
-            None,
-            Some(&model_with_pids(DeviceTransports::default(), &[])),
-            None
-        ),
-        ConnectionGlyph::Bluetooth
-    );
     // Product id doesn't match a live slot (stale/unknown info): falls back
     // to guessing from the static flags, same as before this fix.
     assert_eq!(
@@ -576,6 +659,28 @@ fn connection_icon_matches_route() {
     // No route and no model information means the default icon.
     assert_eq!(
         connection_glyph(None, None, None, None),
+        ConnectionGlyph::Unknown
+    );
+}
+
+#[test]
+fn connection_icon_reads_an_all_false_transport_table_as_a_live_cable() {
+    let direct = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0xc07f,
+    };
+    let v0_model = model_with_pids(DeviceTransports::default(), &[]);
+    // A 0x0003 v0 snapshot reports no transport bits at all. On a live direct
+    // route that is an old wired product (the G302), so it reads as a cable
+    // rather than Bluetooth.
+    assert_eq!(
+        connection_glyph(Some(&direct), None, Some(&v0_model), None),
+        ConnectionGlyph::Cable
+    );
+    // The same table without a live route stays neutral: radio capabilities
+    // of an offline model do not identify a connection.
+    assert_eq!(
+        connection_glyph(None, None, Some(&v0_model), None),
         ConnectionGlyph::Unknown
     );
 }
@@ -1142,6 +1247,7 @@ fn record(kind: DeviceKind, capabilities: Option<Capabilities>) -> DeviceRecord 
         route: None,
         receiver_brand: None,
         capture_id: None,
+        camera_pan_tilt: None,
         kind,
         capabilities,
         hidpp10: false,

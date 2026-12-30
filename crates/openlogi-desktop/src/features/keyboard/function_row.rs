@@ -1439,7 +1439,11 @@ fn key_overview(
         .on_prepaint(move |bounds, _window, cx| {
             let scrolls = scroll_for_measure.max_offset().y > px(0.);
             view_measure.update(cx, |view, cx| {
-                view.remeasure(|view| &mut view.overview_h, f32::from(bounds.size.height), cx);
+                view.remeasure(
+                    |view| &mut view.overview_h,
+                    f32::from(bounds.size.height),
+                    cx,
+                );
                 if scrolls != overflows {
                     cx.notify();
                 }
@@ -1585,19 +1589,19 @@ impl RenderOnce for KeyboardPane {
             .w(px(layout.pane_w))
             .h(px(CALLOUT_BAND_H + img_h))
             .child(
-            div()
-                .absolute()
-                .top(px(CALLOUT_BAND_H))
-                .left(px(image_left))
-                .w(px(img_w))
-                .h(px(img_h))
-                // The keyboard's RGB paints *behind* the render, so the opaque
-                // keys occlude it and the colour only reads through the
-                // inter-key gaps — same treatment as the home gallery and the
-                // mouse model.
+                div()
+                    .absolute()
+                    .top(px(CALLOUT_BAND_H))
+                    .left(px(image_left))
+                    .w(px(img_w))
+                    .h(px(img_h))
+                    // The keyboard's RGB paints *behind* the render, so the opaque
+                    // keys occlude it and the colour only reads through the
+                    // inter-key gaps — same treatment as the home gallery and the
+                    // mouse model.
                     .when_some(self.glow, |this, (geom, color)| {
-                    this.child(glow_canvas(geom, color))
-                })
+                        this.child(glow_canvas(geom, color))
+                    })
                     .child(image_or_fallback(img_path, img_w, img_h, &pal)),
             )
             .child(keyboard_leader_canvas(&layout, selected, hovered, img_h))
@@ -1623,9 +1627,9 @@ impl RenderOnce for KeyboardPane {
                     .w(px(img_w))
                     .h(px(img_h))
                     .children(self.slots.into_iter().map(|slot| {
-                    let highlighted = key_is_highlighted(slot.idx, selected, hovered);
-                    key_click_target(slot, highlighted, (img_w, img_h), &view_clone)
-                })),
+                        let highlighted = key_is_highlighted(slot.idx, selected, hovered);
+                        key_click_target(slot, highlighted, (img_w, img_h), &view_clone)
+                    })),
             )
     }
 }

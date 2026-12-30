@@ -54,6 +54,9 @@ pub enum CaptureError {
     /// A HID++ feature call returned an error; inner string carries context.
     #[error("HID++ protocol error: {0}")]
     Hidpp(String),
+    /// The owner stopped the session before it diverted anything.
+    #[error("capture was stopped before it armed")]
+    Stopped,
 }
 
 impl From<Hidpp20Error> for CaptureError {
@@ -541,18 +544,8 @@ pub(crate) async fn wait_for_channel_change(
     registry: &ChannelRegistry,
     retired: &SharedChannel,
 ) -> CaptureStop {
-    let mut changes = registry.subscribe();
-    loop {
-        if !registry.is_current(retired) {
-            return stop_for_current_publication(registry, retired);
-        }
-        if changes.changed().await.is_err() {
-            // The borrowed registry owns the sender, so this is unreachable;
-            // stay pending if that invariant ever changes rather than
-            // inventing a channel transition.
-            return std::future::pending().await;
-        }
-    }
+    registry.wait_until_withdrawn(retired).await;
+    stop_for_current_publication(registry, retired)
 }
 
 /// Keep accepting diverted reports until firmware teardown has completed.
@@ -560,6 +553,38 @@ pub(crate) async fn drop_listener_after<T, R>(listener: T, teardown: impl Future
     let result = teardown.await;
     drop(listener);
     result
+}
+
+/// The `setCidReporting` write that lands a control on native reporting, or
+/// `None` when `current` holds nothing leaked on `route`.
+///
+/// This is how arming heals what a previous process left in device RAM
+/// instead of trusting it: a diversion from a killed agent, an older version,
+/// or another Logitech client. Only `diverted`, `raw_xy`, and `force_raw_xy`
+/// are compared and cleared. Nothing in OpenLogi turns `force_raw_xy` on, so
+/// a set bit is always someone else's leak, but it is cleared only where the
+/// control advertises the capability: firmware without it never sees the
+/// valid bit. A diversion the host kernel made on `route` is not a leak and
+/// stays; raw XY on top of it is one.
+///
+/// Every other setting is left unchanged. That includes the remap
+/// (`remap: None`, which the device reads as "keep the current remap"):
+/// writing back the remap read in `current` would undo one that another
+/// client sets between that read and this write.
+pub(crate) fn release_change(
+    route: &DeviceRoute,
+    info: reprog_controls::CtrlIdInfo,
+    current: reprog_controls::CidReporting,
+) -> Option<reprog_controls::CidReportingChange> {
+    let kernels = kernel_diverts(route, info.cid);
+    let clear_force_raw_xy = current.force_raw_xy && info.supports_force_raw_xy();
+    let leaked = (current.diverted && !kernels) || current.raw_xy || clear_force_raw_xy;
+    leaked.then(|| reprog_controls::CidReportingChange {
+        diverted: (!kernels).then_some(false),
+        raw_xy: Some(false),
+        force_raw_xy: clear_force_raw_xy.then_some(false),
+        ..Default::default()
+    })
 }
 
 /// Divert a control in the requested mode while preserving its remap target.
