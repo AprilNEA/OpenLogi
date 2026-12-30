@@ -56,10 +56,16 @@ v10 adds the per-device `disabled_keys` policy. Older readers reject a v10
 header before parsing its fields. A v9 file without the policy still loads.
 v11 adds the `[flow]` section. Older readers reject a v11 header before
 parsing its fields. A v10 file without the section loads with Flow disabled.
+v12 adds [keypad images and profiles](USAGE.md#mx-creative-keypad-images-and-profiles).
+Existing v11 bindings still work without custom images. The first save upgrades
+the file to v12 even if you don't use a keypad. OpenLogi keeps the original
+beside it as `config.toml.v11.bak`. Older builds reject v12. To downgrade,
+quit OpenLogi, keep a copy of your current file, and restore the v11 backup
+as `config.toml`. The backup won't include changes made after the upgrade.
 
 ## Shape
 
-`schema_version` is required and currently `11`. `selected_device` is an
+`schema_version` is required and currently `12`. `selected_device` is an
 optional physical device key.
 
 `[app_settings]` contains application-wide preferences:
