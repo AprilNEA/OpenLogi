@@ -28,9 +28,7 @@ pub(super) fn diagnostics_page() -> SettingPage {
                     tr!("diagnostics.input_interception"),
                     SettingField::render(move |_, _, cx| input_conflict_field(cx)),
                 )
-                .description(tr!(
-                    "diagnostics.input_interception_description"
-                ))
+                .description(tr!("diagnostics.input_interception_description"))
                 // Vertical: the status + tap list are wide, multi-line content,
                 // not a compact right-side control — stacking them full-width
                 // below the title lets the lines wrap instead of overflowing.

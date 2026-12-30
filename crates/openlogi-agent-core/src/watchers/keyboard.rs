@@ -36,6 +36,10 @@ use crate::hardware::DeviceAccess;
 use crate::receiver_access::{ReceiverAccess, ReceiverRequestState, SessionReceiverLease};
 use crate::runtime::{ActionDispatcher, HidppSessionId};
 
+use rearm::{Failure, RearmPacing};
+
+mod rearm;
+
 /// Everything the watcher needs to capture one keyboard: where it is, which
 /// `0x1b04` controls to divert and which keypad grid keys to observe (only
 /// keys carrying a real binding), and the per-key action map presses dispatch
@@ -56,6 +60,9 @@ pub struct KeyboardSpec {
     pub config_key: String,
     /// HID++ route of the keyboard.
     pub route: DeviceRoute,
+    /// Whether inventory last saw the keyboard online on `route`. It paces
+    /// arming only: a running session outlives the keyboard's naps.
+    pub online: bool,
     /// `0x1b04` control ID → button, for exactly the bound keys. Empty while
     /// the app in front binds no key of a keyboard that binds keys for other
     /// apps.
@@ -134,6 +141,9 @@ struct KeyboardManagerState {
     keys: RouteKeys,
     /// The G-key profile each route's session last selected with M1–M3.
     profiles: GKeyProfiles,
+    /// When each route whose session failed may arm again. Its slot holds only
+    /// what the session owes the firmware, never a restart deadline.
+    rearm: RearmPacing,
 }
 
 /// One captured-key publication per keyboard route.
@@ -425,12 +435,13 @@ async fn retry_pending_restores(
     }
 }
 
-/// The earliest instant recovery work in `slots` can make progress, or
+/// The earliest instant an owed restore or a re-arm can make progress, or
 /// `None` while an exclusive request or suspended device I/O parks it.
 fn next_deadline(
     requests: ReceiverRequestState,
     device_io_allowed: bool,
     slots: &HashMap<DeviceRoute, KeyboardSlot>,
+    rearm: &RearmPacing,
 ) -> Option<tokio::time::Instant> {
     if requests.any() || !device_io_allowed {
         return None;
@@ -439,6 +450,13 @@ fn next_deadline(
         .values()
         .filter_map(KeyboardSlot::recovery)
         .filter_map(|recovery| recovery.next_deadline(|pending| pending.retry_at))
+        .chain(
+            // A route that still owes a restore cannot arm however due it is.
+            rearm
+                .deadlines()
+                .filter(|(route, _)| !slots.contains_key(*route))
+                .map(|(_, until)| until),
+        )
         .min()
 }
 
@@ -450,6 +468,7 @@ impl KeyboardManagerState {
             lease: Weak::new(),
             keys: HashMap::new(),
             profiles: GKeyProfiles::default(),
+            rearm: RearmPacing::default(),
         }
     }
 
@@ -458,7 +477,7 @@ impl KeyboardManagerState {
         requests: ReceiverRequestState,
         device_io_allowed: bool,
     ) -> Option<tokio::time::Instant> {
-        next_deadline(requests, device_io_allowed, &self.slots)
+        next_deadline(requests, device_io_allowed, &self.slots, &self.rearm)
     }
 
     fn expedite_pending_restores(&mut self) {
@@ -473,12 +492,13 @@ impl KeyboardManagerState {
         }
     }
 
-    /// Drop the key publication of every route with no slot left: a later
-    /// session on that route starts from its own plan.
+    /// Drop the key publication of every route with neither a slot nor a retry
+    /// left: a later session on that route starts from its own plan.
     fn forget_idle_routes(&mut self) {
-        let slots = &self.slots;
-        self.keys.retain(|route, _| slots.contains_key(route));
-        self.profiles.0.retain(|route, _| slots.contains_key(route));
+        let tracked =
+            |route: &DeviceRoute| self.slots.contains_key(route) || self.rearm.contains(route);
+        self.keys.retain(|route, _| tracked(route));
+        self.profiles.0.retain(|route, _| tracked(route));
     }
 
     fn has_pending_restores(&self) -> bool {
@@ -516,17 +536,15 @@ impl KeyboardManagerState {
                 self.profiles.forget(route);
             }
         }
-        // A keyboard no longer published needs no restart, but restoration
-        // remains mandatory.
-        self.slots.retain(|route, slot| {
-            let Some(recovery) = slot.recovery_mut() else {
-                return true;
-            };
-            if !published.iter().any(|spec| spec.route == *route) {
-                recovery.restart_at = None;
-            }
-            !recovery.is_empty()
-        });
+        // A keyboard no longer published needs no restart, but the restore its
+        // slot owes remains mandatory.
+        let online = |route: &DeviceRoute| {
+            published
+                .iter()
+                .find(|spec| spec.route == *route)
+                .map(|spec| spec.online)
+        };
+        self.rearm.follow(online, now);
         self.forget_idle_routes();
         if requests.any() {
             return;
@@ -557,19 +575,18 @@ impl KeyboardManagerState {
                     KeyboardSlot::Running(_) => true,
                     KeyboardSlot::Recovering(recovery) => recovery.blocks_restart(now),
                 })
+                || self.rearm.blocks(&target.route, now)
             {
                 continue;
             }
             let route = target.route.clone();
             let Some(lease) = acquire_session_lease(receiver_access, &mut self.lease) else {
-                self.slots.insert(
-                    route,
-                    KeyboardSlot::recovering(None, Some(now + RETRY_DELAY)),
-                );
+                self.rearm.postponed(&route, now);
                 continue;
             };
             let keys = route_keys(&mut self.keys, &route);
             let session = spawn_session(target, dispatch, lease, channels, keys);
+            self.rearm.started(&route);
             self.slots.insert(route, KeyboardSlot::running(session));
         }
     }
@@ -644,23 +661,39 @@ impl KeyboardManagerState {
                     token,
                     retry_at: now + RETRY_DELAY,
                 });
-                let restart_at = device_io_allowed.then_some(now + RETRY_DELAY);
                 let Some(slot) = self.slots.get_mut(&done.route) else {
                     return false;
                 };
                 let Some((dispatch_session, unexpected)) =
-                    slot.complete(&done.session, pending_restore, restart_at)
+                    slot.complete(&done.session, pending_restore, None)
                 else {
                     return false;
                 };
+                if unexpected && device_io_allowed {
+                    let offline = specs
+                        .borrow()
+                        .iter()
+                        .any(|spec| spec.route == done.route && !spec.online);
+                    let failure = if offline {
+                        self.rearm.failed_offline(&done.route, now)
+                    } else {
+                        self.rearm.failed_online(&done.route, now)
+                    };
+                    match failure {
+                        Failure::First => warn!(
+                            route = ?done.route,
+                            offline,
+                            "keyboard capture session ended unexpectedly, delaying re-arm"
+                        ),
+                        Failure::StillOffline => {
+                            debug!(route = ?done.route, "keyboard is still offline, delaying re-arm");
+                        }
+                    }
+                } else {
+                    self.rearm.stopped(&done.route);
+                }
                 let recovery_finished = slot.recovery().is_some_and(CaptureRecovery::is_empty);
                 self.dispatcher.cancel_hidpp_session(&dispatch_session);
-                if unexpected && device_io_allowed {
-                    warn!(
-                        route = ?done.route,
-                        "keyboard capture session ended unexpectedly, delaying re-arm"
-                    );
-                }
                 if recovery_finished {
                     self.slots.remove(&done.route);
                     self.forget_idle_routes();
