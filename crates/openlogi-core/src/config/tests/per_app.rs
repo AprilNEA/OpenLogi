@@ -1,5 +1,3 @@
-//! Per-app overlays and the application selectors that pick them.
-
 use super::*;
 
 #[test]
@@ -22,7 +20,6 @@ fn per_app_overlay_takes_precedence() {
         Some(Action::Undo),
     );
 
-    // Global: both buttons are browser nav.
     let global = cfg.effective_bindings("2b042", None);
     assert_eq!(
         global.get(&ButtonId::Back),
@@ -33,7 +30,6 @@ fn per_app_overlay_takes_precedence() {
         Some(&Binding::Single(Action::BrowserForward))
     );
 
-    // VSCode: Back overridden (wrapped as Single), Forward inherits.
     let vscode = cfg.effective_bindings("2b042", Some("com.microsoft.VSCode"));
     assert_eq!(
         vscode.get(&ButtonId::Back),
@@ -44,7 +40,6 @@ fn per_app_overlay_takes_precedence() {
         Some(&Binding::Single(Action::BrowserForward))
     );
 
-    // Unrelated app falls through.
     let other = cfg.effective_bindings("2b042", Some("com.apple.Safari"));
     assert_eq!(
         other.get(&ButtonId::Back),
@@ -109,7 +104,6 @@ fn windows_exe_selector_matches_versioned_path() {
         Some(&Binding::Single(Action::Copy))
     );
 
-    // Extension match is case-insensitive; selector key is lower-cased.
     let mixed = r"C:\Tools\ShareX\ShareX.EXE";
     assert_eq!(
         cfg.effective_bindings("2b042", Some(mixed))
@@ -136,7 +130,6 @@ fn windows_exe_selector_exact_path_takes_precedence() {
         Some(&Binding::Single(Action::Undo))
     );
 
-    // A different install path still falls back to the stable selector.
     let other = r"c:\program files\windowsapps\sharex_15.0.0.0_x64__abc\sharex.exe";
     assert_eq!(
         cfg.effective_bindings("2b042", Some(other))
@@ -155,7 +148,6 @@ fn windows_exe_selector_ignores_non_exe_identifiers() {
     );
     cfg.set_per_app_binding("2b042", "exe:code.exe", ButtonId::Back, Some(Action::Undo));
 
-    // macOS bundle ids must not be treated as Windows paths.
     assert_eq!(
         cfg.effective_bindings("2b042", Some("com.microsoft.VSCode"))
             .get(&ButtonId::Back),
@@ -172,9 +164,8 @@ fn load(source: &str) -> Result<Config, ConfigError> {
     Config::load_from_path(&path)
 }
 
-/// `source` with `PLATFORM` replaced by the `[apps.<alias>]` field of the
-/// platform the tests run on, so one fixture exercises the live matcher on
-/// every CI host.
+/// `PLATFORM` stands for the `[apps.<alias>]` field of the platform the tests
+/// run on, so one fixture exercises the live matcher on every CI host.
 fn on_this_platform(source: &str) -> String {
     // CI runs these tests on every platform, so the fixture's `[apps]` table
     // must be valid under each field, not only under this host's: a Windows

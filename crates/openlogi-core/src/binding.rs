@@ -1,13 +1,12 @@
-//! Logical mouse button identifiers and the action vocabulary each one can
-//! bind to. Lives in `openlogi-core` because the [`config`](crate::config)
-//! schema serializes these directly — the GUI re-exports them.
+//! Lives in `openlogi-core` because the [`config`](crate::config) schema
+//! serializes these types directly.
 //!
 //! When [`Action`] gains new variants, keep the existing variant names stable:
 //! the TOML config keys/values use the enum variant identifiers verbatim, so
 //! renames are migration events.
 //!
-//! Modules are split by domain so concurrent feature work (new buttons, new
-//! actions, defaults, gesture maps) rarely edits the same file.
+//! Modules are split by domain so concurrent feature work rarely edits the same
+//! file.
 
 mod action;
 mod action_ring;

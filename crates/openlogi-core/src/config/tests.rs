@@ -1,5 +1,3 @@
-//! Config tests: the shared fixtures, and one module per area.
-
 use std::{assert_matches, fs};
 
 use super::*;

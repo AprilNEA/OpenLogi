@@ -1,7 +1,4 @@
-//! Report-rate read-back snapshot — pure data, no I/O.
-//!
-//! The HID++ reads and writes that produce a [`ReportRateInfo`] live in
-//! `openlogi_device::write::report_rate`.
+//! Report-rate read-back snapshot.
 
 use nutype::nutype;
 use serde::{Deserialize, Serialize};

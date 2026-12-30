@@ -1,13 +1,8 @@
-//! The application alias table: one name for an application across the
-//! identifiers each platform reports for it.
-//!
 //! [`ForegroundApp::id`](super::ForegroundApp::id) is a different string on
 //! each platform — a bundle identifier on macOS, a `WM_CLASS` or `app_id` on
 //! Linux, an executable path on Windows — so a per-app profile keyed by one of
 //! them stops applying when the same `config.toml` is used on another
-//! platform. An alias lists one application's identifiers per platform, and a
-//! profile keyed `app:<alias>` applies wherever one of them is in front.
-//! [`overlay_for`](super::overlay_for) is the matcher that consults it.
+//! platform.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -18,18 +13,14 @@ use serde::ser::{SerializeSeq as _, Serializer};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// The profile-key prefix that names an alias rather than a platform
-/// identifier. No platform identifier starts with it: bundle identifiers and
-/// Linux classes carry no colon, macOS paths start with `/`, and a Windows
-/// path starts with a one-letter drive or `\\`.
+/// No platform identifier starts with it: bundle identifiers and Linux classes
+/// carry no colon, macOS paths start with `/`, and a Windows path starts with a
+/// one-letter drive or `\\`.
 const PROFILE_KEY_PREFIX: &str = "app:";
 
-/// The name of an alias: the `<alias>` in `[apps.<alias>]` and in the
-/// `app:<alias>` profile key.
-///
-/// Limited to the characters of a TOML bare key — ASCII letters, digits, `-`,
-/// and `_` — so the table header never needs quoting and the name is spelled
-/// the same in both places.
+/// Limited to the characters of a TOML bare key, so the `[apps.<alias>]` header
+/// never needs quoting and the name is spelled the same in the `app:<alias>`
+/// profile key.
 #[nutype(
     validate(with = validate_alias_name, error = AppAliasNameError),
     derive(
@@ -81,7 +72,6 @@ fn validate_alias_name(name: &str) -> Result<(), AppAliasNameError> {
     Ok(())
 }
 
-/// The platform whose identifiers an alias is matched by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AppPlatform {
     MacOs,
@@ -90,21 +80,17 @@ pub(crate) enum AppPlatform {
 }
 
 impl AppPlatform {
-    /// The platform this build runs on. Every other Unix reports applications
-    /// the way Linux does, through X11 or Wayland.
     #[cfg(target_os = "macos")]
     pub(crate) const CURRENT: Self = Self::MacOs;
-    /// The platform this build runs on.
     #[cfg(target_os = "windows")]
     pub(crate) const CURRENT: Self = Self::Windows;
-    /// The platform this build runs on. Every other Unix reports applications
-    /// the way Linux does, through X11 or Wayland.
+    /// Every other Unix reports applications the way Linux does, through X11 or
+    /// Wayland.
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     pub(crate) const CURRENT: Self = Self::Linux;
 
     pub(crate) const ALL: [Self; 3] = [Self::MacOs, Self::Linux, Self::Windows];
 
-    /// The `[apps.<alias>]` field this platform's identifiers live under.
     pub(crate) const fn field(self) -> &'static str {
         match self {
             Self::MacOs => "macos",
@@ -114,8 +100,7 @@ impl AppPlatform {
     }
 }
 
-/// One platform's identifiers for an alias. `config.toml` writes a single
-/// identifier as a string and several as an array.
+/// `config.toml` writes a single identifier as a string and several as an array.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Identifiers(Vec<String>);
 
@@ -166,42 +151,33 @@ impl<'de> Deserialize<'de> for Identifiers {
     }
 }
 
-/// One application as each platform identifies it: an `[apps.<alias>]` table.
-///
-/// Each platform field takes the identifiers [`ForegroundApp::id`] reports
-/// there, in the forms a per-app profile key accepts — including the Windows
-/// `exe:<filename>` selector. Several identifiers cover an application that
-/// installs in more than one place or renames itself between versions.
-///
-/// [`ForegroundApp::id`]: super::ForegroundApp::id
+/// Each platform field takes the identifiers
+/// [`ForegroundApp::id`](super::ForegroundApp::id) reports there, in the forms a
+/// per-app profile key accepts — including the Windows `exe:<filename>`
+/// selector. Several identifiers cover an application that installs in more than
+/// one place or renames itself between versions.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppAlias {
-    /// What a UI calls the application, such as `Google Chrome`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
-    /// Bundle identifiers, or executable paths for applications without one.
     #[serde(default, skip_serializing_if = "Identifiers::is_empty")]
     macos: Identifiers,
-    /// X11 `WM_CLASS` classes or Wayland `app_id`s.
     #[serde(default, skip_serializing_if = "Identifiers::is_empty")]
     linux: Identifiers,
-    /// Lower-case executable paths or `exe:<filename>` selectors.
     #[serde(default, skip_serializing_if = "Identifiers::is_empty")]
     windows: Identifiers,
 }
 
 impl AppAlias {
-    /// What a UI calls the application, or `None` when the alias has no
-    /// (non-empty) `name`.
+    /// What a UI calls the application, such as `Google Chrome`.
     #[must_use]
     pub fn display_name(&self) -> Option<&str> {
         self.name.as_deref().filter(|name| !name.trim().is_empty())
     }
 
-    /// The identifiers this alias lists for the platform OpenLogi runs on, in
-    /// the order the file lists them. Empty when the alias does not name the
-    /// application here, so its profiles do not apply on this platform.
+    /// In the order the file lists them. Empty when the alias does not name the
+    /// application on this platform, so its profiles do not apply here.
     #[must_use]
     pub fn identifiers_here(&self) -> &[String] {
         self.identifiers(AppPlatform::CURRENT)
@@ -216,8 +192,6 @@ impl AppAlias {
     }
 }
 
-/// The `[apps]` table: every application alias, by name.
-///
 /// Always valid: deserializing checks every identifier and that no identifier
 /// belongs to two aliases on the same platform, so one foreground application
 /// resolves to at most one alias.
@@ -269,8 +243,7 @@ pub enum AppAliasError {
         identifier: String,
         /// The alias that lists it first, in name order.
         first: AppAliasName,
-        /// The alias that lists it again; the same as `first` when one alias
-        /// repeats it.
+        /// The same as `first` when one alias repeats it.
         second: AppAliasName,
     },
 }
@@ -351,24 +324,21 @@ impl AppAliases {
         self.0.iter()
     }
 
-    /// The alias a per-app profile key names: `Some` for an `app:<alias>` key
-    /// this table defines, `None` for a platform identifier key — and for an
-    /// `app:` key naming no alias here, which a loaded config never holds.
+    /// `None` for a platform identifier key — and for an `app:` key naming no alias
+    /// here, which a loaded config never holds.
     #[must_use]
     pub fn for_profile_key(&self, key: &str) -> Option<(&AppAliasName, &AppAlias)> {
         let name = AppAliasName::try_new(key.strip_prefix(PROFILE_KEY_PREFIX)?.to_string()).ok()?;
         self.0.get_key_value(&name)
     }
 
-    /// Whether `key` is an `app:` key naming an alias this table does not
-    /// define. A platform identifier key is never one.
+    /// Whether `key` is an `app:` key naming an alias this table does not define.
     #[must_use]
     pub fn is_undefined_reference(&self, key: &str) -> bool {
         key.starts_with(PROFILE_KEY_PREFIX) && self.for_profile_key(key).is_none()
     }
 
-    /// The alias that lists `identifier` for `platform`. Validation makes it
-    /// unique.
+    /// Validation makes it unique.
     pub(crate) fn claiming(
         &self,
         platform: AppPlatform,

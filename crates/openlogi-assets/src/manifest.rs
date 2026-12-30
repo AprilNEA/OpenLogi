@@ -1,10 +1,7 @@
-//! Parses the per-depot `manifest.json` from a Logi Options+ payload.
-//!
 //! Each depot ships one entry per color / SKU variant. The base entry's
 //! `modelId` matches the HID++ device's bolt PID (e.g. `"2b042"` for an
 //! MX Master 4); colour variants append `_extN` matching the device's
-//! [`extended_model_id`](https://en.wikipedia.org/wiki/USB_human_interface_device_class)
-//! byte (so `_ext1`, `_ext2`, …).
+//! `extended_model_id` byte (so `_ext1`, `_ext2`, …).
 //!
 //! Schema (observed-from-the-wild):
 //!
@@ -28,9 +25,8 @@
 //! }
 //! ```
 //!
-//! Only `device_image` is consumed today — that's the PNG the GUI
-//! renders. The rest of the schema is parsed permissively so additional
-//! fields don't break older clients.
+//! The rest of the schema is parsed permissively so additional fields don't
+//! break older clients.
 
 use std::path::Path;
 
@@ -39,8 +35,6 @@ use serde::Deserialize;
 use crate::error::AssetError;
 use crate::http;
 
-/// Top-level `manifest.json` document.
-///
 /// Supports both the multi-variant `{"devices": [...]}` schema and the
 /// single-depot flat `{"resources": [...]}` schema (as seen in the K380 depot).
 #[derive(Debug, Deserialize)]
@@ -51,7 +45,6 @@ pub struct DepotManifest {
     pub resources: Vec<ManifestResource>,
 }
 
-/// One device variant — base model or a colour SKU.
 #[derive(Debug, Deserialize)]
 pub struct ManifestDevice {
     #[serde(rename = "modelId")]
@@ -59,9 +52,9 @@ pub struct ManifestDevice {
     pub resources: Vec<ManifestResource>,
 }
 
-/// One (`key`, `src`) pair. `key` is a stable Logitech identifier
-/// (`device_image`, `device_buttons_image`, …); `src` is a filename
-/// relative to the depot directory.
+/// `key` is a stable Logitech identifier (`device_image`,
+/// `device_buttons_image`, …); `src` is a filename relative to the depot
+/// directory.
 #[derive(Debug, Deserialize)]
 pub struct ManifestResource {
     pub key: String,
@@ -69,22 +62,17 @@ pub struct ManifestResource {
 }
 
 impl DepotManifest {
-    /// Load and parse a `manifest.json` from disk.
     pub fn load_from(path: &Path) -> Result<Self, AssetError> {
         http::load_json(path)
     }
 
-    /// Returns the `device_image` filename for the variant matching
-    /// `model_id` (case-insensitive). `None` when the manifest doesn't
-    /// know that variant — callers fall back to `front_core.png`.
+    /// `None` when the manifest doesn't know that variant — callers fall back to
+    /// [`FRONT_RENDER_FILES`](crate::index::FRONT_RENDER_FILES).
     #[must_use]
     pub fn device_image_for(&self, model_id: &str) -> Option<&str> {
         self.resource_for(model_id, "device_image")
     }
 
-    /// Returns the `src` filename of the manifest resource whose `key`
-    /// equals `resource_key` (e.g. `"device_buttons_image"`) for the
-    /// variant matching `model_id`. Case-insensitive on the model id.
     #[must_use]
     pub fn resource_for(&self, model_id: &str, resource_key: &str) -> Option<&str> {
         self.devices
@@ -100,11 +88,6 @@ impl DepotManifest {
             })
     }
 
-    /// Resolve `resource_key`'s `src` filename for the colour variant
-    /// identified by `ext` (`0` = the base model). Combines
-    /// [`variant_model_id`] with [`Self::resource_for`] — the
-    /// `(base_model_id, ext, key)` → filename lookup the GUI does at both
-    /// download and render time.
     #[must_use]
     pub fn resource_for_variant(
         &self,
@@ -116,15 +99,8 @@ impl DepotManifest {
     }
 }
 
-/// Build the variant model-id string a HID++ device should match
-/// against the depot manifest.
-///
-/// - `ext == 0` → the bare base model id.
-/// - `ext == N` → `"{base}_ext{N}"`.
-///
-/// Logitech's stable convention; documented separately so future
-/// firmware quirks (different separators, lossy encoding) only need
-/// one site updated.
+/// Logitech's stable convention; separate so future firmware quirks (different
+/// separators, lossy encoding) only need one site updated.
 #[must_use]
 pub fn variant_model_id(base: &str, ext: u8) -> String {
     if ext == 0 {
@@ -168,8 +144,6 @@ mod tests {
 
     // Regression: single-depot manifests list `resources` at the root, with no
     // `devices` array (for example the K380 asset depot).
-    // Counter-proof: removing `DepotManifest::resource_for`'s top-level
-    // `resources` fallback makes `device_image_for` return `None` here.
     #[test]
     fn parses_flat_resources_manifest() {
         let json = r#"{

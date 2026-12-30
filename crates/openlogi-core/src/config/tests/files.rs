@@ -1,5 +1,3 @@
-//! Loading and saving the file: the canonical example, backups and rotation, a missing file, comment-preserving tracked saves, and what the TOML layout omits.
-
 use super::*;
 
 #[test]
@@ -54,15 +52,12 @@ fn first_save_preserves_the_previous_config_for_recovery() {
 
 #[test]
 fn migrated_load_backs_up_the_pre_migration_source_exactly_once() {
-    // A key-rewriting migration touches every entry, so the pre-migration
-    // file is the user's only recovery path if the rewrite is wrong. The
-    // backup must hold the source exactly as loaded — not the migrated,
-    // re-serialized output — and must not be retaken on a later save from
-    // the same `ConfigFile` (`migrated_from` is consumed with `Option::take`).
+    // A key-rewriting migration touches every entry, so the pre-migration file is
+    // the user's only recovery path if the rewrite is wrong. The backup must hold
+    // the source exactly as loaded — not the migrated, re-serialized output — and
+    // must not be retaken on a later save from the same `ConfigFile`.
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");
-    // Appended to the full file name, not substituted for its extension:
-    // `config.toml` + `.v4.bak`, never `config.v4.bak`.
     let backup = dir.path().join("config.toml.v4.bak");
     let original =
         b"schema_version = 4\n\n[devices.\"direct:046d:c08d:unit:6be9d300\"]\ninvert_scroll = true\n";
@@ -81,12 +76,11 @@ fn migrated_load_backs_up_the_pre_migration_source_exactly_once() {
         "the backup preserves the pre-migration source, not the rewritten output"
     );
 
-    // Replace the backup with a sentinel that `original` never equals, so a
-    // second write is observable even though it would write the same bytes
-    // as the first: re-asserting against `original` here cannot distinguish
-    // "not rewritten" from "rewritten with identical content", which is
-    // exactly the regression this test exists to catch (`migrated_from`
-    // going from a consuming `Option::take` to a plain read).
+    // Replace the backup with a sentinel that `original` never equals, so a second
+    // write is observable even though it would write the same bytes as the first:
+    // re-asserting against `original` here cannot distinguish "not rewritten" from
+    // "rewritten with identical content", which is exactly the regression this test
+    // exists to catch (`migrated_from` left set after a successful save).
     let sentinel = b"sentinel: a second save must not touch this file";
     fs::write(&backup, sentinel).expect("overwrite backup with sentinel");
 
@@ -120,9 +114,7 @@ fn config_backups_rotate_between_generations() {
     );
 }
 
-/// v8 adds wheel-hold bindings. A v7 file holds none, so it loads with its
-/// bindings unchanged, and a wheel hold saved into it stamps the file with the
-/// current schema and survives the reload.
+/// v8 adds wheel-hold bindings. A v7 file holds none.
 #[test]
 fn a_v7_file_loads_unchanged_and_a_wheel_hold_saves_at_the_current_schema() {
     use crate::binding::{LongPressBinding, WheelHoldBinding};
@@ -219,8 +211,6 @@ fn cleared_selected_device_omits_field() {
 
 #[test]
 fn empty_device_block_is_skipped_in_output() {
-    // Inserting then clearing should not leave a [devices."x"] header
-    // with no bindings under it (skip_serializing_if on bindings).
     let mut cfg = Config::default();
     cfg.set_binding("2b042", ButtonId::Back, Binding::Single(Action::Copy));
     cfg.devices
@@ -297,7 +287,6 @@ fn tracked_save_respects_the_writer_lock_and_releases_it_after_errors() {
         stale_file.save(&stale_config),
         Err(ConfigError::Conflict { .. })
     );
-    // Reopen the same persistent sidecar after both success and conflict.
     let lock = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -306,8 +295,6 @@ fn tracked_save_respects_the_writer_lock_and_releases_it_after_errors() {
     lock.try_lock().expect("neither save leaked its lock");
 }
 
-/// A save another writer is in the middle of is not a conflict: an edit
-/// waits for it to finish, where a bare tracked save gives up at once.
 #[test]
 fn an_edit_waits_out_another_writers_save() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -349,8 +336,6 @@ fn a_failed_backup_write_leaves_the_migration_backup_still_owed() {
     // ever exists.
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");
-    // Appended to the full file name, not substituted for its extension:
-    // `config.toml` + `.v4.bak`, never `config.v4.bak`.
     let backup = dir.path().join("config.toml.v4.bak");
     let original =
         b"schema_version = 4\n\n[devices.\"direct:046d:c08d:unit:6be9d300\"]\ninvert_scroll = true\n";
@@ -560,8 +545,6 @@ fn symlink_resolution_follows_the_full_hop_limit() {
     );
 }
 
-/// A reader of a save agrees with its writer on the revision, and an edit
-/// after the save changes it.
 #[test]
 fn a_saved_file_reads_back_at_the_revision_of_its_save() {
     let dir = tempfile::tempdir().expect("tempdir");

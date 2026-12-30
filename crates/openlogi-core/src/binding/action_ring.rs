@@ -1,8 +1,5 @@
-//! Actions Ring configuration vocabulary.
-//!
-//! The ring is host-side UI: a trigger opens an eight-position layout and the
-//! agent executes the selected action. The types live beside [`Action`] because
-//! they are persisted directly in `config.toml` and shared by the agent and GUI.
+//! The types live beside [`Action`] because they are persisted directly in
+//! `config.toml` and shared by the agent and GUI.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -18,8 +15,6 @@ mod icon;
 
 pub use icon::ActionRingIcon;
 
-/// One of the eight fixed positions in an Actions Ring, clockwise from the top.
-///
 /// Variant names are part of the TOML schema and must remain stable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ActionRingSlot {
@@ -72,10 +67,8 @@ impl ActionRingSlot {
         }
     }
 
-    /// The slot whose 45° sector holds the direction `(x, y)` from the ring's
-    /// centre, in the same down-pointing Y as [`Self::unit_offset`]. Each
-    /// sector is centred on its slot, so the boundaries fall halfway between
-    /// neighbours. A zero vector has no direction and reads as `Right`.
+    /// `(x, y)` uses the same down-pointing Y as [`Self::unit_offset`]. A zero
+    /// vector has no direction and reads as `Right`.
     #[must_use]
     pub fn toward(x: f32, y: f32) -> Self {
         // Clockwise on screen from Right, one slot per 45°.
@@ -98,10 +91,8 @@ impl ActionRingSlot {
         CLOCKWISE[index]
     }
 
-    /// Top-left corner at which to place this slot's `slot_size` box, on a
-    /// square `canvas` whose ring has the given `radius`. All in the caller's
-    /// own units; the live overlay and the settings preview differ only in
-    /// what they pass.
+    /// Top-left corner of this slot's `slot_size` box on a square `canvas`, all in
+    /// the caller's own units.
     #[must_use]
     pub fn placement(self, canvas: f32, radius: f32, slot_size: f32) -> (f32, f32) {
         let (x, y) = self.unit_offset();
@@ -138,8 +129,6 @@ pub enum RingActionError {
     RecursiveTrigger,
 }
 
-/// An action that is valid inside an Actions Ring.
-///
 /// Construction and deserialization reject actions that would make the ring's
 /// state ambiguous (`None`) or recursively invoke another ring
 /// (`ShowActionsRing`).
@@ -176,8 +165,6 @@ fn validate_ring_action(action: &Action) -> Result<(), RingActionError> {
     }
 }
 
-/// One populated Actions Ring slot.
-///
 /// Keeping the action and optional presentation icon in one value makes an
 /// orphan icon impossible: clearing a slot removes the complete entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,16 +200,15 @@ impl ActionRingEntry {
         self.icon
     }
 
-    /// User-provided display label, or `None` to derive one from
-    /// [`Self::action`]. Free text: the overlay's localization pass returns
-    /// unknown keys verbatim, so user labels render as written.
+    /// `None` derives one from [`Self::action`]. Free text: the overlay's
+    /// localization pass returns unknown keys verbatim, so user labels render as
+    /// written.
     #[must_use]
     pub fn custom_label(&self) -> Option<&str> {
         self.label.as_deref()
     }
 
-    /// Consume the entry into its executable action and presentation
-    /// overrides (icon, label).
+    /// Consume the entry into its action, custom icon, and custom label.
     #[must_use]
     pub fn into_parts(self) -> (Action, Option<ActionRingIcon>, Option<String>) {
         (self.action.into_action(), self.icon, self.label)
@@ -313,10 +299,8 @@ impl Default for ActionRingLayout {
     }
 }
 
-/// How large the overlay draws the ring around the cursor.
-///
-/// The core stores the semantic choice; the overlay owns the geometry each
-/// size maps to.
+/// The core stores the semantic choice; the overlay owns the geometry each size
+/// maps to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionRingSize {
@@ -368,19 +352,14 @@ impl Default for ActionRingConfig {
 }
 
 impl ActionRingConfig {
-    /// Whether this value is exactly the implicit default and can be omitted
-    /// from `config.toml`.
+    /// Whether this value can be omitted from `config.toml`.
     #[must_use]
     pub fn is_default(&self) -> bool {
         self == &Self::default()
     }
 
-    /// Resolve the complete layout for the foreground application.
-    ///
     /// `per_app` takes the same selectors as `per_app_bindings` and is matched
-    /// the same way ([`overlay_for`]): the exact key, then on Windows the
-    /// `exe:<filename>` fallback a versioned install path needs, then the
-    /// `app:<alias>` key of the alias in `aliases` that lists the application.
+    /// the same way ([`overlay_for`]).
     #[must_use]
     pub fn effective_layout(&self, aliases: &AppAliases, app_id: Option<&str>) -> ActionRingLayout {
         app_id
@@ -389,18 +368,16 @@ impl ActionRingConfig {
             .unwrap_or_else(|| self.default.clone())
     }
 
-    /// The key of the `per_app` layout [`Self::effective_layout`] resolves
-    /// `app` to, or `None` when the default layout applies.
+    /// The `per_app` key [`Self::effective_layout`] resolves `app` to.
     #[must_use]
     pub fn profile_for<'a>(&'a self, aliases: &AppAliases, app: &str) -> Option<&'a str> {
         profile_key_for(&self.per_app, aliases, app)
     }
 
-    /// The complete layout saved under the profile key `key`, or the default
-    /// layout when `key` is `None` or has none: what an editor that addresses
-    /// `key` shows. Unlike [`Self::effective_layout`], no other key's layout
-    /// stands in, because the first edit creates `key`'s layout from the
-    /// default, and the editor must show the layout that edit changes.
+    /// What an editor that addresses `key` shows. Unlike
+    /// [`Self::effective_layout`], no other key's layout stands in, because the
+    /// first edit creates `key`'s layout from the default, and the editor must
+    /// show the layout that edit changes.
     #[must_use]
     pub fn profile_layout(&self, key: Option<&str>) -> ActionRingLayout {
         key.and_then(|key| self.per_app.get(key))
@@ -503,7 +480,6 @@ mod tests {
             .expect("could not deserialize labelled layout");
         assert_eq!(decoded, layout);
 
-        // Like icons, a label sticks to its slot when the action is replaced.
         layout.set_action(
             ActionRingSlot::Top,
             Some(RingAction::new(Action::Paste).expect("paste must be a valid ring action")),

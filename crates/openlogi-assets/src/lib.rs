@@ -1,14 +1,6 @@
-//! Shared asset registry types + HTTP fetch helpers for OpenLogi's asset mirrors.
-//!
-//! Consumers:
-//!
-//! - `openlogi` (CLI): bulk-pulls the whole registry at packaging time
-//!   (`openlogi assets sync`).
-//! - `openlogi-desktop`: pulls only the connected device's files at startup
-//!   (runtime safety net + dev convenience).
-//!
-//! No filesystem layout opinions live here — both consumers decide where
-//! files end up. This crate stays I/O-light: parsing, HTTP, hashing.
+//! No filesystem layout opinions live here — both consumers, the CLI's
+//! packaging-time sync and the desktop app's runtime sync, decide where files
+//! end up.
 
 mod error;
 pub mod http;

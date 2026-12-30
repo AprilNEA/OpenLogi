@@ -1,10 +1,7 @@
-//! Schema migrations, v1 through the current version: bindings, thumb-wheel pairs, gesture owners, direct-route keys and host-switch targets.
-
 use super::*;
 
 #[test]
 fn migrates_v1_button_and_gesture_bindings() {
-    // A pre-v2 file: split button_bindings + a flat gesture_bindings map.
     let v1 = "\
 schema_version = 1
 
@@ -19,7 +16,6 @@ Click = \"Paste\"
     let path = dir.path().join("config.toml");
     fs::write(&path, v1).expect("write");
 
-    // v1 still loads (version <= current) and folds into the merged map.
     let cfg = Config::load_from_path(&path).expect("load v1");
     let bindings = cfg.stored_bindings("2b042");
     assert_eq!(
@@ -34,8 +30,6 @@ Click = \"Paste\"
         Some(&Binding::Gesture(gesture))
     );
 
-    // Saving self-heals to the current shape: stamped version + merged table,
-    // legacy field names gone.
     let body = toml::to_string_pretty(&cfg).expect("serialize");
     assert!(
         body.contains(&format!("schema_version = {SCHEMA_VERSION}")),
@@ -217,12 +211,8 @@ Down = \"Paste\"
 
 #[test]
 fn migration_drops_vestigial_lone_gesture_button_single() {
-    // A v1 file with only `button_bindings[GestureButton]` and no
-    // `gesture_bindings` (the pre-gesture-picker shape). That entry never
-    // dispatched in v1 — the gesture button's plain press routes through the
-    // gesture `Click` slot, not the per-button map — so migrating it to a
-    // `Binding::Single` would leave an unreachable entry the GUI hides and the
-    // runtime ignores. It must be dropped, not shadow the gesture path.
+    // The pre-gesture-picker shape. That entry never dispatched in v1, so it must
+    // be dropped, not shadow the gesture path.
     let v1 = "\
 schema_version = 1
 
@@ -237,22 +227,17 @@ Back = \"BrowserBack\"
     let bindings = Config::load_from_path(&path)
         .expect("load v1")
         .stored_bindings("2b042");
-    // An ordinary button still migrates to a `Single`...
     assert_eq!(
         bindings.get(&ButtonId::Back),
         Some(&Binding::Single(Action::BrowserBack))
     );
-    // ...but the vestigial gesture-button single is gone, leaving the button
-    // to fall back to its canonical default rather than an unreachable entry.
     assert_eq!(bindings.get(&ButtonId::GestureButton), None);
 }
 
 #[test]
 fn migration_demotes_the_dormant_non_owner_gesture_maps() {
-    // An owner-locked config: Middle owns gestures; the dedicated button
-    // keeps a dormant map from an earlier reign. Shape-driven load keeps the
-    // owner gesturing and flattens the dormant map to its Click, so a stored
-    // map's presence always MEANS gesture mode.
+    // Middle owns gestures; the dedicated button keeps a dormant map from an
+    // earlier reign.
     let toml = "\
 schema_version = 3
 
@@ -275,17 +260,12 @@ MiddleClick = { Up = \"MissionControl\", Click = \"MiddleClick\" }
         Some(&Binding::Single(Action::Paste)),
         "the dormant map demotes to its Click choice"
     );
-    // The legacy field is gone on save — the binding shape is the whole truth.
     let body = toml::to_string_pretty(&cfg).expect("serialize");
     assert!(!body.contains("gesture_owner"), "got: {body}");
 }
 
 #[test]
 fn migration_off_pins_the_dedicated_button_out_of_gesture_mode() {
-    // gesture_owner = "Off" with no stored bindings: absence would re-enter
-    // default gesture mode under shape rules, so the load pins the dedicated
-    // button with an explicit Single at its canonical default (which the
-    // capture layer treats as native/undiverted).
     let toml = "\
 schema_version = 3
 
@@ -307,10 +287,6 @@ gesture_owner = \"Off\"
 
 #[test]
 fn migration_materializes_a_hidpp_owners_missing_map() {
-    // A v3 HID++ owner dispatched the seeded default direction map
-    // regardless of its stored shape (the runtime seeded at projection
-    // time), so an owner with no stored map must not lose gestures when
-    // the file is rewritten to the current schema.
     let toml = "\
 schema_version = 3
 
@@ -331,16 +307,13 @@ gesture_owner = \"HapticPanel\"
         }
         other => panic!("expected the owner's materialized default map, got {other:?}"),
     }
-    // The non-owner dedicated button is still pinned off.
     assert!(!cfg.is_gesture_mode("2b042", ButtonId::GestureButton));
 }
 
 #[test]
 fn migration_replaces_a_hidpp_owners_single_with_the_default_map() {
-    // A hand-edited v3 file: the owner field says GestureButton but its
-    // stored binding is a Single. The v3 runtime still dispatched the full
-    // default direction map (seeded at projection), so the load must
-    // materialize that map rather than keep the never-dispatched Single.
+    // A hand-edited v3 file: the owner field says GestureButton but its stored
+    // binding is a Single.
     let toml = "\
 schema_version = 3
 
@@ -370,9 +343,6 @@ GestureButton = \"CycleDpiPresets\"
 
 #[test]
 fn migration_stashes_dormant_maps_for_re_enabling() {
-    // The owner-lock model preserved every dormant non-owner map for
-    // restore-on-reselection. The migration keeps that promise: the demoted
-    // map is stashed, and turning the button back on restores it.
     let toml = "\
 schema_version = 3
 
@@ -406,8 +376,7 @@ MiddleClick = { Up = \"MissionControl\", Click = \"MiddleClick\" }
 #[test]
 fn migration_infers_the_owner_for_pre_field_configs() {
     // Pre-owner-field file: a gesture-shaped OS-hook button was the owner by
-    // inference, silencing the dedicated button. The load preserves exactly
-    // that: Back keeps gesturing, the dedicated button is pinned off.
+    // inference, silencing the dedicated button.
     let toml = "\
 schema_version = 2
 
@@ -470,8 +439,7 @@ fn migrating_two_direct_routes_of_one_device_folds_instead_of_dropping_one() {
     // An MX Master 3S reached over USB *and* over Bluetooth-direct has two v4
     // entries whose keys both rename to `unit:6be9d300`. Inserting would let
     // whichever came later in `BTreeMap` order silently delete the other's
-    // bindings, DPI and lighting — the one case where phase A of the
-    // migration is neither mechanical nor lossless.
+    // bindings, DPI and lighting.
     let source = r#"
 schema_version = 4
 
@@ -631,9 +599,7 @@ fn a_v4_file_with_no_direct_entries_is_untouched() {
 
 #[test]
 fn migrating_v4_drops_the_transport_prefix_from_serial_keyed_direct_keys() {
-    // The identity fragment is not always `unit:<hex>` — a device that
-    // reports a serial keys as `serial:<s>` instead, and the brief names
-    // both halves of the mapping equally.
+    // A device that reports a serial keys as `serial:<s>` instead of `unit:<hex>`.
     let source = r#"
 schema_version = 4
 
