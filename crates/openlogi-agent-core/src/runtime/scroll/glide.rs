@@ -20,8 +20,28 @@ const FLICK_GAMMA: f64 = 2.0;
 /// The speed multiplier for a spin at `wheel_speed` notches per second: ×1
 /// for a gentle spin rising to ×[`FLICK_MAX`] for a hard one, eased in.
 pub(super) fn flick_response(wheel_speed: f64) -> f64 {
-    let hardness = ((wheel_speed - GENTLE_SPIN) / (HARD_SPIN - GENTLE_SPIN)).clamp(0.0, 1.0);
-    1.0 + (FLICK_MAX - 1.0) * hardness.powf(FLICK_GAMMA)
+    1.0 + (FLICK_MAX - 1.0) * spin_hardness(wheel_speed)
+}
+
+/// How hard a spin at `wheel_speed` notches per second is: 0 for a gentle
+/// spin up to 1 for a hard one, eased in by [`FLICK_GAMMA`].
+fn spin_hardness(wheel_speed: f64) -> f64 {
+    if !wheel_speed.is_finite() {
+        return 0.0;
+    }
+    ((wheel_speed - GENTLE_SPIN) / (HARD_SPIN - GENTLE_SPIN))
+        .clamp(0.0, 1.0)
+        .powf(FLICK_GAMMA)
+}
+
+/// Extra speed-up a hard free spin gets on Windows' report-driven output,
+/// on top of the flick response and repeat boost, so a long page can be
+/// thrown far: ×1 for a gentle spin rising to ×[`REPORT_TURBO_MAX`].
+pub(super) const REPORT_TURBO_MAX: f64 = 2.5;
+
+/// The report-driven turbo for a spin at `wheel_speed` notches per second.
+pub(super) fn report_turbo(wheel_speed: f64) -> f64 {
+    1.0 + (REPORT_TURBO_MAX - 1.0) * spin_hardness(wheel_speed)
 }
 
 /// The pace, in pixels per second, a wheel turning at `wheel_speed`
@@ -69,7 +89,10 @@ pub(super) fn curve(speed: f64, params: &MomentumParams) -> GlideCurve {
 mod tests {
     use openlogi_core::config::MomentumScrolling;
 
-    use super::{FLICK_MAX, HARD_SPIN, chain_boost, curve, flick_response, launch_speed};
+    use super::{
+        FLICK_MAX, GENTLE_SPIN, HARD_SPIN, REPORT_TURBO_MAX, chain_boost, curve, flick_response,
+        launch_speed, report_turbo,
+    };
 
     fn params() -> openlogi_core::config::MomentumParams {
         MomentumScrolling {
@@ -116,5 +139,14 @@ mod tests {
         assert!((chain_boost(&p, 1) - 1.35).abs() < 1e-9);
         assert!((chain_boost(&p, 2) - 1.35 * 1.35).abs() < 1e-9);
         assert!((chain_boost(&p, 10) - 3.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn the_report_turbo_rises_from_none_to_its_max_with_spin_hardness() {
+        assert!((report_turbo(GENTLE_SPIN) - 1.0).abs() < f64::EPSILON);
+        assert!((report_turbo(HARD_SPIN) - REPORT_TURBO_MAX).abs() < f64::EPSILON);
+        assert!((report_turbo(f64::NAN) - 1.0).abs() < f64::EPSILON);
+        let mid = report_turbo(f64::midpoint(GENTLE_SPIN, HARD_SPIN));
+        assert!(mid > 1.0 && mid < REPORT_TURBO_MAX, "{mid}");
     }
 }
