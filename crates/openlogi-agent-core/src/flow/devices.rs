@@ -18,7 +18,7 @@ use openlogi_flow::identity::{CanonicalDeviceIdentifier, same_device};
 use openlogi_flow::sas::PublicKey;
 use openlogi_hid::DeviceRoute;
 
-pub(crate) use presence::Presence;
+pub(crate) use presence::{Place, Presence};
 
 /// One inventory device as the orchestrator reports it to Flow.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,6 +112,8 @@ impl LocalDevice {
 /// A device this host can send to one peer.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OutgoingDevice {
+    /// The configuration key.
+    pub(crate) key: PhysicalDeviceKey,
     /// How to address the device.
     pub(crate) route: DeviceRoute,
     /// The Easy-Switch slot that reaches the peer.
@@ -191,6 +193,7 @@ impl LocalDevices {
             .filter(|device| device.online)
             .filter_map(|device| {
                 Some(OutgoingDevice {
+                    key: device.key().clone(),
                     route: device.route.clone()?,
                     slot: device.config.peer_slot(peer.as_str())?,
                     identity: device.identity.clone(),
@@ -244,6 +247,13 @@ impl LocalDevices {
             ids.iter()
                 .any(|(serial, unit)| unlisted.names_identity(serial.as_deref(), *unit))
         })
+    }
+
+    /// The key of the configured device a peer's identity denotes, listed or not.
+    fn key_of(&self, identity: &proto::DeviceIdentity) -> Option<&PhysicalDeviceKey> {
+        self.find(identity)
+            .map(LocalDevice::key)
+            .or_else(|| self.find_unlisted(identity))
     }
 
     /// The `AnnounceDevices` whole-state notification at `revision`.

@@ -9,7 +9,9 @@ use openlogi_flow::frame::{Envelope, FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
 use openlogi_flow::sas::PublicKey;
 use openlogi_flow::session::{LinkState, PeerSessionHandle, SessionManager, TrustedInitialState};
-use openlogi_flow::transport::{IncomingRpc, TransportError, error_envelope, message_envelope};
+use openlogi_flow::transport::{
+    FlowConnection, IncomingRpc, TransportError, error_envelope, message_envelope,
+};
 use openlogi_ipc::{FlowLinkState, FlowPeerStatus};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
@@ -19,8 +21,9 @@ use tracing::{debug, info, warn};
 use super::link::NOTIFY_TIMEOUT;
 use super::sender::{self, FlowHardware, Negotiation, SendReport};
 use super::{Event, unix_millis};
-use crate::flow::devices::{InventoryDevice, Presence};
+use crate::flow::devices::{InventoryDevice, OutgoingDevice, Presence};
 use crate::flow::edge::{ArmedSides, EdgeCrossing, EdgeSide};
+use crate::flow::follow_up::FollowUp;
 use crate::flow::handoff::{
     ArmDecision, CancelOutcome, CompletedTransfer, IncomingLedger, entry_point,
 };
@@ -48,6 +51,14 @@ impl ActorPeer {
             frames,
             handle: None,
         }
+    }
+
+    /// The connection to send a transfer on, while the peer is connected.
+    fn connection(&self) -> Option<Arc<FlowConnection>> {
+        self.handle
+            .as_ref()
+            .filter(|_| self.link == LinkState::Connected)
+            .and_then(PeerSessionHandle::connection)
     }
 }
 
@@ -87,6 +98,9 @@ pub(super) struct Actor {
     observable: Arc<ObservableState>,
     hardware: FlowHardware,
     outgoing: Option<Outgoing>,
+    /// The devices that missed the last crossing here, until none is left, the
+    /// peer goes away, or a peer sends devices here.
+    follow_up: Option<FollowUp>,
     events: mpsc::Receiver<Event>,
     events_tx: mpsc::Sender<Event>,
     crossings: mpsc::Receiver<EdgeCrossing>,
@@ -135,6 +149,7 @@ impl Actor {
             observable,
             hardware,
             outgoing: None,
+            follow_up: None,
             events,
             events_tx,
             crossings,
@@ -158,6 +173,7 @@ impl Actor {
 
     pub(super) async fn run(mut self) {
         loop {
+            self.follow_up();
             let deadline = self.ledger.deadline();
             if deadline.is_none() && !self.arrivals.is_empty() {
                 // No device is expected: stop listening for link changes.
@@ -236,6 +252,11 @@ impl Actor {
         if peer.link != state {
             info!(peer = %peer.name, ?state, "Flow peer link changed");
             peer.link = state;
+            if state == LinkState::Lost {
+                // A device that connects here meanwhile is used here. It must
+                // not leave the user when the peer comes back.
+                self.follow_up.take_if(|follow_up| follow_up.peer() == key);
+            }
             self.publish_status();
             self.arm_pointer();
         }
@@ -276,10 +297,7 @@ impl Actor {
         else {
             return;
         };
-        let connection = (peer.link == LinkState::Connected)
-            .then(|| peer.handle.as_ref().and_then(PeerSessionHandle::connection))
-            .flatten();
-        let Some(connection) = connection else {
+        let Some(connection) = peer.connection() else {
             debug!(peer = %peer.name, "Flow peer not connected; crossing ignored");
             return;
         };
@@ -291,6 +309,54 @@ impl Actor {
         if let Some(done) = self.ledger.leave() {
             self.finish(&done);
         }
+        let entry = entry_point(crossing);
+        self.follow_up = Some(FollowUp::new(
+            peer.key,
+            entry.clone(),
+            &devices,
+            self.presence.resting_here(&peer.name),
+            Instant::now(),
+        ));
+        self.outgoing = Some(self.send_devices(peer, connection, devices, entry));
+    }
+
+    /// Send on the devices that missed the last crossing and are here now.
+    fn follow_up(&mut self) {
+        let Some(follow_up) = self.follow_up.as_mut() else {
+            return;
+        };
+        if !follow_up.observe(&self.presence, Instant::now()) {
+            self.follow_up = None;
+            return;
+        }
+        if self.outgoing.is_some() {
+            return;
+        }
+        let Some((peer, connection)) = self
+            .peers
+            .iter()
+            .find(|peer| peer.key == follow_up.peer())
+            .and_then(|peer| Some((peer, peer.connection()?)))
+        else {
+            return;
+        };
+        let devices = follow_up.take_due(&self.presence, &peer.name);
+        if devices.is_empty() {
+            return;
+        }
+        info!(peer = %peer.name, "sending on devices that missed the crossing");
+        let entry = follow_up.entry().clone();
+        self.outgoing = Some(self.send_devices(peer, connection, devices, entry));
+    }
+
+    /// Start a transfer of `devices` to `peer`.
+    fn send_devices(
+        &self,
+        peer: &ActorPeer,
+        connection: Arc<FlowConnection>,
+        devices: Vec<OutgoingDevice>,
+        entry: proto::EntryPoint,
+    ) -> Outgoing {
         let mut departures = JoinSet::new();
         for outgoing in &devices {
             if let Some((route, unit)) = self
@@ -317,7 +383,6 @@ impl Actor {
         );
         let (result_tx, result_rx) = oneshot::channel();
         let hardware = self.hardware.clone();
-        let entry = entry_point(crossing);
         let stop = self.stop.clone();
         let events = self.events_tx.clone();
         let task = tokio::spawn(async move {
@@ -344,13 +409,13 @@ impl Actor {
                 })
                 .await;
         });
-        self.outgoing = Some(Outgoing {
+        Outgoing {
             peer: peer.key,
             transfer_id,
             result: Some(result_tx),
             _departures: departures,
             task,
-        });
+        }
     }
 
     fn sent(&mut self, transfer_id: u64, report: &SendReport) {
@@ -429,7 +494,8 @@ impl Actor {
                     }
                 }
                 info!(transfer = accept.transfer_id, "Flow handoff armed");
-                if self.presence.peer_holds(peer, &request.devices) {
+                self.follow_up = None;
+                if self.presence.peer_sends(peer, &request.devices) {
                     self.devices_changed();
                 }
                 message_envelope(FrameKind::HandoffAccept, accept)

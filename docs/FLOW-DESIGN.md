@@ -482,6 +482,9 @@ A host sends one transfer at a time and receives one at a time. While the
 pointing device of an incoming transfer is on its way, crossings here are
 ignored; once it arrived, a crossing ends that transfer and starts a new one.
 
+A keyboard that sleeps during a crossing wakes on the computer it was on.
+`flow/follow_up.rs` remembers it and decides when to send it on.
+
 ## Config sketch
 
 ```toml

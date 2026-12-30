@@ -263,6 +263,11 @@ IDLE ──edge trigger──► REQUESTED ──Accept──► SWITCHING ─�
 - Once no pointing device is on its way, the receiver does not make the user
   wait for the other devices. A crossing on its side ends the transfer with
   the outcome so far and starts a transfer of its own.
+- A device that sleeps when the user crosses cannot be switched. The sender
+  remembers it and sends it in a transfer of its own when it next connects
+  there, while the pointing device it missed is at the peer. This covers only
+  devices that were last on the sender and do not move the cursor, once per
+  connection. Losing the link or receiving a transfer ends it.
 - `transfer_id` is random per attempt and is the idempotency key: a
   duplicate `HandoffRequest` (sender retry after a lost response) is
   answered from the existing transfer's state, never double-armed.

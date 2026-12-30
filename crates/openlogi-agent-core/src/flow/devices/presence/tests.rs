@@ -4,9 +4,11 @@ use openlogi_core::device::DeviceKind;
 use openlogi_flow::generated as proto;
 use openlogi_flow::sas::PublicKey;
 
-use super::Presence;
+use super::{Place, Presence};
 use crate::flow::devices::{InventoryDevice, OutgoingDevice};
-use crate::flow::test_support::{KEYBOARD, MOUSE, config, configured, peer, record, unit_identity};
+use crate::flow::test_support::{
+    KEYBOARD, MOUSE, config, configured, key, peer, record, unit_identity,
+};
 
 const DESK: PublicKey = PublicKey::new([1; 32]);
 const LAPTOP: PublicKey = PublicKey::new([2; 32]);
@@ -112,8 +114,10 @@ fn a_device_comes_back_when_its_holder_stops_listing_it() {
     assert_eq!(here(&presence), [KEYBOARD]);
 
     assert!(!presence.peer_reported(DESK, state(5, &[MOUSE_UNIT])));
+    assert_eq!(presence.place(&key(MOUSE)), Some(Place::Peer(DESK)));
     assert!(presence.peer_reported(DESK, state(6, &[])));
     assert_eq!(here(&presence), [MOUSE, KEYBOARD]);
+    assert_eq!(presence.place(&key(MOUSE)), Some(Place::Here));
     // Peers hear of the mouse only once it connects: telling them now would
     // pass the desk's own report back to it as news.
     assert_eq!(presence.devices().held().len(), 1);
