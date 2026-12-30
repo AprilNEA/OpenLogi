@@ -164,18 +164,12 @@ pub(crate) fn glow_canvas(geom: Arc<GlowGeometry>, color: Hsla) -> impl IntoElem
 /// or keyboard focus; this card paints only the disabled ring itself.
 ///
 /// [`SelectableStyle::selected_border`]: crate::ui::theme::SelectableStyle::selected_border
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is one fact the gallery reads from AppState for this card"
-)]
 fn device_card(
     record: &DeviceRecord,
     connectivity: Connectivity,
     saved_transport: Option<ObservedConnection>,
     enabled: bool,
-    glow: Option<(Arc<GlowGeometry>, Hsla)>,
-    light_enabled: bool,
-    light_settings: LightSettings,
+    photo: Div,
     pal: Palette,
 ) -> BaseButton {
     BaseButton::new((ElementId::from("device-card"), record.record_key()))
@@ -195,24 +189,7 @@ fn device_card(
                 .relative()
                 .w_full()
                 .h(px(theme::GALLERY_PHOTO_H))
-                .child(
-                    div()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .overflow_hidden()
-                        // The green hardware LED is baked into several product
-                        // renders. Dimming the complete render is the only
-                        // truthful treatment available for an offline card
-                        // without generating a second asset that edits the
-                        // manufacturer's artwork.
-                        .opacity(if record.is_online() { 1. } else { 0.38 })
-                        .when_some(glow, |this, (geom, color)| {
-                            this.child(glow_canvas(geom, color))
-                        })
-                        .child(device_image(record, light_enabled, light_settings, pal)),
-                )
+                .child(photo)
                 // Outside the dimmed render, so an offline card's status
                 // stays legible.
                 .child(div().absolute().top_0().left_0().child(transport_glance(
@@ -586,6 +563,29 @@ fn connection_view(
         .child("·")
         .child(transport_icon(record, saved_transport, pal).size_3())
         .child(div().min_w_0().truncate().child(connection_summary(record)))
+}
+
+/// `record`'s photo filling its parent as the gallery and the device page show
+/// it: over a lit keyboard's glow, and dimmed while the device is offline.
+pub(super) fn device_photo(state: &AppState, record: &DeviceRecord, pal: Palette) -> Div {
+    let light_enabled =
+        record.kind == DeviceKind::Light && state.light_enabled_for(&record.device_key());
+    let light_settings = state.light_for(&record.device_key());
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        // The green hardware LED is baked into several product renders.
+        // Dimming the complete render is the only truthful treatment available
+        // for an offline device without generating a second asset that edits
+        // the manufacturer's artwork.
+        .opacity(if record.is_online() { 1. } else { 0.38 })
+        .when_some(keyboard_glow(state, record), |this, (geom, color)| {
+            this.child(glow_canvas(geom, color))
+        })
+        .child(device_image(record, light_enabled, light_settings, pal))
 }
 
 /// The device photo, scaled to fit its container (object-fit contain), or a
