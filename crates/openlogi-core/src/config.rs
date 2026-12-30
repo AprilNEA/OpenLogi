@@ -82,18 +82,13 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// `config/migrate.rs` holds the migrations. The note below covers the current
 /// version only; git history has the earlier ones.
 ///
-/// The MX Creative Keypad's per-device LCD settings —
+/// v12 adds the MX Creative Keypad's per-device LCD settings:
 /// [`DeviceConfig::key_display_brightness`], the styled faces of its LCD keys
-/// ([`DeviceConfig::key_faces`]) and the keys that show a live value
-/// ([`DeviceConfig::live_keys`]) — are optional and did not require a version
-/// bump: each is omitted while unset, and a file without them leaves the panel
-/// as the device holds it and draws each key's action icon. A file that never
-/// sets one stays readable by every v11 build; an older build that meets one
-/// fails on the unknown field rather than dropping it.
-///
-/// v11 adds the `[flow]` section for cross-machine device handoff. A file
-/// without it loads as disabled Flow.
-pub const SCHEMA_VERSION: u32 = 11;
+/// ([`DeviceConfig::key_faces`], [`DeviceConfig::per_app_key_faces`]) and the
+/// keys that show a live value ([`DeviceConfig::live_keys`]). A file without
+/// them leaves the panel as the device holds it and draws each key's action
+/// icon.
+pub const SCHEMA_VERSION: u32 = 12;
 
 /// Top-level config document.
 #[derive(Debug, Clone, Serialize, Deserialize)]
