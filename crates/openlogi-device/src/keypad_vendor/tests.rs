@@ -10,7 +10,6 @@ fn input_payload_selects_the_function_on_the_vendor_channel() {
         Some(&grid[4..])
     );
     assert_eq!(input_payload(&ack, VendorFunction::Image), Some(&ack[4..]));
-    // Each is foreign to the other function.
     assert_eq!(input_payload(&grid, VendorFunction::Image), None);
     assert_eq!(input_payload(&ack, VendorFunction::GridKeys), None);
 }
@@ -35,7 +34,6 @@ fn input_payload_rejects_other_reports_on_the_node() {
         input_payload(&[0x13, 0xff, 0x02], VendorFunction::GridKeys),
         None
     );
-    // A bare header is a frame with an empty payload, not a rejection.
     assert_eq!(
         input_payload(&[0x13, 0xff, 0x02, 0x00], VendorFunction::GridKeys),
         Some(&[][..])

@@ -1,5 +1,3 @@
-//! Tests for keeping a keyboard on the host OS's `0x4531` platform.
-
 use std::sync::{Arc, Mutex};
 
 use super::*;
@@ -14,8 +12,7 @@ const MACOS: HostOs = HostOs {
     }),
 };
 
-/// A descriptor for `os` on platform `platform`, ranged `from..=to` as
-/// `[major, revision]` (`[0, 0]` leaves that end open).
+/// `from` and `to` are `[major, revision]`; `[0, 0]` leaves that end open.
 fn descriptor(platform: u8, descriptor: u8, os: OsMask, from: [u8; 2], to: [u8; 2]) -> Candidate {
     Candidate {
         platform,
@@ -101,7 +98,6 @@ fn an_unknown_version_matches_only_an_open_ended_range() {
     assert_eq!(select_platform(bounded_only, unknown), None);
 }
 
-/// The `0x4531` feature index on the scripted keyboard.
 const FEATURE_INDEX: u8 = 0x0e;
 
 /// A three-slot keyboard with Windows (0), macOS (1) and iOS (2) platforms.
@@ -112,11 +108,9 @@ struct Keyboard {
     current_host: u8,
     descriptors: Vec<[u8; 8]>,
     platforms: [u8; 3],
-    /// Whether a `setHostPlatform` write changes the slot.
     takes_writes: bool,
-    /// Every `setHostPlatform` request, as `[host, platform, reserved]`.
+    /// `[host, platform, reserved]`.
     writes: Vec<[u8; 3]>,
-    /// How many requests reached the keyboard.
     requests: usize,
 }
 
@@ -333,7 +327,6 @@ async fn a_write_withdrawn_before_it_starts_sends_nothing() {
     .await
     .expect("nothing to write");
     assert_eq!(outcome, OsLayoutOutcome::Withdrawn);
-    // Asked once, before any request.
     assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert_eq!(keyboard.lock().expect("keyboard lock").requests, 0);
 }

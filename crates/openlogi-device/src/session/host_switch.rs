@@ -1,8 +1,6 @@
 //! Keyboard-initiated host-switch synchronization.
 //!
-//! A session watches one keyboard and moves the linked pointing devices to
-//! the host that the keyboard switches to. It learns of a switch in one of
-//! three ways:
+//! A session learns that its keyboard switches hosts in one of three ways:
 //!
 //! - Announcement: a keyboard can announce a switch that the user starts on
 //!   it with a `ChangeHost` (`0x1814`) event, before it leaves this host.
@@ -11,8 +9,7 @@
 //!   [`ChangeHostFeatureCapabilities::ANNOUNCES_HOST_CHANGE`]
 //!   (reverse-engineered, see [`hidpp::feature::change_host`]). The session
 //!   listens on every keyboard, because some keyboards without that
-//!   capability also announce (a K880, #1145). When the keyboard reports the
-//!   capability, the session leaves the reporting of its host keys alone.
+//!   capability also announce (a K880, #1145).
 //! - Diverted keys: the session diverts the host keys (`0x1b04`), so the
 //!   keyboard does not switch by itself. The session moves the linked devices
 //!   first and the keyboard last: once the keyboard leaves this host, its
@@ -20,10 +17,7 @@
 //!   A key counts when it is released, not when it is pressed. The session
 //!   hands the keys back to the firmware before anything moves, and a K580
 //!   whose keys were handed back while one was held left this host by itself,
-//!   before the linked devices could follow (#2352). A stop that a software
-//!   request asks for ([`HostSwitchStopReason::Handoff`]) waits, for a bounded
-//!   time, for a held key to come up before it hands the keys back, for the
-//!   same reason. Any other stop hands them back at once.
+//!   before the linked devices could follow (#2352).
 //! - Analytics: the host keys keep their function and also report to
 //!   software.
 //!
@@ -104,10 +98,9 @@ const HOST_TASK_IDS: [(reprog_controls::TaskId, u8); 3] = [
     (reprog_controls::task_ids::HOST_SWITCH_CHANNEL_3, 2),
 ];
 const HIDPP_OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
-/// The whole advisory `HostsInfo` check in [`host_slot_is_empty`]. Its two
-/// reads are optional, so they must not use up the budget of the switch they
-/// guard: the agent gives a whole `switch_host` 5 s, and Flow 1 s to prepare
-/// each device.
+/// The two reads of the advisory `HostsInfo` check are optional, so they must
+/// not use up the budget of the switch they guard: the agent gives a whole
+/// `switch_host` 5 s, and Flow 1 s to prepare each device.
 const HOSTS_INFO_BUDGET: Duration = Duration::from_millis(500);
 /// How long a [`HostSwitchStopReason::Handoff`] waits for a held host key to
 /// come up before it hands the keys back anyway. A key held down this long is
@@ -124,7 +117,6 @@ enum ReportingMode {
     Analytics,
 }
 
-/// A host key that a session arms, and the reporting it restores the key to.
 #[derive(Clone, Copy)]
 struct ArmedControl {
     cid: u16,
@@ -189,9 +181,6 @@ impl From<IoSuspended> for HostSwitchError {
     }
 }
 
-/// Carries a host-switch failure across the IPC boundary in the vocabulary
-/// the other Easy-Switch commands already use.
-///
 /// The impl lives here for the same reason as `From<BackendError>`: the
 /// orphan rule allows one home, and `openlogi-core` must not depend on this
 /// crate. A timeout keeps only the coarse [`HidppOperation::ChangeHost`],
@@ -221,14 +210,14 @@ impl From<HostSwitchError> for WriteError {
 }
 
 /// Watch `keyboard` for a host switch until a switch, shutdown, or channel
-/// retirement, and move `targets` after the keyboard.
+/// retirement.
 ///
-/// A diverted key press returns the requested host
-/// ([`HostSwitchFollowUp::Switch`]): the caller moves `targets` and then the
-/// keyboard. When the keyboard switches by itself, the session moves
-/// `targets` before it returns ([`HostSwitchFollowUp::AwaitDeparture`]).
-/// The caller must retain any pending restoration and finish it before it
-/// switches hosts or starts a successor session.
+/// After a diverted key press the caller moves `targets` and then the
+/// keyboard ([`HostSwitchFollowUp::Switch`]). When the keyboard switches by
+/// itself, the session moves `targets` before it returns
+/// ([`HostSwitchFollowUp::AwaitDeparture`]). The caller must retain any
+/// pending restoration and finish it before it switches hosts or starts a
+/// successor session.
 pub async fn run_host_switch_session(
     keyboard: DeviceRoute,
     targets: &[DeviceRoute],
@@ -293,8 +282,7 @@ pub async fn run_host_switch_session(
         Err(failure) => {
             let (error, pending) = *failure;
             // A keyboard that is leaving stops answering, so the arm can
-            // fail because of the switch itself. The linked devices still
-            // follow a departure that the keyboard queued.
+            // fail because of the switch itself.
             if let Some(HostSwitchStop::Departed(host)) =
                 queued_departure(&mut triggers, position, &mut hosts)
             {
@@ -339,8 +327,6 @@ pub async fn run_host_switch_session(
     Ok(restore_after(stop, pending, &shared, registry, &device_io).await)
 }
 
-/// The host keys that a session armed, the `ReprogControlsV4` index they
-/// were armed through, and the listener that hears them.
 #[derive(Default)]
 struct ArmedHostKeys {
     armed: Vec<ArmedControl>,
@@ -348,13 +334,8 @@ struct ArmedHostKeys {
     listener: Option<MessageListenerGuard>,
 }
 
-/// Why the host keys could not be armed, and the restoration that a partial
-/// arm left.
 type ArmFailure = (HostSwitchError, Option<PendingHostSwitchRestore>);
 
-/// Arm the host keys of the keyboard on `shared`, unless it `announces` its
-/// host changes. A keyboard without `ReprogControlsV4` arms nothing.
-///
 /// Every host key is read before the first one is armed, and the listener
 /// that sends their presses to `triggers` is installed in between: the
 /// keyboard reports a key as soon as it applies the write, and no listener
@@ -409,8 +390,6 @@ async fn arm_host_keys(
     }
 }
 
-/// The devices that a session moves after its keyboard, and what moving them
-/// needs.
 #[derive(Clone, Copy)]
 struct Followers<'a> {
     targets: &'a [DeviceRoute],
@@ -419,9 +398,6 @@ struct Followers<'a> {
     device_io: &'a DeviceIoGate,
 }
 
-/// Move the `followers` after a keyboard that is leaving this host, and
-/// return the restoration of its host keys, which the owner finishes once the
-/// keyboard is back.
 async fn depart(
     departure: Departure<'_>,
     pending: Option<PendingHostSwitchRestore>,
@@ -455,8 +431,6 @@ async fn depart(
     HostSwitchSessionOutcome::Departed { restore }
 }
 
-/// Listen on `channel` for the `ChangeHost` announcements of the keyboard at
-/// `keyboard_index`, and send each one to `triggers`.
 fn listen_for_announcements(
     channel: &HidppChannel,
     keyboard_index: u8,
@@ -474,8 +448,6 @@ fn listen_for_announcements(
     })
 }
 
-/// Listen on `channel` for the armed host keys of the keyboard at
-/// `keyboard_index`, and send each press and release to `triggers`.
 fn listen_for_host_keys(
     channel: &HidppChannel,
     keyboard_index: u8,
@@ -499,8 +471,6 @@ fn listen_for_host_keys(
     })
 }
 
-/// Listen on `channel` for the replies to renames of the slots of the
-/// keyboard at `keyboard_index`, and send a [`HostTrigger::Renamed`] for each.
 fn listen_for_renames(
     channel: &HidppChannel,
     keyboard_index: u8,
@@ -515,8 +485,6 @@ fn listen_for_renames(
     })
 }
 
-/// Restore the host keys that the session armed on `shared`, after a `stop`
-/// other than a departure.
 async fn restore_after(
     stop: HostSwitchStop,
     pending: Option<PendingHostSwitchRestore>,
@@ -560,7 +528,6 @@ async fn restore_after(
     }
 }
 
-/// What a listener saw on the keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HostTrigger {
     /// A diverted host key for this zero-based host is held down. The
@@ -571,25 +538,19 @@ enum HostTrigger {
     /// A host key with analytics reporting was pressed for this zero-based
     /// host. The keyboard switches by itself.
     Reported(u8),
-    /// The keyboard announced a host change.
     Announced(HostChangeRequest),
-    /// A slot of the keyboard was renamed. The keyboard stays on this host.
     Renamed,
 }
 
-/// The keyboard's `ChangeHost` state when the session armed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct KeyboardPosition {
     feature_index: u8,
     version: u8,
     host_count: u8,
     current_host: u8,
-    /// The keyboard reports
-    /// [`ChangeHostFeatureCapabilities::ANNOUNCES_HOST_CHANGE`].
     announces: bool,
 }
 
-/// `ChangeHost` on the keyboard, located before its state is read.
 struct ChangeHostOnKeyboard {
     index: u8,
     version: u8,
@@ -640,9 +601,8 @@ impl KeyboardPosition {
         })
     }
 
-    /// The stop that `trigger` asks for, or `None` for a trigger that does
-    /// not move the keyboard to another valid host. A diverted key stops the
-    /// session only once it is released, which [`watch_host_switch`] tracks.
+    /// A diverted key stops the session only once it is released, which
+    /// [`watch_host_switch`] tracks.
     fn stop_for(self, trigger: HostTrigger) -> Option<HostSwitchStop> {
         let leaves_for = |host: u8| host < self.host_count && host != self.current_host;
         match trigger {
@@ -659,7 +619,6 @@ impl KeyboardPosition {
     }
 }
 
-/// Why monitoring an armed host-switch session stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HostSwitchStop {
     /// The diverted key for this zero-based host was pressed and released.
@@ -669,8 +628,8 @@ enum HostSwitchStop {
     /// Teardown was requested while inventory still published the channel
     /// that armed the session.
     Shutdown,
-    /// The keyboard's receiver slot went offline, but inventory still owns
-    /// the USB transport. Restoration may reuse it once the slot returns.
+    /// Inventory still owns the USB transport. Restoration may reuse it once
+    /// the slot returns.
     ReceiverSlotGone,
     /// The channel that armed the session must not be written through again:
     /// inventory removed or replaced it, or the owner reported the keyboard
@@ -688,8 +647,8 @@ impl HostSwitchStop {
         }
     }
 
-    /// A stop that did not itself retire the channel. Re-checking inventory
-    /// keeps a simultaneously ready replacement from being written underneath.
+    /// Re-checking inventory keeps a simultaneously ready replacement from
+    /// being written underneath.
     fn for_current_publication(registry: &ChannelRegistry, shared: &SharedChannel) -> Self {
         match registry.publication(shared) {
             PublicationState::Current => Self::Shutdown,
@@ -731,9 +690,8 @@ async fn monitor_host_switch(
     }
 }
 
-/// A departure that a listener queued before the channel changed. The
-/// keyboard announces or reports a switch before it leaves, so inventory can
-/// retire its channel before the session reads the trigger. The linked
+/// The keyboard announces or reports a switch before it leaves, so inventory
+/// can retire its channel before the session reads the trigger. The linked
 /// devices still follow; a press is dropped, because only the keyboard's
 /// channel could move the keyboard.
 ///
@@ -757,10 +715,9 @@ fn queued_departure(
     None
 }
 
-/// The host that a queued announcement names, for a session that could not
-/// read the keyboard's position. Only a change to another host is checked
-/// here. Each linked device checks the host against its own host count and
-/// empty slots before it moves.
+/// For a session that could not read the keyboard's position. Only a change to
+/// another host is checked here. Each linked device checks the host against its
+/// own host count and empty slots before it moves.
 fn announced_host(triggers: &mut mpsc::UnboundedReceiver<HostTrigger>) -> Option<u8> {
     while let Ok(trigger) = triggers.try_recv() {
         if let HostTrigger::Announced(HostChangeRequest { from, to }) = trigger
@@ -782,9 +739,9 @@ async fn watch_host_switch(
     hosts: &mut KeyboardHosts,
 ) -> HostSwitchStop {
     let mut registry_changes = registry.subscribe();
-    // The diverted host key that is held down. Its host is asked for when
-    // the key is released: the restore that follows the stop hands the key
-    // back to the firmware, which must not see it go up (#2352).
+    // The host is asked for when the key is released: the restore that follows
+    // the stop hands the key back to the firmware, which must not see it go up
+    // (#2352).
     let mut held_host = None;
     loop {
         if !registry.is_current(shared) {
@@ -865,9 +822,6 @@ async fn watch_host_switch(
     }
 }
 
-/// Wait until the diverted host key that is held down comes up. Gives up when
-/// the key stays down for [`HELD_KEY_RELEASE_TIMEOUT`], when inventory no
-/// longer publishes `shared`, and when the listener ends.
 async fn wait_for_key_release(
     triggers: &mut mpsc::UnboundedReceiver<HostTrigger>,
     registry: &ChannelRegistry,
@@ -897,12 +851,9 @@ async fn wait_for_key_release(
     }
 }
 
-/// A keyboard that is switching to `host` by itself.
 #[derive(Clone, Copy)]
 struct Departure<'a> {
     keyboard: &'a SharedChannel,
-    /// The keyboard's slot table, read when the session armed and again
-    /// after each rename.
     hosts: Option<&'a HostTable>,
     host: u8,
 }
@@ -917,8 +868,7 @@ impl<'a> Departure<'a> {
     }
 }
 
-/// Move every reachable linked device after a keyboard that is leaving.
-/// Never writes to the keyboard. Failures are logged per device.
+/// Never writes to the keyboard.
 async fn follow_departure(
     departure: Departure<'_>,
     targets: &[DeviceRoute],
@@ -956,8 +906,7 @@ async fn follow_departure(
     }
 }
 
-/// Move `target` after the keyboard of `departure`. Returns the slot that it
-/// switched to, or `None` when it already used that slot.
+/// `None` when the device already used that slot.
 async fn follow_on(
     target: &DeviceRoute,
     departure: Departure<'_>,
@@ -975,10 +924,6 @@ async fn follow_on(
     Ok(apply_host_change(change).await?.then_some(slot))
 }
 
-/// Read-only checks before the linked device at `device_index` follows a
-/// keyboard to `host`. The slot comes from [`follower_host`]; the device's
-/// own slot names are read only when the keyboard names `host`. Returns the
-/// slot with the change.
 async fn prepare_follower_change(
     channel: Arc<HidppChannel>,
     device_index: u8,
@@ -998,8 +943,6 @@ async fn prepare_follower_change(
     Ok((slot, change))
 }
 
-/// The channel to command `target` through: the one inventory publishes for
-/// it, else the keyboard's receiver channel, else a pooled one.
 async fn follower_channel(
     target: &DeviceRoute,
     keyboard: &SharedChannel,
@@ -1032,9 +975,7 @@ pub async fn switch_linked_hosts(
     // Validate the keyboard's own move before touching anything: preparation is
     // read-only, but it is the step that rejects an unpaired host slot, and
     // discovering that *after* the mice have moved would strand them on a host
-    // the keyboard never reaches. Applying it still happens last, because once
-    // the keyboard leaves this host its channel can no longer command a mouse
-    // sharing the same receiver.
+    // the keyboard never reaches.
     let mut keyboard_device = timed_hidpp(
         "opening host-change device",
         Device::new(Arc::clone(&channel), keyboard.device_index()),
@@ -1073,13 +1014,10 @@ pub async fn switch_linked_hosts(
 
 /// Switch one device on an already-open shared channel to the zero-based `host`.
 ///
-/// The device's reported host count is validated before writing, and a slot
-/// that `HostsInfo` reports as truly empty is refused (see
-/// `host_slot_is_empty`). A `true` result means the fire-and-forget write was
-/// issued; it cannot confirm that the device arrived at the destination,
-/// because the device leaves this channel as soon as the write takes effect.
-/// `false` means the device already reported `host` as current, so no write
-/// was needed.
+/// A `true` result means the fire-and-forget write was issued; it cannot
+/// confirm that the device arrived at the destination, because the device
+/// leaves this channel as soon as the write takes effect. `false` means the
+/// device already reported `host` as current, so no write was needed.
 ///
 /// # Errors
 ///
@@ -1095,10 +1033,9 @@ pub async fn switch_host_on(shared: &SharedChannel, host: u8) -> Result<bool, Ho
 /// [`switch_host_on`] for a device that must still be the one with `unit_id`.
 ///
 /// A receiver slot can be paired to another device between the request and
-/// this write, and the route alone cannot tell. The device's `0x0003` unit ID
-/// is read first, and a different one fails with
-/// [`HostSwitchError::DeviceChanged`] before anything is written. A zero
-/// `unit_id` means the caller never learned it, and skips the comparison.
+/// this write, and the route alone cannot tell. A different unit ID fails
+/// before anything is written. A zero `unit_id` means the caller never learned
+/// it, and skips the comparison.
 ///
 /// # Errors
 ///
@@ -1118,9 +1055,8 @@ pub async fn switch_host_on_unit(
     apply_host_change(change).await
 }
 
-/// Refuse when `device` reports another `0x0003` unit ID than `expected`. A
-/// zero `expected` and a device without the feature pass: nothing is known to
-/// compare.
+/// A zero `expected` and a device without the feature pass: nothing is known
+/// to compare.
 async fn ensure_unit_id(device: &mut Device, expected: [u8; 4]) -> Result<(), HostSwitchError> {
     if expected == [0; 4] {
         return Ok(());
@@ -1152,7 +1088,6 @@ async fn ensure_unit_id(device: &mut Device, expected: [u8; 4]) -> Result<(), Ho
 /// off this host and cannot be undone from here.
 ///
 /// The value keeps the device's channel open until it is applied or dropped.
-/// Dropping it writes nothing.
 #[must_use = "dropping a prepared host switch writes nothing"]
 pub struct PreparedHostSwitch(PreparedHostChange);
 
@@ -1163,8 +1098,7 @@ impl PreparedHostSwitch {
         self.0.host
     }
 
-    /// Whether the device still has to move. `false` means the device already
-    /// reported the destination as its current host.
+    /// Whether the device still has to move.
     #[must_use]
     pub const fn is_required(&self) -> bool {
         self.0.required
@@ -1207,9 +1141,7 @@ impl From<PrepareHostSwitchError> for HostSwitchError {
     }
 }
 
-/// Run every read-only check for moving one device on an already-open shared
-/// channel to the zero-based `host`, within the same budget as [`prepare_host_switch`].
-/// [`PreparedHostSwitch::apply`] writes.
+/// Run every read-only check for moving one device to the zero-based `host`.
 ///
 /// # Errors
 ///
@@ -1229,9 +1161,7 @@ pub async fn prepare_host_switch_on(
     .map(PreparedHostSwitch)
 }
 
-/// Open `route` from `channel_pool` and run every read-only check for moving
-/// that device to the zero-based `host`, all within `budget`.
-/// [`PreparedHostSwitch::apply`] writes.
+/// Open `route` from `channel_pool` and run every read-only check on it.
 ///
 /// The caller must hold exclusive receiver access for the whole preparation
 /// and write, as the keyboard-driven host transition does. It must not put a
@@ -1259,8 +1189,6 @@ pub async fn prepare_host_switch(
         .map(PreparedHostSwitch)
 }
 
-/// The host keys among `controls`, each with the reporting it has before the
-/// session arms it. Only reads the keyboard.
 async fn read_host_controls(
     controls: &ReprogControlsV4,
 ) -> Result<Vec<ArmedControl>, HostSwitchError> {
@@ -1307,7 +1235,6 @@ async fn read_host_controls(
     Ok(host_keys)
 }
 
-/// Arm each of `host_keys`, adding it to `armed` before its write.
 async fn arm_host_controls(
     controls: &ReprogControlsV4,
     host_keys: &[ArmedControl],
@@ -1414,7 +1341,6 @@ async fn prepare_host_change(
     prepare_follower_change(channel, target.device_index(), keyboard_hosts, host).await
 }
 
-/// [`prepare_host_change_with`] for the device at `device_index` on `channel`.
 async fn prepare_host_change_on(
     channel: &Arc<HidppChannel>,
     device_index: u8,
@@ -1432,8 +1358,6 @@ async fn prepare_host_change_on(
         .map_err(PrepareHostSwitchError::CannotSwitch)
 }
 
-/// [`prepare_host_change_on`] for the channel that `channel` opens, all within
-/// `budget`.
 async fn prepare_host_change_within(
     channel: impl Future<Output = Result<Arc<HidppChannel>, HostSwitchError>>,
     device_index: u8,
@@ -1461,8 +1385,6 @@ async fn prepare_host_change_within(
         .map_err(PrepareHostSwitchError::CannotSwitch)
 }
 
-/// Read-only checks before `device` moves to `host`: the host is in range,
-/// and the device does not report it as an empty slot.
 async fn prepare_host_change_with(
     device: &mut Device,
     device_index: u8,
@@ -1528,8 +1450,6 @@ where
         .map_err(|error| hidpp_error(operation, error))
 }
 
-/// Whether the device explicitly reports `host` as an empty slot.
-///
 /// `ChangeHost`'s `host_count` counts the device's RF channels, not the ones
 /// that have a pairing. Switching to an empty slot is not refused by the
 /// device: `setCurrentHost` is fire-and-forget and a successful switch usually
@@ -1551,9 +1471,6 @@ where
 /// `name_len` is independent evidence the slot has a stored pairing, so it
 /// overrides an `Empty` status; only a slot with both `Empty` and no name is
 /// treated as truly empty.
-///
-/// A device that does not answer within [`HOSTS_INFO_BUDGET`] has not said
-/// the slot is empty either.
 async fn host_slot_is_empty(device: &mut Device, host: u8) -> bool {
     timeout(HOSTS_INFO_BUDGET, slot_reported_empty(device, host))
         .await
@@ -1628,9 +1545,8 @@ pub(super) fn host_channel(info: reprog_controls::CtrlIdInfo) -> Option<u8> {
         })
 }
 
-/// The trigger that `event` is for one of the armed `controls`. A diverted
-/// press and an analytics report count only for a control armed in that
-/// mode: the keyboard switches by itself only after the analytics report.
+/// A diverted press and an analytics report count only for a control armed in
+/// that mode: the keyboard switches by itself only after the analytics report.
 /// A diverted report that names no diverted host key releases them all.
 fn key_trigger(
     controls: &[ArmedControl],

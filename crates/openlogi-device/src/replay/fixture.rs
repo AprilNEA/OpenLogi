@@ -1,5 +1,3 @@
-//! Shared topology for sanitized single-device capture and corpus replay.
-
 use super::{
     ChannelConnection, NodePresence, OpenOutcome, RawWriterAvailability, ReceiverLinkState,
     ReceiverSlot, ReceiverSlotState, ReplayBackend, ReplayChannel, ReplayError, ReplayNode,
@@ -101,7 +99,6 @@ impl ReplayBackend {
     /// Publish a recorded operation's route without an unrecorded inventory probe.
     ///
     /// Use this setup with a backend created by [`Self::from_profile`].
-    /// This fixture setup exercises the real route opener and channel registry.
     /// Inventory discovery itself requires separate enumeration cassettes.
     pub async fn publish_route(
         &self,

@@ -1,7 +1,3 @@
-//! Probing a Bolt receiver: its pairing registers name every occupied slot,
-//! the arrival drain adds what is live, and the slots' feature tables are walked
-//! concurrently once the register phase is released.
-
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -33,10 +29,9 @@ use crate::inventory::events::EventSubscriptionHandle;
 use crate::inventory::features::ProbedFeatures;
 use crate::inventory::mappings::{map_kind, resolve_device_kind};
 
-/// Probe a Bolt receiver under its register phase, which is dropped once the
-/// register reads are done: the slot walks that follow address each device
-/// by index under this process's own software id, and another process may
-/// have the receiver's registers meanwhile.
+/// The register phase is dropped once the register reads are done: the slot
+/// walks that follow address each device by index under this process's own
+/// software id, and another process may have the receiver's registers meanwhile.
 pub(super) async fn probe_bolt_receiver(
     channel: Arc<HidppChannel>,
     info: NodeInfo,
@@ -46,7 +41,7 @@ pub(super) async fn probe_bolt_receiver(
 ) -> NodeProbe {
     // Pairing count proves receiver liveness. Check it before optional metadata,
     // and stop on failure instead of consuming the whole-node budget on a dead
-    // channel. Use the same receiver-operation policy as the Unifying path.
+    // channel.
     let pairing_count = match timeout(RECEIVER_OPERATION_TIMEOUT, bolt.count_pairings()).await {
         Ok(Ok(count)) => count,
         result => {
@@ -73,8 +68,7 @@ pub(super) async fn probe_bolt_receiver(
     let by_slot: HashMap<u8, BoltDeviceConnection> =
         connections.into_iter().map(|c| (c.index, c)).collect();
 
-    // Phase 1 — read each occupied slot's identity from the receiver,
-    // sequentially. These reads all address the receiver (index 0xff), and the
+    // Sequential: these reads all address the receiver (index 0xff), and the
     // channel correlates responses by register, not by the slot in the request
     // payload, so overlapping them could hand one slot's response to another
     // (wrong unit id / online / kind). They are cheap register reads, so
@@ -87,12 +81,11 @@ pub(super) async fn probe_bolt_receiver(
     }
     drop(registers);
 
-    // Phase 2 — walk each occupied slot's feature table concurrently. Every walk
-    // addresses its own device index, so responses route by index (no
-    // cross-talk), and this per-device walk is the slow part a laggy device
-    // would otherwise serialize the rest of the receiver behind. Each is bounded
-    // independently by `bolt_slot_probe`; the ordered identity list keeps the
-    // device list stable across ticks without an explicit sort.
+    // Concurrent: every walk addresses its own device index, so responses route
+    // by index (no cross-talk), and this per-device walk is the slow part a laggy
+    // device would otherwise serialize the rest of the receiver behind. The
+    // ordered identity list keeps the device list stable across ticks without an
+    // explicit sort.
     let slot_results = identities
         .iter()
         .map(|identity| walk_bolt_slot(&channel, identity, pass))
@@ -109,15 +102,12 @@ pub(super) async fn probe_bolt_receiver(
     assemble_bolt_probe(receiver, Some(pairing_count), slot_results)
 }
 
-/// Fold a Bolt receiver's per-slot results into a [`NodeProbe`].
+/// `slot_results` holds one entry per *occupied* slot in slot order; empty or
+/// unreadable slots never reach here.
 ///
-/// `slot_results` holds one entry per *occupied* slot in slot order — empty or
-/// unreadable slots are dropped in phase 1 ([`read_bolt_slot_identity`]) and
-/// never reach here. The verdict is `Healthy` only when the pairing-count
-/// register answered AND every counted slot was readable. `None` (the
-/// receiver didn't answer, e.g. a parked channel) is `Failed`; a shortfall is
-/// `Partial`. Both are "couldn't fully check", so the ledger replays the last
-/// good snapshot instead of presenting the partial walk as the new truth
+/// A receiver that didn't answer (e.g. a parked channel) and a shortfall of
+/// readable slots are both "couldn't fully check", so the ledger replays the
+/// last good snapshot instead of presenting the partial walk as the new truth
 /// (#218); `Partial` also tells it the receiver is alive. A slot whose feature
 /// walk merely timed out still counts here — it falls back to cached/identity
 /// data in [`walk_bolt_slot`].
@@ -163,25 +153,18 @@ pub(in crate::inventory) fn assemble_bolt_probe(
     }
 }
 
-/// Identity read from the receiver's registers for one occupied Bolt slot
-/// (phase 1). Both reads address the receiver at index `0xff`, and the channel
-/// correlates responses by register — not by the slot encoded in the request
-/// payload — so they must be issued sequentially, never overlapped across slots.
 struct BoltSlotIdentity {
     slot: u8,
     codename: Option<String>,
-    /// Cache key from the pairing register's unit id. `None` = all-zero id
-    /// (unidentifiable): don't cache; always probe when online.
+    /// `None` = all-zero unit id (unidentifiable): don't cache; always probe
+    /// when online.
     id: Option<CacheKey>,
     online: bool,
     register_kind: DeviceKind,
     wpid: Option<u16>,
 }
 
-/// Read one Bolt slot's identity from the receiver's pairing + codename
-/// registers. Returns `None` when the slot is empty or its pairing register
-/// didn't read this tick. Must be called sequentially across slots — see
-/// [`probe_bolt_receiver`].
+/// Must be called sequentially across slots — see [`probe_bolt_receiver`].
 async fn read_bolt_slot_identity(
     bolt: &BoltReceiver,
     event: Option<&BoltDeviceConnection>,
@@ -195,8 +178,8 @@ async fn read_bolt_slot_identity(
         }
     };
     let codename = bolt.get_device_codename(slot).await.ok();
-    // Prefer event data when present — it's a live response. Fall back to the
-    // pairing register for sleeping devices that didn't reply.
+    // Event data is a live response. Fall back to the pairing register for
+    // sleeping devices that didn't reply.
     let online = event.map_or(pairing.online, |c| c.online);
     let bolt_kind = event.map_or(pairing.kind, |c| c.kind);
     let wpid = event.map(|c| c.wpid);
@@ -210,9 +193,6 @@ async fn read_bolt_slot_identity(
         "paired slot"
     );
 
-    // The pairing register gives the device's unit id cheaply every tick — its
-    // stable cache identity. An all-zero id is treated as unidentifiable (don't
-    // cache; always probe when online).
     let id = (pairing.unit_id != [0u8; 4]).then_some(CacheKey::Bolt {
         unit_id: pairing.unit_id,
     });
@@ -226,10 +206,6 @@ async fn read_bolt_slot_identity(
     })
 }
 
-/// Walk one identified Bolt slot's HID++ feature table (phase 2). Addresses the
-/// device at its own index, so this is safe to run concurrently across slots.
-/// Always yields the device — a timed-out or failed walk falls back to the
-/// slot's cached / identity-only data — plus its cache contribution this tick.
 async fn walk_bolt_slot(
     channel: &Arc<HidppChannel>,
     identity: &BoltSlotIdentity,
@@ -247,9 +223,7 @@ async fn walk_bolt_slot(
 
     // Cap the feature walk per slot so one device that stops answering can't
     // burn the whole receiver's budget and time out `probe_one` — which would
-    // drop *every* device on the receiver. A timed-out slot falls back to its
-    // cached probe (its pairing-register identity read fine in phase 1),
-    // mirroring the Unifying path (#218).
+    // drop *every* device on the receiver (#218).
     let slot_budget = pass.timeouts.bolt_slot_probe;
     let probe_result = timeout(
         slot_budget,
@@ -301,8 +275,6 @@ async fn walk_bolt_slot(
             .clone()
             .or_else(|| identity.codename.clone()),
         wpid,
-        // Prefer the device's own `0x0005` type; the register kind is the
-        // offline fallback.
         kind: resolve_device_kind(probe.kind, register_kind),
         online,
         battery: probe.battery,

@@ -3,9 +3,7 @@
 //! The devices speak ordinary HID++ and are handled by the generic device
 //! layer. They are listed because some of them report no (or an unmodelled)
 //! `DeviceType` on feature `0x0005`, so the protocol cannot name a kind — and
-//! kind decides the capture plane. This table is the direct-path sibling of
-//! the receiver pairing register: a per-product identity fact claimed here,
-//! which `openlogi-device` converts to a `DeviceKind` at its own boundary.
+//! kind decides the capture plane.
 //!
 //! An entry also carries its LCD key panel's geometry, the one hardware fact
 //! no protocol feature reports: the panel is driven over a vendor report, so
@@ -71,8 +69,8 @@ impl KeyGrid {
         key.row < self.rows && key.col < self.cols
     }
 
-    /// The cell of the key at zero-based `index`, counting row-major — left
-    /// to right, then top to bottom — the way a keypad numbers its keys.
+    /// The cell at zero-based `index`, row-major the way a keypad numbers its
+    /// keys.
     #[must_use]
     pub const fn cell(self, index: u16) -> KeyPosition {
         KeyPosition {
@@ -82,15 +80,12 @@ impl KeyGrid {
     }
 }
 
-/// The MX Creative Keypad's key grid: three rows of three, which its vendor
-/// report numbers row-major from the top-left.
+/// The MX Creative Keypad's key grid, which its vendor report numbers row-major
+/// from the top-left.
 pub const MX_CREATIVE_KEYPAD_GRID: KeyGrid = KeyGrid { rows: 3, cols: 3 };
 
-/// Where a keypad's square LCD keys sit on its panel, in panel pixels.
-///
-/// Keys are laid out on a regular grid: the key at `(row, col)` is the
-/// `key_size`-square tile whose top-left corner is
-/// `origin + (col, row) · pitch`.
+/// In panel pixels. The key at `(row, col)` is the `key_size`-square tile whose
+/// top-left corner is `origin + (col, row) · pitch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyDisplay {
     /// Side length of one key's tile.
@@ -132,7 +127,7 @@ const MX_CREATIVE_KEYPAD_DISPLAY: KeyDisplay = KeyDisplay {
 pub const KEYPADS: &[KeypadDescriptor] = &[
     // MX Creative Keypad — wired USB-C only, HID++ 4.5. Its `0x0005` marketing
     // name reads correctly, but its DeviceType is `None`, so this entry is the
-    // only kind source for it (see `openlogi-device`'s direct-path resolve).
+    // only kind source for it.
     KeypadDescriptor::logitech(0xc354, "MX Creative Keypad", MX_CREATIVE_KEYPAD_DISPLAY),
 ];
 

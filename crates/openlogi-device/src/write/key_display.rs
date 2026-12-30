@@ -1,8 +1,5 @@
-//! Images on a keypad's LCD keys — the MX Creative Keypad's vendor image
-//! write.
-//!
-//! The keys are tiles of one panel, and no HID++ feature drives it: an image
-//! goes out as one or more 4095-byte output reports `0x14` on the vendor
+//! A keypad's LCD keys are tiles of one panel, and no HID++ feature drives it: an
+//! image goes out as one or more 4095-byte output reports `0x14` on the vendor
 //! channel (`ff 02`) that also carries the grid-key presses. The first packet
 //! is
 //!
@@ -20,9 +17,7 @@
 //! The layout follows `node-logitech-mx-creative-console` (MIT), and was
 //! verified on hardware with `openlogi-hid`'s `mx_keypad_lcd_probe` (2026-10):
 //! single-packet JPEG tiles at the registry's key positions filled each key
-//! edge to edge, each answered by `13 ff 02 2b c1 00 01`. Where the panel's
-//! keys sit is the product's identity fact, owned by
-//! [`openlogi_device_registry::keypad`].
+//! edge to edge, each answered by `13 ff 02 2b c1 00 01`.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -37,24 +32,17 @@ use super::{HidppOperation, WriteError, write_whole_raw_report};
 use crate::keypad_vendor::{VendorFunction, input_payload, output_header};
 use crate::{DeviceRoute, SharedChannel};
 
-/// Bytes 0–3 of every image packet.
 const IMAGE_HEADER: [u8; 4] = output_header(VendorFunction::Image);
-/// Every image packet is a full-width report.
 const PACKET_LEN: usize = 4095;
 const FIRST_HEADER_LEN: usize = 20;
 const NEXT_HEADER_LEN: usize = 5;
-/// Marks every part byte; the acknowledgement echoes the part without it.
 const PART_MARKER: u8 = 0x20;
-/// The status bytes after the echoed part when the device took the image —
-/// the only status the hardware has been seen to send.
+/// The only status the hardware has been seen to send.
 const ACK_ACCEPTED: [u8; 2] = [0x00, 0x01];
-/// How long the device may take to acknowledge an image after its last
-/// packet. Acknowledgements arrive within milliseconds on hardware.
+/// Acknowledgements arrive within milliseconds on hardware.
 const ACK_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// The LCD key panel of the device at `route`, or `None` when its keys are not
-/// displays: only a keypad the route reaches ([`DeviceRoute::keypad`]) has
-/// one.
+/// `None` when the device's keys are not displays.
 #[must_use]
 pub fn key_display_for(route: &DeviceRoute) -> Option<KeyDisplay> {
     route.keypad().map(|keypad| keypad.key_display)
@@ -64,13 +52,12 @@ pub fn key_display_for(route: &DeviceRoute) -> Option<KeyDisplay> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyImageJpeg {
     bytes: Vec<u8>,
-    /// `bytes.len()`, as the write declares it.
     len: u16,
 }
 
 impl KeyImageJpeg {
-    /// Wrap encoded JPEG bytes, or `None` when they are empty or longer than
-    /// the write can declare (`u16::MAX`).
+    /// `None` when the bytes are empty or longer than the write can declare
+    /// (`u16::MAX`).
     #[must_use]
     pub fn new(bytes: Vec<u8>) -> Option<Self> {
         let len = u16::try_from(bytes.len()).ok().filter(|&len| len > 0)?;
@@ -83,14 +70,12 @@ impl KeyImageJpeg {
         &self.bytes
     }
 
-    /// The length field of the image write's first packet.
     fn declared_len(&self) -> u16 {
         self.len
     }
 }
 
-/// Draw `image` on `key` of the panel `display` describes, through the
-/// already-open channel `shared`, and wait for the device to acknowledge it.
+/// Waits for the device to acknowledge the image.
 ///
 /// `image` must already be encoded at `display.key_size` square; the device
 /// places it, it does not scale it. A key off `display`'s grid is
@@ -144,10 +129,8 @@ pub async fn write_key_image_on(
     Ok(())
 }
 
-/// The device's answer in `report` to the image write whose acknowledgement
-/// echoes `ack_part`: `Ok` when it took the image, `Err` with the status it
-/// sent otherwise, and `None` when `report` answers anything else — another
-/// function, another write's part, or a header cut short.
+/// `Err` carries the status of a refused image; `None` when `report` answers
+/// anything else — another function, another write's part, or a header cut short.
 fn image_ack(report: &[u8], ack_part: u8) -> Option<Result<(), [u8; 2]>> {
     match input_payload(report, VendorFunction::Image)? {
         [part, high, low, ..] if *part == ack_part => {
@@ -162,7 +145,7 @@ fn image_ack(report: &[u8], ack_part: u8) -> Option<Result<(), [u8; 2]>> {
     }
 }
 
-/// The part byte of packet `index` (1-based) of a write of `count` packets.
+/// `index` is 1-based.
 fn part_byte(index: u8, count: usize) -> u8 {
     let mut byte = index | PART_MARKER;
     if index == 1 {
@@ -179,8 +162,6 @@ fn packet_header(part: u8) -> [u8; 5] {
     [id, channel_hi, channel_lo, function, part]
 }
 
-/// Split `image` into the vendor write's packets for a `size`-square tile at
-/// `origin`.
 fn image_packets(origin: PanelPoint, size: u16, image: &KeyImageJpeg) -> Vec<Vec<u8>> {
     let jpeg = image.as_bytes();
     let first_len = jpeg.len().min(PACKET_LEN - FIRST_HEADER_LEN);

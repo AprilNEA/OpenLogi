@@ -1,18 +1,10 @@
-//! Driver for Logitech Litra lights.
-//!
 //! Litra is deliberately implemented beside, not inside, the HID++ feature
-//! writers. The shared device registry owns product matching; this driver owns
-//! semantic-range conversion and the two ways of reaching the light, while the
-//! generic transport only owns enumeration and opening the selected HID node.
+//! writers.
 //!
-//! A command first goes to HID++ `0x1990 Illumination` on the light's node,
-//! resolved through the root feature and read back ([`illumination`]). A light
-//! that does not answer there gets the fixed-index raw report the driver has
-//! always sent, which carries no read-back; that answer is remembered for the
-//! node, so later commands go straight to the raw report.
-//!
-//! A light that answers HID++ stays open ([`link`]): commands reuse the
-//! channel, and [`watch`] reports changes made on the light itself.
+//! A light that does not answer HID++ `0x1990 Illumination` on its node gets the
+//! fixed-index raw report the driver has always sent, which carries no
+//! read-back; that answer is remembered for the node, so later commands go
+//! straight to the raw report.
 
 mod illumination;
 mod link;
@@ -38,7 +30,7 @@ use super::WriteError;
 pub use self::link::{LightChange, LightControls, LightWatch};
 
 // LightCommand is pure IPC wire data with no HID++ I/O, so it lives in
-// `openlogi_core::hid::light`; the Litra writes name it through here.
+// `openlogi_core::hid::light`.
 pub use openlogi_core::hid::light::LightCommand;
 pub use openlogi_device_registry::litra::{
     LITRA_BEAM_PRODUCT_ID, LITRA_GLOW_PRODUCT_ID, LitraDescriptor, LitraModel, find_litra,
@@ -75,8 +67,7 @@ const TEMPERATURE_RANGE: LightValueRange = validated_range(
     LightValueUnit::Kelvin,
 );
 
-/// Resolve a model only when the complete raw-HID route matches a registered
-/// Litra interface.
+/// `None` unless the complete route matches a registered Litra interface.
 #[must_use]
 pub fn litra_model_for_route(route: &DeviceRoute) -> Option<LitraModel> {
     let DeviceRoute::RawHid {
@@ -200,31 +191,27 @@ async fn device_lock(route: &DeviceRoute) -> OwnedMutexGuard<()> {
     lock.lock_owned().await
 }
 
-/// Litra nodes that did not answer HID++ `0x1990`, by route and OS node.
-///
-/// Asking again would hold every command for up to [`RESOLVE_TIMEOUT`]. The
-/// answer belongs to the OS node, so a light that comes back as a different
-/// node is asked again; it lasts until the process exits otherwise.
+/// Asking a light that did not answer HID++ `0x1990` again would hold every
+/// command for up to [`RESOLVE_TIMEOUT`]. The answer belongs to the OS node, so a
+/// light that comes back as a different node is asked again; it lasts until the
+/// process exits otherwise.
 static RAW_ONLY: LazyLock<std::sync::Mutex<HashSet<(String, NodeId)>>> =
     LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
 
-/// How the light on a route is reached.
 enum Link {
-    /// HID++ `0x1990`, with read-back; `state` was just read.
+    /// `state` was just read.
     Illumination {
         link: Arc<LiveLink>,
         state: LightState,
     },
-    /// Only the fixed-index raw report, on this node. `refused` holds the
-    /// error when the backend refused the HID++ open this time only.
+    /// `refused` holds the error when the backend refused the HID++ open this
+    /// time only.
     Raw {
         node: NodeInfo,
         refused: Option<crate::backend::BackendError>,
     },
 }
 
-/// Find the light `route` addresses and work out how to reach it.
-///
 /// Opening the node as HID++ can fail for reasons that say nothing about
 /// the light — the backend refused it this time — so that failure falls back
 /// for this command only. A light that opened but did not answer the root
@@ -306,7 +293,6 @@ fn remember_raw_only(key: (String, NodeId), route: &DeviceRoute, reason: &dyn st
         .insert(key);
 }
 
-/// Whether `route` names `model`'s registered Litra interface.
 fn check_route(route: &DeviceRoute, model: LitraModel) -> Result<(), WriteError> {
     let Some(route_model) = litra_model_for_route(route) else {
         return Err(unsupported("raw_hid_route"));
@@ -317,10 +303,8 @@ fn check_route(route: &DeviceRoute, model: LitraModel) -> Result<(), WriteError>
     Ok(())
 }
 
-/// Apply a semantic Litra command to the light on `route`.
-///
-/// Returns the state the light reports afterwards, or `None` when it is
-/// reached only through the raw report, which reads nothing back.
+/// Returns the state the light reports afterwards, or `None` when it is reached
+/// only through the raw report, which reads nothing back.
 pub async fn apply(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
@@ -351,8 +335,8 @@ pub async fn apply(
     Ok(None)
 }
 
-/// Read the state of the light on `route`, or `None` when it is reached only
-/// through the raw report, which reads nothing back.
+/// `None` when the light is reached only through the raw report, which reads
+/// nothing back.
 pub async fn read_state(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
@@ -366,11 +350,9 @@ pub async fn read_state(
     }
 }
 
-/// Watch the light on `route` for changes made on the light itself.
-///
-/// Returns `None` for a light reached only through the raw report, which
-/// announces nothing. A HID++ open the backend refused this time is an
-/// error, so the caller can try again later.
+/// `None` for a light reached only through the raw report, which announces
+/// nothing. A HID++ open the backend refused this time is an error, so the caller
+/// can try again later.
 pub async fn watch(
     backend: &dyn HidBackend,
     route: &DeviceRoute,

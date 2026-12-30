@@ -1,11 +1,4 @@
-//! `openlogi-device` over `async-hid`: this host's HID stack, and the wiring
-//! that points the device layer at it.
-//!
-//! Everything that knows HID++ lives in `openlogi-device` and is handed a
-//! backend. This crate is the backend — enumeration and opening through
-//! `async-hid`, the Windows composite channel, macOS Input Monitoring, the
-//! on-disk probe cache — plus [`host`], which supplies it to the entry points
-//! so a caller who simply means "this machine" need not say so.
+//! `openlogi-device` over `async-hid`: this host's HID stack.
 //!
 //! The device layer's own types are re-exported unchanged, so a consumer
 //! reaches for one path whether it is protocol or platform.
@@ -22,9 +15,8 @@ pub mod permissions;
 pub mod probe_cache;
 pub mod recording;
 
-// The device layer, verbatim. `host` shadows the entry points that need a
-// backend with versions that supply this host's; everything else is the same
-// item under a shorter path.
+// `host` shadows the entry points that need a backend with versions that supply
+// this host's; everything else is the same item under a shorter path.
 pub use openlogi_device::*;
 pub use openlogi_device::{backend, inventory, pairing, session, write};
 

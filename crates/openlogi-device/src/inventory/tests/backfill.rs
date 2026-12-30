@@ -1,5 +1,3 @@
-//! Backfilling an incomplete probe from the cache, field by field.
-
 use super::*;
 
 /// A control-table read that fails half way reads exactly like "no haptic

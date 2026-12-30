@@ -1,10 +1,7 @@
-//! HID++ `0x19c0 ForceSensingButton` reads and writes: the press force of a
-//! force-sensing button such as the MX Master 4's Haptic Sense Panel.
-//!
-//! The button clicks at its firmware default with nothing written, so a
-//! caller writes a force only when the user saved one. Every write reads the
-//! button's range first and clamps into it: ranges differ from unit to unit,
-//! and the protocol layer refuses a force outside the range the button
+//! A force-sensing button clicks at its firmware default with nothing written,
+//! so a caller writes a force only when the user saved one. Every write reads
+//! the button's range first and clamps into it: ranges differ from unit to
+//! unit, and the protocol layer refuses a force outside the range the button
 //! reports.
 
 use std::sync::Arc;
@@ -27,24 +24,20 @@ use super::{
 };
 use crate::SharedChannel;
 
-/// Read the metadata of the button OpenLogi drives: the first, and on the
-/// MX Master 4 the only one, its Haptic Sense Panel. The probe offers the
-/// press force for this button too.
+/// The first button is, on the MX Master 4, the only one: its Haptic Sense Panel.
 pub(crate) async fn panel_button(
     feature: &ForceSensingButtonFeature,
 ) -> Result<ForceButton, Hidpp20Error> {
     feature.get_button_info(ForceButtonIndex::from(0)).await
 }
 
-/// Whether software may change `button`'s press force.
 pub(crate) fn force_button_is_changeable(button: &ForceButton) -> bool {
     button
         .capabilities()
         .contains(ForceButtonCapabilities::CHANGEABLE)
 }
 
-/// Read the press force and its range on an already-open
-/// [`SharedChannel`].
+/// Read the press force and its range.
 pub async fn get_force_sensing_on(shared: &SharedChannel) -> Result<ForceSensingInfo, WriteError> {
     let operation = HidppOperation::ReadForceSensing;
     let index = shared.device_index();
@@ -54,15 +47,13 @@ pub async fn get_force_sensing_on(shared: &SharedChannel) -> Result<ForceSensing
     Ok(info(&button, current))
 }
 
-/// Write `force`, clamped into the range the device reports, on an
-/// already-open [`SharedChannel`], and return what the device reports
-/// afterwards.
+/// `force` is clamped into the range the device reports. Returns what the device
+/// reports afterwards.
 ///
 /// A device that does not let software change its force is refused with
-/// [`WriteError::ForceSensingUnchangeable`] and nothing is written. A force
-/// the device already has is not written again. A failed read-back is
-/// returned as an error, so only a force the device confirmed is ever
-/// saved.
+/// [`WriteError::ForceSensingUnchangeable`] and nothing is written. A failed
+/// read-back is returned as an error, so only a force the device confirmed is
+/// ever saved.
 pub async fn set_force_sensing_on(
     shared: &SharedChannel,
     force: u16,
@@ -148,7 +139,6 @@ async fn read_current(button: &ForceButton, operation: HidppOperation) -> Result
         .map_err(|error| classify_hidpp_error(error, operation, ForceSensingButtonFeature::ID))
 }
 
-/// The IPC snapshot of `button`'s metadata with `current`, its force now.
 fn info(button: &ForceButton, current: u16) -> ForceSensingInfo {
     let range = button.range();
     ForceSensingInfo {

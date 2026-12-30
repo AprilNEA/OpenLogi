@@ -1,10 +1,7 @@
 //! Wireless device pairing for Logi Bolt and Unifying receivers.
 //!
-//! The published `hidpp 0.2` can only *read* existing pairings, and its
-//! `BoltReceiver` is closed to extension. So OpenLogi drives the receiver's
-//! HID++ 1.0 registers directly over the public [`HidppChannel`] primitives,
-//! the same way [`crate::write`] and [`crate::session::gesture`] bypass the crate's
-//! higher-level abstractions.
+//! `hidpp`'s Unifying receiver can only *read* existing pairings, so its lock
+//! and unpair writes go directly to the HID++ 1.0 registers.
 //!
 //! The register layout and notification framing below are reverse engineered
 //! from Solaar (the authoritative open-source reference) and cross-checked
@@ -18,10 +15,6 @@
 //! - **Unifying** (`046d:c52b`, `046d:c532`): open a pairing *lock*; the next
 //!   powered-on unpaired device in range links on its own. No discovery list,
 //!   no passkey.
-//!
-//! Drive a session with [`run_pairing`]: it streams [`PairingEvent`]s out and
-//! takes [`PairingCommand`]s in (the Bolt device pick / cancel). [`unpair`]
-//! removes a slot; [`list_pairing_receivers`] reports what's connectable.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -34,8 +27,7 @@ use tracing::{debug, trace, warn};
 
 pub use hidpp::receiver::bolt::DeviceKind as BoltDeviceKind;
 // Click / PasskeyMethod / ReceiverSelector / PairingError are pure data with
-// no HID++/backend I/O, so they live in `openlogi_core::hid::pairing`; the
-// pairing API names them through here.
+// no HID++/backend I/O, so they live in `openlogi_core::hid::pairing`.
 pub use openlogi_core::hid::pairing::{Click, PairingError, PasskeyMethod, ReceiverSelector};
 
 use openlogi_core::hid::DeviceRoute;
@@ -55,7 +47,6 @@ use registers::{
     write_long_register, write_notification_flags, write_register,
 };
 
-/// HID++ device index addressing the receiver itself (not a paired device).
 const RECEIVER_INDEX: u8 = 0xff;
 
 /// Receiver pairing family. Each uses a different register flow.
@@ -70,11 +61,9 @@ pub enum ReceiverFamily {
 enum SessionState {
     BoltDiscovery(BoltDiscovery),
     BoltPairing(BoltPairing),
-    /// Unifying: the receiver acknowledged the lock-open write but has not yet
-    /// confirmed with a `0x4a` notification that the lock is open. The write
-    /// ACK only says the receiver took the request.
+    /// The write ACK only says the receiver took the request; a `0x4a`
+    /// notification confirms that the lock is open.
     UnifyingOpening,
-    /// Unifying: the receiver confirmed the pairing lock is open.
     UnifyingPairing,
 }
 
@@ -114,8 +103,7 @@ impl SessionState {
         }
     }
 
-    /// Applies a Unifying `0x4a` lock-state notification. `Ok(true)` when it
-    /// confirms the lock just opened, which starts the search.
+    /// `Ok(true)` when the lock just opened, which starts the search.
     fn unifying_lock(&mut self, open: bool, error: u8) -> Result<bool, PairingError> {
         if error != 0 {
             return Err(PairingError::Device(error));
@@ -126,7 +114,6 @@ impl SessionState {
                 Ok(true)
             }
             (true, _) => Ok(false),
-            // Closed before it was ever reported open.
             (false, Self::UnifyingOpening) => Err(lock_not_opened()),
             // Lock closed without a connection notification: nothing paired.
             (false, _) => Err(PairingError::Timeout),
@@ -153,10 +140,9 @@ fn family_for(product_id: u16) -> Option<ReceiverFamily> {
 /// A pairing-capable receiver currently connected to the host.
 #[derive(Clone, Debug)]
 pub struct PairingReceiver {
-    /// The receiver's unique ID — the Bolt unique ID or the Unifying serial
-    /// number — in the form [`ReceiverSelector::ReceiverUid`] matches. `None`
-    /// when the read fails or another OpenLogi process holds the receiver's
-    /// register phase.
+    /// The Bolt unique ID or the Unifying serial number, in the form
+    /// [`ReceiverSelector::ReceiverUid`] matches. `None` when the read fails or
+    /// another OpenLogi process holds the receiver's register phase.
     pub uid: Option<String>,
     /// Receiver protocol family.
     pub family: ReceiverFamily,
@@ -178,14 +164,13 @@ pub struct DiscoveredDevice {
 }
 
 impl DiscoveredDevice {
-    /// Whether authentication is by typing a passkey on a keyboard (vs. a
-    /// pointer click sequence).
+    /// Whether authentication is by typing a passkey on a keyboard.
     #[must_use]
     pub fn passkey_on_keyboard(&self) -> bool {
         self.authentication & 0x01 != 0
     }
 
-    /// Pairing entropy: keyboards use 20 bits, everything else 10.
+    /// In bits.
     fn entropy(&self) -> u8 {
         if self.kind == BoltDeviceKind::Keyboard {
             20
@@ -195,7 +180,6 @@ impl DiscoveredDevice {
     }
 }
 
-/// Renders a Bolt passkey value as a 10-bit MSB-first left/right click sequence.
 fn passkey_to_clicks(value: u32) -> Vec<Click> {
     (0..10)
         .rev()
@@ -257,27 +241,20 @@ pub async fn list_pairing_receivers(
     Ok(out)
 }
 
-/// Reads a receiver's unique ID through its protocol implementation, under
-/// the receiver's register phase. None when the read fails or when
-/// another OpenLogi process still holds the phase, which is not read into.
 async fn read_receiver_uid(channel: &Arc<HidppChannel>, node: &NodeId) -> Option<String> {
     let receiver = receiver::detect(Arc::clone(channel))?;
     let _registers = lock_receiver_registers(node, RECEIVER_REGISTER_TIMEOUT).await?;
     receiver.get_unique_id().await.ok()
 }
 
-/// Which receiver an operation addresses.
 enum ReceiverTarget<'a> {
-    /// The receiver a pairing session was asked to open.
     Selector(&'a ReceiverSelector),
-    /// The receiver a paired device's route names.
     Route {
         family: ReceiverFamily,
         uid: &'a str,
     },
 }
 
-/// An open receiver channel and the register phase a session runs under.
 struct OpenReceiver {
     channel: Arc<HidppChannel>,
     family: ReceiverFamily,
@@ -290,8 +267,6 @@ struct OpenReceiver {
     _registers: ReceiverRegisterPhase,
 }
 
-/// Opens the channel for the receiver named by `target` and takes its
-/// register phase.
 async fn open_receiver(
     backend: &dyn HidBackend,
     target: &ReceiverTarget<'_>,
@@ -411,27 +386,18 @@ async fn open_receiver_with_inventory(
 
 /// Overall guard so a wedged receiver can't hang the session forever.
 const SESSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
-/// Discovery / lock window opened on the receiver, in seconds.
+/// In seconds.
 const DISCOVERY_TIMEOUT: u8 = 30;
-/// How long a Unifying receiver has, after acknowledging the lock-open write,
-/// to confirm with a `0x4a` notification that the lock is open. Solaar gives
-/// up after about 1.5 s (three 500 ms checks of `lock_open`); this is a little
-/// more lenient.
+/// Solaar gives up after about 1.5 s (three 500 ms checks of `lock_open`); this
+/// is a little more lenient.
 const LOCK_CONFIRMATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// The error for a Unifying pairing lock that the receiver never confirmed
-/// open, or reported closed while the session waited for it to open.
 fn lock_not_opened() -> PairingError {
     PairingError::Register("the receiver did not open the pairing lock".to_owned())
 }
 
-/// Runs a pairing session against `target`, streaming [`PairingEvent`]s to
-/// `events` and consuming [`PairingCommand`]s from `commands`. Returns when the
-/// flow finishes (paired, failed, cancelled, or timed out).
-///
-/// The caller owns the orchestration: spawn this on a runtime, hold the command
-/// sender to forward the user's device pick / cancel, and read events to drive
-/// the UI.
+/// Runs a pairing session against `target`, streaming [`PairingEvent`]s. Hold the
+/// command sender to forward the user's device pick / cancel.
 pub async fn run_pairing(
     backend: &dyn HidBackend,
     target: ReceiverSelector,
@@ -441,7 +407,6 @@ pub async fn run_pairing(
     run_pairing_with_inventory(backend, target, commands, events, None).await
 }
 
-/// Run pairing with receiver identities learned by this backend's inventory.
 /// Known selected-node open failures retain their HID diagnostic; unrelated
 /// failures still cannot redirect or mask a missing explicit selection.
 pub async fn run_pairing_with_inventory(
@@ -498,7 +463,6 @@ pub async fn run_pairing_with_inventory(
     result
 }
 
-/// Runs the core flow and phase-correct cancellation on every unsuccessful exit.
 /// `notifications_found` is the receiver's flag word before the session; the
 /// caller restores it.
 async fn run_session(
@@ -525,7 +489,6 @@ async fn run_session(
     result
 }
 
-/// Core session loop.
 async fn drive(
     channel: &HidppChannel,
     state: &mut SessionState,
@@ -642,7 +605,6 @@ async fn drive(
     }
 }
 
-/// Accumulates the two Bolt discovery frames for one device.
 #[derive(Default)]
 struct PartialDevice {
     kind: Option<u8>,
@@ -653,7 +615,6 @@ struct PartialDevice {
 }
 
 impl PartialDevice {
-    /// Builds a [`DiscoveredDevice`] once both frames have arrived, exactly once.
     fn build(&mut self) -> Option<DiscoveredDevice> {
         if self.emitted {
             return None;
@@ -674,7 +635,6 @@ impl PartialDevice {
     }
 }
 
-/// Sends the Bolt pair command (action `0x01`, auto slot) for `device`.
 async fn pair_bolt_device(
     channel: &HidppChannel,
     device: &DiscoveredDevice,
@@ -688,7 +648,6 @@ async fn pair_bolt_device(
     write_long_register(channel, BOLT_PAIRING, payload).await
 }
 
-/// Best-effort cancel of an in-progress flow.
 async fn cancel(channel: &HidppChannel, state: &SessionState) {
     let res = match state {
         SessionState::BoltDiscovery(_) => {
@@ -715,10 +674,8 @@ async fn cancel(channel: &HidppChannel, state: &SessionState) {
     }
 }
 
-/// Removes the device `route` reaches from the receiver it is paired to. The
-/// slot is freed: the device reaches this host through that receiver again
-/// only once it is paired again. A route that names no receiver slot has no
-/// receiver to find.
+/// The slot is freed: the device reaches this host through that receiver again
+/// only once it is paired again.
 pub async fn unpair(backend: &dyn HidBackend, route: &DeviceRoute) -> Result<(), PairingError> {
     let (family, uid, slot) = match route {
         DeviceRoute::Bolt { receiver_uid, slot } => (ReceiverFamily::Bolt, receiver_uid, *slot),

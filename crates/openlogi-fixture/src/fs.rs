@@ -1,5 +1,3 @@
-//! Opt-in filesystem boundary for strictly verified fixture assets.
-
 use std::collections::BTreeMap;
 use std::fs::{self, DirEntry};
 use std::path::{Path, PathBuf};
@@ -131,8 +129,6 @@ impl Fixture {
     }
 }
 
-/// Discover and strictly load every specimen in a corpus directory.
-///
 /// Missing and empty corpora fail so a test cannot silently lose all coverage.
 pub fn load_corpus(directory: &Path) -> Result<Vec<Fixture>> {
     require_directory(directory)?;
@@ -155,8 +151,6 @@ pub fn load_corpus(directory: &Path) -> Result<Vec<Fixture>> {
         .collect()
 }
 
-/// Load contributed specimens when built inside the repository workspace.
-///
 /// Published packages have no workspace manifest two levels above this crate.
 /// In a workspace, an absent or empty corpus is an error.
 pub fn repository_corpus() -> Result<Option<Vec<Fixture>>> {

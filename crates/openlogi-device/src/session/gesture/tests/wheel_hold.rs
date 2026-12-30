@@ -1,22 +1,16 @@
-//! Wheel-hold controls: raw-wheel arming, the wheel multiplier, delivery, and
-//! the restore that hands the wheel back.
-
 use hidpp::channel::HidppChannel;
 use hidpp::nibble::U4;
 
 use super::*;
 
 const BACK: u16 = 0x0053;
-/// Feature indexes [`wheel_hold_device`] answers for `0x1b04` and `0x2121`.
 const REPROG: u8 = 2;
 const HIRES: u8 = 3;
 /// `0x1b04` `getCidInfo` flags: divertable, and divertable with raw wheel.
 const DIVERTABLE: u16 = 0x0020;
 const DIVERTABLE_RAW_WHEEL: u16 = 0x0820;
 
-/// A mouse whose only `0x1b04` control is Back with `flags`, plus a `0x2121`
-/// wheel with multiplier 8 when `hires`. `getCidReporting` answers `found`
-/// as the reporting flags; `setCidReporting` writes are echoed.
+/// `getCidReporting` answers `found` as the reporting flags.
 fn wheel_hold_device(
     flags: u16,
     hires: bool,
@@ -52,7 +46,7 @@ fn wheel_hold_device(
     })
 }
 
-/// Every `setCidReporting` as `(cid, flags, flags2)`.
+/// As `(cid, flags, flags2)`.
 fn reporting_writes(handle: &crate::replay::ReplayChannelHandle) -> Vec<(u16, u8, u8)> {
     handle
         .written_reports()
@@ -147,8 +141,8 @@ async fn a_non_divertable_control_is_left_alone() {
     assert!(armed.wheel_button_cids.is_empty() && armed.button_cids.is_empty());
 }
 
-/// A control an earlier arming step already owns keeps that owner: arming it
-/// again would overwrite its reporting and record a second restore for it.
+/// Arming it again would overwrite its reporting and record a second restore
+/// for it.
 #[tokio::test]
 async fn a_control_armed_for_its_click_is_not_armed_again_for_the_wheel() {
     let spec = CaptureSpec {
@@ -175,8 +169,6 @@ fn reprog_event(event: u8, payload_head: &[u8]) -> v20::Message {
     )
 }
 
-/// Through the session's handler: Back goes down, the wheel turns in high
-/// resolution, and Back comes up.
 #[tokio::test]
 async fn raw_wheel_while_back_is_held_reaches_the_dispatcher_in_order() {
     let (armed, _channel, _handle) = arm(DIVERTABLE_RAW_WHEEL, true).await;
@@ -231,8 +223,7 @@ async fn restore_hands_the_wheel_back_to_the_firmware() {
     );
 }
 
-/// The Bluetooth Signature M650's direct route, where Linux 7.3+ diverts
-/// Back/Forward itself.
+/// Linux 7.3+ diverts Back/Forward itself on this route.
 fn m650_route() -> DeviceRoute {
     DeviceRoute::Direct {
         vendor_id: 0x046d,
@@ -240,8 +231,7 @@ fn m650_route() -> DeviceRoute {
     }
 }
 
-/// Arm Back on a Bluetooth M650 that answers Back as already diverted, as
-/// Linux 7.3+ leaves it at connect, and take the restore the session owes.
+/// Back answers as already diverted, as Linux 7.3+ leaves it at connect.
 async fn arm_kernel_diverted_m650_back() -> (
     PendingCaptureRestore,
     Arc<HidppChannel>,
@@ -264,9 +254,7 @@ async fn arm_kernel_diverted_m650_back() -> (
     (pending, channel, handle)
 }
 
-/// Linux 7.3+ diverts the Bluetooth M650's Back at connect, so the teardown of
-/// a session armed on that route hands the diversion back instead of clearing
-/// it (#2163). Elsewhere the restore clears it, as for any found diversion.
+/// Linux 7.3+ diverts the Bluetooth M650's Back at connect (#2163).
 #[tokio::test]
 async fn teardown_keeps_the_kernels_m650_back_diversion() {
     let (pending, channel, handle) = arm_kernel_diverted_m650_back().await;
@@ -293,9 +281,9 @@ async fn teardown_keeps_the_kernels_m650_back_diversion() {
     );
 }
 
-/// A handoff restores through the route the M650 moved to. The kernel does not
-/// listen to a diverted Back there, so the diversion found on the Bluetooth
-/// route is cleared on every host, as for any leftover (#2163).
+/// The kernel does not listen to a diverted Back on the route the M650 moved
+/// to, so the diversion found on the Bluetooth route is cleared on every host,
+/// as for any leftover (#2163).
 #[tokio::test]
 async fn handoff_clears_the_m650_back_diversion_on_the_successor_route() {
     let (pending, channel, handle) = arm_kernel_diverted_m650_back().await;

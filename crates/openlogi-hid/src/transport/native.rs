@@ -1,8 +1,6 @@
-//! The `async-hid` implementation of [`HidBackend`].
-//!
-//! Everything platform-specific about talking to the host HID stack is reached
-//! through this type. It is the only implementor in the tree today; a scripted
-//! one for tests and a WebHID one under wasm are the reasons the trait exists.
+//! [`NativeBackend`] is the only [`HidBackend`] implementor in the tree today;
+//! a scripted one for tests and a WebHID one under wasm are the reasons the
+//! trait exists.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -27,8 +25,6 @@ use super::{
     open_hidpp_channel_with_observer, watch_nodes,
 };
 
-/// One logical top-level collection exposed by an OS HID node.
-///
 /// On macOS, `async-hid` emits one [`Device`] per usage pair, but every one of
 /// those devices carries the same IOKit registry id. Keying the handle cache by
 /// [`NodeId`] alone therefore lets the last generic collection overwrite the
@@ -59,8 +55,6 @@ impl HandleKey {
     }
 }
 
-/// The process-wide native backend.
-///
 /// One instance, not one per caller: it owns the handle cache below, and the
 /// `IOHIDManager` underneath must not be rebuilt on every enumeration (issue
 /// #99 — see [`super::HID_BACKEND`]). Handed out as an `Arc` so a long-lived
@@ -69,21 +63,16 @@ impl HandleKey {
 static NATIVE_BACKEND: LazyLock<Arc<NativeBackend>> =
     LazyLock::new(|| Arc::new(NativeBackend::default()));
 
-/// The native HID backend this build talks to hardware through.
 pub(crate) fn native_backend() -> Arc<dyn HidBackend> {
     Arc::clone(&NATIVE_BACKEND) as Arc<dyn HidBackend>
 }
 
-/// A recording facade that shares the process-wide native manager and I/O gate.
+/// Shares the process-wide native manager and I/O gate.
 pub(crate) fn recording_backend(recording: RecordingSink) -> Arc<dyn HidBackend> {
     Arc::new(NativeBackend::with_recording(recording))
 }
 
-/// [`HidBackend`] over `async-hid`.
 pub(crate) struct NativeBackend {
-    /// OS handles from the most recent enumeration, keyed by the node id and
-    /// top-level usage pair that enumeration reported them under.
-    ///
     /// `async_hid::Device` is an OS handle, not a value: it cannot be rebuilt
     /// from a [`NodeId`], and re-finding one costs another enumeration. Since
     /// the trait only defines opening a node that was just enumerated, keeping
@@ -91,10 +80,8 @@ pub(crate) struct NativeBackend {
     /// than looking them up again. Held behind an `Arc` so an open can borrow
     /// one without keeping the map locked across its await.
     nodes: Mutex<HashMap<HandleKey, Arc<Device>>>,
-    /// Filled by enumerations and arrivals, emptied by the removals the
-    /// hotplug stream reads. A removal is read once, so a second subscriber
-    /// would miss the ones the first read; the inventory worker is the only
-    /// subscriber.
+    /// A removal is read once, so a second subscriber would miss the ones the first
+    /// read; the inventory worker is the only subscriber.
     logitech_nodes: Arc<LogitechNodes<DeviceId>>,
     device_io: DeviceIoGate,
     recording: Option<RecordingSink>,
@@ -119,7 +106,6 @@ impl NativeBackend {
         }
     }
 
-    /// Enumerate the host's HID nodes and refresh the handle cache.
     async fn refresh(&self) -> Result<Vec<Arc<Device>>, BackendError> {
         self.device_io.ensure_allowed()?;
         let devices: Vec<Arc<Device>> = enumerate_devices()
@@ -141,7 +127,6 @@ impl NativeBackend {
         Ok(devices)
     }
 
-    /// The cached OS handle for `node`, if it was in the last enumeration.
     fn handle(&self, node: &NodeInfo) -> Result<Arc<Device>, BackendError> {
         self.nodes
             .lock()
@@ -257,7 +242,6 @@ impl HidBackend for NativeBackend {
     }
 }
 
-/// `event` as a [`HotplugEvent`] when it concerns a Logitech node.
 async fn logitech_event(
     event: DeviceEvent,
     nodes: Arc<LogitechNodes<DeviceId>>,
@@ -273,7 +257,6 @@ async fn logitech_event(
     }
 }
 
-/// [`RawWriter`] over an `async-hid` output-report writer.
 struct NativeRawWriter {
     writer: DeviceWriter,
     device_io: DeviceIoGate,

@@ -44,58 +44,47 @@ use super::mappings::{
     voltage_battery_percentage,
 };
 
-/// Everything a single device probe yields. Any field is `None` when the
-/// device doesn't expose that feature or the read failed.
+/// A field is `None` when the device doesn't expose that feature or the read
+/// failed.
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct ProbedFeatures {
     pub(super) battery: Option<BatteryInfo>,
     pub(super) model_info: Option<DeviceModelInfo>,
     /// Marketing type from HID++ `0x0005` — an identity hint only.
     pub(super) kind: Option<DeviceKind>,
-    /// Marketing name from HID++ `0x0005`; preferred over generic OS HID names
-    /// such as Windows Bluetooth's plain `"Mouse"`.
+    /// Marketing name from HID++ `0x0005`.
     pub(super) marketing_name: Option<String>,
-    /// Which protocol the device answered in, and with it the configuration
-    /// capabilities derived from its feature table.
     pub(super) protocol: ProbedProtocol,
     /// A `DeviceInformation` read *failed* (vs. the feature being absent), so
-    /// the identity fields above may be missing data the device does have.
-    /// This is intentionally independent of `model_info`: `true` with `Some`
-    /// means only the serial-number read failed, while `true` with `None` means
-    /// the whole device-information read failed.
+    /// the identity fields above may be missing data the device does have. This
+    /// is intentionally independent of `model_info`: `true` with `Some` means
+    /// only the serial-number read failed, while `true` with `None` means the
+    /// whole device-information read failed.
     pub(super) identity_incomplete: bool,
     /// The battery feature answered that the battery-powered end is not
     /// linked: a headset dongle whose headset is switched off. Volatile like
-    /// `battery`, so never persisted. The cache resolves both fields from
-    /// [`BatteryRead`]; `true` implies `battery` is `None`.
+    /// `battery`, so never persisted. `true` implies `battery` is `None`.
     #[serde(skip)]
     pub(super) unlinked: bool,
-    /// Whether these fields answer for the device now. Only the cache marks a
-    /// stand-in, so this is never persisted.
+    /// Only the cache marks a stand-in, so this is never persisted.
     #[serde(skip)]
     pub(super) refresh: Refresh,
 }
 
-/// Whether a probe's data is the device's answer or the cache's stand-in for
-/// a device that did not answer its refresh.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Refresh {
-    /// The data comes from a probe the device completed: this one, or the one
-    /// behind a cache entry that is still fresh, or whose due refresh the
-    /// device answered without finishing the re-read (see
-    /// [`refresh_features`]).
+    /// Also a cache entry that is still fresh, or whose due refresh the device
+    /// answered without finishing the re-read (see [`refresh_features`]).
     #[default]
     Answered,
-    /// The device did not answer a due refresh's ping, so the cache's
-    /// last-known answer stands in. Callers keep publishing its identity, but
-    /// must not take it as evidence that the device is reachable.
+    /// The cache's last-known answer stands in. Callers keep publishing its
+    /// identity, but must not take it as evidence that the device is reachable.
     Failed,
 }
 
 impl ProbedFeatures {
-    /// The capabilities a completed HID++ 2.0 feature walk measured. `None`
-    /// for a HID++ 1.0 device too: it has no table to measure, so the UI keeps
-    /// its kind-based fallback.
+    /// `None` for a HID++ 1.0 device too: it has no table to measure, so the UI
+    /// keeps its kind-based fallback.
     pub(super) fn capabilities(&self) -> Option<Capabilities> {
         match self.protocol {
             ProbedProtocol::Hidpp20 { capabilities, .. } => Some(capabilities),
@@ -103,9 +92,6 @@ impl ProbedFeatures {
         }
     }
 
-    /// Whether a capability read failed part way, so [`Self::capabilities`]
-    /// understates the device. Only a HID++ 2.0 feature walk can fall short
-    /// this way.
     pub(super) fn capabilities_incomplete(&self) -> bool {
         matches!(
             self.protocol,
@@ -116,60 +102,47 @@ impl ProbedFeatures {
         )
     }
 
-    /// Whether the probe learned what the device is: a completed HID++ 2.0
-    /// feature walk, or a HID++ 1.0 device, which has no table to walk. Only a
-    /// completed probe is memoized or followed by a receiver codename read.
+    /// A HID++ 1.0 device counts: it has no table to walk.
     pub(super) fn completed(&self) -> bool {
         !matches!(self.protocol, ProbedProtocol::Unanswered)
     }
 
-    /// Whether the device answered as HID++ 1.0, which carries over to
-    /// [`PairedDevice::hidpp10`](openlogi_core::device::PairedDevice::hidpp10).
     pub(super) fn is_hidpp10(&self) -> bool {
         matches!(self.protocol, ProbedProtocol::Hidpp10)
     }
 }
 
-/// What a probe learned about the protocol a device speaks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum ProbedProtocol {
-    /// The probe did not get that far: the device never answered, or its
-    /// feature table could not be read.
+    /// The device never answered, or its feature table could not be read.
     #[default]
     Unanswered,
-    /// HID++ 2.0, with the capabilities derived from its feature table.
     Hidpp20 {
         capabilities: Capabilities,
         /// A capability read *failed* (vs. the device not having the
         /// capability), so `capabilities` understates what the device can do.
-        /// Memoizing that would hide a panel in the GUI for
-        /// `REFRESH_INTERVAL`.
         incomplete: bool,
     },
-    /// HID++ 1.0: no feature table, so no capabilities to derive. The
-    /// receiver supplies the device's name.
+    /// No feature table, so no capabilities to derive. The receiver supplies
+    /// the device's name.
     Hidpp10,
 }
 
-/// What one battery read learned about the device.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum BatteryRead {
-    /// A live reading.
     Reading(BatteryInfo),
     /// The battery-powered end is not linked (see [`ProbedFeatures::unlinked`]).
     Unlinked,
-    /// No usable answer — asleep, mid-host-switch, a timeout. Says nothing
-    /// about presence.
+    /// Asleep, mid-host-switch, or a timeout. Says nothing about presence.
     Unavailable,
 }
 
-/// Which battery feature a device exposes plus its runtime feature index. Newer
-/// devices answer the unified `0x1004`; MX2S-era ones only the legacy `0x1000`
-/// — the same enhanced-then-legacy split SmartShift has with `0x2111`/`0x2110`.
-/// G-series wireless gaming devices (G915, G903 LS) expose neither and report
-/// battery only as a voltage via `0x1001`; wireless G-series headsets (G733)
-/// report it as a voltage via `0x1F20` instead. HID++ 1.0 devices (Performance
-/// MX, M705) have no feature table and report it through a fixed register.
+/// Newer devices answer the unified `0x1004`; MX2S-era ones only the legacy
+/// `0x1000`. G-series wireless gaming devices (G915, G903 LS) expose neither and
+/// report battery only as a voltage via `0x1001`; wireless G-series headsets
+/// (G733) report it as a voltage via `0x1F20` instead. HID++ 1.0 devices
+/// (Performance MX, M705) have no feature table and report it through a fixed
+/// register.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum BatteryProbe {
     /// `0x1004` at `index`. `state_of_charge` is the device's capability bit
@@ -181,7 +154,8 @@ pub(super) enum BatteryProbe {
     },
     /// `0x1000` at `index`. `mileage` is the device's capability for a gauge
     /// reading: without it the discharge level encodes one of four coarse
-    /// levels, which take the draft's ranges instead of the display buckets.
+    /// levels, which take the Linux driver's ranges instead of the display
+    /// buckets.
     Legacy {
         index: u8,
         mileage: bool,
@@ -194,15 +168,8 @@ pub(super) enum BatteryProbe {
     ChargeRegister,
 }
 
-/// Read just the battery by addressing its feature at the known runtime index,
-/// or its HID++ 1.0 register — one round-trip, with no `Device::new` ping and
-/// no feature-table walk. This is the cache's battery read after a full probe
-/// or on a cache hit. The cache resolves an unavailable answer against its
-/// last-known state.
-///
-/// A HID++ 1.0 register is read only under the receiver's register phase,
-/// for the reason `probe_hidpp10` gives; without `registers` it is
-/// unavailable.
+/// A HID++ 1.0 register is read only under the receiver's register phase, for
+/// the reason `probe_hidpp10` gives; without `registers` it is unavailable.
 pub(super) async fn read_battery(
     channel: &Arc<HidppChannel>,
     slot: u8,
@@ -278,18 +245,14 @@ pub(super) async fn read_battery(
     reading.map_or(BatteryRead::Unavailable, BatteryRead::Reading)
 }
 
-/// Locate a device's battery feature in an enumerated feature-ID table,
-/// preferring the unified `0x1004`, then the legacy `0x1000`, then the
-/// voltage-only `0x1001` and `0x1F20` (which report no percentage, so a direct
-/// source always outranks them). The table is 1-based (index 0 is the implicit root
-/// feature, which enumeration omits).
+/// The voltage-only `0x1001` and `0x1F20` report no percentage, so a direct
+/// source always outranks them. The table is 1-based (index 0 is the implicit
+/// root feature, which enumeration omits).
 ///
 /// The table alone cannot say whether a `0x1004` reports a percentage, or
 /// whether a `0x1000` reports mileage, so either source comes back assuming
 /// it does; [`probe_features`] then reads the capability.
 pub(super) fn battery_feature_index(ids: impl IntoIterator<Item = u16>) -> Option<BatteryProbe> {
-    // A feature table holds at most `u8::MAX` entries (its count is a u8), so a
-    // 1-based index always fits.
     let mut legacy = None;
     let mut voltage = None;
     let mut adc = None;
@@ -321,7 +284,6 @@ pub(super) fn battery_feature_index(ids: impl IntoIterator<Item = u16>) -> Optio
     legacy.or(voltage).or(adc)
 }
 
-/// Read the marketing identity from HID++ `0x0005` when the device exposes it.
 async fn read_marketing_identity(
     device: &Device,
     slot: u8,
@@ -359,18 +321,9 @@ fn derive_capabilities(
     capabilities
 }
 
-/// Read device identity and capabilities through one HID++ session for `slot`,
-/// in whichever protocol the device answers.
-///
-/// Return the battery feature separately. The cache owns the live read and
-/// resolves the reading against its last-known state after this probe.
-///
-/// `registers` is the receiver's register phase, when the caller holds it for
-/// the whole probe. A HID++ 1.0 device is probed only under it (see
-/// `probe_hidpp10`); without it the probe records the HID++ 1.0 answer and
-/// reads no register.
-///
-/// Only online, responsive devices reach here.
+/// The battery feature is returned separately: the cache owns the live read and
+/// resolves the reading against its last-known state after this probe. Only
+/// online devices reach here.
 pub(super) async fn probe_features(
     channel: &Arc<HidppChannel>,
     slot: u8,
@@ -389,23 +342,17 @@ pub(super) async fn probe_features(
     }
 }
 
-/// What one device probe yields: its features, the battery source the cache
-/// reads, and the event-capable feature indexes.
 pub(super) type FeatureProbe = (ProbedFeatures, Option<BatteryProbe>, EventFeatureIndices);
 
-/// What a due refresh of a device the cache already knows learned.
 pub(super) enum Refreshed {
-    /// The device did not answer the protocol ping, so nothing shows that it
-    /// is reachable.
+    /// No answer to the protocol ping, so nothing shows that the device is
+    /// reachable.
     Unreachable,
-    /// The device answered the ping, so its channel delivers replies. The
-    /// probe after the ping is `None` when it ran past its budget.
+    /// The device answered the ping, so its channel delivers replies. `None`
+    /// when the probe after the ping ran past its budget.
     Answered(Option<FeatureProbe>),
 }
 
-/// [`probe_features`] for a device the cache already knows, with the work
-/// after the protocol ping bounded by `walk_budget`.
-///
 /// The ping shows whether the device is reachable. The walk after it re-reads
 /// immutable data that the cache already holds, with one request per feature
 /// and per reprogrammable control among others. A control-table read is not
@@ -447,11 +394,10 @@ pub(super) async fn refresh_features(
     Refreshed::Answered(walk.ok())
 }
 
-/// [`probe_hidpp10`] when the caller holds the receiver's register phase.
-/// Without it, the probe still records that the device answered as HID++ 1.0:
-/// that answer is definitive, so the direct path settles the node instead of
-/// retrying it as a failure (#2432). No register is read, so the battery
-/// source stays unknown.
+/// Without the register phase, the probe still records that the device answered
+/// as HID++ 1.0: that answer is definitive, so the direct path settles the node
+/// instead of retrying it as a failure (#2432). No register is read, so the
+/// battery source stays unknown.
 async fn probe_hidpp10_held(
     channel: &HidppChannel,
     slot: u8,
@@ -475,7 +421,6 @@ async fn probe_hidpp10_held(
     }
 }
 
-/// The probe of a device that gave no usable answer.
 fn unanswered() -> FeatureProbe {
     (
         ProbedFeatures::default(),
@@ -484,16 +429,12 @@ fn unanswered() -> FeatureProbe {
     )
 }
 
-/// Probe a HID++ 2.0 device. Reuse the enumerated feature table to derive
-/// [`Capabilities`] without another round-trip.
 async fn probe_hidpp20(
     mut device: Device,
     channel: &Arc<HidppChannel>,
     slot: u8,
     subscriptions: Option<&EventSubscriptionHandle>,
 ) -> (ProbedFeatures, Option<BatteryProbe>, EventFeatureIndices) {
-    // The enumeration response IS the device's feature-ID table — capture it
-    // for capability derivation instead of discarding it.
     let mut battery_probe = None;
     let mut event_features = EventFeatureIndices::default();
     let mut probe_haptic_controls = false;
@@ -569,9 +510,6 @@ async fn probe_hidpp20(
         None => None,
     };
 
-    // `0x0005` reports the device's own marketing type and name. The type is
-    // the authoritative kind signal; the marketing name matters especially on
-    // Windows Bluetooth, where the OS HID collection is often just `"Mouse"`.
     let (kind, marketing_name) = read_marketing_identity(&device, slot).await;
 
     (
@@ -595,15 +533,9 @@ async fn probe_hidpp20(
     )
 }
 
-/// Probe a HID++ 1.0 device. With no feature table there are no capabilities
-/// or device-side identity to read, and the receiver supplies its name and
-/// kind; what is left to learn is which register reports its battery.
-///
 /// These are register reads, which carry no software id, so another OpenLogi
 /// process could take their replies. They go out only under the receiver's
-/// register phase, which `_registers` proves the caller holds. The Unifying
-/// slot walk holds it to its end; the direct path and the Bolt slot walk run
-/// outside it.
+/// register phase, which `_registers` proves the caller holds.
 async fn probe_hidpp10(
     channel: &HidppChannel,
     slot: u8,
@@ -629,10 +561,9 @@ async fn probe_hidpp10(
     }
 }
 
-/// The battery register a HID++ 1.0 device implements, trying `0x0D` before
-/// `0x07` as Solaar does; `Ok(None)` when it refuses both. A read the device
-/// did not answer is an `Err`, not an absent register, so the probe is retried
-/// instead of memoizing a device without a battery.
+/// Tries `0x0D` before `0x07` as Solaar does. A read the device did not answer
+/// is an `Err`, not an absent register, so the probe is retried instead of
+/// memoizing a device without a battery.
 async fn find_battery_register(
     channel: &HidppChannel,
     slot: u8,
@@ -648,9 +579,7 @@ async fn find_battery_register(
     Ok(None)
 }
 
-/// Read the battery capability the feature table cannot answer (see
-/// [`battery_feature_index`]) and return the probe with that answer. The flag
-/// is `true` when the read failed.
+/// The flag is `true` when the read failed.
 async fn resolve_battery_capability(
     channel: &Arc<HidppChannel>,
     slot: u8,
@@ -661,9 +590,6 @@ async fn resolve_battery_capability(
     (probe, state_of_charge_unknown || mileage_unknown)
 }
 
-/// Read whether a `0x1004` battery gauges its state of charge, and return the
-/// probe with that answer. Other probes pass through unchanged.
-///
 /// The capability is fixed per device, so it is read once at probe time and
 /// memoized with the probe rather than on every battery read. The flag is
 /// `true` when the read failed: the probe then keeps the assumed percentage
@@ -695,13 +621,9 @@ async fn resolve_state_of_charge(
     }
 }
 
-/// Read whether a legacy `0x1000` battery reports mileage, and return the
-/// probe with that answer. Other probes pass through unchanged.
-///
-/// Memoized with the probe for the same reason as
-/// [`resolve_state_of_charge`], with the same failure rule: a failed read
-/// keeps the assumed mileage (the display buckets) for this read, and the flag
-/// tells the caller to mark the probe incomplete.
+/// Memoized for the same reason as [`resolve_state_of_charge`], with the same
+/// failure rule: a failed read keeps the assumed mileage (the display buckets)
+/// for this read.
 async fn resolve_legacy_mileage(
     channel: &Arc<HidppChannel>,
     slot: u8,
@@ -728,8 +650,8 @@ async fn resolve_legacy_mileage(
     }
 }
 
-/// Fill in the capabilities the feature table alone can't answer, each of which
-/// costs its own round-trips.
+/// Each capability the feature table alone can't answer costs its own
+/// round-trips.
 ///
 /// `Err(())` means a read failed, so the set now understates the device — the
 /// caller must not let that be memoized. A capability whose read merely says
@@ -805,8 +727,7 @@ async fn probe_extra_capabilities(
     force_sensing_read
 }
 
-/// Whether the device lets software change the [`panel_button`]'s press
-/// force; the write path refuses a button that does not.
+/// The write path refuses a button whose press force software may not change.
 ///
 /// `Err(())` means a read went unanswered: the channel failed or the device
 /// was busy. Any other reply, including a feature error, is an answer.
@@ -821,8 +742,6 @@ async fn probe_force_sensing(feature: &ForceSensingButtonFeature) -> Result<bool
     }
 }
 
-/// Classify a failed `0x19c0` read: `Ok(false)` when the device answered it,
-/// `Err(())` when it went unanswered.
 fn force_sensing_error_answer(error: Hidpp20Error) -> Result<bool, ()> {
     match error {
         Hidpp20Error::Feature(ErrorType::Busy) => {
@@ -884,7 +803,7 @@ mod tests {
     }
 
     /// A HID++ 1.0 mouse at slot 1 with register `0x07` (a Performance MX, per
-    /// Solaar), whose read of register `0x0D` answers `charge_register_error`.
+    /// Solaar).
     async fn hidpp10_probe(charge_register_error: u8) -> (ProbedFeatures, Option<BatteryProbe>) {
         let (raw, _) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
             match (request[2], request[3]) {
@@ -1059,7 +978,6 @@ mod tests {
         probe_features(&channel, 0xff, None, None).await.0
     }
 
-    /// Probe a `DisableKeys` descriptor with the supplied feature-table flags.
     async fn disable_keys_probe(typ: FeatureType) -> ProbedFeatures {
         let features = [
             (0x0001_u16, FeatureType::empty()),
@@ -1164,8 +1082,7 @@ mod tests {
         }
     }
 
-    /// Probe a keyboard whose `0x4531` (at index 2) reports the capability
-    /// word `capabilities`, or fails the read when it is `None`.
+    /// `0x4531` sits at index 2; `None` fails its read.
     async fn multi_platform_probe(capabilities: Option<u16>) -> ProbedFeatures {
         let (raw, _) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
             let mut response = vec![0; 20];
@@ -1210,14 +1127,11 @@ mod tests {
                 "capabilities {word:04x}"
             );
         }
-        // An unanswered read leaves the set incomplete, so it is not memoized.
         let probe = multi_platform_probe(None).await;
         assert!(probe.capabilities_incomplete());
     }
 
-    /// Probe a mouse whose `0x19c0` (at index 2) reports `count` buttons and
-    /// answers `getButtonInfo` with `info`, or fails that read when it is
-    /// `None`.
+    /// `0x19c0` sits at index 2; `None` fails the `getButtonInfo` read.
     async fn force_sensing_probe(count: u8, info: Option<[u8; 8]>) -> ProbedFeatures {
         let (raw, _) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
             let mut response = vec![0; 20];
@@ -1267,23 +1181,19 @@ mod tests {
                 "count {count}, info {info:02x?}"
             );
         }
-        // An unanswered read leaves the set incomplete, so it is not memoized.
         let probe = force_sensing_probe(1, None).await;
         assert!(probe.capabilities_incomplete());
     }
 
-    /// How a `0x19c0` `getCount` read goes in [`force_sensing_count_probe`].
     #[derive(Clone, Copy, Debug)]
     enum CountRead {
-        /// The device answers with this HID++ error code.
         FeatureError(u8),
-        /// The request never reaches the device.
         TransportFailure,
     }
 
-    /// Probe a mouse with `0x19c0` at index 2 and `0x1b04` at index 3 whose
-    /// `getCount` goes as `count` describes. Its one control is DPI-family
-    /// and divertable with raw XY, so a completed walk offers DPI gestures.
+    /// `0x19c0` sits at index 2 and `0x1b04` at index 3. The one control is
+    /// DPI-family and divertable with raw XY, so a completed walk offers DPI
+    /// gestures.
     async fn force_sensing_count_probe(count: CountRead) -> ProbedFeatures {
         fn is_get_count(request: &[u8]) -> bool {
             request[2] == 2 && request[3] >> 4 == 0
@@ -1345,13 +1255,12 @@ mod tests {
             // An answer withdraws the button; an unanswered read keeps the
             // feature table's presumption for the cache to repair.
             assert_eq!(caps.force_sensing, incomplete, "{count:?}");
-            // The control walk runs regardless of how 0x19c0 went.
             assert!(caps.dpi_gestures, "{count:?}");
         }
     }
 
-    /// A `0x1004` source as the feature table alone describes it, before the
-    /// probe reads its capability.
+    /// As the feature table alone describes it, before the probe reads its
+    /// capability.
     const fn unified(index: u8) -> BatteryProbe {
         BatteryProbe::Unified {
             index,
@@ -1363,10 +1272,8 @@ mod tests {
     const RECHARGEABLE: u8 = 1;
     const STATE_OF_CHARGE: u8 = 1 << 1;
 
-    /// Probe a device whose only battery source is a `0x1004` at index 2, then
-    /// read the battery through the probe the way the cache does. `flags` is
-    /// the capability reply's flags byte (`None` fails the read); `status` is
-    /// the `getStatus` reply's percentage, level and charging bytes.
+    /// `flags` is the capability reply's flags byte (`None` fails the read);
+    /// `status` is the `getStatus` reply's percentage, level and charging bytes.
     async fn unified_probe(
         flags: Option<u8>,
         status: [u8; 3],
@@ -1445,8 +1352,8 @@ mod tests {
         assert_eq!(battery.expect("a reading").percentage, Some(67));
     }
 
-    /// A `0x1000` source as the feature table alone describes it, before the
-    /// probe reads its capability.
+    /// As the feature table alone describes it, before the probe reads its
+    /// capability.
     const fn legacy(index: u8) -> BatteryProbe {
         BatteryProbe::Legacy {
             index,
@@ -1458,11 +1365,8 @@ mod tests {
     const MILEAGE: u8 = 1 << 1;
     const LEGACY_RECHARGEABLE: u8 = 1 << 2;
 
-    /// Probe a device whose only battery source is a `0x1000` at index 2, then
-    /// read the battery through the probe the way the cache does.
-    /// `capability` is the `getBatteryCapability` reply's level count and
-    /// flags (`None` fails the read); `status` is the `getBatteryLevelStatus`
-    /// reply.
+    /// `capability` is the `getBatteryCapability` reply's level count and flags
+    /// (`None` fails the read); `status` is the `getBatteryLevelStatus` reply.
     async fn legacy_probe(
         capability: Option<[u8; 2]>,
         status: [u8; 3],
@@ -1560,8 +1464,6 @@ mod tests {
 
     #[test]
     fn battery_index_is_one_based_in_the_enumerated_table() {
-        // `enumerate_features` omits the root feature (index 0), so the first
-        // enumerated entry sits at runtime index 1.
         let table = [0x0001, UnifiedBatteryFeature::ID, 0x2201];
         assert_eq!(battery_feature_index(table), Some(unified(2)));
         assert_eq!(
@@ -1608,9 +1510,8 @@ mod tests {
         assert_eq!(battery_feature_index(table), Some(BatteryProbe::Adc(8)));
     }
 
-    /// Reads the battery through a scripted `0x1F20` at feature index 8 whose
-    /// `getAdcMeasurement` answers `wire`, or the HID++ error code `wire[0]`
-    /// when `error` is set.
+    /// `0x1F20` sits at index 8. `wire` is the `getAdcMeasurement` reply, or
+    /// `wire[0]` the HID++ error code when `error` is set.
     async fn adc_battery(wire: [u8; 3], error: bool) -> BatteryRead {
         let (raw, _) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
             assert_eq!(
@@ -1670,8 +1571,7 @@ mod tests {
         );
     }
 
-    /// Reads the battery through a scripted `0x1000` at feature index 2 whose
-    /// `getBatteryLevelStatus` answers `[discharge_level, next_level, status]`.
+    /// `0x1000` sits at index 2. `wire` is `[discharge_level, next_level, status]`.
     async fn legacy_battery(wire: [u8; 3]) -> BatteryInfo {
         let (raw, _) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
             assert_eq!(

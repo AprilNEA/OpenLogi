@@ -1,5 +1,3 @@
-//! Strict cassette construction from one completed recorded channel.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use hidpp::channel::RequestOutcome;
@@ -58,8 +56,6 @@ impl SanitizedIdentityKind {
     }
 }
 
-/// Preferred canonical identities for relation-preserving cassette sanitization.
-///
 /// Plans contain only synthetic bytes and are safe to retain in resumable
 /// contribution state. The original captured identities are never exposed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -105,8 +101,6 @@ pub enum HidCassetteIdentityPlanError {
     },
 }
 
-/// One relation-preserving synthetic identity and its replacement count.
-///
 /// The original value is deliberately absent so audit output is safe to show
 /// or serialize later. `synthetic_value` is generated sequentially, never by
 /// hashing the source identity.
@@ -229,8 +223,6 @@ pub struct CassetteRejection {
     pub reason: CassetteRejectionReason,
 }
 
-/// Result of auditing and attempting to build one cassette candidate.
-///
 /// `cassette` is present only when every piece of evidence was classified and
 /// the strict fixture validator accepted the complete result.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -252,8 +244,6 @@ impl HidCassetteBuildReport {
 }
 
 impl RecordedChannel {
-    /// Audit and convert this explicitly selected completed channel lifetime.
-    ///
     /// Requests are associated only by their recorder-local request IDs. The
     /// resulting exchanges are ordered by those monotonically assigned IDs, so
     /// repeated normalized request keys retain deterministic FIFO responses
@@ -501,10 +491,8 @@ impl<'a> CassetteBuilder<'a> {
     }
 }
 
-/// Every outgoing report of `request`, each paired with the request's single
-/// matched answer. A request with an ambiguous fact count is rejected on its
-/// own; pairing its writes with no answer keeps each of them able to claim an
-/// unmatched report.
+/// A request with an ambiguous fact count is rejected on its own; pairing its
+/// writes with no answer keeps each of them able to claim an unmatched report.
 fn request_reports(request: &RecordedRequest) -> Vec<RecordedRequestReports<'_>> {
     let mut outgoing = Vec::new();
     let mut incoming = Vec::new();
