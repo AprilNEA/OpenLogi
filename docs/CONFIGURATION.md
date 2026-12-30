@@ -584,6 +584,22 @@ on 0.9.0 still connects, but it refuses a handoff while its own device list
 wrongly shows the device as connected, so updating only the other one does not
 help.
 
+A keyboard that is asleep when you move the pointer to another computer cannot
+be switched. It wakes on the computer it was on, and Flow then sends it on while
+the mouse is still at the other computer. The first keys you type still go to
+the computer it wakes on.
+
+- A keyboard that you switch over yourself with its Easy-Switch button stays
+  where you put it. So does one that wakes after the two computers lost their
+  connection.
+- A second mouse or a trackball does not follow. Move its pointer off the edge.
+- After the background agent restarts or a `[flow]` setting changes, a sleeping
+  keyboard has to connect to that computer once before it can follow.
+
+Over Bluetooth a mouse can take several seconds to connect to the other
+computer. The pointer then moves to the edge you entered through when the mouse
+connects, up to 15 seconds after the switch.
+
 After a Flow handoff to Windows, the first wheel notch can scroll in the opposite
 direction if you scroll before the mouse accepts its saved scroll direction.
 See [Windows wheel direction after handoff](FLOW-PROTOCOL.md#windows-wheel-direction-after-handoff).
