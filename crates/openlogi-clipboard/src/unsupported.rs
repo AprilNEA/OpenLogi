@@ -10,6 +10,10 @@ pub(crate) fn read_text(_max_bytes: usize) -> Result<ClipboardText, ClipboardErr
     Err(ClipboardError::Unsupported)
 }
 
+pub(crate) const fn change_count() -> u32 {
+    0
+}
+
 pub(crate) fn write_text(_text: &str) -> Result<(), ClipboardError> {
     Err(ClipboardError::Unsupported)
 }

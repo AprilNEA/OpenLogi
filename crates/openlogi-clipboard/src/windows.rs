@@ -3,6 +3,11 @@
 //! The clipboard is opened without an owner window: only delayed rendering
 //! needs one, and this renders immediately. Windows synthesizes `CF_TEXT` and
 //! `CF_OEMTEXT` from the Unicode text for readers that want them.
+//!
+//! A program marks text it does not want clipboard tools to keep or pass on by
+//! placing [further formats][formats] beside it.
+//!
+//! [formats]: https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats
 #![expect(
     unsafe_code,
     reason = "the Win32 clipboard is only reachable through FFI"
@@ -16,13 +21,14 @@ use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL};
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-    SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{
-    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+    GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+use windows_sys::core::{PCWSTR, w};
 
 use crate::{ClipboardError, ClipboardText};
 
@@ -33,22 +39,37 @@ pub(crate) const AVAILABLE: bool = true;
 const OPEN_ATTEMPTS: u32 = 10;
 const OPEN_RETRY_DELAY: Duration = Duration::from_millis(10);
 
+/// Formats whose mere presence keeps the text private: the one Windows defines,
+/// and the older convention among clipboard tools that some password managers
+/// follow instead.
+const PRIVATE_MARKERS: [PCWSTR; 2] = [
+    w!("ExcludeClipboardContentFromMonitorProcessing"),
+    w!("Clipboard Viewer Ignore"),
+];
+/// The format that says, as a `DWORD`, whether the text may go to the user's
+/// other devices.
+const MAY_UPLOAD: PCWSTR = w!("CanUploadToCloudClipboard");
+
 pub(crate) fn read_text(max_bytes: usize) -> Result<ClipboardText, ClipboardError> {
     let format = u32::from(CF_UNICODETEXT);
-    // SAFETY: takes a format id by value and needs no open clipboard.
-    if unsafe { IsClipboardFormatAvailable(format) } == 0 {
+    if !is_available(format) {
         return Ok(ClipboardText::Absent);
     }
-    let _open = OpenClipboardGuard::open()?;
-    // SAFETY: this thread holds the clipboard open; the handle stays the
-    // clipboard's, and is only used before `_open` closes it.
-    let handle = unsafe { GetClipboardData(format) };
-    if handle.is_null() {
-        // Emptied between the availability check and the open.
-        return Ok(ClipboardText::Absent);
+    let open = OpenClipboardGuard::open()?;
+    if is_private(&open)? {
+        return Ok(ClipboardText::Private);
     }
-    let locked = Locked::new(handle)?;
-    Ok(decode_units(locked.units(), max_bytes))
+    // Absent when it was emptied between the availability check and the open.
+    Ok(
+        clipboard_data(&open, format)?.map_or(ClipboardText::Absent, |text| {
+            decode_units(text.units(), max_bytes)
+        }),
+    )
+}
+
+pub(crate) fn change_count() -> u32 {
+    // SAFETY: a plain query with no preconditions.
+    unsafe { GetClipboardSequenceNumber() }
 }
 
 pub(crate) fn write_text(text: &str) -> Result<(), ClipboardError> {
@@ -100,6 +121,56 @@ fn encode_units(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// The data in `format`, which must be plain memory, of the clipboard `_open`
+/// holds open.
+fn clipboard_data(
+    _open: &OpenClipboardGuard,
+    format: u32,
+) -> Result<Option<Locked<'_>>, ClipboardError> {
+    // SAFETY: this thread holds the clipboard open; the handle stays the
+    // clipboard's, and the lock on it cannot outlive `_open`.
+    let handle = unsafe { GetClipboardData(format) };
+    if handle.is_null() {
+        return Ok(None);
+    }
+    Locked::new(handle).map(Some)
+}
+
+/// Whether the program that placed the text asked to keep it off other
+/// devices.
+fn is_private(open: &OpenClipboardGuard) -> Result<bool, ClipboardError> {
+    for marker in PRIVATE_MARKERS {
+        if is_available(registered_format(marker)?) {
+            return Ok(true);
+        }
+    }
+    let may_upload = registered_format(MAY_UPLOAD)?;
+    if !is_available(may_upload) {
+        return Ok(false);
+    }
+    Ok(clipboard_data(open, may_upload)?.is_none_or(|answer| forbids_upload(answer.units())))
+}
+
+fn is_available(format: u32) -> bool {
+    // SAFETY: takes a format id by value and needs no open clipboard.
+    unsafe { IsClipboardFormatAvailable(format) != 0 }
+}
+
+/// The id of the format named `name`, a literal from [`w!`].
+fn registered_format(name: PCWSTR) -> Result<u32, ClipboardError> {
+    // SAFETY: `w!` literals are NUL-terminated and live for the whole program.
+    match unsafe { RegisterClipboardFormatW(name) } {
+        0 => Err(os_error("format registration")),
+        format => Ok(format),
+    }
+}
+
+/// Whether [`MAY_UPLOAD`]'s data, a little-endian `DWORD`, forbids sending
+/// the text to another device. Data too short to be one is not a permission.
+fn forbids_upload(units: &[u16]) -> bool {
+    matches!(units, [] | [_] | [0, 0, ..])
+}
+
 fn os_error(operation: &'static str) -> ClipboardError {
     ClipboardError::Os {
         operation,
@@ -136,13 +207,15 @@ impl Drop for OpenClipboardGuard {
 }
 
 /// A global memory object, locked for access until dropped.
-struct Locked {
+struct Locked<'owner> {
     handle: HGLOBAL,
     data: *mut u16,
     units: usize,
+    /// What keeps the object alive.
+    owner: PhantomData<&'owner ()>,
 }
 
-impl Locked {
+impl Locked<'_> {
     fn new(handle: HGLOBAL) -> Result<Self, ClipboardError> {
         // SAFETY: `handle` is a live global memory object, from
         // GetClipboardData under an open clipboard or from GlobalAlloc.
@@ -156,13 +229,14 @@ impl Locked {
             handle,
             data,
             units,
+            owner: PhantomData,
         })
     }
 
     fn units(&self) -> &[u16] {
         // SAFETY: GlobalLock returned the start of the object's GlobalSize
-        // bytes, which stay valid and in place while it is locked, and global
-        // memory is 8-byte aligned.
+        // bytes, which are initialized, stay valid and in place while it is
+        // locked, and are 8-byte aligned.
         unsafe { std::slice::from_raw_parts(self.data, self.units) }
     }
 
@@ -172,7 +246,7 @@ impl Locked {
     }
 }
 
-impl Drop for Locked {
+impl Drop for Locked<'_> {
     fn drop(&mut self) {
         // SAFETY: balances the GlobalLock in `new` on the same live object.
         unsafe { GlobalUnlock(self.handle) };
@@ -185,7 +259,7 @@ struct GlobalMemory(HGLOBAL);
 impl GlobalMemory {
     fn alloc(bytes: usize) -> Result<Self, ClipboardError> {
         // SAFETY: allocates from plain values.
-        let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes) };
+        let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes) };
         if handle.is_null() {
             Err(os_error("allocation"))
         } else {
@@ -247,6 +321,17 @@ mod tests {
             decode_units(&units("\u{e9}\u{e9}"), 3),
             ClipboardText::TooLarge
         );
+    }
+
+    #[test]
+    fn only_a_nonzero_dword_lets_the_text_leave() {
+        assert!(forbids_upload(&[0, 0]));
+        assert!(!forbids_upload(&[1, 0]));
+        // The high half counts too, and a global object can have slack.
+        assert!(!forbids_upload(&[0, 1]));
+        assert!(forbids_upload(&[0, 0, 7, 7]));
+        assert!(forbids_upload(&[1]));
+        assert!(forbids_upload(&[]));
     }
 
     #[test]

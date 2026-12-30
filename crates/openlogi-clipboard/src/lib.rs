@@ -31,6 +31,10 @@ pub enum ClipboardText {
     Absent,
     /// The text, within the byte limit the caller passed.
     Text(String),
+    /// Text that must stay on this machine: the program that placed it asked
+    /// clipboard tools not to keep it or pass it on, as password managers do.
+    /// It was not copied out.
+    Private,
     /// Text longer than the byte limit the caller passed; it was not copied
     /// out.
     TooLarge,
@@ -44,6 +48,7 @@ impl fmt::Debug for ClipboardText {
                 .debug_struct("Text")
                 .field("bytes", &text.len())
                 .finish_non_exhaustive(),
+            Self::Private => formatter.write_str("Private"),
             Self::TooLarge => formatter.write_str("TooLarge"),
         }
     }
@@ -79,6 +84,15 @@ pub const fn available() -> bool {
 /// `max_bytes` long in UTF-8.
 pub fn read_text(max_bytes: usize) -> Result<ClipboardText, ClipboardError> {
     platform::read_text(max_bytes)
+}
+
+/// A number that differs whenever the clipboard's contents changed in between.
+///
+/// Windows also counts the first read of contents their program renders on
+/// demand, so take the number to compare with after reading, not before.
+#[must_use]
+pub fn change_count() -> u32 {
+    platform::change_count()
 }
 
 /// Replaces the clipboard's contents with `text`.

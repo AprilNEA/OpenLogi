@@ -16,11 +16,18 @@
     reason = "window stations and desktops are only reachable through FFI"
 )]
 
-use std::{io, iter, ptr, thread};
+use std::{
+    io, iter, panic, ptr,
+    sync::{Mutex, PoisonError},
+    thread,
+};
 
-use openlogi_clipboard::{ClipboardText, read_text, write_text};
+use openlogi_clipboard::{ClipboardText, change_count, read_text, write_text};
 use windows_sys::Win32::Foundation::GENERIC_ALL;
-use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard};
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+};
+use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows_sys::Win32::System::StationsAndDesktops::{
     CreateDesktopW, CreateWindowStationW, GetProcessWindowStation, GetUserObjectInformationW,
     HWINSTA, SetProcessWindowStation, SetThreadDesktop, UOI_NAME,
@@ -28,6 +35,9 @@ use windows_sys::Win32::System::StationsAndDesktops::{
 
 /// The interactive window station, whose clipboard is the user's.
 const INTERACTIVE_STATION: &str = "WinSta0";
+
+/// Held by the test that has moved the process to the other window station.
+static STATION: Mutex<()> = Mutex::new(());
 
 /// The process's window station while a non-interactive one replaces it.
 struct PrivateStation {
@@ -140,12 +150,59 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(iter::once(0)).collect()
 }
 
+/// Runs `test` against the other station's empty clipboard.
+fn on_a_separate_clipboard(test: impl FnOnce() + Send + 'static) -> io::Result<()> {
+    let _turn = STATION.lock().unwrap_or_else(PoisonError::into_inner);
+    // A fresh thread has no windows or hooks, as SetThreadDesktop requires.
+    thread::spawn(|| {
+        let _station = PrivateStation::enter()?;
+        test();
+        Ok(())
+    })
+    .join()
+    .unwrap_or_else(|panic| panic::resume_unwind(panic))
+}
+
+/// Adds `dword` to the clipboard in the format named `name`, as the program
+/// that placed the text would.
+fn mark(name: &str, dword: u32) -> io::Result<()> {
+    let name = wide(name);
+    // SAFETY: `name` is NUL-terminated UTF-16 that outlives the call.
+    let format = unsafe { RegisterClipboardFormatW(name.as_ptr()) };
+    if format == 0 {
+        return Err(failed("RegisterClipboardFormatW"));
+    }
+    // SAFETY: allocates from plain values.
+    let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, size_of::<u32>()) };
+    if memory.is_null() {
+        return Err(failed("GlobalAlloc"));
+    }
+    // SAFETY: `memory` is the live object allocated above.
+    let data = unsafe { GlobalLock(memory) }.cast::<u32>();
+    if data.is_null() {
+        return Err(failed("GlobalLock"));
+    }
+    // SAFETY: `data` points at the object's four bytes, aligned and locked.
+    unsafe { data.write(dword) };
+    // SAFETY: balances the GlobalLock above.
+    unsafe { GlobalUnlock(memory) };
+    // SAFETY: a null owner is valid for an immediate open.
+    if unsafe { OpenClipboard(ptr::null_mut()) } == 0 {
+        return Err(failed("OpenClipboard"));
+    }
+    // SAFETY: this thread holds the clipboard open; on success it owns the
+    // unlocked `memory`, and a failed test leaks it with the process.
+    let placed = !unsafe { SetClipboardData(format, memory) }.is_null();
+    let error = (!placed).then(|| failed("SetClipboardData"));
+    // SAFETY: closes the clipboard this thread opened above.
+    unsafe { CloseClipboard() };
+    error.map_or(Ok(()), Err)
+}
+
 #[test]
 #[ignore = "changes the process window station; run explicitly"]
 fn text_round_trips_through_a_private_clipboard() {
-    // A fresh thread has no windows or hooks, as SetThreadDesktop requires.
-    thread::spawn(|| {
-        let _station = PrivateStation::enter().expect("enter a non-interactive window station");
+    on_a_separate_clipboard(|| {
         assert_eq!(read_text(64).expect("read empty"), ClipboardText::Absent);
 
         let text = "Flow \u{2713} clipboard \u{1f5b1}";
@@ -165,6 +222,53 @@ fn text_round_trips_through_a_private_clipboard() {
             ClipboardText::Text("second".to_owned())
         );
     })
-    .join()
-    .expect("clipboard thread");
+    .expect("enter a non-interactive window station");
+}
+
+#[test]
+#[ignore = "changes the process window station; run explicitly"]
+fn text_its_program_keeps_private_is_not_read() {
+    on_a_separate_clipboard(|| {
+        for (format, dword) in [
+            ("ExcludeClipboardContentFromMonitorProcessing", 1),
+            ("Clipboard Viewer Ignore", 1),
+            ("CanUploadToCloudClipboard", 0),
+        ] {
+            write_text("hunter2").expect("write text");
+            mark(format, dword).expect("mark the text");
+            assert_eq!(
+                read_text(64).expect("read marked text"),
+                ClipboardText::Private,
+                "{format} = {dword}"
+            );
+        }
+        // Replacing the text drops the marks, and neither of these is one.
+        for (format, dword) in [
+            ("CanUploadToCloudClipboard", 1),
+            ("CanIncludeInClipboardHistory", 0),
+        ] {
+            write_text("copied").expect("write text");
+            mark(format, dword).expect("mark the text");
+            assert_eq!(
+                read_text(64).expect("read text"),
+                ClipboardText::Text("copied".to_owned()),
+                "{format} = {dword}"
+            );
+        }
+    })
+    .expect("enter a non-interactive window station");
+}
+
+#[test]
+#[ignore = "changes the process window station; run explicitly"]
+fn the_change_count_moves_with_writes_and_not_with_reads() {
+    on_a_separate_clipboard(|| {
+        write_text("first").expect("write text");
+        let written = change_count();
+        read_text(64).expect("read text");
+        assert_eq!(change_count(), written);
+        write_text("first").expect("write the same text");
+        assert_ne!(change_count(), written);
+    })
+    .expect("enter a non-interactive window station");
 }
