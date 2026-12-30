@@ -187,6 +187,7 @@ jobs:
       # nothing.
       - &bound_target
         name: Bound the cached target directory
+        shell: bash
         run: if [ "$(du -sm target/ | cut -f1)" -gt "$CACHED_TARGET_LIMIT_MB" ]; then find target/ -mindepth 1 -delete; fi
       - run: |
           sudo apt-get update
