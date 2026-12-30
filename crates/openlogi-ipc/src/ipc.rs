@@ -196,6 +196,7 @@ pub use succession::Identity;
 ///      button or an Actions Ring slot.
 /// v47: `FlowStatus::edge_off` and [`FlowEdgeOff`] appended — why moving the
 ///      pointer off a screen edge cannot switch from this computer.
+///      `Action::Pan` appended — hold a hooked mouse button and move to pan.
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the

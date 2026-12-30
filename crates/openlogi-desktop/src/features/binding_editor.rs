@@ -71,6 +71,7 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         Action::MiddleClick => "action-icons/mouse.svg",
         Action::MouseBack => "action-icons/circle-arrow-left.svg",
         Action::MouseForward => "action-icons/circle-arrow-right.svg",
+        Action::Pan => "action-icons/move.svg",
         Action::Copy => "action-icons/copy.svg",
         Action::Paste => "action-icons/clipboard-paste.svg",
         Action::Cut => "action-icons/scissors.svg",
@@ -128,6 +129,10 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
 pub(crate) struct ActionOffer<'a> {
     pub extra: &'a [Action],
     pub hidden: &'a [Action],
+    /// Whether this picker may offer [`Action::Pan`]. Only pickers that bind
+    /// OS-hook mouse buttons on macOS set this; every other picker leaves the
+    /// action out.
+    pub allow_pan: bool,
 }
 
 pub(crate) fn action_rows_with(
@@ -149,7 +154,9 @@ pub(crate) fn action_rows_with(
                 .filter(|a| a.category() == category)
                 .cloned(),
         );
-        actions.retain(|action| !offer.hidden.contains(action));
+        actions.retain(|action| {
+            !offer.hidden.contains(action) && (offer.allow_pan || *action != Action::Pan)
+        });
         let category_label = rust_i18n::t!(category.translation_key());
         let category_matches = category_label.to_lowercase().contains(&query);
         // Number the full catalog before filtering so typing in the search box

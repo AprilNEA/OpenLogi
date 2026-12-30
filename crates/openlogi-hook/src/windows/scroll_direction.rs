@@ -193,6 +193,8 @@ mod tests {
         let moved = MouseEvent::Moved {
             delta_x: 3,
             delta_y: -4,
+            remappable: false,
+            source_id: None,
         };
         assert_eq!(ScrollDirection::Reversed.apply(moved.clone()), moved);
     }

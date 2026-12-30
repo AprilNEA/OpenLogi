@@ -27,6 +27,7 @@ fn mouse_event_clone_and_debug() {
             id: ButtonId::Back,
             pressed: true,
             device: None,
+            source_id: None,
             invalidated_sources: Vec::new(),
         },
         MouseEvent::Scroll {
@@ -37,6 +38,8 @@ fn mouse_event_clone_and_debug() {
         MouseEvent::Moved {
             delta_x: 3,
             delta_y: -2,
+            remappable: false,
+            source_id: None,
         },
     ];
     for e in &events {
@@ -68,6 +71,8 @@ fn negate_scroll_y_flips_only_scroll_events() {
     let moved = MouseEvent::Moved {
         delta_x: 1,
         delta_y: 2,
+        remappable: false,
+        source_id: None,
     };
     assert_eq!(negate_scroll_y(moved.clone()), moved);
 }

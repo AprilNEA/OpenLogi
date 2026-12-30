@@ -574,6 +574,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 virtual_thumbwheel: false,
                 wheel_hold: &BTreeSet::new(),
                 editing_app: None,
+                binding_layer: crate::state::BindingLayer::Normal,
                 overridden: None,
                 press_force: None,
                 extra_actions: &[],
@@ -1523,6 +1524,10 @@ fn thumbwheel_picker_excludes_held_actions(cx: &mut TestAppContext) {
             .is_none()
     );
     assert!(
+        cx.debug_bounds("inspector-thumbwheel-action-Pan").is_none(),
+        "a wheel turn cannot hold-and-move"
+    );
+    assert!(
         cx.debug_bounds("inspector-thumbwheel-action-shortcut-hold")
             .is_none()
     );
@@ -1535,6 +1540,11 @@ fn thumbwheel_picker_excludes_held_actions(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     click_picker_control(cx, "inspector-current-action");
     assert!(cx.debug_bounds("inspector-action-DpiShift").is_some());
+    assert_eq!(
+        cx.debug_bounds("inspector-action-Pan").is_some(),
+        cfg!(target_os = "macos"),
+        "macOS offers Pan on Back/Forward, which the OS hook sees"
+    );
     assert!(cx.debug_bounds("inspector-action-shortcut-hold").is_some());
 
     drop(view);
@@ -1587,6 +1597,124 @@ fn thumbwheel_picker_reaches_its_last_action_in_a_scaled_minimum_window(cx: &mut
     assert!(
         row.top() >= px(0.) && row.bottom() <= window_h,
         "the last action {selector} at {row:?} must scroll into the {window_h:?} window"
+    );
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// The selected button's current projected action.
+fn selected_button_action(cx: &mut VisualTestContext, button: ButtonId) -> Option<Action> {
+    cx.update(|_, cx| {
+        AppState::try_read(cx)
+            .expect("state is installed")
+            .button_bindings()
+            .get(&button)
+            .cloned()
+    })
+}
+
+#[gpui::test]
+fn pan_picker_is_offered_only_for_macos_os_hook_buttons(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, cx) = wheel_hold_view(cx, true, Config::ephemeral(), ButtonId::MiddleClick);
+
+    click_picker_control(cx, "inspector-current-action");
+    assert!(cx.debug_bounds("inspector-action-Copy").is_some());
+    if cfg!(target_os = "macos") {
+        assert!(
+            cx.debug_bounds("inspector-action-Pan").is_some(),
+            "Middle Click is an OS-hook button on macOS"
+        );
+        click_picker_control(cx, "inspector-action-Pan");
+        assert_eq!(
+            selected_button_action(cx, ButtonId::MiddleClick),
+            Some(Action::Pan)
+        );
+    } else {
+        assert!(
+            cx.debug_bounds("inspector-action-Pan").is_none(),
+            "Pan is not offered off macOS"
+        );
+    }
+
+    view.update(cx, |view, _| {
+        view.close_action_picker();
+        view.select(MouseControlId::Button(ButtonId::DpiToggle));
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "inspector-current-action");
+    assert!(cx.debug_bounds("inspector-action-Copy").is_some());
+    assert!(
+        cx.debug_bounds("inspector-action-Pan").is_none(),
+        "DPI toggle is HID++-only, so the OS hook cannot run Pan there"
+    );
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn gesture_direction_picker_hides_pan(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let mut config = Config::ephemeral();
+    config.set_gesture_mode(crate::state::tests::KNOWN_MOUSE_KEY, ButtonId::Back, true);
+    let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::Back);
+    view.update(cx, |view, _| {
+        view.select_gesture_direction(GestureDirection::Up);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    click_picker_control(cx, "inspector-current-action");
+    assert!(cx.debug_bounds("inspector-gesture-action-Copy").is_some());
+    assert!(
+        cx.debug_bounds("inspector-gesture-action-Pan").is_none(),
+        "a swipe direction fires once and cannot own a held Pan press"
+    );
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn pan_binding_hides_wheel_hold_and_gesture_promotion(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let mut config = Config::ephemeral();
+    config.set_binding(
+        crate::state::tests::KNOWN_MOUSE_KEY,
+        ButtonId::Back,
+        openlogi_core::binding::Binding::Single(Action::Pan),
+    );
+    let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::Back);
+    assert!(cx.debug_bounds("inspector-current-action").is_some());
+    assert!(
+        cx.debug_bounds("inspector-wheel-hold-row").is_none(),
+        "wheel-hold cannot share the button's hold with Pan"
+    );
+    assert!(
+        cx.debug_bounds("inspector-use-gestures").is_none(),
+        "promoting Pan into gesture mode would leave its Click arm inert"
+    );
+
+    click_picker_control(cx, "inspector-current-action");
+    click_picker_control(cx, "inspector-action-Copy");
+    assert_eq!(
+        selected_button_action(cx, ButtonId::Back),
+        Some(Action::Copy)
+    );
+    assert!(
+        cx.debug_bounds("inspector-wheel-hold-row").is_some(),
+        "wheel-hold returns once another action owns the button"
+    );
+    assert!(
+        cx.debug_bounds("inspector-use-gestures").is_some(),
+        "gesture promotion returns once another action owns the button"
     );
 
     drop(view);

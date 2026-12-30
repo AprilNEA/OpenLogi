@@ -103,10 +103,20 @@ impl DeviceCapturePlan {
     pub fn with_onboard(mut self, config: &Config, layout: Option<&GamingLayout>) -> Self {
         let key = &self.dispatch.config_key;
         let shift = config.uses_gshift(key);
-        // Spy reports carry no motion, so gesture buttons stay with the OS hook.
-        let gestures = config.stored_bindings(key);
-        let keeps_gestures =
-            |button: ButtonId| matches!(gestures.get(&button), Some(Binding::Gesture(_)));
+        // Spy reports carry no motion, so gesture and Pan buttons stay with the
+        // OS hook. Check every layer: a per-app or G-Shift override can turn a
+        // stock binding into Pan even when the stored base layer does not.
+        let stored = config.stored_bindings(key);
+        let keeps_native = |button: ButtonId| {
+            [
+                stored.get(&button),
+                self.dispatch.bindings.get(&button),
+                self.dispatch.shift_bindings.get(&button),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|binding| matches!(binding, Binding::Gesture(_)) || binding.is_pan())
+        };
         let may_capture = |button: ButtonId| {
             config.app_settings.capture_mouse_events || !button.is_os_hook_button()
         };
@@ -124,7 +134,7 @@ impl DeviceCapturePlan {
                             let captured = layout.needs_host_mode(button)
                                 || (shift
                                     && may_capture(button)
-                                    && !keeps_gestures(button)
+                                    && !keeps_native(button)
                                     && layout.remappable().any(|b| b == button))
                                 || diverted.iter().any(|&(_, b)| b == button);
                             let route = if captured {
@@ -317,6 +327,38 @@ pub struct PlanDevice<'a> {
     pub layout: Option<&'a GamingLayout>,
 }
 
+/// Whether a non-gesture binding on `button` needs a plain HID++ divert.
+/// A `Pan` binding stays native for the OS hook (and a G-Shift `Pan` keeps
+/// the button native when the macOS hook can run it).
+fn should_plain_divert(
+    bindings: &BTreeMap<ButtonId, Binding>,
+    shift_bindings: &BTreeMap<ButtonId, Binding>,
+    button: ButtonId,
+    pan_available: bool,
+) -> bool {
+    if bindings.get(&button).is_some_and(Binding::is_pan)
+        || (pan_available && shift_bindings.get(&button).is_some_and(Binding::is_pan))
+    {
+        return false;
+    }
+    let Some(binding) = bindings.get(&button) else {
+        return false;
+    };
+    // Both decide on release whether the click runs, which only the shared
+    // button runtime can do.
+    if matches!(binding, Binding::LongPress(_) | Binding::WheelHold(_)) {
+        return true;
+    }
+    let action = binding.click_action();
+    // Gesture sources have no host-visible firmware action, so any single
+    // binding needs the divert. `None` leaves them native.
+    if GESTURE_SOURCE_BUTTONS.map(|(_, b)| b).contains(&button) {
+        action != Action::None
+    } else {
+        action != default_binding(button)
+    }
+}
+
 /// Build one device's plan from the config (per-app effective for `app`).
 #[must_use]
 pub fn plan_for_device(
@@ -332,6 +374,10 @@ pub fn plan_for_device(
     os_mouse_hook_available: bool,
 ) -> DeviceCapturePlan {
     let bindings = button_bindings_for(config, Some(config_key), app, layout);
+    let shift_bindings = shift_bindings_for(config, config_key);
+    let pan_available = cfg!(target_os = "macos")
+        && os_mouse_hook_available
+        && config.app_settings.capture_mouse_events;
     // Gesture-mode OS-hook controls normally stay native so the hook sees the
     // press. Back/Forward may additionally request device-owned HID++ raw XY:
     // macOS uses it exclusively, while Windows and Linux keep the hook as
@@ -391,21 +437,7 @@ pub fn plan_for_device(
         .filter(|(_, button)| !oshook.contains_key(button))
         .filter(|entry| !divert_wheel_buttons.contains(entry))
         .filter(|(_, button)| {
-            bindings.get(button).is_some_and(|binding| {
-                // Both decide on release whether the click runs, which only
-                // the shared button runtime can do.
-                if matches!(binding, Binding::LongPress(_) | Binding::WheelHold(_)) {
-                    return true;
-                }
-                let action = binding.click_action();
-                // Gesture sources have no host-visible firmware action, so any
-                // single binding needs the divert. `None` leaves them native.
-                if GESTURE_SOURCE_BUTTONS.map(|(_, b)| b).contains(button) {
-                    action != Action::None
-                } else {
-                    action != default_binding(*button)
-                }
-            })
+            should_plain_divert(&bindings, &shift_bindings, *button, pan_available)
         })
         .collect();
     let thumbwheel_bindings_nondefault = [
@@ -454,7 +486,7 @@ pub fn plan_for_device(
             invert_wheel: false,
             momentum: config.momentum_scrolling(config_key),
             pointer: None,
-            shift_bindings: shift_bindings_for(config, config_key),
+            shift_bindings,
         },
     }
 }
@@ -544,6 +576,10 @@ mod tests {
     /// The plan the orchestrator builds for a G502 LIGHTSPEED: its bindings
     /// and its onboard target see the same layout.
     fn g502_plan(config: &Config) -> DeviceCapturePlan {
+        g502_plan_for(config, None)
+    }
+
+    fn g502_plan_for(config: &Config, app: Option<&str>) -> DeviceCapturePlan {
         let layout = &openlogi_core::binding::G502_LIGHTSPEED;
         super::plan_for_device(
             config,
@@ -554,7 +590,7 @@ mod tests {
                 route: route(),
                 layout: Some(layout),
             },
-            None,
+            app,
             0,
             true,
         )
@@ -652,6 +688,39 @@ mod tests {
                 .unwrap()
                 .contains(&(ButtonId::Back, SlotRoute::Native)),
             "a gesture button keeps its native report for the OS hook"
+        );
+    }
+
+    #[test]
+    fn nested_pan_layers_keep_their_buttons_native_in_host_mode() {
+        // A per-app profile and the G-Shift layer each can put Pan on a
+        // standard button without the stored base layer mentioning it; the
+        // G-series spy must leave those buttons to the OS hook either way.
+        let mut cfg = Config::default();
+        cfg.set_binding("g502", ButtonId::G9, Binding::Single(Action::Copy));
+        cfg.set_per_app_binding(
+            "g502",
+            "com.figma.Figma",
+            ButtonId::MiddleClick,
+            Some(Action::Pan),
+        );
+        let plan = g502_plan_for(&cfg, Some("com.figma.Figma"));
+        assert!(
+            host_slots(&plan)
+                .expect("host mode")
+                .contains(&(ButtonId::MiddleClick, SlotRoute::Native)),
+            "per-app Pan must stay native for the OS hook"
+        );
+
+        let mut cfg = Config::default();
+        cfg.set_binding("g502", ButtonId::G9, Binding::Single(Action::Copy));
+        cfg.set_binding("g502", ButtonId::Forward, Binding::Single(Action::GShift));
+        cfg.set_gshift_binding("g502", ButtonId::Back, Some(Action::Pan));
+        let plan = g502_plan(&cfg);
+        let slots = host_slots(&plan).expect("host mode");
+        assert!(
+            slots.contains(&(ButtonId::Back, SlotRoute::Native)),
+            "G-Shift Pan must stay native for the OS hook"
         );
     }
 
@@ -850,6 +919,21 @@ mod tests {
                 "{button}"
             );
         }
+    }
+
+    #[test]
+    fn pan_binding_leaves_the_button_native_for_the_os_hook() {
+        let mut cfg = Config::default();
+        cfg.set_binding("2b01a", ButtonId::MiddleClick, Binding::Single(Action::Pan));
+        let plan = plan_for_device(&cfg, "2b01a", route(), None, 0, true);
+        assert!(
+            !diverts(&plan, ButtonId::MiddleClick),
+            "pan needs the native press and pointer travel"
+        );
+        assert_eq!(
+            plan.dispatch.bindings.get(&ButtonId::MiddleClick),
+            Some(&Binding::Single(Action::Pan))
+        );
     }
 
     #[test]

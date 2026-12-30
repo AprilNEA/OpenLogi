@@ -71,13 +71,20 @@ impl Probe {
         reason = "the probe API is the same on every platform; X11 needs its connection here"
     )]
     pub(crate) fn warp(&mut self, to: DesktopPoint) -> Result<(), WarpError> {
-        check(CGWarpMouseCursorPosition(CGPoint::new(to.x, to.y)))?;
-        // Re-associate the mouse with the cursor so the next hardware motion
-        // moves the cursor from the new position. Whether a warp alone ever
-        // leaves them dissociated here is unverified; the call is harmless
-        // when they already are associated.
-        check(CGAssociateMouseAndMouseCursorPosition(true))
+        warp_cursor(to.x, to.y)
     }
+}
+
+/// Warp the pointer to global display point `(x, y)` and immediately
+/// re-associate hardware mouse motion with the cursor.
+///
+/// Re-association clears Core Graphics' post-warp local-event suppression
+/// interval so subsequent hardware events arrive without delay, while keeping
+/// every other pointing device (such as the built-in trackpad) associated at
+/// all times.
+pub(super) fn warp_cursor(x: f64, y: f64) -> Result<(), WarpError> {
+    check(CGWarpMouseCursorPosition(CGPoint::new(x, y)))?;
+    check(CGAssociateMouseAndMouseCursorPosition(true))
 }
 
 fn modifiers(flags: CGEventFlags) -> KeyModifiers {

@@ -1,5 +1,7 @@
 //! General settings page.
 
+#[cfg(target_os = "macos")]
+use super::PanSensitivity;
 use super::{
     App, AppState, Entity, FluentBuilder, IconName, InteractiveElement, ParentElement,
     SettingField, SettingGroup, SettingItem, SettingPage, SharedString, Slider, SliderState,
@@ -18,11 +20,14 @@ use openlogi_core::config::MouseProfileTarget;
 use crate::features::pointer::momentum::MomentumPanel;
 use crate::platform::registration::ServiceStatus;
 
-/// The page's two sensitivity sliders, named so a call site cannot swap two
-/// same-typed `Entity<SliderState>`s without the compiler noticing.
+/// The page's sensitivity sliders, named so a call site cannot swap two
+/// same-typed `Entity<SliderState>`s without the compiler noticing. The Pan
+/// slider exists only on macOS.
 pub(super) struct SensitivitySliders {
     pub(super) vertical_scroll: Entity<SliderState>,
     pub(super) thumbwheel: Entity<SliderState>,
+    #[cfg(target_os = "macos")]
+    pub(super) pan: Entity<SliderState>,
 }
 
 pub(super) fn general_page(
@@ -30,27 +35,38 @@ pub(super) fn general_page(
     momentum: Entity<MomentumPanel>,
     registration_status: ServiceStatus,
 ) -> SettingPage {
-    let SensitivitySliders {
-        vertical_scroll,
-        thumbwheel,
-    } = sliders;
     let group = SettingGroup::new()
         .item(mouse_profile_target_item())
         .item(smooth_scrolling_item())
         .item(sensitivity_item(
             tr!("pointer.vertical_scroll_sensitivity"),
             tr!("pointer.vertical_scroll_sensitivity_description"),
-            vertical_scroll,
+            sliders.vertical_scroll,
             VerticalScrollSensitivity::MAX,
             VerticalScrollSensitivity::DEFAULT,
-        ))
-        .item(sensitivity_item(
-            tr!("pointer.thumb_wheel_sensitivity"),
-            tr!("pointer.thumbwheel_sensitivity_description"),
-            thumbwheel,
-            ThumbwheelSensitivity::MAX,
-            ThumbwheelSensitivity::DEFAULT,
         ));
+    // Pan is a macOS hook action; compile its slider out completely elsewhere
+    // so no hidden slider entity or subscription is built and synced there.
+    #[cfg(target_os = "macos")]
+    let group = group.item(sensitivity_item(
+        tr!("pointer.pan_sensitivity"),
+        tr!("pointer.pan_sensitivity_description"),
+        sliders.pan,
+        PanSensitivity::MAX,
+        PanSensitivity::DEFAULT,
+    ));
+    let group = if cfg!(target_os = "macos") {
+        group.item(pan_move_pointer_item())
+    } else {
+        group
+    };
+    let group = group.item(sensitivity_item(
+        tr!("pointer.thumb_wheel_sensitivity"),
+        tr!("pointer.thumbwheel_sensitivity_description"),
+        sliders.thumbwheel,
+        ThumbwheelSensitivity::MAX,
+        ThumbwheelSensitivity::DEFAULT,
+    ));
     // Only macOS animates a desktop switch, so only macOS shows the switch.
     // `cfg!` keeps the item and its setter compiled, and used, everywhere.
     let group = if cfg!(target_os = "macos") {
@@ -161,6 +177,20 @@ fn smooth_scrolling_item() -> SettingItem {
         ),
     )
     .description(tr!("pointer.smooth_scrolling_description"))
+}
+
+/// The switch for letting the macOS `Pan` action move the pointer too.
+fn pan_move_pointer_item() -> SettingItem {
+    SettingItem::new(
+        tr!("pointer.pan_move_pointer"),
+        SettingField::switch(
+            |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().pan_move_pointer),
+            |enabled, cx| {
+                AppState::apply(cx, |state| state.commit_pan_move_pointer(enabled));
+            },
+        ),
+    )
+    .description(tr!("pointer.pan_move_pointer_description"))
 }
 
 /// The switch for the Previous/Next Desktop slide.

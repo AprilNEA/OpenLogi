@@ -9,6 +9,700 @@ fn token(id: u64, button: ButtonId) -> PressToken {
     PressToken::hook_for_test(id, button)
 }
 
+fn press_button(
+    id: ButtonId,
+    pressed: bool,
+    device: Option<&EventDevice>,
+    invalidated_sources: &[EventDevice],
+    hooks: &SharedHookMaps,
+    dispatcher: &ActionDispatcher,
+    capture_safari_pid: impl FnOnce() -> Option<i32>,
+) -> EventDisposition {
+    handle_button(
+        ButtonInput {
+            id,
+            pressed,
+            device,
+            source_id: None,
+            invalidated_sources,
+        },
+        hooks,
+        dispatcher,
+        None,
+        capture_safari_pid,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn press_button_with_source(
+    id: ButtonId,
+    pressed: bool,
+    device: Option<&EventDevice>,
+    source_id: u64,
+    hooks: &SharedHookMaps,
+    dispatcher: &ActionDispatcher,
+    capture_safari_pid: impl FnOnce() -> Option<i32>,
+) -> EventDisposition {
+    handle_button(
+        ButtonInput {
+            id,
+            pressed,
+            device,
+            source_id: Some(source_id),
+            invalidated_sources: &[],
+        },
+        hooks,
+        dispatcher,
+        None,
+        capture_safari_pid,
+    )
+}
+
+#[test]
+fn pan_hold_waits_for_the_click_slop_then_scrolls_with_the_pointer() {
+    let now = Instant::now();
+    let press = token(7, ButtonId::MiddleClick);
+    let scale = PanSensitivity::try_new(65)
+        .expect("valid sensitivity")
+        .scroll_multiplier();
+    let mut hold = PanHold::new(press, now, scale, None, false);
+    assert_eq!(hold.moved(1, 0, now), None);
+    assert_eq!(hold.moved(1, 0, now), None);
+    assert_eq!(hold.moved(1, 0, now), None);
+    let first = hold
+        .moved(1, 0, now)
+        .expect("the fourth point starts the drag");
+    assert_eq!(
+        first,
+        PanFrame {
+            delta: ScrollDelta::pixels(1.0, 0.0),
+            reset_latch: false,
+        },
+        "0.65 rounds to 1 px rightward and carries -0.35 residual"
+    );
+    assert_eq!(
+        hold.moved(1, 0, now),
+        None,
+        "next 0.65 + (-0.35) = 0.30 stays sub-pixel without queueing an empty frame"
+    );
+    assert_eq!(
+        hold.moved(1, 0, now),
+        Some(PanFrame {
+            delta: ScrollDelta::pixels(1.0, 0.0),
+            reset_latch: false,
+        }),
+        "0.65 + 0.30 = 0.95 emits the second pixel so cumulative travel stays exact"
+    );
+    assert_eq!(
+        hold.moved(0, 2, now),
+        Some(PanFrame {
+            delta: ScrollDelta::pixels(0.0, 1.0),
+            reset_latch: false,
+        }),
+        "2 * 0.65 = 1.30 emits 1 px downward and carries +0.30 residual"
+    );
+    // Continuous motion refreshes the idle timeout: a long pan stays alive,
+    // while ten seconds without motion expires it so a lost button-up cannot
+    // lock the pointer forever.
+    let late = now + HOLD_STALE_AFTER;
+    let _ = hold.moved(1, 0, late);
+    let just_before = late
+        + HOLD_STALE_AFTER
+            .checked_sub(Duration::from_millis(1))
+            .expect("the stale window is longer than a millisecond");
+    assert!(!hold.is_stale(just_before));
+    assert!(hold.is_stale(late + HOLD_STALE_AFTER));
+    let (_, was_click) = hold.end();
+    assert!(!was_click);
+}
+
+#[test]
+fn pan_hold_resets_latch_on_axis_switch_without_losing_diagonal_pixels() {
+    let now = Instant::now();
+    let mut hold = PanHold::new(token(11, ButtonId::MiddleClick), now, 1.0, None, false);
+
+    // Start with a slight vertical nudge past the click slop.
+    assert_eq!(hold.moved(0, 2, now), None);
+    assert_eq!(
+        hold.moved(0, 2, now),
+        Some(PanFrame {
+            delta: ScrollDelta::pixels(0.0, 2.0),
+            reset_latch: false,
+        })
+    );
+
+    // Switching to horizontal motion breaks the vertical latch once
+    // orthogonal travel reaches PAN_AXIS_SWITCH_TRAVEL, deferring minor
+    // vertical drift into the residual so the re-latch frame is pure X.
+    assert_eq!(
+        hold.moved(2, 0, now),
+        Some(PanFrame {
+            delta: ScrollDelta::pixels(2.0, 0.0),
+            reset_latch: false,
+        })
+    );
+    assert_eq!(
+        hold.moved(4, 1, now),
+        Some(PanFrame {
+            delta: ScrollDelta::pixels(4.0, 0.0),
+            reset_latch: true,
+        })
+    );
+
+    // Next horizontal frame stays latched (no extra reset) and delivers the
+    // deferred vertical pixel so 2D canvases lose no motion.
+    assert_eq!(
+        hold.moved(4, 1, now),
+        Some(PanFrame {
+            delta: ScrollDelta::pixels(4.0, 2.0),
+            reset_latch: false,
+        })
+    );
+
+    // Pure 45-degree diagonal panning never triggers spurious resets.
+    for _ in 0..5 {
+        assert_eq!(
+            hold.moved(5, 5, now),
+            Some(PanFrame {
+                delta: ScrollDelta::pixels(5.0, 5.0),
+                reset_latch: false,
+            })
+        );
+    }
+
+    // Switching back to vertical breaks the horizontal latch symmetrically.
+    assert_eq!(
+        hold.moved(0, 5, now),
+        Some(PanFrame {
+            delta: ScrollDelta::pixels(0.0, 5.0),
+            reset_latch: true,
+        })
+    );
+}
+
+#[test]
+fn pan_hold_switches_immediately_after_diagonal_travel() {
+    let now = Instant::now();
+    let mut hold = PanHold::new(token(12, ButtonId::MiddleClick), now, 1.0, None, false);
+
+    // Latch vertically past click slop.
+    assert_eq!(hold.moved(0, 4, now).map(|f| f.reset_latch), Some(false));
+
+    // Sustained near-diagonal motion (~34 deg, cross > same but < 2*same) must
+    // neither trigger resets nor poison the switch threshold.
+    for _ in 0..20 {
+        assert_eq!(
+            hold.moved(3, 2, now),
+            Some(PanFrame {
+                delta: ScrollDelta::pixels(3.0, 2.0),
+                reset_latch: false,
+            })
+        );
+    }
+
+    // Switching to pure horizontal motion must break the vertical latch within
+    // PAN_AXIS_SWITCH_TRAVEL (4 px), not after burning through prior diagonal travel.
+    assert_eq!(
+        hold.moved(4, 0, now),
+        Some(PanFrame {
+            delta: ScrollDelta::pixels(4.0, 0.0),
+            reset_latch: true,
+        })
+    );
+}
+
+#[test]
+fn pan_hold_subpixel_drag_without_output_does_not_mark_emitted_scroll() {
+    let now = Instant::now();
+    let mut hold = PanHold::new(
+        token(13, ButtonId::MiddleClick),
+        now,
+        PanSensitivity::MIN.scroll_multiplier(),
+        None,
+        false,
+    );
+    assert_eq!(hold.moved(4, 0, now), None);
+    assert_eq!(hold.phase, PanPhase::DraggingWithoutOutput);
+    assert!(!hold.emitted_scroll());
+    assert!(!hold.end().1);
+}
+
+#[test]
+fn pan_click_slop_preserves_jittery_clicks() {
+    let now = Instant::now();
+    let press = token(14, ButtonId::MiddleClick);
+    let mut hold = PanHold::new(press.clone(), now, 1.0, None, false);
+    for (dx, dy) in [
+        (1, 0),
+        (-1, 0),
+        (1, 0),
+        (-1, 0),
+        (1, 1),
+        (-1, -1),
+        (3, 0),
+        (-3, 0),
+    ] {
+        assert_eq!(hold.moved(dx, dy, now), None);
+        assert!(
+            matches!(hold.phase, PanPhase::Pending { .. }),
+            "jitter within click slop must stay Pending: ({dx}, {dy})"
+        );
+    }
+    let (ended, was_click) = hold.end();
+    assert!(
+        was_click,
+        "jittery press within click slop must remain a click"
+    );
+    assert_eq!(ended, press);
+}
+
+#[test]
+fn pan_phase_refuses_invalid_transitions() {
+    let mut pending = PanPhase::Pending {
+        offset_x: 0,
+        offset_y: 0,
+    };
+    assert_eq!(
+        pending.transition(PanTransition::ScrollAccepted {
+            axis: PanAxis::Horizontal,
+            cross_travel: 0,
+        }),
+        Err(PanTransitionError::NotDragging),
+        "scrolling before crossing click slop must be refused"
+    );
+    assert_eq!(
+        pending,
+        PanPhase::Pending {
+            offset_x: 0,
+            offset_y: 0,
+        }
+    );
+
+    pending
+        .transition(PanTransition::CrossedSlop)
+        .expect("pending -> dragging is valid");
+    assert_eq!(pending, PanPhase::DraggingWithoutOutput);
+    assert_eq!(
+        pending.transition(PanTransition::Moved {
+            offset_x: 0,
+            offset_y: 0,
+        }),
+        Err(PanTransitionError::AlreadyDragging),
+        "dragging must not return to Pending without a new press"
+    );
+
+    pending
+        .transition(PanTransition::ScrollAccepted {
+            axis: PanAxis::Vertical,
+            cross_travel: 0,
+        })
+        .expect("dragging -> scrolling is valid");
+    assert_eq!(
+        pending.transition(PanTransition::Moved {
+            offset_x: 0,
+            offset_y: 0,
+        }),
+        Err(PanTransitionError::AlreadyDragging),
+        "scrolling must not return to Pending without a new press"
+    );
+    assert_eq!(
+        pending.transition(PanTransition::CrossedSlop),
+        Err(PanTransitionError::AlreadyDragging),
+        "scrolling must not regress to DraggingWithoutOutput"
+    );
+}
+
+#[test]
+fn a_pan_press_without_travel_is_still_a_click() {
+    let now = Instant::now();
+    let press = token(8, ButtonId::MiddleClick);
+    let mut hold = PanHold::new(press.clone(), now, 1.0, None, false);
+    assert_eq!(hold.moved(1, 0, now), None);
+    let nearly_stale = now
+        + HOLD_STALE_AFTER
+            .checked_sub(Duration::from_millis(1))
+            .expect("the stale window is longer than a millisecond");
+    assert_eq!(hold.moved(0, 0, nearly_stale), None);
+    assert!(
+        hold.is_stale(now + HOLD_STALE_AFTER),
+        "zero travel must not refresh the idle timeout"
+    );
+    let (ended, was_click) = hold.end();
+    assert!(was_click);
+    assert_eq!(ended, press);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_pan_binding_suppresses_button_and_pointer_motion() {
+    use super::super::button::ButtonRuntimeEvent;
+    let (dispatcher, mut owner, events) = test_dispatcher();
+    let hooks = Arc::new(RwLock::new(HookMaps {
+        bindings: BTreeMap::from([(ButtonId::MiddleClick, Action::Pan.into())]),
+        pan_sensitivity: PanSensitivity::try_new(50).expect("valid sensitivity"),
+        ..HookMaps::default()
+    }));
+    let mouse = EventDevice {
+        vendor_id: Some(0x046d),
+        product_name: Some("Logitech MX Anywhere 2S".into()),
+        ..EventDevice::default()
+    };
+    assert_eq!(
+        press_button_with_source(
+            ButtonId::MiddleClick,
+            true,
+            Some(&mouse),
+            7,
+            &hooks,
+            &dispatcher,
+            || None
+        ),
+        EventDisposition::Suppress
+    );
+    let configured_scale = PRESSES.with_borrow(|presses| {
+        presses.phases.values().find_map(|phase| match phase {
+            PressPhase::HeldAsPan { hold } => Some(hold.scroll_scale),
+            _ => None,
+        })
+    });
+    assert_eq!(configured_scale, Some(0.5), "hook maps carry the setting");
+    assert_eq!(
+        handle_moved(3, 0, false, Some(7), &hooks, &dispatcher, None),
+        EventDisposition::PassThrough,
+        "trackpad and non-Logitech motion must not be consumed"
+    );
+    assert_eq!(
+        handle_moved(3, 0, true, Some(8), &hooks, &dispatcher, None),
+        EventDisposition::PassThrough,
+        "a second mouse's motion must not drive this pan"
+    );
+    assert_eq!(
+        handle_moved(3, 0, true, Some(7), &hooks, &dispatcher, None),
+        EventDisposition::Suppress,
+        "panning consumes remappable pointer motion from its own source"
+    );
+    assert_eq!(
+        press_button_with_source(
+            ButtonId::MiddleClick,
+            false,
+            Some(&mouse),
+            7,
+            &hooks,
+            &dispatcher,
+            || panic!("release does not retarget")
+        ),
+        EventDisposition::Suppress
+    );
+    let mut triggered = None;
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline && triggered.is_none() {
+        match events.recv_timeout(Duration::from_millis(50)) {
+            Ok(ButtonRuntimeEvent::Triggered { action, .. }) => triggered = Some(action),
+            Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    assert_eq!(
+        triggered,
+        Some(Action::MiddleClick),
+        "a pan press below the drag slop keeps its native click"
+    );
+
+    assert!(owner.shutdown());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn pan_move_pointer_lets_native_pointer_motion_through_while_scrolling() {
+    let (dispatcher, mut owner, _events) = test_dispatcher();
+    let hooks = Arc::new(RwLock::new(HookMaps {
+        bindings: BTreeMap::from([(ButtonId::MiddleClick, Action::Pan.into())]),
+        pan_move_pointer: true,
+        ..HookMaps::default()
+    }));
+    let mouse = EventDevice {
+        vendor_id: Some(0x046d),
+        product_name: Some("Logitech MX Anywhere 2S".into()),
+        ..EventDevice::default()
+    };
+    assert_eq!(
+        press_button_with_source(
+            ButtonId::MiddleClick,
+            true,
+            Some(&mouse),
+            7,
+            &hooks,
+            &dispatcher,
+            || None
+        ),
+        EventDisposition::Suppress
+    );
+    assert_eq!(
+        handle_moved(4, 0, true, Some(7), &hooks, &dispatcher, None),
+        EventDisposition::PassThrough,
+        "configured Pan scrolls while letting the native pointer move too"
+    );
+    let phase = PRESSES.with_borrow(|presses| {
+        presses.phases.values().find_map(|phase| match phase {
+            PressPhase::HeldAsPan { hold } => Some(hold.phase),
+            _ => None,
+        })
+    });
+    assert_eq!(
+        phase,
+        Some(PanPhase::DraggingWithoutOutput),
+        "the motion still drives the pan past click slop"
+    );
+    assert_eq!(
+        press_button_with_source(
+            ButtonId::MiddleClick,
+            false,
+            Some(&mouse),
+            7,
+            &hooks,
+            &dispatcher,
+            || panic!("release does not retarget")
+        ),
+        EventDisposition::Suppress
+    );
+    assert!(owner.shutdown());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn pan_queue_rejection_fails_open() {
+    let (dispatcher, mut owner, _events) = test_dispatcher();
+    let hooks = Arc::new(RwLock::new(HookMaps {
+        bindings: BTreeMap::from([(ButtonId::MiddleClick, Action::Pan.into())]),
+        ..HookMaps::default()
+    }));
+    let mouse = EventDevice {
+        vendor_id: Some(0x046d),
+        product_name: Some("Logitech MX Anywhere 2S".into()),
+        ..EventDevice::default()
+    };
+    let (scroll, _rx) = ScrollInputHandle::standalone_for_test(
+        ScrollInputHandle::TEST_QUEUE_CAPACITY,
+        false,
+        openlogi_core::config::VerticalScrollSensitivity::DEFAULT,
+    );
+    for _ in 0..ScrollInputHandle::TEST_QUEUE_CAPACITY {
+        assert!(scroll.try_hook_pan_scroll(ScrollDelta::pixels(1.0, 0.0), false));
+    }
+    assert_eq!(
+        press_button_with_source(
+            ButtonId::MiddleClick,
+            true,
+            Some(&mouse),
+            7,
+            &hooks,
+            &dispatcher,
+            || None
+        ),
+        EventDisposition::Suppress
+    );
+    assert_eq!(
+        handle_moved(4, 0, true, Some(7), &hooks, &dispatcher, Some(&scroll)),
+        EventDisposition::PassThrough,
+        "rejected pan frame must fail open so pointer movement is never swallowed"
+    );
+    let phase = PRESSES.with_borrow(|presses| {
+        presses.phases.values().find_map(|phase| match phase {
+            PressPhase::HeldAsPan { hold } => Some(hold.phase),
+            _ => None,
+        })
+    });
+    assert_eq!(
+        phase,
+        Some(PanPhase::DraggingWithoutOutput),
+        "a rejected frame must not mark the hold as Scrolling"
+    );
+    assert_eq!(
+        press_button_with_source(
+            ButtonId::MiddleClick,
+            false,
+            Some(&mouse),
+            7,
+            &hooks,
+            &dispatcher,
+            || panic!("release does not retarget")
+        ),
+        EventDisposition::Suppress
+    );
+    assert!(owner.shutdown());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_unknown_press_source_accepts_an_attributed_pan_move() {
+    let (dispatcher, mut owner, _events) = test_dispatcher();
+    let hooks = Arc::new(RwLock::new(HookMaps {
+        bindings: BTreeMap::from([(ButtonId::MiddleClick, Action::Pan.into())]),
+        ..HookMaps::default()
+    }));
+    let mouse = EventDevice {
+        vendor_id: Some(0x046d),
+        product_name: Some("Logitech MX Anywhere 2S".into()),
+        ..EventDevice::default()
+    };
+    assert_eq!(
+        press_button(
+            ButtonId::MiddleClick,
+            true,
+            Some(&mouse),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None
+        ),
+        EventDisposition::Suppress
+    );
+    assert_eq!(
+        handle_moved(3, 0, true, Some(8), &hooks, &dispatcher, None),
+        EventDisposition::Suppress,
+        "an unknown press source accepts an attributed move"
+    );
+    assert_eq!(
+        press_button(
+            ButtonId::MiddleClick,
+            false,
+            Some(&mouse),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None
+        ),
+        EventDisposition::Suppress
+    );
+    assert!(owner.shutdown());
+}
+
+#[test]
+fn pan_stays_native_on_platforms_without_hook_panning() {
+    let (dispatcher, mut owner, _events) = test_dispatcher();
+    let hooks = Arc::new(RwLock::new(HookMaps {
+        bindings: BTreeMap::from([(ButtonId::MiddleClick, Action::Pan.into())]),
+        ..HookMaps::default()
+    }));
+    let mouse = EventDevice {
+        vendor_id: Some(0x046d),
+        product_name: Some("Logitech MX Anywhere 2S".into()),
+        ..EventDevice::default()
+    };
+    let expected = if cfg!(target_os = "macos") {
+        EventDisposition::Suppress
+    } else {
+        EventDisposition::PassThrough
+    };
+    assert_eq!(
+        press_button(
+            ButtonId::MiddleClick,
+            true,
+            Some(&mouse),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None
+        ),
+        expected,
+        "Pan is hosted by the macOS hook only; elsewhere the press stays native"
+    );
+    let _ = press_button(
+        ButtonId::MiddleClick,
+        false,
+        Some(&mouse),
+        &[],
+        &hooks,
+        &dispatcher,
+        || None,
+    );
+    assert!(owner.shutdown());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_stale_pan_hold_stops_consuming_pointer_motion() {
+    let (dispatcher, mut owner, _events) = test_dispatcher();
+    let hooks = Arc::new(RwLock::new(HookMaps::default()));
+    let stale = Instant::now()
+        .checked_sub(HOLD_STALE_AFTER + Duration::from_secs(1))
+        .expect("the clock can look ten seconds back");
+    PRESSES.with_borrow_mut(|presses| {
+        let _ = presses.press_at(
+            ButtonId::MiddleClick,
+            None,
+            PressPhase::HeldAsPan {
+                hold: PanHold::new(token(9, ButtonId::MiddleClick), stale, 1.0, None, false),
+            },
+        );
+    });
+    assert_eq!(
+        handle_moved(10, 0, true, None, &hooks, &dispatcher, None),
+        EventDisposition::PassThrough,
+        "an expired hold must release the pointer"
+    );
+    assert!(
+        PRESSES.with_borrow(|presses| presses.phases.is_empty()),
+        "the stale hold is removed"
+    );
+    assert!(owner.shutdown());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_pan_hold_ends_on_source_invalidation_and_capture_interrupt() {
+    let (dispatcher, mut owner, _events) = test_dispatcher();
+    let hooks = Arc::new(RwLock::new(HookMaps {
+        bindings: BTreeMap::from([(ButtonId::MiddleClick, Action::Pan.into())]),
+        ..HookMaps::default()
+    }));
+    let mouse = EventDevice {
+        vendor_id: Some(0x046d),
+        product_name: Some("Logitech MX Anywhere 2S".into()),
+        ..EventDevice::default()
+    };
+    assert_eq!(
+        press_button(
+            ButtonId::MiddleClick,
+            true,
+            Some(&mouse),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None
+        ),
+        EventDisposition::Suppress
+    );
+    assert_eq!(
+        press_button(
+            ButtonId::MiddleClick,
+            false,
+            None,
+            std::slice::from_ref(&mouse),
+            &hooks,
+            &dispatcher,
+            || None
+        ),
+        EventDisposition::PassThrough,
+        "a senderless release cannot remap itself, but invalidates the hold"
+    );
+    assert!(PRESSES.with_borrow(|presses| presses.phases.is_empty()));
+
+    // A second hold cleared by an OS capture interrupt must not linger either.
+    let _ = press_button(
+        ButtonId::MiddleClick,
+        true,
+        Some(&mouse),
+        &[],
+        &hooks,
+        &dispatcher,
+        || None,
+    );
+    PRESSES.with_borrow_mut(ButtonPresses::interrupt);
+    assert!(PRESSES.with_borrow(|presses| presses.phases.is_empty()));
+    assert!(owner.shutdown());
+}
+
 #[test]
 fn senderless_buttons_follow_the_platform_source_policy() {
     assert_eq!(button_source_may_remap(None), !cfg!(target_os = "macos"));
@@ -80,7 +774,20 @@ fn held_for_swipe(press: PressToken) -> PressPhase {
 fn ended_hold(released: Option<PressPhase>) -> Option<(PressToken, bool)> {
     match released? {
         PressPhase::HeldAsGesture { hold } => Some(hold.end()),
+        PressPhase::HeldAsPan { hold } => Some(hold.end()),
         _ => None,
+    }
+}
+
+fn pan_hold(press: PressToken) -> PressPhase {
+    PressPhase::HeldAsPan {
+        hold: PanHold::new(
+            press,
+            Instant::now(),
+            PanSensitivity::DEFAULT.scroll_multiplier(),
+            None,
+            false,
+        ),
     }
 }
 
@@ -93,6 +800,7 @@ fn press_transition_truth_table() {
     let phases = || {
         [
             (held(token(1, ButtonId::Back)), Suppress),
+            (pan_hold(token(3, ButtonId::MiddleClick)), Suppress),
             (
                 PressPhase::Suppressed {
                     press: token(2, ButtonId::Forward),
@@ -133,7 +841,7 @@ fn press_transition_truth_table() {
         );
         let interrupted = press_transition(phase.as_ref(), PressEvent::CaptureInterrupted);
         match phase {
-            Some(PressPhase::HeldAsGesture { .. }) => {
+            Some(PressPhase::HeldAsGesture { .. } | PressPhase::HeldAsPan { .. }) => {
                 assert!(matches!(interrupted, NextPhase::Up), "{interrupted:?}");
             }
             _ => assert!(matches!(interrupted, NextPhase::Keep), "{phase:?}"),
@@ -531,7 +1239,7 @@ fn mouse_press_uses_the_target_published_with_its_binding_not_frontmost_safari()
         ..EventDevice::default()
     };
     assert_eq!(
-        handle_button(
+        press_button(
             ButtonId::Back,
             true,
             Some(&mouse),
@@ -564,7 +1272,7 @@ fn mouse_press_uses_the_target_published_with_its_binding_not_frontmost_safari()
         .bindings
         .insert(ButtonId::Back, Action::MouseBack.into());
     assert_eq!(
-        handle_button(
+        press_button(
             ButtonId::Back,
             false,
             Some(&mouse),
@@ -584,7 +1292,7 @@ fn mouse_press_uses_the_target_published_with_its_binding_not_frontmost_safari()
 
     // The inverse crossing must not swallow the release of a native press.
     assert_eq!(
-        handle_button(
+        press_button(
             ButtonId::Back,
             true,
             Some(&mouse),
@@ -601,7 +1309,7 @@ fn mouse_press_uses_the_target_published_with_its_binding_not_frontmost_safari()
         .bindings
         .insert(ButtonId::Back, Action::PreviousDesktop.into());
     assert_eq!(
-        handle_button(
+        press_button(
             ButtonId::Back,
             false,
             Some(&mouse),
@@ -673,7 +1381,7 @@ fn queued_unidentified_pointer_action_retains_its_press_time_target() {
         }));
         let focused_safari = Cell::new(pressed_safari);
         assert_eq!(
-            handle_button(
+            press_button(
                 ButtonId::Back,
                 true,
                 Some(&mouse),
@@ -713,7 +1421,7 @@ fn queued_unidentified_pointer_action_retains_its_press_time_target() {
         }
         routes.push(navigation);
         assert_eq!(
-            handle_button(
+            press_button(
                 ButtonId::Back,
                 false,
                 Some(&mouse),
@@ -767,7 +1475,7 @@ fn safari_target_never_relaxes_device_isolation() {
         for id in [ButtonId::Back, ButtonId::Forward] {
             for pressed in [true, false] {
                 assert_eq!(
-                    handle_button(
+                    press_button(
                         id,
                         pressed,
                         source.as_ref(),
@@ -966,7 +1674,7 @@ fn an_echo_of_a_hidpp_diverted_press_is_dropped_on_both_edges() {
     let m650 = m650_bluetooth();
     for pressed in [true, false] {
         assert_eq!(
-            handle_button(
+            press_button(
                 ButtonId::Back,
                 pressed,
                 Some(&m650),
@@ -989,7 +1697,7 @@ fn an_echo_of_a_hidpp_diverted_press_is_dropped_on_both_edges() {
         ..m650_bluetooth()
     };
     assert_eq!(
-        handle_button(
+        press_button(
             ButtonId::Back,
             true,
             Some(&other_mouse),
@@ -1007,7 +1715,7 @@ fn an_echo_of_a_hidpp_diverted_press_is_dropped_on_both_edges() {
     };
     assert_eq!(press.start_action(), Some(&Action::NextTab));
     assert_eq!(
-        handle_button(
+        press_button(
             ButtonId::Back,
             false,
             Some(&other_mouse),
@@ -1040,7 +1748,7 @@ fn an_echoed_press_keeps_its_release_after_the_session_ends() {
     let hooks = Arc::new(RwLock::new(maps));
     let m650 = m650_bluetooth();
     assert_eq!(
-        handle_button(
+        press_button(
             ButtonId::Back,
             true,
             Some(&m650),
@@ -1057,7 +1765,7 @@ fn an_echoed_press_keeps_its_release_after_the_session_ends() {
         .diverted_buttons
         .release(&m650_session(7));
     assert_eq!(
-        handle_button(
+        press_button(
             ButtonId::Back,
             false,
             Some(&m650),
@@ -1109,7 +1817,7 @@ fn an_unattributed_press_of_a_button_the_selected_device_diverted_stays_native()
     let (dispatcher, mut owner, events) = test_dispatcher();
     let hooks = Arc::new(RwLock::new(mx_master_3s_diverting_middle()));
     assert_eq!(
-        handle_button(
+        press_button(
             ButtonId::MiddleClick,
             true,
             None,
@@ -1125,7 +1833,7 @@ fn an_unattributed_press_of_a_button_the_selected_device_diverted_stays_native()
         &crate::runtime::HidppSessionId::with_epoch("mx-master-3s", 7),
     );
     assert_eq!(
-        handle_button(
+        press_button(
             ButtonId::MiddleClick,
             false,
             None,
@@ -1155,7 +1863,7 @@ fn an_unattributed_press_keeps_the_selected_binding_while_that_device_has_not_di
     maps.selected_route = Some(bolt_route(1));
     let hooks = Arc::new(RwLock::new(maps));
     assert_eq!(
-        handle_button(
+        press_button(
             ButtonId::MiddleClick,
             true,
             None,
@@ -1175,7 +1883,7 @@ fn an_unattributed_press_keeps_the_selected_binding_while_that_device_has_not_di
     assert_eq!(press.start_action(), Some(&Action::ShowActionsRing));
     hooks.write().expect("maps").selected_route = Some(bolt_route(2));
     assert_eq!(
-        handle_button(
+        press_button(
             ButtonId::MiddleClick,
             false,
             None,
@@ -1221,7 +1929,7 @@ fn a_refused_gesture_press_after_a_lost_release_passes_both_edges() {
     }));
     let mouse = m650_bluetooth();
     let back = |pressed| {
-        handle_button(
+        press_button(
             ButtonId::Back,
             pressed,
             Some(&mouse),
@@ -1258,7 +1966,7 @@ fn a_native_press_after_a_lost_hold_passes_both_edges() {
     }));
     let mouse = m650_bluetooth();
     let back = |pressed| {
-        handle_button(
+        press_button(
             ButtonId::Back,
             pressed,
             Some(&mouse),
@@ -1298,7 +2006,7 @@ fn a_re_press_ends_a_lost_hold_before_its_motion_commits_a_phantom_swipe() {
     }));
     let m650 = m650_bluetooth();
     let back = |pressed| {
-        handle_button(
+        press_button(
             ButtonId::Back,
             pressed,
             Some(&m650),
@@ -1325,7 +2033,15 @@ fn a_re_press_ends_a_lost_hold_before_its_motion_commits_a_phantom_swipe() {
 
     thread::sleep(GESTURE_HOLD_FOR_SWIPE);
     assert_eq!(
-        handle_moved(GESTURE_SWIPE_THRESHOLD + 10, 0, &hooks, &dispatcher),
+        handle_moved(
+            GESTURE_SWIPE_THRESHOLD + 10,
+            0,
+            true,
+            None,
+            &hooks,
+            &dispatcher,
+            None
+        ),
         EventDisposition::PassThrough
     );
     assert!(

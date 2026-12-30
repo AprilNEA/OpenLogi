@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use openlogi_core::binding::{
     Action, Binding, ButtonId, GestureDirection, SwipeAccumulator, default_binding,
 };
-use openlogi_core::config::KeyTrigger;
+use openlogi_core::config::{KeyTrigger, PanSensitivity};
+use openlogi_core::scroll::ScrollDelta;
 use openlogi_hid::DeviceRoute;
 use openlogi_hook::{
     EventDevice, EventDisposition, Hook, HookEvent, KeyEvent, MouseEvent, source_is_remappable,
@@ -58,6 +59,10 @@ pub struct HookMaps {
     pub(crate) diverted_buttons: DivertedButtons,
     /// The selected device's G-Shift bindings.
     pub(crate) shift_bindings: BTreeMap<ButtonId, Binding>,
+    /// How fast the `Pan` hold scrolls against pointer travel.
+    pub(crate) pan_sensitivity: PanSensitivity,
+    /// Whether a `Pan` hold lets the pointer move natively with the drag.
+    pub(crate) pan_move_pointer: bool,
     /// Devices with a G-Shift button held, set by HID++ capture. Survives map
     /// rebuilds like `diverted_buttons`.
     pub(crate) shift_held: BTreeSet<String>,
@@ -148,10 +153,331 @@ pub type SharedHookMaps = Arc<RwLock<HookMaps>>;
 /// (keycode + modifiers).
 pub type SharedKeyboardBindings = Arc<RwLock<BTreeMap<KeyTrigger, Action>>>;
 
-/// A gesture hold this old is presumed stale — real hold+swipe interactions
-/// finish in well under a second, and only a lost button-up (with no OS
-/// interrupt to end it, see [`press_transition`]) leaves one lingering.
+/// A gesture hold this old, or a pan with no motion this long, is presumed
+/// stale — a lost button-up (with no OS interrupt to end it, see
+/// [`press_transition`]) leaves one lingering, and must not keep swallowing
+/// pointer input. Panning refreshes its activity timestamp, so a long drag is
+/// never mistaken for a lost release.
 const HOLD_STALE_AFTER: Duration = Duration::from_secs(10);
+
+/// Pointer travel before a pan press becomes a drag rather than a click.
+const PAN_CLICK_SLOP: i32 = 4;
+
+/// Scroll pixels of orthogonal travel required before breaking a target app's
+/// scroll-container / predominant-axis latch and re-latching onto the
+/// perpendicular axis. Small enough that switching from a slight vertical nudge
+/// to horizontal panning feels immediate, while ignoring minor hand jitter.
+const PAN_AXIS_SWITCH_TRAVEL: i32 = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanAxis {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PanFrame {
+    delta: ScrollDelta,
+    reset_latch: bool,
+}
+
+/// The `Pan` action's per-press parameters: configured speed, whether native
+/// pointer motion also passes through, and the platform sender id of the press
+/// (so a second mouse's motion cannot drive this pan).
+#[derive(Clone, Copy)]
+struct PanPress {
+    scale: f64,
+    move_pointer: bool,
+    source_id: Option<u64>,
+}
+
+/// Explicit lifecycle phase of a [`PanHold`]. Every mutation goes through
+/// [`PanPhase::transition`], making invalid combinations (such as scrolling
+/// before crossing the click slop or tracking cross-axis travel without a
+/// latched axis) unrepresentable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanPhase {
+    /// Below [`PAN_CLICK_SLOP`] net displacement from the press point;
+    /// releasing fires the button's native click.
+    Pending { offset_x: i32, offset_y: i32 },
+    /// Past click slop (so release will not click), but no scroll frame has
+    /// been accepted by the worker yet.
+    DraggingWithoutOutput,
+    /// At least one scroll frame has been accepted, so ending the hold must
+    /// send a latch-ending pulse.
+    Scrolling { axis: PanAxis, cross_travel: i32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanTransition {
+    Moved { offset_x: i32, offset_y: i32 },
+    CrossedSlop,
+    ScrollAccepted { axis: PanAxis, cross_travel: i32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanTransitionError {
+    AlreadyDragging,
+    NotDragging,
+}
+
+impl PanPhase {
+    fn transition(&mut self, event: PanTransition) -> Result<(), PanTransitionError> {
+        let next = match (*self, event) {
+            (Self::Pending { .. }, PanTransition::Moved { offset_x, offset_y }) => {
+                Self::Pending { offset_x, offset_y }
+            }
+            (Self::Pending { .. }, PanTransition::CrossedSlop) => Self::DraggingWithoutOutput,
+            (
+                Self::DraggingWithoutOutput | Self::Scrolling { .. },
+                PanTransition::ScrollAccepted { axis, cross_travel },
+            ) => Self::Scrolling { axis, cross_travel },
+            (
+                Self::DraggingWithoutOutput | Self::Scrolling { .. },
+                PanTransition::Moved { .. } | PanTransition::CrossedSlop,
+            ) => return Err(PanTransitionError::AlreadyDragging),
+            (Self::Pending { .. }, PanTransition::ScrollAccepted { .. }) => {
+                return Err(PanTransitionError::NotDragging);
+            }
+        };
+        *self = next;
+        Ok(())
+    }
+
+    fn is_click(self) -> bool {
+        matches!(self, Self::Pending { .. })
+    }
+
+    fn emitted_scroll(self) -> bool {
+        matches!(self, Self::Scrolling { .. })
+    }
+}
+
+/// A scroll frame prepared by [`PanHold::plan_move`] but not yet committed to
+/// [`PanPhase::Scrolling`] or sub-pixel residuals. Callers commit only after
+/// the scroll worker accepts the frame, so rejected moves neither lie about
+/// active scroll latches nor lose/double-count residuals.
+struct PendingPanFrame {
+    press: PressToken,
+    frame: PanFrame,
+    next_phase: PanTransition,
+    next_residual_x: f64,
+    next_residual_y: f64,
+}
+
+/// A pan press: pointer travel becomes scroll distance, the pointer stays
+/// pinned unless `move_pointer` is set, and a release without travel becomes
+/// the button's native click.
+#[derive(Debug)]
+struct PanHold {
+    last_activity_at: Instant,
+    press: PressToken,
+    scroll_scale: f64,
+    move_pointer: bool,
+    source_id: Option<u64>,
+    phase: PanPhase,
+    residual_x: f64,
+    residual_y: f64,
+}
+
+impl PanHold {
+    fn new(
+        press: PressToken,
+        now: Instant,
+        scroll_scale: f64,
+        source_id: Option<u64>,
+        move_pointer: bool,
+    ) -> Self {
+        Self {
+            last_activity_at: now,
+            press,
+            scroll_scale,
+            move_pointer,
+            source_id,
+            phase: PanPhase::Pending {
+                offset_x: 0,
+                offset_y: 0,
+            },
+            residual_x: 0.0,
+            residual_y: 0.0,
+        }
+    }
+
+    /// Feed pointer travel (positive right/down) and prepare a scroll frame
+    /// without committing [`PanPhase::Scrolling`] until the worker accepts it.
+    /// Net displacement below [`PAN_CLICK_SLOP`] from the press point stays in
+    /// [`PanPhase::Pending`], so small hand jitter never swallows a click.
+    fn plan_move(&mut self, dx: i32, dy: i32, now: Instant) -> Option<PendingPanFrame> {
+        if dx == 0 && dy == 0 {
+            return None;
+        }
+        self.last_activity_at = now;
+        if let PanPhase::Pending { offset_x, offset_y } = self.phase {
+            let next_x = offset_x.saturating_add(dx);
+            let next_y = offset_y.saturating_add(dy);
+            let displacement = next_x
+                .saturating_abs()
+                .saturating_add(next_y.saturating_abs());
+            if displacement < PAN_CLICK_SLOP {
+                let _ = self.phase.transition(PanTransition::Moved {
+                    offset_x: next_x,
+                    offset_y: next_y,
+                });
+                return None;
+            }
+            let _ = self.phase.transition(PanTransition::CrossedSlop);
+        }
+        // Grab panning follows the pointer on both axes. This relies on macOS's
+        // raw CGEvent Axis 2 pass-through, where positive horizontal scroll moves
+        // the content right/left as documented: positive x scrolls the viewport
+        // left (content right), so pointer +right maps to +x, and pointer +down
+        // maps to positive vertical scroll (content down). `ScrollDelta` describes
+        // +x as scrolling right for the other platform adapters; a non-macOS Pan
+        // implementation must normalize that x sign.
+        let mut next_residual_x = self.residual_x;
+        let mut next_residual_y = self.residual_y;
+        let mut x = quantize_pan_axis(&mut next_residual_x, dx, self.scroll_scale);
+        let mut y = quantize_pan_axis(&mut next_residual_y, dy, self.scroll_scale);
+        if x == 0 && y == 0 {
+            self.residual_x = next_residual_x;
+            self.residual_y = next_residual_y;
+            return None;
+        }
+        let latch = match self.phase {
+            PanPhase::Scrolling { axis, cross_travel } => Some((axis, cross_travel)),
+            PanPhase::Pending { .. } | PanPhase::DraggingWithoutOutput => None,
+        };
+        let (reset_latch, next_axis, next_cross_travel) = next_axis_latch(
+            latch,
+            &mut x,
+            &mut y,
+            &mut next_residual_x,
+            &mut next_residual_y,
+        );
+        Some(PendingPanFrame {
+            press: self.press.clone(),
+            frame: PanFrame {
+                delta: ScrollDelta::pixels(f64::from(x), f64::from(y)),
+                reset_latch,
+            },
+            next_phase: PanTransition::ScrollAccepted {
+                axis: next_axis,
+                cross_travel: next_cross_travel,
+            },
+            next_residual_x,
+            next_residual_y,
+        })
+    }
+
+    /// Commit a frame returned by [`Self::plan_move`] once the scroll worker
+    /// accepts it.
+    fn commit_frame(&mut self, pending: &PendingPanFrame) {
+        if self.press != pending.press {
+            return;
+        }
+        if self.phase.transition(pending.next_phase).is_ok() {
+            self.residual_x = pending.next_residual_x;
+            self.residual_y = pending.next_residual_y;
+        }
+    }
+
+    #[cfg(test)]
+    fn moved(&mut self, dx: i32, dy: i32, now: Instant) -> Option<PanFrame> {
+        let pending = self.plan_move(dx, dy, now)?;
+        let frame = pending.frame;
+        self.commit_frame(&pending);
+        Some(frame)
+    }
+
+    fn emitted_scroll(&self) -> bool {
+        self.phase.emitted_scroll()
+    }
+
+    /// A pan with no pointer activity for [`HOLD_STALE_AFTER`] has lost its
+    /// button-up and must stop consuming system pointer motion.
+    fn is_stale(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last_activity_at) >= HOLD_STALE_AFTER
+    }
+
+    /// End the hold, returning its exact token and whether it was a click.
+    fn end(self) -> (PressToken, bool) {
+        (self.press, self.phase.is_click())
+    }
+}
+
+/// Detect when a drag clearly switches between vertical and horizontal motion
+/// so the scroll worker can break Chromium's / AppKit's active scroll latch
+/// before posting the frame. True 2D diagonal panning never triggers resets,
+/// and any minor orthogonal component deferred on the single re-latch frame is
+/// carried back into its sub-pixel residual.
+fn next_axis_latch(
+    current: Option<(PanAxis, i32)>,
+    x: &mut i32,
+    y: &mut i32,
+    residual_x: &mut f64,
+    residual_y: &mut f64,
+) -> (bool, PanAxis, i32) {
+    let ax = x.saturating_abs();
+    let ay = y.saturating_abs();
+    let Some((axis, cross_travel)) = current else {
+        let initial = if ax >= ay {
+            PanAxis::Horizontal
+        } else {
+            PanAxis::Vertical
+        };
+        return (false, initial, 0);
+    };
+    let (same, cross, other) = match axis {
+        PanAxis::Horizontal => (ax, ay, PanAxis::Vertical),
+        PanAxis::Vertical => (ay, ax, PanAxis::Horizontal),
+    };
+    if cross >= same.saturating_mul(2) {
+        let next_cross = cross_travel.saturating_add(cross);
+        if next_cross >= PAN_AXIS_SWITCH_TRAVEL {
+            match other {
+                PanAxis::Horizontal => {
+                    *residual_y += f64::from(*y);
+                    *y = 0;
+                }
+                PanAxis::Vertical => {
+                    *residual_x += f64::from(*x);
+                    *x = 0;
+                }
+            }
+            return (true, other, 0);
+        }
+        return (false, axis, next_cross);
+    }
+    (false, axis, 0)
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "rounded value is clamped to the i32 range before conversion"
+)]
+fn quantize_pan_axis(residual: &mut f64, delta: i32, scale: f64) -> i32 {
+    let exact = f64::from(delta).mul_add(scale, *residual);
+    let rounded = exact
+        .round()
+        .clamp(f64::from(i32::MIN), f64::from(i32::MAX));
+    let output = rounded as i32;
+    *residual = exact - f64::from(output);
+    output
+}
+
+/// One pan motion report: `Active` means a pan is consuming the motion as
+/// scroll and carries whether native pointer motion should pass through;
+/// `Stale` expires a hold whose button-up was lost so the system pointer
+/// cannot stay locked forever.
+enum PanMotion {
+    Active {
+        pending: Option<PendingPanFrame>,
+        move_pointer: bool,
+    },
+    Stale {
+        press: PressToken,
+    },
+}
 
 /// A gesture button's (Middle/Back/Forward) press held for a swipe. The swipe
 /// detection itself is the hold's own [`SwipeAccumulator`], which commits a
@@ -197,6 +523,10 @@ enum PressPhase {
     /// [`ButtonPresses::admit_from`], which refuses it while another
     /// button's hold is live and ends one that went stale.
     HeldAsGesture { hold: GestureHold },
+    /// A pan press whose pointer travel becomes scroll. Its lifecycle is
+    /// accepted like a gesture hold; a release without travel dispatches the
+    /// button's native click.
+    HeldAsPan { hold: PanHold },
     /// A remapped press whose lifecycle the runtime accepted. Its release is
     /// suppressed too, even when moving the pointer restores a native binding
     /// before the physical release. The token is the press to cancel when
@@ -213,7 +543,9 @@ enum PressPhase {
 impl PressPhase {
     fn disposition(&self) -> EventDisposition {
         match self {
-            Self::HeldAsGesture { .. } | Self::Suppressed { .. } => EventDisposition::Suppress,
+            Self::HeldAsGesture { .. } | Self::HeldAsPan { .. } | Self::Suppressed { .. } => {
+                EventDisposition::Suppress
+            }
             Self::Diverted(diverted) => diverted.disposition(),
             Self::Passthrough => EventDisposition::PassThrough,
         }
@@ -256,7 +588,10 @@ fn press_transition(phase: Option<&PressPhase>, event: PressEvent) -> NextPhase 
         // dropped the hold's release, and a hold left behind turns the next
         // stray pointer move into a phantom swipe.
         (_, PressEvent::Released)
-        | (Some(PressPhase::HeldAsGesture { .. }), PressEvent::CaptureInterrupted) => NextPhase::Up,
+        | (
+            Some(PressPhase::HeldAsGesture { .. } | PressPhase::HeldAsPan { .. }),
+            PressEvent::CaptureInterrupted,
+        ) => NextPhase::Up,
         // Any other press keeps its disposition for a release that still comes.
         (_, PressEvent::CaptureInterrupted) => NextPhase::Keep,
     }
@@ -314,7 +649,9 @@ impl ButtonPresses {
     }
 
     /// The OS interrupted capture: a hold ends without firing anything.
-    fn interrupt(&mut self) {
+    /// Returns `true` when an active pan drag was interrupted so the caller can
+    /// release any browser/OS scroll latch it left open.
+    fn interrupt(&mut self) -> bool {
         let ended: Vec<PressKey> = self
             .phases
             .iter()
@@ -326,9 +663,16 @@ impl ButtonPresses {
                 (!keep).then_some(key.clone())
             })
             .collect();
+        let mut had_dragged_pan = false;
         for key in ended {
-            self.phases.remove(&key);
+            if matches!(
+                self.phases.remove(&key),
+                Some(PressPhase::HeldAsPan { hold }) if hold.emitted_scroll()
+            ) {
+                had_dragged_pan = true;
+            }
         }
+        had_dragged_pan
     }
 
     /// Apply `event` to `key`, returning the phase it ended or displaced.
@@ -361,19 +705,19 @@ impl ButtonPresses {
         source: Option<&EventDevice>,
         now: Instant,
     ) -> HoldAdmission {
-        let other = self
-            .phases
-            .iter()
-            .find_map(|(&(button, ref held), phase)| match phase {
-                PressPhase::HeldAsGesture { hold } if button != id || held.as_ref() != source => {
-                    Some((button, held.clone(), hold.press.clone(), hold.started_at))
-                }
-                _ => None,
-            });
-        let Some((button, held, stale, started_at)) = other else {
+        let other = self.phases.iter().find_map(|(&(button, ref held), phase)| {
+            let (press, last_activity_at) = match phase {
+                PressPhase::HeldAsGesture { hold } => (&hold.press, hold.started_at),
+                PressPhase::HeldAsPan { hold } => (&hold.press, hold.last_activity_at),
+                _ => return None,
+            };
+            (button != id || held.as_ref() != source)
+                .then(|| (button, held.clone(), press.clone(), last_activity_at))
+        });
+        let Some((button, held, stale, last_activity_at)) = other else {
             return HoldAdmission::Begin;
         };
-        if now.saturating_duration_since(started_at) < HOLD_STALE_AFTER {
+        if now.saturating_duration_since(last_activity_at) < HOLD_STALE_AFTER {
             return HoldAdmission::Refuse;
         }
         self.phases.remove(&(button, held));
@@ -394,6 +738,46 @@ impl ButtonPresses {
         hold.swipe
             .accumulate(dx, dy)
             .map(|dir| (hold.press.clone(), button, dir))
+    }
+
+    /// Feed pointer travel into the live pan hold, if any. `Active` means the
+    /// motion was consumed as scroll and carries whether native pointer motion
+    /// should pass through; `Stale` expires a hold whose button-up was lost so
+    /// the system pointer cannot stay locked forever.
+    fn pan_moved(&mut self, dx: i32, dy: i32, source_id: Option<u64>) -> Option<PanMotion> {
+        let now = Instant::now();
+        let stale = self.phases.iter().find_map(|(key, phase)| match phase {
+            PressPhase::HeldAsPan { hold } if hold.is_stale(now) => Some(key.clone()),
+            _ => None,
+        });
+        if let Some(key) = stale {
+            let Some(PressPhase::HeldAsPan { hold }) = self.phases.remove(&key) else {
+                return None;
+            };
+            return Some(PanMotion::Stale { press: hold.press });
+        }
+        let hold = self.phases.values_mut().find_map(|phase| match phase {
+            PressPhase::HeldAsPan { hold } => Some(hold),
+            _ => None,
+        })?;
+        if let (Some(held), Some(moved)) = (hold.source_id, source_id)
+            && held != moved
+        {
+            return None;
+        }
+        Some(PanMotion::Active {
+            pending: hold.plan_move(dx, dy, now),
+            move_pointer: hold.move_pointer,
+        })
+    }
+
+    fn commit_pan_frame(&mut self, pending: &PendingPanFrame) {
+        if let Some(hold) = self.phases.values_mut().find_map(|phase| match phase {
+            PressPhase::HeldAsPan { hold } => Some(hold),
+            _ => None,
+        }) {
+            hold.commit_frame(pending);
+        }
     }
 }
 
@@ -472,16 +856,33 @@ fn try_queue_action(
     }
 }
 
-/// Remap path for Middle/Back/Forward. Must stay lock-light and non-blocking.
-fn handle_button(
+/// One button edge as the OS hook saw it: identity, press state, attribution,
+/// source id for Pan matching, and any senderless releases that invalidate
+/// other holds from the same device.
+#[derive(Clone, Copy)]
+struct ButtonInput<'a> {
     id: ButtonId,
     pressed: bool,
-    device: Option<&EventDevice>,
-    invalidated_sources: &[EventDevice],
+    device: Option<&'a EventDevice>,
+    source_id: Option<u64>,
+    invalidated_sources: &'a [EventDevice],
+}
+
+/// Remap path for Middle/Back/Forward. Must stay lock-light and non-blocking.
+fn handle_button(
+    input: ButtonInput<'_>,
     hooks: &SharedHookMaps,
     dispatcher: &ActionDispatcher,
+    scroll: Option<&ScrollInputHandle>,
     capture_safari_pid: impl FnOnce() -> Option<i32>,
 ) -> EventDisposition {
+    let ButtonInput {
+        id,
+        pressed,
+        device,
+        source_id,
+        invalidated_sources,
+    } = input;
     // Primary L/R always pass through (suppressing them would brick the mouse).
     if !id.is_os_hook_button() {
         return EventDisposition::PassThrough;
@@ -496,6 +897,9 @@ fn handle_button(
             Some(PressPhase::HeldAsGesture { hold }) => {
                 dispatcher.cancel_stale_hook_press(&hold.press);
             }
+            Some(PressPhase::HeldAsPan { hold }) => {
+                cancel_abandoned_pan(&hold, dispatcher, scroll);
+            }
             Some(PressPhase::Suppressed { press }) => {
                 dispatcher.cancel_stale_hook_press(&press);
             }
@@ -508,20 +912,39 @@ fn handle_button(
     if !pressed {
         // Drop the PRESSES borrow before any queueing (re-entrancy freeze hazard).
         let released = PRESSES.with_borrow_mut(|presses| presses.release_at(id, device));
-        return end_press(id, device, released, hooks, dispatcher);
+        return end_press(id, device, released, hooks, dispatcher, scroll);
     }
     // `try_read` only: a blocking read on the tap thread freezes every pointer
     // event while a config rebuild holds the write lock. Fail open if unavailable.
-    let (binding, is_gesture, pointer, diverted) =
-        hooks.try_read().map_or((None, false, None, None), |maps| {
+    let (binding, is_gesture, pointer, diverted, pan_press) = hooks.try_read().map_or_else(
+        |_| {
+            (
+                None,
+                false,
+                None,
+                None,
+                PanPress {
+                    scale: PanSensitivity::DEFAULT.scroll_multiplier(),
+                    move_pointer: false,
+                    source_id,
+                },
+            )
+        },
+        |maps| {
             let (binding, is_gesture) = maps.press_binding(id);
             (
                 binding,
                 is_gesture,
                 maps.pointer_press(id),
                 maps.diverted_press(id, device),
+                PanPress {
+                    scale: maps.pan_sensitivity.scroll_multiplier(),
+                    move_pointer: maps.pan_move_pointer,
+                    source_id,
+                },
             )
-        });
+        },
+    );
     let phase = match diverted {
         Some(diverted) => PressPhase::Diverted(diverted),
         None => start_press(
@@ -529,6 +952,7 @@ fn handle_button(
             device,
             binding,
             is_gesture,
+            pan_press,
             ActionDispatchTarget::for_pointer(pointer, capture_safari_pid),
             dispatcher,
         ),
@@ -539,13 +963,70 @@ fn handle_button(
     // displaced hold's lifecycle itself, or a shortcut it holds stays down.
     let restarted = matches!(
         phase,
-        PressPhase::HeldAsGesture { .. } | PressPhase::Suppressed { .. }
+        PressPhase::HeldAsGesture { .. }
+            | PressPhase::HeldAsPan { .. }
+            | PressPhase::Suppressed { .. }
     );
     let displaced = PRESSES.with_borrow_mut(|presses| presses.press_at(id, device, phase));
-    if !restarted && let Some(PressPhase::HeldAsGesture { hold }) = displaced {
-        dispatcher.cancel_stale_hook_press(&hold.press);
+    if !restarted {
+        match displaced {
+            Some(PressPhase::HeldAsGesture { hold }) => {
+                dispatcher.cancel_stale_hook_press(&hold.press);
+            }
+            Some(PressPhase::HeldAsPan { hold }) => {
+                cancel_abandoned_pan(&hold, dispatcher, scroll);
+            }
+            _ => {}
+        }
     }
     disposition
+}
+
+/// Cancel an interrupted/displaced pan hold and flush any active browser/OS
+/// scroll latch it opened.
+fn cancel_abandoned_pan(
+    hold: &PanHold,
+    dispatcher: &ActionDispatcher,
+    scroll: Option<&ScrollInputHandle>,
+) {
+    if hold.emitted_scroll()
+        && let Some(scroll) = scroll
+    {
+        let _ = scroll.try_hook_pan_end();
+    }
+    dispatcher.cancel_stale_hook_press(&hold.press);
+}
+
+/// Outcome of trying to claim the thread's one-hold slot. Distinguishes a
+/// competing live hold (`Refused`, where a gesture falls through to its click)
+/// from a full/unavailable button queue (`Unavailable`, which fails open).
+enum HoldAttempt {
+    Admitted(PressToken),
+    Refused,
+    Unavailable,
+}
+
+/// Admit one hold press into the thread's one-hold slot, cancelling a stale
+/// predecessor.
+fn admit_hold(
+    id: ButtonId,
+    device: Option<&EventDevice>,
+    target: ActionDispatchTarget,
+    dispatcher: &ActionDispatcher,
+    now: Instant,
+) -> HoldAttempt {
+    match PRESSES.with_borrow_mut(|presses| presses.admit_from(id, device, now)) {
+        HoldAdmission::Refuse => HoldAttempt::Refused,
+        HoldAdmission::Replace(stale) => {
+            dispatcher.cancel_stale_hook_press(&stale);
+            dispatcher
+                .try_hook_button_down(device, id, None, target)
+                .map_or(HoldAttempt::Unavailable, HoldAttempt::Admitted)
+        }
+        HoldAdmission::Begin => dispatcher
+            .try_hook_button_down(device, id, None, target)
+            .map_or(HoldAttempt::Unavailable, HoldAttempt::Admitted),
+    }
 }
 
 /// Offer a press the hook may remap to the runtime, returning the phase it
@@ -555,27 +1036,40 @@ fn start_press(
     device: Option<&EventDevice>,
     binding: Option<Binding>,
     is_gesture: bool,
+    pan: PanPress,
     target: ActionDispatchTarget,
     dispatcher: &ActionDispatcher,
 ) -> PressPhase {
+    if binding.as_ref().is_some_and(Binding::is_pan) {
+        if !cfg!(target_os = "macos") {
+            // Panning is currently a macOS hook feature; elsewhere the press
+            // stays native rather than pinning the pointer without scrolling.
+            return PressPhase::Passthrough;
+        }
+        // Pan shares the one-hold-per-thread admission with gestures: a second
+        // hold cannot hijack this press's pointer travel.
+        let now = Instant::now();
+        let HoldAttempt::Admitted(press) = admit_hold(id, device, target, dispatcher, now) else {
+            return PressPhase::Passthrough;
+        };
+        return PressPhase::HeldAsPan {
+            hold: PanHold::new(press, now, pan.scale, pan.source_id, pan.move_pointer),
+        };
+    }
     if is_gesture {
         // A refused admission — a second gesture button, or the same button
         // from another device, pressed mid-hold — falls through to the
         // single-action path: the first hold wins and this press still means
         // its plain click.
         let now = Instant::now();
-        match PRESSES.with_borrow_mut(|presses| presses.admit_from(id, device, now)) {
-            HoldAdmission::Refuse => {}
-            admission => {
-                if let HoldAdmission::Replace(stale) = &admission {
-                    dispatcher.cancel_stale_hook_press(stale);
-                }
-                return dispatcher
-                    .try_hook_button_down(device, id, None, target)
-                    .map_or(PressPhase::Passthrough, |press| PressPhase::HeldAsGesture {
-                        hold: GestureHold::new(press, now),
-                    });
+        match admit_hold(id, device, target, dispatcher, now) {
+            HoldAttempt::Admitted(press) => {
+                return PressPhase::HeldAsGesture {
+                    hold: GestureHold::new(press, now),
+                };
             }
+            HoldAttempt::Unavailable => return PressPhase::Passthrough,
+            HoldAttempt::Refused => {}
         }
     }
     let accepted = binding.and_then(|binding| {
@@ -598,6 +1092,7 @@ fn end_press(
     released: Option<PressPhase>,
     hooks: &SharedHookMaps,
     dispatcher: &ActionDispatcher,
+    scroll: Option<&ScrollInputHandle>,
 ) -> EventDisposition {
     let Some(phase) = released else {
         return EventDisposition::PassThrough;
@@ -614,6 +1109,16 @@ fn end_press(
                 if let Some(action) = action {
                     dispatcher.try_dispatch_while_pressed(&press, &action);
                 }
+            }
+            dispatcher.try_hook_button_up(device, id);
+        }
+        PressPhase::HeldAsPan { hold } => {
+            let emitted_scroll = hold.emitted_scroll();
+            let (press, was_click) = hold.end();
+            if was_click {
+                dispatcher.try_dispatch_while_pressed(&press, &default_binding(id));
+            } else if emitted_scroll && let Some(scroll) = scroll {
+                let _ = scroll.try_hook_pan_end();
             }
             dispatcher.try_hook_button_up(device, id);
         }
@@ -643,13 +1148,46 @@ fn queued_event_disposition(queued: bool) -> EventDisposition {
     }
 }
 
-/// Feed an in-progress gesture hold; always pass motion through so the cursor moves.
+/// Feed an in-progress hold. A pan consumes remappable Logitech motion as
+/// scroll and pins the pointer unless `pan_move_pointer` is set, in which case
+/// the native movement passes through too; trackpad/other-device motion and
+/// gestures pass through.
 fn handle_moved(
     delta_x: i32,
     delta_y: i32,
+    remappable: bool,
+    source_id: Option<u64>,
     hooks: &SharedHookMaps,
     dispatcher: &ActionDispatcher,
+    scroll: Option<&ScrollInputHandle>,
 ) -> EventDisposition {
+    if remappable {
+        match PRESSES.with_borrow_mut(|presses| presses.pan_moved(delta_x, delta_y, source_id)) {
+            Some(PanMotion::Active {
+                pending,
+                move_pointer,
+            }) => {
+                if let Some(pending) = pending {
+                    let queued = scroll.is_some_and(|scroll| {
+                        scroll.try_hook_pan_scroll(pending.frame.delta, pending.frame.reset_latch)
+                    });
+                    if !queued {
+                        return EventDisposition::PassThrough;
+                    }
+                    PRESSES.with_borrow_mut(|presses| presses.commit_pan_frame(&pending));
+                }
+                return if move_pointer {
+                    EventDisposition::PassThrough
+                } else {
+                    EventDisposition::Suppress
+                };
+            }
+            Some(PanMotion::Stale { press }) => {
+                dispatcher.cancel_stale_hook_press(&press);
+            }
+            None => {}
+        }
+    }
     let commit = PRESSES.with_borrow_mut(|presses| presses.accumulate(delta_x, delta_y));
     if let Some((press, button, dir)) = commit {
         let action = hooks.try_read().ok().map(|m| {
@@ -752,25 +1290,49 @@ pub fn start(
                     id,
                     pressed,
                     device,
+                    source_id,
                     invalidated_sources,
                 } => handle_button(
-                    id,
-                    pressed,
-                    device.as_ref(),
-                    &invalidated_sources,
+                    ButtonInput {
+                        id,
+                        pressed,
+                        device: device.as_ref(),
+                        source_id,
+                        invalidated_sources: &invalidated_sources,
+                    },
                     &hooks,
                     &dispatcher,
+                    Some(&scroll),
                     openlogi_hook::frontmost_safari_pid,
                 ),
-                MouseEvent::Moved { delta_x, delta_y } => {
-                    flow.moved();
-                    handle_moved(delta_x, delta_y, &hooks, &dispatcher)
+                MouseEvent::Moved {
+                    delta_x,
+                    delta_y,
+                    remappable,
+                    source_id,
+                } => {
+                    let disposition = handle_moved(
+                        delta_x,
+                        delta_y,
+                        remappable,
+                        source_id,
+                        &hooks,
+                        &dispatcher,
+                        Some(&scroll),
+                    );
+                    if disposition == EventDisposition::PassThrough {
+                        flow.moved();
+                    }
+                    disposition
                 }
                 MouseEvent::CaptureInterrupted => {
-                    PRESSES.with_borrow_mut(ButtonPresses::interrupt);
+                    let had_dragged_pan = PRESSES.with_borrow_mut(ButtonPresses::interrupt);
                     HELD_KEYS.with_borrow_mut(HashSet::clear);
                     dispatcher.cancel_hook_thread_buttons();
                     scroll.cancel_hooks();
+                    if had_dragged_pan {
+                        let _ = scroll.try_hook_pan_end();
+                    }
                     EventDisposition::PassThrough
                 }
                 MouseEvent::Scroll {

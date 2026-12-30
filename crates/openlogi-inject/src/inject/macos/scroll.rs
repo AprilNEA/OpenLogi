@@ -187,6 +187,54 @@ pub(in crate::inject) fn post_scroll(delta: ScrollDelta) {
     }
 }
 
+/// Post one pointer-driven pan frame directly as a pixel scroll. Unlike wheel
+/// output it never reads Accessibility Zoom, stamps a zoom event type, or
+/// shares the wheel's fractional quantizer (each pan hold carries its own
+/// sub-pixel residual and resets it on press).
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "rounded value is clamped to the i32 range before conversion"
+)]
+pub(in crate::inject) fn post_pan_scroll(delta: ScrollDelta) {
+    let quantize = |value: f64| {
+        value
+            .round()
+            .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+    };
+    let delta = QuantizedScroll {
+        x: quantize(delta.x()),
+        y: quantize(delta.y()),
+    };
+    if delta == QuantizedScroll::default() {
+        return;
+    }
+    if let Some(event) = continuous_scroll_event(delta, None) {
+        event.post(CGEventTapLocation::HID);
+    }
+}
+
+/// Build the zero-delta `Began` + `Cancelled` pair that breaks a target app's
+/// active scroll latch / predominant-axis lock without scrolling, bouncing, or
+/// triggering browser swipe-back gestures.
+fn pan_latch_reset_events() -> Option<[CGEvent; 2]> {
+    let began =
+        continuous_scroll_event(QuantizedScroll::default(), Some(SmoothScrollPhase::Began))?;
+    let cancelled = continuous_scroll_event(
+        QuantizedScroll::default(),
+        Some(SmoothScrollPhase::Cancelled),
+    )?;
+    Some([began, cancelled])
+}
+
+/// Break any active macOS/browser scroll latch from a preceding pan stream.
+pub(in crate::inject) fn end_pan_scroll() {
+    if let Some(events) = pan_latch_reset_events() {
+        for event in events {
+            event.post(CGEventTapLocation::HID);
+        }
+    }
+}
+
 pub(in crate::inject) fn post_smooth_scroll(delta: ScrollDelta, _phase: SmoothScrollPhase) {
     post_continuous_scroll(delta, None);
 }
@@ -575,5 +623,30 @@ mod tests {
             pixels.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_1),
             12
         );
+    }
+
+    #[test]
+    fn pan_latch_reset_emits_zero_delta_began_then_cancelled() {
+        let [began, cancelled] = pan_latch_reset_events().expect("reset events");
+        for (event, expected_phase) in [(&began, 1), (&cancelled, 8)] {
+            assert_eq!(
+                event.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_IS_CONTINUOUS),
+                1
+            );
+            assert_eq!(
+                event.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_1),
+                0
+            );
+            assert_eq!(
+                event.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_2),
+                0
+            );
+            assert_eq!(event.get_integer_value_field(SCROLL_PHASE), expected_phase);
+            assert_eq!(event.get_integer_value_field(MOMENTUM_PHASE), 0);
+            assert_eq!(
+                event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA),
+                crate::SYNTHETIC_EVENT_USER_DATA
+            );
+        }
     }
 }

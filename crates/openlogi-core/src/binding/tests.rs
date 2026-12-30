@@ -44,12 +44,25 @@ fn catalog_excludes_custom_shortcut() {
     }
 }
 
-/// One-shot sources (Actions Ring slots, swipes) pick from the catalog and
-/// cannot deliver a release.
+/// One-shot sources (Actions Ring slots, swipes) cannot deliver a release, so
+/// held-map actions stay out of the catalog. `Action::Pan` is excluded from
+/// those pickers by their own gates instead: it needs pointer travel, not just
+/// a held button.
 #[test]
 fn catalog_excludes_actions_that_last_as_long_as_their_press() {
     assert!(Action::catalog().iter().all(|action| !action.is_held()));
     assert!(Action::DpiShift.is_held() && Action::GShift.is_held());
+}
+
+/// Pan is pickable from the catalog for macOS OS-hook mouse buttons, while
+/// the Actions Ring still rejects it because a slot cannot hold a button.
+#[test]
+fn pan_is_catalogued_but_rejected_as_a_ring_action() {
+    assert!(Action::catalog().contains(&Action::Pan));
+    assert_eq!(
+        RingAction::new(Action::Pan),
+        Err(RingActionError::PanRequiresHold)
+    );
 }
 
 #[test]
@@ -468,6 +481,7 @@ fn persisted_action_variant_names_are_stable() {
         "NextTrack",
         "None",
         "OpenApplication",
+        "Pan",
         "Paste",
         "PlayPause",
         "PrevTab",

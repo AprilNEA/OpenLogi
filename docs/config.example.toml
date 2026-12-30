@@ -1,5 +1,5 @@
 # OpenLogi configuration example. Copy only the sections you need.
-schema_version = 11
+schema_version = 12
 selected_device = "receiver:aabbccdd:slot:1"
 
 [app_settings]
@@ -12,6 +12,9 @@ capture_mouse_events = true
 mouse_profile_target = "pointer"
 smooth_scroll = false
 vertical_scroll_sensitivity = 14
+pan_sensitivity = 100
+# macOS Pan: keep the pointer pinned while scrolling, or let it move too.
+pan_move_pointer = false
 auto_download_assets = true
 asset_source = "automatic"
 language = "en"

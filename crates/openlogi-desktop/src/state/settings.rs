@@ -5,6 +5,8 @@ use super::events::StateEvents;
 use super::{AppState, StateEvent};
 use crate::platform::app_icon::AppIconExt as _;
 use gpui_kit::component::ThemeMode;
+#[cfg(target_os = "macos")]
+use openlogi_core::config::PanSensitivity;
 use openlogi_core::config::{
     AppIcon, AppSettings, Appearance, AssetSourcePreference, DeviceViewMode, MomentumScrolling,
     MouseProfileTarget, ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
@@ -441,6 +443,29 @@ impl AppState {
         self.config
             .edit(|config| config.app_settings.vertical_scroll_sensitivity = sensitivity);
         self.persist_and_reload("vertical scroll sensitivity");
+        StateEvent::SettingsChanged.into()
+    }
+    /// Set the macOS `Pan` action's speed against pointer travel and persist
+    /// it. The agent reads the updated value on config reload.
+    #[cfg(target_os = "macos")]
+    pub fn commit_pan_sensitivity(&mut self, sensitivity: PanSensitivity) -> StateEvents {
+        if self.config.app_settings.pan_sensitivity == sensitivity {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.pan_sensitivity = sensitivity);
+        self.persist_and_reload("pan sensitivity");
+        StateEvent::SettingsChanged.into()
+    }
+    /// Toggle whether the macOS `Pan` action moves the pointer with the drag
+    /// and persist it. The agent reads the updated value on config reload.
+    pub fn commit_pan_move_pointer(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.pan_move_pointer == enabled {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.pan_move_pointer = enabled);
+        self.persist_and_reload("pan pointer motion");
         StateEvent::SettingsChanged.into()
     }
     pub fn commit_auto_download_assets(&mut self, enabled: bool) -> StateEvents {

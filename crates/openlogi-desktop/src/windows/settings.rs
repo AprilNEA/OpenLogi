@@ -33,6 +33,8 @@ pub(super) use gpui_kit::component::{
 };
 pub(super) use gpui_updater::{UpdateStatus, Updater};
 pub(super) use openlogi_core::brand::{HELP_URL, RELEASES_URL, REPO_URL};
+#[cfg(target_os = "macos")]
+pub(super) use openlogi_core::config::PanSensitivity;
 pub(super) use openlogi_core::config::{
     Appearance, AssetSourcePreference, ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
 };
@@ -130,6 +132,8 @@ pub struct SettingsView {
     asset_source_select: Entity<SelectState<Vec<assets::AssetSourceOption>>>,
     thumbwheel_sensitivity: CommitSlider<ThumbwheelSensitivity>,
     vertical_scroll_sensitivity: CommitSlider<VerticalScrollSensitivity>,
+    #[cfg(target_os = "macos")]
+    pan_sensitivity: CommitSlider<PanSensitivity>,
     /// The General page's momentum-scrolling card: the app-wide default.
     momentum_panel: Entity<MomentumPanel>,
     /// Shared app-wide updater, surfaced on the Updates page. A launch-time
@@ -208,6 +212,8 @@ impl SettingsView {
 
         let thumbwheel_sensitivity = Self::thumbwheel_sensitivity_slider(cx);
         let vertical_scroll_sensitivity = Self::vertical_scroll_sensitivity_slider(cx);
+        #[cfg(target_os = "macos")]
+        let pan_sensitivity = Self::pan_sensitivity_slider(cx);
         let momentum_panel = cx.new(|cx| MomentumPanel::new(MomentumScope::General, cx));
 
         // Poll the agent's live event monitor while this window is open. The task
@@ -252,6 +258,8 @@ impl SettingsView {
             asset_source_select,
             thumbwheel_sensitivity,
             vertical_scroll_sensitivity,
+            #[cfg(target_os = "macos")]
+            pan_sensitivity,
             momentum_panel,
             updater,
             updater_obs,
@@ -339,6 +347,22 @@ impl SettingsView {
             cx,
             |_, sensitivity, cx| {
                 AppState::apply(cx, |state| state.commit_thumbwheel_sensitivity(sensitivity));
+            },
+        )
+    }
+
+    /// The `Pan` hold-and-move speed slider, committed once it is released.
+    #[cfg(target_os = "macos")]
+    fn pan_sensitivity_slider(cx: &mut Context<Self>) -> CommitSlider<PanSensitivity> {
+        let current = AppState::try_read(cx).map_or(PanSensitivity::DEFAULT, |state| {
+            state.app_settings().pan_sensitivity
+        });
+        CommitSlider::new(
+            SliderRange::new(PanSensitivity::MIN, PanSensitivity::MAX),
+            current,
+            cx,
+            |_, sensitivity, cx| {
+                AppState::apply(cx, |state| state.commit_pan_sensitivity(sensitivity));
             },
         )
     }
@@ -460,9 +484,13 @@ impl Render for SettingsView {
                 settings.vertical_scroll_sensitivity,
                 settings.thumbwheel_sensitivity,
             );
+            #[cfg(target_os = "macos")]
+            let pan = settings.pan_sensitivity;
             self.vertical_scroll_sensitivity
                 .sync(vertical_scroll, window, cx);
             self.thumbwheel_sensitivity.sync(thumbwheel, window, cx);
+            #[cfg(target_os = "macos")]
+            self.pan_sensitivity.sync(pan, window, cx);
         }
         let pal = theme::palette(cx);
         let view = cx.entity();
@@ -488,6 +516,8 @@ impl Render for SettingsView {
                 general::SensitivitySliders {
                     vertical_scroll: self.vertical_scroll_sensitivity.slider().clone(),
                     thumbwheel: self.thumbwheel_sensitivity.slider().clone(),
+                    #[cfg(target_os = "macos")]
+                    pan: self.pan_sensitivity.slider().clone(),
                 },
                 self.momentum_panel.clone(),
                 self.registration_status,

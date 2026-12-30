@@ -26,7 +26,7 @@ use crate::features::binding_editor::{
     ActionOffer, GESTURE_BUTTON_ICON, PickFn, action_icon_path, action_rows_with,
     application_editor, command_editor, editor_section, gesture_direction_icon,
 };
-use crate::state::AppState;
+use crate::state::{AppState, BindingLayer};
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{MenuRow, Toggle, control_button, control_input, toggle_row};
 use crate::ui::theme::{
@@ -50,6 +50,7 @@ pub(super) struct BindingInspectorData<'a> {
     /// Buttons that hold the wheel to scroll sideways, from the global profile.
     pub wheel_hold: &'a BTreeSet<ButtonId>,
     pub editing_app: Option<&'a str>,
+    pub binding_layer: BindingLayer,
     pub overridden: Option<&'a BTreeMap<ButtonId, Action>>,
     /// The haptic panel's press-force row, present only while
     /// [`ForceSensingFacts::current`](super::force_sensing::ForceSensingFacts::current)
@@ -228,6 +229,11 @@ fn button_inspector(
             cx.notify();
         });
     });
+    // Panning owns the press-and-hold gesture, so promoting it into a
+    // direction map would leave its Click arm inert; only promote a
+    // non-Pan action into gesture mode.
+    let can_promote_to_gestures =
+        can_enable_gestures(button, data.editing_app) && action != Action::Pan;
 
     v_flex()
         .gap_3()
@@ -260,12 +266,13 @@ fn button_inspector(
                     }),
             )
         })
-        .when(can_enable_gestures(button, data.editing_app), |panel| {
+        .when(can_promote_to_gestures, |panel| {
             let observer = picker.view.clone();
             let unavailable = button == ButtonId::DpiToggle && !data.dpi_gestures;
             panel
                 .child(
                     control_button("inspector-use-gestures")
+                        .debug_selector(|| "inspector-use-gestures".into())
                         .w_full()
                         .icon(Icon::empty().path(GESTURE_BUTTON_ICON))
                         .label(tr!("actions.use_gestures"))
@@ -299,6 +306,7 @@ fn button_inspector(
                 ActionOffer {
                     extra: data.extra_actions,
                     hidden: data.hidden_actions,
+                    allow_pan: can_bind_pan(button, data),
                 },
                 Release::Delivered,
                 &on_pick,
@@ -338,7 +346,13 @@ fn wheel_hold_section(
 ) -> Option<gpui::AnyElement> {
     let enabled = data.wheel_hold.contains(&button);
     match data.editing_app {
-        None if button.supports_wheel_hold() && (data.virtual_thumbwheel || enabled) => {
+        None if button.supports_wheel_hold()
+            && (data.virtual_thumbwheel || enabled)
+            // Panning owns the hold-and-move gesture, so wheel-hold cannot be
+            // turned on over it. An existing wheel-hold binding still shows
+            // the switch so it can be turned off and restore the Pan click.
+            && (enabled || !data.bindings.get(&button).is_some_and(|action| *action == Action::Pan)) =>
+        {
             Some(wheel_hold_row(button, enabled, view, pal).into_any_element())
         }
         Some(app) if enabled && !overridden => Some(
@@ -442,6 +456,7 @@ fn inherited_gesture_inspector(
                 ActionOffer {
                     extra: data.extra_actions,
                     hidden: data.hidden_actions,
+                    allow_pan: can_bind_pan(button, data),
                 },
                 Release::Delivered,
                 &on_pick,
@@ -518,6 +533,9 @@ fn gesture_inspector(
                 ActionOffer {
                     extra: &[],
                     hidden: data.hidden_actions,
+                    // A gesture direction fires once from the swipe map; Pan
+                    // needs the OS hook's held mouse button and pointer travel.
+                    allow_pan: false,
                 },
                 Release::Delivered,
                 &on_pick,
@@ -602,6 +620,20 @@ fn gesture_directions(
 /// direction map.
 fn can_enable_gestures(button: ButtonId, editing_app: Option<&str>) -> bool {
     editing_app.is_none() && button.supports_gesture_mode()
+}
+
+/// Whether a mouse button's single-action picker may offer [`Action::Pan`].
+/// Panning is currently a macOS OS-hook feature, and only Middle Click, Back,
+/// and Forward reach that hook. A per-app override replaces the button's whole
+/// binding so it works over base wheel-hold/gestures; a G-Shift entry shares
+/// the physical button with the base layer, so it cannot run Pan while the
+/// base layer diverts that button over HID++ for wheel-hold or gestures.
+fn can_bind_pan(button: ButtonId, data: &BindingInspectorData<'_>) -> bool {
+    if !cfg!(target_os = "macos") || !button.is_os_hook_button() {
+        return false;
+    }
+    !(data.binding_layer == BindingLayer::GShift
+        && (data.wheel_hold.contains(&button) || data.gesture_maps.contains_key(&button)))
 }
 
 fn thumbwheel_body(
@@ -807,6 +839,7 @@ fn thumbwheel_tap_section(
                     // this list. The catalog already leaves them out.
                     extra: &[],
                     hidden: data.hidden_actions,
+                    allow_pan: false,
                 },
                 Release::None,
                 &on_pick_tap,
@@ -898,6 +931,7 @@ fn thumbwheel_custom_editor(
             ActionOffer {
                 extra: &extra,
                 hidden: data.hidden_actions,
+                allow_pan: false,
             },
             Release::None,
             &on_pick,
@@ -1312,6 +1346,7 @@ mod tests {
             virtual_thumbwheel: true,
             wheel_hold,
             editing_app: None,
+            binding_layer: BindingLayer::Normal,
             overridden: None,
             press_force: None,
         }
@@ -1331,6 +1366,38 @@ mod tests {
         assert_eq!(
             button_status(ButtonId::G6, &Action::DpiShift, &data, false),
             tr!("profiles.customized")
+        );
+    }
+
+    #[test]
+    fn gshift_pan_is_hidden_when_base_layer_diverts_the_button() {
+        let bindings = BTreeMap::new();
+        let gesture_maps = BTreeMap::from([(
+            ButtonId::Back,
+            BTreeMap::from([(GestureDirection::Click, Action::MouseBack)]),
+        )]);
+        let wheel_hold = BTreeSet::from([ButtonId::Forward]);
+        let mut data = global_profile(&bindings, &gesture_maps, &wheel_hold);
+
+        // Per-app overrides replace the whole button, so Pan stays available on macOS.
+        data.editing_app = Some("Safari");
+        assert_eq!(
+            can_bind_pan(ButtonId::Back, &data),
+            cfg!(target_os = "macos")
+        );
+        assert_eq!(
+            can_bind_pan(ButtonId::Forward, &data),
+            cfg!(target_os = "macos")
+        );
+
+        // G-Shift shares the physical button with the base layer: hide Pan on
+        // buttons already diverted by base wheel-hold or gesture mode.
+        data.binding_layer = BindingLayer::GShift;
+        assert!(!can_bind_pan(ButtonId::Back, &data));
+        assert!(!can_bind_pan(ButtonId::Forward, &data));
+        assert_eq!(
+            can_bind_pan(ButtonId::MiddleClick, &data),
+            cfg!(target_os = "macos")
         );
     }
 

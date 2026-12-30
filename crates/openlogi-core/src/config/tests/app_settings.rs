@@ -84,6 +84,26 @@ fn app_settings_vertical_scroll_sensitivity_defaults_and_roundtrips() {
 }
 
 #[test]
+fn app_settings_pan_sensitivity_defaults_and_roundtrips() {
+    let default: Config = toml::from_str("schema_version = 11").expect("parse defaults");
+    assert_eq!(
+        default.app_settings.pan_sensitivity,
+        PanSensitivity::DEFAULT
+    );
+    assert!(!default.app_settings.pan_move_pointer);
+
+    let mut cfg = Config::default();
+    cfg.app_settings.pan_sensitivity = PanSensitivity::try_new(200).expect("valid sensitivity");
+    cfg.app_settings.pan_move_pointer = true;
+    let parsed = write_and_read(&cfg);
+    assert_eq!(
+        parsed.app_settings.pan_sensitivity,
+        PanSensitivity::try_new(200).expect("valid sensitivity")
+    );
+    assert!(parsed.app_settings.pan_move_pointer);
+}
+
+#[test]
 fn app_settings_ui_scale_roundtrips() {
     let mut cfg = Config::default();
     cfg.app_settings.ui_scale = UiScale::ExtraLarge;

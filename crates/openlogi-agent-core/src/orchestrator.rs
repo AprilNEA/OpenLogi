@@ -1085,6 +1085,8 @@ impl Orchestrator {
             // names a link its capture session is not on.
             selected_route: selected.and_then(|device| device.route.clone()),
             shift_bindings,
+            pan_sensitivity: self.config.app_settings.pan_sensitivity,
+            pan_move_pointer: self.config.app_settings.pan_move_pointer,
             ..HookMaps::default()
         }
     }
