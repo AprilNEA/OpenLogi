@@ -1,12 +1,5 @@
-//! Starts and stops Flow generations as the agent arms and as the Flow
-//! configuration changes.
-//!
-//! The orchestrator pushes the configuration and the device inventory; both
-//! are `watch` values, so a burst of updates coalesces. A supervisor task,
-//! spawned when the agent arms, runs at most one [`FlowRuntime`]: it starts
-//! one when Flow is enabled and has a peer, and replaces it whenever the
-//! configuration changes. The OS hook reaches the current generation's
-//! pointer thread through [`FlowInput`].
+//! The configuration and the device inventory are `watch` values, so a burst of
+//! updates coalesces.
 
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
@@ -28,21 +21,17 @@ use crate::receiver_access::ReceiverAccess;
 #[cfg(test)]
 mod tests;
 
-/// How long a generation that failed to start waits before trying again,
-/// unless the configuration changes first.
 const RETRY_DELAY: Duration = Duration::from_secs(30);
 
-/// The OS hook's entry into Flow: wakes the current generation's pointer
-/// thread after cursor motion.
 #[derive(Clone, Debug, Default)]
 pub struct FlowInput {
     waker: Arc<RwLock<Option<PointerWaker>>>,
 }
 
 impl FlowInput {
-    /// Record that the cursor moved. Never blocks, so the hook callback may
-    /// call it: while a generation is being swapped the motion is dropped,
-    /// and the next motion wakes the new pointer thread.
+    /// Never blocks, so the hook callback may call it: while a generation is being
+    /// swapped the motion is dropped, and the next motion wakes the new pointer
+    /// thread.
     pub fn moved(&self) {
         if let Ok(waker) = self.waker.try_read()
             && let Some(waker) = waker.as_ref()
@@ -56,7 +45,6 @@ impl FlowInput {
     }
 }
 
-/// Owns Flow for the agent's lifetime. Cloning shares the same controller.
 #[derive(Clone)]
 pub struct FlowController {
     inner: Arc<Inner>,
@@ -74,9 +62,8 @@ struct Inner {
 }
 
 impl FlowController {
-    /// A dormant controller for `config`. Nothing runs until [`Self::arm`].
-    /// `receiver_access` must be the agent's shared instance, so a Flow
-    /// transfer excludes the other receiver users.
+    /// `receiver_access` must be the agent's shared instance, so a Flow transfer
+    /// excludes the other receiver users.
     pub(crate) fn new(
         config: &FlowConfig,
         observable: Arc<ObservableState>,
@@ -107,20 +94,18 @@ impl FlowController {
         }
     }
 
-    /// The handle the OS hook calls on cursor motion.
     #[must_use]
     pub fn input(&self) -> FlowInput {
         self.inner.input.clone()
     }
 
-    /// Pairing other computers, which the GUI opens while the user pairs.
     #[must_use]
     pub fn pairing(&self) -> &FlowPairing {
         &self.inner.pairing
     }
 
-    /// Use `config` from now on. A change restarts the running generation;
-    /// an equal configuration changes nothing.
+    /// A change restarts the running generation; an equal configuration changes
+    /// nothing.
     pub(crate) fn update_config(&self, config: &FlowConfig) {
         self.inner.config.send_if_modified(|current| {
             if **current == *config {
@@ -131,7 +116,6 @@ impl FlowController {
         });
     }
 
-    /// Replace the device inventory the running generation sees.
     pub(crate) fn update_devices(&self, devices: Vec<InventoryDevice>) {
         self.inner.inventory.send_if_modified(|current| {
             if **current == *devices {
@@ -142,8 +126,7 @@ impl FlowController {
         });
     }
 
-    /// Start supervising Flow. The agent calls this once it arms; later calls
-    /// and calls after [`Self::shutdown`] do nothing.
+    /// Later calls and calls after [`Self::shutdown`] do nothing.
     pub fn arm(&self) {
         let mut supervisor = self
             .inner
@@ -156,8 +139,6 @@ impl FlowController {
         *supervisor = Some(tokio::spawn(supervise(Arc::clone(&self.inner))));
     }
 
-    /// Stop the running generation, the supervisor, and pairing, and wait
-    /// for all of them.
     pub async fn shutdown(&self) {
         self.inner.stop.send_replace(true);
         self.inner.pairing.stop().await;
@@ -177,18 +158,15 @@ impl FlowController {
 
 #[cfg(test)]
 impl FlowController {
-    /// The configuration the supervisor sees.
     pub(crate) fn current_config(&self) -> Arc<FlowConfig> {
         Arc::clone(&self.inner.config.borrow())
     }
 
-    /// The inventory the running generation sees.
     pub(crate) fn current_devices(&self) -> Arc<[InventoryDevice]> {
         Arc::clone(&self.inner.inventory.borrow())
     }
 }
 
-/// Run one generation per configuration until told to stop.
 async fn supervise(inner: Arc<Inner>) {
     let mut config = inner.config.subscribe();
     let mut stop = inner.stop.subscribe();
@@ -245,7 +223,6 @@ async fn start(inner: &Inner, config: &Arc<FlowConfig>) -> Option<FlowRuntime> {
     }
 }
 
-/// Report the configured peers as unreachable while no generation runs.
 fn publish_dormant(observable: &ObservableState, config: &FlowConfig) {
     observable.set_flow_peers(
         config.enabled,

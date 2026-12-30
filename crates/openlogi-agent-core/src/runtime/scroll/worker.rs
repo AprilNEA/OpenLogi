@@ -1,5 +1,3 @@
-//! Worker ownership and non-blocking producer capability for wheel output.
-
 use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
@@ -28,8 +26,8 @@ struct ScrollPreferenceSnapshot {
     vertical_sensitivity: VerticalScrollSensitivity,
 }
 
-/// Atomically published settings read from input callbacks and the scroll
-/// worker without taking the orchestrator's config lock.
+/// Read from input callbacks and the scroll worker without taking the
+/// orchestrator's config lock.
 ///
 /// The smooth-scroll flag occupies the high bit and the validated `1..=100`
 /// sensitivity occupies the low seven bits. One byte therefore publishes a
@@ -39,7 +37,6 @@ pub struct ScrollPreferences {
 }
 
 impl ScrollPreferences {
-    /// Create a live settings cell from validated config values.
     #[must_use]
     pub fn new(smooth_scroll: bool, vertical_sensitivity: VerticalScrollSensitivity) -> Self {
         Self {
@@ -47,7 +44,6 @@ impl ScrollPreferences {
         }
     }
 
-    /// Publish both settings as one snapshot.
     pub fn publish(&self, smooth_scroll: bool, vertical_sensitivity: VerticalScrollSensitivity) {
         self.encoded.store(
             Self::encode(smooth_scroll, vertical_sensitivity),
@@ -55,13 +51,11 @@ impl ScrollPreferences {
         );
     }
 
-    /// Whether finite smooth scrolling is currently enabled.
     #[must_use]
     pub fn smooth_scroll_enabled(&self) -> bool {
         self.load().smooth_scroll
     }
 
-    /// The current traditional vertical wheel sensitivity.
     #[must_use]
     pub fn vertical_sensitivity(&self) -> VerticalScrollSensitivity {
         self.load().vertical_sensitivity
@@ -91,8 +85,6 @@ enum ScrollOutputMode {
     Smooth {
         at: Instant,
     },
-    /// Smoothing is off and the impulse is a diverted horizontal wheel tick,
-    /// emitted at once inside a phased gesture.
     Phased {
         at: Instant,
     },
@@ -100,18 +92,16 @@ enum ScrollOutputMode {
     /// whose own per-device switch asked for smoothing by diverting it.
     Eased {
         at: Instant,
-        /// The raw signed wheel notches before sensitivity scaling, which
-        /// momentum scrolling's free-spin detector measures speed in.
+        /// Raw and signed, before sensitivity scaling: momentum scrolling's
+        /// free-spin detector measures speed in these.
         notches: f64,
-        /// The momentum-scrolling settings of the wheel's device, resolved;
-        /// `None` while momentum scrolling is off for it.
+        /// `None` while momentum scrolling is off for the wheel's device.
         momentum: Option<MomentumParams>,
     },
     Direct,
 }
 
 impl ScrollOutputMode {
-    /// Output for a diverted HID++ impulse under the given smoothing setting.
     /// `None` leaves the distance to direct, unphased wheel output.
     fn hidpp(smoothing: bool, impulse: WheelDelta, at: Instant) -> Option<Self> {
         if smoothing {
@@ -132,8 +122,6 @@ struct ScrollInput {
 }
 
 impl ScrollInput {
-    /// The output this input gets under the current smoothing setting.
-    ///
     /// A toggle can land between enqueue and dequeue. The physical event was
     /// already consumed by then, so input queued under the other setting is
     /// reclassified as if it were submitted now rather than dropped; a
@@ -169,7 +157,6 @@ impl ScrollInput {
 
 enum ScrollCommand {
     Input(ScrollInput),
-    /// Cancel both wheels of a HID++ capture session.
     CancelSession(HidppSessionId),
     Wake,
 }
@@ -235,8 +222,6 @@ impl OverflowCancellations {
     }
 }
 
-/// Cloneable, non-owning capability for physical input producers.
-///
 /// Submission is always non-blocking. `false` asks each producer to use its
 /// source-appropriate direct-output fallback.
 #[derive(Clone)]
@@ -249,8 +234,6 @@ pub struct ScrollInputHandle {
 }
 
 impl ScrollInputHandle {
-    /// Queue one ordinary wheel impulse from the current OS-hook thread.
-    ///
     /// Pixel input, zero/non-finite distance, a full queue, or an unavailable
     /// worker are rejected so the callback fails open. With smoothing disabled,
     /// only a changed vertical distance is accepted; the worker emits that
@@ -279,14 +262,11 @@ impl ScrollInputHandle {
         self.try_enqueue(ScrollSource::current_hook(), scaled, output)
     }
 
-    /// Queue one diverted thumb-wheel impulse from an active HID++ session.
-    ///
-    /// With smoothing on the impulse is eased. With it off, a horizontal-only
-    /// impulse becomes a phased gesture, because AppKit's swipe recognizers
-    /// (e.g. Messages revealing timestamps) ignore horizontal scrolls that
-    /// carry no scroll phase. Anything else is rejected, which tells the
-    /// already-diverted caller to inject the distance directly; unlike an OS
-    /// hook, there is no physical event to pass through.
+    /// With smoothing off, a horizontal-only impulse becomes a phased gesture,
+    /// because AppKit's swipe recognizers (e.g. Messages revealing timestamps)
+    /// ignore horizontal scrolls that carry no scroll phase. Anything else is
+    /// rejected, which tells the already-diverted caller to inject the distance
+    /// directly; unlike an OS hook, there is no physical event to pass through.
     #[must_use]
     pub(crate) fn try_hidpp_scroll(&self, session: &HidppSessionId, delta: ScrollDelta) -> bool {
         if !self.accepting.load(Ordering::Acquire) {
@@ -309,13 +289,9 @@ impl ScrollInputHandle {
         )
     }
 
-    /// Queue one diverted main-wheel impulse from an active HID++ session.
-    ///
     /// Always eased, whatever the app-wide smoothing setting says: the
-    /// device's own smooth-wheel switch is what diverted the wheel. The
-    /// vertical distance is scaled by the main-wheel sensitivity, as the hook
-    /// scales a native wheel. `momentum` is the device's resolved
-    /// momentum-scrolling settings, `None` while it is off for the device.
+    /// device's own smooth-wheel switch is what diverted the wheel. `momentum`
+    /// is `None` while momentum scrolling is off for the device.
     ///
     /// # Errors
     ///
@@ -375,12 +351,10 @@ impl ScrollInputHandle {
         }
     }
 
-    /// Invalidate every accepted OS-hook animation without blocking.
     pub fn cancel_hooks(&self) {
         self.cancel_all();
     }
 
-    /// Cancel output belonging to one HID++ capture-session incarnation.
     pub(crate) fn cancel_hidpp_session(&self, session: &HidppSessionId) {
         let generation = self.generation.load(Ordering::Acquire);
         match self
@@ -418,7 +392,6 @@ impl ScrollInputHandle {
     }
 }
 
-/// Unique owner of the scroll output worker and its graceful shutdown.
 pub struct ScrollRuntime {
     input: ScrollInputHandle,
     controls: mpsc::Sender<ScrollControl>,
@@ -426,7 +399,6 @@ pub struct ScrollRuntime {
 }
 
 impl ScrollRuntime {
-    /// Start the dedicated output worker using the live scroll settings.
     pub fn spawn(preferences: Arc<ScrollPreferences>) -> io::Result<Self> {
         Self::spawn_with(preferences, ScrollFrame::post, WheelDelta::post)
     }
@@ -465,13 +437,11 @@ impl ScrollRuntime {
         })
     }
 
-    /// Clone the non-owning input capability for physical input producers.
     #[must_use]
     pub fn input(&self) -> ScrollInputHandle {
         self.input.clone()
     }
 
-    /// Reject new input, cancel active output, and join the worker.
     pub fn shutdown(&mut self) {
         let _ = self.shutdown_with_timeout(SHUTDOWN_TIMEOUT);
     }
@@ -730,9 +700,6 @@ mod tests {
         assert!(matches!(queued.output, ScrollOutputMode::Phased { .. }));
     }
 
-    /// The device's own switch diverted the wheel to ease it, so its input
-    /// eases and takes the main-wheel sensitivity under either app-wide
-    /// smoothing setting, at submission and after a toggle while queued.
     #[test]
     fn a_diverted_main_wheel_is_eased_and_scaled_whatever_the_app_setting() {
         for smoothing in [false, true] {
@@ -756,8 +723,6 @@ mod tests {
         }
     }
 
-    /// A diverted main wheel's input carries its device's momentum settings
-    /// to the worker, so each mouse glides by its own.
     #[test]
     fn a_diverted_main_wheel_carries_its_devices_momentum_settings() {
         let (input, receiver, _controls) = standalone_input(1, preferences(true, 14));
@@ -780,9 +745,6 @@ mod tests {
         }
     }
 
-    /// What the runtime cannot ease comes back as given; what it cannot
-    /// queue comes back scaled, so the caller's direct injection scrolls as
-    /// far as the eased output would have.
     #[test]
     fn a_diverted_main_wheel_hands_back_what_it_cannot_take() {
         let (input, receiver, _controls) = standalone_input(1, preferences(true, 7));
@@ -1090,7 +1052,6 @@ mod tests {
             output,
         };
 
-        // Queued with smoothing on, dequeued with it off.
         assert!(matches!(
             input(&hidpp, 1.0, 0.0, ScrollOutputMode::Smooth { at }).output_under(false),
             ScrollOutputMode::Phased { at: kept } if kept == at
@@ -1103,7 +1064,6 @@ mod tests {
             input(&hook, 0.0, 1.0, ScrollOutputMode::Smooth { at }).output_under(false),
             ScrollOutputMode::Direct
         ));
-        // Queued with smoothing off, dequeued with it on.
         assert!(matches!(
             input(&hidpp, 1.0, 0.0, ScrollOutputMode::Phased { at }).output_under(true),
             ScrollOutputMode::Smooth { at: kept } if kept == at
@@ -1112,7 +1072,6 @@ mod tests {
             input(&hook, 0.0, 1.0, ScrollOutputMode::Direct).output_under(true),
             ScrollOutputMode::Direct
         ));
-        // Input that still fits the setting is unchanged.
         assert!(matches!(
             input(&hidpp, 1.0, 0.0, ScrollOutputMode::Phased { at }).output_under(false),
             ScrollOutputMode::Phased { at: kept } if kept == at
@@ -1184,10 +1143,6 @@ mod tests {
         assert!(matches!(queued.output, ScrollOutputMode::Smooth { .. }));
     }
 
-    /// The thumb wheel and the diverted main wheel of one session are
-    /// separate sources, so one's momentum and easing never reach the
-    /// other's motion — and both belong to the session its cancellation
-    /// ends.
     #[test]
     fn the_main_and_thumb_wheels_are_separate_sources_of_one_session() {
         let (input, commands, _controls) = standalone_input(2, preferences(true, 14));

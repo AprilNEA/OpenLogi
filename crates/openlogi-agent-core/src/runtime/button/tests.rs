@@ -1,5 +1,3 @@
-//! Regression tests for the source-independent button lifecycle.
-
 use std::time::Instant;
 
 use openlogi_core::binding::{LongPressBinding, WheelHoldBinding};
@@ -31,8 +29,6 @@ fn hook_press_bound(id: u64, binding: &Binding) -> ActivePress {
     }
 }
 
-/// Press `binding` on Back, feed `inputs`, and return every event the runtime
-/// emitted after the press.
 fn events_after_press(
     binding: &Binding,
     inputs: impl FnOnce(&ActivePress) -> Vec<ButtonInput>,
@@ -1092,8 +1088,8 @@ fn overdue_long_press_precedes_unrelated_queued_actions() {
     assert!(matches!(&events[2], ButtonRuntimeEvent::Started(_)));
 }
 
-/// A hook press on `button`, bound to a long press whose threshold has already
-/// passed, as a backlogged worker reads its down.
+/// The threshold has already passed, as when a backlogged worker reads the
+/// down.
 fn overdue_long_press(id: u64, button: ButtonId) -> ActivePress {
     let pressed_at = Instant::now()
         .checked_sub(LONG_PRESS_THRESHOLD)
@@ -1114,7 +1110,6 @@ fn queue_input(commands: &mpsc::SyncSender<ButtonCommand>, input: ButtonInput) {
         .expect("test queue should accept the input");
 }
 
-/// Each event's kind and press, in emission order.
 fn emission_order(events: &[ButtonRuntimeEvent]) -> Vec<(&'static str, &PressToken)> {
     events
         .iter()
@@ -1126,9 +1121,7 @@ fn emission_order(events: &[ButtonRuntimeEvent]) -> Vec<(&'static str, &PressTok
         .collect()
 }
 
-/// Stop a `run_worker` thread with the handshake
-/// `ButtonRuntimeOwner::shutdown_with_timeout` performs: request shutdown, then
-/// wake a worker that may be waiting without a deadline.
+/// The handshake `ButtonRuntimeOwner::shutdown_with_timeout` performs.
 fn shut_down_worker(
     shutdown: &mpsc::Sender<ShutdownRequest>,
     commands: &mpsc::SyncSender<ButtonCommand>,
@@ -1507,8 +1500,8 @@ fn shutdown_deadline_includes_a_blocked_terminal_handler() {
     let _ = release_tx.send(());
 }
 
-/// The worker logs the actions the OS hook captured, which no longer log on
-/// the hook's own callback; HID++ presses keep logging in their watchers.
+/// The worker logs only the actions the OS hook captured; HID++ presses keep
+/// logging in their watchers.
 #[test]
 fn a_press_says_whether_the_os_hook_captured_it() {
     let (sent, received) = mpsc::channel();

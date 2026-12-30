@@ -1,5 +1,3 @@
-//! Tests for precision mode and the pointer-speed write order.
-
 use openlogi_core::hid::{DeviceRoute, Dpi, PointerSpeed};
 use openlogi_hid::DpiTarget;
 
@@ -27,7 +25,6 @@ fn mouse(key: &str, slot: u8, saved: Option<PointerSpeed>) -> SpeedMouse {
     }
 }
 
-/// A DPI mouse on `slot`, with `saved` as its saved DPI.
 fn dpi_mouse(key: &str, slot: u8, saved: Option<Dpi>) -> SpeedMouse {
     SpeedMouse {
         key: key.to_string(),
@@ -40,19 +37,17 @@ const fn dpi(target: DpiTarget) -> SpeedTarget {
     SpeedTarget::Dpi(target)
 }
 
-/// One MX Ergo `a` on slot 1, saved at 1.5×.
+/// Saved at 1.5×.
 fn one_mouse() -> PointerSpeeds {
     let speeds = PointerSpeeds::default();
     speeds.publish(None, [mouse("a", 1, Some(speed(0x0180)))]);
     speeds
 }
 
-/// A reload that changed `change` for every config key.
 fn every_key(change: ReloadChange) -> impl Fn(&str) -> ReloadChange {
     move |_| change
 }
 
-/// What `writes` put on the mice, in order.
 fn written(writes: &[SpeedWrite]) -> Vec<SpeedTarget> {
     writes.iter().map(|write| write.target).collect()
 }
@@ -122,10 +117,8 @@ fn precision_survives_a_reconnect_on_a_new_route() {
     let speeds = one_mouse();
     speeds.toggle_precision(Some("a"), PrecisionPress::Assigned);
 
-    // Offline: the mode is kept.
     speeds.publish(None, []);
     assert!(speeds.precision("a"));
-    // Back on another slot: the reapply writes the precision speed there.
     let write = speeds
         .reapply("a", &route(3), SavedSpeed::Scaled(Some(speed(0x0180))))
         .expect("precision is on");
@@ -174,7 +167,6 @@ fn a_reload_that_changes_assignments_ends_precision() {
         assignments: true,
         ..ReloadChange::default()
     };
-    // Precision off: nothing to undo.
     assert!(
         speeds
             .reload(every_key(assignments), [mouse("a", 1, Some(speed(0x0180)))])
@@ -201,7 +193,6 @@ fn a_reload_that_changes_the_speed_writes_it_and_ends_precision() {
 
     let writes = speeds.reload(&changed, [mouse("a", 1, Some(speed(0x0080)))]);
     assert_eq!(written(&writes), [SpeedTarget::Scaled(speed(0x0080))]);
-    // A removed speed leaves the mouse alone.
     assert!(speeds.reload(&changed, [mouse("a", 1, None)]).is_empty());
 
     speeds.toggle_precision(Some("a"), PrecisionPress::Assigned);
@@ -214,7 +205,6 @@ fn a_reload_that_changes_the_speed_writes_it_and_ends_precision() {
 fn a_reload_ends_precision_on_an_offline_mouse() {
     let speeds = one_mouse();
     speeds.toggle_precision(Some("a"), PrecisionPress::Assigned);
-    // `a` disconnects, and its buttons are rebound while it is away.
     speeds.publish(None, []);
     let assignments = ReloadChange {
         assignments: true,
@@ -225,15 +215,12 @@ fn a_reload_ends_precision_on_an_offline_mouse() {
 
     assert!(writes.is_empty(), "an offline mouse gets no write");
     assert!(!speeds.precision("a"));
-    // It reconnects at its saved speed, not at the precision speed.
     let write = speeds
         .reapply("a", &route(1), SavedSpeed::Scaled(Some(speed(0x0180))))
         .expect("a saved speed");
     assert_eq!(write.target, SpeedTarget::Scaled(speed(0x0180)));
 }
 
-/// A mouse in precision mode goes offline, and a reload that changes its
-/// assignments ends the mode.
 fn offline_mouse_whose_precision_a_reload_ended() -> PointerSpeeds {
     let speeds = PointerSpeeds::default();
     speeds.publish(None, [mouse("a", 1, None)]);
@@ -247,8 +234,8 @@ fn offline_mouse_whose_precision_a_reload_ended() -> PointerSpeeds {
     speeds
 }
 
-/// The mouse left at the precision speed, so its reconnect writes 1× even
-/// with no speed saved. Once that write lands, nothing more is owed.
+/// The mouse left at the precision speed, so its reconnect writes 1× even with
+/// no speed saved.
 #[test]
 fn an_offline_mouse_with_no_saved_speed_reconnects_at_one_times() {
     let speeds = offline_mouse_whose_precision_a_reload_ended();
@@ -268,8 +255,6 @@ fn an_offline_mouse_with_no_saved_speed_reconnects_at_one_times() {
     );
 }
 
-/// A restore write that times out or fails settles nothing, so the next
-/// reconnect pass writes 1× again.
 #[test]
 fn a_restore_stays_pending_until_its_write_lands() {
     let speeds = offline_mouse_whose_precision_a_reload_ended();
@@ -285,8 +270,6 @@ fn a_restore_stays_pending_until_its_write_lands() {
     assert!(speeds.restore_pending("a"));
 }
 
-/// A restore write that lands after a newer reload replaced the entry does
-/// not clear the newer entry.
 #[test]
 fn a_late_restore_write_keeps_a_newer_pending_restore() {
     let speeds = offline_mouse_whose_precision_a_reload_ended();
@@ -295,8 +278,6 @@ fn a_late_restore_write_keeps_a_newer_pending_restore() {
         .and_then(|write| write.restore)
         .expect("a restore");
 
-    // The mouse comes back, enters precision mode, and leaves again before
-    // the old write lands; another reload ends the mode offline.
     speeds.publish(None, [mouse("a", 2, None)]);
     speeds.toggle_precision(Some("a"), PrecisionPress::Assigned);
     speeds.publish(None, []);
@@ -310,8 +291,6 @@ fn a_late_restore_write_keeps_a_newer_pending_restore() {
     assert!(speeds.restore_pending("a"));
 }
 
-/// A press drops the pending restore: it sets the precision speed again. A
-/// write from the app takes the restore over and settles it once it lands.
 #[test]
 fn a_press_drops_the_pending_restore_and_an_app_write_takes_it_over() {
     let speeds = offline_mouse_whose_precision_a_reload_ended();
@@ -328,9 +307,6 @@ fn a_press_drops_the_pending_restore_and_an_app_write_takes_it_over() {
     assert!(!speeds.restore_pending("a"));
 }
 
-/// A press that ends precision mode owes the mouse its speed until that
-/// write lands. A mouse that sleeps before it lands gets 1× at its
-/// reconnect.
 #[test]
 fn a_press_that_ends_precision_owes_the_speed_until_its_write_lands() {
     let speeds = PointerSpeeds::default();
@@ -354,7 +330,6 @@ fn a_press_that_ends_precision_owes_the_speed_until_its_write_lands() {
     );
 }
 
-/// The same holds for a reload that ends precision mode on an online mouse.
 #[test]
 fn an_online_reload_that_ends_precision_owes_the_speed_until_its_write_lands() {
     let speeds = PointerSpeeds::default();
@@ -372,8 +347,6 @@ fn an_online_reload_that_ends_precision_owes_the_speed_until_its_write_lands() {
     assert!(!speeds.restore_pending("a"));
 }
 
-/// A reload that removes the saved speed of a mouse that may still be slow
-/// writes 1×, and that write settles the restore.
 #[test]
 fn a_reload_that_removes_the_speed_writes_one_times_while_a_restore_is_pending() {
     let speeds = offline_mouse_whose_precision_a_reload_ended();
@@ -397,7 +370,6 @@ fn a_reload_keeps_precision_on_the_mice_it_did_not_change() {
     speeds.publish(None, [mouse("a", 1, None), mouse("b", 2, None)]);
     speeds.toggle_precision(Some("a"), PrecisionPress::Assigned);
     speeds.toggle_precision(Some("b"), PrecisionPress::Assigned);
-    // `a` disconnects. The reload rebinds only `b`.
     speeds.publish(None, [mouse("b", 2, None)]);
     let only_b = |key: &str| ReloadChange {
         assignments: key == "b",
@@ -530,7 +502,6 @@ fn a_dpi_mouse_with_no_saved_dpi_gets_no_reconnect_write_outside_precision_mode(
     );
 }
 
-/// Whether `write` still writes when its turn comes.
 fn takes_its_turn(write: &SpeedWrite) -> bool {
     futures_lite::future::block_on(write.ticket.write_or(
         std::future::ready(()),
@@ -577,7 +548,6 @@ fn a_dpi_written_by_the_app_ends_precision_mode_only_on_a_dpi_mouse() {
     let _ticket = speeds.app_write(&route(2), SavedSpeed::Dpi(Some(Dpi::new(800))));
     assert!(!speeds.precision("m"));
 
-    // The app's DPI is what precision mode now returns to.
     speeds.toggle_precision(Some("m"), PrecisionPress::Assigned);
     let (_, write) = speeds
         .toggle_precision(Some("m"), PrecisionPress::Assigned)
@@ -599,7 +569,6 @@ fn a_preset_ends_precision_mode_and_carries_the_restore_it_owes() {
     speeds.restored(&restore);
     assert!(!speeds.restore_pending("m"));
 
-    // A preset for a mouse precision mode does not set carries nothing.
     assert!(
         speeds
             .preset_write(&route(5), Dpi::new(800))
@@ -630,7 +599,6 @@ fn a_reload_with_a_new_dpi_writes_only_a_dpi_mouse_that_is_owed_a_restore() {
     assert_eq!(written(&writes), [dpi(DpiTarget::Value(Dpi::new(1600)))]);
 }
 
-/// What `writes` show on the DPI LED, in order.
 fn leds(writes: &[SpeedWrite]) -> Vec<Option<bool>> {
     writes.iter().map(|write| write.led).collect()
 }
@@ -738,7 +706,6 @@ fn a_reconnect_after_an_app_write_that_never_landed_darkens_the_led() {
     assert!(write.restore.is_some());
 }
 
-/// Whether the app write still writes when its turn comes.
 fn takes_its_turn_app(write: &AppWrite) -> bool {
     futures_lite::future::block_on(write.ticket.write_or(
         std::future::ready(()),
@@ -797,8 +764,6 @@ fn a_reload_darkens_the_led_of_the_mice_whose_mode_it_ends() {
     assert_eq!(leds(&writes), [Some(false), None]);
 }
 
-/// A DPI shift's restore waits out precision mode: no place while the mode
-/// is on, nor while a newer end of it is owed, so neither write is skipped.
 #[test]
 fn a_dpi_shift_restore_takes_no_place_from_precision_mode() {
     let speeds = PointerSpeeds::default();
@@ -823,9 +788,7 @@ fn a_dpi_shift_restore_takes_no_place_from_precision_mode() {
 }
 
 /// A shift that began in precision mode ended it with its own low write. A
-/// quick release must still restore, and takes over the restore that write
-/// owed, since its place skips the write if it still waits. A newer end of
-/// precision mode keeps the release out.
+/// quick release must still restore.
 #[test]
 fn a_dpi_shift_restore_takes_over_its_own_end_of_precision_mode() {
     let speeds = PointerSpeeds::default();
@@ -854,8 +817,6 @@ fn a_dpi_shift_restore_takes_over_its_own_end_of_precision_mode() {
     assert!(speeds.shift_restore("a", &route(1), Some(&own)).is_none());
 }
 
-/// Entering host mode again owes the write a reconnect owes: the saved DPI,
-/// or the precision DPI while the mode is on; nothing with no DPI saved.
 #[test]
 fn host_mode_owes_the_reconnect_write() {
     let speeds = PointerSpeeds::default();

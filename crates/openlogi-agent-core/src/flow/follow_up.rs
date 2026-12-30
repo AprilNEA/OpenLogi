@@ -1,9 +1,6 @@
-//! Sending on the devices that missed a crossing.
-//!
 //! A keyboard that sleeps while the mouse crosses cannot be switched, and it
-//! wakes on the computer it was on. [`FollowUp`] remembers such devices after a
-//! crossing and says when to send them: once a device that crossed arrived at
-//! the peer, and for as long as that one stays there.
+//! wakes on the computer it was on. It is sent on once a device that crossed
+//! arrived at the peer, and for as long as that one stays there:
 //!
 //! - Only a device last known to be here, or on its way here, follows. The user
 //!   can bring one from another computer with its Easy-Switch key, and wants it
@@ -25,12 +22,10 @@ use tokio::time::Instant;
 use super::devices::{LocalDevice, OutgoingDevice, Place, Presence, names_pointing_device};
 use super::handoff::LATE_ARRIVAL;
 
-/// How long after a crossing its devices have to arrive for the others to
-/// follow. Preparing and requesting the transfer comes before the peer starts
-/// to count [`LATE_ARRIVAL`].
+/// Preparing and requesting the transfer comes before the peer starts to count
+/// [`LATE_ARRIVAL`].
 const LEAD_ARRIVAL: Duration = LATE_ARRIVAL.saturating_add(Duration::from_secs(5));
 
-/// The devices to send after the crossing they missed.
 #[derive(Debug)]
 pub(crate) struct FollowUp {
     peer: PublicKey,
@@ -44,22 +39,17 @@ pub(crate) struct FollowUp {
 /// The device that shows where the user went.
 #[derive(Debug)]
 enum Lead {
-    /// None of the devices that crossed arrived yet: the pointing devices, or
-    /// all of them when none is.
     Awaited {
         sent: Vec<PhysicalDeviceKey>,
         deadline: Instant,
     },
-    /// The first of them that arrived at the peer.
     Arrived(PhysicalDeviceKey),
 }
 
-/// Whether the plan that a transfer belongs to still stands.
 #[derive(Debug)]
 pub(crate) struct Validity(Weak<()>);
 
 impl Validity {
-    /// Whether the devices should still follow.
     pub(crate) fn stands(&self) -> bool {
         self.0.strong_count() > 0
     }
@@ -68,13 +58,10 @@ impl Validity {
 #[derive(Debug)]
 struct Follower {
     key: PhysicalDeviceKey,
-    /// Whether it was sent since it last connected here.
     tried: bool,
 }
 
 impl FollowUp {
-    /// Start after a crossing toward `peer` that sends `sent`. `resting` are
-    /// the devices last known to be here that can be sent there.
     pub(crate) fn new<'a>(
         peer: PublicKey,
         entry: proto::EntryPoint,
@@ -107,23 +94,20 @@ impl FollowUp {
         }
     }
 
-    /// The computer the devices follow to.
     pub(crate) const fn peer(&self) -> PublicKey {
         self.peer
     }
 
-    /// Tells a transfer that sends devices for this plan whether it still
-    /// should. Dropping the plan withdraws it.
+    /// Dropping the plan withdraws the validity.
     pub(crate) fn validity(&self) -> Validity {
         Validity(Arc::downgrade(&self.valid))
     }
 
-    /// The entry point of the crossing.
     pub(crate) const fn entry(&self) -> &proto::EntryPoint {
         &self.entry
     }
 
-    /// Take in where the devices are now. Returns whether one can still follow.
+    /// Returns whether a device can still follow.
     pub(crate) fn observe(&mut self, presence: &Presence, now: Instant) -> bool {
         let there =
             |key: &PhysicalDeviceKey| presence.place(key, now) == Some(Place::Peer(self.peer));
@@ -151,7 +135,6 @@ impl FollowUp {
         leads && !self.followers.is_empty()
     }
 
-    /// The devices to send to the peer `name` now. Each counts as tried.
     pub(crate) fn take_due(
         &mut self,
         presence: &Presence,

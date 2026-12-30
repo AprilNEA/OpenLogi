@@ -1,17 +1,8 @@
-//! Flow's pointer thread: the one place that reads and moves the cursor.
-//!
-//! The OS hook callback must never wait, so it only marks the pointer as
-//! moved and wakes this thread through a [`PointerWaker`]. The thread then
-//! reads one pointer state per wake, feeds the edge detector, and reports each
-//! crossing to the Flow runtime without waiting for it. The hook reports
-//! motion before the desktop applies it, so the thread reads once more
-//! [`MOTION_SETTLE`] after the last motion. A cursor resting on an edge sends
-//! no motion, so the thread also wakes itself when a pending dwell is due.
-//! Every
-//! [`GEOMETRY_REFRESH`] it reads the display layout again and replaces the
-//! edges only when the layout changed. It also places the cursor when a
-//! handoff arrives, so one thread reads and moves the cursor in one coordinate
-//! space.
+//! The OS hook callback must never wait, so it only marks the pointer as moved
+//! and wakes this thread through a [`PointerWaker`]. A cursor resting on an
+//! edge sends no motion, so the thread also wakes itself when a pending dwell
+//! is due. It also places the cursor when a handoff arrives, so one thread
+//! reads and moves the cursor in one coordinate space.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, TryRecvError};
@@ -30,21 +21,19 @@ use super::edge::{
     EdgeSide, ExposedEdges,
 };
 
-/// How often the thread reads the display layout again.
 pub(crate) const GEOMETRY_REFRESH: Duration = Duration::from_secs(2);
-/// How long after the last motion the thread reads the pointer once more.
 /// The hook reports motion before the desktop applies it, and on Linux before
 /// it sends the movement back through uinput, so the read a motion wakes can
-/// see the old position. This read sees where the cursor stopped.
+/// see the old position. A read this long after the last motion sees where the
+/// cursor stopped.
 const MOTION_SETTLE: Duration = Duration::from_millis(50);
-/// How far inside the display an arriving cursor lands. It exceeds the
-/// detector's 1 px contact tolerance, so an arrival cannot cross straight back.
+/// Exceeds the detector's 1 px contact tolerance, so an arrival cannot cross
+/// straight back.
 const ENTRY_INSET: f64 = 2.0;
 
-/// What the pointer thread watches for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PointerSettings {
-    /// The sides with a peer beyond them. [`ArmedSides::NONE`] stops detection.
+    /// [`ArmedSides::NONE`] stops detection.
     pub(crate) sides: ArmedSides,
     /// Whether Control must be held for a crossing.
     pub(crate) require_modifier: bool,
@@ -56,14 +45,9 @@ enum Command {
     Stop,
 }
 
-/// The pointer operations the thread needs. [`PointerProbe`] provides them
-/// outside tests.
 pub(crate) trait Pointer {
-    /// Read the cursor and the held modifiers.
     fn state(&mut self) -> Option<PointerState>;
-    /// Read the active displays.
     fn displays(&mut self) -> Vec<DisplayBounds>;
-    /// Move the cursor.
     fn warp(&mut self, to: HookPoint) -> Result<(), WarpError>;
 }
 
@@ -81,8 +65,7 @@ impl Pointer for PointerProbe {
     }
 }
 
-/// Wakes the pointer thread after cursor motion. It never blocks, so the OS
-/// hook callback may call it.
+/// Never blocks, so the OS hook callback may call it.
 #[derive(Clone, Debug)]
 pub(crate) struct PointerWaker {
     moved: Arc<AtomicBool>,
@@ -90,7 +73,6 @@ pub(crate) struct PointerWaker {
 }
 
 impl PointerWaker {
-    /// Record that the cursor moved.
     pub(crate) fn moved(&self) {
         // Only the first motion since the last sample needs to wake the
         // thread; later ones fold into the same sample.
@@ -100,8 +82,8 @@ impl PointerWaker {
     }
 }
 
-/// The running pointer thread. Dropping the handle asks the thread to stop
-/// without waiting for it; [`Self::stop`] also waits.
+/// Dropping the handle asks the thread to stop without waiting for it;
+/// [`Self::stop`] also waits.
 pub(crate) struct PointerThread {
     commands: mpsc::Sender<Command>,
     waker: PointerWaker,
@@ -109,11 +91,9 @@ pub(crate) struct PointerThread {
 }
 
 impl PointerThread {
-    /// Start the thread on this session's pointer, or with `probe` off on
-    /// no pointer at all, as in a session that has no probe. Crossings go to
-    /// `crossings`; one that does not fit is dropped. The thread tells
-    /// `found` whether it opened a pointer before it reads anything; one
-    /// without a pointer then exits and drops `crossings`.
+    /// With `probe` off the thread has no pointer at all, as in a session that has
+    /// no probe. It tells `found` whether it opened a pointer before it reads
+    /// anything; without one it then exits and drops `crossings`.
     pub(crate) fn start(
         probe: bool,
         crossings: async_mpsc::Sender<EdgeCrossing>,
@@ -126,7 +106,6 @@ impl PointerThread {
         }
     }
 
-    /// Start the thread on the pointer `connect` opens on the new thread.
     fn spawn_with<P, F>(
         connect: F,
         crossings: async_mpsc::Sender<EdgeCrossing>,
@@ -161,22 +140,19 @@ impl PointerThread {
         })
     }
 
-    /// The waker the OS hook callback calls on motion.
     pub(crate) fn waker(&self) -> PointerWaker {
         self.waker.clone()
     }
 
-    /// Replace what the thread watches for.
     pub(crate) fn configure(&self, settings: PointerSettings) {
         self.send(Command::Configure(settings));
     }
 
-    /// Place the cursor at a handoff's entry point.
     pub(crate) fn place(&self, entry: proto::EntryPoint) {
         self.send(Command::Place(entry));
     }
 
-    /// Stop the thread and wait for it. Blocks for at most one pointer query.
+    /// Blocks for at most one pointer query.
     pub(crate) fn stop(mut self) {
         self.send(Command::Stop);
         if let Some(join) = self.join.take()
@@ -231,8 +207,6 @@ fn run<P: Pointer>(
         } else if settled {
             settle_at = None;
         }
-        // A cursor resting on an edge sends no motion, so a due dwell is
-        // sampled without one.
         let dwell_due = state.dwell_deadline().is_some_and(|due| due <= now);
         if (motion || settled || dwell_due)
             && let Some(crossing) = state.sample(now)
@@ -250,8 +224,8 @@ fn run<P: Pointer>(
     }
 }
 
-/// The pointer thread's state between wakes. Time is a duration from the
-/// thread's own epoch, passed in so tests control it.
+/// Time is a duration from the thread's own epoch, passed in so tests control
+/// it.
 struct PointerLoop<P> {
     pointer: P,
     params: EdgeDetectorParams,
@@ -288,12 +262,10 @@ impl<P: Pointer> PointerLoop<P> {
         self.next_refresh
     }
 
-    /// When the detector's contact in progress is next due a sample.
     fn dwell_deadline(&self) -> Option<Duration> {
         self.detector.dwell_deadline()
     }
 
-    /// Read the display layout again when the refresh is due.
     fn refresh(&mut self, now: Duration) {
         if now < self.next_refresh {
             return;
@@ -309,7 +281,6 @@ impl<P: Pointer> PointerLoop<P> {
         self.detector.set_edges(self.edges.clone());
     }
 
-    /// Read the pointer once and feed the detector.
     fn sample(&mut self, now: Duration) -> Option<EdgeCrossing> {
         if self.settings.sides == ArmedSides::NONE {
             return None;
@@ -339,7 +310,6 @@ impl<P: Pointer> PointerLoop<P> {
         )
     }
 
-    /// Move the cursor to a handoff's entry point.
     fn place(&mut self, entry: &proto::EntryPoint) {
         let Some(target) = entry_position(&self.edges, entry) else {
             warn!("no exposed display edge for the Flow entry point; the cursor stays");
@@ -364,8 +334,6 @@ fn exposed_edges(displays: &[DisplayBounds]) -> ExposedEdges {
     ExposedEdges::from_displays(&rects)
 }
 
-/// Where an entry point lands on this host's exposed edges.
-///
 /// `t` is mapped with the detector's rule: a proportion of the side's
 /// cumulative exposed length, in [`ExposedEdges::for_side`] order. The point
 /// lands [`ENTRY_INSET`] inside the display and at least as far from either

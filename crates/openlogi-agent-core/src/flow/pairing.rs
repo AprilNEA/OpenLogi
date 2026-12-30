@@ -1,23 +1,14 @@
-//! Pairing another computer for Flow, driven by the GUI over IPC.
-//!
 //! While the user has pairing open, the agent runs a pairing endpoint of its
 //! own beside the Flow runtime's. It trusts no key, so it carries only the
 //! pairing ceremony, and the runtime's endpoint, which trusts only pinned
-//! keys, never sees an unknown peer. The pairing endpoint advertises itself
-//! under the pairing mDNS service, lists the other computers that do, and
-//! runs one [`PairingSession`] at a time, either side starting it.
+//! keys, never sees an unknown peer.
 //!
-//! The session saves the peer through [`store::ConfigPeerStore`] only once
-//! both users confirmed the code, and the agent then reloads its config:
-//! the new pin reaches the Flow runtime the way a hand edit would. The
-//! pairing connection itself closes; the runtime reaches the peer on its own
-//! endpoint.
+//! The agent reloads its config after a peer is saved: the new pin reaches the
+//! Flow runtime the way a hand edit would. The pairing connection itself
+//! closes; the runtime reaches the peer on its own endpoint.
 //!
-//! One task owns everything while pairing is open. Network reads, calls, and
-//! dials run in tasks of the current attempt and report back through one
-//! queue, tagged with the attempt they belong to, so work of an attempt that
-//! ended is ignored. The confirmation step that saves the peer runs on a
-//! blocking thread, and the task waits for it.
+//! Network reads, calls, and dials report back tagged with the attempt they
+//! belong to, so work of an attempt that ended is ignored.
 
 mod stage;
 mod store;
@@ -62,23 +53,16 @@ use stage::{Deadline, Ending, Stage};
 use store::ConfigPeerStore;
 pub use store::{PairedPeer, SavePeerError, save_peer};
 
-/// How long pairing stays open without an attempt before it closes itself.
 const OPEN_FOR: Duration = Duration::from_mins(10);
-/// How long a pairing connection may take from the dial until the code
-/// shows.
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
-/// Deadline for the answer to one pairing request.
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long an ended attempt keeps its connection open so that its last
-/// frames reach the peer, unless the peer closes it first.
+/// An ended attempt keeps its connection open so that its last frames reach
+/// the peer, unless the peer closes it first.
 const LINGER: Duration = Duration::from_secs(2);
-/// Streams one pairing connection may have in flight before the next accept
-/// waits.
 const MAX_STREAM_READS: usize = 8;
 const COMMAND_QUEUE: usize = 8;
 const EVENT_QUEUE: usize = 32;
 
-/// Flow pairing for the agent's lifetime. Cloning shares it.
 #[derive(Clone)]
 pub struct FlowPairing {
     inner: Arc<Inner>,
@@ -89,21 +73,19 @@ struct Inner {
     observable: Arc<ObservableState>,
     /// Counts the peers saved, so the agent reloads its config after each.
     saved: watch::Sender<u64>,
-    /// The session pairing runs while it is open. One that closed itself
-    /// stays until pairing opens again or stops.
+    /// A session that closed itself stays until pairing opens again or stops.
     open: Mutex<Option<Open>>,
 }
 
-/// A pairing session: where its commands go and the task running it. Kept
-/// under one lock, so stopping waits for the session it stopped and opening
-/// binds the pairing port only once the last session freed it.
+/// Kept under one lock, so stopping waits for the session it stopped and
+/// opening binds the pairing port only once the last session freed it.
 struct Open {
     commands: mpsc::Sender<Command>,
     task: tokio::task::JoinHandle<()>,
 }
 
-/// Where and as whom pairing runs. Production binds the pairing port and
-/// uses mDNS; tests bind loopback without it.
+/// Production binds the pairing port and uses mDNS; tests bind loopback
+/// without it.
 #[derive(Clone)]
 struct Setup {
     address: SocketAddr,
@@ -112,8 +94,7 @@ struct Setup {
     identity: Option<MachineIdentity>,
     /// `None` saves peers to the user's config file.
     config: Option<PathBuf>,
-    /// How long a code this side answers with stays valid; `None` for the
-    /// protocol default.
+    /// `None` for the protocol default.
     code_timeout: Option<Duration>,
 }
 
@@ -128,7 +109,6 @@ enum Command {
 }
 
 impl FlowPairing {
-    /// Pairing as the agent runs it, closed until [`Self::start`].
     pub(crate) fn new(observable: Arc<ObservableState>) -> Self {
         Self::with_setup(
             observable,
@@ -153,13 +133,12 @@ impl FlowPairing {
         }
     }
 
-    /// Changes each time pairing saves a peer in `config.toml`.
     #[must_use]
     pub fn saved(&self) -> watch::Receiver<u64> {
         self.inner.saved.subscribe()
     }
 
-    /// This computer's Flow identity, creating the machine key on first use.
+    /// Creates the machine key on first use.
     pub async fn identity(&self) -> Result<FlowIdentity, FlowPairingCommandError> {
         let identity = self.load_identity().await?;
         Ok(FlowIdentity {
@@ -168,7 +147,6 @@ impl FlowPairing {
         })
     }
 
-    /// Open pairing, or keep it open when it already is.
     pub async fn start(&self) -> Result<(), FlowPairingCommandError> {
         let mut open = self.inner.open.lock().await;
         if let Some(running) = open.as_ref()
@@ -193,23 +171,19 @@ impl FlowPairing {
         Ok(())
     }
 
-    /// Pair with `target`.
     pub async fn pair(&self, target: FlowPairTarget) -> Result<(), FlowPairingCommandError> {
         self.ask(|reply| Command::Pair(target, reply)).await
     }
 
-    /// The user confirmed that both computers show the same code.
     pub async fn confirm(&self) -> Result<(), FlowPairingCommandError> {
         self.ask(Command::Confirm).await
     }
 
-    /// End the current attempt, or dismiss its result.
+    /// Also dismisses the result of an ended attempt.
     pub async fn cancel(&self) -> Result<(), FlowPairingCommandError> {
         self.ask(Command::Cancel).await
     }
 
-    /// Close pairing, cancelling an attempt in progress, and wait until it
-    /// has closed.
     pub async fn stop(&self) {
         // Held until the session closed: a `start` meanwhile waits, then
         // opens a new one.
@@ -254,8 +228,6 @@ impl FlowPairing {
     }
 }
 
-/// Send `command` and wait for its answer. A session that ended answers
-/// [`FlowPairingCommandError::NotStarted`].
 async fn ask(
     commands: &mpsc::Sender<Command>,
     command: impl FnOnce(Reply) -> Command,
@@ -279,7 +251,6 @@ fn unavailable(error: &dyn std::error::Error) -> FlowPairingCommandError {
     FlowPairingCommandError::Unavailable { message }
 }
 
-/// Pairing while it is open: the endpoint, mDNS, and at most one attempt.
 struct Session {
     inner: Arc<Inner>,
     endpoint: Arc<FlowEndpoint>,
@@ -289,36 +260,31 @@ struct Session {
     commands: mpsc::Receiver<Command>,
     events: mpsc::Sender<Tagged>,
     event_queue: mpsc::Receiver<Tagged>,
-    /// The computers found with pairing open, this one left out.
+    /// This computer is left out.
     nearby: Vec<PairingCandidate>,
     attempt: Option<Attempt>,
     next_attempt: u64,
     lifecycle: Lifecycle,
 }
 
-/// Whether pairing takes commands.
 enum Lifecycle {
-    /// Pairing closes itself at `expires` unless an attempt runs. `result`
-    /// is the last attempt's result, shown until the user dismisses it or
-    /// another attempt shows.
+    /// Pairing closes itself at `expires` unless an attempt runs. `result` is
+    /// shown until the user dismisses it or another attempt shows.
     Open {
         expires: Instant,
         result: Option<FlowPairingPhase>,
     },
     /// Pairing closes once its attempt, ended, has let its last frames go.
-    /// It takes no commands, starts no attempt, and shows nothing.
     Stopping,
 }
 
 impl Lifecycle {
-    /// Keep pairing open for [`OPEN_FOR`] from `now`.
     fn renew(&mut self, now: Instant) {
         if let Self::Open { expires, .. } = self {
             *expires = now + OPEN_FOR;
         }
     }
 
-    /// Show `result` until the user dismisses it.
     fn show(&mut self, result: FlowPairingPhase) {
         if let Self::Open { result: shown, .. } = self {
             *shown = Some(result);
@@ -332,26 +298,19 @@ impl Lifecycle {
     }
 }
 
-/// An event from a task of attempt `attempt`.
 struct Tagged {
     attempt: u64,
     event: Event,
 }
 
 enum Event {
-    /// The dial or the inbound handshake finished.
     Connected(Result<Arc<FlowConnection>, FlowPairingFailure>),
-    /// The peer sent a request.
     Request(IncomingRpc),
-    /// The peer sent a notification.
     Notification(Envelope),
-    /// One of this side's requests was answered, or failed.
     Answered(Call, Result<Envelope, TransportError>),
-    /// The connection closed.
     Closed,
 }
 
-/// This side's requests to the peer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Call {
     Start,
@@ -365,19 +324,15 @@ enum Role {
     Responder,
 }
 
-/// One pairing attempt: a dial or an inbound connection, then its ceremony.
 struct Attempt {
     id: u64,
     /// The address the user typed, saved with the peer.
     address: Option<String>,
     stage: Stage<Arc<FlowConnection>>,
-    /// Dials, reads, requests, and responses. Dropped with the attempt,
-    /// which aborts what is still running.
+    /// Dropped with the attempt, which aborts what is still running.
     tasks: JoinSet<()>,
 }
 
-/// A connection and the ceremony on it. `C` is the connection,
-/// `Arc<FlowConnection>` in the agent.
 #[derive(Clone)]
 struct Link<C> {
     connection: C,
@@ -385,12 +340,8 @@ struct Link<C> {
 }
 
 impl<C> Link<C> {
-    /// Run a confirmation `step` of the ceremony on a blocking thread and
-    /// keep the session it leaves. The step that sees both users confirmed
-    /// saves the peer through `store`, which reads and writes `config.toml`;
-    /// the attempt waits for it, so pairing succeeds only once the peer is
-    /// saved. Answers the step's result and the name the peer was saved
-    /// under, if it was.
+    /// The attempt waits for the step, so pairing succeeds only once the peer is
+    /// saved.
     async fn confirm<T: Send + 'static>(
         &mut self,
         mut store: ConfigPeerStore,
@@ -417,14 +368,12 @@ impl<C> Link<C> {
     }
 }
 
-/// What ending an attempt does with its connection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Close {
-    /// The peer ended the attempt or is gone: close at once.
+    /// The peer ended the attempt or is gone.
     Now,
     /// Responses this side sent are on their way: let them arrive.
     Flush,
-    /// Tell the peer why the ceremony ended, then let that arrive.
     Abort(PairingAbortReason),
 }
 
@@ -438,7 +387,6 @@ impl Attempt {
         }
     }
 
-    /// Send `request` as `call` and report its answer.
     fn call(
         &mut self,
         events: &mpsc::Sender<Tagged>,
@@ -465,7 +413,6 @@ impl Attempt {
         });
     }
 
-    /// Answer the peer's request `rpc` with `response`.
     fn respond(&mut self, rpc: IncomingRpc, response: Result<Envelope, TransportError>) {
         self.tasks.spawn(async move {
             let sent = match response {
@@ -480,9 +427,8 @@ impl Attempt {
         });
     }
 
-    /// Tell the peer the ceremony ended for `reason`: when this side's
-    /// session still ran it, or when the session ended itself for that
-    /// reason, as on a commitment mismatch or an expired deadline.
+    /// The session may already have ended itself for `reason`, as on a commitment
+    /// mismatch or an expired deadline.
     fn abort(&mut self, reason: PairingAbortReason) {
         let Some(live) = self.stage.live_mut() else {
             return;
@@ -526,7 +472,6 @@ impl Drop for Attempt {
 }
 
 impl Session {
-    /// Bind the pairing endpoint and start mDNS.
     fn open(
         inner: Arc<Inner>,
         identity: MachineIdentity,
@@ -569,8 +514,6 @@ impl Session {
         let endpoint = Arc::clone(&self.endpoint);
         loop {
             let idle = self.attempt.is_none();
-            // Open pairing closes itself once idle past `expires`; stopping
-            // pairing closes once its last attempt is gone.
             let (open, expires) = match &self.lifecycle {
                 Lifecycle::Open { expires, .. } => (true, idle.then_some(*expires)),
                 Lifecycle::Stopping if idle => break,
@@ -625,7 +568,6 @@ impl Session {
         self.inner.observable.set_flow_pairing(self.phase());
     }
 
-    /// What pairing shows, `None` once it is stopping.
     fn phase(&self) -> Option<FlowPairingPhase> {
         let Lifecycle::Open { result, .. } = &self.lifecycle else {
             return None;
@@ -815,7 +757,6 @@ impl Session {
         }
     }
 
-    /// Close pairing once the current attempt, cancelled, has told its peer.
     fn stop(&mut self) {
         self.cancel();
         if self
@@ -1130,8 +1071,6 @@ impl Session {
         }
     }
 
-    /// Act on where the ceremony now stands: `saved` names the peer if this
-    /// step saved it.
     fn settle(&mut self, saved: Option<FlowPeerName>) {
         let Some(attempt) = &mut self.attempt else {
             return;
@@ -1168,13 +1107,10 @@ impl Session {
         }
     }
 
-    /// End the attempt with `failure`, shown to the user if the attempt was.
     fn fail(&mut self, failure: FlowPairingFailure, close: Close) {
         self.fail_with(Some(failure), close);
     }
 
-    /// End the attempt, showing `failure` if there is one and the user saw
-    /// the attempt.
     fn fail_with(&mut self, failure: Option<FlowPairingFailure>, close: Close) {
         let Some(attempt) = &mut self.attempt else {
             return;
@@ -1196,22 +1132,17 @@ impl Session {
     }
 }
 
-/// Where a pairing request goes.
 enum Dial {
-    /// A computer found with pairing open: only its advertised key may
-    /// answer.
+    /// Only the advertised key of the computer found may answer.
     Found {
         key: PublicKey,
         addresses: Vec<SocketAddr>,
     },
-    /// An address the user typed: whichever computer answers there, other
-    /// than this one.
+    /// Whichever computer answers there, other than this one.
     Address(String),
 }
 
 impl Dial {
-    /// Dial every address at once and keep the first that authenticates as
-    /// the expected computer.
     async fn connect(
         self,
         endpoint: &Arc<FlowEndpoint>,
@@ -1259,8 +1190,6 @@ impl Dial {
     }
 }
 
-/// Read every stream the peer opens until the connection closes, then
-/// report that it closed.
 async fn read(connection: Arc<FlowConnection>, events: mpsc::Sender<Tagged>, attempt: u64) {
     let mut reads = JoinSet::new();
     loop {
@@ -1305,7 +1234,6 @@ async fn read(connection: Arc<FlowConnection>, events: mpsc::Sender<Tagged>, att
         .await;
 }
 
-/// Sleep until `at`, or forever without one.
 async fn until(at: Option<Instant>) {
     match at {
         Some(at) => sleep_until(at).await,
@@ -1313,7 +1241,7 @@ async fn until(at: Option<Instant>) {
     }
 }
 
-/// The next value of `nearby`, or `false` once its browser is gone.
+/// `false` once the browser of `nearby` is gone.
 async fn changed(nearby: Option<&mut watch::Receiver<Vec<PairingCandidate>>>) -> bool {
     match nearby {
         Some(nearby) => nearby.changed().await.is_ok(),
@@ -1321,8 +1249,6 @@ async fn changed(nearby: Option<&mut watch::Receiver<Vec<PairingCandidate>>>) ->
     }
 }
 
-/// Why the ceremony fails when this side refused the peer's `PairReveal`,
-/// and what the peer is told, given where the session stands after it.
 fn refused_reveal(state: PairingState) -> (FlowPairingFailure, Close) {
     match state {
         // The nonce did not open the commitment.
@@ -1341,7 +1267,6 @@ fn refused_reveal(state: PairingState) -> (FlowPairingFailure, Close) {
     }
 }
 
-/// The answer each of this side's requests expects.
 const fn expected_answer(call: Call) -> FrameKind {
     match call {
         Call::Start => FrameKind::PairPrompted,
@@ -1350,7 +1275,6 @@ const fn expected_answer(call: Call) -> FrameKind {
     }
 }
 
-/// How long a code stays valid, from the responder's `timeout_ms`.
 fn code_timeout(timeout_ms: u32) -> Duration {
     if timeout_ms == 0 {
         openlogi_flow::pairing::DEFAULT_PAIRING_TIMEOUT
@@ -1359,8 +1283,8 @@ fn code_timeout(timeout_ms: u32) -> Duration {
     }
 }
 
-/// Bind the pairing endpoint on `address`, or on any port when that one is
-/// taken, as by a second agent on this computer; mDNS still finds it.
+/// Binds any port when `address` is taken, as by a second agent on this
+/// computer; mDNS still finds it.
 fn bind_pairing(
     address: SocketAddr,
     identity: MachineIdentity,
@@ -1409,11 +1333,10 @@ fn flow_key(key: PublicKey) -> FlowPublicKey {
     FlowPublicKey::from_bytes(*key.as_bytes())
 }
 
-/// The longest name shown for another computer, in characters.
+/// In characters.
 const MAX_SHOWN_NAME: usize = 64;
 
-/// A name another computer gave itself, safe to show: no control
-/// characters, no surrounding space, and bounded.
+/// Another computer gave itself this name; the result is safe to show.
 fn shown_name(name: &str) -> String {
     let name: String = name
         .chars()

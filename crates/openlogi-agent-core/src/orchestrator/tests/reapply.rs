@@ -1,5 +1,3 @@
-//! Which devices re-apply their volatile settings, and how many confirming passes they get.
-
 use super::*;
 use crate::orchestrator::ForcedReapply;
 use std::collections::BTreeMap;
@@ -264,29 +262,23 @@ fn receiver_identity_enrichment_preserves_requests_and_scoped_recovery() {
 
 #[test]
 fn reapply_targets_new_arrivals_and_transitions() {
-    // First sighting of an online device → re-apply.
     assert_eq!(reapply_targets(&[], &[dev("a", 1, true)], false), vec![0]);
-    // Steady state → nothing.
     assert!(reapply_targets(&[dev("a", 1, true)], &[dev("a", 1, true)], false).is_empty());
-    // Replug under a new route (same key, new slot) → re-apply.
     assert_eq!(
         reapply_targets(&[dev("a", 1, true)], &[dev("a", 2, true)], false),
         vec![0]
     );
-    // Waking from device sleep (offline → online) → re-apply.
     assert_eq!(
         reapply_targets(&[dev("a", 1, false)], &[dev("a", 1, true)], false),
         vec![0]
     );
-    // Going to sleep (online → offline) → nothing.
     assert!(reapply_targets(&[dev("a", 1, true)], &[dev("a", 1, false)], false).is_empty());
 }
 
 #[test]
 fn reapply_targets_disambiguates_same_model_duplicates() {
     // Two devices can share a model key but are distinct physical units at
-    // different Bolt slots, so they have distinct stable ids. A steady tick
-    // with both already online must target NEITHER.
+    // different Bolt slots, so they have distinct stable ids.
     let prev = [dev("dup", 1, true), dev("dup", 2, true)];
     let next = [dev("dup", 1, true), dev("dup", 2, true)];
     assert!(reapply_targets(&prev, &next, false).is_empty());
@@ -294,8 +286,7 @@ fn reapply_targets_disambiguates_same_model_duplicates() {
 
 #[test]
 fn reapply_targets_skip_offline_and_routeless_devices() {
-    // A paired-but-asleep new arrival waits for its online transition —
-    // writing now would only time out against a sleeping device.
+    // Writing now would only time out against a sleeping device.
     assert!(reapply_targets(&[], &[dev("a", 1, false)], false).is_empty());
     let routeless = AgentDevice {
         route: None,
@@ -308,8 +299,7 @@ fn reapply_targets_skip_offline_and_routeless_devices() {
 fn reapply_all_targets_every_online_device() {
     let prev = [dev("a", 1, true), dev("b", 2, false)];
     let next = [dev("a", 1, true), dev("b", 2, false)];
-    // The post-wake snapshot looks identical to the pre-sleep one; the
-    // flag still re-applies to the online device (and only that one).
+    // The post-wake snapshot looks identical to the pre-sleep one.
     assert_eq!(reapply_targets(&prev, &next, true), vec![0]);
 }
 
@@ -338,10 +328,8 @@ fn steady_inventory_does_not_cycle_capture() {
 
 #[test]
 fn plan_reapply_retries_a_first_sighting_for_a_bounded_run() {
-    // First sighting: applied now, queued for VOLATILE_REAPPLY_CONFIRM_RETRIES
-    // confirming re-applies. A cold restart can leave the device still
-    // booting, so the initial write and a single confirm need a retry run,
-    // not a one-shot confirm.
+    // A cold restart can leave the device still booting, so the initial write and a
+    // single confirm need a retry run, not a one-shot confirm.
     let (targets, followup) = plan_reapply(&[], &[dev("a", 1, true)], &BTreeMap::new(), None, true);
     assert_eq!(targets, vec![0]);
     assert_eq!(
@@ -351,8 +339,6 @@ fn plan_reapply_retries_a_first_sighting_for_a_bounded_run() {
             VOLATILE_REAPPLY_CONFIRM_RETRIES
         )])
     );
-    // Each delayed confirmation after a first sighting re-applies once and
-    // decrements the remaining retry budget — the device may still be booting.
     let prev = [dev("a", 1, true)];
     let followup_in = BTreeMap::from([(
         stable_id(&dev("a", 1, true)),
@@ -367,22 +353,19 @@ fn plan_reapply_retries_a_first_sighting_for_a_bounded_run() {
             VOLATILE_REAPPLY_CONFIRM_RETRIES - 1,
         )])
     );
-    // The budget exhausts: a last retry fires but queues no further ones.
     let followup_in = BTreeMap::from([(stable_id(&dev("a", 1, true)), 1)]);
     let (targets, followup) = plan_reapply(&prev, &prev, &followup_in, None, true);
     assert_eq!(targets, vec![0]);
     assert!(followup.is_empty());
-    // Steady state after that: nothing.
     let (targets, _) = plan_reapply(&prev, &prev, &BTreeMap::new(), None, true);
     assert!(targets.is_empty());
 }
 
 #[test]
 fn plan_reapply_transitions_queue_one_link_race_confirm() {
-    // A wake from device sleep re-applies now and queues exactly one
-    // confirming pass: the device was already booted (no boot ladder), but
-    // the immediate write races the link still re-establishing, and drowsy
-    // firmware can ACK it yet keep the old value.
+    // The device was already booted (no boot ladder), but the immediate write races
+    // the link still re-establishing, and drowsy firmware can ACK it yet keep the
+    // old value.
     let (targets, followup) = plan_reapply(
         &[dev("a", 1, false)],
         &[dev("a", 1, true)],
@@ -398,7 +381,6 @@ fn plan_reapply_transitions_queue_one_link_race_confirm() {
             RECONNECT_REAPPLY_CONFIRM_RETRIES,
         )])
     );
-    // The confirm drains on the next steady tick.
     let steady = [dev("a", 1, true)];
     let (targets, followup) = plan_reapply(&steady, &steady, &followup, None, true);
     assert_eq!(targets, vec![0]);
@@ -432,11 +414,9 @@ fn plan_reapply_reconnect_mid_boot_run_keeps_the_larger_budget() {
 
 #[test]
 fn plan_reapply_wake_targets_get_a_confirm_retry_run() {
-    // A system wake re-applies to every online device *and* queues the same
-    // confirm-retry run a first sighting gets: post-wake, a receiver can
-    // enumerate while its mouse link is still re-establishing, so the first
-    // write can time out just like the cold-boot race (#527). Offline devices
-    // stay untargeted and unqueued; they re-apply on their own transition.
+    // Post-wake, a receiver can enumerate while its mouse link is still
+    // re-establishing, so the first write can time out just like the cold-boot race
+    // (#527).
     let prev = [dev("a", 1, true), dev("b", 2, false)];
     let (targets, followup) = plan_reapply(
         &prev,
@@ -453,7 +433,6 @@ fn plan_reapply_wake_targets_get_a_confirm_retry_run() {
             VOLATILE_REAPPLY_CONFIRM_RETRIES
         )])
     );
-    // The run then drains at the usual cadence on steady ticks.
     let (targets, followup) = plan_reapply(&prev, &prev, &followup, None, true);
     assert_eq!(targets, vec![0]);
     assert_eq!(
@@ -467,10 +446,9 @@ fn plan_reapply_wake_targets_get_a_confirm_retry_run() {
 
 #[test]
 fn plan_reapply_device_wake_forces_the_link_race_budget() {
-    // A `0x1d4b` reconnect broadcast forces a re-apply even on a snapshot
-    // with no observable transition (the nap was too short for any
-    // reconciliation to have seen the device offline), but queues only the
-    // single link-race confirm — not the boot ladder — so an ordinary mouse
+    // A `0x1d4b` reconnect broadcast forces a re-apply even when the nap was too
+    // short for any reconciliation to have seen the device offline. It queues only
+    // the single link-race confirm — not the boot ladder — so an ordinary mouse
     // nap costs two write rounds, not five.
     let prev = [dev("a", 1, true)];
     let (targets, followup) = plan_reapply(
@@ -588,8 +566,6 @@ fn reconnect_broadcast_forces_one_confirming_reapply() {
         );
     }
     assert!(!orchestrator.needs_reapply_confirmation());
-    // A `0x1d4b` reconnect broadcast: the next snapshot re-applies (despite no
-    // observable transition) and queues exactly one confirming pass.
     orchestrator.reapply_reconnected_on_next_refresh();
     orchestrator.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
     assert!(orchestrator.needs_reapply_confirmation());
@@ -632,9 +608,6 @@ fn forced_reapply_requests_coalesce_to_the_larger_budget() {
     }
 }
 
-/// Every sequence of up to three forced requests between two refreshes. The
-/// refresh drains what the sequence earned: the largest requested budget, and
-/// a rearm of every capture when a system resume arrived at any point.
 #[test]
 fn forced_reapply_holds_coalesced_requests_until_a_refresh_drains_them() {
     type Request = fn(ForcedReapply) -> ForcedReapply;

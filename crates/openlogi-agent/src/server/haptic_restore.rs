@@ -1,19 +1,12 @@
-//! Which device-wide haptic enables the Actions Ring still owes back.
-//!
 //! Arming may turn a device's haptic engine on for a ring session
 //! ([`openlogi_hid::ensure_haptics_armed_on`]). That flag is device-wide, so
 //! leaving it on would override a user who turned haptics off in another app.
-//! This ledger decides when each enable is handed back; the worker in
-//! [`super::RingHapticPlayer`] does the I/O.
 
 use std::time::{Duration, Instant};
 
 use openlogi_agent_core::action_ring::SESSION_LIFETIME;
 use openlogi_hid::{DeviceRoute, HidppFeatureErrorKind, WriteError};
 
-/// How long a restore that could not reach its device waits for its next
-/// attempt.
-///
 /// A device that went away (asleep, switched to another host, out of range)
 /// owes its restore until it answers again. An attempt with no channel to
 /// the device sends nothing, and one through a receiver costs one short
@@ -21,10 +14,8 @@ use openlogi_hid::{DeviceRoute, HidppFeatureErrorKind, WriteError};
 /// the engine back soon after it returns.
 pub(super) const RESTORE_RETRY: Duration = Duration::from_secs(10);
 
-/// One device whose haptic engine a ring session turned on.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Owed<R> {
-    /// The device to hand the engine back on.
     pub(super) route: DeviceRoute,
     /// What arming proved, for the restore to check the device against.
     pub(super) restore: R,
@@ -34,7 +25,7 @@ pub(super) struct Owed<R> {
     due: Instant,
 }
 
-/// The enables still owed back, at most one per device.
+/// At most one per device.
 #[derive(Debug)]
 pub(super) struct RestoreLedger<R> {
     owed: Vec<Owed<R>>,
@@ -47,15 +38,14 @@ impl<R> Default for RestoreLedger<R> {
 }
 
 impl<R> RestoreLedger<R> {
-    /// Session `session` opened on `route`, and arming it returned `restore`:
-    /// `Some` when that arming turned the engine on.
+    /// `restore` is `Some` when arming the session turned the engine on.
     ///
-    /// Only one session is open at a time, so every other device's session
-    /// has ended, and its restore is due at `now`. This device's restore, if
-    /// it already owes one, moves to the new session instead: the session
-    /// plays on the engine that enable left on, and handing it back first
-    /// would only turn it off and on again. A session that never reports its
-    /// close is over [`SESSION_LIFETIME`] after `now`.
+    /// Only one session is open at a time, so every other device's session has
+    /// ended, and its restore is due at `now`. This device's restore, if it already
+    /// owes one, moves to the new session instead: the session plays on the engine
+    /// that enable left on, and handing it back first would only turn it off and on
+    /// again. A session that never reports its close is over [`SESSION_LIFETIME`]
+    /// after `now`.
     pub(super) fn opened(
         &mut self,
         session: u64,
@@ -85,10 +75,8 @@ impl<R> RestoreLedger<R> {
         }
     }
 
-    /// Session `session` closed. Restores owed for it, or for an older
-    /// session, are due at `now`. A newer session's restore waits: a close
-    /// that arrives late must not turn off the engine the next session plays
-    /// on.
+    /// A newer session's restore waits: a close that arrives late must not turn off
+    /// the engine the next session plays on.
     pub(super) fn closed(&mut self, session: u64, now: Instant) {
         for owed in &mut self.owed {
             if owed.session <= session {
@@ -97,34 +85,27 @@ impl<R> RestoreLedger<R> {
         }
     }
 
-    /// The agent is leaving, or handing over to a replacement, which ends
-    /// every session: every restore is due at `now`.
+    /// Leaving, or handing over to a replacement, ends every session.
     pub(super) fn leaving(&mut self, now: Instant) {
         for owed in &mut self.owed {
             owed.due = owed.due.min(now);
         }
     }
 
-    /// When the next restore is due, or `None` when nothing is owed.
     pub(super) fn next_due(&self) -> Option<Instant> {
         self.owed.iter().map(|owed| owed.due).min()
     }
 
-    /// Take one restore that is due at `now`. It is no longer owed unless
-    /// the caller hands it back through [`Self::retry`].
+    /// The restore is no longer owed unless the caller hands it back through
+    /// [`Self::retry`].
     pub(super) fn take_due(&mut self, now: Instant) -> Option<Owed<R>> {
         let index = self.owed.iter().position(|owed| owed.due <= now)?;
         Some(self.owed.swap_remove(index))
     }
 
-    /// The restore taken as `owed` could not reach its device: owe it again,
-    /// due at `now + RESTORE_RETRY` unless a close or another session makes it
-    /// due sooner.
-    ///
-    /// The worker calls this right after the attempt, with no session opened
-    /// in between, so the device owes nothing else. Should a session ever
-    /// open in between, its own entry is the newer proof and this one is
-    /// dropped.
+    /// The worker calls this right after the attempt, with no session opened in
+    /// between, so the device owes nothing else. Should a session ever open in
+    /// between, its own entry is the newer proof and this one is dropped.
     pub(super) fn retry(&mut self, mut owed: Owed<R>, now: Instant) {
         if self.owed.iter().any(|newer| newer.route == owed.route) {
             return;
@@ -134,9 +115,6 @@ impl<R> RestoreLedger<R> {
     }
 }
 
-/// Whether a failed restore never reached the device, so a later attempt can
-/// still hand the engine back.
-///
 /// A missing channel, a device that does not answer, a lost or late reply,
 /// and a busy device all clear up on their own. Every other failure is the
 /// device's answer — no haptic feature at that route any more, or a reply
@@ -176,7 +154,6 @@ mod tests {
         }
     }
 
-    /// Every restore due at `now`, as (route, proof) pairs.
     fn due(ledger: &mut RestoreLedger<u8>, now: Instant) -> Vec<(DeviceRoute, u8)> {
         std::iter::from_fn(|| ledger.take_due(now))
             .map(|owed| (owed.route, owed.restore))
@@ -261,13 +238,11 @@ mod tests {
     #[test]
     fn leaving_hands_back_an_open_session_and_a_pending_retry_at_once() {
         let start = Instant::now();
-        // A session still open.
         let mut ledger = RestoreLedger::default();
         ledger.opened(1, mouse(), Some(7), start);
         assert_eq!(due(&mut ledger, start), vec![]);
         ledger.leaving(start);
         assert_eq!(due(&mut ledger, start), vec![(mouse(), 7)]);
-        // A restore waiting for its next attempt.
         ledger.opened(2, mouse(), Some(8), start);
         ledger.closed(2, start);
         let owed = ledger.take_due(start).expect("due at the close");

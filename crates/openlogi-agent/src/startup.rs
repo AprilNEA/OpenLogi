@@ -1,9 +1,3 @@
-//! Startup construction: everything built *before* arming.
-//!
-//! [`bootstrap`] assembles the [`Core`] — pure construction plus the IPC
-//! socket bind; the watcher fleets spawn later, at arming. The ladder itself
-//! is `crate::lifecycle`.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,8 +22,6 @@ use tracing::warn;
 use crate::server::AgentServer;
 use crate::{pairing, server};
 
-/// Everything the lifecycle keeps alive after [`bootstrap`]: the shared state
-/// plus the running IPC server's handles.
 pub(crate) struct Core {
     pub(crate) orchestrator: Arc<Mutex<Orchestrator>>,
     pub(crate) shared: SharedHandles,
@@ -38,19 +30,17 @@ pub(crate) struct Core {
     pub(crate) inputs: InputServices,
     pub(crate) backlight_overlay: BacklightOverlayManager,
     pub(crate) ring_haptics: server::RingHapticPlayer,
-    /// The IPC server, whose device settings the menu-bar item changes too.
     #[cfg(target_os = "macos")]
     pub(crate) server: AgentServer,
-    /// Client declarations forwarded by the IPC server — the dormancy gate's
-    /// demand channel. It buffers, so a declaration that lands before the
-    /// gate listens is not lost.
+    /// The dormancy gate's demand channel. It buffers, so a declaration that lands
+    /// before the gate listens is not lost.
     pub(crate) demand: tokio::sync::mpsc::UnboundedReceiver<openlogi_ipc::ClientKind>,
 }
 
-/// Build the shared state and start the IPC server — everything safe before
-/// arming: no permission prompt, no device open, no helper spawn. Binding
-/// ahead of the watchers and prompts lets a dormant agent hear demand, and
-/// keeps a first-run consent dialog from blackholing the GUI's connect.
+/// Everything here is safe before arming: no permission prompt, no device open,
+/// no helper spawn. Binding ahead of the watchers and prompts lets a dormant
+/// agent hear demand, and keeps a first-run consent dialog from blackholing the
+/// GUI's connect.
 pub(crate) async fn bootstrap(config: Config) -> Option<Core> {
     // The orchestrator is shared with the IPC server and mutated by the
     // select loop, so it lives behind an async mutex; locks are brief. The
@@ -66,12 +56,9 @@ pub(crate) async fn bootstrap(config: Config) -> Option<Core> {
     let inputs = InputServices::start(&shared)?;
     let backlight_overlay = BacklightOverlayManager::default();
 
-    // Shared between the hook callback (which mirrors events into it) and
-    // the IPC server (which the GUI polls); the GUI's first poll starts the
-    // janitor that turns it back off.
+    // The GUI's first poll starts the janitor that turns it back off.
     let event_monitor = Arc::new(EventMonitor::default());
 
-    // Pairing runs in the agent (it owns device I/O); the GUI drives it over IPC.
     let pairing = Arc::new(pairing::PairingManager::new(
         shared.clone(),
         Arc::clone(&observable),
@@ -126,8 +113,8 @@ fn spawn_ipc_server(
     (server, demand)
 }
 
-/// The input-action runtimes — pure in-process workers that touch no device
-/// until an action is dispatched, so [`bootstrap`] may start them.
+/// Pure in-process workers that touch no device until an action is dispatched,
+/// so [`bootstrap`] may start them.
 pub(crate) struct InputServices {
     pub(crate) ring: Arc<ActionRingManager>,
     pub(crate) triggers: tokio::sync::mpsc::UnboundedReceiver<ActionRequest>,
@@ -178,7 +165,6 @@ impl InputServices {
     }
 }
 
-/// Graceful-shutdown handles for the three firmware-owning HID++ managers.
 pub(crate) struct HidppWatcherHandles {
     gesture: WatcherHandle,
     host_switch: WatcherHandle,
@@ -187,8 +173,7 @@ pub(crate) struct HidppWatcherHandles {
 }
 
 impl HidppWatcherHandles {
-    /// Stop all managers concurrently and confirm firmware teardown. The
-    /// lifecycle retains this future and owns the terminal-exit deadline.
+    /// The lifecycle retains this future and owns the terminal-exit deadline.
     pub(crate) async fn stop_and_wait(self) -> bool {
         let (gesture, host_switch, keyboard, key_display) = tokio::join!(
             self.gesture.stop_and_wait("gesture"),
@@ -202,7 +187,7 @@ impl HidppWatcherHandles {
     }
 }
 
-/// Start the HID++ background sessions that do not need Accessibility.
+/// None of these need Accessibility.
 pub(crate) fn spawn_hidpp_watchers(
     shared: &SharedHandles,
     inputs: &InputServices,
@@ -241,33 +226,24 @@ pub(crate) fn spawn_hidpp_watchers(
     }
 }
 
-/// One tagged event from the per-source state watchers.
-///
 /// Everything the lifecycle's select loop listens to is low-frequency by
 /// contract — that is what makes the unbounded channels safe. The input hot
 /// path (hook → dispatcher → inject) never passes through it; do not route a
 /// high-rate source here.
 pub(crate) enum WatcherEvent {
     Inventory(watchers::inventory::InventoryEvent),
-    /// Camera activity flipped.
     Camera(bool),
     App(watchers::foreground_app::ForegroundUpdate),
     Pointer(openlogi_hook::PointerContext),
-    /// The Accessibility grant flipped.
     Accessibility(bool),
-    /// Where the agent stands with Input Monitoring changed.
     InputMonitoring(watchers::input_monitoring::InputMonitoring),
-    /// macOS Secure Event Input turned on or off, or moved to another app.
     SecureInput(openlogi_ipc::SecureInput),
-    /// A standalone light was read, or announced a change.
     Light(watchers::light::LightEvent),
-    /// A watcher's channel closed (its thread died). Emitted once; the
-    /// source then leaves the merge, so a dead watcher cannot busy-wake the
-    /// loop.
+    /// Emitted once; the source then leaves the merge, so a dead watcher cannot
+    /// busy-wake the loop.
     Lost(Watcher),
 }
 
-/// Which watcher a [`WatcherEvent::Lost`] names.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Watcher {
     Inventory,
@@ -280,8 +256,6 @@ pub(crate) enum Watcher {
     Light,
 }
 
-/// Spawn the per-source state watchers at arming, merged into one tagged
-/// stream.
 pub(crate) fn spawn_state_watchers(
     shared: &SharedHandles,
 ) -> (
@@ -373,9 +347,9 @@ pub(crate) fn spawn_state_watchers(
     (streams, inventory.refresh)
 }
 
-/// Seed the permission facts with non-prompting reads, so a client that
-/// connects before the watchers' first tick doesn't see a default. No hook is
-/// installed this early — arming is what may install one.
+/// Non-prompting reads, so a client that connects before the watchers' first
+/// tick doesn't see a default. No hook is installed this early — arming is what
+/// may install one.
 #[cfg(target_os = "macos")]
 fn seed_permission_facts(observable: &ObservableState) {
     observable.set_accessibility_and_hook(Hook::has_accessibility(), false);

@@ -1,9 +1,6 @@
-//! When a keyboard whose capture session failed may arm again.
-//!
-//! One [`Rearm`] per route is the only record of a retry episode: the failures
-//! behind it and the deadline ahead of it. A route without one is idle and may
-//! arm at once. Firmware restores are not paced here: a slot that owes one
-//! blocks arming on its own.
+//! One [`Rearm`] per route is the only record of a retry episode. A route
+//! without one is idle and may arm at once. Firmware restores are not paced
+//! here: a slot that owes one blocks arming on its own.
 
 use std::collections::HashMap;
 
@@ -12,34 +9,30 @@ use tokio::time::Instant;
 
 use super::super::retry::{RETRY_DELAY, RetryBackoff};
 
-/// One route's retry episode.
 #[derive(Debug)]
 enum Rearm {
-    /// No session may start before `until`. `offline` is the backoff of a
-    /// keyboard that failed while offline; an online one has none.
+    /// `offline` is the backoff of a keyboard that failed while offline; an
+    /// online one has none.
     Waiting {
         offline: Option<RetryBackoff>,
         until: Instant,
     },
-    /// A session is trying to arm a keyboard that already failed offline.
-    Attempting { offline: RetryBackoff },
+    Attempting {
+        offline: RetryBackoff,
+    },
 }
 
-/// How a session failure continues its route's episode.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Failure {
     /// The first of its episode, or any failure of an online keyboard.
     First,
-    /// The keyboard already failed and has been offline since.
     StillOffline,
 }
 
-/// The retry episodes of every keyboard route, and their only writer.
 #[derive(Debug, Default)]
 pub(super) struct RearmPacing(HashMap<DeviceRoute, Rearm>);
 
 impl RearmPacing {
-    /// A session was spawned for `route`.
     pub(super) fn started(&mut self, route: &DeviceRoute) {
         if let Some(Rearm::Waiting {
             offline: Some(offline),
@@ -50,13 +43,11 @@ impl RearmPacing {
         }
     }
 
-    /// The running session of an online `route` ended unexpectedly.
     pub(super) fn failed_online(&mut self, route: &DeviceRoute, now: Instant) -> Failure {
         self.wait(route, None, now + RETRY_DELAY);
         Failure::First
     }
 
-    /// The running session of an offline `route` ended unexpectedly.
     pub(super) fn failed_offline(&mut self, route: &DeviceRoute, now: Instant) -> Failure {
         let (mut offline, failure) = match self.0.remove(route) {
             Some(Rearm::Attempting { offline }) => (offline, Failure::StillOffline),
@@ -67,14 +58,13 @@ impl RearmPacing {
         failure
     }
 
-    /// The running session of `route` ended because it was asked to, or while
-    /// device I/O was suspended. Neither says anything about the keyboard.
+    /// The session was asked to end, or ended while device I/O was suspended.
+    /// Neither says anything about the keyboard.
     pub(super) fn stopped(&mut self, route: &DeviceRoute) {
         self.0.remove(route);
     }
 
-    /// `route` was due but its receiver was busy: try again shortly, without
-    /// counting it as a failure.
+    /// The receiver was busy, which does not count as a failure.
     pub(super) fn postponed(&mut self, route: &DeviceRoute, now: Instant) {
         let offline = match self.0.remove(route) {
             Some(Rearm::Waiting { offline, .. }) => offline,
@@ -84,9 +74,9 @@ impl RearmPacing {
         self.wait(route, offline, now + RETRY_DELAY);
     }
 
-    /// Follow a publication, where `online` is what it says about a route.
-    /// An unpublished route has nothing to arm. A keyboard back online ends
-    /// its backoff and is due at once.
+    /// `online` is what the publication says about a route. An unpublished
+    /// route has nothing to arm. A keyboard back online ends its backoff and is
+    /// due at once.
     pub(super) fn follow(&mut self, online: impl Fn(&DeviceRoute) -> Option<bool>, now: Instant) {
         self.0.retain(|route, rearm| match online(route) {
             None => false,
@@ -103,17 +93,14 @@ impl RearmPacing {
         });
     }
 
-    /// Whether `route` still has to wait at `now`.
     pub(super) fn blocks(&self, route: &DeviceRoute, now: Instant) -> bool {
         matches!(self.0.get(route), Some(Rearm::Waiting { until, .. }) if *until > now)
     }
 
-    /// Whether `route` has a retry episode under way.
     pub(super) fn contains(&self, route: &DeviceRoute) -> bool {
         self.0.contains_key(route)
     }
 
-    /// Every waiting route and when it is due.
     pub(super) fn deadlines(&self) -> impl Iterator<Item = (&DeviceRoute, Instant)> {
         self.0.iter().filter_map(|(route, rearm)| match rearm {
             Rearm::Waiting { until, .. } => Some((route, *until)),
@@ -140,7 +127,6 @@ mod tests {
         }
     }
 
-    /// How long `route` still waits at `now`, if it waits at all.
     fn waits(pacing: &RearmPacing, now: Instant) -> Option<Duration> {
         pacing.deadlines().next().map(|(_, until)| until - now)
     }

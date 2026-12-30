@@ -1,12 +1,3 @@
-//! Event-first HID inventory reconciliation.
-//!
-//! A dedicated thread owns the persistent enumerator and every HID++ channel
-//! it opens. OS hotplug, receiver/device lifecycle broadcasts, native/system
-//! resume, bounded repair, and settings confirmation are typed reasons to run
-//! one full authoritative reconciliation. A recovery scan runs inside the probe
-//! cache's freshness window because some firmware/hosts miss lifecycle events
-//! and legacy or voltage battery features have no broadcast API.
-
 use std::collections::{BTreeMap, HashSet};
 use std::future::pending;
 use std::time::{Instant, SystemTime};
@@ -30,55 +21,42 @@ use crate::hardware::HardwareContext;
 mod replay_tests;
 mod schedule;
 
-/// Consecutive *initial* enumerate failures before the watcher declares
-/// enumeration [`InventoryEvent::Unavailable`]. Only counts before the first
-/// success: a mid-session failure keeps the last good snapshot instead (see
-/// the error arm below), and a later success upgrades `Unavailable` back to a
-/// live inventory.
+/// Only *initial* failures count: a mid-session failure keeps the last good
+/// snapshot instead.
 const INITIAL_FAILURE_LIMIT: u8 = 3;
 
-/// Number of successful raw-HID snapshots an omitted node may miss before it
-/// is treated as a real detach. OS enumeration can briefly omit a registered
-/// interface during unplug/replug and hotplug bursts, so a successful empty
-/// snapshot is not immediately destructive for standalone lights.
+/// OS enumeration can briefly omit a registered interface during unplug/replug
+/// and hotplug bursts, so a successful empty snapshot is not immediately
+/// destructive for standalone lights.
 const RAW_NODE_MISS_GRACE: u8 = 2;
 
-/// What the watcher tells the agent.
 #[derive(Debug)]
 pub enum InventoryEvent {
-    /// A completed enumeration — empty means "checked, no devices".
+    /// Empty means "checked, no devices".
     Snapshot {
-        /// HID++ receiver/direct inventory.
         inventories: Vec<DeviceInventory>,
-        /// Recognized standalone raw-HID devices.
         standalone: Vec<StandaloneDevice>,
-        /// Whether this pass failed to open at least one HID++ node — on
-        /// macOS the observable signature of a missing or stale Input
+        /// On macOS the observable signature of a missing or stale Input
         /// Monitoring grant (the open denial itself is silent).
         hid_open_failures: bool,
-        /// This pass satisfies a requested volatile-settings confirmation,
-        /// including low-frequency recovery after enumeration failures. The
+        /// Also set by low-frequency recovery after enumeration failures. The
         /// orchestrator may consume one bounded settings retry.
         confirms_volatile_settings: bool,
     },
-    /// Enumeration has never succeeded and won't be treated as "still
-    /// starting" any longer; without this the GUI would show its scanning
-    /// state forever on a broken HID backend.
+    /// Enumeration has never succeeded; without this the GUI would show its
+    /// scanning state forever on a broken HID backend.
     Unavailable,
-    /// A native resume notification or wall/monotonic clock gap says the
-    /// system slept and woke. Devices may have power-cycled while their
-    /// set/route/online state looks unchanged across the gap, so the agent
-    /// re-applies volatile settings on the next snapshot (#189).
+    /// Devices may have power-cycled while their set/route/online state looks
+    /// unchanged across the sleep, so the agent re-applies volatile settings on
+    /// the next snapshot (#189).
     SystemWake,
-    /// A keyboard firmware event carrying the latest backlight level.
     BacklightChanged {
         device_index: u8,
         current_level: u8,
         levels: u8,
         visible: bool,
     },
-    /// A keyboard's `LockKeyState` feature (`0x4220`) reported a lock key
-    /// turning on or off.
+    /// From the keyboard's `LockKeyState` feature (`0x4220`).
     LockKeyChanged(LockKeyChange),
     /// A device reconnected without any reconciliation observing it offline:
     /// its `WirelessDeviceStatus` feature (`0x1d4b`) broadcast a reconnection
@@ -92,15 +70,11 @@ pub enum InventoryEvent {
     DeviceWake,
 }
 
-/// The watcher's cross-pass memory, factored out of the I/O loop so the
-/// result → event decision is unit-testable without spawning the thread or
-/// touching real HID.
+/// Factored out of the I/O loop so the result → event decision is unit-testable
+/// without spawning the thread or touching real HID.
 #[derive(Default)]
 struct WatchState {
-    /// Set once any enumeration has completed. After that, a failed pass keeps
-    /// the last good snapshot forever instead of ever reporting `Unavailable`.
     succeeded: bool,
-    /// Consecutive failures, counted only before the first success.
     initial_failures: u8,
     raw_nodes: RawNodeLedger,
 }
@@ -116,9 +90,6 @@ struct RawNodeEntry {
 }
 
 impl RawNodeLedger {
-    /// Reconcile one successful raw enumeration with the last good per-node
-    /// records. Omitted nodes stay offline for a bounded grace; a node seen
-    /// again is replaced by its fresh descriptor and its miss count resets.
     fn reconcile(&mut self, live: Vec<StandaloneDevice>) -> Vec<StandaloneDevice> {
         let live_keys: HashSet<String> = live.iter().map(raw_node_key).collect();
         for device in live {
@@ -150,9 +121,9 @@ impl RawNodeLedger {
             .collect()
     }
 
-    /// Return the last completed raw-HID snapshot without counting a miss.
-    /// Used when standalone enumeration itself fails: absence was not
-    /// observed, so advancing detach grace would manufacture a disconnect.
+    /// Does not count a miss: when standalone enumeration itself fails, absence
+    /// was not observed, so advancing detach grace would manufacture a
+    /// disconnect.
     fn snapshot(&self) -> Vec<StandaloneDevice> {
         self.entries
             .values()
@@ -178,9 +149,8 @@ fn raw_node_key(device: &StandaloneDevice) -> String {
 }
 
 impl WatchState {
-    /// Combine a successful HID++ enumeration with the independently fallible
-    /// raw-HID pass. A raw backend failure must not suppress fresh mouse and
-    /// keyboard inventory, nor count every remembered light as detached.
+    /// A raw backend failure must not suppress fresh mouse and keyboard
+    /// inventory, nor count every remembered light as detached.
     fn classify_parts(
         &mut self,
         inventories: Vec<DeviceInventory>,
@@ -207,19 +177,16 @@ impl WatchState {
         }
     }
 
-    /// Decide what (if anything) a reconciliation pass emits.
+    /// An empty `Ok` is a genuine disconnect. A transient per-node probe miss
+    /// never reaches here as one: `openlogi_hid`'s `NodeLedger` replays the
+    /// node's last inventory (#218/#222).
     ///
-    /// - `Ok(snapshot)` — a completed enumeration (an empty one included: that's
-    ///   a genuine disconnect) — is forwarded so the agent's device set tracks
-    ///   reality. A transient per-node probe miss never reaches here as an empty
-    ///   `Ok`: `openlogi_hid`'s `NodeLedger` replays the node's last inventory
-    ///   (#218/#222).
-    /// - `Err(..)` means enumeration itself failed (OS-level HID enumerate
-    ///   error): emit nothing, so the agent keeps its last good device set and
-    ///   live bindings instead of wiping them. Before the *first*
-    ///   success there is no good set to keep, so persistent initial failure is
-    ///   reported once as [`InventoryEvent::Unavailable`]; the loop keeps
-    ///   retrying and a later success recovers.
+    /// An `Err` is an OS-level HID enumerate error. It emits nothing, so the
+    /// agent keeps its last good device set and live bindings instead of wiping
+    /// them. Before the *first* success there is no good set to keep, so
+    /// persistent initial failure is reported once as
+    /// [`InventoryEvent::Unavailable`]; the loop keeps retrying and a later
+    /// success recovers.
     fn classify(
         &mut self,
         result: Result<(Vec<DeviceInventory>, Vec<StandaloneDevice>), openlogi_hid::InventoryError>,
@@ -241,8 +208,6 @@ impl WatchState {
     }
 }
 
-/// A handle for requesting inventory work whose purpose belongs to the
-/// authoritative orchestrator rather than a HID event source.
 #[derive(Clone)]
 pub struct InventoryRefresh {
     sender: mpsc::Sender<RefreshRequest>,
@@ -252,7 +217,6 @@ pub struct InventoryRefresh {
 }
 
 impl InventoryRefresh {
-    /// Observe a normal one-slot confirmation request without a worker thread.
     #[cfg(test)]
     pub(crate) fn test_settings_confirmation() -> (Self, impl Future<Output = ()> + Send) {
         let (sender, mut requests) = mpsc::channel(1);
@@ -265,13 +229,12 @@ impl InventoryRefresh {
         })
     }
 
-    /// Request the next delayed confirmation pass for volatile settings.
     /// Repeated requests coalesce into the bounded one-slot channel.
     pub fn request_settings_confirmation(&self) {
         let _ = self.sender.try_send(RefreshRequest::SettingsConfirmation);
     }
 
-    /// Rescan after the agent changed a receiver's pairing table. A receiver
+    /// For after the agent changed a receiver's pairing table. A receiver
     /// announces a new pairing with a connection notification, which already
     /// triggers a scan, but removing one sends none the watcher listens to.
     pub fn request_receiver_rescan(&self) {
@@ -279,12 +242,9 @@ impl InventoryRefresh {
     }
 }
 
-/// The watcher's event stream plus its settings-confirmation request handle.
 pub struct InventoryWatcher {
-    /// Completed snapshots and watcher-health events.
     pub events: mpsc::UnboundedReceiver<InventoryEvent>,
-    /// Requests driven by state known only after the orchestrator applies a
-    /// snapshot.
+    /// For state known only after the orchestrator applies a snapshot.
     pub refresh: InventoryRefresh,
 }
 
@@ -293,15 +253,12 @@ enum RefreshRequest {
     SettingsConfirmation,
 }
 
-/// Spawn a watcher without publishing channels into a registry.
 #[must_use]
 pub fn spawn() -> InventoryWatcher {
     spawn_inner(None, HardwareContext::production())
 }
 
-/// Spawn the persistent watcher from `hardware`, publish its already-open
-/// HID++ channels into `registry`, and stop active reconciliation while its
-/// device-I/O gate is closed.
+/// Stops active reconciliation while the hardware's device-I/O gate is closed.
 #[must_use]
 pub fn spawn_with_hardware(
     hardware: HardwareContext,
@@ -392,7 +349,6 @@ async fn run_watcher(
     }
 }
 
-/// Forward each lock-key change in the order the keyboards reported them.
 async fn forward_lock_keys(
     lock_keys: Option<mpsc::Receiver<LockKeyUpdate>>,
     events: mpsc::UnboundedSender<InventoryEvent>,
@@ -716,8 +672,6 @@ mod tests {
 
     use super::{INITIAL_FAILURE_LIMIT, InventoryEvent, WatchState};
 
-    /// A transport-level enumerate failure — what the watcher's `Err` arm now
-    /// sees (a partial per-node read is replayed by the hid ledger as `Ok`).
     fn enumerate_failed() -> InventoryError {
         InventoryError::Hid(BackendError::Disconnected)
     }
@@ -725,8 +679,7 @@ mod tests {
     #[test]
     fn completed_enumeration_is_forwarded_even_when_empty() {
         let mut state = WatchState::default();
-        // A genuine "checked, nothing there" still propagates as a disconnect —
-        // the resilience must not swallow a real empty.
+        // The resilience must not swallow a real empty.
         assert_matches!(
             state.classify(Ok((vec![], vec![]))),
             Some(InventoryEvent::Snapshot { inventories, standalone, .. }) if inventories.is_empty() && standalone.is_empty()
@@ -742,8 +695,8 @@ mod tests {
             state.classify(Ok((vec![], vec![]))),
             Some(InventoryEvent::Snapshot { .. })
         );
-        // Then transient enumerate failures emit nothing — the agent keeps the
-        // last snapshot instead of flapping to "No devices" (#218).
+        // The agent keeps the last snapshot instead of flapping to "No devices"
+        // (#218).
         assert!(state.classify(Err(enumerate_failed())).is_none());
         assert!(state.classify(Err(enumerate_failed())).is_none());
     }
@@ -774,9 +727,7 @@ mod tests {
             state.classify(Err(enumerate_failed())),
             Some(InventoryEvent::Unavailable)
         );
-        // Reported once, not on every later failure.
         assert!(state.classify(Err(enumerate_failed())).is_none());
-        // …and a later success recovers with a live snapshot.
         assert_matches!(
             state.classify(Ok((vec![], vec![]))),
             Some(InventoryEvent::Snapshot { .. })
@@ -862,9 +813,9 @@ mod tests {
             }
         }
 
-        /// Wait until the forwarder took every queued update. It checks the
-        /// device-I/O gate in the same poll that takes an update, and this
-        /// runtime runs one task at a time, so the update is settled too.
+        /// The forwarder checks the device-I/O gate in the same poll that takes
+        /// an update, and this runtime runs one task at a time, so a taken
+        /// update is settled too.
         async fn drained(updates: &mpsc::Sender<LockKeyUpdate>) {
             while updates.capacity() < QUEUE {
                 tokio::task::yield_now().await;
@@ -890,7 +841,6 @@ mod tests {
                 expected(LockKey::NumLock, false)
             );
 
-            // A key pressed while the host sleeps is not announced on wake.
             assert!(signal.suspend());
             updates.try_send(update(LockKey::ScrollLock, true)).unwrap();
             drained(&updates).await;
@@ -903,7 +853,6 @@ mod tests {
                 expected(LockKey::CapsLock, false)
             );
 
-            // The keyboards' queue closing ends the forwarding.
             drop(updates);
             tokio::time::timeout(Duration::from_secs(1), forwarding)
                 .await

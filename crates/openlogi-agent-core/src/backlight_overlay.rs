@@ -1,12 +1,9 @@
-//! Agent-owned state for the transient keyboard backlight indicator.
-
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use openlogi_ipc::{BacklightObservation, Generation, OBSERVE_HOLD};
 use tokio::sync::watch;
 
-/// How long the indicator shows one level change.
 pub(crate) const DISPLAY_LIFETIME: Duration = Duration::from_millis(1500);
 
 #[derive(Clone)]
@@ -36,7 +33,6 @@ impl Default for BacklightOverlayManager {
 }
 
 impl BacklightOverlayManager {
-    /// Show the latest event and hide it after the transient display lifetime.
     pub fn show(&self, current_level: u8, levels: u8, visible: bool) {
         let generation = {
             let mut state = self.state();
@@ -64,7 +60,6 @@ impl BacklightOverlayManager {
         });
     }
 
-    /// Observe the current indicator state.
     pub async fn observe(&self, since: Generation) -> BacklightObservation {
         let mut receiver = self.published.subscribe();
         let changed = receiver.wait_for(|state| state.generation != since);

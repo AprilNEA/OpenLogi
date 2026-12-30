@@ -1,5 +1,3 @@
-//! A real peer endpoint drives a generation over loopback QUIC.
-
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,7 +30,6 @@ fn loopback() -> SocketAddr {
     SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
 }
 
-/// The keyboard as this host sees it.
 fn inventory(online: bool) -> Arc<[InventoryDevice]> {
     Arc::from([record(KEYBOARD, DeviceKind::Keyboard, 0x0b, online)])
 }
@@ -60,7 +57,6 @@ async fn call(connection: &FlowConnection, transfer_id: u64) -> proto::HandoffAc
         .expect("decode the accept")
 }
 
-/// Skip the whole-state notifications until a handoff result arrives.
 async fn next_result(connection: &FlowConnection) -> proto::HandoffResult {
     loop {
         let event = tokio::time::timeout(WAIT, connection.accept_notification())
@@ -97,7 +93,6 @@ async fn wait_for_link(observable: &ObservableState, state: FlowLinkState) {
     .expect("the link state is published in time");
 }
 
-/// A running generation.
 struct Host {
     runtime: FlowRuntime,
     inventory: watch::Sender<Arc<[InventoryDevice]>>,
@@ -107,8 +102,7 @@ struct Host {
 }
 
 impl Host {
-    /// Start a generation that lists the keyboard as `online`. It dials its
-    /// one peer at `peer_address`, or only accepts when there is none.
+    /// Dials its one peer at `peer_address`, or only accepts when there is none.
     fn start(
         local: MachineIdentity,
         remote_key: PublicKey,
@@ -177,15 +171,12 @@ async fn connect(peer: &FlowEndpoint, host: &Host) -> FlowConnection {
         .expect("connect")
 }
 
-/// A generation and the connected peer that drives it.
 struct Rig {
     host: Host,
     connection: FlowConnection,
     _peer: FlowEndpoint,
 }
 
-/// Start a generation that lists the keyboard as `online`, and connect its
-/// configured peer.
 async fn rig(online: bool) -> Rig {
     let local = MachineIdentity::generate().expect("local identity");
     let remote = MachineIdentity::generate().expect("peer identity");
@@ -206,7 +197,6 @@ async fn rig(online: bool) -> Rig {
     }
 }
 
-/// Tell the generation which devices the peer holds.
 async fn announce_held(connection: &FlowConnection, revision: u64, units: &[u8]) {
     let state = proto::PeerState {
         flow_enabled: true,
@@ -221,7 +211,6 @@ async fn announce_held(connection: &FlowConnection, revision: u64, units: &[u8])
         .expect("the notification is sent");
 }
 
-/// Assert that no result arrives while nothing says that the device did.
 async fn assert_still_waiting(connection: &FlowConnection) {
     let early = tokio::time::timeout(Duration::from_millis(200), next_result(connection)).await;
     assert!(early.is_err(), "nothing arrived yet: {early:?}");

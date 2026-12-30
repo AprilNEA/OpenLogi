@@ -1,8 +1,3 @@
-//! OS-hook capture and gesture interpretation.
-//!
-//! Installs the platform hook lazily, reads atomically published button maps,
-//! and converts callback-thread mouse/key input into the shared action runtime.
-
 mod diverted;
 
 use std::cell::RefCell;
@@ -32,40 +27,28 @@ use crate::event_monitor::SharedEventMonitor;
 use crate::flow::FlowInput;
 pub(crate) use diverted::DivertedButtons;
 
-/// The button maps and HID++ capture observations the OS-hook callback reads,
-/// kept behind ONE lock so a config rebuild publishes one coherent snapshot. A
+/// Kept behind ONE lock so a config rebuild publishes one coherent snapshot. A
 /// callback during a device/app switch can never combine one device's bindings
 /// with another device's capture state.
 #[derive(Default)]
 pub struct HookMaps {
-    /// Per-button immediate or threshold binding — the non-gesture dispatch path.
     pub bindings: BTreeMap<ButtonId, Binding>,
-    /// Per-direction maps for the OS-hook gesture buttons (Middle/Back/Forward in
-    /// gesture mode), so a hold+swipe resolves to a bound action. HID++
-    /// gesture sources use the gesture watcher's separate map instead.
+    /// HID++ gesture sources use the gesture watcher's separate map instead.
     pub gestures: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
-    /// The pointer context that selected this snapshot, or `None` for the
-    /// focused policy.
+    /// `None` for the focused policy.
     pub(crate) pointer: Option<PointerSelection>,
-    /// Device whose binding maps this snapshot contains.
     pub(crate) selected_device: Option<String>,
-    /// The HID++ route of `selected_device`, which names that device's
-    /// capture sessions in `diverted_buttons`.
+    /// Names that device's capture sessions in `diverted_buttons`.
     pub(crate) selected_route: Option<DeviceRoute>,
-    /// OS-hook buttons that live HID++ capture sessions have diverted,
-    /// reported by the sessions themselves. These are hardware observations,
-    /// not configuration, so they survive map rebuilds.
+    /// Reported by the HID++ capture sessions themselves. These are hardware
+    /// observations, not configuration, so they survive map rebuilds.
     pub(crate) diverted_buttons: DivertedButtons,
-    /// The selected device's G-Shift bindings.
     pub(crate) shift_bindings: BTreeMap<ButtonId, Binding>,
-    /// Devices with a G-Shift button held, set by HID++ capture. Survives map
-    /// rebuilds like `diverted_buttons`.
+    /// Set by HID++ capture. Survives map rebuilds like `diverted_buttons`.
     pub(crate) shift_held: BTreeSet<String>,
 }
 
 impl HookMaps {
-    /// The held G-Shift layer's binding for `id`, which replaces the
-    /// selected device's own binding and gestures for the press.
     fn shift_binding(&self, id: ButtonId) -> Option<&Binding> {
         self.selected_device
             .as_ref()
@@ -73,8 +56,7 @@ impl HookMaps {
             .and_then(|_| self.shift_bindings.get(&id))
     }
 
-    /// The binding for `id` and whether it is a gesture button, honouring a
-    /// held G-Shift layer.
+    /// The `bool` is whether `id` is a gesture button.
     fn press_binding(&self, id: ButtonId) -> (Option<Binding>, bool) {
         if let Some(binding) = self.shift_binding(id) {
             return (Some(binding.clone()), false);
@@ -85,8 +67,7 @@ impl HookMaps {
         )
     }
 
-    /// The pointer identity that a press of `id` carries, judged on the layer
-    /// that [`Self::press_binding`] reads.
+    /// Judged on the layer that [`Self::press_binding`] reads.
     fn pointer_press(&self, id: ButtonId) -> Option<PointerPress> {
         let pointer = self.pointer.as_ref()?;
         Some(if self.shift_binding(id).is_some() {
@@ -96,7 +77,6 @@ impl HookMaps {
         })
     }
 
-    /// What a live HID++ diversion of `id` says about a press from `source`.
     fn diverted_press(&self, id: ButtonId, source: Option<&EventDevice>) -> Option<DivertedPress> {
         match source {
             Some(source) => self
@@ -112,7 +92,6 @@ impl HookMaps {
     }
 }
 
-/// A press of an OS-hook button that HID++ capture has taken over somewhere.
 /// Both edges of the press get the same disposition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DivertedPress {
@@ -138,14 +117,10 @@ impl DivertedPress {
     }
 }
 
-/// Shared, atomically-published [`HookMaps`], threaded between the config owner
-/// (orchestrator), the OS-hook callback, and the gesture watcher.
 pub type SharedHookMaps = Arc<RwLock<HookMaps>>;
 
-/// Shared keyboard trigger→action map for the function-key remapper. Unlike
-/// mouse bindings these are not per-app-profile (M1 scope — per the spec's
-/// non-goals), so a single map suffices. Keyed by the config `KeyTrigger`
-/// (keycode + modifiers).
+/// Unlike mouse bindings these are not per-app-profile (M1 scope — per the
+/// spec's non-goals), so a single map suffices.
 pub type SharedKeyboardBindings = Arc<RwLock<BTreeMap<KeyTrigger, Action>>>;
 
 /// A gesture hold this old is presumed stale — real hold+swipe interactions
@@ -153,11 +128,9 @@ pub type SharedKeyboardBindings = Arc<RwLock<BTreeMap<KeyTrigger, Action>>>;
 /// interrupt to end it, see [`press_transition`]) leaves one lingering.
 const HOLD_STALE_AFTER: Duration = Duration::from_secs(10);
 
-/// A gesture button's (Middle/Back/Forward) press held for a swipe. The swipe
-/// detection itself is the hold's own [`SwipeAccumulator`], which commits a
-/// swipe *mid-motion* like the HID++ gesture-button path in `openlogi-hid`; a
-/// hold that never commits a direction is a plain click, fired on release.
-/// The accumulator begins and ends with the hold that owns it.
+/// A swipe commits *mid-motion* like the HID++ gesture-button path in
+/// `openlogi-hid`; a hold that never commits a direction is a plain click,
+/// fired on release.
 #[derive(Debug)]
 struct GestureHold {
     started_at: Instant,
@@ -166,7 +139,6 @@ struct GestureHold {
 }
 
 impl GestureHold {
-    /// Hold the press the accepted lifecycle `Down` returned.
     fn new(press: PressToken, now: Instant) -> Self {
         let mut swipe = SwipeAccumulator::default();
         swipe.begin();
@@ -177,36 +149,31 @@ impl GestureHold {
         }
     }
 
-    /// End the hold, returning its exact token and whether it was a click. A
-    /// hold that committed a swipe returns `false`.
+    /// The `bool` is whether it was a click: `false` once a swipe committed.
     fn end(mut self) -> (PressToken, bool) {
         let was_click = self.swipe.end();
         (self.press, was_click)
     }
 }
 
-/// Where a press of an OS-hook button stands on its callback thread. A button
-/// with no phase recorded is up. Both edges of a press get its phase's
+/// A button with no phase recorded is up. Both edges of a press get its phase's
 /// [`disposition`](Self::disposition), so the hook and the desktop never split
 /// a press: a release follows its press, not the bindings in force when it
 /// arrives.
 #[derive(Debug)]
 enum PressPhase {
-    /// A gesture press whose lifecycle the runtime accepted. At most one
-    /// button per thread holds: a gesture press is first admitted by
+    /// At most one button per thread holds: a gesture press is first admitted by
     /// [`ButtonPresses::admit_from`], which refuses it while another
     /// button's hold is live and ends one that went stale.
     HeldAsGesture { hold: GestureHold },
-    /// A remapped press whose lifecycle the runtime accepted. Its release is
-    /// suppressed too, even when moving the pointer restores a native binding
-    /// before the physical release. The token is the press to cancel when
-    /// attribution is lost before that release.
+    /// The release is suppressed too, even when moving the pointer restores a
+    /// native binding before the physical release. The token is the press to
+    /// cancel when attribution is lost before that release.
     Suppressed { press: PressToken },
-    /// A press judged against a HID++ diversion. Its release follows the
-    /// press, even if the capture session ends in between.
+    /// The release follows the press, even if the capture session ends in
+    /// between.
     Diverted(DivertedPress),
-    /// A press delivered natively: unbound, bound to its own native click, or
-    /// refused by the runtime.
+    /// Unbound, bound to its own native click, or refused by the runtime.
     Passthrough,
 }
 
@@ -220,30 +187,23 @@ impl PressPhase {
     }
 }
 
-/// An input to one button's [`PressPhase`].
 enum PressEvent {
-    /// The button went down, and the hook gave the press this phase.
     Pressed(PressPhase),
-    /// The button came up.
     Released,
     /// The OS dropped input, possibly a release with it.
     CaptureInterrupted,
 }
 
-/// What a [`PressEvent`] does to a button's recorded phase.
 #[derive(Debug)]
 enum NextPhase {
-    /// The phase stays as recorded.
     Keep,
-    /// The button is up; a release hands its press back for the I/O that ends it.
+    /// A release hands its press back for the I/O that ends it.
     Up,
-    /// The button enters this phase.
     Enter(PressPhase),
 }
 
-/// The per-button press machine: what `event` does to a button whose recorded
-/// phase is `phase` (`None`: up). Pure and total; [`ButtonPresses`] applies it
-/// and the hook performs the I/O.
+/// A `phase` of `None` is up. Pure and total; [`ButtonPresses`] applies it and
+/// the hook performs the I/O.
 fn press_transition(phase: Option<&PressPhase>, event: PressEvent) -> NextPhase {
     match (phase, event) {
         // A button cannot be pressed while it is down, so a phase still
@@ -252,9 +212,9 @@ fn press_transition(phase: Option<&PressPhase>, event: PressEvent) -> NextPhase 
         // claim its release — suppressing it even when the press went native,
         // a stuck button — and turn its motion into phantom swipes.
         (_, PressEvent::Pressed(next)) => NextPhase::Enter(next),
-        // A release ends its press. An interrupt ends a hold: it may have
-        // dropped the hold's release, and a hold left behind turns the next
-        // stray pointer move into a phantom swipe.
+        // An interrupt ends a hold: it may have dropped the hold's release, and
+        // a hold left behind turns the next stray pointer move into a phantom
+        // swipe.
         (_, PressEvent::Released)
         | (Some(PressPhase::HeldAsGesture { .. }), PressEvent::CaptureInterrupted) => NextPhase::Up,
         // Any other press keeps its disposition for a release that still comes.
@@ -262,7 +222,6 @@ fn press_transition(phase: Option<&PressPhase>, event: PressEvent) -> NextPhase 
     }
 }
 
-/// The admission of a gesture press to its thread's one hold.
 enum HoldAdmission {
     Begin,
     /// Begin after ending another button's stale hold, whose press this is.
@@ -270,19 +229,16 @@ enum HoldAdmission {
     Refuse,
 }
 
-/// A button and the device attributed to its press. macOS's one tap thread
-/// sees every mouse, so two devices pressing the same button stay apart.
+/// macOS's one tap thread sees every mouse, so two devices pressing the same
+/// button stay apart.
 type PressKey = (ButtonId, Option<EventDevice>);
 
-/// The [`PressPhase`] of every OS-hook button down on one callback thread.
 #[derive(Default)]
 struct ButtonPresses {
     phases: HashMap<PressKey, PressPhase>,
 }
 
 impl ButtonPresses {
-    /// Record an unattributed press of `id`. Tests drive the machine without a
-    /// device; the hook itself calls [`Self::press_at`].
     #[cfg(test)]
     fn press(&mut self, id: ButtonId, phase: PressPhase) -> Option<PressPhase> {
         self.press_at(id, None, phase)
@@ -297,7 +253,6 @@ impl ButtonPresses {
         self.apply((id, source.cloned()), PressEvent::Pressed(phase))
     }
 
-    /// Release an unattributed press of `id`.
     #[cfg(test)]
     fn release(&mut self, id: ButtonId) -> Option<PressPhase> {
         self.release_at(id, None)
@@ -307,13 +262,11 @@ impl ButtonPresses {
         self.apply((id, source.cloned()), PressEvent::Released)
     }
 
-    /// Drop `source`'s press of `id`. Used when that device's release can no
-    /// longer be recognized. A suppressed press carries its token in the phase.
+    /// For when that device's release can no longer be recognized.
     fn take_source(&mut self, id: ButtonId, source: &EventDevice) -> Option<PressPhase> {
         self.phases.remove(&(id, Some(source.clone())))
     }
 
-    /// The OS interrupted capture: a hold ends without firing anything.
     fn interrupt(&mut self) {
         let ended: Vec<PressKey> = self
             .phases
@@ -331,7 +284,6 @@ impl ButtonPresses {
         }
     }
 
-    /// Apply `event` to `key`, returning the phase it ended or displaced.
     fn apply(&mut self, key: PressKey, event: PressEvent) -> Option<PressPhase> {
         match press_transition(self.phases.get(&key), event) {
             NextPhase::Keep => None,
@@ -345,10 +297,10 @@ impl ButtonPresses {
         self.admit_from(id, None, now)
     }
 
-    /// Admit a gesture press of `id` from `source` to the hold. With several
-    /// gesture buttons the first live hold wins, so a second button — or the
-    /// same button from another device — cannot hijack accumulated motion.
-    /// The caller obtains a fresh [`PressToken`] only after this admission step.
+    /// With several gesture buttons the first live hold wins, so a second
+    /// button — or the same button from another device — cannot hijack
+    /// accumulated motion. The caller obtains a fresh [`PressToken`] only after
+    /// this admission step.
     ///
     /// Two presses recover a hold whose button-up was lost (nothing else ever
     /// clears it when the OS drops a release without an interrupt): a re-press
@@ -380,9 +332,7 @@ impl ButtonPresses {
         HoldAdmission::Replace(stale)
     }
 
-    /// Feed a pointer-move delta into the hold, tagging a committed swipe with
-    /// its exact press token and held button. Returns `None` while still too
-    /// short, already fired, or not holding.
+    /// `None` while still too short, already fired, or not holding.
     fn accumulate(&mut self, dx: i32, dy: i32) -> Option<(PressToken, ButtonId, GestureDirection)> {
         let (button, hold) =
             self.phases
@@ -398,21 +348,18 @@ impl ButtonPresses {
 }
 
 thread_local! {
-    /// The OS-hook button presses of one hook-callback thread: the single
-    /// macOS tap thread, or — on Linux — one thread per device, so two mice
-    /// never share a hold (a press on one can't hijack the other's swipe).
-    /// Thread-local rather than a shared `Mutex` keeps the hot path lock-free and
-    /// free of cross-thread contention on the freeze-sensitive callback.
+    /// One per hook-callback thread: the single macOS tap thread, or — on
+    /// Linux — one thread per device, so two mice never share a hold (a press
+    /// on one can't hijack the other's swipe). Thread-local rather than a
+    /// shared `Mutex` keeps the hot path lock-free and free of cross-thread
+    /// contention on the freeze-sensitive callback.
     static PRESSES: RefCell<ButtonPresses> = RefCell::new(ButtonPresses::default());
-    /// Function keys whose held action owns an accepted lifecycle. Repeated
-    /// key-down events are auto-repeat, not replacement presses; their first
-    /// matching key-up ends the lifecycle. A button's repeated press is the
-    /// opposite, a lost release, which is why keys stay out of `PRESSES`.
+    /// Repeated key-down events are auto-repeat, not replacement presses; their
+    /// first matching key-up ends the lifecycle. A button's repeated press is
+    /// the opposite, a lost release, which is why keys stay out of `PRESSES`.
     static HELD_KEYS: RefCell<HashSet<u16>> = RefCell::new(HashSet::new());
 }
 
-/// Whether a button event's physical source may be remapped/suppressed.
-///
 /// macOS fails closed because its hook is global: only a known Logitech,
 /// non-trackpad source may be suppressed. Bluetooth-direct Back/Forward
 /// gestures are captured through their device-specific HID++ session instead
@@ -424,23 +371,16 @@ fn button_source_may_remap(device: Option<&EventDevice>) -> bool {
     match device {
         Some(d) => source_is_remappable(Some(d)),
         // Linux/Windows restrict which devices the hook attaches to upstream.
-        // macOS uses one global tap, so an unattributed event must fail closed.
         None => !cfg!(target_os = "macos"),
     }
 }
 
-/// Whether a wheel event may be replaced by host-side smooth output.
-///
-/// Native trackpad/pixel gestures always stay untouched. macOS additionally
-/// requires a known Logitech sender; Linux and Windows perform device
-/// selection before this callback and therefore admit their unattributed
-/// wheel events through the same policy as button remapping.
 fn scroll_source_may_intercept(from_trackpad: bool, device: Option<&EventDevice>) -> bool {
     !from_trackpad && button_source_may_remap(device)
 }
 
-/// Off-thread worker for bound actions so the tap callback never injects input
-/// or writes a log line. The control is carried only for that log line.
+/// Off-thread so the tap callback never injects input or writes a log line. The
+/// control is carried only for that log line.
 type QueuedAction = (Action, ActionDispatchTarget, PressControl);
 
 fn spawn_action_worker(dispatcher: ActionDispatcher) -> mpsc::SyncSender<QueuedAction> {
@@ -456,8 +396,8 @@ fn spawn_action_worker(dispatcher: ActionDispatcher) -> mpsc::SyncSender<QueuedA
     tx
 }
 
-/// Queue a bound action without blocking the tap callback. Returns `false` if
-/// the queue is full (caller should fail open and pass the physical event).
+/// `false` if the queue is full (caller should fail open and pass the physical
+/// event).
 fn try_queue_action(
     tx: &mpsc::SyncSender<QueuedAction>,
     action: Action,
@@ -472,7 +412,7 @@ fn try_queue_action(
     }
 }
 
-/// Remap path for Middle/Back/Forward. Must stay lock-light and non-blocking.
+/// Must stay lock-light and non-blocking.
 fn handle_button(
     id: ButtonId,
     pressed: bool,
@@ -482,7 +422,7 @@ fn handle_button(
     dispatcher: &ActionDispatcher,
     capture_safari_pid: impl FnOnce() -> Option<i32>,
 ) -> EventDisposition {
-    // Primary L/R always pass through (suppressing them would brick the mouse).
+    // Suppressing primary L/R would brick the mouse.
     if !id.is_os_hook_button() {
         return EventDisposition::PassThrough;
     }
@@ -548,8 +488,6 @@ fn handle_button(
     disposition
 }
 
-/// Offer a press the hook may remap to the runtime, returning the phase it
-/// enters.
 fn start_press(
     id: ButtonId,
     device: Option<&EventDevice>,
@@ -590,8 +528,6 @@ fn start_press(
     }
 }
 
-/// Finish the release of `id`, whose press was `released`: give it that
-/// press's disposition and end the lifecycle the runtime accepted for it.
 fn end_press(
     id: ButtonId,
     device: Option<&EventDevice>,
@@ -625,16 +561,16 @@ fn end_press(
     disposition
 }
 
-/// Whether the hook should let the press through natively. A long press
-/// always needs the runtime to time it. A wheel-hold binding reaching the hook
-/// was not armed over HID++ (no raw-wheel diversion), so it degrades to its
-/// click, which stays native when that is the button's own action.
+/// A long press always needs the runtime to time it. A wheel-hold binding
+/// reaching the hook was not armed over HID++ (no raw-wheel diversion), so it
+/// degrades to its click, which stays native when that is the button's own
+/// action.
 fn binding_is_native_click(id: ButtonId, binding: &Binding) -> bool {
     !matches!(binding, Binding::LongPress(_)) && is_native_click(id, &binding.click_action())
 }
 
-/// Suppress only input accepted by an off-thread runtime. Rejected input must
-/// fail open so the hook never swallows an edge it could not dispatch.
+/// Rejected input must fail open so the hook never swallows an edge it could
+/// not dispatch.
 fn queued_event_disposition(queued: bool) -> EventDisposition {
     if queued {
         EventDisposition::Suppress
@@ -643,7 +579,7 @@ fn queued_event_disposition(queued: bool) -> EventDisposition {
     }
 }
 
-/// Feed an in-progress gesture hold; always pass motion through so the cursor moves.
+/// Always passes motion through so the cursor moves.
 fn handle_moved(
     delta_x: i32,
     delta_y: i32,
@@ -666,7 +602,6 @@ fn handle_moved(
     EventDisposition::PassThrough
 }
 
-/// Remap one function-key edge without blocking the hook callback.
 fn handle_key(
     event: KeyEvent,
     bindings: &SharedKeyboardBindings,
@@ -721,8 +656,8 @@ fn handle_key(
     queued_event_disposition(queued)
 }
 
-/// Attempt to start the OS hook. Returns `None` if Accessibility is not
-/// granted or on an unsupported platform — the app continues without crashing.
+/// `None` if Accessibility is not granted or on an unsupported platform — the
+/// app continues without crashing.
 pub fn start(
     hooks: SharedHookMaps,
     keyboard_bindings: SharedKeyboardBindings,
@@ -742,8 +677,7 @@ pub fn start(
     // Actions never run on the tap callback thread (HID CGEventTap freeze hazard).
     let action_tx = spawn_action_worker(dispatcher.clone());
 
-    // The per-hold pointer accumulator lives in the thread-local `PRESSES`;
-    // the callback must never block — see the freeze-hazard note in `macos.rs`.
+    // The callback must never block — see `crates/openlogi-hook/AGENTS.md`.
     let result = Hook::start(move |event| match event {
         HookEvent::Mouse(event) => {
             monitor.record(&event);
@@ -791,10 +725,8 @@ pub fn start(
                 }
             }
         }
-        // Function-key remapper: ordinary actions remain one-shot, while a
-        // held chord or held modifiers enter the same down/up/cancel
-        // lifecycle as a mouse button. The active set pairs key-up even if
-        // modifier state or config changes while the key is down.
+        // The active set pairs key-up even if modifier state or config changes
+        // while the key is down.
         HookEvent::Key(event) => handle_key(
             event,
             &keyboard_bindings,
@@ -816,12 +748,9 @@ pub fn start(
     }
 }
 
-/// The action a gesture button's plain (no-swipe) click should fire: its
-/// explicit [`GestureDirection::Click`] entry — honoring an explicit
-/// [`Action::None`] ("Do Nothing") — or the button's [`default_binding`] when
-/// the gesture map has no `Click` key (a sparse / hand-edited map, or the button
-/// left the gesture set mid-hold). The fallback guarantees a gesture button's
-/// suppressed press is never swallowed into nothing.
+/// The gesture map can lack a `Click` key (a sparse / hand-edited map, or the
+/// button left the gesture set mid-hold). The fallback guarantees a gesture
+/// button's suppressed press is never swallowed into nothing.
 fn resolve_gesture_click(
     gestures: &BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     id: ButtonId,
@@ -832,9 +761,7 @@ fn resolve_gesture_click(
         .unwrap_or_else(|| default_binding(id))
 }
 
-/// Whether `action` is just `id`'s own native event — i.e. the button is mapped
-/// to the very click (or extra-button press) it already produces. In that case
-/// the hook should pass the event through to the OS rather than suppress and
+/// The hook passes such an event through to the OS rather than suppress and
 /// re-synthesise it. For Back/Forward this keeps the genuine hardware button
 /// 4/5 intact instead of round-tripping it through synthesis.
 fn is_native_click(id: ButtonId, action: &Action) -> bool {

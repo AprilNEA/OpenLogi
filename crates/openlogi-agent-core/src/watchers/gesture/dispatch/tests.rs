@@ -87,7 +87,7 @@ fn horizontal(delta: ScrollDelta) -> f64 {
 }
 
 /// The thumb wheel's default bindings scroll left for its "up" direction, so
-/// the virtual one does too: away from the user is left, toward is right.
+/// the virtual one does too.
 #[test]
 fn a_held_wheel_scrolls_left_away_from_the_user_and_right_toward() {
     assert!((horizontal(held_wheel_scroll(1, NonZeroU8::MIN, false)) + 1.0).abs() < f64::EPSILON);
@@ -114,9 +114,8 @@ fn vertical(delta: ScrollDelta) -> f64 {
     delta.y()
 }
 
-/// A diverted main wheel turned away from the user scrolls up, as the native
-/// wheel does with neither OpenLogi's inversion nor natural scrolling on, and
-/// a high-resolution report moves its share of a notch.
+/// As the native wheel does with neither OpenLogi's inversion nor natural
+/// scrolling on.
 #[test]
 fn a_diverted_main_wheel_scrolls_up_away_from_the_user() {
     let away = main_wheel_scroll(1, NonZeroU8::MIN, false, false);
@@ -125,9 +124,6 @@ fn a_diverted_main_wheel_scrolls_up_away_from_the_user() {
     assert!((vertical(toward) + 1.5).abs() < f64::EPSILON);
 }
 
-/// macOS reverses the wheel's own events for natural scrolling but not the
-/// ones OpenLogi posts in their place, and the wheel's invert bit is off
-/// while diverted: each reverses the scroll once, and both together cancel.
 #[test]
 fn inversion_and_natural_scrolling_each_reverse_a_diverted_main_wheel() {
     for (inverted, natural, expected) in [

@@ -1,11 +1,7 @@
-//! Watch standalone lights for changes made on the light itself.
-//!
-//! The orchestrator publishes the online Litra lights. This manager keeps one
-//! task per light that watches it over HID++ `0x1990` and sends what the
-//! light reads to the agent's event loop, which keeps those values over the
-//! saved settings until the GUI saves them — Logi Options+ treats a change
-//! made with the light's buttons as the new setting too. A light reached only
-//! through its raw report announces nothing, so its task ends.
+//! The agent's event loop keeps what a light reports over the saved settings
+//! until the GUI saves them — Logi Options+ treats a change made with the
+//! light's buttons as the new setting too. A light reached only through its raw
+//! report announces nothing, so its task ends.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,37 +15,30 @@ use tracing::debug;
 use super::shutdown::{ManagerCompletion, WatcherHandle};
 use crate::hardware::HardwareContext;
 
-/// An online light the agent watches.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WatchedLight {
     pub route: DeviceRoute,
     pub model: LitraModel,
 }
 
-/// The lights to watch, as the orchestrator publishes them.
 pub type WatchedLights = watch::Receiver<Arc<Vec<WatchedLight>>>;
 
-/// What a watched light reported.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LightEvent {
-    /// The light was read as its watch began.
     Read {
         route: DeviceRoute,
         state: LightState,
     },
-    /// The light announced a change.
     Changed {
         route: DeviceRoute,
         change: LightChange,
     },
 }
 
-/// How long a light waits to be watched again after its watch failed.
 const RETRY: Duration = Duration::from_secs(5);
-/// How long a light waits to be watched again after its link was replaced.
+/// For a light whose link was replaced.
 const REWATCH: Duration = Duration::from_millis(250);
 
-/// Spawn the light watcher manager.
 #[must_use]
 pub fn spawn(
     hardware: HardwareContext,
@@ -88,9 +77,8 @@ async fn manage(
     ManagerCompletion::Graceful
 }
 
-/// Stop the tasks of lights no longer wanted and start one for each new one.
-/// A task that ended — its light is reached only raw — stays in place, so it
-/// is not started again until the light goes away and comes back.
+/// A task that ended — its light is reached only raw — stays in place, so it is
+/// not started again until the light goes away and comes back.
 fn sync(
     hardware: &HardwareContext,
     wanted: &[WatchedLight],
@@ -113,8 +101,6 @@ fn sync(
     }
 }
 
-/// Watch one light until it turns out to be reachable only raw or the agent
-/// stops listening.
 async fn watch_light(
     hardware: HardwareContext,
     light: WatchedLight,

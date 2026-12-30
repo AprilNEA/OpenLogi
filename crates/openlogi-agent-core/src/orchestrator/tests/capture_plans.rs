@@ -1,5 +1,3 @@
-//! What a config reload or an app switch publishes to the hook and the capture managers.
-
 use std::collections::BTreeSet;
 
 use openlogi_core::device_order::PhysicalDeviceKey;
@@ -122,7 +120,6 @@ fn desktop_switches_follow_the_animation_setting() {
     );
 }
 
-/// The published capture plan's Back binding for the first device, if any.
 fn published_back_binding(orch: &Orchestrator) -> Option<Action> {
     let published = orch.shared.capture_plans.borrow();
     published.plans().first().and_then(|plan| {
@@ -133,8 +130,7 @@ fn published_back_binding(orch: &Orchestrator) -> Option<Action> {
     })
 }
 
-/// The published plan carries the held-wheel inversion of the device's
-/// link, which `plan_for_device` alone cannot resolve.
+/// `plan_for_device` alone cannot resolve the inversion of the device's link.
 #[test]
 fn published_plans_carry_the_held_wheel_inversion_of_the_link() {
     let mut config = Config::default();
@@ -163,9 +159,6 @@ fn published_plans_carry_the_held_wheel_inversion_of_the_link() {
     assert!(plan.dispatch.invert_wheel);
 }
 
-/// A smooth-wheel device's published plan asks its session to divert the
-/// wheel once the hook may post the scrolling, and leaves it native again
-/// when the hook goes away.
 #[test]
 fn published_plans_divert_the_main_wheel_only_while_the_hook_runs() {
     let mut config = Config::default();
@@ -240,7 +233,6 @@ fn app_switch_cancels_held_buttons_only_when_a_per_app_override_is_involved() {
     // app must not end its own hold (#1634).
     assert!(!orch.set_current_app(Some(ForegroundApp::unnamed("finder".into()))));
     assert!(!orch.set_current_app(Some(ForegroundApp::unnamed("safari".into()))));
-    // Entering or leaving an app with a profile changes the bindings.
     assert!(orch.set_current_app(Some(ForegroundApp::unnamed("editor".into()))));
     assert!(orch.set_current_app(Some(ForegroundApp::unnamed("safari".into()))));
 }
@@ -301,7 +293,6 @@ fn pointer_profiles_switch_to_desktop_without_changing_keyboard_focus() {
     drop(published);
     assert_eq!(orch.current_app.as_deref(), Some("browser"));
 
-    // The explicit option takes effect immediately without moving the pointer.
     config.app_settings.mouse_profile_target = openlogi_core::config::MouseProfileTarget::Focused;
     orch.reload_config(config);
     assert_eq!(published_back_binding(&orch), Some(Action::BrowserBack));
@@ -364,7 +355,6 @@ fn pointer_selection_names_the_buttons_bound_unlike_the_focused_app() {
         },
     });
     assert_eq!(unlike_focus(&orch), BTreeSet::from([ButtonId::Back]));
-    // Focus moves into the hovered app.
     orch.set_current_app(Some(ForegroundApp::unnamed("browser".into())));
     assert_eq!(unlike_focus(&orch), BTreeSet::new());
 }
@@ -403,10 +393,8 @@ fn unidentified_pointer_context_uses_the_focused_profile_never_the_desktop() {
     }));
     assert_eq!(published_back_binding(&orch), Some(Action::PreviousDesktop));
 
-    // An overlay or a failed lookup leaves the target unidentified, possibly
-    // for the whole session. The mouse then uses the focused application's
-    // profile, as `mouse_profile_target = "focused"` would, never the
-    // desktop's, and every press stays revalidated against the pointer.
+    // An overlay or a failed lookup leaves the target unidentified, possibly for
+    // the whole session.
     assert!(
         orch.set_pointer_context(PointerContext {
             app: None,
@@ -420,8 +408,6 @@ fn unidentified_pointer_context_uses_the_focused_profile_never_the_desktop() {
         Some(PointerTarget::Unavailable)
     );
 
-    // Reaching an identified target ends presses resolved against the
-    // focused profile, exactly as moving between two windows does.
     assert!(orch.set_pointer_context(PointerContext {
         app: None,
         target: PointerTarget::Desktop,
@@ -444,10 +430,8 @@ fn unidentified_pointer_context_uses_the_focused_profile_never_the_desktop() {
 #[test]
 fn unidentified_pointer_context_without_a_focused_app_uses_the_global_bindings() {
     use openlogi_hook::{PointerContext, PointerTarget};
-    // Before the foreground watcher publishes an app there is no focused
-    // profile to fall back on. The global bindings then apply, exactly as
-    // `mouse_profile_target = "focused"` applies them in the same state, and
-    // the press stays pointer-scoped so it ends once a target is identified.
+    // Before the foreground watcher publishes an app there is no focused profile to
+    // fall back on.
     let bindings = |config: &mut Config| {
         config.set_binding(
             "a",
@@ -537,9 +521,9 @@ fn hook_maps_name_the_selected_route_its_diversions_are_kept_under() {
     );
 }
 
-/// A mouse seen on two links has an entry per link under one key. The hook
-/// names the link of the entry selection picked, where its capture session
-/// runs, not the first entry with that key.
+/// A mouse seen on two links has an entry per link under one key. Its capture
+/// session runs on the link of the entry selection picked, not on the first
+/// entry with that key.
 #[test]
 fn hook_maps_name_the_route_of_the_selected_entry_when_two_links_share_a_key() {
     let direct = DeviceRoute::Direct {
@@ -710,11 +694,9 @@ fn keyboard_control_bindings_never_enter_the_mouse_capture_plan() {
     );
 }
 
-/// One `0x1b04` control, one owner. A K380's multiplatform Back key is both
-/// a Back-family member the mouse plan diverts for a non-default `Back`
-/// binding and, bound by number, a key of the keyboard session. The explicit
-/// key binding wins: the keyboard's plan releases exactly that control and
-/// keeps diverting the rest of the family.
+/// A K380's multiplatform Back key is both a Back-family member the mouse plan
+/// diverts for a non-default `Back` binding and, bound by number, a key of the
+/// keyboard session.
 #[test]
 fn a_control_the_keyboard_session_owns_leaves_the_keyboard_capture_plan() {
     let [
@@ -761,9 +743,7 @@ fn a_control_the_keyboard_session_owns_leaves_the_keyboard_capture_plan() {
     }
 }
 
-/// Without a competing key binding, a hand-edited `Back` on a keyboard keeps
-/// its whole family in the mouse plan — the release is per owned control,
-/// not a blanket ban on keyboards.
+/// The release is per owned control, not a blanket ban on keyboards.
 #[test]
 fn a_back_binding_alone_keeps_its_whole_family_on_a_keyboard() {
     let mut config = Config::default();
@@ -788,10 +768,8 @@ fn a_back_binding_alone_keeps_its_whole_family_on_a_keyboard() {
     }
 }
 
-/// A keyboard that binds a key only for one app keeps its capture session
-/// while other apps are in front, with nothing diverted. A focus change then
-/// changes the divert set of the same target in place, instead of arming the
-/// keyboard from scratch (#2140).
+/// A focus change changes the divert set of the same target in place, instead
+/// of arming the keyboard from scratch (#2140).
 #[test]
 fn a_per_app_only_key_keeps_the_keyboard_session_with_nothing_diverted() {
     const KEY: u16 = 0x00e7;
@@ -813,10 +791,6 @@ fn a_per_app_only_key_keeps_the_keyboard_session_with_nothing_diverted() {
         [(KEY, ButtonId::control(KEY))]
     );
 }
-/// On a route two inventory entries share, a keyboard that binds keys only
-/// for another app never takes the session from a keyboard whose bindings
-/// apply now, even when it comes first in inventory order. On routes of
-/// their own, each holds a session.
 #[test]
 fn a_keyboard_with_current_bindings_wins_over_a_per_app_only_one() {
     let mut config = Config::default();
@@ -924,7 +898,6 @@ fn a_disabled_mouse_keeps_its_latest_route_for_restore() {
     );
 }
 
-/// Bolt route named by the disabled-mouse restore test.
 fn mouse_route(receiver_uid: &str, slot: u8) -> DeviceRoute {
     DeviceRoute::Bolt {
         receiver_uid: receiver_uid.to_owned(),

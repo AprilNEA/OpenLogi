@@ -1,18 +1,7 @@
-//! The mock's scripted Flow pairing, so the GUI's pairing window runs on one
-//! computer.
+//! Lets the GUI's pairing window run on one computer.
 //!
-//! Opening pairing finds two nearby computers, one after the other. Pairing
-//! with either, or with any typed address, connects and shows the code
-//! [`CODE`]; once the user confirms, the other computer's user confirms a
-//! few seconds later and the peer is saved in `config.toml` the way the
-//! agent saves it, through `ConfigFile::save`. The snapshot lists the peers
-//! saved there.
-//!
-//! The console's `flow` commands set a saved peer's link state, say why this
-//! computer cannot switch at a screen edge, make another computer start
-//! pairing with this one, make the other user confirm first, or fail the
-//! attempt for any reason. Fixture runs keep test time frozen, so
-//! pairing refuses to open there, as the Bolt script does.
+//! Fixture runs keep test time frozen, so pairing refuses to open there, as the
+//! Bolt script does.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -29,11 +18,9 @@ use openlogi_ipc::{
 
 use super::MockAgent;
 
-/// This computer's scripted Flow identity.
 const MACHINE_NAME: &str = "OpenLogi Mock";
 const MACHINE_KEY: [u8; 32] = [0x4f; 32];
-/// The computers with pairing open nearby, in the order they appear, and
-/// how long after pairing opens each does.
+/// Each with how long after pairing opens it appears.
 const NEARBY: [(&str, u8, FlowPlatform, Duration); 2] = [
     (
         "Living Room iMac",
@@ -43,49 +30,38 @@ const NEARBY: [(&str, u8, FlowPlatform, Duration); 2] = [
     ),
     ("devbox", 0x22, FlowPlatform::Linux, Duration::from_secs(3)),
 ];
-/// The computer that answers at any typed address.
+/// Answers at any typed address.
 const ADDRESS_PEER: (&str, u8, FlowPlatform) = ("Office PC", 0x33, FlowPlatform::Windows);
-/// How long connecting takes before the code shows.
 pub(super) const CONNECT_DELAY: Duration = Duration::from_millis(800);
-/// How long the other computer's user takes to confirm after this one did.
 pub(super) const PEER_CONFIRM_DELAY: Duration = Duration::from_secs(3);
-/// The code both computers show.
 pub(super) const CODE: &str = "418672";
 
-/// A console `flow` command.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum FlowCommand {
-    /// Report the link to the saved peer named `peer` as `state`.
-    Link { peer: String, state: FlowLinkState },
-    /// Report why this computer cannot switch at a screen edge, or `None`
-    /// for nothing.
+    Link {
+        peer: String,
+        state: FlowLinkState,
+    },
+    /// `None` when nothing stops switching at a screen edge.
     EdgeOff(Option<FlowEdgeOff>),
-    /// A nearby computer starts pairing with this one.
     Incoming,
-    /// The other computer's user confirms the code.
     PeerConfirms,
-    /// The attempt fails for `reason`.
     Fail(FlowPairingFailure),
 }
 
-/// Flow pairing as the mock scripts it.
 #[derive(Debug, Default)]
 pub(super) struct MockFlow {
-    /// Where paired computers are saved, and where the snapshot reads
-    /// them; `None` for the user's config file. Tests set their own.
+    /// `None` for the user's config file. Tests set their own.
     pub(super) config: Option<PathBuf>,
-    /// Link states the console set for saved peers, by peer name. A peer
-    /// the console never named is connected.
+    /// A peer the console never named is connected.
     links: BTreeMap<String, FlowLinkState>,
-    /// What the console said stops edge switching; nothing until it does.
     edge_off: Option<FlowEdgeOff>,
     open: bool,
-    /// Counts the times pairing opened, so a discovery scheduled before a
-    /// close does not reach the next opening.
+    /// Counts openings, so a discovery scheduled before a close does not reach the
+    /// next one.
     opened: u64,
     nearby: Vec<FlowPairingPeer>,
     attempt: Option<Attempt>,
-    /// The last attempt's result, shown until dismissed.
     result: Option<FlowPairingPhase>,
     next_attempt: u64,
 }
@@ -94,7 +70,6 @@ pub(super) struct MockFlow {
 struct Attempt {
     /// Proves a scheduled step still belongs to this attempt.
     id: u64,
-    /// The address the user typed, saved with the peer.
     address: Option<String>,
     stage: Stage,
 }
@@ -112,10 +87,8 @@ enum Stage {
 }
 
 impl MockFlow {
-    /// What the snapshot reports: the peers saved in the config, each
-    /// connected unless the console set another state and all lost while
-    /// Flow is off, as the real agent reports a dormant Flow; and where
-    /// pairing stands.
+    /// All peers are lost while Flow is off, as the real agent reports a dormant
+    /// Flow.
     pub(super) fn status(&self) -> FlowStatus {
         let flow = self
             .config_path()
@@ -183,8 +156,6 @@ impl MockFlow {
         }
     }
 
-    /// Open pairing, answering which opening the discoveries belong to, or
-    /// `None` when it already was open.
     fn open(&mut self) -> Option<u64> {
         if self.open {
             return None;
@@ -278,8 +249,6 @@ impl MockFlow {
         }
     }
 
-    /// The other user confirmed attempt `id`. Answers whether it was still
-    /// waiting for that.
     fn peer_confirmed(&mut self, id: u64) -> bool {
         let Some(Attempt {
             stage:
@@ -300,7 +269,6 @@ impl MockFlow {
         true
     }
 
-    /// Both users confirmed: save the peer as the agent does.
     fn save(&mut self) {
         let Some(Attempt {
             address,
@@ -343,7 +311,6 @@ impl MockFlow {
         self.result = None;
     }
 
-    /// Apply a console `flow` command; answers what to tell the developer.
     fn apply(&mut self, command: FlowCommand) -> Result<String, String> {
         match command {
             FlowCommand::Link { peer, state } => {
@@ -404,7 +371,6 @@ fn peer(name: &str, key: u8, platform: FlowPlatform) -> FlowPairingPeer {
     }
 }
 
-/// Parse the words after `flow` on a console line.
 pub(super) fn parse<'a>(words: &mut impl Iterator<Item = &'a str>) -> Result<FlowCommand, String> {
     match words.next() {
         Some("link") => parse_link(words),
@@ -441,8 +407,8 @@ pub(super) fn parse<'a>(words: &mut impl Iterator<Item = &'a str>) -> Result<Flo
     }
 }
 
-/// `flow link <peer> <state>`: a peer name may have spaces, so the state is
-/// the last word and the name is every word before it.
+/// A peer name may have spaces, so the state is the last word and the name is
+/// every word before it.
 fn parse_link<'a>(words: &mut impl Iterator<Item = &'a str>) -> Result<FlowCommand, String> {
     let mut rest: Vec<&str> = words.collect();
     let state = match rest.pop() {
@@ -462,7 +428,6 @@ fn parse_link<'a>(words: &mut impl Iterator<Item = &'a str>) -> Result<FlowComma
     })
 }
 
-/// The reasons `flow fail` takes.
 const FAILURES: &str = "cancel mismatch timeout unreachable busy version lost save";
 
 impl MockAgent {

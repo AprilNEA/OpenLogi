@@ -1,5 +1,3 @@
-//! Native ownership for complete Disable Keys writes.
-//!
 //! A requester can time out or cancel after the operating system has accepted
 //! a report. The worker retains its ordering guards through that native write,
 //! so a successor cannot enter the transport until the first write completes.
@@ -15,7 +13,6 @@ use tracing::{debug, warn};
 use super::write_order::{PendingWrite, ReservedTurn, WriteTicket};
 use super::{DeviceOp, WRITE_TIMEOUT};
 
-/// Persistent cancellation state with a wake-up for pre-I/O waits.
 #[derive(Default)]
 struct Cancellation {
     requested: AtomicBool,
@@ -44,7 +41,6 @@ impl Cancellation {
     }
 }
 
-/// A requester-owned cancellation signal for an owned native write.
 struct RequesterCancellation {
     cancelled: Arc<Cancellation>,
     armed: bool,
@@ -90,9 +86,7 @@ impl Completion {
     }
 }
 
-/// A Disable Keys worker that owns the setting and transport turns through a
-/// native HID write. Dropping the requester handle never aborts device I/O
-/// already in progress.
+/// Dropping the requester handle never aborts device I/O already in progress.
 #[must_use = "wait for Disable Keys or explicitly detach the completion owner"]
 pub(crate) struct DisableKeysJob {
     cancellation: RequesterCancellation,
@@ -102,9 +96,8 @@ pub(crate) struct DisableKeysJob {
 }
 
 impl DisableKeysJob {
-    /// Wait for the requester deadline without timing out the worker's native
-    /// write. An elapsed wait drops this handle, while the worker keeps its
-    /// receiver lease and turns until the device operation completes.
+    /// An elapsed wait drops this handle, while the worker keeps its receiver lease
+    /// and turns until the device operation completes.
     pub(crate) async fn wait(mut self) -> Result<DisableKeysState, WriteError> {
         // Queue and lease waits do not spend the device response budget. A
         // closed start signal means the owner returned without starting I/O;
@@ -117,16 +110,15 @@ impl DisableKeysJob {
             .accept()
     }
 
-    /// Continue the completion owner in the background and return its worker
-    /// handle for deterministic tests.
+    /// Returns the worker handle for deterministic tests.
     pub(crate) fn detach(mut self) -> JoinHandle<()> {
         self.cancellation.disarm();
         self.worker
     }
 }
 
-/// Start a manual Disable Keys write. The owner keeps `pending` until native
-/// I/O finishes, so cancellation cannot release the setting turn early.
+/// The owner keeps `pending` until native I/O finishes, so cancellation cannot
+/// release the setting turn early.
 pub(crate) fn write_manual_disable_keys(
     op: DeviceOp,
     pending: PendingWrite<Option<DisableKeysMask>>,
@@ -137,8 +129,7 @@ pub(crate) fn write_manual_disable_keys(
 }
 
 /// Re-apply a saved Disable Keys policy without giving it newer intent than a
-/// manual request. The background owner retains all I/O guards until the
-/// write-through path completes.
+/// manual request.
 pub(crate) fn write_disabled_keys_in_background(
     op: DeviceOp,
     ticket: WriteTicket<Option<DisableKeysMask>>,

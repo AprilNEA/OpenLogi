@@ -1,21 +1,3 @@
-//! Background HID++ control-capture watcher, one session per online device.
-//!
-//! Runs [`openlogi_hid::run_capture_session`] concurrently for every device in
-//! the shared capture-plan list (not just the GUI's selection), restarts a
-//! session when its device's plan — route, diverted controls, thumb-wheel
-//! arming — changes, and dispatches each captured input against the binding
-//! maps of the device it arrived on:
-//!
-//! - a gesture swipe through the gesture binding map,
-//! - a DPI/ModeShift or thumb-wheel-tap press through the button binding map,
-//! - thumb-wheel rotation through the
-//!   [`ThumbwheelScrollUp`](openlogi_core::binding::ButtonId::ThumbwheelScrollUp) /
-//!   [`ThumbwheelScrollDown`](openlogi_core::binding::ButtonId::ThumbwheelScrollDown)
-//!   bindings — either re-synthesised as continuous, sensitivity-scaled scroll
-//!   or accumulated into a custom action,
-//!
-//! all via the common [`crate::runtime::ActionDispatcher`].
-//!
 //! Unlike the CGEventTap hook, this needs no macOS Accessibility permission —
 //! the events arrive over HID++, and the bound action is synthesised the same
 //! way regardless.
@@ -53,7 +35,6 @@ use crate::runtime::hook::SharedHookMaps;
 use crate::runtime::scroll::ScrollInputHandle;
 use crate::runtime::{ActionDispatcher, HidppSessionId};
 
-/// Output capabilities shared by every HID++ gesture capture session.
 #[derive(Clone)]
 pub struct GestureOutputs {
     actions: ActionDispatcher,
@@ -62,7 +43,6 @@ pub struct GestureOutputs {
 }
 
 impl GestureOutputs {
-    /// Build gesture outputs backed by the shared action and scroll runtimes.
     #[must_use]
     pub fn new(
         actions: ActionDispatcher,
@@ -89,8 +69,6 @@ impl GestureOutputs {
         }
     }
 
-    /// Post a diverted main wheel's scroll, eased by the scroll runtime
-    /// under its device's resolved momentum-scrolling settings.
     fn post_main_wheel_scroll(
         &self,
         session: &HidppSessionId,
@@ -105,9 +83,6 @@ impl GestureOutputs {
     }
 }
 
-/// Spawn the capture-manager thread. It owns a current-thread tokio runtime that
-/// keeps one capture session pointed at the active device and dispatches each
-/// captured input.
 #[must_use]
 pub fn spawn(
     capture_plans: &SharedCapturePlans,
@@ -167,11 +142,9 @@ struct GestureManagerContext {
     shutdown: oneshot::Receiver<()>,
 }
 
-/// The OS-hook record of the buttons one capture session diverted (#2158).
-///
-/// The session's own forwarder and completion tasks write it, not the manager
+/// The session's own forwarder and completion tasks write this, not the manager
 /// loop. The hook must know a button's owner before the kernel's echo of the
-/// button's first press arrives, and the manager can be busy awaiting
+/// button's first press arrives (#2158), and the manager can be busy awaiting
 /// another device's I/O.
 #[derive(Clone)]
 struct DivertedButtonRecord {
@@ -188,8 +161,8 @@ impl DivertedButtonRecord {
         }
     }
 
-    /// Hand every recorded button back to the hook. Called once the session's
-    /// task has ended and its inputs are drained, so it reports no more.
+    /// Called once the session's task has ended and its inputs are drained, so
+    /// it reports no more.
     fn release(&self) {
         if let Ok(mut maps) = self.hook_maps.write() {
             maps.diverted_buttons.release(&self.session);
@@ -197,10 +170,9 @@ impl DivertedButtonRecord {
     }
 }
 
-/// Forward one capture session's inputs onto the manager's ordered event
-/// channel. The sender closes only after the device listener has been dropped.
-/// A diverted-button report goes into `diverted` instead, before any press
-/// the session reports after it is forwarded.
+/// The sender closes only after the device listener has been dropped. A
+/// diverted-button report goes into `diverted` instead, before any press the
+/// session reports after it is forwarded.
 fn spawn_input_forwarder(
     physical_key: PhysicalDeviceKey,
     session: HidppSessionId,
@@ -239,9 +211,8 @@ async fn report_done_after_inputs(
     let _ = events.send(SessionEvent::Done(done));
 }
 
-/// Settle the session task, then report its completion once every input it
-/// accepted has been forwarded. Apart from [`spawn_session`] so the path a
-/// panicking body takes can be driven in a test without a device.
+/// Apart from [`spawn_session`] so the path a panicking body takes can be
+/// driven in a test without a device.
 async fn complete_session(
     session_task: tokio::task::JoinHandle<Option<PendingCaptureRestore>>,
     forward_task: tokio::task::JoinHandle<()>,
@@ -266,8 +237,7 @@ async fn complete_session(
     .await;
 }
 
-/// Return the plan that owns an input from the currently tracked session. An
-/// active session follows compatible plan updates; a deliberately stopped
+/// An active session follows compatible plan updates; a deliberately stopped
 /// session keeps its frozen plan and remains admissible until its task reports
 /// that native firmware reporting has been restored.
 fn dispatch_context_for<'a>(
@@ -278,8 +248,8 @@ fn dispatch_context_for<'a>(
         .map(|session| (session.id(), session.dispatch()))
 }
 
-/// The sessions that should be armed. An exclusive request withdraws the ones
-/// on the devices it takes, so normal teardown restores their controls.
+/// An exclusive request withdraws the sessions on the devices it takes, so
+/// normal teardown restores their controls.
 fn wanted_sessions<'a>(
     requests: &ReceiverRequestState,
     published: &'a CapturePublication,
@@ -291,8 +261,7 @@ fn wanted_sessions<'a>(
         .collect()
 }
 
-/// Whether two dispatch plans resolve every input to the same action, differing
-/// at most in the pointer context they were selected for.
+/// The plans may still differ in the pointer context they were selected for.
 fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
     let DispatchPlan {
         config_key,
@@ -333,8 +302,8 @@ fn reconcile_session(
     }
 }
 
-/// Stop command for a target change. A different route must be restored through
-/// the successor; the same route, including a reconnect rearm, uses shutdown.
+/// A different route must be restored through the successor; the same route,
+/// including a reconnect rearm, uses shutdown.
 fn stop_for_target_change(
     current: &CaptureTarget,
     wanted: Option<&CaptureTarget>,
@@ -347,10 +316,9 @@ fn stop_for_target_change(
     }
 }
 
-/// Lease the route that `stop` restores the controls through, for as long as the
-/// restore takes. When an exclusive operation already wants the device there, the
-/// session stops without that route, and the manager restores through it once
-/// the operation is over.
+/// The lease lasts as long as the restore takes. When an exclusive operation
+/// already wants the device there, the session stops without that route, and the
+/// manager restores through it once the operation is over.
 fn lease_handoff(
     stop: CaptureSessionStop,
     receiver_access: &ReceiverAccess,
@@ -364,9 +332,8 @@ fn lease_handoff(
     }
 }
 
-/// Reconcile one tracked slot directly against the latest publication. Input
-/// calls this before dispatch so an event cannot slip between publishing a hot
-/// action update and processing its notification.
+/// Input calls this before dispatch so an event cannot slip between publishing
+/// a hot action update and processing its notification.
 fn reconcile_published_session(
     key: &PhysicalDeviceKey,
     session: &mut RunningSession,
@@ -382,9 +349,8 @@ fn reconcile_published_session(
     reconcile_session(session, wanted, dispatcher);
 }
 
-/// Retry owed restores, each on the route `published` names for its device now,
-/// or else on its last one. A restore on a device that an exclusive operation
-/// holds stays owed. Returns the leases of the others.
+/// A restore on a device that an exclusive operation holds stays owed. Returns
+/// the leases of the others.
 async fn retry_pending_restores(
     slots: &mut HashMap<PhysicalDeviceKey, GestureSlot>,
     access: &DeviceAccess,
@@ -635,9 +601,6 @@ impl GestureManagerState {
     }
 }
 
-/// Stop every tracked capture epoch and wait until each session task has
-/// reported ordered completion. Retain and retry pending restore tokens until
-/// the firmware ownership has been released.
 async fn drain_for_shutdown(
     state: &mut GestureManagerState,
     event_rx: &mut mpsc::UnboundedReceiver<SessionEvent>,
@@ -694,8 +657,6 @@ async fn drain_for_shutdown(
     }
 }
 
-/// The gesture manager as the shared loop drives it: many slots, each session
-/// with a lease on its own device.
 struct GestureManager {
     state: GestureManagerState,
     channels: SessionChannels,
@@ -755,9 +716,6 @@ impl CaptureManager for GestureManager {
     }
 }
 
-/// Keep one capture session alive per online device, restarting a session when
-/// its device's plan changes, and dispatch incoming inputs against the plan of
-/// the device they arrived on. Runs for the lifetime of the process.
 async fn manage(context: GestureManagerContext) -> ManagerCompletion {
     let GestureManagerContext {
         capture_plans,
@@ -771,11 +729,7 @@ async fn manage(context: GestureManagerContext) -> ManagerCompletion {
     let device_io = access.device_io.clone();
     // Capture sessions run as detached tasks, so an unexpected exit (a transient
     // HID++ read error, a sleep-wake glitch, brief radio loss) would otherwise go
-    // unnoticed. Each session reports its completion here, tagged with its device
-    // key and the epoch it started under: a dead *current* session re-arms on the
-    // retry deadline, a deliberately stopped one immediately frees its key for the
-    // replacement once its teardown has drained, and stale completions are
-    // ignored by the shared capture-session lifecycle.
+    // unnoticed. Each session reports its completion here.
     let channels = SessionChannels {
         events,
         access,
@@ -798,8 +752,6 @@ async fn manage(context: GestureManagerContext) -> ManagerCompletion {
     .await
 }
 
-/// Start one device's capture session plus its input-forwarding task, and
-/// return the manager's tracking entry for it.
 fn spawn_session(
     id: HidppSessionId,
     plan: DeviceCapturePlan,

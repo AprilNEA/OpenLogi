@@ -1,7 +1,5 @@
-//! Continuous wheel velocity, with an exact integral between output frames.
-//!
-//! Active input tracks a target exponentially. Only a zero target starts the
-//! configured coast curve, so coast settings never bias a held wheel speed.
+//! Only a zero target starts the configured coast curve, so coast settings
+//! never bias a held wheel speed.
 
 use std::time::{Duration, Instant};
 
@@ -56,7 +54,6 @@ impl Response {
     }
 }
 
-/// A velocity trajectory whose target can change between output frames.
 pub(super) struct Velocity {
     response: Response,
     began: Instant,
@@ -67,7 +64,6 @@ pub(super) struct Velocity {
 }
 
 impl Velocity {
-    /// Start from `initial`, tracking `target` or coasting when it is zero.
     pub(super) fn new(initial: f64, target: f64, params: &MomentumParams, at: Instant) -> Self {
         Self {
             response: Response::new(initial, target, params),
@@ -77,7 +73,6 @@ impl Velocity {
         }
     }
 
-    /// Current unsigned velocity, independent of when frames are emitted.
     pub(super) fn speed(&self, at: Instant) -> f64 {
         self.response
             .speed(at.saturating_duration_since(self.began))
@@ -99,12 +94,12 @@ impl Velocity {
         self.sampled = 0.0;
     }
 
-    /// Take all distance since the previous frame, including replaced responses.
     pub(super) fn advance(&mut self, at: Instant) -> f64 {
         std::mem::take(&mut self.pending) + self.sample(at)
     }
 
-    /// Whether a zero-target coast has finished and its distance was emitted.
+    /// Completion cannot discard a final coast distance that has not reached an
+    /// output frame yet.
     pub(super) fn finished(&self, at: Instant) -> bool {
         matches!(&self.response, Response::Coasting(curve)
             if at.saturating_duration_since(self.began) >= curve.duration()

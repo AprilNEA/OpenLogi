@@ -1,10 +1,6 @@
-//! The menu-bar menu as data: which rows it has and what each one says,
-//! decided from the agent's snapshot and config alone.
-//!
 //! Nothing here touches a toolkit, so every decision is tested once and each
-//! platform's tray only draws the result (`tray` on macOS). Building the menu
-//! reads no device and writes nothing: it shows what the agent already holds
-//! in memory.
+//! platform's tray only draws the result. Building the menu reads no device and
+//! writes nothing: it shows what the agent already holds in memory.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -29,31 +25,22 @@ pub use controls::{
 };
 pub use openlogi_agent_core::orchestrator::RoutedDevice;
 
-/// How many recently used applications the current-app submenu lists besides
-/// the current one.
 const RECENT_APPS_SHOWN: usize = 5;
 
-/// Everything the tray menu shows above its fixed window and quit items.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayMenu {
-    /// What needs the user's attention, most urgent first. Empty in normal
-    /// operation.
+    /// Most urgent first.
     pub issues: Vec<Issue>,
-    /// Every device the agent sees, in the canonical device order the
-    /// settings app's gallery uses.
+    /// In the canonical device order the settings app's gallery uses.
     pub devices: Vec<DeviceRow>,
-    /// The application per-app profiles resolve against, when there is one.
     pub app: Option<AppRow>,
-    /// Flow's paired computers, while Flow is enabled.
+    /// `None` while Flow is off.
     pub flow: Option<FlowRow>,
-    /// The running agent's version, for the ⌥ diagnostics row.
     pub version: String,
-    /// The IPC protocol the agent speaks, for the ⌥ diagnostics row.
     pub protocol: u32,
 }
 
 impl TrayMenu {
-    /// Build the menu from the agent's current `snapshot` and `config`.
     #[must_use]
     pub fn new(snapshot: &AgentSnapshot, config: &Config) -> Self {
         let mut issues = actionable_issues(&snapshot.status);
@@ -72,9 +59,7 @@ impl TrayMenu {
     }
 }
 
-/// Whether the menu-bar icon should carry its attention mark: something the
-/// user has to fix — any [`Issue`] but Secure Event Input, which ends on its
-/// own — or an online device whose battery is critically low.
+/// Secure Event Input does not count: it ends on its own.
 ///
 /// Reads the snapshot alone, so the agent can decide it on every state change
 /// without the config the full menu needs.
@@ -90,7 +75,6 @@ pub fn needs_attention(snapshot: &AgentSnapshot) -> bool {
     critical_battery || !actionable_issues(&snapshot.status).is_empty()
 }
 
-/// The issues the user has to act on, in the order the menu lists them.
 fn actionable_issues(status: &AgentStatus) -> Vec<Issue> {
     let mut issues = Vec::new();
     if !status.accessibility_granted {
@@ -106,31 +90,23 @@ fn actionable_issues(status: &AgentStatus) -> Vec<Issue> {
     issues
 }
 
-/// A privacy permission the agent needs and lacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Permission {
-    /// The input hook's event tap.
     Accessibility,
-    /// Opening HID devices.
     InputMonitoring,
 }
 
-/// One row at the top of the menu, about something that needs attention.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Issue {
-    /// The agent lacks a permission. Clicking opens its System Settings pane.
     MissingPermission(Permission),
-    /// Input Monitoring is granted, yet HID++ devices fail to open: another
-    /// app holds them exclusively, or the grant needs a fresh login. Clicking
-    /// opens Settings, which explains both.
+    /// Input Monitoring is granted, yet HID++ devices fail to open: another app
+    /// holds them exclusively, or the grant needs a fresh login.
     DevicesUnavailable,
-    /// Secure Event Input is pausing key bindings, attributed to the named
-    /// app when macOS names one. Explains only; nothing to click.
+    /// `None` when macOS names no app.
     SecureInput(Option<String>),
 }
 
 impl Issue {
-    /// The row's title.
     #[must_use]
     pub fn title(&self) -> String {
         match self {
@@ -148,8 +124,6 @@ impl Issue {
         }
     }
 
-    /// What the row's right side says clicking it does, or `None` when it
-    /// does nothing.
     #[must_use]
     pub fn detail(&self) -> Option<String> {
         match self {
@@ -161,52 +135,37 @@ impl Issue {
     }
 }
 
-/// One device in the menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceRow {
-    /// The user's name for it, or the name it reports.
     pub name: String,
-    /// What it is, for its icon.
     pub kind: DeviceKind,
-    /// What its row reports.
     pub state: DeviceState,
-    /// How it reaches this computer — what the ⌥ row shows.
     pub link: Link,
-    /// What its "Open Device Settings…" item opens: the device's own page,
-    /// or the main window for a device no link can name (one known only by
-    /// its receiver slot).
+    /// The main window for a device no link can name (one known only by its
+    /// receiver slot).
     pub settings: DeeplinkCommand,
-    /// Where the agent reads and writes it, when it knows.
     pub route: Option<DeviceRoute>,
-    /// What its submenu can change.
     pub controls: Controls,
     /// The HID++ `0x0003` unit ID it reported, which tells it from another
     /// device later on its route.
     unit: [u8; 4],
 }
 
-/// What a device row reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceState {
-    /// Online, with a battery reading.
     Battery(BatteryInfo),
-    /// An online light, as it last read itself back.
     Light(LightReading),
-    /// Online with nothing more to report: a wired device, or a light the
-    /// agent cannot read back.
+    /// A wired device, or a light the agent cannot read back.
     Online,
-    /// Not reachable now, with the last battery reading it gave.
+    /// With the last battery reading it gave.
     Offline(Option<BatteryInfo>),
 }
 
-/// A light's state, as the menu shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LightReading {
-    /// Whether it is on.
     pub on: bool,
-    /// Its brightness, in percent of its range.
+    /// In percent of its range.
     pub brightness_percent: Option<u8>,
-    /// Its colour temperature in Kelvin.
     pub temperature_kelvin: Option<u16>,
 }
 
@@ -225,17 +184,13 @@ impl LightReading {
     }
 }
 
-/// How a device reaches this computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Link {
-    /// The kind of connection.
     pub kind: ConnectionKind,
-    /// The receiver pairing slot, for a device behind a receiver.
     pub slot: Option<u8>,
 }
 
 impl Link {
-    /// The link in words: "Bolt receiver · Slot 1", "Bluetooth".
     #[must_use]
     pub fn text(self) -> String {
         let kind = match self.kind {
@@ -258,8 +213,6 @@ impl Link {
 }
 
 impl DeviceRow {
-    /// The device at its route, when the agent knows the route: what the
-    /// menu remembers its readings under and makes its changes to.
     #[must_use]
     pub fn routed(&self) -> Option<RoutedDevice> {
         self.route.clone().map(|route| RoutedDevice {
@@ -268,7 +221,6 @@ impl DeviceRow {
         })
     }
 
-    /// What the row's right side shows, or `None`.
     #[must_use]
     pub fn detail(&self) -> Option<Detail> {
         match &self.state {
@@ -279,7 +231,6 @@ impl DeviceRow {
         }
     }
 
-    /// The read-only lines its submenu lists.
     #[must_use]
     pub fn info(&self) -> Vec<String> {
         let mut lines = Vec::new();
@@ -311,33 +262,22 @@ impl DeviceRow {
     }
 }
 
-/// What a device row's right side shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Detail {
-    /// A battery glyph and its reading ([`battery_text`]).
     Battery(BatteryInfo),
-    /// Plain text.
     Text(String),
 }
 
-/// How full a battery glyph is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BatteryFill {
-    /// Empty.
     Empty,
-    /// A quarter.
     Quarter,
-    /// Half.
     Half,
-    /// Three quarters.
     ThreeQuarters,
-    /// Full.
     Full,
 }
 
 impl BatteryFill {
-    /// The glyph for `battery`: its percentage to the nearest quarter, or its
-    /// coarse level when it reports none.
     #[must_use]
     pub const fn of(battery: &BatteryInfo) -> Self {
         match battery.percentage {
@@ -356,7 +296,6 @@ impl BatteryFill {
     }
 }
 
-/// Whether `battery` is taking a charge, which its glyph shows with a bolt.
 #[must_use]
 pub const fn is_charging(battery: &BatteryInfo) -> bool {
     matches!(
@@ -365,8 +304,6 @@ pub const fn is_charging(battery: &BatteryInfo) -> bool {
     )
 }
 
-/// A battery reading in a few characters: "62%", or the coarse level when the
-/// device reports no percentage.
 #[must_use]
 pub fn battery_text(battery: &BatteryInfo) -> String {
     match (battery.percentage, battery.level) {
@@ -379,7 +316,6 @@ pub fn battery_text(battery: &BatteryInfo) -> String {
     }
 }
 
-/// [`battery_text`], plus the charging state when there is one to name.
 fn battery_line(battery: &BatteryInfo) -> String {
     let level = battery_text(battery);
     let status = match battery.status {
@@ -403,8 +339,6 @@ fn light_text(light: LightReading) -> String {
     }
 }
 
-/// Every device in the snapshot, receiver-paired and standalone, in the
-/// canonical [`DeviceStableId`] order.
 fn devices(snapshot: &AgentSnapshot, config: &Config) -> Vec<DeviceRow> {
     let mut rows: Vec<(DeviceStableId, DeviceRow)> = Vec::new();
     for inventory in &snapshot.inventory {
@@ -514,20 +448,15 @@ fn standalone_row(
     (stable, row)
 }
 
-/// What the config knows about one device.
 struct Known {
-    /// The key its settings live under, or would be saved under.
     key: Option<PhysicalDeviceKey>,
-    /// The name the user gave it in the settings app.
     name: Option<String>,
-    /// The link that opens its page in the settings app.
     settings: DeeplinkCommand,
 }
 
 impl Known {
-    /// Look the device up by the key its settings live under, as the settings
-    /// app does. A device the config has never seen links by the key its
-    /// settings would be saved under.
+    /// A device the config has never seen links by the key its settings would be
+    /// saved under.
     fn of(config: &Config, stable: &DeviceStableId, identity: Option<&DeviceIdentity>) -> Self {
         let key = config.resolve_device_key(stable, identity);
         let name = key
@@ -546,9 +475,8 @@ impl Known {
         }
     }
 
-    /// What a device of `kind` with `capabilities` can change from the menu,
-    /// with the values the config saved for it on the link `stable` names —
-    /// the values the agent writes when it reconnects.
+    /// The saved values are those for the link `stable` names, which the agent
+    /// writes when it reconnects.
     fn controls(
         &self,
         config: &Config,
@@ -581,33 +509,24 @@ impl Known {
     }
 }
 
-/// A webcam the agent found, as the tray scanned it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeenCamera {
-    /// The name it reports.
     pub name: String,
     /// The key its settings live under (`camera:…`).
     pub key: String,
-    /// Whether an application is capturing from it.
     pub in_use: bool,
 }
 
-/// One webcam in the menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CameraRow {
-    /// The user's name for it, or the name it reports.
     pub name: String,
-    /// Whether an application is capturing from it.
     pub in_use: bool,
-    /// What its "Open Preview…" item opens.
     pub preview: DeeplinkCommand,
-    /// What its "Open Device Settings…" item opens: its page on the tab that
-    /// leaves the camera off.
+    /// The page's tab that leaves the camera off.
     pub settings: DeeplinkCommand,
 }
 
 impl CameraRow {
-    /// A row for each of `cameras`, by name.
     #[must_use]
     pub fn all(cameras: &[SeenCamera], config: &Config) -> Vec<Self> {
         let mut rows: Vec<Self> = cameras
@@ -625,7 +544,6 @@ impl CameraRow {
         rows
     }
 
-    /// Whether it is in use, in words.
     #[must_use]
     pub fn state_text(&self) -> String {
         if self.in_use {
@@ -637,19 +555,16 @@ impl CameraRow {
     }
 }
 
-/// Whether an application runs with its own button bindings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppButtons {
-    /// It has a per-app profile overriding this many buttons, over all
-    /// devices.
+    /// How many buttons its per-app profile overrides, over all devices.
     Own(usize),
-    /// Every device uses its default bindings for it.
     Default,
 }
 
 impl AppButtons {
-    /// Which buttons `app` (a [`ForegroundApp::id`]) runs with, matched the
-    /// way the agent matches it: exact key, `exe:` key, or `app:` alias.
+    /// `app` is a [`ForegroundApp::id`], matched the way the agent matches it:
+    /// exact key, `exe:` key, or `app:` alias.
     ///
     /// [`ForegroundApp::id`]: openlogi_core::app::ForegroundApp::id
     fn of(config: &Config, app: &str) -> Self {
@@ -669,7 +584,6 @@ impl AppButtons {
         }
     }
 
-    /// What the app's row says on its right.
     #[must_use]
     pub fn text(self) -> Cow<'static, str> {
         match self {
@@ -679,14 +593,10 @@ impl AppButtons {
     }
 }
 
-/// An application and the buttons it runs with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppEntry {
-    /// The application's name.
     pub name: String,
-    /// Which buttons it runs with.
     pub buttons: AppButtons,
-    /// What opens its profile in the settings app.
     pub profile: DeeplinkCommand,
 }
 
@@ -700,19 +610,17 @@ impl AppEntry {
     }
 }
 
-/// The current-application row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppRow {
-    /// The application per-app profiles resolve against.
     pub current: AppEntry,
-    /// The applications in front before it, newest first.
+    /// Newest first.
     pub recent: Vec<AppEntry>,
 }
 
 impl AppRow {
-    /// The row for the application in front — or, while one of OpenLogi's own
-    /// windows is, the one the user came from, as the settings app picks it.
-    /// `None` when no application is in front or the platform cannot say.
+    /// While one of OpenLogi's own windows is in front, the row is for the
+    /// application the user came from, as the settings app picks it. `None` also
+    /// when the platform cannot say what is in front.
     fn new(snapshot: &AgentSnapshot, config: &Config) -> Option<Self> {
         let foreground = &snapshot.foreground;
         foreground.current.as_ref()?;
@@ -729,7 +637,6 @@ impl AppRow {
         })
     }
 
-    /// The first line of its submenu: how many buttons it overrides.
     #[must_use]
     pub fn summary(&self) -> String {
         match self.current.buttons {
@@ -739,17 +646,13 @@ impl AppRow {
     }
 }
 
-/// One paired Flow computer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlowPeer {
-    /// Its name in the Flow settings.
     pub name: String,
-    /// The state of the session with it.
     pub state: FlowLinkState,
 }
 
 impl FlowPeer {
-    /// Its link state in words.
     #[must_use]
     pub fn state_text(&self) -> Cow<'static, str> {
         match self.state {
@@ -760,10 +663,9 @@ impl FlowPeer {
     }
 }
 
-/// The Flow row, shown while Flow is enabled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlowRow {
-    /// The paired computers, in config order.
+    /// In config order.
     pub peers: Vec<FlowPeer>,
 }
 
@@ -782,8 +684,6 @@ impl FlowRow {
         })
     }
 
-    /// What the row says on its right: the computer Flow is connected to, or
-    /// that it is connected to none.
     #[must_use]
     pub fn detail(&self) -> String {
         let reachable = |state| self.peers.iter().find(|peer| peer.state == state);

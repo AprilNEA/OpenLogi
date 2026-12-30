@@ -1,8 +1,5 @@
-//! Handoff transaction state, owned by the Flow runtime actor.
-//!
-//! Nothing here performs I/O or reads the clock. The actor passes the current
-//! [`Instant`] in, sends what these types decide, and drives the timers they
-//! report, so every deadline rule is testable without a network or HID.
+//! Nothing here performs I/O or reads the clock, so every deadline rule is
+//! testable without a network or HID.
 //!
 //! Receiver rules:
 //! - The arrival window starts when the receiver decides to accept. That is
@@ -41,21 +38,15 @@ use tokio::time::Instant;
 use super::devices::{LocalDevices, names_pointing_device};
 use super::edge::{EdgeCrossing, EdgeSide};
 
-/// How long this receiver watches for arrival after accepting.
 pub(crate) const ARM_TIMEOUT: Duration = Duration::from_secs(3);
-/// How long after accepting a device that missed the window can still place the
-/// cursor. Arrivals took 2 to 6 s on Linux and up to 9 s on macOS (#2358,
-/// #2546). Much later, the cursor would jump under a user who moved on.
+/// Arrivals took 2 to 6 s on Linux and up to 9 s on macOS (#2358, #2546). Much
+/// later, the cursor would jump under a user who moved on.
 pub(crate) const LATE_ARRIVAL: Duration = Duration::from_secs(15);
-/// The longest arrival window a sender honors from a peer's accept.
 pub(crate) const MAX_ARM_TIMEOUT: Duration = Duration::from_secs(10);
-/// The time a sender adds to the receiver's window before it stops waiting
-/// for the result.
 pub(crate) const NETWORK_SLACK: Duration = Duration::from_secs(2);
-/// How many finished incoming transfers are remembered for retransmissions.
+/// Finished incoming transfers are remembered for retransmissions.
 const COMPLETED_LIMIT: usize = 64;
 
-/// The receiver's record of incoming transfers. At most one is armed.
 #[derive(Debug, Default)]
 pub(crate) struct IncomingLedger {
     watched: Watched,
@@ -63,12 +54,10 @@ pub(crate) struct IncomingLedger {
     completion_order: VecDeque<(PublicKey, u64)>,
 }
 
-/// The transfer the ledger watches for arrivals.
 #[derive(Debug, Default)]
 enum Watched {
     #[default]
     Nothing,
-    /// The window is open, and the sender waits for the result.
     Armed(PendingIncoming),
     /// The result was sent. The devices that missed the window can still arrive.
     Late(PendingIncoming),
@@ -93,8 +82,6 @@ struct PendingDevice {
 }
 
 impl PendingIncoming {
-    /// Record the devices that are here now. Returns the entry point when the
-    /// first pointing device is among them.
     fn observe(&mut self, devices: &LocalDevices, now: Instant) -> Option<proto::EntryPoint> {
         let mut entry = None;
         for expected in &mut self.devices {
@@ -118,7 +105,6 @@ impl PendingIncoming {
         entry
     }
 
-    /// When a device that did not arrive no longer counts.
     fn given_up_at(&self) -> Instant {
         self.accepted_at + LATE_ARRIVAL
     }
@@ -135,7 +121,6 @@ impl PendingIncoming {
             .any(|device| device.arrived_after.is_some())
     }
 
-    /// The outcome of a transfer that closes with devices missing.
     fn outcome_so_far(&self) -> proto::HandoffOutcome {
         if self.any_arrived() {
             proto::HandoffOutcome::Partial
@@ -151,60 +136,40 @@ struct CompletedIncoming {
     result: proto::HandoffResult,
 }
 
-/// How to answer one `HandoffRequest`.
 #[derive(Debug, PartialEq)]
 pub(crate) enum ArmDecision {
-    /// A new transfer is armed. Answer with the accept.
     Armed(proto::HandoffAccept),
-    /// A retransmission of the armed transfer. Answer with the accept again;
-    /// its window is the time left.
+    /// A retransmission of the armed transfer; its window is the time left.
     Duplicate(proto::HandoffAccept),
-    /// A retransmission of a finished transfer. Answer with the accept, then
-    /// send the result again. The accept carries a zero window, so a sender
-    /// that only now sees it issues no write.
+    /// A retransmission of a finished transfer. The accept carries a zero window,
+    /// so a sender that only now sees it issues no write.
     Replay {
-        /// The response to the request.
         accept: proto::HandoffAccept,
-        /// The result to send again.
         result: proto::HandoffResult,
     },
-    /// Refuse the request.
     Rejected(proto::HandoffReject),
 }
 
-/// A finished incoming transfer whose result goes to `peer`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CompletedTransfer {
-    /// The sender.
     pub(crate) peer: PublicKey,
-    /// The result to send.
     pub(crate) result: proto::HandoffResult,
 }
 
-/// What one presence update changed for the armed transfer.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Observation {
-    /// The first pointing device just arrived: place the cursor here.
     pub(crate) entry: Option<proto::EntryPoint>,
-    /// Every device arrived, so the transfer finished.
     pub(crate) completed: Option<CompletedTransfer>,
 }
 
-/// What one `HandoffCancel` did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CancelOutcome {
-    /// No device had arrived, so the transfer is disarmed.
     Disarmed,
-    /// A device already arrived, so the transfer completes on its own.
     Ignored,
-    /// The cancel names no armed transfer from that peer.
     Unknown,
 }
 
 impl IncomingLedger {
-    /// Decide how to answer a request from `peer`, arming a new transfer when
-    /// the request is acceptable. `now` is the decision time and starts the
-    /// arrival window.
     pub(crate) fn arm(
         &mut self,
         peer: PublicKey,
@@ -285,8 +250,6 @@ impl IncomingLedger {
         ArmDecision::Armed(accept(transfer_id, ARM_TIMEOUT))
     }
 
-    /// When [`Self::expire`] is next due: when the armed transfer's window
-    /// closes, or when its late devices are given up.
     pub(crate) fn deadline(&self) -> Option<Instant> {
         match &self.watched {
             Watched::Nothing => None,
@@ -294,8 +257,6 @@ impl IncomingLedger {
         }
     }
 
-    /// Whether the armed transfer still waits for the device that places the
-    /// cursor.
     pub(crate) fn awaits_pointer(&self) -> bool {
         let Watched::Armed(pending) = &self.watched else {
             return false;
@@ -307,8 +268,8 @@ impl IncomingLedger {
                 .any(|device| names_pointing_device(&device.identity))
     }
 
-    /// Record the devices that are here now. A device counts only until it is
-    /// given up, also when [`Self::expire`] was not called in time.
+    /// A device counts only until it is given up, also when [`Self::expire`] was
+    /// not called in time.
     pub(crate) fn observe(&mut self, devices: &LocalDevices, now: Instant) -> Observation {
         let transfer = match &mut self.watched {
             Watched::Armed(transfer) | Watched::Late(transfer) if now < transfer.given_up_at() => {
@@ -330,8 +291,6 @@ impl IncomingLedger {
         Observation { entry, completed }
     }
 
-    /// Finish the armed transfer when its window has closed, and go on watching
-    /// for its late devices. Stop watching for them once that is due.
     pub(crate) fn expire(&mut self, now: Instant) -> Option<CompletedTransfer> {
         if self.deadline().is_none_or(|deadline| now < deadline) {
             return None;
@@ -345,8 +304,7 @@ impl IncomingLedger {
         Some(done)
     }
 
-    /// Finish the armed transfer, if one is armed, because a crossing starts
-    /// here. The cursor leaves, so a late device no longer places it.
+    /// The cursor leaves, so a late device no longer places it.
     pub(crate) fn leave(&mut self) -> Option<CompletedTransfer> {
         let Watched::Armed(transfer) = std::mem::take(&mut self.watched) else {
             return None;
@@ -354,7 +312,6 @@ impl IncomingLedger {
         Some(self.record(&transfer, transfer.outcome_so_far()))
     }
 
-    /// Apply a `HandoffCancel` from `peer`.
     pub(crate) fn cancel(&mut self, peer: PublicKey, transfer_id: u64) -> CancelOutcome {
         let Watched::Armed(transfer) = &self.watched else {
             return CancelOutcome::Unknown;
@@ -371,8 +328,6 @@ impl IncomingLedger {
         CancelOutcome::Disarmed
     }
 
-    /// Close `pending`, taken from the ledger, with `outcome` and remember
-    /// its result.
     fn record(
         &mut self,
         pending: &PendingIncoming,
@@ -417,7 +372,6 @@ impl IncomingLedger {
     }
 }
 
-/// The sender's deadlines for one accepted transfer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SwitchSchedule {
     write_deadline: Instant,
@@ -425,10 +379,6 @@ pub(crate) struct SwitchSchedule {
 }
 
 impl SwitchSchedule {
-    /// The deadlines that follow from `accept`, for a request sent at
-    /// `requested_at` and accepted at `accepted_at`. The peer's window is
-    /// capped at [`MAX_ARM_TIMEOUT`].
-    ///
     /// The peer opened its window somewhere between the two instants. Writes
     /// count from the earliest, so a slow accept shortens the write window
     /// instead of moving it past the peer's; giving up counts from the
@@ -445,40 +395,30 @@ impl SwitchSchedule {
         }
     }
 
-    /// Whether a switch write may still start at `now`.
     pub(crate) fn may_write(&self, now: Instant) -> bool {
         now < self.write_deadline
     }
 
-    /// When the sender stops waiting for the result.
     pub(crate) const fn give_up(&self) -> Instant {
         self.give_up
     }
 }
 
-/// What happened to one device's switch write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SwitchOutcome {
-    /// The write never started.
     NotWritten,
-    /// The write completed.
     Written,
-    /// The write started and failed. A device that switches hosts may leave
-    /// before it acknowledges, so the write may still have taken effect.
+    /// A device that switches hosts may leave before it acknowledges, so the write
+    /// may still have taken effect.
     Failed,
 }
 
-/// What the sender owes the receiver after its switch writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AfterSwitch {
-    /// No write started. Cancel the transfer with this reason.
     Cancel(proto::HandoffCancelReason),
-    /// A write started. Wait for the receiver's result.
     AwaitResult,
 }
 
-/// Decide what follows a set of switch writes. `unwritten` says why a write did
-/// not start.
 pub(crate) fn after_switch(
     outcomes: &[SwitchOutcome],
     unwritten: proto::HandoffCancelReason,
@@ -493,8 +433,8 @@ pub(crate) fn after_switch(
     }
 }
 
-/// The entry point a crossing of this host's edge gives the receiver. The
-/// receiver is entered through the side opposite the one the cursor left by.
+/// The receiver is entered through the side opposite the one the cursor left
+/// by.
 pub(crate) fn entry_point(crossing: &EdgeCrossing) -> proto::EntryPoint {
     let side = match crossing.side {
         EdgeSide::Left => proto::Side::Right,

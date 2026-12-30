@@ -1,5 +1,3 @@
-//! Supervision of the warm Actions Ring overlay helper.
-//!
 //! The helper owns no device state and exits harmlessly when its binary is not
 //! packaged. Keeping it warm removes process-start latency from panel presses.
 //!
@@ -36,7 +34,6 @@ fn configure_overlay_display(
     }
 }
 
-/// Build the overlay helper command with its run token and display environment.
 fn overlay_command(binary: &Path, run: Run) -> Command {
     let mut command = Command::new(binary);
     #[cfg(target_os = "linux")]
@@ -49,7 +46,6 @@ fn overlay_command(binary: &Path, run: Run) -> Command {
     command
 }
 
-/// Start the overlay supervisor on a dedicated thread.
 pub fn spawn() {
     let Some(binary) = overlay_binary_path() else {
         warn!("Actions Ring overlay binary not found — overlay disabled");
@@ -85,8 +81,6 @@ pub fn spawn() {
     }
 }
 
-/// Ask the overlay to leave, on the way out of a deliberate agent shutdown.
-///
 /// The helper is spawned detached and the menu-bar Quit is a `process::exit`
 /// that runs no destructors, so without this the overlay outlives the agent
 /// until its own give-up deadline — a minute of a stray GPUI process in
@@ -120,8 +114,6 @@ pub fn evict_on_quit() {
     info!(?outcome, "asked the overlay to leave before exiting");
 }
 
-/// Log what the supervisor did, and evict a tenant this agent has superseded.
-///
 /// Eviction is the migration path: an overlay that predates the claim record
 /// cannot recognize this agent as a different run, so it never yields on its
 /// own. Which of the two evictions applies depends on what the tenant said
@@ -165,9 +157,6 @@ fn report(event: &Event<'_>, pressed_anonymous: &mut bool) {
     }
 }
 
-/// Ask an unidentified tenant to leave, trying every image our overlay could
-/// be running from.
-///
 /// One path is not enough. A tenant started before an update runs the image
 /// that install shipped, and macOS keeps reporting that path for the life of
 /// the process even after the file is renamed or deleted — so the tenant most
@@ -200,8 +189,7 @@ fn evict_unidentified_overlay() {
     warn!("no process is running any overlay image of ours — the role is held by something else");
 }
 
-/// Every path our overlay could be running from, in the order the launcher
-/// prefers them.
+/// In the order the launcher prefers them.
 ///
 /// Existence is deliberately not a filter: a process outlives the file it was
 /// started from, and evicting one means recognizing the path it still reports.
@@ -216,8 +204,8 @@ fn overlay_images() -> Vec<PathBuf> {
     images
 }
 
-/// The layout-derived half of [`overlay_images`], taking the agent's own path
-/// so the derivation can be tested against a bundle that is not this one.
+/// Takes the agent's own path so the derivation can be tested against a bundle
+/// that is not this one.
 fn overlay_images_beside(executable: &Path) -> Vec<PathBuf> {
     let sibling = executable.parent().map(|directory| {
         directory.join(format!(
@@ -232,8 +220,6 @@ fn overlay_images_beside(executable: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Every helper bundle an agent at `executable` could have shipped with, on
-/// the platform that bundles its helpers.
 #[cfg(target_os = "macos")]
 fn bundled_overlay_images(executable: &Path) -> Vec<PathBuf> {
     executable

@@ -1,12 +1,5 @@
-//! Handing this host's devices to a peer.
-//!
-//! One task runs one outgoing transfer in two phases. The hardware phase
-//! takes the exclusive receiver lease within [`LEASE_BUDGET`] and prepares
-//! each device's switch, so every read happens before the peer hears of the
-//! transfer. The negotiation phase sends the request, writes the prepared
-//! switches while the accept's write window is open and device I/O is
-//! allowed, releases the lease, and then either cancels the transfer (no
-//! write started) or waits for the peer's result. Every step has a deadline.
+//! The switches are prepared first, so every read happens before the peer
+//! hears of the transfer.
 
 use std::future::Future;
 use std::hash::{BuildHasher as _, RandomState};
@@ -38,20 +31,14 @@ use crate::receiver_access::{ExclusiveAccessReason, ExclusiveReceiverLease, Rece
 #[cfg(test)]
 mod tests;
 
-/// Longest wait for the exclusive receiver lease.
 const LEASE_BUDGET: Duration = Duration::from_secs(2);
-/// Longest preparation of one device's switch.
 const PREPARE_TIMEOUT: Duration = Duration::from_secs(1);
-/// Longest wait for the peer's answer to a request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
-/// Longest wait for one switch write.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// The agent's device access a sender needs.
 #[derive(Clone)]
 pub(crate) struct FlowHardware {
     pub(crate) registry: ChannelRegistry,
-    /// Opens the device channels.
     pub(crate) channel_pool: ChannelPool,
     /// Orders device I/O with the other receiver users.
     pub(crate) receiver_access: ReceiverAccess,
@@ -59,25 +46,19 @@ pub(crate) struct FlowHardware {
     pub(crate) device_io: DeviceIoGate,
 }
 
-/// How an outgoing transfer ended.
 #[derive(Debug, PartialEq)]
 pub(super) enum SendReport {
-    /// Nothing reached the peer or a device.
     NotStarted(&'static str),
-    /// The peer refused the transfer.
     Rejected(proto::HandoffRejectReason),
     /// No write started; the peer was told to disarm.
     Cancelled(proto::HandoffCancelReason),
-    /// The peer reported the outcome.
     Finished(proto::HandoffResult),
     /// A write started, and no result arrived before the deadline or the
     /// runtime stopped.
     NoResult,
 }
 
-/// One prepared write. Implemented by [`PreparedHostSwitch`]; tests script it.
 pub(super) trait Switch: Send {
-    /// Issue the write.
     fn apply(self) -> impl Future<Output = Result<bool, HostSwitchError>> + Send;
 }
 
@@ -87,25 +68,21 @@ impl Switch for PreparedHostSwitch {
     }
 }
 
-/// The parts of one transfer the negotiation phase needs.
 pub(super) struct Negotiation<S> {
     pub(super) connection: Arc<FlowConnection>,
     pub(super) transfer_id: u64,
     pub(super) entry: proto::EntryPoint,
-    /// The devices in request order, each with its prepared write.
+    /// In request order.
     pub(super) switches: Vec<(proto::DeviceIdentity, S)>,
-    /// Fed by the actor when the peer's result arrives.
     pub(super) result: oneshot::Receiver<proto::HandoffResult>,
     /// Set when the devices only follow an earlier crossing. No write starts
     /// once that plan no longer stands.
     pub(super) follows: Option<Validity>,
     pub(super) stop: watch::Receiver<bool>,
-    /// Closed while the agent suspends device I/O.
     pub(super) device_io: DeviceIoGate,
 }
 
-/// Take the lease and prepare the switches. The lease is held until the
-/// writes are done.
+/// The lease is held until the writes are done.
 pub(super) async fn acquire_and_prepare(
     hardware: &FlowHardware,
     devices: &[OutgoingDevice],
@@ -151,8 +128,7 @@ pub(super) async fn acquire_and_prepare(
     Ok((lease, switches))
 }
 
-/// Prepare every device's switch, or none. `prepare` answers `None` for a
-/// device already on the peer's slot.
+/// `prepare` answers `None` for a device already on the peer's slot.
 ///
 /// A device that cannot switch keeps the whole transfer here: the request
 /// would list only the others, so the peer would report a complete transfer
@@ -202,8 +178,7 @@ async fn acquire(
     .ok()
 }
 
-/// Request the transfer, write the switches, and settle it. `lease` is
-/// released as soon as the writes end.
+/// `lease` is released as soon as the writes end.
 pub(super) async fn negotiate<S: Switch>(
     negotiation: Negotiation<S>,
     lease: impl Send,
@@ -372,8 +347,8 @@ async fn await_result(
     }
 }
 
-/// A fresh transfer id. Ids must be unique, not secret: `RandomState` keys
-/// are random per process, and each id hashes a counter and the clock.
+/// Ids must be unique, not secret: `RandomState` keys are random per process,
+/// and each id hashes a counter and the clock.
 pub(super) fn new_transfer_id() -> u64 {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     loop {

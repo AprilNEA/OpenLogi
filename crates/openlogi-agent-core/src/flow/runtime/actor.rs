@@ -1,5 +1,3 @@
-//! The Flow actor: the one owner of a generation's mutable state.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,7 +28,6 @@ use crate::flow::handoff::{
 use crate::flow::pointer::{PointerSettings, PointerThread};
 use crate::observable::ObservableState;
 
-/// One configured peer as the actor sees it.
 pub(super) struct ActorPeer {
     key: PublicKey,
     name: FlowPeerName,
@@ -53,7 +50,6 @@ impl ActorPeer {
         }
     }
 
-    /// The connection to send a transfer on, while the peer is connected.
     fn connection(&self) -> Option<Arc<FlowConnection>> {
         self.handle
             .as_ref()
@@ -62,20 +58,16 @@ impl ActorPeer {
     }
 }
 
-/// How long a stopping actor waits for its outgoing transfer.
 const SENDER_GRACE: Duration = Duration::from_secs(3);
 
-/// The channels the actor reads, and the sender its transfer tasks report on.
 pub(super) struct ActorInputs {
     pub(super) events: mpsc::Receiver<Event>,
     pub(super) events_tx: mpsc::Sender<Event>,
     pub(super) crossings: mpsc::Receiver<EdgeCrossing>,
-    /// Whether the pointer thread opened this session's pointer.
     pub(super) pointer_found: oneshot::Receiver<bool>,
     pub(super) stop: watch::Receiver<bool>,
 }
 
-/// The one transfer this host is sending.
 struct Outgoing {
     peer: PublicKey,
     transfer_id: u64,
@@ -98,8 +90,8 @@ pub(super) struct Actor {
     observable: Arc<ObservableState>,
     hardware: FlowHardware,
     outgoing: Option<Outgoing>,
-    /// The devices that missed the last crossing here, until none is left, the
-    /// peer goes away, or a peer sends devices here.
+    /// `None` once none of them is left, the peer goes away, or a peer sends
+    /// devices here.
     follow_up: Option<FollowUp>,
     events: mpsc::Receiver<Event>,
     events_tx: mpsc::Sender<Event>,
@@ -108,7 +100,6 @@ pub(super) struct Actor {
     /// this session has no pointer probe (Wayland, or no display). Incoming
     /// handoffs still work; only outgoing ones need a crossing.
     crossings_open: bool,
-    /// The pointer thread's answer, until it came.
     pointer_found: Option<oneshot::Receiver<bool>>,
     stop: watch::Receiver<bool>,
 }
@@ -162,8 +153,6 @@ impl Actor {
         actor
     }
 
-    /// Give each peer its session handle, then arm the edges of the
-    /// connected peers.
     pub(super) fn attach(&mut self, sessions: &SessionManager) {
         for peer in &mut self.peers {
             peer.handle = sessions.peer(peer.key).cloned();
@@ -262,7 +251,6 @@ impl Actor {
         }
     }
 
-    /// Arm the edges whose peer is connected.
     fn arm_pointer(&self) {
         let sides = self
             .config
@@ -280,8 +268,7 @@ impl Actor {
         });
     }
 
-    /// Start handing the devices to the peer beyond the crossed edge. A
-    /// crossing waits for the transfer that is being sent, and for the pointing
+    /// A crossing waits for the transfer that is being sent, and for the pointing
     /// device of one that is arriving.
     fn crossed(&mut self, crossing: &EdgeCrossing) {
         if self.outgoing.is_some() || self.ledger.awaits_pointer() {
@@ -321,7 +308,6 @@ impl Actor {
         self.outgoing = Some(self.send_devices(peer, connection, devices, entry, None));
     }
 
-    /// Send on the devices that missed the last crossing and are here now.
     fn follow_up(&mut self) {
         let Some(follow_up) = self.follow_up.as_mut() else {
             return;
@@ -351,8 +337,7 @@ impl Actor {
         self.outgoing = Some(self.send_devices(peer, connection, devices, entry, follows));
     }
 
-    /// Start a transfer of `devices` to `peer`. `follows` is set when they only
-    /// follow an earlier crossing.
+    /// `follows` is set when the devices only follow an earlier crossing.
     fn send_devices(
         &self,
         peer: &ActorPeer,
@@ -453,9 +438,8 @@ impl Actor {
                 return;
             }
         };
-        // Responding runs on its own, under a deadline. A failed response does
-        // not disarm the transfer: the accept may have reached the sender, so
-        // the transfer runs to its deadline.
+        // A failed response does not disarm the transfer: the accept may have reached
+        // the sender, so the transfer runs to its deadline.
         tokio::spawn(async move {
             match tokio::time::timeout(NOTIFY_TIMEOUT, rpc.respond(response)).await {
                 Ok(Ok(())) => {}
@@ -590,7 +574,6 @@ impl Actor {
         self.devices_changed();
     }
 
-    /// Settle the armed transfer with the devices now here, and tell the peers.
     fn devices_changed(&mut self) {
         let observation = self.ledger.observe(self.presence.devices(), Instant::now());
         if let Some(entry) = observation.entry {
@@ -621,8 +604,7 @@ impl Actor {
         );
     }
 
-    /// Queue an encoded frame for one peer's writer. A full queue drops the
-    /// frame.
+    /// A full queue drops the frame.
     fn send(&self, key: PublicKey, encoded: Result<Envelope, TransportError>) {
         let Some(peer) = self.peers.iter().find(|peer| peer.key == key) else {
             return;
@@ -640,7 +622,6 @@ impl Actor {
         }
     }
 
-    /// Publish the whole device state under a new revision.
     fn publish_state(&mut self) {
         self.revision += 1;
         let state = TrustedInitialState {
@@ -689,8 +670,7 @@ const fn edge_side(edge: FlowEdge) -> EdgeSide {
     }
 }
 
-/// The pointer thread's one answer. `None` when the thread ended without one.
-/// Waits forever after that.
+/// `None` when the thread ended without an answer. Waits forever after that.
 async fn pointer_answer(found: &mut Option<oneshot::Receiver<bool>>) -> Option<bool> {
     let Some(answer) = found else {
         return std::future::pending().await;

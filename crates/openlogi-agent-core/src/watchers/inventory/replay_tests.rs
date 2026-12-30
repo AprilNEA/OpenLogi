@@ -1,5 +1,3 @@
-//! Replay-backed vertical coverage for the agent hardware boundary.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -319,7 +317,6 @@ fn direct_inventory_and_dpi_cassette() -> HidCassette {
     }
 }
 
-/// The feature walk one inventory probe of the replay mouse performs.
 fn direct_probe_exchanges() -> Vec<CassetteExchange> {
     vec![
         h20(
@@ -345,10 +342,10 @@ fn direct_probe_exchanges() -> Vec<CassetteExchange> {
     ]
 }
 
-/// A Bluetooth-direct mouse across one idle sleep. macOS tears down a BLE
-/// peripheral's HID node when the link drops and publishes a new one, under a
-/// new registry id, when it reconnects; both lifetimes speak for the same
-/// logical channel, so the cassette holds one probe for each.
+/// macOS tears down a BLE peripheral's HID node when the link drops and
+/// publishes a new one, under a new registry id, when it reconnects; both
+/// lifetimes speak for the same logical channel, so the cassette holds one probe
+/// for each.
 struct SleepingMouse {
     backend: Arc<ReplayBackend>,
     before_sleep: NodeId,
@@ -383,8 +380,6 @@ impl SleepingMouse {
         }
     }
 
-    /// The link drops: the old node leaves the OS tree and its open handle
-    /// goes dead.
     fn sleep(&self) {
         self.backend
             .set_node_presence(&self.before_sleep, NodePresence::Absent)
@@ -395,7 +390,6 @@ impl SleepingMouse {
         self.backend.emit_hotplug(HotplugEvent::Disconnected);
     }
 
-    /// The link comes back as a new node.
     fn wake(&self) {
         self.backend
             .set_channel_connection(CHANNEL, ChannelConnection::Connected)
@@ -414,7 +408,6 @@ const PUBLISH_WINDOW: Duration = Duration::from_secs(5);
 /// delays: a reconciliation the gate failed to hold would publish inside it.
 const PAUSED_WINDOW: Duration = Duration::from_secs(1);
 
-/// The first inventory snapshot within `window` that satisfies `wanted`.
 /// Repair retries publish their own snapshots, so the one a test waits for is
 /// not necessarily the next one.
 async fn published_within(
@@ -518,8 +511,8 @@ async fn a_mouse_that_wakes_while_device_io_is_paused_is_published_on_resume() {
     mouse.sleep();
     published(&mut watcher, <[DeviceInventory]>::is_empty).await;
 
-    // The mouse wakes while device I/O is paused: the inventory keeps serving
-    // its last snapshot, empty here, until the gate reopens.
+    // The inventory keeps serving its last snapshot, empty here, until the
+    // gate reopens.
     assert!(device_io_signal.suspend());
     mouse.wake();
     assert!(
@@ -657,9 +650,7 @@ async fn reopening_a_retired_channel_requests_device_wake_before_its_snapshot() 
 }
 
 /// After a wake the capture watchdog can find a direct channel dead long
-/// before inventory's own probes would (#2020). Its report must wake the
-/// worker, which retires the channel without probing it and reopens it, with
-/// the same single `DeviceWake` as the probe-driven path above.
+/// before inventory's own probes would (#2020).
 #[tokio::test]
 async fn a_capture_dead_channel_report_wakes_the_worker_and_replaces_the_channel() {
     use super::schedule::{ReconcileTrigger, Schedule, WakeDetector};

@@ -1,33 +1,24 @@
-//! DPI-cycle state shared with background action dispatch.
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use openlogi_hid::{DeviceRoute, Dpi, DpiCapabilities};
 
-/// Per-device DPI-cycle states plus the GUI's current selection.
-///
 /// HID++ capture dispatch resolves against the device an event arrived on; the
 /// OS hook cannot attribute an event to a device, so it dispatches against the
 /// selection — the same behavior the runtime had when this was a single state.
 #[derive(Debug, Clone, Default)]
 pub struct DpiCycles {
-    /// Config key of the GUI-selected device (the OS hook's dispatch target).
     pub selected: Option<String>,
-    /// One cycle state per online device, keyed by config key.
     pub by_key: HashMap<String, DpiCycleState>,
 }
 
 impl DpiCycles {
-    /// The state for `key`, falling back to the selected device when `key` is
-    /// `None` (the OS hook path).
+    /// `None` is the OS hook path, which falls back to the selected device.
     pub fn state_for(&mut self, key: Option<&str>) -> Option<&mut DpiCycleState> {
         let key = key.or(self.selected.as_deref())?;
         self.by_key.get_mut(key)
     }
 
-    /// The config key, DPI and write target of a held DPI shift on `key`
-    /// (same fallback as [`Self::state_for`]).
     #[must_use]
     pub fn target_for_shift(&self, key: Option<&str>) -> Option<(&str, Dpi, DeviceRoute)> {
         let key = key.or(self.selected.as_deref())?;
@@ -35,30 +26,26 @@ impl DpiCycles {
         Some((key, state.lowest()?, state.target.clone()?))
     }
 
-    /// The DPI config or an action last set on `key`'s sensor, when known.
     #[must_use]
     pub fn current(&self, key: &str) -> Option<Dpi> {
         self.by_key.get(key)?.current
     }
 
-    /// `key`'s mouse was set back to its saved `dpi`; see
-    /// [`DpiCycleState::reapplied`].
     pub fn reapplied(&mut self, key: &str, dpi: Dpi) {
         if let Some(state) = self.by_key.get_mut(key) {
             state.reapplied(dpi);
         }
     }
 
-    /// `key`'s mouse reconnected at its onboard DPI, so a reading taken
-    /// before is stale.
+    /// The mouse reconnected at its onboard DPI, so a reading taken before is
+    /// stale.
     pub(crate) fn reconnected(&mut self, key: &str) {
         if let Some(state) = self.by_key.get_mut(key) {
             state.before_shift = DpiBeforeShift::default();
         }
     }
 
-    /// [`Self::reapplied`] for every mouse at `route`: the settings app
-    /// writes by route, not by key.
+    /// The settings app writes by route, not by key.
     pub(crate) fn reapplied_at(&mut self, route: &DeviceRoute, dpi: Dpi) {
         for state in self.by_key.values_mut() {
             if state.target.as_ref() == Some(route) {
@@ -67,8 +54,7 @@ impl DpiCycles {
         }
     }
 
-    /// The mouse at `route` rejected `dpi`. Each mouse there still holding
-    /// it forgets it, so a DPI shift reads the mouse instead.
+    /// The rejected DPI is forgotten, so a DPI shift reads the mouse instead.
     pub(crate) fn rejected_at(&mut self, route: &DeviceRoute, dpi: Dpi) {
         for state in self.by_key.values_mut() {
             if state.target.as_ref() == Some(route) && state.current == Some(state.normalize(dpi)) {
@@ -77,9 +63,8 @@ impl DpiCycles {
         }
     }
 
-    /// The write target for `key` (same fallback as [`Self::state_for`])
-    /// without a mutable borrow — for dispatch that only needs the route, like
-    /// the SmartShift toggle.
+    /// Takes no mutable borrow, for dispatch that only needs the route, like the
+    /// SmartShift toggle.
     #[must_use]
     pub fn target_for(&self, key: Option<&str>) -> Option<DeviceRoute> {
         let key = key.or(self.selected.as_deref())?;
@@ -87,11 +72,9 @@ impl DpiCycles {
     }
 }
 
-/// The DPI a mouse had before a held DPI shift, read from its sensor when
-/// config or an action never set one.
-///
-/// It is kept until a restore is written. A hold that supersedes a pending
-/// restore then reuses it, where a fresh reading would be the shifted DPI.
+/// Read from the mouse's sensor when config or an action never set a DPI. It is
+/// kept until a restore is written: a hold that supersedes a pending restore
+/// then reuses it, where a fresh reading would be the shifted DPI.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DpiBeforeShift(Arc<Mutex<Option<Dpi>>>);
 
@@ -109,31 +92,24 @@ impl DpiBeforeShift {
     }
 }
 
-/// Shared state consumed by the OS hook thread and the DPI panel UI to
-/// implement DPI preset cycling and direct preset selection actions.
-///
 /// `index` is the position of the *current* DPI (i.e. the one last set on the
-/// device), not the next-to-fire. `cycle` advances and returns the new value.
+/// device), not the next-to-fire.
 #[derive(Debug, Clone, Default)]
 pub struct DpiCycleState {
     pub presets: Vec<Dpi>,
     pub index: usize,
     pub target: Option<DeviceRoute>,
     pub capabilities: Option<DpiCapabilities>,
-    /// The sensor DPI last set through config or an action, when known.
+    /// `None` until config or an action sets the sensor DPI.
     pub current: Option<Dpi>,
     /// The configured DPI this state was built from.
     pub committed: Option<Dpi>,
-    /// The DPI the mouse had before a held DPI shift. It goes with this
-    /// state when the mouse goes offline, and [`DpiCycles::reconnected`]
-    /// replaces it.
+    /// Goes with this state when the mouse goes offline, and
+    /// [`DpiCycles::reconnected`] replaces it.
     pub(crate) before_shift: DpiBeforeShift,
 }
 
 impl DpiCycleState {
-    /// Advance to the next preset (wrapping last → first) and return the new
-    /// DPI + the device target to write to. Returns `None` if `presets` is
-    /// empty.
     pub fn cycle(&mut self) -> Option<(Dpi, Option<DeviceRoute>)> {
         if self.presets.is_empty() {
             return None;
@@ -142,8 +118,6 @@ impl DpiCycleState {
         Some(self.select())
     }
 
-    /// Jump to preset `i`, clamping to the list length. Returns the DPI +
-    /// target, or `None` if `presets` is empty.
     pub fn set(&mut self, i: usize) -> Option<(Dpi, Option<DeviceRoute>)> {
         if self.presets.is_empty() {
             return None;
@@ -152,23 +126,20 @@ impl DpiCycleState {
         Some(self.select())
     }
 
-    /// Steps one preset up, stopping at the last.
     pub fn step_up(&mut self) -> Option<(Dpi, Option<DeviceRoute>)> {
         let last = self.presets.len().checked_sub(1)?;
         self.index = (self.index + 1).min(last);
         Some(self.select())
     }
 
-    /// Steps one preset down, stopping at the first.
     pub fn step_down(&mut self) -> Option<(Dpi, Option<DeviceRoute>)> {
         self.presets.len().checked_sub(1)?;
         self.index = self.index.saturating_sub(1);
         Some(self.select())
     }
 
-    /// Steps to the lowest preset above `reading`, the DPI read from a
-    /// mouse OpenLogi never set, stopping at the highest. The index says
-    /// nothing about where such a mouse is.
+    /// `reading` comes from a mouse OpenLogi never set: the index says nothing
+    /// about where such a mouse is.
     pub fn step_up_from(&mut self, reading: Dpi) -> Option<(Dpi, Option<DeviceRoute>)> {
         let reading = self.normalize(reading);
         let dpis = self.normalized_presets();
@@ -179,8 +150,6 @@ impl DpiCycleState {
         Some(self.select())
     }
 
-    /// Steps to the highest preset below `reading`, stopping at the lowest;
-    /// see [`Self::step_up_from`].
     pub fn step_down_from(&mut self, reading: Dpi) -> Option<(Dpi, Option<DeviceRoute>)> {
         let reading = self.normalize(reading);
         let dpis = self.normalized_presets();
@@ -198,7 +167,6 @@ impl DpiCycleState {
             .collect()
     }
 
-    /// The lowest preset, which a held DPI shift drops to.
     #[must_use]
     pub fn lowest(&self) -> Option<Dpi> {
         let low = self.presets.iter().copied().min()?;
@@ -228,7 +196,6 @@ impl DpiCycleState {
     }
 }
 
-/// The position of the preset closest to `dpi`.
 pub(crate) fn nearest_preset(presets: &[Dpi], dpi: Dpi) -> Option<usize> {
     (0..presets.len()).min_by_key(|&i| presets[i].into_inner().abs_diff(dpi.into_inner()))
 }
@@ -287,9 +254,8 @@ mod tests {
         assert_eq!(cycles.current("a"), Some(Dpi::new(1600)));
     }
 
-    /// A mouse OpenLogi never set steps from the DPI it reads: at 1600 with
-    /// the G502's stock presets the next one is 3200, not the 800 after
-    /// index 0. A reading between presets steps to the nearest one past it.
+    /// With the G502's stock presets, the next one after a reading of 1600 is 3200,
+    /// not the 800 after index 0.
     #[test]
     fn a_step_from_a_reading_goes_past_the_mouse_dpi() {
         let mut state = DpiCycleState {
@@ -326,9 +292,7 @@ mod tests {
         let mut cycles = cycles_with("a", 1);
         assert!(cycles.target_for(Some("a")).is_some());
         assert!(cycles.target_for(Some("missing")).is_none());
-        // No key and no selection → nothing to target.
         assert!(cycles.target_for(None).is_none());
-        // The OS-hook path (no key) follows the selection.
         cycles.selected = Some("a".to_string());
         assert!(cycles.target_for(None).is_some());
         assert_eq!(
