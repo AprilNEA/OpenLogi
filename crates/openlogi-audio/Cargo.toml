@@ -11,7 +11,7 @@ keywords = ["logitech", "microphone", "usb-audio", "coreaudio", "yeti"]
 categories = ["hardware-support", "multimedia::audio"]
 
 [dependencies]
-openlogi-core = { version = "0.9.0", path = "../openlogi-core", default-features = false }
+openlogi-core = { version = "0.9.1", path = "../openlogi-core", default-features = false }
 openlogi-device-registry = { workspace = true }
 tracing = { workspace = true }
 
