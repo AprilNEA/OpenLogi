@@ -334,6 +334,19 @@ impl ActionRingSize {
     pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
 }
 
+/// A physical keyboard modifier that can select a complete ring layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum RingModifier {
+    /// Control on all platforms.
+    Ctrl,
+    /// Either Shift key.
+    Shift,
+    /// Alt or Option.
+    Alt,
+    /// Super, Windows or Command.
+    Meta,
+}
+
 /// Per-device Actions Ring settings and application-specific layouts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -353,6 +366,9 @@ pub struct ActionRingConfig {
     /// Complete layout overrides keyed by foreground application identifier.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_app: BTreeMap<String, ActionRingLayout>,
+    /// Complete layouts selected by a held modifier when the ring opens.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub modifiers: BTreeMap<RingModifier, ActionRingLayout>,
 }
 
 impl Default for ActionRingConfig {
@@ -363,6 +379,7 @@ impl Default for ActionRingConfig {
             size: ActionRingSize::default(),
             default: ActionRingLayout::default(),
             per_app: BTreeMap::new(),
+            modifiers: BTreeMap::new(),
         }
     }
 }
@@ -387,6 +404,29 @@ impl ActionRingConfig {
             .and_then(|app| overlay_for(&self.per_app, aliases, app))
             .cloned()
             .unwrap_or_else(|| self.default.clone())
+    }
+
+    /// Choose the first configured held modifier, then the effective app layout.
+    #[must_use]
+    pub fn invocation_layout(
+        &self,
+        aliases: &AppAliases,
+        app_id: Option<&str>,
+        held: crate::config::KeyModifiers,
+    ) -> ActionRingLayout {
+        use RingModifier::{Alt, Ctrl, Meta, Shift};
+
+        [
+            (Ctrl, held.control),
+            (Shift, held.shift),
+            (Alt, held.option),
+            (Meta, held.command),
+        ]
+        .into_iter()
+        .filter(|(_, down)| *down)
+        .find_map(|(key, _)| self.modifiers.get(&key))
+        .cloned()
+        .unwrap_or_else(|| self.effective_layout(aliases, app_id))
     }
 
     /// The key of the `per_app` layout [`Self::effective_layout`] resolves
@@ -416,6 +456,97 @@ const fn default_true() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_modifiers_precede_app_and_default_layouts() {
+        use crate::config::KeyModifiers;
+
+        let mut config: ActionRingConfig = toml::from_str(
+            r#"
+            [per_app.editor.slots]
+            Top = { action = "Undo" }
+            [modifiers.Ctrl.slots]
+            Top = { action = "Copy" }
+            [modifiers.Shift.slots]
+            Top = { action = "Paste" }
+            [modifiers.Alt.slots]
+            Top = { action = "Cut" }
+            [modifiers.Meta.slots]
+            Top = { action = "Redo" }
+        "#,
+        )
+        .unwrap();
+        let held = KeyModifiers {
+            control: true,
+            shift: true,
+            option: true,
+            command: true,
+        };
+        let aliases = AppAliases::default();
+        let none = KeyModifiers::default();
+        for (key, single) in [
+            (
+                RingModifier::Ctrl,
+                KeyModifiers {
+                    control: true,
+                    ..none
+                },
+            ),
+            (
+                RingModifier::Shift,
+                KeyModifiers {
+                    shift: true,
+                    ..none
+                },
+            ),
+            (
+                RingModifier::Alt,
+                KeyModifiers {
+                    option: true,
+                    ..none
+                },
+            ),
+            (
+                RingModifier::Meta,
+                KeyModifiers {
+                    command: true,
+                    ..none
+                },
+            ),
+        ] {
+            assert_eq!(
+                config.invocation_layout(&aliases, Some("editor"), single),
+                config.modifiers[&key]
+            );
+        }
+        assert_eq!(
+            config.invocation_layout(&aliases, Some("editor"), none),
+            config.per_app["editor"]
+        );
+        for key in [
+            RingModifier::Ctrl,
+            RingModifier::Shift,
+            RingModifier::Alt,
+            RingModifier::Meta,
+        ] {
+            let selected = config.invocation_layout(&aliases, Some("editor"), held);
+            assert_eq!(selected, config.modifiers.remove(&key).unwrap());
+        }
+        assert_eq!(
+            config.invocation_layout(&aliases, Some("editor"), held),
+            config.per_app["editor"]
+        );
+        assert_eq!(
+            config.invocation_layout(&aliases, None, held),
+            config.default
+        );
+        toml::from_str::<ActionRingConfig>("[modifiers.F1]").expect_err("unknown modifier");
+        toml::from_str::<ActionRingConfig>(
+            r#"[modifiers.Shift.slots]
+            Top = { action = "ShowActionsRing" }"#,
+        )
+        .expect_err("recursive modifier layout");
+    }
 
     #[test]
     fn default_layout_populates_every_position() {

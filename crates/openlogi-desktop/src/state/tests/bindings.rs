@@ -215,6 +215,42 @@ fn a_binding_committed_in_a_per_app_profile_leaves_the_global_one_alone() {
     );
 }
 
+#[test]
+fn saving_a_default_ring_slot_preserves_modifier_layouts_on_disk() {
+    use openlogi_core::config::ConfigFile;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+    std::fs::write(
+        &path,
+        format!(
+            r#"schema_version = 11
+[devices."{KNOWN_MOUSE_KEY}".action_ring.modifiers.Shift.slots]
+Top = {{ action = "Redo", label = "Again" }}
+"#
+        ),
+    )
+    .unwrap();
+    let (config, file) = ConfigFile::load_from_path(&path).unwrap();
+    let expected = config.action_ring(KNOWN_MOUSE_KEY).modifiers;
+    let resolver = AssetResolver::new();
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        persistence: ConfigPersistence::UserFile(file),
+        ..Sources::in_memory(config, &resolver, commands)
+    });
+    let _ = state.commit_action_ring_slot(ActionRingSlot::Top, Some(ring_action(Action::Paste)));
+    let saved = Config::load_from_path(&path)
+        .unwrap()
+        .action_ring(KNOWN_MOUSE_KEY);
+    assert_eq!(
+        saved.default.slots[&ActionRingSlot::Top].action(),
+        &Action::Paste
+    );
+    assert_eq!(saved.modifiers, expected);
+}
+
 fn ring_action(action: Action) -> RingAction {
     RingAction::new(action).expect("test action must be valid in the Actions Ring")
 }
