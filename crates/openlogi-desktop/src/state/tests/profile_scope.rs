@@ -59,7 +59,7 @@ fn failed_profile_reset_or_removal_keeps_both_profiles_and_editors() {
 }
 
 #[test]
-fn failed_bulk_image_save_cleans_every_new_asset_without_reloading() {
+fn failed_image_save_keeps_restored_shared_asset_without_reloading() {
     use std::io::Cursor;
 
     use openlogi_core::binding::GridKey;
@@ -76,34 +76,29 @@ fn failed_bulk_image_save_cleans_every_new_asset_without_reloading() {
     }
 
     let dir = tempfile::tempdir().unwrap();
-    let first = materialize_keypad_image(dir.path(), &png([255, 0, 0])).unwrap();
-    let second = materialize_keypad_image(dir.path(), &png([0, 0, 255])).unwrap();
-    let first_path = dir.path().join(&first.0);
-    let second_path = dir.path().join(&second.0);
-    assert!(first_path.exists() && second_path.exists());
+    let bytes = png([255, 0, 0]);
+    let relative = materialize_keypad_image(dir.path(), &bytes).unwrap();
+    let path = dir.path().join(&relative);
+    let original = ButtonId::grid(GridKey::TopLeft);
+    let target = ButtonId::grid(GridKey::Middle);
+    let source = KeyImageSource::Custom(relative);
+    let mut config = Config::ephemeral();
+    config.set_key_image_source(KNOWN_MOUSE_KEY, None, original, Some(source.clone()));
+    std::fs::remove_file(&path).unwrap();
 
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
         persistence: ConfigPersistence::ReadOnly("read-only".into()),
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(config, &resolver, commands)
     });
-    let _ = state.commit_keypad_key_images_inner(vec![
-        (
-            ButtonId::grid(GridKey::TopLeft),
-            Some(KeyImageSource::Custom(first.0)),
-            first.1,
-        ),
-        (
-            ButtonId::grid(GridKey::Middle),
-            Some(KeyImageSource::Custom(second.0)),
-            second.1,
-        ),
-    ]);
+    let restored = materialize_keypad_image(dir.path(), &bytes).unwrap();
+    let _ = state.commit_keypad_key_image(target, Some(KeyImageSource::Custom(restored)));
 
-    assert!(!first_path.exists());
-    assert!(!second_path.exists());
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+    assert_eq!(state.stored_keypad_key_image_source(original), Some(source));
+    assert_eq!(state.stored_keypad_key_image_source(target), None);
     assert_eq!(state.config_issue(), Some("read-only"));
     assert!(receiver.try_recv().is_err());
 }

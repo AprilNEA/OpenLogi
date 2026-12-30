@@ -29,6 +29,7 @@ impl Render for CalculatorInspector {
                     x_frac: 0.5,
                     y_frac: 0.1,
                     binding: "Copy".into(),
+                    cap_caption: None,
                     binding_icon: action_icon_path(&Action::Copy),
                     bound: true,
                     lcd_icon: None,

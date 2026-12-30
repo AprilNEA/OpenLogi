@@ -1062,47 +1062,6 @@ fn device_keys(
     (key_surface(asset, keypad, gaming), gaming)
 }
 
-fn binding_line(
-    binding: SharedString,
-    icon: Option<&'static str>,
-    max_w: f32,
-    highlighted: bool,
-    pal: &Palette,
-) -> gpui::Div {
-    h_flex()
-        .items_center()
-        .justify_center()
-        .gap(px(2.))
-        .max_w(px(max_w))
-        .when_some(icon, |row, icon| {
-            row.child(
-                svg()
-                    .path(icon)
-                    .size(px(9.))
-                    .flex_none()
-                    .text_color(if highlighted {
-                        rgb(ACCENT_BLUE).into()
-                    } else {
-                        pal.text_muted
-                    }),
-            )
-        })
-        .child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_caption()
-                .text_color(if highlighted {
-                    rgb(ACCENT_BLUE).into()
-                } else {
-                    pal.text_muted
-                })
-                .child(binding),
-        )
-}
-
 /// The widest the render may get. The whole pane — the render and any band
 /// of cards beside the board — keeps to what [`KEYS_CONTENT_W`] leaves beside
 /// a `column_w` inspector column, so the column always fits beside it in the
@@ -1187,6 +1146,8 @@ struct KeySlot {
     /// What the key does now: the bound action's name, or what it does
     /// unbound (see [`unbound_binding`]).
     binding: SharedString,
+    /// A shorter label for the drawn key only; tooltips and the overview retain the full action.
+    cap_caption: Option<SharedString>,
     /// The icon for [`Self::binding`].
     binding_icon: &'static str,
     /// Whether an action is bound, rather than the key doing what it does
@@ -1255,6 +1216,7 @@ fn key_slots_from_layouts(
                             || tr!("keyboard.g_key_profile", profile => profile.label()),
                             |name| SharedString::from(name.to_owned()),
                         ),
+                    cap_caption: None,
                     binding_icon: NATIVE_FUNCTION_ICON,
                     bound: profile == scope.g_profile,
                     lcd_icon: None,
@@ -1278,6 +1240,11 @@ fn key_slots_from_layouts(
                 x_frac: layout.point.x_frac,
                 y_frac: layout.point.y_frac,
                 binding,
+                cap_caption: match &bound {
+                    Some(Action::PreviousKeypadPage) => Some(tr!("keyboard.previous_page")),
+                    Some(Action::NextKeypadPage) => Some(tr!("keyboard.next_page")),
+                    _ => None,
+                },
                 binding_icon,
                 bound: bound.is_some(),
                 lcd_icon: bound
@@ -2102,10 +2069,13 @@ impl FunctionRowView {
                 // Short windows scroll the catalog instead of clipping its last stencils.
                 let max_h = (window.viewport_size().height - window.rem_size() * 2.)
                     .max(window.rem_size() * 4.);
-                compact_panel(pal).w(px(320.)).max_h(max_h).child(
+                let panel = compact_panel(pal)
+                    .debug_selector(|| "keypad-stencil-panel".into())
+                    .w(px(320.))
+                    .max_h(max_h);
+                panel.child(
                     div()
                         .id("keypad-stencil-scroll")
-                        .debug_selector(|| "keypad-stencil-scroll".into())
                         .overflow_y_scrollbar()
                         .child(title(tr!("action_ring.use_action_icon"), pal))
                         .child(divider(pal))
@@ -2235,6 +2205,7 @@ impl FunctionRowView {
         ));
 
         let mut panel = compact_panel(pal)
+            .debug_selector(|| "key-inspector-card".into())
             .max_h_full()
             .child(title_header(&key_name, app.as_deref(), &pal))
             .child(divider(pal));

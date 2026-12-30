@@ -93,6 +93,10 @@ impl ConfigState {
         self.generation
     }
 
+    fn advance_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
     /// Whether another writer saved `config.toml` since this process last
     /// loaded or saved it, asked when the agent reports it loaded the file
     /// at `reported`.
@@ -132,11 +136,23 @@ impl ConfigState {
     pub(super) fn edit<R>(&mut self, edit: impl FnOnce(&mut Config) -> R) -> R {
         let previous = self.current.clone();
         let result = edit(&mut self.current);
-        // Inventory refreshes edit even when adoption changes nothing.
         if !self.current.same_persisted_content(&previous) {
-            self.generation = self.generation.wrapping_add(1);
+            self.advance_generation();
         }
         result
+    }
+
+    /// Route adoption and identity reconciliation report their own changes.
+    /// Trust that result rather than cloning the live config on every snapshot.
+    pub(super) fn reconcile_inventory(
+        &mut self,
+        reconcile: impl FnOnce(&mut Config) -> bool,
+    ) -> bool {
+        let changed = reconcile(&mut self.current);
+        if changed {
+            self.advance_generation();
+        }
+        changed
     }
 
     /// Persist the live revision, restoring the last persisted one on failure.
@@ -201,7 +217,7 @@ impl ConfigState {
             }
         };
         if result.is_ok() {
-            self.generation = self.generation.wrapping_add(1);
+            self.advance_generation();
         }
         result
     }
@@ -224,7 +240,7 @@ impl ConfigState {
 
     fn restore(&mut self) {
         self.current.clone_from(&self.persisted);
-        self.generation = self.generation.wrapping_add(1);
+        self.advance_generation();
     }
 }
 

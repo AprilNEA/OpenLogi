@@ -62,6 +62,16 @@ pub(crate) struct KeypadImportOutcome {
 }
 
 impl KeypadImportSnapshot {
+    /// Materialize test packages under an isolated asset root.
+    #[cfg(test)]
+    pub(crate) fn prepare_in(
+        mut self,
+        config_dir: &std::path::Path,
+    ) -> Result<KeypadImportOutcome, String> {
+        config_dir.clone_into(&mut self.config_dir);
+        self.prepare()
+    }
+
     pub(crate) fn prepare(mut self) -> Result<KeypadImportOutcome, String> {
         let id = self
             .config

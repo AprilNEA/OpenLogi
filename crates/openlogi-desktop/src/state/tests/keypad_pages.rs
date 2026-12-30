@@ -138,6 +138,28 @@ fn import_review_shows_exact_actions_and_live_pages_that_would_be_pruned() {
 }
 
 #[test]
+fn active_profile_follows_an_image_only_executable_override() {
+    use openlogi_core::config::KeyImageSource;
+
+    let (mut state, _commands) = keypad_state();
+    let button = slot(1, GridKey::Middle);
+    let _ = state.commit_binding(button, Action::Copy);
+    let _ = state.set_foreground(ForegroundApps {
+        current: None,
+        recent: vec![app(r"c:\apps\editor.exe", "Editor")],
+    });
+    let _ = state.set_editing_app(Some("exe:editor.exe".into()));
+    let image = KeyImageSource::Custom("images/editor.png".into());
+    let _ = state.commit_keypad_key_image(button, Some(image));
+    let _ = state.set_editing_app(None);
+    assert_eq!(state.active_profile_name(), Some("Editor"));
+
+    let _ = state.set_editing_app(Some("exe:editor.exe".into()));
+    let _ = state.commit_keypad_key_image(button, None);
+    assert_eq!(state.active_profile_name(), None);
+}
+
+#[test]
 fn keypad_image_commits_follow_the_exact_open_profile() {
     use openlogi_core::config::KeyImageSource;
 

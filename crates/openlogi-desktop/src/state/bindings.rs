@@ -1,7 +1,6 @@
 //! Mouse, gesture, and keyboard binding commits.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 
 use openlogi_core::binding::{
     Action, Binding, ButtonId, GamingLayout, GestureDirection, KeypadPage, LongPressBinding,
@@ -11,8 +10,7 @@ use openlogi_core::bindings::{
     bindings_for, button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for,
 };
 use openlogi_core::config::{Config, KeyImageSource, KeyTrigger};
-use openlogi_core::keypad_package::{NewKeypadAsset, cleanup_new_keypad_asset};
-use tracing::{debug, warn};
+use tracing::debug;
 
 use crate::features::mouse::thumbwheel::{ThumbwheelPair, ThumbwheelPreset};
 use crate::state::devices::DeviceRecord;
@@ -83,6 +81,13 @@ impl BindingState {
         }
     }
 
+    /// A draft with no exact bindings inherits Default. Passing its app ID to
+    /// the foreground matcher would resurrect a different exe or alias profile.
+    fn binding_profile(&self, config: &Config, persistent_key: Option<&str>) -> Option<&str> {
+        let app = self.editing_app(persistent_key)?;
+        config.per_app_overrides(persistent_key?, app).map(|_| app)
+    }
+
     fn editing_gshift(&self, persistent_key: Option<&str>) -> bool {
         self.layer(persistent_key) == Some(&Layer::GShift)
     }
@@ -115,7 +120,7 @@ impl BindingState {
         let mut button_bindings = bindings_for(
             config,
             persistent_key,
-            self.editing_app(persistent_key),
+            self.binding_profile(config, persistent_key),
             layout,
         );
         if self.editing_gshift(persistent_key)
@@ -317,7 +322,8 @@ impl AppState {
         let key = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key);
-        button_bindings_for(&self.config, key, self.editing_app(), None)
+        let profile = self.bindings.binding_profile(&self.config, key);
+        button_bindings_for(&self.config, key, profile, None)
             .into_iter()
             .filter(|(button, _)| button.grid_slot().is_some())
             .filter_map(|(button, binding)| Some((button, binding.key_action()?)))
@@ -355,54 +361,19 @@ impl AppState {
         button: ButtonId,
         source: Option<KeyImageSource>,
     ) -> StateEvents {
-        self.commit_keypad_key_images_inner(vec![(button, source, None)])
-    }
-
-    /// Commit a newly materialized image, removing it only if the save fails.
-    pub fn commit_keypad_key_image_asset(
-        &mut self,
-        button: ButtonId,
-        relative: PathBuf,
-        cleanup: Option<NewKeypadAsset>,
-    ) -> StateEvents {
-        self.commit_keypad_key_images_inner(vec![(
-            button,
-            Some(KeyImageSource::Custom(relative)),
-            cleanup,
-        )])
-    }
-
-    pub(super) fn commit_keypad_key_images_inner(
-        &mut self,
-        images: Vec<(ButtonId, Option<KeyImageSource>, Option<NewKeypadAsset>)>,
-    ) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
-        let saved = (|| {
-            let Some(key) = self
-                .current_record()
-                .and_then(DeviceRecord::persistent_config_key)
-                .map(str::to_string)
-            else {
-                return false;
-            };
-            let app = self.editing_app().map(str::to_string);
-            self.config.edit(|config| {
-                for (button, source, _) in &images {
-                    config.set_key_image_source(&key, app.as_deref(), *button, source.clone());
-                }
-            });
-            self.persist_and_reload("keypad images")
-        })();
-        if !saved {
-            for (button, _, cleanup) in images {
-                let Some(asset) = cleanup else {
-                    continue;
-                };
-                if let Err(error) = cleanup_new_keypad_asset(asset) {
-                    warn!(%error, ?button, "could not remove an uncommitted keypad image");
-                }
-            }
-        }
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            return events;
+        };
+        let app = self.editing_app().map(str::to_string);
+        self.config.edit(|config| {
+            config.set_key_image_source(&key, app.as_deref(), button, source);
+        });
+        self.persist_and_reload("keypad images");
         events
     }
 

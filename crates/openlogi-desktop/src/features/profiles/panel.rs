@@ -20,10 +20,7 @@ use gpui_kit::component::{
 use openlogi_core::binding::{ActionRingIcon, ButtonId, GridKey, GridSlot, KeypadPage};
 use openlogi_core::config::{KeyImageSource, KeypadProfileMetadata, is_safe_relative_image_path};
 use openlogi_core::key_image::render_key_image;
-use openlogi_core::keypad_package::{
-    KeypadPackage, NewKeypadAsset, cleanup_new_keypad_asset, materialize_keypad_image,
-    read_keypad_image,
-};
+use openlogi_core::keypad_package::{KeypadPackage, materialize_keypad_image, read_keypad_image};
 use openlogi_core::paths;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,21 +124,14 @@ fn open_import_confirmation(
         pruned_pages,
     } = confirmation;
     let cancel_panel = panel.clone();
-    window.open_alert_dialog(cx, move |alert, _, cx| {
+    window.open_alert_dialog(cx, move |alert, window, cx| {
         let pal = theme::palette(cx);
+        // Only trusted text belongs in the fixed header. Kit scrolls the body independently.
         alert
-            .title(tr!(
-                "profiles.activate_profile_question",
-                name => metadata.name.clone()
-            ))
-            .description(tr!("profiles.activate_profile_description"))
-            .child(import_review_details(
-                &metadata,
-                &target,
-                &pruned_pages,
-                &review,
-                pal,
-            ))
+            .width(window.rem_size() * 34.)
+            .title(tr!("profiles.activate_profile"))
+            .description(import_warnings(&pruned_pages, pal))
+            .child(import_review_details(&metadata, &target, &review, pal))
             .button_props(
                 DialogButtonProps::default()
                     .ok_text(tr!("profiles.activate_profile"))
@@ -172,15 +162,42 @@ fn open_import_confirmation(
     });
 }
 
+fn import_warnings(pruned_pages: &str, pal: Palette) -> gpui::Div {
+    v_flex()
+        .gap_1()
+        .text_caption()
+        .child(tr!("profiles.activate_profile_description"))
+        .child(
+            div()
+                .debug_selector(|| "keypad-import-unsigned-warning".into())
+                .text_color(pal.text_danger)
+                .child(tr!("profiles.import_unsigned_warning")),
+        )
+        .when(!pruned_pages.is_empty(), |warnings| {
+            warnings.child(
+                div()
+                    .debug_selector(|| "keypad-import-pruned-pages".into())
+                    .text_color(pal.text_danger)
+                    .child(tr!("profiles.import_prunes_pages", pages => pruned_pages)),
+            )
+        })
+}
+
 fn import_review_details(
     metadata: &KeypadProfileMetadata,
     target: &str,
-    pruned_pages: &str,
     review: &KeypadImportReview,
     pal: Palette,
 ) -> gpui::Div {
     v_flex()
+        .debug_selector(|| "keypad-import-details".into())
+        .flex_shrink_0()
+        .min_w_0()
         .gap_2()
+        .child(div().text_body().child(tr!(
+            "profiles.activate_profile_question",
+            name => metadata.name.as_str()
+        )))
         .child(metadata_row(
             tr!("profiles.import_target"),
             target.to_string(),
@@ -196,18 +213,6 @@ fn import_review_details(
                 pal,
             ))
         })
-        .when(!pruned_pages.is_empty(), |details| {
-            details.child(
-                div()
-                    .debug_selector(|| "keypad-import-pruned-pages".into())
-                    .text_caption()
-                    .text_color(pal.text_danger)
-                    .child(tr!(
-                        "profiles.import_prunes_pages",
-                        pages => pruned_pages.to_string()
-                    )),
-            )
-        })
         .child(
             div()
                 .text_caption()
@@ -218,18 +223,14 @@ fn import_review_details(
             v_flex()
                 .gap_1()
                 .children(review.bindings.iter().map(|(button, line)| {
-                    let selector = format!("keypad-import-binding-{}", button.config_name());
+                    let button = *button;
                     div()
-                        .debug_selector(move || selector.clone())
+                        .debug_selector(move || {
+                            format!("keypad-import-binding-{}", button.config_name())
+                        })
                         .text_caption()
                         .child(line.clone())
                 })),
-        )
-        .child(
-            div()
-                .text_caption()
-                .text_color(pal.text_danger)
-                .child(tr!("profiles.import_unsigned_warning")),
         )
 }
 
@@ -527,6 +528,13 @@ impl ProfilesPanel {
             })
     }
 
+    /// Only the rendered keypad, profile and config can authorize a pending action.
+    pub(crate) fn current_revision(&self, cx: &App) -> Option<u64> {
+        let (scope, _) = self.scope.ready()?;
+        self.scope_is_current(self.scope_revision, scope, cx)
+            .then_some(self.scope_revision)
+    }
+
     fn bound_scope(&self, button: ButtonId, cx: &App) -> Option<ProfileScope> {
         let state = AppState::try_read(cx)?;
         let ButtonId::Grid(slot) = button else {
@@ -680,64 +688,31 @@ impl ProfilesPanel {
         revision: u64,
         scope: &ProfileScope,
         button: ButtonId,
-        result: Result<Option<(PathBuf, Option<NewKeypadAsset>)>, String>,
+        result: Result<Option<PathBuf>, String>,
         cx: &mut Context<Self>,
     ) {
-        let asset = match result {
-            Ok(Some(asset)) => asset,
-            Ok(None) => {
-                self.finish_operation(operation);
-                cx.notify();
-                return;
-            }
-            Err(error) => {
-                self.finish_operation(operation);
-                self.error = Some(PanelError::Image(error));
-                cx.notify();
-                return;
-            }
+        let relative = match result {
+            Ok(Some(relative)) => relative,
+            Ok(None) => return self.cancel_operation(operation, cx),
+            Err(error) => return self.fail_operation(operation, PanelError::Image(error), cx),
         };
         if !self.scope_is_current(revision, scope, cx) {
-            match asset.1 {
-                Some(cleanup) => self.spawn_cleanup(vec![cleanup], operation, cx),
-                None => self.finish_operation(operation),
-            }
-            self.error = Some(PanelError::StaleOperation);
-            cx.notify();
+            self.fail_operation(operation, PanelError::StaleOperation, cx);
             return;
         }
-        if self.previews.get(&asset.0).is_some_and(|versions| {
+        if self.previews.get(&relative).is_some_and(|versions| {
             versions
                 .values()
-                .any(|entry| matches!(entry, PreviewEntry::Failed(_)))
+                .any(|entry| !matches!(entry, PreviewEntry::Ready(_)))
         }) {
-            self.previews.remove(&asset.0);
+            // Restoring the same path need not change config. Reject pending pre-restore reads.
+            self.advance_revision();
         }
         self.finish_operation(operation);
         AppState::apply(cx, |state| {
-            state.commit_keypad_key_image_asset(button, asset.0, asset.1)
+            state.commit_keypad_key_image(button, Some(KeyImageSource::Custom(relative)))
         });
         cx.notify();
-    }
-
-    fn spawn_cleanup(
-        &mut self,
-        assets: Vec<NewKeypadAsset>,
-        operation: u64,
-        cx: &mut Context<Self>,
-    ) {
-        let task = cx.spawn(async move |panel, cx| {
-            cx.background_executor()
-                .spawn(async move { cleanup_assets(assets) })
-                .await;
-            panel
-                .update(cx, |panel, cx| {
-                    panel.finish_operation(operation);
-                    cx.notify();
-                })
-                .ok();
-        });
-        self.tasks.push(task);
     }
 
     pub(crate) fn use_action_icon(&mut self, button: ButtonId, cx: &mut Context<Self>) {
@@ -939,8 +914,10 @@ impl ProfilesPanel {
             Err(error) => Err(error),
         };
         self.finish_operation(operation);
-        if let Err(error) = result {
-            self.error = Some(PanelError::Action(error));
+        match result {
+            // A reimport can restore missing images without changing the config.
+            Ok(()) => self.advance_revision(),
+            Err(error) => self.error = Some(PanelError::Action(error)),
         }
         cx.notify();
     }
@@ -952,41 +929,65 @@ impl ProfilesPanel {
         let Some(scope) = self.scope.ready().map(|(scope, _)| scope.clone()) else {
             return;
         };
-        let name = {
-            let state = AppState::global(cx);
-            let state = state.read(cx);
-            scope.app.as_deref().map_or_else(
-                || tr!("profiles.default_profile").to_string(),
-                |app| profile_name(state, app),
-            )
-        };
-        self.begin_export(
-            scope,
-            KeypadProfileMetadata {
-                name: name.clone(),
-                author: None,
-                description: None,
-            },
-            name,
-            window,
-            cx,
-        );
+        let revision = self.scope_revision;
+        let operation = self.begin_operation();
+        let panel = cx.entity();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            alert
+                .title(tr!("profiles.export_profile"))
+                .description(
+                    div()
+                        .debug_selector(|| "keypad-export-warning".into())
+                        .child(tr!("profiles.export_warning")),
+                )
+                .ok_text(tr!("profiles.export_profile"))
+                .cancel_text(tr!("common.cancel"))
+                .show_cancel(true)
+                .on_ok({
+                    let panel = panel.clone();
+                    let scope = scope.clone();
+                    move |_, window, cx| {
+                        panel.update(cx, |panel, cx| {
+                            panel.begin_export(operation, revision, scope.clone(), window, cx);
+                        });
+                        true
+                    }
+                })
+                .on_cancel({
+                    let panel = panel.clone();
+                    move |_, _, cx| {
+                        panel.update(cx, |panel, cx| panel.cancel_operation(operation, cx));
+                        true
+                    }
+                })
+        });
+        cx.notify();
     }
 
     fn begin_export(
         &mut self,
+        operation: u64,
+        revision: u64,
         scope: ProfileScope,
-        metadata: KeypadProfileMetadata,
-        name: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let revision = self.scope_revision;
-        let operation = self.begin_operation();
-        let snapshot = {
-            let state = AppState::global(cx);
-            state.read(cx).keypad_export_snapshot(&scope.key)
+        if !self.scope_is_current(revision, &scope, cx) {
+            self.fail_operation(operation, PanelError::StaleOperation, cx);
+            return;
+        }
+        let state = AppState::global(cx);
+        let state = state.read(cx);
+        let name = scope.app.as_deref().map_or_else(
+            || tr!("profiles.default_profile").to_string(),
+            |app| profile_name(state, app),
+        );
+        let metadata = KeypadProfileMetadata {
+            name: name.clone(),
+            author: None,
+            description: None,
         };
+        let snapshot = state.keypad_export_snapshot(&scope.key);
         let snapshot = match snapshot {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -994,16 +995,12 @@ impl ProfilesPanel {
                 return;
             }
         };
-        let background_scope = scope.clone();
         let task = cx.spawn_in(window, async move |panel, cx| {
-            let result = cx
+            let (result, scope) = cx
                 .background_executor()
                 .spawn(async move {
-                    snapshot.export_active(
-                        &background_scope.key,
-                        background_scope.app.as_deref(),
-                        metadata,
-                    )
+                    let result = snapshot.export_active(&scope.key, scope.app.as_deref(), metadata);
+                    (result, scope)
                 })
                 .await;
             let outcome = (result, name);
@@ -1052,32 +1049,35 @@ impl ProfilesPanel {
                 return;
             }
         };
+        let revision = self.scope_revision;
         let suggested_name = export_filename(name);
         let receiver = cx.prompt_for_new_path(&directory, Some(suggested_name.as_str()));
         let task = cx.spawn_in(window, async move |panel, cx| {
-            let selected = match receiver.await {
-                Ok(Ok(path)) => Ok(path),
-                Ok(Err(error)) => Err(error.to_string()),
-                Err(error) => Err(error.to_string()),
-            };
-            let result = match selected {
-                Ok(Some(path)) => cx
-                    .background_executor()
-                    .spawn(async move {
-                        package
-                            .write_to_path(&path)
-                            .map_err(|error| error.to_string())
-                    })
-                    .await
-                    .map(Some),
-                Ok(None) => Ok(None),
-                Err(error) => Err(error),
+            let result = match receiver.await {
+                Ok(Ok(Some(path))) => {
+                    let Ok(current) =
+                        panel.update_in(cx, |panel, _, cx| panel.current_revision(cx))
+                    else {
+                        return;
+                    };
+                    if current == Some(revision) {
+                        cx.background_executor()
+                            .spawn(async move { package.write_to_path(&path) })
+                            .await
+                            .map_err(|error| PanelError::Action(error.to_string()))
+                    } else {
+                        Err(PanelError::StaleOperation)
+                    }
+                }
+                Ok(Ok(None)) => Ok(()),
+                Ok(Err(error)) => Err(PanelError::Action(error.to_string())),
+                Err(error) => Err(PanelError::Action(error.to_string())),
             };
             panel
                 .update_in(cx, |panel, _, cx| {
                     panel.finish_operation(operation);
                     if let Err(error) = result {
-                        panel.error = Some(PanelError::Action(error));
+                        panel.error = Some(error);
                     }
                     cx.notify();
                 })
@@ -1122,24 +1122,13 @@ fn load_preview(root: &Path, relative: &Path, tile_size: u16) -> Result<Vec<u8>,
     render_key_image(&bytes, tile_size).map_err(|error| error.to_string())
 }
 
-fn materialize_one(root: &Path, path: &Path) -> Result<(PathBuf, Option<NewKeypadAsset>), String> {
+fn materialize_one(root: &Path, path: &Path) -> Result<PathBuf, String> {
     let bytes = read_keypad_image(path).map_err(|error| error.to_string())?;
     materialize_bytes(root, &bytes)
 }
 
-fn materialize_bytes(
-    root: &Path,
-    bytes: &[u8],
-) -> Result<(PathBuf, Option<NewKeypadAsset>), String> {
+fn materialize_bytes(root: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     materialize_keypad_image(root, bytes).map_err(|error| error.to_string())
-}
-
-fn cleanup_assets(assets: Vec<NewKeypadAsset>) {
-    for asset in assets {
-        if let Err(error) = cleanup_new_keypad_asset(asset) {
-            tracing::warn!(%error, "could not remove an uncommitted keypad image");
-        }
-    }
 }
 
 fn apply_state<T>(
@@ -1363,8 +1352,7 @@ mod tests {
     async fn restoring_a_failed_preview_reloads_the_same_asset(cx: &mut TestAppContext) {
         let _locale = LOCALE_LOCK.lock().unwrap();
         let directory = tempfile::tempdir().unwrap();
-        let (relative, _asset) =
-            materialize_keypad_image(directory.path(), KEYPAD_PRESETS[0].bytes).unwrap();
+        let relative = materialize_keypad_image(directory.path(), KEYPAD_PRESETS[0].bytes).unwrap();
         std::fs::remove_file(directory.path().join(&relative)).unwrap();
         let (mut state, _commands) = keypad_state();
         let tile_size = state.current_keypad().unwrap().key_display.key_size;
@@ -1396,7 +1384,7 @@ mod tests {
                 revision,
                 &scope,
                 button,
-                Ok(Some((relative.clone(), None))),
+                Ok(Some(relative.clone())),
                 cx,
             );
             panel.sync_from_state(KeypadPage::FIRST, cx);
@@ -1406,6 +1394,68 @@ mod tests {
                 matches!(panel.preview(&relative, tile_size), Preview::Ready(_))
             })
             .await;
+    }
+
+    #[gpui::test]
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "Locale must stay fixed across awaits to serialize parallel tests"
+    )]
+    async fn restoring_an_image_rejects_a_pending_missing_file_result(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let bytes = KEYPAD_PRESETS[0].bytes;
+        let relative = materialize_keypad_image(directory.path(), bytes).unwrap();
+        std::fs::remove_file(directory.path().join(&relative)).unwrap();
+        let (mut state, _commands) = keypad_state();
+        let tile_size = state.current_keypad().unwrap().key_display.key_size;
+        let button = grid_button(KeypadPage::FIRST, GridKey::TopLeft);
+        let _ = state.commit_binding(button, Action::Copy);
+        let (panel, cx) = show_panel(cx, state);
+
+        // Hold the foreground callback until the same path is restored and scheduled again.
+        panel.update(cx, |panel, cx| {
+            panel.set_config_root(directory.path().to_path_buf());
+            AppState::apply(cx, |state| {
+                state
+                    .commit_keypad_key_image(button, Some(KeyImageSource::Custom(relative.clone())))
+            });
+            panel.sync_from_state(KeypadPage::FIRST, cx);
+            let missing = super::load_preview(directory.path(), &relative, tile_size).unwrap_err();
+            let generation = panel.config_generation;
+            let revision = panel.scope_revision;
+            let operation = panel.begin_operation();
+            let scope = ready_scope(panel);
+            let restored = materialize_keypad_image(directory.path(), bytes).unwrap();
+            panel.finish_single_image(operation, revision, &scope, button, Ok(Some(restored)), cx);
+            panel.sync_from_state(KeypadPage::FIRST, cx);
+            assert_eq!(panel.config_generation, generation);
+            panel.finish_preview(&relative, tile_size, revision, Err(missing), cx);
+        });
+        cx.cx
+            .condition(&panel, |panel, _| {
+                !matches!(panel.preview(&relative, tile_size), Preview::Loading)
+            })
+            .await;
+        panel.update(cx, |panel, cx| {
+            let Preview::Ready(image) = panel.preview(&relative, tile_size) else {
+                panic!("a pre-restoration error replaced the restored image");
+            };
+            let operation = panel.begin_operation();
+            let scope = ready_scope(panel);
+            panel.finish_single_image(
+                operation,
+                panel.scope_revision,
+                &scope,
+                button,
+                Ok(Some(relative.clone())),
+                cx,
+            );
+            assert!(matches!(
+                panel.preview(&relative, tile_size),
+                Preview::Ready(current) if Arc::ptr_eq(&current, &image)
+            ));
+        });
     }
 
     #[gpui::test]
@@ -1466,7 +1516,7 @@ mod tests {
                 revision,
                 &scope,
                 button,
-                Ok(Some((PathBuf::from("images/keypad/stale.png"), None))),
+                Ok(Some(PathBuf::from("images/keypad/stale.png"))),
                 cx,
             );
         });
@@ -1487,9 +1537,17 @@ mod tests {
     #[gpui::test]
     fn single_image_completion_rejects_an_unavailable_scope(cx: &mut TestAppContext) {
         let _locale = LOCALE_LOCK.lock().unwrap();
-        let (mut state, _commands) = keypad_state();
+        let (mut state, mut commands) = keypad_state();
         let button = grid_button(KeypadPage::FIRST, GridKey::TopLeft);
         let _ = state.commit_binding(button, Action::Copy);
+        let directory = tempfile::tempdir().unwrap();
+        let bytes = KEYPAD_PRESETS[0].bytes;
+        let relative = materialize_keypad_image(directory.path(), bytes).unwrap();
+        let path = directory.path().join(&relative);
+        let other = grid_button(KeypadPage::FIRST, GridKey::Middle);
+        let _ = state.commit_binding(other, Action::Paste);
+        let _ = state.commit_keypad_key_image(other, Some(KeyImageSource::Custom(relative)));
+        std::fs::remove_file(&path).unwrap();
         let (panel, cx) = show_panel(cx, state);
         let (operation, revision, scope) = panel.update(cx, |panel, _| {
             let operation = panel.begin_operation();
@@ -1498,18 +1556,16 @@ mod tests {
         });
 
         leave_ready_scope(&panel, cx);
+        while commands.try_recv().is_ok() {}
+        let restored = materialize_keypad_image(directory.path(), bytes).unwrap();
         panel.update(cx, |panel, cx| {
-            panel.finish_single_image(
-                operation,
-                revision,
-                &scope,
-                button,
-                Ok(Some((PathBuf::from("images/keypad/stale.png"), None))),
-                cx,
-            );
+            panel.finish_single_image(operation, revision, &scope, button, Ok(Some(restored)), cx);
         });
 
+        cx.run_until_parked();
         assert_stale(&panel, cx);
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+        assert!(commands.try_recv().is_err());
     }
 
     #[gpui::test]
@@ -1674,6 +1730,93 @@ mod tests {
         clippy::await_holding_lock,
         reason = "Locale must stay fixed across awaits to serialize parallel tests"
     )]
+    async fn reimporting_unchanged_profile_reloads_restored_preview(cx: &mut TestAppContext) {
+        use openlogi_core::binding::Binding;
+        use openlogi_core::config::Config;
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let bytes = KEYPAD_PRESETS[0].bytes;
+        let relative = materialize_keypad_image(directory.path(), bytes).unwrap();
+        let (mut state, _commands) = keypad_state();
+        let keypad = state.current_keypad().unwrap();
+        let tile_size = keypad.key_display.key_size;
+        let key = state.current_record().unwrap().device_key();
+        let button = grid_button(KeypadPage::FIRST, GridKey::TopLeft);
+        let _ = state.commit_binding(button, Action::Copy);
+        let mut source = Config::ephemeral();
+        source.set_binding(key.as_str(), button, Binding::Single(Action::Copy));
+        source.set_key_image_source(
+            key.as_str(),
+            None,
+            button,
+            Some(KeyImageSource::Custom(relative.clone())),
+        );
+        let package = Arc::new(
+            source
+                .export_active_keypad_package(
+                    key.as_str(),
+                    keypad,
+                    None,
+                    KeypadProfileMetadata {
+                        name: "Community".to_string(),
+                        author: None,
+                        description: None,
+                    },
+                    directory.path(),
+                )
+                .unwrap(),
+        );
+        let prepare = |state: &AppState| {
+            state
+                .keypad_import_snapshot(&key, &package)
+                .unwrap()
+                .prepare_in(directory.path())
+                .unwrap()
+        };
+        let first = prepare(&state);
+        std::fs::remove_file(directory.path().join(&relative)).unwrap();
+        let (panel, cx) = show_panel(cx, state);
+        panel.update(cx, |panel, cx| {
+            panel.set_config_root(directory.path().to_path_buf());
+            super::apply_state(cx, |state| state.commit_keypad_import(first)).unwrap();
+            panel.sync_from_state(KeypadPage::FIRST, cx);
+        });
+        cx.cx
+            .condition(&panel, |panel, _| {
+                matches!(panel.preview(&relative, tile_size), Preview::Failed(_))
+            })
+            .await;
+
+        panel.update(cx, |panel, cx| {
+            let operation = panel.begin_operation();
+            let revision = panel.scope_revision;
+            let scope = ready_scope(panel);
+            let state = AppState::global(cx);
+            let generation = state.read(cx).config_generation();
+            let outcome = prepare(state.read(cx));
+            panel.finish_import_preparation(operation, revision, &scope, Ok(outcome), cx);
+            assert!(panel.error.is_none());
+            assert_eq!(state.read(cx).config_generation(), generation);
+            panel.sync_from_state(KeypadPage::FIRST, cx);
+            panel.finish_preview(&relative, tile_size, revision, Err("stale".to_string()), cx);
+        });
+        assert_eq!(
+            std::fs::read(directory.path().join(&relative)).unwrap(),
+            bytes
+        );
+        cx.cx
+            .condition(&panel, |panel, _| {
+                matches!(panel.preview(&relative, tile_size), Preview::Ready(_))
+            })
+            .await;
+    }
+
+    #[gpui::test]
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "Locale must stay fixed across awaits to serialize parallel tests"
+    )]
     async fn noop_config_edit_does_not_stale_import(cx: &mut TestAppContext) {
         let _locale = LOCALE_LOCK.lock().unwrap();
         let (mut state, _commands) = keypad_state();
@@ -1764,6 +1907,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn export_confirmation_cancels_or_rejects_a_changed_profile(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let (mut state, _commands) = keypad_state();
+        let _ = state.commit_binding(
+            grid_button(KeypadPage::FIRST, GridKey::TopLeft),
+            Action::Copy,
+        );
+        let (panel, cx) = show_panel(cx, state);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        panel.update_in(cx, ProfilesPanel::export_active);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("keypad-export-warning").is_some());
+        assert!(!cx.did_prompt_for_new_path());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!panel.read_with(cx, |panel, _| panel.is_busy()));
+        assert!(!cx.did_prompt_for_new_path());
+
+        panel.update_in(cx, ProfilesPanel::export_active);
+        cx.update(|_, cx| {
+            AppState::apply(cx, |state| state.commit_keypad_pages(KeypadPage::MAX));
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_stale(&panel, cx);
+        assert!(!cx.did_prompt_for_new_path());
+    }
+
+    #[gpui::test]
     #[expect(
         clippy::await_holding_lock,
         reason = "Locale must stay fixed across awaits to serialize parallel tests"
@@ -1776,16 +1949,10 @@ mod tests {
             Action::Copy,
         );
         let (panel, cx) = show_panel(cx, state);
-        let scope = panel.read_with(cx, |panel, _| ready_scope(panel));
-        let metadata = KeypadProfileMetadata {
-            name: "Community".to_string(),
-            author: None,
-            description: None,
-        };
-        let name = metadata.name.clone();
-
         panel.update_in(cx, |panel, window, cx| {
-            panel.begin_export(scope, metadata, name, window, cx);
+            let operation = panel.begin_operation();
+            let scope = ready_scope(panel);
+            panel.begin_export(operation, panel.scope_revision, scope, window, cx);
             assert!(panel.is_busy());
         });
         leave_ready_scope(&panel, cx);
@@ -1799,49 +1966,131 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "Locale must stay fixed across awaits to serialize parallel tests"
+    )]
+    async fn stale_export_picker_preserves_the_selected_file(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let (mut state, _commands) = keypad_state();
+        let _ = state.commit_binding(
+            grid_button(KeypadPage::FIRST, GridKey::TopLeft),
+            Action::Copy,
+        );
+        let (panel, cx) = show_panel(cx, state);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        panel.update_in(cx, ProfilesPanel::export_active);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("enter");
+        let test_cx = cx.cx.clone();
+        cx.cx
+            .condition(&panel, move |_, _| test_cx.did_prompt_for_new_path())
+            .await;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("existing.openlogi");
+        std::fs::write(&path, b"existing profile").unwrap();
+        cx.update(|_, cx| {
+            AppState::apply(cx, |state| {
+                state.set_editing_app(Some("com.apple.Safari".into()))
+            });
+        });
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.cx.condition(&panel, |panel, _| !panel.is_busy()).await;
+        assert_eq!(std::fs::read(path).unwrap(), b"existing profile");
+        assert_stale(&panel, cx);
+    }
+
+    #[gpui::test]
     fn import_confirmation_fits_and_scrolls_at_125_percent_in_the_minimum_window(
         cx: &mut TestAppContext,
     ) {
-        use gpui::{ScrollDelta, ScrollEvent, point, px};
+        review_large_import(cx, KeypadPage::MAX, "en");
+    }
+
+    #[gpui::test]
+    fn import_confirmation_shows_exact_bindings_and_pruning_before_activation(
+        cx: &mut TestAppContext,
+    ) {
+        review_large_import(cx, KeypadPage::FIRST, "en");
+    }
+
+    #[gpui::test]
+    fn localized_import_keeps_all_pruned_pages_and_actions_reachable(cx: &mut TestAppContext) {
+        review_large_import(cx, KeypadPage::FIRST, "de");
+    }
+
+    fn review_large_import(cx: &mut TestAppContext, pages: KeypadPage, locale: &str) {
+        use gpui::px;
         use openlogi_core::config::UiScale;
 
         let _locale = LOCALE_LOCK.lock().unwrap();
+        let _restore = RestoreLocale(rust_i18n::locale().to_string());
+        rust_i18n::set_locale(locale);
         let (mut state, _commands) = keypad_state();
-        for (index, key) in GridKey::ALL.into_iter().enumerate() {
-            let _ = state.commit_binding(
-                grid_button(KeypadPage::FIRST, key),
-                Action::RunShellCommand(format!("echo {index}")),
-            );
-        }
+        let _ = state.commit_binding(
+            grid_button(KeypadPage::FIRST, GridKey::TopLeft),
+            Action::RunShellCommand("echo review".to_string()),
+        );
+        let _ = state.commit_keypad_pages(pages);
         let key = state.current_record().unwrap().device_key();
         let package = state
             .keypad_export_snapshot(&key)
             .unwrap()
             .export_active(
                 &key,
-                None,
+                Some(&"a".repeat(512)),
                 KeypadProfileMetadata {
-                    name: "Review".to_string(),
-                    author: Some("Tester".to_string()),
-                    description: Some("Long description ".repeat(30)),
+                    name: "x\n".repeat(128),
+                    author: Some("Author, ".repeat(512)),
+                    description: Some("Description text".repeat(256)),
                 },
             )
             .unwrap();
+        let _ = state.commit_keypad_pages(KeypadPage::MAX);
+        for page in KeypadPage::MAX.through().skip(1) {
+            let _ = state.commit_binding(grid_button(page, GridKey::TopRight), Action::Copy);
+        }
         let _ = state.commit_ui_scale(UiScale::ExtraLarge);
         let (panel, cx) = show_panel(cx, state);
         cx.simulate_resize(gpui::size(px(720.), px(680.)));
         cx.simulate_scale_factor_change(1.25);
-        cx.update(|window, cx| crate::ui::theme::apply_ui_scale(window, cx));
-        let (operation, revision, scope) = panel.update(cx, |panel, _| {
+        cx.update(|window, cx| {
+            cx.set_reduce_motion(true);
+            crate::ui::theme::apply_ui_scale(window, cx);
+            gpui_kit::component::Theme::global_mut(cx).font_size = window.rem_size();
+        });
+        panel.update_in(cx, |panel, window, cx| {
             let operation = panel.begin_operation();
             let scope = ready_scope(panel);
-            (operation, panel.scope_revision, scope)
-        });
-
-        panel.update_in(cx, |panel, window, cx| {
+            let revision = panel.scope_revision;
             panel.finish_import_read(operation, revision, scope, Ok(Some(package)), window, cx);
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.update(|window, _| window.rem_size()), px(20.));
+        assert_import_review_scrolls(cx, pages);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("dialog-0").is_none());
+        assert!(!panel.read_with(cx, |panel, _| panel.is_busy()));
+        cx.update(|_, cx| {
+            let state = AppState::global(cx);
+            let state = state.read(cx);
+            assert_eq!(state.current_keypad_pages(), KeypadPage::MAX);
+            assert_eq!(
+                state
+                    .keypad_key_actions()
+                    .get(&grid_button(KeypadPage::MAX, GridKey::TopRight)),
+                Some(&Action::Copy)
+            );
+        });
+    }
+
+    fn assert_import_review_scrolls(cx: &mut VisualTestContext, pages: KeypadPage) {
+        use gpui::{ScrollDelta, ScrollEvent, point, px};
+        use gpui_kit::test::TestWindowExt as _;
+
         let dialog = cx.debug_bounds("dialog-0").expect("import dialog");
         assert!(
             dialog.left() >= px(0.)
@@ -1850,76 +2099,63 @@ mod tests {
                 && dialog.bottom() <= px(680.),
             "import dialog escaped the minimum window: {dialog:?}"
         );
+        let viewport = cx
+            .debug_bounds("scrollbar-overlay")
+            .expect("review viewport");
+        let details = cx.debug_bounds("keypad-import-details").unwrap();
+        assert!(viewport.size.height > px(0.) && details.size.height > viewport.size.height);
+        assert!(details.top() >= viewport.top());
         assert!(
             cx.debug_bounds("keypad-import-binding-gridTopLeft")
                 .is_some()
         );
+        let warnings = |cx: &mut VisualTestContext| {
+            let trust = cx.debug_bounds("keypad-import-unsigned-warning").unwrap();
+            let pruning = cx.debug_bounds("keypad-import-pruned-pages");
+            assert_eq!(pruning.is_some(), pages < KeypadPage::MAX);
+            for warning in [Some(trust), pruning].into_iter().flatten() {
+                assert!(
+                    warning.size.height > px(0.)
+                        && warning.top() >= dialog.top()
+                        && warning.bottom() <= viewport.top()
+                        && warning.left() >= dialog.left()
+                        && warning.right() <= dialog.right(),
+                    "warning {warning:?} must stay above {viewport:?} in {dialog:?}"
+                );
+            }
+            cx.update(|window, _| {
+                for id in ["cancel", "ok"] {
+                    let button = window.find(id);
+                    let bounds = button.bounds();
+                    assert!(button.visible() && bounds.top() >= viewport.bottom());
+                    assert!(
+                        dialog.contains(&bounds.origin) && dialog.contains(&bounds.bottom_right())
+                    );
+                }
+            });
+            (trust, pruning)
+        };
+        let before = warnings(cx);
         cx.simulate_event(ScrollEvent {
-            position: dialog.center(),
-            delta: ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+            position: viewport.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(0.) - details.size.height)),
             ..Default::default()
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(warnings(cx), before);
+        assert!(cx.debug_bounds("keypad-import-details").unwrap().top() < viewport.top());
+        let button = grid_button(pages, GridKey::BottomRight);
         let last = cx
-            .debug_bounds("keypad-import-binding-gridBottomRight")
+            .debug_bounds(format!("keypad-import-binding-{}", button.config_name()).leak())
             .expect("last binding");
         assert!(
-            last.top() >= dialog.top() && last.bottom() <= dialog.bottom(),
-            "last binding is unreachable: dialog {dialog:?}, last {last:?}"
+            last.size.height > px(0.)
+                && last.top() >= viewport.top()
+                && last.bottom() <= viewport.bottom() + px(1.)
+                && last.left() >= viewport.left()
+                && last.right() <= viewport.right(),
+            "last binding is unreachable: viewport {viewport:?}, last {last:?}"
         );
-        cx.simulate_keystrokes("escape");
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(
-            cx.debug_bounds("keypad-import-binding-gridTopLeft")
-                .is_none()
-        );
-    }
-
-    #[gpui::test]
-    fn import_confirmation_shows_exact_bindings_and_pruning_before_activation(
-        cx: &mut TestAppContext,
-    ) {
-        let _locale = LOCALE_LOCK.lock().unwrap();
-        let (mut state, _commands) = keypad_state();
-        let button = grid_button(KeypadPage::FIRST, GridKey::TopLeft);
-        let _ = state.commit_binding(button, Action::RunShellCommand("echo review".to_string()));
-        let package = community_package(&state);
-        let second = KeypadPage::new(2).unwrap();
-        let _ = state.commit_keypad_pages(second);
-        let removed = grid_button(second, GridKey::TopRight);
-        let _ = state.commit_binding(removed, Action::Copy);
-        let (panel, cx) = show_panel(cx, state);
-        let (operation, revision, scope) = panel.update(cx, |panel, _| {
-            let operation = panel.begin_operation();
-            let scope = ready_scope(panel);
-            (operation, panel.scope_revision, scope)
-        });
-
-        panel.update_in(cx, |panel, window, cx| {
-            panel.finish_import_read(operation, revision, scope, Ok(Some(package)), window, cx);
-        });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-
-        assert!(
-            cx.debug_bounds("keypad-import-binding-gridTopLeft")
-                .is_some()
-        );
-        assert!(cx.debug_bounds("keypad-import-pruned-pages").is_some());
-        cx.simulate_keystrokes("escape");
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(
-            cx.debug_bounds("keypad-import-binding-gridTopLeft")
-                .is_none()
-        );
-        cx.update(|_, cx| {
-            let state = AppState::global(cx);
-            let state = state.read(cx);
-            assert_eq!(state.current_keypad_pages(), second);
-            assert_eq!(
-                state.keypad_key_actions().get(&removed),
-                Some(&Action::Copy)
-            );
-        });
     }
 }
