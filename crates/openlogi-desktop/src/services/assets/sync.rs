@@ -8,6 +8,7 @@
 //! up to the caller's retry/backoff; the GUI falls back to whatever's
 //! currently on disk and ultimately to the synthetic silhouette.
 
+use std::borrow::Cow;
 use std::fs;
 use std::path::Path;
 
@@ -99,11 +100,12 @@ pub fn sync_target(registry: &AssetRegistry, target: &AssetTarget) -> Result<()>
     let resolved = match target {
         AssetTarget::Hidpp { model, codename } => {
             super::resolve_in_index(index, model, codename.as_deref())
-                .map(|(depot, entry)| (depot, entry, model.extended_model_id))
+                .map(|(depot, entry)| (depot, Cow::Borrowed(entry), model.extended_model_id))
         }
-        AssetTarget::Standalone { registry_model_id } => index
-            .find_by_model_id(registry_model_id)
-            .map(|(depot, entry)| (depot, entry, 0)),
+        AssetTarget::Standalone { registry_model_id } => {
+            super::resolve_standalone_in_index(index, registry_model_id)
+                .map(|(depot, entry)| (depot, entry, 0))
+        }
     };
     let Some((depot, entry, ext)) = resolved else {
         if let AssetTarget::Standalone { registry_model_id } = target {
@@ -116,7 +118,7 @@ pub fn sync_target(registry: &AssetRegistry, target: &AssetTarget) -> Result<()>
         }
         return Ok(());
     };
-    sync_depot(registry.client(), &cache_root, depot, entry, ext)
+    sync_depot(registry.client(), &cache_root, depot, &entry, ext)
         .with_context(|| format!("sync depot {depot}"))
 }
 
