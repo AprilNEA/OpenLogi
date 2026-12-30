@@ -2574,6 +2574,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs4"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77ef21c1191fc66f6f0b6d38ce4b22d589e42980abb4e27bb6c94e4ff4076d5a"
+dependencies = [
+ "rustix 1.1.4",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "funty"
 version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3495,23 +3505,25 @@ dependencies = [
 
 [[package]]
 name = "gpui-updater"
-version = "0.5.0"
+version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5580f16efdcc80452455672523152ac79ee0699a7e63bc4239386609b30289c"
+checksum = "240e149178a4072158aad8311a95dd8010b3e84134b41bd031d3d30499befda0"
 dependencies = [
  "futures",
  "gpui",
  "gpui-updater-core",
+ "tracing",
 ]
 
 [[package]]
 name = "gpui-updater-core"
-version = "0.5.0"
+version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f391c07aa3f5d24b59291c86e4bb6fc14b7b01041a6dfd37c679553cd2f28b4d"
+checksum = "abfaf0d260426858088a6c3f42fb2e80bd919cbfd4b4f889ce444d79f6247788"
 dependencies = [
  "base64 0.22.1",
  "ed25519-compact",
+ "fs4",
  "minisign-verify",
  "roxmltree 0.20.0",
  "semver",
@@ -3521,13 +3533,14 @@ dependencies = [
  "thiserror 2.0.18",
  "tracing",
  "ureq",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "gpui-updater-release"
-version = "0.5.0"
+version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4e1fb5aff559c95d2802a79684079bdcc971edf121ec97f07dd0924fe664753"
+checksum = "ec4898a392cfc31ffe118c0b3741edad75d13e66ed43e658ffa67360e2497099"
 dependencies = [
  "base64 0.22.1",
  "ed25519-compact",
@@ -3545,9 +3558,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-updater-sparkle"
-version = "0.5.0"
+version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bec45efa8ec237e0c475223279ffaaecbefd3bb1a95f7cb600d8368f2d41ff90"
+checksum = "8a8637233006031b34c1adde900c3d90719cae5fcf9d1db9f3c670e6f9cd9de6"
 dependencies = [
  "block2 0.6.2",
  "gpui-updater-core",
@@ -7601,7 +7614,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
