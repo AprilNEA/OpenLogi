@@ -132,3 +132,22 @@ fn the_glide_is_not_turned_on_with_a_wheel_this_link_cannot_smooth() {
     assert!(!state.current_momentum_scrolling().enabled);
     assert!(drain(&mut receiver).is_empty());
 }
+
+/// The scrolling card's wheel-resolution caption asks whether the agent can
+/// divert the wheel, not whether the switch is on: with mouse capture off a
+/// smooth wheel that is switched on stays native.
+#[test]
+fn a_smooth_wheel_with_mouse_capture_off_is_not_captured() {
+    let mut config = Config::ephemeral();
+    config.set_smooth_wheel(KNOWN_MOUSE_KEY, true);
+    config.app_settings.capture_mouse_events = false;
+    let inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let resolver = AssetResolver::new();
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let state = AppState::new(Sources {
+        inventories: &[inventory],
+        ..Sources::in_memory(config, &resolver, commands)
+    });
+    assert!(state.current_smooth_wheel(), "sanity: switched on");
+    assert!(!state.current_smooth_wheel_captured());
+}

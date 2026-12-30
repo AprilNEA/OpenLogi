@@ -106,6 +106,19 @@ fn smooth_wheel_defaults_off_and_roundtrips_per_device() {
     assert!(!write_and_read(&cfg).smooth_wheel("mouse"));
 }
 
+/// The switch alone does not divert: mouse capture switched off keeps the
+/// wheel native, as the agent's divert does.
+#[test]
+fn a_smooth_wheel_is_captured_only_with_mouse_capture_on() {
+    let mut cfg = Config::default();
+    assert!(!cfg.smooth_wheel_captured("mouse"));
+    cfg.set_smooth_wheel("mouse", true);
+    assert!(cfg.smooth_wheel_captured("mouse"));
+    cfg.app_settings.capture_mouse_events = false;
+    assert!(cfg.smooth_wheel("mouse"), "sanity: still switched on");
+    assert!(!cfg.smooth_wheel_captured("mouse"));
+}
+
 #[test]
 fn a_smooth_wheel_opt_in_survives_route_adoption() {
     let route = "receiver:82839805:slot:2";
