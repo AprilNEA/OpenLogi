@@ -7,6 +7,7 @@ use gpui::{
 };
 use openlogi_core::binding::default_binding;
 use openlogi_core::config::Config;
+use openlogi_core::device::{Capabilities, DeviceModelInfo};
 
 use super::ShortcutError::{ShiftedSymbol, Unrecognized};
 use super::*;
@@ -17,6 +18,7 @@ use crate::features::mouse::thumbwheel::ThumbwheelDirection;
 use crate::services::assets::AssetResolver;
 use crate::services::i18n::LOCALE_LOCK;
 use crate::state::Sources;
+use crate::state::tests::device_list::snapshot_candidate;
 
 fn install_app_state(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -26,6 +28,134 @@ fn install_app_state(cx: &mut TestAppContext) {
             cx.new(|_| AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands)));
         AppState::set_global(state, cx);
     });
+}
+
+/// Report the contributed Mobi Fold to the app, identified as `identify`
+/// leaves it, with its middle, DPI and gesture buttons as recorded or, before
+/// a completed control read, unknown. Returns `false` without the repository
+/// corpus.
+fn report_mobi_fold(
+    controls_read: bool,
+    identify: impl FnOnce(&mut DeviceModelInfo),
+    cx: &mut App,
+) -> bool {
+    let Some(corpus) = openlogi_fixture::fs::repository_corpus().expect("valid corpus") else {
+        return false;
+    };
+    let fixture = corpus
+        .into_iter()
+        .find(|fixture| fixture.manifest().id == "mobi-fold-001")
+        .expect("the Mobi Fold is in the corpus");
+    let mut snapshot = snapshot_candidate(fixture.profile());
+    identify(
+        snapshot.inventory[0].paired[0]
+            .model_info
+            .as_mut()
+            .expect("the profile records the model"),
+    );
+    if !controls_read {
+        let capabilities = snapshot.inventory[0].paired[0]
+            .capabilities
+            .as_mut()
+            .expect("the profile records capabilities");
+        capabilities.middle_button = None;
+        capabilities.dpi_button = None;
+        capabilities.gesture_button = None;
+    }
+    // No downloaded depots: a render would replace the generic model.
+    let assets = tempfile::tempdir().expect("asset root");
+    let resolver = AssetResolver::isolated(assets.path());
+    AppState::global(cx).update(cx, |state, cx| {
+        let _ = state.apply_agent_snapshot(&snapshot, &resolver, &[]);
+        cx.notify();
+    });
+    true
+}
+
+/// Give the recorded mouse a product ID nobody has a picture of, so it gets the
+/// generic silhouette.
+fn unknown_model(model: &mut DeviceModelInfo) {
+    model.model_ids = [0xb0ff, 0, 0];
+}
+
+/// The Mobi Fold is drawn with Back and Forward alone, in every colour and
+/// before its controls were read.
+#[gpui::test]
+fn a_mobi_fold_offers_only_the_buttons_it_has(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1000.)));
+
+    for (colour, controls_read) in [(0, false), (2, false), (2, true)] {
+        let reported = cx.update(|window, cx| {
+            let reported =
+                report_mobi_fold(controls_read, |model| model.extended_model_id = colour, cx);
+            window.draw(cx).clear(cx);
+            reported
+        });
+        if !reported {
+            break;
+        }
+        for (selector, shown) in [
+            ("label-card-Button(Back)", true),
+            ("label-card-Button(Forward)", true),
+            ("label-card-Button(MiddleClick)", false),
+            ("label-card-Button(DpiToggle)", false),
+            ("label-card-Button(GestureButton)", false),
+        ] {
+            assert_eq!(
+                cx.debug_bounds(selector).is_some(),
+                shown,
+                "{selector}, colour {colour}, controls read: {controls_read}"
+            );
+        }
+    }
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// A mouse without a picture and with the Mobi Fold's controls shows only Back
+/// and Forward, and a button picked before its controls were read closes its
+/// editor once the read shows the mouse does not have it.
+#[gpui::test]
+fn a_completed_control_read_closes_the_editor_of_a_missing_button(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    if !cx.update(|cx| report_mobi_fold(false, unknown_model, cx)) {
+        return;
+    }
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1000.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    click_picker_control(cx, "label-card-Button(MiddleClick)");
+    click_picker_control(cx, "inspector-current-action");
+    view.read_with(cx, |view, _| assert!(picker_open(view)));
+
+    cx.update(|window, cx| {
+        report_mobi_fold(true, unknown_model, cx);
+        window.draw(cx).clear(cx);
+    });
+    view.read_with(cx, |view, _| assert!(view.mode.control().is_none()));
+    assert!(cx.debug_bounds("inspector-current-action").is_none());
+    for (selector, shown) in [
+        ("label-card-Button(Back)", true),
+        ("label-card-Button(Forward)", true),
+        ("label-card-Button(MiddleClick)", false),
+        ("label-card-Button(DpiToggle)", false),
+        ("label-card-Button(GestureButton)", false),
+    ] {
+        assert_eq!(cx.debug_bounds(selector).is_some(), shown, "{selector}");
+    }
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
 }
 
 fn picker_open(view: &MouseModelView) -> bool {
@@ -862,10 +992,20 @@ fn active_thumbwheel_directions_highlight_the_paired_control() {
     );
 }
 
+fn thumbwheel(thumbwheel: bool) -> FallbackModel {
+    FallbackModel {
+        capabilities: Capabilities {
+            thumbwheel,
+            ..Capabilities::default()
+        },
+        ..FallbackModel::default()
+    }
+}
+
 #[test]
 fn fallback_model_only_adds_thumbwheel_when_capability_is_measured() {
-    let without = model_hotspots(None, None, false, MOUSE_MODEL_SIZE);
-    let with = model_hotspots(None, None, true, MOUSE_MODEL_SIZE);
+    let without = model_hotspots(None, None, thumbwheel(false), MOUSE_MODEL_SIZE);
+    let with = model_hotspots(None, None, thumbwheel(true), MOUSE_MODEL_SIZE);
     assert_eq!(
         without
             .iter()
@@ -1192,7 +1332,7 @@ fn a_crowded_side_keeps_every_card_on_the_canvas() {
     let room = size(416., 526.);
     let g502 = GamingLayout::for_model_key("0407f");
     for widest in [80., 400.] {
-        let layout = model_layout(None, g502, room, 960., false, values(widest));
+        let layout = model_layout(None, g502, room, 960., thumbwheel(false), values(widest));
         assert_eq!(layout.labels.len(), 9);
         assert_eq!(layout.card.value_lines, 1);
         assert!(layout.mouse_h < 9. * LABEL_H, "model {}", layout.mouse_h);
@@ -1211,11 +1351,30 @@ fn a_shrunk_fallback_model_keeps_its_cards_apart() {
         None,
         size(MODEL_CONTENT_MAX_W, target_h),
         1200.,
-        false,
+        thumbwheel(false),
         values(80.),
     );
     assert!((layout.mouse_h - target_h).abs() < 0.01);
     assert_cards_on_the_canvas(&layout);
+}
+
+/// A drawn mouse keeps its proportions and its cards, at the default window and
+/// at the smallest one that has cards.
+#[test]
+fn a_drawn_mouse_keeps_its_aspect_and_its_cards_on_the_canvas() {
+    let mouse = DrawnMouse::MobiFold;
+    let (w, h) = mouse.size();
+    let fallback = FallbackModel {
+        drawn: Some(mouse),
+        ..FallbackModel::default()
+    };
+    for (room, viewport_w) in [(size(416., 526.), 960.), (DEFAULT_ROOM, 1256.)] {
+        let values = values(WIDEST_ENGLISH_VALUE);
+        let layout = model_layout(None, None, room, viewport_w, fallback, values);
+        assert_eq!(layout.labels.len(), 2);
+        assert!((layout.mouse_w / layout.mouse_h - w / h).abs() < 0.001);
+        assert_cards_on_the_canvas(&layout);
+    }
 }
 
 /// The canvas area of the default 1256 × 664 window, and the widest English
@@ -1235,7 +1394,7 @@ fn english_values_fit_on_one_line_beside_a_model_that_fits_the_room() {
         None,
         DEFAULT_ROOM,
         1256.,
-        true,
+        thumbwheel(true),
         values(WIDEST_ENGLISH_VALUE),
     );
     assert_eq!(layout.labels.len(), 6);
@@ -1265,7 +1424,14 @@ fn english_values_fit_on_one_line_beside_a_model_that_fits_the_room() {
 /// the room allows, and the taller cards still fit beside the model.
 #[test]
 fn a_value_too_long_for_the_widest_card_wraps_to_two_lines() {
-    let layout = model_layout(None, None, DEFAULT_ROOM, 1256., true, values(267.));
+    let layout = model_layout(
+        None,
+        None,
+        DEFAULT_ROOM,
+        1256.,
+        thumbwheel(true),
+        values(267.),
+    );
     let two_sided_w = (DEFAULT_ROOM.width - MODEL_MIN_IMAGE_W) / 2. - SIDE_GAP;
     assert!(
         (layout.card.w - two_sided_w).abs() < 0.01,
@@ -1309,7 +1475,7 @@ fn the_longest_translated_value_wraps_to_three_lines(cx: &mut TestAppContext) {
     let cx = cx.add_empty_window();
     let (layout, lines_needed) = cx.update(|window, _| {
         let values = ValueMetrics::measure(shown, window);
-        let layout = model_layout(None, None, DEFAULT_ROOM, 1256., true, values);
+        let layout = model_layout(None, None, DEFAULT_ROOM, 1256., thumbwheel(true), values);
         // How the value text wraps the longest value at the card's width.
         let wrapped = window
             .text_system()

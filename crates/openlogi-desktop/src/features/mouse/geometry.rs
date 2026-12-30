@@ -6,7 +6,7 @@
 use openlogi_assets::ImageEntry;
 use openlogi_core::binding::{ButtonId, GamingLayout};
 
-use super::hotspots::{Hotspot, MOUSE_MODEL_SIZE, MouseControlId};
+use super::hotspots::{FallbackModel, Hotspot, MOUSE_MODEL_SIZE, MouseControlId};
 use super::leader_lines::{self, Label, Side};
 use crate::services::assets::{ResolvedAsset, SIDE_VIEW_KEY};
 use crate::ui::callouts::{self, spread_in_order};
@@ -422,10 +422,25 @@ fn side_leaders_cross(
 /// The fallback silhouette's hotspots for a device without an image. A
 /// G-series mouse keeps only the buttons its layout has: the generic DPI and
 /// gesture buttons are `0x1b04` controls it cannot capture. The layout's
-/// other buttons get placed hotspots, so each one can still be opened.
-pub fn fallback_hotspots(layout: Option<&GamingLayout>, thumbwheel: bool) -> Vec<Hotspot> {
-    let mut hotspots = super::hotspots::default_hotspots(thumbwheel);
-    hotspots.retain(|hotspot| on_fallback(layout, hotspot));
+/// other buttons get placed hotspots, so each one can still be opened. Any
+/// other mouse loses the middle, DPI or gesture button its control table was read
+/// without; before that read all stay, so a sleeping mouse keeps them. A model
+/// OpenLogi draws itself has the controls of its drawing instead.
+pub(super) fn fallback_hotspots(
+    layout: Option<&GamingLayout>,
+    model: FallbackModel,
+) -> Vec<Hotspot> {
+    if let Some(mouse) = model.drawn {
+        return mouse.hotspots();
+    }
+    let mut hotspots = super::hotspots::default_hotspots(model.capabilities.thumbwheel);
+    hotspots.retain(|hotspot| {
+        on_fallback(layout, hotspot)
+            && !hotspot
+                .id
+                .button()
+                .is_some_and(|button| model.lacks(button))
+    });
     for button in layout.into_iter().flat_map(GamingLayout::remappable) {
         if !hotspots
             .iter()
@@ -490,8 +505,42 @@ mod tests {
     use openlogi_assets::{Assignment, ImageEntry, Metadata, Origin, Point};
     use openlogi_core::device::DeviceKind;
 
+    use openlogi_core::device::Capabilities;
+
     use super::*;
+    use crate::features::mouse::drawn::DrawnMouse;
     use crate::features::mouse::hotspots::default_hotspots;
+
+    fn with_thumbwheel(thumbwheel: bool) -> FallbackModel {
+        FallbackModel {
+            capabilities: Capabilities {
+                thumbwheel,
+                ..Capabilities::default()
+            },
+            ..FallbackModel::default()
+        }
+    }
+
+    /// A drawn model's controls are known before its control table is read, and
+    /// the generic silhouette's others never join them.
+    #[test]
+    fn a_drawn_mouse_has_its_own_controls_whatever_was_read() {
+        for read in [None, Some(false)] {
+            let model = FallbackModel {
+                capabilities: Capabilities {
+                    middle_button: read,
+                    dpi_button: read,
+                    gesture_button: read,
+                    ..Capabilities::default()
+                },
+                drawn: Some(DrawnMouse::MobiFold),
+            };
+            assert_eq!(
+                fallback_hotspots(None, model),
+                DrawnMouse::MobiFold.hotspots()
+            );
+        }
+    }
 
     /// Label positions for the synthetic fallback silhouette at its authored
     /// size.
@@ -501,7 +550,7 @@ mod tests {
         distribution: LabelDistribution,
     ) -> Vec<Label> {
         labels_from_hotspots(
-            &fallback_hotspots(layout, thumbwheel),
+            &fallback_hotspots(layout, with_thumbwheel(thumbwheel)),
             MOUSE_MODEL_SIZE.0,
             MOUSE_MODEL_SIZE.1,
             MOUSE_MODEL_SIZE.1,
@@ -634,7 +683,7 @@ mod tests {
     fn an_undivertable_mouse_without_an_image_keeps_only_what_it_delivers() {
         use openlogi_core::binding::STANDARD_BUTTONS;
         let ids = |layout| -> Vec<_> {
-            fallback_hotspots(layout, true)
+            fallback_hotspots(layout, with_thumbwheel(true))
                 .iter()
                 .map(|hotspot| hotspot.id)
                 .collect()
@@ -652,7 +701,39 @@ mod tests {
         drawn.sort_by_key(|id| format!("{id:?}"));
         assert_eq!(drawn, every, "every remappable button can be opened");
 
-        assert_eq!(fallback_hotspots(None, true), default_hotspots(true));
+        assert_eq!(
+            fallback_hotspots(None, with_thumbwheel(true)),
+            default_hotspots(true)
+        );
+    }
+
+    /// The Mobi Fold has no render, and its control table has no middle, DPI or
+    /// gesture button.
+    #[test]
+    fn a_mouse_without_an_image_drops_buttons_its_control_table_lacks() {
+        let ids = |middle_button, dpi_button, gesture_button| -> Vec<_> {
+            fallback_hotspots(
+                None,
+                FallbackModel {
+                    capabilities: Capabilities {
+                        middle_button,
+                        dpi_button,
+                        gesture_button,
+                        ..Capabilities::default()
+                    },
+                    ..FallbackModel::default()
+                },
+            )
+            .iter()
+            .filter_map(|hotspot| hotspot.id.button())
+            .collect()
+        };
+        let (yes, no) = (Some(true), Some(false));
+        assert_eq!(ids(no, no, no), [ButtonId::Back, ButtonId::Forward]);
+        assert!(ids(yes, no, no).contains(&ButtonId::MiddleClick));
+        assert!(ids(no, yes, no).contains(&ButtonId::DpiToggle));
+        assert!(ids(no, no, yes).contains(&ButtonId::GestureButton));
+        assert_eq!(ids(None, None, None).len(), 5, "unread controls stay");
     }
 
     #[test]

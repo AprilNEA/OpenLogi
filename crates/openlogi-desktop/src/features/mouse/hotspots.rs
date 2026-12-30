@@ -4,6 +4,9 @@
 //! drag in `gpui` types.
 
 use openlogi_core::binding::ButtonId;
+use openlogi_core::device::Capabilities;
+
+use super::drawn::DrawnMouse;
 
 /// One visual target in the mouse diagram.
 ///
@@ -65,6 +68,33 @@ impl Hotspot {
     #[must_use]
     pub fn center(&self) -> (f32, f32) {
         (self.x + self.w * 0.5, self.y + self.h * 0.5)
+    }
+}
+
+/// What the canvas needs to know about a mouse without a render.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct FallbackModel {
+    pub capabilities: Capabilities,
+    /// OpenLogi's own drawing of the model, or `None` for the generic
+    /// silhouette.
+    pub drawn: Option<DrawnMouse>,
+}
+
+impl FallbackModel {
+    /// The canvas the drawing or the silhouette is authored in.
+    pub(super) fn size(self) -> (f32, f32) {
+        self.drawn.map_or(MOUSE_MODEL_SIZE, DrawnMouse::size)
+    }
+
+    /// Whether a completed control read showed that the mouse has no `button`.
+    pub(super) fn lacks(self, button: ButtonId) -> bool {
+        let present = match button {
+            ButtonId::MiddleClick => self.capabilities.middle_button,
+            ButtonId::DpiToggle => self.capabilities.dpi_button,
+            ButtonId::GestureButton => self.capabilities.gesture_button,
+            _ => None,
+        };
+        present == Some(false)
     }
 }
 

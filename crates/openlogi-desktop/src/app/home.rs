@@ -588,8 +588,9 @@ fn connection_view(
         .child(div().min_w_0().truncate().child(connection_summary(record)))
 }
 
-/// The device photo, scaled to fit its container (object-fit contain), or a
-/// neutral placeholder when the depot ships no front render.
+/// The device photo, scaled to fit its container (object-fit contain), or
+/// without a front render, OpenLogi's own drawing of the model or a neutral
+/// placeholder.
 ///
 /// Sized with `max_*` rather than `size_full` so the image is bounded by the
 /// container but keeps its intrinsic aspect: `size_full` makes gpui's `img`
@@ -620,6 +621,9 @@ fn device_image(
         .and_then(|a| a.hero_image_path.clone())
     {
         return crate::services::assets::ScaledImage::fill_stage(path).into_any_element();
+    }
+    if let Some(mouse) = record.drawn_mouse() {
+        return mouse.art().into_any_element();
     }
     // Cameras carry no depot asset, so give them a recognisable glyph on their
     // gallery card instead of the generic chip fallback.

@@ -17,13 +17,14 @@ use gpui_kit::component::{
 };
 use openlogi_core::binding::{Action, ButtonId, GamingLayout, GestureDirection};
 
+use super::drawn::DrawnMouse;
 use super::editor_mode::{EditorMode, PickerDrafts};
 use super::force_sensing::{ForceSensingFacts, ForceSensingSlider, PressForce};
 use super::geometry::{
     LABEL_H, LabelDistribution, asset_dimensions_for_png, asset_has_button_labels,
     asset_hotspots_for_png, fallback_hotspots, labels_fit, labels_from_hotspots, side_view_width,
 };
-use super::hotspots::{Hotspot, MOUSE_MODEL_SIZE, MouseControlId};
+use super::hotspots::{FallbackModel, Hotspot, MOUSE_MODEL_SIZE, MouseControlId};
 use super::inspector::{
     ActionPickerContext, BindingInspectorData, ShortcutError, binding_inspector,
 };
@@ -99,7 +100,7 @@ struct MouseWorkspaceData<'a> {
     bindings: &'a BTreeMap<ButtonId, Action>,
     gesture_maps: &'a BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     glow: Option<(Arc<GlowGeometry>, Hsla)>,
-    thumbwheel: bool,
+    fallback: FallbackModel,
     dpi_gestures: bool,
     virtual_thumbwheel: bool,
     wheel_hold: &'a BTreeSet<ButtonId>,
@@ -126,10 +127,12 @@ impl<'a> MouseWorkspaceData<'a> {
             glow: state
                 .current_record()
                 .and_then(|record| keyboard_glow(state, record)),
-            thumbwheel: state
+            fallback: state
                 .current_record()
-                .and_then(|record| record.capabilities)
-                .is_some_and(|capabilities| capabilities.thumbwheel),
+                .map_or_default(|record| FallbackModel {
+                    capabilities: record.capabilities.unwrap_or_default(),
+                    drawn: record.drawn_mouse(),
+                }),
             dpi_gestures: state
                 .current_record()
                 .and_then(|record| record.capabilities)
@@ -172,7 +175,7 @@ impl<'a> MouseWorkspaceData<'a> {
             bindings: &NO_BINDINGS,
             gesture_maps: &NO_GESTURE_MAPS,
             glow: None,
-            thumbwheel: false,
+            fallback: FallbackModel::default(),
             dpi_gestures: false,
             virtual_thumbwheel: false,
             wheel_hold: &NO_WHEEL_HOLD,
@@ -417,7 +420,7 @@ impl MouseModelView {
         &self,
         asset: Option<&ResolvedAsset>,
         layout: Option<&GamingLayout>,
-        thumbwheel: bool,
+        fallback: FallbackModel,
         value: impl Fn(MouseControlId) -> SharedString,
         window: &Window,
     ) -> ModelLayout {
@@ -429,7 +432,7 @@ impl MouseModelView {
             )
         });
         let values = ValueMetrics::measure(
-            model_hotspots(asset, layout, thumbwheel, MOUSE_MODEL_SIZE)
+            model_hotspots(asset, layout, fallback, MOUSE_MODEL_SIZE)
                 .into_iter()
                 .map(|hotspot| value(hotspot.id)),
             window,
@@ -439,7 +442,7 @@ impl MouseModelView {
             layout,
             size(f32::from(room.width), f32::from(room.height)),
             f32::from(viewport.width),
-            thumbwheel,
+            fallback,
             values,
         )
     }
@@ -491,10 +494,25 @@ impl MouseModelView {
         );
     }
 
-    /// Follow a device change, then keep a selected haptic panel's
-    /// press-force slider in step with the device. Runs before `render` reads
-    /// the state for the frame, since the slider sync needs the context
-    /// mutably.
+    /// Close the editor, dropping its drafts, when a completed control read
+    /// shows that the mouse lacks the selected button. The generic model no
+    /// longer draws it, so it could not be selected again either.
+    fn drop_missing_selection(&mut self, cx: &App) {
+        let Some(button) = self.mode.control().and_then(MouseControlId::button) else {
+            return;
+        };
+        if MouseWorkspaceData::read(cx)
+            .is_some_and(|data| data.asset.is_none() && data.fallback.lacks(button))
+        {
+            self.mode = EditorMode::Idle;
+            self.hovered = None;
+        }
+    }
+
+    /// Follow a device change and drop a button the mouse lacks, then keep a
+    /// selected haptic panel's press-force slider in step with the device. Runs
+    /// before `render` reads the state for the frame, since the slider sync
+    /// needs the context mutably.
     fn sync_selection(
         &mut self,
         window: &mut Window,
@@ -505,6 +523,7 @@ impl MouseModelView {
                 .and_then(AppState::current_record)
                 .map(DeviceRecord::device_key),
         );
+        self.drop_missing_selection(cx);
         let press_force = self.mode.press_force_mut()?;
         let facts = ForceSensingFacts::current(cx);
         ForceSensingSlider::sync(press_force, facts.as_ref(), window, cx);
@@ -555,7 +574,7 @@ impl Render for MouseModelView {
             bindings,
             gesture_maps,
             glow,
-            thumbwheel,
+            fallback,
             dpi_gestures,
             virtual_thumbwheel,
             wheel_hold,
@@ -585,7 +604,7 @@ impl Render for MouseModelView {
             card,
             hotspots,
             labels,
-        } = self.fitted_layout(asset, layout, thumbwheel, value, window);
+        } = self.fitted_layout(asset, layout, fallback, value, window);
 
         let selected = self.mode.control();
         let highlight = self.hovered.or(active).or(selected);
@@ -596,7 +615,8 @@ impl Render for MouseModelView {
         let hotspots_outer = hotspots.clone();
         let labels_outer = labels.clone();
         let leader_canvas = leader_canvas(hotspots, labels, highlight, mouse_left, mouse_w);
-        let breathing_art = breathing_art(asset, mouse_left, mouse_w, mouse_h, glow);
+        let breathing_art =
+            breathing_art(asset, fallback.drawn, mouse_left, mouse_w, mouse_h, glow);
         let model = ModelRect {
             left: mouse_left,
             width: mouse_w,
@@ -744,7 +764,7 @@ fn model_layout(
     layout: Option<&GamingLayout>,
     room: Size<f32>,
     viewport_w: f32,
-    thumbwheel: bool,
+    fallback: FallbackModel,
     values: ValueMetrics,
 ) -> ModelLayout {
     let target_h = room.height.clamp(MODEL_MIN_H, MOUSE_MODEL_SIZE.1);
@@ -763,8 +783,8 @@ fn model_layout(
         0.
     };
     let max_image_w = (content_w - left_gutter - right_gutter).max(MODEL_MIN_CONTENT_W / 2.);
-    let (mouse_w, mouse_h) = model_size(asset, target_h, max_image_w);
-    let hotspots = model_hotspots(asset, layout, thumbwheel, (mouse_w, mouse_h));
+    let (mouse_w, mouse_h) = model_size(asset, fallback, target_h, max_image_w);
+    let hotspots = model_hotspots(asset, layout, fallback, (mouse_w, mouse_h));
     let card = card_size(card_w, values, hotspots.len(), label_distribution, room_h);
     let labels = if has_labels {
         labels_from_hotspots(
@@ -851,30 +871,36 @@ fn card_size(
 }
 
 /// The model's size fit inside a `max_w` × `target_h` box at the render's
-/// aspect, or the synthetic silhouette's when there is no render.
-fn model_size(asset: Option<&ResolvedAsset>, target_h: f32, max_w: f32) -> (f32, f32) {
+/// aspect, or that of the canvas its fallback is authored in.
+fn model_size(
+    asset: Option<&ResolvedAsset>,
+    fallback: FallbackModel,
+    target_h: f32,
+    max_w: f32,
+) -> (f32, f32) {
     if let Some(a) = asset {
         asset_dimensions_for_png(a, target_h, max_w)
     } else {
-        let scale = (target_h / MOUSE_MODEL_SIZE.1).min(max_w / MOUSE_MODEL_SIZE.0);
-        (MOUSE_MODEL_SIZE.0 * scale, MOUSE_MODEL_SIZE.1 * scale)
+        let (w, h) = fallback.size();
+        let scale = (target_h / h).min(max_w / w);
+        (w * scale, h * scale)
     }
 }
 
 /// The model's hotspots at its `(w, h)` size (see [`model_size`]). A render
-/// recomputes them from its markers; the synthetic silhouette's authored
-/// coordinates are scaled to that size.
+/// recomputes them from its markers; the coordinates authored for a drawing or
+/// the synthetic silhouette are scaled to that size.
 fn model_hotspots(
     asset: Option<&ResolvedAsset>,
     layout: Option<&GamingLayout>,
-    thumbwheel: bool,
+    fallback: FallbackModel,
     (w, h): (f32, f32),
 ) -> Vec<Hotspot> {
     if let Some(a) = asset {
         asset_hotspots_for_png(a, layout, w, h)
     } else {
-        let scale = w / MOUSE_MODEL_SIZE.0;
-        fallback_hotspots(layout, thumbwheel)
+        let scale = w / fallback.size().0;
+        fallback_hotspots(layout, fallback)
             .into_iter()
             .map(|hs| Hotspot {
                 x: hs.x * scale,
@@ -917,13 +943,14 @@ fn leader_canvas(
 
 fn breathing_art(
     asset: Option<&ResolvedAsset>,
+    drawn: Option<DrawnMouse>,
     mouse_left: f32,
     mouse_w: f32,
     mouse_h: f32,
     glow: Option<(Arc<GlowGeometry>, Hsla)>,
 ) -> impl IntoElement {
-    let device_art: AnyElement = match asset {
-        Some(a) => {
+    let device_art: AnyElement = match (asset, drawn) {
+        (Some(a), _) => {
             let side_w = side_view_width(a, mouse_h);
             let main_w = (mouse_w - side_w).max(1.);
             h_flex()
@@ -941,7 +968,8 @@ fn breathing_art(
                 ))
                 .into_any_element()
         }
-        None => Silhouette {
+        (None, Some(mouse)) => mouse.art().into_any_element(),
+        (None, None) => Silhouette {
             w: mouse_w,
             h: mouse_h,
         }

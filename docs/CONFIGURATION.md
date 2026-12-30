@@ -199,6 +199,12 @@ Common device fields are:
   set back to the Settings › General value
 - `bindings`: a button maps to one action, an independent short/long action
   pair, or a gesture-direction map.
+  The desktop's Buttons tab draws a generic mouse for a model without an image.
+  Once OpenLogi has read the mouse's controls, that drawing leaves out Middle
+  Click, DPI Toggle, or Gesture Button when the mouse does not have it. Until
+  then, for example while the mouse sleeps, it keeps every card. The Mobi Fold
+  has a drawing of its own instead, with only Forward under the front of the
+  touch strip and Back under the rear.
   `Thumbwheel` is the thumb wheel's capacitive tap, bindable from the wheel's
   entry in the Buttons panel alongside its rotation preset; it stays inert
   (`None`) by default, because the wheel reports taps from incidental thumb
