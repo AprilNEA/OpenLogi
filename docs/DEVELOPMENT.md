@@ -592,6 +592,22 @@ Sparkle that fails to load fall back to the engine and `latest.json`.
 Sparkle read only that manifest, and they update into a Sparkle bundle through
 it.
 
+### Windows: the MSI installs on quit
+
+The engine downloads the MSI and installs it when the user closes OpenLogi or
+picks **Restart to Update**. msiexec can replace the files only after the GUI
+has exited, so gpui-updater starts it from a hidden process that waits for the
+exit, and msiexec logs to `<package>.log` beside the download. Only a normal
+quit installs. The tray's Quit terminates the GUI, and gpui-updater skips the
+install while Windows shuts down or logs off, because an interrupted upgrade
+could leave no version installed. Either way the next check downloads the
+update again. A portable copy also gets the MSI, which installs a second copy
+(#2298), so it installs only through **Restart to Update**.
+
+The MSI has to stop the agent to replace it. After an upgrade at reduced UI (an
+in-app update, or msiexec with `/passive` or `/qn`) its `StartAgent` action
+starts the new agent, because no GUI may be left to do it.
+
 ### Release secrets: 1Password Environments and the `release` environment
 
 Every workflow reads its credentials from 1Password through the shared

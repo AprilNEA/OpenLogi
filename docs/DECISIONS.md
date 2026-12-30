@@ -4,6 +4,28 @@ Durable "why we did it this way" records that are not obvious from the code.
 Add a dated entry when a non-obvious architectural or dependency decision is
 made or revisited.
 
+## 2026-12: The MSI restarts the agent it stopped
+
+On Windows a downloaded update used to install only through **Restart to
+Update**; closing the window dropped it, and the next launch downloaded it
+again. The engine now installs on quit, as Sparkle does on macOS. The MSI
+terminates the agent to replace it, and after an install on quit no GUI is left
+to start a new one, so remapping would stop until the next login or GUI start.
+
+- **The installer starts the agent, not the updater.** Whoever stops the agent
+  brings it back. That also covers silent upgrades with msiexec, which had the
+  same gap.
+- **On every upgrade at reduced UI, even if the agent was not running.** The
+  package cannot tell: `RemoveExistingProducts` runs before its own
+  `CloseApplication`, so the old package has already terminated the agent.
+  In-app updates always have one running. A silent upgrade after the tray's Quit
+  starts it again, which is the lesser harm.
+- **Not at full UI.** There the final page's **Launch OpenLogi** checkbox is the
+  user's answer.
+- **Rejected: `RemoveExistingProducts` after `InstallInitialize`**, to look for
+  the agent first. Windows Installer allows no scripted action before it there,
+  and `CloseApplication` schedules one.
+
 ## 2026-11: Every deliberate exit of the agent quits the GUI
 
 The agent is OpenLogi's lifetime: it is the always-on process, the GUI is

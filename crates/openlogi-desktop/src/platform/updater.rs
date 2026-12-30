@@ -13,15 +13,19 @@
 //!   the user cannot write to.
 //! - **The built-in engine** otherwise — Windows, Linux, an unbundled
 //!   `cargo run`, a bundle without Sparkle, or one whose Sparkle fails to
-//!   load — on the minisign-verified static `latest.json` manifest.
+//!   load — on the minisign-verified static `latest.json` manifest. It also
+//!   installs on quit. On Windows msiexec does that once this process has
+//!   exited, and the MSI then starts the agent it had to stop
+//!   (`packaging/windows/OpenLogi.wxs`). A portable Windows copy installs only
+//!   through "Restart to Update"; see [`download_update`].
 //!
 //! Neither backend polls. With [`AppSettings::check_for_updates`] on, exactly
 //! one check runs per launch and it opens no window; the result shows in
 //! Settings → Updates. With [`AppSettings::auto_install_updates`] also on, a
-//! found update downloads and stages in the background and applies on the
-//! next restart. Sparkle's own schedule stays off: the bundle ships
-//! `SUEnableAutomaticChecks = NO`, and [`install`] switches it back off should
-//! the user defaults ever say otherwise.
+//! found update downloads in the background and installs when the app quits,
+//! or at once through "Restart to Update". Sparkle's own schedule stays off:
+//! the bundle ships `SUEnableAutomaticChecks = NO`, and [`install`] switches
+//! it back off should the user defaults ever say otherwise.
 //!
 //! A check the user asks for ("Check for Updates" in Settings → Updates or the
 //! app menu) works regardless of the settings. Under Sparkle it opens
@@ -46,6 +50,7 @@ use gpui_updater_sparkle::{SparkleDriver, SparkleOptions, StagedUpdatePolicy};
 use openlogi_core::config::AppSettings;
 use openlogi_core::update_feed::UpdateChannel;
 
+use crate::platform::installation::{Installation, InstallationSource};
 use crate::state::AppState;
 
 /// The update host, embedded at build time by the release workflow. A build
@@ -222,9 +227,9 @@ pub fn install(cx: &mut App, settings: &AppSettings) {
             adopt_sparkle_auto_install(&updater, auto_install, cx);
         } else if auto_install && matches!(updater.read(cx).status(), UpdateStatus::Available(_)) {
             // The engine found a newer version and the user opted into
-            // automatic install: download and stage it (applied on the next
-            // restart, never mid-session). Sparkle does this on its own.
-            updater.update(cx, Updater::download_and_install);
+            // automatic install: download it now and install it on quit,
+            // never mid-session. Sparkle does this on its own.
+            download_update(&updater, cx);
         }
     });
     cx.set_global(UpdaterObserver(observer));
@@ -238,6 +243,25 @@ pub fn install(cx: &mut App, settings: &AppSettings) {
 /// The shared updater entity, if [`install`] has run.
 pub fn shared(cx: &App) -> Option<Entity<Updater>> {
     cx.try_global::<SharedUpdater>().map(|g| g.0.clone())
+}
+
+/// Download the available update, to install it when the app quits.
+///
+/// A portable Windows copy waits for "Restart to Update" instead. Its update is
+/// the MSI, which installs a second copy (#2298), and closing the window must
+/// not do that.
+pub(crate) fn download_update(updater: &Entity<Updater>, cx: &mut App) {
+    let portable = matches!(
+        cx.try_global::<Installation>(),
+        Some(Installation::Detected(InstallationSource::WindowsPortable))
+    );
+    updater.update(cx, |updater, cx| {
+        if portable {
+            updater.download_and_install(cx);
+        } else {
+            updater.download_and_install_on_quit(cx);
+        }
+    });
 }
 
 /// Run the check OpenLogi starts on its own — at launch, or right after the

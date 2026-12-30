@@ -133,7 +133,7 @@ fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
                 .outline()
                 .label(tr!("updates.download_install"))
                 .on_click(move |_, _, cx| {
-                    u.update(cx, Updater::download_and_install);
+                    crate::platform::updater::download_update(&u, cx);
                 }),
             UpdateStatus::Staged(_) => Button::new("update-restart")
                 .outline()
