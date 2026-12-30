@@ -39,6 +39,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use hidpp::feature::CreatableFeature as _;
+use hidpp::feature::device_information::DeviceInformationFeature;
 use hidpp::feature::gaming_g_keys::{GKeys, GamingGKeysEvent, GamingGKeysFeature};
 use hidpp::feature::gaming_m_keys::{self, GamingMKeysEvent, MKeys};
 use hidpp::feature::macro_record::{self, MacroRecordEvent};
@@ -47,6 +48,7 @@ use hidpp::feature::multi_roller::{
 };
 use hidpp::protocol::v20;
 use openlogi_core::binding::{ButtonId, GKey, ModeKey, Rotary};
+use openlogi_core::hid::{DIRECT_DEVICE_INDEX, DialpadDescriptor, paired_dialpad};
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 
@@ -115,10 +117,12 @@ pub struct KeyboardWanted {
     /// which keys above it to listen to.
     pub gaming: GamingWanted,
     /// Dialpad rotary controls to divert over `0x4610` MultiRoller. Only a
-    /// known dialpad ([`DeviceRoute::dialpad`]) says which roller is which
-    /// control; on any other device they are skipped with a debug log.
+    /// known dialpad ([`DeviceRoute::dialpad`], or [`paired_dialpad`] for
+    /// the model IDs a device behind a receiver reports) says which roller is
+    /// which control; on any other device they are skipped with a debug log.
     ///
     /// [`DeviceRoute::dialpad`]: openlogi_core::hid::DeviceRoute::dialpad
+    /// [`paired_dialpad`]: openlogi_core::hid::paired_dialpad
     pub rotary: BTreeSet<Rotary>,
 }
 
@@ -223,22 +227,33 @@ async fn arm_keyboard(
 
 /// Resolve a dialpad's `0x4610` rollers to its rotary controls. Writes
 /// nothing: a roller is diverted only once a binding wants it. `None` when
-/// the route is no known dialpad or the device lacks the feature.
+/// the device is no known dialpad or lacks the feature.
 async fn arm_rollers(
     shared: &SharedChannel,
     device: &hidpp::device::Device,
 ) -> Result<Option<ArmedRollers>, CaptureError> {
-    let Some(dialpad) = shared.route().dialpad() else {
+    let routed = shared.route().dialpad();
+    if routed.is_none() && shared.device_index() == DIRECT_DEVICE_INDEX {
         return Ok(None);
-    };
+    }
     let Some(info) = device
         .root()
         .get_feature(MultiRollerFeature::ID)
         .await
         .map_err(CaptureError::from)?
     else {
-        warn!("dialpad exposes no 0x4610 MultiRoller — dial and roller stay native");
+        if routed.is_some() {
+            warn!("dialpad exposes no 0x4610 MultiRoller — dial and roller stay native");
+        }
         return Ok(None);
+    };
+    // A receiver slot names no product, so a device with rollers is asked.
+    let dialpad = match routed {
+        Some(dialpad) => dialpad,
+        None => match reported_dialpad(shared, device).await? {
+            Some(dialpad) => dialpad,
+            None => return Ok(None),
+        },
     };
     let feature = MultiRollerFeature::new(
         Arc::clone(shared.channel()),
@@ -269,6 +284,31 @@ async fn arm_rollers(
         diverted: BTreeSet::new(),
         dispatch: Arc::default(),
     }))
+}
+
+/// The known dialpad the device says it is through `0x0003`. A session has
+/// no wireless PID to offer: it asks the device itself.
+async fn reported_dialpad(
+    shared: &SharedChannel,
+    device: &hidpp::device::Device,
+) -> Result<Option<&'static DialpadDescriptor>, CaptureError> {
+    let Some(info) = device
+        .root()
+        .get_feature(DeviceInformationFeature::ID)
+        .await
+        .map_err(CaptureError::from)?
+    else {
+        return Ok(None);
+    };
+    let reported = DeviceInformationFeature::new(
+        Arc::clone(shared.channel()),
+        shared.device_index(),
+        info.index,
+    )
+    .get_device_info()
+    .await
+    .map_err(CaptureError::from)?;
+    Ok(paired_dialpad(None, &reported.model_id))
 }
 
 /// A dialpad's `0x4610` rollers, and which of its rotary controls the session
@@ -1127,7 +1167,95 @@ impl ArmedCapture for ArmedKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::channel::scripted::{ScriptedRawHidChannel, ping_reply, scripted_channel};
     use openlogi_core::binding::{GridKey, KNOWN_CONTROLS};
+
+    /// The `0x4610` rollers a session resolves for a device in pairing slot 3
+    /// of a Bolt receiver that reports `model_id` through `0x0003`, with or
+    /// without `MultiRoller`, and how many `0x0003` lookups and reads the
+    /// session sent.
+    async fn rollers_behind_a_receiver(
+        model_id: u16,
+        has_rollers: bool,
+    ) -> (Option<BTreeMap<Rotary, (RollerId, u16)>>, usize) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const INFO_INDEX: u8 = 0x02;
+        const ROLLER_INDEX: u8 = 0x0d;
+        let info_requests = Arc::new(AtomicUsize::new(0));
+        let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder({
+            let info_requests = Arc::clone(&info_requests);
+            move |request| {
+                if let Some(reply) = ping_reply(request) {
+                    return Some(reply);
+                }
+                let mut reply = vec![0; 20];
+                reply[0] = 0x11;
+                reply[1..4].copy_from_slice(&request[1..4]);
+                match (request[2], request[3] >> 4) {
+                    (0x00, 0) => {
+                        reply[4] = match u16::from_be_bytes([request[4], request[5]]) {
+                            DeviceInformationFeature::ID => {
+                                info_requests.fetch_add(1, Ordering::Relaxed);
+                                INFO_INDEX
+                            }
+                            MultiRollerFeature::ID if has_rollers => ROLLER_INDEX,
+                            _ => 0,
+                        };
+                    }
+                    (INFO_INDEX, 0) => {
+                        info_requests.fetch_add(1, Ordering::Relaxed);
+                        reply[11..13].copy_from_slice(&model_id.to_be_bytes());
+                    }
+                    (ROLLER_INDEX, 1) => reply[4] = if request[4] == 1 { 0xb4 } else { 0x28 },
+                    _ => return None,
+                }
+                Some(reply)
+            }
+        });
+        let resolved = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let shared = SharedChannel::new(
+                scripted_channel(raw).await,
+                DeviceRoute::Bolt {
+                    receiver_uid: "AABBCC".into(),
+                    slot: 3,
+                },
+            );
+            let device = open_device(&shared).await.expect("the device answers");
+            arm_rollers(&shared, &device)
+                .await
+                .expect("every lookup is answered")
+                .map(|armed| armed.rollers)
+        })
+        .await
+        .expect("the rollers resolve before the test deadline");
+        (resolved, info_requests.load(Ordering::Relaxed))
+    }
+
+    /// A Bolt route names no product, so the dialpad's own model ID says
+    /// which roller is the dial.
+    #[tokio::test]
+    async fn a_dialpad_behind_a_receiver_resolves_its_dial_and_roller() {
+        assert_eq!(
+            rollers_behind_a_receiver(0xbc00, true).await.0,
+            Some(BTreeMap::from([
+                (Rotary::Dial, (RollerId(1), 180)),
+                (Rotary::Roller, (RollerId(0), 40)),
+            ]))
+        );
+    }
+
+    /// Rollers alone don't make a dialpad: an unknown product's stay native.
+    #[tokio::test]
+    async fn an_unknown_device_with_rollers_behind_a_receiver_stays_native() {
+        assert_eq!(rollers_behind_a_receiver(0xb034, true).await.0, None);
+    }
+
+    /// A receiver keyboard without `0x4610` costs its session one feature
+    /// lookup: it is never asked which product it is.
+    #[tokio::test]
+    async fn a_keyboard_without_rollers_behind_a_receiver_is_not_asked_its_model() {
+        assert_eq!(rollers_behind_a_receiver(0xbc00, false).await, (None, 0));
+    }
 
     /// The keyboard catalog names keys; the mouse capture path owns the
     /// standard-button, gesture-source and DPI-shift control families. One

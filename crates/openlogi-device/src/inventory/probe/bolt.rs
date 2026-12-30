@@ -31,7 +31,7 @@ use crate::host_lock::ReceiverRegisterPhase;
 use crate::inventory::cache::{CacheKey, CacheOutcome, ProbeTarget, probe_or_reuse, seen};
 use crate::inventory::events::EventSubscriptionHandle;
 use crate::inventory::features::ProbedFeatures;
-use crate::inventory::mappings::{map_kind, resolve_device_kind};
+use crate::inventory::mappings::{bolt_identity_kind, map_kind, resolve_device_kind};
 
 /// Probe a Bolt receiver under its register phase, which is dropped once the
 /// register reads are done: the slot walks that follow address each device
@@ -276,6 +276,7 @@ async fn walk_bolt_slot(
         let probe = cached.map_or_else(ProbedFeatures::default, |c| c.probe.clone());
         (probe, seen(id))
     };
+    let register_kind = bolt_identity_kind(wpid, probe.model_info.as_ref(), register_kind);
     if matches!(outcome, CacheOutcome::Fresh(..))
         && let Some(probed) = probe.kind
         && probed != DeviceKind::Unknown

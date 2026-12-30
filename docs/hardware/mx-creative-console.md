@@ -19,6 +19,7 @@ Evidence kinds:
 |---|---|---|---|---|
 | MX Creative Keypad | `046d:c354` | USB-C, HID++ 4.5, direct (`0xff43:0x1a02`) | `U1 66.00_B0017` | HW 2026-11-03, Windows 11 (`openlogi diag features`) |
 | MX Creative Dialpad | `046d:bc00` | Bluetooth LE, direct (`0xff43:0x0202`) | `RBO07.00_B0016` | HW 2026-11-03, Windows 11 (`openlogi list`, `mx_dialpad_probe nodes`) |
+| MX Creative Dialpad | wireless PID `bc00` | Logi Bolt receiver (`046d:c548`), pairing slot | not read | HW 2026-12-20, Fedora 45 (`openlogi list`) |
 
 The dialpad answers `0x0005` with the name "MX Creative Dialpad" and reports
 battery through `0x1004`.
@@ -165,6 +166,11 @@ behaviour is listed under **Open questions**.
 list. The kind therefore comes from the registry (`DeviceKind::Dialpad`),
 the same way the keypad's does.
 
+Paired to a Bolt receiver, the dialpad was listed as a headset: with no
+modelled `0x0005` type, the kind fell back to the receiver's pairing register,
+which says `Headset`. The wireless PID and the `0x0003` model ID are both
+`bc00`, the Bluetooth PID, so the same registry entry names it there.
+
 ## End-to-end verification (HW, Windows 11, 2026-11-03)
 
 The dev agent ran with Logi Options+ stopped. Results:
@@ -172,6 +178,9 @@ The dev agent ran with Logi Options+ stopped. Results:
 - Dialpad: dial → volume up/down, roller → vertical scroll, top-left key →
   play/pause.
 - Keypad: bound grid keys showed their icons and fired their actions.
+
+On Fedora 45 (2026-12-20), with the dialpad paired to a Bolt receiver, the
+dial, the roller and one key ran their bindings (user-reported).
 
 ## Logi Options+ architecture (OPT+)
 

@@ -43,8 +43,8 @@ pub use report_rate::{ReportRate, ReportRateInfo};
 pub use route::{
     DIRECT_DEVICE_INDEX, DeviceRoute, DialpadDescriptor, DialpadKey, DialpadKeyPosition,
     KeypadDescriptor, LOGITECH_VENDOR_ID, RECEIVERS, ReceiverBrand, ReceiverDescriptor,
-    ReceiverProtocol, find_receiver, is_receiver_pid, receiver_display_name,
-    speaks_unifying_protocol,
+    ReceiverProtocol, find_receiver, is_receiver_pid, paired_dialpad, paired_product_ids,
+    receiver_display_name, speaks_unifying_protocol,
 };
 pub use scroll::{ScrollReportingTarget, ScrollWheelMode};
 pub use sidetone::SidetoneLevel;
