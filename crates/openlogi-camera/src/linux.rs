@@ -1,5 +1,3 @@
-//! V4L2 device discovery on Linux.
-//!
 //! A UVC camera exposes several `/dev/video*` nodes — one for capture, plus a
 //! metadata node carrying UVC timing data. `VIDIOC_QUERYCAP`'s `capabilities`
 //! field reports the *union* across the physical device's nodes, so it reads
@@ -19,28 +17,22 @@ use v4l::{Device, FourCC};
 use crate::stream_mode::whole_fps;
 use crate::{Camera, StreamMode, StreamModes};
 
-/// Where the kernel lists V4L2 nodes, one directory per `/dev/video*`.
 const SYSFS_V4L: &str = "/sys/class/video4linux";
 
-/// Stable-by-serial symlink farm `udev` maintains for V4L2 nodes.
+/// `udev` maintains this symlink farm for V4L2 nodes, stable by serial.
 const BY_ID_DIR: &str = "/dev/v4l/by-id";
 
-/// A discovered capture node and the USB identity behind it.
 pub(crate) struct Node {
     pub(crate) path: PathBuf,
     pub(crate) name: String,
     pub(crate) vendor_id: u16,
     pub(crate) product_id: u16,
-    /// USB `iSerialNumber` from sysfs when the device reports one.
     pub(crate) serial_number: Option<String>,
-    /// Canonicalized sysfs directory of the *USB device* (not interface)
-    /// behind this node — shared by every capture node the same physical
-    /// device exposes. See [`cameras`].
+    /// Canonicalized sysfs directory of the *USB device* (not interface), shared by
+    /// every capture node the same physical device exposes.
     usb_device: PathBuf,
 }
 
-/// Enumerate every V4L2 capture node, newest-first by node index.
-///
 /// Non-USB devices (virtual cameras, loopback nodes) have no `idVendor` in
 /// sysfs and are skipped — they can't be attributed to a vendor, so the
 /// Logitech filter in [`crate::enumerate_cameras`] couldn't judge them anyway.
@@ -75,8 +67,6 @@ pub(crate) fn nodes() -> Vec<Node> {
     nodes
 }
 
-/// Resolve a [`Camera::unique_id`] back to the `/dev/video*` node it names.
-///
 /// Ids are `by-id` symlinks when udev provides one, so this canonicalizes
 /// before comparing — a `by-id` path and its `/dev/videoN` target must resolve
 /// to the same node.
@@ -88,10 +78,8 @@ pub(crate) fn node_for_unique_id(unique_id: &str) -> Option<PathBuf> {
         .map(|node| node.path)
 }
 
-/// Build the [`Camera`] view of a node, including its largest frame size and
-/// highest frame rate. Format probing is metadata-only — `VIDIOC_ENUM_*`
-/// never starts a stream, so this costs no LED and needs no permission beyond
-/// opening the node.
+/// Format probing is metadata-only — `VIDIOC_ENUM_*` never starts a stream, so
+/// this costs no LED and needs no permission beyond opening the node.
 pub(crate) fn describe(node: &Node) -> Camera {
     let (max_resolution, max_fps) =
         Device::with_path(&node.path).map_or((None, None), |device| max_format(&device));
@@ -107,8 +95,6 @@ pub(crate) fn describe(node: &Node) -> Camera {
     }
 }
 
-/// One [`Camera`] per physical USB device.
-///
 /// A UVC camera can expose more than one *streaming* interface — e.g. the
 /// Brio's second, low-resolution node feeding its IR sensor for Windows
 /// Hello — and each gets its own `/dev/videoN` capture node just like the
@@ -127,11 +113,9 @@ pub(crate) fn cameras() -> Vec<Camera> {
     merge_by_usb_device(described)
 }
 
-/// How strongly a node's pixel formats mark it as the primary color sensor:
-/// a confirmed color node (`Some(true)`) beats one whose formats couldn't be
-/// read (`None`), which beats a confirmed monochrome IR/depth node
-/// (`Some(false)`). An enumeration failure therefore never hands the listing
-/// to a node we *know* is IR-only.
+/// A node whose formats couldn't be read (`None`) ranks between a confirmed
+/// color node and a confirmed monochrome one, so an enumeration failure never
+/// hands the listing to a node we *know* is IR-only.
 fn color_rank(color: Option<bool>) -> u8 {
     match color {
         Some(true) => 2,
@@ -140,9 +124,6 @@ fn color_rank(color: Option<bool>) -> u8 {
     }
 }
 
-/// Collapse `(usb_device, Camera, color)` triples to one `Camera` per
-/// distinct `usb_device`, otherwise preserving first-seen order.
-///
 /// Color capability (see [`color_rank`]) decides first, so a mono-only IR
 /// node can never become the capture/control target while a sibling that is
 /// (or may be) the color sensor exists — regardless of `/dev/videoN` order
@@ -182,13 +163,8 @@ fn merge_by_usb_device(
     by_device.into_iter().map(|(_, camera, _)| camera).collect()
 }
 
-/// Whether `device` reports at least one pixel format that isn't a known
-/// monochrome-only V4L2 format; `None` when the format list can't be read.
-///
-/// UVC webcams with a secondary IR/depth sensor (e.g. the Brio's Windows
-/// Hello node, issue #1191) expose it as a plain capture node just like the
-/// primary color sensor. IR sensors report single-channel formats
-/// (`GREY`/`Y8`, `Y10`, `Y12`, `Y16`) where the color sensor reports
+/// `None` when the format list can't be read. IR sensors report single-channel
+/// formats (`GREY`/`Y8`, `Y10`, `Y12`, `Y16`) where the color sensor reports
 /// YUV/RGB/compressed formats.
 fn color_capability(device: &Device) -> Option<bool> {
     let formats = device.enum_formats().ok()?;
@@ -202,8 +178,6 @@ fn color_capability(device: &Device) -> Option<bool> {
     )
 }
 
-/// Whether `fourcc` names a known monochrome-only V4L2 pixel format (as
-/// opposed to a YUV/RGB/Bayer/compressed one carrying color information).
 fn is_monochrome_fourcc(fourcc: FourCC) -> bool {
     matches!(
         &fourcc.repr,
@@ -211,16 +185,13 @@ fn is_monochrome_fourcc(fourcc: FourCC) -> bool {
     )
 }
 
-/// Pixel count of a resolution, for comparing which capture node is the
-/// primary sensor.
 fn resolution_area(resolution: (u32, u32)) -> u64 {
     let (w, h) = resolution;
     u64::from(w) * u64::from(h)
 }
 
-/// The `by-id` symlink for `path` when udev created one (it embeds the USB
-/// serial, so it survives replugging into another port), else the raw node
-/// path. Either way it round-trips through [`node_for_unique_id`].
+/// The `by-id` symlink embeds the USB serial, so it survives replugging into
+/// another port. Either form round-trips through [`node_for_unique_id`].
 fn unique_id_for(path: &Path) -> String {
     let canonical = fs::canonicalize(path).ok();
     let by_id = fs::read_dir(BY_ID_DIR).ok().and_then(|entries| {
@@ -235,7 +206,6 @@ fn unique_id_for(path: &Path) -> String {
         .to_string()
 }
 
-/// Read `idVendor`/`idProduct` from the USB device directory.
 fn usb_ids(usb: &Path) -> Option<(u16, u16)> {
     let vendor = read_trimmed(&usb.join("idVendor"))?;
     let product = read_trimmed(&usb.join("idProduct"))?;
@@ -245,8 +215,6 @@ fn usb_ids(usb: &Path) -> Option<(u16, u16)> {
     ))
 }
 
-/// USB `iSerialNumber` from the USB device directory, when present and
-/// non-empty.
 fn usb_serial(usb: &Path) -> Option<String> {
     let serial = read_trimmed(&usb.join("serial"))?;
     let serial = serial.trim();
@@ -257,23 +225,19 @@ fn usb_serial(usb: &Path) -> Option<String> {
     Some(serial.to_string())
 }
 
-/// Sysfs directory of the USB *device* behind a V4L2 node (parent of the
-/// interface entry at `<sysfs>/device`).
+/// `<sysfs>/device` is the interface entry; its parent is the USB *device*.
 fn usb_device_sysfs(sysfs: &Path) -> Option<PathBuf> {
     fs::canonicalize(sysfs.join("device").join("..")).ok()
 }
 
-/// Whether the node serves video capture, i.e. enumerates at least one capture
-/// format. Metadata nodes open fine but enumerate none.
 fn is_capture_node(dev_path: &Path) -> bool {
     Device::with_path(dev_path)
         .and_then(|device| device.enum_formats())
         .is_ok_and(|formats| !formats.is_empty())
 }
 
-/// Largest frame size across all formats, and the highest frame rate offered
-/// at any size. Both are `None` when the driver reports only stepwise or
-/// continuous ranges, which carry no single "max" worth showing.
+/// Both are `None` when the driver reports only stepwise or continuous ranges,
+/// which carry no single "max" worth showing.
 fn max_format(device: &Device) -> (Option<(u32, u32)>, Option<u32>) {
     let Ok(formats) = device.enum_formats() else {
         return (None, None);
@@ -286,7 +250,6 @@ fn max_format(device: &Device) -> (Option<(u32, u32)>, Option<u32>) {
     summarize(&sizes)
 }
 
-/// A discrete frame size and the discrete rates the driver offers at it.
 /// `rates` is empty when the driver reports only a stepwise or continuous
 /// interval range for the size.
 struct SizeRates {
@@ -294,8 +257,8 @@ struct SizeRates {
     rates: Vec<u32>,
 }
 
-/// Largest frame size, and highest rate offered at any size. The first of two
-/// equally large sizes wins, so enumeration order stays the tiebreak.
+/// The first of two equally large sizes wins, so enumeration order stays the
+/// tiebreak.
 fn summarize(sizes: &[SizeRates]) -> (Option<(u32, u32)>, Option<u32>) {
     let max_resolution = sizes
         .iter()
@@ -311,9 +274,8 @@ fn summarize(sizes: &[SizeRates]) -> (Option<(u32, u32)>, Option<u32>) {
     (max_resolution, max_fps)
 }
 
-/// Every discrete frame size the driver offers for `fourcc`, with the discrete
-/// rates at each. Stepwise and continuous *sizes* are skipped — they describe a
-/// span rather than an offered size.
+/// Stepwise and continuous *sizes* are skipped — they describe a span rather
+/// than an offered size.
 fn sizes_with_rates(device: &Device, fourcc: FourCC) -> Vec<SizeRates> {
     device
         .enum_framesizes(fourcc)
@@ -330,9 +292,6 @@ fn sizes_with_rates(device: &Device, fourcc: FourCC) -> Vec<SizeRates> {
         .collect()
 }
 
-/// The discrete frame rates the driver offers for one format and size.
-/// Stepwise/continuous ranges are skipped, as are intervals [`fps_of`] cannot
-/// turn into a rate.
 fn discrete_rates(device: &Device, fourcc: FourCC, size: (u32, u32)) -> Vec<u32> {
     device
         .enum_frameintervals(fourcc, size.0, size.1)
@@ -345,9 +304,8 @@ fn discrete_rates(device: &Device, fourcc: FourCC, size: (u32, u32)) -> Vec<u32>
         .collect()
 }
 
-/// Every [`StreamMode`] the driver offers for `fourcc` — the list a user picks
-/// a resolution and a frame rate from. Sizes with no discrete rate are left
-/// out: there is no rate to ask the camera for.
+/// Sizes with no discrete rate are left out: there is no rate to ask the camera
+/// for.
 pub(crate) fn stream_modes(device: &Device, fourcc: FourCC) -> StreamModes {
     StreamModes::new(sizes_with_rates(device, fourcc).into_iter().flat_map(
         |SizeRates {
@@ -361,19 +319,12 @@ pub(crate) fn stream_modes(device: &Device, fourcc: FourCC) -> StreamModes {
     ))
 }
 
-/// Whole frames per second for a V4L2 frame interval.
-///
-/// Intervals are periods (seconds per frame), and the camera's own are rounded
-/// the way its firmware rounds them — `333333/10000000` is a 30 fps camera —
-/// so the rate is rounded to the nearest whole number, not truncated. `None`
-/// for a zero interval (it would divide by zero) or one too slow to round to a
-/// frame per second.
 pub(crate) fn fps_of(interval: Fraction) -> Option<u32> {
     // A period of `n / d` seconds per frame is `d / n` frames per second.
     whole_fps(interval.denominator, interval.numerator)
 }
 
-/// Read a sysfs attribute, trimming the trailing newline the kernel appends.
+/// The kernel appends a trailing newline to a sysfs attribute.
 fn read_trimmed(path: &Path) -> Option<String> {
     fs::read_to_string(path)
         .ok()
@@ -467,7 +418,7 @@ mod tests {
         // `/dev/video10` can sort before its sibling color node
         // `/dev/video2` (nodes() sorts lexicographically by path, and "1" <
         // "2"). The IR node here is first-seen and would win under plain
-        // "first-seen wins", but `is_color` must override that.
+        // "first-seen wins", but `color_rank` must override that.
         let usb_device = PathBuf::from("/sys/devices/usb1/1-1");
         let ir_seen_first = camera("video10-ir", None);
         let color_seen_second = camera("video2-color", None);
@@ -591,8 +542,6 @@ mod tests {
 
     #[test]
     fn summarize_reports_no_rate_when_no_size_has_a_discrete_one() {
-        // Stepwise/continuous intervals leave `rates` empty: the size still
-        // counts, the rate stays unknown.
         let sizes = [size_rates(1920, 1080, &[])];
         assert_eq!(summarize(&sizes), (Some((1920, 1080)), None));
     }

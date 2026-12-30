@@ -1,4 +1,4 @@
-//! Native X11 pointer queries. XWayland is deliberately not a Wayland backend.
+//! XWayland is deliberately not a Wayland backend.
 //!
 //! Keeps one persistent X11 connection and its interned atoms across queries so
 //! pointer tracking does not reconnect sockets or re-intern atoms on every
@@ -29,7 +29,6 @@ struct Atoms {
 }
 
 impl Atoms {
-    /// Pipeline all five EWMH atom lookups in a single X11 round trip.
     fn intern(conn: &RustConnection) -> Option<Self> {
         let client_list_stacking = conn.intern_atom(false, b"_NET_CLIENT_LIST_STACKING").ok()?;
         let window_type_desktop = conn
@@ -63,7 +62,6 @@ impl X11Session {
     }
 }
 
-/// Persistent X11 connection reused across pointer-context and focus queries.
 static SESSION: Mutex<Option<X11Session>> = Mutex::new(None);
 
 /// Distinguish a broken X11 transport (needs reconnect) from a missing
@@ -115,11 +113,10 @@ pub(crate) fn pointer_context() -> Option<PointerContext> {
     with_session(|session| context_on_session(&session.conn, session.root, session.atoms))?
 }
 
-/// Resolve the topmost client window in `clients` (ordered bottom-to-top, as
-/// `_NET_CLIENT_LIST_STACKING` returns) whose ancestor directly under `root` is
-/// `pointer_child`. Uses wavefront-pipelined `query_tree` batches so reparented
-/// windows resolve in O(frame depth) X11 round trips instead of O(windows × depth),
-/// while never accepting a lower match before higher clients finish walking.
+/// `clients` is ordered bottom-to-top, as `_NET_CLIENT_LIST_STACKING` returns.
+/// Uses wavefront-pipelined `query_tree` batches so reparented windows resolve
+/// in O(frame depth) X11 round trips instead of O(windows × depth), while never
+/// accepting a lower match before higher clients finish walking.
 fn find_client_under_root_child(
     conn: &RustConnection,
     root: Window,
@@ -196,7 +193,6 @@ fn context_on_session(
     root: Window,
     atoms: Atoms,
 ) -> Result<Option<PointerContext>, QueryError> {
-    // Pipeline `query_pointer` and `_NET_CLIENT_LIST_STACKING` into one RTT.
     let pointer_cookie = conn
         .query_pointer(root)
         .map_err(|_| QueryError::Connection)?;
@@ -237,7 +233,6 @@ fn context_on_session(
         return Ok(None);
     };
 
-    // Pipeline `_NET_WM_WINDOW_TYPE` and `_NET_WM_PID` for the matched client.
     let types_cookie = conn
         .get_property(
             false,

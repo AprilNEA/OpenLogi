@@ -1,5 +1,3 @@
-//! Adjacent-Space switches with read-only, per-display Space confirmation.
-//!
 //! An animated switch types the user's own "Move left/right a space"
 //! shortcut when it is enabled, so the Dock plays the slide it plays for the
 //! keyboard (#1722, #1972). Otherwise, and for an instant switch, it posts
@@ -40,8 +38,6 @@ use super::super::space_switch::{
 use super::{app_services, app_services_symbol};
 
 static BUSY: AtomicBool = AtomicBool::new(false);
-/// Whether a switch slides. The host publishes the user's choice here
-/// through [`set_desktop_switch`]; until it does, switches stay instant.
 static SLIDE: AtomicBool = AtomicBool::new(false);
 
 pub(in crate::inject) fn set_desktop_switch(switch: DesktopSwitch) {
@@ -124,31 +120,25 @@ fn cursor_display() -> Option<u32> {
     mirror_set(hits.iter().map(|&display| Quartz.root(display)))
 }
 
-/// The one mirror set all of `roots` name, as its root display. A mirror
-/// set is one desktop with one row of Spaces, so a cursor on its primary and
-/// its mirrors at once still has one target (#2147). No display, or displays
-/// of two different sets, fail closed rather than guessing a target.
+/// A mirror set is one desktop with one row of Spaces, so a cursor on its
+/// primary and its mirrors at once still has one target (#2147). No display, or
+/// displays of two different sets, fail closed rather than guessing a target.
 fn mirror_set(roots: impl IntoIterator<Item = u32>) -> Option<u32> {
     let mut roots = roots.into_iter();
     let root = roots.next().filter(|&root| root != 0)?;
     roots.all(|other| other == root).then_some(root)
 }
 
-/// The two questions Quartz answers about a display's mirror set. A seam so
-/// [`MirrorSets::root`] is testable without a mirrored display.
+/// A seam so [`MirrorSets::root`] is testable without a mirrored display.
 trait MirrorSets {
-    /// The primary of `display`'s hardware mirror set, or `display` itself
-    /// outside one (`CGDisplayPrimaryDisplay`).
+    /// `display` itself outside a hardware mirror set (`CGDisplayPrimaryDisplay`).
     fn primary(&self, display: u32) -> u32;
 
-    /// The display `display` copies, or 0 when it copies none
-    /// (`CGDisplayMirrorsDisplay`).
+    /// 0 when `display` copies none (`CGDisplayMirrorsDisplay`).
     fn mirrors(&self, display: u32) -> u32;
 
-    /// The display `display`'s mirror set is drawn from, or `display` itself
-    /// when it mirrors nothing. A hardware set resolves to its primary first,
-    /// then to the display that primary copies, so either answer reporting
-    /// the set is enough.
+    /// A hardware set resolves to its primary first, then to the display that
+    /// primary copies, so either answer reporting the set is enough.
     fn root(&self, display: u32) -> u32 {
         let primary = match self.primary(display) {
             0 => display,
@@ -161,7 +151,6 @@ trait MirrorSets {
     }
 }
 
-/// The live display configuration.
 struct Quartz;
 
 impl MirrorSets for Quartz {
@@ -275,17 +264,16 @@ impl Backend for Native {
     }
 }
 
-/// Every event of one switch. All of them are built before the first is
-/// posted, so a failed allocation cannot leave the Dock in an unterminated
-/// gesture. The shortcut builds its key edges the same way, when it posts.
+/// All events are built before the first is posted, so a failed allocation
+/// cannot leave the Dock in an unterminated gesture. The shortcut builds its
+/// key edges the same way, when it posts.
 enum Output {
     /// Began and Ended at full travel: the Dock switches at once.
     Instant([CFRetained<CGEvent>; 2]),
-    /// A slide's frames, each with its time from the first.
+    /// Each frame with its time from the first.
     Slide(Vec<(Duration, CFRetained<CGEvent>)>),
-    /// The user's enabled Space shortcut, typed as a keyboard types it. The
-    /// Dock then slides exactly as it does for the keyboard. `fallback` is
-    /// the slide to post instead if a held chord owns the shortcut's key.
+    /// The Dock slides exactly as it does for the keyboard. `fallback` is the slide
+    /// to post instead if a held chord owns the shortcut's key.
     Shortcut {
         shortcut: super::symbolic_hotkey::SpaceShortcut,
         fallback: Vec<(Duration, CFRetained<CGEvent>)>,
@@ -310,7 +298,6 @@ impl Output {
         }
     }
 
-    /// Post every event, each frame of a slide at its time.
     fn post(&self) {
         match self {
             Self::Instant(events) => {
@@ -338,7 +325,6 @@ fn post_slide(frames: &[(Duration, CFRetained<CGEvent>)]) {
     );
 }
 
-/// Posts a slide's frames to the session event tap on the real clock.
 struct SessionTap {
     origin: Instant,
 }
@@ -357,8 +343,8 @@ impl Pace<CFRetained<CGEvent>> for SessionTap {
     }
 }
 
-/// The Dock swipe event layout this macOS reads. The one owner of that
-/// version split, for instant switches and slides alike.
+/// The one owner of this macOS version split, for instant switches and slides
+/// alike.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DockSwipeLayout {
     /// Private type-30 event fields, through macOS 26.
@@ -406,12 +392,9 @@ fn field_swipe_events(direction: Direction) -> Option<[CFRetained<CGEvent>; 2]> 
         CGEvent::set_double_value_field(Some(&event), CGEventField(129), direction.sign() * 9999.0);
         Some(event)
     };
-    // Prepare both phases before posting either: allocation failure cannot
-    // leave an unterminated gesture. Send exactly one adjacent-Space swipe.
     Some([make(1)?, make(4)?])
 }
 
-/// The events of a slide in `direction`, each with its time from the first.
 fn slide_events(direction: Direction) -> Option<Vec<(Duration, CFRetained<CGEvent>)>> {
     let frames = space_switch::slide(direction);
     match *DOCK_SWIPE_LAYOUT {
@@ -423,9 +406,8 @@ fn slide_events(direction: Direction) -> Option<Vec<(Duration, CFRetained<CGEven
     }
 }
 
-/// One frame of a slide, in the fields a trackpad's three-finger swipe
-/// fills. The layout follows Mac Mouse Fix's `TouchSimulator`, as proposed in
-/// #1672.
+/// Fills the fields a trackpad's three-finger swipe fills. The layout follows
+/// Mac Mouse Fix's `TouchSimulator`, as proposed in #1672.
 fn slide_event(frame: SlideFrame) -> Option<CFRetained<CGEvent>> {
     let event = CGEvent::new(None)?;
     CGEvent::set_type(Some(&event), CGEventType(30));
@@ -462,7 +444,6 @@ fn slide_event(frame: SlideFrame) -> Option<CFRetained<CGEvent>> {
     Some(event)
 }
 
-/// A slide phase as the Dock reads it, in both event layouts.
 const fn slide_phase(phase: SlidePhase) -> u32 {
     match phase {
         SlidePhase::Began => 1,
@@ -500,21 +481,18 @@ fn hid_event(class: &AnyClass, kind: u32) -> Option<Retained<AnyObject>> {
     }
 }
 
-/// Whether trackpad/mouse scrolling is set to "natural" direction — read
-/// fresh on every call since it's a user preference that can change at
-/// runtime without restarting the agent. `com.apple.swipescrolldirection`
-/// lives in `NSGlobalDomain`, which `standardUserDefaults` already searches
-/// as the last entry in its domain list, and is absent (meaning on, the
-/// macOS default since 10.7) until the user has touched the Trackpad/Mouse
-/// settings pane at least once.
+/// Read fresh on every call since it's a user preference that can change at
+/// runtime without restarting the agent. `com.apple.swipescrolldirection` lives
+/// in `NSGlobalDomain`, which `standardUserDefaults` already searches as the
+/// last entry in its domain list, and is absent (meaning on, the macOS default
+/// since 10.7) until the user has touched the Trackpad/Mouse settings pane at
+/// least once.
 pub(in crate::inject) fn natural_scrolling() -> bool {
     let defaults = NSUserDefaults::standardUserDefaults();
     let key = ns_string!("com.apple.swipescrolldirection");
     defaults.objectForKey(key).is_none() || defaults.boolForKey(key)
 }
 
-/// Builds macOS 27's Dock swipes. macOS 27 reads an `IOHIDEvent` attached to
-/// the event instead of its private fields.
 struct HidSwipe {
     class: &'static AnyClass,
     attach: SetHidEvent,
@@ -539,7 +517,7 @@ impl HidSwipe {
         })
     }
 
-    /// A swipe event at `progress`, signed the way the private fields sign it.
+    /// `progress` is signed the way the private fields sign it.
     fn event(&self, phase: u32, progress: f64) -> Option<CFRetained<CGEvent>> {
         let hid = dock_swipe_hid_event(self.class, phase, self.flip * progress)?;
         let event = CGEvent::new(None)?;
@@ -555,7 +533,6 @@ impl HidSwipe {
     }
 }
 
-/// macOS 27's instant switch: Began and Ended at full travel.
 fn hid_swipe_events(direction: Direction, natural: bool) -> Option<[CFRetained<CGEvent>; 2]> {
     let swipe = HidSwipe::new(natural)?;
     Some([
@@ -564,8 +541,8 @@ fn hid_swipe_events(direction: Direction, natural: bool) -> Option<[CFRetained<C
     ])
 }
 
-/// macOS 27's slide: every frame carries its cumulative progress in the
-/// attached event, as Mac Mouse Fix posts its three-finger swipes on macOS 27.
+/// Every frame carries its cumulative progress in the attached event, as Mac
+/// Mouse Fix posts its three-finger swipes on macOS 27.
 fn hid_slide_events(
     frames: &[SlideFrame],
     natural: bool,

@@ -1,22 +1,3 @@
-//! Media Foundation camera capture (Windows): a one-shot snapshot and a live
-//! frame stream.
-//!
-//! A dedicated reader thread owns the whole Media Foundation object graph —
-//! device activation, `IMFSourceReader`, format negotiation — and pulls
-//! samples synchronously, decoding into the same tightly-packed BGRA
-//! [`Frame`]s the macOS backend produces. RGB32 sample memory is BGRX in
-//! little-endian byte order — the channel order gpui wants, but with an
-//! undefined fourth byte that is forced opaque during the copy.
-//! Dropping the [`CameraStream`] stops the thread, which releases the device
-//! (camera LED off).
-//!
-//! A preview streams at the [`StreamMode`] it is handed, when the camera offers
-//! it: the reader selects the native media type that offers it, which is what
-//! switches the camera to that size and rate. What the camera offers is read
-//! from its native media types by that same open, and kept for
-//! [`stream_modes`]. The mode belongs to the preview alone — other
-//! applications negotiate their own when they open the camera.
-//!
 //! There is no per-app consent prompt to drive here: desktop apps see the
 //! camera unless the system-wide privacy toggle blocks them, which surfaces
 //! as an activation error — reported as [`CaptureError::AccessDenied`].
@@ -54,21 +35,17 @@ use crate::mf_formats::{self, NativeFormat};
 use crate::stream_mode::whole_fps;
 use crate::{StreamMode, StreamModes};
 
-/// How long [`start_stream`] waits for setup and the first stored frame,
-/// including any skipped samples. Retries do not reset this budget.
+/// Includes any skipped samples. Retries do not reset this budget.
 const SETUP_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The latest decoded frame plus its generation counter, shared between the
-/// reader thread and the polling preview.
 struct Shared {
     latest: Mutex<Option<Arc<Frame>>>,
     generation: AtomicU64,
     stop: AtomicBool,
 }
 
-/// Cooperative setup cancellation. Media Foundation's setup calls are
-/// synchronous and expose no cancellation handle, so this can stop only at
-/// the resource-safe boundaries between them.
+/// Media Foundation's setup calls are synchronous and expose no cancellation
+/// handle, so this can stop only at the resource-safe boundaries between them.
 struct SetupCancellation<'a> {
     stop: &'a AtomicBool,
 }
@@ -87,24 +64,20 @@ impl SetupCancellation<'_> {
     }
 }
 
-/// A live preview stream. Holds the reader thread; [`CameraStream::take_frame`]
-/// hands out the most recent frame each time it's polled. Dropping it stops
-/// the camera.
+/// Dropping it stops the camera.
 pub struct CameraStream {
     shared: Arc<Shared>,
     reader: Option<std::thread::JoinHandle<()>>,
 }
 
 impl CameraStream {
-    /// The most recently delivered frame, or `None` before the first arrives.
     #[must_use]
     pub fn latest_frame(&self) -> Option<Arc<Frame>> {
         self.shared.latest.lock().ok().and_then(|slot| slot.clone())
     }
 
-    /// Take the most recent frame out of the slot (the next delivered frame
-    /// refills it). A sole consumer that unwraps the [`Arc`] gets the pixel
-    /// buffer without copying it.
+    /// A sole consumer that unwraps the [`Arc`] gets the pixel buffer without
+    /// copying it.
     #[must_use]
     pub fn take_frame(&self) -> Option<Arc<Frame>> {
         self.shared
@@ -114,8 +87,7 @@ impl CameraStream {
             .and_then(|mut slot| slot.take())
     }
 
-    /// A counter that increments on every delivered frame, so the preview can
-    /// skip rebuilding its texture when no new frame has arrived.
+    /// Lets the preview skip rebuilding its texture when no new frame has arrived.
     #[must_use]
     pub fn frame_generation(&self) -> u64 {
         self.shared.generation.load(Ordering::Relaxed)
@@ -133,15 +105,12 @@ impl Drop for CameraStream {
     }
 }
 
-/// Start a live capture stream on the camera with `unique_id`.
-///
 /// Returns only after a decoded frame has been stored. Later read failures
 /// can still end the stream; startup does not guarantee continued delivery.
 ///
-/// The stream opens at `mode` when the camera offers it, and otherwise at the
-/// camera's default mode (the one nearest 1280×720 at 30 fps); `None` asks for
-/// that default. A camera that offers no mode streams at the media type Media
-/// Foundation picks. What it offered is kept for [`stream_modes`].
+/// `None`, or a `mode` the camera does not offer, opens the camera's default
+/// mode (the one nearest 1280×720 at 30 fps). A camera that offers no mode
+/// streams at the media type Media Foundation picks.
 ///
 /// # Errors
 /// [`CaptureError::NotFound`] for an unknown id, [`CaptureError::AccessDenied`]
@@ -182,8 +151,6 @@ pub fn start_stream(
     }
 }
 
-/// Capture a single [`Frame`] from the camera with `unique_id`.
-///
 /// # Errors
 /// As [`start_stream`], plus [`CaptureError::Timeout`] when no frame arrives.
 pub fn capture_frame(unique_id: &str, timeout: Duration) -> Result<Frame, CaptureError> {
@@ -214,18 +181,15 @@ pub fn camera_authorization() -> crate::CameraAuthorization {
     crate::CameraAuthorization::Granted
 }
 
-/// No-op: Windows has no consent prompt to trigger for desktop apps.
 pub fn request_camera_access() {}
 
-/// What each camera's native media types offered the last time it was opened,
-/// by `unique_id`.
-///
-/// Reading them takes the camera's media source, which a UI thread must not
-/// wait for and which the open reads anyway on its way to selecting from them.
-/// So the open is what fills this: it forgets the camera's entry first and
-/// keeps the new one once the types are read, which leaves an entry only for a
-/// camera whose latest open got that far, and never one a camera that came
-/// back on a slower port would be read from.
+/// Keyed by `unique_id`. Reading a camera's native media types takes its media
+/// source, which a UI thread must not wait for and which the open reads anyway
+/// on its way to selecting from them. So the open is what fills this: it
+/// forgets the camera's entry first and keeps the new one once the types are
+/// read, which leaves an entry only for a camera whose latest open got that
+/// far, and never one a camera that came back on a slower port would be read
+/// from.
 static MODES: LazyLock<Mutex<HashMap<String, StreamModes>>> = LazyLock::new(Mutex::default);
 
 /// Held only to read or swap one entry, never across Media Foundation calls.
@@ -233,15 +197,9 @@ fn known_modes() -> MutexGuard<'static, HashMap<String, StreamModes>> {
     MODES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The modes the camera with `unique_id` offered when it was last opened.
-///
-/// Read from the camera's native media types, limited to the pixel formats the
-/// preview converts to RGB32 — a type Media Foundation cannot convert would
-/// fail to open, so it is not offered. Listing them takes the camera's media
-/// source, so this never does: it answers from what the latest open read, and
-/// a camera that has not been opened, or whose latest open failed before it
-/// read them, lists none. Ask after [`start_stream`], whose open is what reads
-/// them.
+/// A camera that has not been opened, or whose latest open failed before it
+/// read the native media types, lists none. Ask after [`start_stream`], whose
+/// open is what reads them.
 ///
 /// # Errors
 /// Never fails on this platform; the signature matches the other backends'.
@@ -249,9 +207,6 @@ pub fn stream_modes(unique_id: &str) -> Result<StreamModes, CaptureError> {
     Ok(known_modes().get(unique_id).cloned().unwrap_or_default())
 }
 
-/// The reader thread: builds the Media Foundation graph, reports the outcome
-/// through `setup`, then pulls and decodes samples until told to stop.
-///
 /// This is an ordinary application thread pulling samples synchronously, not
 /// one of Media Foundation's work queues — the one thread kind on which the
 /// platform calls, and so the guards below, would be illegal.
@@ -295,8 +250,8 @@ fn reader_thread(
     drop(media_foundation);
 }
 
-/// Report startup only after `read` stores a frame, then keep reading until
-/// cancellation or failure. Empty/dropped samples leave startup pending.
+/// Startup is reported only after `read` stores a frame; empty/dropped samples
+/// leave it pending.
 fn pump_frames(
     shared: &Shared,
     setup: &mpsc::Sender<Result<(), CaptureError>>,
@@ -331,8 +286,8 @@ fn pump_frames(
     }
 }
 
-/// Pull one sample on the reader's owning thread, with Media Foundation still
-/// started. `true` means a decoded frame was actually stored, not just read.
+/// Runs on the reader's owning thread, with Media Foundation still started.
+/// `true` means a decoded frame was actually stored, not just read.
 fn read_sample(
     reader: &IMFSourceReader,
     shared: &Shared,
@@ -358,8 +313,7 @@ fn read_sample(
     store_sample(shared, flags, sample, stride_hint)
 }
 
-/// Interpret the reader's flags before touching its sample, then decode and
-/// publish it. A null sample or malformed buffer is skipped, not readiness.
+/// A null sample or malformed buffer is skipped, not readiness.
 fn store_sample(
     shared: &Shared,
     flags: u32,
@@ -401,8 +355,7 @@ fn store_sample(
     Ok(stored)
 }
 
-/// Frame geometry negotiated at setup: dimensions plus the RGB32 stride (a
-/// negative stride means the rows arrive bottom-up and must be flipped).
+/// A negative stride means the rows arrive bottom-up and must be flipped.
 #[derive(Clone, Copy)]
 struct StrideHint {
     width: u32,
@@ -410,9 +363,7 @@ struct StrideHint {
     stride: i32,
 }
 
-/// Build the source reader for `unique_id`: activate the matching device,
-/// select the native type that offers `mode`, and negotiate RGB32 output
-/// (Media Foundation inserts the decoder/converter).
+/// Media Foundation inserts the decoder/converter for the RGB32 output.
 fn open_reader(
     platform: &MediaFoundation<'_>,
     unique_id: &str,
@@ -488,9 +439,8 @@ fn open_reader(
     }
 }
 
-/// Activate the device `unique_id` names and put a source reader on it, with
-/// Media Foundation's video processing enabled so it can convert what the
-/// camera sends to RGB32.
+/// Media Foundation's video processing is enabled so the reader can convert
+/// what the camera sends to RGB32.
 fn create_reader(
     platform: &MediaFoundation<'_>,
     unique_id: &str,
@@ -532,10 +482,9 @@ fn create_reader(
     }
 }
 
-/// The native media types `reader` lists that it can convert to RGB32, in the
-/// driver's order. A compressed type it cannot decode would fail to open, so
-/// it is not on the list, while a convertible one at another size still
-/// previews fine.
+/// In the driver's order. A compressed type the reader cannot decode would fail
+/// to open, so it is not on the list, while a convertible one at another size
+/// still previews fine.
 fn native_formats(
     reader: &IMFSourceReader,
     cancellation: &SetupCancellation<'_>,
@@ -584,11 +533,7 @@ fn native_formats(
     Ok(formats)
 }
 
-/// Activate the video-capture device whose Media Foundation symbolic link
-/// identifies the same physical device as `unique_id` (the stored DirectShow
-/// device path). The two APIs register the camera under different
-/// interface-class GUIDs, so they are matched on the shared device-instance
-/// portion (see [`device_instance`]).
+/// `unique_id` is the stored DirectShow device path (see [`device_instance`]).
 fn activate_source(
     _platform: &MediaFoundation<'_>,
     unique_id: &str,
@@ -669,9 +614,9 @@ fn activate_source(
     }
 }
 
-/// Shut down an activated source when no source reader exists to own that
-/// responsibility. The COM wrapper still drops afterward, before the Media
-/// Foundation and apartment guards in [`reader_thread`].
+/// For an activated source no source reader exists to own. The COM wrapper
+/// still drops afterward, before the Media Foundation and apartment guards in
+/// [`reader_thread`].
 fn shutdown_source(source: &IMFMediaSource) {
     // SAFETY: `source` is a live media source activated on this thread. This
     // call is the documented teardown for an activated media source that was
@@ -681,18 +626,17 @@ fn shutdown_source(source: &IMFMediaSource) {
     }
 }
 
-/// The device-instance portion of a Windows device-interface path, dropping the
-/// trailing `#{interface-class-guid}\reference`. DirectShow (the id we enumerate
-/// and persist) tags a camera under `KSCATEGORY_VIDEO`, while Media Foundation
-/// tags the same physical device under `KSCATEGORY_VIDEO_CAMERA` — so the paths
-/// differ only by that GUID, and comparing the instance links the two.
+/// DirectShow (the id we enumerate and persist) tags a camera under
+/// `KSCATEGORY_VIDEO`, while Media Foundation tags the same physical device
+/// under `KSCATEGORY_VIDEO_CAMERA` — so the paths differ only by the trailing
+/// `#{interface-class-guid}\reference`, and comparing the instance links the
+/// two.
 fn device_instance(interface_path: &str) -> &str {
     interface_path.split("#{").next().unwrap_or(interface_path)
 }
 
-/// Copy one locked RGB32 sample into a tightly-packed BGRA [`Frame`] in the
-/// shared slot, flipping bottom-up rows when the stride is negative. Returns
-/// `false` for a malformed buffer; only a published frame returns `true`.
+/// Returns `false` for a malformed buffer; only a published frame returns
+/// `true`.
 fn store_frame(
     shared: &Shared,
     data: *mut u8,
@@ -712,7 +656,6 @@ fn store_frame(
     }
     let mut bgra = vec![0u8; row_bytes * height];
     for y in 0..height {
-        // A negative stride means the buffer's first row is the bottom line.
         let src_row = if hint.stride < 0 { height - 1 - y } else { y };
         // SAFETY: both row offsets are bounds-checked against `len` above.
         unsafe {

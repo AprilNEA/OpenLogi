@@ -1,5 +1,3 @@
-//! Device-level UVC controls over DirectShow (Windows).
-//!
 //! Windows exposes the same UVC controls the macOS backend reaches over raw
 //! IOKit USB, but pre-mapped by the OS: `IAMVideoProcAmp` carries the image
 //! controls (brightness/contrast/…) and `IAMCameraControl` the lens controls
@@ -10,13 +8,6 @@
 //! Power-line frequency and AE priority have no name in those interfaces'
 //! enums, but the proxies forward any id to the driver's kernel-streaming
 //! property of the same number, so the two map like every other control.
-//!
-//! Enumeration also lives here: the DirectShow video-input category yields
-//! each camera's friendly name and its device path, whose embedded
-//! `vid_xxxx&pid_xxxx` markers give the USB identity. The device path is the
-//! OS capture id ([`Camera::unique_id`]); when it embeds a real USB serial
-//! (not a parent-generated instance id) that serial is preferred for the
-//! port-stable [`Camera::config_key`].
 
 #![expect(
     unsafe_code,
@@ -37,9 +28,7 @@ use crate::controls::{
     AutoState, AutoToggle, CameraControl, CameraState, ControlError, ControlRange,
 };
 
-/// CLSID_SystemDeviceEnum — the DirectShow device-category enumerator.
 const CLSID_SYSTEM_DEVICE_ENUM: GUID = GUID::from_u128(0x62be5d10_60eb_11d0_bd3b_00a0c911ce86);
-/// CLSID_VideoInputDeviceCategory — webcams and other video capture sources.
 const CLSID_VIDEO_INPUT_DEVICE_CATEGORY: GUID =
     GUID::from_u128(0x860bb310_5d01_11d0_bd3b_00a0c911ce86);
 // VideoProcAmp / CameraControl property ids (strmif.h). Raw values rather
@@ -68,7 +57,6 @@ const CC_AE_PRIORITY: i32 = 19;
 const FLAG_AUTO: i32 = 0x1;
 const FLAG_MANUAL: i32 = 0x2;
 
-/// Which DirectShow interface carries a control, plus its property id.
 #[derive(Clone, Copy)]
 enum Prop {
     VideoProcAmp(i32),
@@ -98,7 +86,6 @@ impl CameraControl {
 }
 
 impl AutoToggle {
-    /// The property whose auto/manual flag backs this toggle.
     fn prop(self) -> Prop {
         match self {
             Self::Focus => Prop::CameraControl(CC_FOCUS),
@@ -108,9 +95,8 @@ impl AutoToggle {
     }
 }
 
-/// Enumerate every video-input device DirectShow reports, with the USB
-/// vendor/product ids parsed out of the device path. Non-USB sources (virtual
-/// cameras) carry no `vid_`/`pid_` markers and are dropped.
+/// Non-USB sources (virtual cameras) carry no `vid_`/`pid_` markers and are
+/// dropped.
 pub fn enumerate() -> Vec<Camera> {
     let com = ComApartment::enter();
     monikers(&com).map_or_else(
@@ -124,8 +110,6 @@ pub fn enumerate() -> Vec<Camera> {
     )
 }
 
-/// Read a control's min/max/default/current straight from the device.
-///
 /// # Errors
 /// [`ControlError::NotFound`] when no camera matches `unique_id`,
 /// [`ControlError::Unsupported`] when the camera lacks the control.
@@ -138,17 +122,12 @@ pub fn control_range(
     dev.range(control.prop()).map(|(range, _)| range)
 }
 
-/// Read every supported control in a single device bind.
-///
 /// # Errors
 /// [`ControlError::NotFound`] when no camera matches `unique_id`.
 pub fn control_ranges(unique_id: &str) -> Result<Vec<(CameraControl, ControlRange)>, ControlError> {
     Ok(read_camera_state(unique_id)?.controls)
 }
 
-/// Read every supported control range *and* auto-toggle state in a single
-/// device bind — what the GUI controls panel builds itself from.
-///
 /// # Errors
 /// [`ControlError::NotFound`] when no camera matches `unique_id`.
 pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
@@ -180,7 +159,7 @@ pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
     Ok(state)
 }
 
-/// Write a control's current value (switching that property to manual).
+/// Also switches the property to manual.
 ///
 /// # Errors
 /// As [`control_range`].
@@ -194,8 +173,6 @@ pub fn set_control(
     dev.set(control.prop(), value, FLAG_MANUAL)
 }
 
-/// Switch an auto mode (focus / exposure / white balance) on or off.
-///
 /// # Errors
 /// As [`control_range`].
 pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), ControlError> {
@@ -204,7 +181,6 @@ pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), Con
     dev.set_auto(toggle.prop(), on)
 }
 
-/// Apply a batch of auto toggles and control values in a single device bind.
 /// Every write is attempted, but any failure surfaces so callers never persist
 /// a batch the hardware didn't take.
 ///
@@ -225,15 +201,12 @@ pub fn apply_settings(
     .map_or(Ok(()), Err)
 }
 
-/// One device write planned by [`apply_settings`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BatchWrite {
     Auto(AutoToggle, bool),
     Value(CameraControl, i32, i32),
 }
 
-/// Body of [`apply_settings`]: every auto toggle, then every value with the
-/// DirectShow auto/manual flag the batch must preserve, returning the first error.
 fn run_batch(
     autos: &[(AutoToggle, bool)],
     values: &[(CameraControl, i32)],
@@ -254,9 +227,8 @@ fn run_batch(
     first_err
 }
 
-/// The mode to write a batched value under. DirectShow carries auto/manual on
-/// every write, so a manual flag here would undo the auto mode the same batch
-/// just engaged.
+/// DirectShow carries auto/manual on every write, so a manual flag here would
+/// undo the auto mode the same batch just engaged.
 fn value_flags(control: CameraControl, autos: &[(AutoToggle, bool)]) -> i32 {
     if control.handed_to_auto(autos) {
         FLAG_AUTO
@@ -265,8 +237,7 @@ fn value_flags(control: CameraControl, autos: &[(AutoToggle, bool)]) -> i32 {
     }
 }
 
-/// A camera's bound capture filter, with the two control interfaces it may
-/// implement (a camera without lens motors typically lacks `IAMCameraControl`).
+/// A camera without lens motors typically lacks `IAMCameraControl`.
 ///
 /// Borrowing the apartment it was bound in is what keeps the interfaces from
 /// outliving it: callers enter the apartment first, so this drops first, and
@@ -279,8 +250,7 @@ struct Device<'a> {
 }
 
 impl<'a> Device<'a> {
-    /// Bind the capture filter whose device path equals `unique_id`. Exact
-    /// match only — guessing another camera could adjust the wrong hardware.
+    /// Exact match only — guessing another camera could adjust the wrong hardware.
     fn open(com: &'a ComApartment, unique_id: &str) -> Result<Self, ControlError> {
         let monikers = monikers(com).map_err(|e| ControlError::Io(e.to_string()))?;
         for moniker in monikers {
@@ -300,7 +270,7 @@ impl<'a> Device<'a> {
         Err(ControlError::NotFound)
     }
 
-    /// GetRange for `prop`: the control's bounds plus its capability flags.
+    /// The `i32` is the property's capability flags.
     ///
     /// Boolean AE priority needs synthetic bounds because UVC cameras commonly
     /// implement only GET_CUR (the C922 reports 0..=0 while holding 1); with no
@@ -361,7 +331,7 @@ impl<'a> Device<'a> {
         ))
     }
 
-    /// Get for `prop`: the current value and its auto/manual flags.
+    /// The current value and its auto/manual flags.
     fn get(&self, prop: Prop) -> Result<(i32, i32), ControlError> {
         let (mut value, mut flags) = (0, 0);
         // SAFETY: documented COM calls writing the two out-params.
@@ -383,12 +353,10 @@ impl<'a> Device<'a> {
         Ok((value, flags))
     }
 
-    /// Whether `prop` currently runs in auto mode.
     fn auto_engaged(&self, prop: Prop) -> Result<bool, ControlError> {
         Ok(self.get(prop)?.1 & FLAG_AUTO != 0)
     }
 
-    /// Set `prop` to `value` under `flags` (auto or manual).
     fn set(&self, prop: Prop, value: i32, flags: i32) -> Result<(), ControlError> {
         // SAFETY: documented COM calls; the device validates the value.
         unsafe {
@@ -408,16 +376,12 @@ impl<'a> Device<'a> {
         .map_err(|_| ControlError::Unsupported)
     }
 
-    /// Engage or release auto mode, keeping the current value in place.
     fn set_auto(&self, prop: Prop, on: bool) -> Result<(), ControlError> {
         let value = self.get(prop).map_or(0, |(v, _)| v);
         self.set(prop, value, if on { FLAG_AUTO } else { FLAG_MANUAL })
     }
 }
 
-/// Every video-input moniker DirectShow reports (empty when the category has
-/// no devices, which the enumerator signals with `S_FALSE`).
-///
 /// The monikers are COM objects belonging to the caller's apartment, so the
 /// guard is a parameter rather than something entered here: it proves one is
 /// live for the call, and leaves the caller — which drops the returned vector
@@ -453,8 +417,6 @@ fn monikers(_com: &ComApartment) -> windows::core::Result<Vec<IMoniker>> {
     }
 }
 
-/// Build a [`Camera`] from one moniker: friendly name + device path, with the
-/// USB ids parsed from the path's `vid_xxxx&pid_xxxx` markers.
 fn camera_from_moniker(moniker: &IMoniker) -> Option<Camera> {
     let unique_id = read_property(moniker, w!("DevicePath"))?;
     let (vendor_id, product_id) = parse_device_path_ids(&unique_id)?;
@@ -471,8 +433,6 @@ fn camera_from_moniker(moniker: &IMoniker) -> Option<Camera> {
     })
 }
 
-/// USB `iSerialNumber` embedded in a device-interface path, when present.
-///
 /// Paths look like `\\?\usb#vid_046d&pid_0893&mi_00#SERIAL#{guid}\global`.
 /// Windows fabricates a parent-relative instance id (always containing `&`)
 /// when the device has no serial — those are port-dependent and rejected.
@@ -485,8 +445,6 @@ pub(crate) fn usb_serial_from_device_path(path: &str) -> Option<String> {
     Some(instance.to_string())
 }
 
-/// Read one string property (`FriendlyName` / `DevicePath`) from a moniker's
-/// property bag.
 fn read_property(moniker: &IMoniker, name: windows::core::PCWSTR) -> Option<String> {
     // SAFETY: documented property-bag reads; the VARIANT is only interpreted
     // as a BSTR when the bag reports that type.
@@ -501,8 +459,6 @@ fn read_property(moniker: &IMoniker, name: windows::core::PCWSTR) -> Option<Stri
     }
 }
 
-/// Pull the hex USB vendor/product ids out of a device path such as
-/// `\\?\usb#vid_046d&pid_0893&mi_00#…`.
 fn parse_device_path_ids(path: &str) -> Option<(u16, u16)> {
     let lower = path.to_ascii_lowercase();
     let hex_after = |marker: &str| -> Option<u16> {

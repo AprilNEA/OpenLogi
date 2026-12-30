@@ -1,4 +1,3 @@
-//! Windows helpers for synthesising OS-level input events via `SendInput`.
 #![expect(
     unsafe_code,
     reason = "SendInput and the low-level keyboard hook are the Win32 APIs for synthetic input and for watching it"
@@ -43,8 +42,8 @@ const VK_LEFT: u16 = 0x25;
 const VK_UP: u16 = 0x26;
 const VK_RIGHT: u16 = 0x27;
 const VK_DOWN: u16 = 0x28;
-/// Generic modifier virtual keys, passed to `GetAsyncKeyState` so either
-/// physical side of a modifier pair counts as held.
+/// Generic codes, passed to `GetAsyncKeyState` so either physical side of a
+/// modifier pair counts as held.
 const VK_SHIFT: u16 = 0x10;
 const VK_CONTROL: u16 = 0x11;
 const VK_MENU: u16 = 0x12;
@@ -67,9 +66,7 @@ const VK_MEDIA_NEXT_TRACK: u16 = 0xB0;
 const VK_MEDIA_PREV_TRACK: u16 = 0xB1;
 const VK_MEDIA_PLAY_PAUSE: u16 = 0xB3;
 
-/// The rest of the extended keys this backend can produce, from
-/// WinUser.h. The file codes virtual keys as plain numbers, like the
-/// `VK_*` constants above.
+/// From WinUser.h.
 const VK_PRIOR: u16 = 0x21;
 const VK_NEXT: u16 = 0x22;
 const VK_END: u16 = 0x23;
@@ -78,12 +75,10 @@ const VK_INSERT: u16 = 0x2D;
 const VK_DELETE: u16 = 0x2E;
 const VK_DIVIDE: u16 = 0x6F;
 
-/// One key as [`key_input`] posts it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Key {
     vk: u16,
-    /// The hardware scan code a physical press of the key carries, or 0 to
-    /// post the virtual key alone.
+    /// 0 posts the virtual key alone.
     scan: u16,
     /// The E0 prefix belongs to the physical key, not just its virtual key:
     /// both Enter keys use VK_RETURN and scan code 1C.
@@ -91,11 +86,8 @@ struct Key {
 }
 
 impl Key {
-    /// A virtual key posted alone, with scan code 0.
-    ///
-    /// Only for a key [`posts_virtual_key_alone`] names, which
-    /// [`Self::for_vk`] builds this way. It is never right for an extended
-    /// key, which needs both a scan code and its E0 prefix.
+    /// Only for a key [`posts_virtual_key_alone`] names. It is never right for an
+    /// extended key, which needs both a scan code and its E0 prefix.
     fn plain(vk: u16) -> Self {
         debug_assert!(
             !is_extended_key(vk),
@@ -108,9 +100,6 @@ impl Key {
         }
     }
 
-    /// The key for `usage` under `layout`, or `None` when the usage has no
-    /// Windows virtual key.
-    ///
     /// Preserve keypad Enter's E0 prefix before the usage is lost: its
     /// virtual key and scan code alone identify the main Return key.
     fn for_usage(usage: KeyboardUsage, layout: ForegroundLayout) -> Option<Self> {
@@ -120,13 +109,6 @@ impl Key {
         Some(key)
     }
 
-    /// The key for the virtual key `vk` under `layout`.
-    ///
-    /// The key carries the scan code of the key `layout` produces `vk` with,
-    /// as a physical press does, unless [`posts_virtual_key_alone`] names it.
-    /// For a key a layout can move, that is the key the layout puts the
-    /// virtual key on (see [`keyboard_layout`]); for every other key, it is the
-    /// key's fixed hardware code.
     fn for_vk(vk: u16, layout: ForegroundLayout) -> Self {
         if posts_virtual_key_alone(vk) {
             return Self::plain(vk);
@@ -139,32 +121,24 @@ impl Key {
     }
 }
 
-/// Whether `vk` needs the extended-key flag and a scan code.
-///
 /// The dedicated arrow and editing clusters share their scan codes with the
 /// numeric keypad, so a scan code on its own is ambiguous: `0x4d` is both the
 /// dedicated Right arrow and the keypad's 6. A physical keyboard tells the two
 /// apart with the extended prefix, so an injected key has to carry the prefix
 /// too.
 ///
-/// The set is the extended keys this backend can actually produce: the
-/// navigation and editing cluster (the HID usage table maps `0x49..=0x52` onto
-/// them), keypad Divide, and the left Windows key (`NativeAction::LaunchpadShow`,
-/// and the `Super` modifier of a custom shortcut). Keypad Enter is handled
-/// by [`Key::for_usage`] because VK_RETURN also names the main Enter key.
-/// Keys the backend cannot reach are left out on purpose.
+/// Keypad Enter is handled by [`Key::for_usage`] because VK_RETURN also names
+/// the main Enter key. Keys the backend cannot reach are left out on purpose.
 ///
-/// `VK_SNAPSHOT` is deliberately absent. A physical Print Screen key sends
-/// `E0 37`, but `MapVirtualKeyW` answers `0x54` for it, a scan code no keyboard
+/// `VK_SNAPSHOT` is deliberately absent. A physical Print Screen key sends `E0
+/// 37`, but `MapVirtualKeyW` answers `0x54` for it, a scan code no keyboard
 /// sends; injecting that would put a code into the system that the hardware
 /// never produces. Num Lock only remaps the keypad keys that double as
 /// navigation keys, and Print Screen is not one of them, so the problem from
-/// #1895 does not apply. It keeps the plain virtual-key path that
-/// `NativeAction::Screenshot` has always used.
+/// #1895 does not apply.
 ///
-/// The `match` keeps the set in one place: adding a virtual key to the Windows
-/// backend means adding an arm here, and a renamed constant breaks the build
-/// instead of silently dropping the flag.
+/// Adding a virtual key to the Windows backend means adding an arm here; a
+/// renamed constant breaks the build instead of silently dropping the flag.
 fn is_extended_key(vk: u16) -> bool {
     matches!(
         vk,
@@ -183,8 +157,6 @@ fn is_extended_key(vk: u16) -> bool {
     )
 }
 
-/// Whether `vk` is posted as its virtual key alone, with scan code 0.
-///
 /// Every other key carries a scan code, as a physical press does, because an
 /// app that reads keys by scan code ignores a key without one. Such apps
 /// ignored letter shortcuts under a non-Latin layout (#2026) and a PageUp in
@@ -192,14 +164,12 @@ fn is_extended_key(vk: u16) -> bool {
 /// `Ctrl+A` as a bare `A` and typed it (#2347).
 ///
 /// The keys here have no scan code this backend can post faithfully:
-/// - Print Screen: a physical press sends `E0 37`, but `MapVirtualKeyW`
-///   answers `0x54` (see [`is_extended_key`]).
-/// - The browser and media keys: a physical press sends an `E0`-prefixed
-///   code, and this backend models the prefix only for [`is_extended_key`].
-///   Their code without the prefix names a different key.
+/// - Print Screen: see [`is_extended_key`].
+/// - The browser and media keys: a physical press sends an `E0`-prefixed code,
+///   and this backend models the prefix only for [`is_extended_key`]. Their
+///   code without the prefix names a different key.
 ///
-/// The `match` keeps the set in one place, like [`is_extended_key`]: a
-/// virtual key added to this backend carries a scan code unless it is added
+/// A virtual key added to this backend carries a scan code unless it is added
 /// here.
 fn posts_virtual_key_alone(vk: u16) -> bool {
     matches!(
@@ -216,10 +186,6 @@ fn posts_virtual_key_alone(vk: u16) -> bool {
     )
 }
 
-/// Windows implementation: classify `action` into an [`Effect`] and
-/// synthesise events via `SendInput`. macOS window-manager actions map to
-/// their Windows equivalents; `CustomShortcut` maps macOS `kVK_*` codes to
-/// Windows virtual-key codes (Cmd → Ctrl).
 pub(super) fn execute(action: &Action) {
     match action.effect() {
         Effect::None => {}
@@ -240,16 +206,9 @@ pub(super) fn execute(action: &Action) {
     }
 }
 
-/// The Windows chord for a named [`Shortcut`], or the raw virtual key to
-/// post with no modifier when Windows has no chord-shaped representation
-/// for it at all.
-///
-/// `BrowserBack`/`BrowserForward` are Windows' one exception: they fire a
-/// dedicated virtual key (`VK_BROWSER_BACK`/`_FORWARD`) with no modifier,
-/// which isn't a USB HID keyboard usage and so has no [`KeyCombo`]
-/// representation — unlike on macOS/Linux, where the same shortcuts are
-/// ordinary modifier+key chords. [`press_shortcut`] posts the `Err` case
-/// directly instead of routing it through [`press_combo`].
+/// `Err` is a raw virtual key: `BrowserBack`/`BrowserForward` fire a dedicated
+/// one (`VK_BROWSER_BACK`/`_FORWARD`) with no modifier, which isn't a USB HID
+/// keyboard usage and so has no [`KeyCombo`] representation.
 fn combo(shortcut: Shortcut) -> Result<KeyCombo, u16> {
     let text = match shortcut {
         Shortcut::BrowserBack => return Err(VK_BROWSER_BACK),
@@ -281,8 +240,7 @@ fn press_shortcut(shortcut: Shortcut) {
     }
 }
 
-/// Map a [`NativeAction`] to its Windows `(vk, modifiers)` chord, or `None`
-/// when Windows has no clean synthesis for it.
+/// `(vk, modifiers)`, or `None` when Windows has no clean synthesis for it.
 fn native_chord(native: NativeAction) -> Option<(u16, &'static [u16])> {
     match native {
         NativeAction::MissionControl | NativeAction::AppExpose => Some((VK_TAB, &[VK_LWIN])),
@@ -305,9 +263,6 @@ fn native_chord(native: NativeAction) -> Option<(u16, &'static [u16])> {
     }
 }
 
-/// Dispatch a window-manager or power [`NativeAction`]. macOS window-manager
-/// concepts map to their nearest Windows shortcut; `Sleep` has no clean
-/// synthesis (see [`native_chord`]) and is skipped.
 fn dispatch_native(native: NativeAction) {
     let Some((vk, modifiers)) = native_chord(native) else {
         tracing::debug!("Sleep has no Windows synthesis yet — action skipped");
@@ -358,7 +313,7 @@ fn shell_command(cmd: &str) -> std::process::Command {
     command
 }
 
-/// The `SendInput` down flag, up flag, and `mouseData` for `button`.
+/// The `SendInput` down flag, up flag, and `mouseData`.
 fn mouse_button_flags(button: MouseButton) -> (u32, u32, i32) {
     match button {
         MouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 0),
@@ -374,7 +329,6 @@ fn post_click(button: MouseButton) {
     super::click_mouse(button);
 }
 
-/// Post one isolated edge of `button`, for a held mouse button.
 pub(super) fn post_mouse_edge(button: MouseButton, phase: KeyPhase) {
     let (down, up, data) = mouse_button_flags(button);
     let flags = match phase {
@@ -384,7 +338,6 @@ pub(super) fn post_mouse_edge(button: MouseButton, phase: KeyPhase) {
     send_inputs(&[mouse_input(flags, data)]);
 }
 
-/// Post the bare virtual key `vk` with `modifiers` held around it.
 fn post_vk(vk: u16, modifiers: &[u16]) {
     let layout = ForegroundLayout::current();
     let key = Key::for_vk(vk, layout);
@@ -394,9 +347,6 @@ fn post_vk(vk: u16, modifiers: &[u16]) {
     });
 }
 
-/// The key events that tap `key` with `modifiers` held around it, leaving out
-/// the ones already `down`.
-///
 /// The modifiers go through [`Key::for_vk`] like the key does, so each one
 /// carries its scan code too (see [`posts_virtual_key_alone`]).
 fn chord_inputs(
@@ -423,8 +373,6 @@ fn chord_inputs(
     inputs
 }
 
-/// The chord modifiers already down when a chord is tapped or a hold starts.
-///
 /// A tapped chord leaves these out of both of its edges. Its up edge would
 /// otherwise release a modifier the user still holds on the keyboard, or one
 /// a held chord keeps down, and later input would arrive without it (#2413).
@@ -434,12 +382,10 @@ fn chord_inputs(
 struct ModifiersDown(Vec<u16>);
 
 impl ModifiersDown {
-    /// The chord modifiers down right now, from the system's async key state.
-    ///
-    /// That state follows every keyboard and every injected edge, wherever
-    /// the focus is. The high-order bit of `GetKeyState` would not do: it
-    /// follows the calling thread's input queue, and the thread that taps a
-    /// chord owns no window.
+    /// The system's async key state follows every keyboard and every injected edge,
+    /// wherever the focus is. The high-order bit of `GetKeyState` would not do: it
+    /// follows the calling thread's input queue, and the thread that taps a chord
+    /// owns no window.
     ///
     /// It takes the held-chord owners, so only a caller under the lock that
     /// orders held-chord edges can read it. Send the chord under that same
@@ -458,7 +404,6 @@ impl ModifiersDown {
         self.0.contains(&vk)
     }
 
-    /// These modifiers as the keys a held chord owns.
     fn held_keys(&self) -> Vec<HeldKey> {
         [
             HeldKey::Control,
@@ -472,14 +417,10 @@ impl ModifiersDown {
     }
 }
 
-/// The held-chord modifiers down right now, as [`ModifiersDown::current`]
-/// reads them. A hold that takes one of them posts neither of its edges.
 pub(super) fn held_modifiers_down(held: &HeldOutput) -> Vec<HeldKey> {
     ModifiersDown::current(held).held_keys()
 }
 
-/// Whether the chord modifier `vk` is down on either side of the keyboard.
-///
 /// Synthesis posts left-sided modifier virtual keys (`VK_LCONTROL`,
 /// `VK_LSHIFT`, `VK_LMENU`, `VK_LWIN`), while `GetAsyncKeyState` for the
 /// generic codes (`VK_CONTROL`, `VK_SHIFT`, `VK_MENU`) answers for either key
@@ -506,9 +447,7 @@ fn async_key_down(vk: u16) -> bool {
     (unsafe { GetAsyncKeyState(i32::from(vk)) }) < 0
 }
 
-/// Synthesise one scroll tick in direction `(dx, dy)`. Unit direction
-/// (-1/0/1) scaled by `WHEEL_DELTA`, the fixed magnitude the four
-/// `Scroll*`/`HorizontalScroll*` actions have always used.
+/// `dx` and `dy` are unit directions (-1/0/1).
 fn dispatch_scroll(dx: i8, dy: i8) {
     let mut inputs = Vec::with_capacity(2);
     if dy != 0 {
@@ -562,8 +501,6 @@ pub(super) fn press_combo(combo: &KeyCombo) {
     }
 }
 
-/// The key events that tap `combo` under `layout`, leaving out the modifiers
-/// already `down`, or `None` when its key has no Windows virtual key.
 fn combo_inputs(
     combo: &KeyCombo,
     layout: ForegroundLayout,
@@ -593,7 +530,6 @@ fn combo_modifiers(combo: &KeyCombo) -> Vec<u16> {
     modifiers
 }
 
-/// Emit one edge for the physical keys whose ownership changed.
 pub(super) fn hold_keys(keys: &[HeldKey], phase: KeyPhase) {
     let layout = ForegroundLayout::current();
     let keys: Vec<_> = keys
@@ -608,8 +544,6 @@ pub(super) fn hold_keys(keys: &[HeldKey], phase: KeyPhase) {
     send_inputs(&inputs);
 }
 
-/// The key a held chord posts for `key` under `layout`.
-///
 /// The release looks the scan code up again instead of reusing the press's.
 /// The two differ only if the layout changes during the hold, and the
 /// virtual key, which the system's key state is indexed by, stays the same.
@@ -627,8 +561,6 @@ fn held_key(key: HeldKey, layout: ForegroundLayout) -> Option<Key> {
     key
 }
 
-/// The virtual key a held chord posts for the modifier `key`, or `None` for
-/// an ordinary key.
 fn modifier_vk(key: HeldKey) -> Option<u16> {
     match key {
         HeldKey::Control => Some(VK_LCONTROL),
@@ -818,10 +750,9 @@ mod tests {
         assert!(output.status.success());
     }
 
-    /// A key a layout can move must carry the scan code of the key that
-    /// produces its virtual key under the active layout. Without it, an app
-    /// that matches shortcuts by scan code under a non-Latin layout ignores
-    /// the key, although a physical press of it works (#2026).
+    /// Without that scan code, an app that matches shortcuts by scan code under a
+    /// non-Latin layout ignores the key, although a physical press of it works
+    /// (#2026).
     ///
     /// The check is the inverse lookup, so it holds on any host layout.
     /// Letters and digits have a virtual key on every layout Windows ships;
@@ -841,9 +772,8 @@ mod tests {
         }
     }
 
-    /// Keys a layout never moves carry their fixed hardware scan code
-    /// (scancode set 1), as a physical press does. An app that reads keys by
-    /// scan code ignores one without it, as games did with PageUp (#2170).
+    /// Scancode set 1. An app that reads keys by scan code ignores a key without
+    /// one, as games did with PageUp (#2170).
     #[test]
     fn fixed_keys_carry_their_hardware_scan_code() {
         let layout = ForegroundLayout::current();
@@ -864,19 +794,16 @@ mod tests {
         }
     }
 
-    /// The modifiers a chord holds, as [`super::combo_modifiers`] and
-    /// [`held_key`] name them, with the hardware scan code of the left key.
+    /// The hardware scan codes are the left keys'.
     const MODIFIERS_AND_THEIR_SCAN_CODES: &[(u16, HeldKey, u16)] = &[
         (VK_LCONTROL, HeldKey::Control, 0x1D),
         (VK_LSHIFT, HeldKey::Shift, 0x2A),
         (VK_LMENU, HeldKey::Alt, 0x38),
     ];
 
-    /// A modifier posted with scan code 0 is lost on an app that reads
-    /// modifiers by scan code, while the letter beside it, which carries its
-    /// scan code, gets through: an injected `Ctrl+A` typed a bare `A` (#2347).
-    /// Both the tapped chord and the held one take the modifier through these
-    /// paths. None of these keys is extended.
+    /// A modifier posted with scan code 0 is lost on an app that reads modifiers by
+    /// scan code, while the letter beside it, which carries its scan code, gets
+    /// through: an injected `Ctrl+A` typed a bare `A` (#2347).
     #[test]
     fn modifiers_carry_their_hardware_scan_code() {
         let layout = ForegroundLayout::current();
@@ -903,10 +830,8 @@ mod tests {
         }
     }
 
-    /// Every edge of a tapped chord carries the scan code of its key: the
-    /// modifiers' presses, the key's press and release, and the modifiers'
-    /// releases. The chords are the ones from #2347, and `Copy`, which the
-    /// action list sends as `Ctrl+C`.
+    /// The chords are the ones from #2347, and `Copy`, which the action list sends
+    /// as `Ctrl+C`.
     #[test]
     fn every_edge_of_a_chord_carries_a_scan_code() {
         let layout = ForegroundLayout::current();
@@ -937,7 +862,7 @@ mod tests {
         }
     }
 
-    /// Each edge of `inputs` as its virtual key and whether it is a release.
+    /// Each edge's virtual key and whether it is a release.
     fn edges(inputs: &[INPUT]) -> Vec<(u16, bool)> {
         inputs
             .iter()
@@ -950,10 +875,8 @@ mod tests {
             .collect()
     }
 
-    /// A modifier already down stays out of both edges of a tapped chord,
-    /// while the chord still presses the ones nobody holds. Its up edge would
-    /// release the modifier while the user still holds it on the keyboard,
-    /// and the next click would arrive without it (#2413).
+    /// The chord's up edge would release the modifier while the user still holds it
+    /// on the keyboard, and the next click would arrive without it (#2413).
     #[test]
     fn chord_leaves_modifiers_already_down_alone() {
         let layout = ForegroundLayout::current();
@@ -996,8 +919,7 @@ mod tests {
         );
     }
 
-    /// A user-recorded shortcut takes the same path: `Copy` with Ctrl held on
-    /// the keyboard taps C alone, which the system reads as Ctrl+C.
+    /// The system reads C tapped alone with Ctrl held as Ctrl+C.
     #[test]
     fn shortcut_with_its_modifier_held_taps_the_key_alone() {
         let layout = ForegroundLayout::current();
@@ -1021,9 +943,7 @@ mod tests {
         assert_eq!(edges(&inputs), [(c, false), (c, true)]);
     }
 
-    /// The modifiers the system reports down reach a hold as the keys it
-    /// owns, so a hold leaves out the one the user holds and no other
-    /// (#2417).
+    /// A hold leaves out the modifier the user holds and no other (#2417).
     #[test]
     fn modifiers_down_name_the_keys_a_hold_owns() {
         assert_eq!(
@@ -1037,10 +957,6 @@ mod tests {
         assert!(ModifiersDown::default().held_keys().is_empty());
     }
 
-    /// Physical keyboards post left/right modifier virtual keys, never the
-    /// generic `VK_CONTROL`/`VK_SHIFT`/`VK_MENU` pair codes. Low-level hook
-    /// apps (RDP, Windows 365, VMs, games) check left/right codes, and
-    /// `VK_LMENU` avoids `AltGr` side effects.
     #[test]
     fn combo_modifiers_use_left_sided_virtual_keys() {
         let all = "Ctrl+Shift+Alt+Super+A"
@@ -1058,9 +974,6 @@ mod tests {
         assert_eq!(combo_modifiers(&desktop), [VK_LCONTROL, VK_LWIN]);
     }
 
-    /// Virtual desktop switching presses left Ctrl before left Win (matching
-    /// Windows convention and Logi Options+) and releases in reverse order;
-    /// CaptureRegion posts left Shift.
     #[test]
     fn native_chords_use_left_modifiers_and_ctrl_before_win() {
         assert_eq!(
@@ -1098,9 +1011,8 @@ mod tests {
         );
     }
 
-    /// Although synthesis posts left-sided modifier virtual keys, held-state
-    /// queries still check either physical side so holding Right Ctrl, Shift,
-    /// Alt, or Win suppresses redundant modifier edges (#2413, #2417).
+    /// Holding Right Ctrl, Shift, Alt, or Win suppresses redundant modifier edges
+    /// too (#2413, #2417).
     #[test]
     fn modifier_down_checks_either_side() {
         assert!(modifier_down_with(VK_LCONTROL, |vk| vk == VK_CONTROL));
@@ -1114,9 +1026,6 @@ mod tests {
         assert!(!modifier_down_with(VK_LWIN, |_| false));
     }
 
-    /// The keys with no faithful scan code keep the plain virtual-key form
-    /// they have always had: Print Screen, whose `MapVirtualKeyW` answer no
-    /// keyboard sends, and the `E0`-prefixed browser and media keys.
     #[test]
     fn keys_without_a_faithful_scan_code_post_the_virtual_key_alone() {
         let layout = ForegroundLayout::current();
@@ -1152,8 +1061,7 @@ mod tests {
         );
     }
 
-    /// `key_input` posts the scan code beside the virtual key on both edges.
-    /// Dropping it is the bug in #2026.
+    /// Dropping the scan code is the bug in #2026.
     #[test]
     fn key_input_posts_the_scan_code_beside_the_virtual_key() {
         let key = Key {
@@ -1176,11 +1084,9 @@ mod tests {
         );
     }
 
-    /// Pin a handful of representative `Shortcut -> KeyCombo` rows so an
-    /// edit to the table can't silently change what Ctrl+C sends.
-    /// `Redo` differs from macOS/Linux by design (see the module doc on
-    /// `combo`), and `BrowserBack`/`BrowserForward` have no `KeyCombo`
-    /// representation on Windows at all — see `combo`'s doc.
+    /// `Redo` differs from macOS/Linux by design, and
+    /// `BrowserBack`/`BrowserForward` have no `KeyCombo` representation on Windows
+    /// at all.
     #[test]
     fn combo_table_pins_representative_shortcuts() {
         assert_eq!(
@@ -1203,16 +1109,10 @@ mod tests {
         );
         assert_eq!(combo(Shortcut::BrowserBack), Err(VK_BROWSER_BACK));
         assert_eq!(combo(Shortcut::BrowserForward), Err(VK_BROWSER_FORWARD));
-        // Every chord-shaped row must actually resolve through
-        // hid_usage_to_windows, or a `Shortcut` silently no-ops instead of
-        // pressing anything (see `press_combo`'s warn-and-drop
-        // path). Iterates `Shortcut::ALL` rather than a hand-copied list,
-        // so a newly added `Shortcut` variant is checked here
-        // automatically instead of depending on someone remembering to
-        // extend a second, independent list. The two raw-vk exceptions
-        // (pinned individually above) are skipped here, not silently
-        // missed: `combo`'s own match already forces every `Shortcut`
-        // variant to be classified as one or the other.
+        // An unresolved row makes a `Shortcut` silently no-op instead of pressing
+        // anything (see `press_combo`'s warn-and-drop path). Iterates `Shortcut::ALL`
+        // rather than a hand-copied list, so a newly added variant is checked here
+        // automatically. The two raw-vk exceptions are pinned individually above.
         for &shortcut in Shortcut::ALL {
             let Ok(chord) = combo(shortcut) else {
                 continue;
@@ -1225,15 +1125,9 @@ mod tests {
         }
     }
 
-    /// The extended keys this backend injects, with the scan code each one
-    /// has to carry.
-    ///
-    /// The flag only means something next to a scan code, and the scan code is
-    /// what tells the dedicated cluster apart from the keypad keys that share
-    /// its codes. The expected codes are the hardware ones (scancode set 1),
-    /// and they are what `MapVirtualKeyW` answers on every layout this backend
-    /// can run on: measured identical on `00000804` (zh-CN) and `00000409`
-    /// (en-US).
+    /// The expected codes are the hardware ones (scancode set 1), and they are what
+    /// `MapVirtualKeyW` answers on every layout this backend can run on: measured
+    /// identical on `00000804` (zh-CN) and `00000409` (en-US).
     const EXTENDED_KEYS_AND_THEIR_SCAN_CODES: &[(u16, u16)] = &[
         (VK_LEFT, 0x4B),
         (VK_UP, 0x48),
@@ -1248,10 +1142,9 @@ mod tests {
         (VK_LWIN, 0x5B),
     ];
 
-    /// Every extended key has to be flagged and to carry the scan code of the
-    /// hardware key it stands for. A key missing from [`is_extended_key`] loses
-    /// its Shift whenever Num Lock is on (#1895); a key carrying the wrong scan
-    /// code is read as a different key entirely.
+    /// A key missing from [`is_extended_key`] loses its Shift whenever Num Lock is
+    /// on (#1895); a key carrying the wrong scan code is read as a different key
+    /// entirely.
     #[test]
     fn extended_keys_carry_their_hardware_scan_code() {
         let layout = ForegroundLayout::current();
@@ -1280,8 +1173,6 @@ mod tests {
         }
     }
 
-    /// The extended flag has to be set on both edges of the key press, and the
-    /// key-up edge has to carry the key-up flag as well.
     #[test]
     fn key_input_sets_extended_flag_and_scan_code() {
         let key = Key::for_vk(VK_RIGHT, ForegroundLayout::current());
@@ -1310,8 +1201,6 @@ mod tests {
         assert_eq!(up_ki.wScan, down_ki.wScan);
     }
 
-    /// The navigation keys a shortcut can name, with the virtual key each one
-    /// resolves to.
     const SHORTCUT_NAVIGATION_KEYS: &[(&str, u16)] = &[
         ("PageUp", VK_PRIOR),
         ("PageDown", VK_NEXT),
@@ -1367,9 +1256,7 @@ mod tests {
         }
     }
 
-    /// A key outside [`is_extended_key`] must not be flagged, even now that it
-    /// carries its scan code: marking `B` extended would make Windows read it
-    /// as a different key.
+    /// Marking `B` extended would make Windows read it as a different key.
     #[test]
     fn key_input_does_not_flag_keys_that_are_not_extended() {
         let layout = ForegroundLayout::current();
@@ -1381,15 +1268,11 @@ mod tests {
         assert_eq!(ki.dwFlags & KEYEVENTF_EXTENDEDKEY, 0);
     }
 
-    /// Every production path that posts an extended key has to build it with
-    /// [`Key::for_vk`] or [`Key::for_usage`], which retain both its scan code
-    /// and its extended prefix.
-    ///
-    /// `Key::plain` refuses that shape in a debug build, so a call site that
+    /// `Key::plain` refuses an extended key in a debug build, so a call site that
     /// skips `for_vk` trips this assertion before it can ship. It is a
     /// `debug_assert!`, so the test is gated on `debug_assertions` too: under
-    /// `cargo test --release` the assertion is compiled out and there is
-    /// nothing to panic.
+    /// `cargo test --release` the assertion is compiled out and there is nothing to
+    /// panic.
     #[test]
     #[cfg(debug_assertions)]
     #[should_panic(expected = "needs its scan code")]
@@ -1414,7 +1297,6 @@ mod tests {
         assert_eq!(up.dwFlags, KEYEVENTF_KEYUP);
     }
 
-    /// One key event as the system-wide keyboard hook saw it.
     #[derive(Clone, Copy, Debug)]
     struct Observed {
         vk: u32,
@@ -1423,20 +1305,16 @@ mod tests {
         up: bool,
     }
 
-    /// The key events the hook saw, in arrival order.
     static OBSERVED: Mutex<Vec<Observed>> = Mutex::new(Vec::new());
 
-    /// The right Shift key as the keyboard hook reports it (`VK_LSHIFT` comes
-    /// from `super`).
     const VK_RSHIFT: u16 = 0xA1;
 
-    /// Num Lock, from WinUser.h. The backend never injects it in production;
-    /// the regression test needs it to put the machine in the state the bug
-    /// needs.
+    /// From WinUser.h. The backend never injects it in production; the regression
+    /// test needs it to put the machine in the state the bug needs.
     const VK_NUMLOCK: u16 = 0x90;
 
-    /// Windows' low-level keyboard hook: the only way to watch an injected key
-    /// without an application window in the way.
+    /// The low-level keyboard hook is the only way to watch an injected key without
+    /// an application window in the way.
     unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if code == HC_ACTION.cast_signed()
             && (wparam == WM_KEYDOWN as WPARAM || wparam == WM_KEYUP as WPARAM)
@@ -1474,8 +1352,6 @@ mod tests {
         }
     }
 
-    /// Whether the event is one of the Shift keys.
-    ///
     /// Windows splits the generic `VK_SHIFT` into the left and the right one,
     /// and an injected generic Shift arrives as the left one, so the check has
     /// to cover all three. The hook reports `vkCode` as a `u32`, which is why
@@ -1484,8 +1360,6 @@ mod tests {
         vk == u32::from(VK_SHIFT) || vk == u32::from(VK_LSHIFT) || vk == u32::from(VK_RSHIFT)
     }
 
-    /// Whether the Shift modifier was down when `events[index]` arrived.
-    ///
     /// The state comes from the observed key events, not from `GetKeyState`:
     /// the high-order bit of that call reports the calling thread's input
     /// queue, and the test thread owns no focused window, so it does not follow
@@ -1505,9 +1379,6 @@ mod tests {
         downs > ups
     }
 
-    /// Whether Num Lock is on — the state the "Shift cancels Num Lock"
-    /// behaviour depends on.
-    ///
     /// The low-order bit of `GetKeyState` is the toggle state, which the system
     /// keeps globally; the high-order bit is the calling thread's input queue,
     /// which is why it cannot be used to read the Shift modifier.
@@ -1517,8 +1388,8 @@ mod tests {
         (unsafe { GetKeyState(i32::from(VK_NUMLOCK)) }.cast_unsigned() & 1) != 0
     }
 
-    /// Put Num Lock where the test needs it and hand the original state back,
-    /// so the test leaves the machine the way it found it.
+    /// Hands the original state back, so the test leaves the machine the way it
+    /// found it.
     fn set_num_lock(on: bool) -> bool {
         let original = num_lock_on();
         if original == on {
@@ -1533,12 +1404,9 @@ mod tests {
         original
     }
 
-    /// The pre-fix form: the keyboard `INPUT` this backend built before #1895 —
-    /// the virtual key, scan code 0, and no extended flag.
-    ///
-    /// The production key constructors cannot produce it. The regression
-    /// test injects this form as the control, so the assertion below is not
-    /// vacuous.
+    /// The keyboard `INPUT` this backend built before #1895. The production key
+    /// constructors cannot produce it. The regression test injects this form as the
+    /// control, so the assertion below is not vacuous.
     fn pre_fix_input(vk: u16, key_up: bool) -> INPUT {
         INPUT {
             r#type: INPUT_KEYBOARD,
@@ -1554,8 +1422,6 @@ mod tests {
         }
     }
 
-    /// Inject `Shift+Right` with the given input builder and return the key
-    /// events the hook saw.
     fn inject_shift_right(build: impl Fn(u16, bool) -> INPUT) -> Vec<Observed> {
         OBSERVED.lock().expect("event log poisoned").clear();
         send_inputs(&[build(VK_SHIFT, false), build(VK_RIGHT, false)]);
@@ -1571,12 +1437,10 @@ mod tests {
             drop(seen);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        // Let the modifiers go again.
         send_inputs(&[build(VK_RIGHT, true), build(VK_SHIFT, true)]);
         OBSERVED.lock().expect("event log poisoned").clone()
     }
 
-    /// The index of the injected arrow's key-down in `events`.
     fn arrow_index(events: &[Observed]) -> usize {
         events
             .iter()
@@ -1584,24 +1448,21 @@ mod tests {
             .expect("the injected arrow is not in the key event log")
     }
 
-    /// The end-to-end guard for #1895: an injected `Shift+Right` has to reach
-    /// the application with the Shift modifier still down.
+    /// The end-to-end guard for #1895.
     ///
     /// Windows releases the Shift around a key it cannot identify by scan code —
     /// the "Shift temporarily cancels Num Lock" behaviour — so the arrow has to
-    /// carry the extended prefix the dedicated arrow cluster sends. The test
-    /// drives the crate's own injection path and watches the system-wide
-    /// keyboard hook, which sees injected keys whether or not an application
-    /// window has focus.
+    /// carry the extended prefix the dedicated arrow cluster sends. The system-wide
+    /// keyboard hook sees injected keys whether or not an application window has
+    /// focus.
     ///
     /// The pre-fix injection runs first, as the control: that form has to lose
     /// the Shift, which is what gives the assertion below its meaning. If
     /// Windows ever stops cancelling the Shift around an unidentified key, the
     /// control fails and the guard needs a rethink.
     ///
-    /// The test switches Num Lock on (the behaviour only shows with Num Lock on)
-    /// and puts it back afterwards; the injected keys reach whichever window has
-    /// focus.
+    /// The behaviour only shows with Num Lock on; the injected keys reach whichever
+    /// window has focus.
     #[test]
     #[ignore = "sends real keystrokes to the focused window and toggles Num Lock; requires explicit interactive execution"]
     fn extended_key_keeps_the_shift_modifier() {
@@ -1618,12 +1479,10 @@ mod tests {
         let control = inject_shift_right(pre_fix_input);
         let fixed = inject_shift_right(|vk, up| key_input(Key::for_vk(vk, layout), up));
 
-        // Drop the hook.
         // SAFETY: `hook` came from `SetWindowsHookExW` and is removed once.
         unsafe { UnhookWindowsHookEx(hook) };
         set_num_lock(original_num_lock);
 
-        // The control: the pre-fix injection loses the Shift around the arrow.
         let control_arrow = arrow_index(&control);
         assert!(
             !shift_down_at(&control, control_arrow),
@@ -1632,8 +1491,7 @@ mod tests {
              identify, this control has to go: {control:?}"
         );
 
-        // The guard: the shipped injection keeps it. This is the assertion that
-        // fails when the extended flag goes away.
+        // This is the assertion that fails when the extended flag goes away.
         let fixed_arrow = arrow_index(&fixed);
         assert!(
             shift_down_at(&fixed, fixed_arrow),

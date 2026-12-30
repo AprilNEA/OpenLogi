@@ -1,5 +1,3 @@
-//! UVC controls on Linux, over V4L2.
-//!
 //! The kernel's `uvcvideo` driver already speaks UVC to the camera, so this
 //! backend issues `VIDIOC_G_CTRL` / `VIDIOC_S_CTRL` against standard control
 //! ids rather than the raw Processing Unit / Camera Terminal transfers the
@@ -49,8 +47,6 @@ const EXPOSURE_MANUAL: i64 = 1;
 const EXPOSURE_SHUTTER_PRIORITY: i64 = 2;
 const EXPOSURE_APERTURE_PRIORITY: i64 = 3;
 
-/// The V4L2 control id backing each [`CameraControl`].
-///
 /// [`CameraControl::Tint`] has no V4L2 equivalent — UVC exposes white balance
 /// as a single colour temperature, and the component (blue/red balance) form
 /// the macOS backend uses for tint isn't a standard V4L2 control — so it
@@ -75,7 +71,6 @@ fn control_id(control: CameraControl) -> Option<u32> {
     })
 }
 
-/// The V4L2 control id backing each [`AutoToggle`].
 fn auto_id(toggle: AutoToggle) -> u32 {
     match toggle {
         AutoToggle::Focus => CID_FOCUS_AUTO,
@@ -84,14 +79,11 @@ fn auto_id(toggle: AutoToggle) -> u32 {
     }
 }
 
-/// Open the V4L2 node for `unique_id`.
 fn open(unique_id: &str) -> Result<Device, ControlError> {
     let path = linux::node_for_unique_id(unique_id).ok_or(ControlError::NotFound)?;
     Device::with_path(&path).map_err(|error| ControlError::Io(error.to_string()))
 }
 
-/// Read one control's range and current value.
-///
 /// # Errors
 /// [`ControlError::Unsupported`] when the camera doesn't expose the control.
 pub fn control_range(
@@ -104,8 +96,6 @@ pub fn control_range(
     range_of(&device, &description).ok_or(ControlError::Unsupported)
 }
 
-/// Read the range of every control this camera supports, skipping the rest.
-///
 /// # Errors
 /// [`ControlError::NotFound`] when no node matches `unique_id`.
 pub fn control_ranges(unique_id: &str) -> Result<Vec<(CameraControl, ControlRange)>, ControlError> {
@@ -122,8 +112,6 @@ pub fn control_ranges(unique_id: &str) -> Result<Vec<(CameraControl, ControlRang
         .collect())
 }
 
-/// Read every supported control range and auto-toggle state in one device open.
-///
 /// # Errors
 /// [`ControlError::NotFound`] when no node matches `unique_id`.
 pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
@@ -157,8 +145,6 @@ pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
     Ok(CameraState { controls, autos })
 }
 
-/// Write one control value.
-///
 /// # Errors
 /// [`ControlError::Unsupported`] when the camera doesn't expose the control, or
 /// rejects the write because an auto mode currently owns it.
@@ -172,8 +158,6 @@ pub fn set_control(
     write_value(&device, id, i64::from(value))
 }
 
-/// Turn one auto mode on or off.
-///
 /// # Errors
 /// [`ControlError::Unsupported`] when the camera has no such toggle.
 pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), ControlError> {
@@ -181,14 +165,10 @@ pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), Con
     write_auto(&device, toggle, on)
 }
 
-/// Apply auto toggles and control values in one device open.
-///
 /// Autos are written first: a manual value is rejected while its auto mode
-/// still owns the control, so dragging an auto-gated slider must clear the
-/// mode before the value lands. A value whose auto mode this batch switches
-/// on is not written at all ([`CameraControl::handed_to_auto`]). Controls are
-/// then batched per class, since `VIDIOC_S_EXT_CTRLS` refuses a mixed-class
-/// call.
+/// still owns the control, so dragging an auto-gated slider must clear the mode
+/// before the value lands. A value whose auto mode this batch switches on is
+/// not written at all ([`CameraControl::handed_to_auto`]).
 ///
 /// Unsupported controls are skipped rather than failing the batch — a profile
 /// saved against a Brio shouldn't fail wholesale when applied to a C270.
@@ -252,19 +232,16 @@ pub fn apply_settings(
     Ok(())
 }
 
-/// Mask selecting the class bits of a V4L2 control id.
 const CLASS_MASK: u32 = 0xFFFF_0000;
 const CLASS_USER: u32 = 0x0098_0000;
 const CLASS_CAMERA: u32 = 0x009a_0000;
 
-/// Every control the device advertises.
 fn query(device: &Device) -> Result<Vec<Description>, ControlError> {
     device
         .query_controls()
         .map_err(|error| ControlError::Io(error.to_string()))
 }
 
-/// One control's description, if the device advertises it.
 fn describe(device: &Device, id: u32) -> Option<Description> {
     device
         .query_controls()
@@ -273,8 +250,6 @@ fn describe(device: &Device, id: u32) -> Option<Description> {
         .find(|description| description.id == id)
 }
 
-/// Build a [`ControlRange`], reading the live value.
-///
 /// Disabled controls are dropped — the driver refuses to read them, and they
 /// can't be adjusted. An *inactive* control (one an auto mode currently owns,
 /// like `exposure_time_absolute` under aperture priority) is kept: its range
@@ -298,7 +273,6 @@ fn range_of(device: &Device, description: &Description) -> Option<ControlRange> 
     })
 }
 
-/// Read an integer/boolean control's current value.
 fn read_int(device: &Device, id: u32) -> Option<i64> {
     match device.control(id).ok()?.value {
         Value::Integer(value) => Some(value),
@@ -307,7 +281,6 @@ fn read_int(device: &Device, id: u32) -> Option<i64> {
     }
 }
 
-/// Read whether an auto mode is currently engaged.
 fn read_auto(device: &Device, toggle: AutoToggle) -> Option<bool> {
     let raw = read_int(device, auto_id(toggle))?;
     Some(if toggle == AutoToggle::Exposure {
@@ -317,15 +290,12 @@ fn read_auto(device: &Device, toggle: AutoToggle) -> Option<bool> {
     })
 }
 
-/// Whether a `V4L2_CID_EXPOSURE_AUTO` menu value counts as automatic.
-///
 /// `AUTO` and `APERTURE_PRIORITY` both let the camera drive exposure time;
 /// `MANUAL` and `SHUTTER_PRIORITY` leave it under application control.
 fn is_auto_mode(value: i64) -> bool {
     value == EXPOSURE_AUTO || value == EXPOSURE_APERTURE_PRIORITY
 }
 
-/// Write an auto toggle, translating the exposure menu.
 fn write_auto(device: &Device, toggle: AutoToggle, on: bool) -> Result<(), ControlError> {
     if toggle == AutoToggle::Exposure {
         let mode = exposure_mode(device, on).ok_or(ControlError::Unsupported)?;
@@ -340,8 +310,6 @@ fn write_auto(device: &Device, toggle: AutoToggle, on: bool) -> Result<(), Contr
         .map_err(|error| ControlError::Io(error.to_string()))
 }
 
-/// Pick an exposure menu value for the requested automatic/manual intent.
-///
 /// Cameras implement different subsets — the MX Brio offers only
 /// `APERTURE_PRIORITY` and `MANUAL`, while others offer `AUTO` — so the
 /// preferred value is checked against the advertised menu before falling back
@@ -375,7 +343,6 @@ const REJECTED: [i32; 4] = [
     16, // EBUSY
 ];
 
-/// Write an integer control, mapping a driver rejection to `Unsupported`.
 fn write_value(device: &Device, id: u32, value: i64) -> Result<(), ControlError> {
     let control = Control {
         id,
@@ -393,8 +360,6 @@ fn write_value(device: &Device, id: u32, value: i64) -> Result<(), ControlError>
     })
 }
 
-/// Narrow a V4L2 `i64` control bound to the `i32` the shared vocabulary uses.
-///
 /// Standard UVC controls fit comfortably; saturating keeps a driver reporting
 /// an absurd bound from wrapping into a negative slider bound.
 fn clamp_i32(value: i64) -> i32 {

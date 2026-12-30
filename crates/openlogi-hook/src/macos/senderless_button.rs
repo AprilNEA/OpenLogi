@@ -1,5 +1,3 @@
-//! Physical-device attribution for macOS button events whose HID sender is zero.
-
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::marker::{PhantomData, PhantomPinned};
@@ -76,7 +74,6 @@ unsafe extern "C" {
     fn IOHIDValueGetIntegerValue(value: IOHIDValueRef) -> isize;
 }
 
-/// Long-lived manager used only for rare sender-less button transitions.
 struct HidManager {
     manager: IOHIDManagerRef,
     /// The event-tap thread's run loop, which delivers the manager's device
@@ -171,21 +168,20 @@ impl Drop for HidManager {
     }
 }
 
-/// How the backing HID event identified the device behind a button event.
 pub(super) enum ButtonSender {
     /// No HID event backs the `CGEvent`: software posted it, so it has no
     /// physical device to attribute and must not touch any held press.
     Posted,
-    /// The HID sender resolved to this device.
-    Device { sender_id: u64, device: EventDevice },
+    Device {
+        sender_id: u64,
+        device: EventDevice,
+    },
     /// A HID event with sender id zero, which macOS 27 reports for some
     /// physical button transitions.
     Unidentified,
 }
 
 impl ButtonSender {
-    /// Classify `event_sender_id`'s result: `None` is a posted event, zero is
-    /// a sender-less HID event, anything else names a device via `lookup`.
     pub(super) fn from_sender_id(
         sender_id: Option<u64>,
         lookup: impl FnOnce(u64) -> EventDevice,
@@ -201,7 +197,6 @@ impl ButtonSender {
     }
 }
 
-/// What a mouse's HID element reports for the queried button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ButtonState {
     Pressed,
@@ -256,11 +251,10 @@ impl PendingReleases {
     }
 }
 
-/// Every unreleased press of one button. [`HoldTracker::transition`] is the
-/// only writer.
+/// [`HoldTracker::transition`] is the only writer.
 #[derive(Debug, Default)]
 struct ButtonHolds {
-    /// Identified devices holding the button, keyed by HID sender id.
+    /// Keyed by HID sender id.
     identified: HashMap<u64, EventDevice>,
     /// Identified presses whose mouse read released, or unreadable when a
     /// sender-less release may have been theirs, plus passed-through presses
@@ -275,7 +269,6 @@ struct ButtonHolds {
     /// pending a whole hold later lost its release, so the next attribution
     /// drops it.
     released_at_attribution: Vec<u64>,
-    /// The sender-less press attributed by the `IOHIDManager` fallback.
     senderless: Option<EventDevice>,
     /// Sender-less presses refused attribution, each as the mice that may
     /// have made it: those otherwise unaccounted for that read pressed (or
@@ -339,21 +332,20 @@ impl ButtonHolds {
         queued
     }
 
-    /// Drop `device`'s released press as it presses anew: its release
-    /// arrived before this press, sender-less, so may be among the charged.
+    /// `device`'s release arrived before this press, sender-less, so may be among
+    /// the charged.
     fn pressed_anew(&mut self, device: &EventDevice) {
         self.pending.forget_device(device);
     }
 
-    /// Count the unreadable identified presses a sender-less release may
-    /// have ended among the pending releases.
+    /// A sender-less release may have ended these unreadable identified presses.
     fn pend_unreadable(&mut self, may_end: impl Fn(&EventDevice) -> bool) {
         let unreadable = self.identified.extract_if(|_, held| may_end(held));
         self.pending.identified.extend(unreadable);
     }
 
-    /// Clear `device` from every refused press: a device holds one press at
-    /// most, and that one is accounted for elsewhere or just ended.
+    /// A device holds one press at most, and that one is accounted for elsewhere or
+    /// just ended.
     fn disown(&mut self, device: &EventDevice) {
         for suspects in &mut self.refused {
             suspects.retain(|suspect| suspect != device);
@@ -532,16 +524,14 @@ impl ButtonHolds {
     }
 }
 
-/// Every button's unreleased presses, keyed by CoreGraphics button number.
+/// Keyed by CoreGraphics button number.
 #[derive(Debug, Default)]
 struct HoldTracker {
     holds: HashMap<i64, ButtonHolds>,
-    /// The devices of presses dropped without their release; read and
-    /// cleared by [`SenderlessButtonResolver::take_invalidated_sources`].
+    /// The devices of presses dropped without their release.
     invalidated_sources: Vec<EventDevice>,
 }
 
-/// Resolves and caches device identity across a sender-less down/up pair.
 pub(super) struct SenderlessButtonResolver {
     manager: Option<HidManager>,
     tracker: HoldTracker,
@@ -573,23 +563,18 @@ impl SenderlessButtonResolver {
         }
     }
 
-    /// The devices whose press the most recent [`Self::resolve`] call
-    /// dropped without a recognizable release: a sender-less holder that
-    /// became unreadable, whose release was lost (e.g. it was unplugged), or
-    /// whose release may be another press's; and identified presses already
-    /// reading released when a sender-less release arrived, which may be
-    /// theirs. The runtime uses this to cancel the holds those devices began
-    /// directly. Clears on read so a later, unrelated call doesn't see a
-    /// stale value.
+    /// The runtime uses this to cancel the holds of devices whose press was dropped
+    /// without a recognizable release. Clears on read so a later, unrelated call
+    /// doesn't see a stale value.
     pub(super) fn take_invalidated_sources(&mut self) -> Vec<EventDevice> {
         std::mem::take(&mut self.tracker.invalidated_sources)
     }
 
-    /// Drop every cached attribution. The OS tap being disabled and
-    /// re-enabled (`TapDisabledByTimeout`/`TapDisabledByUserInput`) can drop
-    /// button-up events without this resolver ever seeing them, so a cached
-    /// source would otherwise outlive the physical hold it was attributed to
-    /// and later mis-attribute an unrelated button's release.
+    /// The OS tap being disabled and re-enabled
+    /// (`TapDisabledByTimeout`/`TapDisabledByUserInput`) can drop button-up events
+    /// without this resolver ever seeing them, so a cached source would otherwise
+    /// outlive the physical hold it was attributed to and later mis-attribute an
+    /// unrelated button's release.
     pub(super) fn cancel_all(&mut self) {
         self.tracker.holds.clear();
     }
@@ -610,9 +595,8 @@ impl SenderlessButtonResolver {
 }
 
 impl HoldTracker {
-    /// [`SenderlessButtonResolver::resolve`] with the `IOHIDManager` read
-    /// injected as `poll` (`None` when no manager is available), so it can be
-    /// exercised without hardware — see the tests module.
+    /// The `IOHIDManager` read is injected as `poll` (`None` when no manager is
+    /// available), so it can be exercised without hardware.
     fn transition(
         &mut self,
         button_number: i64,
@@ -663,8 +647,7 @@ impl HoldTracker {
     }
 }
 
-/// `device`'s polled state, or `None` when no polled mouse matches it. Any
-/// matching mouse pressed counts as pressed, and any unreadable one as
+/// Any matching mouse pressed counts as pressed, and any unreadable one as
 /// unknown, so look-alike mice never make a hold look released.
 fn polled_state(candidates: &[ButtonCandidate], device: &EventDevice) -> Option<ButtonState> {
     candidates
@@ -678,7 +661,7 @@ fn polled_state(candidates: &[ButtonCandidate], device: &EventDevice) -> Option<
         })
 }
 
-/// The set's members, borrowed: they stay valid only while `devices` lives.
+/// The members stay valid only while `devices` lives.
 fn device_values(devices: &CFSet) -> Vec<*const c_void> {
     let mut values = vec![std::ptr::null(); devices.len()];
     // SAFETY: `devices` is live and `values` has exactly one slot per member.
@@ -686,10 +669,9 @@ fn device_values(devices: &CFSet) -> Vec<*const c_void> {
     values
 }
 
-/// The device's state for button `usage`, or `None` when it has no such
-/// button. The manager only opens devices exposing a mouse usage, so every
-/// device here is a potential source; any read that fails reports
-/// [`ButtonState::Unknown`] instead of dropping the device.
+/// `None` when the device has no such button. The manager only opens devices
+/// exposing a mouse usage, so every device here is a potential source; any read
+/// that fails reports [`ButtonState::Unknown`] instead of dropping the device.
 fn candidate_for_button(device: IOHIDDeviceRef, usage: u32) -> Option<ButtonCandidate> {
     let state = button_state(device, usage)?;
     Some(ButtonCandidate {
@@ -745,9 +727,8 @@ fn property_u32(device: IOHIDDeviceRef, key: &str) -> Option<u32> {
     device_number(device, key).and_then(|value| u32::try_from(value).ok())
 }
 
-/// Read a `CFString`-typed HID device property, e.g. `"Product"` — the same
-/// key [`crate::EventDevice::is_trackpad_like`] matches on. Without this, a
-/// candidate built here always carries `product_name: None`, so a Logitech
+/// [`crate::EventDevice::is_trackpad_like`] matches on `"Product"`. Without it,
+/// a candidate built here always carries `product_name: None`, so a Logitech
 /// touchpad exposing a mouse HID interface would pass the trackpad check by
 /// omission and become remappable through `is_logitech()` alone.
 fn device_string(device: IOHIDDeviceRef, key: &str) -> Option<String> {
@@ -776,8 +757,7 @@ fn device_property(device: IOHIDDeviceRef, key: &str) -> Option<CFType> {
     Some(unsafe { CFType::wrap_under_get_rule(property) })
 }
 
-/// The one Logitech device holding the button, provided every other
-/// potential source is confirmed released.
+/// `None` unless every other potential source is confirmed released.
 fn unique_pressed_logitech(candidates: &[ButtonCandidate]) -> Option<EventDevice> {
     if candidates
         .iter()

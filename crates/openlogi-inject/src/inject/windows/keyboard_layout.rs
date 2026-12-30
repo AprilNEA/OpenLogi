@@ -1,5 +1,3 @@
-//! The keyboard layout that translates the keys `SendInput` posts.
-//!
 //! A physical key press carries a hardware scan code next to its virtual key.
 //! Some apps match a shortcut by that scan code once the active layout types a
 //! non-Latin character with the key: under a Russian or Ukrainian layout,
@@ -18,13 +16,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-/// The input language of the thread that owns the foreground window.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ForegroundLayout(HKL);
 
 impl ForegroundLayout {
-    /// The layout as it is now. With no foreground window, this thread's
-    /// layout stands in for it.
+    /// With no foreground window, this thread's layout stands in for it.
     pub(super) fn current() -> Self {
         // SAFETY: GetForegroundWindow takes no arguments; it may return null.
         let window = unsafe { GetForegroundWindow() };
@@ -35,8 +31,7 @@ impl ForegroundLayout {
         Self(unsafe { GetKeyboardLayout(thread) })
     }
 
-    /// The scan code of the key that produces `vk` under this layout, or 0
-    /// when no key does.
+    /// 0 when no key produces `vk`.
     pub(super) fn scan_code(self, vk: u16) -> u16 {
         // SAFETY: MapVirtualKeyExW reads no caller memory; the layout handle is
         // an identifier the system returned, not a pointer it dereferences.
@@ -44,8 +39,7 @@ impl ForegroundLayout {
         u16::try_from(scan).unwrap_or(0)
     }
 
-    /// The virtual key the key with `scan` produces under this layout, or 0
-    /// when it produces none: the inverse of [`Self::scan_code`].
+    /// 0 when the key produces none.
     #[cfg(test)]
     pub(super) fn virtual_key(self, scan: u16) -> u16 {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::MAPVK_VSC_TO_VK;
