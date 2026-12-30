@@ -8,9 +8,23 @@ use super::*;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 
+/// The shipped unit's name, as packaging installs it and users enable it.
+const UNIT_NAME: &str = "openlogi-agent.service";
+
+/// The shipped XDG autostart entry's name, as earlier versions wrote it.
+const AUTOSTART_ENTRY_NAME: &str = "openlogi-agent.desktop";
+
+fn production() -> UnitSpec {
+    UnitSpec::new(Profile::Production)
+}
+
+fn dev() -> UnitSpec {
+    UnitSpec::new(Profile::Dev)
+}
+
 #[test]
 fn rendered_unit_targets_agent_and_restarts_on_failure() {
-    let body = render_unit("/usr/bin/openlogi-agent");
+    let body = production().render("/usr/bin/openlogi-agent");
     assert!(body.contains("ExecStart=/usr/bin/openlogi-agent"));
     assert!(body.contains("Restart=on-failure"));
     assert!(body.contains("WantedBy=graphical-session.target"));
@@ -19,7 +33,7 @@ fn rendered_unit_targets_agent_and_restarts_on_failure() {
 
 #[test]
 fn rendered_unit_is_valid_ini_with_all_three_sections() {
-    let body = render_unit("/usr/bin/openlogi-agent");
+    let body = production().render("/usr/bin/openlogi-agent");
     assert!(body.contains("[Unit]"));
     assert!(body.contains("[Service]"));
     assert!(body.contains("[Install]"));
@@ -71,9 +85,9 @@ fn systemctl_arguments_render_as_a_command_suffix() {
 fn unit_path_uses_home_fallback() {
     // When XDG_CONFIG_HOME is unset (or relative), falls back to $HOME/.config.
     // We can't mutate global env safely in a parallel test suite, so we test
-    // the logic indirectly: the path must end in the UNIT_NAME component.
+    // the logic indirectly: the path must end in this profile's unit name.
     let path = generated_unit_path().expect("generated_unit_path resolves with a valid HOME");
-    assert!(path.ends_with(UNIT_NAME));
+    assert!(path.ends_with(UnitSpec::current().name()));
     assert!(path.to_string_lossy().contains("systemd/user"));
 }
 
@@ -103,13 +117,13 @@ fn a_rendered_unit_is_recognised_as_ours_for_any_executable() {
         "/home/dev/OpenLogi/target/debug/openlogi-agent",
     ] {
         assert!(
-            is_generated_unit(&render_unit(exe)),
+            production().is_generated(&production().render(exe)),
             "{exe} should round-trip"
         );
     }
 }
 
-/// The escaped forms are the reason [`render_unit_with_exec`] exists: a
+/// The escaped forms are the reason [`UnitSpec::render_with_exec`] exists: a
 /// naive check that re-escapes the parsed value turns `%%` into `%%%%` and
 /// fails to recognise a unit this app wrote.
 #[test]
@@ -120,7 +134,7 @@ fn a_rendered_unit_is_recognised_as_ours_when_the_path_needs_escaping() {
         "/home/a b/openlogi-agent",
     ] {
         assert!(
-            is_generated_unit(&render_unit(exe)),
+            production().is_generated(&production().render(exe)),
             "{exe} should round-trip"
         );
     }
@@ -128,29 +142,35 @@ fn a_rendered_unit_is_recognised_as_ours_when_the_path_needs_escaping() {
 
 #[test]
 fn a_hand_edited_unit_is_not_ours() {
-    let base = render_unit("/usr/bin/openlogi-agent");
+    let base = production().render("/usr/bin/openlogi-agent");
 
     let with_extra = base.replace(
         "Restart=on-failure",
         "Environment=RUST_LOG=debug\nRestart=on-failure",
     );
     assert!(
-        !is_generated_unit(&with_extra),
+        !production().is_generated(&with_extra),
         "an added directive is theirs"
     );
 
     let changed = base.replace("RestartSec=5", "RestartSec=1");
-    assert!(!is_generated_unit(&changed), "a changed value is theirs");
+    assert!(
+        !production().is_generated(&changed),
+        "a changed value is theirs"
+    );
 
     let removed = base.replace("After=graphical-session.target\n", "");
     assert!(
-        !is_generated_unit(&removed),
+        !production().is_generated(&removed),
         "a dropped directive is theirs"
     );
 
-    assert!(!is_generated_unit(""), "an empty file has no ExecStart");
     assert!(
-        !is_generated_unit("[Service]\nExecStart=/bin/true\n"),
+        !production().is_generated(""),
+        "an empty file has no ExecStart"
+    );
+    assert!(
+        !production().is_generated("[Service]\nExecStart=/bin/true\n"),
         "an unrelated unit is theirs"
     );
 }
@@ -159,17 +179,17 @@ fn a_hand_edited_unit_is_not_ours() {
 /// file is the user's however much of it looks familiar.
 #[test]
 fn a_unit_with_two_exec_starts_is_not_ours() {
-    let doubled = render_unit("/usr/bin/openlogi-agent").replace(
+    let doubled = production().render("/usr/bin/openlogi-agent").replace(
         "Restart=on-failure",
         "ExecStart=/bin/true\nRestart=on-failure",
     );
     assert_eq!(exec_start_value(&doubled), None);
-    assert!(!is_generated_unit(&doubled));
+    assert!(!production().is_generated(&doubled));
 }
 
 #[test]
 fn exec_start_value_is_returned_still_escaped() {
-    let unit = render_unit("/opt/100%/bin/openlogi-agent");
+    let unit = production().render("/opt/100%/bin/openlogi-agent");
     assert_eq!(
         exec_start_value(&unit),
         Some("/opt/100%%/bin/openlogi-agent")
@@ -234,7 +254,7 @@ fn same_executable_resolves_symlinks() {
 /// binary — that is exactly when a generated unit is still needed.
 #[test]
 fn packaged_probe_ignores_a_unit_for_another_binary() {
-    let unit = render_unit("/usr/bin/some-other-agent");
+    let unit = production().render("/usr/bin/some-other-agent");
     let parsed = exec_start_value(&unit).map(unescape_systemd_exec);
     assert_eq!(parsed.as_deref(), Some("/usr/bin/some-other-agent"));
     assert!(!same_executable(
@@ -248,9 +268,9 @@ fn packaged_probe_ignores_a_unit_for_another_binary() {
 /// migration, the data-tier delete, and the decision to leave a file alone.
 #[test]
 fn a_unit_this_app_did_not_render_is_not_ours() {
-    let ours = render_unit("/usr/bin/openlogi-agent");
+    let ours = production().render("/usr/bin/openlogi-agent");
     assert!(
-        is_generated_unit(&ours),
+        production().is_generated(&ours),
         "our own rendering is not the user's"
     );
 
@@ -259,9 +279,86 @@ fn a_unit_this_app_did_not_render_is_not_ours() {
         "Environment=RUST_LOG=debug\nRestart=on-failure",
     );
     assert!(
-        !is_generated_unit(&theirs),
+        !production().is_generated(&theirs),
         "an edited unit belongs to whoever wrote it"
     );
+}
+
+/// Earlier versions wrote this exact template; a byte that changes here turns
+/// every unit they left behind into "not ours", stranding it in place.
+#[test]
+fn the_production_template_is_unchanged() {
+    assert_eq!(
+        production().render("/usr/bin/openlogi-agent"),
+        "[Unit]\n\
+         Description=OpenLogi background agent (Logitech HID++ device control)\n\
+         After=graphical-session.target\n\
+         \n\
+         [Service]\n\
+         Type=simple\n\
+         ExecStart=/usr/bin/openlogi-agent\n\
+         Restart=on-failure\n\
+         RestartSec=5\n\
+         \n\
+         [Install]\n\
+         WantedBy=graphical-session.target\n"
+    );
+}
+
+/// A dev unit started at login has nothing but its environment to tell the
+/// agent which profile it belongs to; without it the dev binary would run
+/// against the shipped agent's config, socket, and unit.
+#[test]
+fn a_dev_unit_has_its_own_name_and_pins_the_dev_profile() {
+    let unit = dev();
+    assert_eq!(unit.name(), "openlogi-agent-dev.service");
+    let body = unit.render("/home/dev/OpenLogi/target/debug/openlogi-agent");
+    assert!(
+        body.contains("\nEnvironment=OPENLOGI_PROFILE=dev\n"),
+        "{body}"
+    );
+    assert!(
+        !production()
+            .render("/usr/bin/openlogi-agent")
+            .contains("Environment=")
+    );
+}
+
+/// Each profile claims only what it rendered itself, for any executable path,
+/// escaped or not.
+#[test]
+fn each_profile_recognises_only_its_own_rendering() {
+    for exe in [
+        "/home/dev/OpenLogi/target/debug/openlogi-agent",
+        "/opt/100%/bin/openlogi-agent",
+        "/home/a b/openlogi-agent",
+    ] {
+        assert!(dev().is_generated(&dev().render(exe)), "{exe}");
+        assert!(!dev().is_generated(&production().render(exe)), "{exe}");
+        assert!(!production().is_generated(&dev().render(exe)), "{exe}");
+    }
+}
+
+/// A packaged unit launching the very binary a dev agent runs from still
+/// carries the shipped name; the dev lookup must not adopt and enable it.
+#[test]
+fn a_dev_agent_never_adopts_the_packaged_unit() {
+    let dir = TempDir::new("dev-packaged");
+    let system = dir.path("system");
+    std::fs::create_dir_all(&system).expect("system dir");
+    let ours = std::env::current_exe().expect("current exe");
+    std::fs::write(
+        system.join(UNIT_NAME),
+        production().render(&ours.to_string_lossy()),
+    )
+    .expect("packaged unit");
+
+    let dirs = [system.clone()];
+    assert_eq!(
+        packaged_unit_in(&dirs, UNIT_NAME, &ours),
+        Some(system.join(UNIT_NAME))
+    );
+    assert_eq!(packaged_unit_in(&dirs, dev().name(), &ours), None);
 }
 
 /// The marker is what distinguishes an enablement this app made from one the
@@ -434,13 +531,17 @@ fn only_the_effective_system_unit_is_considered() {
     std::fs::create_dir_all(&low).expect("low dir");
 
     let ours = std::env::current_exe().expect("current exe");
-    std::fs::write(low.join(UNIT_NAME), render_unit(&ours.to_string_lossy())).expect("low unit");
+    std::fs::write(
+        low.join(UNIT_NAME),
+        production().render(&ours.to_string_lossy()),
+    )
+    .expect("low unit");
 
     let dirs = [high.clone(), low.clone()];
 
     // Only the lower entry exists: it is the effective unit, and it matches.
     assert_eq!(
-        packaged_unit_in(&dirs, &ours).as_deref(),
+        packaged_unit_in(&dirs, UNIT_NAME, &ours).as_deref(),
         Some(low.join(UNIT_NAME).as_path()),
         "the sole existing unit is the effective one"
     );
@@ -448,20 +549,23 @@ fn only_the_effective_system_unit_is_considered() {
     // A higher-precedence unit for a different binary now shadows it.
     std::fs::write(
         high.join(UNIT_NAME),
-        render_unit("/usr/bin/some-other-agent"),
+        production().render("/usr/bin/some-other-agent"),
     )
     .expect("high unit");
     assert_eq!(
-        packaged_unit_in(&dirs, &ours),
+        packaged_unit_in(&dirs, UNIT_NAME, &ours),
         None,
         "a shadowed match must not be reported"
     );
 
     // The effective unit naming this binary is reported, shadowing or not.
-    std::fs::write(high.join(UNIT_NAME), render_unit(&ours.to_string_lossy()))
-        .expect("high unit rewritten");
+    std::fs::write(
+        high.join(UNIT_NAME),
+        production().render(&ours.to_string_lossy()),
+    )
+    .expect("high unit rewritten");
     assert_eq!(
-        packaged_unit_in(&dirs, &ours).as_deref(),
+        packaged_unit_in(&dirs, UNIT_NAME, &ours).as_deref(),
         Some(high.join(UNIT_NAME).as_path()),
         "the highest-precedence unit is the one reported"
     );
@@ -470,7 +574,7 @@ fn only_the_effective_system_unit_is_considered() {
     std::fs::remove_file(high.join(UNIT_NAME)).expect("remove high unit");
     std::os::unix::fs::symlink("/dev/null", high.join(UNIT_NAME)).expect("mask high unit");
     assert_eq!(
-        packaged_unit_in(&dirs, &ours),
+        packaged_unit_in(&dirs, UNIT_NAME, &ours),
         None,
         "a mask must stop lookup before the lower matching unit"
     );
@@ -478,12 +582,15 @@ fn only_the_effective_system_unit_is_considered() {
     // Empty unit files are the other form of systemd mask.
     std::fs::remove_file(high.join(UNIT_NAME)).expect("remove mask symlink");
     std::fs::write(high.join(UNIT_NAME), b"").expect("empty mask");
-    assert_eq!(packaged_unit_in(&dirs, &ours), None);
+    assert_eq!(packaged_unit_in(&dirs, UNIT_NAME, &ours), None);
 
     // A symlink to an actual unit remains a usable higher-precedence entry.
     std::fs::remove_file(high.join(UNIT_NAME)).expect("remove empty mask");
     std::os::unix::fs::symlink(low.join(UNIT_NAME), high.join(UNIT_NAME)).expect("link unit");
-    assert_eq!(packaged_unit_in(&dirs, &ours), Some(high.join(UNIT_NAME)));
+    assert_eq!(
+        packaged_unit_in(&dirs, UNIT_NAME, &ours),
+        Some(high.join(UNIT_NAME))
+    );
 }
 
 /// The load path is environment dependent, so it is read from systemd rather
@@ -610,13 +717,63 @@ fn xdg_base_lists_expand_in_order() {
 
 #[test]
 fn rendered_xdg_autostart_starts_systemd_unit_and_is_hidden() {
-    let body = render_xdg_autostart();
+    let body = production().render_xdg_autostart();
     assert!(body.contains("[Desktop Entry]"));
     assert!(body.contains("Type=Application"));
     assert!(body.contains("Exec=systemctl --user start openlogi-agent.service"));
     assert!(body.contains("X-GNOME-Autostart-enabled=true"));
     assert!(body.contains("NoDisplay=true"));
-    assert!(is_generated_xdg_autostart(&body));
+    assert!(production().is_generated_xdg_autostart(&body));
+}
+
+/// Entries earlier versions wrote must keep reading as ours, or reconcile
+/// would strand them as hand-edited.
+#[test]
+fn production_xdg_autostart_is_the_entry_earlier_versions_wrote() {
+    assert_eq!(production().autostart_entry_name(), AUTOSTART_ENTRY_NAME);
+    assert_eq!(
+        production().render_xdg_autostart(),
+        "[Desktop Entry]\n\
+        Type=Application\n\
+        Name=OpenLogi Agent\n\
+        Comment=Start OpenLogi background agent via systemd user service\n\
+        Exec=systemctl --user start openlogi-agent.service\n\
+        X-GNOME-Autostart-enabled=true\n\
+        NoDisplay=true\n"
+    );
+}
+
+/// A dev entry starts the dev unit under its own file name; starting the
+/// shipped unit would autostart the installed agent on behalf of a dev build.
+#[test]
+fn dev_xdg_autostart_starts_the_dev_unit_under_its_own_name() {
+    let entry = dev().render_xdg_autostart();
+    assert!(entry.contains("Exec=systemctl --user start openlogi-agent-dev.service\n"));
+    assert_ne!(dev().autostart_entry_name(), AUTOSTART_ENTRY_NAME);
+    assert!(dev().is_generated_xdg_autostart(&entry));
+    assert!(!production().is_generated_xdg_autostart(&entry));
+    assert!(!dev().is_generated_xdg_autostart(&production().render_xdg_autostart()));
+}
+
+/// Counter-proof: with one template shared by both profiles, the dev reconcile
+/// recognises the shipped entry as its own and deletes it.
+#[test]
+fn a_dev_reconcile_leaves_the_shipped_xdg_entry_alone() {
+    let dir = TempDir::new("xdg-dev-vs-shipped");
+    let entry = dir.path(AUTOSTART_ENTRY_NAME);
+    let shipped = production().render_xdg_autostart();
+    std::fs::write(&entry, &shipped).expect("write shipped entry");
+
+    reconcile_xdg_autostart_at(&dev(), &entry, false).expect("dev disable");
+    assert_eq!(
+        std::fs::read_to_string(&entry).expect("shipped entry kept"),
+        shipped
+    );
+    reconcile_xdg_autostart_at(&dev(), &entry, true).expect("dev enable");
+    assert_eq!(
+        std::fs::read_to_string(&entry).expect("shipped entry kept"),
+        shipped
+    );
 }
 
 #[test]
@@ -624,7 +781,7 @@ fn xdg_autostart_path_lives_under_xdg_config_autostart() {
     let path = xdg_autostart_path().expect("autostart path resolves");
     let config_home = openlogi_core::paths::xdg_config_home().expect("config home resolves");
     assert!(path.starts_with(&config_home), "{}", path.display());
-    assert!(path.ends_with(AUTOSTART_ENTRY_NAME));
+    assert!(path.ends_with(UnitSpec::current().autostart_entry_name()));
     assert!(path.to_string_lossy().contains("autostart"));
 }
 
@@ -633,10 +790,10 @@ fn xdg_autostart_reconcile_writes_and_removes_generated_entry() {
     let dir = TempDir::new("xdg-autostart");
     let entry = dir.path("autostart/openlogi-agent.desktop");
 
-    reconcile_xdg_autostart_at(&entry, true).expect("enable writes entry");
+    reconcile_xdg_autostart_at(&production(), &entry, true).expect("enable writes entry");
     assert_eq!(
         std::fs::read_to_string(&entry).expect("entry exists"),
-        render_xdg_autostart()
+        production().render_xdg_autostart()
     );
     assert!(
         staged_files(entry.parent().unwrap()).is_empty(),
@@ -644,14 +801,15 @@ fn xdg_autostart_reconcile_writes_and_removes_generated_entry() {
     );
 
     // Re-running while enabled is idempotent.
-    reconcile_xdg_autostart_at(&entry, true).expect("re-enable is idempotent");
+    reconcile_xdg_autostart_at(&production(), &entry, true).expect("re-enable is idempotent");
     assert!(entry.exists());
 
-    reconcile_xdg_autostart_at(&entry, false).expect("disable removes generated entry");
+    reconcile_xdg_autostart_at(&production(), &entry, false)
+        .expect("disable removes generated entry");
     assert!(!entry.exists());
 
     // Disabling again when already absent is a no-op.
-    reconcile_xdg_autostart_at(&entry, false).expect("disable when absent");
+    reconcile_xdg_autostart_at(&production(), &entry, false).expect("disable when absent");
     assert!(!entry.exists());
 }
 
@@ -682,13 +840,13 @@ fn xdg_autostart_repairs_interrupted_write() {
     let entry = dir.path("autostart/openlogi-agent.desktop");
     std::fs::create_dir_all(entry.parent().unwrap()).expect("autostart dir");
     let torn = "[Desktop Entry]\nType=Application\nName=OpenLogi Ag";
-    assert!(is_interrupted_generated_xdg_autostart(torn));
+    assert!(production().is_interrupted_generated_xdg_autostart(torn));
     std::fs::write(&entry, torn).expect("write torn entry");
 
-    reconcile_xdg_autostart_at(&entry, true).expect("enable repairs torn entry");
+    reconcile_xdg_autostart_at(&production(), &entry, true).expect("enable repairs torn entry");
     assert_eq!(
         std::fs::read_to_string(&entry).expect("entry repaired"),
-        render_xdg_autostart()
+        production().render_xdg_autostart()
     );
 }
 
@@ -697,21 +855,23 @@ fn xdg_autostart_preserves_removed_trailing_directive() {
     let dir = TempDir::new("xdg-trailing-edit");
     let entry = dir.path("autostart/openlogi-agent.desktop");
     std::fs::create_dir_all(entry.parent().unwrap()).expect("autostart dir");
-    let generated = render_xdg_autostart();
+    let generated = production().render_xdg_autostart();
     let edited = generated
         .strip_suffix("NoDisplay=true\n")
         .expect("trim final line");
-    assert!(!is_generated_xdg_autostart(edited));
+    assert!(!production().is_generated_xdg_autostart(edited));
     std::fs::write(&entry, edited).expect("write edited entry");
 
-    reconcile_xdg_autostart_at(&entry, true).expect("enable leaves hand-edited entry");
+    reconcile_xdg_autostart_at(&production(), &entry, true)
+        .expect("enable leaves hand-edited entry");
     assert_eq!(
         std::fs::read_to_string(&entry).expect("entry preserved"),
         edited,
         "reconcile while enabled must not overwrite a hand-edited entry"
     );
 
-    reconcile_xdg_autostart_at(&entry, false).expect("disable leaves hand-edited entry");
+    reconcile_xdg_autostart_at(&production(), &entry, false)
+        .expect("disable leaves hand-edited entry");
     assert_eq!(
         std::fs::read_to_string(&entry).expect("entry still present"),
         edited,
@@ -728,7 +888,7 @@ fn xdg_autostart_failed_publication() {
     std::fs::write(&blocked_parent, b"not a directory").expect("write blocker");
     let absent_target = dir.path("blocked-parent/openlogi-agent.desktop");
     assert!(!absent_target.exists());
-    assert!(reconcile_xdg_autostart_at(&absent_target, true).is_err());
+    assert!(reconcile_xdg_autostart_at(&production(), &absent_target, true).is_err());
     assert!(!absent_target.exists());
     assert!(
         staged_files(&dir.0).is_empty(),
@@ -739,7 +899,7 @@ fn xdg_autostart_failed_publication() {
     let keep_dir = dir.path("keep");
     std::fs::create_dir_all(&keep_dir).expect("keep dir");
     let existing = keep_dir.join(AUTOSTART_ENTRY_NAME);
-    let generated = render_xdg_autostart();
+    let generated = production().render_xdg_autostart();
     std::fs::write(&existing, &generated).expect("write generated entry");
     let before = std::fs::read_to_string(&existing).expect("read generated entry");
     #[cfg(unix)]
@@ -757,7 +917,7 @@ fn xdg_autostart_failed_publication() {
             perms.set_mode(0o555);
             std::fs::set_permissions(&keep_dir, perms).expect("seal keep dir");
             let _restore = RestoreDirMode(&keep_dir, original);
-            assert!(reconcile_xdg_autostart_at(&existing, false).is_err());
+            assert!(reconcile_xdg_autostart_at(&production(), &existing, false).is_err());
             assert_eq!(
                 std::fs::read_to_string(&existing).expect("entry preserved"),
                 before,
@@ -786,7 +946,8 @@ fn xdg_autostart_unreadable_entry_preserved() {
     perms.set_mode(0o000);
     std::fs::set_permissions(&entry, perms).expect("make entry unreadable");
 
-    let error = reconcile_xdg_autostart_at(&entry, true).expect_err("unreadable entry");
+    let error =
+        reconcile_xdg_autostart_at(&production(), &entry, true).expect_err("unreadable entry");
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
 
     let mut restore = std::fs::metadata(&entry)
@@ -804,7 +965,7 @@ fn xdg_autostart_unreadable_entry_preserved() {
 /// is available. `None` when the query itself cannot be run.
 fn host_openlogi_unit_enabled() -> Option<String> {
     let output = std::process::Command::new("systemctl")
-        .args(["--user", "is-enabled", UNIT_NAME])
+        .args(["--user", "is-enabled", UnitSpec::current().name()])
         .output()
         .ok()?;
     match output.status.code() {
@@ -850,7 +1011,7 @@ impl IsolatedLinuxReconcileRun {
         self.config
             .path()
             .join("autostart")
-            .join(AUTOSTART_ENTRY_NAME)
+            .join(UnitSpec::current().autostart_entry_name())
     }
 
     fn systemctl_calls(&self) -> String {
@@ -908,7 +1069,7 @@ fn linux_reconcile_manages_xdg_autostart() {
         let run = run_isolated_linux_reconcile_subprocess(TEST);
         assert_eq!(
             std::fs::read_to_string(run.entry_path()).expect("XDG autostart entry exists"),
-            render_xdg_autostart()
+            UnitSpec::current().render_xdg_autostart()
         );
         let calls = run.systemctl_calls();
         assert!(
@@ -956,13 +1117,13 @@ fn xdg_autostart_reconcile_leaves_hand_edited_entry_untouched() {
     let custom = "[Desktop Entry]\nType=Application\nExec=/usr/local/bin/openlogi-agent\n";
     std::fs::write(&entry, custom).expect("write custom entry");
 
-    reconcile_xdg_autostart_at(&entry, true).expect("enable leaves custom entry");
+    reconcile_xdg_autostart_at(&production(), &entry, true).expect("enable leaves custom entry");
     assert_eq!(
         std::fs::read_to_string(&entry).expect("custom entry preserved"),
         custom
     );
 
-    reconcile_xdg_autostart_at(&entry, false).expect("disable leaves custom entry");
+    reconcile_xdg_autostart_at(&production(), &entry, false).expect("disable leaves custom entry");
     assert_eq!(
         std::fs::read_to_string(&entry).expect("custom entry still preserved"),
         custom
