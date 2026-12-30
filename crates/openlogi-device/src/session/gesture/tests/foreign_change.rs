@@ -18,6 +18,7 @@ use crate::replay::{ReplayChannelHandle, ReplayWriteBarrier};
 const REPROG_INDEX: u8 = 2;
 const WIRELESS: u8 = 5;
 const ORIGINAL_UNIT: UnitId = UnitId::new([1, 2, 3, 4]);
+const REPLACEMENT_UNIT: UnitId = UnitId::new([9; 4]);
 const GESTURE_CID: u16 = reprog_controls::GESTURE_BUTTON_CID;
 const MIDDLE_CID: u16 = 0x0052;
 /// The software id of every request on a scripted channel.
@@ -27,7 +28,8 @@ const FOREIGN_SW_ID: u8 = 0x0a;
 const DIVERTED_RAW_XY: u8 = 0x11;
 
 /// Each control's `getCidReporting` flags byte and remap.
-type ReportingState = Arc<Mutex<BTreeMap<u16, (u8, [u8; 2])>>>;
+type ReportingState = Arc<Mutex<Reporting>>;
+type Reporting = BTreeMap<u16, (u8, [u8; 2])>;
 
 /// `None` once used.
 type OtherClient = Arc<Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>>;
@@ -36,11 +38,45 @@ type OtherClient = Arc<Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>>;
 struct Wheel {
     mode: u8,
     unit_id: UnitId,
-    replace_after_button: bool,
+    disrupt_after: Option<(RepairWrite, Disruption)>,
     button_errors: BTreeMap<(u16, u8), ErrorType>,
     status_error: Option<ErrorType>,
     write_error: Option<ErrorType>,
     suspend_on_status: Option<crate::DeviceIoSignal>,
+}
+
+/// A setting that idle recovery writes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum RepairWrite {
+    Wheel,
+    Button(u16),
+}
+
+/// What happens to the mouse right after it applies a write.
+enum Disruption {
+    /// Another mouse, with native settings, takes the receiver slot.
+    ReplaceMouse,
+}
+
+impl Wheel {
+    fn applied(&mut self, write: RepairWrite, buttons: &mut Reporting) {
+        if let Some((_, disruption)) = self.disrupt_after.take_if(|(after, _)| *after == write) {
+            match disruption {
+                Disruption::ReplaceMouse => {
+                    self.unit_id = REPLACEMENT_UNIT;
+                    self.reset(buttons);
+                }
+            }
+        }
+    }
+
+    /// Return the wheel and every button to native reporting.
+    fn reset(&mut self, buttons: &mut Reporting) {
+        self.mode = 0;
+        for (flags, _) in buttons.values_mut() {
+            *flags = 0;
+        }
+    }
 }
 
 fn native_controls() -> ReportingState {
@@ -109,6 +145,7 @@ fn wireless_mouse(
                     return Some(feature_error(request, error.into()));
                 }
                 wheel.mode = request[4];
+                wheel.applied(RepairWrite::Wheel, &mut state);
                 return Some(request.to_vec());
             }
             (REPROG_INDEX, 0) => response[4] = 2,
@@ -134,12 +171,6 @@ fn wireless_mouse(
                 if lose_write.swap(false, Ordering::SeqCst) {
                     return None;
                 }
-                if let Some(wheel) = &wheel {
-                    let mut wheel = wheel.lock().unwrap();
-                    if wheel.replace_after_button {
-                        wheel.unit_id = UnitId::new([9; 4]);
-                    }
-                }
                 let (flags, remap) = state.get_mut(&id).unwrap();
                 let written = request[6];
                 // Each valid bit sits one above the setting it guards.
@@ -151,6 +182,12 @@ fn wireless_mouse(
                 // Remap `0` keeps the current remap.
                 if request[7..9] != [0, 0] {
                     remap.copy_from_slice(&request[7..9]);
+                }
+                if let Some(wheel) = &wheel {
+                    wheel
+                        .lock()
+                        .unwrap()
+                        .applied(RepairWrite::Button(id), &mut state);
                 }
                 if id == MIDDLE_CID
                     && let Some(sender) = other_client.lock().unwrap().take()
@@ -529,45 +566,15 @@ async fn idle_probe_recovers_a_silent_reset_on_a_responsive_mouse() {
 #[tokio::test]
 async fn idle_probe_recovers_buttons_lost_before_the_wheel_reads_native() {
     let (mut session, handle, state, wheel) = create_test_context().await;
-    while let Ok(input) = session.inputs.try_recv() {
-        assert!(matches!(input, CapturedInput::ButtonDiverted(_)));
-    }
-    let armed = handle.written_reports();
-    let is_status_read = |r: &&Vec<u8>| (r[2], r[3] >> 4) == (3, 1);
-    let status_read = armed.iter().find(is_status_read).unwrap();
-    let held = handle.hold_next_response(openlogi_fixture::RequestMatch::Hidpp20, status_read);
 
     // An MX Master 4 read native on every button while its wheel still read
     // diverted. The wheel read native only at the next check.
-    for (flags, _) in state.lock().unwrap().values_mut() {
-        *flags = 0;
-    }
-    advance_to_probe().await;
-    tokio::time::timeout(Duration::from_secs(2), held.request_written())
-        .await
-        .expect("the first probe reads the diverted wheel");
-    held.release();
-    // The channel delivers this roll after the held answer. Once it arrives,
-    // the monitor has that answer too, and the next advance starts a new probe.
-    let mut roll = vec![0; 20];
-    roll[..6].copy_from_slice(&[0x11, 0xff, 3, 0, 0, 1]);
-    session.incoming.send(roll).unwrap();
-    let input = tokio::time::timeout(Duration::from_secs(2), session.inputs.recv()).await;
-    assert!(matches!(input, Ok(Some(CapturedInput::Scroll { .. }))));
-
+    lose_buttons(&state);
+    run_idle_probe(&mut session, &handle).await;
     wheel.lock().unwrap().mode = 0;
-    advance_to_probe().await;
-    written_until(&handle, "the wheel and button repairs", |_| {
-        let state = state.lock().unwrap();
-        wheel.lock().unwrap().mode == 1
-            && state[&GESTURE_CID].0 == DIVERTED_RAW_XY
-            && state[&MIDDLE_CID].0 == 0x01
-    })
-    .await;
+    run_idle_probe(&mut session, &handle).await;
 
-    let reports = handle.written_reports();
-    let probes = reports[armed.len()..].iter().filter(is_status_read).count();
-    assert_eq!(probes, 2, "the second probe found the native wheel");
+    assert_captured(&state, &wheel);
     session.stop().await;
 }
 
@@ -647,8 +654,8 @@ async fn wheel_repair_preserves_the_release_of_a_held_button() {
     );
 
     wheel.lock().unwrap().mode = 0;
-    advance_to_probe().await;
-    written_until(&handle, "wheel repair", |_| wheel.lock().unwrap().mode == 1).await;
+    run_idle_probe(&mut session, &handle).await;
+    assert_eq!(wheel.lock().unwrap().mode, 1);
     report[4..6].fill(0);
     session.incoming.send(report).unwrap();
 
@@ -664,7 +671,7 @@ async fn wheel_repair_preserves_the_release_of_a_held_button() {
 #[tokio::test]
 async fn idle_probe_retries_failed_button_reads_and_writes_after_the_wheel_recovers() {
     for function in [2, 3] {
-        let (session, handle, state, wheel) = create_test_context().await;
+        let (mut session, handle, state, wheel) = create_test_context().await;
         wheel.lock().unwrap().mode = 0;
         wheel
             .lock()
@@ -673,8 +680,8 @@ async fn idle_probe_retries_failed_button_reads_and_writes_after_the_wheel_recov
             .insert((GESTURE_CID, function), ErrorType::Busy);
         state.lock().unwrap().insert(GESTURE_CID, (0, [0, 0]));
 
-        advance_to_probe().await;
-        written_until(&handle, "wheel repair", |_| wheel.lock().unwrap().mode == 1).await;
+        run_idle_probe(&mut session, &handle).await;
+        assert_eq!(wheel.lock().unwrap().mode, 1);
         assert_eq!(state.lock().unwrap()[&GESTURE_CID].0, 0);
         advance_to_probe().await;
 
@@ -689,7 +696,7 @@ async fn idle_probe_retries_failed_button_reads_and_writes_after_the_wheel_recov
 
 #[tokio::test]
 async fn a_foreign_change_does_not_retry_an_unsupported_repair() {
-    let (session, handle, state, wheel) = create_test_context().await;
+    let (mut session, handle, state, wheel) = create_test_context().await;
     state.lock().unwrap().insert(GESTURE_CID, (0, [0, 0]));
     {
         let mut wheel = wheel.lock().unwrap();
@@ -698,8 +705,8 @@ async fn a_foreign_change_does_not_retry_an_unsupported_repair() {
             .button_errors
             .insert((GESTURE_CID, 3), ErrorType::Unsupported);
     }
-    advance_to_probe().await;
-    written_until(&handle, "wheel repair", |_| wheel.lock().unwrap().mode == 1).await;
+    run_idle_probe(&mut session, &handle).await;
+    assert_eq!(wheel.lock().unwrap().mode, 1);
     let before = handle.written_reports().len();
 
     for cid in [GESTURE_CID, MIDDLE_CID] {
@@ -730,34 +737,26 @@ async fn idle_probe_retries_only_the_busy_button_after_a_definitive_error() {
         ErrorType::OutOfRange,
     ] {
         for function in [2, 3] {
-            let (session, handle, state, wheel) = create_test_context().await;
-            for (flags, _) in state.lock().unwrap().values_mut() {
-                *flags = 0;
-            }
+            let (mut session, handle, state, wheel) = create_test_context().await;
+            lose_buttons(&state);
             {
                 let mut wheel = wheel.lock().unwrap();
                 wheel.mode = 0;
                 wheel.button_errors.insert((GESTURE_CID, function), error);
                 wheel.button_errors.insert((MIDDLE_CID, 3), ErrorType::Busy);
             }
-            advance_to_probe().await;
-            written_until(&handle, "wheel repair", |_| wheel.lock().unwrap().mode == 1).await;
+            run_idle_probe(&mut session, &handle).await;
+            assert_eq!(wheel.lock().unwrap().mode, 1);
             assert!(wheel.lock().unwrap().button_errors.is_empty());
             let before = handle.written_reports().len();
 
-            advance_to_probe().await;
-            written_until(&handle, "middle button retry", |_| {
-                state.lock().unwrap()[&MIDDLE_CID].0 & 1 != 0
-            })
-            .await;
+            run_idle_probe(&mut session, &handle).await;
+            assert_eq!(state.lock().unwrap()[&MIDDLE_CID].0 & 1, 1);
             // Another silent reset must still repair the supported button.
             state.lock().unwrap().insert(MIDDLE_CID, (0, [0, 0]));
             wheel.lock().unwrap().mode = 0;
-            advance_to_probe().await;
-            written_until(&handle, "second wheel repair", |_| {
-                wheel.lock().unwrap().mode == 1
-            })
-            .await;
+            run_idle_probe(&mut session, &handle).await;
+            assert_eq!(wheel.lock().unwrap().mode, 1);
 
             let reports = handle.written_reports();
             for op in [2, 3] {
@@ -804,7 +803,7 @@ async fn idle_probe_stops_reading_a_refused_status_but_retries_a_busy_read() {
 
 #[tokio::test]
 async fn unsupported_wheel_repair_stops_writes_but_keeps_pending_button_retries() {
-    let (session, handle, state, wheel) = create_test_context().await;
+    let (mut session, handle, state, wheel) = create_test_context().await;
     state.lock().unwrap().insert(MIDDLE_CID, (0, [0, 0]));
     {
         let mut wheel = wheel.lock().unwrap();
@@ -812,19 +811,13 @@ async fn unsupported_wheel_repair_stops_writes_but_keeps_pending_button_retries(
         wheel.write_error = Some(ErrorType::InvalidArgument);
         wheel.button_errors.insert((MIDDLE_CID, 3), ErrorType::Busy);
     }
-    advance_to_probe().await;
-    written_until(&handle, "refused wheel repair", |_| {
-        wheel.lock().unwrap().write_error.is_none()
-    })
-    .await;
+    run_idle_probe(&mut session, &handle).await;
+    assert!(wheel.lock().unwrap().write_error.is_none());
     assert_eq!(state.lock().unwrap()[&MIDDLE_CID].0 & 1, 0);
     let before = handle.written_reports().len();
 
-    advance_to_probe().await;
-    written_until(&handle, "pending button retry", |_| {
-        state.lock().unwrap()[&MIDDLE_CID].0 & 1 != 0
-    })
-    .await;
+    run_idle_probe(&mut session, &handle).await;
+    assert_eq!(state.lock().unwrap()[&MIDDLE_CID].0 & 1, 1);
     assert_idle_ping(&handle).await;
     session.stop().await;
     assert!(
@@ -849,19 +842,16 @@ async fn assert_idle_ping(handle: &ReplayChannelHandle) {
 
 #[tokio::test]
 async fn idle_probe_retries_a_refused_wheel_write() {
-    let (session, handle, _, wheel) = create_test_context().await;
+    let (mut session, handle, state, wheel) = create_test_context().await;
+    lose_buttons(&state);
     wheel.lock().unwrap().mode = 0;
     wheel.lock().unwrap().write_error = Some(ErrorType::Busy);
 
-    advance_to_probe().await;
-    written_until(&handle, "first repair attempt", |_| {
-        wheel.lock().unwrap().write_error.is_none()
-    })
-    .await;
+    run_idle_probe(&mut session, &handle).await;
     assert_eq!(wheel.lock().unwrap().mode, 0);
-    advance_to_probe().await;
+    run_idle_probe(&mut session, &handle).await;
 
-    written_until(&handle, "wheel retry", |_| wheel.lock().unwrap().mode == 1).await;
+    assert_captured(&state, &wheel);
     session.stop().await;
 }
 
@@ -923,13 +913,12 @@ async fn receiver_identity_timeout_retries_before_diverting_and_can_recover() {
     );
 
     held.release();
-    let session = Session::start_published(registry, route, incoming);
+    let mut session = Session::start_published(registry, route, incoming);
     wait_until_armed(&handle).await;
     wheel.lock().unwrap().mode = 0;
     state.lock().unwrap().insert(GESTURE_CID, (0, [0, 0]));
-    advance_to_probe().await;
-    written_until(&handle, "wheel repair", |_| wheel.lock().unwrap().mode == 1).await;
-    assert_eq!(state.lock().unwrap()[&GESTURE_CID].0, DIVERTED_RAW_XY);
+    run_idle_probe(&mut session, &handle).await;
+    assert_captured(&state, &wheel);
     session.stop().await;
 }
 
@@ -937,7 +926,7 @@ async fn receiver_identity_timeout_retries_before_diverting_and_can_recover() {
 async fn zero_receiver_unit_allows_capture_but_never_adopts_a_later_identity() {
     let (raw, handle, state, wheel) = create_mouse();
     wheel.lock().unwrap().unit_id = UnitId::UNKNOWN;
-    let session = Session::start_on(raw, bolt_route()).await;
+    let mut session = Session::start_on(raw, bolt_route()).await;
     wait_until_armed(&handle).await;
     assert_eq!(wheel.lock().unwrap().mode, 1);
     let before = handle.written_reports().len();
@@ -948,8 +937,7 @@ async fn zero_receiver_unit_allows_capture_but_never_adopts_a_later_identity() {
         wheel.mode = 0;
     }
     state.lock().unwrap().insert(GESTURE_CID, (0, [0, 0]));
-    advance_to_probe().await;
-    written_until(&handle, "idle probe", |reports| reports.len() > before).await;
+    run_idle_probe(&mut session, &handle).await;
     session.stop().await;
 
     assert_eq!(repair_count(&handle.written_reports()[before..]), 0);
@@ -957,33 +945,51 @@ async fn zero_receiver_unit_allows_capture_but_never_adopts_a_later_identity() {
 
 #[tokio::test]
 async fn idle_repair_checks_the_receiver_unit_before_each_write() {
-    for (unit_id, replace_after_button, expected_repairs) in [
-        (ORIGINAL_UNIT, false, 3),
-        (UnitId::new([9; 4]), false, 0),
-        (UnitId::UNKNOWN, false, 0),
-        (ORIGINAL_UNIT, true, 1),
+    for (unit_id, expected_repairs) in [
+        (ORIGINAL_UNIT, 3),
+        (REPLACEMENT_UNIT, 0),
+        (UnitId::UNKNOWN, 0),
     ] {
-        let (session, handle, state, wheel) = create_test_context_on(bolt_route()).await;
+        let (mut session, handle, state, wheel) = create_test_context_on(bolt_route()).await;
         let before = handle.written_reports().len();
-        {
-            let mut wheel = wheel.lock().unwrap();
-            wheel.mode = 0;
-            wheel.replace_after_button = replace_after_button;
-            wheel.unit_id = unit_id;
-        }
-        state
-            .lock()
-            .unwrap()
-            .values_mut()
-            .for_each(|(flags, _)| *flags = 0);
+        lose_buttons(&state);
+        wheel.lock().unwrap().mode = 0;
+        wheel.lock().unwrap().unit_id = unit_id;
 
-        advance_to_probe().await;
-        written_until(&handle, "wheel probe", |reports| reports.len() > before).await;
+        run_idle_probe(&mut session, &handle).await;
         session.stop().await;
 
-        let reports = handle.written_reports();
-        let repairs = repair_count(&reports[before..]);
-        assert_eq!(repairs, expected_repairs, "only divert the original mouse");
+        let reports = &handle.written_reports()[before..];
+        assert_eq!(repair_count(reports), expected_repairs, "unit {unit_id:?}");
+        for pair in reports.windows(2).filter(|pair| is_repair(&pair[1])) {
+            assert_eq!(
+                (pair[0][2], pair[0][3] >> 4),
+                (4, 0),
+                "each repair follows its own unit ID read"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn idle_repair_writes_nothing_after_another_mouse_takes_the_slot() {
+    for write in [
+        RepairWrite::Wheel,
+        RepairWrite::Button(GESTURE_CID),
+        RepairWrite::Button(MIDDLE_CID),
+    ] {
+        let (mut session, handle, state, wheel) = create_test_context_on(bolt_route()).await;
+        let before = handle.written_reports().len();
+        lose_buttons(&state);
+        wheel.lock().unwrap().mode = 0;
+        wheel.lock().unwrap().disrupt_after = Some((write, Disruption::ReplaceMouse));
+
+        run_idle_probe(&mut session, &handle).await;
+        run_idle_probe(&mut session, &handle).await;
+        session.stop().await;
+
+        assert_eq!(wheel.lock().unwrap().unit_id, REPLACEMENT_UNIT);
+        assert_last_repair(&handle.written_reports()[before..], write);
     }
 }
 
@@ -1076,19 +1082,49 @@ async fn assert_shutdown_waits_for_repair(feature: u8) {
         .unwrap()
         .unwrap();
     assert!(matches!(outcome, CaptureSessionOutcome::Restored));
+    assert_eq!(
+        repair_count(&handle.written_reports()[before.len()..]),
+        0,
+        "shutdown skips the remaining repairs"
+    );
     assert_eq!(wheel.lock().unwrap().mode, 0);
     assert_eq!(state.lock().unwrap()[&GESTURE_CID].0, 0);
 }
 
 fn repair_count(reports: &[Vec<u8>]) -> usize {
-    reports
-        .iter()
-        .filter(|r| match (r[2], r[3] >> 4) {
-            (REPROG_INDEX, 3) => r[6] & 1 != 0,
-            (3, 2) => r[4] == 1,
-            _ => false,
-        })
-        .count()
+    reports.iter().filter(|r| is_repair(r)).count()
+}
+
+fn is_repair(report: &[u8]) -> bool {
+    match (report[2], report[3] >> 4) {
+        (REPROG_INDEX, 3) => report[6] & 1 != 0,
+        (3, 2) => report[4] == 1,
+        _ => false,
+    }
+}
+
+fn assert_last_repair(reports: &[Vec<u8>], expected: RepairWrite) {
+    let last = reports.iter().rfind(|r| is_repair(r)).map(|r| {
+        if r[2] == 3 {
+            RepairWrite::Wheel
+        } else {
+            RepairWrite::Button(u16::from_be_bytes([r[4], r[5]]))
+        }
+    });
+    assert_eq!(last, Some(expected));
+}
+
+fn lose_buttons(state: &ReportingState) {
+    for (flags, _) in state.lock().unwrap().values_mut() {
+        *flags = 0;
+    }
+}
+
+fn assert_captured(state: &ReportingState, wheel: &Mutex<Wheel>) {
+    let state = state.lock().unwrap();
+    assert_eq!(state[&GESTURE_CID].0, DIVERTED_RAW_XY);
+    assert_eq!(state[&MIDDLE_CID].0, 0x01);
+    assert_eq!(wheel.lock().unwrap().mode, 1);
 }
 
 fn bolt_route() -> DeviceRoute {
@@ -1173,4 +1209,33 @@ async fn advance_to_probe() {
     tokio::time::sleep(Duration::ZERO).await;
     tokio::time::advance(Duration::from_secs(21)).await;
     tokio::time::resume();
+}
+
+/// Run one idle probe and every request that follows from it.
+///
+/// The channel delivers reports in order. Once a roll arrives here, the
+/// monitor has every earlier answer. The probe is over when the monitor wrote
+/// nothing in return.
+async fn run_idle_probe(session: &mut Session, handle: &ReplayChannelHandle) {
+    let mut written = handle.written_reports().len();
+    advance_to_probe().await;
+    written_until(handle, "the idle probe", |reports| reports.len() > written).await;
+    while handle.written_reports().len() > written {
+        written = handle.written_reports().len();
+        let mut roll = vec![0; 20];
+        roll[..6].copy_from_slice(&[0x11, handle.written_reports()[0][1], 3, 0, 0, 1]);
+        session.incoming.send(roll).unwrap();
+        loop {
+            let input = tokio::time::timeout(Duration::from_secs(2), session.inputs.recv())
+                .await
+                .expect("the channel still delivers input");
+            match input {
+                Some(CapturedInput::Scroll { .. }) => break,
+                Some(CapturedInput::ButtonDiverted(_)) => {}
+                other => panic!("unexpected input during an idle probe: {other:?}"),
+            }
+        }
+        // The answer woke the monitor first. Let it write its next request.
+        tokio::task::yield_now().await;
+    }
 }
