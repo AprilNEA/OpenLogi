@@ -7,6 +7,7 @@
 mod foreground;
 mod grant;
 mod hid_watch;
+mod motion;
 pub(crate) mod pointer;
 pub(crate) mod probe;
 mod secure_input;
@@ -42,6 +43,7 @@ pub use foreground::ForegroundApplicationObserver;
 use foreground::observe_frontmost_application;
 pub(crate) use foreground::{frontmost_safari_pid, watch_frontmost_application_activations};
 use grant::{ProbeCue, can_filter_events};
+use motion::{LastPress, MotionTap, UnheldMotion};
 pub(crate) use secure_input::{secure_input_app, secure_input_enabled};
 use senderless_button::SenderlessButtonResolver;
 use translate::{VERTICAL, translate, translate_key};
@@ -275,8 +277,9 @@ impl HookBackend for Backend {
     }
 }
 
-fn hooked_event_types() -> Vec<CGEventType> {
-    vec![
+/// The OS holds each of these until the callback answers.
+fn filtered_event_types(unheld_motion: UnheldMotion) -> Vec<CGEventType> {
+    let mut types = vec![
         CGEventType::LeftMouseDown,
         CGEventType::LeftMouseUp,
         CGEventType::RightMouseDown,
@@ -284,8 +287,8 @@ fn hooked_event_types() -> Vec<CGEventType> {
         CGEventType::OtherMouseDown,
         CGEventType::OtherMouseUp,
         CGEventType::ScrollWheel,
-        CGEventType::MouseMoved,
-        // A held button makes the OS emit these instead of `MouseMoved`.
+        // A held button makes the OS emit these instead of `MouseMoved`, so they
+        // carry a gesture hold's travel.
         CGEventType::LeftMouseDragged,
         CGEventType::RightMouseDragged,
         CGEventType::OtherMouseDragged,
@@ -293,7 +296,11 @@ fn hooked_event_types() -> Vec<CGEventType> {
         CGEventType::KeyDown,
         CGEventType::KeyUp,
         CGEventType::FlagsChanged,
-    ]
+    ];
+    if unheld_motion == UnheldMotion::Filtered {
+        types.push(CGEventType::MouseMoved);
+    }
+    types
 }
 
 /// Only a source the published [`crate::ScrollInversion`] names is reversed,
@@ -574,7 +581,12 @@ fn spawn_lifecycle_watchdog(
 
 /// Service the tap until it has to be released: an explicit stop, a stopped run
 /// loop, a revoked permission, or a tap the OS will not keep enabled.
-fn service_tap(tap: &CGEventTap<'_>, signals: &WatchdogSignals, probe: &ProbeCue) {
+fn service_tap(
+    tap: &CGEventTap<'_>,
+    motion_tap: Option<&MotionTap>,
+    signals: &WatchdogSignals,
+    probe: &ProbeCue,
+) {
     // Service the tap in short slices instead of an unbounded
     // `run_current()`. Between slices, when the grant watch cues it, we
     // re-check that we may still filter events: an active tap at the HID
@@ -635,6 +647,9 @@ fn service_tap(tap: &CGEventTap<'_>, signals: &WatchdogSignals, probe: &ProbeCue
         // Enabling is idempotent while the tap is already live. Only reached
         // while the live capability probe above still succeeds.
         tap.enable();
+        if let Some(motion_tap) = motion_tap {
+            motion_tap.keep_enabled();
+        }
         signals.publish(Transition::Arm);
     }
 }
@@ -660,6 +675,16 @@ fn thread_main(
     let callback_activity = Arc::new(CallbackActivity::default());
     let senderless_button_resolver = RefCell::new(SenderlessButtonResolver::new());
 
+    let last_press = Arc::new(LastPress::default());
+    // Installed first: whether it exists decides what the filtering tap asks for.
+    let motion_tap = MotionTap::install(
+        Arc::clone(&cb),
+        Arc::clone(&signals),
+        Arc::clone(&callback_activity),
+        Arc::clone(&last_press),
+    );
+    signals.mark_tap_progress();
+
     let tap_result = {
         let callback_signals = Arc::clone(&signals);
         let callback_activity = Arc::clone(&callback_activity);
@@ -667,7 +692,7 @@ fn thread_main(
             CGEventTapLocation::HID,
             CGEventTapPlacement::HeadInsertEventTap,
             CGEventTapOptions::Default,
-            hooked_event_types(),
+            filtered_event_types(UnheldMotion::given(motion_tap.as_ref())),
             move |_proxy: CGEventTapProxy, etype: CGEventType, event: &CGEvent| {
                 if matches!(
                     etype,
@@ -693,6 +718,7 @@ fn thread_main(
                 ) {
                     crate::pointer::note_activity();
                 }
+                last_press.note(etype, event);
                 callback_activity.enter(callback_signals.now_millis());
                 let disposition = run_tap_callback(
                     cb.as_ref(),
@@ -751,7 +777,7 @@ fn thread_main(
     // observers go away when the tap does.
     let probe = ProbeCue::arm();
     let motion = crate::pointer::MotionTracking::start();
-    service_tap(&tap, &signals, &probe);
+    service_tap(&tap, motion_tap.as_ref(), &signals, &probe);
     drop(motion);
     // Every exit uses the short teardown budget, including a revoked grant
     // or exhausted re-arm budget that leaves the loop in `Probing`.
@@ -765,6 +791,7 @@ fn thread_main(
     run_loop.remove_source(&loop_source, unsafe { kCFRunLoopCommonModes });
     drop(loop_source);
     drop(tap);
+    drop(motion_tap);
     signals.publish(Transition::TapDestroyed);
 }
 
@@ -845,6 +872,33 @@ mod tests {
             ),
             CallbackResult::Keep
         ));
+    }
+
+    fn filters(unheld_motion: UnheldMotion, etype: CGEventType) -> bool {
+        filtered_event_types(unheld_motion)
+            .into_iter()
+            .any(|subscribed| subscribed as u32 == etype as u32)
+    }
+
+    /// The cursor must not wait on this process, unless no other tap can
+    /// report its motion. Gesture travel always comes through the filter.
+    #[test]
+    fn the_filtering_tap_carries_unheld_motion_only_as_a_fallback() {
+        assert!(!filters(UnheldMotion::Observed, CGEventType::MouseMoved));
+        assert!(filters(UnheldMotion::Filtered, CGEventType::MouseMoved));
+        for motion in [UnheldMotion::Observed, UnheldMotion::Filtered] {
+            for etype in [
+                CGEventType::LeftMouseDragged,
+                CGEventType::RightMouseDragged,
+                CGEventType::OtherMouseDragged,
+                CGEventType::OtherMouseDown,
+                CGEventType::OtherMouseUp,
+                CGEventType::ScrollWheel,
+                CGEventType::KeyDown,
+            ] {
+                assert!(filters(motion, etype), "{etype:?} under {motion:?}");
+            }
+        }
     }
 
     fn wheel_notch(lines: i32) -> CGEvent {

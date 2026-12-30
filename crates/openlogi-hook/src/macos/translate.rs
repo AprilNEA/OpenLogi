@@ -156,7 +156,7 @@ fn last_attribution() -> Option<crate::EventDevice> {
 /// Called from the pointer-move path so the fallback follows whichever device
 /// last moved the pointer, even when no attributable button was clicked. The
 /// device lookup only runs when the sender changes.
-fn refresh_attribution(event: &CGEvent) {
+pub(super) fn refresh_attribution(event: &CGEvent) {
     // Sender id 0 is a real HID event macOS 27 cannot attribute, not a device.
     let Some(sender) = event_sender_id(event).filter(|sender| *sender != 0) else {
         return;
@@ -166,6 +166,17 @@ fn refresh_attribution(event: &CGEvent) {
     if !unchanged && let Some(info) = sender_device_info(sender) {
         remember_attribution(sender, &info.event_device);
     }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "per-event pointer deltas are small integers, far within i32"
+)]
+pub(super) fn pointer_travel(event: &CGEvent) -> (i32, i32) {
+    (
+        event.get_integer_value_field(EventField::MOUSE_EVENT_DELTA_X) as i32,
+        event.get_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y) as i32,
+    )
 }
 
 /// Sender id 0 (macOS 27) is resolved by polling which mouse holds the button.
@@ -369,21 +380,14 @@ pub(super) fn translate(
         // Pointer movement feeds gesture-button swipe detection. While a button
         // is physically held the OS reports *Dragged rather than MouseMoved, so
         // a gesture button's hold-and-swipe arrives here as OtherMouseDragged.
+        // MouseMoved itself comes here only when no `MotionTap` observes it.
         CGEventType::MouseMoved
         | CGEventType::LeftMouseDragged
         | CGEventType::RightMouseDragged
         | CGEventType::OtherMouseDragged => {
             refresh_attribution(event);
-            let dx = event.get_integer_value_field(EventField::MOUSE_EVENT_DELTA_X);
-            let dy = event.get_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y);
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "per-event pointer deltas are small integers, far within i32"
-            )]
-            Some(MouseEvent::Moved {
-                delta_x: dx as i32,
-                delta_y: dy as i32,
-            })
+            let (delta_x, delta_y) = pointer_travel(event);
+            Some(MouseEvent::Moved { delta_x, delta_y })
         }
         CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput => {
             // The run-loop slice re-enables the tap (see `service_tap`); surface
