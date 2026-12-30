@@ -211,6 +211,8 @@ async fn keyboard_capture_replay_hands_back_a_g_key_row_whose_release_failed() {
     let (sink, _captured) = mpsc::unbounded_channel();
     let (_shutdown, host) = replay.host(sink);
     let capture = run_keyboard_capture_session(replay.route.clone(), wanted, host);
+    // Keep the capture future outside the timeout so the join only holds a pinned reference.
+    tokio::pin!(capture);
     let hand_back = async {
         replay.wireless_lookup.request_written().await;
         wanted_tx.send_replace(g_row(false));

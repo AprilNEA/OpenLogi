@@ -33,6 +33,7 @@ pub struct DeviceIoSignal {
 #[derive(Clone)]
 pub struct DeviceIoGate {
     receiver: watch::Receiver<DeviceIoState>,
+    mouse_power_saving: watch::Sender<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +46,14 @@ enum DeviceIoState {
 #[must_use]
 pub fn device_io_channel() -> (DeviceIoSignal, DeviceIoGate) {
     let (sender, receiver) = watch::channel(DeviceIoState::Allowed);
-    (DeviceIoSignal { sender }, DeviceIoGate { receiver })
+    let (mouse_power_saving, _) = watch::channel(false);
+    (
+        DeviceIoSignal { sender },
+        DeviceIoGate {
+            receiver,
+            mouse_power_saving,
+        },
+    )
 }
 
 impl DeviceIoSignal {
@@ -79,6 +87,16 @@ impl DeviceIoSignal {
 }
 
 impl DeviceIoGate {
+    /// Publish mouse probe policy independently of suspend/resume events.
+    pub fn set_mouse_power_saving(&self, enabled: bool) {
+        self.mouse_power_saving
+            .send_if_modified(|current| std::mem::replace(current, enabled) != enabled);
+    }
+
+    pub(crate) fn mouse_power_saving(&self) -> watch::Receiver<bool> {
+        self.mouse_power_saving.subscribe()
+    }
+
     /// Whether opening a node or sending a request is currently allowed.
     #[must_use]
     pub fn allows_io(&self) -> bool {
@@ -143,6 +161,22 @@ mod tests {
         assert!(signal.resume());
         assert!(gate.wait_until_allowed().await);
         assert!(gate.allows_io());
+    }
+
+    #[test]
+    fn mouse_policy_reaches_existing_and_new_sessions_without_resuming_io() {
+        let (signal, gate) = device_io_channel();
+        let mut policy = gate.clone().mouse_power_saving();
+        assert!(!*policy.borrow_and_update());
+        assert!(signal.suspend());
+        gate.set_mouse_power_saving(true);
+        assert!(*policy.borrow_and_update());
+        assert!(*gate.mouse_power_saving().borrow());
+        gate.set_mouse_power_saving(true);
+        assert_eq!(policy.has_changed().ok(), Some(false));
+        gate.set_mouse_power_saving(false);
+        assert!(!*policy.borrow_and_update());
+        assert!(!gate.allows_io());
     }
 
     #[test]

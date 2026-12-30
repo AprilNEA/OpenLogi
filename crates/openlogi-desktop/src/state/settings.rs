@@ -401,6 +401,16 @@ impl AppState {
         self.persist_and_reload("low-battery notifications setting");
         StateEvent::SettingsChanged.into()
     }
+    /// Persist the mouse probe policy and publish it to live sessions.
+    pub fn commit_mouse_power_saving(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.mouse_power_saving != enabled {
+            self.config
+                .edit(|config| config.app_settings.mouse_power_saving = enabled);
+            self.persist_and_reload("mouse power saving setting");
+        }
+        StateEvent::SettingsChanged.into()
+    }
+
     /// Toggle the overlay's lock-key indicator and persist it. The agent
     /// decides what the indicator shows, so it reads the new value on config
     /// reload; while off it shows nothing. An already-set value writes nothing

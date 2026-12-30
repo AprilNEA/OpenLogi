@@ -54,6 +54,7 @@ mach2 = "0.5"
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Security",
     # `CREATE_NO_WINDOW`, so the `cmd /C` behind `RunShellCommand` opens no
     # console window.
     "Win32_System_Threading",

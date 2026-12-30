@@ -22,6 +22,16 @@ interprocess = { workspace = true }
 succession = { version = "0.2", features = ["serde"] }
 futures-lite = { workspace = true, optional = true }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+widestring = "1"
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+] }
+
 [lints]
 workspace = true
 

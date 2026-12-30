@@ -243,7 +243,7 @@ pub(super) async fn run_capture<A: ArmedCapture>(
             // Every parsed inbound HID++ report proves this channel's read
             // path is alive, including responses matched to another request.
             if let Some(activity) = &activity {
-                activity.record();
+                activity.record(matched);
             }
             if matched {
                 return;
@@ -351,22 +351,30 @@ struct Watchdog<'a> {
 }
 
 impl<'a> Watchdog<'a> {
-    fn new(activity: &'a ChannelActivity) -> Self {
+    fn new(activity: &'a ChannelActivity, power_saving: bool) -> Self {
         Self {
             activity,
-            liveness: CaptureLiveness::new(Instant::now(), activity.seq()),
+            liveness: CaptureLiveness::new(Instant::now(), activity.seq(), power_saving),
         }
     }
 
     /// Start a full idle interval over and clear any strike.
-    fn restart(&mut self) {
+    fn restart(&mut self, power_saving: bool) {
+        *self = Self::new(self.activity, power_saving);
+    }
+
+    async fn probe_if_idle(&mut self, root: &RootFeature) -> LivenessDecision {
+        if !self.liveness.ping_due(Instant::now(), self.activity.seq()) {
+            return LivenessDecision::Continue;
+        }
+        let outcome = ping_outcome(root).await;
         self.liveness
-            .record_activity(Instant::now(), self.activity.seq());
+            .finish_ping(Instant::now(), self.activity.seq(), outcome)
     }
 }
 
 /// The next report on a watched channel. Never resolves on an unwatched one.
-async fn next_activity(watchdog: Option<&Watchdog<'_>>) -> u64 {
+async fn next_activity(watchdog: Option<&Watchdog<'_>>) -> liveness::ActivitySeq {
     match watchdog {
         Some(watchdog) => {
             watchdog
@@ -427,8 +435,8 @@ async fn retarget<A: ArmedCapture>(context: &mut CaptureMonitor<'_, A>) -> Resul
 /// When a watched channel has been idle for a full interval. Never resolves
 /// on an unwatched one.
 async fn idle_deadline(watchdog: Option<&Watchdog<'_>>) {
-    match watchdog {
-        Some(watchdog) => tokio::time::sleep_until(watchdog.liveness.idle_deadline()).await,
+    match watchdog.and_then(|watchdog| watchdog.liveness.idle_deadline()) {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => std::future::pending().await,
     }
 }
@@ -447,7 +455,10 @@ async fn monitor<A: ArmedCapture>(
 ) -> CaptureStop {
     let mut wake_events = wireless.as_ref().map(EmittingFeature::listen);
     let mut shutdown = std::pin::pin!(shutdown);
-    let mut watchdog = context.activity.map(Watchdog::new);
+    let mut power_saving = device_io.mouse_power_saving();
+    let mut watchdog = context
+        .activity
+        .map(|activity| Watchdog::new(activity, *power_saving.borrow_and_update()));
     loop {
         if !device_io.allows_io() {
             if !device_io.wait_until_allowed().await {
@@ -457,7 +468,7 @@ async fn monitor<A: ArmedCapture>(
             // quiet interval after visible resume and clear any pre-sleep
             // strike before considering a liveness ping.
             if let Some(watchdog) = &mut watchdog {
-                watchdog.restart();
+                watchdog.restart(*power_saving.borrow_and_update());
             }
         }
         tokio::select! {
@@ -467,7 +478,7 @@ async fn monitor<A: ArmedCapture>(
                 match allowed {
                     Some(true) => {
                         if let Some(watchdog) = &mut watchdog {
-                            watchdog.restart();
+                            watchdog.restart(*power_saving.borrow_and_update());
                         }
                     }
                     Some(false) => {}
@@ -521,6 +532,11 @@ async fn monitor<A: ArmedCapture>(
                     return stop;
                 }
             }
+            Ok(()) = power_saving.changed(), if watchdog.is_some() => {
+                if let Some(watchdog) = &mut watchdog {
+                    watchdog.restart(*power_saving.borrow_and_update());
+                }
+            }
             seq = next_activity(watchdog.as_ref()) => {
                 if let Some(watchdog) = &mut watchdog {
                     watchdog.liveness.record_activity(Instant::now(), seq);
@@ -530,18 +546,7 @@ async fn monitor<A: ArmedCapture>(
                 let Some(watchdog) = &mut watchdog else {
                     continue;
                 };
-                if !watchdog
-                    .liveness
-                    .ping_due(Instant::now(), watchdog.activity.seq())
-                {
-                    continue;
-                }
-                let outcome = ping_outcome(context.root).await;
-                if watchdog.liveness.finish_ping(
-                    Instant::now(),
-                    watchdog.activity.seq(),
-                    outcome,
-                ) == LivenessDecision::Restart {
+                if watchdog.probe_if_idle(context.root).await == LivenessDecision::Restart {
                     warn!(index = context.device_index, capture = A::NAME, "capture channel stopped delivering — restarting session on a fresh channel");
                     return stop_for_dead_channel(context.registry, context.shared);
                 }
