@@ -58,12 +58,20 @@ const COMPLETED_LIMIT: usize = 64;
 /// The receiver's record of incoming transfers. At most one is armed.
 #[derive(Debug, Default)]
 pub(crate) struct IncomingLedger {
-    pending: Option<PendingIncoming>,
-    /// The last transfer, while devices that missed its window can still
-    /// arrive. Never set together with `pending`.
-    late: Option<PendingIncoming>,
+    watched: Watched,
     completed: HashMap<(PublicKey, u64), CompletedIncoming>,
     completion_order: VecDeque<(PublicKey, u64)>,
+}
+
+/// The transfer the ledger watches for arrivals.
+#[derive(Debug, Default)]
+enum Watched {
+    #[default]
+    Nothing,
+    /// The window is open, and the sender waits for the result.
+    Armed(PendingIncoming),
+    /// The result was sent. The devices that missed the window can still arrive.
+    Late(PendingIncoming),
 }
 
 #[derive(Debug)]
@@ -116,13 +124,15 @@ impl PendingIncoming {
             .all(|device| device.arrived_after.is_some())
     }
 
-    /// The outcome of a transfer that closes with devices missing.
-    fn outcome_so_far(&self) -> proto::HandoffOutcome {
-        if self
-            .devices
+    fn any_arrived(&self) -> bool {
+        self.devices
             .iter()
             .any(|device| device.arrived_after.is_some())
-        {
+    }
+
+    /// The outcome of a transfer that closes with devices missing.
+    fn outcome_so_far(&self) -> proto::HandoffOutcome {
+        if self.any_arrived() {
             proto::HandoffOutcome::Partial
         } else {
             proto::HandoffOutcome::Timeout
@@ -219,7 +229,7 @@ impl IncomingLedger {
                 result: done.result.clone(),
             };
         }
-        if let Some(pending) = &self.pending {
+        if let Watched::Armed(pending) = &self.watched {
             if pending.peer == peer && pending.transfer_id == transfer_id {
                 let left = pending.deadline.saturating_duration_since(now);
                 return ArmDecision::Duplicate(accept(transfer_id, left));
@@ -258,8 +268,7 @@ impl IncomingLedger {
             });
         }
 
-        self.late = None;
-        self.pending = Some(PendingIncoming {
+        self.watched = Watched::Armed(PendingIncoming {
             peer,
             transfer_id,
             entry,
@@ -274,37 +283,43 @@ impl IncomingLedger {
     /// When [`Self::expire`] is next due: when the armed transfer's window
     /// closes, or when its late devices are given up.
     pub(crate) fn deadline(&self) -> Option<Instant> {
-        self.pending
-            .as_ref()
-            .or(self.late.as_ref())
-            .map(|transfer| transfer.deadline)
+        match &self.watched {
+            Watched::Nothing => None,
+            Watched::Armed(transfer) | Watched::Late(transfer) => Some(transfer.deadline),
+        }
     }
 
     /// Whether the armed transfer still waits for the device that places the
     /// cursor.
     pub(crate) fn awaits_pointer(&self) -> bool {
-        self.pending.as_ref().is_some_and(|pending| {
-            !pending.entry_placed
-                && pending
-                    .devices
-                    .iter()
-                    .any(|device| names_pointing_device(&device.identity))
-        })
+        let Watched::Armed(pending) = &self.watched else {
+            return false;
+        };
+        !pending.entry_placed
+            && pending
+                .devices
+                .iter()
+                .any(|device| names_pointing_device(&device.identity))
     }
 
-    /// Record the devices that are here now.
+    /// Record the devices that are here now. A late device counts only until it
+    /// is given up, also when [`Self::expire`] was not called yet.
     pub(crate) fn observe(&mut self, devices: &LocalDevices, now: Instant) -> Observation {
-        let Some(transfer) = self.pending.as_mut().or(self.late.as_mut()) else {
-            return Observation::default();
+        let transfer = match &mut self.watched {
+            Watched::Armed(transfer) => transfer,
+            Watched::Late(transfer) if now < transfer.deadline => transfer,
+            Watched::Nothing | Watched::Late(_) => return Observation::default(),
         };
         let entry = transfer.observe(devices, now);
-        let completed = if transfer.all_arrived() {
-            self.late = None;
-            self.pending
-                .take()
-                .map(|pending| self.record(&pending, proto::HandoffOutcome::Arrived))
-        } else {
-            None
+        if !transfer.all_arrived() {
+            return Observation {
+                entry,
+                completed: None,
+            };
+        }
+        let completed = match std::mem::take(&mut self.watched) {
+            Watched::Armed(done) => Some(self.record(&done, proto::HandoffOutcome::Arrived)),
+            Watched::Nothing | Watched::Late(_) => None,
         };
         Observation { entry, completed }
     }
@@ -312,40 +327,40 @@ impl IncomingLedger {
     /// Finish the armed transfer when its window has closed, and go on watching
     /// for its late devices. Stop watching for them once that is due.
     pub(crate) fn expire(&mut self, now: Instant) -> Option<CompletedTransfer> {
-        self.late.take_if(|late| now >= late.deadline);
-        let mut pending = self.pending.take_if(|pending| now >= pending.deadline)?;
-        let done = self.record(&pending, pending.outcome_so_far());
-        pending.deadline = pending.accepted_at + LATE_ARRIVAL;
-        self.late = Some(pending);
+        if self.deadline().is_none_or(|deadline| now < deadline) {
+            return None;
+        }
+        let Watched::Armed(mut transfer) = std::mem::take(&mut self.watched) else {
+            return None;
+        };
+        let done = self.record(&transfer, transfer.outcome_so_far());
+        transfer.deadline = transfer.accepted_at + LATE_ARRIVAL;
+        self.watched = Watched::Late(transfer);
         Some(done)
     }
 
     /// Finish the armed transfer, if one is armed, because a crossing starts
     /// here. The cursor leaves, so a late device no longer places it.
     pub(crate) fn leave(&mut self) -> Option<CompletedTransfer> {
-        self.late = None;
-        let pending = self.pending.take()?;
-        Some(self.record(&pending, pending.outcome_so_far()))
+        let Watched::Armed(transfer) = std::mem::take(&mut self.watched) else {
+            return None;
+        };
+        Some(self.record(&transfer, transfer.outcome_so_far()))
     }
 
     /// Apply a `HandoffCancel` from `peer`.
     pub(crate) fn cancel(&mut self, peer: PublicKey, transfer_id: u64) -> CancelOutcome {
-        let Some(pending) = self
-            .pending
-            .as_ref()
-            .filter(|pending| pending.peer == peer && pending.transfer_id == transfer_id)
-        else {
+        let Watched::Armed(transfer) = &self.watched else {
             return CancelOutcome::Unknown;
         };
-        if pending
-            .devices
-            .iter()
-            .any(|device| device.arrived_after.is_some())
-        {
+        if transfer.peer != peer || transfer.transfer_id != transfer_id {
+            return CancelOutcome::Unknown;
+        }
+        if transfer.any_arrived() {
             return CancelOutcome::Ignored;
         }
-        if let Some(pending) = self.pending.take() {
-            self.record(&pending, proto::HandoffOutcome::Cancelled);
+        if let Watched::Armed(transfer) = std::mem::take(&mut self.watched) {
+            self.record(&transfer, proto::HandoffOutcome::Cancelled);
         }
         CancelOutcome::Disarmed
     }
@@ -456,18 +471,19 @@ pub(crate) enum AfterSwitch {
     AwaitResult,
 }
 
-/// Decide what follows a set of switch writes. `stopping` says the writes
-/// stopped because the runtime is shutting down.
-pub(crate) fn after_switch(outcomes: &[SwitchOutcome], stopping: bool) -> AfterSwitch {
+/// Decide what follows a set of switch writes. `unwritten` says why a write did
+/// not start.
+pub(crate) fn after_switch(
+    outcomes: &[SwitchOutcome],
+    unwritten: proto::HandoffCancelReason,
+) -> AfterSwitch {
     if outcomes
         .iter()
         .any(|outcome| *outcome != SwitchOutcome::NotWritten)
     {
         AfterSwitch::AwaitResult
-    } else if stopping {
-        AfterSwitch::Cancel(proto::HandoffCancelReason::Shutdown)
     } else {
-        AfterSwitch::Cancel(proto::HandoffCancelReason::SwitchFailed)
+        AfterSwitch::Cancel(unwritten)
     }
 }
 

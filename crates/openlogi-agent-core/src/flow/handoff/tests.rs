@@ -216,8 +216,16 @@ fn a_mouse_that_nobody_waits_for_leaves_the_cursor_alone() {
     );
     assert!(matches!(keyboard, ArmDecision::Armed(_)), "{keyboard:?}");
 
-    for mut ledger in [given_up, left, replaced] {
-        let observed = ledger.observe(&mouse, t0 + ms(5000));
+    // The mouse and the end of the wait can come at once, the mouse first.
+    let overdue = timed_out();
+
+    for (mut ledger, now) in [
+        (given_up, t0 + LATE_ARRIVAL),
+        (left, t0 + ms(5000)),
+        (replaced, t0 + ms(5000)),
+        (overdue, t0 + LATE_ARRIVAL),
+    ] {
+        let observed = ledger.observe(&mouse, now);
         assert!(observed.entry.is_none(), "{ledger:?}");
     }
 }
@@ -419,22 +427,14 @@ fn sender_writes_only_in_the_first_half_of_a_capped_window() {
 #[test]
 fn sender_cancels_only_when_no_write_started() {
     use SwitchOutcome::{Failed, NotWritten, Written};
+    let reason = proto::HandoffCancelReason::Shutdown;
     assert_eq!(
-        after_switch(&[NotWritten, NotWritten], false),
-        AfterSwitch::Cancel(proto::HandoffCancelReason::SwitchFailed)
+        after_switch(&[NotWritten, NotWritten], reason),
+        AfterSwitch::Cancel(reason)
     );
-    assert_eq!(
-        after_switch(&[NotWritten], true),
-        AfterSwitch::Cancel(proto::HandoffCancelReason::Shutdown)
-    );
-    assert_eq!(
-        after_switch(&[NotWritten, Failed], false),
-        AfterSwitch::AwaitResult
-    );
-    assert_eq!(
-        after_switch(&[Written, NotWritten], true),
-        AfterSwitch::AwaitResult
-    );
+    for started in [[NotWritten, Failed], [Written, NotWritten]] {
+        assert_eq!(after_switch(&started, reason), AfterSwitch::AwaitResult);
+    }
 }
 
 #[test]

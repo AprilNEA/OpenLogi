@@ -23,7 +23,7 @@ use super::sender::{self, FlowHardware, Negotiation, SendReport};
 use super::{Event, unix_millis};
 use crate::flow::devices::{InventoryDevice, OutgoingDevice, Presence};
 use crate::flow::edge::{ArmedSides, EdgeCrossing, EdgeSide};
-use crate::flow::follow_up::FollowUp;
+use crate::flow::follow_up::{FollowUp, Validity};
 use crate::flow::handoff::{
     ArmDecision, CancelOutcome, CompletedTransfer, IncomingLedger, entry_point,
 };
@@ -310,14 +310,15 @@ impl Actor {
             self.finish(&done);
         }
         let entry = entry_point(crossing);
+        let now = Instant::now();
         self.follow_up = Some(FollowUp::new(
             peer.key,
             entry.clone(),
             &devices,
-            self.presence.resting_here(&peer.name),
-            Instant::now(),
+            self.presence.resting_here(&peer.name, now),
+            now,
         ));
-        self.outgoing = Some(self.send_devices(peer, connection, devices, entry));
+        self.outgoing = Some(self.send_devices(peer, connection, devices, entry, None));
     }
 
     /// Send on the devices that missed the last crossing and are here now.
@@ -346,16 +347,19 @@ impl Actor {
         }
         info!(peer = %peer.name, "sending on devices that missed the crossing");
         let entry = follow_up.entry().clone();
-        self.outgoing = Some(self.send_devices(peer, connection, devices, entry));
+        let follows = Some(follow_up.validity());
+        self.outgoing = Some(self.send_devices(peer, connection, devices, entry, follows));
     }
 
-    /// Start a transfer of `devices` to `peer`.
+    /// Start a transfer of `devices` to `peer`. `follows` is set when they only
+    /// follow an earlier crossing.
     fn send_devices(
         &self,
         peer: &ActorPeer,
         connection: Arc<FlowConnection>,
         devices: Vec<OutgoingDevice>,
         entry: proto::EntryPoint,
+        follows: Option<Validity>,
     ) -> Outgoing {
         let mut departures = JoinSet::new();
         for outgoing in &devices {
@@ -394,6 +398,7 @@ impl Actor {
                         entry,
                         switches,
                         result: result_rx,
+                        follows,
                         stop,
                         device_io: hardware.device_io.clone(),
                     };
@@ -465,12 +470,13 @@ impl Actor {
         peer: PublicKey,
         request: &proto::HandoffRequest,
     ) -> Result<Envelope, TransportError> {
+        let now = Instant::now();
         let decision = self.ledger.arm(
             peer,
             request,
             self.presence.devices(),
             self.config.enabled,
-            Instant::now(),
+            now,
         );
         match &decision {
             ArmDecision::Armed(accept) => {
@@ -495,7 +501,7 @@ impl Actor {
                 }
                 info!(transfer = accept.transfer_id, "Flow handoff armed");
                 self.follow_up = None;
-                if self.presence.peer_sends(peer, &request.devices) {
+                if self.presence.peer_sends(peer, request, now) {
                     self.devices_changed();
                 }
                 message_envelope(FrameKind::HandoffAccept, accept)
@@ -520,6 +526,8 @@ impl Actor {
                     debug!("malformed Flow handoff cancel");
                     return;
                 };
+                // Also when a crossing here ended the transfer already.
+                self.presence.peer_keeps(peer, cancel.transfer_id);
                 match self.ledger.cancel(peer, cancel.transfer_id) {
                     CancelOutcome::Disarmed => {
                         info!(transfer = cancel.transfer_id, "Flow handoff cancelled");

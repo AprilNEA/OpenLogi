@@ -13,6 +13,7 @@
 //! - Each device is tried once per connection, so one that cannot switch is
 //!   not asked again and again.
 
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use openlogi_core::config::FlowPeerName;
@@ -34,13 +35,34 @@ const LEAD_ARRIVAL: Duration = LATE_ARRIVAL.saturating_add(Duration::from_secs(5
 pub(crate) struct FollowUp {
     peer: PublicKey,
     entry: proto::EntryPoint,
-    /// The devices that crossed and show where the user went: the pointing
-    /// devices, or all of them when none is.
-    sent: Vec<PhysicalDeviceKey>,
-    /// The first of `sent` that arrived at the peer.
-    leader: Option<PhysicalDeviceKey>,
-    arrive_by: Instant,
+    lead: Lead,
     followers: Vec<Follower>,
+    /// Goes with the plan; see [`Self::validity`].
+    valid: Arc<()>,
+}
+
+/// The device that shows where the user went.
+#[derive(Debug)]
+enum Lead {
+    /// None of the devices that crossed arrived yet: the pointing devices, or
+    /// all of them when none is.
+    Awaited {
+        sent: Vec<PhysicalDeviceKey>,
+        deadline: Instant,
+    },
+    /// The first of them that arrived at the peer.
+    Arrived(PhysicalDeviceKey),
+}
+
+/// Whether the plan that a transfer belongs to still stands.
+#[derive(Debug)]
+pub(crate) struct Validity(Weak<()>);
+
+impl Validity {
+    /// Whether the devices should still follow.
+    pub(crate) fn stands(&self) -> bool {
+        self.0.strong_count() > 0
+    }
 }
 
 #[derive(Debug)]
@@ -65,15 +87,17 @@ impl FollowUp {
         Self {
             peer,
             entry,
-            sent: sent
-                .iter()
-                // A claimed device can be at the peer already, which says
-                // nothing about this crossing.
-                .filter(|device| !device.claimed && (pointing(device) || !any_pointing))
-                .map(|device| device.key.clone())
-                .collect(),
-            leader: None,
-            arrive_by: now + LEAD_ARRIVAL,
+            lead: Lead::Awaited {
+                sent: sent
+                    .iter()
+                    // A claimed device can be at the peer already, which says
+                    // nothing about this crossing.
+                    .filter(|device| !device.claimed && (pointing(device) || !any_pointing))
+                    .map(|device| device.key.clone())
+                    .collect(),
+                deadline: now + LEAD_ARRIVAL,
+            },
+            valid: Arc::default(),
             followers: resting
                 .map(|key| Follower {
                     key: key.clone(),
@@ -88,6 +112,12 @@ impl FollowUp {
         self.peer
     }
 
+    /// Tells a transfer that sends devices for this plan whether it still
+    /// should. Dropping the plan withdraws it.
+    pub(crate) fn validity(&self) -> Validity {
+        Validity(Arc::downgrade(&self.valid))
+    }
+
     /// The entry point of the crossing.
     pub(crate) const fn entry(&self) -> &proto::EntryPoint {
         &self.entry
@@ -95,11 +125,18 @@ impl FollowUp {
 
     /// Take in where the devices are now. Returns whether one can still follow.
     pub(crate) fn observe(&mut self, presence: &Presence, now: Instant) -> bool {
-        let there = |key: &PhysicalDeviceKey| presence.place(key) == Some(Place::Peer(self.peer));
-        if self.leader.is_none() {
-            self.leader = self.sent.iter().find(|key| there(key)).cloned();
+        let there =
+            |key: &PhysicalDeviceKey| presence.place(key, now) == Some(Place::Peer(self.peer));
+        if let Lead::Awaited { sent, deadline } = &self.lead
+            && now < *deadline
+            && let Some(first) = sent.iter().find(|key| there(key))
+        {
+            self.lead = Lead::Arrived(first.clone());
         }
-        let leads = self.leader.as_ref().map_or(now < self.arrive_by, there);
+        let leads = match &self.lead {
+            Lead::Awaited { deadline, .. } => now < *deadline,
+            Lead::Arrived(leader) => there(leader),
+        };
         self.followers.retain_mut(|follower| {
             let listed = presence
                 .devices()
@@ -108,7 +145,7 @@ impl FollowUp {
             if !listed.is_some_and(LocalDevice::is_here) {
                 follower.tried = false;
             }
-            presence.place(&follower.key) == Some(Place::Here)
+            presence.place(&follower.key, now) == Some(Place::Here)
                 && !listed.is_some_and(LocalDevice::is_pointing)
         });
         leads && !self.followers.is_empty()
@@ -120,7 +157,16 @@ impl FollowUp {
         presence: &Presence,
         name: &FlowPeerName,
     ) -> Vec<OutgoingDevice> {
-        if self.leader.is_none() {
+        let Lead::Arrived(leader) = &self.lead else {
+            return Vec::new();
+        };
+        // The peer no longer lists the leader but the inventory here does. It
+        // is asleep there, or it came back unseen and must not be left alone.
+        if presence
+            .devices()
+            .iter()
+            .any(|device| device.key() == leader && device.is_here())
+        {
             return Vec::new();
         }
         let mut due = presence.devices().outgoing(name);

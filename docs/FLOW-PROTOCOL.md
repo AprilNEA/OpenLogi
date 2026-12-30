@@ -267,7 +267,9 @@ IDLE ──edge trigger──► REQUESTED ──Accept──► SWITCHING ─�
   remembers it and sends it in a transfer of its own when it next connects
   there, while the pointing device it missed is at the peer. This covers only
   devices that were last on the sender and do not move the cursor, once per
-  connection. Losing the link or receiving a transfer ends it.
+  connection. Losing the link or receiving a transfer ends it, and withdraws a
+  transfer sent for it that has not switched a device yet
+  (`HandoffCancel{SUPERSEDED}`).
 - `transfer_id` is random per attempt and is the idempotency key: a
   duplicate `HandoffRequest` (sender retry after a lost response) is
   answered from the existing transfer's state, never double-armed.

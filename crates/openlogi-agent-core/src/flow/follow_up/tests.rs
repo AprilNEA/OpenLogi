@@ -7,7 +7,9 @@ use tokio::time::Instant;
 
 use super::{FollowUp, LEAD_ARRIVAL};
 use crate::flow::devices::{InventoryDevice, Presence};
-use crate::flow::test_support::{KEYBOARD, MOUSE, config, configured, peer, record, unit_identity};
+use crate::flow::test_support::{
+    KEYBOARD, MOUSE, config, configured, key, peer, record, unit_identity,
+};
 
 const DESK: PublicKey = PublicKey::new([1; 32]);
 const LAPTOP: PublicKey = PublicKey::new([2; 32]);
@@ -50,7 +52,7 @@ fn cross(presence: &Presence, now: Instant) -> FollowUp {
         DESK,
         proto::EntryPoint::default(),
         &presence.devices().outgoing(&peer()),
-        presence.resting_here(&peer()),
+        presence.resting_here(&peer(), now),
         now,
     )
 }
@@ -104,6 +106,47 @@ fn a_keyboard_follows_when_it_wakes_and_is_tried_once_per_connection() {
 
     presence.peer_holds(DESK, &[unit_identity(KEYBOARD_UNIT)]);
     assert_eq!(due(&mut follow_up, &presence, much_later), None);
+}
+
+/// The inventory here can go on listing a mouse that left. Once the desk no
+/// longer lists it either, the mouse is asleep there or came back unseen. The
+/// keyboard waits until that is clear: it must not leave a mouse that is here.
+#[test]
+fn a_keyboard_waits_while_the_mouse_can_be_on_either_computer() {
+    let now = Instant::now();
+    let crossed = || {
+        let mut presence = presence(&[&[mouse(true), keyboard(true)], &[mouse(true)]]);
+        let mut follow_up = cross(&presence, now);
+        for (revision, held) in [
+            (1, vec![]),
+            (2, vec![unit_identity(MOUSE_UNIT)]),
+            (3, vec![]),
+        ] {
+            let state = proto::PeerState {
+                held,
+                revision,
+                ..Default::default()
+            };
+            presence.peer_reported(DESK, state);
+            assert_eq!(due(&mut follow_up, &presence, now), NOTHING_YET);
+        }
+        presence.inventory_changed(&[mouse(true), keyboard(true)]);
+        assert_eq!(due(&mut follow_up, &presence, now), NOTHING_YET);
+        (presence, follow_up)
+    };
+
+    let (mut presence, mut follow_up) = crossed();
+    presence.inventory_changed(&[mouse(false), keyboard(true)]);
+    let follows = Some(vec![KEYBOARD.to_owned()]);
+    assert_eq!(
+        due(&mut follow_up, &presence, now),
+        follows,
+        "it sleeps there"
+    );
+
+    let (mut presence, mut follow_up) = crossed();
+    presence.local_arrived(&key(MOUSE));
+    assert_eq!(due(&mut follow_up, &presence, now), None, "it is here");
 }
 
 /// A keyboard that was last on another computer connects here only because the
@@ -164,4 +207,13 @@ fn nothing_follows_a_mouse_that_is_not_at_the_peer() {
     let last = now + LEAD_ARRIVAL;
     assert_eq!(due(&mut follow_up, &presence, now), NOTHING_YET);
     assert_eq!(due(&mut follow_up, &presence, last), None, "it stayed");
+
+    // The report of its arrival is the first thing to happen after the limit.
+    let (mut presence, mut follow_up) = crossed();
+    presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)]);
+    assert_eq!(
+        due(&mut follow_up, &presence, last),
+        None,
+        "it came too late"
+    );
 }

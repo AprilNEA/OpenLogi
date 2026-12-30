@@ -31,8 +31,10 @@ use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_flow::generated as proto;
 use openlogi_flow::identity::same_device;
 use openlogi_flow::sas::PublicKey;
+use tokio::time::Instant;
 
 use super::{Holder, InventoryDevice, LocalDevices};
+use crate::flow::handoff::LATE_ARRIVAL;
 
 /// The computer a device was last known to be on, connected or not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,14 +45,38 @@ pub(crate) enum Place {
     Peer(PublicKey),
 }
 
+/// What a device's [`Place`] is known from.
+#[derive(Clone, Copy, Debug)]
+enum Sighting {
+    /// The device connected here, or a peer said that it has it.
+    Seen(Place),
+    /// A peer asked to send the device here. It counts as here until `until`.
+    /// One that did not arrive by then is taken to be where it was.
+    Coming {
+        from: PublicKey,
+        transfer_id: u64,
+        until: Instant,
+    },
+}
+
+impl Sighting {
+    fn place(self, now: Instant) -> Place {
+        match self {
+            Self::Seen(place) => place,
+            Self::Coming { until, .. } if now < until => Place::Here,
+            Self::Coming { from, .. } => Place::Peer(from),
+        }
+    }
+}
+
 /// The configured devices and who holds them, owned by the Flow actor.
 pub(crate) struct Presence {
     config: Arc<FlowConfig>,
     devices: LocalDevices,
     /// The latest `PeerState` on each peer's current connection.
     reports: HashMap<PublicKey, proto::PeerState>,
-    /// The place of every device that was seen somewhere.
-    places: HashMap<PhysicalDeviceKey, Place>,
+    /// The last sighting of every device that was seen somewhere.
+    sightings: HashMap<PhysicalDeviceKey, Sighting>,
 }
 
 impl Presence {
@@ -60,9 +86,9 @@ impl Presence {
             devices: LocalDevices::join(&config, inventory),
             config,
             reports: HashMap::new(),
-            places: HashMap::new(),
+            sightings: HashMap::new(),
         };
-        presence.note_here();
+        presence.note_connected();
         presence
     }
 
@@ -72,38 +98,51 @@ impl Presence {
     }
 
     /// Where the device was last known to be. `None` when nobody saw it yet.
-    pub(crate) fn place(&self, key: &PhysicalDeviceKey) -> Option<Place> {
-        self.places.get(key).copied()
+    pub(crate) fn place(&self, key: &PhysicalDeviceKey, now: Instant) -> Option<Place> {
+        self.sightings.get(key).map(|sighting| sighting.place(now))
     }
 
     /// The devices last known to be here that can be sent to `peer`.
     pub(crate) fn resting_here(
         &self,
         peer: &FlowPeerName,
+        now: Instant,
     ) -> impl Iterator<Item = &PhysicalDeviceKey> {
         self.config
             .devices()
             .iter()
             .filter(|device| device.peer_slot(peer.as_str()).is_some())
             .map(FlowDevice::key)
-            .filter(|key| self.place(key) == Some(Place::Here))
+            .filter(move |key| self.place(key, now) == Some(Place::Here))
     }
 
-    /// Note the place of the devices that are here.
-    fn note_here(&mut self) {
-        for device in self.devices.iter().filter(|device| device.is_here()) {
-            self.places.insert(device.key().clone(), Place::Here);
+    /// Note the devices that connected here. One that a peer let go of does not
+    /// count: it can as well be asleep there while the inventory is late.
+    fn note_connected(&mut self) {
+        for device in self.devices.iter().filter(|device| device.is_reported()) {
+            self.sightings
+                .insert(device.key().clone(), Sighting::Seen(Place::Here));
         }
     }
 
-    /// Note the place of the devices a peer named.
-    fn note(&mut self, named: &[proto::DeviceIdentity], place: Place) {
+    /// Note the devices a peer named.
+    fn note(&mut self, named: &[proto::DeviceIdentity], sighting: Sighting) {
         for key in named
             .iter()
             .filter_map(|identity| self.devices.key_of(identity))
         {
-            self.places.insert(key.clone(), place);
+            self.sightings.insert(key.clone(), sighting);
         }
+    }
+
+    /// Whether `peer` asked to send the device here and it did not arrive yet.
+    fn is_coming_from(&self, peer: PublicKey, identity: &proto::DeviceIdentity) -> bool {
+        self.devices
+            .key_of(identity)
+            .and_then(|key| self.sightings.get(key))
+            .is_some_and(
+                |sighting| matches!(sighting, Sighting::Coming { from, .. } if *from == peer),
+            )
     }
 
     /// Take a new inventory. A device that connects here is held here,
@@ -117,7 +156,7 @@ impl Presence {
                 _ => Holder::Unclaimed,
             }
         });
-        self.note_here();
+        self.note_connected();
     }
 
     /// A verified radio link is fresh evidence even when the inventory stayed
@@ -132,7 +171,7 @@ impl Presence {
             device.online = true;
             device.holder = Holder::Unclaimed;
         }
-        self.note_here();
+        self.note_connected();
     }
 
     /// Take a peer's `PeerState`. A state older than the last one is ignored:
@@ -153,11 +192,13 @@ impl Presence {
             }
         });
         if let Some(last) = last {
+            // A state can be older than the request that sends the device here.
             let mut started = state.held.clone();
-            started.retain(|identity| !lists(&last.held, identity));
-            self.note(&started, Place::Peer(peer));
+            started.retain(|identity| {
+                !lists(&last.held, identity) && !self.is_coming_from(peer, identity)
+            });
+            self.note(&started, Sighting::Seen(Place::Peer(peer)));
         }
-        self.note_here();
         self.reports.insert(peer, state);
         changed
     }
@@ -165,7 +206,7 @@ impl Presence {
     /// Record that `peer` holds `held`, from a request or a result it sent.
     /// Returns whether a device left.
     pub(crate) fn peer_holds(&mut self, peer: PublicKey, held: &[proto::DeviceIdentity]) -> bool {
-        self.note(held, Place::Peer(peer));
+        self.note(held, Sighting::Seen(Place::Peer(peer)));
         let last = self.reports.get(&peer);
         self.devices.assign_holders(|device| {
             if lists(held, &device.identity) {
@@ -179,16 +220,37 @@ impl Presence {
         })
     }
 
-    /// Record that `peer`, which holds `devices`, is about to send them here.
-    /// Returns whether a device left.
+    /// Record that `peer` holds the devices of `request`, accepted at `now`, and
+    /// is about to send them here. Returns whether a device left.
     pub(crate) fn peer_sends(
         &mut self,
         peer: PublicKey,
-        devices: &[proto::DeviceIdentity],
+        request: &proto::HandoffRequest,
+        now: Instant,
     ) -> bool {
-        let changed = self.peer_holds(peer, devices);
-        self.note(devices, Place::Here);
+        let changed = self.peer_holds(peer, &request.devices);
+        let coming = Sighting::Coming {
+            from: peer,
+            transfer_id: request.transfer_id,
+            until: now + LATE_ARRIVAL,
+        };
+        self.note(&request.devices, coming);
         changed
+    }
+
+    /// `peer` took a request back before it switched a device: they are still
+    /// there.
+    pub(crate) fn peer_keeps(&mut self, peer: PublicKey, cancelled: u64) {
+        for sighting in self.sightings.values_mut() {
+            if let Sighting::Coming {
+                from, transfer_id, ..
+            } = *sighting
+                && from == peer
+                && transfer_id == cancelled
+            {
+                *sighting = Sighting::Seen(Place::Peer(peer));
+            }
+        }
     }
 
     /// A new connection with `peer` starts, after a lost link or in place of

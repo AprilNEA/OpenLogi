@@ -134,6 +134,7 @@ async fn bolt_host(
         .await;
     }
 
+    let receiver_access = hardware.receiver_access.clone();
     let (inventory, snapshot) = watch::channel(listed);
     let observable = Arc::new(ObservableState::new("test".to_owned()));
     let runtime = FlowRuntime::start_on(
@@ -155,6 +156,7 @@ async fn bolt_host(
         runtime,
         inventory,
         observable,
+        receiver_access,
         _device_io: device_io,
     }
 }
@@ -352,6 +354,38 @@ async fn a_keyboard_in_use_stays_when_the_peer_comes_back() {
     )
     .await;
     wait_for_link(&pair.left.observable, FlowLinkState::Connected).await;
+    pair.assert_no_switch().await;
+    pair.stop().await;
+}
+
+/// A waking keyboard cannot follow yet because its settings are being written,
+/// and the mouse comes back in the meantime. The keyboard stays with it.
+#[tokio::test]
+async fn a_keyboard_about_to_follow_stays_when_the_mouse_comes_back() {
+    let mut pair = Pair::start().await;
+    pair.radio.place(KEYBOARD_UNIT, NOWHERE);
+    pair.left.inventory.send_replace(listed(false));
+    wait_for_local_hold(&pair.left, KEYBOARD_UNIT, false).await;
+    cross(&pair.left).await;
+    assert_eq!(pair.next_switch().await, (MOUSE_UNIT, LEFT, RIGHT));
+    pair.radio.place(MOUSE_UNIT, RIGHT);
+    wait_for_local_hold(&pair.right, MOUSE_UNIT, true).await;
+    wait_for_local_hold(&pair.left, MOUSE_UNIT, false).await;
+
+    let awake = listed(true);
+    let route = awake[1].route.clone().unwrap();
+    let write = pair.left.receiver_access.acquire_for_io(&route).await;
+    pair.radio.place(KEYBOARD_UNIT, LEFT);
+    pair.left.inventory.send_replace(awake);
+    tokio::time::timeout(WAIT, pair.left.receiver_access.requested_for(&route))
+        .await
+        .expect("the keyboard is about to follow");
+
+    cross(&pair.right).await;
+    assert_eq!(pair.next_switch().await, (MOUSE_UNIT, RIGHT, LEFT));
+    drop(write);
+    pair.radio.place(MOUSE_UNIT, LEFT);
+    wait_for_local_hold(&pair.left, MOUSE_UNIT, true).await;
     pair.assert_no_switch().await;
     pair.stop().await;
 }
