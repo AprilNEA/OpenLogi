@@ -280,19 +280,25 @@ fn the_switch_mutes_and_unmutes(cx: &mut TestAppContext) {
 /// The segments are buttons of their own, so each is reached with Tab and
 /// picked with Enter or Space, after the mute switch above them.
 #[gpui::test]
-fn the_switch_and_every_pattern_work_from_the_keyboard(cx: &mut TestAppContext) {
+fn gain_mute_and_every_pattern_work_from_the_keyboard(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     let mut page = create_test_context(cx);
 
-    for key in ["space", "enter", "space", "enter", "space"] {
+    for key in ["right", "space", "enter", "space", "enter", "space"] {
         page.cx.update(Window::focus_next);
         page.press(key);
     }
 
     let writes = page.writes();
-    let Some((Command::SetMicMute(mute), patterns)) = writes.split_first() else {
-        panic!("the first stop is the mute switch");
+    let [
+        Command::SetMicGain(gain),
+        Command::SetMicMute(mute),
+        patterns @ ..,
+    ] = writes.as_slice()
+    else {
+        panic!("the gain slider and mute switch precede the patterns");
     };
+    assert_eq!(gain.gain.percent(), KNOBS.gain + 1);
     assert!(mute.mute);
     let patterns: Vec<MicPattern> = patterns
         .iter()
