@@ -59,9 +59,21 @@ const ACK_ACCEPTED: [u8; 2] = [0x00, 0x01];
 /// packet. Acknowledgements arrive within milliseconds on hardware.
 const ACK_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// How long an image waits for the HID++ requests already in flight: the
-/// default request timeout, after which an unanswered request has given up.
-const PAUSE_TIMEOUT: Duration = hidpp::channel::SEND_RESPONSE_TIMEOUT;
+/// How long an image waits for the HID++ requests already in flight. Replies
+/// arrive within milliseconds; behind a request the keypad never answers, the
+/// image gives up before its first packet, so a retry repeats nothing.
+const PAUSE_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// How long all packets of one image may take to go out.
+const PACKETS_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// The longest [`write_key_image_on`] takes: the wait for requests in flight,
+/// the packets, then the acknowledgement. A caller with a deadline of its own
+/// must allow more than this. Otherwise it gives up on an image that still
+/// lands, and draws it again.
+pub const KEY_IMAGE_DEADLINE: Duration = PAUSE_TIMEOUT
+    .saturating_add(PACKETS_TIMEOUT)
+    .saturating_add(ACK_TIMEOUT);
 
 /// The key-image writes started for one owner that are still running.
 ///
@@ -202,9 +214,16 @@ pub async fn write_key_image_on(
         let _running = running;
         let _pause = pause;
         let _ack_listener = ack_listener;
-        for packet in &packets {
-            write_whole_raw_report(&channel, packet, HidppOperation::WriteKeyImage).await?;
-        }
+        tokio::time::timeout(PACKETS_TIMEOUT, async {
+            for packet in &packets {
+                write_whole_raw_report(&channel, packet, HidppOperation::WriteKeyImage).await?;
+            }
+            Ok::<(), WriteError>(())
+        })
+        .await
+        .map_err(|_| WriteError::RequestTimedOut {
+            operation: HidppOperation::WriteKeyImage,
+        })??;
         tokio::time::timeout(ACK_TIMEOUT, ack_rx)
             .await
             .ok()

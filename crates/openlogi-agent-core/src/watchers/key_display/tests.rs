@@ -340,3 +340,54 @@ fn the_tile_cache_stays_bounded_as_live_values_change() {
         assert!(tiles.rendered.len() <= MAX_TILES);
     }
 }
+
+/// The watcher's write outlasts every step of an image. One whose packet
+/// never finishes has ended by the time the watcher counts it as failed, so
+/// the retry never repeats an image that is still landing.
+#[tokio::test(start_paused = true)]
+async fn image_deadline_covers_pause_write_and_ack() {
+    use openlogi_device::test_support::publish_scripted_channel;
+    use openlogi_fixture::RequestMatch;
+    use openlogi_hid::{ChannelRegistry, KEY_IMAGE_DEADLINE};
+
+    use crate::hardware::{TransportTurns, WRITE_TIMEOUT};
+    use crate::receiver_access::ReceiverAccess;
+
+    assert!(
+        KEY_IMAGE_DEADLINE < WRITE_TIMEOUT,
+        "an image may take {KEY_IMAGE_DEADLINE:?}, its caller waits {WRITE_TIMEOUT:?}"
+    );
+
+    let (_io, device_io) = openlogi_hid::device_io_channel();
+    let access = DeviceAccess {
+        channel: Arc::default(),
+        registry: ChannelRegistry::default(),
+        receiver_access: ReceiverAccess::default(),
+        device_io,
+        transport_turns: TransportTurns::default(),
+    };
+    let route = keypad(0xc354);
+    let (_, reports) =
+        publish_scripted_channel(&access.registry, "image-keypad", route.clone(), |_| None).await;
+    let spec = spec(route, 0, &[]);
+    let pending = [first_key(&spec)];
+    let mut tiles = Tiles::default();
+    let writes = KeyImageWrites::default();
+
+    // Written once to learn its bytes, then again with a write that hangs.
+    let mut painted = Painted::default();
+    paint_all(&pending, &mut painted, &mut tiles, &access, &writes).await;
+    let image = reports
+        .written_reports()
+        .into_iter()
+        .find(|report| report.first() == Some(&0x14))
+        .expect("the image was written");
+
+    let _held = reports.hold_next_write_completion(RequestMatch::Exact, &image);
+    let mut painted = Painted::default();
+    paint_all(&pending, &mut painted, &mut tiles, &access, &writes).await;
+    assert!(painted.next_retry().is_some(), "the stuck image failed");
+    tokio::time::timeout(std::time::Duration::from_millis(1), writes.settled())
+        .await
+        .expect("the image ended before its caller gave up");
+}
