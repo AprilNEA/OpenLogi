@@ -166,11 +166,11 @@ warning that host clippy `-D warnings` does not surface still fails CI.
 CI always sets `CARGO_TERM_COLOR=always`, `CARGO_INCREMENTAL=0`, and
 `RUSTFLAGS=-D warnings`. Compilation jobs also set `RUSTC_WRAPPER=sccache`;
 `cargo-deny` clears it because metadata probes rustc without compiling and the
-job deliberately skips sccache setup. The Linux `clippy`, `MSRV`, `rustdoc`, and
-`tests (linux)` jobs keep Cargo's registry, git sources, and `target/` on a
-per-job Namespace cache volume that only a push to master commits; each empties
-`target/` once it passes `CACHED_TARGET_LIMIT_MB`, because Cargo never prunes it.
-In the other jobs `rust-cache` stores only Cargo registry/git inputs
+job deliberately skips sccache setup. The Linux and macOS `clippy`, `MSRV`, and
+`tests` jobs and Linux `rustdoc` keep Cargo's registry, git sources, and
+`target/` on a per-job Namespace cache volume that only a push to master commits;
+each empties `target/` once it passes `CACHED_TARGET_LIMIT_MB`, because Cargo never
+prunes it. In the other jobs `rust-cache` stores only Cargo registry/git inputs
 (`cache-targets: false`). sccache owns compiler outputs everywhere. PRs read the
 default branch's sccache objects but do not write their isolated merge-ref cache.
 
