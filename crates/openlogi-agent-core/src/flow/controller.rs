@@ -4,9 +4,10 @@
 //! The orchestrator pushes the configuration and the device inventory; both
 //! are `watch` values, so a burst of updates coalesces. A supervisor task,
 //! spawned when the agent arms, runs at most one [`FlowRuntime`]: it starts
-//! one when Flow is enabled and has a peer, and replaces it whenever the
-//! configuration changes. The OS hook reaches the current generation's
-//! pointer thread through [`FlowInput`].
+//! one when Flow is enabled and has a peer. A change to who this computer
+//! connects to replaces it; it takes every other change as it runs, so moving a
+//! computer in the layout does not disconnect it. The OS hook reaches the
+//! current generation's pointer thread through [`FlowInput`].
 
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
@@ -119,8 +120,8 @@ impl FlowController {
         &self.inner.pairing
     }
 
-    /// Use `config` from now on. A change restarts the running generation;
-    /// an equal configuration changes nothing.
+    /// Use `config` from now on. A change to the connections restarts the
+    /// running generation; an equal configuration changes nothing.
     pub(crate) fn update_config(&self, config: &FlowConfig) {
         self.inner.config.send_if_modified(|current| {
             if **current == *config {
@@ -188,7 +189,7 @@ impl FlowController {
     }
 }
 
-/// Run one generation per configuration until told to stop.
+/// Run one generation per set of connections until told to stop.
 async fn supervise(inner: Arc<Inner>) {
     let mut config = inner.config.subscribe();
     let mut stop = inner.stop.subscribe();
@@ -207,10 +208,20 @@ async fn supervise(inner: Arc<Inner>) {
             publish_dormant(&inner.observable, &current);
         }
         let retry = wanted && runtime.is_none();
-        let stopping = tokio::select! {
-            changed = config.changed() => changed.is_err(),
-            _ = stop.changed() => true,
-            () = tokio::time::sleep(RETRY_DELAY), if retry => false,
+        let stopping = loop {
+            let stopping = tokio::select! {
+                changed = config.changed() => changed.is_err(),
+                _ = stop.changed() => true,
+                () = tokio::time::sleep(RETRY_DELAY), if retry => false,
+            };
+            if !stopping && let Some(runtime) = &runtime {
+                let next = Arc::clone(&config.borrow_and_update());
+                if next.has_same_connections(&current) {
+                    runtime.reconfigure(next);
+                    continue;
+                }
+            }
+            break stopping;
         };
         if let Some(runtime) = runtime {
             inner.input.set(None);

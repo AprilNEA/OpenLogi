@@ -285,6 +285,14 @@ impl FlowConfig {
         self == &Self::default()
     }
 
+    /// Whether `other` keeps the same connections open. Every other setting
+    /// only decides what this computer does with them, so a change to one does
+    /// not have to end a connection.
+    #[must_use]
+    pub fn has_same_connections(&self, other: &Self) -> bool {
+        self.enabled == other.enabled && self.peers == other.peers
+    }
+
     /// Trusted peer machines.
     #[must_use]
     pub fn peers(&self) -> &[FlowPeer] {

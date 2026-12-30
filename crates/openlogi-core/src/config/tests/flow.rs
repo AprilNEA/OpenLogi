@@ -139,6 +139,35 @@ fn parts_build_a_config_and_refuse_a_broken_edit() {
     );
 }
 
+/// Only what decides who this computer connects to needs a new connection.
+#[test]
+fn only_peers_and_the_switch_itself_change_the_connections() {
+    let before = parse(VALID).unwrap().flow;
+    let edited = |edit: fn(&mut FlowConfigParts)| {
+        let mut parts = before.clone().into_parts();
+        edit(&mut parts);
+        FlowConfig::try_from(parts).unwrap()
+    };
+
+    let same: [fn(&mut FlowConfigParts); 4] = [
+        |_| {},
+        |parts| parts.require_modifier = true,
+        |parts| parts.layout[0].edge = FlowEdge::Left,
+        |parts| parts.devices.clear(),
+    ];
+    for edit in same {
+        assert!(edited(edit).has_same_connections(&before));
+    }
+    let different: [fn(&mut FlowConfigParts); 3] = [
+        |parts| parts.enabled = false,
+        |parts| parts.peers[0].addresses.clear(),
+        |parts| parts.peers[0].public_key = OTHER_KEY.parse().unwrap(),
+    ];
+    for edit in different {
+        assert!(!edited(edit).has_same_connections(&before));
+    }
+}
+
 #[test]
 fn value_constructors_reject_invalid_input() {
     for name in ["", "self", " padded", "padded ", "line\nbreak"] {

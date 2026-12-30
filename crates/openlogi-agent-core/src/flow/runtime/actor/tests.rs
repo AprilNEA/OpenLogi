@@ -46,6 +46,7 @@ fn actor(online: bool) -> Actor {
     let listed: Arc<[InventoryDevice]> =
         Arc::from([record(KEYBOARD, DeviceKind::Keyboard, 0x0b, online)]);
     let (_inventory, inventory) = watch::channel(listed);
+    let (_configs, configs) = watch::channel(config);
     let (state, _state) = watch::channel(TrustedInitialState::default());
     let (crossings_tx, crossings) = mpsc::channel(1);
     let pointer =
@@ -55,7 +56,7 @@ fn actor(online: bool) -> Actor {
     let (_stop, stop) = watch::channel(false);
     let (_found, pointer_found) = oneshot::channel();
     Actor::new(
-        config,
+        configs,
         peers,
         inventory,
         state,

@@ -145,6 +145,12 @@ impl Presence {
             )
     }
 
+    /// Use `config` from the next inventory on. What is known about a device
+    /// stays.
+    pub(crate) fn set_config(&mut self, config: Arc<FlowConfig>) {
+        self.config = config;
+    }
+
     /// Take a new inventory. A device that connects here is held here,
     /// whatever a peer said before.
     pub(crate) fn inventory_changed(&mut self, inventory: &[InventoryDevice]) {

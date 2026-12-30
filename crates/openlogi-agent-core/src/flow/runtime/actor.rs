@@ -87,6 +87,7 @@ struct Outgoing {
 
 pub(super) struct Actor {
     config: Arc<FlowConfig>,
+    configs: watch::Receiver<Arc<FlowConfig>>,
     peers: Vec<ActorPeer>,
     inventory: watch::Receiver<Arc<[InventoryDevice]>>,
     presence: Presence,
@@ -119,7 +120,7 @@ impl Actor {
         reason = "built once, from the generation's parts"
     )]
     pub(super) fn new(
-        config: Arc<FlowConfig>,
+        mut configs: watch::Receiver<Arc<FlowConfig>>,
         peers: Vec<ActorPeer>,
         mut inventory: watch::Receiver<Arc<[InventoryDevice]>>,
         state: watch::Sender<TrustedInitialState>,
@@ -135,9 +136,11 @@ impl Actor {
             pointer_found,
             stop,
         } = inputs;
+        let config = Arc::clone(&configs.borrow_and_update());
         let presence = Presence::new(Arc::clone(&config), &inventory.borrow_and_update());
         let mut actor = Self {
             config,
+            configs,
             peers,
             inventory,
             presence,
@@ -186,6 +189,12 @@ impl Actor {
                     Some(event) => self.handle(event),
                     None => break,
                 },
+                changed = self.configs.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    self.config_changed();
+                }
                 changed = self.inventory.changed() => {
                     if changed.is_err() {
                         break;
@@ -582,6 +591,15 @@ impl Actor {
             }
             kind => debug!(?kind, "Flow notification ignored"),
         }
+    }
+
+    /// Take a configuration with the same connections. Transfers already under
+    /// way go on.
+    fn config_changed(&mut self) {
+        self.config = Arc::clone(&self.configs.borrow_and_update());
+        self.presence.set_config(Arc::clone(&self.config));
+        self.inventory_changed();
+        self.arm_pointer();
     }
 
     fn inventory_changed(&mut self) {
