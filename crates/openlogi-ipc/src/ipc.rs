@@ -195,7 +195,9 @@ pub use succession::Identity;
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
 /// v47: `FlowStatus::edge_off` and [`FlowEdgeOff`] appended — why moving the
-///      pointer off a screen edge cannot switch from this computer.
+///      pointer off a screen edge cannot switch from this computer; firmware
+///      effects, light bar, keys, startup, power and Game Mode appended to
+///      [`Lighting`], plus `HidppOperation::Analog`.
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the

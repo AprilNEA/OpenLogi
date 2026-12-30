@@ -1,17 +1,20 @@
 //! Preflight and compensated ownership for `0x8071` software control: solid
-//! Static effects, `0x8081` per-key frames painted under the same claim, and
-//! the hand-back a long-lived host owes on exit.
+//! Static effects, generic firmware effect programs discovered via `fn0`,
+//! `0x8081` per-key frames painted under the same claim, and the hand-back a
+//! long-lived host owes on exit.
 
 use std::sync::Arc;
 
 use hidpp::channel::{ChannelError, HidppChannel};
 use hidpp::device::Device;
+use hidpp::feature::CreatableFeature;
 use hidpp::feature::rgb_effects::{
     CLUSTER_EFFECT_PARAM_COUNT, EventsNotificationFlags, PowerModeTarget, RgbEffectsFeature,
     RgbPersistence, SwControlFlags,
 };
 use hidpp::protocol::v20::Hidpp20Error;
 use openlogi_core::color::Rgb;
+use openlogi_core::config::Lighting;
 use tracing::{debug, warn};
 
 use super::{
@@ -19,7 +22,11 @@ use super::{
 };
 use crate::write::unit_id::unit_id;
 
-const FEATURE: u16 = 0x8071;
+pub(super) mod effects;
+
+pub use effects::{StoredEffect, stored_effects};
+
+const FEATURE: u16 = RgbEffectsFeature::ID;
 // The effect ID is stable; each cluster's index for it is discovered separately.
 const STATIC_RGB: u16 = 1;
 
@@ -46,6 +53,18 @@ pub struct RgbControlLease {
 }
 
 impl RgbControlLease {
+    pub(super) const fn new(
+        control: SwControlFlags,
+        events: EventsNotificationFlags,
+        device: Option<[u8; 4]>,
+    ) -> Self {
+        Self {
+            control,
+            events,
+            device,
+        }
+    }
+
     /// Whether this lease, from a later write through the same connection,
     /// continues `earlier`'s claim: both writes reached the same device. A
     /// write to another device does not, even one that found control already
@@ -60,10 +79,29 @@ impl RgbControlLease {
 /// The `0x8071` effect engine and the Static effect each cluster offers,
 /// read before any mutation.
 pub(super) struct RgbEngine {
-    feature: Arc<RgbEffectsFeature>,
-    unit: Option<[u8; 4]>,
+    claim: Claim,
     statics: Vec<(u8, u8)>,
     complete: bool,
+}
+
+struct Claim {
+    feature: Arc<RgbEffectsFeature>,
+    unit: Option<[u8; 4]>,
+}
+
+async fn open(
+    channel: &Arc<HidppChannel>,
+    index: u8,
+    scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
+) -> Result<(Device, Claim), WriteError> {
+    let mut device = scope.read(device(channel, index)).await?;
+    let feature = scope
+        .read(open_feature::<RgbEffectsFeature>(&mut device))
+        .await?;
+    let unit = scope
+        .read(unit_id(&mut device, HidppOperation::Lighting))
+        .await?;
+    Ok((device, Claim { feature, unit }))
 }
 
 /// Open `0x8071`, identify the device, and read every cluster's Static
@@ -79,30 +117,54 @@ pub(super) async fn probe(
     index: u8,
     scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
 ) -> Result<Option<RgbEngine>, WriteError> {
-    let opened = scope
-        .read(async {
-            let mut device = device(channel, index).await?;
-            let feature = open_feature::<RgbEffectsFeature>(&mut device).await?;
-            Ok((device, feature))
-        })
-        .await;
-    let (mut device, feature) = match opened {
-        Ok(opened) => opened,
+    let claim = match open(channel, index, scope).await {
+        Ok((_, claim)) => claim,
         Err(WriteError::FeatureUnsupported {
             feature_hex: FEATURE,
         }) => return Ok(None),
         Err(error) => return Err(error),
     };
-    let unit = scope
-        .read(unit_id(&mut device, HidppOperation::Lighting))
-        .await?;
-    let (statics, complete) = discover(&feature, scope).await?;
+    let (statics, complete) = discover(&claim.feature, scope).await?;
     Ok(Some(RgbEngine {
-        feature,
-        unit,
+        claim,
         statics,
         complete,
     }))
+}
+
+/// Apply firmware effects and optional boot animation from `lighting` on any
+/// `0x8071` device, driven purely by the clusters and effects it advertises
+/// through `getInfo` (`fn0`). No product-ID check is performed.
+///
+/// Every discovery read happens before claiming `0x8071` software control, so
+/// an unsupported effect leaves the device untouched.
+pub(super) async fn apply_lighting(
+    shared: &crate::SharedChannel,
+    lighting: &Lighting,
+    scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
+) -> Result<RgbControlLease, WriteError> {
+    let channel = shared.channel();
+    let index = shared.device_index();
+    let (_, claim) = open(channel, index, scope).await?;
+    let plan = effects::EffectPlan::resolve(&claim.feature, lighting, scope).await?;
+    claim
+        .under_control(index, scope, async |_| {
+            plan.draw(&claim.feature, lighting.brightness, scope)
+                .await?;
+            if let Some(animation) = lighting.startup
+                && let Some(config) =
+                    effects::startup_change(&claim.feature, animation, index, scope).await?
+            {
+                scope.check()?;
+                claim
+                    .feature
+                    .set_nv_config(&config)
+                    .await
+                    .map_err(classify)?;
+            }
+            Ok(())
+        })
+        .await
 }
 
 impl RgbEngine {
@@ -122,10 +184,11 @@ impl RgbEngine {
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
     ) -> Result<RgbControlLease, WriteError> {
         debug_assert!(self.complete, "a partial engine must not claim alone");
-        self.under_control(index, scope, async |_| {
-            self.paint_statics(color, scope).await
-        })
-        .await
+        self.claim
+            .under_control(index, scope, async |_| {
+                self.paint_statics(color, scope).await
+            })
+            .await
     }
 
     /// Paint a `0x8081` frame under software control. Per-key paint is a
@@ -141,16 +204,17 @@ impl RgbEngine {
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
         paint: impl AsyncFn() -> Result<(), WriteError>,
     ) -> Result<RgbControlLease, WriteError> {
-        self.under_control(index, scope, async |fresh| {
-            self.paint_statics(color, scope).await?;
-            paint().await?;
-            if fresh {
-                scope.check()?;
+        self.claim
+            .under_control(index, scope, async |fresh| {
+                self.paint_statics(color, scope).await?;
                 paint().await?;
-            }
-            Ok(())
-        })
-        .await
+                if fresh {
+                    scope.check()?;
+                    paint().await?;
+                }
+                Ok(())
+            })
+            .await
     }
 
     /// Run `body` under software control, with every cluster that offers
@@ -163,11 +227,12 @@ impl RgbEngine {
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
         body: impl AsyncFnOnce() -> Result<(), WriteError>,
     ) -> Result<RgbControlLease, WriteError> {
-        self.under_control(index, scope, async |_| {
-            self.paint_statics(base, scope).await?;
-            body().await
-        })
-        .await
+        self.claim
+            .under_control(index, scope, async |_| {
+                self.paint_statics(base, scope).await?;
+                body().await
+            })
+            .await
     }
 
     async fn paint_statics(
@@ -180,7 +245,8 @@ impl RgbEngine {
         params[..3].copy_from_slice(&[r, g, b]);
         for &(cluster, effect) in &self.statics {
             scope.check()?;
-            self.feature
+            self.claim
+                .feature
                 .set_rgb_cluster_effect(
                     cluster,
                     effect,
@@ -194,7 +260,9 @@ impl RgbEngine {
         }
         scope.check()
     }
+}
 
+impl Claim {
     /// Snapshot the control flags, claim every cluster, run `body`, and on any
     /// failure restore the snapshot. `body` learns whether this claim took
     /// control from the firmware rather than finding it already held.
@@ -230,15 +298,12 @@ impl RgbEngine {
         if let Err(error) = result {
             // Cancellation/deadline does not cancel compensation. Retirement or
             // suspension does: never send an old snapshot through a replacement.
-            let restored = async {
-                scope.check_available()?;
-                feature
-                    .set_sw_control(previous.control, previous.events)
-                    .await
-                    .map_err(classify)
-            }
-            .await;
-            if let Err(restore_error) = restored {
+            scope.check_available()?;
+            if let Err(restore_error) = feature
+                .set_sw_control(previous.control, previous.events)
+                .await
+                .map_err(classify)
+            {
                 warn!(
                     index,
                     ?error,
@@ -250,11 +315,11 @@ impl RgbEngine {
             return Err(error);
         }
         // A successful volatile effect needs software control to remain asserted.
-        Ok(RgbControlLease {
-            control: previous.control,
-            events: previous.events,
-            device: self.unit,
-        })
+        Ok(RgbControlLease::new(
+            previous.control,
+            previous.events,
+            self.unit,
+        ))
     }
 }
 
@@ -270,12 +335,12 @@ impl RgbEngine {
 /// [`WriteError::DeviceNotFound`]. A lease from a device without `0x0003`
 /// goes to a device that still has none.
 pub(super) async fn release(
-    channel: &Arc<HidppChannel>,
-    index: u8,
+    shared: &crate::SharedChannel,
     lease: RgbControlLease,
     scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
 ) -> Result<(), WriteError> {
-    let mut device = scope.read(device(channel, index)).await?;
+    let index = shared.device_index();
+    let mut device = scope.read(device(shared.channel(), index)).await?;
     if scope
         .read(unit_id(&mut device, HidppOperation::Lighting))
         .await?
@@ -324,27 +389,61 @@ async fn discover(
         let info = scope
             .read(async { feature.get_cluster_info(cluster).await.map_err(classify) })
             .await?;
-        let mut found = None;
-        for effect in 0..info.effects_number {
-            let info = scope
-                .read(async {
-                    feature
-                        .get_effect_info(cluster, effect)
-                        .await
-                        .map_err(classify)
-                })
-                .await?;
-            if info.effect_id == STATIC_RGB {
-                found = Some(effect);
-                break;
-            }
-        }
+        let found = find_effect(feature, cluster, info.effects_number, STATIC_RGB, scope).await?;
         match found {
             Some(effect) => statics.push((cluster, effect)),
             None => complete = false,
         }
     }
     Ok((statics, complete))
+}
+
+async fn find_effect(
+    feature: &RgbEffectsFeature,
+    cluster: u8,
+    count: u8,
+    id: u16,
+    scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
+) -> Result<Option<u8>, WriteError> {
+    Ok(
+        find_preferred_effect(feature, cluster, count, id, None, scope)
+            .await?
+            .map(|(index, _)| index),
+    )
+}
+
+/// Return the cluster-local index and the ID that determines its wire layout.
+/// Remember the first legacy entry while looking for a preferred one, so even
+/// a legacy-only keyboard needs just one pass over the effect table.
+async fn find_preferred_effect(
+    feature: &RgbEffectsFeature,
+    cluster: u8,
+    count: u8,
+    preferred: u16,
+    legacy: Option<u16>,
+    scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
+) -> Result<Option<(u8, u16)>, WriteError> {
+    let mut fallback = None;
+    for effect in 0..count {
+        let info = scope
+            .read(async {
+                feature
+                    .get_effect_info(cluster, effect)
+                    .await
+                    .map_err(classify)
+            })
+            .await?;
+        if (info.cluster_index, info.cluster_effect_index) != (cluster, effect) {
+            return Err(classify(Hidpp20Error::UnsupportedResponse));
+        }
+        if info.effect_id == preferred {
+            return Ok(Some((effect, preferred)));
+        }
+        if Some(info.effect_id) == legacy && fallback.is_none() {
+            fallback = Some((effect, info.effect_id));
+        }
+    }
+    Ok(fallback)
 }
 
 fn classify(error: Hidpp20Error) -> WriteError {
