@@ -11,6 +11,12 @@ capture_mouse_events = true
 # Mouse button profiles: "pointer" (default) or "focused".
 mouse_profile_target = "pointer"
 smooth_scroll = false
+# Shape of the smooth-scroll animation: distance per tick (1-20), length in
+# milliseconds (80-1000), and the most a fast spin multiplies a tick by (1-10,
+# 1 is off).
+smooth_scroll_step = 1
+smooth_scroll_duration_ms = 360
+smooth_scroll_acceleration = 7
 vertical_scroll_sensitivity = 14
 auto_download_assets = true
 asset_source = "automatic"
