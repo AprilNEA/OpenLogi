@@ -93,7 +93,7 @@ impl ContentWidth {
 ///   the content's start doesn't shift when switching tabs (the pointer tab's
 ///   two-column grid is sized against this exact value; see its card min-width).
 /// - `CARD_PAD` / `CARD_GAP` — a card's inner padding and its title-to-content
-///   gap, so every [`panel_card`](crate::app) reads the same.
+///   gap, so every [`PanelCard`](super::components::PanelCard) reads the same.
 pub const SCREEN_PAD: DynamicSpacing = DynamicSpacing::Base20;
 pub const CARD_PAD: DynamicSpacing = DynamicSpacing::Base16;
 pub const CARD_GAP: DynamicSpacing = DynamicSpacing::Base12;

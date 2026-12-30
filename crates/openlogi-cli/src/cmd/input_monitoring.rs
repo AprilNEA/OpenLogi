@@ -4,8 +4,7 @@
 use anyhow::{Result, anyhow};
 
 /// Raise the macOS Input Monitoring consent dialog before a command opens a
-/// device directly, mirroring the agent's own gate
-/// (`openlogi_agent::lifecycle::request_input_monitoring`).
+/// device directly, as the agent does before it opens one.
 ///
 /// Without this, `IOHIDDeviceOpen` is silently denied and this binary's own
 /// Input Monitoring row never appears in System Settings at all for a user

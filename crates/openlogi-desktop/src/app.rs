@@ -65,14 +65,12 @@ enum Route {
     Device { record_key: String },
 }
 
-/// The active section of the device-detail screen. Backs the detail `TabBar`;
-/// reset to the device's first tab whenever a device is opened.
+/// The active section of the device-detail screen, reset to the device's first
+/// tab whenever a device is opened.
 ///
-/// The tab *set* depends on the device kind — see [`DetailTab::tabs_for`]. A
-/// mouse gets button-mapping + pointer tuning; a wired keyboard gets RGB
-/// lighting; every device gets the info tab. Tailoring the tabs is what keeps a
-/// keyboard from rendering a mouse silhouette and an irrelevant DPI panel
-/// (issue #19).
+/// The tab *set* depends on what the device can do — see
+/// [`DetailTab::tabs_for`]. That keeps a keyboard from rendering a mouse
+/// silhouette and an irrelevant DPI panel (issue #19).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DetailTab {
     /// The mouse model with clickable button hotspots.

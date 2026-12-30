@@ -401,21 +401,25 @@ fn run_workflow(steps: &[WorkflowStep]) {
 
 /// Synthesise the OS-level event for `action`.
 ///
-/// On macOS, key events are posted via `CGEventPost(kCGHIDEventTap, …)`
-/// using virtual key codes from the standard US keyboard layout, and the
-/// `LeftClick`/`RightClick`/`MiddleClick` variants synthesise a mouse click
-/// at the current cursor location. The WindowServer actions (`MissionControl`,
-/// `AppExpose`, `ShowDesktop`, `LaunchpadShow`) are posted straight to the
-/// Dock via `CoreDockSendNotification`. Device-side actions (`CycleDpiPresets`,
-/// `SetDpiPreset`, `ToggleSmartShift`) have no CGEvent equivalent and are
-/// handled at the hook/HID layer, logging a trace here.
+/// A [`KeyCombo`] names its key by HID usage, which each backend maps to its
+/// own key codes. Linux and Windows press Ctrl for its Command. Device-side
+/// actions (`CycleDpiPresets`, `SetDpiPreset`, `ToggleSmartShift`) are handled
+/// at the hook/HID layer and only logged here.
 ///
-/// macOS `PreviousDesktop` / `NextDesktop` send a DockSwipe without modifying
-/// system shortcuts: two frames that switch at once, or, with
-/// [`DesktopSwitch::Animated`], a timed series of frames the Dock slides along
-/// (see [`set_desktop_switch`]). This call waits for posting (or
-/// cancellation), including every frame of a slide, preserving event order
-/// for sequential callers, but not for the Dock's animation to end.
+/// On macOS, a shortcut presses the key that types its character under the
+/// user's keyboard layout. The key goes through the virtual HID keyboard when
+/// that can carry it, and is posted as `CGEvent`s otherwise. Clicks are
+/// `CGEvent`s at the current cursor location. `MissionControl`, `AppExpose`,
+/// `ShowDesktop` and `LaunchpadShow` go straight to the Dock via
+/// `CoreDockSendNotification`.
+///
+/// macOS `PreviousDesktop` / `NextDesktop` post two DockSwipe frames that
+/// switch at once. With [`DesktopSwitch::Animated`] they type the user's own
+/// Space shortcut, or post a timed series of frames the Dock slides along when
+/// that shortcut is off (see [`set_desktop_switch`]). Neither modifies system
+/// shortcuts. This call waits for posting (or cancellation), including every
+/// frame of a slide, preserving event order for sequential callers, but not for
+/// the Dock's animation to end.
 /// A dedicated worker confirms the pointer display's Space; the process must
 /// remain alive to receive that diagnostic. Overlapping switches are skipped,
 /// not queued. Call from an action worker, never an input-tap callback.
@@ -424,23 +428,27 @@ fn run_workflow(steps: &[WorkflowStep]) {
 /// cursor capture and committed native post calls are not interruptible: this
 /// is not a hard wall-clock limit on `execute`.
 ///
-/// On Linux, key and scroll events are injected via a lazily-created `uinput`
-/// virtual device. Mouse clicks inject `BTN_*` events. When
-/// `HYPRLAND_INSTANCE_SIGNATURE` is non-empty, `LaunchpadShow` runs
-/// `omarchy-menu toggle`, desktop switches run `hyprctl dispatch workspace`,
-/// and `LockScreen` runs `omarchy-system-lock` when available (never Super+L;
-/// the fallback is Super+Ctrl+L). Helpers run asynchronously with a bounded
-/// wait, then fall back to their compositor shortcut. Otherwise macOS-only
-/// window manager actions (`MissionControl`, `AppExpose`, `ShowDesktop`,
-/// `LaunchpadShow`) have no universal Linux equivalent and are silently skipped
-/// (debug-logged). `CustomShortcut` maps macOS `kVK_*` codes to Linux key codes;
-/// macOS Cmd maps to Ctrl.
+/// On Linux, key, scroll and click events are injected via a lazily-created
+/// `uinput` virtual device. How a window-manager action is carried out depends
+/// on the session, and one the session has no equivalent for is skipped with a
+/// debug log:
+///
+/// - Under Hyprland (`HYPRLAND_INSTANCE_SIGNATURE` is non-empty),
+///   `LaunchpadShow` runs `omarchy-menu toggle`, desktop switches run
+///   `hyprctl dispatch workspace`, and `LockScreen` runs `omarchy-system-lock`
+///   when available (never Super+L; the fallback is Super+Ctrl+L). Helpers run
+///   asynchronously with a bounded wait, then fall back to their compositor
+///   shortcut.
+/// - Under KDE, KWin performs `MissionControl`, `AppExpose`, `ShowDesktop` and
+///   desktop switches over D-Bus.
+/// - Under GNOME, `MissionControl`, `ShowDesktop` and `LaunchpadShow` press the
+///   default keybinding.
+/// - Outside Hyprland and KDE, desktop switches press the desktop's own
+///   workspace chord.
 ///
 /// On Windows, key and mouse events are synthesised via `SendInput`. The
 /// macOS window-manager actions map to their Windows equivalents (e.g.
-/// `MissionControl` → Win+Tab, `ShowDesktop` → Win+D); `CustomShortcut`
-/// maps macOS `kVK_*` codes to Windows virtual-key codes, with Cmd mapped to
-/// Ctrl.
+/// `MissionControl` → Win+Tab, `ShowDesktop` → Win+D).
 ///
 /// On other platforms a warning is logged and the function returns
 /// immediately — the binary compiles clean on all targets.

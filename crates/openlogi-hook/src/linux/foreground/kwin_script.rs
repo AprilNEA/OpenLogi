@@ -72,8 +72,9 @@ const SCRIPT_PLUGIN_ID: &str = "openlogi-frontmost";
 const SCRIPT_SUBPATH: &str = "kwin/scripts/openlogi-frontmost/contents/code/main.js";
 
 /// Cap on every call into KWin. Without it a stalled compositor would block
-/// the polling thread forever — the probe runs inside the `FRONTMOST_SOURCE`
-/// initializer, so a stall there blocks every thread that touches it.
+/// its caller forever — the probe runs inside the
+/// [`FRONTMOST`](super::FRONTMOST) initializer, so a stall there blocks every
+/// thread that touches it.
 const METHOD_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What the companion script has told us so far.

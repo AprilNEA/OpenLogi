@@ -375,16 +375,13 @@ impl DeviceOp {
     ///
     /// Lease-then-turn-then-resolve, not the other way around: both waits are
     /// unbounded, and a channel resolved before them could be retired by the
-    /// inventory enumerator while still queued — the write itself would likely
-    /// still succeed on the stale handle, but anything that caches a feature
-    /// off it (see the haptic feature cache's `EpochGuarded` note) would then
-    /// pin a channel the enumerator can never reopen. The response budget
-    /// starts only once the turn is held, so a reply-confirmed SmartShift or
-    /// DPI write queued behind another slot on the same receiver still has the
-    /// whole budget to send its request and check the device's reply. Used by
-    /// the IPC server's ordinary reads and writes and the Actions Ring haptic
-    /// path. Lighting uses [`Self::lighting`] so rollback outlives the
-    /// requester's deadline.
+    /// inventory enumerator while still queued, leaving the write on a stale
+    /// handle. The response budget starts only once the turn is held, so a
+    /// reply-confirmed SmartShift or DPI write queued behind another slot on
+    /// the same receiver still has the whole budget to send its request and
+    /// check the device's reply. Used by the IPC server's ordinary reads and
+    /// writes and the Actions Ring haptic path. Lighting uses
+    /// [`Self::lighting`] so rollback outlives the requester's deadline.
     pub async fn run<F, Fut, T>(self, op: HidppOperation, f: F) -> Result<T, WriteError>
     where
         F: FnOnce(SharedChannel) -> Fut,
