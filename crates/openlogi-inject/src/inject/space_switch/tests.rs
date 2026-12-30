@@ -1,8 +1,19 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use super::*;
+
+fn with_desktop_switch_tests(f: impl FnOnce()) {
+    let _guard = lock_desktop_switch_for_test();
+    f();
+}
+
+fn run_test(backend: &mut Fake, direction: Direction, gate: PostGate) -> Result<Outcome, Failure> {
+    run(backend, direction, gate)
+}
 
 fn state(current: u64) -> SpaceState {
     SpaceState {
@@ -55,7 +66,7 @@ impl Backend for Fake {
         self.elapsed += if self.waits == 1 {
             Duration::from_millis(10)
         } else {
-            remaining
+            confirmation_wake(remaining)
         };
     }
 }
@@ -76,19 +87,20 @@ fn neighbors_use_display_order_not_numeric_ids_and_do_not_wrap() {
 
 #[test]
 fn boundary_or_invalid_snapshot_never_posts() {
+    let _lock = lock_desktop_switch_for_test();
     let mut invalid = state(7);
     invalid.ordered.push(7);
     for snapshot in [invalid, state(0), state(999)] {
         let mut backend = Fake::new([snapshot]);
         assert_eq!(
-            run(&mut backend, Direction::Next, PostGate::for_test()),
+            run_test(&mut backend, Direction::Next, PostGate::for_test()),
             Err(Failure::Unavailable)
         );
         assert!(backend.posts.is_empty());
     }
     let mut backend = Fake::new([state(42)]);
     assert_eq!(
-        run(&mut backend, Direction::Next, PostGate::for_test()),
+        run_test(&mut backend, Direction::Next, PostGate::for_test()),
         Ok(Outcome::Boundary)
     );
     assert!(backend.posts.is_empty());
@@ -96,10 +108,11 @@ fn boundary_or_invalid_snapshot_never_posts() {
 
 #[test]
 fn synchronous_completion_before_wait_is_not_lost() {
+    let _lock = lock_desktop_switch_for_test();
     let mut backend = Fake::new([state(7), state(7), state(91)]);
     let events = Rc::clone(&backend.events);
     assert_eq!(
-        run(&mut backend, Direction::Previous, PostGate::for_test()),
+        run_test(&mut backend, Direction::Previous, PostGate::for_test()),
         Ok(Outcome::Reached(91))
     );
     assert_eq!(*events.borrow(), ["state", "state", "post", "state"]);
@@ -109,9 +122,10 @@ fn synchronous_completion_before_wait_is_not_lost() {
 
 #[test]
 fn unrelated_notification_is_not_success_and_final_query_handles_missed_notification() {
+    let _lock = lock_desktop_switch_for_test();
     let mut backend = Fake::new([state(7), state(7), state(7), state(7), state(42)]);
     assert_eq!(
-        run(&mut backend, Direction::Next, PostGate::for_test()),
+        run_test(&mut backend, Direction::Next, PostGate::for_test()),
         Ok(Outcome::Reached(42))
     );
     assert_eq!(backend.posts, [Direction::Next]);
@@ -120,32 +134,37 @@ fn unrelated_notification_is_not_success_and_final_query_handles_missed_notifica
 
 #[test]
 fn timeout_never_resends() {
-    let mut backend = Fake::new([state(7), state(7), state(7), state(7), state(7)]);
+    let _lock = lock_desktop_switch_for_test();
+    let stuck = std::iter::repeat_n(state(7), 150).collect::<Vec<_>>();
+    let mut backend = Fake::new(stuck);
     assert_eq!(
-        run(&mut backend, Direction::Next, PostGate::for_test()),
+        run_test(&mut backend, Direction::Next, PostGate::for_test()),
         Err(Failure::TimedOut)
     );
     assert_eq!(backend.posts, [Direction::Next]);
 }
 
 #[test]
-fn preparation_race_or_pointer_move_prevents_injection() {
-    let mut backend = Fake::new([state(7), state(91)]);
+fn preparation_race_follows_the_newest_space_instead_of_abandoning() {
+    let _lock = lock_desktop_switch_for_test();
+    // A previous switch was still settling: its Space change must re-target this
+    // gesture, not cancel it.
+    let mut backend = Fake::new([state(7), state(91), state(7)]);
     assert_eq!(
-        run(&mut backend, Direction::Next, PostGate::for_test()),
-        Err(Failure::ContextChanged)
+        run_test(&mut backend, Direction::Next, PostGate::for_test()),
+        Ok(Outcome::Reached(7))
     );
-    assert!(backend.posts.is_empty());
+    assert_eq!(backend.posts, [Direction::Next]);
     let mut backend = Fake::new([state(7), state(7)]);
     backend.post_result = Err(Failure::ContextChanged);
     assert_eq!(
-        run(&mut backend, Direction::Next, PostGate::for_test()),
+        run_test(&mut backend, Direction::Next, PostGate::for_test()),
         Err(Failure::ContextChanged)
     );
     let mut backend = Fake::new([state(7), state(7)]);
     let (expired, _wait) = PostGate::new(Instant::now());
     assert_eq!(
-        run(&mut backend, Direction::Next, expired),
+        run_test(&mut backend, Direction::Next, expired),
         Err(Failure::TimedOut)
     );
     assert!(backend.posts.is_empty());
@@ -153,6 +172,7 @@ fn preparation_race_or_pointer_move_prevents_injection() {
 
 #[test]
 fn wrong_display_topology_change_or_opposite_switch_is_not_success() {
+    let _lock = lock_desktop_switch_for_test();
     let mut other = state(42);
     other.display = "first-display".into();
     let mut reordered = state(42);
@@ -160,7 +180,7 @@ fn wrong_display_topology_change_or_opposite_switch_is_not_success() {
     for observed in [other, reordered, state(91)] {
         let mut backend = Fake::new([state(7), state(7), observed]);
         assert_eq!(
-            run(&mut backend, Direction::Next, PostGate::for_test()),
+            run_test(&mut backend, Direction::Next, PostGate::for_test()),
             Err(Failure::ContextChanged)
         );
         assert_eq!(backend.posts.len(), 1);
@@ -169,17 +189,18 @@ fn wrong_display_topology_change_or_opposite_switch_is_not_success() {
 
 #[test]
 fn native_failure_stops_without_keyboard_fallback() {
+    let _lock = lock_desktop_switch_for_test();
     let mut backend = Fake::new([state(7), state(7)]);
     backend.post_result = Err(Failure::PostFailed);
     assert_eq!(
-        run(&mut backend, Direction::Next, PostGate::for_test()),
+        run_test(&mut backend, Direction::Next, PostGate::for_test()),
         Err(Failure::PostFailed)
     );
     assert!(backend.posts.is_empty());
     let mut backend = Fake::new([]);
     backend.states.push_back(Err(Failure::Unavailable));
     assert_eq!(
-        run(&mut backend, Direction::Next, PostGate::for_test()),
+        run_test(&mut backend, Direction::Next, PostGate::for_test()),
         Err(Failure::Unavailable)
     );
     assert!(backend.posts.is_empty());
@@ -196,6 +217,7 @@ fn only_one_transaction_can_run_and_drop_releases_the_slot() {
 
 #[test]
 fn dispatch_returns_after_posting_without_waiting_for_confirmation() {
+    let _lock = lock_desktop_switch_for_test();
     let (did_post, posted) = mpsc::channel();
     let (confirm, confirmation) = mpsc::channel();
     let (finished, finish) = mpsc::channel();
@@ -217,11 +239,12 @@ fn dispatch_returns_after_posting_without_waiting_for_confirmation() {
 
 #[test]
 fn early_exit_releases_the_caller_without_acknowledging_a_post() {
+    let _lock = lock_desktop_switch_for_test();
     for snapshot in [state(42), state(0)] {
         let (finished, finish) = mpsc::channel();
         spawn_ordered(move |gate| {
             let mut backend = Fake::new([snapshot]);
-            let result = run(&mut backend, Direction::Next, gate);
+            let result = run_test(&mut backend, Direction::Next, gate);
             finished.send((backend.posts, result)).unwrap();
         })
         .unwrap();
@@ -235,33 +258,393 @@ fn early_exit_releases_the_caller_without_acknowledging_a_post() {
 }
 
 #[test]
-fn preparation_timeout_cancels_late_output_but_keeps_the_worker_lease() {
-    let busy = AtomicBool::new(false);
-    let lease = Lease::acquire(&busy).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let (gate, wait) = PostGate::new(deadline);
-    let (resume, blocked) = mpsc::channel();
-    std::thread::scope(|scope| {
-        let worker = scope.spawn(move || {
-            let _lease = lease;
-            blocked.recv().unwrap();
-            let mut backend = Fake::new([state(7), state(7)]);
-            let result = run(&mut backend, Direction::Next, gate);
-            (backend.posts, result)
+fn preparation_timeout_cancels_late_output_and_frees_the_posting_slot() {
+    with_desktop_switch_tests(|| {
+        let session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let (gate, wait) = PostGate::new(deadline);
+        let (resume, blocked) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(move || {
+                blocked
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("preparation timeout test worker start");
+                let mut backend = Fake::new([state(7), state(7)]);
+                let result = run(&mut backend, Direction::Next, gate);
+                (backend.posts, result)
+            });
+            assert_eq!(wait.wait(deadline), Err(Failure::TimedOut));
+            stall_unfinished_preparation();
+            drop(session);
+            assert_eq!(
+                desktop_switch_phase_for_test(),
+                DesktopSwitchPhase::StalledPreparation
+            );
+            resume.send(()).unwrap();
+            assert_eq!(worker.join().unwrap(), (vec![], Err(Failure::TimedOut)));
         });
-        // Advance the waiter's clock to its deadline while preparation is held.
-        assert_eq!(wait.wait(deadline), Err(Failure::TimedOut));
-        assert!(Lease::acquire(&busy).is_none());
-        // Later actions can proceed now. Releasing the stalled preparation
-        // must never let that stale request emit either swipe phase.
-        resume.send(()).unwrap();
-        assert_eq!(worker.join().unwrap(), (vec![], Err(Failure::TimedOut)));
+        clear_stalled_preparation();
     });
-    assert!(Lease::acquire(&busy).is_some());
+}
+
+#[test]
+fn preparation_timeout_keeps_stalled_workers_bounded() {
+    with_desktop_switch_tests(|| {
+        let (release, hold) = mpsc::channel();
+        let session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
+        stall_unfinished_preparation();
+        drop(session);
+        let waiter = std::thread::spawn(move || {
+            assert!(
+                hold.recv_timeout(Duration::from_secs(5)).is_ok(),
+                "the stalled worker must exit"
+            );
+        });
+        assert_eq!(
+            desktop_switch_phase_for_test(),
+            DesktopSwitchPhase::StalledPreparation
+        );
+        for _ in 0..4 {
+            assert!(
+                claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).is_none()
+            );
+        }
+        release.send(()).unwrap();
+        waiter.join().unwrap();
+        clear_stalled_preparation();
+        assert_eq!(desktop_switch_phase_for_test(), DesktopSwitchPhase::Idle);
+    });
+}
+
+#[test]
+fn preparation_timeout_restores_idle_after_worker_exit() {
+    with_desktop_switch_tests(|| {
+        let session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
+        stall_unfinished_preparation();
+        drop(session);
+        assert_eq!(
+            desktop_switch_phase_for_test(),
+            DesktopSwitchPhase::StalledPreparation
+        );
+        assert!(
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).is_none(),
+            "stalled preparation must block only until the worker exits"
+        );
+        clear_stalled_preparation();
+        assert_eq!(desktop_switch_phase_for_test(), DesktopSwitchPhase::Idle);
+        assert!(
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).is_some(),
+            "a timed-out preparation must not permanently disable gestures"
+        );
+    });
+}
+
+#[test]
+fn spawn_ordered_timeout_frees_gestures_after_worker_already_exited() {
+    with_desktop_switch_tests(|| {
+        let session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
+        assert_eq!(
+            spawn_ordered_within(Duration::from_millis(5), |gate| {
+                drop(gate);
+            }),
+            Ok(())
+        );
+        drop(session);
+        assert_eq!(desktop_switch_phase_for_test(), DesktopSwitchPhase::Idle);
+        assert!(claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).is_some());
+    });
+}
+
+#[test]
+fn worker_exit_before_timeout_mark_does_not_disable_gestures() {
+    with_desktop_switch_tests(|| {
+        let session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
+        assert_eq!(
+            desktop_switch_phase_for_test(),
+            DesktopSwitchPhase::PostingPreparing
+        );
+        // Main thread drops the session after a failed/partial preparation; it
+        // must not leave a permanent stall.
+        drop(session);
+        assert_eq!(desktop_switch_phase_for_test(), DesktopSwitchPhase::Idle);
+        assert!(
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).is_some(),
+            "session drop must not permanently disable gestures"
+        );
+    });
+}
+
+#[test]
+fn timed_out_worker_exit_restores_idle_without_worker_cleanup() {
+    with_desktop_switch_tests(|| {
+        let session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
+        let (release, hold) = mpsc::channel::<()>();
+        let prep = std::thread::spawn(move || {
+            spawn_ordered_within(Duration::from_millis(10), move |gate| {
+                let _ = hold.recv_timeout(Duration::from_secs(5));
+                drop(gate);
+            })
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(
+            desktop_switch_phase_for_test(),
+            DesktopSwitchPhase::StalledPreparation,
+            "preparation timeout must mark the stall before the worker exits"
+        );
+        assert!(claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).is_none());
+        release.send(()).unwrap();
+        assert_eq!(prep.join().unwrap(), Err(Failure::TimedOut));
+        drop(session);
+        assert_eq!(desktop_switch_phase_for_test(), DesktopSwitchPhase::Idle);
+        assert!(
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).is_some(),
+            "a timed-out worker must not disable gestures"
+        );
+    });
+}
+
+#[test]
+fn worker_cleanup_does_not_stomp_another_switches_preparation() {
+    with_desktop_switch_tests(|| {
+        let first_session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
+        release_preparation_before_post_ack();
+        drop(first_session);
+        let second_session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
+        assert_eq!(
+            desktop_switch_phase_for_test(),
+            DesktopSwitchPhase::PostingPreparing
+        );
+        // Simulates the first worker's `StalledRecovery` after the second switch
+        // already claimed preparation: only timed-out stalls may clear.
+        clear_stalled_preparation();
+        assert_eq!(
+            desktop_switch_phase_for_test(),
+            DesktopSwitchPhase::PostingPreparing,
+            "another switch's reservation must survive unrelated worker cleanup"
+        );
+        drop(second_session);
+    });
+}
+
+#[test]
+fn post_ack_releases_preparation_before_next_switch() {
+    with_desktop_switch_tests(|| {
+        let (posted, posted_rx) = mpsc::channel();
+        let (hold, release) = mpsc::channel();
+        let (done, done_rx) = mpsc::channel();
+        let first_session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
+        let worker = std::thread::spawn(move || {
+            spawn_ordered(move |gate| {
+                gate.commit(|| {}).unwrap();
+            })
+            .unwrap();
+            posted.send(()).unwrap();
+            release
+                .recv_timeout(Duration::from_secs(5))
+                .expect("post ack test releases the first worker");
+            done.send(()).unwrap();
+        });
+        posted_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the post acknowledgement arrived");
+        assert_eq!(desktop_switch_phase_for_test(), DesktopSwitchPhase::Posting);
+        drop(first_session);
+        assert_eq!(desktop_switch_phase_for_test(), DesktopSwitchPhase::Idle);
+        let second_session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO)
+                .expect("preparation must not block the next gesture after the ack");
+        drop(second_session);
+        hold.send(()).unwrap();
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the first worker finishes");
+        worker.join().unwrap();
+    });
+}
+
+#[test]
+fn preparation_tests_do_not_share_reservations() {
+    with_desktop_switch_tests(|| {
+        assert!(
+            DESKTOP_SWITCH_TEST_LOCK.try_lock().is_err(),
+            "parallel preparation tests must take the shared lock first"
+        );
+    });
+}
+
+#[test]
+fn next_switch_posts_before_prior_confirmation() {
+    with_desktop_switch_tests(|| {
+        let (first_ack, first_ack_rx) = mpsc::channel();
+        let (hold_first, release_first) = mpsc::channel();
+        let session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
+        let first = std::thread::spawn(move || {
+            spawn_ordered(|gate| {
+                gate.commit(|| {}).unwrap();
+            })
+            .unwrap();
+            first_ack.send(()).unwrap();
+            release_first
+                .recv_timeout(Duration::from_secs(5))
+                .expect("next switch test holds the first worker");
+        });
+        first_ack_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the first switch posts");
+        drop(session);
+
+        let (second_ack, second_ack_rx) = mpsc::channel();
+        let second_session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO)
+                .expect("the posting slot frees after the post");
+        spawn_ordered(move |gate| {
+            gate.commit(move || second_ack.send(()).unwrap()).unwrap();
+        })
+        .unwrap();
+        drop(second_session);
+        second_ack_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the next switch posts before the prior one confirms");
+        hold_first.send(()).unwrap();
+        first.join().unwrap();
+    });
+}
+
+struct TestClock;
+
+impl TestClock {
+    fn new() -> Self {
+        Self
+    }
+}
+
+impl DesktopSwitchClock for TestClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn sleep(&self, _duration: Duration) {}
+}
+
+struct StepClock {
+    now: Cell<Instant>,
+}
+
+impl StepClock {
+    fn starting_at(instant: Instant) -> Self {
+        Self {
+            now: Cell::new(instant),
+        }
+    }
+}
+
+impl DesktopSwitchClock for StepClock {
+    fn now(&self) -> Instant {
+        self.now.get()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        self.now.set(self.now.get() + duration);
+    }
+}
+
+#[test]
+fn post_slot_wait_expires_when_the_previous_post_never_finishes() {
+    with_desktop_switch_tests(|| {
+        let session =
+            claim_desktop_switch(&TestClock::new(), Duration::ZERO, Duration::ZERO).unwrap();
+        release_preparation_before_post_ack();
+        let start = Instant::now();
+        let clock = StepClock::starting_at(start);
+        let post_wait = Duration::from_millis(250);
+        assert!(
+            claim_desktop_switch(&clock, post_wait, Duration::from_millis(2)).is_none(),
+            "a held post slot must expire on a fake clock"
+        );
+        assert!(clock.now.get() >= start + post_wait);
+        drop(session);
+    });
+}
+
+#[test]
+fn desktop_switch_refuses_invalid_transitions() {
+    with_desktop_switch_tests(|| {
+        use super::DesktopSwitchTransition;
+        assert!(apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::Claim
+        ));
+        assert!(!apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::Claim
+        ));
+        assert!(!apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::StalledWorkerExit
+        ));
+        assert!(apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::PostAck
+        ));
+        assert!(!apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::PreparationTimeout
+        ));
+        assert!(!apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::PostAck
+        ));
+        assert!(apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::EndPostingSession
+        ));
+        assert!(!apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::EndPostingSession
+        ));
+        assert!(apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::Claim
+        ));
+        assert!(apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::PreparationTimeout
+        ));
+        assert!(!apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::EndPostingSession
+        ));
+        assert!(apply_desktop_switch_transition_for_test(
+            DesktopSwitchTransition::StalledWorkerExit
+        ));
+        assert_eq!(desktop_switch_phase_for_test(), DesktopSwitchPhase::Idle);
+    });
+}
+
+#[test]
+fn silent_switch_confirms_on_poll() {
+    let _lock = lock_desktop_switch_for_test();
+    let confirmation_timeout = Duration::from_secs(2);
+    let poll = confirmation_wake(confirmation_timeout);
+    let mut backend = Fake::new([state(7), state(7), state(7), state(7), state(42)]);
+    backend.elapsed = confirmation_timeout.saturating_sub(poll);
+    assert_eq!(
+        run_test(&mut backend, Direction::Next, PostGate::for_test()),
+        Ok(Outcome::Reached(42))
+    );
+    assert_eq!(backend.posts, [Direction::Next]);
+    assert!(
+        backend.waits >= 1,
+        "a silent switch must poll instead of parking on the full deadline"
+    );
+    assert!(
+        backend.elapsed <= confirmation_timeout,
+        "polling must not consume the entire confirmation window idle"
+    );
 }
 
 #[test]
 fn posting_wins_cancellation_and_acknowledges_only_after_both_phases() {
+    let _lock = lock_desktop_switch_for_test();
     let deadline = Instant::now() + Duration::from_secs(60);
     let (gate, wait) = PostGate::new(deadline);
     let (events, sequence) = mpsc::channel();
@@ -287,6 +670,7 @@ fn posting_wins_cancellation_and_acknowledges_only_after_both_phases() {
 
 #[test]
 fn dropped_or_panicking_worker_releases_waiter_without_false_acknowledgement() {
+    let _lock = lock_desktop_switch_for_test();
     let (gate, wait) = PostGate::new(Instant::now() + Duration::from_secs(60));
     // Dropping the unstarted job is also what a failed thread spawn does.
     drop(gate);
