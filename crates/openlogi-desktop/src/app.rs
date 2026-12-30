@@ -462,19 +462,16 @@ impl AppView {
         self.appearance_obs = Some(sub);
     }
 
-    /// Drill into a device's settings from the gallery. Makes it the
-    /// functionally active device too (hook bindings, DPI, and the persisted
-    /// selection follow [`AppState::select_device`]) and switches the
-    /// route to its detail screen.
+    /// Drill into a device's settings from the gallery: make it the active
+    /// device and show its page.
     fn open_device(&mut self, record_key: String, cx: &mut Context<Self>) {
-        AppState::apply(cx, |state| {
-            state
-                .devices()
-                .iter()
-                .position(|record| record.record_key() == record_key)
-                .map_or_else(StateEvents::none, |idx| state.select_device(idx))
-        });
-        AppState::load_current_device_reads(cx);
+        activate_device(&record_key, cx);
+        self.show_device(record_key, cx);
+    }
+
+    /// Switch the route to the detail screen of the active device,
+    /// `record_key`.
+    fn show_device(&mut self, record_key: String, cx: &mut Context<Self>) {
         self.route = Route::Device { record_key };
         // Land on the device's first relevant tab — Buttons for a mouse,
         // Lighting for a wired keyboard, Device for everything else.
@@ -576,6 +573,19 @@ impl AppView {
                     })),
             )
     }
+}
+
+/// Make `record_key` the functionally active device: hook bindings, DPI, and
+/// the persisted selection follow [`AppState::select_device`].
+fn activate_device(record_key: &str, cx: &mut App) {
+    AppState::apply(cx, |state| {
+        state
+            .devices()
+            .iter()
+            .position(|record| record.record_key() == record_key)
+            .map_or_else(StateEvents::none, |idx| state.select_device(idx))
+    });
+    AppState::load_current_device_reads(cx);
 }
 
 fn request_accessibility(origin: &ClickEvent, window: &mut Window, cx: &mut App) {
