@@ -300,7 +300,7 @@ impl AppState {
         // against `persist_identities` matters for the same reason it does in
         // `refresh_inventories`: identities keyed off a legacy `config_key`
         // would leave a bare canonical entry beside the un-folded legacy one.
-        let adopted = config.edit(|config| inventory::adopt_routes(config, &device_list));
+        let adopted = config.edit(|config| inventory::adopt_and_fold(config, &device_list));
         // Adoption re-keyed entries, so rebuild before reading the list again.
         let device_list = if adopted {
             build_device_list(inventories, standalone, resolver, &config, cameras)

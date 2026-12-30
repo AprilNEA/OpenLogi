@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use openlogi_core::config::{Config, DeviceConfig, ScrollResolution};
+use openlogi_core::config::{Config, DeviceConfig, RouteCensus, ScrollResolution};
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
 use openlogi_hid::session::gesture::MainWheelDivert;
@@ -222,6 +222,7 @@ pub(super) fn build_devices(
     standalone: &[StandaloneDevice],
 ) -> Vec<AgentDevice> {
     let mut devices = Vec::new();
+    let census = RouteCensus::of_snapshot(inventories, standalone);
     for inv in inventories {
         for paired in &inv.paired {
             let Some(model) = paired.model_info.as_ref() else {
@@ -240,8 +241,9 @@ pub(super) fn build_devices(
             // to the same non-key.
             let identity =
                 DeviceIdentity::from_parts(model.serial_number.as_deref(), model.unit_id);
+            let sharing = census.sharing(&stable_id);
             let Some(config_key) =
-                config.resolve_device_key(&stable_id, paired.online.then_some(&identity))
+                sharing.resolve_key(config, &stable_id, paired.online.then_some(&identity))
             else {
                 continue;
             };
@@ -259,6 +261,7 @@ pub(super) fn build_devices(
                 settings_revision: paired.settings_revision,
                 codename: paired.codename.clone(),
                 battery: paired.battery.clone(),
+                sharing,
             });
         }
     }
@@ -271,8 +274,9 @@ pub(super) fn build_devices(
             device.unit_id,
         );
         let identity = DeviceIdentity::from_parts(device.serial_number.as_deref(), device.unit_id);
+        let sharing = census.sharing(&stable_id);
         let Some(config_key) =
-            config.resolve_device_key(&stable_id, device.online.then_some(&identity))
+            sharing.resolve_key(config, &stable_id, device.online.then_some(&identity))
         else {
             continue;
         };
@@ -287,6 +291,7 @@ pub(super) fn build_devices(
             kind: device.kind,
             light_capabilities: device.light_capabilities,
             online: device.online,
+            sharing,
             // A standalone device reports no device-side setting changes.
             settings_revision: 0,
             // Its name is its display name, and it reports no battery.
