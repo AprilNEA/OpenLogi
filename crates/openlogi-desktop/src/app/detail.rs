@@ -10,7 +10,6 @@ use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
     Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
     button::{Button, ButtonGroup},
-    description_list::{DescriptionItem, DescriptionList},
     h_flex,
     scroll::ScrollableElement as _,
     tooltip::Tooltip,
@@ -42,8 +41,8 @@ use crate::features::profiles::{
     AppCatalogPicker, ProfileIconCache, action_ring_profile_scope_bar, button_profile_scope_bar,
 };
 use crate::state::{AppState, BindingLayer, DeviceRecord, Load, StateEvents};
-use crate::ui::battery::BatteryIndicator;
-use crate::ui::components::{PanelCard, Toggle, toggle_row};
+use crate::ui::battery::{BatteryIndicator, glance_hint};
+use crate::ui::components::{PanelCard, Toggle, divided_rows, toggle_row};
 use crate::ui::section::section_label;
 use crate::ui::theme::{
     self, ContentWidth, DETAIL_RAIL_W, Palette, PressableStyle as _, SCREEN_PAD,
@@ -57,7 +56,9 @@ mod easy_switch;
 /// one pixel at every interface scale, so keep a little slack for it below 100 %.
 const LIGHT_CONTROLS_W: Rems = rems(25.);
 const LIGHT_CONTROLS_MIN_W: Rems = rems(22.5);
-const POINTER_CARD_MIN_W: Rems = rems(20.75);
+/// The narrowest column of a two-column tab body; below two of these plus
+/// their gap, the columns wrap into a stack.
+const COLUMN_MIN_W: Rems = rems(20.75);
 
 /// Compact device identity bar. Section navigation belongs to the workspace
 /// rail below; pairing belongs to the Devices screen, so neither competes with
@@ -467,7 +468,7 @@ fn pointer_tab(
             ))
             .child(
                 div()
-                    .min_w(POINTER_CARD_MIN_W)
+                    .min_w(COLUMN_MIN_W)
                     .flex_1()
                     .child(scrolling_card(pal, cx)),
             )
@@ -596,11 +597,7 @@ fn pointer_grid_card(card: impl IntoElement) -> impl IntoElement {
     // window minimum after this tab's 20 px side insets, while still leaving a
     // usable slider: 332·2 + 16 + 20·2 = 720. In rems, the whole relationship
     // scales together.
-    div()
-        .min_w(POINTER_CARD_MIN_W)
-        .flex_1()
-        .h_full()
-        .child(card)
+    div().min_w(COLUMN_MIN_W).flex_1().h_full().child(card)
 }
 
 /// What the scrolling card shows for the selected device — `Default` is the
@@ -964,7 +961,10 @@ fn light_tab(
     )
 }
 
-/// Device tab: device details and configuration cards stacked.
+/// Device tab, in the Pointer tab's two columns: what can be changed on the
+/// left, led by the switch that governs all of it, and what the device is and
+/// which computers it knows on the right. Every device has a card in each
+/// column. Too narrow for both, the columns stack in that order.
 fn device_tab(
     disable_keys_panel: &gpui::Entity<DisableKeysPanel>,
     cx: &mut Context<AppView>,
@@ -982,30 +982,42 @@ fn device_tab(
         .is_some_and(|capabilities| capabilities.disable_keys);
     tab_body(
         DetailTab::Device,
-        ContentWidth::Small,
-        v_flex()
+        ContentWidth::Large,
+        h_flex()
             .w_full()
-            .gap_3()
-            .child(device_details_card(pal, cx))
-            .when(keyboard, |column| column.child(keyboard_card(pal, cx)))
-            .children(backlight::backlight_card(
-                backlight::BacklightFacts::current(cx),
-                pal,
-            ))
-            .children(easy_switch::easy_switch_card(
-                easy_switch::EasySwitchFacts::current(cx),
-                pal,
-            ))
-            .when(host_switch_keyboard, |column| {
-                column.child(PanelCard::new(
-                    tr!("device.switch_together"),
-                    Icon::empty().path("action-icons/refresh-cw.svg"),
-                    crate::features::keyboard::host_switch::target_table(cx),
-                ))
-            })
-            .child(configuration_card(pal, cx))
-            .children(show_disable_keys.then(|| disable_keys_panel.clone())),
+            .items_start()
+            .gap_4()
+            .flex_wrap()
+            .child(
+                device_column()
+                    .child(configuration_card(pal, cx))
+                    .when(keyboard, |column| column.child(keyboard_card(pal, cx)))
+                    .children(backlight::backlight_card(
+                        backlight::BacklightFacts::current(cx),
+                        pal,
+                    ))
+                    .children(show_disable_keys.then(|| disable_keys_panel.clone())),
+            )
+            .child(
+                device_column()
+                    .child(device_details_card(pal, cx))
+                    .children(easy_switch::easy_switch_card(
+                        easy_switch::EasySwitchFacts::current(cx),
+                        pal,
+                    ))
+                    .when(host_switch_keyboard, |column| {
+                        column.child(PanelCard::new(
+                            tr!("device.switch_together"),
+                            Icon::empty().path("action-icons/refresh-cw.svg"),
+                            crate::features::keyboard::host_switch::target_table(cx),
+                        ))
+                    }),
+            ),
     )
+}
+
+fn device_column() -> gpui::Div {
+    v_flex().flex_1().min_w(COLUMN_MIN_W).gap_4()
 }
 
 /// What the keyboard card knows: whether the keyboard has an Fn-lock control
@@ -1075,10 +1087,18 @@ fn keyboard_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
     PanelCard::new(
         tr!("device.keys"),
         Icon::empty().path("action-icons/keyboard.svg"),
-        v_flex().gap_4().child(fn_lock_row).child(os_layout_row),
+        divided_rows(
+            [
+                fn_lock_row.into_any_element(),
+                os_layout_row.into_any_element(),
+            ],
+            pal,
+        ),
     )
 }
 
+/// Device details card. The page header already shows the device's name, its
+/// battery glyph, and any connection trouble, so this card only lists facts.
 fn device_details_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
     let content = AppState::try_read(cx)
         .and_then(AppState::current_record)
@@ -1091,22 +1111,7 @@ fn device_details_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElem
                     .child(tr!("device.no_active_device"))
                     .into_any_element()
             },
-            |record| {
-                v_flex()
-                    .gap_3()
-                    .child(device_summary(
-                        &record.display_name,
-                        &record.model_name,
-                        record.kind,
-                        record.is_online(),
-                        pal,
-                    ))
-                    .when_some(record.battery.as_ref(), |this, battery| {
-                        this.child(BatteryIndicator::summary(battery))
-                    })
-                    .child(device_description_list(record, pal))
-                    .into_any_element()
-            },
+            |record| device_detail_rows(record, pal).into_any_element(),
         );
 
     PanelCard::new(
@@ -1142,35 +1147,35 @@ fn configuration_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoEleme
             },
         );
 
-    let content = v_flex()
-        .gap_3()
-        .child(device_enabled_row(device_enabled, pal))
-        .child(detail_list(
-            [
-                (tr!("profiles.active_profile"), app_profile),
-                (tr!("profiles.button_bindings"), binding_count.to_string()),
-                (tr!("profiles.gesture_bindings"), gesture_count.to_string()),
-                (tr!("pointer.dpi_presets"), preset_count.to_string()),
-            ],
-            pal,
+    let facts = [
+        (tr!("profiles.active_profile"), app_profile),
+        (tr!("profiles.button_bindings"), binding_count.to_string()),
+        (tr!("profiles.gesture_bindings"), gesture_count.to_string()),
+        (tr!("pointer.dpi_presets"), preset_count.to_string()),
+    ]
+    .map(|(label, value)| detail_row(label, value, pal).into_any_element());
+    let actions = h_flex()
+        .flex_wrap()
+        .justify_end()
+        .gap_2()
+        .child(sidebar_action(
+            "right-panel-settings",
+            IconName::Settings,
+            tr!("app.settings"),
+            |_event, _window, cx| crate::windows::settings::open(cx),
         ))
-        .child(
-            h_flex()
-                .gap_2()
-                .pt_1()
-                .child(sidebar_action(
-                    "right-panel-settings",
-                    IconName::Settings,
-                    tr!("app.settings"),
-                    |_event, _window, cx| crate::windows::settings::open(cx),
-                ))
-                .child(sidebar_action(
-                    "right-panel-config-folder",
-                    IconName::Folder,
-                    tr!("profiles.config_folder"),
-                    |_event, _window, cx| open_config_folder(cx),
-                )),
-        );
+        .child(sidebar_action(
+            "right-panel-config-folder",
+            IconName::Folder,
+            tr!("profiles.config_folder"),
+            |_event, _window, cx| open_config_folder(cx),
+        ));
+    let content = divided_rows(
+        std::iter::once(device_enabled_row(device_enabled, pal).into_any_element())
+            .chain(facts)
+            .chain([actions.into_any_element()]),
+        pal,
+    );
 
     PanelCard::new(
         tr!("device.configuration"),
@@ -1203,85 +1208,57 @@ fn device_enabled_row(device_enabled: bool, pal: Palette) -> impl IntoElement {
     )
 }
 
-fn device_summary(
-    name: &str,
-    model_name: &str,
-    kind: DeviceKind,
-    online: bool,
-    pal: Palette,
-) -> impl IntoElement {
-    let subtitle = if name == model_name {
-        kind_label(kind)
-    } else {
-        format!("{model_name} · {}", kind_label(kind))
-    };
-    h_flex()
-        .justify_between()
-        .gap_3()
-        .child(
-            v_flex()
-                .gap_1()
-                .flex_1()
-                .min_w_0()
-                .child(div().text_subheading().child(name.to_string()))
-                .child(
-                    div()
-                        .text_caption()
-                        .text_color(pal.text_muted)
-                        .child(subtitle),
-                ),
-        )
-        .child(status_badge(online, pal))
-}
-
-fn device_description_list(record: DeviceRecord, pal: Palette) -> impl IntoElement {
+/// The device's kind and model, then how it connects, its charge, and the
+/// identifiers support questions ask for.
+fn device_detail_rows(record: DeviceRecord, pal: Palette) -> impl IntoElement {
     // Cameras are plain UVC over the cable — no HID++ route, and their slot is
     // a synthetic 0 that would only mislead next to real receiver slots.
-    let is_camera = matches!(record.kind, DeviceKind::Camera);
-    let connection = if is_camera {
+    let connection = if matches!(record.kind, DeviceKind::Camera) {
         tr!("device.usb").to_string()
     } else {
         connection_summary(&record)
     };
-    let mut rows = vec![
-        (tr!("device.connection"), connection),
-        (tr!("device.device_key"), elided_key(&record.config_key)),
+    let battery = record
+        .battery
+        .as_ref()
+        .map(|battery| glance_hint(battery, record.is_online()));
+    let key = elided_key(&record.config_key);
+    let facts = [
+        Some((kind_label(record.kind).into(), record.model_name)),
+        Some((tr!("device.connection"), connection)),
+        battery.map(|battery| (tr!("device.battery"), battery)),
+        record
+            .serial_number
+            .map(|serial| (tr!("device.serial"), serial)),
+        Some((tr!("device.device_key"), key)),
     ];
-    if let Some(serial) = record.serial_number {
-        rows.push((tr!("device.serial"), serial));
-    }
-    detail_list(rows, pal)
+    divided_rows(
+        facts
+            .into_iter()
+            .flatten()
+            .map(|(label, value)| detail_row(label, value, pal)),
+        pal,
+    )
 }
 
-/// The Device tab's label/value lists. Label and value share the body size,
-/// so each row reads on one baseline; the muted label carries the hierarchy.
-/// The label column is in rems: a fixed 100 px cut "Geräteschlüssel" and
-/// longer translations into their values (#1856), and rems keep them intact
-/// as the interface scale grows.
-fn detail_list(
-    rows: impl IntoIterator<Item = (SharedString, String)>,
-    pal: Palette,
-) -> impl IntoElement {
-    DescriptionList::new()
-        .columns(1)
-        .label_width(rems(12.))
-        .bordered(false)
-        .children(rows.into_iter().map(|(label, value)| {
-            DescriptionItem::new(
-                div()
-                    .text_body()
-                    .text_color(pal.text_muted)
-                    .child(label)
-                    .into_any_element(),
-            )
-            .value(
-                div()
-                    .text_body()
-                    .text_color(pal.text_primary)
-                    .child(value)
-                    .into_any_element(),
-            )
-        }))
+/// One fact: its muted label on the leading edge and its value on the trailing
+/// edge, where the other rows of the tab keep their switch or button. The
+/// label keeps its full width in every language (#1856); a long value wraps.
+fn detail_row(label: SharedString, value: String, pal: Palette) -> impl IntoElement {
+    h_flex()
+        .w_full()
+        .items_start()
+        .gap_4()
+        .text_body()
+        .child(div().flex_none().text_color(pal.text_muted).child(label))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_right()
+                .text_color(pal.text_primary)
+                .child(value),
+        )
 }
 
 /// Show long machine keys (a camera's config key embeds the OS device path)
@@ -1302,8 +1279,8 @@ fn elided_key(key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use gpui::{
-        Context, IntoElement, ParentElement as _, Render, ScrollDelta, ScrollEvent, Styled as _,
-        TestAppContext, Window, div, point, px, size,
+        Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollDelta,
+        ScrollEvent, Styled as _, TestAppContext, Window, div, point, px, size,
     };
 
     use gpui::{AppContext as _, Modifiers, VisualTestContext};
@@ -1474,7 +1451,7 @@ mod tests {
                 .child(div().w(px(super::DETAIL_RAIL_W)).flex_shrink_0())
                 .child(super::tab_body(
                     super::DetailTab::Device,
-                    super::ContentWidth::Small,
+                    super::ContentWidth::Large,
                     device_enabled_row(true, theme::palette(cx)),
                 ))
         }
@@ -1502,6 +1479,47 @@ mod tests {
         assert!(
             body.right() <= window_w && switch.right() <= window_w,
             "body {body:?} and switch {switch:?} must end inside the {window_w:?} window"
+        );
+    }
+
+    /// A short and a long fact at the narrowest card's inner width.
+    struct DetailRowsHost;
+
+    impl Render for DetailRowsHost {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let pal = theme::palette(cx);
+            let row = |selector: &'static str, value: &str| {
+                div()
+                    .debug_selector(move || selector.into())
+                    .child(super::detail_row(
+                        "Geräteschlüssel".into(),
+                        value.to_owned(),
+                        pal,
+                    ))
+            };
+            div()
+                .w(px(300.))
+                .child(row("short-fact", "unit:4f4c4401"))
+                .child(row("long-fact", &elided_key(&"camera:0x1123".repeat(8))))
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_device_key_wraps_beside_its_label(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (_view, cx) = cx.add_window_view(|_, _| DetailRowsHost);
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let mut height = |selector| {
+            cx.debug_bounds(selector)
+                .expect("the fact renders")
+                .size
+                .height
+        };
+        assert!(
+            height("long-fact") >= height("short-fact") * 2.,
+            "a key too long for its card must wrap, not run out of the card"
         );
     }
 

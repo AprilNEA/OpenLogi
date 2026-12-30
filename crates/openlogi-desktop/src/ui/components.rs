@@ -273,6 +273,24 @@ pub(crate) fn stacked_row(
         )
 }
 
+/// A card's rows with a hairline between each pair. The first and last row sit
+/// flush, so the card's own padding is the only inset around them.
+pub(crate) fn divided_rows(
+    rows: impl IntoIterator<Item = impl IntoElement>,
+    pal: theme::Palette,
+) -> Div {
+    v_flex()
+        .w_full()
+        .children(rows.into_iter().enumerate().map(|(index, row)| {
+            div()
+                .w_full()
+                .when(index > 0, |slot| {
+                    slot.mt_2p5().pt_2p5().border_t_1().border_color(pal.border)
+                })
+                .child(row)
+        }))
+}
+
 /// The title and caption shared by [`toggle_row`] and [`stacked_row`].
 fn setting_text(pal: theme::Palette, title: SharedString, description: SharedString) -> Div {
     v_flex()

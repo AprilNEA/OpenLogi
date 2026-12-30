@@ -17,13 +17,14 @@ use gpui::{
     SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, WindowExt as _, button::Button, h_flex, input::InputState,
-    v_flex,
+    Disableable as _, Icon, IconName, WindowExt as _, h_flex, input::InputState, v_flex,
 };
 use openlogi_core::hid::{EasySwitchHosts, EasySwitchSlot, HostConnection, WriteError};
 
 use crate::state::{AppState, DeviceKey, EasySwitchLoad, HostRenameRefusal};
-use crate::ui::components::{PanelCard, control_input, save_cancel_footer};
+use crate::ui::components::{
+    PanelCard, control_button, control_input, divided_rows, save_cancel_footer,
+};
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{self, Palette, Typography as _};
 
@@ -55,7 +56,7 @@ impl EasySwitchFacts {
 
 /// The card, or `None` to hide it: no hosts feature, a device that turned out
 /// not to have one or reports no channels, or an offline device with no
-/// reading to show (the details card already says it is offline).
+/// reading to show (the page header already says it is offline).
 pub(super) fn easy_switch_card(facts: Option<EasySwitchFacts>, pal: Palette) -> Option<AnyElement> {
     let EasySwitchFacts {
         key,
@@ -100,13 +101,14 @@ fn host_rows(
     pal: Palette,
 ) -> impl IntoElement {
     v_flex()
-        .gap_4()
-        .children(
+        .gap_3()
+        .child(divided_rows(
             hosts
                 .slots
                 .iter()
                 .map(|slot| host_row(key, hosts, slot, reachable, pal)),
-        )
+            pal,
+        ))
         .children(refusal.map(|refusal| {
             div()
                 .debug_selector(|| "easy-switch-refusal".into())
@@ -165,8 +167,7 @@ fn host_row(
                     .debug_selector(move || format!("easy-switch-slot-{index}-rename"))
                     .flex_none()
                     .child(
-                        Button::new(("easy-switch-rename", index))
-                            .compact()
+                        control_button(("easy-switch-rename", index))
                             .label(tr!("common.rename_dialog"))
                             .disabled(!reachable)
                             .on_click(move |_event, window, cx| {

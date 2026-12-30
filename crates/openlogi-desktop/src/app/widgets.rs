@@ -233,11 +233,7 @@ pub(super) fn sidebar_action(
     label: SharedString,
     handler: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
-    control_button(id)
-        .icon(icon)
-        .label(label)
-        .on_click(handler)
-        .flex_1()
+    control_button(id).icon(icon).label(label).on_click(handler)
 }
 
 pub(super) fn route_label(
