@@ -60,7 +60,8 @@ use super::features::{BatteryProbe, ProbedFeatures};
 /// which also records HID++ 1.0, and adds the HID++ 1.0 battery registers to
 /// `BatteryProbe`.
 /// v20 adds the `Capabilities::change_host` flag (`0x1814` host switching).
-const SCHEMA_VERSION: u32 = 20;
+/// v21 adds the switch scan event indexes (0x1b20 and 0x8071).
+const SCHEMA_VERSION: u32 = 21;
 
 impl ProbeCacheError {
     /// Report why a store could not keep a snapshot.
@@ -260,6 +261,7 @@ mod tests {
             backlight: Some(16),
             lock_key_state: Some(17),
             hires_wheel: Some(19),
+            ..EventFeatureIndices::default()
         };
         let mut cache = HashMap::new();
         cache.insert(

@@ -243,7 +243,9 @@ impl Request for SetDpi {
 /// Apply a keyboard lighting configuration now.
 pub struct SetLighting {
     pub route: DeviceRoute,
-    pub lighting: Lighting,
+    /// Boxed: effects, zones and per-key colours make `Lighting` the largest
+    /// payload of any command.
+    pub lighting: Box<Lighting>,
 }
 
 impl Request for SetLighting {
@@ -254,7 +256,7 @@ impl Request for SetLighting {
             .set_lighting(
                 context::current(),
                 self.route.clone(),
-                self.lighting.clone(),
+                (*self.lighting).clone(),
             )
             .await
     }
