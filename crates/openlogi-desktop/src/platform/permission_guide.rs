@@ -42,13 +42,22 @@ pub(crate) fn open(permission: Permission, origin: &ClickEvent, window: &Window,
     if granted {
         return open_pane(permission, cx);
     }
-    match present(panel, origin, window, cx) {
-        Ok(()) => cx.set_global(Guided(Some(permission))),
-        Err(error) => {
-            warn!(error = %format_args!("{error:#}"), "could not present the System Settings guide");
-            open_pane(permission, cx);
+    let presented = match guide(panel, origin, window) {
+        Ok(guide) => guide.present(cx),
+        Err(error) => return open_pane_without_guide(permission, &error, cx),
+    };
+    cx.set_global(Guided(Some(permission)));
+    cx.spawn(async move |cx| {
+        if let Err(error) = presented.await {
+            cx.update(|cx| open_pane_without_guide(permission, &error.into(), cx));
         }
-    }
+    })
+    .detach();
+}
+
+fn open_pane_without_guide(permission: Permission, error: &anyhow::Error, cx: &mut App) {
+    warn!(error = %format_args!("{error:#}"), "could not present the System Settings guide");
+    open_pane(permission, cx);
 }
 
 /// Close the presented guide once `status` shows the agent holding the grant
@@ -63,20 +72,13 @@ pub(crate) fn dismiss_once_granted(status: &AgentStatus, cx: &mut App) {
     }
 }
 
-fn present(
-    panel: PrivacyPanel,
-    origin: &ClickEvent,
-    window: &Window,
-    cx: &mut App,
-) -> anyhow::Result<()> {
+fn guide(panel: PrivacyPanel, origin: &ClickEvent, window: &Window) -> anyhow::Result<Guide> {
     let agent = agent_app()?;
     let instruction = tr!("permissions.drag_app_into_list", app => agent.display_name.as_str());
-    Guide::new(panel)
+    Ok(Guide::new(panel)
         .host_app(agent)
         .instruction(instruction)
-        .launch_from(launch_bounds(origin), window)
-        .present(cx)?;
-    Ok(())
+        .launch_from(launch_bounds(origin), window))
 }
 
 /// The agent as a privacy list names it: the helper bundle when packaged, the

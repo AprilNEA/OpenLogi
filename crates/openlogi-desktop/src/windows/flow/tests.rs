@@ -1,6 +1,10 @@
 use std::collections::BTreeMap;
+use std::time::Duration;
 
-use gpui::{AppContext as _, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+use gpui::{
+    AppContext as _, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, TestAppContext,
+    VisualTestContext, point, px,
+};
 use gpui_kit::component::Root;
 use openlogi_core::config::{
     Config, FlowConfigParts, FlowDevice, FlowHostSlot, FlowLayout, FlowPeer, FlowPublicKey,
@@ -165,6 +169,21 @@ fn click(visual: &mut VisualTestContext, selector: &'static str) {
     draw(visual);
 }
 
+/// Press and release `key`, as a focused button needs, and let a dialog it
+/// closed fade out.
+fn press(visual: &mut VisualTestContext, key: &'static str) {
+    let keystroke = Keystroke::parse(key).unwrap();
+    visual.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    visual.simulate_event(KeyUpEvent { keystroke });
+    draw(visual);
+    visual.executor().advance_clock(Duration::from_secs(1));
+    draw(visual);
+}
+
 fn flow(visual: &mut VisualTestContext) -> FlowConfig {
     visual.update(|_, cx| AppState::try_read(cx).unwrap().flow_config().clone())
 }
@@ -285,8 +304,18 @@ fn the_switch_trigger_and_removal_write_the_flow_table(cx: &mut TestAppContext) 
         flow(visual).peer("Work PC").is_some(),
         "removing waits for confirmation"
     );
-    visual.simulate_keystrokes("enter");
-    draw(visual);
+    press(visual, "enter");
+    assert!(
+        visual.debug_bounds("dialog-0").is_none(),
+        "Enter answers the confirmation"
+    );
+    assert!(
+        flow(visual).peer("Work PC").is_some(),
+        "a destructive confirmation answers Enter with Cancel"
+    );
+    click(visual, "flow-remove");
+    press(visual, "tab");
+    press(visual, "enter");
     let flow = flow(visual);
     assert!(flow.peer("Work PC").is_none());
     assert!(flow.layout().is_empty());

@@ -130,6 +130,42 @@ fn a_dismissed_card_makes_room_for_one_that_was_waiting() {
     assert_eq!(ids(&shelf.dismiss(4)), vec![1, 2]);
 }
 
+/// The cards each open notice window shows.
+fn on_screen(cx: &mut TestAppContext) -> Vec<Vec<u64>> {
+    cx.update(|cx| {
+        cx.windows()
+            .into_iter()
+            .filter_map(|window| window.downcast::<NoticeView>())
+            .filter_map(|window| window.read(cx).ok().map(|view| ids(&view.cards)))
+            .collect()
+    })
+}
+
+/// GPUI opens a window after `present` returns, so newer cards can arrive
+/// while the window for the older ones is still on its way.
+#[gpui::test]
+fn newer_cards_replace_a_window_that_is_still_opening(cx: &mut TestAppContext) {
+    let _locale = crate::tests::LOCALE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let shelf = Rc::new(RefCell::new(NoticeShelf::default()));
+    let [older, newer] = [1, 2].map(|id| vec![low_battery(id, None, Some(15))]);
+
+    cx.update(|cx| present(cx, &shelf, older.clone()));
+    assert!(
+        on_screen(cx).is_empty(),
+        "the older window is still opening"
+    );
+    cx.update(|cx| present(cx, &shelf, newer));
+    cx.run_until_parked();
+    assert_eq!(on_screen(cx), [[2]], "only the newer cards show");
+
+    cx.update(|cx| present(cx, &shelf, older));
+    cx.update(|cx| present(cx, &shelf, Vec::new()));
+    cx.run_until_parked();
+    assert!(on_screen(cx).is_empty(), "no cards leave no window behind");
+}
+
 #[test]
 fn the_window_fits_its_cards_and_their_shadow() {
     assert_eq!(stack_size(1), size(px(344.0), px(88.0)));

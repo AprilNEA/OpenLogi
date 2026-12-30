@@ -145,7 +145,7 @@ impl Page {
                 let Some((record_key, tab)) = profile_page(state) else {
                     return false;
                 };
-                windows::main_window::navigate(cx, |view, cx| {
+                windows::main_window::navigate(cx, move |view, cx| {
                     view.open_device(record_key, cx);
                     view.active_tab = tab;
                 });
@@ -163,7 +163,7 @@ impl Page {
                     return false;
                 };
                 let tab = *tab;
-                windows::main_window::navigate(cx, |view, cx| {
+                windows::main_window::navigate(cx, move |view, cx| {
                     view.open_device(record_key, cx);
                     view.active_tab = tab;
                 });

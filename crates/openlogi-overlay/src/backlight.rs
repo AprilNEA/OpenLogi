@@ -1,8 +1,9 @@
 //! Compact transient keyboard-backlight indicator.
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, IntoElement, ParentElement, Render, Size, Styled,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, px,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, IntoElement, ParentElement,
+    Render, Size, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
+    WindowKind, WindowOptions, div, px,
 };
 use openlogi_core::hid::backlight::max_backlight_level;
 use openlogi_ipc::BacklightObservation;
@@ -99,58 +100,67 @@ pub(crate) fn window_title() -> String {
 
 /// Open the backlight indicator with the captured backend's preferred surface,
 /// falling back to its ordinary window if the preferred surface cannot open.
-pub(crate) fn open_window<H>(
+pub(crate) async fn open_window<H>(
     options: WindowOptions,
     backend: IndicatorBackend,
-    open: impl FnMut(WindowOptions) -> anyhow::Result<H>,
+    open: impl AsyncFnMut(WindowOptions) -> anyhow::Result<H>,
 ) -> Option<H> {
     let alternatives = backend
         .windows(options)
         .into_iter()
         .map(|options| vec![options])
         .collect();
-    platform::open_first(alternatives, open)
+    platform::open_first(alternatives, open).await
 }
 
 /// Show `observation`, update the open indicator in place, or close it when
 /// `observation.visible` is `false`.
-pub(crate) fn present(cx: &mut App, observation: &BacklightObservation) {
+///
+/// Await it before presenting the next observation: until it resolves, a
+/// window it asked for is not open yet, so the next call could neither update
+/// nor close it.
+pub(crate) async fn present(cx: &mut AsyncApp, observation: &BacklightObservation) {
     let title = window_title();
-    for handle in cx.windows() {
-        if let Some(view) = handle.downcast::<BacklightView>() {
-            let _ = view.update(cx, |view, window, cx| {
-                window.set_window_title(&title);
-                view.observation = observation.clone();
-                cx.notify();
-            });
-        }
-    }
+    let open: Vec<WindowHandle<BacklightView>> = cx.update(|cx| {
+        cx.windows()
+            .iter()
+            .filter_map(AnyWindowHandle::downcast)
+            .collect()
+    });
     if !observation.visible {
-        for handle in cx.windows() {
-            if handle.downcast::<BacklightView>().is_some() {
-                let _ = handle.update(cx, |_, window, _| window.remove_window());
-            }
+        for view in open {
+            let _ = view.update(cx, |_, window, _| window.remove_window());
         }
         return;
     }
-    if cx
-        .windows()
-        .iter()
-        .all(|handle| handle.downcast::<BacklightView>().is_none())
-    {
-        let options = window_options(cx);
-        let opened = open_window(options, IndicatorBackend::current(), |options| {
-            cx.open_window(options, |window, cx| {
+    if open.is_empty() {
+        let options = cx.update(window_options);
+        let opened = open_window(options, IndicatorBackend::current(), async |options| {
+            let title = title.clone();
+            let observation = observation.clone();
+            cx.open_window(options, move |window, cx| {
                 window.set_window_title(&title);
-                cx.new(|_| BacklightView::new(observation.clone()))
+                cx.new(|_| BacklightView::new(observation))
             })
-        });
+            .await
+        })
+        .await;
         debug!(success = opened.is_some(), "backlight window opened");
+        return;
+    }
+    for view in open {
+        let _ = view.update(cx, |view, window, cx| {
+            window.set_window_title(&title);
+            view.observation = observation.clone();
+            cx.notify();
+        });
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use futures_lite::future::block_on;
+
     use super::*;
 
     #[gpui::test]
@@ -170,7 +180,7 @@ mod tests {
             let options = cx.update(window_options);
             let bounds = options.window_bounds;
             let mut attempted = Vec::new();
-            let opened = open_window(options, backend, |options| {
+            let opened = block_on(open_window(options, backend, async |options| {
                 assert_eq!(options.app_id.as_deref(), Some("openlogi-backlight-osd"));
                 assert_eq!(options.window_bounds, bounds);
                 assert!(!options.focus);
@@ -200,7 +210,7 @@ mod tests {
                     anyhow::bail!("compositor refused the preferred layer surface");
                 }
                 Ok(attempted.len())
-            });
+            }));
             assert_eq!(attempted, expected, "backlight opening order");
             assert_eq!(opened, Some(expected.len()), "a backlight window opened");
         }

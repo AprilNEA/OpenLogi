@@ -178,7 +178,7 @@ mod tests {
             ("de", UiScale::ExtraLarge, 220., false),
         ] {
             rust_i18n::set_locale(locale);
-            let handle = cx.update(|cx| {
+            cx.update(|cx| {
                 let mut config = Config::ephemeral();
                 config.app_settings.ui_scale = scale;
                 let (commands, _) = tokio::sync::mpsc::unbounded_channel();
@@ -187,8 +187,12 @@ mod tests {
                 });
                 AppState::set_global(state, cx);
                 open(cx);
+            });
+            cx.run_until_parked();
+            let handle = cx.update(|cx| {
                 cx.global::<windows::WindowRegistry>()
                     .update_consent
+                    .handle()
                     .unwrap()
             });
             let mut visual = VisualTestContext::from_window(handle.into(), cx);
