@@ -1,0 +1,25 @@
+# Owner: openlogi_ui::action_icons::GLYPH_SCALE — the single scale used to
+# normalize action glyphs on physical keypad tiles and in desktop previews.
+id: ui-keypad-glyph-scale-owner
+language: rust
+severity: error
+message: Use openlogi_ui::action_icons::GLYPH_SCALE; keypad action glyphs have one scale owner for hardware and desktop previews.
+note: |
+  The agent private GLYPH_SCALE and a desktop fixed icon size let the same
+  action glyph occupy different fractions of the physical tile and its preview.
+  See "Single source of truth" in AGENTS.md.
+files:
+  - crates/openlogi-agent-core/src/watchers/key_display/**/*.rs
+  - crates/openlogi-desktop/src/features/profiles/**/*.rs
+  - crates/openlogi-desktop/src/features/keyboard/function_row/keypad.rs
+ignores:
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  any:
+    - all:
+        - pattern: 'const $NAME: f32 = $VALUE;'
+        - regex: '(?i)const\s+[a-z0-9_]*(glyph|icon)[a-z0-9_]*\s*:\s*f32\s*=\s*0\.\d+'
+    - all:
+        - pattern: '$OBJ.size(px($SIDE * $SCALE))'
+        - regex: '(?i)\.size\(\s*px\(\s*[a-z0-9_\.]*(cap|key)[a-z0-9_\.]*\s*\*\s*[0-9]+(\.[0-9]+)?\s*\)\s*\)'

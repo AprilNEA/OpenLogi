@@ -48,6 +48,8 @@ pub(super) struct ConfigState {
     /// The revision of `config.toml` the agent last reported it loaded, or
     /// `None` before its first report.
     agent_revision: Option<ConfigRevision>,
+    /// Changes to the live config, including in-memory edits and external reloads.
+    generation: u64,
 }
 
 impl ConfigState {
@@ -63,6 +65,7 @@ impl ConfigState {
             persistence,
             issue,
             agent_revision: None,
+            generation: 0,
         }
     }
 
@@ -84,6 +87,14 @@ impl ConfigState {
                 ConfigRevision::default()
             }
         }
+    }
+
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn advance_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
     }
 
     /// Whether another writer saved `config.toml` since this process last
@@ -123,7 +134,25 @@ impl ConfigState {
     /// must follow it with the appropriate `AppState` persistence path; startup
     /// migration and tests are the only intentional in-memory-only callers.
     pub(super) fn edit<R>(&mut self, edit: impl FnOnce(&mut Config) -> R) -> R {
-        edit(&mut self.current)
+        let previous = self.current.clone();
+        let result = edit(&mut self.current);
+        if !self.current.same_persisted_content(&previous) {
+            self.advance_generation();
+        }
+        result
+    }
+
+    /// Route adoption and identity reconciliation report their own changes.
+    /// Trust that result rather than cloning the live config on every snapshot.
+    pub(super) fn reconcile_inventory(
+        &mut self,
+        reconcile: impl FnOnce(&mut Config) -> bool,
+    ) -> bool {
+        let changed = reconcile(&mut self.current);
+        if changed {
+            self.advance_generation();
+        }
+        changed
     }
 
     /// Persist the live revision, restoring the last persisted one on failure.
@@ -173,7 +202,7 @@ impl ConfigState {
 
     /// Refresh the tracked source revision for feature-local conflict retry.
     pub(super) fn refresh_feature(&mut self) -> Result<(), String> {
-        match &self.persistence {
+        let result = match &self.persistence {
             ConfigPersistence::UserFile(file) => {
                 let (config, file) = file.reload().map_err(|error| error.to_string())?;
                 self.current = config.clone();
@@ -186,7 +215,11 @@ impl ConfigState {
                 self.current.clone_from(&self.persisted);
                 Ok(())
             }
+        };
+        if result.is_ok() {
+            self.advance_generation();
         }
+        result
     }
 
     pub(super) fn apply_reload_result(
@@ -207,6 +240,7 @@ impl ConfigState {
 
     fn restore(&mut self) {
         self.current.clone_from(&self.persisted);
+        self.advance_generation();
     }
 }
 

@@ -26,3 +26,13 @@ fn write_and_read(config: &Config) -> Config {
     config.save_to_path(&path).expect("save");
     Config::load_from_path(&path).expect("load")
 }
+
+#[test]
+fn persisted_content_comparison_ignores_ephemeral_but_not_real_edits() {
+    let config = Config::default();
+    assert!(config.same_persisted_content(&Config::ephemeral()));
+
+    let mut changed = config.clone();
+    changed.selected_device = Some("serial:test".to_string());
+    assert!(!config.same_persisted_content(&changed));
+}

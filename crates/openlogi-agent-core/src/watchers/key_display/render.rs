@@ -1,27 +1,101 @@
-//! Rasterize a key face into the JPEG tile a keypad's LCD key displays.
-//!
-//! Pure CPU work with no device I/O: the action's embedded icon (the same
-//! glyph the settings app and the Actions Ring draw) is rendered white on
-//! black, centred in a tile the size the panel's keys are, and encoded as
-//! the baseline JPEG the vendor image write carries.
+//! Rasterize action icons and cache custom images as the JPEG tiles a
+//! keypad's LCD keys display. Icon rasterization is pure CPU work; the cache
+//! owns config-relative file reads and normalization through `openlogi-core`.
 
+use std::collections::HashMap;
 use std::io::Cursor;
+use std::path::PathBuf;
 
 use image::ExtendedColorType;
 use image::ImageEncoder as _;
 use image::codecs::jpeg::JpegEncoder;
 use openlogi_core::binding::ActionRingIcon;
+use openlogi_core::config::{KeyImageSource, is_safe_relative_image_path};
+use openlogi_core::key_image::{read_key_image, render_key_image};
+use openlogi_core::paths;
 use openlogi_hid::KeyImageJpeg;
+use openlogi_ui::action_icons::{GLYPH_SCALE, embedded_icon};
 use resvg::{tiny_skia, usvg};
 use thiserror::Error;
+use tracing::warn;
 
 /// What one LCD key shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum KeyFace {
     /// Nothing — the key is unbound, so it does nothing and shows nothing.
     Blank,
     /// The glyph of the action the key is bound to.
     Icon(ActionRingIcon),
+    /// A config-relative custom image and the icon used if loading fails.
+    Custom {
+        /// Image path relative to the configuration directory.
+        path: PathBuf,
+        /// Action glyph to show when the image cannot be loaded.
+        fallback: ActionRingIcon,
+    },
+}
+
+/// Normalized custom tiles by config-relative path and tile size. Failures
+/// are cached until the next config reload so a missing file is not retried
+/// and logged on every publish; fixing the file or config clears the cache.
+#[derive(Default)]
+pub struct ImageCache {
+    root: Option<PathBuf>,
+    files: HashMap<(PathBuf, u16), Result<KeyImageJpeg, String>>,
+}
+
+impl ImageCache {
+    /// Forget every normalized tile after a config replacement.
+    pub fn clear(&mut self) {
+        self.files.clear();
+    }
+
+    /// Point the cache at a temporary config directory in tests.
+    #[cfg(test)]
+    pub fn set_root(&mut self, root: PathBuf) {
+        self.root = Some(root);
+    }
+
+    /// Load a custom source, or return `None` for an action icon or a failure.
+    /// The caller falls back to the action icon on `None`.
+    pub fn load(&mut self, source: &KeyImageSource, size: u16) -> Option<KeyImageJpeg> {
+        let KeyImageSource::Custom(relative) = source else {
+            return None;
+        };
+        if !is_safe_relative_image_path(relative) {
+            warn!(path = ?relative, "unsafe key image path — using action icon");
+            return None;
+        }
+        if self.root.is_none() {
+            self.root = paths::config_dir().ok();
+        }
+        let Some(root) = self.root.as_deref() else {
+            warn!("config directory is unavailable — using action icon");
+            return None;
+        };
+        let key = (relative.clone(), size);
+        if let Some(cached) = self.files.get(&key) {
+            return cached.as_ref().ok().cloned();
+        }
+        let path = root.join(relative);
+        let result = read_key_image(&path)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| {
+                render_key_image(&bytes, size)
+                    .map_err(|error| error.to_string())
+                    .and_then(|jpeg| {
+                        KeyImageJpeg::new(jpeg).ok_or_else(|| {
+                            "encoded tile exceeds the image length field".to_string()
+                        })
+                    })
+            });
+        if let Err(error) = &result {
+            warn!(%error, path = %path.display(), "key image could not be loaded — using action icon");
+        }
+        let tile = result.as_ref().ok().cloned();
+        self.files.insert(key, result);
+        tile
+    }
 }
 
 /// Why a face could not be turned into a tile. Every arm is a defect in the
@@ -46,30 +120,31 @@ pub enum RenderError {
     /// write can declare.
     #[error("cannot encode the tile: {0}")]
     Encode(String),
+    /// The blocking image-loading task failed.
+    #[error("key image loading task failed: {0}")]
+    Load(String),
 }
 
-/// Share of the tile's side the glyph spans; the rest is margin, so the icon
-/// clears the key's rounded bezel.
-const GLYPH_SCALE: f32 = 0.55;
 /// Encoder quality for a flat two-tone glyph: high enough that the stroke
 /// edges stay clean, while a tile stays near 1–2 KiB, one image packet.
 const JPEG_QUALITY: u8 = 90;
 
 /// Render `face` as a `size`-square tile.
-pub fn render_tile(face: KeyFace, size: u16) -> Result<KeyImageJpeg, RenderError> {
+pub fn render_tile(face: &KeyFace, size: u16) -> Result<KeyImageJpeg, RenderError> {
     let mut pixmap = tiny_skia::Pixmap::new(u32::from(size), u32::from(size))
         .ok_or(RenderError::TileSize(size))?;
     pixmap.fill(tiny_skia::Color::BLACK);
-    if let KeyFace::Icon(icon) = face {
-        draw_icon(&mut pixmap, icon)?;
+    match face {
+        KeyFace::Blank => {}
+        KeyFace::Icon(icon) => draw_icon(&mut pixmap, *icon)?,
+        KeyFace::Custom { fallback, .. } => draw_icon(&mut pixmap, *fallback)?,
     }
     encode(&pixmap, size)
 }
 
 fn draw_icon(pixmap: &mut tiny_skia::Pixmap, icon: ActionRingIcon) -> Result<(), RenderError> {
     let path = icon.asset_path();
-    let svg =
-        openlogi_ui::action_icons::embedded_icon(path).ok_or(RenderError::MissingIcon(path))?;
+    let svg = embedded_icon(path).ok_or(RenderError::MissingIcon(path))?;
     // The glyphs stroke with `currentColor`, which a renderer outside a
     // styled document resolves to black — invisible on the panel.
     let svg = String::from_utf8_lossy(svg).replace("currentColor", "#ffffff");

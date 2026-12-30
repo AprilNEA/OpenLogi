@@ -120,6 +120,52 @@ capabilities = { buttons = true, pointer = true, lighting = false, scroll_invers
 }
 
 #[test]
+fn key_image_sources_round_trip_and_reject_unsafe_paths() {
+    let button = ButtonId::Back;
+    let app = "com.example.Editor";
+    let mut config = Config::default();
+    config.set_key_image_source(
+        "mouse",
+        None,
+        button,
+        Some(KeyImageSource::Custom("images/keys/mute.png".into())),
+    );
+    config.set_key_image_source("mouse", Some(app), button, Some(KeyImageSource::ActionIcon));
+
+    let loaded = write_and_read(&config);
+    assert_eq!(
+        loaded.stored_key_image_source("mouse", None, button),
+        Some(&KeyImageSource::Custom("images/keys/mute.png".into()))
+    );
+    assert_eq!(
+        loaded.stored_key_image_source("mouse", Some(app), button),
+        Some(&KeyImageSource::ActionIcon)
+    );
+
+    let assert_unsafe = |unsafe_path: &str| {
+        let mut config = Config::default();
+        config.set_key_image_source(
+            "mouse",
+            None,
+            button,
+            Some(KeyImageSource::Custom(unsafe_path.into())),
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        config.save_to_path(&path).expect("save config");
+        assert_matches!(
+            Config::load_from_path(&path),
+            Err(ConfigError::InvalidKeyImage { .. })
+        );
+    };
+    for unsafe_path in ["/tmp/mute.png", "../mute.png"] {
+        assert_unsafe(unsafe_path);
+    }
+    #[cfg(windows)]
+    assert_unsafe(r"C:\images\mute.png");
+}
+
+#[test]
 fn persisted_numeric_contracts_reject_unsafe_values() {
     for body in [
         "schema_version = 6\n[app_settings]\nthumbwheel_sensitivity = 0\n",

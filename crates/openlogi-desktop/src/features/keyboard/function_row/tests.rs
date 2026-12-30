@@ -873,6 +873,18 @@ fn an_overview_row_points_at_its_key_and_opens_it(cx: &mut gpui::TestAppContext)
     });
 }
 
+#[gpui::test]
+fn global_function_keys_do_not_offer_keypad_page_turns(cx: &mut gpui::TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (_, cx) = keys_tab(cx);
+    let f1 = cx.debug_bounds("key-target-1").unwrap();
+    cx.simulate_click(f1.center(), gpui::Modifiers::default());
+    redraw(cx);
+    assert!(cx.debug_bounds("panel-action-Copy").is_some());
+    assert!(cx.debug_bounds("panel-action-PreviousKeypadPage").is_none());
+    assert!(cx.debug_bounds("panel-action-NextKeypadPage").is_none());
+}
+
 /// A key's action list is taller than its cap. It must show the app's
 /// scrollbar over a viewport of exactly the cap, and the wheel must scroll
 /// the rows under it; without a scrollbar nothing says the list goes on.
@@ -1468,6 +1480,163 @@ fn removing_the_edited_page_drops_its_draft(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn keypad_removal_requires_the_reviewed_profile_and_last_page(cx: &mut gpui::TestAppContext) {
+    use crate::state::tests::keypad_pages::keypad_state;
+    use gpui::AppContext as _;
+    use gpui_kit::component::{Root, WindowExt};
+    use openlogi_core::binding::GridSlot;
+
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (mut state, _commands) = keypad_state();
+    let second = KeypadPage::new(2).unwrap();
+    let third = KeypadPage::new(3).unwrap();
+    let button = ButtonId::Grid(GridSlot {
+        page: second,
+        key: GridKey::Middle,
+    });
+    let _ = state.commit_keypad_pages(second);
+    let _ = state.commit_binding(button, Action::Copy);
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::register_builtin_themes(cx);
+        cx.set_reduce_motion(true);
+        let state = cx.new(|_| state);
+        AppState::set_global(state, cx);
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(FunctionRowView::new);
+        Root::new(view, window, cx)
+    });
+    cx.simulate_resize(gpui::size(px(1296.), px(828.)));
+    let ask = |cx: &mut gpui::VisualTestContext| {
+        settle(cx);
+        let remove = cx.debug_bounds("keypad-remove-page").unwrap();
+        cx.simulate_click(remove.center(), gpui::Modifiers::default());
+        settle(cx);
+        assert!(cx.update(WindowExt::has_active_dialog));
+    };
+    let confirm = |cx: &mut gpui::VisualTestContext, expected| {
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        settle(cx);
+        assert!(!cx.update(WindowExt::has_active_dialog));
+        cx.update(|_, cx| {
+            let state = AppState::try_read(cx).unwrap();
+            assert_eq!(state.current_keypad_pages(), expected);
+            assert_eq!(state.button_bindings().get(&button), Some(&Action::Copy));
+        });
+    };
+
+    ask(cx);
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| {
+            state.set_editing_app(Some("com.apple.Safari".into()))
+        });
+    });
+    confirm(cx, second);
+
+    ask(cx);
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| state.commit_keypad_pages(third));
+    });
+    confirm(cx, third);
+
+    // A fresh click removes the new empty last page without touching the bound one.
+    let remove = cx.debug_bounds("keypad-remove-page").unwrap();
+    cx.simulate_click(remove.center(), gpui::Modifiers::default());
+    ask(cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let state = AppState::try_read(cx).unwrap();
+        assert_eq!(state.current_keypad_pages(), KeypadPage::FIRST);
+        assert!(!state.button_bindings().contains_key(&button));
+    });
+}
+
+/// Removing the edited page must clamp before the profile panel schedules
+/// previews; otherwise the first frame after removal loads the removed page.
+#[gpui::test]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "Locale must stay fixed across awaits to serialize parallel tests"
+)]
+async fn removing_the_edited_page_loads_previews_for_the_clamped_page(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::app_assets::KEYPAD_PRESETS;
+    use crate::state::tests::keypad_pages::keypad_state;
+    use gpui::AppContext as _;
+    use openlogi_core::binding::GridSlot;
+
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let second = KeypadPage::new(2).unwrap();
+    let first_button = ButtonId::Grid(GridSlot {
+        page: KeypadPage::FIRST,
+        key: GridKey::TopLeft,
+    });
+    let second_button = ButtonId::Grid(GridSlot {
+        page: second,
+        key: GridKey::TopLeft,
+    });
+    let (mut state, _commands) = keypad_state();
+    let _ = state.commit_keypad_pages(second);
+    let _ = state.commit_binding(first_button, Action::Copy);
+    let _ = state.commit_binding(second_button, Action::Copy);
+    let directory = tempfile::tempdir().unwrap();
+    let relative = PathBuf::from("page-one.png");
+    std::fs::write(directory.path().join(&relative), KEYPAD_PRESETS[0].bytes).unwrap();
+    let _ =
+        state.commit_keypad_key_image(first_button, Some(KeyImageSource::Custom(relative.clone())));
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::register_builtin_themes(cx);
+        cx.set_reduce_motion(true);
+        let state = cx.new(|_| state);
+        AppState::set_global(state, cx);
+    });
+    let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
+    let panel = view.read_with(cx, |view, _| view.profile_panel.clone());
+    panel.update(cx, |panel, _| {
+        panel.set_config_root(directory.path().to_path_buf());
+    });
+    view.update(cx, |view, cx| {
+        view.sync_edit_scope(AppState::try_read(cx));
+        view.set_keypad_page(second, cx);
+    });
+    cx.simulate_resize(gpui::size(px(1296.), px(828.)));
+    settle(cx);
+
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| state.commit_keypad_pages(KeypadPage::FIRST));
+    });
+    // This is deliberately the first frame after removal. A second frame would
+    // hide the old ordering bug because the view has then clamped its page.
+    redraw(cx);
+    let tile_size = mx_keypad().unwrap().key_display.key_size;
+    cx.cx
+        .condition(&panel, |panel, _| {
+            !matches!(panel.preview(&relative, tile_size), Preview::Loading)
+        })
+        .await;
+
+    let preview = view.read_with(cx, |view, cx| {
+        view.profile_panel.read(cx).preview(&relative, tile_size)
+    });
+    assert!(
+        matches!(preview, Preview::Ready(_)),
+        "the clamped page's preview was not loaded"
+    );
+    assert_eq!(
+        view.read_with(cx, |view, _| view.keypad_page),
+        KeypadPage::FIRST
+    );
+    redraw(cx);
+    assert!(cx.debug_bounds("keypad-custom-image-0").is_some());
+}
+
+#[gpui::test]
 fn switching_the_app_profile_drops_a_draft_for_the_old_one(cx: &mut gpui::TestAppContext) {
     let (state, _commands) = crate::state::tests::keypad_pages::keypad_state();
     cx.update(|cx| {
@@ -1491,5 +1660,698 @@ fn switching_the_app_profile_drops_a_draft_for_the_old_one(cx: &mut gpui::TestAp
             // The key stays selected: only the draft belonged to the profile.
             assert_eq!(view.selected_key, Some(0));
         });
+    });
+}
+
+struct NarrowKeypadPaneHarness {
+    view: Entity<FunctionRowView>,
+    slots: Vec<KeySlot>,
+}
+
+impl Render for NarrowKeypadPaneHarness {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        use super::keypad::KeypadPane;
+
+        theme::apply_scale(window, openlogi_core::config::UiScale::ExtraLarge);
+        keypad_test_body(
+            KeypadPane::new(
+                self.slots.clone(),
+                Some(PathBuf::from("missing-keypad.png")),
+                (204., 286.),
+                self.view.clone(),
+            )
+            .selected(2),
+        )
+    }
+}
+
+/// The real Keys view inside the main window's rail and scrolling tab body.
+struct MinimumWindowKeypadHarness {
+    view: Entity<FunctionRowView>,
+}
+
+impl Render for MinimumWindowKeypadHarness {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        theme::apply_ui_scale(window, cx);
+        keypad_test_body(self.view.clone())
+    }
+}
+
+fn keypad_test_body(content: impl IntoElement) -> impl IntoElement {
+    use gpui_kit::component::scroll::ScrollableElement as _;
+
+    h_flex()
+        .size_full()
+        .child(div().w(px(theme::DETAIL_RAIL_W)).flex_shrink_0())
+        .child(
+            // Scrollable forwards debug selectors to the moving content,
+            // which can extend below the window. Measure its fixed parent.
+            div()
+                .debug_selector(|| "keypad-min-window-body".into())
+                .flex_1()
+                .h_full()
+                .min_w_0()
+                .child(
+                    v_flex()
+                        .size_full()
+                        .items_center()
+                        .overflow_y_scrollbar()
+                        .id("keypad-body-scroll")
+                        .p(theme::SCREEN_PAD.rems())
+                        .child(
+                            div()
+                                .w_full()
+                                .max_w(theme::ContentWidth::DoubleExtraLarge.rems())
+                                .child(content),
+                        ),
+                ),
+        )
+}
+
+fn scroll_keypad_control_into_view(
+    cx: &mut gpui::VisualTestContext,
+    viewport_selector: &'static str,
+    control_selector: &'static str,
+) {
+    let viewport = cx
+        .debug_bounds(viewport_selector)
+        .unwrap_or_else(|| panic!("missing viewport {viewport_selector}"));
+    let control = cx.debug_bounds(control_selector).expect("scroll target");
+    let margin = cx.update(|window, _| window.rem_size());
+    let delta = if control.top() < viewport.top() {
+        viewport.top() - control.top() + margin
+    } else if control.bottom() > viewport.bottom() {
+        viewport.bottom() - control.bottom() - margin
+    } else {
+        px(0.)
+    };
+    if delta != px(0.) {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: viewport.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), delta)),
+            ..Default::default()
+        });
+        settle(cx);
+    }
+}
+
+fn assert_inside(outer: Bounds<gpui::Pixels>, inner: Bounds<gpui::Pixels>) {
+    assert!(
+        inner.size.width > px(0.)
+            && inner.size.height > px(0.)
+            && inner.left() >= outer.left() - px(1.)
+            && inner.right() <= outer.right() + px(1.)
+            && inner.top() >= outer.top() - px(1.)
+            && inner.bottom() <= outer.bottom() + px(1.),
+        "{inner:?} outside {outer:?}"
+    );
+}
+
+fn exercise_keypad_pages(cx: &mut gpui::VisualTestContext, view: &Entity<FunctionRowView>) {
+    let body = "keypad-min-window-body";
+    // End on the first page, where the stencil test's binding lives.
+    for page in KeypadPage::MAX.through().skip(1).chain([KeypadPage::FIRST]) {
+        let selector: &'static str = format!("keypad-page-{page}").leak();
+        scroll_keypad_control_into_view(cx, body, selector);
+        let button = cx.debug_bounds(selector).unwrap();
+        assert_inside(cx.debug_bounds(body).unwrap(), button);
+        assert_inside(cx.debug_bounds("keypad-page-bar").unwrap(), button);
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        settle(cx);
+        assert_eq!(view.read_with(cx, |view, _| view.keypad_page), page);
+    }
+    for selector in [
+        "keypad-add-page",
+        "keypad-remove-page",
+        "keypad-import-profile",
+        "keypad-export-profile",
+    ] {
+        scroll_keypad_control_into_view(cx, body, selector);
+        let button = cx.debug_bounds(selector).unwrap();
+        assert_inside(cx.debug_bounds(body).unwrap(), button);
+        assert_inside(cx.debug_bounds("keypad-page-bar").unwrap(), button);
+    }
+}
+
+async fn confirm_then_cancel_export(
+    cx: &mut gpui::VisualTestContext,
+    panel: &Entity<ProfilesPanel>,
+) {
+    let export = cx.debug_bounds("keypad-export-profile").unwrap();
+    cx.simulate_click(export.center(), gpui::Modifiers::default());
+    settle(cx);
+    assert!(cx.debug_bounds("keypad-export-warning").is_some());
+    assert!(panel.read_with(cx, |panel, _| panel.is_busy()));
+    assert!(!cx.did_prompt_for_new_path());
+    cx.simulate_keystrokes("enter");
+    let test_cx = cx.cx.clone();
+    cx.cx
+        .condition(panel, move |_, _| test_cx.did_prompt_for_new_path())
+        .await;
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
+    cx.cx.condition(panel, |panel, _| !panel.is_busy()).await;
+    settle(cx);
+    assert!(cx.debug_bounds("keypad-export-warning").is_none());
+    assert!(!cx.did_prompt_for_new_path());
+    assert!(!panel.read_with(cx, |panel, _| panel.is_busy()));
+}
+
+#[gpui::test]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "Locale must stay fixed across awaits to serialize parallel tests"
+)]
+async fn keypad_export_and_last_stencil_are_reachable_at_125_percent_in_the_minimum_window(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::state::tests::keypad_pages::keypad_state;
+    use gpui::{AppContext as _, Modifiers};
+    use openlogi_core::config::UiScale;
+
+    // The authored main-window floor in windows/main_window.rs.
+    const MIN_WINDOW: gpui::Size<gpui::Pixels> = gpui::size(px(720.), px(680.));
+
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (mut state, _commands) = keypad_state();
+    let button = ButtonId::grid(GridKey::TopLeft);
+    let _ = state.commit_binding(button, Action::Copy);
+    let _ = state.commit_keypad_pages(KeypadPage::MAX);
+    let _ = state.commit_ui_scale(UiScale::ExtraLarge);
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::register_builtin_themes(cx);
+        cx.set_reduce_motion(true);
+        let state = cx.new(|_| state);
+        AppState::set_global(state, cx);
+    });
+    let view = cx.update(|cx| cx.new(FunctionRowView::new));
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let host = cx.new(|_| MinimumWindowKeypadHarness { view: view.clone() });
+        gpui_kit::component::Root::new(host, window, cx)
+    });
+    let panel = view.read_with(cx, |view, _| view.profile_panel.clone());
+    let directory = tempfile::tempdir().unwrap();
+    panel.update(cx, |panel, _| {
+        panel.set_config_root(directory.path().to_path_buf());
+    });
+    view.update(cx, |view, cx| {
+        view.sync_edit_scope(AppState::try_read(cx));
+        view.select_key(Some(0), cx);
+    });
+    cx.simulate_resize(MIN_WINDOW);
+    // ExtraLarge is the app's 125% interface scale; also cover GPUI's display scale.
+    cx.simulate_scale_factor_change(1.25);
+    settle(cx);
+    redraw(cx);
+    assert_eq!(cx.update(|window, _| window.rem_size()), px(20.));
+    assert_approx_eq(cx.update(|window, _| window.scale_factor()), 1.25);
+
+    exercise_keypad_pages(cx, &view);
+    confirm_then_cancel_export(cx, &panel).await;
+
+    assert_eq!(view.read_with(cx, |view, _| view.selected_key), Some(0));
+    scroll_keypad_control_into_view(cx, "keypad-min-window-body", "keypad-use-action-icon");
+    let action = cx.debug_bounds("keypad-use-action-icon").unwrap();
+    assert_inside(cx.debug_bounds("keypad-min-window-body").unwrap(), action);
+    cx.simulate_click(action.center(), Modifiers::default());
+    settle(cx);
+    scroll_keypad_control_into_view(cx, "keypad-stencil-panel", "keypad-stencil-Channel3");
+
+    let viewport = cx.debug_bounds("keypad-stencil-panel").unwrap();
+    let last = cx.debug_bounds("keypad-stencil-Channel3").unwrap();
+    assert_inside(viewport, last);
+    assert!(
+        last.top() >= px(0.)
+            && last.bottom() <= MIN_WINDOW.height
+            && last.left() >= px(0.)
+            && last.right() <= MIN_WINDOW.width,
+        "the final stencil is clipped by the minimum window: {last:?}"
+    );
+    let initial_source = cx.update(|_, cx| {
+        let state = AppState::global(cx);
+        state.read(cx).stored_keypad_key_image_source(button)
+    });
+    assert!(
+        !matches!(initial_source, Some(KeyImageSource::Custom(_))),
+        "the test must start without custom art"
+    );
+    cx.simulate_click(last.center(), Modifiers::default());
+    cx.cx.condition(&panel, |panel, _| !panel.is_busy()).await;
+    redraw(cx);
+    let source = cx.update(|_, cx| {
+        let state = AppState::global(cx);
+        state.read(cx).stored_keypad_key_image_source(button)
+    });
+    assert!(
+        matches!(source, Some(KeyImageSource::Custom(_))),
+        "clicking the final stencil did not store its image"
+    );
+    settle(cx);
+    exercise_keypad_action_list(cx);
+}
+
+fn exercise_keypad_action_list(cx: &mut gpui::VisualTestContext) {
+    scroll_keypad_control_into_view(cx, "keypad-min-window-body", "key-inspector-card");
+    let card = cx.debug_bounds("key-inspector-card").unwrap();
+    assert_inside(cx.debug_bounds("keypad-min-window-body").unwrap(), card);
+    let viewport = cx.debug_bounds("key-panel-scroll").unwrap();
+    assert_inside(card, viewport);
+    for selector in [
+        "keypad-choose-image",
+        "keypad-use-action-icon",
+        "keypad-clear-image",
+    ] {
+        let control = cx.debug_bounds(selector).unwrap();
+        assert_inside(card, control);
+        assert!(control.bottom() <= viewport.top());
+    }
+
+    assert!(cx.debug_bounds("panel-action-PreviousKeypadPage").is_some());
+    assert!(cx.debug_bounds("panel-action-NextKeypadPage").is_some());
+    let copy = cx.debug_bounds("panel-action-Copy").unwrap();
+    assert!(copy.bottom() > viewport.bottom());
+    for selector in ["panel-action-MiddleClick", "panel-action-Copy"] {
+        scroll_keypad_control_into_view(cx, "key-panel-scroll", selector);
+        assert_eq!(cx.debug_bounds("key-panel-scroll").unwrap(), viewport);
+        assert_inside(viewport, cx.debug_bounds(selector).unwrap());
+    }
+}
+
+#[gpui::test]
+fn keypad_keycap_map_wraps_within_narrow_content(cx: &mut gpui::TestAppContext) {
+    use crate::services::i18n::LOCALE_LOCK;
+    use crate::state::tests::keypad_pages::keypad_state;
+    use gpui::{Image, ImageFormat};
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (mut state, _commands) = keypad_state();
+    let _ = state.commit_keypad_pages(KeypadPage::MAX);
+    for (key, action) in [
+        (GridKey::TopLeft, Action::PreviousKeypadPage),
+        (GridKey::TopMiddle, Action::LeftClick),
+        (GridKey::TopRight, Action::NextKeypadPage),
+        (GridKey::MiddleLeft, Action::LeftClick),
+        (GridKey::MiddleRight, Action::LeftClick),
+    ] {
+        let _ = state.commit_binding(ButtonId::grid(key), action);
+    }
+    let mut slots = key_slots_from_layouts(
+        key_slots(None, mx_keypad()),
+        Some(&state),
+        KeyEditScope {
+            page: KeypadPage::FIRST,
+            g_profile: GKeyProfile::M1,
+            gaming_mode: GamingKeyMode::default(),
+        },
+    );
+    slots[3].binding = "A long custom action label that cannot fit on one key".into();
+    slots[1].lcd_preview = Some(Preview::Ready(Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        KEYPAD_PRESETS[0].bytes.to_vec(),
+    ))));
+    for idx in [0, 9] {
+        assert_eq!(slots[idx].binding, tr!("actions.previous_keypad_page"));
+        assert_eq!(slots[idx].cap_caption.as_deref(), Some("Previous page"));
+    }
+    for idx in [2, 10] {
+        assert_eq!(slots[idx].binding, tr!("actions.next_keypad_page"));
+        assert_eq!(slots[idx].cap_caption.as_deref(), Some("Next page"));
+    }
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::register_builtin_themes(cx);
+        let state = cx.new(|_| state);
+        AppState::set_global(state, cx);
+    });
+    let (_host, cx) = cx.add_window_view(|_, cx| {
+        let view = cx.new(FunctionRowView::new);
+        NarrowKeypadPaneHarness { view, slots }
+    });
+    cx.simulate_resize(gpui::size(px(720.), px(680.)));
+    cx.simulate_scale_factor_change(1.25);
+    settle(cx);
+
+    assert_keypad_geometry(cx);
+}
+
+fn assert_keypad_geometry(cx: &mut gpui::VisualTestContext) {
+    assert_eq!(cx.update(|window, _| window.rem_size()), px(20.));
+    let caps: [&str; 11] =
+        std::array::from_fn(|idx| -> &'static str { format!("keypad-cap-{idx}").leak() });
+    let initial = caps.map(|selector| cx.debug_bounds(selector).unwrap());
+    for (idx, cap) in initial.iter().enumerate() {
+        for other in &initial[..idx] {
+            assert!(
+                cap.right() <= other.left()
+                    || other.right() <= cap.left()
+                    || cap.bottom() <= other.top()
+                    || other.bottom() <= cap.top(),
+                "overlapping keycaps: {cap:?} and {other:?}"
+            );
+        }
+    }
+    let mut first_face_offset = None;
+    for (idx, cap_selector) in caps.into_iter().enumerate() {
+        scroll_keypad_control_into_view(cx, "keypad-min-window-body", cap_selector);
+        let selector = |part: &str| -> &'static str { format!("keypad-{part}-{idx}").leak() };
+        let cap = cx.debug_bounds(cap_selector).unwrap();
+        let label = cx.debug_bounds(selector("caption")).unwrap();
+        let face = cx
+            .debug_bounds(selector(match idx {
+                0 | 2 | 3 | 5 => "action-face",
+                1 => "custom-face",
+                _ => "legend",
+            }))
+            .unwrap();
+        assert_inside(cx.debug_bounds("keypad-min-window-body").unwrap(), cap);
+        assert_inside(cap, face);
+        assert_inside(cap, label);
+        if idx == 3 {
+            assert!(label.size.height > px(20.), "long binding did not wrap");
+        }
+        if idx >= 9 {
+            assert!(face.right() < label.left());
+        } else {
+            let offset = face.center().y - cap.top();
+            assert!(f32::from(offset - *first_face_offset.get_or_insert(offset)).abs() <= 1.);
+            assert!(face.bottom() < label.top());
+            assert!(f32::from(face.center().x - cap.center().x).abs() <= 1.);
+            assert!(f32::from(label.center().x - cap.center().x).abs() <= 1.);
+        }
+        if idx == 1 {
+            assert_eq!(cx.debug_bounds(selector("custom-image")).unwrap(), face);
+        } else if matches!(idx, 0 | 2 | 3 | 5) {
+            let icon = cx.debug_bounds(selector("action-icon")).unwrap();
+            assert_inside(face, icon);
+            assert!(f32::from(icon.center().x - face.center().x).abs() <= 1.);
+            assert!(f32::from(icon.center().y - face.center().y).abs() <= 1.);
+            assert!(icon.bottom() < label.top());
+        }
+    }
+}
+
+#[gpui::test]
+fn clearing_the_last_exact_override_keeps_the_draft_on_default(cx: &mut gpui::TestAppContext) {
+    use crate::state::tests::keypad_pages::keypad_state;
+    use gpui::AppContext as _;
+    use openlogi_core::config::KeypadProfileMetadata;
+
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (mut state, _commands) = keypad_state();
+    let key = state.current_record().unwrap().device_key();
+    let button = ButtonId::grid(GridKey::TopLeft);
+    let executable = r"c:\apps\editor.exe";
+    let _ = state.set_editing_app(Some("exe:editor.exe".into()));
+    let _ = state.commit_binding(button, Action::Paste);
+    let _ = state.set_editing_app(Some(executable.into()));
+    let _ = state.commit_binding(button, Action::Copy);
+    let _ = state.clear_app_binding(button);
+
+    assert_eq!(state.editing_app(), Some(executable));
+    assert!(!state.button_bindings().contains_key(&button));
+    let package = state
+        .keypad_export_snapshot(&key)
+        .unwrap()
+        .export_active(
+            &key,
+            state.editing_app(),
+            KeypadProfileMetadata {
+                name: "Editor".into(),
+                author: None,
+                description: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(package.manifest().profile.bindings[&button], Action::None);
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::register_builtin_themes(cx);
+        let state = cx.new(|_| state);
+        AppState::set_global(state, cx);
+    });
+    let (_view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
+    cx.simulate_resize(gpui::size(px(1296.), px(828.)));
+    settle(cx);
+    let shows_icon = |cx: &mut gpui::VisualTestContext| {
+        cx.debug_bounds("keypad-action-icon-0").is_some()
+            || cx.debug_bounds("keypad-photo-action-icon-0").is_some()
+    };
+    assert!(
+        !shows_icon(cx),
+        "the draft must not show the executable's Paste icon"
+    );
+
+    // Opening the foreground app, unlike editing a draft, follows the matcher.
+    cx.update(|_, cx| AppState::apply(cx, |state| state.open_app_profile(executable)));
+    settle(cx);
+    assert!(shows_icon(cx));
+    cx.update(|_, cx| {
+        let state = AppState::global(cx);
+        assert_eq!(state.read(cx).keypad_key_actions()[&button], Action::Paste);
+    });
+}
+
+#[gpui::test]
+fn original_keypad_shows_image_and_profile_controls(cx: &mut gpui::TestAppContext) {
+    use crate::state::tests::keypad_pages::keypad_state;
+    use gpui::AppContext as _;
+
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (mut state, _commands) = keypad_state();
+    let target = KeyTarget::grid(GridKey::TopLeft);
+    let KeyTarget::Grid(grid) = target else {
+        unreachable!();
+    };
+    let _ = state.commit_binding(ButtonId::Grid(grid), Action::Copy);
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::register_builtin_themes(cx);
+        let state = cx.new(|_| state);
+        AppState::set_global(state, cx);
+    });
+    let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
+    view.update(cx, |view, cx| {
+        view.sync_edit_scope(AppState::try_read(cx));
+        view.select_key(Some(0), cx);
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1296.), gpui::px(828.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    for selector in [
+        "keypad-import-profile",
+        "keypad-export-profile",
+        "keypad-choose-image",
+        "keypad-use-action-icon",
+    ] {
+        assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+    }
+}
+
+#[gpui::test]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "Locale must stay fixed across awaits to serialize parallel tests"
+)]
+async fn keypad_import_error_is_visible_in_the_key_overview(cx: &mut gpui::TestAppContext) {
+    use crate::state::tests::keypad_pages::keypad_state;
+    use gpui::{AppContext as _, Modifiers};
+
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (state, _commands) = keypad_state();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::register_builtin_themes(cx);
+        let state = cx.new(|_| state);
+        AppState::set_global(state, cx);
+    });
+    let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
+    let panel = view.read_with(cx, |view, _| view.profile_panel.clone());
+    view.update(cx, |view, cx| {
+        view.sync_edit_scope(AppState::try_read(cx));
+    });
+    cx.simulate_resize(gpui::size(px(1296.), px(828.)));
+    settle(cx);
+    assert_eq!(view.read_with(cx, |view, _| view.selected_key), None);
+    assert!(cx.debug_bounds("key-overview").is_some());
+
+    let import = cx
+        .debug_bounds("keypad-import-profile")
+        .expect("Import is available without a selected key");
+    cx.simulate_click(import.center(), Modifiers::default());
+    redraw(cx);
+    assert!(
+        cx.did_prompt_for_paths(),
+        "clicking Import did not open the package picker"
+    );
+    assert!(panel.read_with(cx, |panel, _| panel.is_busy()));
+    let directory = tempfile::tempdir().unwrap();
+    let invalid = directory.path().join("invalid.openlogi");
+    std::fs::write(&invalid, b"not a keypad package").unwrap();
+    cx.simulate_path_prompt_response(|_| Some(vec![invalid]));
+    cx.cx.condition(&panel, |panel, _| !panel.is_busy()).await;
+    redraw(cx);
+
+    let error = cx
+        .debug_bounds("keypad-profile-error")
+        .expect("the import error is rendered above the key overview");
+    assert!(error.size.width > px(0.) && error.size.height > px(0.));
+    assert!(cx.debug_bounds("key-overview").is_some());
+    assert_eq!(view.read_with(cx, |view, _| view.selected_key), None);
+}
+
+#[gpui::test]
+fn original_keypad_opens_image_and_stencil_pickers(cx: &mut gpui::TestAppContext) {
+    use crate::state::tests::keypad_pages::keypad_state;
+    use gpui::{AppContext as _, Modifiers};
+
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (mut state, _commands) = keypad_state();
+    let target = KeyTarget::grid(GridKey::TopLeft);
+    let KeyTarget::Grid(grid) = target else {
+        unreachable!();
+    };
+    let _ = state.commit_binding(ButtonId::Grid(grid), Action::Copy);
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::register_builtin_themes(cx);
+        let state = cx.new(|_| state);
+        AppState::set_global(state, cx);
+    });
+    let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
+    view.update(cx, |view, cx| {
+        view.sync_edit_scope(AppState::try_read(cx));
+        view.select_key(Some(0), cx);
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1296.), gpui::px(828.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let choose = cx.debug_bounds("keypad-choose-image").unwrap();
+    cx.simulate_click(choose.center(), Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    for selector in ["keypad-preset-1", "keypad-preset-12", "keypad-import-image"] {
+        assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+    }
+
+    cx.simulate_click(choose.center(), Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let action = cx.debug_bounds("keypad-use-action-icon").unwrap();
+    cx.simulate_click(action.center(), Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    for selector in [
+        "keypad-stencil-Pointer",
+        "keypad-stencil-Channel3",
+        "keypad-use-bound-action-icon",
+    ] {
+        assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+    }
+    assert_eq!(view.read_with(cx, |view, _| view.selected_key), Some(0));
+}
+
+#[gpui::test]
+fn original_keypad_repaints_images_without_selection_change(cx: &mut gpui::TestAppContext) {
+    use crate::app_assets::KEYPAD_PRESETS;
+    use crate::state::tests::keypad_pages::keypad_state;
+    use gpui::AppContext as _;
+
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (mut state, _commands) = keypad_state();
+    let target = KeyTarget::grid(GridKey::TopLeft);
+    let KeyTarget::Grid(grid) = target else {
+        unreachable!();
+    };
+    let button = ButtonId::Grid(grid);
+    let _ = state.commit_binding(button, Action::Copy);
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::register_builtin_themes(cx);
+        let state = cx.new(|_| state);
+        AppState::set_global(state, cx);
+    });
+    let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
+    let panel = view.read_with(cx, |view, _| view.profile_panel.clone());
+    let directory = tempfile::tempdir().unwrap();
+    panel.update(cx, |panel, _| {
+        panel.set_config_root(directory.path().to_path_buf());
+    });
+    view.update(cx, |view, cx| {
+        view.sync_edit_scope(AppState::try_read(cx));
+        view.select_key(Some(0), cx);
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1296.), gpui::px(828.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        cx.debug_bounds("keypad-action-icon-0").is_some()
+            || cx.debug_bounds("keypad-photo-action-icon-0").is_some(),
+        "the original action icon did not render"
+    );
+
+    panel.update_in(cx, |panel, window, cx| {
+        panel.choose_preset(button, KEYPAD_PRESETS[0].bytes, window, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert!(
+        cx.debug_bounds("keypad-custom-image-0").is_some(),
+        "the selected key did not repaint after its image changed"
+    );
+    assert_eq!(view.read_with(cx, |view, _| view.selected_key), Some(0));
+    let relative = cx.update(|_, cx| {
+        let state = AppState::global(cx);
+        let state = state.read(cx);
+        match state.stored_keypad_key_image_source(button) {
+            Some(KeyImageSource::Custom(path)) => path,
+            other => panic!("expected a custom image, got {other:?}"),
+        }
+    });
+    assert!(directory.path().join(relative).is_file());
+
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| state.clear_binding(button));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let source = cx.update(|_, cx| {
+        ProfilesPanel::render_snapshot(KeypadPage::FIRST, cx)
+            .and_then(|snapshot| {
+                snapshot
+                    .keys
+                    .into_iter()
+                    .find(|key| key.key == GridKey::TopLeft)
+            })
+            .map(|key| key.source)
+            .expect("the selected keypad key has a render snapshot")
+    });
+    assert_eq!(
+        source,
+        KeyImageSource::ActionIcon,
+        "clearing the action must hide its custom art like the agent does"
+    );
+    assert!(cx.debug_bounds("keypad-custom-image-0").is_none());
+    let clear = cx
+        .debug_bounds("keypad-clear-image")
+        .expect("the stored override remains clearable while unbound");
+    cx.simulate_click(clear.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let state = AppState::global(cx);
+        assert_eq!(
+            state.read(cx).stored_keypad_key_image_source(button),
+            None,
+            "the clear control must work without rebinding the key"
+        );
     });
 }

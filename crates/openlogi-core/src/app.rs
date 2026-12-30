@@ -114,28 +114,31 @@ pub fn profile_applies_to(key: &str, aliases: &AppAliases, app: &str) -> bool {
     .is_some()
 }
 
-/// The first entry `lookup` finds, trying the selectors for `app` from the
-/// most specific: `app`, its `exe:<filename>`, then the `app:<alias>` of the
-/// alias that lists `app`, then of the alias that lists its `exe:<filename>`.
-fn entry_for<V>(
+/// Probe the exact identifier, its executable selector, then their aliases in
+/// the same order. Build each fallback only after more specific probes miss.
+pub(crate) fn entry_for<V>(
     lookup: impl Fn(&str) -> Option<V>,
     aliases: &AppAliases,
     platform: AppPlatform,
     app: &str,
 ) -> Option<V> {
+    if let Some(value) = lookup(app) {
+        return Some(value);
+    }
     let executable = executable_selector(app);
-    let selectors = || std::iter::once(app).chain(executable.as_deref());
-    selectors().find_map(&lookup).or_else(|| {
-        selectors().find_map(|selector| {
-            let alias = aliases.claiming(platform, selector)?;
-            lookup(alias.profile_key().as_str())
-        })
+    executable.as_deref().and_then(&lookup).or_else(|| {
+        std::iter::once(app)
+            .chain(executable.as_deref())
+            .find_map(|selector| {
+                let alias = aliases.claiming(platform, selector)?;
+                lookup(&alias.profile_key())
+            })
     })
 }
 
 /// The `exe:<filename>` selector of a Windows executable path, or `None` for
 /// an identifier that names no executable.
-fn executable_selector(app: &str) -> Option<String> {
+pub(crate) fn executable_selector(app: &str) -> Option<String> {
     let (_, executable_name) = app.rsplit_once(['\\', '/'])?;
     Path::new(executable_name)
         .extension()
@@ -381,6 +384,20 @@ mod tests {
             resolved(&map, &table, AppPlatform::MacOs, "com.google.Chrome"),
             None
         );
+    }
+
+    #[test]
+    fn profile_keys_follow_the_same_specificity_order() {
+        let platform = AppPlatform::CURRENT.field();
+        let table = aliases(&format!(
+            "[apps.portable]\n{platform} = 'd:\\portable\\code.exe'\n[apps.code]\n{platform} = \"exe:code.exe\"\n"
+        ));
+        let path = r"d:\portable\code.exe";
+        let candidates = ["app:code", "app:portable", "exe:code.exe", path];
+        for (index, &winner) in candidates.iter().enumerate() {
+            let map = overlays(&candidates[..=index]);
+            assert_eq!(profile_key_for(&map, &table, path), Some(winner));
+        }
     }
 
     #[test]

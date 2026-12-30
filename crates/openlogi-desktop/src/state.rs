@@ -44,6 +44,7 @@ pub use load::{
     BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
     OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
 };
+pub(crate) use profiles::{KeypadImportOutcome, KeypadImportReview};
 pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
 
 /// Result of confirming a SmartShift write by reading the value back.
@@ -105,6 +106,7 @@ mod onboard;
 mod os_layout;
 mod pointer;
 mod pointer_speed;
+mod profiles;
 mod receivers;
 mod reconciliation;
 mod report_rate;
@@ -300,7 +302,8 @@ impl AppState {
         // against `persist_identities` matters for the same reason it does in
         // `refresh_inventories`: identities keyed off a legacy `config_key`
         // would leave a bare canonical entry beside the un-folded legacy one.
-        let adopted = config.edit(|config| inventory::adopt_routes(config, &device_list));
+        let adopted =
+            config.reconcile_inventory(|config| inventory::adopt_routes(config, &device_list));
         // Adoption re-keyed entries, so rebuild before reading the list again.
         let device_list = if adopted {
             build_device_list(inventories, standalone, resolver, &config, cameras)
@@ -308,8 +311,8 @@ impl AppState {
             device_list
         };
         // Record any device probed at launch so it survives the next cold start.
-        let identities_changed =
-            config.edit(|config| inventory::persist_identities(config, &device_list));
+        let identities_changed = config
+            .reconcile_inventory(|config| inventory::persist_identities(config, &device_list));
         let current_device = pick_initial_device(&device_list, config.selected_device());
         let current_record = device_list.get(current_device);
         let bindings = BindingState::new(
@@ -459,6 +462,12 @@ impl AppState {
         })
     }
 
+    /// Generation of the live config, including edits that have no file revision.
+    #[must_use]
+    pub(crate) fn config_generation(&self) -> u64 {
+        self.config.generation()
+    }
+
     /// Current config failure, shown as a fail-closed whole-window notice.
     #[must_use]
     pub fn config_issue(&self) -> Option<&str> {
@@ -549,10 +558,7 @@ impl AppState {
             .into_iter()
             .flat_map(move |key| {
                 self.config.app_profiles(key).map(move |app| {
-                    let count = self
-                        .config
-                        .per_app_overrides(key, app)
-                        .map_or(0, BTreeMap::len);
+                    let count = self.config.per_app_override_count(key, app);
                     (app, count)
                 })
             })
@@ -611,8 +617,7 @@ impl AppState {
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)?;
         let app = self.profile_app()?;
-        self.config
-            .has_app_override(key, &app.id)
-            .then_some(app.display_name.as_str())
+        self.config.app_profile_for(key, &app.id)?;
+        Some(&app.display_name)
     }
 }

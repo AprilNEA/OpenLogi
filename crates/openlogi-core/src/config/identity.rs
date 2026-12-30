@@ -9,7 +9,7 @@
 use crate::binding::{Action, ButtonId};
 use crate::config::{Config, DeviceConfig, GKeyOwner, GamingKeyMode};
 #[cfg(test)]
-use crate::config::{LightSettings, Lighting, LinkConfig};
+use crate::config::{KeyImageSource, LightSettings, Lighting, LinkConfig};
 use crate::device::Capabilities;
 use crate::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
 #[cfg(test)]
@@ -266,6 +266,7 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
     for (key, value) in std::mem::take(&mut legacy.links) {
         device.links.entry(key).or_insert(value);
     }
+    device.adopt_keypad_pages(&legacy);
     fold_maps(device, &mut legacy, route_key);
 
     let link = device.links.entry(route_key.to_string()).or_default();
@@ -412,8 +413,11 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
 fn fold_maps(device: &mut DeviceConfig, legacy: &mut DeviceConfig, route_key: &str) {
     macro_rules! fold_map_field {
         ($field:ident) => {
-            for (key, value) in std::mem::take(&mut legacy.$field) {
-                if let Some(existing) = device.$field.get(&key) {
+            fold_map_field!($field, device.$field, std::mem::take(&mut legacy.$field));
+        };
+        ($field:ident, $target:expr, $entries:expr) => {
+            for (key, value) in $entries {
+                if let Some(existing) = $target.get(&key) {
                     if *existing != value {
                         tracing::warn!(
                             %route_key,
@@ -423,14 +427,39 @@ fn fold_maps(device: &mut DeviceConfig, legacy: &mut DeviceConfig, route_key: &s
                         );
                     }
                 } else {
-                    device.$field.insert(key, value);
+                    $target.insert(key, value);
+                }
+            }
+        };
+    }
+    macro_rules! fold_app_overlays {
+        ($field:ident) => {
+            for (app, entries) in std::mem::take(&mut legacy.$field) {
+                if let Some(existing) = device.$field.get_mut(&app) {
+                    fold_map_field!($field, existing, entries);
+                } else {
+                    device.$field.insert(app, entries);
                 }
             }
         };
     }
     fold_map_field!(bindings);
     fold_map_field!(disabled_gestures);
-    fold_map_field!(per_app_bindings);
+    fold_app_overlays!(per_app_bindings);
+    fold_map_field!(key_images);
+    fold_app_overlays!(per_app_key_images);
+    // Library IDs are local to each device record. Reserve both sides' IDs
+    // so a renamed copy cannot displace a later, unrelated entry.
+    while let Some((id, profile)) = legacy.keypad_profiles.pop_first() {
+        if device.keypad_profiles.get(&id) == Some(&profile) {
+            continue;
+        }
+        let id = super::keypad_profile::unique_profile_id(id, |candidate| {
+            device.keypad_profiles.contains_key(candidate)
+                || legacy.keypad_profiles.contains_key(candidate)
+        });
+        device.keypad_profiles.insert(id, profile);
+    }
     fold_map_field!(camera_profiles);
     fold_map_field!(g_key_profile_names);
 }
@@ -1060,5 +1089,43 @@ mod tests {
             !config.devices["unit:6be9d300"].enabled,
             "the legacy opt-out survives adoption"
         );
+    }
+
+    #[test]
+    fn image_maps_survive_route_adoption() {
+        let mut canonical = DeviceConfig::default();
+        let mut legacy = DeviceConfig::default();
+        canonical.key_images.insert(
+            ButtonId::Back,
+            KeyImageSource::Custom("images/canonical.png".into()),
+        );
+        legacy.key_images.insert(
+            ButtonId::Back,
+            KeyImageSource::Custom("images/legacy.png".into()),
+        );
+        legacy.key_images.insert(
+            ButtonId::Forward,
+            KeyImageSource::Custom("images/forward.png".into()),
+        );
+        legacy
+            .per_app_key_images
+            .entry("app:editor".to_string())
+            .or_default()
+            .insert(
+                ButtonId::Back,
+                KeyImageSource::Custom("images/editor.png".into()),
+            );
+
+        fold_maps(&mut canonical, &mut legacy, "receiver:test");
+
+        assert_eq!(
+            canonical.key_images.get(&ButtonId::Back),
+            Some(&KeyImageSource::Custom("images/canonical.png".into()))
+        );
+        assert_eq!(
+            canonical.key_images.get(&ButtonId::Forward),
+            Some(&KeyImageSource::Custom("images/forward.png".into()))
+        );
+        assert!(canonical.per_app_key_images.contains_key("app:editor"));
     }
 }

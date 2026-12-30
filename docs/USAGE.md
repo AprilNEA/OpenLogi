@@ -5,6 +5,89 @@ The `openlogi` command-line tool. For install and configuration, see the
 
 For the desktop app's Add Device flow, see [wireless pairing](PAIRING.md).
 
+## MX Creative Keypad images and profiles
+
+Open the keypad's existing **Keys** view. The device photo or render, drawn
+keycaps, paging keys, page controls, and named key list keep their existing
+layout; there is no separate profile workspace.
+
+- Select a page and a key, then **Choose image** to pick one of 12 embedded
+  images or choose **Import…** for a PNG or JPEG. A key must have an action
+  before it can show artwork; an unbound key stays blank.
+- **Use action icon** opens 57 embedded action stencils rendered by the same
+  keypad renderer as the device. Choosing one stores that tile as custom art
+  without changing the key's action. **Use bound action's icon** at the bottom
+  explicitly restores the glyph derived from the current action, including in
+  an app profile where Default has custom art. **Clear image override** removes
+  an app override so it inherits Default again; in Default it removes the
+  custom art.
+- OpenLogi applies the image's EXIF orientation before cropping a square from
+  the center. It places the image over black, resizes it to the key's tile,
+  and encodes it as a baseline JPEG. The drawn keycaps and photo view show
+  the same centered tile as the keypad. If an image fails to load, the desktop
+  preview shows an error and the keypad uses the bound action's icon. Image
+  changes repaint the selected key without requiring a different selection.
+  Save or reload the configuration after replacing an image file externally;
+  image files are not watched independently.
+
+An exact app profile takes precedence over a matching alias for **both actions
+and images**, even if the exact profile contains only images. Anything it
+doesn't override comes from **Default**, not the alias. For example, if
+`app:chrome` assigns Paste to a key but `com.google.Chrome` sets only its
+image, Chrome on macOS uses the Default action with that image. If Default
+leaves the key unbound, the key stays blank.
+
+Picked and imported images are stored by content hash under `images/keypad`.
+Image paths in `config.toml` are relative to that file and confined to normal
+subdirectories. Absolute paths and `..` components are rejected. Package
+entries use `.png`, `.jpg`, or `.jpeg`, and their extensions must match the
+decoded format.
+
+OpenLogi never deletes these files automatically because several profiles can
+share one image. Clearing an image or deleting a profile can leave an unused
+file behind. So can a failed save or import, even when importing a single
+image, or a change of selection before the import finishes.
+
+### Importing and exporting profiles
+
+**Import profile…** and **Export profile…** sit beside the existing keypad page
+controls. A `.openlogi` profile is a ZIP containing `profile.toml` and only the
+PNG/JPEG files referenced by that manifest. Ordinary ZIP directory entries
+such as `images/` are fine; unsafe paths and extra files are not. OpenLogi
+validates the manifest, button names, application aliases, model
+(`mx-creative-keypad`), LCD geometry version, paths, entry counts, and image
+formats before changing the active configuration. The current limits are
+16 MiB per encoded image and 128 MiB for the package and its uncompressed
+contents.
+
+**Before activating an import**, check the target app, each binding and its
+exact contents, and any pages marked for removal in the confirmation dialog.
+Packages are **not signed**. Actions can type text, run commands or scripts,
+and open applications or files. Activate only profiles you trust.
+
+Activation replaces the target profile's keypad bindings and images and sets
+the page count for the whole device. Shortening the page count removes bindings
+and images beyond the new last page from all active profiles. Non-keypad
+settings are preserved. After successful activation, OpenLogi removes the
+temporary inactive copy and saves the configuration once.
+
+**Before confirming an export**, review what you'll share. The active profile
+includes inherited actions and images. The package contains typed text,
+commands, and local paths from actions verbatim. For each custom image used
+by a bound key, it includes the **original, uncropped PNG or JPEG**, including
+any embedded metadata such as GPS coordinates. Anyone with the package can
+see parts of a photo the key doesn't show. Art saved only for unbound keys
+stays on your computer.
+
+Export also includes the pages and profile metadata. OpenLogi writes a
+temporary file beside the destination and replaces the destination atomically
+only after the complete package passes validation. For the target app, export
+prefers an alias, then an `exe:<filename>` selector. OpenLogi rejects a local
+executable path with no portable form rather than embedding it as the app key.
+
+Schema 12 is a compatibility boundary: older OpenLogi builds reject the newer
+configuration, so keep a backup before downgrading.
+
 ## Receiver slots in Settings
 
 Open **Settings → Receivers** to inspect every pairing slot on each connected

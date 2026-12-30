@@ -1,5 +1,5 @@
 # OpenLogi configuration example. Copy only the sections you need.
-schema_version = 11
+schema_version = 12
 selected_device = "receiver:aabbccdd:slot:1"
 
 [app_settings]
@@ -150,6 +150,37 @@ KeyG2 = "VolumeDown"
 
 [devices."serial:G915EXAMPLE".g_key_profile_names]
 M2 = "Work"
+
+# MX Creative Keypad custom LCD art (schema 12). Paths are relative to
+# config.toml; absolute paths and parent components are rejected. Art appears
+# only on bound keys. The keypad uses the action icon if the image is missing
+# or invalid. OpenLogi applies EXIF orientation before cropping the tile.
+# Save/reload the config after replacing an image file. Later pages use names
+# such as "page2:gridMiddle". "action_icon" restores the bound action's glyph.
+#
+# An exact app profile wins over an alias for both bindings and images, even
+# if it sets only an image. Missing bindings and images come from Default,
+# not the alias.
+#
+# Active profile exports include original uncropped PNG/JPEG files with
+# metadata, but omit art saved only for unbound keys. Check action text,
+# commands, local paths and image contents before sharing.
+[devices."serial:MXCREATIVEEXAMPLE"]
+keypad_pages = 2
+
+[devices."serial:MXCREATIVEEXAMPLE".bindings]
+gridTopLeft = "Copy"
+"page2:gridMiddle" = "Paste"
+
+[devices."serial:MXCREATIVEEXAMPLE".key_images]
+gridTopLeft = { custom = "images/keypad/default-left.png" }
+"page2:gridMiddle" = { custom = "images/keypad/page2-middle.jpg" }
+
+# Uses the [apps.chrome] alias below. On page 2 Chrome shows the Paste icon
+# instead of the default profile's custom image.
+[devices."serial:MXCREATIVEEXAMPLE".per_app_key_images."app:chrome"]
+gridTopLeft = { custom = "images/keypad/chrome-left.png" }
+"page2:gridMiddle" = "action_icon"
 
 # Since schema 5 a device is keyed by what it *is* — `unit:<hex>` or
 # `serial:<s>` — rather than by the route it was reached on, so its settings

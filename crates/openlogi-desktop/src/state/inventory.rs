@@ -75,7 +75,9 @@ impl AppState {
         // canonical entry beside the un-folded legacy one — and a bare entry
         // is exactly what `Config::resolve_device_key` must not let out-rank
         // the legacy entry holding the user's settings.
-        let adopted = self.config.edit(|config| adopt_routes(config, &new_list));
+        let adopted = self
+            .config
+            .reconcile_inventory(|config| adopt_routes(config, &new_list));
         // The fold moved those settings to the canonical key, so records built
         // a moment ago still name the key it consumed. Rebuild, or
         // `persist_identities` would resurrect the entry adoption just
@@ -98,7 +100,7 @@ impl AppState {
         // config_key + route, so that guard would otherwise skip the write.
         let identities_changed = self
             .config
-            .edit(|config| persist_identities(config, &merged_list));
+            .reconcile_inventory(|config| persist_identities(config, &merged_list));
         if adopted {
             // One write covers both: a re-keyed entry needs the agent to
             // reload, and the identity update rides along with it. A failed
@@ -804,4 +806,32 @@ pub(super) fn reconnected(old: &[DeviceRecord], new: &[DeviceRecord]) -> Vec<Dev
         })
         .map(DeviceRecord::device_key)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppState, AssetResolver, Config};
+    use crate::state::{Sources, tests::direct_inventory};
+
+    #[test]
+    fn inventory_generation_tracks_identity_changes_not_pending_edits() {
+        let resolver = AssetResolver::new();
+        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut inventories = [direct_inventory([1, 2, 3, 4])];
+        let mut state = AppState::new(Sources {
+            inventories: &inventories,
+            ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        });
+        state
+            .config
+            .edit(|config| config.app_settings.language = Some("fr".into()));
+        let generation = state.config_generation();
+
+        let _ = state.refresh_inventories(&inventories, &[], &resolver, &[]);
+        assert_eq!(state.config_generation(), generation);
+
+        inventories[0].paired[0].codename = Some("New codename".into());
+        let _ = state.refresh_inventories(&inventories, &[], &resolver, &[]);
+        assert_eq!(state.config_generation(), generation + 1);
+    }
 }

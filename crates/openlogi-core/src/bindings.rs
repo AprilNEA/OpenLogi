@@ -49,8 +49,20 @@ pub fn button_bindings_for(
     app_bundle: Option<&str>,
     layout: Option<&GamingLayout>,
 ) -> BTreeMap<ButtonId, Binding> {
-    let stored = config_key.map_or_else(Default::default, |key| {
-        config.effective_bindings(key, app_bundle)
+    button_bindings_with_profile(config, config_key, app_bundle, layout).1
+}
+
+/// The profile selected for `app_bundle` and the same defaulted, page-qualified
+/// bindings as [`button_bindings_for`]. Use the profile for matching key faces.
+#[must_use]
+pub fn button_bindings_with_profile<'a>(
+    config: &'a Config,
+    config_key: Option<&str>,
+    app_bundle: Option<&str>,
+    layout: Option<&GamingLayout>,
+) -> (Option<&'a str>, BTreeMap<ButtonId, Binding>) {
+    let (profile, stored) = config_key.map_or_else(Default::default, |key| {
+        config.effective_bindings_with_profile(key, app_bundle)
     });
     let mut bindings: BTreeMap<ButtonId, Binding> = ButtonId::ALL
         .iter()
@@ -68,7 +80,7 @@ pub fn button_bindings_for(
         }
         bindings.insert(button, binding);
     }
-    bindings
+    (profile, bindings)
 }
 
 /// The page actions a multi-page keypad's paging buttons start out bound to.
@@ -606,7 +618,7 @@ mod tests {
         let device = &cfg.devices["keypad"];
         assert!(device.bindings.contains_key(&slot(1, GridKey::Middle)));
         assert!(!device.bindings.contains_key(&slot(3, GridKey::Middle)));
-        assert!(device.per_app_bindings["app"].is_empty());
+        assert!(!device.per_app_bindings.contains_key("app"));
     }
 
     /// A page binds keys when any profile binds one there — an app profile's
@@ -635,6 +647,34 @@ mod tests {
         assert!(cfg.keypad_page_binds("keypad", page(2)));
         assert!(cfg.keypad_page_binds("keypad", page(3)));
         assert!(!cfg.keypad_page_binds("keypad", page(1)));
+    }
+
+    #[test]
+    fn page_removal_counts_stashed_gestures_and_explicit_app_masks() {
+        use crate::binding::GridKey;
+
+        let mut cfg = Config::default();
+        let page = KeypadPage::new(2).unwrap();
+        cfg.set_keypad_pages("keypad", page);
+        let key = slot(2, GridKey::Middle);
+        cfg.set_binding(
+            "keypad",
+            key,
+            Binding::Gesture(BTreeMap::from([
+                (GestureDirection::Click, Action::None),
+                (GestureDirection::Up, Action::Copy),
+            ])),
+        );
+        cfg.set_gesture_mode("keypad", key, false);
+        assert!(cfg.keypad_page_binds("keypad", page));
+
+        cfg.set_keypad_pages("keypad", KeypadPage::FIRST);
+        cfg.set_keypad_pages("keypad", page);
+        assert!(!cfg.keypad_page_binds("keypad", page));
+        cfg.set_per_app_binding("keypad", "editor", key, Some(Action::None));
+        assert!(cfg.keypad_page_binds("keypad", page));
+        cfg.set_per_app_binding("keypad", "editor", key, None);
+        assert!(!cfg.keypad_page_binds("keypad", page));
     }
 
     #[test]

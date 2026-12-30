@@ -349,7 +349,8 @@ fn g913_slots(gaming: Option<GamingKeys>) -> Vec<KeySlotLayout> {
 /// Schematic keycap geometry, in CSS px. `function_row`'s `KeypadPane`
 /// sizes its canvas and its caps from these same constants.
 pub(super) const KEYCAP_W: f32 = 96.;
-pub(super) const KEYCAP_H: f32 = 64.;
+/// Room for the LCD face and two lines of binding text below it.
+pub(super) const KEYCAP_H: f32 = 80.;
 /// The paging keys read as lower caps under the grid.
 pub(super) const KEYCAP_PAGING_H: f32 = 40.;
 pub(super) const KEYCAP_GAP: f32 = 12.;
