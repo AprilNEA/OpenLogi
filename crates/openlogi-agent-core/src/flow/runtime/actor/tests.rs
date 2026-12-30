@@ -14,6 +14,7 @@ use super::{Actor, ActorInputs, ActorPeer, Outgoing};
 use crate::flow::devices::{InventoryDevice, LocalDevice};
 use crate::flow::pointer::PointerThread;
 use crate::flow::runtime::Event;
+use crate::flow::runtime::clipboard::ClipboardSync;
 use crate::flow::runtime::sender::SendReport;
 use crate::flow::test_support::{
     KEYBOARD, config_with_key, configured, no_hardware, peer, record, unit_identity,
@@ -63,6 +64,7 @@ fn actor(online: bool) -> Actor {
         pointer,
         Arc::new(ObservableState::new("test".to_owned())),
         hardware,
+        ClipboardSync::default(),
         ActorInputs {
             events,
             events_tx,

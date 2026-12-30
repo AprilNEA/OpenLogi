@@ -3,11 +3,13 @@
 //!
 //! Each peer has three tasks. One reports link-state changes. One accepts the
 //! peer's streams and reads each in its own task, under the transport's read
-//! deadline, so a slow stream never blocks the next one. One writes: it drains
-//! a bounded queue of transfer frames and resends the whole device state when
-//! it changes, each send under [`NOTIFY_TIMEOUT`]. The actor never waits on
-//! the network; it only queues.
+//! deadline, so a slow stream never blocks the next one. It routes each message
+//! by its kind: [`ClipboardSync`] takes the clipboard's, and the actor the rest.
+//! One writes: it drains a bounded queue of transfer frames and resends the
+//! whole device state when it changes, each send under [`NOTIFY_TIMEOUT`]. The
+//! actor never waits on the network; it only queues.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use openlogi_flow::frame::{Envelope, FrameKind};
@@ -20,6 +22,7 @@ use tokio::task::JoinSet;
 use tracing::debug;
 
 use super::Event;
+use super::clipboard::ClipboardSync;
 
 /// Longest wait for one outbound notification.
 pub(super) const NOTIFY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -59,6 +62,7 @@ pub(super) async fn watch_link(
 pub(super) async fn read_peer(
     handle: PeerSessionHandle,
     events: mpsc::Sender<Event>,
+    clipboard: ClipboardSync,
     mut stop: watch::Receiver<bool>,
 ) {
     let mut connection = handle.subscribe_connection();
@@ -67,8 +71,9 @@ pub(super) async fn read_peer(
         let serve = async {
             if let Some(current) = current {
                 let peer = current.peer_key();
+                clipboard.connection_started(peer);
                 if events.send(Event::Connection { peer }).await.is_ok() {
-                    serve(&current, &events).await;
+                    serve(&current, &events, &clipboard).await;
                 }
             }
             // Closed or absent: wait for the session to replace it.
@@ -87,7 +92,11 @@ pub(super) async fn read_peer(
 
 /// Accept streams on one connection until it closes. Dropping the future
 /// aborts the reads still in flight.
-async fn serve(connection: &FlowConnection, events: &mpsc::Sender<Event>) {
+async fn serve(
+    connection: &Arc<FlowConnection>,
+    events: &mpsc::Sender<Event>,
+    clipboard: &ClipboardSync,
+) {
     let peer = connection.peer_key();
     let mut reads = JoinSet::new();
     loop {
@@ -96,11 +105,15 @@ async fn serve(connection: &FlowConnection, events: &mpsc::Sender<Event>) {
             rpc = connection.accept_rpc_stream(), if room => {
                 let Ok(inbound) = rpc else { return };
                 let events = events.clone();
+                let clipboard = clipboard.clone();
                 reads.spawn(async move {
                     match inbound.read().await {
-                        Ok(RpcEvent::Request(rpc)) => {
-                            let _ = events.send(Event::Request { peer, rpc }).await;
-                        }
+                        Ok(RpcEvent::Request(rpc)) => match rpc.request().kind {
+                            FrameKind::ClipboardFetch => clipboard.serve(peer, rpc).await,
+                            _ => {
+                                let _ = events.send(Event::Request { peer, rpc }).await;
+                            }
+                        },
                         Ok(RpcEvent::Rejected(code)) => {
                             debug!(?code, "refused a Flow request from the peer");
                         }
@@ -111,11 +124,18 @@ async fn serve(connection: &FlowConnection, events: &mpsc::Sender<Event>) {
             notification = connection.accept_notification_stream(), if room => {
                 let Ok(inbound) = notification else { return };
                 let events = events.clone();
+                let clipboard = clipboard.clone();
+                let connection = Arc::clone(connection);
                 reads.spawn(async move {
                     match inbound.read().await {
-                        Ok(NotificationEvent::Notification(envelope)) => {
-                            let _ = events.send(Event::Notification { peer, envelope }).await;
-                        }
+                        Ok(NotificationEvent::Notification(envelope)) => match envelope.kind {
+                            FrameKind::ClipboardAnnounce => {
+                                clipboard.announced(connection, &envelope).await;
+                            }
+                            _ => {
+                                let _ = events.send(Event::Notification { peer, envelope }).await;
+                            }
+                        },
                         Ok(NotificationEvent::Dropped(code)) => {
                             debug!(?code, "dropped a Flow notification from the peer");
                         }

@@ -25,6 +25,7 @@ use crate::observable::ObservableState;
 use crate::receiver_access::ReceiverAccess;
 
 mod bolt_round_trip;
+mod clipboard;
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -141,6 +142,7 @@ impl Host {
                 // No pointer, as on Wayland or a headless host: receiving must
                 // not depend on it.
                 probe: false,
+                clipboard: None,
             },
         )
         .expect("start the runtime");
@@ -167,7 +169,7 @@ fn bind_peer(remote: MachineIdentity, local_key: PublicKey) -> FlowEndpoint {
         loopback(),
         remote,
         PeerTrust::pinned([local_key]),
-        hello(remote_key),
+        hello(remote_key, &[]),
     )
     .expect("bind the peer")
 }
@@ -384,6 +386,7 @@ async fn a_generation_that_cannot_start_reports_no_pointer() {
             address: loopback(),
             mdns: false,
             probe: false,
+            clipboard: None,
         },
     );
     assert!(

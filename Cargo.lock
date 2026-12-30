@@ -6394,6 +6394,7 @@ dependencies = [
  "gethostname",
  "image",
  "objc2-core-media-io",
+ "openlogi-clipboard",
  "openlogi-core",
  "openlogi-device",
  "openlogi-device-registry",
