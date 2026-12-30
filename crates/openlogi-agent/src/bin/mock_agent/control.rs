@@ -182,7 +182,8 @@ fn parse_lock_key<'a>(words: &mut impl Iterator<Item = &'a str>) -> Result<Comma
         Some("caps") => LockKey::CapsLock,
         Some("num") => LockKey::NumLock,
         Some("scroll") => LockKey::ScrollLock,
-        _ => return Err("lock needs `caps`, `num`, or `scroll`".to_owned()),
+        Some("game") => LockKey::GameMode,
+        _ => return Err("lock needs `caps`, `num`, `scroll`, or `game`".to_owned()),
     };
     let engaged = match words.next() {
         Some("on") => true,

@@ -494,6 +494,9 @@ pub enum LockKey {
     CapsLock,
     /// Scroll Lock.
     ScrollLock,
+    /// Game Mode, which a gaming keyboard turns on and off with a key of its
+    /// own (HID++ `0x4523`).
+    GameMode,
 }
 
 impl LockKey {
@@ -502,11 +505,12 @@ impl LockKey {
     /// Caps Lock shows everywhere. macOS gives Num Lock and Scroll Lock no
     /// meaning, so they show only on the other platforms. Logi Options+ marks
     /// both Windows-only; it ships for Windows and macOS only, and Linux treats
-    /// these keys as Windows does.
+    /// these keys as Windows does. Game Mode is the keyboard's own state, so it
+    /// shows everywhere.
     #[must_use]
     pub const fn is_indicated_here(self) -> bool {
         match self {
-            Self::CapsLock => true,
+            Self::CapsLock | Self::GameMode => true,
             Self::NumLock | Self::ScrollLock => !cfg!(target_os = "macos"),
         }
     }
@@ -1286,8 +1290,9 @@ mod tests {
     }
 
     #[test]
-    fn caps_lock_shows_everywhere_and_num_and_scroll_lock_not_on_macos() {
+    fn caps_lock_and_game_mode_show_everywhere_and_num_and_scroll_lock_not_on_macos() {
         assert!(LockKey::CapsLock.is_indicated_here());
+        assert!(LockKey::GameMode.is_indicated_here());
         for key in [LockKey::NumLock, LockKey::ScrollLock] {
             assert_eq!(
                 key.is_indicated_here(),

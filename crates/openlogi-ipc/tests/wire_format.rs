@@ -119,7 +119,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 47);
+    assert_eq!(PROTOCOL_VERSION, 48);
 }
 
 #[test]
@@ -473,6 +473,17 @@ fn lock_keys() {
             language: None,
         },
         "0301020000",
+    );
+    assert_wire(
+        &LockKeyObservation {
+            generation: 4,
+            shown: Some(LockKeyChange {
+                key: LockKey::GameMode,
+                engaged: true,
+            }),
+            language: None,
+        },
+        "0401030100",
     );
 }
 

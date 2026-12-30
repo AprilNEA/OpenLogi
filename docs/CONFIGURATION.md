@@ -141,7 +141,10 @@ optional physical device key.
   those two keys no meaning, so they show nothing there. A change replaces the
   one on screen. The state a keyboard reports when it connects is not
   announced. With the setting off the agent shows nothing, and an indicator
-  already on screen still closes on its own. Fn Lock is not shown.
+  already on screen still closes on its own. Fn Lock is not shown. A gaming
+  keyboard whose Game Mode key reports over `0x4523`, such as the PRO X TKL
+  LIGHTSPEED, has Game Mode turning on or off shown the same way, on every
+  platform.
 - `animate_desktop_switch` (default `true`, macOS only): Previous Desktop and
   Next Desktop slide to the neighbouring Space. The agent types the "Move left
   a space" or "Move right a space" shortcut from System Settings → Keyboard →

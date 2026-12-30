@@ -35,8 +35,9 @@ use super::features::{BatteryProbe, ProbedFeatures};
 /// (the cache is a warm-start optimization, not data anyone must keep). The
 /// note below covers the current version only; git history has the earlier ones.
 ///
-/// v20 adds the `Capabilities::change_host` flag (`0x1814` host switching).
-const SCHEMA_VERSION: u32 = 20;
+/// v21 adds the `0x4523` index to `EventFeatureIndices`, for the Game Mode
+/// indicator.
+const SCHEMA_VERSION: u32 = 21;
 
 impl ProbeCacheError {
     /// Report why a store could not keep a snapshot.
@@ -235,6 +236,7 @@ mod tests {
             extended_report_rate: Some(15),
             backlight: Some(16),
             lock_key_state: Some(17),
+            disable_controls: Some(20),
             hires_wheel: Some(19),
         };
         let mut cache = HashMap::new();
