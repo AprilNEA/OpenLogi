@@ -216,14 +216,17 @@ fn a_mouse_that_nobody_waits_for_leaves_the_cursor_alone() {
     );
     assert!(matches!(keyboard, ArmDecision::Armed(_)), "{keyboard:?}");
 
-    // The mouse and the end of the wait can come at once, the mouse first.
+    // The mouse can come before the timers ran that were due by then.
     let overdue = timed_out();
+    let mut never_timed_out = IncomingLedger::default();
+    arm(&mut never_timed_out, 1, t0);
 
     for (mut ledger, now) in [
         (given_up, t0 + LATE_ARRIVAL),
         (left, t0 + ms(5000)),
         (replaced, t0 + ms(5000)),
         (overdue, t0 + LATE_ARRIVAL),
+        (never_timed_out, t0 + LATE_ARRIVAL),
     ] {
         let observed = ledger.observe(&mouse, now);
         assert!(observed.entry.is_none(), "{ledger:?}");

@@ -229,15 +229,15 @@ impl Pair {
 }
 
 async fn cross(host: &Host) {
-    host.runtime
-        .crossings
-        .send(EdgeCrossing {
-            side: EdgeSide::Right,
-            t: 0.5,
-            velocity: Velocity { x: 300.0, y: 0.0 },
-        })
+    let crossing = EdgeCrossing {
+        side: EdgeSide::Right,
+        t: 0.5,
+        velocity: Velocity { x: 300.0, y: 0.0 },
+    };
+    tokio::time::timeout(WAIT, host.runtime.crossings.send(crossing))
         .await
-        .unwrap();
+        .expect("the actor takes the crossing in time")
+        .expect("the actor is running");
 }
 
 /// Wait until `host` tells peers that it holds the device, or that it does not.
@@ -374,7 +374,9 @@ async fn a_keyboard_about_to_follow_stays_when_the_mouse_comes_back() {
 
     let awake = listed(true);
     let route = awake[1].route.clone().unwrap();
-    let write = pair.left.receiver_access.acquire_for_io(&route).await;
+    let write = tokio::time::timeout(WAIT, pair.left.receiver_access.acquire_for_io(&route))
+        .await
+        .expect("nothing else uses the keyboard");
     pair.radio.place(KEYBOARD_UNIT, LEFT);
     pair.left.inventory.send_replace(awake);
     tokio::time::timeout(WAIT, pair.left.receiver_access.requested_for(&route))

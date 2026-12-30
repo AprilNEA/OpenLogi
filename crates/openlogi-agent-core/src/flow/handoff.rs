@@ -118,6 +118,11 @@ impl PendingIncoming {
         entry
     }
 
+    /// When a device that did not arrive no longer counts.
+    fn given_up_at(&self) -> Instant {
+        self.accepted_at + LATE_ARRIVAL
+    }
+
     fn all_arrived(&self) -> bool {
         self.devices
             .iter()
@@ -302,13 +307,14 @@ impl IncomingLedger {
                 .any(|device| names_pointing_device(&device.identity))
     }
 
-    /// Record the devices that are here now. A late device counts only until it
-    /// is given up, also when [`Self::expire`] was not called yet.
+    /// Record the devices that are here now. A device counts only until it is
+    /// given up, also when [`Self::expire`] was not called in time.
     pub(crate) fn observe(&mut self, devices: &LocalDevices, now: Instant) -> Observation {
         let transfer = match &mut self.watched {
-            Watched::Armed(transfer) => transfer,
-            Watched::Late(transfer) if now < transfer.deadline => transfer,
-            Watched::Nothing | Watched::Late(_) => return Observation::default(),
+            Watched::Armed(transfer) | Watched::Late(transfer) if now < transfer.given_up_at() => {
+                transfer
+            }
+            _ => return Observation::default(),
         };
         let entry = transfer.observe(devices, now);
         if !transfer.all_arrived() {
@@ -334,7 +340,7 @@ impl IncomingLedger {
             return None;
         };
         let done = self.record(&transfer, transfer.outcome_so_far());
-        transfer.deadline = transfer.accepted_at + LATE_ARRIVAL;
+        transfer.deadline = transfer.given_up_at();
         self.watched = Watched::Late(transfer);
         Some(done)
     }
