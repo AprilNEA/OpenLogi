@@ -683,11 +683,9 @@ async fn probe_capture<A: ArmedCapture>(
         registry: context.registry,
         device_io,
     };
-    if guard.current() {
-        changes
-            .verify_after_reset(&*context.armed, wheel_reset, &guard, shutdown)
-            .await?;
-    }
+    // Only the wheel reveals a silent reset, so repair it before the buttons.
+    // Another reset during the button repairs then leaves the wheel native,
+    // and the next idle check finds it.
     if wheel_reset && guard.can_write(shutdown).await? {
         warn!(
             index = context.device_index.get(),
@@ -709,6 +707,11 @@ async fn probe_capture<A: ArmedCapture>(
             }
         }
     }
+    // Call this even when repairs are blocked. The wheel may read diverted at
+    // the next idle check, so each unverified button must record its retry.
+    changes
+        .verify_after_reset(&*context.armed, wheel_reset, &guard, shutdown)
+        .await?;
     Ok(PingOutcome::Delivered)
 }
 
