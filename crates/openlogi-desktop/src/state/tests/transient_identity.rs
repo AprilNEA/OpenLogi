@@ -70,6 +70,48 @@ fn transient_probe_folds_into_its_known_card() {
 }
 
 #[test]
+fn bolt_pairing_wpid_does_not_adopt_a_transient_direct_probe() {
+    let resolver = AssetResolver::new();
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+    let mut bolt = direct_inventory([0; 4]);
+    bolt.receiver.name = "Bolt Receiver".into();
+    bolt.receiver.product_id = 0xc548;
+    bolt.receiver.unique_id = Some("82839805".into());
+    bolt.paired[0].slot = 1;
+    bolt.paired[0].wpid = Some(0xb034);
+    bolt.paired[0].online = false;
+    bolt.paired[0].model_info = None;
+
+    let snapshot = build_device_list(
+        &[bolt, direct_inventory([0; 4])],
+        &[],
+        &resolver,
+        &state.config,
+        &[],
+    );
+    let merged = state.merge_inventory_snapshot(snapshot);
+
+    assert_eq!(
+        merged.len(),
+        2,
+        "the pairing WPID cannot identify the direct probe"
+    );
+    let pairing = merged
+        .iter()
+        .find(|record| record.is_persistent())
+        .expect("Bolt card");
+    assert_eq!(pairing.route_key, "receiver:82839805:slot:1");
+    assert!(!pairing.is_online());
+    let direct = merged
+        .iter()
+        .find(|record| !record.is_persistent())
+        .expect("transient direct card");
+    assert_eq!(direct.route_key, "direct:046d:b023");
+    assert!(direct.is_online());
+}
+
+#[test]
 fn transient_record_beside_its_live_device_is_dropped() {
     // Both a full and a half-read probe of the same wire product in one
     // snapshot: the transient record is probe noise, not a second device.

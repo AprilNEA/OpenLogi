@@ -19,7 +19,7 @@ use tracing::debug;
 
 use super::device_key::DeviceKey;
 use super::device_session::ObservedConnection;
-use crate::services::assets::{AssetResolver, ResolvedAsset};
+use crate::services::assets::{AssetResolver, ResolvedAsset, bolt_pairing_wpid};
 
 pub(super) mod presence;
 
@@ -313,15 +313,15 @@ fn paired_record(
                 model.unit_id,
             )
         } else {
-            // No HID++ 2.0 model info — HID++ 1.0 device or feature walk
-            // timed out. Surface the device anyway using the wpid (or slot
-            // as a last-resort model key) so it appears in the gallery
-            // with a stable display fallback.
+            // Model-less devices still use their WPID for legacy model
+            // deduplication and the slot when no WPID is known.
             let key = paired.wpid.map_or_else(
                 || format!("slot{}", paired.slot),
                 |w| format!("wpid{w:04x}"),
             );
-            (key, None, None, paired.codename.clone(), None, [0u8; 4])
+            let asset = bolt_pairing_wpid(receiver_brand, paired.wpid)
+                .and_then(|wpid| resolver.resolve_bolt_pairing(wpid));
+            (key, asset, None, paired.codename.clone(), None, [0u8; 4])
         };
     let stable_id = DeviceStableId::from_parts(
         route.as_ref(),
@@ -341,7 +341,7 @@ fn paired_record(
     let route_key = stable_id.route_key();
 
     let display_name = paired_display_name(
-        asset.as_ref(),
+        asset.as_ref().filter(|_| model_info.is_some()),
         config,
         &config_key,
         canonical_key.as_deref(),

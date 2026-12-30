@@ -1,7 +1,7 @@
 use super::images::{contain_fit_bounds, scaled_render_image};
 use super::*;
 use openlogi_assets::DeviceEntry;
-use openlogi_core::device::DeviceTransports;
+use openlogi_core::device::{DeviceInventory, DeviceTransports, PairedDevice, ReceiverInfo};
 use std::collections::HashMap;
 
 /// A resolver over `roots` — the bundle first when there are two, as in
@@ -216,6 +216,141 @@ fn png_header(width: u32, height: u32) -> Vec<u8> {
     bytes.extend_from_slice(&width.to_be_bytes());
     bytes.extend_from_slice(&height.to_be_bytes());
     bytes
+}
+
+fn offline_bolt_inventory() -> DeviceInventory {
+    let offline_device = |slot, wpid, kind, codename: &str| PairedDevice {
+        slot,
+        codename: Some(codename.into()),
+        wpid: Some(wpid),
+        kind,
+        online: false,
+        battery: None,
+        model_info: None,
+        capabilities: None,
+        settings_revision: 0,
+        hidpp10: false,
+    };
+    DeviceInventory {
+        receiver: ReceiverInfo {
+            name: "Logi Bolt Receiver".into(),
+            vendor_id: 0x046d,
+            product_id: 0xc548,
+            unique_id: None,
+        },
+        paired: vec![
+            offline_device(1, 0xb36d, DeviceKind::Keyboard, "MX Mchncl M"),
+            offline_device(6, 0xb36a, DeviceKind::Keyboard, "MX Keys M Mac"),
+            offline_device(3, 0xb02a, DeviceKind::Mouse, "Signature M650 Mouse"),
+        ],
+    }
+}
+
+#[test]
+fn offline_bolt_devices_get_artwork_on_first_launch_without_renaming() {
+    use openlogi_core::config::Config;
+
+    use crate::state::{AppState, Sources};
+
+    let root = tempfile::tempdir().unwrap();
+    let inventories = [offline_bolt_inventory()];
+    let cold = resolver_over(&[root.path()], None);
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &inventories,
+        ..Sources::in_memory(Config::ephemeral(), &cold, commands)
+    });
+
+    assert_eq!(state.devices().len(), 3);
+    assert!(state.devices().iter().all(|device| device.asset.is_none()));
+    let mut targets: Vec<_> = state.asset_models().iter().map(sync::model_key).collect();
+    targets.sort_unstable();
+    assert_eq!(
+        targets,
+        [
+            "bolt-pairing:b02a",
+            "bolt-pairing:b36a",
+            "bolt-pairing:b36d"
+        ]
+    );
+    let initial_names: HashMap<_, _> = state
+        .devices()
+        .iter()
+        .map(|device| (device.slot, device.display_name.clone()))
+        .collect();
+
+    let mut devices = HashMap::new();
+    for (depot, model_id, display_name, kind) in [
+        (
+            "mx_mechanical_mini_mac",
+            "2b36d",
+            "MX Mechanical Mini for Mac",
+            "keyboard",
+        ),
+        (
+            "mx_keys_mini_mac",
+            "2b36a",
+            "MX Keys Mini for Mac",
+            "keyboard",
+        ),
+        ("signature_m650", "2b02a", "Signature M650 L", "mouse"),
+    ] {
+        devices.insert(
+            depot.into(),
+            DeviceEntry {
+                model_id: model_id.into(),
+                model_ids: Vec::new(),
+                display_name: display_name.into(),
+                kind: kind.into(),
+                asset_path: format!("assets/{depot}/"),
+                files: registry_files(&["metadata.json", "front.png"]),
+            },
+        );
+        let dir = root.path().join(depot);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("metadata.json"), r#"{"images":[]}"#).unwrap();
+        std::fs::write(dir.join("front.png"), png_header(100, 40)).unwrap();
+    }
+    let populated = resolver_over(
+        &[root.path()],
+        Some(Index {
+            schema_version: 1,
+            devices,
+        }),
+    );
+    assert!(
+        !state
+            .refresh_inventories(&inventories, &[], &populated, &[])
+            .is_empty()
+    );
+
+    assert_eq!(state.devices().len(), 3);
+    for (slot, depot) in [
+        (1, "mx_mechanical_mini_mac"),
+        (6, "mx_keys_mini_mac"),
+        (3, "signature_m650"),
+    ] {
+        let device = state
+            .devices()
+            .iter()
+            .find(|device| device.slot == slot)
+            .unwrap();
+        assert!(!device.is_online());
+        assert!(device.model_info.is_none());
+        assert_eq!(
+            device
+                .asset
+                .as_ref()
+                .and_then(|asset| asset.hero_image_path.as_deref()),
+            Some(root.path().join(depot).join("front.png").as_path())
+        );
+    }
+    let m650 = state
+        .devices()
+        .iter()
+        .find(|device| device.slot == 3)
+        .unwrap();
+    assert_eq!(m650.display_name, initial_names[&3]);
 }
 
 /// An old-schema depot (`metadata.json` + `front.png`, no `*_core`
@@ -947,7 +1082,14 @@ fn a_depot_that_lands_after_a_miss_is_found_by_the_same_resolver() {
 fn colour_variants_of_one_depot_are_remembered_apart() {
     let root = tempfile::tempdir().expect("create temp dir");
     let dir = write_variant_depot(root.path(), &[(2, 100), (12, 200)]);
+    let base = dir.join("front.png");
+    std::fs::write(&base, png_header(80, 10)).expect("write base render");
     let resolver = resolver_over(&[root.path()], Some(mx_master_3s_index()));
+
+    let paired = resolver
+        .resolve_bolt_pairing(NonZeroU16::new(0xb043).unwrap())
+        .expect("pairing artwork resolves");
+    assert_eq!(paired.image_path, base);
 
     let graphite = resolver
         .resolve(&mx_master_3s(2), None)

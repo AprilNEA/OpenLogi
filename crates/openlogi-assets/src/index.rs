@@ -155,14 +155,24 @@ impl Index {
     /// on the same device. Scanning every listed model id also catches a
     /// transport whose bolt pid differs from the depot's primary — the
     /// MX Master 3S reports `b034` over BTLE, listed alongside `b043`.
-    /// Matching on the trailing bolt PID is still unambiguous in practice
-    /// because Logitech reserves PID ranges per product family.
     #[must_use]
     pub fn find_by_model_id_suffix(&self, suffix: &str) -> Option<(&str, &DeviceEntry)> {
+        self.model_id_suffix_matches(suffix).next()
+    }
+
+    /// Find artwork from a suffix alone when it identifies a single depot.
+    #[must_use]
+    pub fn find_unique_by_model_id_suffix(&self, suffix: &str) -> Option<(&str, &DeviceEntry)> {
+        let mut matches = self.model_id_suffix_matches(suffix);
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    }
+
+    fn model_id_suffix_matches(&self, suffix: &str) -> impl Iterator<Item = (&str, &DeviceEntry)> {
         let suffix_lower = suffix.to_ascii_lowercase();
         self.devices
             .iter()
-            .find(|(_, entry)| {
+            .filter(move |(_, entry)| {
                 entry
                     .model_id_candidates()
                     .any(|id| id.to_ascii_lowercase().ends_with(&suffix_lower))
@@ -334,6 +344,25 @@ mod tests {
         let entry = &index.devices["mx_master_3s"];
         assert!(entry.model_ids.is_empty());
         assert_eq!(entry.model_id_candidates().collect::<Vec<_>>(), ["2b043"]);
+    }
+
+    #[test]
+    fn unique_suffix_requires_one_depot() {
+        let mut g915 = entry("4b354", "G915");
+        g915.model_ids.push("5B354".into());
+        let mut index = index_of("g915", g915);
+        assert_eq!(
+            index
+                .find_unique_by_model_id_suffix("B354")
+                .map(|(depot, _)| depot),
+            Some("g915")
+        );
+        assert!(index.find_unique_by_model_id_suffix("b35f").is_none());
+
+        let mut regional = entry("3b353", "G913");
+        regional.model_ids.push("7b354".into());
+        index.devices.insert("g913".into(), regional);
+        assert!(index.find_unique_by_model_id_suffix("b354").is_none());
     }
 
     #[test]

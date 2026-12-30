@@ -199,7 +199,9 @@ async fn read_bolt_slot_identity(
     // pairing register for sleeping devices that didn't reply.
     let online = event.map_or(pairing.online, |c| c.online);
     let bolt_kind = event.map_or(pairing.kind, |c| c.kind);
-    let wpid = event.map(|c| c.wpid);
+    let wpid = event
+        .map(|c| c.wpid)
+        .or_else(|| (pairing.wpid != 0).then_some(pairing.wpid));
     debug!(
         slot,
         online,
@@ -358,4 +360,54 @@ async fn drain_device_arrival(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use hidpp::protocol::v10::{Message, MessageHeader};
+    use hidpp::receiver::bolt::decode_notification;
+
+    use super::*;
+    use crate::channel::scripted::{ScriptedRawHidChannel, scripted_channel};
+
+    #[tokio::test]
+    async fn bolt_connection_event_keeps_precedence_over_pairing_wpid() {
+        let (raw, _handle) = ScriptedRawHidChannel::with_responder(|request| {
+            let bytes: &[u8] = match request {
+                [0x10, 0xff, 0x83, 0xb5, 0x51, ..] => &[0x51, 0x41, 0x5b, 0xb3],
+                [0x10, 0xff, 0x83, 0xb5, 0x61, ..] => {
+                    &[0x61, 1, 6, b'M', b'X', b' ', b'K', b'e', b'y']
+                }
+                _ => return None,
+            };
+            let mut report = vec![0x11, 0xff, 0x83, 0xb5];
+            report.extend_from_slice(bytes);
+            report.resize(20, 0);
+            Some(report)
+        });
+        let mut payload = [0; 17];
+        payload[..4].copy_from_slice(&[0, 0x41, 0x6a, 0xb3]);
+        let event = Message::Long(
+            MessageHeader {
+                device_index: 1,
+                sub_id: 0x41,
+            },
+            payload,
+        );
+        let Some(BoltEvent::DeviceConnection(event)) = decode_notification(&event) else {
+            panic!("expected a Bolt connection event");
+        };
+
+        timeout(Duration::from_secs(2), async {
+            let bolt = BoltReceiver::new(scripted_channel(raw.presenting_as(0xc548)).await)
+                .expect("open scripted Bolt receiver");
+            let paired = read_bolt_slot_identity(&bolt, Some(&event), 1)
+                .await
+                .expect("read scripted Bolt slot identity");
+            assert_eq!(paired.wpid, Some(0xb36a));
+            assert!(!paired.online);
+        })
+        .await
+        .expect("Bolt event precedence replay timed out");
+    }
 }
