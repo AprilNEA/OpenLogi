@@ -1065,9 +1065,10 @@ impl Orchestrator {
                 .filter(|&&button| button != ButtonId::MiddleClick)
             {
                 // macOS gives HID++ exclusive ownership of both edges of
-                // Back/Forward. Windows, and macOS for the wheel button whose
-                // raw-XY support varies by device, keep this global map as a
-                // passive fallback when the physical control cannot arm raw XY.
+                // Back/Forward. Windows and Linux, and macOS for the wheel
+                // button whose raw-XY support varies by device, keep this
+                // global map as a passive fallback when the physical control
+                // cannot arm raw XY.
                 bindings.remove(button);
                 gestures.remove(button);
             }

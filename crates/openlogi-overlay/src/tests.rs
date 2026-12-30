@@ -162,9 +162,10 @@ fn open_all_four_and_read_titles(
     let invocation = test_invocation();
     let shelf = Rc::new(RefCell::new(crate::notice::NoticeShelf::default()));
 
-    let ring_handle = cx.update(|cx| {
-        crate::ring::open_windows(
-            cx,
+    let mut app = cx.to_async();
+    let (ring_handle, notice_handle) = cx.foreground_executor().block_test(async {
+        let ring = crate::ring::open_windows(
+            &mut app,
             vec![vec![(
                 crate::ring::ring_window_options(),
                 crate::ring::Placement::Window,
@@ -173,18 +174,19 @@ fn open_all_four_and_read_titles(
             &commands,
             &live_session,
         )
-        .expect("ring window should open")
-    });
-    cx.update(|cx| crate::backlight::present(cx, backlight));
-    cx.update(|cx| crate::lock_key::present(cx, Some(lock_change)));
-    let notice_handle = cx.update(|cx| {
-        crate::notice::open_window(
-            cx,
+        .await
+        .expect("ring window should open");
+        crate::backlight::present(&mut app, backlight).await;
+        crate::lock_key::present(&mut app, Some(lock_change)).await;
+        let notice = crate::notice::open_window(
+            &mut app,
             vec![crate::notice::notice_window_options()],
             &shelf,
             notice_cards,
         )
-        .expect("notice window should open")
+        .await
+        .expect("notice window should open");
+        (ring, notice)
     });
 
     let backlight_handle = cx.update(|cx| {
@@ -279,8 +281,11 @@ fn all_four_overlay_windows_are_named_in_the_active_language(cx: &mut gpui::Test
         // after switching locale.
         if code == "en" {
             rust_i18n::set_locale("zh-CN");
-            cx.update(|cx| crate::backlight::present(cx, &backlight));
-            cx.update(|cx| crate::lock_key::present(cx, Some(lock_change)));
+            let mut app = cx.to_async();
+            cx.foreground_executor().block_test(async {
+                crate::backlight::present(&mut app, &backlight).await;
+                crate::lock_key::present(&mut app, Some(lock_change)).await;
+            });
             assert_eq!(
                 open_window_title(cx, backlight_handle),
                 Some("OpenLogi 背光".to_string())
@@ -304,9 +309,10 @@ fn multi_display_ring_opening_names_every_window(cx: &mut gpui::TestAppContext) 
     let (commands, _rx) = tokio::sync::mpsc::unbounded_channel();
     let invocation = test_invocation();
 
-    cx.update(|cx| {
-        crate::ring::open_windows(
-            cx,
+    let mut app = cx.to_async();
+    cx.foreground_executor()
+        .block_test(crate::ring::open_windows(
+            &mut app,
             vec![vec![
                 (
                     crate::ring::ring_window_options(),
@@ -320,9 +326,8 @@ fn multi_display_ring_opening_names_every_window(cx: &mut gpui::TestAppContext) 
             &invocation,
             &commands,
             &live_session,
-        )
+        ))
         .expect("primary ring window should open");
-    });
 
     let ring_handles: Vec<_> = cx.update(|cx| {
         cx.windows()

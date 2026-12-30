@@ -1,9 +1,15 @@
 //! Schema migrations: the passes that rewrite a config parsed from an older
 //! schema into the current shape.
 //!
-//! [`SCHEMA_VERSION`](super::SCHEMA_VERSION) says what each version changed.
-//! The loader runs the passes a file's declared version calls for, oldest
-//! schema first.
+//! Each pass documents the schema it migrates from. The loader runs the passes
+//! a file's declared version calls for, oldest schema first. A version without
+//! a pass needs none: its files load unchanged. Two older shapes are handled
+//! elsewhere or not at all:
+//!
+//! - v1's `button_bindings` and `gesture_bindings` fold into `bindings` while
+//!   the file is parsed (`RawDeviceConfig`).
+//! - v1 and v2 key device entries by model. Those entries are not migrated:
+//!   with two identical devices, nothing says which one an entry belongs to.
 
 use std::collections::BTreeMap;
 

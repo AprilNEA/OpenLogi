@@ -218,11 +218,8 @@ impl ActionRingManager {
     /// which is what lets a second press of the ring trigger toggle the ring
     /// closed, and tells the caller which session that press ended.
     ///
-    /// Dismissing simply removes the session. The old wire format could only
-    /// carry invocations, so a dismissal had to be encoded as an *empty*
-    /// invocation for the overlay to acknowledge; observing state needs no such
-    /// placeholder, and a trigger press racing the close now finds no session
-    /// and opens a fresh ring.
+    /// Dismissing simply removes the session, so a trigger press racing the
+    /// close finds none and opens a fresh ring.
     pub fn dismiss_active(&self) -> Option<u64> {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
@@ -277,6 +274,8 @@ impl ActionRingManager {
             }
             observed.invocation = invocation;
             observed.generation += 1;
+            #[cfg(target_os = "macos")]
+            crate::watchers::pointer::ring_changed();
             true
         });
     }

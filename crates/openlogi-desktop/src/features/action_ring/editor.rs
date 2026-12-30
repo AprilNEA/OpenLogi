@@ -5,6 +5,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, div, linear_color_stop, linear_gradient,
     prelude::FluentBuilder as _, px, rgb, svg,
 };
+use gpui_kit::base::ScrollBounce;
 use gpui_kit::component::{
     Icon, IconName, Selectable as _, button::Button, h_flex, input::InputState,
     scroll::ScrollableElement as _, v_flex,
@@ -163,15 +164,19 @@ fn action_rows_scroller(
         .relative()
         .flex_1()
         .min_h_0()
-        .child(
+        // The tab page claims every scroll while it overflows, unless a scroll
+        // area inside it claims the scroll too. A plain `overflow_y_scroll`
+        // does not, so the list would never move.
+        .child(ScrollBounce::new(
+            "ring-action-library-scroll",
+            scroll,
             div()
                 .id("ring-action-library")
                 .size_full()
                 .track_scroll(scroll)
                 .overflow_y_scroll()
-                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .child(content),
-        )
+        ))
         // Fade the cut-off bottom edge into the card so a partly visible row
         // reads as more content below rather than a clipped control.
         .child(
@@ -580,6 +585,63 @@ mod tests {
             .debug_bounds("scrollbar-overlay")
             .expect("scrollbar overlay should exist");
         assert_eq!(overlay_after_page_scroll.origin, point(px(0.0), px(-15.0)));
+    }
+
+    /// The list inside a page that scrolls the way a detail tab does.
+    struct TabPageView {
+        list_scroll: ScrollHandle,
+    }
+
+    impl Render for TabPageView {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(160.0)).h(px(120.0)).child(
+                v_flex()
+                    .size_full()
+                    .overflow_y_scrollbar()
+                    .child(
+                        v_flex()
+                            .debug_selector(|| "tab-page-list".into())
+                            .flex_none()
+                            .w(px(160.0))
+                            .h(px(100.0))
+                            .child(action_rows_scroller(
+                                div().h(px(240.0)),
+                                &self.list_scroll,
+                                theme::palette(cx),
+                            )),
+                    )
+                    .child(div().flex_none().h(px(200.0))),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn the_list_scrolls_while_the_tab_page_overflows(cx: &mut TestAppContext) {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        cx.update(gpui_kit::init);
+        let list_scroll = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view({
+            let list_scroll = list_scroll.clone();
+            move |_, _| TabPageView { list_scroll }
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let before = cx.debug_bounds("tab-page-list").expect("the list renders");
+
+        cx.simulate_event(ScrollEvent {
+            position: point(px(80.0), px(50.0)),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-20.0))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert_eq!(list_scroll.offset().y, px(-20.0), "the list scrolls");
+        assert_eq!(
+            cx.debug_bounds("tab-page-list"),
+            Some(before),
+            "the page stays put"
+        );
     }
 
     #[gpui::test]

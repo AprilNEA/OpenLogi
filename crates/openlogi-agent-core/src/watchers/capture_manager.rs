@@ -30,7 +30,7 @@ pub(super) trait CaptureManager {
 
     /// Bring the tracked sessions in line with `published`. Only called while
     /// host device I/O is allowed.
-    async fn reconcile(&mut self, requests: ReceiverRequestState, published: &Self::Published);
+    async fn reconcile(&mut self, requests: &ReceiverRequestState, published: &Self::Published);
 
     /// Apply one session report. Returns whether it calls for a reconcile.
     fn handle_session_event(
@@ -42,7 +42,8 @@ pub(super) trait CaptureManager {
     ) -> bool;
 
     /// The next instant recovery work can make progress, if any.
-    fn deadline(&self, requests: ReceiverRequestState, device_io_allowed: bool) -> Option<Instant>;
+    fn deadline(&self, requests: &ReceiverRequestState, device_io_allowed: bool)
+    -> Option<Instant>;
 
     /// Whether any finished session still owes the firmware a restore.
     fn has_pending_restores(&self) -> bool;
@@ -64,8 +65,8 @@ pub(super) trait CaptureManager {
 pub(super) struct ManagerInputs<M: CaptureManager> {
     /// The orchestrator's publication for this manager.
     pub(super) published: watch::Receiver<M::Published>,
-    /// Exclusive receiver requests, which suspend capture while pairing or a
-    /// host transition owns the receiver.
+    /// Exclusive receiver requests, which suspend capture on every device
+    /// that pairing or a host transition takes.
     pub(super) receiver_requests: watch::Receiver<ReceiverRequestState>,
     /// Inventory channel publications: a change can unblock an owed restore.
     pub(super) registry_changes: watch::Receiver<()>,
@@ -109,14 +110,13 @@ pub(super) async fn run<M: CaptureManager>(
         if reconcile {
             reconcile = false;
             if device_io.allows_io() {
-                let requests = *receiver_requests.borrow_and_update();
+                let requests = receiver_requests.borrow_and_update().clone();
                 let wanted = published.borrow_and_update().clone();
-                manager.reconcile(requests, &wanted).await;
+                manager.reconcile(&requests, &wanted).await;
             }
         }
 
-        let requests = *receiver_requests.borrow();
-        let deadline = manager.deadline(requests, device_io.allows_io());
+        let deadline = manager.deadline(&receiver_requests.borrow(), device_io.allows_io());
         if deadline.is_some_and(|deadline| deadline <= Instant::now()) {
             reconcile = true;
             continue;

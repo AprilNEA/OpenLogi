@@ -9,6 +9,7 @@
 mod controller;
 mod devices;
 pub mod edge;
+mod follow_up;
 mod handoff;
 mod identity;
 mod pairing;

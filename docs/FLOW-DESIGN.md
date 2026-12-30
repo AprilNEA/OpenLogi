@@ -463,8 +463,11 @@ channels, and every network read and write has a deadline.
 
 An outgoing transfer (`flow/runtime/sender.rs`) has two phases:
 
-1. **Hardware.** Take the exclusive receiver lease (2 s), check that device
-   I/O is allowed, and prepare each device's switch (1 s each). If any device
+1. **Hardware.** Take the exclusive lease on the devices that move (2 s),
+   check that device I/O is allowed, and prepare each device's switch (1 s
+   each). Capture sessions on those devices hand their controls back, and a
+   settings write to them stops and starts over once the lease is free; the
+   other devices carry on. If any device
    cannot switch, no device moves, so a keyboard never stays behind its
    mouse. A device that a peer is said to hold is the exception: when it does
    not answer, it is away and is left out. The peer hears nothing until this
@@ -475,7 +478,12 @@ An outgoing transfer (`flow/runtime/sender.rs`) has two phases:
    as the request arrives; each write has a 1 s deadline. Release the lease after the writes. When no write started,
    cancel the transfer; otherwise wait for the peer's result.
 
-One transfer runs at a time, in either direction.
+A host sends one transfer at a time and receives one at a time. While the
+pointing device of an incoming transfer is on its way, crossings here are
+ignored; once it arrived, a crossing ends that transfer and starts a new one.
+
+A keyboard that sleeps during a crossing wakes on the computer it was on.
+`flow/follow_up.rs` remembers it and decides when to send it on.
 
 ## Config sketch
 

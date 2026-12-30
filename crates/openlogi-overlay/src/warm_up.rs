@@ -12,7 +12,7 @@
 //! to avoid `DwmFlush` wakeups while the display is off (#1603), and on Linux
 //! hidden-window placement is controlled by the compositor.
 
-use gpui::{App, AppContext as _, Bounds, WindowBounds, WindowOptions, point, px, size};
+use gpui::{AppContext as _, AsyncApp, Bounds, WindowBounds, WindowOptions, point, px, size};
 use openlogi_core::binding::ActionRingSize;
 use tracing::debug;
 
@@ -35,45 +35,41 @@ fn options() -> WindowOptions {
 
 /// Pre-create the single parked `RingView` window if one does not already
 /// exist, warm its Metal renderer off screen, and leave it parked for reuse.
-pub(crate) fn warm_up(cx: &mut App) {
-    cx.spawn(async move |cx| {
-        let opened = cx.update(|cx| {
-            if cx
-                .windows()
-                .into_iter()
-                .any(|handle| handle.downcast::<RingView>().is_some())
-            {
-                return Ok(None);
-            }
-            let pointer = cx.new(|_| RingPointer::default());
-            let title = window_title();
-            let handle = cx.open_window(options(), move |window, cx| {
-                window.set_window_title(&title);
-                cx.new(|cx| RingView::new_warming(pointer, window, cx))
-            })?;
-            let mac_window = handle
-                .update(cx, |_, window, _| platform::mac_ring_window(window))
-                .ok()
-                .flatten();
-            anyhow::Ok(Some((handle, mac_window)))
-        });
-        let Some((handle, mac_window)) = (match opened {
-            Ok(opened) => opened,
-            Err(error) => {
-                debug!(%error, "could not pre-create the reusable ring window");
-                return;
-            }
-        }) else {
+///
+/// Await it before presenting a ring: an invocation that came while the window
+/// was still opening would not find it, and would open a second one.
+pub(crate) async fn warm_up(cx: &mut AsyncApp) {
+    let exists = cx.update(|cx| {
+        cx.windows()
+            .into_iter()
+            .any(|handle| handle.downcast::<RingView>().is_some())
+    });
+    if exists {
+        return;
+    }
+    let pointer = cx.new(|_| RingPointer::default());
+    let title = window_title();
+    let opened = cx.open_window(options(), move |window, cx| {
+        window.set_window_title(&title);
+        cx.new(|cx| RingView::new_warming(pointer, window, cx))
+    });
+    let handle = match opened.await {
+        Ok(handle) => handle,
+        Err(error) => {
+            debug!(%error, "could not pre-create the reusable ring window");
             return;
-        };
-        if let Some(mac_window) = mac_window {
-            // Run outside `App::update` so GPUI's `displayLayer:` callback can
-            // borrow `App` cleanly for the off-screen warm-up draw.
-            mac_window.warm_up();
         }
-        let _ = handle.update(cx, |view, _, cx| view.finish_warm_up(cx));
-    })
-    .detach();
+    };
+    let mac_window = handle
+        .update(cx, |_, window, _| platform::mac_ring_window(window))
+        .ok()
+        .flatten();
+    if let Some(mac_window) = mac_window {
+        // Run outside `App::update` so GPUI's `displayLayer:` callback can
+        // borrow `App` cleanly for the off-screen warm-up draw.
+        mac_window.warm_up();
+    }
+    let _ = handle.update(cx, |view, _, cx| view.finish_warm_up(cx));
 }
 
 #[cfg(test)]

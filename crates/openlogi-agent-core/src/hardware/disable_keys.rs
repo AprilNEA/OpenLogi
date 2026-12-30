@@ -233,7 +233,7 @@ async fn run_disable_keys(
         reservation.wait().await;
         ticket
             .acquire(async {
-                let lease = op.access.receiver_access.acquire_for_io().await;
+                let lease = op.access.receiver_access.acquire_for_io(&op.route).await;
                 let turn = transport.lock().await;
                 (lease, turn)
             })

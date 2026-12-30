@@ -373,6 +373,7 @@ fn opening_waits_for_a_receiver_choice(cx: &mut TestAppContext) {
     cx.update(theme::register_builtin_themes);
     let mut commands = cx.update(install_state);
     cx.update(open);
+    cx.run_until_parked();
     assert!(
         commands.try_recv().is_err(),
         "opening Add Device must not pair on the first enumerated receiver"
@@ -640,7 +641,13 @@ fn escape_cancels_a_search_and_closes_the_idle_picker(cx: &mut TestAppContext) {
     let mut commands = cx.update(install_state);
     cx.update(|cx| apply_state(cx, Some(PairingPhase::Searching)));
     cx.update(open);
-    let handle = cx.update(|cx| cx.global::<windows::WindowRegistry>().add_device.unwrap());
+    cx.run_until_parked();
+    let handle = cx.update(|cx| {
+        cx.global::<windows::WindowRegistry>()
+            .add_device
+            .handle()
+            .unwrap()
+    });
     let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
     visual.update(|window, cx| window.draw(cx).clear(cx));
 
@@ -689,7 +696,13 @@ fn opened_window(
         apply_state(cx, phase);
         open(cx);
     });
-    let handle = cx.update(|cx| cx.global::<windows::WindowRegistry>().add_device.unwrap());
+    cx.run_until_parked();
+    let handle = cx.update(|cx| {
+        cx.global::<windows::WindowRegistry>()
+            .add_device
+            .handle()
+            .unwrap()
+    });
     let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
     visual.simulate_resize(size(px(520.), px(400.)));
     redraw(&mut visual);

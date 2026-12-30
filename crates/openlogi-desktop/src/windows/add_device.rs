@@ -98,12 +98,11 @@ pub(crate) fn window_title() -> SharedString {
 }
 
 /// Show the agent's pairing session. `None` is no session — including after a
-/// cancel, and after an agent restart, which is why a window left mid-flow no
-/// longer needs a terminal event synthesized on its behalf.
+/// cancel, and after an agent restart, so a window left mid-flow needs no
+/// terminal event synthesized on its behalf.
 ///
-/// The accumulation this used to do (collecting discovered devices out of an
-/// event stream) belongs to the agent, which is the side that knows what it has
-/// discovered; nothing is folded here any more.
+/// The agent accumulates the discovered devices; `phase` already holds them
+/// all.
 pub fn apply_state(cx: &mut App, phase: Option<PairingPhase>) {
     if matches!(cx.try_global::<PairingUi>(), Some(PairingUi::Cancelling)) {
         // Only the command acknowledgement proves cancellation finished.

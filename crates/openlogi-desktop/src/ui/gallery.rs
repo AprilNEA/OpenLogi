@@ -26,8 +26,7 @@ use super::carousel::Carousel;
 use super::choice_card::ChoiceCard;
 use super::commit_slider::{CommitSlider, SliderRange};
 use super::components::{
-    MenuRow, PanelCard, Pill, PresetChip, ProfileTab, Toggle, segment_track, stacked_row,
-    toggle_row,
+    MenuRow, PanelCard, Pill, PresetChip, ProfileTab, Toggle, divided_rows, stacked_row, toggle_row,
 };
 use super::slider_row::{SliderRow, disabled_track};
 use super::status::{retry_line, status_line};
@@ -69,16 +68,20 @@ pub(crate) fn run() {
             cx.new(|cx| Root::new(view, window, cx).bg(cx.theme().background))
         });
 
-        match opened {
-            Ok(handle) => {
-                let _ = handle.update(cx, |_, window, _| window.activate_window());
-                cx.activate(true);
-            }
-            Err(error) => {
-                tracing::error!(%error, "could not open component gallery");
-                cx.quit();
-            }
-        }
+        cx.spawn(async move |cx| {
+            let opened = opened.await;
+            cx.update(|cx| match opened {
+                Ok(handle) => {
+                    let _ = handle.update(cx, |_, window, _| window.activate_window());
+                    cx.activate(true);
+                }
+                Err(error) => {
+                    tracing::error!(%error, "could not open component gallery");
+                    cx.quit();
+                }
+            });
+        })
+        .detach();
     });
 }
 
@@ -247,6 +250,7 @@ impl ComponentGallery {
             .child(self.slider_panel(pal))
             .child(self.slider_row_panel(pal, cx))
             .child(Self::battery_panel(pal))
+            .child(Self::divided_rows_panel(pal))
             .child(gallery_panel(
                 "Status and retry",
                 IconName::Settings,
@@ -403,7 +407,8 @@ impl ComponentGallery {
         gallery_panel(
             "ProfileTab",
             IconName::Eye,
-            segment_track(pal)
+            h_flex()
+                .gap_1()
                 .child(
                     ProfileTab::new("gallery-profile-default", "Default")
                         .selected(self.profile_selected == 0)
@@ -593,6 +598,19 @@ impl ComponentGallery {
         .disabled(auto)
     }
 
+    fn divided_rows_panel(pal: Palette) -> gpui::Div {
+        gallery_panel(
+            "divided_rows",
+            IconName::Menu,
+            divided_rows(
+                ["First row", "Second row", "Third row"]
+                    .map(|label| div().text_body().child(label)),
+                pal,
+            ),
+            pal,
+        )
+    }
+
     fn battery_panel(pal: Palette) -> gpui::Div {
         let battery = |percentage, level, status| BatteryInfo {
             percentage,
@@ -604,11 +622,10 @@ impl ComponentGallery {
             IconName::Battery,
             v_flex()
                 .gap_3()
-                .child(BatteryIndicator::summary(&battery(
-                    Some(78),
-                    BatteryLevel::Good,
-                    BatteryStatus::Discharging,
-                )))
+                .child(BatteryIndicator::status(
+                    &battery(Some(78), BatteryLevel::Good, BatteryStatus::Discharging),
+                    true,
+                ))
                 .child(BatteryIndicator::status(
                     &battery(Some(100), BatteryLevel::Full, BatteryStatus::Full),
                     true,
@@ -629,11 +646,10 @@ impl ComponentGallery {
                     &battery(None, BatteryLevel::Good, BatteryStatus::Discharging),
                     true,
                 ))
-                .child(BatteryIndicator::summary(&battery(
-                    Some(35),
-                    BatteryLevel::Unknown,
-                    BatteryStatus::Error,
-                ))),
+                .child(BatteryIndicator::status(
+                    &battery(Some(35), BatteryLevel::Unknown, BatteryStatus::Error),
+                    true,
+                )),
             pal,
         )
     }

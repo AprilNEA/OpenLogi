@@ -13,9 +13,9 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Context, FontWeight, Hsla, InteractiveElement, IntoElement,
+    App, AppContext as _, AsyncApp, Context, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, SharedString, Size, StatefulInteractiveElement as _, Styled,
-    Window, WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions, div,
+    Task, Window, WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions, div,
     prelude::FluentBuilder as _, px, size, svg,
 };
 use openlogi_ipc::{Notice, NoticeKind};
@@ -58,13 +58,17 @@ const WARNING: Hsla = Hsla {
 
 /// What the overlay remembers between the agent's lists: the latest list,
 /// which cards the user dismissed, and which cards are on screen.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct NoticeShelf {
     dismissed: BTreeSet<u64>,
     /// The agent's latest list, including notices beyond [`MAX_CARDS`], so a
     /// dismissal can make room for one of them without a new list.
     current: Vec<Notice>,
     showing: Vec<Notice>,
+    /// Opens the window for [`Self::showing`]. A newer list and a clicked card
+    /// can both replace the cards before GPUI has opened it; replacing the
+    /// task cancels the window that would show the older ones.
+    opening: Option<Task<()>>,
 }
 
 impl NoticeShelf {
@@ -196,32 +200,40 @@ pub(crate) fn window_title() -> String {
 
 /// Open the first notice window from `attempts` that succeeds, naming it
 /// inside `open_window`.
-pub(crate) fn open_window(
-    cx: &mut App,
+pub(crate) async fn open_window(
+    cx: &mut AsyncApp,
     attempts: Vec<WindowOptions>,
     shelf: &Rc<RefCell<NoticeShelf>>,
     cards: &[Notice],
 ) -> Option<WindowHandle<NoticeView>> {
     let title = window_title();
     let alternatives = attempts.into_iter().map(|options| vec![options]);
-    crate::platform::open_first(alternatives.collect(), |options| {
+    crate::platform::open_first(alternatives.collect(), async |options| {
         let view = NoticeView {
             cards: cards.to_vec(),
             shelf: Rc::clone(shelf),
         };
-        cx.open_window(options, |window, cx| {
+        let title = title.clone();
+        cx.open_window(options, move |window, cx| {
             window.set_window_title(&title);
             cx.new(|_| view)
         })
+        .await
     })
+    .await
 }
 
-/// Show `cards`, replacing any notice window that is open.
-pub(crate) fn present(cx: &mut App, shelf: &Rc<RefCell<NoticeShelf>>, cards: &[Notice]) {
+/// Show `cards`, replacing any notice window that is open or still opening.
+pub(crate) fn present(cx: &mut App, shelf: &Rc<RefCell<NoticeShelf>>, cards: Vec<Notice>) {
     close_notice_windows(cx);
-    if cards.is_empty() {
-        return;
-    }
+    let opening = (!cards.is_empty()).then(|| {
+        let shelf = Rc::clone(shelf);
+        cx.spawn(async move |cx| open_and_place(cx, &shelf, &cards).await)
+    });
+    shelf.borrow_mut().opening = opening;
+}
+
+async fn open_and_place(cx: &mut AsyncApp, shelf: &Rc<RefCell<NoticeShelf>>, cards: &[Notice]) {
     #[cfg_attr(
         windows,
         expect(
@@ -229,14 +241,15 @@ pub(crate) fn present(cx: &mut App, shelf: &Rc<RefCell<NoticeShelf>>, cards: &[N
             reason = "only the macOS and Linux placements drain their openings"
         )
     )]
-    let mut placement = match NoticePlacement::capture(cx, stack_size(cards.len())) {
+    let mut placement = match cx.update(|cx| NoticePlacement::capture(cx, stack_size(cards.len())))
+    {
         Ok(placement) => placement,
         Err(error) => {
             warn!(%error, "could not locate the notice display");
             return;
         }
     };
-    let Some(handle) = open_window(cx, placement.openings(), shelf, cards) else {
+    let Some(handle) = open_window(cx, placement.openings(), shelf, cards).await else {
         return;
     };
     let placed = handle
@@ -344,7 +357,7 @@ impl NoticeView {
                 let notice_shelf = Rc::clone(&notice_shelf);
                 cx.defer(move |cx| {
                     let cards = notice_shelf.borrow_mut().dismiss(id);
-                    present(cx, &notice_shelf, &cards);
+                    present(cx, &notice_shelf, cards);
                 });
             })
     }

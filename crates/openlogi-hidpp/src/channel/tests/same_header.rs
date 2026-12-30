@@ -1,6 +1,7 @@
 //! Same-header requests: waiting, quarantine after a timeout, adoption, and ordering.
 
 use super::*;
+use crate::protocol::{ProtocolVersion, determine_version};
 
 /// A request with the same header as one still in flight waits for it. Two
 /// such requests get replies nothing on the wire tells apart, and a wireless
@@ -323,6 +324,37 @@ fn an_identical_re_ask_may_adopt_the_outstanding_reply_when_it_says_so() {
         assert_eq!(handle.written_reports().len(), 3);
         assert_pending_empty(&channel);
         assert_eq!(stale_len(&channel), 0);
+    });
+}
+
+/// A probe whose ping got lost, as on a link that has only just come up, does
+/// not hold the next probe back.
+#[test]
+fn a_protocol_probe_goes_out_right_after_an_unanswered_one() {
+    futures::executor::block_on(async {
+        let (raw, handle) = MockRawHidChannel::new();
+        let channel = channel_with_reader(raw).await;
+
+        {
+            let mut lost = std::pin::pin!(determine_version(&channel, 0x01));
+            assert!(futures::poll!(lost.as_mut()).is_pending());
+        }
+        assert_eq!(handle.written_reports().len(), 1);
+        assert_eq!(stale_len(&channel), 1);
+
+        let mut again = std::pin::pin!(determine_version(&channel, 0x01));
+        assert!(futures::poll!(again.as_mut()).is_pending());
+        assert_eq!(handle.written_reports().len(), 2, "the second ping waited");
+        handle
+            .send_incoming(HidppMessage::Short([0x01, 0x00, 0x11, 4, 5, 0]))
+            .await;
+        assert_eq!(
+            again.await.unwrap(),
+            Some(ProtocolVersion::V20 {
+                protocol_num: 4,
+                target_sw: 5,
+            })
+        );
     });
 }
 
