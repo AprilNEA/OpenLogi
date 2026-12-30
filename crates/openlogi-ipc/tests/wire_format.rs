@@ -520,6 +520,15 @@ fn easy_switch_channel_actions() {
     assert_wire(&Action::EasySwitchChannel3, "40");
 }
 
+/// The system panel actions are unit variants appended after
+/// `EasySwitchChannel3`, so every earlier index is unchanged.
+#[test]
+fn system_panel_actions() {
+    use openlogi_core::binding::Action;
+    assert_wire(&Action::EmojiPicker, "41");
+    assert_wire(&Action::QuickSettings, "42");
+}
+
 /// The Easy-Switch channel icons are unit variants appended after `Ban`, so
 /// every earlier index is unchanged.
 #[test]

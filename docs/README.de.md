@@ -166,6 +166,8 @@ Der Funktionsumfang hängt davon ab, was das jeweilige Gerät meldet; die App ze
 | Mausprofil folgt dem Fenster unter dem Zeiger | ✓ | ✓ | Nur X11 |
 | Medientasten | Nativ | Nativ | D-Bus MPRIS |
 | Fenstermanager-Aktionen (Schreibtische, Mission Control, …) | Nativ | Native Entsprechungen | GNOME, KDE (KWin), Hyprland; einige reine macOS-Aktionen bewirken nichts |
+| Aktion „Emoji-Auswahl“ | ✓ | ✓ | Nur KDE |
+| Aktion „Schnelleinstellungen“ | — | ✓ | Nur GNOME |
 | Symbol in Menüleiste / Infobereich | ✓ | ✓ | — |
 | Updates in der App | Sparkle | Integriert | Integriert |
 
