@@ -289,6 +289,77 @@ async fn rgb_per_key_without_an_effect_engine_never_claims() {
 }
 
 #[tokio::test]
+async fn per_key_paint_past_the_deadline_keeps_the_next_lighting_job_waiting() {
+    use std::time::Duration;
+
+    use openlogi_fixture::RequestMatch;
+
+    let (shared, handle) = device(|request| {
+        let mut reply = response(request)?;
+        if request[2] == 0 && request[3] >> 4 == 0 && request[4..6] == [0x80, 0x71] {
+            reply[4] = 0;
+        }
+        Some(reply)
+    })
+    .await;
+    let mut paint = [0; 20];
+    paint[..9].copy_from_slice(&[0x11, 3, 7, 0x60, 0x17, 0x82, 0xc4, 1, 4]);
+    let held = handle.hold_next_write_completion(RequestMatch::Hidpp20, &paint);
+
+    // The worker's lighting lock: the next colour change waits for it.
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    let guard = Arc::clone(&lock).lock_owned().await;
+    let local = tokio::task::LocalSet::new();
+    let job = local.spawn_local(async move {
+        let result = write().apply_on(&shared, || false, || true).await;
+        drop(guard);
+        result
+    });
+    local
+        .run_until(async {
+            tokio::time::timeout(Duration::from_secs(2), held.write_accepted())
+                .await
+                .expect("the zone write reaches the transport");
+
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(6)).await;
+            for _ in 0..10 {
+                tokio::task::yield_now().await;
+            }
+            assert!(
+                !job.is_finished(),
+                "the lighting job must outlive its deadline while its zone write is native"
+            );
+            assert!(
+                lock.try_lock().is_err(),
+                "the next lighting job overtook an unfinished zone write"
+            );
+
+            held.release();
+            tokio::time::resume();
+            let error = tokio::time::timeout(Duration::from_secs(2), job)
+                .await
+                .expect("the job ends once its native write finishes")
+                .expect("the job does not panic")
+                .unwrap_err();
+            assert_eq!(
+                error,
+                WriteError::RequestTimedOut {
+                    operation: HidppOperation::Lighting
+                }
+            );
+            assert!(lock.try_lock().is_ok(), "the lighting lock is free again");
+        })
+        .await;
+    let reports = handle.written_reports();
+    assert_eq!(reports.iter().filter(|r| is_paint(r)).count(), 1);
+    assert!(
+        !reports.iter().any(|r| is_frame_end(r)),
+        "the deadline stops the frame before its next request"
+    );
+}
+
+#[tokio::test]
 async fn rgb_per_key_retirement_stops_the_frame_between_requests() {
     for engine in [true, false] {
         let current = Arc::new(AtomicBool::new(true));

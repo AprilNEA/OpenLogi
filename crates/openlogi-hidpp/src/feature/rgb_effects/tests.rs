@@ -467,3 +467,86 @@ fn cluster_info_refuses_a_short_reply() {
     let reply = cluster_info_reply(1, Message::Short(cluster_info_header(), [1, 0x00, 0x00]));
     assert!(matches!(reply, Err(Hidpp20Error::UnsupportedResponse)));
 }
+
+#[test]
+fn identical_claim_retry_does_not_wait_for_quarantine() {
+    use super::{EventsNotificationFlags, RgbEffectsFeature, SwControlFlags};
+    use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
+    use crate::feature::CreatableFeature;
+    use std::{sync::Arc, time::Duration};
+
+    futures::executor::block_on(async {
+        let (raw, handle) = MockRawHidChannel::new();
+        let feature = RgbEffectsFeature::new(Arc::new(channel_with_reader(raw).await), 3, 8);
+        let claim = || {
+            feature.set_sw_control_with_timeout(
+                SwControlFlags::all(),
+                EventsNotificationFlags::all(),
+                Duration::from_millis(5),
+            )
+        };
+        claim().await.unwrap_err();
+        let mut retry = Box::pin(claim());
+        assert!(futures::poll!(retry.as_mut()).is_pending());
+        assert_eq!(handle.written_reports().len(), 2);
+    });
+}
+
+/// What `read` returns from a feature whose device answers it with `reply`.
+fn info_reply<T>(
+    reply: crate::protocol::v20::Message,
+    read: impl AsyncFnOnce(&super::RgbEffectsFeature) -> T,
+) -> T {
+    use std::sync::Arc;
+
+    use super::RgbEffectsFeature;
+    use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
+    use crate::feature::CreatableFeature;
+
+    futures::executor::block_on(async {
+        let (raw, handle) = MockRawHidChannel::new();
+        let feature = RgbEffectsFeature::new(Arc::new(channel_with_reader(raw).await), 3, 8);
+        handle.queue_response(reply.into());
+        read(&feature).await
+    })
+}
+
+#[test]
+fn effect_info_refuses_a_short_reply() {
+    // The effect ID's low byte lies beyond a short report. Zero-filling it
+    // would advertise effect 0x0000, Off.
+    use crate::protocol::v20::{Hidpp20Error, Message};
+
+    let read = async |feature: &super::RgbEffectsFeature| feature.get_effect_info(0, 1).await;
+    let mut payload = [0; 16];
+    payload[..4].copy_from_slice(&[0, 1, 0x00, 0x01]);
+    let info = info_reply(Message::Long(cluster_info_header(), payload), read)
+        .expect("a long reply carries the whole effect ID");
+    assert_eq!(info.effect_id, 1);
+    assert!(matches!(
+        info_reply(Message::Short(cluster_info_header(), [0, 1, 0x00]), read),
+        Err(Hidpp20Error::UnsupportedResponse)
+    ));
+}
+
+#[test]
+fn onboard_effect_info_refuses_a_short_reply() {
+    // The parameters start at byte 3, so a short reply carries none of
+    // them. Zero-filling would report an empty, invalid slot.
+    use crate::protocol::v20::{Hidpp20Error, Message};
+
+    let read = async |feature: &super::RgbEffectsFeature| {
+        feature
+            .get_onboard_effect_info(0, 1, 2, SlotInfoType::SlotState)
+            .await
+    };
+    let mut payload = [0; 16];
+    payload[..5].copy_from_slice(&[0, 1, 2, 0x5a, 0xa5]);
+    let params = info_reply(Message::Long(cluster_info_header(), payload), read)
+        .expect("a long reply carries every parameter");
+    assert_eq!(params[..2], [0x5a, 0xa5]);
+    assert!(matches!(
+        info_reply(Message::Short(cluster_info_header(), [0, 1, 2]), read),
+        Err(Hidpp20Error::UnsupportedResponse)
+    ));
+}
