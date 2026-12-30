@@ -159,6 +159,10 @@ impl Actor {
     pub(super) async fn run(mut self) {
         loop {
             let deadline = self.ledger.deadline();
+            if deadline.is_none() && !self.arrivals.is_empty() {
+                // No device is expected: stop listening for link changes.
+                self.arrivals = JoinSet::new();
+            }
             tokio::select! {
                 biased;
                 _ = self.stop.changed() => break,
@@ -179,9 +183,7 @@ impl Actor {
                     }
                 }
                 proof = self.arrivals.join_next(), if !self.arrivals.is_empty() => {
-                    if let Some(Ok(Some(device))) = proof
-                        && self.ledger.deadline().is_some_and(|end| Instant::now() < end)
-                    {
+                    if let Some(Ok(Some(device))) = proof {
                         self.presence.local_arrived(&device);
                         self.devices_changed();
                     }
@@ -257,10 +259,11 @@ impl Actor {
         });
     }
 
-    /// Start handing the devices to the peer beyond the crossed edge. One
-    /// transfer runs at a time, in either direction.
+    /// Start handing the devices to the peer beyond the crossed edge. A
+    /// crossing waits for the transfer that is being sent, and for the pointing
+    /// device of one that is arriving.
     fn crossed(&mut self, crossing: &EdgeCrossing) {
-        if self.outgoing.is_some() || self.ledger.deadline().is_some() {
+        if self.outgoing.is_some() || self.ledger.awaits_pointer() {
             debug!(?crossing.side, "Flow transfer in progress; crossing ignored");
             return;
         }
@@ -284,6 +287,9 @@ impl Actor {
         if devices.is_empty() {
             debug!(peer = %peer.name, "no device to hand to the Flow peer");
             return;
+        }
+        if let Some(done) = self.ledger.leave() {
+            self.finish(&done);
         }
         let mut departures = JoinSet::new();
         for outgoing in &devices {
@@ -450,7 +456,6 @@ impl Actor {
                 };
                 match self.ledger.cancel(peer, cancel.transfer_id) {
                     CancelOutcome::Disarmed => {
-                        self.arrivals = JoinSet::new();
                         info!(transfer = cancel.transfer_id, "Flow handoff cancelled");
                     }
                     CancelOutcome::Ignored => {
@@ -515,6 +520,7 @@ impl Actor {
     fn devices_changed(&mut self) {
         let observation = self.ledger.observe(self.presence.devices(), Instant::now());
         if let Some(entry) = observation.entry {
+            debug!("the first pointing device arrived; placing the cursor");
             self.pointer.place(entry);
         }
         if let Some(done) = observation.completed {
@@ -529,8 +535,7 @@ impl Actor {
         }
     }
 
-    fn finish(&mut self, done: &CompletedTransfer) {
-        self.arrivals = JoinSet::new();
+    fn finish(&self, done: &CompletedTransfer) {
         info!(
             transfer = done.result.transfer_id,
             outcome = ?done.result.outcome,

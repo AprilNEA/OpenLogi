@@ -478,7 +478,9 @@ An outgoing transfer (`flow/runtime/sender.rs`) has two phases:
    as the request arrives; each write has a 1 s deadline. Release the lease after the writes. When no write started,
    cancel the transfer; otherwise wait for the peer's result.
 
-One transfer runs at a time, in either direction.
+A host sends one transfer at a time and receives one at a time. While the
+pointing device of an incoming transfer is on its way, crossings here are
+ignored; once it arrived, a crossing ends that transfer and starts a new one.
 
 ## Config sketch
 

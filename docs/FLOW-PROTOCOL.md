@@ -256,6 +256,13 @@ IDLE ──edge trigger──► REQUESTED ──Accept──► SWITCHING ─�
 - The first confirmed pointing device places the cursor at the entry edge.
   Each device counts once toward the transfer result. A confirmed Bolt
   return also starts the normal reconnect settings replay.
+- A device can take longer than `arm_timeout_ms`. The result still goes out
+  when the window closes, so that neither side waits, and `PeerState` reports
+  the late arrival. The receiver watches for the late devices until 15 s after
+  its accept; a pointing device that arrives by then still places the cursor.
+- Once no pointing device is on its way, the receiver does not make the user
+  wait for the other devices. A crossing on its side ends the transfer with
+  the outcome so far and starts a transfer of its own.
 - `transfer_id` is random per attempt and is the idempotency key: a
   duplicate `HandoffRequest` (sender retry after a lost response) is
   answered from the existing transfer's state, never double-armed.

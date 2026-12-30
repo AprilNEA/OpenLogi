@@ -305,6 +305,19 @@ const fn is_pointing(kind: DeviceKind) -> bool {
     )
 }
 
+/// [`is_pointing`] for a device a peer describes, by the category the peer gave
+/// it. This host may not know the device's kind yet.
+pub(crate) fn names_pointing_device(identity: &proto::DeviceIdentity) -> bool {
+    identity.category.as_known().is_some_and(|category| {
+        matches!(
+            category,
+            proto::DeviceCategory::Mouse
+                | proto::DeviceCategory::Trackball
+                | proto::DeviceCategory::Touchpad
+        )
+    })
+}
+
 /// Pointing devices move first so the cursor follows the user's hand;
 /// keyboards move last.
 const fn handoff_rank(kind: DeviceKind) -> u8 {

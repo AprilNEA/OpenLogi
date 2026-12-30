@@ -16,6 +16,12 @@
 //!   reports what arrived.
 //! - The cursor is placed when the first pointing device arrives, not when
 //!   the whole transfer completes.
+//! - A device can take longer than the window. The result goes out when the
+//!   window closes, so neither computer waits, and the ledger watches for the
+//!   late devices until [`LATE_ARRIVAL`]: a late pointing device still places
+//!   the cursor.
+//! - Once no pointing device is on its way, a crossing that starts here closes
+//!   the transfer instead of waiting for its other devices.
 //!
 //! Sender rules:
 //! - Every switch write must start before [`SwitchSchedule::may_write`] turns
@@ -32,11 +38,15 @@ use openlogi_flow::generated as proto;
 use openlogi_flow::sas::PublicKey;
 use tokio::time::Instant;
 
-use super::devices::LocalDevices;
+use super::devices::{LocalDevices, names_pointing_device};
 use super::edge::{EdgeCrossing, EdgeSide};
 
 /// How long this receiver watches for arrival after accepting.
 pub(crate) const ARM_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long after accepting a device that missed the window can still place the
+/// cursor. Arrivals took 2 to 6 s on Linux and up to 9 s on macOS (#2358,
+/// #2546). Much later, the cursor would jump under a user who moved on.
+pub(crate) const LATE_ARRIVAL: Duration = Duration::from_secs(15);
 /// The longest arrival window a sender honors from a peer's accept.
 pub(crate) const MAX_ARM_TIMEOUT: Duration = Duration::from_secs(10);
 /// The time a sender adds to the receiver's window before it stops waiting
@@ -49,6 +59,9 @@ const COMPLETED_LIMIT: usize = 64;
 #[derive(Debug, Default)]
 pub(crate) struct IncomingLedger {
     pending: Option<PendingIncoming>,
+    /// The last transfer, while devices that missed its window can still
+    /// arrive. Never set together with `pending`.
+    late: Option<PendingIncoming>,
     completed: HashMap<(PublicKey, u64), CompletedIncoming>,
     completion_order: VecDeque<(PublicKey, u64)>,
 }
@@ -69,6 +82,52 @@ struct PendingDevice {
     key: PhysicalDeviceKey,
     identity: proto::DeviceIdentity,
     arrived_after: Option<Duration>,
+}
+
+impl PendingIncoming {
+    /// Record the devices that are here now. Returns the entry point when the
+    /// first pointing device is among them.
+    fn observe(&mut self, devices: &LocalDevices, now: Instant) -> Option<proto::EntryPoint> {
+        let mut entry = None;
+        for expected in &mut self.devices {
+            if expected.arrived_after.is_some() {
+                continue;
+            }
+            let Some(arrived) = devices
+                .iter()
+                .find(|device| device.key() == &expected.key && device.is_here())
+            else {
+                continue;
+            };
+            expected.arrived_after = Some(now.saturating_duration_since(self.accepted_at));
+            // The kind of a device armed before the inventory listed it is
+            // known only now.
+            if arrived.is_pointing() && !self.entry_placed {
+                self.entry_placed = true;
+                entry = Some(self.entry.clone());
+            }
+        }
+        entry
+    }
+
+    fn all_arrived(&self) -> bool {
+        self.devices
+            .iter()
+            .all(|device| device.arrived_after.is_some())
+    }
+
+    /// The outcome of a transfer that closes with devices missing.
+    fn outcome_so_far(&self) -> proto::HandoffOutcome {
+        if self
+            .devices
+            .iter()
+            .any(|device| device.arrived_after.is_some())
+        {
+            proto::HandoffOutcome::Partial
+        } else {
+            proto::HandoffOutcome::Timeout
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -199,6 +258,7 @@ impl IncomingLedger {
             });
         }
 
+        self.late = None;
         self.pending = Some(PendingIncoming {
             peer,
             transfer_id,
@@ -211,67 +271,61 @@ impl IncomingLedger {
         ArmDecision::Armed(accept(transfer_id, ARM_TIMEOUT))
     }
 
-    /// When the armed transfer expires, if one is armed.
+    /// When [`Self::expire`] is next due: when the armed transfer's window
+    /// closes, or when its late devices are given up.
     pub(crate) fn deadline(&self) -> Option<Instant> {
-        self.pending.as_ref().map(|pending| pending.deadline)
+        self.pending
+            .as_ref()
+            .or(self.late.as_ref())
+            .map(|transfer| transfer.deadline)
+    }
+
+    /// Whether the armed transfer still waits for the device that places the
+    /// cursor.
+    pub(crate) fn awaits_pointer(&self) -> bool {
+        self.pending.as_ref().is_some_and(|pending| {
+            !pending.entry_placed
+                && pending
+                    .devices
+                    .iter()
+                    .any(|device| names_pointing_device(&device.identity))
+        })
     }
 
     /// Record the devices that are here now.
     pub(crate) fn observe(&mut self, devices: &LocalDevices, now: Instant) -> Observation {
-        let Some(pending) = self.pending.as_mut() else {
+        let Some(transfer) = self.pending.as_mut().or(self.late.as_mut()) else {
             return Observation::default();
         };
-        let mut entry = None;
-        for expected in &mut pending.devices {
-            if expected.arrived_after.is_some() {
-                continue;
-            }
-            let Some(arrived) = devices
-                .iter()
-                .find(|device| device.key() == &expected.key && device.is_here())
-            else {
-                continue;
-            };
-            expected.arrived_after = Some(now.saturating_duration_since(pending.accepted_at));
-            // The kind of a device armed before the inventory listed it is
-            // known only now.
-            if arrived.is_pointing() && !pending.entry_placed {
-                pending.entry_placed = true;
-                entry = Some(pending.entry.clone());
-            }
-        }
-        let all_arrived = pending
-            .devices
-            .iter()
-            .all(|device| device.arrived_after.is_some());
-        let completed = if all_arrived {
+        let entry = transfer.observe(devices, now);
+        let completed = if transfer.all_arrived() {
+            self.late = None;
             self.pending
                 .take()
-                .map(|pending| self.record(pending, proto::HandoffOutcome::Arrived))
+                .map(|pending| self.record(&pending, proto::HandoffOutcome::Arrived))
         } else {
             None
         };
         Observation { entry, completed }
     }
 
-    /// Finish the armed transfer when its window has closed.
+    /// Finish the armed transfer when its window has closed, and go on watching
+    /// for its late devices. Stop watching for them once that is due.
     pub(crate) fn expire(&mut self, now: Instant) -> Option<CompletedTransfer> {
-        let pending = self.pending.as_ref()?;
-        if now < pending.deadline {
-            return None;
-        }
-        let outcome = if pending
-            .devices
-            .iter()
-            .any(|device| device.arrived_after.is_some())
-        {
-            proto::HandoffOutcome::Partial
-        } else {
-            proto::HandoffOutcome::Timeout
-        };
-        self.pending
-            .take()
-            .map(|pending| self.record(pending, outcome))
+        self.late.take_if(|late| now >= late.deadline);
+        let mut pending = self.pending.take_if(|pending| now >= pending.deadline)?;
+        let done = self.record(&pending, pending.outcome_so_far());
+        pending.deadline = pending.accepted_at + LATE_ARRIVAL;
+        self.late = Some(pending);
+        Some(done)
+    }
+
+    /// Finish the armed transfer, if one is armed, because a crossing starts
+    /// here. The cursor leaves, so a late device no longer places it.
+    pub(crate) fn leave(&mut self) -> Option<CompletedTransfer> {
+        self.late = None;
+        let pending = self.pending.take()?;
+        Some(self.record(&pending, pending.outcome_so_far()))
     }
 
     /// Apply a `HandoffCancel` from `peer`.
@@ -291,7 +345,7 @@ impl IncomingLedger {
             return CancelOutcome::Ignored;
         }
         if let Some(pending) = self.pending.take() {
-            self.record(pending, proto::HandoffOutcome::Cancelled);
+            self.record(&pending, proto::HandoffOutcome::Cancelled);
         }
         CancelOutcome::Disarmed
     }
@@ -300,7 +354,7 @@ impl IncomingLedger {
     /// its result.
     fn record(
         &mut self,
-        pending: PendingIncoming,
+        pending: &PendingIncoming,
         outcome: proto::HandoffOutcome,
     ) -> CompletedTransfer {
         let result = proto::HandoffResult {
@@ -308,14 +362,14 @@ impl IncomingLedger {
             outcome: outcome.into(),
             arrivals: pending
                 .devices
-                .into_iter()
+                .iter()
                 .map(|device| {
                     let mut arrival = proto::DeviceArrival {
                         arrived: device.arrived_after.is_some(),
                         elapsed_ms: device.arrived_after.map_or(0, millis),
                         ..Default::default()
                     };
-                    *arrival.device.get_or_insert_default() = device.identity;
+                    *arrival.device.get_or_insert_default() = device.identity.clone();
                     arrival
                 })
                 .collect(),
