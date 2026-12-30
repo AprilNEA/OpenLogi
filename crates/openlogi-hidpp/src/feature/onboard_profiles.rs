@@ -261,7 +261,7 @@ mod tests {
             handle.park_writes();
             let channel = Arc::new(channel_with_reader(raw).await);
             let feature = OnboardProfilesFeature::new(channel, 0xff, 6);
-            let mut write = Box::pin(feature.set_mode(OnboardMode::Host));
+            let mut write = std::pin::pin!(feature.set_mode(OnboardMode::Host));
             let past_timeout = SEND_RESPONSE_TIMEOUT + Duration::from_millis(200);
             let stalled = futures::future::select(write.as_mut(), Delay::new(past_timeout)).await;
             assert!(
