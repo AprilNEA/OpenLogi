@@ -257,3 +257,32 @@ fn live_battery_prefers_online_route() {
     );
     assert_eq!(super::super::live_battery(&devices, "missing"), None);
 }
+
+/// A device that reports a serial and a unit id is listed under its serial,
+/// but a live key may name it by either one. The online record still wins.
+#[test]
+fn live_battery_matches_unit_and_serial() {
+    use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
+    let battery = |percentage| BatteryInfo {
+        percentage: Some(percentage),
+        level: BatteryLevel::Good,
+        status: BatteryStatus::Discharging,
+    };
+    let record = |slot, online, percentage| {
+        let mut device = dev("serial:abc123", slot, online);
+        device.serial = Some("ABC123".into());
+        device.unit_id = [1, 2, 3, 4];
+        device.battery = Some(battery(percentage));
+        device
+    };
+    let devices = [record(1, false, 12), record(2, true, 80)];
+
+    for key in ["serial:abc123", "unit:01020304"] {
+        assert_eq!(
+            super::super::live_battery(&devices, key),
+            Some(battery(80)),
+            "{key}"
+        );
+    }
+    assert_eq!(super::super::live_battery(&devices, "unit:01020305"), None);
+}

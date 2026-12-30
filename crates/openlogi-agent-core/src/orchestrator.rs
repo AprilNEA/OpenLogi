@@ -2953,11 +2953,19 @@ fn write_value<T>(lock: &RwLock<T>, value: T, name: &str) {
 /// The battery a live key showing `config_key`'s battery reads. One device
 /// can have several records — a sleeping receiver slot and the cable it is
 /// on now — so the online, addressable record wins; the first record of the
-/// device is the fallback while none is.
+/// device is the fallback while none is. The inventory keys a device by its
+/// serial when it has one, but a hand-edited source may name it by its unit
+/// id.
 fn live_battery(devices: &[AgentDevice], config_key: &str) -> Option<BatteryInfo> {
+    let identity = PhysicalDeviceKey::parse(config_key).and_then(|key| key.to_identity());
     devices
         .iter()
-        .filter(|dev| dev.config_key == config_key)
+        .filter(|dev| {
+            dev.config_key == config_key
+                || identity
+                    .as_ref()
+                    .is_some_and(|key| key.names_identity(dev.serial.as_deref(), dev.unit_id))
+        })
         .min_by_key(|dev| !(dev.online && dev.route.is_some()))
         .and_then(|dev| dev.battery.clone())
 }
