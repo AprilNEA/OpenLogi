@@ -572,6 +572,19 @@ pub trait SelectableStyle: Styled + Sized {
         }
     }
 
+    /// A neutral fill when `selected`, for an item laid straight on a panel: the
+    /// detail rail and the profile bars. The accent stays for what is switched
+    /// on. It tints the panel with the text colour instead of taking
+    /// [`Palette::control`], which the light theme paints as white as the panel.
+    #[must_use]
+    fn selected_on_panel(self, selected: bool, pal: Palette) -> Self {
+        if selected {
+            self.bg(pal.text_primary.opacity(0.12))
+        } else {
+            self
+        }
+    }
+
     /// The theme's solid `accent` fill and its foreground when `selected`: the
     /// look gpui-component's `Toggle` takes when checked, for a `ButtonGroup`
     /// segment, whose stock selected fill barely differs from its resting one.
@@ -797,8 +810,14 @@ mod tests {
     /// [`apply_from_settings`] leaves it. The fill is the `accent` token
     /// gpui-component's `Toggle` paints when checked, so this also holds the
     /// home view switcher and every toggle to it (#2046).
+    ///
+    /// The quieter fill of a selected item on a panel has to stay visible there
+    /// too. The light theme's `control` is as white as its panel.
     #[gpui::test]
     fn selected_segment_stands_out_in_every_bundled_theme(cx: &mut gpui::TestAppContext) {
+        /// A visible step on the panel, close to the light theme's 1.21:1 hover.
+        const MIN_ITEM_CONTRAST: f32 = 1.15;
+
         cx.update(|cx| {
             gpui_kit::init(cx);
             register_builtin_themes(cx);
@@ -845,6 +864,23 @@ mod tests {
                 if on_surfaces < MIN_NON_TEXT_CONTRAST || label < MIN_TEXT_CONTRAST {
                     failures.push(format!(
                         "{name}: fill {on_surfaces:.2}:1 on its surfaces, label {label:.2}:1"
+                    ));
+                }
+                let pal = palette(cx);
+                let Some(item) = gpui::div()
+                    .selected_on_panel(true, pal)
+                    .style()
+                    .background
+                    .as_ref()
+                    .and_then(gpui::Fill::color)
+                    .and_then(|background| background.as_solid())
+                else {
+                    panic!("{name}: a selected item should take a solid fill");
+                };
+                let on_panel = contrast_ratio(item, pal.panel);
+                if on_panel < MIN_ITEM_CONTRAST {
+                    failures.push(format!(
+                        "{name}: a selected item is {on_panel:.2}:1 on its panel"
                     ));
                 }
                 if gpui::Background::from(theme.tokens.accent) != fill.into() {

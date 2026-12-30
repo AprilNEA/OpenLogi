@@ -247,10 +247,7 @@ fn detail_navigation(
                 } else {
                     pal.text_muted
                 })
-                // Neutral lift, the same idea as a segment: the accent stays
-                // for what is switched on. Press and focus still come from
-                // the shared owners.
-                .when(selected, |row| row.bg(pal.control))
+                .selected_on_panel(selected, pal)
                 .pressable_fill(false, pal)
                 .focus_visible(move |style| style.focus_ring(pal))
                 .child(

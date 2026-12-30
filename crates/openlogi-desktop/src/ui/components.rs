@@ -488,6 +488,7 @@ pub(crate) fn segment_track(pal: theme::Palette) -> gpui::Div {
 /// accent stays reserved for what is switched on.
 pub(crate) fn segment(id: impl Into<ElementId>, selected: bool, pal: theme::Palette) -> BaseButton {
     segment_style(BaseButton::new(id), selected, pal)
+        .when(selected, |segment| segment.bg(pal.control))
 }
 
 fn segment_style(base: BaseButton, selected: bool, pal: theme::Palette) -> BaseButton {
@@ -505,8 +506,6 @@ fn segment_style(base: BaseButton, selected: bool, pal: theme::Palette) -> BaseB
         } else {
             pal.text_muted
         })
-        // A neutral lift, so the accent stays reserved for what is switched on.
-        .when(selected, |tab| tab.bg(pal.control))
         .pressable_fill(false, pal)
         .focus_visible(move |style| style.focus_ring(pal))
 }
@@ -596,6 +595,7 @@ impl RenderOnce for ProfileTab {
         let label = self.label;
         // The same tab as the device profile bar, on the shared segment states.
         segment_style(self.base, self.selected, pal)
+            .selected_on_panel(self.selected, pal)
             .h(px(theme::CONTROL_H))
             .px_2p5()
             .text_body()
