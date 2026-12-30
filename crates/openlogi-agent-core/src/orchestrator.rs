@@ -19,7 +19,9 @@ use openlogi_core::binding::{
     ActionRingIcon, Binding, ButtonId, GamingButtons, GamingLayout, GridKey, GridSlot, KeypadPage,
     ModeKey,
 };
-use openlogi_core::bindings::{bindings_on_page, button_bindings_for, oshook_gestures_for};
+use openlogi_core::bindings::{
+    bindings_on_page, button_bindings_for, button_bindings_with_profile, oshook_gestures_for,
+};
 use openlogi_core::config::{
     AppSettings, Config, ConfigRevision, GKeyOwner, GamingKeyMode, KeyImageSource, LightSettings,
     MouseProfileTarget, canonical_device_key,
@@ -739,8 +741,7 @@ pub struct Orchestrator {
     follower_cookies: Arc<Mutex<FollowerCookieState>>,
     /// Each keypad's current binding page, by config key — runtime state the
     /// page actions move and nothing persists: a fresh agent starts every
-    /// keypad on page 1. Read through [`Self::keypad_page`], which clamps a
-    /// page the config has since removed.
+    /// keypad on page 1. Config reloads discard removed pages.
     keypad_pages: BTreeMap<String, KeypadPage>,
     /// Whether the OS mouse hook is currently installed. Back/Forward gesture
     /// motion comes from HID++, but diversion is published only while the
@@ -1172,7 +1173,7 @@ impl Orchestrator {
                     return None;
                 }
                 let route = dev.route.clone()?;
-                let stored = self.foreground_key_bindings(&dev.config_key);
+                let (_, stored) = self.foreground_key_bindings(&dev.config_key);
                 // Capture from every page; dispatch the current page's.
                 let divert = keyboard_divert_set(&stored);
                 let bindings = self.current_page_of(&dev.config_key, &stored);
@@ -1225,10 +1226,12 @@ impl Orchestrator {
         specs
     }
 
-    /// `config_key`'s stored bindings for the foreground app, across every
-    /// keypad page.
-    fn foreground_key_bindings(&self, config_key: &str) -> BTreeMap<ButtonId, Binding> {
-        button_bindings_for(
+    /// `config_key`'s foreground profile and bindings across every keypad page.
+    fn foreground_key_bindings(
+        &self,
+        config_key: &str,
+    ) -> (Option<&str>, BTreeMap<ButtonId, Binding>) {
+        button_bindings_with_profile(
             &self.config,
             Some(config_key),
             self.current_app.as_deref(),
@@ -1252,7 +1255,6 @@ impl Orchestrator {
         self.keypad_pages
             .get(config_key)
             .copied()
-            .filter(|page| *page <= self.config.keypad_pages(config_key))
             .unwrap_or(KeypadPage::FIRST)
     }
 
@@ -1403,20 +1405,15 @@ impl Orchestrator {
             .filter_map(|dev| {
                 let route = dev.route.clone()?;
                 let display = key_display_for(&route)?;
-                let stored = self.foreground_key_bindings(&dev.config_key);
+                let (profile, bindings) = self.foreground_key_bindings(&dev.config_key);
                 let page = self.keypad_page(&dev.config_key);
-                let bindings = bindings_on_page(&stored, page);
                 let faces = GridKey::ALL
                     .into_iter()
                     .map(|key| {
-                        // Image maps keep the stored page-qualified identity;
-                        // only binding lookup uses the projected physical key.
+                        // Only dispatch projects grid slots onto physical keys.
                         let button = ButtonId::Grid(GridSlot { page, key });
-                        let face = self.key_face(
-                            &dev.config_key,
-                            button,
-                            bindings.get(&ButtonId::grid(key)),
-                        );
+                        let face =
+                            self.key_face(&dev.config_key, profile, button, bindings.get(&button));
                         (key, face)
                     })
                     .collect();
@@ -1434,14 +1431,20 @@ impl Orchestrator {
 
     /// Resolve one bound key's face without file I/O. The display watcher
     /// loads custom art and falls back to the captured icon on failure.
-    fn key_face(&self, config_key: &str, button: ButtonId, binding: Option<&Binding>) -> KeyFace {
+    fn key_face(
+        &self,
+        config_key: &str,
+        profile: Option<&str>,
+        button: ButtonId,
+        binding: Option<&Binding>,
+    ) -> KeyFace {
         let Some(action) = binding.and_then(Binding::key_action) else {
             return KeyFace::Blank;
         };
         let icon = ActionRingIcon::for_action(&action);
-        let source =
-            self.config
-                .effective_key_image_source(config_key, self.current_app.as_deref(), button);
+        let source = self
+            .config
+            .effective_key_image_source_for_profile(config_key, profile, button);
         match source {
             KeyImageSource::ActionIcon => KeyFace::Icon(icon),
             KeyImageSource::Custom(path) => KeyFace::Custom {
@@ -2486,6 +2489,8 @@ impl Orchestrator {
     fn replace_config_from(&mut self, config: Config, source: ConfigSource<'_>) -> Vec<LightWrite> {
         let previous_lights = self.effective_online_lights();
         let previous = std::mem::replace(&mut self.config, config);
+        self.keypad_pages
+            .retain(|key, page| *page <= self.config.keypad_pages(key));
         self.config_revision = self.config_revision.wrapping_add(1);
         self.forget_saved_light_changes(&previous, source);
         // Parameter-only edits must not erase a transient manual choice while

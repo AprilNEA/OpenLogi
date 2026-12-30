@@ -109,10 +109,24 @@ fn unpainted<'a>(
 #[derive(Debug)]
 struct FailingPanel {
     route: DeviceRoute,
+    /// Resume after the last failure so a rejected tile cannot block later keys.
+    failed_key: GridKey,
     /// The generation the failures happened in: a moved one clears them.
     generation: u64,
     backoff: RetryBackoff,
     retry_at: Instant,
+}
+
+impl FailingPanel {
+    fn is_retry_of(&self, paint: &Paint) -> bool {
+        self.route == paint.spec.route
+            && self.generation == paint.spec.generation
+            && self.failed_key == paint.key
+    }
+
+    fn reschedule(&mut self, now: Instant) {
+        self.retry_at = now + self.backoff.next_delay();
+    }
 }
 
 /// What the watcher believes is on every panel it has painted, and which
@@ -139,8 +153,7 @@ impl Painted {
     ///
     /// A failing panel always has its failed key left to paint — every spec
     /// covers every grid key, and [`Self::failed`] forgot that key's face —
-    /// so a lapsed retry deadline is always followed by a write that moves
-    /// or clears it, never by a busy loop.
+    /// so the next attempt moves or clears the deadline even if rendering fails.
     fn plan<'a>(&mut self, specs: &'a [KeyDisplaySpec], now: Instant) -> Vec<Paint<'a>> {
         self.panels.retain(|panel| {
             specs
@@ -152,24 +165,27 @@ impl Painted {
                 .iter()
                 .any(|spec| spec.route == failing.route && spec.generation == failing.generation)
         });
-        let panels = &self.panels;
-        specs
-            .iter()
-            .filter(|spec| {
-                !self
-                    .failing
-                    .iter()
-                    .any(|failing| failing.route == spec.route && failing.retry_at > now)
-            })
-            .flat_map(|spec| unpainted(panels, spec))
-            .collect()
+        let mut pending = Vec::new();
+        for spec in specs {
+            let retry = self.failing.iter().find(|panel| panel.route == spec.route);
+            if retry.is_some_and(|panel| panel.retry_at > now) {
+                continue;
+            }
+            let start = pending.len();
+            pending.extend(unpainted(&self.panels, spec));
+            if let Some(panel) = retry {
+                let keys = &mut pending[start..];
+                let after = keys.partition_point(|paint| paint.key <= panel.failed_key);
+                keys.rotate_left(after);
+            }
+        }
+        pending
     }
 
-    /// Note that the device acknowledged `paint`, so its panel is not
-    /// failing.
+    /// Only an acknowledgement for the last failed key ends the backoff.
     fn record(&mut self, paint: &Paint) {
         let spec = paint.spec;
-        self.failing.retain(|failing| failing.route != spec.route);
+        self.failing.retain(|failing| !failing.is_retry_of(paint));
         match self
             .panels
             .iter_mut()
@@ -235,17 +251,33 @@ impl Painted {
             .iter_mut()
             .find(|failing| failing.route == spec.route)
         {
-            failing.retry_at = now + failing.backoff.next_delay();
+            failing.failed_key = paint.key;
+            failing.reschedule(now);
             return false;
         }
         let mut backoff = RetryBackoff::new();
         let retry_at = now + backoff.next_delay();
         self.failing.push(FailingPanel {
             route: spec.route.clone(),
+            failed_key: paint.key,
             generation: spec.generation,
             backoff,
             retry_at,
         });
+        true
+    }
+
+    /// If even the blank fallback failed on a due retry, defer the panel
+    /// rather than waking immediately. Rendering alone never starts a retry.
+    fn missing_tile(&mut self, paint: &Paint, now: Instant) -> bool {
+        let Some(failing) = self
+            .failing
+            .iter_mut()
+            .find(|panel| panel.is_retry_of(paint))
+        else {
+            return false;
+        };
+        failing.reschedule(now);
         true
     }
 
@@ -342,7 +374,7 @@ async fn manage(
         let wanted = Arc::clone(&specs.borrow_and_update());
         let pending = painted.plan(&wanted, Instant::now());
         tokio::select! {
-            () = paint_all(&pending, &mut painted, &mut tiles, &access) => {}
+            () = paint_all(&pending, &mut painted, &mut tiles, &access, &specs) => {}
             _ = &mut shutdown => return ManagerCompletion::Graceful,
         }
         let retry = painted.next_retry();
@@ -369,9 +401,13 @@ async fn paint_all(
     painted: &mut Painted,
     tiles: &mut Tiles,
     access: &DeviceAccess,
+    specs: &SharedKeyDisplaySpecs,
 ) {
     let mut failed: Vec<&DeviceRoute> = Vec::new();
     for paint in pending {
+        if specs.has_changed().unwrap_or(true) {
+            return;
+        }
         let route = &paint.spec.route;
         if failed.contains(&route) {
             continue;
@@ -384,17 +420,27 @@ async fn paint_all(
             )
             .await
         else {
+            if painted.missing_tile(paint, Instant::now()) {
+                failed.push(route);
+            }
             continue;
         };
         let (display, key) = (paint.spec.display, paint.key);
         let result = access
             .op(route)
             .run(HidppOperation::WriteKeyImage, |channel| async move {
-                write_key_image_on(&channel, display, key, &tile).await
+                // Rendering and waiting for the transport can outlive this
+                // profile. Once started, finish the entire tile and its ACK.
+                if specs.has_changed().unwrap_or(true) {
+                    return Ok(false);
+                }
+                write_key_image_on(&channel, display, key, &tile).await?;
+                Ok(true)
             })
             .await;
         match result {
-            Ok(()) => painted.record(paint),
+            Ok(true) => painted.record(paint),
+            Ok(false) => return,
             Err(error) => {
                 if painted.failed(paint, Instant::now()) {
                     warn!(%error, %route, key = ?paint.key, "key image write failed — retrying");
