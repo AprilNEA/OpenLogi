@@ -30,7 +30,7 @@
 //! Copy Paste Cut Undo Redo SelectAll Find Save
 //! BrowserBack BrowserForward NewTab CloseTab ReopenTab NextTab PrevTab ReloadPage
 //! MissionControl AppExpose PreviousDesktop NextDesktop ShowDesktop LaunchpadShow
-//! LockScreen Screenshot
+//! LockScreen Screenshot EmojiPicker QuickSettings
 //! PlayPause NextTrack PrevTrack VolumeUp VolumeDown MuteVolume
 //! CycleDpiPresets ToggleSmartShift
 //! ScrollUp ScrollDown HorizontalScrollLeft HorizontalScrollRight
@@ -178,7 +178,7 @@ fn print_usage() {
                   NextTab PrevTab ReloadPage\n\
                   MissionControl AppExpose PreviousDesktop NextDesktop\n\
                   ShowDesktop LaunchpadShow\n\
-                  LockScreen Screenshot\n\
+                  LockScreen Screenshot EmojiPicker QuickSettings\n\
                   PlayPause NextTrack PrevTrack VolumeUp VolumeDown MuteVolume\n\
                   CycleDpiPresets ToggleSmartShift\n\
                   ScrollUp ScrollDown HorizontalScrollLeft HorizontalScrollRight\n\

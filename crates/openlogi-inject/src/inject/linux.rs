@@ -227,12 +227,28 @@ fn dispatch_generic_linux_native(action: &Action, native: NativeAction) {
         }
         // logind Suspend() via the system bus.
         NativeAction::Sleep => sleep_system(),
+        // Plasma's emoji selector. GNOME has no global shortcut for one.
+        NativeAction::EmojiPicker => {
+            if is_kde() {
+                press_key(&[KeyCode::KEY_LEFTMETA], KeyCode::KEY_DOT);
+            } else {
+                skip_unsupported_native(action);
+            }
+        }
+        // GNOME's default "Open the quick settings menu" keybinding.
+        NativeAction::QuickSettings => {
+            gnome_key_or_skip(action, &[KeyCode::KEY_LEFTMETA], KeyCode::KEY_S);
+        }
     }
 }
 
 fn dispatch_hyprland_native(action: &Action, native: NativeAction) {
     match native {
-        NativeAction::MissionControl | NativeAction::AppExpose | NativeAction::ShowDesktop => {
+        NativeAction::MissionControl
+        | NativeAction::AppExpose
+        | NativeAction::ShowDesktop
+        | NativeAction::EmojiPicker
+        | NativeAction::QuickSettings => {
             skip_unsupported_native(action);
         }
         NativeAction::LaunchpadShow | NativeAction::PreviousDesktop | NativeAction::NextDesktop => {

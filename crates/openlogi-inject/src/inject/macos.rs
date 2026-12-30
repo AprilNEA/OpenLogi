@@ -258,6 +258,9 @@ fn combo(shortcut: Shortcut) -> KeyCombo {
 /// so the chord goes through the layout like any shortcut.
 const LOCK_SCREEN_CHORD: &str = "Cmd+Ctrl+Q";
 
+/// The Edit menu's Emoji & Symbols chord, which opens the Character Viewer.
+const EMOJI_PICKER_CHORD: &str = "Cmd+Ctrl+Space";
+
 /// Dispatch a window-manager or power [`NativeAction`].
 ///
 /// Window-manager actions and screenshots go straight to the Dock or
@@ -279,6 +282,10 @@ fn dispatch_native(native: NativeAction) {
         // synthesised power key), so ask powermanagement directly. `pmset
         // sleepnow` works for the console user without privileges.
         NativeAction::Sleep => sleep_system(),
+        NativeAction::EmojiPicker => press_combo(&super::parse_shortcut(EMOJI_PICKER_CHORD)),
+        NativeAction::QuickSettings => {
+            tracing::debug!("Control Center has no shortcut — action skipped");
+        }
     }
 }
 

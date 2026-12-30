@@ -37,7 +37,9 @@ static SCROLL_QUANTIZER: LazyLock<Mutex<ScrollQuantizer>> =
 
 const VK_D: u16 = 0x44;
 const VK_L: u16 = 0x4C;
+const VK_A: u16 = 0x41;
 const VK_S: u16 = 0x53;
+const VK_OEM_PERIOD: u16 = 0xBE;
 const VK_TAB: u16 = 0x09;
 const VK_LEFT: u16 = 0x25;
 const VK_UP: u16 = 0x26;
@@ -302,6 +304,9 @@ fn native_chord(native: NativeAction) -> Option<(u16, &'static [u16])> {
         // hibernates instead when hibernation is enabled — no clean win from
         // a background agent, so the action is skipped on Windows for now.
         NativeAction::Sleep => None,
+        NativeAction::EmojiPicker => Some((VK_OEM_PERIOD, &[VK_LWIN])),
+        // Quick settings on Windows 11, the Action Center on Windows 10.
+        NativeAction::QuickSettings => Some((VK_A, &[VK_LWIN])),
     }
 }
 
@@ -718,13 +723,13 @@ mod tests {
 
     use super::{
         ForegroundLayout, HeldKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, Key, ModifiersDown, VK_BROWSER_BACK,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, Key, ModifiersDown, VK_A, VK_BROWSER_BACK,
         VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_INSERT,
         VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MEDIA_NEXT_TRACK,
-        VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_RWIN,
-        VK_S, VK_SHIFT, VK_SNAPSHOT, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
-        chord_inputs, combo, combo_inputs, combo_modifiers, held_key, is_extended_key, key_input,
-        modifier_down_with, native_chord, send_inputs, shell_command,
+        VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT, VK_OEM_PERIOD, VK_PRIOR,
+        VK_RIGHT, VK_RWIN, VK_S, VK_SHIFT, VK_SNAPSHOT, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE,
+        VK_VOLUME_UP, chord_inputs, combo, combo_inputs, combo_modifiers, held_key,
+        is_extended_key, key_input, modifier_down_with, native_chord, send_inputs, shell_command,
     };
 
     fn usage(label: &str) -> KeyboardUsage {
@@ -1074,6 +1079,14 @@ mod tests {
         assert_eq!(
             native_chord(NativeAction::CaptureRegion),
             Some((VK_S, &[VK_LWIN, VK_LSHIFT][..]))
+        );
+        assert_eq!(
+            native_chord(NativeAction::EmojiPicker),
+            Some((VK_OEM_PERIOD, &[VK_LWIN][..]))
+        );
+        assert_eq!(
+            native_chord(NativeAction::QuickSettings),
+            Some((VK_A, &[VK_LWIN][..]))
         );
 
         let layout = ForegroundLayout::current();

@@ -36,9 +36,8 @@ pub use succession::Identity;
 /// The note below covers the current version only; git history has the earlier
 /// ones.
 ///
-/// v47: `FlowStatus::edge_off` and [`FlowEdgeOff`] appended — why moving the
-///      pointer off a screen edge cannot switch from this computer.
-pub const PROTOCOL_VERSION: u32 = 47;
+/// v48: `Action::EmojiPicker` and `Action::QuickSettings` appended.
+pub const PROTOCOL_VERSION: u32 = 48;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
