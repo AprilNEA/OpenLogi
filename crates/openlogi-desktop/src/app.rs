@@ -406,14 +406,10 @@ impl AppView {
             StateEvent::BindingsChanged(key) => {
                 footer_tracks_bindings()
                     || (!on_home
-                        && matches!(
-                            self.active_tab,
-                            DetailTab::Buttons | DetailTab::ActionsRing | DetailTab::Device
-                        )
+                        && matches!(self.active_tab, DetailTab::Buttons | DetailTab::ActionsRing)
                         && is_current(key))
             }
-            StateEvent::DpiChanged(key)
-            | StateEvent::FnLockChanged(key)
+            StateEvent::FnLockChanged(key)
             | StateEvent::BacklightChanged(key)
             | StateEvent::EasySwitchChanged(key) => {
                 !on_home && self.active_tab == DetailTab::Device && is_current(key)
@@ -436,7 +432,8 @@ impl AppView {
             // language switch already refreshes every window, and the root
             // caches no localized text. A refused removal is a dialog,
             // opened through `removal_obs`.
-            StateEvent::SmartShiftChanged(_)
+            StateEvent::DpiChanged(_)
+            | StateEvent::SmartShiftChanged(_)
             | StateEvent::DisableKeysChanged(_)
             | StateEvent::ReportRateChanged(_)
             | StateEvent::PointerSpeedChanged(_)
@@ -809,6 +806,7 @@ impl AppView {
                     &self.app_catalog,
                     &tabs,
                     active,
+                    window,
                     cx,
                 )
                 .into_any_element(),

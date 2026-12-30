@@ -128,6 +128,13 @@ pub struct DeviceRecord {
 }
 
 impl DeviceRecord {
+    /// The user's own name for the device, or `None` while it goes by its
+    /// [`Self::model_name`].
+    #[must_use]
+    pub fn custom_name(&self) -> Option<&str> {
+        (self.display_name != self.model_name).then_some(self.display_name.as_str())
+    }
+
     /// [`Self::capabilities`], or the set presumed when none is measured:
     /// from the kind, or only the host-side set for a HID++ 1.0 device, whose
     /// DPI or lighting control would have no effect (#2161).

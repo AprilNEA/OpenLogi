@@ -4,7 +4,7 @@
 //! one is this computer, with a rename for devices that allow it.
 //!
 //! Nothing is stored on this computer: the device keeps each channel's name
-//! and OS in its own memory, so every row shows its last reading. A rename
+//! and OS in its own memory, so every tile shows its last reading. A rename
 //! goes through [`AppState::rename_easy_switch_host`], which shows the name
 //! at once and lets the device's read-back replace it.
 
@@ -14,19 +14,26 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, AppContext as _, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    Role, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, WindowExt as _, h_flex, input::InputState, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::InputState,
+    v_flex,
 };
 use openlogi_core::hid::{EasySwitchHosts, EasySwitchSlot, HostConnection, WriteError};
 
+use super::TabColumns;
 use crate::state::{AppState, DeviceKey, EasySwitchLoad, HostRenameRefusal};
-use crate::ui::components::{
-    PanelCard, control_button, control_input, divided_rows, save_cancel_footer,
-};
+use crate::ui::components::{PanelCard, control_input, save_cancel_footer};
 use crate::ui::status::{retry_line, status_line};
-use crate::ui::theme::{self, Palette, Typography as _};
+use crate::ui::theme::{self, SelectableStyle as _, Typography as _};
+
+/// Channels in a row where the tab has room for two columns.
+const TILES_ACROSS: usize = 3;
 
 /// What the card needs about the selected device.
 pub(super) struct EasySwitchFacts {
@@ -57,7 +64,11 @@ impl EasySwitchFacts {
 /// The card, or `None` to hide it: no hosts feature, a device that turned out
 /// not to have one or reports no channels, or an offline device with no
 /// reading to show (the page header already says it is offline).
-pub(super) fn easy_switch_card(facts: Option<EasySwitchFacts>, pal: Palette) -> Option<AnyElement> {
+pub(super) fn easy_switch_card(
+    facts: Option<EasySwitchFacts>,
+    columns: TabColumns,
+    cx: &App,
+) -> Option<AnyElement> {
     let EasySwitchFacts {
         key,
         load,
@@ -67,11 +78,11 @@ pub(super) fn easy_switch_card(facts: Option<EasySwitchFacts>, pal: Palette) -> 
     let body: AnyElement = match load {
         EasySwitchLoad::Ready(hosts) if hosts.slots.is_empty() => return None,
         EasySwitchLoad::Ready(hosts) => {
-            host_rows(&key, &hosts, reachable, refusal.as_ref(), pal).into_any_element()
+            host_tiles(&key, &hosts, reachable, refusal.as_ref(), columns, cx).into_any_element()
         }
         EasySwitchLoad::Unknown | EasySwitchLoad::Loading if !reachable => return None,
         EasySwitchLoad::Unknown | EasySwitchLoad::Loading => {
-            status_line(tr!("device.reading_easy_switch"), pal).into_any_element()
+            status_line(tr!("device.reading_easy_switch"), theme::palette(cx)).into_any_element()
         }
         EasySwitchLoad::Failed(_) => retry_line(
             "easy-switch-retry",
@@ -91,52 +102,94 @@ pub(super) fn easy_switch_card(facts: Option<EasySwitchFacts>, pal: Palette) -> 
     )
 }
 
-/// One row per channel, in the order the device's keys number them, then why
+/// One tile per channel, in the order the device's keys number them, then why
 /// the last rename did not land.
-fn host_rows(
+fn host_tiles(
     key: &DeviceKey,
     hosts: &Arc<EasySwitchHosts>,
     reachable: bool,
     refusal: Option<&HostRenameRefusal>,
-    pal: Palette,
-) -> impl IntoElement {
+    columns: TabColumns,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let across = match columns {
+        TabColumns::SideBySide => hosts.slots.len().min(TILES_ACROSS),
+        TabColumns::Stacked => 1,
+    };
     v_flex()
         .gap_3()
-        .child(divided_rows(
-            hosts
-                .slots
-                .iter()
-                .map(|slot| host_row(key, hosts, slot, reachable, pal)),
-            pal,
-        ))
+        .child(
+            div()
+                .grid()
+                .grid_cols(u16::try_from(across).unwrap_or(1))
+                .w_full()
+                .gap_3()
+                .children(
+                    hosts
+                        .slots
+                        .iter()
+                        .map(|slot| host_tile(key, hosts, slot, reachable, cx)),
+                ),
+        )
         .children(refusal.map(|refusal| {
             div()
                 .debug_selector(|| "easy-switch-refusal".into())
                 .text_caption()
-                .text_color(pal.text_muted)
+                .text_color(theme::palette(cx).text_muted)
                 .child(refusal_text(refusal))
         }))
 }
 
-/// A channel: the computer's name over its details on the left, the rename
-/// button on the right. The text column shrinks and wraps, so a long name or
-/// translation cannot push the button out of the card.
-fn host_row(
+/// A channel: its number as the device's key shows it, the computer's name
+/// over its details, and the rename. This computer's tile takes the selected
+/// look and says so in words; an empty channel is outlined with dashes. The
+/// text column shrinks and wraps, so a long name or translation cannot push
+/// the rename out of the tile.
+fn host_tile(
     key: &DeviceKey,
-    hosts: &Arc<EasySwitchHosts>,
+    hosts: &EasySwitchHosts,
     slot: &EasySwitchSlot,
     reachable: bool,
-    pal: Palette,
-) -> impl IntoElement {
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let pal = theme::palette(cx);
     let index = usize::from(slot.index);
+    let channel = slot.index + 1;
+    let current = hosts.current == Some(slot.index);
     let renamable = hosts.can_rename && slot.paired;
+    let (badge, badge_text) = if current {
+        (cx.theme().primary, cx.theme().primary_foreground)
+    } else {
+        (pal.muted, pal.text_muted)
+    };
+    let details = host_details(hosts, slot);
     h_flex()
         .id(("easy-switch-slot", index))
         .debug_selector(move || format!("easy-switch-slot-{index}"))
+        .role(Role::Group)
+        .aria_label(tr!("device.easy_switch_channel", channel => channel))
         .w_full()
         .min_w_0()
         .gap_3()
+        .p_3()
         .items_center()
+        .rounded(pal.control_radius)
+        .selected_border(current, pal)
+        .selected_fill(current)
+        .when(!slot.paired, Styled::border_dashed)
+        .child(
+            div()
+                .flex_none()
+                .size_7()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(badge)
+                .text_subheading()
+                .text_color(badge_text)
+                .child(channel.to_string()),
+        )
         .child(
             v_flex()
                 .flex_1()
@@ -152,23 +205,31 @@ fn host_row(
                         })
                         .child(host_title(slot)),
                 )
-                .child(
-                    div()
-                        .text_caption()
-                        .text_color(pal.text_muted)
-                        .child(host_details(hosts, slot)),
-                ),
+                .when(!details.is_empty(), |text| {
+                    text.child(
+                        div()
+                            .text_caption()
+                            .text_color(pal.text_muted)
+                            .child(details),
+                    )
+                }),
         )
-        .when(renamable, |row| {
+        .when(renamable, |tile| {
             let key = key.clone();
             let slot = slot.clone();
-            row.child(
+            let label = tr!("device.rename_computer_on_channel", channel => channel);
+            tile.child(
                 div()
                     .debug_selector(move || format!("easy-switch-slot-{index}-rename"))
                     .flex_none()
                     .child(
-                        control_button(("easy-switch-rename", index))
-                            .label(tr!("common.rename_dialog"))
+                        Button::new(("easy-switch-rename", index))
+                            .ghost()
+                            .small()
+                            .text_color(pal.text_muted)
+                            .icon(Icon::empty().path("action-icons/pencil.svg"))
+                            .accessibility_label(label.clone())
+                            .tooltip(label)
                             .disabled(!reachable)
                             .on_click(move |_event, window, cx| {
                                 open_rename_dialog(window, cx, key.clone(), &slot);
@@ -187,11 +248,10 @@ fn host_title(slot: &EasySwitchSlot) -> SharedString {
     }
 }
 
-/// "Channel 2 · This computer · macOS 15.1 · Bluetooth": the channel, then
-/// whatever the device reports of the computer on it.
+/// "This computer · macOS 15.1 · Bluetooth": whatever the device reports of
+/// the computer on the channel, and nothing for an empty one.
 fn host_details(hosts: &EasySwitchHosts, slot: &EasySwitchSlot) -> String {
-    let mut parts: Vec<String> =
-        vec![tr!("device.easy_switch_channel", channel => slot.index + 1).to_string()];
+    let mut parts: Vec<String> = Vec::new();
     if hosts.current == Some(slot.index) {
         parts.push(tr!("device.this_computer").to_string());
     }
@@ -331,13 +391,12 @@ mod tests {
     };
 
     use super::{
-        EasySwitchFacts, NameCheck, easy_switch_card, host_details, host_title, name_check,
-        open_rename_dialog, refusal_text, without_nul,
+        EasySwitchFacts, NameCheck, TabColumns, easy_switch_card, host_details, host_title,
+        name_check, open_rename_dialog, refusal_text, without_nul,
     };
     use crate::services::assets::AssetResolver;
     use crate::services::i18n::LOCALE_LOCK;
     use crate::state::{AppState, DeviceKey, HostRenameRefusal, Load, Sources};
-    use crate::ui::theme;
 
     const ROWS: [&str; 3] = [
         "easy-switch-slot-0",
@@ -395,7 +454,7 @@ mod tests {
             };
             div()
                 .w(px(360.))
-                .children(easy_switch_card(Some(facts), theme::palette(cx)))
+                .children(easy_switch_card(Some(facts), TabColumns::Stacked, cx))
         }
     }
 
@@ -492,7 +551,7 @@ mod tests {
             };
             div()
                 .size_full()
-                .children(easy_switch_card(Some(facts), theme::palette(cx)))
+                .children(easy_switch_card(Some(facts), TabColumns::Stacked, cx))
         }
     }
 
@@ -610,7 +669,6 @@ mod tests {
         rust_i18n::set_locale("en");
         cx.update(gpui_kit::init);
         cx.update(|cx| {
-            let pal = theme::palette(cx);
             let card = |load, reachable| {
                 easy_switch_card(
                     Some(EasySwitchFacts {
@@ -619,7 +677,8 @@ mod tests {
                         reachable,
                         refusal: None,
                     }),
-                    pal,
+                    TabColumns::Stacked,
+                    cx,
                 )
                 .is_some()
             };
@@ -629,7 +688,10 @@ mod tests {
                 can_rename: true,
             };
 
-            assert!(easy_switch_card(None, pal).is_none(), "no hosts feature");
+            assert!(
+                easy_switch_card(None, TabColumns::Stacked, cx).is_none(),
+                "no hosts feature"
+            );
             assert!(
                 !card(Load::Ready(Arc::new(no_channels)), true),
                 "no channels"
@@ -663,21 +725,21 @@ mod tests {
     }
 
     #[test]
-    fn a_row_names_the_channel_this_computer_its_os_and_its_connection() {
+    fn a_tile_names_this_computer_its_os_and_its_connection() {
         let _locale = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
         let hosts = hosts(true);
 
         assert_eq!(
             host_details(&hosts, &hosts.slots[0]),
-            "Channel 1 · This computer · macOS 15.1 · Bluetooth"
+            "This computer · macOS 15.1 · Bluetooth"
         );
         assert_eq!(
             host_details(&hosts, &hosts.slots[1]),
-            "Channel 2 · macOS 15.1 · Bluetooth"
+            "macOS 15.1 · Bluetooth"
         );
         // An empty channel reports nothing about a computer.
-        assert_eq!(host_details(&hosts, &hosts.slots[2]), "Channel 3");
+        assert_eq!(host_details(&hosts, &hosts.slots[2]), "");
         assert_eq!(host_title(&hosts.slots[2]), "No computer paired");
         let unnamed = EasySwitchSlot {
             name: None,

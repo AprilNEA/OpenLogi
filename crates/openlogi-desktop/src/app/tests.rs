@@ -230,6 +230,88 @@ fn open_device_detail(
     (app_view, cx)
 }
 
+/// Show the Device tab of the known mouse in a window of `size`.
+fn open_device_tab(
+    cx: &mut gpui::TestAppContext,
+    size: gpui::Size<gpui::Pixels>,
+) -> &mut gpui::VisualTestContext {
+    use crate::state::tests::direct_inventory;
+
+    let (app_view, cx) = open_device_detail(
+        cx,
+        direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
+        openlogi_core::config::Config::ephemeral(),
+    );
+    cx.simulate_resize(size);
+    cx.update(|window, cx| {
+        app_view.update(cx, |view, cx| {
+            view.active_tab = DetailTab::Device;
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+    });
+    cx
+}
+
+/// The photo fills the card's height beside the facts, and moves above them in
+/// the minimum window, where the two do not fit side by side.
+#[gpui::test]
+fn the_device_photo_sits_beside_the_facts_where_both_fit(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+
+    use crate::services::i18n::LOCALE_LOCK;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let cx = open_device_tab(cx, size(px(1280.), px(820.)));
+    let photo = cx.debug_bounds("device-photo").expect("the photo renders");
+    let facts = cx.debug_bounds("device-facts").expect("the facts render");
+    assert!(photo.right() <= facts.left(), "{photo:?} beside {facts:?}");
+    assert_eq!(photo.size.height, facts.size.height);
+
+    let narrow = size(px(720.), px(680.));
+    cx.simulate_resize(narrow);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let photo = cx.debug_bounds("device-photo").expect("the photo renders");
+    let facts = cx.debug_bounds("device-facts").expect("the facts render");
+    assert!(photo.bottom() <= facts.top(), "{photo:?} above {facts:?}");
+    assert!(
+        facts.right() <= narrow.width,
+        "{facts:?} ends in the window"
+    );
+}
+
+#[gpui::test]
+fn the_device_page_renames_its_device(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, px, size};
+
+    use crate::services::i18n::LOCALE_LOCK;
+    use crate::state::AppState;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    // The dialog slides in on the wall clock; see
+    // `the_device_rename_dialog_offers_save_and_cancel`.
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let cx = open_device_tab(cx, size(px(1280.), px(820.)));
+    let rename = cx
+        .debug_bounds("device-rename")
+        .expect("the page offers a rename");
+    cx.simulate_click(rename.center(), Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_input("Desk");
+    let save = cx
+        .debug_bounds("dialog-save")
+        .expect("the rename opens its dialog");
+    cx.simulate_click(save.center(), Modifiers::none());
+    cx.run_until_parked();
+    let name = cx.update(|_, cx| {
+        AppState::try_read(cx)
+            .and_then(AppState::current_record)
+            .and_then(|record| record.custom_name().map(str::to_owned))
+    });
+    assert_eq!(name.as_deref(), Some("Desk"));
+}
+
 /// The Pointer tab's Scrolling card carries the smooth-wheel switch, shows the
 /// saved setting (a smooth wheel turned on earlier switches off) and knows this
 /// link has `0x2121` (so it switches back on).

@@ -615,36 +615,9 @@ impl AppState {
         self.persist_and_reload("keyboard binding");
         self.for_current_device(StateEvent::BindingsChanged)
     }
-    /// Per-direction maps for every gesture-mode button of the current device,
-    /// keyed by button — what the runtime dispatches for it. HID++ sources come
-    /// fully seeded (matching the gesture watcher's projection); OS-hook
-    /// buttons show their raw stored map (matching the OS hook's dispatch).
-    /// Empty when no device is selected.
-    ///
-    /// Device-level: direction maps live only in the global profile, so this
-    /// does not vary with the profile this window has open.
-    #[must_use]
-    pub(crate) fn device_gesture_maps(
-        &self,
-    ) -> BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
-        let Some(key) = self
-            .current_record()
-            .and_then(DeviceRecord::persistent_config_key)
-        else {
-            return BTreeMap::new();
-        };
-        gesture_maps_for(&self.config, Some(key))
-    }
-
-    /// How many gesture directions the active device has bound, across every
-    /// gesture-mode button. Device-level like [`Self::device_gesture_maps`].
-    #[must_use]
-    pub fn device_gesture_binding_count(&self) -> usize {
-        self.device_gesture_maps().values().map(BTreeMap::len).sum()
-    }
-
-    /// The gesture menus the panel offers: [`Self::device_gesture_maps`], or
-    /// nothing while a per-app profile is open.
+    /// The gesture menus the panel offers: the per-direction maps for every
+    /// gesture-mode button of the current device, or nothing while a per-app
+    /// profile is open.
     ///
     /// A per-app entry holds one `Action` and has no per-direction shape, so
     /// there is nothing to edit in that scope: every button falls through to
@@ -657,7 +630,11 @@ impl AppState {
         if self.editing_app().is_some() {
             return BTreeMap::new();
         }
-        self.device_gesture_maps()
+        self.current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map_or_else(BTreeMap::new, |key| {
+                gesture_maps_for(&self.config, Some(key))
+            })
     }
 
     /// Turn gesture mode on or off for one button of the current device —

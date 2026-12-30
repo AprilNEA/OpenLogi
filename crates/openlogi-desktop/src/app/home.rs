@@ -357,7 +357,9 @@ pub(super) fn kind_badge(kind: DeviceKind, pal: Palette) -> impl IntoElement {
 /// The model name under a custom display name; `None` when the name already
 /// is the model.
 pub(super) fn custom_model_subtitle(record: &DeviceRecord) -> Option<SharedString> {
-    (record.display_name != record.model_name).then(|| record.model_name.clone().into())
+    record
+        .custom_name()
+        .map(|_| record.model_name.clone().into())
 }
 
 /// The card's action menu — rename, and for an offline device, delete. One
@@ -366,12 +368,7 @@ pub(super) fn device_menu(
     record: &DeviceRecord,
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     let record_key = record.record_key();
-    let custom_name = if record.display_name == record.model_name {
-        String::new()
-    } else {
-        record.display_name.clone()
-    };
-    let model_name = record.model_name.clone();
+    let rename = rename_action(record);
     let display_name = record.display_name.clone();
     // A live device would simply re-register on the next inventory snapshot,
     // so deletion is only offered once it is offline.
@@ -382,18 +379,8 @@ pub(super) fn device_menu(
             PopupMenuItem::new(tr!("common.rename_dialog"))
                 .icon(Icon::empty().path("action-icons/pencil.svg"))
                 .on_click({
-                    let record_key = record_key.clone();
-                    let custom_name = custom_name.clone();
-                    let model_name = model_name.clone();
-                    move |_, window, cx| {
-                        open_rename_dialog(
-                            window,
-                            cx,
-                            record_key.clone(),
-                            custom_name.clone(),
-                            model_name.clone(),
-                        );
-                    }
+                    let rename = rename.clone();
+                    move |_, window, cx| rename(window, cx)
                 }),
         );
         let menu = if has_stale_pairings {
@@ -503,6 +490,25 @@ fn open_stale_pairings_confirmation(
                 }
             })
     });
+}
+
+/// Opens the rename dialog for `record`, from the gallery's menu or the device
+/// page.
+pub(super) fn rename_action(
+    record: &DeviceRecord,
+) -> impl Fn(&mut Window, &mut App) + Clone + use<> {
+    let record_key = record.record_key();
+    let custom_name = record.custom_name().unwrap_or_default().to_owned();
+    let model_name = record.model_name.clone();
+    move |window, cx| {
+        open_rename_dialog(
+            window,
+            cx,
+            record_key.clone(),
+            custom_name.clone(),
+            model_name.clone(),
+        );
+    }
 }
 
 pub(super) fn open_rename_dialog(
