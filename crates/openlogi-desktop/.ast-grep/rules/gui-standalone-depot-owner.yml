@@ -1,0 +1,39 @@
+# Owner: openlogi-desktop's assets::resolve_standalone_in_index() — which depot
+# a standalone device's registry model id means, and that its own render comes
+# before a sibling model's. resolve_in_index() keeps its raw lookup: it matches
+# HID++ model info, which names no registry id.
+id: gui-standalone-depot-owner
+language: rust
+severity: error
+message: Find a standalone device's depot with assets::resolve_standalone_in_index(); do not call Index::find_by_model_id() here.
+note: |
+  The raw lookup returns an entry that puts the depot's primary model first.
+  The depot sync and the resolver each called it, so in a depot shared by
+  several models both chose the primary's render for every one of them. See
+  "Single source of truth" in AGENTS.md.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+ignores:
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  all:
+    # The name itself, so a method call and an `Index::` path both count.
+    - any:
+        - kind: field_identifier
+        - kind: identifier
+    - regex: '^find_by_model_id$'
+    - not:
+        inside:
+          kind: function_item
+          stopBy: end
+          has:
+            field: name
+            regex: '^resolve_(standalone_)?in_index$'
+    - not:
+        inside:
+          kind: mod_item
+          stopBy: end
+          has:
+            field: name
+            regex: '^tests$'
