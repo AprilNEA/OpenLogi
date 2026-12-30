@@ -1,28 +1,20 @@
-//! Connecting a client to the agent, handshake and all.
-//!
 //! Every client — the settings app, the overlay helper, the CLI — has to
 //! connect, wrap the stream, spawn the tarpc client, check the agent's protocol
 //! version, and declare what kind of client it is before any real RPC. That
 //! sequence is a policy, and a policy every consumer must apply identically has
 //! exactly one owner. This module exports the *decision* — [`connect_as`]
-//! either yields a usable [`AgentClient`] or says why not in [`ConnectError`] —
-//! and keeps the ingredients (the raw version number, the declare call) out of
-//! the public surface, so no consumer can recombine them a second way.
+//! either yields a usable [`AgentClient`] or says why not in [`ConnectError`].
+//! The ingredients (the raw version number, the declare call) are still public,
+//! so this crate's `ipc-*.yml` ast-grep guards fail any consumer that
+//! recombines them a second way.
 //!
 //! The one caller that legitimately judges a version without declaring itself
 //! is the agent's own takeover handshake, which must recognise an *older* lock
 //! holder without waking it. It gets [`probe_version`] and judges the answer
 //! with [`ProtocolSkew::check`], the same rule.
 //!
-//! Both entry points reach the socket and finish the handshake within
-//! [`HANDSHAKE_TIMEOUT`], so no caller wraps them in a timeout of its own: an
-//! agent that cannot accept a connection and answer the two handshake calls
-//! from memory in that window is wedged, not busy.
-//!
-//! The rest of what every observing client repeats lives here too, as
-//! [`Observer`]: a connection that owns its generation ledger and keeps
-//! exactly one observe call in flight, under a request deadline that outlasts
-//! the agent's hold.
+//! Both entry points finish within [`HANDSHAKE_TIMEOUT`], so no caller wraps
+//! them in a timeout of its own.
 
 use std::cmp::Ordering;
 use std::future::Future;
@@ -37,66 +29,47 @@ use crate::{
     NoticeObservation, OBSERVE_HOLD, Observation, PROTOCOL_VERSION, RingObservation, transport,
 };
 
-/// Why a client could not be established.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectError {
-    /// The agent's socket could not be reached: it is not running, not
-    /// listening yet, or the endpoint name could not be resolved.
+    /// It is not running, not listening yet, or the endpoint name could not be
+    /// resolved.
     #[error("could not reach the agent's IPC endpoint: {0}")]
     Endpoint(#[from] std::io::Error),
     /// The socket accepted the connection but the agent never finished the
     /// handshake — a hung or dying agent rather than an absent one.
     #[error("the agent did not complete the IPC handshake: {0}")]
     Handshake(#[from] RpcError),
-    /// The agent answered, but speaks a different protocol. The variant says
-    /// which side is stale.
     #[error(transparent)]
     Skew(#[from] ProtocolSkew),
-    /// Reaching the socket and finishing the handshake together outran
-    /// [`HANDSHAKE_TIMEOUT`]: a wedged agent, or an endpoint that accepts and
-    /// never answers, and best treated as absent.
+    /// A wedged agent, or an endpoint that accepts and never answers, and best
+    /// treated as absent.
     #[error("the agent did not complete the IPC handshake within {} s", HANDSHAKE_TIMEOUT.as_secs())]
     Timeout,
 }
 
-/// How long reaching the socket and completing the handshake may take,
-/// together.
-///
 /// Accepting a local connection and answering the two handshake calls are all
 /// served from memory, so an agent that cannot manage them in this window is
 /// wedged, not busy. A client treats it as absent and keeps retrying; the
 /// takeover handshake leaves such a holder alone rather than reason about it.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// A protocol mismatch between this build and the agent, judged once here.
-///
 /// The direction is the whole point. An older agent is a leftover waiting to
 /// be replaced — by launchd's respawn, its own update watch, or the GUI's
 /// spawn — so a client keeps retrying. A newer one means *this process* is the
 /// stale side, and only its relaunch helps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ProtocolSkew {
-    /// The agent is behind this build.
     #[error(
         "the agent speaks protocol v{agent}, older than this client's v{PROTOCOL_VERSION}; it is waiting to be replaced"
     )]
-    AgentOlder {
-        /// What the agent answered to `protocol_version`.
-        agent: u32,
-    },
-    /// The agent is ahead of this build.
+    AgentOlder { agent: u32 },
     #[error(
         "the agent speaks protocol v{agent}, newer than this client's v{PROTOCOL_VERSION}; this process needs a relaunch"
     )]
-    AgentNewer {
-        /// What the agent answered to `protocol_version`.
-        agent: u32,
-    },
+    AgentNewer { agent: u32 },
 }
 
 impl ProtocolSkew {
-    /// Judge an agent's answer to `protocol_version` against this build's.
-    ///
     /// # Errors
     ///
     /// The skew, when the two differ.
@@ -108,7 +81,6 @@ impl ProtocolSkew {
         }
     }
 
-    /// The version the agent reported.
     #[must_use]
     pub const fn agent(self) -> u32 {
         match self {
@@ -117,9 +89,6 @@ impl ProtocolSkew {
     }
 }
 
-/// Connect to the agent as `kind`: reach the socket, verify the protocol,
-/// declare — all within [`HANDSHAKE_TIMEOUT`].
-///
 /// The declaration comes last, and only once the versions agree: it is what
 /// arms a dormant agent when `kind` is [`ClientKind::Gui`], and a mismatched
 /// client must never wake one.
@@ -135,9 +104,6 @@ pub async fn connect_as(kind: ClientKind) -> Result<AgentClient, ConnectError> {
     connect_with(open(), kind).await
 }
 
-/// Ask whichever agent holds the socket which protocol it speaks, and nothing
-/// else — within [`HANDSHAKE_TIMEOUT`].
-///
 /// For the agent's takeover handshake, which must judge a lock holder without
 /// declaring itself a client of it. Everything else uses [`connect_as`].
 ///
@@ -150,14 +116,13 @@ pub async fn probe_version() -> Result<u32, ConnectError> {
     probe_with(open()).await
 }
 
-/// A tarpc client on a fresh connection to the agent's socket.
 async fn open() -> Result<AgentClient, ConnectError> {
     let stream = transport::connect().await?;
     Ok(AgentClient::new(client::Config::default(), transport::wrap(stream)).spawn())
 }
 
-/// [`connect_as`] over any way of opening a client, so the timeout can be
-/// exercised against an in-memory agent — or an endpoint that never opens.
+/// Takes any way of opening a client, so the timeout can be exercised against
+/// an in-memory agent — or an endpoint that never opens.
 async fn connect_with(
     open: impl Future<Output = Result<AgentClient, ConnectError>>,
     kind: ClientKind,
@@ -165,7 +130,6 @@ async fn connect_with(
     within_timeout(async { handshake(open.await?, kind).await }).await
 }
 
-/// [`probe_version`] over any way of opening a client.
 async fn probe_with(
     open: impl Future<Output = Result<AgentClient, ConnectError>>,
 ) -> Result<u32, ConnectError> {
@@ -176,7 +140,6 @@ async fn probe_with(
     .await
 }
 
-/// Bound one connect sequence — opening included — by [`HANDSHAKE_TIMEOUT`].
 async fn within_timeout<T>(
     sequence: impl Future<Output = Result<T, ConnectError>>,
 ) -> Result<T, ConnectError> {
@@ -185,9 +148,8 @@ async fn within_timeout<T>(
         .unwrap_or(Err(ConnectError::Timeout))
 }
 
-/// The handshake proper: verify the protocol, then declare. `protocol_version`
-/// is method 0 and wire-stable across every version, so it is the only call
-/// worth making before the two sides are known to agree.
+/// `protocol_version` is method 0 and wire-stable across every version, so it
+/// is the only call worth making before the two sides are known to agree.
 async fn handshake(client: AgentClient, kind: ClientKind) -> Result<AgentClient, ConnectError> {
     let version = client.protocol_version(context::current()).await?;
     ProtocolSkew::check(version)?;
@@ -195,11 +157,9 @@ async fn handshake(client: AgentClient, kind: ClientKind) -> Result<AgentClient,
     Ok(client)
 }
 
-/// An answer to an observe call: anything stamped with the agent's
-/// [`Generation`]. Public only because it bounds [`Observer`]; the ledger that
-/// reads the stamp is not.
+/// Public only because it bounds [`Observer`]; the ledger that reads the stamp
+/// is not.
 pub trait Stamped {
-    /// The generation this answer describes.
     fn generation(&self) -> Generation;
 }
 
@@ -233,8 +193,6 @@ impl Stamped for LockKeyObservation {
     }
 }
 
-/// One connection's view of the agent's generation counter.
-///
 /// Starts at 0 — "I have seen nothing" — so the first answer is the agent's
 /// whole state, and lives no longer than its connection: a replacement agent
 /// numbers its own generations from 1 again, so a ledger carried across a
@@ -245,20 +203,16 @@ pub(crate) struct Ledger {
 }
 
 impl Ledger {
-    /// A ledger that has seen nothing.
     #[must_use]
     pub const fn new() -> Self {
         Self { seen: 0 }
     }
 
-    /// What to pass as `since` on the next observe call.
     #[must_use]
     pub const fn seen(self) -> Generation {
         self.seen
     }
 
-    /// Fold an answer in.
-    ///
     /// `Some` only for a generation newer than everything this connection has
     /// seen. An equal one is the hold elapsing with nothing new; a lower one
     /// is a stale reply. Neither may move a client's state backwards.
@@ -271,12 +225,8 @@ impl Ledger {
     }
 }
 
-/// How much longer than the agent's hold an observe request may take before
-/// the client gives up on the connection.
 const OBSERVE_GRACE: Duration = Duration::from_secs(5);
 
-/// A request context for an observe call.
-///
 /// Its deadline sits above [`OBSERVE_HOLD`]: tarpc cancels a handler whose
 /// deadline passes, so a shorter one would kill the hold instead of waiting it
 /// out.
@@ -287,18 +237,15 @@ pub(crate) fn observe_context() -> Context {
     ctx
 }
 
-/// An observe call in flight. Boxed because it is stored across the turns of
-/// a client's loop; it owns a clone of the client.
+/// Boxed because it is stored across the turns of a client's loop; it owns a
+/// clone of the client.
 type InFlight<T> = Pin<Box<dyn Future<Output = Result<T, RpcError>> + Send>>;
 
-/// One connection observing the agent: the client, what that connection has
-/// seen, and the one observe call it keeps in flight.
-///
-/// The three live and die together. A ledger carried over to the next
-/// connection would make a replacement agent's first answers look stale, and
-/// an answer from a replaced connection must never reach the client's state;
-/// dropping the `Observer` with its connection rules out both, because the
-/// call in flight goes with it.
+/// The client, its ledger and the call in flight live and die together. A
+/// ledger carried over to the next connection would make a replacement agent's
+/// first answers look stale, and an answer from a replaced connection must
+/// never reach the client's state; dropping the `Observer` with its connection
+/// rules out both, because the call in flight goes with it.
 pub struct Observer<T: Stamped> {
     client: AgentClient,
     ledger: Ledger,
@@ -307,7 +254,6 @@ pub struct Observer<T: Stamped> {
 }
 
 impl Observer<Observation> {
-    /// Observe the agent's state over `client`.
     #[must_use]
     pub fn state(client: AgentClient) -> Self {
         Self::new(client, |client, since| {
@@ -318,7 +264,6 @@ impl Observer<Observation> {
 }
 
 impl Observer<RingObservation> {
-    /// Observe the ring the overlay should be showing over `client`.
     #[must_use]
     pub fn action_ring(client: AgentClient) -> Self {
         Self::new(client, |client, since| {
@@ -329,7 +274,6 @@ impl Observer<RingObservation> {
 }
 
 impl Observer<BacklightObservation> {
-    /// Observe transient keyboard-backlight indicators over `client`.
     #[must_use]
     pub fn backlight(client: AgentClient) -> Self {
         Self::new(client, |client, since| {
@@ -340,7 +284,6 @@ impl Observer<BacklightObservation> {
 }
 
 impl Observer<NoticeObservation> {
-    /// Observe the notices the overlay should be showing over `client`.
     #[must_use]
     pub fn notices(client: AgentClient) -> Self {
         Self::new(client, |client, since| {
@@ -351,7 +294,6 @@ impl Observer<NoticeObservation> {
 }
 
 impl Observer<LockKeyObservation> {
-    /// Observe the transient lock-key indicator over `client`.
     #[must_use]
     pub fn lock_keys(client: AgentClient) -> Self {
         Self::new(client, |client, since| {
@@ -373,15 +315,13 @@ impl<T: Stamped> Observer<T> {
         }
     }
 
-    /// The connection, for the other calls that share it. tarpc multiplexes
-    /// requests, so they never disturb the observe call in flight.
+    /// tarpc multiplexes requests, so the other calls that share the connection
+    /// never disturb the observe call in flight.
     #[must_use]
     pub fn client(&self) -> &AgentClient {
         &self.client
     }
 
-    /// Wait for the call in flight, then arm the next one.
-    ///
     /// `Ok(Some)` is an answer newer than everything this connection has
     /// seen. `Ok(None)` is the agent's hold elapsing as a heartbeat, or a
     /// stale reply: the connection is alive and there is nothing to apply.
@@ -412,8 +352,6 @@ mod tests {
     use crate::testing::in_memory_agent;
     use crate::{AgentRequest, AgentResponse};
 
-    /// An agent that answers the handshake with `version` and records who
-    /// declares themselves to it.
     fn agent_speaking(version: u32) -> (AgentClient, Arc<Mutex<Vec<ClientKind>>>) {
         let declared = Arc::new(Mutex::new(Vec::new()));
         let seen = declared.clone();
@@ -438,7 +376,6 @@ mod tests {
         (client, declared)
     }
 
-    /// The socket already reached: what `open` yields in production.
     fn opened(client: AgentClient) -> impl Future<Output = Result<AgentClient, ConnectError>> {
         std::future::ready(Ok(client))
     }
@@ -550,10 +487,9 @@ mod tests {
         assert_eq!(ledger.seen(), 3);
     }
 
-    /// An agent whose ring channel answers with `generations` in turn and
-    /// then holds the request open, as a quiet agent does. Every `since` it is
-    /// asked with is recorded; `release` lets the first answer out, so a test
-    /// can keep a request in flight for as long as it needs.
+    /// After its answers it holds the request open, as a quiet agent does.
+    /// `release` lets the first answer out, so a test can keep a request in flight
+    /// for as long as it needs.
     fn ring_agent(
         generations: impl IntoIterator<Item = Generation>,
         release: Arc<tokio::sync::Notify>,
@@ -597,7 +533,6 @@ mod tests {
         (client, asked)
     }
 
-    /// A released [`ring_agent`]: every answer goes out at once.
     fn answering(
         generations: impl IntoIterator<Item = Generation>,
     ) -> (AgentClient, Arc<Mutex<Vec<Generation>>>) {
@@ -606,7 +541,6 @@ mod tests {
         ring_agent(generations, release)
     }
 
-    /// Poll `observer` until the agent has heard from it and gone quiet.
     async fn until_held(observer: &mut Observer<RingObservation>) {
         let held = tokio::time::timeout(Duration::from_secs(1), observer.next()).await;
         assert!(held.is_err(), "a quiet agent holds the request open");
@@ -690,7 +624,6 @@ mod tests {
         );
     }
 
-    /// The `since` each observer of `kind` asked with, in order.
     fn asked_by(asked: &Mutex<Vec<(&'static str, Generation)>>, kind: &str) -> Vec<Generation> {
         asked
             .lock()

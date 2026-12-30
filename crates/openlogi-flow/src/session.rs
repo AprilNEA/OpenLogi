@@ -1,9 +1,6 @@
-//! Long-lived peer sessions over discovered address hints.
-//!
-//! The manager owns connection establishment and Ping/Pong datagrams. It does
-//! not consume RPC or notification streams; embedders obtain the current
-//! [`FlowConnection`] through [`PeerSessionHandle`] and retain ownership of
-//! application protocol handling.
+//! The manager does not consume RPC or notification streams; embedders obtain
+//! the current [`FlowConnection`] through [`PeerSessionHandle`] and retain
+//! ownership of application protocol handling.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -30,31 +27,26 @@ use crate::{
 };
 
 const INCOMING_QUEUE: usize = 4;
-/// Inbound handshakes allowed to run at once; further dials are refused
-/// before TLS until one finishes or hits the endpoint's handshake deadline.
+/// Further dials are refused before TLS until one handshake finishes or hits
+/// the endpoint's handshake deadline.
 const MAX_PENDING_HANDSHAKES: usize = 16;
 
-/// Churn-safe state of a configured peer session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LinkState {
-    /// QUIC and Hello are established and liveness is healthy or in its initial grace period.
+    /// Liveness is healthy or in its initial grace period.
     Connected,
     /// QUIC remains established, but no valid application-level Pong arrived within the limit.
     Degraded,
-    /// No established QUIC connection exists.
     Lost,
 }
 
-/// Timing policy for dialing and application-level liveness.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SessionPolicy {
-    /// Delay before the first retry, doubled for each consecutive failure.
+    /// Doubled for each consecutive failure.
     pub retry_base: Duration,
-    /// Maximum retry delay after deterministic ±25% per-peer jitter.
+    /// After deterministic ±25% per-peer jitter.
     pub retry_max: Duration,
-    /// Interval between Ping datagrams.
     pub ping_interval: Duration,
-    /// Time without a valid Pong before [`LinkState::Degraded`].
     pub degraded_after: Duration,
 }
 
@@ -95,11 +87,9 @@ impl SessionPolicy {
     }
 }
 
-/// Discovery configuration for one pinned peer identity.
 pub struct PeerConfig {
-    /// TLS-authenticated Ed25519 peer key.
     pub public_key: PublicKey,
-    /// Concurrent sources of untrusted address hints.
+    /// Untrusted address hints.
     pub sources: Vec<Arc<dyn CandidateSource>>,
 }
 
@@ -113,22 +103,18 @@ impl fmt::Debug for PeerConfig {
     }
 }
 
-/// Whole-state payloads sent once at the start of every connection.
+/// Sent once at the start of every connection.
 #[derive(Clone, Debug, Default)]
 pub struct TrustedInitialState {
-    /// Complete current device inventory.
     pub announce_devices: proto::AnnounceDevices,
-    /// Complete current coarse peer state.
     pub peer_state: proto::PeerState,
 }
 
-/// Embedder-owned provider for state that has no dependency on OpenLogi device types.
+/// The state has no dependency on OpenLogi device types.
 pub trait TrustedStateProvider: Send + Sync {
-    /// Returns the current whole-state notifications for `peer_key`.
     fn initial_state(&self, peer_key: PublicKey) -> TrustedInitialState;
 }
 
-/// Watchable state and current connection for one configured peer.
 #[derive(Clone, Debug)]
 pub struct PeerSessionHandle {
     public_key: PublicKey,
@@ -137,40 +123,33 @@ pub struct PeerSessionHandle {
 }
 
 impl PeerSessionHandle {
-    /// Returns the configured peer identity.
     #[must_use]
     pub const fn public_key(&self) -> PublicKey {
         self.public_key
     }
 
-    /// Returns the most recently published coarse state.
     #[must_use]
     pub fn state(&self) -> LinkState {
         *self.state.borrow()
     }
 
-    /// Subscribes to coarse state changes.
     #[must_use]
     pub fn subscribe_state(&self) -> watch::Receiver<LinkState> {
         self.state.clone()
     }
 
-    /// Returns the current live connection, if one exists.
-    ///
     /// The manager retains authority to close and replace this connection.
     #[must_use]
     pub fn connection(&self) -> Option<Arc<FlowConnection>> {
         self.connection.borrow().clone()
     }
 
-    /// Subscribes to live-connection replacement.
     #[must_use]
     pub fn subscribe_connection(&self) -> watch::Receiver<Option<Arc<FlowConnection>>> {
         self.connection.clone()
     }
 }
 
-/// Owns one reconnecting session worker per configured peer key.
 pub struct SessionManager {
     shutdown: watch::Sender<bool>,
     accept_task: Option<JoinHandle<()>>,
@@ -189,8 +168,6 @@ impl fmt::Debug for SessionManager {
 }
 
 impl SessionManager {
-    /// Starts accepting and dialing sessions on `endpoint`.
-    ///
     /// The endpoint's TLS trust policy remains the source of peer identity;
     /// configured candidate addresses never grant trust. Every configured peer
     /// must be pinned there: a connection that still needs pairing is closed.
@@ -256,18 +233,16 @@ impl SessionManager {
         })
     }
 
-    /// Returns the handle for one configured peer.
     #[must_use]
     pub fn peer(&self, public_key: PublicKey) -> Option<&PeerSessionHandle> {
         self.peers.get(&public_key)
     }
 
-    /// Iterates all configured peer handles in public-key order.
     pub fn peers(&self) -> impl ExactSizeIterator<Item = &PeerSessionHandle> {
         self.peers.values()
     }
 
-    /// Stops all workers and closes their live connections without closing the shared endpoint.
+    /// Does not close the shared endpoint.
     pub async fn shutdown(mut self) {
         self.signal_shutdown();
         if let Some(task) = self.accept_task.take() {
@@ -300,19 +275,14 @@ impl Drop for SessionManager {
     }
 }
 
-/// Configuration errors that prevent a session manager from starting.
 #[derive(Debug, Error)]
 pub enum SessionManagerError {
-    /// A timing relationship would make retry or liveness behavior invalid.
     #[error("invalid session policy: {0}")]
     InvalidPolicy(&'static str),
-    /// One peer key appeared more than once.
     #[error("duplicate configured peer key {0:?}")]
     DuplicatePeer(PublicKey),
-    /// The local machine key was incorrectly configured as a peer.
     #[error("local machine key cannot be configured as peer {0:?}")]
     LocalPeer(PublicKey),
-    /// The manager was started outside a Tokio runtime.
     #[error("Tokio runtime is unavailable: {0}")]
     Runtime(String),
 }
@@ -495,12 +465,10 @@ async fn acquire_connection(
     }
 }
 
-/// Dials every candidate address as soon as its source answers, and
-/// establishes the first dial that authenticates as `peer`.
-///
-/// Only that dial exchanges `Hello`; the others are dropped first. The peer
-/// counts a connection only after its `Hello`, so both ends keep this one
-/// instead of each keeping whichever address finished first for it.
+/// Only the first dial that authenticates as `peer` exchanges `Hello`; the
+/// others are dropped first. The peer counts a connection only after its
+/// `Hello`, so both ends keep this one instead of each keeping whichever
+/// address finished first for it.
 async fn dial_candidates(
     endpoint: &Arc<FlowEndpoint>,
     peer: &PeerConfig,

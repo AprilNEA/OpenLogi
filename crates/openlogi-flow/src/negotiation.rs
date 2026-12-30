@@ -1,50 +1,35 @@
-//! Pure protocol-version, identity, and capability negotiation.
-
 use std::collections::BTreeSet;
 
 use buffa::EnumValue;
 
 use crate::{frame::FrameKind, proto::openlogi::flow::v1 as proto, sas::PublicKey};
 
-/// Oldest protocol version this implementation speaks.
 pub const PROTOCOL_MIN: u32 = 1;
-/// Newest protocol version this implementation speaks.
 pub const PROTOCOL_MAX: u32 = 1;
 
-/// A capability understood by this implementation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Capability {
-    /// Text clipboard representations and their bulk transfer frames.
     ClipboardText,
-    /// Clipboard file-list representations and individual file fetches.
     ClipboardFiles,
 }
 
-/// Successful result of negotiating two `Hello` messages.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Negotiated {
-    /// Highest mutually supported protocol version.
     pub version: u32,
-    /// Known capabilities advertised by both peers.
     pub capabilities: BTreeSet<Capability>,
 }
 
-/// A typed reason to reject the peer's `Hello`.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum HelloRejection {
-    /// The two inclusive version ranges do not overlap.
     #[error("protocol version ranges are disjoint")]
     VersionDisjoint,
-    /// The protobuf key does not match the authenticated TLS identity.
     #[error("Hello public key does not match TLS identity")]
     KeyMismatch,
-    /// A frozen Hello field violates its required shape.
     #[error("Hello contains an invalid version range or session nonce")]
     Malformed,
 }
 
 impl HelloRejection {
-    /// Returns the corresponding protobuf rejection reason.
     #[must_use]
     pub const fn reason(&self) -> proto::RejectReason {
         match self {
@@ -55,8 +40,6 @@ impl HelloRejection {
     }
 }
 
-/// Negotiates a local and peer `Hello` after TLS authentication.
-///
 /// Unknown capability numbers are deliberately ignored: protobuf evolution
 /// requires accepting them, but this implementation cannot enable semantics
 /// it does not understand.
@@ -93,32 +76,25 @@ pub fn negotiate(
     })
 }
 
-/// Send-side protocol and capability gate.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SendGate {
     negotiated: Negotiated,
 }
 
 impl SendGate {
-    /// Creates a gate for a completed negotiation.
     #[must_use]
     pub const fn new(negotiated: Negotiated) -> Self {
         Self { negotiated }
     }
 
-    /// Returns whether the peer enabled a known capability.
     #[must_use]
     pub fn may_send_capability(&self, capability: Capability) -> bool {
         self.negotiated.capabilities.contains(&capability)
     }
 
-    /// Returns whether a frame kind may be sent.
-    ///
-    /// All current kinds are version 1. Link and pairing kinds are always
-    /// legal at v1. Clipboard announce/fetch/data use `CLIPBOARD_TEXT`;
-    /// `FileFetch` uses `CLIPBOARD_FILES`. `Chunk` and `ChunkEnd` are legal
-    /// when either clipboard capability is enabled because they carry both
-    /// text and file-fetch response bodies.
+    /// All current kinds are version 1. `Chunk` and `ChunkEnd` are legal when
+    /// either clipboard capability is enabled because they carry both text and
+    /// file-fetch response bodies.
     #[must_use]
     pub fn may_send_kind(&self, kind: FrameKind) -> bool {
         if self.negotiated.version < 1 || !kind.is_supported() {

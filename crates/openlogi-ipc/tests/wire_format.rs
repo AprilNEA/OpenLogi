@@ -1,5 +1,3 @@
-//! Golden-bytes guard for the agent↔GUI wire format.
-//!
 //! The IPC transport serializes with tokio-serde's `Bincode::default()`, which
 //! is bincode 1.3 `DefaultOptions` — varint integers, little-endian, reject
 //! trailing. (The free functions `bincode::serialize`/`deserialize` use
@@ -67,8 +65,8 @@ use openlogi_ipc::{
 };
 use succession::{Compat, Run};
 
-/// Serialize exactly as the transport does (`tokio_serde::formats::Bincode`
-/// with its default `O = bincode::DefaultOptions`).
+/// Exactly as the transport does (`tokio_serde::formats::Bincode` with its
+/// default `O = bincode::DefaultOptions`).
 fn wire_bytes<T: serde::Serialize>(value: &T) -> String {
     let bytes = bincode::DefaultOptions::new()
         .serialize(value)
@@ -325,9 +323,7 @@ fn semantic_read_requests() {
     );
 }
 
-/// After a save, the GUI names the revision of the file it wrote, as the 32
-/// bytes of its digest, and the controls of lights the user set without a
-/// write to the light.
+/// The revision crosses the wire as the 32 bytes of its digest.
 #[test]
 fn reload_saved_config() {
     assert_wire(
@@ -406,15 +402,11 @@ fn sidetone_calls() {
     assert_wire(&AgentResponse::SetSidetone(Ok(level)), "320028");
 }
 
-/// The overlay long-polls the backlight indicator by generation, like
-/// the other observe calls.
 #[test]
 fn observe_backlight() {
     assert_wire(&AgentRequest::ObserveBacklight { since: 7 }, "2507");
 }
 
-/// The overlay long-polls the notices by generation; a low-battery notice
-/// carries the device's name and kind and the reading that made it low.
 #[test]
 fn notices() {
     assert_wire(&AgentRequest::ObserveNotices { since: 5 }, "2605");
@@ -447,8 +439,6 @@ fn notices() {
     );
 }
 
-/// The overlay long-polls the lock-key indicator by generation; it carries
-/// the key that changed, whether it is now on, and the configured locale.
 #[test]
 fn lock_keys() {
     assert_wire(&AgentRequest::ObserveLockKeys { since: 4 }, "2704");
@@ -730,8 +720,8 @@ fn agent_snapshot() {
     );
 }
 
-/// Flow state rides the snapshot. The key travels as its canonical
-/// `ed25519:<hex>` text, so a corrupt key fails to decode.
+/// The key travels as its canonical `ed25519:<hex>` text, so a corrupt key
+/// fails to decode.
 #[test]
 fn flow_status() {
     assert_wire(&FlowLinkState::Connected, "00");
@@ -868,8 +858,6 @@ fn flow_pairing() {
     );
 }
 
-/// The foreground application rides the snapshot, so both halves are pinned:
-/// the `None`/empty resting shape and a populated one.
 #[test]
 fn foreground_apps() {
     assert_wire(&ForegroundApps::default(), "0000");
@@ -1206,8 +1194,6 @@ fn semantic_read_payloads() {
     assert_wire(&legacy, "000100");
 }
 
-/// A light the agent reads over HID++, with a brightness limit and settings
-/// changed on the light.
 #[test]
 fn observed_light() {
     let brightness =
@@ -1455,8 +1441,7 @@ fn pointer_speed_and_precision_mode() {
     assert_wire(&Action::TogglePrecisionMode, "36");
 }
 
-/// The press force of a force-sensing button (the MX Master 4's Haptic Sense
-/// Panel): raw device values as varints, all of them past one byte.
+/// Raw device values as varints, all of them past one byte.
 #[test]
 fn force_sensing_dtos_and_errors() {
     let route = DeviceRoute::Bolt {

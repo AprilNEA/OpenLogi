@@ -1,5 +1,3 @@
-//! Pairing-nonce commitments and short authentication string derivation.
-//!
 //! The pairing ceremony is commit-then-reveal (FLOW-PROTOCOL.md §Pairing):
 //! the initiator commits to its nonce, the responder answers with its own
 //! nonce, and the initiator then opens the commitment. Neither side can choose
@@ -17,18 +15,16 @@ use thiserror::Error;
 const COMMIT_DOMAIN: &[u8] = b"openlogi-flow-pair-commit-v1";
 const SAS_INFO: &[u8] = b"openlogi-flow-sas-v1";
 
-/// A validated 32-byte Ed25519 public key.
+/// Ed25519.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct PublicKey([u8; 32]);
 
 impl PublicKey {
-    /// Creates a public key from its canonical 32-byte representation.
     #[must_use]
     pub const fn new(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
 
-    /// Returns the canonical key bytes.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
@@ -49,23 +45,20 @@ impl TryFrom<&[u8]> for PublicKey {
     }
 }
 
-/// The 16-byte `Hello.session_nonce`, fresh on every connection.
+/// `Hello.session_nonce`, fresh on every connection.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SessionNonce([u8; 16]);
 
 impl SessionNonce {
-    /// Creates a session nonce from its canonical 16-byte representation.
     #[must_use]
     pub const fn new(bytes: [u8; 16]) -> Self {
         Self(bytes)
     }
 
-    /// Draws a session nonce from the operating system's secure generator.
     pub fn random() -> Result<Self, RandomError> {
         random_bytes().map(Self)
     }
 
-    /// Returns the nonce bytes.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; 16] {
         &self.0
@@ -86,8 +79,6 @@ impl TryFrom<&[u8]> for SessionNonce {
     }
 }
 
-/// One side's 16-byte pairing nonce.
-///
 /// The initiator's nonce stays secret until the responder has sent its own;
 /// both are discarded when the ceremony ends.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -100,8 +91,6 @@ impl fmt::Debug for PairingNonce {
 }
 
 impl PairingNonce {
-    /// Creates a pairing nonce from 16 bytes.
-    ///
     /// Production callers use [`Self::random`]; fixed values are for tests and
     /// protocol vectors.
     #[must_use]
@@ -109,12 +98,10 @@ impl PairingNonce {
         Self(bytes)
     }
 
-    /// Draws a pairing nonce from the operating system's secure generator.
     pub fn random() -> Result<Self, RandomError> {
         random_bytes().map(Self)
     }
 
-    /// Returns the nonce bytes.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; 16] {
         &self.0
@@ -129,13 +116,10 @@ impl TryFrom<&[u8]> for PairingNonce {
     }
 }
 
-/// The initiator's SHA-256 commitment to its pairing nonce.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NonceCommitment([u8; 32]);
 
 impl NonceCommitment {
-    /// Commits the initiator to `nonce` for this ordered pair of identities.
-    ///
     /// `c = SHA-256("openlogi-flow-pair-commit-v1" ‖ pk_initiator ‖ pk_responder ‖ nonce)`.
     #[must_use]
     pub fn commit(initiator: PublicKey, responder: PublicKey, nonce: PairingNonce) -> Self {
@@ -148,7 +132,7 @@ impl NonceCommitment {
         Self(digest.into())
     }
 
-    /// Returns whether `nonce` opens this commitment, in constant time.
+    /// In constant time.
     #[must_use]
     pub fn opens_to(
         &self,
@@ -159,7 +143,6 @@ impl NonceCommitment {
         bool::from(Self::commit(initiator, responder, nonce).0.ct_eq(&self.0))
     }
 
-    /// Returns the commitment bytes carried in `PairStart.nonce_commitment`.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
@@ -179,31 +162,25 @@ impl TryFrom<&[u8]> for NonceCommitment {
 pub struct HelloDigest([u8; 32]);
 
 impl HelloDigest {
-    /// Hashes one encoded `Hello` payload.
     #[must_use]
     pub fn of(hello_payload: &[u8]) -> Self {
         Self(Sha256::digest(hello_payload).into())
     }
 
-    /// Returns the digest bytes.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 }
 
-/// Everything one role contributes to the pairing code.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PairingParty {
-    /// The TLS-authenticated Ed25519 identity.
+    /// TLS-authenticated.
     pub key: PublicKey,
-    /// Digest of the `Hello` payload this party sent.
     pub hello: HelloDigest,
-    /// This party's pairing nonce.
     pub nonce: PairingNonce,
 }
 
-/// An error converting bytes into a fixed-width Flow value.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 #[error("expected {expected} bytes, received {actual}")]
 pub struct FixedBytesError {
@@ -216,30 +193,26 @@ impl FixedBytesError {
         Self { expected, actual }
     }
 
-    /// Returns the required byte count.
     #[must_use]
     pub const fn expected(self) -> usize {
         self.expected
     }
 
-    /// Returns the supplied byte count.
     #[must_use]
     pub const fn actual(self) -> usize {
         self.actual
     }
 }
 
-/// The operating system's secure random generator failed.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 #[error("secure random generator failed")]
 pub struct RandomError;
 
-/// A six-decimal-digit Flow short authentication string.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SasCode(u32);
 
 impl SasCode {
-    /// Returns the numeric code in the range `0..1_000_000`.
+    /// In the range `0..1_000_000`.
     #[must_use]
     pub const fn value(self) -> u32 {
         self.0
@@ -252,8 +225,6 @@ impl fmt::Display for SasCode {
     }
 }
 
-/// Derives the Flow SAS in role order.
-///
 /// `HKDF-SHA256(salt = h_I ‖ h_R, ikm = pk_I ‖ pk_R ‖ n_I ‖ n_R,
 /// info = "openlogi-flow-sas-v1")`, first four output bytes big-endian,
 /// `mod 1_000_000`. Both peers know who sent `PairStart`, so they assign the

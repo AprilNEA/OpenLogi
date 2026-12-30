@@ -1,5 +1,3 @@
-//! Pairing ceremony state machine and injected peer-key persistence.
-//!
 //! The ceremony is commit-then-reveal (FLOW-PROTOCOL.md §Pairing):
 //!
 //! ```text
@@ -26,18 +24,13 @@ use crate::{
     },
 };
 
-/// Default time for users to compare and confirm the pairing code.
 pub const DEFAULT_PAIRING_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Durable storage used when a pairing session becomes authenticated.
 pub trait PeerKeyStore {
-    /// Persists a newly authenticated peer key.
-    ///
     /// Implementations must durably commit the key before returning success.
     fn persist_peer_key(&mut self, key: PublicKey) -> Result<(), PersistPeerKeyError>;
 }
 
-/// Failure while durably persisting an authenticated peer key.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 #[error("failed to persist peer key: {detail}")]
 pub struct PersistPeerKeyError {
@@ -45,7 +38,6 @@ pub struct PersistPeerKeyError {
 }
 
 impl PersistPeerKeyError {
-    /// Creates a persistence error from storage-specific detail.
     #[must_use]
     pub fn new(detail: impl Into<String>) -> Self {
         Self {
@@ -54,15 +46,12 @@ impl PersistPeerKeyError {
     }
 }
 
-/// A pairing abort reason after protobuf validation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PairingAbortReason {
-    /// A user cancelled the ceremony.
     UserCancelled,
     /// A user reported that the displayed codes differ, or the initiator's
     /// revealed nonce did not match its commitment.
     CodeMismatch,
-    /// The confirmation deadline expired.
     Timeout,
 }
 
@@ -76,75 +65,50 @@ impl From<PairingAbortReason> for proto::PairAbortReason {
     }
 }
 
-/// Which side of the ceremony a session plays.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PairingRole {
-    /// This side sent `PairStart` and committed to its nonce first.
     Initiator,
-    /// This side answered `PairStart` with its own nonce.
     Responder,
 }
 
-/// Externally observable pairing state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PairingState {
-    /// No ceremony has started on this connection.
     Idle,
-    /// The initiator sent its commitment and waits for `PairPrompted`.
     AwaitingPrompt,
-    /// The responder sent its nonce and waits for `PairReveal`.
     AwaitingReveal {
-        /// Responder-declared timeout in milliseconds.
+        /// Responder-declared.
         timeout_ms: u32,
     },
-    /// The initiator revealed its nonce and waits for `PairRevealed`.
     AwaitingRevealed {
-        /// Responder-declared timeout in milliseconds.
         timeout_ms: u32,
     },
-    /// Both nonces are known and verified; the code may be shown and
-    /// confirmations are pending.
+    /// Both nonces are known and verified; the code may be shown.
     Prompted {
-        /// Responder-declared timeout in milliseconds.
         timeout_ms: u32,
-        /// Whether this side has sent `PairConfirm`.
         local_confirmed: bool,
-        /// Whether this side has received `PairConfirm`.
         peer_confirmed: bool,
     },
     /// Both confirmations were observed and the peer key was persisted.
     Paired,
-    /// A user declined the ceremony.
     Rejected,
-    /// The responder-declared deadline expired.
     TimedOut,
-    /// Either peer aborted the ceremony.
     Aborted(PairingAbortReason),
 }
 
-/// Invalid state, wire value, or persistence failure during pairing.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum PairingError {
-    /// The requested transition is not legal in the current state.
     #[error("pairing transition is invalid while in {0:?}")]
     InvalidTransition(PairingState),
-    /// A required open enum carried an unspecified or unknown value.
     #[error("invalid pairing enum value {0}")]
     InvalidEnum(i32),
-    /// A fixed-width pairing field had the wrong length.
     #[error("pairing field `{field}` is malformed: {source}")]
     InvalidField {
-        /// Protobuf field name.
         field: &'static str,
-        /// Length mismatch detail.
         source: FixedBytesError,
     },
-    /// The revealed nonce does not open the initiator's commitment.
-    ///
     /// The session is aborted with [`PairingAbortReason::CodeMismatch`].
     #[error("revealed pairing nonce does not match its commitment")]
     CommitmentMismatch,
-    /// The peer key could not be durably persisted.
     #[error(transparent)]
     Persistence(#[from] PersistPeerKeyError),
 }
@@ -212,8 +176,6 @@ enum Phase {
     Aborted(PairingAbortReason),
 }
 
-/// One connection-scoped Flow pairing ceremony.
-///
 /// The session owns its nonces and code and discards them on every terminal
 /// path. A retry therefore requires a fresh connection and fresh nonces.
 #[derive(Clone, Debug)]
@@ -227,8 +189,7 @@ pub struct PairingSession {
 }
 
 impl PairingSession {
-    /// Creates an idle session from the TLS identities and the digests of the
-    /// two `Hello` payloads exchanged on this connection.
+    /// The digests are of the two `Hello` payloads exchanged on this connection.
     #[must_use]
     pub const fn new(
         local_key: PublicKey,
@@ -246,7 +207,6 @@ impl PairingSession {
         }
     }
 
-    /// Returns the current externally observable state.
     #[must_use]
     pub const fn state(&self) -> PairingState {
         match self.phase {
@@ -270,20 +230,17 @@ impl PairingSession {
         }
     }
 
-    /// Returns the role this side took, once the ceremony started.
     #[must_use]
     pub const fn role(&self) -> Option<PairingRole> {
         self.role
     }
 
-    /// Returns the TLS-authenticated peer key this ceremony can persist.
+    /// TLS-authenticated.
     #[must_use]
     pub const fn peer_key(&self) -> PublicKey {
         self.peer_key
     }
 
-    /// Returns whether this ceremony was created for exactly these
-    /// identities and `Hello` transcript.
     pub(crate) fn is_bound_to(
         &self,
         local_key: PublicKey,
@@ -297,8 +254,6 @@ impl PairingSession {
             && self.peer_hello == peer_hello
     }
 
-    /// Returns the code to show, only while confirmations are pending.
-    ///
     /// The code exists only after the responder verified the initiator's
     /// commitment, so neither side shows a code an attacker could have chosen.
     #[must_use]
@@ -309,7 +264,6 @@ impl PairingSession {
         }
     }
 
-    /// Begins an initiating-side ceremony and creates its `PairStart` request.
     pub fn start(&mut self, nonce: PairingNonce) -> Result<proto::PairStart, PairingError> {
         self.ensure_idle()?;
         let commitment = NonceCommitment::commit(self.local_key, self.peer_key, nonce);
@@ -321,8 +275,6 @@ impl PairingSession {
         })
     }
 
-    /// Handles `PairStart` and answers with this side's nonce and deadline.
-    ///
     /// A malformed commitment leaves the session idle; answer it with
     /// `Error INVALID`.
     pub fn receive_start(
@@ -349,8 +301,6 @@ impl PairingSession {
         })
     }
 
-    /// Handles `PairPrompted` on the initiator and creates its `PairReveal`.
-    ///
     /// A malformed nonce leaves the session waiting; the caller should
     /// [`abort`](Self::abort) it.
     pub fn receive_prompted(
@@ -380,8 +330,6 @@ impl PairingSession {
         })
     }
 
-    /// Handles `PairReveal` on the responder and verifies the commitment.
-    ///
     /// On [`PairingError::CommitmentMismatch`] the session is already aborted;
     /// answer with `Error INVALID`.
     pub fn receive_reveal(
@@ -412,8 +360,6 @@ impl PairingSession {
         Ok(proto::PairRevealed::default())
     }
 
-    /// Handles `PairRevealed` on the initiator; the code may now be shown.
-    ///
     /// A peer confirmation that arrived first is kept, so the local confirm
     /// completes the pairing.
     pub fn receive_revealed(&mut self, now: Instant) -> Result<(), PairingError> {
@@ -436,8 +382,6 @@ impl PairingSession {
         Ok(())
     }
 
-    /// Records that this side sent `PairConfirm`.
-    ///
     /// If the peer confirmation was already received, this persists the peer
     /// key and atomically moves the session to [`PairingState::Paired`].
     pub fn confirm_local(
@@ -448,7 +392,7 @@ impl PairingSession {
         self.confirm(ConfirmationSide::Local, now, store)
     }
 
-    /// Handles a peer `PairConfirm` and returns its idempotent RPC outcome.
+    /// The returned RPC outcome is idempotent.
     ///
     /// The responder may confirm as soon as it shows its code, and its
     /// `PairConfirm` travels on another stream than its `PairRevealed`, so it
@@ -464,8 +408,6 @@ impl PairingSession {
         Ok(pair_outcome(result))
     }
 
-    /// Applies a peer-provided `PairOutcome` after validating its open enum.
-    ///
     /// The two confirms cross on the wire, so a valid ceremony can deliver
     /// either reply late: `PAIRED` while the peer's own `PairConfirm` is still
     /// in flight, or `PENDING_LOCAL` after that confirm already completed the
@@ -496,14 +438,12 @@ impl PairingSession {
         }
     }
 
-    /// Rejects the local prompt and returns the terminal RPC outcome.
     pub fn reject(&mut self) -> Result<proto::PairOutcome, PairingError> {
         self.ensure_active()?;
         self.terminal(Phase::Rejected);
         Ok(pair_outcome(proto::PairResult::Rejected))
     }
 
-    /// Aborts the current ceremony and discards its nonces and code.
     pub fn abort(&mut self, reason: PairingAbortReason) -> Result<proto::PairAbort, PairingError> {
         self.ensure_active()?;
         self.terminal(Phase::Aborted(reason));
@@ -513,7 +453,6 @@ impl PairingSession {
         })
     }
 
-    /// Handles a peer `PairAbort` after validating its open enum.
     pub fn receive_abort(&mut self, abort: &proto::PairAbort) -> Result<(), PairingError> {
         self.ensure_active()?;
         let reason = match abort.reason.as_known() {
@@ -528,10 +467,6 @@ impl PairingSession {
         Ok(())
     }
 
-    /// Transitions an expired session to `TIMEOUT`.
-    ///
-    /// Returns `None` when no deadline is running, it has not expired, or the
-    /// session is already terminal.
     pub fn check_timeout(&mut self, now: Instant) -> Option<proto::PairOutcome> {
         let deadline = match self.phase {
             Phase::AwaitingReveal { deadline, .. } | Phase::AwaitingRevealed { deadline, .. } => {

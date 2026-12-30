@@ -1,5 +1,3 @@
-//! Frozen Flow frame envelope and protobuf payload helpers.
-
 use std::io;
 
 use buffa::Message;
@@ -7,78 +5,48 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::proto::openlogi::flow::v1 as proto;
 
-/// Number of bytes in the frozen frame header.
+/// The frame header is frozen.
 pub const HEADER_LEN: usize = 8;
-/// Maximum payload size for ordinary frames.
 pub const MAX_PAYLOAD_LEN: usize = 1024 * 1024;
-/// Maximum payload size for [`FrameKind::Chunk`].
 pub const MAX_CHUNK_LEN: usize = 64 * 1024;
 
-/// A frame discriminator, preserving values introduced by newer peers.
+/// Preserves values introduced by newer peers.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum FrameKind {
-    /// The invalid zero discriminator.
+    /// Invalid on the wire.
     Unspecified,
-    /// Link negotiation.
     Hello,
-    /// Rejected link negotiation.
     HelloReject,
-    /// Generic RPC error.
     Error,
-    /// Liveness request.
     Ping,
-    /// Liveness response.
     Pong,
-    /// Pairing request.
     PairStart,
-    /// Pairing prompt acknowledgement.
     PairPrompted,
-    /// Pairing confirmation.
     PairConfirm,
-    /// Pairing outcome.
     PairOutcome,
-    /// Pairing cancellation.
     PairAbort,
-    /// Pairing commitment opening.
     PairReveal,
-    /// Pairing commitment verified.
     PairRevealed,
-    /// Peer information request.
     GetPeerInfo,
-    /// Peer information response.
     PeerInfo,
-    /// Device-state notification.
     AnnounceDevices,
-    /// Peer-state notification.
     PeerState,
-    /// Device handoff request.
     HandoffRequest,
-    /// Accepted handoff.
     HandoffAccept,
-    /// Rejected handoff.
     HandoffReject,
-    /// Handoff result notification.
     HandoffResult,
-    /// Handoff cancellation notification.
     HandoffCancel,
-    /// Clipboard availability notification.
     ClipboardAnnounce,
-    /// Clipboard payload request.
     ClipboardFetch,
-    /// Bulk payload response head.
     ClipboardData,
-    /// Bulk payload slice.
     Chunk,
-    /// Bulk payload terminator.
     ChunkEnd,
-    /// Clipboard file request.
     FileFetch,
-    /// A discriminator unknown to this implementation.
     Unknown(u16),
 }
 
 impl FrameKind {
-    /// Returns the frozen wire value.
+    /// The wire value is frozen.
     #[must_use]
     pub const fn wire_value(self) -> u16 {
         match self {
@@ -114,7 +82,6 @@ impl FrameKind {
         }
     }
 
-    /// Returns the payload cap for this kind.
     #[must_use]
     pub const fn payload_cap(self) -> usize {
         if matches!(self, Self::Chunk) {
@@ -124,7 +91,6 @@ impl FrameKind {
         }
     }
 
-    /// Returns whether the discriminator is known and meaningful.
     #[must_use]
     pub const fn is_supported(self) -> bool {
         !matches!(self, Self::Unspecified | Self::Unknown(_))
@@ -182,52 +148,36 @@ impl TryFrom<FrameKind> for proto::FrameKind {
     }
 }
 
-/// An owned, validated envelope and its opaque payload.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Envelope {
-    /// Frame discriminator.
     pub kind: FrameKind,
-    /// Reserved envelope flags; senders must use zero.
+    /// Reserved; senders must use zero.
     pub flags: u16,
-    /// Protobuf payload bytes.
     pub payload: Vec<u8>,
 }
 
-/// A frame paired with its decoded protobuf message.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Frame<M> {
-    /// Frame discriminator.
     pub kind: FrameKind,
-    /// Reserved envelope flags.
+    /// Reserved.
     pub flags: u16,
-    /// Decoded protobuf payload.
     pub message: M,
 }
 
-/// Why an envelope could not be read or encoded.
 #[derive(Debug, thiserror::Error)]
 pub enum FrameError {
-    /// The input ended before the declared frame ended.
     #[error("truncated frame")]
     Truncated,
-    /// The declared payload exceeds its kind-specific cap.
     #[error("frame payload length {len} exceeds cap {cap}")]
-    TooLarge {
-        /// Declared payload length.
-        len: usize,
-        /// Applicable limit.
-        cap: usize,
-    },
+    TooLarge { len: usize, cap: usize },
     /// Protobuf encoding exceeded buffa's limit.
     #[error("protobuf encoding failed: {0}")]
     Encode(#[from] buffa::EncodeError),
-    /// An asynchronous transport operation failed.
     #[error("frame transport failed: {0}")]
     Io(#[from] io::Error),
 }
 
 impl FrameError {
-    /// Returns the protocol action when this error represents an oversized frame.
     #[must_use]
     pub const fn too_large_decision(&self, role: InboundRole) -> Option<InvalidDecision> {
         match self {
@@ -237,26 +187,21 @@ impl FrameError {
     }
 }
 
-/// Protocol action for a malformed, unsupported, or oversized inbound frame.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InvalidDecision {
-    /// Silently discard a notification.
     Drop,
-    /// Send an `Error` response with this code for a request.
     Respond(proto::ErrorCode),
 }
 
-/// Whether an inbound frame occupies a response-bearing request position.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InboundRole {
-    /// A one-way notification.
     Notification,
-    /// A request on a bidirectional stream.
+    /// On a bidirectional stream.
     Request,
 }
 
 impl InboundRole {
-    /// Chooses the spec-mandated action for an error code.
+    /// The action is spec-mandated.
     #[must_use]
     pub const fn invalid(self, code: proto::ErrorCode) -> InvalidDecision {
         match self {
@@ -267,7 +212,6 @@ impl InboundRole {
 }
 
 impl Envelope {
-    /// Creates an envelope, enforcing the kind-specific payload cap.
     pub fn new(kind: FrameKind, flags: u16, payload: Vec<u8>) -> Result<Self, FrameError> {
         check_len(kind, payload.len())?;
         Ok(Self {
@@ -277,7 +221,6 @@ impl Envelope {
         })
     }
 
-    /// Encodes one complete envelope into bytes.
     pub fn to_bytes(&self) -> Result<Vec<u8>, FrameError> {
         check_len(self.kind, self.payload.len())?;
         let len = u32::try_from(self.payload.len()).map_err(|_| FrameError::TooLarge {
@@ -292,7 +235,6 @@ impl Envelope {
         Ok(out)
     }
 
-    /// Decodes exactly one envelope from a byte slice.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, FrameError> {
         if bytes.len() < HEADER_LEN {
             return Err(FrameError::Truncated);
@@ -311,7 +253,6 @@ impl Envelope {
         })
     }
 
-    /// Reads one envelope from a Tokio-compatible asynchronous reader.
     pub async fn read_from(reader: &mut (impl AsyncRead + Unpin)) -> Result<Self, FrameError> {
         let mut header = [0; HEADER_LEN];
         reader.read_exact(&mut header).await?;
@@ -328,13 +269,12 @@ impl Envelope {
         })
     }
 
-    /// Writes one envelope to a Tokio-compatible asynchronous writer.
     pub async fn write_to(&self, writer: &mut (impl AsyncWrite + Unpin)) -> Result<(), FrameError> {
         writer.write_all(&self.to_bytes()?).await?;
         Ok(())
     }
 
-    /// Applies unknown-kind and unknown-flags policy before payload decoding.
+    /// Applied before payload decoding.
     #[must_use]
     pub const fn policy(&self, role: InboundRole) -> Option<InvalidDecision> {
         if !self.kind.is_supported() {
@@ -346,14 +286,12 @@ impl Envelope {
         }
     }
 
-    /// Decodes the payload, returning the spec's `INVALID` action on failure.
     pub fn decode<M: Message>(&self, role: InboundRole) -> Result<M, InvalidDecision> {
         M::decode_from_slice(&self.payload).map_err(|_| role.invalid(proto::ErrorCode::Invalid))
     }
 }
 
 impl<M: Message> Frame<M> {
-    /// Encodes a typed protobuf frame while enforcing envelope limits.
     pub fn encode(kind: FrameKind, message: M) -> Result<Self, FrameError> {
         let mut payload = Vec::new();
         message.try_encode(&mut payload)?;
@@ -365,7 +303,6 @@ impl<M: Message> Frame<M> {
         })
     }
 
-    /// Converts this typed frame to an opaque envelope.
     pub fn into_envelope(self) -> Result<Envelope, FrameError> {
         let mut payload = Vec::new();
         self.message.try_encode(&mut payload)?;

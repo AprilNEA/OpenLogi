@@ -1,5 +1,3 @@
-//! Ed25519 machine identities and bidirectional pinned-key TLS verification.
-
 use std::{
     collections::BTreeSet,
     fmt,
@@ -20,11 +18,8 @@ use x509_parser::{oid_registry::OID_SIG_ED25519, parse_x509_certificate};
 
 use crate::sas::{FixedBytesError, PublicKey};
 
-/// The application-layer protocol negotiated by every Flow QUIC connection.
 pub const ALPN: &[u8] = b"olf/1";
 
-/// A persistent Ed25519 private key and its replaceable self-signed certificate.
-///
 /// Persist [`Self::private_key_pkcs8`] as machine-local secret state. Reloading
 /// it may produce a fresh certificate while preserving the pinned public key.
 #[derive(Clone)]
@@ -46,34 +41,28 @@ impl fmt::Debug for MachineIdentity {
 }
 
 impl MachineIdentity {
-    /// Generates a new persistent Ed25519 machine identity.
     pub fn generate() -> Result<Self, IdentityError> {
         let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519)?;
         let private_key_pkcs8 = key_pair.serialize_der();
         Self::from_key_pair(&key_pair, private_key_pkcs8)
     }
 
-    /// Reloads a persistent identity from an Ed25519 PKCS#8 private key.
     pub fn from_pkcs8(private_key_pkcs8: Vec<u8>) -> Result<Self, IdentityError> {
         let der = PrivatePkcs8KeyDer::from(private_key_pkcs8.as_slice());
         let key_pair = rcgen::KeyPair::from_pkcs8_der_and_sign_algo(&der, &rcgen::PKCS_ED25519)?;
         Self::from_key_pair(&key_pair, private_key_pkcs8)
     }
 
-    /// Returns the stable raw Ed25519 public key used as Flow peer identity.
     #[must_use]
     pub const fn public_key(&self) -> PublicKey {
         self.public_key
     }
 
-    /// Returns the current self-signed certificate in DER form.
     #[must_use]
     pub fn certificate_der(&self) -> &[u8] {
         self.certificate.as_ref()
     }
 
-    /// Returns the secret Ed25519 PKCS#8 bytes for caller-provided persistence.
-    ///
     /// Callers must protect these bytes as machine-local secret state and must
     /// never place them in OpenLogi's syncable configuration.
     #[must_use]
@@ -104,24 +93,20 @@ impl MachineIdentity {
     }
 }
 
-/// Failure generating, loading, or parsing an Ed25519 machine identity.
 #[derive(Debug, Error)]
 pub enum IdentityError {
-    /// Certificate or private-key generation failed.
     #[error("identity generation failed: {0}")]
     Rcgen(#[from] rcgen::Error),
-    /// An Ed25519 key did not have its required fixed width.
     #[error(transparent)]
     KeyWidth(#[from] FixedBytesError),
-    /// A peer certificate was not a canonical Ed25519 leaf certificate.
     #[error("peer certificate is not a canonical Ed25519 certificate")]
     InvalidCertificate,
 }
 
-/// Whether the TLS-authenticated peer key was already trusted.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SessionTrust {
-    /// The peer key was in the configured pin set before this connection.
+    /// The peer key was in the configured pin set before this connection, or
+    /// pairing completed on this connection and promoted it.
     Trusted,
     /// Pairing mode admitted this one unknown key, pending SAS confirmation.
     Untrusted,
@@ -139,8 +124,6 @@ struct CandidateSlot {
     next_lease: u64,
 }
 
-/// Pinned peer-key policy shared by the TLS client and server verifiers.
-///
 /// Pairing mode is explicit. TLS admits unknown keys as untrusted, but only
 /// one connection at a time may hold the pairing slot, and only after its
 /// handshake and `Hello` exchange completed ([`CandidateLease`]). The slot is
@@ -152,7 +135,7 @@ struct CandidateSlot {
 pub struct PeerTrust(Arc<TrustState>);
 
 impl PeerTrust {
-    /// Creates strict trust that accepts only the supplied peer keys.
+    /// Accepts only the supplied peer keys.
     #[must_use]
     pub fn pinned(keys: impl IntoIterator<Item = PublicKey>) -> Self {
         Self(Arc::new(TrustState {
@@ -161,7 +144,7 @@ impl PeerTrust {
         }))
     }
 
-    /// Creates explicit pairing mode, while continuing to trust existing pins.
+    /// Continues to trust existing pins.
     #[must_use]
     pub fn pairing(keys: impl IntoIterator<Item = PublicKey>) -> Self {
         Self(Arc::new(TrustState {
@@ -170,7 +153,6 @@ impl PeerTrust {
         }))
     }
 
-    /// Returns the unknown key whose live connection holds the pairing slot.
     #[must_use]
     pub fn pairing_candidate(&self) -> Option<PublicKey> {
         self.0
@@ -180,10 +162,8 @@ impl PeerTrust {
             .map(|(key, _)| key)
     }
 
-    /// Classifies a TLS identity without reserving anything.
-    ///
-    /// While another key holds the pairing slot, further unknown keys are
-    /// refused early; [`Self::lease_candidate`] remains the authority.
+    /// Reserves nothing. While another key holds the pairing slot, further unknown
+    /// keys are refused early; [`Self::lease_candidate`] remains the authority.
     pub(super) fn classify(&self, key: PublicKey) -> Result<SessionTrust, RustlsError> {
         if self
             .0
@@ -205,8 +185,6 @@ impl PeerTrust {
         }
     }
 
-    /// Claims the pairing slot for one completed untrusted connection.
-    ///
     /// Returns `None` outside pairing mode or while any live connection,
     /// including another one from the same key, holds the slot.
     pub(super) fn lease_candidate(&self, key: PublicKey) -> Option<CandidateLease> {
@@ -225,8 +203,6 @@ impl PeerTrust {
     }
 }
 
-/// Exclusive hold on the pairing slot, released when dropped.
-///
 /// Each lease carries a unique id, so a stale lease can never clear a newer
 /// holder.
 #[derive(Debug)]
@@ -237,7 +213,6 @@ pub struct CandidateLease {
 }
 
 impl CandidateLease {
-    /// Returns the unknown key holding the slot.
     #[must_use]
     pub const fn key(&self) -> PublicKey {
         self.key
@@ -259,7 +234,6 @@ impl Drop for CandidateLease {
     }
 }
 
-/// Extracts the raw Ed25519 identity from a DER certificate's SPKI.
 pub fn public_key_from_certificate(certificate: &[u8]) -> Result<PublicKey, IdentityError> {
     let (remaining, certificate) =
         parse_x509_certificate(certificate).map_err(|_| IdentityError::InvalidCertificate)?;
