@@ -52,6 +52,9 @@ impl AppState {
     /// removes the entry, so the key falls back to what the profile inherits;
     /// a style the key already shows writes nothing and is still reported. A
     /// device without persistent settings keeps nothing.
+    ///
+    /// The first face of a profile, or its last one removed, can change which
+    /// profile the app runs under, so the cached binding projection is rebuilt.
     pub fn commit_key_face(&mut self, slot: GridSlot, style: KeyFaceStyle) -> StateEvents {
         let events = self.for_current_device(StateEvent::DeviceConfigChanged);
         let Some(key) = self.key_face_device().map(str::to_owned) else {
@@ -67,6 +70,7 @@ impl AppState {
         self.config.edit(|config| {
             config.set_key_face_in_profile(&key, button, profile.as_deref(), style);
         });
+        self.refresh_binding_projections();
         self.persist_and_reload("key face");
         events
     }

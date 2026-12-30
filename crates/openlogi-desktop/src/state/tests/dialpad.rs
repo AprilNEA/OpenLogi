@@ -339,3 +339,40 @@ fn a_live_key_saves_once_and_turns_back_into_a_plain_key() {
     );
     assert_eq!(reloads(&mut receiver), 1);
 }
+
+/// An exact app profile that only holds a face runs the app instead of a less
+/// specific profile with bindings. Adding or removing that face switches the
+/// profile, and the cached bindings follow at once.
+#[test]
+fn face_profile_changes_refresh_binding_projections() {
+    use openlogi_core::binding::{Action, Binding, GridKey, GridSlot, KeypadPage};
+    use openlogi_core::config::KeyFaceStyle;
+
+    let (mut state, _receiver) = super::keypad_pages::keypad_state();
+    let key = state
+        .current_record()
+        .and_then(DeviceRecord::persistent_config_key)
+        .unwrap()
+        .to_owned();
+    let slot = GridSlot {
+        page: KeypadPage::FIRST,
+        key: GridKey::Middle,
+    };
+    let button = ButtonId::Grid(slot);
+    state.config.edit(|config| {
+        config.set_binding(&key, button, Binding::Single(Action::Cut));
+        config.set_per_app_binding(&key, "exe:editor.exe", button, Some(Action::Copy));
+    });
+    let _ = state.set_editing_app(Some(r"c:\tools\editor.exe".into()));
+    assert_eq!(state.button_bindings()[&button], Action::Copy);
+
+    let face = KeyFaceStyle {
+        label: Some("Cut".into()),
+        ..KeyFaceStyle::default()
+    };
+    let _ = state.commit_key_face(slot, face);
+    assert_eq!(state.button_bindings()[&button], Action::Cut);
+
+    let _ = state.commit_key_face(slot, KeyFaceStyle::default());
+    assert_eq!(state.button_bindings()[&button], Action::Copy);
+}
