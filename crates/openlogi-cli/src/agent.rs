@@ -15,6 +15,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use openlogi_core::single_instance::{self, InstanceGuard, Role};
 use openlogi_ipc::client::{self, ConnectError};
 use openlogi_ipc::{AgentClient, AgentSnapshot, ClientKind};
+use std::io;
 use tarpc::client::RpcError;
 use tarpc::context;
 
@@ -58,15 +59,18 @@ pub(crate) async fn connect() -> Result<AgentClient, ConnectError> {
 ///
 /// The agent takes this lock before any HID I/O, so holding it to the end
 /// keeps one from starting meanwhile; the endpoint check catches an agent that
-/// is already up.
+/// is already up. Only an absent endpoint counts as no agent: one that fails
+/// for any other reason may still have a holder behind it.
 pub(crate) async fn exclude() -> Result<InstanceGuard> {
     let guard = single_instance::acquire(Role::Agent).context(
         "could not take the agent's instance lock; quit the OpenLogi agent, then run this again",
     )?;
-    if !matches!(connect().await, Err(ConnectError::Endpoint(_))) {
-        bail!("the OpenLogi agent is running; quit it, then run this again");
+    match client::probe_version().await {
+        Err(ConnectError::Endpoint(error)) if endpoint_is_unreachable(&error) => Ok(guard),
+        Ok(_) | Err(_) => bail!(
+            "the OpenLogi agent is running or its endpoint did not answer; quit it, then run this again"
+        ),
     }
-    Ok(guard)
 }
 
 /// The agent's device picture, or why it did not arrive.
@@ -81,4 +85,31 @@ pub(crate) async fn snapshot(client: &AgentClient) -> Result<AgentSnapshot> {
                 anyhow!("the running Agent disconnected while providing its device snapshot")
             }
         })
+}
+
+fn endpoint_is_unreachable(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_definitively_unreachable_agent_endpoints_permit_capture() {
+        assert!(endpoint_is_unreachable(&io::Error::from(
+            io::ErrorKind::NotFound
+        )));
+        assert!(endpoint_is_unreachable(&io::Error::from(
+            io::ErrorKind::ConnectionRefused
+        )));
+        assert!(!endpoint_is_unreachable(&io::Error::from(
+            io::ErrorKind::PermissionDenied
+        )));
+        assert!(!endpoint_is_unreachable(&io::Error::other(
+            "endpoint resolution failed"
+        )));
+    }
 }

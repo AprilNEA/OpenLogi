@@ -1,5 +1,5 @@
 # OpenLogi configuration example. Copy only the sections you need.
-schema_version = 11
+schema_version = 12
 selected_device = "receiver:aabbccdd:slot:1"
 
 [app_settings]
@@ -134,6 +134,18 @@ KeySearch = "MissionControl"
 KeyScreenCapture = "Sleep"
 KeyCalculator = { OpenApplication = { path = "/System/Applications/Calculator.app", display_name = "Calculator" } }
 "control:0x01f3" = { CustomShortcut = "Cmd+Shift+4" }
+
+# Replace this example key with your analog keyboard's physical device key.
+# Distances are in mm. W actuates at 1.0 and adds Shift+B at 3.0.
+[devices."serial:G512XEXAMPLE".analog]
+global_actuation = 2.0
+actuation = { W = 1.0 }
+rapid_trigger = true
+# global_rt_distance = 0.5
+rt_distance = { W = 0.3 }
+key_priority_enabled = true
+key_priority = [{ keys = ["A", "D"], mode = "last", fully_pressed = false }]
+multi_action = [{ key = "W", p2 = 3.0, first = "W", second = "SHIFT_LEFT+B", mode = "combined" }]
 
 # A G-series keyboard's G-keys are OpenLogi's only once the device opts in;
 # M1–M3 then switch G1–G5 between profiles ("profiles"), or every key above

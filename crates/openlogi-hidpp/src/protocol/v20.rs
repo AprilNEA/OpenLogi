@@ -188,8 +188,8 @@ impl HidppChannel {
                 SEND_RESPONSE_TIMEOUT,
                 abandoned,
             )
-            .await?;
-        decode_v20_response(response)
+            .await;
+        decode_request_result(header, response)
     }
 
     /// Sends a HID++2.0 message without timing out its native write, then waits
@@ -206,20 +206,47 @@ impl HidppChannel {
         msg: Message,
         matches_payload: impl Fn(&Message) -> bool + Send + 'static,
     ) -> Result<Message, Hidpp20Error> {
-        let matches_header = v20_response_predicate(msg.header());
+        self.send_v20_write_through_with_timeout(
+            msg,
+            matches_payload,
+            SEND_RESPONSE_TIMEOUT,
+            AbandonedReply::Quarantine,
+        )
+        .await
+    }
+
+    pub(crate) async fn send_v20_write_through_with_timeout(
+        &self,
+        msg: Message,
+        matches_payload: impl Fn(&Message) -> bool + Send + 'static,
+        timeout: std::time::Duration,
+        abandoned: AbandonedReply,
+    ) -> Result<Message, Hidpp20Error> {
+        let header = msg.header();
+        let matches_header = v20_response_predicate(header);
         let response = self
-            .send_write_through(
+            .send_write_through_with(
                 msg.into(),
                 move |raw| {
                     let response = Message::from(*raw);
                     matches_header(raw)
                         && (response.header().feature_index == 0xff || matches_payload(&response))
                 },
-                SEND_RESPONSE_TIMEOUT,
+                timeout,
+                abandoned,
             )
-            .await?;
-        decode_v20_response(response)
+            .await;
+        decode_request_result(header, response)
     }
+}
+
+fn decode_request_result(
+    header: MessageHeader,
+    response: Result<HidppMessage, crate::channel::ChannelError>,
+) -> Result<Message, Hidpp20Error> {
+    response.map_err(Hidpp20Error::from).and_then(decode_v20_response).inspect_err(|error| {
+        tracing::debug!(device=header.device_index, feature_index=header.feature_index, function=?header.function_id, ?error, "HID++ request failed");
+    })
 }
 
 fn v20_response_predicate(

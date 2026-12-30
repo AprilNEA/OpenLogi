@@ -546,6 +546,55 @@ fn confirmation_budget_survives_config_key_adoption() {
     );
 }
 
+#[tokio::test]
+async fn lighting_refusal_survives_confirmations_until_policy_change_or_reconnect() {
+    use openlogi_core::config::{Lighting, lighting::PowerSaving};
+    use openlogi_device::test_support::publish_scripted_channel;
+    use openlogi_hid::WriteError;
+
+    let mut orch = orchestrator(Config::default());
+    let mut inventory = direct_inventory(None, [1, 2, 3, 4]);
+    inventory.receiver.product_id = 0xc33f;
+    inventory.paired[0].kind = DeviceKind::Keyboard;
+    let route = DeviceRoute::for_slot(&inventory, DIRECT_DEVICE_INDEX).unwrap();
+    let snapshots = std::slice::from_ref(&inventory);
+    orch.refresh_inventory(snapshots, &[], false);
+    let (_shared, _) =
+        publish_scripted_channel(&orch.shared.channel_registry, "rgb", route.clone(), |_| {
+            None
+        })
+        .await;
+    // A non-G512 refuses host power timers during preflight.
+    let settings = Lighting {
+        power_saving: Some(PowerSaving {
+            idle_seconds: 30,
+            off_seconds: 120,
+        }),
+        ..Lighting::default()
+    };
+    let submit = |orch: &Orchestrator| orch.shared.device(&route).lighting(&settings);
+    let refused = submit(&orch).unwrap().finish().await.unwrap_err();
+    assert!(matches!(refused, WriteError::LightUnsupported { .. }));
+    let mut config = Config::default();
+    config.set_lighting("unit:01020304", settings.clone());
+    orch.reload_config(config);
+    orch.refresh_inventory_for_settings_confirmation(snapshots, &[], false);
+    assert_eq!(submit(&orch).err(), Some(refused.clone()));
+    assert!(
+        orch.needs_reapply_confirmation(),
+        "other settings keep their retries"
+    );
+
+    orch.reload_config(Config::default());
+    assert_eq!(submit(&orch).unwrap().finish().await, Err(refused.clone()));
+    orch.reapply_reconnected_on_next_refresh();
+    orch.refresh_inventory(snapshots, &[], false);
+    assert_eq!(submit(&orch).unwrap().finish().await, Err(refused.clone()));
+    orch.refresh_inventory(&[], &[], false);
+    orch.refresh_inventory(snapshots, &[], false);
+    assert_eq!(submit(&orch).unwrap().finish().await, Err(refused));
+}
+
 #[test]
 fn orchestrator_exposes_only_the_bounded_confirmation_run() {
     let mut orchestrator = orchestrator(Config::default());
