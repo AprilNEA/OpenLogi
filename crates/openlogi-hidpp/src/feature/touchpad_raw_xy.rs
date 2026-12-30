@@ -1,6 +1,4 @@
-//! Implements the `TouchpadRawXy` feature (ID `0x6100`) that exposes a
-//! touchpad's raw multi-touch data: pad characteristics, the raw-report mode,
-//! and a per-frame [`DualXyData`] event.
+//! Implements the `TouchpadRawXy` feature (ID `0x6100`).
 
 pub mod event;
 
@@ -18,9 +16,6 @@ use crate::{
 };
 
 bitflags::bitflags! {
-    /// Raw-report mode flags from
-    /// [`get_raw_report_state`](TouchpadRawXyFeature::get_raw_report_state).
-    ///
     /// Some combinations are mutually exclusive; common valid bitmaps are `0x00`
     /// (off), `0x05`, `0x09`, `0x21` and `0x41` (see the feature spec).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -59,8 +54,7 @@ pub enum Origin {
     UpperRight = 4,
 }
 
-/// Touchpad characteristics from
-/// [`get_touchpad_info`](TouchpadRawXyFeature::get_touchpad_info).
+/// Touchpad characteristics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -108,10 +102,8 @@ impl TouchpadInfo {
 #[derive(Feature)]
 #[creatable(id = 0x6100, version = 0)]
 pub struct TouchpadRawXyFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 
-    /// Publishes decoded events to listeners.
     events: EventSource<TouchpadRawEvent>,
 }
 
@@ -128,8 +120,6 @@ impl TouchpadRawXyFeature {
         Ok(RawReportFlags::from_bits_retain(payload[0]))
     }
 
-    /// Sets the raw-report mode.
-    ///
     /// Enable [`RawReportFlags::RAW`] for [`TouchpadRawEvent`]s to be emitted.
     pub async fn set_raw_report_state(&self, flags: RawReportFlags) -> Result<(), Hidpp20Error> {
         self.endpoint.call(2, [flags.bits(), 0, 0]).await?;

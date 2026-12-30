@@ -1,6 +1,3 @@
-//! Derives `openlogi_hidpp`'s `Feature` / `CreatableFeature` boilerplate for
-//! feature structs whose `new` is purely mechanical.
-//!
 //! This crate is a private implementation detail of `openlogi-hidpp` (lib
 //! name `hidpp`): the generated code references that crate's internal
 //! `crate::channel`/`crate::feature` paths directly, so the derive only makes
@@ -32,7 +29,6 @@ use syn::{
     Data, DeriveInput, Fields, GenericArgument, LitInt, PathArguments, Type, parse_macro_input,
 };
 
-/// See the crate-level docs.
 #[proc_macro_derive(Feature, attributes(creatable))]
 pub fn derive_feature(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -108,7 +104,6 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     })
 }
 
-/// Parses `#[creatable(id = 0x1000, version = 0)]`. `version` defaults to `0`.
 fn parse_feature_attr(input: &DeriveInput) -> syn::Result<(u16, u8)> {
     let mut id = None;
     let mut version = 0u8;
@@ -140,10 +135,6 @@ fn parse_feature_attr(input: &DeriveInput) -> syn::Result<(u16, u8)> {
     .map(|id| (id, version))
 }
 
-/// Recognises the struct's field layout as one of the two shapes this derive
-/// supports, returning the `events` field's event type for the emitting
-/// shape (`None` for the plain shape), or a compile error naming what was
-/// found instead.
 fn parse_shape(input: &DeriveInput) -> syn::Result<Option<Type>> {
     let Data::Struct(data) = &input.data else {
         return Err(syn::Error::new_spanned(
@@ -200,9 +191,8 @@ fn parse_shape(input: &DeriveInput) -> syn::Result<Option<Type>> {
     Ok(event_ty)
 }
 
-/// Whether `ty`'s last path segment is named `name`, ignoring any qualifying
-/// path (fields are always written unqualified, but this is robust either
-/// way).
+/// Ignores any qualifying path (fields are always written unqualified, but this
+/// is robust either way).
 fn is_type_named(ty: &Type, name: &str) -> bool {
     let Type::Path(path) = ty else { return false };
     path.path
@@ -211,7 +201,6 @@ fn is_type_named(ty: &Type, name: &str) -> bool {
         .is_some_and(|seg| seg.ident == name)
 }
 
-/// Extracts `Event` from a field typed `EventSource<Event>`.
 fn event_source_arg(ty: &Type) -> Option<Type> {
     let Type::Path(path) = ty else { return None };
     let seg = path.path.segments.last()?;

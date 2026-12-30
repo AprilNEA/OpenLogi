@@ -1,5 +1,3 @@
-//! Unit tests for `MultiPlatform` reply and event parsing.
-
 use super::{
     HostIndex, MultiPlatformCapabilities, MultiPlatformInfo, OsMask, PlatformChange,
     PlatformDescriptor, PlatformSource,

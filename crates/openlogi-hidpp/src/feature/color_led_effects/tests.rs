@@ -1,5 +1,3 @@
-//! Unit tests for `ColorLedEffects` payload parsing and event decoding.
-
 use std::assert_matches;
 
 use super::event::{ColorLedEffectsEvent, decode_event};
@@ -180,8 +178,6 @@ fn validates_single_nv_capability() {
     );
 }
 
-/// Answers one `getZoneInfo(zone_index)` request with `reply` and returns the
-/// wrapper's result.
 fn zone_info_reply(
     zone_index: u8,
     reply: crate::protocol::v20::Message,
@@ -210,8 +206,6 @@ fn zone_info_header() -> crate::protocol::v20::MessageHeader {
     }
 }
 
-/// A long `getZoneInfo` payload for `zone_index`: primary location, three
-/// effects, volatile persistency.
 fn zone_info_payload(zone_index: u8) -> [u8; 16] {
     let mut payload = [0; 16];
     payload[0] = zone_index;
@@ -251,9 +245,6 @@ fn zone_info_refuses_a_short_reply() {
     assert_matches!(reply, Err(Hidpp20Error::UnsupportedResponse));
 }
 
-/// Walks the feature table of a mock device that lists `0x8070` at
-/// `version`, and returns whether the device then provides
-/// `(ColorLedEffectsFeature, ColorLedEffectsV1Feature)`.
 fn enumerated_color_led_effects(version: u8) -> (bool, bool) {
     use std::sync::Arc;
 

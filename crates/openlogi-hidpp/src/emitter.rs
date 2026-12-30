@@ -2,7 +2,6 @@ use std::sync::Mutex;
 
 use crate::sync::lock;
 
-/// A simple event emitter sending a single event to multiple MPSC channels.
 #[derive(Debug)]
 pub struct EventEmitter<T: Clone> {
     senders: Mutex<Vec<async_channel::Sender<T>>>,
@@ -15,8 +14,6 @@ impl<T: Clone> EventEmitter<T> {
         }
     }
 
-    /// Creates a new receiver and adds the corresponding sender to the sender
-    /// list.
     pub fn create_receiver(&self) -> async_channel::Receiver<T> {
         let mut senders = lock(&self.senders);
         senders.retain(|sender| sender.receiver_count() > 0);
@@ -25,9 +22,6 @@ impl<T: Clone> EventEmitter<T> {
         rx
     }
 
-    /// Emits an event to all senders. Senders whose receivers were dropped are
-    /// removed from the list.
-    ///
     /// `try_send` rather than a blocking send: every channel here is
     /// [`async_channel::unbounded`], so the only way a send fails is a closed
     /// receiver — which is precisely the pruning condition. Blocking would be

@@ -1,19 +1,15 @@
-//! Implements the `AdjustableDpi` feature (ID `0x2201`) that allows reading
-//! and changing a mouse sensor's DPI.
+//! Implements the `AdjustableDpi` feature (ID `0x2201`).
 
 use openlogi_hidpp_derive::Feature;
 
 use crate::{feature::FeatureEndpoint, protocol::v20::Hidpp20Error};
 
-/// The first feature version whose `getSensorDpi` reply carries the default
-/// DPI.
 const DEFAULT_DPI_MIN_VERSION: u8 = 1;
 
 /// Implements the `AdjustableDpi` / `0x2201` feature.
 #[derive(Clone, Feature)]
 #[creatable(id = 0x2201, version = 0)]
 pub struct AdjustableDpiFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
@@ -23,15 +19,12 @@ impl AdjustableDpiFeature {
         Ok(self.endpoint.call(0, [0; 3]).await?.extend_payload()[0])
     }
 
-    /// Retrieves the supported DPI values for `sensor_index`.
-    ///
     /// `getSensorDpiList` takes the sensor index in the first parameter byte and
     /// returns the whole list in a single long response: the echoed sensor index
     /// followed by up to seven big-endian values, terminated by `0x0000` (the
     /// terminator is absent when the values fill the response). Each value is
     /// either an explicit DPI or a compact range marker (`0xe000 | step`) whose
-    /// start is the previous value and whose end is the next value. The returned
-    /// list is sorted and deduplicated.
+    /// start is the previous value and whose end is the next value.
     ///
     /// A reply echoing another sensor yields
     /// [`Hidpp20Error::UnsupportedResponse`], as in Logi Options+
@@ -49,8 +42,6 @@ impl AdjustableDpiFeature {
         parse_dpi_list_payload(&payload[1..])
     }
 
-    /// Retrieves the currently configured DPI for `sensor_index`.
-    ///
     /// Unlike the list, the echo is not checked: Options+ reads this value
     /// and accepts a write without comparing it either, so a firmware that
     /// answers these with another byte 0 keeps working.
@@ -64,9 +55,6 @@ impl AdjustableDpiFeature {
         Ok(u16::from_be_bytes([payload[1], payload[2]]))
     }
 
-    /// Retrieves the default DPI of `sensor_index`, or `None` when the device
-    /// reports none.
-    ///
     /// `version` is the feature version the device reports for `0x2201`.
     /// The x2201 specification adds the default DPI in feature version 1,
     /// after the current DPI in bytes 3 and 4 of the `getSensorDpi` reply;
@@ -109,9 +97,8 @@ fn parse_dpi_list_payload(bytes: &[u8]) -> Result<Vec<u16>, Hidpp20Error> {
 
     while offset + 1 < bytes.len() {
         let value = u16::from_be_bytes([bytes[offset], bytes[offset + 1]]);
-        // `0x0000` terminates the list. A list that fills the whole response
-        // has no room for it, so absence of a terminator is not an error — we
-        // simply stop when the buffer runs out below.
+        // A list that fills the whole response has no room for the terminator,
+        // so its absence is not an error.
         if value == 0 {
             break;
         }
@@ -121,8 +108,7 @@ fn parse_dpi_list_payload(bytes: &[u8]) -> Result<Vec<u16>, Hidpp20Error> {
             if step == 0 || offset + 3 >= bytes.len() {
                 return Err(Hidpp20Error::UnsupportedResponse);
             }
-            // A range marker's start is the preceding explicit value; a leading
-            // marker with no predecessor is malformed.
+            // A leading marker with no predecessor is malformed.
             let start = u32::from(*values.last().ok_or(Hidpp20Error::UnsupportedResponse)?);
             let last = u16::from_be_bytes([bytes[offset + 2], bytes[offset + 3]]);
             if u32::from(last) < start {
@@ -158,8 +144,6 @@ mod tests {
     use super::parse_dpi_list_payload;
     use crate::protocol::v20::Hidpp20Error;
 
-    /// The result of `call` when the device answers its one request, to
-    /// function `function`, with the long payload `reply`.
     fn answer<T, F>(
         function: u8,
         call: impl FnOnce(super::AdjustableDpiFeature) -> F,
@@ -193,7 +177,6 @@ mod tests {
         })
     }
 
-    /// A `getSensorDpiList` reply for `sensor` listing 800 and 1600 DPI.
     fn dpi_list_reply(sensor: u8) -> [u8; 16] {
         let mut reply = [0; 16];
         reply[0] = sensor;
@@ -368,8 +351,6 @@ mod tests {
 
     #[test]
     fn parses_full_list_without_terminator() {
-        // A list that fills the response leaves no room for a 0x0000
-        // terminator; the values are still valid.
         let payload = [0x01, 0x90, 0x03, 0x20, 0x06, 0x40];
 
         assert_eq!(parse_dpi_list_payload(&payload).unwrap(), [400, 800, 1600]);

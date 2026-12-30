@@ -1,5 +1,3 @@
-//! Unit tests for `LockKeyState` broadcast decoding.
-
 use super::{LockKeyStateFeature, LockKeys};
 
 fn report(first: u8) -> [u8; 16] {

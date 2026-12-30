@@ -1,5 +1,4 @@
-//! Unit tests for `Equalizer` payload parsing, using the spec's worked example
-//! (10 bands at ±12 dB).
+//! Uses the spec's worked example (10 bands at ±12 dB).
 
 use super::{
     EqCapabilities, EqInfo, GainLocation, GainPersistence, parse_frequency_page, parse_gains,
@@ -18,7 +17,6 @@ fn parses_eq_info_with_implied_range() {
     assert_eq!(info.capabilities, EqCapabilities::empty());
     assert_eq!(info.db_min, 0);
     assert_eq!(info.db_max, 0);
-    // Both bounds zero ⇒ ±dbRange.
     assert_eq!(info.effective_range(), (-12, 12));
 }
 
@@ -66,7 +64,6 @@ fn parses_partial_frequency_page() {
 
 #[test]
 fn rejects_oversized_frequency_page() {
-    // A page can hold at most seven u16 values after the index byte.
     assert!(
         parse_frequency_page(&[0; 16], 8).is_err(),
         "a page can hold at most seven frequencies after the index byte"
@@ -89,8 +86,6 @@ fn parses_gains_from_response() {
 
 #[test]
 fn parses_echoed_gains_after_persistence_byte() {
-    // setFrequencyGains echoes persistence@0 then the gains, so reading from
-    // offset 1 recovers them.
     let mut payload = [0; 16];
     payload[0] = 1; // echoed persistence
     payload[1] = (-4i8).cast_unsigned();

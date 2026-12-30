@@ -1,5 +1,4 @@
-//! Implements the `PerKeyLighting` feature (ID `0x8081`, version 0) that sets
-//! individual RGB zones (typically per-key) on a keyboard.
+//! Implements the `PerKeyLighting` feature (ID `0x8081`, version 0).
 //!
 //! Zone updates are staged with the various `set_*_rgb_zones` functions and then
 //! committed as a frame with [`frame_end`](PerKeyLightingFeature::frame_end).
@@ -22,16 +21,10 @@ use crate::{
 pub const ZONE_PRESENCE_PAGE_LEN: usize = 14;
 /// Length of the packed payload for the delta-compression setters.
 pub const DELTA_PACKED_LEN: usize = 15;
-/// `typeOfInfo` value selecting the zone-presence query.
 const TYPE_RGB_ZONE_PRESENCE: u8 = 0x00;
-/// Maximum zones per `setIndividualRgbZones` request.
 const MAX_INDIVIDUAL_ZONES: usize = 4;
-/// Number of zones per `setConsecutiveRgbZones` request.
 const CONSECUTIVE_ZONES: usize = 5;
-/// Maximum ranges per `setRangeRgbZones` request.
 const MAX_RANGES: usize = 3;
-/// Maximum zones per `setRgbZonesSingleValue` request.
-///
 /// Public because [`PerKeyLightingFeature::set_rgb_zones_single_value`] ignores
 /// zones past this limit: a caller with more zones than one request holds has
 /// to chunk them itself, and cannot do that without knowing the chunk size.
@@ -101,13 +94,10 @@ pub enum FramePersistence {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x8081, version = 0)]
 pub struct PerKeyLightingFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
 impl PerKeyLightingFeature {
-    /// Retrieves a page of the RGB zone-presence bitfield.
-    ///
     /// The returned 14 bytes form a 112-bit field; bit `i` (LSB-first within each
     /// byte) reports whether the zone at `page` base `+ i` is present.
     pub async fn get_rgb_zone_presence(
@@ -124,8 +114,6 @@ impl PerKeyLightingFeature {
         Ok(bitfield)
     }
 
-    /// Sets up to four individually addressed zones.
-    ///
     /// At most four zones are sent; extra entries are ignored.
     pub async fn set_individual_rgb_zones(&self, zones: &[RgbZone]) -> Result<(), Hidpp20Error> {
         validate_individual_zones(zones)?;
@@ -145,12 +133,8 @@ impl PerKeyLightingFeature {
             .await
     }
 
-    /// Sets eight consecutive zones from `first_zone_id` using 5-bit signed
-    /// per-channel deltas.
-    ///
-    /// `packed` carries the 8×3 5-bit deltas packed MSB-first, zone-by-zone then
-    /// channel-by-channel, exactly as defined by the feature spec; this wrapper
-    /// transmits it verbatim.
+    /// `packed` carries the 8×3 5-bit signed deltas packed MSB-first, zone-by-zone
+    /// then channel-by-channel, as defined by the feature spec.
     pub async fn set_consecutive_rgb_zones_delta_5bit(
         &self,
         first_zone_id: u8,
@@ -159,11 +143,8 @@ impl PerKeyLightingFeature {
         self.send_delta(3, first_zone_id, packed).await
     }
 
-    /// Sets ten consecutive zones from `first_zone_id` using 4-bit signed
-    /// per-channel deltas.
-    ///
     /// `packed` carries the 10×3 4-bit signed deltas, two per byte (high nibble
-    /// first), as defined by the feature spec; this wrapper transmits it verbatim.
+    /// first), as defined by the feature spec.
     pub async fn set_consecutive_rgb_zones_delta_4bit(
         &self,
         first_zone_id: u8,
@@ -172,8 +153,6 @@ impl PerKeyLightingFeature {
         self.send_delta(4, first_zone_id, packed).await
     }
 
-    /// Sets up to three independent ranges, each filled with one color.
-    ///
     /// At most three ranges are sent; extra entries are ignored.
     pub async fn set_range_rgb_zones(&self, ranges: &[RgbZoneRange]) -> Result<(), Hidpp20Error> {
         validate_ranges(ranges)?;
@@ -181,8 +160,6 @@ impl PerKeyLightingFeature {
         self.write_echoed(5, range_zones_args(ranges), echoed).await
     }
 
-    /// Applies one color to up to thirteen individually addressed zones.
-    ///
     /// At most thirteen zone IDs are sent; extra entries are ignored.
     pub async fn set_rgb_zones_single_value(
         &self,
@@ -195,8 +172,6 @@ impl PerKeyLightingFeature {
             .await
     }
 
-    /// Commits all pending zone changes and updates the display.
-    ///
     /// `current_frame` and `frames_till_next_change` drive frame animations; pass
     /// `0` for both for a one-shot update.
     pub async fn frame_end(
@@ -210,7 +185,6 @@ impl PerKeyLightingFeature {
         Ok(())
     }
 
-    /// Shared body of the delta-compression setters.
     async fn send_delta(
         &self,
         function: u8,
@@ -222,9 +196,6 @@ impl PerKeyLightingFeature {
             .await
     }
 
-    /// Sends a zone write and checks that the reply repeats the zone ids at
-    /// `echoed`, the byte offsets into `args`.
-    ///
     /// A HID++ 2.0 reply repeats the request's parameters, and a device that
     /// supports them only in part answers with what it applied, so a reply
     /// naming other zones is not a success. Logi Options+ makes the same
@@ -247,7 +218,6 @@ impl PerKeyLightingFeature {
     }
 }
 
-/// Whether `reply` is a long report repeating `args` at the `echoed` offsets.
 fn check_echo(reply: &v20::Message, args: &[u8; 16], echoed: &[usize]) -> Result<(), Hidpp20Error> {
     let v20::Message::Long(_, payload) = reply else {
         return Err(Hidpp20Error::UnsupportedResponse);
@@ -288,7 +258,6 @@ fn validate_single_value_zones(zone_ids: &[u8]) -> Result<(), Hidpp20Error> {
     Ok(())
 }
 
-/// Encodes a `setIndividualRgbZones` request.
 fn individual_zones_args(zones: &[RgbZone]) -> [u8; 16] {
     let mut args = [0; 16];
     for (slot, zone) in zones.iter().take(MAX_INDIVIDUAL_ZONES).enumerate() {
@@ -301,7 +270,6 @@ fn individual_zones_args(zones: &[RgbZone]) -> [u8; 16] {
     args
 }
 
-/// Encodes a `setConsecutiveRgbZones` request.
 fn consecutive_zones_args(first_zone_id: u8, colors: [Rgb; CONSECUTIVE_ZONES]) -> [u8; 16] {
     let mut args = [0; 16];
     args[0] = first_zone_id;
@@ -314,7 +282,6 @@ fn consecutive_zones_args(first_zone_id: u8, colors: [Rgb; CONSECUTIVE_ZONES]) -
     args
 }
 
-/// Encodes a `setRangeRgbZones` request.
 fn range_zones_args(ranges: &[RgbZoneRange]) -> [u8; 16] {
     let mut args = [0; 16];
     for (slot, range) in ranges.iter().take(MAX_RANGES).enumerate() {
@@ -328,7 +295,6 @@ fn range_zones_args(ranges: &[RgbZoneRange]) -> [u8; 16] {
     args
 }
 
-/// Encodes a `setRgbZonesSingleValue` request.
 fn single_value_args(color: Rgb, zone_ids: &[u8]) -> [u8; 16] {
     let mut args = [0; 16];
     args[0] = color.red;
@@ -340,7 +306,6 @@ fn single_value_args(color: Rgb, zone_ids: &[u8]) -> [u8; 16] {
     args
 }
 
-/// Encodes a `frameEnd` request.
 fn frame_end_args(
     persistence: FramePersistence,
     current_frame: u16,
@@ -353,7 +318,6 @@ fn frame_end_args(
     args
 }
 
-/// Encodes a delta-compression request body (`first_zone_id` + packed deltas).
 fn delta_args(first_zone_id: u8, packed: [u8; DELTA_PACKED_LEN]) -> [u8; 16] {
     let mut args = [0; 16];
     args[0] = first_zone_id;

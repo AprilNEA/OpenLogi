@@ -1,13 +1,7 @@
-//! Implements the `Illumination` feature (ID `0x1990`) for devices with a
-//! controllable illumination light (brightness in Lumens and color temperature
-//! in Kelvin).
+//! Implements the `Illumination` feature (ID `0x1990`).
 //!
-//! Brightness and color temperature share the same control shape — an info
-//! query, a value get/set, and a level-list get/set — exposed as two parallel
-//! sets of methods. Feature version 1 adds the effective-maximum brightness
-//! query and its events.
-//!
-//! All multi-byte fields in this feature are big-endian.
+//! Feature version 1 adds the effective-maximum brightness query and its
+//! events. All multi-byte fields in this feature are big-endian.
 
 pub mod event;
 pub mod types;
@@ -31,8 +25,8 @@ use crate::{
     protocol::v20::{self, ErrorType, Hidpp20Error},
 };
 
-// Function ids. Color-temperature functions mirror the brightness ones offset by
-// five, but they are spelled out for clarity.
+// Color-temperature functions mirror the brightness ones offset by five, but
+// they are spelled out for clarity.
 const FN_GET_ILLUMINATION: u8 = 0;
 const FN_SET_ILLUMINATION: u8 = 1;
 const FN_GET_BRIGHTNESS_INFO: u8 = 2;
@@ -47,17 +41,14 @@ const FN_GET_COLOR_TEMPERATURE_LEVELS: u8 = 10;
 const FN_SET_COLOR_TEMPERATURE_LEVELS: u8 = 11;
 const FN_GET_BRIGHTNESS_EFFECTIVE_MAX: u8 = 12;
 
-/// The first feature version with `getBrightnessEffectiveMax`.
 const EFFECTIVE_MAX_MIN_VERSION: u8 = 1;
 
 /// Implements the `Illumination` / `0x1990` feature.
 #[derive(Feature)]
 #[creatable(id = 0x1990, version = 0)]
 pub struct IlluminationFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 
-    /// Publishes decoded events to listeners.
     events: EventSource<IlluminationEvent>,
 }
 
@@ -100,8 +91,7 @@ impl IlluminationFeature {
         self.write_value(FN_SET_BRIGHTNESS, brightness).await
     }
 
-    /// Retrieves the brightness level configuration starting at `start_index`
-    /// (ignored for linear levels).
+    /// `start_index` is ignored for linear levels.
     pub async fn get_brightness_levels(
         &self,
         start_index: u8,
@@ -115,15 +105,12 @@ impl IlluminationFeature {
         self.write_levels(FN_SET_BRIGHTNESS_LEVELS, levels).await
     }
 
-    /// Retrieves the current effective maximum brightness (in Lumens).
-    ///
     /// `version` is the feature version the device reports for `0x1990`, and
     /// `brightness` is the reply of [`Self::get_brightness_info`].
     /// `getBrightnessEffectiveMax` exists from feature version 1, and only on
     /// a brightness control that flags
     /// [`ControlCapabilities::HAS_DYNAMIC_MAXIMUM`]. Logi Options+ also reads
-    /// it only under that flag (reverse-engineered). For any other light this
-    /// returns [`BrightnessEffectiveMax::Unsupported`] and sends no request.
+    /// it only under that flag (reverse-engineered).
     pub async fn get_brightness_effective_max(
         &self,
         version: u8,
@@ -162,8 +149,7 @@ impl IlluminationFeature {
             .await
     }
 
-    /// Retrieves the color-temperature level configuration starting at
-    /// `start_index` (ignored for linear levels).
+    /// `start_index` is ignored for linear levels.
     pub async fn get_color_temperature_levels(
         &self,
         start_index: u8,
@@ -181,8 +167,6 @@ impl IlluminationFeature {
             .await
     }
 
-    /// Shared `get<Control>Info` reader.
-    ///
     /// The fields fill eight bytes, more than a short reply holds, so the
     /// reply must be long: a short one would zero-fill the range and the
     /// level count. Logi Options+ also refuses fewer than eight bytes
@@ -194,21 +178,17 @@ impl IlluminationFeature {
         Ok(ControlInfo::from_payload(&payload))
     }
 
-    /// Shared `get<Control>` / effective-max reader for a big-endian `u16`.
     async fn read_value(&self, function: u8) -> Result<u16, Hidpp20Error> {
         let payload = self.endpoint.call(function, [0; 3]).await?.extend_payload();
         Ok(be16(&payload, 0))
     }
 
-    /// Shared `set<Control>` writer for a big-endian `u16`.
     async fn write_value(&self, function: u8, value: u16) -> Result<(), Hidpp20Error> {
         let [hi, lo] = value.to_be_bytes();
         self.endpoint.call(function, [hi, lo, 0]).await?;
         Ok(())
     }
 
-    /// Shared `get<Control>Levels` reader.
-    ///
     /// A level page is the whole long payload, so a short reply is refused
     /// rather than read as an empty or linear table. Logi Options+ refuses
     /// fewer than sixteen bytes (reverse-engineered from its
@@ -232,8 +212,6 @@ impl IlluminationFeature {
         Ok(LevelConfig::from_payload(&payload))
     }
 
-    /// Shared `set<Control>Levels` writer.
-    ///
     /// A non-linear table longer than one request goes out page by page. The
     /// first rejected page stops the write, leaving the earlier pages applied.
     async fn write_levels(&self, function: u8, levels: &SetLevels) -> Result<(), Hidpp20Error> {
