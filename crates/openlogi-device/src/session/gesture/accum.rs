@@ -4,7 +4,9 @@
 
 use std::num::NonZeroU8;
 
-use openlogi_core::binding::{ButtonId, GestureDirection, SwipeAccumulator};
+use openlogi_core::binding::{
+    ButtonId, GESTURE_SWIPE_THRESHOLD, GestureDirection, SwipeAccumulator,
+};
 use tokio::sync::mpsc;
 use tracing::{debug, trace};
 
@@ -32,19 +34,137 @@ enum HoldState {
         /// A second armed source is held alongside the holder. Overlap motion
         /// could belong to either control — dropped until the overlap ends.
         overlap: bool,
-        /// The hold's next raw-XY sample must be dropped: the first sample of
-        /// a fresh hold is not travel made during it. It carries whatever the
-        /// sensor accumulated since the previous raw-XY report — on an
-        /// MX Master 3S, the hand's return stroke since the last gesture,
-        /// thousands of units pointing the wrong way — and on the haptic
-        /// panel a contact jump (see
-        /// [`crate::reprog_controls::HAPTIC_PANEL_CID`]).
-        skip_first_raw_xy: bool,
+        /// Rejects raw-XY reports that carry an absolute position instead of a
+        /// delta (see [`JumpFilter`]).
+        jump: JumpFilter,
     },
 }
 
+/// Per-hold jump-rejection phase. [`JumpFilter::admit`] is the only transition
+/// writer.
+#[derive(Debug)]
+enum JumpPhase {
+    /// A touch-sensor source's first report after contact is an absolute
+    /// position — drop the next raw-XY report, then enter [`JumpPhase::Filtering`].
+    AwaitingContact,
+    /// Peak-based bound active (opening reports use [`RAW_XY_JUMP_FLOOR`] until
+    /// `peak` is set).
+    Filtering {
+        peak: i32,
+        consecutive_discards: u32,
+    },
+    /// The magnitude bound was wrong for this hold; admit the rest.
+    Disengaged,
+}
+
+/// Per-hold rejection of raw-XY reports that carry an absolute position rather
+/// than a delta — a firmware artifact of the MX Master 4 gesture sensors, seen
+/// on real hardware under both the haptic panel's CID and the mechanical
+/// gesture button's (raw-XY reports carry no CID on the wire, so a jump under
+/// either is the same touch-sensor quirk). Summed into [`SwipeAccumulator`]
+/// such a report commits a bogus direction — or the wrong axis — before real
+/// motion is ever read.
+///
+/// Two rules:
+///
+/// * The first report of a hold on a touch-sensor gesture source (the haptic
+///   panel or the mechanical gesture button) is dropped outright. On real
+///   hardware *every* hold opens with one — an absolute position hundreds to
+///   thousands of units off, discardable by position in the hold because
+///   there is exactly one and it is always first. A standard button
+///   repurposed as a raw-XY gesture source reports the relative pointer sensor
+///   from its first sample, so its first report is not pre-emptively dropped.
+/// * A later report whose dominant axis exceeds the hold's bound is dropped.
+///   The bound is [`RAW_XY_JUMP_RATIO`]× the largest report admitted so far
+///   this hold, floored at [`RAW_XY_JUMP_FLOOR`]. Raw-XY travel scales with
+///   the pointer resolution — measured ≤ ~35 units/report on an MX Master 4
+///   at 400 DPI, up to ~550 for a fast swipe at 8000 — so a fixed unit bound
+///   cannot fit both ends; keying it on the hold's own peak makes it
+///   proportional without reading the DPI. The peak is used rather than a
+///   mean because the contact jump is followed by a handful of ~1-unit
+///   settling reports: a mean keyed on those starves the real swipe that
+///   follows (observed on hardware); a peak only ever grows. The floor
+///   governs a hold's opening reports, before its peak is set, and clears the
+///   fastest opening reports seen at 8000 DPI. A run of
+///   [`RAW_XY_JUMP_DISENGAGE_AFTER`] reports all tripping the bound means it
+///   is wrong for the device, so the filter disengages for the rest of the
+///   hold rather than starve it — the worst case is a few reports of latency,
+///   never a lost gesture.
+#[derive(Debug)]
+struct JumpFilter {
+    phase: JumpPhase,
+}
+
+/// Multiple of a hold's largest admitted report past which a single raw-XY
+/// report is an absolute-position artifact rather than real motion.
+const RAW_XY_JUMP_RATIO: i32 = 5;
+
+/// Lower bound on [`JumpFilter`]'s per-hold bound, for the opening reports
+/// before a peak is established: twelve times a whole swipe's commit travel
+/// ([`GESTURE_SWIPE_THRESHOLD`]). A swipe ramping from zero does not reach this
+/// in one report at any resolution — the fastest opening reports measured on an
+/// MX Master 4 at 8000 DPI ran to ~550.
+const RAW_XY_JUMP_FLOOR: i32 = 12 * GESTURE_SWIPE_THRESHOLD;
+
+/// An unbroken run of dropped reports this long means the bound is wrong for
+/// the device; [`JumpFilter`] then stops filtering the hold.
+const RAW_XY_JUMP_DISENGAGE_AFTER: u32 = 4;
+
+impl JumpFilter {
+    /// `contact_source`: touch-sensor gesture control whose first report after
+    /// contact is a jump. `contact_spent`: that report was already seen (during
+    /// overlap on a prior holder, or ticked before takeover) — skip
+    /// [`JumpPhase::AwaitingContact`].
+    fn new(contact_source: bool, contact_spent: bool) -> Self {
+        let phase = if contact_source && !contact_spent {
+            JumpPhase::AwaitingContact
+        } else {
+            JumpPhase::Filtering {
+                peak: 0,
+                consecutive_discards: 0,
+            }
+        };
+        Self { phase }
+    }
+
+    /// Whether this raw-XY report is real motion for the swipe accumulator to
+    /// sum. `false` drops it as an absolute-position artifact.
+    fn admit(&mut self, dx: i16, dy: i16) -> bool {
+        match &mut self.phase {
+            JumpPhase::AwaitingContact => {
+                self.phase = JumpPhase::Filtering {
+                    peak: 0,
+                    consecutive_discards: 0,
+                };
+                false
+            }
+            JumpPhase::Disengaged => true,
+            JumpPhase::Filtering {
+                peak,
+                consecutive_discards,
+            } => {
+                let dominant = i32::from(dx.unsigned_abs().max(dy.unsigned_abs()));
+                let bound = RAW_XY_JUMP_FLOOR.max(RAW_XY_JUMP_RATIO.saturating_mul(*peak));
+                if dominant <= bound {
+                    *peak = (*peak).max(dominant);
+                    *consecutive_discards = 0;
+                    true
+                } else {
+                    *consecutive_discards = consecutive_discards.saturating_add(1);
+                    if *consecutive_discards >= RAW_XY_JUMP_DISENGAGE_AFTER {
+                        self.phase = JumpPhase::Disengaged;
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Begin a hold for `cid`, its swipe accumulator started fresh.
-fn begin_hold(cid: u16, button: ButtonId, overlap: bool, skip_first_raw_xy: bool) -> HoldState {
+fn begin_hold(cid: u16, button: ButtonId, overlap: bool, contact_spent: bool) -> HoldState {
     let mut swipe = SwipeAccumulator::default();
     swipe.begin();
     HoldState::Holding {
@@ -52,7 +172,7 @@ fn begin_hold(cid: u16, button: ButtonId, overlap: bool, skip_first_raw_xy: bool
         button,
         swipe,
         overlap,
-        skip_first_raw_xy,
+        jump: JumpFilter::new(gesture_source_button(cid).is_some(), contact_spent),
     }
 }
 
@@ -62,9 +182,8 @@ fn begin_hold(cid: u16, button: ButtonId, overlap: bool, skip_first_raw_xy: bool
 pub(super) struct CaptureAccum {
     /// The hold owning raw-XY motion, if any (see [`HoldState`]).
     hold: HoldState,
-    /// The armed gesture sources held in the last event, for edge detection:
-    /// a source not previously held that becomes the holder is a fresh touch
-    /// (its first raw-XY sample is then stale and discarded).
+    /// The armed gesture sources held in the last event, for rising/falling
+    /// button-edge detection.
     gestures_down: Vec<u16>,
     /// Whether any DPI/ModeShift control was held in the last event — for
     /// rising-edge press detection.
@@ -72,6 +191,11 @@ pub(super) struct CaptureAccum {
     /// Diverted standard-button and wheel-hold CIDs held in the last event,
     /// in press order.
     buttons_down: Vec<u16>,
+    /// A raw-XY report arrived while two armed sources were held. Used at
+    /// takeover to decide whether a touch-sensor source's contact sample was
+    /// already ticked on the prior holder's filter — not merely whether the
+    /// source was held (held alone does not consume contact).
+    overlap_raw_xy_seen: bool,
 }
 
 #[cfg(test)]
@@ -145,14 +269,14 @@ impl CaptureAccum {
                         cid,
                         button,
                         swipe,
-                        skip_first_raw_xy,
+                        jump,
                         ..
                     } if cids.contains(&cid) => HoldState::Holding {
                         cid,
                         button,
                         swipe,
                         overlap: held.len() > 1,
-                        skip_first_raw_xy,
+                        jump,
                     },
                     previous => {
                         // No holder, or the holder released: a released hold that
@@ -167,18 +291,19 @@ impl CaptureAccum {
                                 sink.send(CapturedInput::Gesture(button, GestureDirection::Click));
                         }
                         // ...and the first still-held source begins (or takes
-                        // over) the hold. A source not down in the previous event
-                        // is a fresh touch, so its stale first sample is
-                        // discarded; one that was already held has had that
-                        // sample dropped during the overlap.
-                        match held.first() {
-                            Some(&(cid, button)) => begin_hold(
-                                cid,
-                                button,
-                                held.len() > 1,
-                                !self.gestures_down.contains(&cid),
-                            ),
-                            None => HoldState::Idle,
+                        // over) the hold with a fresh [`JumpFilter`] keyed to that
+                        // source. A freshly touched touch-sensor source still
+                        // discards its contact report; one already held during
+                        // overlap has spent that sample on the prior holder's
+                        // filter ticks.
+                        if let Some(&(cid, button)) = held.first() {
+                            let contact_spent =
+                                self.overlap_raw_xy_seen && self.gestures_down.contains(&cid);
+                            self.overlap_raw_xy_seen = false;
+                            begin_hold(cid, button, held.len() > 1, contact_spent)
+                        } else {
+                            self.overlap_raw_xy_seen = false;
+                            HoldState::Idle
                         }
                     }
                 };
@@ -227,29 +352,40 @@ impl CaptureAccum {
     }
 
     fn on_raw_xy(&mut self, dx: i16, dy: i16, sink: &mpsc::UnboundedSender<CapturedInput>) {
+        // Every raw-XY report as it arrives off the wire, before any filtering —
+        // the sequence to capture when characterising the jump artifact or a
+        // gesture's feel on a given device and DPI (`…gesture=trace`).
+        trace!(dx, dy, "gesture: raw-XY report");
         // Motion is attributed to the holding source; outside a hold the report
         // is stray and dropped.
         let HoldState::Holding {
             button,
             swipe,
             overlap,
-            skip_first_raw_xy,
+            jump,
             ..
         } = &mut self.hold
         else {
             return;
         };
-        trace!(dx, dy, %button, "gesture travel");
-        // A fresh hold's first sample predates the hold; summing it would
-        // commit a bogus direction instantly. It is spent whether or not an
-        // overlap would have dropped it anyway.
-        if *skip_first_raw_xy {
-            *skip_first_raw_xy = false;
-            return;
-        }
+        // Tick the jump filter on every raw-XY report of the hold — including one
+        // dropped for overlap below — so its "first report after contact" and its
+        // per-report scale track the whole hold, not just its unambiguous stretch.
+        let real_motion = jump.admit(dx, dy);
         // While two armed sources are held the report could belong to either
         // control — drop it rather than miscommit a swipe through the holder's map.
         if *overlap {
+            // Record that raw-XY was seen during overlap so a later takeover
+            // knows a touch-sensor contact sample may already have been ticked.
+            // Held-state membership alone is not contact consumption.
+            self.overlap_raw_xy_seen = true;
+            return;
+        }
+        // Drop a report that carries an absolute position instead of a delta:
+        // summing it would let one report commit a bogus direction (see
+        // [`JumpFilter`]).
+        if !real_motion {
+            debug!(dx, dy, %button, "gesture: discarded raw-XY jump artifact");
             return;
         }
         // Commit the instant a clean direction emerges (mid-swipe, repeatable per hold);
@@ -319,4 +455,135 @@ pub(super) fn handle_reprog(
     sink: &mpsc::UnboundedSender<CapturedInput>,
 ) {
     acc.on_event(event, gesture_cids, dpi_cids, &[], button_cids, sink);
+}
+
+#[cfg(test)]
+mod jump_filter_tests {
+    use super::{JumpFilter, RAW_XY_JUMP_DISENGAGE_AFTER, RAW_XY_JUMP_FLOOR};
+
+    fn jump_floor() -> i16 {
+        i16::try_from(RAW_XY_JUMP_FLOOR).unwrap()
+    }
+
+    #[test]
+    fn jump_filter_drops_a_contact_sources_first_report_always() {
+        let mut f = JumpFilter::new(true, false);
+        assert!(!f.admit(4, 2));
+        assert!(f.admit(4, 2));
+    }
+
+    #[test]
+    fn jump_filter_skips_awaiting_contact_when_contact_was_already_spent() {
+        let mut f = JumpFilter::new(true, true);
+        assert!(f.admit(120, 5));
+    }
+
+    /// Reverted line (pre-fix): `contact_spent = self.gestures_down.contains(&cid)`.
+    /// After overlap consumed a contact jump on the holder's filter, takeover with
+    /// `contact_spent: false` re-enters [`JumpPhase::AwaitingContact`] and drops the
+    /// first real motion report — which is why
+    /// `overlap_contact_then_takeover_does_not_redrop_real_motion` fails when that
+    /// line is restored.
+    #[test]
+    fn overlap_takeover_counter_proof_held_membership_redrops_real_motion() {
+        let mut reverted = JumpFilter::new(true, false);
+        assert!(
+            !reverted.admit(120, 5),
+            "takeover without contact_spent wrongly drops the first real motion"
+        );
+        let mut fixed = JumpFilter::new(true, true);
+        assert!(
+            fixed.admit(120, 5),
+            "overlap raw-XY must mark contact spent so real motion is admitted"
+        );
+    }
+
+    #[test]
+    fn jump_filter_keeps_a_non_contact_sources_first_report() {
+        let mut f = JumpFilter::new(false, false);
+        assert!(f.admit(30, 2));
+    }
+
+    #[test]
+    fn jump_filter_still_rejects_a_first_report_jump_from_a_non_contact_source() {
+        let mut f = JumpFilter::new(false, false);
+        assert!(!f.admit(jump_floor() + 1, 0));
+    }
+
+    #[test]
+    fn jump_filter_drops_a_stray_mid_hold_jump() {
+        let mut f = JumpFilter::new(false, false);
+        assert!(f.admit(40, 3));
+        assert!(f.admit(55, 4));
+        assert!(!f.admit(jump_floor() + 900, 40));
+        assert!(f.admit(60, 5));
+    }
+
+    #[test]
+    fn jump_filter_bound_grows_with_the_hold_so_a_fast_swipe_is_never_filtered() {
+        let mut f = JumpFilter::new(true, false);
+        assert!(!f.admit(1500, 90));
+        let mut prev = 30i16;
+        for _ in 0..12 {
+            let step = prev + prev / 2;
+            assert!(
+                f.admit(step, step / 8),
+                "ramping step {step} must be admitted"
+            );
+            prev = step;
+        }
+        assert!(
+            prev > jump_floor(),
+            "the ramp climbed past the opening floor"
+        );
+    }
+
+    #[test]
+    fn jump_filter_tiny_settling_reports_do_not_poison_the_bound() {
+        let mut f = JumpFilter::new(true, false);
+        assert!(!f.admit(3200, 180));
+        for _ in 0..8 {
+            assert!(f.admit(-1, 0));
+        }
+        for step in [-11, -28, -46, -75, -99, -60] {
+            assert!(
+                f.admit(step, -4),
+                "real motion after settling must be admitted"
+            );
+        }
+    }
+
+    #[test]
+    fn jump_filter_disengages_when_every_report_trips_the_bound() {
+        let mut f = JumpFilter::new(false, false);
+        let big = jump_floor() / 3 * 4;
+        for _ in 0..RAW_XY_JUMP_DISENGAGE_AFTER - 1 {
+            assert!(!f.admit(big, 10));
+        }
+        assert!(f.admit(big, 10));
+        assert!(f.admit(big, 10));
+    }
+
+    #[test]
+    fn jump_filter_an_isolated_jump_never_disengages() {
+        let mut f = JumpFilter::new(false, false);
+        for _ in 0..6 {
+            assert!(!f.admit(jump_floor() + 500, 30));
+            assert!(f.admit(40, 3));
+        }
+        assert!(!f.admit(jump_floor() + 500, 30));
+    }
+
+    #[test]
+    fn jump_filter_does_not_return_to_awaiting_contact_after_disengaging() {
+        let mut f = JumpFilter::new(true, false);
+        assert!(!f.admit(1500, 90));
+        let big = jump_floor() / 3 * 4;
+        for _ in 0..RAW_XY_JUMP_DISENGAGE_AFTER - 1 {
+            assert!(!f.admit(big, 10));
+        }
+        assert!(f.admit(big, 10));
+        assert!(f.admit(1, 0));
+        assert!(f.admit(9999, 9999));
+    }
 }
