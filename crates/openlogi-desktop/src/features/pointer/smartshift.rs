@@ -1,16 +1,9 @@
-//! SmartShift wheel controls for the pointer-detail column.
+//! Sensitivity and permanent ratchet only apply in ratchet mode, so they grey
+//! out under free-spin.
 //!
-//! Three controls over the HID++ `0x2111` config: a wheel-mode segmented
-//! control (free-spin ↔ ratchet), an auto-disengage **sensitivity** slider,
-//! and a **permanent ratchet** toggle. The latter two only apply in ratchet
-//! mode, so they grey out under free-spin.
-//!
-//! Each change is written to the device *and* persisted to `config.toml` (via
-//! [`AppState::commit_smartshift`]): the device holds wheel mode / threshold /
-//! torque in volatile RAM that resets on a power cycle (#189), so the agent
-//! re-applies the saved config when the device reconnects. [`AppState`] reads
-//! the current value through the agent when selection/inventory lifecycle
-//! events make a device active; this view only consumes the resulting cache.
+//! Each change is also persisted to `config.toml`: the device holds wheel mode
+//! / threshold / torque in volatile RAM that resets on a power cycle (#189), so
+//! the agent re-applies the saved config when the device reconnects.
 
 use gpui::{
     AnyElement, App, Context, IntoElement, ParentElement, Render, SharedString, Styled,
@@ -35,13 +28,11 @@ use crate::ui::slider_row::{SliderRow, disabled_track};
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{self, Palette};
 
-/// Friendly slider range for the `autoDisengage` threshold. The wire field is
-/// `0x01`–`0xFE` (0.25 turn/s steps); the slider exposes the usable band
-/// [`SMARTSHIFT_MIN_AUTO_DISENGAGE`]–`50` (≈2–12.5 turn/s, default ~16).
-/// Thresholds below the floor free-spin on everyday scrolling (#317), so the
-/// floor and default are shared with the `openlogi-core` config contract. A device
-/// reporting a value outside the band is normalised for display by
-/// [`clamp_threshold`]. The config cannot hold a value below the floor, so
+/// The wire field is `0x01`–`0xFE` (0.25 turn/s steps); the slider exposes the
+/// usable band [`SMARTSHIFT_MIN_AUTO_DISENGAGE`]–`50` (≈2–12.5 turn/s, default
+/// ~16). Thresholds below the floor free-spin on everyday scrolling (#317), so
+/// the floor and default are shared with the `openlogi-core` config contract.
+/// The config cannot hold a value below the floor, so
 /// [`AppState::commit_smartshift`] also replaces one on the next write (#2079).
 const THRESHOLD_MIN: SmartShiftThreshold = SMARTSHIFT_MIN_AUTO_DISENGAGE;
 const THRESHOLD_MAX: SmartShiftThreshold = match SmartShiftThreshold::try_new(50) {
@@ -51,23 +42,21 @@ const THRESHOLD_MAX: SmartShiftThreshold = match SmartShiftThreshold::try_new(50
 const DEFAULT_THRESHOLD: SmartShiftThreshold = SMARTSHIFT_AUTO_DISENGAGE_DEFAULT;
 
 pub struct SmartShiftPanel {
-    /// The auto-disengage threshold slider. Always constructed (range is
-    /// builder-only); only *rendered* in ratchet, non-permanent mode. The
-    /// value it was last seated on is what toggling "permanent" off restores.
+    /// Always constructed (range is builder-only); only *rendered* in ratchet,
+    /// non-permanent mode. The value it was last seated on is what toggling
+    /// "permanent" off restores.
     threshold: CommitSlider<SmartShiftThreshold>,
-    /// The tunable torque (scrolling force) slider. Rendered only when the
-    /// device supports tunable torque.
+    /// Rendered only when the device supports tunable torque.
     torque: CommitSlider<TunableTorque>,
-    /// The per-device thumb-wheel sensitivity slider (device override; devices
-    /// without one follow the app-wide default from Settings → General).
+    /// A device override; devices without one follow the app-wide default from
+    /// Settings → General.
     wheel_sensitivity: CommitSlider<ThumbwheelSensitivity>,
     _state_obs: Subscription,
 }
 
 impl SmartShiftPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        // Drive the device only on release (a drag would stream a write burst);
-        // dragging just updates the numeric label.
+        // Drive the device only on release (a drag would stream a write burst).
         let threshold = CommitSlider::new(
             SliderRange::new(THRESHOLD_MIN, THRESHOLD_MAX),
             DEFAULT_THRESHOLD,
@@ -132,7 +121,6 @@ impl SmartShiftPanel {
         }
     }
 
-    /// The interactive body shown once the device's SmartShift config resolves.
     fn ready_body(
         &mut self,
         status: SmartShiftStatus,
@@ -149,8 +137,7 @@ impl SmartShiftPanel {
             .auto_disengage
             .threshold()
             .map_or_else(|| self.threshold.seated(), clamp_threshold);
-        // Re-seat the thumb on an external change (device re-read / mode switch),
-        // never mid-drag, so what it is seated on keeps tracking the real value
+        // Never mid-drag, so what the thumb is seated on keeps tracking the real value
         // and a permanent→off toggle can restore it.
         if !permanent {
             self.threshold.sync(committed, window, cx);
@@ -221,8 +208,6 @@ impl SmartShiftPanel {
 }
 
 impl SmartShiftPanel {
-    /// The tunable-torque (scrolling force) row: label, live percentage, slider.
-    /// Rendered only when the device supports tunable torque hardware.
     fn torque_row(
         &mut self,
         status: SmartShiftStatus,
@@ -249,9 +234,6 @@ impl SmartShiftPanel {
         )
     }
 
-    /// The per-device thumb-wheel sensitivity row: label, live value, slider.
-    /// Reads the selected device's effective value and re-seats the thumb on a
-    /// device switch / external config change, never mid-drag.
     fn wheel_sensitivity_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SliderRow {
         let committed = AppState::try_read(cx)
             .and_then(|state| {
@@ -318,7 +300,6 @@ impl Render for SmartShiftPanel {
     }
 }
 
-/// A retry action bound to `key`, or a no-op when there is no active device.
 fn retry_smartshift_closure(key: Option<DeviceKey>) -> impl Fn(&mut App) + 'static {
     move |cx| {
         if let Some(key) = &key {
@@ -351,7 +332,6 @@ fn smartshift_write_feedback(
     }
 }
 
-/// The "Permanent ratchet" toggle row.
 fn permanent_row(
     permanent: bool,
     ratchet: bool,
@@ -385,8 +365,6 @@ fn permanent_row(
     )
 }
 
-/// One wheel-mode pill. Clicking it writes `target` while preserving the
-/// device's current threshold + torque.
 fn mode_pill(label: SharedString, selected: bool, status: SmartShiftStatus) -> impl IntoElement {
     let id = match status.mode {
         SmartShiftMode::Free => "smartshift-mode-free",
@@ -399,12 +377,9 @@ fn mode_pill(label: SharedString, selected: bool, status: SmartShiftStatus) -> i
         })
 }
 
-/// Map a device-reported threshold into the slider's friendly band for display.
-///
 /// A non-permanent auto-disengage below [`THRESHOLD_MIN`] releases the wheel
 /// into free-spin on the gentlest scroll (#317), so it must never seed the
-/// slider or permanent-ratchet restore at that runaway value. Such values are
-/// normalised to the default; values above the band clamp to [`THRESHOLD_MAX`].
+/// slider or permanent-ratchet restore at that runaway value.
 fn clamp_threshold(value: SmartShiftThreshold) -> SmartShiftThreshold {
     if value < THRESHOLD_MIN {
         DEFAULT_THRESHOLD

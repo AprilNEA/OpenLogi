@@ -1,11 +1,3 @@
-//! The keypad's surfaces in the Keys view: its binding-page bar, the drawn
-//! keycaps beside a markerless render, and the keys mapped onto a render
-//! whose positions are known — each grid key wearing the face the agent
-//! paints on its LCD.
-//!
-//! Selection, hover, and the config panel are the parent view's; these only
-//! draw the keypad and report clicks and hovers back to it.
-
 use gpui::{
     App, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     SharedString, StatefulInteractiveElement as _, Styled, Window, div, hsla,
@@ -34,18 +26,16 @@ use crate::ui::theme::{
     self, ACCENT_BLUE, Palette, PressableStyle as _, SelectableStyle as _, Typography as _,
 };
 
-/// A keypad's last binding page — the one the page bar can remove.
+/// The page the page bar can remove.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct LastPage {
-    /// The page.
     pub(super) page: KeypadPage,
-    /// Whether any profile binds a key on it, so removing it loses bindings.
+    /// In any profile, so removing the page loses bindings.
     pub(super) binds_keys: bool,
 }
 
-/// A keypad's binding pages: pick the page the grid keys are edited on, add
-/// one after the last, or remove the last. Removing a page that still binds
-/// keys asks first, because its bindings go with it; an empty one just goes.
+/// Removing a page that still binds keys asks first, because its bindings go
+/// with it.
 pub(super) fn keypad_page_bar(
     page: KeypadPage,
     last_page: LastPage,
@@ -132,13 +122,9 @@ pub(super) fn keypad_page_bar(
         .child(remove)
 }
 
-/// A markerless keypad: the device photo beside keycaps drawn from the
-/// device model — the nine LCD keys as the 3×3 array they physically are and
-/// the two paging keys as lower caps beneath the first two columns. The
-/// photo establishes identity; the keycaps are the click targets, so no
-/// marker coordinates are invented and nothing pretends the device has keys
-/// it lacks. Keycaps carry their binding like callout bubbles, open the same
-/// panel on click, and share the selection and hover treatments.
+/// The photo establishes identity; the keycaps are the click targets, so no
+/// marker coordinates are invented and nothing pretends the device has keys it
+/// lacks.
 #[derive(IntoElement)]
 pub(super) struct KeypadPane {
     slots: Vec<KeySlot>,
@@ -201,8 +187,6 @@ impl RenderOnce for KeypadPane {
                         view: view.clone(),
                     }
                 }));
-        // The render keeps the device's identity; the keycaps, sized to the
-        // same height, form the aligned pair that replaces photo-plus-band.
         h_flex()
             .items_center()
             .gap_6()
@@ -213,14 +197,6 @@ impl RenderOnce for KeypadPane {
     }
 }
 
-/// A keypad drawn the way the device looks: its render with each key mapped
-/// onto the physical key the depot's markers (or the stock render's measured
-/// centres) name. An LCD
-/// grid key shows the face the agent paints on the device — the bound
-/// action's glyph, white on black, or nothing when the key does nothing —
-/// and the paging keys stay the printed keys of the render, outlined when
-/// hovered or selected. Every key is its own click target, opening the same
-/// panel as any other key.
 #[derive(IntoElement)]
 pub(super) struct KeypadPhotoPane {
     slots: Vec<KeySlot>,
@@ -285,11 +261,9 @@ impl RenderOnce for KeypadPhotoPane {
 
 /// Share of the face the glyph spans when the face also carries a caption.
 const LCD_GLYPH_FRAC: f32 = 0.38;
-/// Gap between a key's edge and its selection ring, in px.
 const PHOTO_RING_GAP: f32 = 3.;
 const PHOTO_RING_W: f32 = 2.;
 
-/// How a key on the render is drawn right now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KeyState {
     Rest,
@@ -309,15 +283,13 @@ impl KeyState {
     }
 }
 
-/// One key mapped onto the keypad render: a selection ring around the
-/// physical key and, for an LCD grid key, the face the device shows.
 #[derive(IntoElement)]
 struct PhotoKey {
     slot: KeySlot,
     state: KeyState,
-    /// The key's outline on the render, in px.
+    /// In px.
     shape: KeyShape,
-    /// The render's size, in px — what the slot's marker fractions scale by.
+    /// In px; the slot's marker fractions scale by it.
     render: (f32, f32),
     view: Entity<FunctionRowView>,
 }
@@ -370,11 +342,8 @@ impl RenderOnce for PhotoKey {
     }
 }
 
-/// An LCD grid key's face as the device shows it: the key's whole top in
-/// black, carrying the bound action's glyph in white (the same icon the agent
-/// writes to the key) with the action's name beneath, or blank when the key
-/// does nothing — a blank key offers a faint plus while it is hovered or
-/// selected.
+/// The face as the device shows it, with the same icon the agent writes to the
+/// key.
 fn lcd_face(
     icon: Option<&'static str>,
     binding: SharedString,
@@ -423,9 +392,8 @@ fn lcd_face(
     }
 }
 
-/// The overlay render size: the portrait keypad render as tall as the
-/// viewport allows under the same reserve the keyboard path keeps, minus
-/// the callout band this pane never draws, capped at [`KEYBOARD_W`].
+/// Keeps the keyboard path's reserve minus the callout band, which this pane
+/// never draws.
 pub(super) fn keypad_photo_render_size(
     asset: Option<&ResolvedAsset>,
     viewport_h: f32,
@@ -437,11 +405,8 @@ pub(super) fn keypad_photo_render_size(
     asset_dimensions_for_png(asset, target_h, KEYBOARD_W)
 }
 
-/// One keycap: face, binding line, click behavior. The keycap itself is the
-/// click target — no bubble, no leader line — and it wears the same
-/// selected/hover treatment as the photo path's callout bubbles. `canvas`
-/// is the space `slot.point` positions it in (the keycap canvas or the
-/// render); `cap` is its size in that space.
+/// `canvas` is the space the slot's fractions position the keycap in; `cap` is
+/// its size in that space.
 #[derive(IntoElement)]
 struct KeyCap {
     slot: KeySlot,
@@ -530,10 +495,6 @@ impl RenderOnce for KeyCap {
     }
 }
 
-/// The keycap's face: height and glyph. The schematic canvas sizes grid caps
-/// by that model; the photo overlay sizes its caps by the depot's markers.
-/// Controls outside the keypad tables draw their localized name, never a
-/// made-up glyph.
 fn keycap_height(target: &KeyTarget) -> f32 {
     match target {
         KeyTarget::Control(button) if button.cid().is_some_and(is_paging_cid) => KEYCAP_PAGING_H,
@@ -545,7 +506,8 @@ fn keycap_height(target: &KeyTarget) -> f32 {
     }
 }
 
-/// The glyph drawn on a cap's face.
+/// Controls outside the keypad tables draw their localized name, never a
+/// made-up glyph.
 fn keycap_glyph(target: &KeyTarget) -> Option<&'static str> {
     match target {
         KeyTarget::Grid(slot) => Some(grid_glyph(slot.key)),
@@ -554,8 +516,8 @@ fn keycap_glyph(target: &KeyTarget) -> Option<&'static str> {
     }
 }
 
-/// Position glyphs mirroring the physical keypad. Locales differ, geometries
-/// don't — and the full key name stays one tooltip away.
+/// Locales differ, geometries don't — and the full key name stays one tooltip
+/// away.
 fn grid_glyph(key: GridKey) -> &'static str {
     match key {
         GridKey::TopLeft => "↖",
@@ -570,7 +532,7 @@ fn grid_glyph(key: GridKey) -> &'static str {
     }
 }
 
-/// The two paging keys' printed legends.
+/// As printed on the keys.
 fn paging_glyph(cid: Cid) -> Option<&'static str> {
     match cid {
         cid if cid == Cid::new(0x01a1) => Some("‹"),

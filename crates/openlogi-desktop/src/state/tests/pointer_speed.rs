@@ -1,6 +1,3 @@
-//! Pointer speed: a release persists the speed and writes the mouse through
-//! the agent; the slider shows the saved speed over the mouse's reading.
-
 use super::fn_lock::drain;
 use super::*;
 use crate::services::ipc::{Command, ReadPointerSpeed, SetPointerSpeed};
@@ -11,8 +8,6 @@ fn speed(raw: u16) -> PointerSpeed {
     PointerSpeed::try_new(raw).expect("a speed in range")
 }
 
-/// The known mouse on its cable, scaling its pointer with `0x2205` instead
-/// of adjustable DPI, or with neither.
 fn mouse_inventory(pointer_scaling: bool) -> DeviceInventory {
     let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
     let capabilities = inventory.paired[0]
@@ -81,8 +76,6 @@ fn a_release_is_inert_on_a_mouse_without_pointer_scaling() {
     assert!(drain(&mut receiver).is_empty());
 }
 
-/// Answer the pointer-speed read the state has queued, returning the route
-/// it was asked on. Every other read is left unanswered.
 fn answer_speed_read(
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
     reading: PointerSpeed,
@@ -98,8 +91,6 @@ fn answer_speed_read(
     answered.expect("the state asked the mouse for its pointer speed")
 }
 
-/// Install `state` with live swr-backed reads, as the app does, and have it
-/// read the selected mouse.
 pub(crate) fn install(state: AppState, cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         let runtime: Arc<dyn swr_core::Runtime> = Arc::new(swr_gpui::GpuiRuntime::new(cx));
@@ -139,7 +130,6 @@ fn refused(cx: &gpui::TestAppContext) -> bool {
     })
 }
 
-/// Deliver the agent's answer to a pointer-speed write for `key`.
 fn answer_write(
     cx: &mut gpui::TestAppContext,
     key: &DeviceKey,
@@ -166,8 +156,8 @@ fn a_mouse_with_no_saved_speed_shows_its_reading(cx: &mut gpui::TestAppContext) 
     assert_eq!(shown(cx), Some(speed(0x0140)));
 }
 
-/// Precision mode moves the pointer at the slowest speed, which the mouse
-/// reads back. The slider still shows the speed precision mode returns to.
+/// Precision mode moves the pointer at the slowest speed, which the mouse reads
+/// back.
 #[gpui::test]
 fn the_saved_speed_shows_over_a_precision_mode_reading(cx: &mut gpui::TestAppContext) {
     let mut config = Config::ephemeral();
@@ -212,9 +202,7 @@ fn the_mouses_answer_lands_and_a_refusal_reads_it_again(cx: &mut gpui::TestAppCo
     );
 }
 
-/// The slider keeps the saved speed after a refusal, so the state marks the
-/// mouse while it reads another speed. Until the re-read lands, the last
-/// reading stands, as for every swr read.
+/// Until the re-read lands, the last reading stands, as for every swr read.
 #[gpui::test]
 fn a_refused_write_is_marked_while_the_mouse_reads_another_speed(cx: &mut gpui::TestAppContext) {
     let mut config = Config::ephemeral();
@@ -232,13 +220,11 @@ fn a_refused_write_is_marked_while_the_mouse_reads_another_speed(cx: &mut gpui::
     assert!(refused(cx), "the mouse moves at another speed");
     assert_eq!(shown(cx), Some(speed(0x0180)));
 
-    // A reading of the saved speed hides the mark.
     answer_write(cx, &key, Err(WriteError::AgentUnavailable));
     answer_speed_read(&mut receiver, speed(0x0180));
     cx.run_until_parked();
     assert!(!refused(cx));
 
-    // A write that lands clears it.
     answer_write(cx, &key, Err(WriteError::AgentUnavailable));
     answer_speed_read(&mut receiver, speed(0x0100));
     cx.run_until_parked();
@@ -247,8 +233,6 @@ fn a_refused_write_is_marked_while_the_mouse_reads_another_speed(cx: &mut gpui::
     assert!(!refused(cx));
 }
 
-/// With nothing saved the slider shows the reading, so a refusal needs no
-/// mark: the slider moves back to the mouse's own speed.
 #[gpui::test]
 fn a_refusal_is_not_marked_when_nothing_is_saved(cx: &mut gpui::TestAppContext) {
     let (state, mut receiver) = mouse_state(true, Config::ephemeral());
@@ -262,7 +246,6 @@ fn a_refusal_is_not_marked_when_nothing_is_saved(cx: &mut gpui::TestAppContext) 
     assert!(!refused(cx));
 }
 
-/// The scaling mouse on a Bolt receiver, online or asleep.
 fn mouse_on_receiver(online: bool) -> DeviceInventory {
     let mut inventory = mouse_inventory(true);
     inventory.receiver = ReceiverInfo {
@@ -276,7 +259,6 @@ fn mouse_on_receiver(online: bool) -> DeviceInventory {
     inventory
 }
 
-/// Deliver an inventory snapshot to the installed state.
 fn refresh(cx: &mut gpui::TestAppContext, inventory: DeviceInventory) {
     cx.update(|cx| {
         AppState::update(cx, |state, _| {
@@ -287,9 +269,6 @@ fn refresh(cx: &mut gpui::TestAppContext, inventory: DeviceInventory) {
     cx.run_until_parked();
 }
 
-/// The agent writes the saved speed again when the mouse reconnects on the
-/// same slot. The refusal then no longer stands, and the mouse is read
-/// again.
 #[gpui::test]
 fn a_reconnect_clears_a_refusal_and_reads_the_mouse_again(cx: &mut gpui::TestAppContext) {
     let mut config = Config::ephemeral();

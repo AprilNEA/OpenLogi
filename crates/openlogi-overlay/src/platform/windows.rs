@@ -12,21 +12,18 @@ use crate::ring::{Placement, ring_window_options};
 #[cfg(target_os = "windows")]
 mod native;
 
-/// One native cursor/monitor snapshot, kept through bootstrap-window creation.
 pub(crate) struct RingPlacement {
     display_id: DisplayId,
     cursor: Point<DevicePixels>,
     display: Bounds<DevicePixels>,
-    /// The selected monitor's effective DPI, used only to express the
-    /// bootstrap bounds in that monitor's logical pixels.
+    /// Used only to express the bootstrap bounds in the selected monitor's logical
+    /// pixels.
     dpi: u32,
-    /// The ring window's side, in logical pixels.
+    /// In logical pixels.
     edge: Pixels,
 }
 
 impl RingPlacement {
-    /// The one set of windows to try: the window at the cursor, paired with
-    /// how its view places the panel.
     pub(crate) fn openings(&self) -> Vec<Vec<(WindowOptions, Placement)>> {
         vec![vec![(self.window_options(), Placement::Window)]]
     }
@@ -43,12 +40,10 @@ impl RingPlacement {
         }
     }
 
-    /// The 1px bootstrap at the monitor's centre, in its logical pixels.
     fn bootstrap_bounds(&self) -> Bounds<Pixels> {
         bootstrap_bounds(self.display, self.dpi)
     }
 
-    /// GPUI's per-monitor scale factor, `dpi / 96`.
     #[cfg(test)]
     fn scale_factor(&self) -> f32 {
         scale_factor(self.dpi)
@@ -73,21 +68,17 @@ impl RingPlacement {
     }
 }
 
-/// One native monitor snapshot for the notice window, kept through
-/// bootstrap-window creation.
 pub(crate) struct NoticePlacement {
     display_id: DisplayId,
     display: Bounds<DevicePixels>,
-    /// The monitor without the taskbar (`rcWork`), where the notice sits.
+    /// Without the taskbar (`rcWork`).
     work: Bounds<DevicePixels>,
-    /// The selected monitor's effective DPI, as for the ring.
     dpi: u32,
-    /// The notice window's size in logical pixels.
+    /// In logical pixels.
     size: Size<Pixels>,
 }
 
 impl NoticePlacement {
-    /// The notice window, opened as the same 1px bootstrap as the ring.
     pub(crate) fn openings(&self) -> Vec<WindowOptions> {
         vec![WindowOptions {
             display_id: Some(self.display_id),
@@ -100,7 +91,6 @@ impl NoticePlacement {
         }]
     }
 
-    /// The notice at the bottom centre of the work area, above the taskbar.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "notice dimensions scaled by a native display DPI fit in screen-sized i32 pixels"
@@ -116,8 +106,6 @@ impl NoticePlacement {
             work.left() + DevicePixels((work.size.width.0 - width.0) / 2),
             work.bottom() - height - scaled(BOTTOM_MARGIN),
         );
-        // A work area smaller than the notice anchors it to the top-left, as
-        // an undersized display does for the ring.
         let max = point(
             (work.right() - width).max(work.left()),
             (work.bottom() - height).max(work.top()),
@@ -126,8 +114,6 @@ impl NoticePlacement {
     }
 }
 
-/// The 1px bootstrap at the monitor's centre, in its logical pixels.
-///
 /// GPUI validates requested bounds by scaling their centre with the requested
 /// monitor's own factor. Bounds that land elsewhere are replaced by its
 /// default (large, and here visible) window, so they must be expressed for
@@ -137,7 +123,6 @@ fn bootstrap_bounds(display: Bounds<DevicePixels>, dpi: u32) -> Bounds<Pixels> {
         .to_pixels(scale_factor(dpi))
 }
 
-/// GPUI's per-monitor scale factor, `dpi / 96`.
 #[expect(
     clippy::cast_precision_loss,
     reason = "effective DPIs are a few hundred, exactly representable in f32"
@@ -164,7 +149,6 @@ mod tests {
         }
     }
 
-    /// The single positioned window this placement opens.
     #[track_caller]
     fn opened(placement: &RingPlacement) -> WindowOptions {
         let mut windows = placement.openings().into_iter().flatten();
@@ -174,7 +158,7 @@ mod tests {
         options
     }
 
-    /// Mirror GPUI's validation: the requested bounds, scaled by the requested
+    /// Mirrors GPUI's validation: the requested bounds, scaled by the requested
     /// monitor's own factor, must land back on that monitor as a 1px window.
     #[track_caller]
     fn assert_bootstrap_on_display(placement: &RingPlacement) {

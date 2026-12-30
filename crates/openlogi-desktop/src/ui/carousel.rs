@@ -1,15 +1,5 @@
-//! A centered, horizontally scrolling carousel of equal-size cards.
-//!
-//! The row centres while its cards fit the viewport and becomes scrollable when
-//! they overflow. A card cut by an edge fades out into the surface behind the
-//! carousel instead of being clipped hard. Selecting an item scrolls it fully
-//! into view; arrows beside the row navigate the controlled selection.
-//!
-//! Controlled, in the same spirit as [`gpui_kit::component::tab::TabBar`]: the caller
-//! owns the selected index ([`Carousel::selected`]) and item count
-//! ([`Carousel::len`]), supplies items through [`Carousel::render_item`] (invoked
-//! per slot with whether it is selected), and reacts to
-//! navigation through [`Carousel::on_select`].
+//! Controlled, in the same spirit as [`gpui_kit::component::tab::TabBar`]: the
+//! caller owns the selected index.
 //!
 //! ```ignore
 //! Carousel::new("devices", rems(15.))
@@ -39,13 +29,11 @@ use super::theme;
 type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App) + 'static>;
 type ItemRenderer = Rc<dyn Fn(usize, bool, &mut Window, &mut App) -> AnyElement + 'static>;
 
-/// Side padding of the scrolling row.
 const ROW_PAD: Rems = rems(1.5);
 /// How far past an edge a card must reach before its fade is at full
 /// strength, so the fade grows in while scrolling rather than popping.
 const FADE_RAMP: Rems = rems(2.);
 
-/// A controlled equal-size card carousel. See the module docs.
 #[derive(IntoElement)]
 pub struct Carousel {
     id: ElementId,
@@ -59,7 +47,7 @@ pub struct Carousel {
 }
 
 impl Carousel {
-    /// Create a carousel whose cards are `card_w` wide. `id` keys scroll state.
+    /// `id` keys scroll state.
     pub fn new(id: impl Into<ElementId>, card_w: Rems) -> Self {
         Self {
             id: id.into(),
@@ -73,22 +61,21 @@ impl Carousel {
         }
     }
 
-    /// Total number of items.
     #[must_use]
     pub fn len(mut self, len: usize) -> Self {
         self.len = len;
         self
     }
 
-    /// The selected item, clamped to range when rendered.
+    /// Clamped to range when rendered.
     #[must_use]
     pub fn selected(mut self, index: usize) -> Self {
         self.selected = index;
         self
     }
 
-    /// Item renderer, called per slot with `(index, selected)`. Reads live data
-    /// each render, so it never goes stale.
+    /// Called per slot with `(index, selected)`. Reads live data each render, so it
+    /// never goes stale.
     #[must_use]
     pub fn render_item(
         mut self,
@@ -98,22 +85,19 @@ impl Carousel {
         self
     }
 
-    /// Gap between items. Default 1rem.
     #[must_use]
     pub fn gap(mut self, gap: Rems) -> Self {
         self.gap = gap;
         self
     }
 
-    /// The fill behind the carousel, which cards scrolled past an edge fade
-    /// into. Defaults to the page background.
+    /// The fill behind the carousel, which cards scrolled past an edge fade into.
     #[must_use]
     pub fn surface(mut self, color: impl Into<Hsla>) -> Self {
         self.surface = Some(color.into());
         self
     }
 
-    /// Called with the new index when an arrow is activated.
     #[must_use]
     pub fn on_select(mut self, handler: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(handler));
@@ -128,11 +112,6 @@ impl RenderOnce for Carousel {
 }
 
 impl Carousel {
-    /// Every item renders at `card_w` in a horizontally scrollable row that
-    /// centres while the cards fit the viewport and left-aligns (so the scroll
-    /// reaches the first card) once they overflow. Prev/next arrows flank the
-    /// row; each card's click and selected styling come from `render_item`.
-    /// The carousel is as tall as its cards; the caller places it.
     fn render_row(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             id,
@@ -192,7 +171,6 @@ impl Carousel {
                 .children(items)
                 .child(div().flex_1().min_w(edge_spacer));
 
-            // Prev/next arrows sit outside the row, beside its faded edges.
             let stage = h_flex()
                 .w_full()
                 .items_center()
@@ -233,10 +211,9 @@ impl Carousel {
     }
 }
 
-/// Fade each card the row's edges cut into `surface`, from where the card
-/// becomes visible to full strength at the edge, so no card ends in a hard
-/// clip. A fully visible card is never covered. Painted from the scroll
-/// state of the frame being drawn; `cards` are the row's child indices.
+/// Without the fade, a card cut by the row's edge ends in a hard clip. Painted
+/// from the scroll state of the frame being drawn; `cards` are the row's child
+/// indices.
 fn edge_fades(
     scroll: ScrollHandle,
     cards: RangeInclusive<usize>,
@@ -251,7 +228,6 @@ fn edge_fades(
             let clear = linear_color_stop(surface.opacity(0.), 0.);
             for card in cards.clone().filter_map(|ix| scroll.bounds_for_item(ix)) {
                 let (left, right) = (card.left() + shift, card.right() + shift);
-                // Cut by the trailing edge: fade rightwards over its visible part.
                 if left < view.right() && right > view.right() {
                     let strength = ((right - view.right()) / ramp).min(1.);
                     window.paint_quad(fill(
@@ -266,7 +242,6 @@ fn edge_fades(
                         ),
                     ));
                 }
-                // Cut by the leading edge: the same, mirrored.
                 if left < view.left() && right > view.left() {
                     let strength = ((view.left() - left) / ramp).min(1.);
                     window.paint_quad(fill(

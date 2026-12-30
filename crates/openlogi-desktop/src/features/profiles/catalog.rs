@@ -1,5 +1,3 @@
-//! Installed-application discovery and icon state for profile UI.
-
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -34,9 +32,8 @@ impl ProfileIconCache {
     }
 }
 
-/// One application icon as the UI sees it right now. The two icon-less states
-/// render differently so an in-flight resolve does not look like a permanent
-/// missing icon.
+/// The two icon-less states render differently so an in-flight resolve does not
+/// look like a permanent missing icon.
 pub(super) enum ApplicationIconState {
     Ready(Arc<RenderImage>),
     Loading,
@@ -49,8 +46,6 @@ enum CatalogLoad {
     Failed,
 }
 
-/// Search, expansion, and discovery state for the Add App picker.
-///
 /// The entity owns the one-shot discovery task so closing the app window
 /// cancels work whose result no view can consume. Host enumeration stays on
 /// GPUI's background executor and never delays the first paint.
@@ -60,11 +55,9 @@ pub(crate) struct AppCatalogPicker {
     load: CatalogLoad,
     preferred_identity: IdentityKind,
     icons: ProfileIconCache,
-    /// One in-flight icon resolve per application; dropping the picker
-    /// cancels whatever has not landed yet.
+    /// Dropping the picker cancels whatever has not landed yet.
     icon_tasks: HashMap<String, Task<()>>,
-    /// Keeps the catalog list's scroll position across repaints and feeds its
-    /// scrollbar.
+    /// Keeps the scroll position across repaints.
     list_scroll: UniformListScrollHandle,
     _search_subscription: Subscription,
     _discovery_task: Task<()>,
@@ -146,9 +139,8 @@ impl AppCatalogPicker {
             .update(cx, |search, cx| search.set_value("", window, cx));
     }
 
-    /// Start a background resolve for `app`'s icon unless one already
-    /// finished or is in flight. Each application resolves independently and
-    /// repaints on arrival, so a slow icon never holds up the rest.
+    /// Each application resolves independently and repaints on arrival, so a slow
+    /// icon never holds up the rest.
     pub(super) fn ensure_icon(&mut self, app: &str, cx: &mut Context<Self>) {
         if self.icons.icons.borrow().contains_key(app) || self.icon_tasks.contains_key(app) {
             return;
@@ -273,11 +265,9 @@ fn preferred_identity_kind(runtime: Option<IdentityKind>) -> IdentityKind {
     }
 }
 
-/// The installed application's Finder icon for a profile identifier.
-///
-/// Only macOS has an icon backend. Launch Services resolves bundle identifiers
-/// to a small RGBA rendition. Executable paths that do not resolve use the
-/// existing monogram fallback. Run this blocking lookup on the background executor.
+/// Only macOS has an icon backend. Executable paths that do not resolve use the
+/// existing monogram fallback. Run this blocking lookup on the background
+/// executor.
 fn application_icon(identifier: &str) -> Option<Arc<RenderImage>> {
     #[cfg(target_os = "macos")]
     {
@@ -301,8 +291,8 @@ fn application_icon(identifier: &str) -> Option<Arc<RenderImage>> {
     }
 }
 
-/// Wrap straight-alpha RGBA pixels as a gpui texture. [`RenderImage`] frames
-/// hold BGRA, so red and blue swap in place first.
+/// `rgba` is straight-alpha; [`RenderImage`] frames hold BGRA, so red and blue
+/// swap in place first.
 #[cfg(target_os = "macos")]
 fn image_from_rgba(width: u32, height: u32, mut rgba: Vec<u8>) -> Option<Arc<RenderImage>> {
     let (pixels, _) = rgba.as_chunks_mut::<4>();

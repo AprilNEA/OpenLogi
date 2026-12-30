@@ -1,6 +1,3 @@
-//! The device-detail screen: the header (back + name + section tabs), and the
-//! section bodies (Buttons, Keys, Pointer, Lighting, Camera, Device).
-
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Rems, Role, SharedString,
@@ -53,15 +50,12 @@ mod overview;
 /// one pixel at every interface scale, so keep a little slack for it below 100 %.
 const LIGHT_CONTROLS_W: Rems = rems(25.);
 const LIGHT_CONTROLS_MIN_W: Rems = rems(22.5);
-/// The narrowest column of a two-column tab body; below two of these plus
-/// their gap, the columns wrap into a stack.
 const COLUMN_MIN_W: Rems = rems(20.75);
-/// The gap between those columns, and between the cards in them.
 const COLUMN_GAP: Rems = rems(1.);
 
-/// Compact device identity bar. Section navigation belongs to the workspace
-/// rail below; pairing belongs to the Devices screen, so neither competes with
-/// the device name and status here.
+/// Section navigation belongs to the workspace rail below; pairing belongs to
+/// the Devices screen, so neither competes with the device name and status
+/// here.
 pub(super) fn detail_header(
     record: Option<&DeviceRecord>,
     cx: &mut Context<AppView>,
@@ -72,14 +66,10 @@ pub(super) fn detail_header(
         |r| r.display_name.clone(),
     );
     let online = record.map(DeviceRecord::is_online);
-    // Connected is the usual case and stays quiet. Offline and a lost agent
-    // (the device still reads online) are the exceptions the badge exists for.
     let agent_live = AppState::try_read(cx).is_some_and(agent_live);
     let battery = record
         .and_then(|r| r.battery.as_ref())
         .map(BatteryIndicator::inline);
-    // The name takes the room the status leaves and truncates only when
-    // that runs out, at any interface scale.
     top_bar(pal)
         .child(bar_action().child(back_button(cx)))
         .child(
@@ -102,7 +92,6 @@ pub(super) fn detail_header(
         )
 }
 
-/// Long-lived child panels rendered by the device workspace.
 pub(super) struct DetailPanels<'a> {
     pub mouse_model: &'a gpui::Entity<MouseModelView>,
     pub action_ring: &'a gpui::Entity<ActionRingPanel>,
@@ -120,9 +109,7 @@ pub(super) struct DetailPanels<'a> {
     pub audio_panel: &'a gpui::Entity<AudioPanel>,
 }
 
-/// The device-detail workspace below the identity bar: stable navigation rail
-/// beside the active section. `active` arrives pre-resolved against this
-/// device's tab set.
+/// `active` arrives pre-resolved against this device's tab set.
 pub(super) fn detail_content(
     panels: &DetailPanels<'_>,
     profile_icons: &ProfileIconCache,
@@ -201,9 +188,9 @@ pub(super) fn detail_content(
         )
 }
 
-/// Stable workspace navigation. Keeping the section names visible makes the
-/// device page scan like a settings workspace rather than a toolbar full of
-/// modes, while the selected fill supplies one strong location signal.
+/// Keeping the section names visible makes the device page scan like a settings
+/// workspace rather than a toolbar full of modes, while the selected fill
+/// supplies one strong location signal.
 fn detail_navigation(
     tabs: &[DetailTab],
     active: DetailTab,
@@ -287,8 +274,6 @@ fn detail_tab_icon(tab: DetailTab) -> &'static str {
     }
 }
 
-/// Buttons tab: profile context above the selectable device canvas and fixed
-/// binding inspector.
 fn buttons_tab(
     mouse_model: &gpui::Entity<MouseModelView>,
     profile_icons: &ProfileIconCache,
@@ -353,10 +338,10 @@ fn gshift_layer_bar(cx: &mut Context<AppView>) -> Option<impl IntoElement> {
     )
 }
 
-/// `tab`'s scrolling body. A `Scrollable` keys its scroll position by call
-/// site, and this one call site serves every tab, so the id carries the tab:
-/// each tab gets its own position, dropped while the tab is hidden, and opens
-/// at its top instead of at the offset another tab was scrolled to.
+/// A `Scrollable` keys its scroll position by call site, and this one call site
+/// serves every tab, so the id carries the tab: each tab gets its own position,
+/// dropped while the tab is hidden, and opens at its top instead of at the
+/// offset another tab was scrolled to.
 fn tab_body(
     tab: DetailTab,
     width: ContentWidth,
@@ -375,9 +360,6 @@ fn tab_body(
         .child(div().w_full().max_w(width.rems()).child(content))
 }
 
-/// Keys tab: the function-row remapper for a keyboard, with the Buttons tab's
-/// profile selector when [`DetailTab::edits_app_profiles`] says a keypad's
-/// keys bind per app.
 fn keys_tab(
     keyboard_model: &gpui::Entity<FunctionRowView>,
     profile_icons: &ProfileIconCache,
@@ -427,11 +409,8 @@ fn action_ring_tab(
         ))
 }
 
-/// Pointer tab: the DPI panel, the SmartShift wheel controls, and the
-/// scroll-wheel preferences, each in a titled card, then momentum scrolling
-/// across the bottom. Use a responsive two-column grid that still fits the
-/// window's 720 px minimum width, so these short controls don't force a
-/// vertical scroll.
+/// A responsive two-column grid that still fits the window's 720 px minimum
+/// width, so these short controls don't force a vertical scroll.
 fn pointer_tab(
     dpi_panel: &gpui::Entity<DpiPanel>,
     smartshift_panel: &gpui::Entity<SmartShiftPanel>,
@@ -583,42 +562,35 @@ fn pointer_grid_card(card: impl IntoElement) -> impl IntoElement {
     div().min_w(COLUMN_MIN_W).flex_1().h_full().child(card)
 }
 
-/// What the scrolling card shows for the selected device — `Default` is the
-/// no-device (or unreadable-state) blank.
+/// `Default` is the no-device (or unreadable-state) blank.
 #[derive(Default)]
 struct ScrollingFacts {
-    /// The persisted inversion setting. Independent of
-    /// `inversion_supported` — a configured inversion on a link without
-    /// support still renders, checked and disabled — so these are two named
+    /// Independent of `inversion_supported` — a configured inversion on a link
+    /// without support still renders, checked and disabled — so these are two named
     /// fields, not a sum type.
     inverted: bool,
-    /// Whether the current link reports HID++ inversion support — native or
-    /// software (see `inversion_is_software`).
     inversion_supported: bool,
-    /// Whether `inversion_supported` is true only because OpenLogi reverses
-    /// the wheel itself as it captures it (the device's own firmware has no
-    /// invert bit). Meaningless when `inversion_supported` is false.
+    /// OpenLogi reverses the wheel itself as it captures it (the device's own
+    /// firmware has no invert bit). Meaningless when `inversion_supported` is
+    /// false.
     inversion_is_software: bool,
     resolution: Option<openlogi_core::config::ScrollResolution>,
     hires: HiresWheel,
 }
 
-/// Where the device offers hi-res wheel control.
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum HiresWheel {
     /// On the current link.
     Here,
     /// Only on another of its links.
     Elsewhere,
-    /// Nowhere.
     #[default]
     Nowhere,
 }
 
-/// Explains the scrolling card's inversion toggle for the three cases a
-/// device can be in — and the middle one has to say so: a device whose
-/// firmware has no invert bit is reversed by OpenLogi's own capture layer,
-/// which is a different guarantee from the device doing it itself.
+/// The software case has to say so: a device whose firmware has no invert bit
+/// is reversed by OpenLogi's own capture layer, which is a different guarantee
+/// from the device doing it itself.
 fn inversion_description(supported: bool, is_software: bool) -> gpui::SharedString {
     match (supported, is_software) {
         (false, _) => tr!("pointer.scroll_inversion_unsupported"),
@@ -627,7 +599,6 @@ fn inversion_description(supported: bool, is_software: bool) -> gpui::SharedStri
     }
 }
 
-/// Scrolling card: per-device inversion, wheel-resolution and smooth-wheel controls.
 /// Pure config — no hardware read — so it is a plain settings block rather than
 /// an `Entity` panel like DPI / SmartShift.
 fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
@@ -695,11 +666,10 @@ fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
     )
 }
 
-/// The scrolling card's smooth-wheel switch. It follows the wheel-resolution
-/// control's reasons for being unavailable, since both need `0x2121` on this
-/// link. A smooth wheel that is already on stays switchable, so a setting made
-/// on another link can always be turned off from here. With Glide on free
-/// spin on, turning it off asks to turn both off.
+/// It follows the wheel-resolution control's reasons for being unavailable,
+/// since both need `0x2121` on this link. A smooth wheel that is already on
+/// stays switchable, so a setting made on another link can always be turned off
+/// from here.
 fn smooth_wheel_row(pal: Palette, smooth_wheel: bool, hires: HiresWheel) -> impl IntoElement {
     let available = hires == HiresWheel::Here || smooth_wheel;
     toggle_row(
@@ -723,8 +693,6 @@ fn smooth_wheel_row(pal: Palette, smooth_wheel: bool, hires: HiresWheel) -> impl
     )
 }
 
-/// The smooth-wheel row's caption: what the switch does when this link has
-/// `0x2121`, otherwise why it can't be turned on here.
 fn smooth_wheel_caption(hires: HiresWheel) -> gpui::SharedString {
     match hires {
         HiresWheel::Here => tr!("pointer.smooth_wheel_description"),
@@ -776,8 +744,7 @@ fn wheel_resolution_control(
         })
 }
 
-/// Audio tab: the headset's sidetone in one untitled card — the rail already
-/// names the page "Audio", as with Lighting.
+/// Untitled, as with Lighting: the rail already names the page.
 fn audio_tab(audio_panel: &gpui::Entity<AudioPanel>) -> impl IntoElement {
     tab_body(
         DetailTab::Audio,
@@ -790,10 +757,8 @@ fn audio_tab(audio_panel: &gpui::Entity<AudioPanel>) -> impl IntoElement {
     )
 }
 
-/// Lighting tab: the RGB controls (swatches, on/off, brightness) in an
-/// untitled card — the rail already names the page "Lighting", so a card
-/// title would only repeat it. Shown when the device reports a lighting
-/// capability — see [`DetailTab::tabs_for`].
+/// Untitled: the rail already names the page "Lighting", so a card title would
+/// only repeat it.
 fn lighting_tab(lighting_panel: &gpui::Entity<LightingPanel>) -> impl IntoElement {
     tab_body(
         DetailTab::Lighting,
@@ -806,12 +771,8 @@ fn lighting_tab(lighting_panel: &gpui::Entity<LightingPanel>) -> impl IntoElemen
     )
 }
 
-/// Camera tab: the live webcam preview over the lens controls that frame it,
-/// beside the presets and the controls that shape its light and colour. Side by side at the default window width so every
-/// control is visible without scrolling; the columns wrap to a stack when the
-/// window is too narrow. The preview drives the capture session via
-/// [`CameraPreview::set_target`] (called from `AppView`'s [`Render::render`](gpui::Render::render));
-/// the controls panel reads/writes UVC settings directly on the device.
+/// Side by side at the default window width so every control is visible without
+/// scrolling.
 fn camera_tab(
     camera_preview: &gpui::Entity<CameraPreview>,
     camera_presets: &gpui::Entity<CameraPanelPart>,
@@ -857,8 +818,7 @@ fn camera_tab(
         ))
 }
 
-/// Standalone-light controls in a separate panel from HID++ keyboard RGB. The
-/// controls card is untitled for the same reason as [`lighting_tab`]'s.
+/// The controls card is untitled for the same reason as [`lighting_tab`]'s.
 fn light_tab(
     light_panel: &gpui::Entity<LightPanel>,
     cx: &mut Context<AppView>,
@@ -910,7 +870,6 @@ fn light_tab(
     )
 }
 
-/// Whether a tab's two columns fit beside the rail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TabColumns {
     SideBySide,
@@ -918,7 +877,6 @@ enum TabColumns {
 }
 
 impl TabColumns {
-    /// Side by side as long as each column keeps [`COLUMN_MIN_W`].
     fn fitting(window: &Window) -> Self {
         let rem = window.rem_size();
         let body = window.viewport_size().width
@@ -932,8 +890,6 @@ impl TabColumns {
     }
 }
 
-/// Device tab: the device itself, then the computers it knows, then the
-/// settings only a keyboard has.
 fn device_tab(
     disable_keys_panel: &gpui::Entity<DisableKeysPanel>,
     window: &Window,
@@ -976,9 +932,7 @@ fn device_tab(
     )
 }
 
-/// `cards` dealt in turn into two columns, so both stay in use whichever cards
-/// a keyboard has; a lone card takes the full width. The columns wrap into a
-/// stack where they do not fit side by side.
+/// Dealt in turn, so both columns stay in use whichever cards a keyboard has.
 fn dealt_columns(cards: impl Iterator<Item = AnyElement>) -> gpui::Div {
     let (left, right): (Vec<_>, Vec<_>) = cards
         .enumerate()
@@ -1002,10 +956,6 @@ fn dealt_columns(cards: impl Iterator<Item = AnyElement>) -> gpui::Div {
         )
 }
 
-/// What the keyboard card knows: whether the keyboard has an Fn-lock control
-/// and which state to show (the keyboard's own reading once it lands, else the
-/// persisted preference — see `AppState::current_fn_lock_shown`), and whether
-/// its key layout can be kept on the host OS and is.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -1018,11 +968,8 @@ struct KeyboardFacts {
     keep_os_layout: bool,
 }
 
-/// Keyboard card: the Fn-lock and keep-OS-layout toggles. Fn lock is written
-/// to `config.toml` and pushed to the keyboard by the agent; the state shown
-/// is the keyboard's own reading once it lands, so a change made on the
-/// keyboard (Fn+Esc) is visible too. Keep OS layout is an agent setting: the
-/// agent sets the host OS's layout and restores it after a layout shortcut.
+/// The Fn-lock state shown is the keyboard's own reading once it lands, so a
+/// change made on the keyboard (Fn+Esc) is visible too.
 fn keyboard_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
     let facts = AppState::try_read(cx).map_or_else(KeyboardFacts::default, |state| KeyboardFacts {
         fn_lock_supported: state.current_fn_lock_supported(),
@@ -1098,7 +1045,6 @@ mod tests {
     use crate::state::{AppState, Sources};
     use crate::ui::theme;
 
-    /// The camera page, as the window root: presets, preview, and every control.
     struct CameraPage {
         preview: gpui::Entity<crate::features::camera::preview::CameraPreview>,
         presets: gpui::Entity<crate::features::camera::controls::CameraPanelPart>,
@@ -1121,8 +1067,8 @@ mod tests {
         }
     }
 
-    /// The main window's minimum size. At 125% the two camera columns wrap, so
-    /// the last control starts below the fold and has to be scrolled into view.
+    /// At 125% the two camera columns wrap, so the last control starts below the
+    /// fold and has to be scrolled into view.
     const MIN_WINDOW: gpui::Size<gpui::Pixels> = size(px(720.), px(680.));
 
     #[gpui::test]
@@ -1231,8 +1177,7 @@ mod tests {
             let body = cx
                 .debug_bounds("detail-tab-body")
                 .expect("the camera page scrolls");
-            // A point inside the window, on the scrolling body. The body's
-            // center can sit past the window once the columns have wrapped.
+            // The body's center can sit past the window once the columns have wrapped.
             cx.simulate_event(ScrollEvent {
                 position: point(body.left() + px(8.), px(300.)),
                 delta: ScrollDelta::Pixels(point(px(0.), px(-4000.))),
@@ -1242,8 +1187,7 @@ mod tests {
         }
     }
 
-    /// The workspace row: the rail beside a tab body whose card holds a
-    /// caption long enough to wrap, as the Device tab's does.
+    /// The card holds a caption long enough to wrap, as the Device tab's does.
     struct TabBodyBesideRailHost;
 
     impl Render for TabBodyBesideRailHost {
@@ -1284,8 +1228,6 @@ mod tests {
         );
     }
 
-    /// Hosts the smooth-wheel row at a card-like width for a device whose
-    /// hi-res wheel sits where `hires` says.
     struct SmoothWheelRowHost {
         hires: HiresWheel,
     }
@@ -1301,10 +1243,8 @@ mod tests {
         }
     }
 
-    /// Installs the known mouse over `config` — its link measuring `0x2121`
-    /// when `link_hires` says so — and opens the smooth-wheel row for it as
-    /// `hires` describes. Callers hold `LOCALE_LOCK`, so no other test
-    /// reflows the row between a click's mouse-down and mouse-up.
+    /// Callers hold `LOCALE_LOCK`, so no other test reflows the row between a
+    /// click's mouse-down and mouse-up.
     fn smooth_wheel_row_view(
         cx: &mut TestAppContext,
         hires: HiresWheel,
@@ -1391,7 +1331,6 @@ mod tests {
         assert!(!smooth_wheel_on(cx));
     }
 
-    /// Likewise when only another link of the device has `0x2121`.
     #[gpui::test]
     fn a_switch_whose_wheel_is_on_another_link_changes_nothing(cx: &mut TestAppContext) {
         let _locale = LOCALE_LOCK.lock().unwrap();
@@ -1413,9 +1352,6 @@ mod tests {
         assert!(!smooth_wheel_on(cx));
     }
 
-    /// With the glide on, turning the smooth wheel off asks first instead of
-    /// switching it off under the glide. What confirming does is
-    /// `commit_glide_with_smooth_wheel`'s state test.
     #[gpui::test]
     fn turning_off_the_smooth_wheel_under_the_glide_asks_first(cx: &mut TestAppContext) {
         let _locale = LOCALE_LOCK.lock().unwrap();

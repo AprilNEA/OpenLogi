@@ -1,12 +1,5 @@
-//! The Device tab's Easy-Switch card: the computers a multi-host device keeps
-//! on its channels (HID++ `0x1815`), as Logi Options+ shows them — the
-//! channel, the computer's name and OS, how the channel connects — plus which
-//! one is this computer, with a rename for devices that allow it.
-//!
-//! Nothing is stored on this computer: the device keeps each channel's name
-//! and OS in its own memory, so every tile shows its last reading. A rename
-//! goes through [`AppState::rename_easy_switch_host`], which shows the name
-//! at once and lets the device's read-back replace it.
+//! Nothing is stored on this computer: the device keeps each channel's name and
+//! OS in its own memory (HID++ `0x1815`), so every tile shows its last reading.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -32,10 +25,8 @@ use crate::ui::components::{PanelCard, control_input, save_cancel_footer};
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{self, SelectableStyle as _, Typography as _};
 
-/// Channels in a row where the tab has room for two columns.
 const TILES_ACROSS: usize = 3;
 
-/// What the card needs about the selected device.
 pub(super) struct EasySwitchFacts {
     key: DeviceKey,
     load: EasySwitchLoad,
@@ -44,8 +35,6 @@ pub(super) struct EasySwitchFacts {
 }
 
 impl EasySwitchFacts {
-    /// The selected device's Easy-Switch facts, or `None` when nothing is
-    /// selected or the device reports no Easy-Switch hosts.
     pub(super) fn current(cx: &App) -> Option<Self> {
         let state = AppState::try_read(cx)?;
         if !state.current_easy_switch_supported() {
@@ -61,9 +50,8 @@ impl EasySwitchFacts {
     }
 }
 
-/// The card, or `None` to hide it: no hosts feature, a device that turned out
-/// not to have one or reports no channels, or an offline device with no
-/// reading to show (the page header already says it is offline).
+/// An offline device with no reading to show hides the card: the page header
+/// already says it is offline.
 pub(super) fn easy_switch_card(
     facts: Option<EasySwitchFacts>,
     columns: TabColumns,
@@ -102,8 +90,6 @@ pub(super) fn easy_switch_card(
     )
 }
 
-/// One tile per channel, in the order the device's keys number them, then why
-/// the last rename did not land.
 fn host_tiles(
     key: &DeviceKey,
     hosts: &Arc<EasySwitchHosts>,
@@ -140,10 +126,7 @@ fn host_tiles(
         }))
 }
 
-/// A channel: its number as the device's key shows it, the computer's name
-/// over its details, and the rename. This computer's tile takes the selected
-/// look and says so in words; an empty channel is outlined with dashes. The
-/// text column shrinks and wraps, so a long name or translation cannot push
+/// The text column shrinks and wraps, so a long name or translation cannot push
 /// the rename out of the tile.
 fn host_tile(
     key: &DeviceKey,
@@ -239,7 +222,6 @@ fn host_tile(
         })
 }
 
-/// The computer's name, or what stands in for it.
 fn host_title(slot: &EasySwitchSlot) -> SharedString {
     match (&slot.name, slot.paired) {
         (_, false) => tr!("device.no_computer_paired"),
@@ -248,8 +230,6 @@ fn host_title(slot: &EasySwitchSlot) -> SharedString {
     }
 }
 
-/// "This computer · macOS 15.1 · Bluetooth": whatever the device reports of
-/// the computer on the channel, and nothing for an empty one.
 fn host_details(hosts: &EasySwitchHosts, slot: &EasySwitchSlot) -> String {
     let mut parts: Vec<String> = Vec::new();
     if hosts.current == Some(slot.index) {
@@ -282,9 +262,8 @@ fn refusal_text(refusal: &HostRenameRefusal) -> SharedString {
     }
 }
 
-/// Whether a typed name fits the channel, by the rules
-/// [`EasySwitchHosts::name_for`] applies: trimmed, not empty, at most the
-/// channel's byte length.
+/// By the rules [`EasySwitchHosts::name_for`] applies: trimmed, not empty, at
+/// most the channel's byte length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NameCheck {
     Fits { used: usize },
@@ -301,9 +280,6 @@ fn name_check(value: &str, max: usize) -> NameCheck {
     }
 }
 
-/// The caption under the name field: how much of the channel's room the name
-/// takes, that it is too long once it does not fit, and a prompt for a name
-/// once Save was pressed on an empty field.
 fn name_caption(check: NameCheck, max: usize, tried: bool) -> SharedString {
     match check {
         NameCheck::Fits { used } => tr!("device.host_name_length", used => used, max => max),
@@ -365,14 +341,12 @@ fn open_rename_dialog(window: &mut Window, cx: &mut App, key: DeviceKey, slot: &
     });
 }
 
-/// The field's text without NULs, which a device name cannot hold and no
-/// keyboard types.
 fn typed(input: &gpui::Entity<InputState>, cx: &App) -> String {
     without_nul(&input.read(cx).value())
 }
 
-/// `value` without NULs: a pasted NUL is dropped rather than refused, so the
-/// name the dialog checks is the name it sends.
+/// A device name cannot hold a NUL. A pasted one is dropped rather than
+/// refused, so the name the dialog checks is the name it sends.
 fn without_nul(value: &str) -> String {
     value.replace('\0', "")
 }
@@ -441,7 +415,7 @@ mod tests {
         }
     }
 
-    /// Hosts the card at a narrow card width so long names have to wrap.
+    /// Narrow, so long names have to wrap.
     struct CardHost(EasySwitchHosts, Option<HostRenameRefusal>);
 
     impl Render for CardHost {
@@ -527,7 +501,6 @@ mod tests {
         assert!(cx.debug_bounds("easy-switch-refusal").is_some());
     }
 
-    /// Empty content under the Kit root's dialog layer.
     struct DialogHost;
 
     impl Render for DialogHost {
@@ -536,7 +509,7 @@ mod tests {
         }
     }
 
-    /// A device card inside the Kit root, so its renames can open a dialog.
+    /// Inside the Kit root, so its renames can open a dialog.
     struct RootedCard {
         reachable: bool,
     }
@@ -559,11 +532,9 @@ mod tests {
         rooted_window(cx, || DialogHost)
     }
 
-    /// A window whose root view is `view`, as the app's root wraps its own.
-    ///
-    /// Motion is reduced: a dialog slides in on the wall clock, so on a slow
-    /// runner a redraw between measuring a button and clicking it would move
-    /// the button away from the click. Its resting position is what is tested.
+    /// Motion is reduced: a dialog slides in on the wall clock, so on a slow runner
+    /// a redraw between measuring a button and clicking it would move the button
+    /// away from the click. Its resting position is what is tested.
     fn rooted_window<V: Render>(
         cx: &mut TestAppContext,
         view: impl FnOnce() -> V + 'static,
@@ -638,8 +609,6 @@ mod tests {
         );
     }
 
-    /// Whether pressing channel 1's rename on a device that is `reachable` or
-    /// not opens the rename dialog.
     fn rename_opens(cx: &mut TestAppContext, reachable: bool) -> bool {
         let _locale = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
@@ -654,8 +623,6 @@ mod tests {
         assert!(rename_opens(cx, true));
     }
 
-    /// An offline device keeps its rows from the last reading, with the
-    /// rename there but disabled.
     #[gpui::test]
     fn an_offline_device_s_rename_is_disabled(cx: &mut TestAppContext) {
         assert!(!rename_opens(cx, false));

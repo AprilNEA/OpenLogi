@@ -1,5 +1,3 @@
-//! Webcam control state and camera profiles.
-
 use std::num::NonZeroU32;
 
 use openlogi_camera::{CameraControl, StreamMode};
@@ -9,9 +7,7 @@ use super::events::StateEvents;
 use super::{AppState, StateEvent};
 
 impl AppState {
-    /// Request Camera access and retain the permission poll for the app
-    /// entity's lifetime. Repeated requests reuse an active poll; a completed
-    /// poll may be replaced if authorization is still undetermined.
+    /// A completed poll may be replaced if authorization is still undetermined.
     #[cfg(target_os = "macos")]
     pub(crate) fn request_camera_access(cx: &mut gpui::App) {
         use std::time::Duration;
@@ -44,10 +40,10 @@ impl AppState {
         });
     }
 
-    /// Whether any connected device is a webcam. Gates the camera-permission UI
-    /// so it only appears when there is actually a camera to grant access to.
-    /// Only the platforms that register the permission page (macOS/Linux) call
-    /// this; Windows has no such page, so the method is scoped to match.
+    /// Gates the camera-permission UI so it only appears when there is actually a
+    /// camera to grant access to. Only the platforms that register the permission
+    /// page (macOS/Linux) call this; Windows has no such page, so the method is
+    /// scoped to match.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[must_use]
     pub fn has_camera(&self) -> bool {
@@ -56,7 +52,6 @@ impl AppState {
             .iter()
             .any(|r| matches!(r.kind, openlogi_core::device::DeviceKind::Camera))
     }
-    /// The saved value of a UVC control for `config_key`, if any.
     #[must_use]
     pub fn camera_control(&self, config_key: &str, control: CameraControl) -> Option<i32> {
         self.config
@@ -65,7 +60,6 @@ impl AppState {
             .get(control.name())
             .copied()
     }
-    /// The saved state of a camera auto toggle for `config_key`, if any.
     #[must_use]
     pub fn camera_auto(
         &self,
@@ -78,8 +72,8 @@ impl AppState {
             .get(toggle.name())
             .map(|v| *v != 0)
     }
-    /// Persist a UVC control for `config_key`. No agent IPC — webcams are
-    /// driven straight from the GUI over USB, so the agent never sees this.
+    /// No agent IPC — webcams are driven straight from the GUI over USB, so the
+    /// agent never sees this.
     pub fn commit_camera_control(
         &mut self,
         config_key: &str,
@@ -89,7 +83,6 @@ impl AppState {
         self.commit_camera_entry(config_key, control.name(), value);
         StateEvent::CameraChanged.into()
     }
-    /// Persist a camera auto toggle for `config_key` (stored as 0/1).
     pub fn commit_camera_auto(
         &mut self,
         config_key: &str,
@@ -99,11 +92,8 @@ impl AppState {
         self.commit_camera_entry(config_key, toggle.name(), i32::from(on));
         StateEvent::CameraChanged.into()
     }
-    /// The resolution and frame rate saved for `config_key`'s live preview, or
-    /// `None` when none is saved.
-    ///
-    /// Not checked against what the camera offers: that needs the device, so
-    /// the backend resolves a stale choice to the camera's default instead.
+    /// Not checked against what the camera offers: that needs the device, so the
+    /// backend resolves a stale choice to the camera's default instead.
     #[must_use]
     pub fn camera_stream_mode(&self, config_key: &str) -> Option<StreamMode> {
         let saved = self.config.camera_stream_mode(config_key)?;
@@ -114,15 +104,14 @@ impl AppState {
         })
     }
 
-    /// Persist the resolution and frame rate for `config_key`'s live preview,
-    /// which opens its stream at it. It shapes the preview alone: other
-    /// applications negotiate their own. No agent IPC, like the controls: the
-    /// preview is driven from the GUI. Saved apart from the UVC controls, so
-    /// camera profiles neither capture nor apply it.
+    /// It shapes the preview alone: other applications negotiate their own. No
+    /// agent IPC, like the controls: the preview is driven from the GUI. Saved
+    /// apart from the UVC controls, so camera profiles neither capture nor apply
+    /// it.
     ///
     /// Announces nothing when `mode` is already saved, so picking the selected
-    /// option again does not restart the stream, and nothing for a mode with a
-    /// zero in it, which no camera offers.
+    /// option again does not restart the stream, and nothing for a mode with a zero
+    /// in it, which no camera offers.
     pub fn commit_camera_stream_mode(&mut self, config_key: &str, mode: StreamMode) -> StateEvents {
         if self.camera_stream_mode(config_key) == Some(mode) {
             return StateEvents::none();
@@ -141,8 +130,6 @@ impl AppState {
         StateEvent::CameraChanged.into()
     }
 
-    /// Persist a batch of auto toggles and control values for `config_key` as
-    /// one announced change — what a reset or an applied profile writes.
     pub fn commit_camera_settings(
         &mut self,
         config_key: &str,
@@ -164,12 +151,11 @@ impl AppState {
             .edit(|config| config.set_camera_controls(config_key, controls));
         self.persist_config("camera controls");
     }
-    /// Lift settings from the legacy port-bound `camera-<unique_id>` key onto
-    /// the stable serial/model key when the latter has none. Inventory identity
-    /// for cameras is separate ([`DeviceRecord::inventory_key`](super::DeviceRecord::inventory_key));
-    /// settings never
-    /// use capture-id suffixes, so two serial-less same-model units honestly
-    /// share one settings bag rather than risk cross-assigning on port moves.
+    /// The legacy `camera-<unique_id>` key is port-bound. Settings never use
+    /// capture-id suffixes, unlike
+    /// [`DeviceRecord::inventory_key`](super::DeviceRecord::inventory_key), so two
+    /// serial-less same-model units honestly share one settings bag rather than
+    /// risk cross-assigning on port moves.
     pub fn migrate_legacy_camera_key(&mut self, config_key: &str, capture_id: &str) {
         if self.camera_key_has_settings(config_key) {
             return;
@@ -200,7 +186,6 @@ impl AppState {
             || !self.config.camera_profiles(key).is_empty()
             || self.config.camera_active_profile(key).is_some()
     }
-    /// User-saved camera profiles for `config_key` (name → snapshot).
     #[must_use]
     pub fn camera_profiles(
         &self,
@@ -208,7 +193,6 @@ impl AppState {
     ) -> std::collections::BTreeMap<String, openlogi_core::config::CameraControls> {
         self.config.camera_profiles(config_key)
     }
-    /// Save a custom camera profile and persist it.
     pub fn save_camera_profile(
         &mut self,
         config_key: &str,
@@ -220,9 +204,8 @@ impl AppState {
         self.persist_config("camera profile");
         StateEvent::CameraChanged.into()
     }
-    /// Write `snap` back into the active profile when it is a saved custom
-    /// one, so a profile is always what was last seen while it was selected.
-    /// Built-in profiles are never edited.
+    /// A profile is always what was last seen while it was selected. Built-in
+    /// profiles are never edited.
     pub fn sync_active_camera_profile(
         &mut self,
         config_key: &str,
@@ -236,19 +219,16 @@ impl AppState {
         }
         StateEvent::CameraChanged.into()
     }
-    /// Delete a custom camera profile and persist the removal.
     pub fn delete_camera_profile(&mut self, config_key: &str, name: &str) -> StateEvents {
         self.config
             .edit(|config| config.delete_camera_profile(config_key, name));
         self.persist_config("camera profile removal");
         StateEvent::CameraChanged.into()
     }
-    /// The camera profile last applied for `config_key`, if any.
     #[must_use]
     pub fn camera_active_profile(&self, config_key: &str) -> Option<String> {
         self.config.camera_active_profile(config_key)
     }
-    /// Record (and persist) which camera profile `config_key` last applied.
     pub fn commit_camera_active_profile(
         &mut self,
         config_key: &str,

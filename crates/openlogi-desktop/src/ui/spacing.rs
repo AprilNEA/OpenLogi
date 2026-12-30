@@ -1,5 +1,3 @@
-//! Interface-scale-aware spacing tokens.
-//!
 //! Values name their size at OpenLogi's 16 px baseline and resolve to rems, so
 //! the existing interface-scale setting changes text and spacing together.
 
@@ -7,23 +5,16 @@ use gpui::{Rems, rems};
 
 const BASE_REM_SIZE_IN_PX: f32 = 16.;
 
-/// A finite spacing scale for layout that should follow the interface size.
-///
-/// The variant name is the token's size in pixels at the standard 16 px rem.
 /// Fixed geometry such as one-pixel borders and device artwork should continue
 /// to use pixels directly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DynamicSpacing {
-    /// 12 px at standard scale.
     Base12,
-    /// 16 px at standard scale.
     Base16,
-    /// 20 px at standard scale.
     Base20,
 }
 
 impl DynamicSpacing {
-    /// Resolve this token in rems so the window's interface scale applies it.
     #[must_use]
     pub const fn rems(self) -> Rems {
         rems(self.base_pixels() / BASE_REM_SIZE_IN_PX)

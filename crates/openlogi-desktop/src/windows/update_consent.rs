@@ -1,10 +1,5 @@
-//! First-run prompt asking whether to enable the opt-in update check.
-//!
-//! Update checks default to off (the README's "no telemetry, no auto-update
-//! poller" promise). This small window — shown once, gated by
-//! [`AppSettings::update_prompt_seen`](openlogi_core::config::AppSettings) —
-//! is how a user opts in on first launch. Either choice marks the prompt seen
-//! so it never reappears; "Enable" also runs one check immediately.
+//! Update checks default to off, so this first-run prompt is how a user opts
+//! in. Either choice marks the prompt seen so it never reappears.
 
 use crate::ui::theme::Typography as _;
 use gpui::{
@@ -21,7 +16,6 @@ use crate::ui::components::control_button;
 use crate::ui::theme;
 use crate::windows::{self, AuxWindow};
 
-/// Standalone first-run update-consent window root view.
 pub struct UpdateConsentView {
     focus_handle: FocusHandle,
     manifest_host: Result<String, url::ParseError>,
@@ -50,7 +44,6 @@ impl AuxWindow for UpdateConsentView {
     }
 }
 
-/// Open the first-run update-consent window.
 pub fn open(cx: &mut App) {
     windows::open_or_focus(
         |reg| &mut reg.update_consent,
@@ -61,8 +54,8 @@ pub fn open(cx: &mut App) {
     );
 }
 
-/// Persist the user's answer, run one check if they opted in, and close. The
-/// check is the launch check's: no window, the result in Settings → Updates.
+/// The check is the launch check's: no window, the result in Settings →
+/// Updates.
 fn answer(enabled: bool, window: &mut Window, cx: &mut App) {
     AppState::apply(cx, |state| state.record_update_consent(enabled));
     if enabled {
@@ -87,8 +80,7 @@ impl Render for UpdateConsentView {
             .key_context(DIALOG_KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(|_: &Dismiss, window, cx| answer(false, window, cx))
-            // Only where the compositor left the chrome to us; the centred
-            // content sits in the flex-column below it.
+            // Only where the compositor left the chrome to us.
             .when(windows::needs_client_titlebar(window), |this| {
                 this.child(windows::aux_title_bar(tr!("app.openlogi"), cx))
             })

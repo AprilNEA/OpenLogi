@@ -1,12 +1,8 @@
-//! The vendored glyphs the overlay draws — Actions Ring slots and its
-//! notices — as a GPUI `AssetSource` and as plain bytes.
-//!
 //! Both frontends draw ring slots, so both need these bytes; nothing else in
 //! either app's artwork is shared, which is why this source serves *only*
 //! `action-icons/` and reports every other path as absent. A frontend needing
 //! more composes this with its own source rather than growing this one —
-//! anything added here is added to the overlay too. The agent reads the same
-//! bytes through [`embedded_icon`] to draw keypad LCD keys.
+//! anything added here is added to the overlay too.
 //!
 //! Embedding via `include_bytes!` means the paths resolve identically inside a
 //! packaged `.app` and from a dev build; a filesystem path would not.
@@ -17,15 +13,10 @@ use std::borrow::Cow;
 #[cfg(feature = "gpui")]
 use gpui::{AssetSource, Result, SharedString};
 
-/// Vendored [lucide](https://lucide.dev) icons (ISC license), embedded so they
-/// resolve identically in a packaged `.app` and a dev build. Served under the
-/// `action-icons/` path prefix and rendered via `svg().path(..)` or
-/// `Icon::empty().path(..)`. Mostly command glyphs for the binding menus
-/// (paste / cut / volume / lock / …), plus the chrome marks gpui-component's
-/// bundled `IconName` set does not cover — About-page icons, and `mouse-left` /
-/// `mouse-right`, which are lucide's `mouse` with one button filled in, and
-/// `square-1` … `square-3`, lucide's `square` around the digits of its
-/// `heading-1` … `heading-3`, for the Easy-Switch channel actions.
+/// Vendored [lucide](https://lucide.dev) icons (ISC license). `mouse-left` /
+/// `mouse-right` are lucide's `mouse` with one button filled in, and `square-1`
+/// … `square-3` are lucide's `square` around the digits of its `heading-1` …
+/// `heading-3`.
 ///
 /// `x.svg` duplicates `IconName::Close` on purpose: the overlay does not depend
 /// on gpui-component, and its ring cancel target has to match the settings-side
@@ -108,19 +99,15 @@ const ACTION_ICONS: &[(&str, &[u8])] = &[
     ("action-icons/x.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/x.svg"))),
 ];
 
-/// The Actions Ring's centre cancel mark. Both processes draw that target —
-/// the overlay for real, the settings app as a preview — and they have to be
-/// the same mark, so neither side names the asset itself.
+/// Both processes draw the ring's cancel target — the overlay for real, the
+/// settings app as a preview — and they have to be the same mark, so neither
+/// side names the asset itself.
 pub const RING_CANCEL_ICON: &str = "action-icons/x.svg";
 
-/// The glyph on the overlay's low-battery notice.
 pub const LOW_BATTERY_ICON: &str = "action-icons/battery-low.svg";
 
-/// The glyph on the overlay's lock-key indicator.
 pub const LOCK_KEY_ICON: &str = "action-icons/keyboard.svg";
 
-/// The embedded SVG for an `action-icons/…` asset path — the same path
-/// `ActionRingIcon::asset_path` names — or `None` for any other path.
 #[must_use]
 pub fn embedded_icon(path: &str) -> Option<&'static [u8]> {
     ACTION_ICONS
@@ -129,7 +116,6 @@ pub fn embedded_icon(path: &str) -> Option<&'static [u8]> {
         .map(|(_, bytes)| *bytes)
 }
 
-/// GPUI asset source for the embedded ring glyphs, and nothing else.
 #[cfg(feature = "gpui")]
 pub struct ActionIcons;
 
@@ -214,9 +200,8 @@ mod tests {
         }
     }
 
-    /// The GPUI source serves exactly the embedded table: a hit is the same
-    /// bytes, and a path outside `action-icons/` is absent rather than an
-    /// error, so a composed source falls through to the next one.
+    /// A path outside `action-icons/` is absent rather than an error, so a composed
+    /// source falls through to the next one.
     #[cfg(feature = "gpui")]
     #[test]
     fn the_asset_source_serves_the_embedded_bytes_and_nothing_else() {

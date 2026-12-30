@@ -1,5 +1,3 @@
-//! Per-device RGB keyboard lighting settings.
-
 use openlogi_core::config::Lighting;
 use openlogi_core::device_order::PhysicalDeviceKey;
 use tracing::debug;
@@ -8,8 +6,6 @@ use super::events::StateEvents;
 use super::{AppState, StateEvent};
 
 impl AppState {
-    /// The lighting config for the active device, or the default when none is
-    /// stored / no device is selected.
     #[must_use]
     pub fn lighting(&self) -> Lighting {
         self.current_record()
@@ -19,8 +15,7 @@ impl AppState {
             })
             .unwrap_or_default()
     }
-    /// The stored lighting config for `key` on `route_key`, or `None` when
-    /// unset (or overridden to unset on that link).
+    /// `None` also when overridden to unset on that link.
     #[must_use]
     pub fn lighting_for(&self, key: &str, route_key: &str) -> Option<Lighting> {
         if PhysicalDeviceKey::is_transient(key)
@@ -38,8 +33,6 @@ impl AppState {
             .and_then(|device| device.effective_lighting(route_key))
             .cloned()
     }
-    /// Persist a new lighting config for the active device and push it to the
-    /// hardware (best-effort). No-op when no device is selected.
     pub fn commit_lighting(&mut self, lighting: Lighting) -> StateEvents {
         let events = self.for_current_device(StateEvent::LightingChanged);
         let Some(record) = self.current_record() else {

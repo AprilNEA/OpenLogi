@@ -1,5 +1,3 @@
-//! Persisting a change: the rollback on a read-only config and the agent reload that follows.
-
 use super::*;
 use openlogi_core::config::{ConfigEdit, ConfigFile, ConfigRevision, MouseProfileTarget};
 use openlogi_core::update_feed::UpdateChannel;
@@ -186,8 +184,6 @@ fn momentum_scrolling_change_reloads_the_agent_once() {
     assert!(receiver.try_recv().is_err());
 }
 
-/// A device's own momentum settings survive a change to Settings → General,
-/// and choosing the General value clears them.
 #[test]
 fn a_device_momentum_override_clears_when_it_matches_general() {
     let resolver = AssetResolver::new();
@@ -297,9 +293,7 @@ fn lock_key_notifications_persist_and_reload_only_when_changed() {
 /// A live language switch runs inside `AppState::update`, and the menu rebuild
 /// it schedules reads the same entity (the Device menu lists devices). Rebuilt
 /// synchronously that read is re-entrant and panics ("cannot read … while it is
-/// already being updated"), which crashed 0.8.0 on every language change —
-/// announcing the switch must defer the rebuild until the update returns the
-/// lease.
+/// already being updated"), which crashed 0.8.0 on every language change.
 #[gpui::test]
 fn language_switch_rebuilds_menus_after_the_state_update(cx: &mut gpui::TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock();
@@ -392,8 +386,6 @@ fn file_changed_after_general_save_reconciles_external_settings_without_resaving
     assert!(receiver.try_recv().is_err());
 }
 
-/// Picking a channel in a user-edited file adds the `update_channel` line and
-/// keeps every other byte, comments included.
 #[test]
 fn an_update_channel_pick_adds_only_its_line_to_a_user_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -409,8 +401,6 @@ fn an_update_channel_pick_adds_only_its_line_to_a_user_file() {
         (state, receiver)
     };
 
-    // The writer lays out the file with an app-settings table; the user then
-    // annotates it.
     let (mut state, _receiver) = file_backed(&resolver);
     let _ = state.commit_animate_desktop_switch(false);
     let written = std::fs::read_to_string(&path).unwrap();
@@ -444,8 +434,8 @@ fn an_update_channel_pick_adds_only_its_line_to_a_user_file() {
     );
 }
 
-/// What the agent reports once it loaded `config.toml` at `revision`. It is
-/// still scanning, so nothing else in the snapshot changes the state.
+/// The agent is still scanning, so nothing else in the snapshot changes the
+/// state.
 fn agent_loaded(revision: ConfigRevision) -> AgentSnapshot {
     AgentSnapshot {
         status: AgentStatus {
@@ -471,8 +461,6 @@ fn agent_loaded(revision: ConfigRevision) -> AgentSnapshot {
     }
 }
 
-/// A file-backed state at `path` holding the known mouse, and its commands
-/// with the startup ones drained.
 fn file_backed_mouse(
     path: &std::path::Path,
     resolver: &AssetResolver,
@@ -491,10 +479,6 @@ fn file_backed_mouse(
     (state, receiver)
 }
 
-/// Another writer's save that the agent reports it loaded is adopted: the
-/// window shows it, has the agent confirm that revision, and its next save
-/// builds on it instead of conflicting with it. A report of a file this
-/// window has already saved over — the agent is behind — adopts nothing.
 #[test]
 fn a_save_another_writer_made_is_adopted_once_the_agent_loads_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -539,8 +523,6 @@ fn a_save_another_writer_made_is_adopted_once_the_agent_loads_it() {
     assert!(saved.app_settings.animate_desktop_switch);
 }
 
-/// A report of another writer's save whose file could not be read is
-/// looked at again with the next snapshot, not forgotten.
 #[test]
 fn another_writers_save_is_adopted_after_a_failed_read() {
     let dir = tempfile::tempdir().unwrap();
@@ -562,9 +544,6 @@ fn another_writers_save_is_adopted_after_a_failed_read() {
     assert!(state.app_settings().smooth_scroll);
 }
 
-/// A DPI the mouse has not answered yet is not saved: adopting another
-/// writer's save keeps showing it, and the mouse's answer saves it on top
-/// of the adopted file.
 #[test]
 fn adopting_another_writers_save_keeps_a_dpi_the_mouse_has_not_answered() {
     let dir = tempfile::tempdir().unwrap();

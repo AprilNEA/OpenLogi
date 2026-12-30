@@ -1,5 +1,3 @@
-//! Switchable grid, list, and carousel layouts for the Home device gallery.
-
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
     AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
@@ -32,11 +30,8 @@ pub(super) fn device_view_switcher(
     current: DeviceViewMode,
     view: gpui::Entity<AppView>,
 ) -> impl IntoElement {
-    /// Grid / list / carousel as one segmented control. The chosen segment
-    /// takes `SelectableStyle::selected_segment` like the app's other
-    /// segmented controls, which reads the theme at render time. Not a stock
-    /// `Toggle`: it hovers with the fill it marks its checked state with, so a
-    /// hovered mode would look selected too.
+    /// Not a stock `Toggle`: it hovers with the fill it marks its checked state
+    /// with, so a hovered mode would look selected too.
     #[derive(IntoElement)]
     struct Switcher {
         current: DeviceViewMode,
@@ -96,17 +91,14 @@ pub(super) fn device_view_switcher(
     Switcher { current, view }
 }
 
-/// Gap between gallery cards.
 const GALLERY_GAP: Rems = rems(1.);
-/// Inset of the grid from the window edges.
 const GALLERY_PAD: Rems = rems(1.5);
-/// Most cards a grid row holds; a wider window centres the grid instead.
 const GALLERY_MAX_COLUMNS: u16 = 3;
-/// Fixed carousel width: three cards plus navigation fit the default window.
+/// Three cards plus navigation fit the default window.
 const CAROUSEL_CARD_W: Rems = rems(21.25);
 
-/// Render the persisted Home layout. All three modes share ordering, metadata,
-/// accessibility, and active-device semantics; only spatial density changes.
+/// All three modes share ordering, metadata, accessibility, and active-device
+/// semantics; only spatial density changes.
 pub(in crate::app) fn device_gallery(window: &Window, cx: &mut Context<AppView>) -> AnyElement {
     let mode = AppState::try_read(cx).map_or(DeviceViewMode::Grid, |state| {
         state.app_settings().device_view_mode
@@ -118,16 +110,14 @@ pub(in crate::app) fn device_gallery(window: &Window, cx: &mut Context<AppView>)
     }
 }
 
-/// Connected devices first, preserving AppState's deterministic route order
-/// within the connected and offline groups.
+/// Preserves AppState's deterministic route order within the connected and
+/// offline groups.
 pub(in crate::app) fn ordered_device_indices(records: &[DeviceRecord]) -> Vec<usize> {
     let mut indices: Vec<_> = (0..records.len()).collect();
     indices.sort_by_key(|index| !records[*index].is_online());
     indices
 }
 
-/// Columns of the Home grid across `width`: as many minimum-width cards as
-/// fit, capped at [`GALLERY_MAX_COLUMNS`], and never none.
 fn grid_columns(width: Pixels, rem: Pixels) -> u16 {
     let card = theme::GALLERY_CARD_MIN_W.to_pixels(rem);
     let gap = GALLERY_GAP.to_pixels(rem);
@@ -139,8 +129,7 @@ fn grid_columns(width: Pixels, rem: Pixels) -> u16 {
 
 /// Equal-width columns for every row, so a short last row lines up under the
 /// rows above instead of stretching its cards. The column count follows the
-/// window, which the gallery spans; the grid stops growing once its cards
-/// reach their maximum width.
+/// window, which the gallery spans.
 fn device_grid(window: &Window, cx: &mut Context<AppView>) -> impl IntoElement {
     let view = cx.entity();
     let pal = theme::palette(cx);
@@ -280,9 +269,8 @@ fn device_card_element(
     device_entry_interaction(card, record, connectivity, active, enabled, view, pal)
 }
 
-/// The selection mark, states, accessibility, and click shared by a gallery
-/// card and a list row, so the two layouts open and announce a device the same
-/// way.
+/// Shared by a gallery card and a list row, so the two layouts open and
+/// announce a device the same way.
 fn device_entry_interaction(
     entry: BaseButton,
     record: &DeviceRecord,

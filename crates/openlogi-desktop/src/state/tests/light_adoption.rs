@@ -1,6 +1,3 @@
-//! Changes made on a light itself: the agent reports them, and the desktop
-//! keeps them as the light's settings, as Options+ does.
-
 use openlogi_core::device::{ChangedOnLight, LightState};
 use openlogi_ipc::{ChosenLight, ObservedLight};
 
@@ -23,8 +20,7 @@ fn capabilities() -> LightCapabilities {
     }
 }
 
-/// A Litra Glow reached under `identity`; a serial number makes it one
-/// whose settings are saved.
+/// A serial number makes it a light whose settings are saved.
 fn glow(identity: &str, serial: Option<&str>, online: bool) -> StandaloneDevice {
     StandaloneDevice {
         address: RawDeviceAddress {
@@ -65,8 +61,7 @@ fn state_with(
     (state, receiver)
 }
 
-/// `light` reading back `on`, `brightness` lumens (135 lm is 50 %) and
-/// `kelvin`, with `changed` made on the light itself.
+/// `brightness` is in lumens: 135 lm is 50 %.
 fn observed(
     light: &StandaloneDevice,
     (on, brightness, kelvin): (bool, u16, u16),
@@ -92,8 +87,8 @@ fn brightness_changed_to(percent: u8) -> ChangedOnLight {
     }
 }
 
-/// The adoption saves and reloads once, with no chosen controls: the saved
-/// values are copies of what the lights reported, not choices of the user.
+/// No chosen controls: the saved values are copies of what the lights reported,
+/// not choices of the user.
 fn saved_and_reloaded(commands: &[Command]) -> bool {
     matches!(
         commands,
@@ -126,8 +121,7 @@ fn a_change_on_a_saved_light_replaces_only_that_value_and_reloads_once() {
     assert_eq!(state.light(), LightSettings::new(true, 50, Some(4000)));
     assert!(saved_and_reloaded(&drain(&mut receiver)));
 
-    // The agent reports the change until its reload; keeping it again saves
-    // nothing.
+    // The agent reports the change until its reload.
     assert_eq!(state.adopt_changes_on_lights(&lights), []);
     assert!(drain(&mut receiver).is_empty());
 }
@@ -239,7 +233,6 @@ fn a_write_the_ipc_client_can_no_longer_answer_stops_holding_back_changes_on_the
             WriteError::AgentUnavailable.to_string()
         ))
     );
-    // The confirmed power write is kept; the unconfirmed brightness rolls back.
     let accepted = LightSettings::new(false, LightSettings::default().brightness_percent, None);
     assert_eq!(state.config.light(key.as_str()), Some(accepted));
     drain(&mut receiver);
@@ -408,7 +401,6 @@ fn an_agent_snapshot_keeps_the_changes_it_reports() {
     );
 }
 
-/// The controls a save chose, if the commands are exactly one reload.
 fn chosen_by_reload(commands: &[Command]) -> Option<Vec<ChosenLight>> {
     match commands {
         [Command::ReloadConfig(ReloadConfig { chosen, .. })] => Some(chosen.clone()),
@@ -416,7 +408,6 @@ fn chosen_by_reload(commands: &[Command]) -> Option<Vec<ChosenLight>> {
     }
 }
 
-/// The offline Glow, saved at 80 % and 4000 K.
 fn offline_saved_glow() -> (
     AppState,
     tokio::sync::mpsc::UnboundedReceiver<Command>,

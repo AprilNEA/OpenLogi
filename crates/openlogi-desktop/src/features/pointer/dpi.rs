@@ -1,12 +1,6 @@
-//! Device DPI controls, and the report-rate row below them (see
-//! [`super::report_rate`]). A mouse that scales its pointer with HID++
-//! `0x2205` instead of adjustable DPI gets the pointer-speed row in place of
-//! the DPI controls (see [`super::pointer_speed`]).
-//!
 //! The slider range comes from the selected device's HID++ DPI capability
 //! (`0x2201` AdjustableDpi or `0x2202` ExtendedAdjustableDpi, whichever it
-//! reports). Capability discovery runs in the background and the UI only
-//! exposes exact device-supported values once the list is known.
+//! reports).
 
 use gpui::{
     AnyElement, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Window,
@@ -35,12 +29,11 @@ pub struct DpiPanel {
     /// Rebuilt whenever the selected device or its reported range changes,
     /// because a slider's range is fixed when it is built.
     slider: Option<DpiSlider>,
-    /// The pointer-speed slider of a mouse without adjustable DPI.
+    /// For a mouse without adjustable DPI.
     pointer_speed: Option<PointerSpeedSlider>,
     _state_obs: Subscription,
 }
 
-/// The slider together with what it was built for.
 struct DpiSlider {
     key: DeviceKey,
     shape: SliderShape,
@@ -55,23 +48,17 @@ struct SliderShape {
 }
 
 struct DpiPanelSnapshot {
-    /// The active device, or `None` when nothing is selected.
     device_key: Option<DeviceKey>,
     dpi: Dpi,
     presets: Vec<Dpi>,
     status: DpiLoad,
-    /// Whether the active device currently has a usable route. An offline
-    /// device sits in `Unknown` forever (discovery can't start without a
+    /// An offline device sits in `Unknown` forever (discovery can't start without a
     /// route), so the UI must say "offline" rather than "reading…".
     reachable: bool,
 }
 
 impl DpiPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        // Repaint when the active device changes, DPI discovery completes,
-        // or the report-rate read lands. The slider entity is rebuilt in
-        // `render` whenever the selected device or reported range changes,
-        // because SliderState's range is builder-only.
         let state_obs = AppState::repaint_on(cx, |event| {
             matches!(
                 event,
@@ -106,12 +93,10 @@ impl DpiPanel {
             .as_ref()
             .filter(|current| current.key == *key && current.shape == shape)
         {
-            // Only re-seat the thumb when `dpi` resolves to a *different
-            // supported value* than the thumb currently rests on. Comparing in
-            // the device's supported space (not raw slider units) keeps a drag
-            // that lands between supported stops — possible because the slider
-            // step is uniform but the supported set may not be — from yanking
-            // the thumb back every frame.
+            // Comparing in the device's supported space (not raw slider units) keeps a drag
+            // that lands between supported stops — possible because the slider step is
+            // uniform but the supported set may not be — from yanking the thumb back every
+            // frame.
             current.slider.sync_snapped(
                 capabilities.nearest(dpi),
                 |thumb| capabilities.nearest(thumb),
@@ -125,9 +110,9 @@ impl DpiPanel {
             SliderRange::new(shape.min, shape.max).step(shape.step.into()),
             capabilities.nearest(dpi),
             cx,
-            // Dragging drives the in-process state so the numeric label tracks
-            // the thumb. The HID write happens once on release to keep us from
-            // spamming the device with intermediate values.
+            // Dragging drives the in-process state so the numeric label tracks the
+            // thumb. The HID write happens once on release to keep us from spamming the
+            // device with intermediate values.
             |_, dpi, cx| {
                 let dpi =
                     AppState::try_read(cx).map_or(dpi, |state| state.normalize_active_dpi(dpi));
@@ -172,7 +157,6 @@ impl Render for DpiPanel {
 }
 
 impl DpiPanel {
-    /// The DPI value, slider, range and presets.
     fn dpi_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let snapshot = dpi_panel_snapshot(cx);
         let pal = theme::palette(cx);
@@ -307,7 +291,7 @@ fn slider_element(
     pal: Palette,
 ) -> AnyElement {
     match (status, slider_state) {
-        // A device with one supported DPI has nothing to drag — show the value.
+        // A device with one supported DPI has nothing to drag.
         (DpiLoad::Ready(info), _) if info.capabilities.min() == info.capabilities.max() => {
             status_line(
                 tr!("pointer.fixed_dpi_value", dpi => info.capabilities.min()),
@@ -327,8 +311,8 @@ fn slider_element(
         (DpiLoad::Unknown | DpiLoad::Loading, _) => {
             status_line(tr!("pointer.reading_supported_dpi_values"), pal).into_any_element()
         }
-        // Clickable: reselecting is a no-op for a single-device gallery, so the
-        // retry must work in place.
+        // Reselecting is a no-op for a single-device gallery, so the retry must work in
+        // place.
         (DpiLoad::Failed(_), _) => retry_line(
             "dpi-retry",
             tr!("pointer.couldnt_read_dpi_click_to_retry"),
@@ -347,8 +331,6 @@ fn slider_element(
 
 const CHIP_H: f32 = 28.;
 
-/// One DPI preset rendered as a chip. Clicking the chip writes that DPI to
-/// the device and updates `AppState.dpi`; the small × removes the preset.
 fn preset_chip(idx: usize, value: Dpi, active: bool, presets: &[Dpi]) -> impl IntoElement {
     let presets_for_remove: Vec<Dpi> = presets.to_vec();
     let remove_label = tr!("common.remove_named_item", name => format!("{value} DPI"));
@@ -392,7 +374,6 @@ fn preset_chip(idx: usize, value: Dpi, active: bool, presets: &[Dpi]) -> impl In
         )
 }
 
-/// "+" chip that snapshots `AppState.dpi` as a new preset.
 fn add_preset_chip() -> impl IntoElement {
     Button::new("dpi-preset-add")
         .compact()
@@ -401,9 +382,8 @@ fn add_preset_chip() -> impl IntoElement {
         .icon(IconName::Plus)
         .label(tr!("common.add"))
         .on_click(|_event, _window, cx| {
-            // Append the current DPI to the active device's preset list.
-            // Duplicates are allowed — the user might want the same value
-            // appearing at multiple cycle positions for muscle-memory reasons.
+            // Duplicates are allowed — the user might want the same value appearing at
+            // multiple cycle positions for muscle-memory reasons.
             AppState::apply(cx, |state| {
                 let mut presets = state.dpi_presets();
                 presets.push(state.dpi());

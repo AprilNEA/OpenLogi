@@ -1,12 +1,5 @@
-//! Background sync against OpenLogi's asset mirrors.
-//!
-//! Always fetches `index.json` first — even with no devices connected, so
-//! the registry is on disk before the first device needs resolving. Then,
-//! for each connected device with a [`DeviceModelInfo`], resolves the
-//! matching depot from that fresh index and downloads any per-device files
-//! we don't already have cached (or whose sha256 differs). Failures bubble
-//! up to the caller's retry/backoff; the GUI falls back to whatever's
-//! currently on disk and ultimately to the synthetic silhouette.
+//! `index.json` is fetched first — even with no devices connected, so the
+//! registry is on disk before the first device needs resolving.
 
 use std::fs;
 use std::path::Path;
@@ -20,14 +13,9 @@ use openlogi_core::config::AssetSourcePreference;
 use openlogi_core::device::DeviceModelInfo;
 use tracing::{debug, info, warn};
 
-/// Whether the startup HTTP sync should run on this launch.
-///
-/// Policy:
-/// - `OPENLOGI_SYNC=off` → never run.
-/// - `OPENLOGI_SYNC=on` → always run.
-/// - Debug builds → run (so devs see registry updates immediately).
-/// - Release builds → run only when the app bundle didn't ship assets
-///   (safety net for malformed bundles or hand-built binaries).
+/// Debug builds run so devs see registry updates immediately. Release builds
+/// run only when the app bundle didn't ship assets, a safety net for malformed
+/// bundles or hand-built binaries.
 pub fn should_run(has_bundle: bool) -> bool {
     match std::env::var("OPENLOGI_SYNC").ok().as_deref() {
         Some("off" | "false" | "0") => return false,
@@ -40,28 +28,21 @@ pub fn should_run(has_bundle: bool) -> bool {
     !has_bundle
 }
 
-/// One model-level asset lookup requested by the GUI.
-///
-/// A HID++ entry pairs the device's model info with its firmware `codename`,
-/// so the depot match can fall back to the registry `displayName` for devices
-/// whose live PID isn't in the registry (e.g. an MX Master 3S over BTLE).
+/// A HID++ entry carries the firmware `codename` so the depot match can fall
+/// back to the registry `displayName` for devices whose live PID isn't in the
+/// registry (e.g. an MX Master 3S over BTLE on an index without `modelIds`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AssetTarget {
-    /// HID++ lookup, retaining the existing codename/variant behavior.
     Hidpp {
-        /// HID++ model information used for registry matching.
         model: DeviceModelInfo,
-        /// Firmware codename used as the final matching fallback.
         codename: Option<String>,
     },
-    /// Standalone raw-HID lookup by the driver-provided registry identity.
     Standalone {
-        /// Exact model-level registry id, never a physical-device key.
+        /// Never a physical-device key.
         registry_model_id: String,
     },
 }
 
-/// Stable session key for one model-level asset target.
 #[must_use]
 pub(crate) fn model_key(target: &AssetTarget) -> String {
     match target {
@@ -79,18 +60,9 @@ pub(crate) fn model_key(target: &AssetTarget) -> String {
     }
 }
 
-/// Refresh the local cache: probe the built-in mirrors (or use the selected
-/// source), persist the selected source's `index.json`, then sync the depots
-/// for every entry in `targets`. An empty `targets` is a valid call — it
-/// prefetches just the index so device resolution works the moment a device
-/// first appears.
-/// Probe the mirrors (or use the selected source), persist the winner's
-/// `index.json`, and hand back the registry.
-///
 /// Separate from [`sync_target`] because the registry is the one resource every
 /// target shares: probing three mirrors once per device would be the whole cost
-/// of the sync paid N times. Cached under its own key so the depot fetches
-/// depend on it instead of each redoing it.
+/// of the sync paid N times.
 pub fn load_registry(source: Option<AssetSource>) -> Result<AssetRegistry> {
     let cache_root = super::paths::user_cache_root();
     fs::create_dir_all(&cache_root)
@@ -108,16 +80,12 @@ pub fn load_registry(source: Option<AssetSource>) -> Result<AssetRegistry> {
     Ok(registry)
 }
 
-/// Download what one device model needs, against an already-loaded registry.
-///
 /// A model the registry doesn't list is not an error — that device renders from
-/// the fallback art. Per-depot failures stay best-effort for the same reason
-/// they always did: an optional colour variant 404 must not fail the model.
+/// the fallback art. A failed baseline file fails the model, but an optional
+/// colour variant 404 must not.
 pub fn sync_target(registry: &AssetRegistry, target: &AssetTarget) -> Result<()> {
     let cache_root = super::paths::user_cache_root();
     let index = registry.index();
-    // Each target carries the HID++ `extended_model_id` byte so the depot sync
-    // can fetch the right colour variant.
     let resolved = match target {
         AssetTarget::Hidpp { model, codename } => {
             super::resolve_in_index(index, model, codename.as_deref())
@@ -152,18 +120,17 @@ fn sync_depot(
     let dir = http::safe_component_path(cache_root, depot, "asset depot")?;
     fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
 
-    // Baseline: hotspot metadata + manifest + hero render, in whichever
-    // schema this depot ships (`*_core` or the bare names). Manifest is
-    // fetched here so the variant lookup below has something to consult.
+    // Manifest is fetched here so the variant lookup below has something to
+    // consult.
     let mut fetched = entry.baseline_files();
     for name in &fetched {
         fetch_to_cache(client, &entry.asset_path, &dir, entry, name)?;
     }
 
-    // Dedicated buttons render — only present on devices whose manifest
-    // points `device_buttons_image` at a distinct side view. Fetch it only
-    // when the registry lists it so front-only devices don't 404; failure
-    // is non-fatal (the GUI falls back to the hero render).
+    // The buttons render is only present on devices whose manifest points
+    // `device_buttons_image` at a distinct side view. Fetch it only when the
+    // registry lists it so front-only devices don't 404; failure is non-fatal
+    // (the GUI falls back to the hero render).
     if let Some(side) = entry.preferred_file(&BUTTONS_RENDER_FILES) {
         match fetch_to_cache(client, &entry.asset_path, &dir, entry, side) {
             Ok(()) => fetched.push(side),
@@ -171,13 +138,9 @@ fn sync_depot(
         }
     }
 
-    // Optional second pass: download the manifest-mapped resources — the
-    // colour variant matching the device's `extended_model_id` for the front
-    // (gallery) and side / buttons (mouse-model) views, the camera hero
-    // (`device_camera_image` — camera depots ship no bare `front*.png`, so the
-    // baseline fetch above brings no render for them at all), and this
-    // variant's hotspot metadata (`image_metadata`, the only place a depot
-    // with handed variants names its metadata file). Failure is non-fatal —
+    // Camera depots ship no bare `front*.png`, so the baseline fetch above brings
+    // no render for them at all, and `image_metadata` is the only place a depot
+    // with handed variants names its metadata file. Failure is non-fatal —
     // `AssetResolver.load_files` falls back to whatever landed.
     let manifest_path = dir.join("manifest.json");
     for resource_key in [
@@ -201,10 +164,8 @@ fn sync_depot(
     Ok(())
 }
 
-/// Fetch a single named file from `<server>/<asset_path>/<name>` into
-/// `<dir>/<name>`. SHA-checked against `entry.files`; a name the registry
-/// doesn't list is skipped (warn) — everything written to the cache must
-/// carry a registry hash, so a tampered host can't plant unverified files.
+/// Everything written to the cache must carry a registry hash, so a tampered
+/// host can't plant unverified files.
 fn fetch_to_cache(
     client: &http::AssetClient,
     asset_path: &str,
@@ -226,16 +187,12 @@ fn fetch_to_cache(
     Ok(())
 }
 
-/// Parse a freshly-downloaded `manifest.json` and resolve the colour
-/// variant filename for `resource_key` (e.g. `"device_image"` or
-/// `"device_camera_image"`). `ext == 0` resolves the base-model entry —
-/// needed for depots whose base render isn't a baseline `front*.png` (the
-/// caller's skip list keeps already-fetched baseline names from re-fetching).
-/// `None` when the manifest is missing, malformed, or lacks the variant.
+/// `ext == 0` resolves the base-model entry — needed for depots whose base
+/// render isn't a baseline `front*.png`.
 ///
-/// Every model id the depot answers to is tried as the variant base, the
-/// same way the resolver does: a manifest is keyed on whichever pid Logi
-/// authored it against, which isn't always the index primary.
+/// Every model id the depot answers to is tried as the variant base: a manifest
+/// is keyed on whichever pid Logi authored it against, which isn't always the
+/// index primary.
 fn pick_variant_filename(
     manifest_path: &Path,
     entry: &DeviceEntry,
@@ -258,33 +215,25 @@ fn pick_variant_filename(
     None
 }
 
-/// A manual asset action requested from the Settings → Assets tab, pushed to
-/// the main event loop via [`AssetControl`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssetCommand {
-    /// Force-fetch assets for known devices now, bypassing the
-    /// automatic download policy.
+    /// Bypasses the automatic download policy.
     Refresh,
-    /// Delete the per-user cache, then re-fetch.
     ClearCache,
 }
 
-/// Global handle the Settings window uses to push [`AssetCommand`]s into the
-/// main loop, mirroring how the Add Device window drives pairing.
 pub struct AssetControl(pub tokio::sync::mpsc::UnboundedSender<AssetCommand>);
 
 impl gpui::Global for AssetControl {}
 
-/// The source one sync session should use: an `OPENLOGI_ASSETS` override wins,
-/// otherwise the user's saved preference.
+/// An `OPENLOGI_ASSETS` override wins over `preference`.
 pub(crate) fn selected_source(preference: AssetSourcePreference) -> Option<AssetSource> {
     let server = std::env::var(openlogi_core::env::ASSETS).ok();
     source_for_sync(preference, server.as_deref())
 }
 
-/// A stable name for `preference`, for callers that key something on which
-/// source a fetch will use. Distinct per variant is the only requirement; the
-/// env override is not folded in because it cannot change while running.
+/// Distinct per variant is the only requirement; the env override is not folded
+/// in because it cannot change while running.
 pub(crate) fn source_segment(preference: AssetSourcePreference) -> &'static str {
     match preference {
         AssetSourcePreference::Automatic => "automatic",

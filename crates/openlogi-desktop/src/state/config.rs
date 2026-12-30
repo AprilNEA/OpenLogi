@@ -1,23 +1,16 @@
-//! Live configuration, persistence, and rollback state.
-
 use std::ops::Deref;
 
 use openlogi_core::config::{Config, ConfigFile, ConfigRevision};
 use tracing::warn;
 
-/// Where [`super::AppState`] may persist configuration mutations.
-///
-/// Runtime state uses [`Self::UserFile`]. Tests opt into
-/// [`Self::MemoryOnly`] so realistic device fixtures can never modify the
-/// developer's actual `config.toml`.
+/// Tests opt into [`Self::MemoryOnly`] so realistic device fixtures can never
+/// modify the developer's actual `config.toml`.
 #[derive(Debug, Clone)]
 pub enum ConfigPersistence {
-    /// Persist through the tracked user file, preserving comments and refusing
-    /// to overwrite edits made after startup.
+    /// Preserves comments and refuses to overwrite edits made after startup.
     UserFile(ConfigFile),
     /// A load error made the config unsafe to write for this process lifetime.
     ReadOnly(String),
-    /// Keep changes in the in-memory [`Config`] only.
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "test-only persistence boundary")
@@ -45,8 +38,7 @@ pub(super) struct ConfigState {
     persisted: Config,
     persistence: ConfigPersistence,
     issue: Option<ConfigIssue>,
-    /// The revision of `config.toml` the agent last reported it loaded, or
-    /// `None` before its first report.
+    /// `None` before the agent's first report.
     agent_revision: Option<ConfigRevision>,
 }
 
@@ -74,9 +66,8 @@ impl ConfigState {
         self.issue.is_none() && matches!(&self.persistence, ConfigPersistence::UserFile(_))
     }
 
-    /// The revision of `config.toml` as this process last loaded or saved
-    /// it. Without a user file there is no such file, so the revision matches
-    /// no file the agent reads.
+    /// Without a user file there is no such file, so the revision matches no file
+    /// the agent reads.
     pub(super) fn revision(&self) -> ConfigRevision {
         match &self.persistence {
             ConfigPersistence::UserFile(file) => file.revision(),
@@ -86,15 +77,11 @@ impl ConfigState {
         }
     }
 
-    /// Whether another writer saved `config.toml` since this process last
-    /// loaded or saved it, asked when the agent reports it loaded the file
-    /// at `reported`.
-    ///
-    /// The report only says when to look. A report the agent made before,
-    /// or of this process's own revision, needs no look. Any other is read
-    /// from the file, which answers: the agent may only be behind, still at
-    /// an earlier save of this process, and then the file is unchanged. A
-    /// report whose file could not be read is looked at again with the next.
+    /// The agent's report only says when to look. A report the agent made before,
+    /// or of this process's own revision, needs no look. Any other is read from the
+    /// file, which answers: the agent may only be behind, still at an earlier save
+    /// of this process, and then the file is unchanged. A report whose file could
+    /// not be read is looked at again with the next.
     pub(super) fn saved_elsewhere(&mut self, reported: ConfigRevision) -> bool {
         if self.agent_revision == Some(reported) || reported == self.revision() {
             self.agent_revision = Some(reported);
@@ -119,14 +106,13 @@ impl ConfigState {
         !matches!(self.persistence, ConfigPersistence::ReadOnly(_))
     }
 
-    /// Scope an uncommitted edit to this rollback boundary. Runtime callers
-    /// must follow it with the appropriate `AppState` persistence path; startup
-    /// migration and tests are the only intentional in-memory-only callers.
+    /// Runtime callers must follow it with the appropriate `AppState` persistence
+    /// path; startup migration and tests are the only intentional in-memory-only
+    /// callers.
     pub(super) fn edit<R>(&mut self, edit: impl FnOnce(&mut Config) -> R) -> R {
         edit(&mut self.current)
     }
 
-    /// Persist the live revision, restoring the last persisted one on failure.
     pub(super) fn persist(&mut self, what: &str) -> bool {
         let result = match &mut self.persistence {
             ConfigPersistence::UserFile(file) => file.save(&self.current),
@@ -149,9 +135,8 @@ impl ConfigState {
         true
     }
 
-    /// Persist a recoverable feature transaction without replacing the whole
-    /// window with [`ConfigIssue`]. On failure the live config is restored to
-    /// the last persisted revision and the caller retains its recovery token.
+    /// A failure does not replace the whole window with [`ConfigIssue`]: the caller
+    /// retains its recovery token.
     pub(super) fn persist_feature(&mut self, what: &str) -> Result<(), String> {
         let result = match &mut self.persistence {
             ConfigPersistence::UserFile(file) => file.save(&self.current),
@@ -171,7 +156,6 @@ impl ConfigState {
         Ok(())
     }
 
-    /// Refresh the tracked source revision for feature-local conflict retry.
     pub(super) fn refresh_feature(&mut self) -> Result<(), String> {
         match &self.persistence {
             ConfigPersistence::UserFile(file) => {

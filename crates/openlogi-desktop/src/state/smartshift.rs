@@ -1,6 +1,3 @@
-//! SmartShift optimistic writes and post-write confirmation. Device reads are
-//! swr-backed queries owned by the device-read service.
-
 use gpui::{App, Context};
 use openlogi_core::config::{SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift};
 use openlogi_core::hid::{DeviceRoute, SmartShiftAutoDisengage, SmartShiftStatus};
@@ -11,11 +8,9 @@ use super::events::StateEvents;
 use super::load::SmartShiftLoad;
 use super::{AppState, SmartShiftWriteStatus, StateEvent};
 
-/// One device's SmartShift write lifecycle.
-///
 /// A queued confirmation and an in-flight one are different states: only the
-/// latter may accept a read tagged with its request id. Keeping that distinction
-/// here also makes resetting a write after a route change atomic.
+/// latter may accept a read tagged with its request id. Keeping that
+/// distinction here also makes resetting a write after a route change atomic.
 #[derive(Debug, Default)]
 pub(super) enum SmartShiftDeviceState {
     #[default]
@@ -116,16 +111,13 @@ impl AppState {
         }
     }
 
-    /// Re-run `key`'s SmartShift read — the "click to retry" affordance on a
-    /// failed read or a failed write confirmation.
     pub(crate) fn retry_smartshift_read(&mut self, key: &DeviceKey) -> StateEvents {
         self.retry_smartshift(key);
         StateEvent::SmartShiftChanged(key.clone()).into()
     }
 
-    /// Write `status` to the active device and start the read that confirms
-    /// it. Not an [`AppState::apply`] call because the confirming read is a
-    /// query subscription, which only the entity's own context can open.
+    /// Not an [`AppState::apply`] call because the confirming read is a query
+    /// subscription, which only the entity's own context can open.
     pub(crate) fn update_smartshift(cx: &mut App, status: SmartShiftStatus) {
         Self::update(cx, |state, cx| {
             let events = state.commit_smartshift(status);
@@ -134,9 +126,8 @@ impl AppState {
         });
     }
 
-    /// The active device's resolved SmartShift config, if the read succeeded.
-    /// Callers use it to preserve fields they don't mean to change (e.g.
-    /// tunable torque) when writing back.
+    /// Callers use it to preserve fields they don't mean to change (e.g. tunable
+    /// torque) when writing back.
     #[must_use]
     pub fn current_smartshift_ready(&self) -> Option<SmartShiftStatus> {
         self.current_record()
@@ -150,8 +141,6 @@ impl AppState {
             })
     }
 
-    /// What is known of `key`'s SmartShift config; [`SmartShiftLoad::Unknown`]
-    /// for a device nobody has queried.
     pub(crate) fn smartshift_load_for(&self, key: &DeviceKey) -> SmartShiftLoad {
         self.pointer
             .reads
@@ -160,7 +149,6 @@ impl AppState {
             .unwrap_or_default()
     }
 
-    /// Post-write confirmation status for the active device.
     #[must_use]
     pub fn current_smartshift_write_status(&self) -> Option<SmartShiftWriteStatus> {
         self.current_record().and_then(|record| {
@@ -170,19 +158,14 @@ impl AppState {
                 .and_then(|entry| entry.smartshift.status())
         })
     }
-    /// Drop `key`'s recorded SmartShift status so the caller can re-run
-    /// discovery, and clear any post-write confirmation banner along with it.
-    /// Backs the "click to retry" affordance on a [`SmartShiftLoad::Failed`]
-    /// device and on a failed write confirmation.
     pub fn retry_smartshift(&mut self, key: &DeviceKey) {
         self.pointer.reads.retry_smartshift(key);
         if let Some(entry) = self.devices.sessions.get_mut(key) {
             entry.smartshift.reset();
         }
     }
-    /// Apply a settled query to write-confirmation state if it still belongs to
-    /// the current write. The service's flight guard independently rejects
-    /// callbacks from queries replaced by a newer confirmation.
+    /// The service's flight guard independently rejects callbacks from queries
+    /// replaced by a newer confirmation.
     pub(crate) fn apply_smartshift_read(&mut self, key: &DeviceKey, write_id: Option<u64>) {
         let current_write = self
             .devices
@@ -217,12 +200,9 @@ impl AppState {
             };
         }
     }
-    /// Write a full SmartShift configuration to the active device (best-effort,
-    /// on a background thread), optimistically cache it, and persist it to
-    /// `config.toml` — the values live in device RAM and reset on a power
-    /// cycle (#189), so the agent re-applies them when the device reconnects.
-    /// A threshold the config cannot hold is replaced first (see
-    /// [`with_persistable_threshold`]). No-op when no device is selected.
+    /// Persisted to `config.toml` because the values live in device RAM and reset
+    /// on a power cycle (#189), so the agent re-applies them when the device
+    /// reconnects.
     pub fn commit_smartshift(&mut self, status: SmartShiftStatus) -> StateEvents {
         let status = with_persistable_threshold(status);
         let events = self.for_current_device(StateEvent::SmartShiftChanged);
@@ -273,10 +253,7 @@ impl AppState {
         }
         events
     }
-    /// Take the active device's pending SmartShift confirm, if any. Returns
-    /// the `(device key, route, write_id)` for a one-shot re-read that
-    /// replaces the optimistic value with the device's real state; consumed
-    /// once so it doesn't re-fire.
+    /// Consumed once so the confirming re-read doesn't re-fire.
     pub fn take_active_smartshift_confirm(&mut self) -> Option<(DeviceKey, DeviceRoute, u64)> {
         let record = self.current_record()?;
         let key = record.device_key();
@@ -289,7 +266,6 @@ impl AppState {
             .begin_confirmation()?;
         Some((key, route, write_id))
     }
-    /// Mark a post-write confirmation as failed when its reply channel closes.
     pub fn fail_smartshift_confirm(&mut self, key: &DeviceKey, write_id: u64) {
         if let Some(entry) = self.devices.sessions.get_mut(key) {
             entry.smartshift.fail_confirmation(write_id);
@@ -303,10 +279,8 @@ pub(crate) enum ConfirmationOutcome {
     Failed,
 }
 
-/// `status` with an auto-disengage the config loader accepts.
-///
-/// Firmware can report a threshold below the configuration floor (an MX Master 3
-/// reports `4`, #2079). A write that keeps the read threshold — the free-spin
+/// Firmware can report a threshold below the configuration floor (an MX Master
+/// 3 reports `4`, #2079). A write that keeps the read threshold — the free-spin
 /// pill, the torque slider — would then save a `config.toml` the next launch
 /// refuses to parse. Such a threshold becomes the default, the value the
 /// SmartShift panel already shows for it, before the write reaches the device,

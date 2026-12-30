@@ -1,5 +1,3 @@
-//! Shared action-catalog rows and menu surfaces used by binding editors.
-
 use std::rc::Rc;
 
 use gpui::{
@@ -21,14 +19,10 @@ use crate::ui::theme::{ACCENT_BLUE, Palette, Typography as _};
 
 mod shortcut_recorder;
 
-/// Height cap shared by compact inspector and editor lists.
 pub(crate) const EDITOR_LIST_MAX_H: f32 = 360.;
 
-/// Commit callback invoked when an action row is clicked.
 pub(crate) type PickFn = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 
-/// The action catalog grouped by [`Category`], preserving catalog order within
-/// each group and first-seen order across groups.
 pub(crate) fn grouped_catalog() -> Vec<(Category, Vec<Action>)> {
     let mut sections: Vec<(Category, Vec<Action>)> = Vec::new();
     for action in Action::catalog() {
@@ -45,13 +39,10 @@ pub(crate) fn grouped_catalog() -> Vec<(Category, Vec<Action>)> {
     sections
 }
 
-/// Icon for a gesture-mode button's five-direction summary.
 pub(crate) const GESTURE_BUTTON_ICON: &str = "action-icons/move.svg";
 
-/// Icon for one gesture direction: an arrow away from the centre, or the
-/// centre itself for the click. Four come from gpui-component's bundled set
-/// and the dot is vendored, but all five are lucide at the same stroke weight
-/// as the action icons they sit above.
+/// Four come from gpui-component's bundled set and the dot is vendored, but all
+/// five are lucide at the same stroke weight as the action icons they sit above.
 pub(crate) fn gesture_direction_icon(direction: GestureDirection) -> Icon {
     match direction {
         GestureDirection::Up => Icon::new(IconName::ArrowUp),
@@ -62,8 +53,7 @@ pub(crate) fn gesture_direction_icon(direction: GestureDirection) -> Icon {
     }
 }
 
-/// Asset path of the vendored glyph for an action. Exhaustive so a new action
-/// must deliberately choose an icon.
+/// Exhaustive so a new action must deliberately choose an icon.
 pub(crate) fn action_icon_path(action: &Action) -> &'static str {
     match action {
         Action::None => "action-icons/ban.svg",
@@ -123,7 +113,6 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
     }
 }
 
-/// What a picker offers beyond the catalog, and what of it it leaves out.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ActionOffer<'a> {
     pub extra: &'a [Action],
@@ -220,7 +209,6 @@ pub(crate) fn action_rows_with(
     sections
 }
 
-/// Shared card surface for compact binding panels and menus.
 pub(crate) fn compact_panel(pal: Palette) -> gpui::Div {
     v_flex()
         .bg(pal.panel)
@@ -231,12 +219,10 @@ pub(crate) fn compact_panel(pal: Palette) -> gpui::Div {
         .p_1p5()
 }
 
-/// A group heading inset to line up with the rows under it.
 pub(crate) fn editor_section(label: impl Into<gpui::SharedString>, pal: Palette) -> gpui::Div {
     section_label(label, pal).w_full().px_2().pt_2().pb_0p5()
 }
 
-/// Compact editor title.
 pub(crate) fn title(text: impl Into<gpui::SharedString>, pal: Palette) -> impl IntoElement {
     div()
         .px_2()
@@ -246,13 +232,11 @@ pub(crate) fn title(text: impl Into<gpui::SharedString>, pal: Palette) -> impl I
         .child(text.into())
 }
 
-/// Hairline separating compact editor regions.
 pub(crate) fn divider(pal: Palette) -> impl IntoElement {
     div().mb_1().h(px(1.)).w_full().bg(pal.border)
 }
 
-/// Height-capped scroll region for compact editor rows, with the app's
-/// scrollbar so a list taller than the cap shows that it scrolls.
+/// The app's scrollbar shows that a list taller than the cap scrolls.
 ///
 /// The cap sits on a wrapper, not on the scrolled element:
 /// [`ScrollableElement::overflow_y_scrollbar`] keeps that element as the
@@ -272,10 +256,8 @@ pub(crate) fn editor_scroll_list(
     )
 }
 
-/// A single-field "Open Application or Folder" editor, matching the Action
-/// Ring editor's `path_editor`. Shared by the mouse inspector and the keyboard
-/// key panel: `on_pick` receives the validated target, `on_invalid` runs when
-/// Add is pressed on a blank path so the owner can set `invalid`.
+/// `on_invalid` runs when Add is pressed on a blank path so the owner can set
+/// `invalid`.
 pub(crate) fn application_editor(
     id_prefix: &'static str,
     input: &Entity<InputState>,
@@ -299,10 +281,6 @@ pub(crate) fn application_editor(
     )
 }
 
-/// A single-field "Run Shell Command" editor, matching the Action Ring
-/// editor's Power User text field. Shared the same way as
-/// [`application_editor`]: `on_pick` receives the command, `on_invalid` runs
-/// when Add is pressed on a blank command so the owner can set `invalid`.
 pub(crate) fn command_editor(
     id_prefix: &'static str,
     input: &Entity<InputState>,
@@ -326,8 +304,7 @@ pub(crate) fn command_editor(
     )
 }
 
-/// The action a Run Command field commits, or `None` for a blank command,
-/// which would run nothing.
+/// A blank command would run nothing.
 fn run_command_action(command: String) -> Option<Action> {
     if command.trim().is_empty() {
         None
@@ -336,10 +313,6 @@ fn run_command_action(command: String) -> Option<Action> {
     }
 }
 
-/// The heading, text field, Add button and inline error every single-field
-/// custom-action editor shares. `on_add` receives the field's text when Add
-/// is pressed. `field` names the debug selectors
-/// `{id_prefix}-custom-{field}-input`, `-add` and `-error`.
 fn add_field_editor(
     id_prefix: &'static str,
     field: &'static str,

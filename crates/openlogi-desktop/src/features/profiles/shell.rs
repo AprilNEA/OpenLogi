@@ -1,5 +1,3 @@
-//! Reusable profile tabs and feature-independent controls.
-
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
@@ -20,11 +18,8 @@ use super::{ProfileChoice, ProfileScopeActions, ProfileScopeModel};
 use crate::ui::components::control_button;
 use crate::ui::theme::{self, Palette, PressableStyle as _, SelectableStyle as _, Typography as _};
 
-/// Icon edge inside single-line profile tabs.
 const TAB_ICON_EDGE: f32 = 18.;
 
-/// Feature-independent profile switcher. Feature adapters provide the
-/// profiles and own selection/removal behavior through [`ProfileScopeActions`].
 #[derive(IntoElement)]
 pub(crate) struct ProfileScopeShell {
     id_base: &'static str,

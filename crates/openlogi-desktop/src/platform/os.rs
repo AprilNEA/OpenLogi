@@ -1,9 +1,5 @@
-//! Best-effort host OS version string for the diagnostics report, plus syncing
-//! the native window chrome (titlebar) to the in-app appearance preference.
-
 use openlogi_core::config::Appearance;
 
-/// The OS product version (e.g. `"15.5"` on macOS), or `None` when unavailable.
 #[must_use]
 // Only the macOS arm returns `Some`, so the lint fires there and nowhere else.
 #[cfg_attr(
@@ -29,12 +25,9 @@ pub fn os_version() -> Option<String> {
     }
 }
 
-/// Sync the **whole app's** native chrome (system titlebar, traffic lights) to
-/// the appearance preference, so a forced light/dark theme isn't betrayed by a
-/// titlebar that still tracks the OS. `System` clears the override (the chrome
-/// follows the OS, matching the resolved theme); `Light` / `Dark` pin the
-/// matching `NSAppearance`. No-op off macOS, where window chrome isn't ours to
-/// paint this way.
+/// A forced light/dark theme must not be betrayed by a titlebar that still
+/// tracks the OS. No-op off macOS, where window chrome isn't ours to paint this
+/// way.
 #[cfg(target_os = "macos")]
 #[expect(
     unsafe_code,

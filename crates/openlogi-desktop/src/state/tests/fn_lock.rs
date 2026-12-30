@@ -1,10 +1,7 @@
-//! Fn-lock: the toggle persists the setting, writes the keyboard through the agent, and shows what it echoes.
-
 use super::*;
 use crate::services::ipc::{Command, SetFnLock};
 use openlogi_core::hid::FnLockState;
 
-/// An MX Keys Mini on a Bolt receiver, with or without an fn-inversion feature.
 pub(super) fn keyboard_inventory(fn_lock: bool) -> DeviceInventory {
     DeviceInventory {
         receiver: ReceiverInfo {
@@ -141,7 +138,6 @@ fn a_fn_lock_toggled_on_the_keyboard_marks_it_for_a_re_read() {
     assert_eq!(events, [StateEvent::InventoryChanged]);
     assert_eq!(state.devices()[0].settings_revision, 1);
     assert_eq!(settings_moved(&before, state.devices()), [key]);
-    // The same snapshot again changes nothing.
     assert!(
         state
             .refresh_inventories(&[toggled], &[], &resolver, &[])
@@ -166,8 +162,6 @@ fn only_a_device_still_on_its_route_is_re_read_for_a_moved_revision() {
         moved(|record| record.settings_revision += 1),
         [old[0].device_key()]
     );
-    // Another route counts from its own channel, and the reroute path
-    // drops the device's reads instead.
     assert!(
         moved(|record| {
             record.settings_revision += 1;

@@ -1,5 +1,3 @@
-//! Controls for standalone lights.
-
 use crate::state::{AppState, DeviceKey, DeviceRecord, LightCommandStatus, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::components::Toggle;
@@ -19,9 +17,8 @@ use openlogi_core::{
     device::{LightCapabilities, LightValueRange, LightValueUnit},
 };
 
-/// Standalone-light panel. The UI is driven by the active device's advertised
-/// capabilities; the panel is not Litra-specific even though Litra is the
-/// first driver.
+/// Driven by the active device's advertised capabilities; not Litra-specific
+/// even though Litra is the first driver.
 pub struct LightPanel {
     /// The device the sliders below were shaped for.
     device_key: Option<DeviceKey>,
@@ -30,15 +27,15 @@ pub struct LightPanel {
     _state_obs: Subscription,
 }
 
-/// One capability-shaped slider, in the range's native units.
+/// In the range's native units.
 struct LightSlider {
     range: LightValueRange,
     slider: CommitSlider<u16>,
 }
 
 impl LightPanel {
-    /// Construct the panel. Capability-shaped sliders are created lazily when
-    /// the selected device is known.
+    /// Capability-shaped sliders are created lazily when the selected device is
+    /// known.
     pub fn new(cx: &mut Context<Self>) -> Self {
         let state_obs = AppState::repaint_on(cx, |event| {
             matches!(
@@ -118,15 +115,12 @@ fn slider_range(range: LightValueRange) -> SliderRange<u16> {
     SliderRange::new(range.min(), range.max()).step(f32::from(range.step()))
 }
 
-/// Where the brightness thumb rests for the saved percentage.
 fn brightness_native(range: LightValueRange, settings: LightSettings) -> u16 {
     range
         .native_for_percent(settings.brightness_percent)
         .unwrap_or_else(|| range.min())
 }
 
-/// Where the temperature thumb rests: the saved value on the range's grid, or
-/// the middle of the range while none is saved.
 fn temperature_native(range: LightValueRange, settings: LightSettings) -> u16 {
     settings
         .temperature_kelvin

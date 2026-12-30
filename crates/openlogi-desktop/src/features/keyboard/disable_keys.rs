@@ -1,4 +1,4 @@
-//! Device-panel controls for HID++ `0x4521 DisableKeys`.
+//! HID++ `0x4521 DisableKeys`.
 
 use gpui::{
     Context, ElementId, InteractiveElement as _, IntoElement, ParentElement, Render, Styled,
@@ -16,7 +16,6 @@ use crate::ui::components::{PanelCard, divided_rows};
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{self, Palette, Typography as _};
 
-/// Long-lived Disable Keys panel in the generic Device tab.
 pub struct DisableKeysPanel {
     _state_obs: Subscription,
 }
@@ -301,8 +300,8 @@ fn key_label(key: DisableKey) -> gpui::SharedString {
     }
 }
 
-/// Screen-reader name of a key's switch. The switch is on when the key is
-/// disabled, so the name states the action instead of only the key.
+/// The switch is on when the key is disabled, so the name states the action
+/// instead of only the key.
 fn switch_label(key: DisableKey) -> gpui::SharedString {
     tr!("keyboard.disable_key_switch", name => key_label(key).to_string())
 }

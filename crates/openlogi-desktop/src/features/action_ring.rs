@@ -1,5 +1,3 @@
-//! Eight-slot Actions Ring editor for the active device.
-
 mod action_icons;
 mod editor;
 
@@ -32,8 +30,6 @@ use crate::ui::action::localized_action_label;
 use crate::ui::components::{Toggle, stacked_row, toggle_row};
 use crate::ui::theme::{self, Palette, PressableStyle as _, SelectableStyle as _, Typography as _};
 
-/// Stateful Actions Ring editor. Ring configuration itself lives in
-/// [`AppState`]; this entity owns selection and editor input state.
 pub struct ActionRingPanel {
     focus_handle: FocusHandle,
     selected_slot: ActionRingSlot,
@@ -48,7 +44,6 @@ pub struct ActionRingPanel {
 }
 
 impl ActionRingPanel {
-    /// Create the editor and repaint it after any config/device change.
     pub fn new(cx: &mut Context<Self>) -> Self {
         let state_obs =
             AppState::repaint_on(cx, |event| matches!(event, StateEvent::BindingsChanged(_)));
@@ -65,8 +60,7 @@ impl ActionRingPanel {
         }
     }
 
-    /// Get-or-create the three Power User text inputs, split out of `render`
-    /// to keep it under clippy's line budget.
+    /// Split out of `render` to keep it under clippy's line budget.
     fn power_user_inputs(
         &mut self,
         window: &mut Window,
@@ -173,8 +167,6 @@ impl Render for ActionRingPanel {
     }
 }
 
-/// The settings that apply to the whole ring: whether a button press opens
-/// it, its size, and its haptics on a device that has them.
 fn ring_switches(
     ring: &ActionRingConfig,
     haptics_supported: bool,
@@ -251,9 +243,8 @@ fn editor_input(
     state
 }
 
-/// Small / Medium / Large. Each button commits its own size: the group's own
-/// `on_click` hears only pointer clicks, so Enter and Space on a focused
-/// segment would not reach it.
+/// Each button commits its own size: the group's own `on_click` hears only
+/// pointer clicks, so Enter and Space on a focused segment would not reach it.
 fn size_segment(current: ActionRingSize, cx: &App) -> ButtonGroup {
     ButtonGroup::new("ring-size")
         .outline()
@@ -408,9 +399,8 @@ fn slot_button(
         })
 }
 
-/// The name a populated slot shows in the preview: the label the user gave it,
-/// verbatim, or its action's localized name. The agent makes the same choice
-/// for the ring itself, so the preview and the ring name a slot alike.
+/// The agent makes the same choice for the ring itself, so the preview and the
+/// ring name a slot alike.
 fn entry_caption(entry: &ActionRingEntry) -> SharedString {
     entry.custom_label().map_or_else(
         || localized_action_label(entry.action()),
