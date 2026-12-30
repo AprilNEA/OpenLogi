@@ -1665,15 +1665,16 @@ mod tests {
         assert_eq!(drain(&mut updates), [(LockKey::CapsLock, true)]);
     }
 
-    /// A keyboard on Bolt device index 1 with `0x4220` at index 3 and
-    /// `0x4523` at index 4, as a PRO X TKL LIGHTSPEED reports both.
+    /// A keyboard on Bolt device index 1 with `0x4523` at index 3 and no
+    /// `0x4220`, as a PRO X TKL LIGHTSPEED reports them.
     fn game_mode_keyboard() -> (
         Arc<SubscriptionState>,
         EventSubscriptionHandle,
         mpsc::Receiver<LockKeyUpdate>,
     ) {
-        let keyboard = EventFeatureIndices::from_feature_ids(&[0x0001, 0x0003, 0x4220, 0x4523]);
-        assert_eq!(keyboard.disable_controls, Some(4));
+        let keyboard = EventFeatureIndices::from_feature_ids(&[0x0001, 0x0003, 0x4523]);
+        assert_eq!(keyboard.disable_controls, Some(3));
+        assert_eq!(keyboard.lock_key_state, None);
         let (notifier, mut receiver) = event_channel();
         let state = Arc::new(SubscriptionState {
             protocol: Some(ReceiverProtocol::Bolt),
@@ -1700,7 +1701,7 @@ mod tests {
         v20::Message::Long(
             v20::MessageHeader {
                 device_index,
-                feature_index: 4,
+                feature_index: 3,
                 function_id: U4::from_lo(function_id),
                 software_id: U4::from_lo(software_id),
             },

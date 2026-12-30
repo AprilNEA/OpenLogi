@@ -25,7 +25,7 @@ battery <n> clear                report the profile's battery again
 online <n> | offline <n>         bring a device online or take it offline
 fail <n> unreachable|error       fail every read and write to an online device
 fail <n> clear                   answer reads and writes again
-lock caps|num|scroll on|off      a keyboard turns a lock key on or off
+lock caps|num|scroll|game on|off a keyboard turns a lock key or Game Mode on or off
 backlight <level> <levels>       a keyboard reports its backlight level
 advance <seconds>                move frozen test time (--fixture runs only)
 flow link <peer> connected|unstable|lost
