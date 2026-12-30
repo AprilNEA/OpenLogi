@@ -14,11 +14,11 @@
 //! The device exists while a [`VirtualKeyboard`] lives. While it does, a key
 //! edge goes through it when the key has a HID usage and the six-key
 //! rollover has room. Otherwise, and for an up edge whose down edge the
-//! device did not carry, the caller posts the `CGEvent` as before, so a key
-//! is always released on the path that pressed it. A report the device
-//! rejects removes the device for the rest of the process. The removal
-//! reports every key released, so the keys held chords still own go down
-//! again as `CGEvent`s, where their release will go.
+//! device did not carry, the caller posts a `CGEvent`, so a key is always
+//! released on the path that pressed it. A report the device rejects removes
+//! the device for the rest of the process. The removal reports every key
+//! released, so the keys held chords still own go down again as `CGEvent`s,
+//! where their release will go.
 //!
 //! The device holds a key down only while a held chord owns it: a tap
 //! reports the key's release before it returns, and removal reports every

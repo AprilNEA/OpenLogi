@@ -252,7 +252,7 @@ pub struct CaptureSpec {
 pub async fn run_capture_session(
     route: DeviceRoute,
     mut spec: CaptureSpec,
-    host: CaptureHost<'_>,
+    mut host: CaptureHost<'_>,
 ) -> Result<CaptureSessionOutcome, CaptureSessionFailure> {
     let shared = host.channel_for(&route)?;
     let armed = {
@@ -262,7 +262,7 @@ pub async fn run_capture_session(
             .then(|| host.registry.key_ownership(&route).try_lock_owned().ok())
             .flatten();
         spec.release_leaks = keys.is_some();
-        arm_controls(&shared, &spec, host.registry).await?
+        arm_controls(&shared, &spec, host.registry, &mut host.shutdown).await?
     };
     for button in armed.diverted_buttons() {
         let _ = host.sink.send(CapturedInput::ButtonDiverted(button));

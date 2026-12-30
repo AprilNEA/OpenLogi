@@ -786,12 +786,10 @@ pub(super) fn device_node() -> Option<std::path::PathBuf> {
     None
 }
 
-/// Convert a [`KeyCombo`] modifier bitmask
-/// to the evdev keys to hold.
+/// Convert the modifiers of a [`KeyCombo`] to the evdev keys to hold.
 ///
-/// macOS Cmd (`MOD_CMD`) and Ctrl (`MOD_CTRL`) both map to `KEY_LEFTCTRL`;
-/// the bitwise-OR check deduplicates them so at most one Ctrl is pushed.
-/// Order is canonical: Ctrl → Shift → Alt.
+/// Command and Control both map to `KEY_LEFTCTRL`, which is pushed once.
+/// Order is canonical: Ctrl → Shift → Alt → Super.
 fn modifiers_to_keycodes(combo: &openlogi_core::binding::KeyCombo) -> Vec<KeyCode> {
     let mut modifiers = Vec::new();
     if combo.has_command() || combo.has_control() {

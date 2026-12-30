@@ -32,6 +32,11 @@ use crate::{app, windows};
 /// one thing here that still has to be asked on a timer.
 const CAMERA_SCAN_PERIOD: Duration = Duration::from_secs(2);
 
+/// How often the main window's frame is written back. A second is short enough
+/// that a move-then-quit loses nothing visible and long enough to stay out of
+/// the render path.
+const WINDOW_STATE_PERIOD: Duration = Duration::from_secs(1);
+
 /// Deliver a saved-reload verdict only to the transaction that requested it.
 fn apply_saved_config_reload(
     context: ipc::ConfigReloadContext,
@@ -161,6 +166,7 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
                 .spawn(async { assets::AssetResolver::new() }),
         );
         let mut camera_scan = Box::pin(cx.background_executor().timer(CAMERA_SCAN_PERIOD));
+        let mut window_state = Box::pin(cx.background_executor().timer(WINDOW_STATE_PERIOD));
         // Cleared when the IPC update channel closes (the client thread died),
         // so the select stops polling a closed receiver.
         let mut ipc_open = true;
@@ -211,6 +217,10 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
                         );
                     }
                 }
+                () = &mut window_state => {
+                    window_state.set(cx.background_executor().timer(WINDOW_STATE_PERIOD));
+                    cx.update(windows::main_window::persist_bounds);
+                }
                 Some(cmd) = asset_commands.recv() => {
                     if rt.on_asset_command(cmd, cx) == ResolverReload::Reload {
                         resolver_load = Some(
@@ -220,9 +230,7 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
                     }
                 }
                 // Unguarded: we hold a live `sync_tx`, so this arm simply pends
-                // between downloads. The old guard existed to let `else => break`
-                // fire, which the always-armed camera timer above already makes
-                // unreachable. Manual commands no longer queue behind a sync —
+                // between downloads. A manual command need not wait for one:
                 // per-key in-flight state makes the exclusion the cache's job.
                 Some(()) = sync_done.recv() => {
                     assets::refresh_scaled_image_cache();
@@ -659,7 +667,7 @@ impl Runtime {
     /// shared registry, plus every device model we want art for.
     ///
     /// One subscription per model rather than one batch: each key carries its
-    /// own in-flight state, so a slow depot no longer holds up the rest and a
+    /// own in-flight state, so a slow depot does not hold up the rest and a
     /// failure retries on its own schedule instead of stalling every model
     /// behind one shared backoff. The fetchers run on the background executor —
     /// the HTTP layer blocks, and must never do so on the UI thread.

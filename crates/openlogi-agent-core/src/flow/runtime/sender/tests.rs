@@ -12,15 +12,19 @@ use openlogi_flow::transport::{
 };
 use openlogi_hid::{DeviceIoSignal, HostSwitchError, PrepareHostSwitchError, device_io_channel};
 use tokio::sync::{oneshot, watch};
+use tokio::time::Instant;
 
 use super::{
     Negotiation, SendReport, Switch, acquire_and_prepare, negotiate, new_transfer_id, prepare_all,
 };
 use crate::flow::devices::LocalDevices;
+use crate::flow::follow_up::{FollowUp, Validity};
 use crate::flow::runtime::hello;
 use crate::flow::test_support::{
     KEYBOARD, MOUSE, config, configured, no_hardware, peer, record, unit_identity,
 };
+
+mod busy_receiver;
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -90,6 +94,17 @@ struct Run {
 /// Start negotiating transfer `transfer_id` for two devices whose writes take
 /// `delay`.
 fn start(pair: &Pair, transfer_id: u64, delay: Duration, stopped: bool) -> Run {
+    start_following(pair, transfer_id, delay, stopped, None)
+}
+
+/// [`start`] for devices that follow an earlier crossing when `follows` is set.
+fn start_following(
+    pair: &Pair,
+    transfer_id: u64,
+    delay: Duration,
+    stopped: bool,
+    follows: Option<Validity>,
+) -> Run {
     let started = Arc::new(AtomicUsize::new(0));
     let (result, result_rx) = oneshot::channel();
     let (stop, stop_rx) = watch::channel(stopped);
@@ -113,6 +128,7 @@ fn start(pair: &Pair, transfer_id: u64, delay: Duration, stopped: bool) -> Run {
             (unit_identity(0x0b), switch()),
         ],
         result: result_rx,
+        follows,
         stop: stop_rx,
         device_io,
     };
@@ -302,6 +318,38 @@ async fn stopping_before_the_writes_cancels_with_shutdown() {
         report,
         SendReport::Cancelled(proto::HandoffCancelReason::Shutdown)
     );
+    assert_eq!(started, 0);
+}
+
+/// The mouse can come back while the request of a keyboard that follows it waits
+/// for its answer. No write starts then, and none does without a request when
+/// the mouse came back earlier.
+#[tokio::test]
+async fn devices_that_need_not_follow_any_more_are_not_written() {
+    let pair = pair().await;
+    let plan = || {
+        let entry = proto::EntryPoint::default();
+        let sender = pair.peer.peer_key();
+        FollowUp::new(sender, entry, &[], std::iter::empty(), Instant::now())
+    };
+
+    let waiting = plan();
+    let follows = Some(waiting.validity());
+    let run = start_following(&pair, 15, Duration::ZERO, false, follows);
+    answer(&pair.peer, |request| {
+        drop(waiting);
+        accept(request.transfer_id, 5_000)
+    })
+    .await;
+    let superseded = proto::HandoffCancelReason::Superseded;
+    assert_eq!(next_cancel(&pair.peer).await.reason, superseded);
+    let ended = report(run.report, &run.started).await;
+    assert_eq!(ended, (SendReport::Cancelled(superseded), 0));
+
+    let follows = Some(plan().validity());
+    let run = start_following(&pair, 16, Duration::ZERO, false, follows);
+    let (report, started) = report(run.report, &run.started).await;
+    assert!(matches!(report, SendReport::NotStarted(_)), "{report:?}");
     assert_eq!(started, 0);
 }
 

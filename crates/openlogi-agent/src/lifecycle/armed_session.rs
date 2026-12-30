@@ -4,9 +4,9 @@
 //! The dormancy gate cannot tell *why* launchd started it: the service plist
 //! carries one trigger for login and crash alike (`SuccessfulExit` implies
 //! `RunAtLoad`). With `launch_at_login` off, a crash respawn — the hook
-//! watchdog's `exit(78)` on a sleep transition, a panic — used to wait out the
-//! dormant window and `exit(0)`, which launchd never respawns: remaps stayed
-//! dead until the user opened the GUI by hand.
+//! watchdog's `exit(78)` on a sleep transition, a panic — must not wait out the
+//! dormant window and `exit(0)`: launchd never respawns that, and remaps stay
+//! dead until the user opens the GUI by hand.
 //!
 //! The question the gate needs answered is "was an agent armed earlier in this
 //! login session and not asked to leave?". Arming records the session here,

@@ -311,7 +311,7 @@ mod tests {
             ("en", UiScale::Normal, true),
         ] {
             rust_i18n::set_locale(locale);
-            let handle = cx.update(|cx| {
+            cx.update(|cx| {
                 let mut config = Config::ephemeral();
                 config.app_settings.ui_scale = scale;
                 let (commands, _) = tokio::sync::mpsc::unbounded_channel();
@@ -322,8 +322,9 @@ mod tests {
                 }
                 AppState::set_global(cx.new(|_| AppState::new(sources)), cx);
                 settings::open(cx);
-                cx.global::<WindowRegistry>().settings.unwrap()
             });
+            cx.run_until_parked();
+            let handle = cx.update(|cx| cx.global::<WindowRegistry>().settings.handle().unwrap());
             let mut visual = VisualTestContext::from_window(handle.into(), cx);
             visual.simulate_resize(size(px(920.), px(640.)));
             visual.update(|window, cx| window.draw(cx).clear(cx));

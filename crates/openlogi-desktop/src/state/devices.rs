@@ -129,6 +129,13 @@ pub struct DeviceRecord {
 }
 
 impl DeviceRecord {
+    /// The user's own name for the device, or `None` while it goes by its
+    /// [`Self::model_name`].
+    #[must_use]
+    pub fn custom_name(&self) -> Option<&str> {
+        (self.display_name != self.model_name).then_some(self.display_name.as_str())
+    }
+
     /// [`Self::capabilities`], or the set presumed when none is measured:
     /// from the kind, or only the host-side set for a HID++ 1.0 device, whose
     /// DPI or lighting control would have no effect (#2161).
@@ -846,8 +853,8 @@ fn offline_record(
                 .as_ref()
                 .and_then(|model| resolver.resolve(model, identity.codename.as_deref()))
         });
-    // Keep offline standalone records keyed exactly as before. The registry id
-    // only selects artwork and must not alter configuration or deduplication.
+    // The registry id only selects artwork. It must not alter the model key,
+    // which configuration and deduplication use.
     let model_key = model_info
         .as_ref()
         .map_or_else(|| config_key.to_string(), DeviceModelInfo::model_key);

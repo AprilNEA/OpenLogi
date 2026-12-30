@@ -65,14 +65,12 @@ enum Route {
     Device { record_key: String },
 }
 
-/// The active section of the device-detail screen. Backs the detail `TabBar`;
-/// reset to the device's first tab whenever a device is opened.
+/// The active section of the device-detail screen, reset to the device's first
+/// tab whenever a device is opened.
 ///
-/// The tab *set* depends on the device kind — see [`DetailTab::tabs_for`]. A
-/// mouse gets button-mapping + pointer tuning; a wired keyboard gets RGB
-/// lighting; every device gets the info tab. Tailoring the tabs is what keeps a
-/// keyboard from rendering a mouse silhouette and an irrelevant DPI panel
-/// (issue #19).
+/// The tab *set* depends on what the device can do — see
+/// [`DetailTab::tabs_for`]. That keeps a keyboard from rendering a mouse
+/// silhouette and an irrelevant DPI panel (issue #19).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DetailTab {
     /// The mouse model with clickable button hotspots.
@@ -125,11 +123,10 @@ impl DetailTab {
         // Keyboards get the Keys panel instead, even when they expose ReprogControls.
         // `caps.pointer` (a measured HID++ DPI feature) settles it on its own
         // when kind resolution itself is wrong (#1699: a Bluetooth-direct MX
-        // Master 3S measured buttons+pointer capabilities but still carried
-        // kind=Keyboard, so this function picked Keys over Buttons despite
-        // its own stated "gated on Capabilities, not DeviceKind" design) — a
-        // real keyboard never reports a pointer sensor, so trusting a
-        // positive measured reading here can't misfire the other way.
+        // Master 3S measured buttons+pointer capabilities but carried
+        // kind=Keyboard). A real keyboard never reports a pointer sensor, so
+        // trusting a positive measured reading here can't misfire the other
+        // way.
         let can_show_mouse_model =
             caps.pointer || matches!(record.kind, DeviceKind::Mouse | DeviceKind::Trackball);
         let mut tabs = Vec::new();
@@ -407,14 +404,10 @@ impl AppView {
             StateEvent::BindingsChanged(key) => {
                 footer_tracks_bindings()
                     || (!on_home
-                        && matches!(
-                            self.active_tab,
-                            DetailTab::Buttons | DetailTab::ActionsRing | DetailTab::Device
-                        )
+                        && matches!(self.active_tab, DetailTab::Buttons | DetailTab::ActionsRing)
                         && is_current(key))
             }
-            StateEvent::DpiChanged(key)
-            | StateEvent::FnLockChanged(key)
+            StateEvent::FnLockChanged(key)
             | StateEvent::BacklightChanged(key)
             | StateEvent::EasySwitchChanged(key) => {
                 !on_home && self.active_tab == DetailTab::Device && is_current(key)
@@ -437,7 +430,8 @@ impl AppView {
             // language switch already refreshes every window, and the root
             // caches no localized text. A refused removal is a dialog,
             // opened through `removal_obs`.
-            StateEvent::SmartShiftChanged(_)
+            StateEvent::DpiChanged(_)
+            | StateEvent::SmartShiftChanged(_)
             | StateEvent::DisableKeysChanged(_)
             | StateEvent::ReportRateChanged(_)
             | StateEvent::PointerSpeedChanged(_)
@@ -464,19 +458,16 @@ impl AppView {
         self.appearance_obs = Some(sub);
     }
 
-    /// Drill into a device's settings from the gallery. Makes it the
-    /// functionally active device too (hook bindings, DPI, and the persisted
-    /// selection follow [`AppState::select_device`]) and switches the
-    /// route to its detail screen.
+    /// Drill into a device's settings from the gallery: make it the active
+    /// device and show its page.
     fn open_device(&mut self, record_key: String, cx: &mut Context<Self>) {
-        AppState::apply(cx, |state| {
-            state
-                .devices()
-                .iter()
-                .position(|record| record.record_key() == record_key)
-                .map_or_else(StateEvents::none, |idx| state.select_device(idx))
-        });
-        AppState::load_current_device_reads(cx);
+        activate_device(&record_key, cx);
+        self.show_device(record_key, cx);
+    }
+
+    /// Switch the route to the detail screen of the active device,
+    /// `record_key`.
+    fn show_device(&mut self, record_key: String, cx: &mut Context<Self>) {
         self.route = Route::Device { record_key };
         // Land on the device's first relevant tab — Buttons for a mouse,
         // Lighting for a wired keyboard, Device for everything else.
@@ -578,6 +569,19 @@ impl AppView {
                     })),
             )
     }
+}
+
+/// Make `record_key` the functionally active device: hook bindings, DPI, and
+/// the persisted selection follow [`AppState::select_device`].
+fn activate_device(record_key: &str, cx: &mut App) {
+    AppState::apply(cx, |state| {
+        state
+            .devices()
+            .iter()
+            .position(|record| record.record_key() == record_key)
+            .map_or_else(StateEvents::none, |idx| state.select_device(idx))
+    });
+    AppState::load_current_device_reads(cx);
 }
 
 fn request_accessibility(origin: &ClickEvent, window: &mut Window, cx: &mut App) {
@@ -801,6 +805,7 @@ impl AppView {
                     &self.app_catalog,
                     &tabs,
                     active,
+                    window,
                     cx,
                 )
                 .into_any_element(),

@@ -287,7 +287,7 @@ impl Receiver {
     /// MX Anywhere 3S paired (#1962). Only those two reads are confirmed, so a
     /// name past their 27 bytes stays truncated rather than guessing a third.
     /// If the second read fails, times out after a short wait, or does not
-    /// echo its chunk, the first 13 bytes are returned, as before.
+    /// echo its chunk, the first 13 bytes are returned.
     pub async fn get_device_codename(&self, device_index: u8) -> Result<String, ReceiverError> {
         let sub_register = u8::from(InfoSubRegister::DeviceCodename) + (device_index & 0x0f);
         let first = self

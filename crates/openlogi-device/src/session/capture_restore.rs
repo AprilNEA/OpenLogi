@@ -55,6 +55,9 @@ pub enum CaptureError {
     /// A HID++ feature call returned an error; inner string carries context.
     #[error("HID++ protocol error: {0}")]
     Hidpp(String),
+    /// The owner stopped the session before it diverted anything.
+    #[error("capture was stopped before it armed")]
+    Stopped,
 }
 
 impl From<Hidpp20Error> for CaptureError {
@@ -622,36 +625,6 @@ pub(crate) fn release_change(
         force_raw_xy: clear_force_raw_xy.then_some(false),
         ..Default::default()
     })
-}
-
-/// Land a divertable control the session did not arm on native reporting.
-///
-/// The half of arming that heals what a process that never tore down left in
-/// device RAM — the state that used to leave a button, or with raw-XY the
-/// pointer, dead until the device power-cycled. Reading first keeps this a
-/// no-op on the common, already-native control.
-///
-/// An error does not say what the control's reporting is now: the read may
-/// have failed, or only the reply to an applied write.
-pub(crate) async fn release_unarmed_control(
-    route: &DeviceRoute,
-    controls: &ReprogControlsV4,
-    control: reprog_controls::CtrlIdInfo,
-) -> Result<(), Hidpp20Error> {
-    let cid = control.cid;
-    let current = controls.get_cid_reporting(cid).await?;
-    let Some(change) = release_change(route, control, current) else {
-        return Ok(());
-    };
-    tracing::info!(
-        cid = format_args!("{cid:#06x}"),
-        diverted = current.diverted,
-        raw_xy = current.raw_xy,
-        force_raw_xy = current.force_raw_xy,
-        "releasing a diversion no session owns"
-    );
-    controls.set_cid_reporting_full(cid, change).await?;
-    Ok(())
 }
 
 /// Divert a control in the requested mode while preserving its remap target.

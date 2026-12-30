@@ -188,7 +188,8 @@ async fn arm_scripted(
         ScriptedRawHidChannel::with_dynamic_responder(scripted_mouse(controls, reject));
     let armed = tokio::time::timeout(Duration::from_secs(2), async {
         let shared = SharedChannel::new(scripted_channel(raw).await, route);
-        arm_controls(&shared, spec, &ChannelRegistry::default()).await
+        let (_stop, mut shutdown) = oneshot::channel();
+        arm_controls(&shared, spec, &ChannelRegistry::default(), &mut shutdown).await
     })
     .await
     .expect("arming a scripted mouse must not hang");
@@ -380,7 +381,14 @@ async fn a_silent_device_ends_the_release_before_anything_is_diverted() {
         hidpp::channel::SEND_RESPONSE_TIMEOUT + Duration::from_secs(2),
         async {
             let shared = SharedChannel::new(scripted_channel(raw).await, TEST_ROUTE);
-            arm_controls(&shared, &gesture_spec(), &ChannelRegistry::default()).await
+            let (_stop, mut shutdown) = oneshot::channel();
+            arm_controls(
+                &shared,
+                &gesture_spec(),
+                &ChannelRegistry::default(),
+                &mut shutdown,
+            )
+            .await
         },
     )
     .await
@@ -429,25 +437,25 @@ async fn a_rejected_spec_divert_still_fails_arming() {
 }
 
 /// Two function-row keys that a process which never tore down left diverted.
-const STALE_MUTE: ScriptedControl = ScriptedControl {
+pub(super) const STALE_MUTE: ScriptedControl = ScriptedControl {
     cid: 0x00e7,
     task_id: 0,
     flags: DIVERTABLE,
     reporting: 0x01,
 };
-const STALE_VOLUME_DOWN: ScriptedControl = ScriptedControl {
+pub(super) const STALE_VOLUME_DOWN: ScriptedControl = ScriptedControl {
     cid: 0x00e8,
     ..STALE_MUTE
 };
 /// divert=0 dvalid, rawXY=0 rvalid: a leak release.
-const RELEASED: u8 = 0x22;
+pub(super) const RELEASED: u8 = 0x22;
 /// divert=1 dvalid: a keyboard session's divert.
-const KEY_DIVERTED: u8 = 0x03;
+pub(super) const KEY_DIVERTED: u8 = 0x03;
 /// divert=0 dvalid: a keyboard session's hand-back.
-const KEY_HANDED_BACK: u8 = 0x02;
+pub(super) const KEY_HANDED_BACK: u8 = 0x02;
 
 /// A keyboard with both stale keys, published on [`TEST_ROUTE`].
-async fn stale_keyboard() -> (ChannelRegistry, ReplayChannelHandle) {
+pub(super) async fn stale_keyboard() -> (ChannelRegistry, ReplayChannelHandle) {
     let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(scripted_mouse(
         vec![STALE_MUTE, STALE_VOLUME_DOWN],
         None,
@@ -463,7 +471,7 @@ async fn stale_keyboard() -> (ChannelRegistry, ReplayChannelHandle) {
 
 /// Run the capture session that a keyboard on [`TEST_ROUTE`] gets: the keyboard
 /// session when it binds `bound`, else the gesture session that releases leaks.
-fn capture_keyboard(registry: &ChannelRegistry, bound: Option<u16>) -> Session {
+pub(super) fn capture_keyboard(registry: &ChannelRegistry, bound: Option<u16>) -> Session {
     let (shutdown, shutdown_rx) = oneshot::channel();
     let registry = registry.clone();
     let task = tokio::spawn(async move {
@@ -491,6 +499,19 @@ fn capture_keyboard(registry: &ChannelRegistry, bound: Option<u16>) -> Session {
         }
     });
     Session { shutdown, task }
+}
+
+/// Wait until `sessions` capture sessions have armed on the keyboard. Each
+/// looks up the wake feature once it has.
+pub(super) async fn wait_until_armed(handle: &ReplayChannelHandle, sessions: usize) {
+    written_until(handle, "the wake feature lookup", |reports| {
+        reports
+            .iter()
+            .filter(|report| report[2..4] == [0, 0x01] && report[4..6] == [0x1d, 0x4b])
+            .count()
+            == sessions
+    })
+    .await;
 }
 
 /// A keyboard that binds no key gets its leaks released while capture arms.
@@ -544,14 +565,18 @@ async fn a_running_keyboard_session_keeps_its_key_from_the_release() {
     })
     .await;
 
-    capture_keyboard(&registry, None).stop().await;
+    let gesture = capture_keyboard(&registry, None);
+    wait_until_armed(&handle, 2).await;
+    gesture.stop().await;
     assert_eq!(
         reporting_writes(&handle),
         vec![(STALE_VOLUME_DOWN.cid, KEY_DIVERTED)]
     );
 
     keyboard.stop().await;
-    capture_keyboard(&registry, None).stop().await;
+    let gesture = capture_keyboard(&registry, None);
+    wait_until_armed(&handle, 3).await;
+    gesture.stop().await;
     assert_eq!(
         reporting_writes(&handle)[1..],
         [

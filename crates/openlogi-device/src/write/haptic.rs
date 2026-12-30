@@ -151,21 +151,20 @@ fn ensure_ready(status: Option<HapticStatus>) -> Result<(), WriteError> {
 }
 
 /// Where the haptic feature lives, what it advertises, and the status it
-/// reported: enough to rebuild the accessor and check a play without I/O. Haptic plays are fired per ring hover, and resolving the feature
+/// reported: enough to rebuild the accessor and check a play without I/O.
+/// Haptic plays are fired per ring hover, and resolving the feature
 /// (device ping + root lookup) costs two extra HID++ round-trips per play —
 /// on a busy receiver each round-trip is a fresh chance to lose the reply
 /// under concurrent pointer traffic. One entry suffices: haptics come from
 /// one pointing device at a time.
 ///
-/// The channel is held **weakly** on purpose. A strong `Arc` here once pinned
-/// a retired channel past the enumerator's reopen gate
-/// (`Arc::strong_count == 1`), wedging the node forever — the Actions Ring
-/// trigger died with capture, so no later haptic call arrived to invalidate
-/// the entry, and every retire path had to remember a manual cache clear. A
-/// `Weak` cannot pin, so that deadlock class is unrepresentable rather than
-/// re-checked: a stale entry simply fails its identity check on the next play
-/// (the `Weak` keeps the allocation alive, so the address cannot be recycled
-/// into a false match) and the feature is re-resolved.
+/// The channel is held **weakly** on purpose. A strong `Arc` here would pin a
+/// retired channel past the enumerator's reopen gate
+/// (`Arc::strong_count == 1`), wedging the node forever: the Actions Ring
+/// trigger dies with capture, so no later haptic call arrives to invalidate
+/// the entry. With a `Weak`, a stale entry fails its identity check on the
+/// next play (the `Weak` keeps the allocation alive, so the address cannot be
+/// recycled into a false match) and the feature is re-resolved.
 struct FeatureLocation {
     channel: Weak<HidppChannel>,
     device_index: u8,

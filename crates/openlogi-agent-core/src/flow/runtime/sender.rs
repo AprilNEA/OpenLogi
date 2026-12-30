@@ -19,8 +19,8 @@ use openlogi_flow::frame::{FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
 use openlogi_flow::transport::{FlowConnection, TransportError, message_envelope};
 use openlogi_hid::{
-    ChannelPool, ChannelRegistry, DeviceIoGate, HostSwitchError, PrepareHostSwitchError,
-    PreparedHostSwitch, prepare_host_switch, prepare_host_switch_on,
+    ChannelPool, ChannelRegistry, DeviceIoGate, DeviceRoute, HostSwitchError,
+    PrepareHostSwitchError, PreparedHostSwitch, prepare_host_switch, prepare_host_switch_on,
 };
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
@@ -29,6 +29,7 @@ use tracing::{debug, warn};
 use super::link::NOTIFY_TIMEOUT;
 use super::unix_millis;
 use crate::flow::devices::OutgoingDevice;
+use crate::flow::follow_up::Validity;
 use crate::flow::handoff::{
     AfterSwitch, NETWORK_SLACK, SwitchOutcome, SwitchSchedule, after_switch,
 };
@@ -95,6 +96,9 @@ pub(super) struct Negotiation<S> {
     pub(super) switches: Vec<(proto::DeviceIdentity, S)>,
     /// Fed by the actor when the peer's result arrives.
     pub(super) result: oneshot::Receiver<proto::HandoffResult>,
+    /// Set when the devices only follow an earlier crossing. No write starts
+    /// once that plan no longer stands.
+    pub(super) follows: Option<Validity>,
     pub(super) stop: watch::Receiver<bool>,
     /// Closed while the agent suspends device I/O.
     pub(super) device_io: DeviceIoGate,
@@ -113,7 +117,8 @@ pub(super) async fn acquire_and_prepare(
     SendReport,
 > {
     let started = Instant::now();
-    let lease = acquire(&hardware.receiver_access)
+    let routes = devices.iter().map(|device| device.route.clone()).collect();
+    let lease = acquire(&hardware.receiver_access, routes)
         .await
         .ok_or(SendReport::NotStarted("the receivers stayed busy"))?;
     if !hardware.device_io.allows_io() {
@@ -185,10 +190,13 @@ where
     Ok(switches)
 }
 
-async fn acquire(access: &ReceiverAccess) -> Option<ExclusiveReceiverLease> {
+async fn acquire(
+    access: &ReceiverAccess,
+    routes: Vec<DeviceRoute>,
+) -> Option<ExclusiveReceiverLease> {
     tokio::time::timeout(
         LEASE_BUDGET,
-        access.acquire_exclusive(ExclusiveAccessReason::HostTransition),
+        access.acquire_exclusive(ExclusiveAccessReason::HostTransition(routes)),
     )
     .await
     .ok()
@@ -206,9 +214,14 @@ pub(super) async fn negotiate<S: Switch>(
         entry,
         switches,
         result,
+        follows,
         mut stop,
         device_io,
     } = negotiation;
+    let withdrawn = || follows.as_ref().is_some_and(|plan| !plan.stands());
+    if withdrawn() {
+        return SendReport::NotStarted("the devices no longer follow");
+    }
     let mut request = proto::HandoffRequest {
         transfer_id,
         devices: switches
@@ -244,13 +257,20 @@ pub(super) async fn negotiate<S: Switch>(
     );
     let schedule = SwitchSchedule::new(requested_at, accepted_at, &accept);
     let mut outcomes = Vec::with_capacity(switches.len());
-    let mut stopping = false;
+    let mut unwritten = proto::HandoffCancelReason::SwitchFailed;
     for (_, switch) in switches {
-        stopping = stopping || *stop.borrow_and_update();
+        if *stop.borrow_and_update() {
+            unwritten = proto::HandoffCancelReason::Shutdown;
+        } else if withdrawn() {
+            unwritten = proto::HandoffCancelReason::Superseded;
+        }
         // The request's round trip can outlast an open gate. The transport
         // would refuse the write, but a refused write counts as started and
         // leaves the peer waiting out its window instead of disarming.
-        if stopping || !device_io.allows_io() || !schedule.may_write(Instant::now()) {
+        if unwritten != proto::HandoffCancelReason::SwitchFailed
+            || !device_io.allows_io()
+            || !schedule.may_write(Instant::now())
+        {
             outcomes.push(SwitchOutcome::NotWritten);
             continue;
         }
@@ -274,13 +294,15 @@ pub(super) async fn negotiate<S: Switch>(
     );
     drop(lease);
 
-    match after_switch(&outcomes, stopping) {
+    match after_switch(&outcomes, unwritten) {
         AfterSwitch::Cancel(reason) => {
             cancel(&connection, transfer_id, reason).await;
             SendReport::Cancelled(reason)
         }
         // Shutting down: nobody is left to act on the result.
-        AfterSwitch::AwaitResult if stopping => SendReport::NoResult,
+        AfterSwitch::AwaitResult if unwritten == proto::HandoffCancelReason::Shutdown => {
+            SendReport::NoResult
+        }
         AfterSwitch::AwaitResult => await_result(result, schedule.give_up(), stop).await,
     }
 }

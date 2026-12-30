@@ -273,13 +273,40 @@ pub(crate) fn stacked_row(
         )
 }
 
-/// The title and caption shared by [`toggle_row`] and [`stacked_row`].
-fn setting_text(pal: theme::Palette, title: SharedString, description: SharedString) -> Div {
+/// A card's rows with a hairline between each pair. The first and last row sit
+/// flush, so the card's own padding is the only inset around them.
+pub(crate) fn divided_rows(
+    rows: impl IntoIterator<Item = impl IntoElement>,
+    pal: theme::Palette,
+) -> Div {
     v_flex()
+        .w_full()
+        .children(rows.into_iter().enumerate().map(|(index, row)| {
+            div()
+                .w_full()
+                .when(index > 0, |slot| {
+                    slot.mt_2p5()
+                        .pt_2p5()
+                        .border_t_1()
+                        .border_color(pal.border.opacity(0.6))
+                })
+                .child(row)
+        }))
+}
+
+/// A setting's title over what it does: the text of [`toggle_row`] and
+/// [`stacked_row`], and of a row that lays out its own control.
+pub(crate) fn setting_text(
+    pal: theme::Palette,
+    title: SharedString,
+    description: SharedString,
+) -> Div {
+    v_flex()
+        .gap_0p5()
         .child(div().text_body().text_color(pal.text_primary).child(title))
         .child(
             div()
-                .text_caption()
+                .text_description()
                 .text_color(pal.text_muted)
                 .child(description),
         )
@@ -348,7 +375,7 @@ impl RenderOnce for PanelCard {
                                 .gap_2()
                                 .text_color(pal.text_primary)
                                 .child(self.icon.size_4().text_color(pal.text_muted))
-                                .child(div().text_subheading().child(self.title))
+                                .child(div().text_card_title().child(self.title))
                                 .children(self.title_suffix),
                         )
                     })
@@ -461,6 +488,7 @@ pub(crate) fn segment_track(pal: theme::Palette) -> gpui::Div {
 /// accent stays reserved for what is switched on.
 pub(crate) fn segment(id: impl Into<ElementId>, selected: bool, pal: theme::Palette) -> BaseButton {
     segment_style(BaseButton::new(id), selected, pal)
+        .when(selected, |segment| segment.bg(pal.control))
 }
 
 fn segment_style(base: BaseButton, selected: bool, pal: theme::Palette) -> BaseButton {
@@ -478,8 +506,6 @@ fn segment_style(base: BaseButton, selected: bool, pal: theme::Palette) -> BaseB
         } else {
             pal.text_muted
         })
-        // A neutral lift, so the accent stays reserved for what is switched on.
-        .when(selected, |tab| tab.bg(pal.control))
         .pressable_fill(false, pal)
         .focus_visible(move |style| style.focus_ring(pal))
 }
@@ -569,6 +595,7 @@ impl RenderOnce for ProfileTab {
         let label = self.label;
         // The same tab as the device profile bar, on the shared segment states.
         segment_style(self.base, self.selected, pal)
+            .selected_on_panel(self.selected, pal)
             .h(px(theme::CONTROL_H))
             .px_2p5()
             .text_body()

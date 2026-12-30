@@ -227,19 +227,6 @@ pub(super) fn connectivity_dot(connectivity: Connectivity, pal: Palette) -> impl
     }
 }
 
-pub(super) fn sidebar_action(
-    id: &'static str,
-    icon: IconName,
-    label: SharedString,
-    handler: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    control_button(id)
-        .icon(icon)
-        .label(label)
-        .on_click(handler)
-        .flex_1()
-}
-
 pub(super) fn route_label(
     route: Option<&DeviceRoute>,
     receiver_brand: Option<ReceiverBrand>,

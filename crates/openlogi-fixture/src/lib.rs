@@ -30,8 +30,9 @@ pub const CANONICAL_DEVICE_PROFILE_JSON: &str =
 
 /// Canonical profile-only manifest and identity ledger.
 ///
-/// It declares no cassette cases because the repository does not yet contain
-/// canonical captured traffic or hardware provenance.
+/// It declares no cassette cases because the profile is synthetic: no captured
+/// traffic stands behind it. Captures of real devices live in the repository's
+/// `fixtures/devices`.
 pub const CANONICAL_FIXTURE_MANIFEST_JSON: &str =
     include_str!("../fixtures/devices/openlogi-canonical-synthetic-001/manifest.json");
 

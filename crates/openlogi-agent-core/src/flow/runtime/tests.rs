@@ -22,6 +22,7 @@ use crate::flow::test_support::{
     KEYBOARD, config_with_key, configured, no_hardware, record, unit_identity,
 };
 use crate::observable::ObservableState;
+use crate::receiver_access::ReceiverAccess;
 
 mod bolt_round_trip;
 
@@ -101,6 +102,7 @@ struct Host {
     runtime: FlowRuntime,
     inventory: watch::Sender<Arc<[InventoryDevice]>>,
     observable: Arc<ObservableState>,
+    receiver_access: ReceiverAccess,
     _device_io: DeviceIoSignal,
 }
 
@@ -123,6 +125,7 @@ impl Host {
         let (inventory_tx, inventory_rx) = watch::channel(inventory(online));
         let observable = Arc::new(ObservableState::new("test".to_owned()));
         let (device_io, hardware) = no_hardware();
+        let receiver_access = hardware.receiver_access.clone();
         let runtime = FlowRuntime::start_on(
             FlowStart {
                 config: Arc::new(config),
@@ -144,6 +147,7 @@ impl Host {
             runtime,
             inventory: inventory_tx,
             observable,
+            receiver_access,
             _device_io: device_io,
         }
     }

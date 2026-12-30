@@ -109,8 +109,7 @@ pub fn reveal_cache_in_file_manager() {
 }
 
 /// Open `path` in the platform file manager. `opener` dispatches per OS
-/// (Finder / Explorer / xdg-open), so no `#[cfg]` split — the old macOS-only
-/// gating left the Settings → Assets "Open" button silently dead elsewhere.
+/// (Finder / Explorer / xdg-open), so this needs no `#[cfg]` split.
 fn open_in_file_manager(path: &Path) {
     if let Err(e) = opener::open(path) {
         warn!(error = %e, "could not open cache dir in the file manager");

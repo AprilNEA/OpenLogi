@@ -14,7 +14,7 @@
 //! permission — the key events arrive over HID++.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use openlogi_core::binding::{Binding, ButtonId, GKeyProfile, Rotary};
 use openlogi_core::bindings::{GamingPress, gaming_press};
@@ -33,7 +33,7 @@ use super::capture_session::{
 use super::retry::RETRY_DELAY;
 use super::shutdown::{ManagerCompletion, WatcherHandle};
 use crate::hardware::DeviceAccess;
-use crate::receiver_access::{ReceiverAccess, ReceiverRequestState, SessionReceiverLease};
+use crate::receiver_access::{ReceiverRequestState, SessionReceiverLease};
 use crate::runtime::{ActionDispatcher, HidppSessionId};
 
 mod rearm;
@@ -144,7 +144,6 @@ enum KeyboardSessionEvent {
 struct KeyboardManagerState {
     slots: HashMap<DeviceRoute, KeyboardSlot>,
     dispatcher: ActionDispatcher,
-    lease: Weak<SessionReceiverLease>,
     /// The keys each route's tracked session keeps captured, as its dispatch
     /// plan names them. Written only from that plan; the session reads it.
     keys: RouteKeys,
@@ -334,17 +333,15 @@ enum Resolved {
     Ignored,
 }
 
-/// The capture target and dispatch plan of every published keyboard, or none
-/// while pairing owns capture.
+/// The capture target and dispatch plan of every published keyboard, except
+/// those that pairing or a host transition takes.
 fn wanted_sessions(
-    requests: ReceiverRequestState,
+    requests: &ReceiverRequestState,
     specs: &[KeyboardSpec],
 ) -> Vec<(KeyboardTarget, KeyboardDispatchPlan)> {
-    if requests.any() {
-        return Vec::new();
-    }
     specs
         .iter()
+        .filter(|spec| !requests.covers(&spec.route))
         .map(|spec| {
             (
                 KeyboardTarget::for_spec(spec),
@@ -419,30 +416,19 @@ fn reconcile_published_session(
     dispatcher: &ActionDispatcher,
     keys: &watch::Sender<KeyboardWanted>,
 ) -> bool {
-    let wanted = wanted_sessions(*receiver_requests.borrow(), &specs.borrow());
+    let wanted = wanted_sessions(&receiver_requests.borrow(), &specs.borrow());
     reconcile_session(running, wanted_for(&wanted, route), dispatcher, keys)
 }
 
-/// The shared receiver lease every keyboard session holds, acquiring it when
-/// none is alive.
-fn acquire_session_lease(
-    receiver_access: &ReceiverAccess,
-    lease: &mut Weak<SessionReceiverLease>,
-) -> Option<Arc<SessionReceiverLease>> {
-    if let Some(existing) = lease.upgrade() {
-        return Some(existing);
-    }
-    let fresh = Arc::new(receiver_access.try_acquire_for_session()?);
-    *lease = Arc::downgrade(&fresh);
-    Some(fresh)
-}
-
-/// Retry every restore owed and due by `now`, each on its own route.
+/// Retry every restore owed and due by `now`, each on its own route. A restore
+/// on a keyboard that an exclusive operation holds stays owed. Returns the
+/// leases of the others.
 async fn retry_pending_restores(
     slots: &mut HashMap<DeviceRoute, KeyboardSlot>,
-    registry: &openlogi_hid::ChannelRegistry,
+    access: &DeviceAccess,
     now: tokio::time::Instant,
-) {
+) -> Vec<SessionReceiverLease> {
+    let mut leases = Vec::new();
     let due: Vec<_> = slots
         .iter()
         .filter(|(_, slot)| {
@@ -453,6 +439,13 @@ async fn retry_pending_restores(
         .map(|(route, _)| route.clone())
         .collect();
     for route in due {
+        let Some(lease) = access
+            .receiver_access
+            .try_acquire_for_session(std::slice::from_ref(&route))
+        else {
+            continue;
+        };
+        leases.push(lease);
         let Some(KeyboardSlot::Recovering(mut recovery)) = slots.remove(&route) else {
             continue;
         };
@@ -460,7 +453,9 @@ async fn retry_pending_restores(
             slots.insert(route, KeyboardSlot::Recovering(recovery));
             continue;
         };
-        if let CaptureSessionOutcome::RestorePending(token) = pending.token.retry(registry).await {
+        if let CaptureSessionOutcome::RestorePending(token) =
+            pending.token.retry(&access.registry).await
+        {
             recovery.pending_restore = Some(PendingRestore {
                 token,
                 retry_at: tokio::time::Instant::now() + RETRY_DELAY,
@@ -470,12 +465,13 @@ async fn retry_pending_restores(
             slots.insert(route, KeyboardSlot::Recovering(recovery));
         }
     }
+    leases
 }
 
 /// The earliest instant an owed restore or a re-arm can make progress, or
 /// `None` while an exclusive request or suspended device I/O parks it.
 fn next_deadline(
-    requests: ReceiverRequestState,
+    requests: &ReceiverRequestState,
     device_io_allowed: bool,
     slots: &HashMap<DeviceRoute, KeyboardSlot>,
     rearm: &RearmPacing,
@@ -502,7 +498,6 @@ impl KeyboardManagerState {
         Self {
             slots: HashMap::new(),
             dispatcher,
-            lease: Weak::new(),
             keys: HashMap::new(),
             profiles: GKeyProfiles::default(),
             rotary: HashMap::new(),
@@ -512,7 +507,7 @@ impl KeyboardManagerState {
 
     fn deadline(
         &self,
-        requests: ReceiverRequestState,
+        requests: &ReceiverRequestState,
         device_io_allowed: bool,
     ) -> Option<tokio::time::Instant> {
         next_deadline(requests, device_io_allowed, &self.slots, &self.rearm)
@@ -548,12 +543,11 @@ impl KeyboardManagerState {
 
     async fn reconcile(
         &mut self,
-        requests: ReceiverRequestState,
+        requests: &ReceiverRequestState,
         device_io_allowed: bool,
         published: &[KeyboardSpec],
         channels: &KeyboardSessionChannels,
     ) {
-        let receiver_access = &channels.access.receiver_access;
         // Preserve the passive listeners and diverted-key ownership across
         // display sleep. Stopping or retrying them while suspended would issue
         // the same proactive HID writes that can promote macOS DarkWake.
@@ -584,26 +578,11 @@ impl KeyboardManagerState {
         };
         self.rearm.follow(online, now);
         self.forget_idle_routes();
-        if requests.any() {
-            return;
-        }
 
-        // Keep the strong lease through successor spawning, so a due retry
-        // hands its receiver access straight to the re-armed session.
-        let due_restore = self.slots.values().any(|slot| {
-            slot.recovery()
-                .and_then(|recovery| recovery.pending_restore.as_ref())
-                .is_some_and(|pending| pending.retry_at <= now)
-        });
-        let restore_lease = if due_restore {
-            acquire_session_lease(receiver_access, &mut self.lease)
-        } else {
-            None
-        };
-        if restore_lease.is_some() {
-            // A keyboard's restore stays on its own route.
-            retry_pending_restores(&mut self.slots, &channels.access.registry, now).await;
-        }
+        // Keep the leases through successor spawning, so a due retry hands its
+        // receiver access straight to the re-armed session. A keyboard's
+        // restore stays on its own route.
+        let _restored = retry_pending_restores(&mut self.slots, &channels.access, now).await;
 
         for (target, dispatch) in wanted {
             if self
@@ -618,7 +597,11 @@ impl KeyboardManagerState {
                 continue;
             }
             let route = target.route.clone();
-            let Some(lease) = acquire_session_lease(receiver_access, &mut self.lease) else {
+            let Some(lease) = channels
+                .access
+                .receiver_access
+                .try_acquire_for_session(std::slice::from_ref(&route))
+            else {
                 self.rearm.postponed(&route, now);
                 continue;
             };
@@ -790,8 +773,8 @@ async fn drain_for_shutdown(
             std::future::pending::<()>().await;
         }
         state.expedite_pending_restores();
-        let requests = *receiver_requests.borrow();
-        state.reconcile(requests, true, &[], channels).await;
+        let requests = receiver_requests.borrow().clone();
+        state.reconcile(&requests, true, &[], channels).await;
         if state.has_pending_restores() {
             tokio::time::sleep(RETRY_DELAY).await;
         }
@@ -799,7 +782,7 @@ async fn drain_for_shutdown(
 }
 
 /// The keyboard manager as the shared loop drives it: one slot per keyboard
-/// route, and one weak receiver lease shared by every session.
+/// route, and a lease on the keyboard for each session.
 struct KeyboardManager {
     state: KeyboardManagerState,
     channels: KeyboardSessionChannels,
@@ -809,7 +792,7 @@ impl CaptureManager for KeyboardManager {
     type Published = Arc<Vec<KeyboardSpec>>;
     type Event = KeyboardSessionEvent;
 
-    async fn reconcile(&mut self, requests: ReceiverRequestState, published: &Self::Published) {
+    async fn reconcile(&mut self, requests: &ReceiverRequestState, published: &Self::Published) {
         self.state
             .reconcile(requests, true, published, &self.channels)
             .await;
@@ -828,7 +811,7 @@ impl CaptureManager for KeyboardManager {
 
     fn deadline(
         &self,
-        requests: ReceiverRequestState,
+        requests: &ReceiverRequestState,
         device_io_allowed: bool,
     ) -> Option<tokio::time::Instant> {
         self.state.deadline(requests, device_io_allowed)
@@ -896,7 +879,7 @@ async fn manage(context: KeyboardManagerContext) -> ManagerCompletion {
 fn spawn_session(
     target: KeyboardTarget,
     dispatch: KeyboardDispatchPlan,
-    receiver_lease: Arc<SessionReceiverLease>,
+    receiver_lease: SessionReceiverLease,
     channels: &KeyboardSessionChannels,
     keys: &watch::Sender<KeyboardWanted>,
 ) -> RunningKeyboardSession {

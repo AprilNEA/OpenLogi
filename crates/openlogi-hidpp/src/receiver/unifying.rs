@@ -298,7 +298,6 @@ pub struct DevicePairingInformation {
 /// encoding Bolt uses too: `0x05` and `0x06` are reserved, and remote,
 /// trackball and touchpad sit at `0x07`–`0x09`. The values follow the Linux
 /// `hid-logitech-dj` driver and Solaar's `DEVICE_KIND`, not a spec read here.
-/// The old `0x05`–`0x07` table decoded an M570 trackball as Unknown (#2202).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, IntoPrimitive, FromPrimitive)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]

@@ -29,7 +29,7 @@ backon = { workspace = true }
 # resvg matches the version gpui links; its text features lay out labels and
 # emoji with the system fonts.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts", "raster-images"] }
+resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }

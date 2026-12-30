@@ -49,7 +49,7 @@ use hidpp::feature::multi_roller::{
 use hidpp::protocol::v20;
 use openlogi_core::binding::{ButtonId, GKey, ModeKey, Rotary};
 use openlogi_core::hid::{DIRECT_DEVICE_INDEX, DialpadDescriptor, paired_dialpad};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
 
 use crate::keypad_vendor::{VendorFunction, input_payload};
@@ -59,10 +59,11 @@ use hidpp::feature::root::RootFeature;
 
 use super::capture::{
     ArmedCapture, CaptureHost, CaptureListeners, Liveness, ReportingChangeStream, arm_listening,
-    open_device, run_listening, subscribe_reporting_changes,
+    open_device, read_until_stopped, run_listening, subscribe_reporting_changes,
 };
 use super::capture_restore::{
-    ArmedReporting, GKeysRestore, ReprogRestore, RollerRestore, divert_keyboard_key,
+    ArmedReporting, CaptureSessionStop, GKeysRestore, ReprogRestore, RollerRestore,
+    divert_keyboard_key,
 };
 use super::gesture::{
     CaptureError, CaptureSessionFailure, CaptureSessionOutcome, CapturedInput,
@@ -158,13 +159,24 @@ pub struct GamingWanted {
 pub async fn run_keyboard_capture_session(
     route: DeviceRoute,
     wanted: watch::Receiver<KeyboardWanted>,
-    host: CaptureHost<'_>,
+    mut host: CaptureHost<'_>,
 ) -> Result<CaptureSessionOutcome, CaptureSessionFailure> {
     // Held until the keys are handed back. Waiting for it lets a leak release
     // that is still running on this keyboard finish before a key is diverted.
-    let _keys = host.registry.key_ownership(&route).lock_owned().await;
+    let ownership = host.registry.key_ownership(&route);
+    let _keys = read_until_stopped(&mut host.shutdown, async {
+        Ok(ownership.lock_owned().await)
+    })
+    .await?;
     let shared = host.channel_for(&route)?;
-    let (armed, listeners) = arm_keyboard(&shared, wanted, &host.sink, host.registry).await?;
+    let (armed, listeners) = arm_keyboard(
+        &shared,
+        wanted,
+        &host.sink,
+        host.registry,
+        &mut host.shutdown,
+    )
+    .await?;
     Ok(run_listening(shared, armed, listeners, host).await)
 }
 
@@ -179,20 +191,33 @@ pub async fn run_keyboard_capture_session(
 /// firmware, listening until it has. If compensation is incomplete, the
 /// returned failure carries an opaque restore capability for the manager to
 /// retain and retry.
+///
+/// A stop on `shutdown` ends arming before the first divert. After that, the
+/// caller hears it once the keys are armed.
 async fn arm_keyboard(
     shared: &SharedChannel,
     wanted: watch::Receiver<KeyboardWanted>,
     sink: &mpsc::UnboundedSender<CapturedInput>,
     registry: &ChannelRegistry,
+    shutdown: &mut oneshot::Receiver<CaptureSessionStop>,
 ) -> Result<(ArmedKeys, CaptureListeners), CaptureSessionFailure> {
+    let armed = read_until_stopped(shutdown, read_keyboard(shared, wanted)).await?;
+    arm_listening(armed, shared, sink, registry).await
+}
+
+/// Look up what arming needs to know about the keyboard behind `shared`, with
+/// no key and no roller diverted yet.
+async fn read_keyboard(
+    shared: &SharedChannel,
+    wanted: watch::Receiver<KeyboardWanted>,
+) -> Result<ArmedKeys, CaptureError> {
     let device = open_device(shared).await?;
     let root = device.root();
     // A G713 has the gaming cluster and no `0x1b04` at all: its controls are
     // then simply never divertable.
     let controls = root
         .get_feature(reprog_controls::FEATURE_ID)
-        .await
-        .map_err(CaptureError::from)?
+        .await?
         .map(|info| {
             ReprogControlsV4::new(
                 Arc::clone(shared.channel()),
@@ -208,7 +233,7 @@ async fn arm_keyboard(
     // `subscribe_reporting_changes`).
     let reporting_changes = controls.as_ref().map(subscribe_reporting_changes);
     let rollers = arm_rollers(shared, &device).await?;
-    let armed = ArmedKeys {
+    Ok(ArmedKeys {
         controls,
         table,
         reporting: Vec::new(),
@@ -221,8 +246,7 @@ async fn arm_keyboard(
         rollers,
         reporting_changes,
         wanted,
-    };
-    arm_listening(armed, shared, sink, registry).await
+    })
 }
 
 /// Resolve a dialpad's `0x4610` rollers to its rotary controls. Writes

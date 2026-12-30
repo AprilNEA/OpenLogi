@@ -7,7 +7,7 @@
 //! the same panel is drawn at the pointer, in the one window that heard it last.
 
 use gpui::{
-    App, AppContext as _, Bounds, BoxShadow, ClickEvent, Context, Div, Entity, Hsla,
+    AppContext as _, AsyncApp, Bounds, BoxShadow, ClickEvent, Context, Div, Entity, Hsla,
     InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, PathBuilder, Pixels, Point,
     Render, SharedString, Size, StatefulInteractiveElement as _, Styled, Subscription, Window,
     WindowAppearance, WindowBackgroundAppearance, WindowHandle, WindowId, WindowKind,
@@ -762,12 +762,7 @@ impl RingView {
     }
 }
 
-/// A hovered slot's label, painted over the whole ring.
-///
-/// GPUI paints a primitive above only those whose bounds it overlaps, and a
-/// drop shadow's bounds end where its blur begins: the selected slot's glow
-/// reaches past them and would paint over the label's near edge. A layer
-/// spanning the panel overlaps the glow, so everything in it lands on top.
+/// A hovered slot's label, laid out in the room its [`LabelPlace`] leaves.
 fn label_element(place: LabelPlace, label: SharedString, geometry: Geometry) -> impl IntoElement {
     canvas(
         move |panel, window, cx| {
@@ -777,9 +772,7 @@ fn label_element(place: LabelPlace, label: SharedString, geometry: Geometry) -> 
             bubble.prepaint_as_root(origin, space.into(), window, cx);
             bubble
         },
-        |panel, mut bubble, window, cx| {
-            window.paint_layer(panel, |window| bubble.paint(window, cx));
-        },
+        |_, mut bubble, window, cx| bubble.paint(window, cx),
     )
     .absolute()
     .left_0()
@@ -1033,8 +1026,8 @@ pub(crate) fn window_title() -> String {
 /// naming each window inside `open_window` so multi-display Wayland openings
 /// never leave secondary windows untitled.
 #[cfg(any(not(target_os = "macos"), test))]
-pub(crate) fn open_windows(
-    cx: &mut App,
+pub(crate) async fn open_windows(
+    cx: &mut AsyncApp,
     openings: Vec<Vec<(WindowOptions, Placement)>>,
     invocation: &ActionRingInvocation,
     commands: &mpsc::UnboundedSender<OverlayCommand>,
@@ -1042,7 +1035,7 @@ pub(crate) fn open_windows(
 ) -> Option<WindowHandle<RingView>> {
     let pointer = cx.new(|_| RingPointer::default());
     let title = window_title();
-    crate::platform::open_first(openings, |(options, panel)| {
+    crate::platform::open_first(openings, async |(options, panel)| {
         let invocation = invocation.clone();
         let commands = commands.clone();
         let pointer = pointer.clone();
@@ -1062,23 +1055,26 @@ pub(crate) fn open_windows(
                 )
             })
         })
+        .await
     })
+    .await
 }
 
 /// Reuse an existing `RingView` window, or open one hidden when none exists
 /// yet, updating it in place for `invocation`.
 #[cfg(any(target_os = "macos", test))]
-pub(crate) fn present_reusable(
-    cx: &mut App,
+pub(crate) async fn present_reusable(
+    cx: &mut AsyncApp,
     hidden_options: WindowOptions,
     invocation: &ActionRingInvocation,
     commands: &mpsc::UnboundedSender<OverlayCommand>,
     live_session: &Arc<ClickAwaySession>,
 ) -> anyhow::Result<WindowHandle<RingView>> {
-    let existing = cx
-        .windows()
-        .into_iter()
-        .find_map(|handle| handle.downcast::<RingView>());
+    let existing = cx.update(|cx| {
+        cx.windows()
+            .into_iter()
+            .find_map(|handle| handle.downcast::<RingView>())
+    });
     if let Some(handle) = existing {
         handle.update(cx, |view, window, cx| {
             view.present(
@@ -1102,6 +1098,7 @@ pub(crate) fn present_reusable(
             view
         })
     })
+    .await
 }
 
 /// Top-left of the ring panel within its window, or nothing while this window
@@ -1616,9 +1613,13 @@ mod tests {
             session_id: 11,
             ..sized_invocation(ActionRingSize::Medium)
         };
-        let first = cx
-            .update(|cx| present_reusable(cx, hidden(), &first_invocation, &commands, &live))
-            .expect("first reusable invocation opens one window");
+        let show = |cx: &mut TestAppContext, invocation: &ActionRingInvocation| {
+            let mut app = cx.to_async();
+            let presented = present_reusable(&mut app, hidden(), invocation, &commands, &live);
+            cx.foreground_executor().block_test(presented)
+        };
+        let first =
+            show(cx, &first_invocation).expect("first reusable invocation opens one window");
         assert_eq!(cx.update(|cx| cx.windows().len()), 1);
         assert_eq!(live.observe(), Some(11));
 
@@ -1644,8 +1645,7 @@ mod tests {
             session_id: 12,
             ..sized_invocation(ActionRingSize::Large)
         };
-        let second = cx
-            .update(|cx| present_reusable(cx, hidden(), &second_invocation, &commands, &live))
+        let second = show(cx, &second_invocation)
             .expect("second reusable invocation reuses the existing window");
         assert_eq!(
             second.window_id(),

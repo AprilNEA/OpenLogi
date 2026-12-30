@@ -435,8 +435,8 @@ pub fn open_at(page: SettingsPage, cx: &mut App) {
         |reg| &mut reg.settings,
         window_title(),
         // Wide enough that the pages' custom rows keep slack under fonts wider
-        // than the macOS system font (Segoe UI tipped the old 840 into
-        // clipping the hero rows' trailing buttons on Windows).
+        // than the macOS system font (at 840, Segoe UI clips the hero rows'
+        // trailing buttons on Windows).
         Size::new(px(920.), px(640.)),
         move |window, cx| SettingsView::new(page, window, cx),
         cx,

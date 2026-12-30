@@ -88,8 +88,8 @@ let
   # at a separate checkout. The rev must match Cargo.lock (a mismatch fails
   # the build with a hash error, so it cannot drift silently); the hash is
   # shared with outputHashes below.
-  gpuiComponentRev = "99576db58ec8103417c41a092e891b4022d24e7e";
-  gpuiComponentHash = "sha256-pynML4ywHoqD95/HYpBUDDUGtABYI48AtTAIab4EZug=";
+  gpuiComponentRev = "0e11398908127d4063964aa374ae8a934224fbb6";
+  gpuiComponentHash = "sha256-icsUT5gzrox3ufrN+XjGB7TtAKVszwEMYGKxZxQy1X4=";
   gpuiComponentSrc = fetchgit {
     url = "https://github.com/longbridge/gpui-kit";
     rev = gpuiComponentRev;
@@ -111,8 +111,8 @@ rustPlatform.buildRustPackage {
     # `nix-prefetch-git <url> --rev <rev>`.
     outputHashes = {
       "appicon-0.1.0" = "sha256-XY8NS2qrpPbUXZ3xCPGjZbbT0tSVpapbcTbgA2H5+/I=";
-      "gpui-tcc-0.1.1" = "sha256-UvEzrdEkW1G59WmQcBdFWmiYbPUiVC2vSkjIyuYCuco=";
-      "gpui-kit-0.8.1" = gpuiComponentHash;
+      "gpui-tcc-0.2.0" = "sha256-8pLfeS5z8C5VhoctzQ25kTWNlhUMH9JaYNZkwUZFFZs=";
+      "gpui-kit-1.2.0" = gpuiComponentHash;
     };
   };
 

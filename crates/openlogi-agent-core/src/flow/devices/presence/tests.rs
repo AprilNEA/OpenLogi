@@ -3,10 +3,14 @@ use std::sync::Arc;
 use openlogi_core::device::DeviceKind;
 use openlogi_flow::generated as proto;
 use openlogi_flow::sas::PublicKey;
+use tokio::time::Instant;
 
-use super::Presence;
+use super::{Place, Presence};
 use crate::flow::devices::{InventoryDevice, OutgoingDevice};
-use crate::flow::test_support::{KEYBOARD, MOUSE, config, configured, peer, record, unit_identity};
+use crate::flow::handoff::LATE_ARRIVAL;
+use crate::flow::test_support::{
+    KEYBOARD, MOUSE, config, configured, key, peer, record, unit_identity,
+};
 
 const DESK: PublicKey = PublicKey::new([1; 32]);
 const LAPTOP: PublicKey = PublicKey::new([2; 32]);
@@ -114,12 +118,16 @@ fn a_device_comes_back_when_its_holder_stops_listing_it() {
     assert!(!presence.peer_reported(DESK, state(5, &[MOUSE_UNIT])));
     assert!(presence.peer_reported(DESK, state(6, &[])));
     assert_eq!(here(&presence), [MOUSE, KEYBOARD]);
+    // It can also be asleep at the desk while the inventory here is late.
+    let place = |presence: &Presence| presence.place(&key(MOUSE), Instant::now());
+    assert_eq!(place(&presence), Some(Place::Peer(DESK)));
     // Peers hear of the mouse only once it connects: telling them now would
     // pass the desk's own report back to it as news.
     assert_eq!(presence.devices().held().len(), 1);
     presence.inventory_changed(&inventory(false, true));
     presence.inventory_changed(&inventory(true, true));
     assert_eq!(presence.devices().held().len(), 2);
+    assert_eq!(place(&presence), Some(Place::Here));
 }
 
 #[test]
@@ -175,6 +183,26 @@ fn a_state_from_before_a_request_does_not_end_the_hold() {
     assert!(!presence.peer_reported(DESK, state(2, &[KEYBOARD_UNIT])));
     assert!(presence.peer_reported(DESK, state(3, &[])));
     assert_eq!(here(&presence), [KEYBOARD]);
+}
+
+/// The keyboard wakes at the desk, which reports it and sends it here at once.
+/// The report can arrive after the request, and is older.
+#[test]
+fn a_report_that_arrives_late_does_not_take_back_a_device_on_its_way() {
+    let mut presence = presence(true, false);
+    let now = Instant::now();
+    let request = proto::HandoffRequest {
+        devices: vec![unit_identity(KEYBOARD_UNIT)],
+        ..Default::default()
+    };
+    presence.peer_reported(DESK, state(1, &[]));
+    presence.peer_sends(DESK, &request, now);
+    presence.peer_reported(DESK, state(2, &[KEYBOARD_UNIT]));
+
+    let place = |now| presence.place(&key(KEYBOARD), now);
+    assert_eq!(place(now), Some(Place::Here));
+    // It never came, so the desk still has it.
+    assert_eq!(place(now + LATE_ARRIVAL), Some(Place::Peer(DESK)));
 }
 
 /// Two hosts whose inventories both list the mouse, hearing of each other in

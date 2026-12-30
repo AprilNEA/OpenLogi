@@ -32,33 +32,9 @@ use super::events::EventFeatureIndices;
 use super::features::{BatteryProbe, ProbedFeatures};
 
 /// Bumped when the persisted shape changes; a mismatched snapshot is discarded
-/// (the cache is a warm-start optimization, not data anyone must keep).
-/// v2 dropped the `UnifyingSlot` key (slot-keyed, so not re-pair-safe).
-/// v3 adds event-capable feature indexes discovered by the immutable walk.
-/// v4 adds the `0x1F20` ADC-measurement event index.
-/// v5 adds the legacy `0x1000` and voltage `0x1001` battery event indexes.
-/// v6 records whether a `0x1004` battery reports a percentage.
-/// v7 adds the Fn-inversion `0x40a2`/`0x40a3` and extended-DPI `0x2202`
-/// event indexes.
-/// v8 adds the `0x4531` multi-platform event index and records whether the
-/// keyboard lets software set its platform (`Capabilities::os_layout`).
-/// v9 adds the extended report-rate `0x8061` event index and the
-/// `Capabilities::report_rate` flag.
-/// v10 adds the `0x1982` backlight event index.
-/// v11 adds the `Capabilities::easy_switch` flag (`0x1815` host slots).
-/// v12 adds the `Capabilities::virtual_thumbwheel` flag (Back/Forward
-/// raw-wheel reporting).
-/// v13 adds the `0x4220` lock-key event index.
-/// v14 adds the `Capabilities::pointer_scaling` flag (`0x2205` pointer
-/// motion scaling on a mouse without adjustable DPI).
-/// v15 adds the `0x4521` disable-keys event index.
-/// v16 adds the `0x2121` hi-res wheel event index.
-/// v17 records whether a legacy `0x1000` battery reports mileage.
-/// v18 adds the `Capabilities::force_sensing` flag (`0x19c0` press force
-/// software can change).
-/// v19 folds `capabilities` and `capabilities_incomplete` into `protocol`,
-/// which also records HID++ 1.0, and adds the HID++ 1.0 battery registers to
-/// `BatteryProbe`.
+/// (the cache is a warm-start optimization, not data anyone must keep). The
+/// note below covers the current version only; git history has the earlier ones.
+///
 /// v20 adds the `Capabilities::change_host` flag (`0x1814` host switching).
 const SCHEMA_VERSION: u32 = 20;
 

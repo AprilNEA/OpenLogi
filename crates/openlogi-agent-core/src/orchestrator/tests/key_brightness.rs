@@ -1,6 +1,7 @@
 //! Keypad LCD brightness writes are ordered per keypad.
 
 use super::*;
+use crate::receiver_access::ExclusiveAccessReason;
 use openlogi_core::config::KeyDisplayBrightness;
 use openlogi_core::hid::{HidppOperation, WriteError};
 use openlogi_device::test_support::publish_scripted_channel;
@@ -183,6 +184,44 @@ async fn a_superseded_gui_brightness_write_answers_superseded() {
             .contains(&level(50).scale(0, 100)),
         "the superseded level was never written"
     );
+}
+
+/// A saved brightness still waiting for the keypad gives way to an exclusive
+/// operation instead of holding its lease until the write times out, and lands
+/// once the operation ends.
+#[tokio::test]
+async fn a_saved_brightness_stands_aside_for_a_pairing() {
+    let shared = orchestrator(Config::default()).shared();
+    let (route, levels, reports) = keypad(&shared).await;
+    let level = KeyDisplayBrightness::try_new(30).expect("valid brightness");
+    let held = reports.hold_next_write_completion(
+        RequestMatch::Hidpp20,
+        &[0x10, 0xff, BRIGHTNESS_INDEX, 0x00, 0, 0, 0],
+    );
+    shared.write_key_brightness_in_background(&route, level);
+    tokio::time::timeout(Duration::from_secs(2), held.write_accepted())
+        .await
+        .expect("the save reaches the keypad");
+
+    let pairing = tokio::time::timeout(
+        Duration::from_secs(1),
+        shared
+            .receiver_access
+            .acquire_exclusive(ExclusiveAccessReason::Pairing),
+    )
+    .await
+    .expect("the save gives up its lease");
+    held.release();
+    assert!(levels.lock().expect("levels").is_empty());
+    drop(pairing);
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while levels.lock().expect("levels").last() != Some(&level.scale(0, 100)) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the save lands after the pairing");
 }
 
 /// A live battery key follows the device's online record: a sleeping
