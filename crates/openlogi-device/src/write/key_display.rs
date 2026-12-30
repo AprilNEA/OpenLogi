@@ -31,7 +31,7 @@ use openlogi_core::binding::GridKey;
 pub use openlogi_device_registry::keypad::KeyDisplay;
 use openlogi_device_registry::keypad::PanelPoint;
 use tokio::sync::oneshot;
-use tracing::debug;
+use tracing::{debug, trace};
 
 use super::{HidppOperation, WriteError, write_whole_raw_report};
 use crate::keypad_vendor::{VendorFunction, input_payload, output_header};
@@ -109,15 +109,17 @@ pub async fn write_key_image_on(
         .key_origin(key.position())
         .ok_or_else(|| WriteError::Hidpp(format!("{key:?} is off the panel's key grid")))?;
     let packets = image_packets(origin, display.key_size, image);
+    let bytes = image.as_bytes().len();
+    let packet_count = packets.len();
     // `image_packets` always yields the first packet; the final ack derives
     // from the last one's part.
-    let ack_part = acknowledgement_part(packets[packets.len() - 1][4]);
+    let ack_part = acknowledgement_part(packets[packet_count - 1][4]);
 
     let channel = shared.channel();
     let (ack_tx, ack_rx) = oneshot::channel();
     let ack_tx = Mutex::new(Some(ack_tx));
     let _ack_listener = channel.add_raw_report_listener_guarded(move |report| {
-        if let Some(ack) = image_ack(report, ack_part)
+        if let Some(ack) = image_ack(report, ack_part, key)
             && let Some(tx) = ack_tx.lock().unwrap_or_else(PoisonError::into_inner).take()
         {
             let _ = tx.send(ack);
@@ -125,6 +127,13 @@ pub async fn write_key_image_on(
     });
 
     for packet in &packets {
+        trace!(
+            ?key,
+            bytes,
+            packets = packet_count,
+            part = format_args!("{:02x}", packet[4]),
+            "sending key image packet"
+        );
         write_whole_raw_report(channel, packet, HidppOperation::WriteKeyImage).await?;
     }
     tokio::time::timeout(ACK_TIMEOUT, ack_rx)
@@ -136,15 +145,11 @@ pub async fn write_key_image_on(
         })?
         .map_err(|[high, low]| {
             WriteError::Hidpp(format!(
-                "keypad refused the key image: status {high:02x} {low:02x}"
+                "keypad refused the key image: status {high:02x} {low:02x} \
+                 (bytes={bytes} packets={packet_count} ack_part={ack_part:02x})"
             ))
         })?;
-    debug!(
-        ?key,
-        bytes = image.as_bytes().len(),
-        packets = packets.len(),
-        "key image written"
-    );
+    debug!(?key, bytes, packets = packet_count, "key image written");
     Ok(())
 }
 
@@ -152,18 +157,26 @@ pub async fn write_key_image_on(
 /// echoes `ack_part`: `Ok` when it took the image, `Err` with the status it
 /// sent otherwise, and `None` when `report` answers anything else — another
 /// function, another write's part, or a header cut short.
-fn image_ack(report: &[u8], ack_part: u8) -> Option<Result<(), [u8; 2]>> {
-    match input_payload(report, VendorFunction::Image)? {
-        [part, high, low, ..] if *part == ack_part => {
-            let status = [*high, *low];
-            Some(if status == ACK_ACCEPTED {
-                Ok(())
-            } else {
-                Err(status)
-            })
-        }
-        _ => None,
+fn image_ack(report: &[u8], ack_part: u8, key: GridKey) -> Option<Result<(), [u8; 2]>> {
+    let [part, high, low, ..] = input_payload(report, VendorFunction::Image)? else {
+        return None;
+    };
+    trace!(
+        ?key,
+        part = format_args!("{part:02x}"),
+        status = format_args!("{high:02x} {low:02x}"),
+        expected_part = format_args!("{ack_part:02x}"),
+        "received key image acknowledgement"
+    );
+    if *part != ack_part {
+        return None;
     }
+    let status = [*high, *low];
+    Some(if status == ACK_ACCEPTED {
+        Ok(())
+    } else {
+        Err(status)
+    })
 }
 
 /// The part byte of packet `index` (1-based) of a write of `count` packets.

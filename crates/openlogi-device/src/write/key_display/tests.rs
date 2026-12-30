@@ -163,29 +163,33 @@ fn acknowledgement_parts_match_observed_single_and_multi_packet_writes() {
 
 #[test]
 fn only_a_vendor_image_report_for_this_write_counts_as_an_ack() {
+    let key = GridKey::Middle;
     // A single-packet write's part is 0xe1; its ack part is 0xc1.
     let part = acknowledgement_part(0xe1);
-    assert_eq!(image_ack(&hardware_ack(), part), Some(Ok(())));
+    assert_eq!(image_ack(&hardware_ack(), part, key), Some(Ok(())));
     // The last packet of a three-packet write is 0x63; its ack part is 0xc3.
-    assert_eq!(image_ack(&hardware_ack(), acknowledgement_part(0x63)), None);
+    assert_eq!(
+        image_ack(&hardware_ack(), acknowledgement_part(0x63), key),
+        None
+    );
     // A grid-key press shares the channel, not the function.
     assert_eq!(
-        image_ack(&[0x13, 0xff, 0x02, 0x00, 0xc1, 0x00, 0x01], part),
+        image_ack(&[0x13, 0xff, 0x02, 0x00, 0xc1, 0x00, 0x01], part, key),
         None
     );
     // A HID++ long reply with the same leading bytes is another report.
     assert_eq!(
-        image_ack(&[0x11, 0xff, 0x02, 0x2b, 0xc1, 0x00, 0x01], part),
+        image_ack(&[0x11, 0xff, 0x02, 0x2b, 0xc1, 0x00, 0x01], part, key),
         None
     );
-    assert_eq!(image_ack(&[0x13, 0xff, 0x02, 0x2b, 0xc1], part), None);
-    assert_eq!(image_ack(&[0x13, 0xff], part), None);
+    assert_eq!(image_ack(&[0x13, 0xff, 0x02, 0x2b, 0xc1], part, key), None);
+    assert_eq!(image_ack(&[0x13, 0xff], part, key), None);
 }
 
 #[test]
 fn an_ack_with_any_other_status_is_a_refusal() {
     assert_eq!(
-        image_ack(&ack_with_status([0x00, 0x00]), 0xc1),
+        image_ack(&ack_with_status([0x00, 0x00]), 0xc1, GridKey::Middle),
         Some(Err([0x00, 0x00]))
     );
 }
@@ -255,6 +259,51 @@ async fn a_multi_packet_tile_ignores_intermediate_acks_and_completes_on_the_fina
     assert_eq!(images.len(), 2);
     assert_eq!(images[0][4], 0xa1);
     assert_eq!(images[1][4], 0x62);
+}
+
+async fn write_three_packets(final_status: [u8; 2]) -> Result<(), WriteError> {
+    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+        if request.first() != Some(&0x14) {
+            return None;
+        }
+        match request.get(4).copied()? {
+            0xa1 => Some(hardware_ack_for(0xc1, [0x00, 0x00])),
+            0x22 => Some(hardware_ack_for(0xc2, [0x00, 0x00])),
+            0x63 => Some(hardware_ack_for(0xc3, final_status)),
+            _ => None,
+        }
+    });
+    let shared = SharedChannel::new(scripted_channel(raw).await, KEYPAD);
+    let result = tokio::time::timeout(
+        WAIT,
+        write_key_image_on(&shared, display(), GridKey::Middle, &jpeg(9000)),
+    )
+    .await
+    .expect("three-packet key image write timed out");
+    let parts: Vec<_> = handle
+        .written_reports()
+        .into_iter()
+        .filter(|report| report.first() == Some(&0x14))
+        .map(|report| report[4])
+        .collect();
+    assert_eq!(parts, [0xa1, 0x22, 0x63]);
+    result
+}
+
+#[tokio::test]
+async fn a_three_packet_tile_completes_on_the_third_ack() {
+    write_three_packets([0x00, 0x01]).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_three_packet_tile_reports_the_final_refusal() {
+    let error = write_three_packets([0xfb, 0x00]).await.unwrap_err();
+    let WriteError::Hidpp(message) = error else {
+        panic!("expected a keypad refusal, got {error:?}");
+    };
+    for field in ["status fb 00", "bytes=9000", "packets=3", "ack_part=c3"] {
+        assert!(message.contains(field), "missing {field} in {message}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
