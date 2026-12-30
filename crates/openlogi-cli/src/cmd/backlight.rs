@@ -1,5 +1,3 @@
-//! `openlogi backlight` — read and set the HID++ `0x1982` keyboard backlight.
-//!
 //! Unlike `diag`, this is persistent configuration: `setBacklightConfig` writes
 //! to the keyboard's non-volatile memory, so every change here survives
 //! reconnects, host switches, and power cycles with nothing re-applying it.
@@ -74,9 +72,8 @@ pub enum BacklightAction {
     },
 }
 
-/// Reject a duration that is not one the keyboard can store, so a typo never
-/// reaches the write layer — the validated type makes it unrepresentable
-/// before `update_backlight` is even called.
+/// A typo never reaches the write layer: the validated type makes it
+/// unrepresentable before `update_backlight` is even called.
 fn duration_seconds(raw: &str) -> Result<BacklightDuration, String> {
     raw.parse::<u16>()
         .ok()
@@ -94,7 +91,6 @@ fn duration_rejected() -> String {
 }
 
 impl BacklightAction {
-    /// The change this action writes, or `None` for a read.
     fn change(&self) -> Option<BacklightChange> {
         match *self {
             Self::Status => None,
@@ -269,7 +265,6 @@ fn print_state(out: &mut impl Write, label: &str, state: BacklightState) -> io::
     )
 }
 
-/// The timer this keyboard reports, or that it does not offer one.
 fn duration_label(state: BacklightState) -> String {
     match state.duration {
         Some(timer) => format!("{}s", timer.seconds()),
@@ -277,7 +272,6 @@ fn duration_label(state: BacklightState) -> String {
     }
 }
 
-/// The subcommands beyond `on` / `off` this keyboard accepts.
 fn offers(controls: BacklightControls) -> String {
     let offered: Vec<&str> = [
         (BacklightControls::AUTOMATIC, "auto"),
@@ -319,7 +313,6 @@ fn status_label(status: BacklightStatus) -> &'static str {
 mod tests {
     use super::*;
 
-    /// A test duration; the type guarantees every constructed value is legal.
     fn duration(seconds: u16) -> BacklightDuration {
         BacklightDuration::try_from(seconds).expect("a listed step is a valid duration")
     }

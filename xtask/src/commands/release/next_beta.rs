@@ -1,10 +1,6 @@
-//! `release next-beta`: the beta tag to cut on `HEAD`, checked the way
-//! `release version` checks it once the tag is pushed.
-//!
-//! A beta tags `master` between releases. Its version is the stable release
-//! the open release PR prepares, and its number is the count of commits since
-//! the stable release before it. The prerelease workflow runs this on
-//! `master`, then creates the tag it prints.
+//! A beta tags `master` between releases. Its version is the stable release the
+//! open release PR prepares, and its number is the count of commits since the
+//! stable release before it.
 //!
 //! It reads the `HEAD` commit and the tags, not the working tree, so an
 //! uncommitted edit cannot change the tag it names. It needs the whole history
@@ -31,23 +27,19 @@ pub(crate) struct Args {
     release_ref: String,
 }
 
-/// What the repository says, as [`plan`] reads it.
 #[derive(Debug, Default)]
 pub(crate) struct Repo {
-    /// The release PR's workspace version: the stable release the beta leads
-    /// to.
+    /// The stable release the beta leads to.
     pub(crate) release: String,
-    /// The workspace version committed on `HEAD`.
+    /// Committed on `HEAD`.
     pub(crate) workspace: String,
     /// The `v*` tags reachable from `HEAD`.
     pub(crate) merged: Vec<String>,
     /// Every `v*` tag.
     pub(crate) tags: Vec<String>,
-    /// The `v*` tags on `HEAD` itself.
     pub(crate) on_head: Vec<String>,
 }
 
-/// The beta to cut.
 #[derive(Debug)]
 pub(crate) struct NextBeta {
     pub(crate) tag: ReleaseTag,
@@ -55,11 +47,6 @@ pub(crate) struct NextBeta {
     pub(crate) build: BuildVersion,
 }
 
-/// Print the beta's `tag`, `version`, `build_version`, `stable_base` and
-/// `commit` as `key=value` lines, and append them to the step's GitHub
-/// Actions outputs. `commit` is `HEAD`, the commit to tag.
-///
-/// Fails when [`plan`] does, without creating anything.
 pub(crate) fn run(args: &Args) -> Result<()> {
     let sh = Shell::new()?;
     let root = PathBuf::from(cmd!(sh, "git rev-parse --show-toplevel").quiet().read()?);
@@ -82,12 +69,8 @@ pub(crate) fn run(args: &Args) -> Result<()> {
     github_output::write(&outputs)
 }
 
-/// The beta to cut on the `HEAD` commit of the repository `sh` is in, and that
-/// commit's SHA.
-///
-/// It resolves `HEAD` once and reads everything else from that SHA: the
-/// committed manifest, the tags on it and before it, and the commit count. The
-/// working tree and a `HEAD` that moves later do not change the answer.
+/// Resolves `HEAD` once and reads everything else from that SHA, so a `HEAD`
+/// that moves later does not change the answer.
 fn next_beta(sh: &Shell, release_ref: &str) -> Result<(NextBeta, String)> {
     let shallow = cmd!(sh, "git rev-parse --is-shallow-repository")
         .quiet()
@@ -128,8 +111,6 @@ fn next_beta(sh: &Shell, release_ref: &str) -> Result<(NextBeta, String)> {
     Ok((next, head))
 }
 
-/// The `[workspace.package]` version in the root `Cargo.toml` that `commit`
-/// records.
 fn workspace_version(sh: &Shell, commit: &str) -> Result<String> {
     let manifest = format!("{commit}:Cargo.toml");
     let text = cmd!(sh, "git show {manifest}").quiet().read()?;
@@ -137,23 +118,11 @@ fn workspace_version(sh: &Shell, commit: &str) -> Result<String> {
     Ok(package.version)
 }
 
-/// The beta to cut on `HEAD`. `commits_since` counts the commits from a tag to
-/// `HEAD`.
+/// `commits_since` counts the commits from a tag to `HEAD`.
 ///
-/// The tag is `v<release>-beta.<N>`, with `N` the commits since the newest
-/// stable release on `HEAD`. Fails unless:
-///
-/// - the release is `X.Y.Z` and above that stable release;
-/// - `HEAD` still carries that stable release's workspace version, and at
-///   least one commit leads to it from there;
-/// - `HEAD` has no beta yet, and the tag does not exist;
-/// - the tag is above every beta, and the newest beta is on `HEAD`'s
-///   history;
-/// - its build version fits an MSI `ProductVersion`.
-///
-/// `release version` checks the first, second and last again on the pushed
-/// tag. They check the tag's version, so a build, signature or publish can
-/// still fail. The others keep betas rising, one per commit.
+/// The checks cover the tag's version only, so a build, signature or publish
+/// can still fail. Those that `release version` does not repeat on the pushed
+/// tag keep betas rising, one per commit.
 pub(crate) fn plan(
     repo: &Repo,
     commits_since: impl FnOnce(&str) -> Result<u64>,

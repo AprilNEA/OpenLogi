@@ -1,5 +1,3 @@
-//! `openlogi assets <subcommand>` — bulk asset-host operations.
-
 use anyhow::Result;
 use clap::Subcommand;
 

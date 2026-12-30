@@ -1,18 +1,10 @@
-//! `release stamp-version`: give the workspace a release's own version before
-//! it builds, without committing.
-//!
-//! A beta tags `master` without a version bump, so its tree carries the
-//! version of the stable release it follows. Its build must carry the beta's
-//! version instead: the built-in update engine compares the running version
-//! with the channel's, and every `CARGO_PKG_VERSION` (the About page,
-//! diagnostics, the Windows version resource, the Linux packages, the
-//! AppStream release) shows it. This rewrites what release-plz's bump would:
-//! `[workspace.package].version`, the `version` of every path dependency and
-//! `[patch]` entry that points at a workspace crate, and the workspace
-//! crates' entries in `Cargo.lock`. A dependency is a workspace crate's by
-//! its `path`, not its name, so a registry or git crate of the same name is
-//! left alone. Nothing else in the tree changes, and the stamped tree must
-//! resolve as a `--locked` build would before the command succeeds.
+//! A beta tags `master` without a version bump, so its tree carries the version
+//! of the stable release it follows. Its build must carry the beta's version
+//! instead: the built-in update engine compares the running version with the
+//! channel's, and every `CARGO_PKG_VERSION` (the About page, diagnostics, the
+//! Windows version resource, the Linux packages, the AppStream release) shows
+//! it. This rewrites what release-plz's bump would and nothing else in the
+//! tree.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,20 +27,17 @@ pub(crate) struct Args {
     version: Version,
 }
 
-/// A workspace crate: its package name and its manifest.
 #[derive(Debug, Clone)]
 pub(crate) struct Member {
     pub(crate) name: String,
     pub(crate) manifest: PathBuf,
 }
 
-/// What [`stamp`] changed.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Stamped {
-    /// The workspace already carried the version.
     Unchanged,
-    /// The workspace moved from `from`; `requirements` requirements on
-    /// workspace crates and `locked` `Cargo.lock` entries followed.
+    /// `requirements` counts the requirements on workspace crates that followed,
+    /// `locked` the `Cargo.lock` entries.
     Changed {
         from: Version,
         requirements: usize,
@@ -68,7 +57,6 @@ struct MetadataPackage {
     manifest_path: PathBuf,
 }
 
-/// Stamp `--version` into the workspace and check the result.
 pub(crate) fn run(args: &Args) -> Result<()> {
     let root = repo_root()?;
     let sh = Shell::new()?;
@@ -95,8 +83,8 @@ pub(crate) fn run(args: &Args) -> Result<()> {
     Ok(())
 }
 
-/// The workspace crates, as `cargo metadata --no-deps` lists them. It reads
-/// only the manifests, so it neither resolves nor touches `Cargo.lock`.
+/// `cargo metadata --no-deps` reads only the manifests, so it neither resolves
+/// nor touches `Cargo.lock`.
 fn workspace_crates(sh: &Shell) -> Result<Vec<MetadataPackage>> {
     let json = cmd!(sh, "cargo metadata --no-deps --format-version 1")
         .quiet()
@@ -106,10 +94,8 @@ fn workspace_crates(sh: &Shell) -> Result<Vec<MetadataPackage>> {
     Ok(metadata.packages)
 }
 
-/// [`stamp`], then [`check`] the tree. If either fails, it tries to put every
-/// file the stamp may have written back to its bytes from before, and names
-/// each file it could not restore. Restoring is a second round of writes, so
-/// a disk that failed the stamp can fail it too.
+/// Restoring after a failure is a second round of writes, so a disk that failed
+/// the stamp can fail it too.
 pub(crate) fn stamp_checked(
     sh: &Shell,
     root: &Path,
@@ -146,9 +132,8 @@ pub(crate) fn stamp_checked(
     )))
 }
 
-/// Write each file back to its bytes, unless it already has them. A file that
-/// cannot be written does not stop the others; the errors come back, one per
-/// file.
+/// A file that cannot be written does not stop the others; the errors come
+/// back, one per file.
 fn restore(files: &[(Vec<u8>, PathBuf)]) -> Vec<String> {
     files
         .iter()
@@ -162,9 +147,6 @@ fn restore(files: &[(Vec<u8>, PathBuf)]) -> Vec<String> {
         .collect()
 }
 
-/// Resolve the tree under `root` as a `--locked` build would, and require
-/// every one of `members` to report `version`.
-///
 /// `cargo metadata` without `--no-deps` resolves every dependency against
 /// `Cargo.lock` and fails if the lock would have to change. So it catches a
 /// lock entry or `[patch]` the stamp left behind, and a requirement the new
@@ -205,13 +187,12 @@ fn check(sh: &Shell, root: &Path, members: &[Member], version: &Version) -> Resu
     Ok(())
 }
 
-/// Stamp `version` into the workspace under `root`, whose crates are
-/// `members`. Every edit is made in memory first, so a manifest that does not
-/// look as expected fails the stamp before any file is written. A manifest is
-/// one file however its path is spelled: the root's own manifest can also be
-/// a member's, so edits are kept by canonical path and each file is written
-/// once. The writes themselves are one file at a time; [`stamp_checked`] tries
-/// to undo them if one fails.
+/// Every edit is made in memory first, so a manifest that does not look as
+/// expected fails the stamp before any file is written. A manifest is one file
+/// however its path is spelled: the root's own manifest can also be a member's,
+/// so edits are kept by canonical path and each file is written once. The
+/// writes themselves are one file at a time; [`stamp_checked`] tries to undo
+/// them if one fails.
 pub(crate) fn stamp(root: &Path, members: &[Member], version: &Version) -> Result<Stamped> {
     let root_manifest = root.join("Cargo.toml");
     let mut root_doc = read(&root_manifest)?;
@@ -314,24 +295,20 @@ fn workspace_version(doc: &DocumentMut) -> Result<Version> {
     Version::parse(text).with_context(|| format!("{text:?} is not a semver version"))
 }
 
-/// One stamp: the workspace crates' names and directories, and the version
-/// moving `from` → `to`, both as written in the manifests.
+/// Both versions are as written in the manifests.
 struct Rename<'a> {
     names: &'a BTreeSet<&'a str>,
-    /// Each workspace crate's directory, canonical, and its package name.
+    /// Keyed by canonical directory.
     dirs: &'a BTreeMap<PathBuf, &'a str>,
     from: &'a str,
     to: &'a str,
 }
 
-/// The dependency tables of a manifest, outside `[target.*]`.
+/// Outside `[target.*]`.
 const DEPENDENCY_TABLES: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
 
 impl Rename<'_> {
-    /// A crate's own version, if it does not inherit the workspace's, and
-    /// its requirements on workspace crates, in every dependency table
-    /// including the `[target.*]` ones. `dir` is the crate's directory, which
-    /// its dependency paths are relative to.
+    /// `dir` is the crate's directory, which its dependency paths are relative to.
     fn member(&self, doc: &mut DocumentMut, dir: &Path) -> Result<usize> {
         if let Some(own) = doc
             .get_mut("package")
@@ -367,11 +344,9 @@ impl Rename<'_> {
         Ok(requirements)
     }
 
-    /// The `version` requirement of each entry in `table` whose `path`,
-    /// relative to `dir`, is a workspace crate's directory. The path decides,
-    /// not the name: a bare `"1.0"` or an entry without `path` is a registry
-    /// or git crate even when a workspace crate has its name. An entry that
-    /// inherits from `[workspace.dependencies]` or names no version has
+    /// The path decides, not the name: a bare `"1.0"` or an entry without `path` is
+    /// a registry or git crate even when a workspace crate has its name. An entry
+    /// that inherits from `[workspace.dependencies]` or names no version has
     /// nothing to stamp.
     fn requirements(&self, table: &mut dyn TableLike, dir: &Path) -> Result<usize> {
         let mut requirements = 0;
@@ -397,9 +372,8 @@ impl Rename<'_> {
         Ok(requirements)
     }
 
-    /// The workspace crates' `[[package]]` entries in `Cargo.lock`, and the
-    /// `"name version"` references a lock file uses when a name is ambiguous.
-    /// Returns how many entries moved.
+    /// A lock file references a package as `"name version"` when its name is
+    /// ambiguous.
     fn lock(&self, lock: &mut DocumentMut) -> Result<usize> {
         let packages = lock
             .get_mut("package")
@@ -439,9 +413,8 @@ impl Rename<'_> {
         Ok(locked)
     }
 
-    /// Move one version string from `from` to `to`; anything else is a
-    /// requirement release-plz would not have written, so stamping it would
-    /// be a guess.
+    /// Anything but `from` is a requirement release-plz would not have written, so
+    /// stamping it would be a guess.
     fn version(&self, item: &mut Item, label: &str) -> Result<()> {
         let Some(value) = item.as_value_mut() else {
             bail!("{label} is not a string");
@@ -460,7 +433,7 @@ impl Rename<'_> {
     }
 }
 
-/// Replace a string value, keeping the whitespace and comments around it.
+/// Keeps the whitespace and comments around the value.
 fn replace(value: &mut Value, text: &str) {
     let decor = value.decor().clone();
     *value = Value::from(text);

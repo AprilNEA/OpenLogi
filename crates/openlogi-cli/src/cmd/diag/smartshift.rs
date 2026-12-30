@@ -1,5 +1,3 @@
-//! `openlogi diag smartshift` — SmartShift toggle round-trip.
-
 use std::num::NonZeroU8;
 
 use anyhow::{Context, Result};

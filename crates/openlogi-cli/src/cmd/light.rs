@@ -1,5 +1,3 @@
-//! `openlogi light` — discovery and manual control for standalone lights.
-//!
 //! The CLI intentionally uses the same Litra driver as the agent. It is a
 //! small hardware-facing surface for validating discovery, the HID++ `0x1990`
 //! read-back and the raw fallback before exercising the GPUI panel.
@@ -66,7 +64,7 @@ impl LightCmd {
     }
 }
 
-/// Standalone devices that are lights; other standalone families share the scan.
+/// Other standalone families share the scan.
 async fn standalone() -> Result<Vec<StandaloneDevice>> {
     let devices = openlogi_hid::enumerate_standalone()
         .await
@@ -127,8 +125,8 @@ async fn status(query: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Print what the light reports, or that it is reached only through its raw
-/// report, which reads nothing back.
+/// `None` when the light is reached only through its raw report, which reads
+/// nothing back.
 fn print_state(device: &StandaloneDevice, state: Option<&LightState>) {
     match state {
         Some(state) => {
@@ -144,7 +142,6 @@ fn print_state(device: &StandaloneDevice, state: Option<&LightState>) {
     }
 }
 
-/// One line per control of `state`.
 fn describe_state(state: &LightState) -> Vec<String> {
     let mut lines = vec![format!("power: {}", if state.on { "on" } else { "off" })];
     if let (Some(range), Some(value)) = (state.capabilities.brightness, state.brightness) {
@@ -181,8 +178,6 @@ async fn set_brightness(args: BrightnessArgs) -> Result<()> {
     apply(device, command).await
 }
 
-/// The command for `--percent` or `--lumens`.
-///
 /// Lumens are not checked here: the driver checks them against the range the
 /// light reports over HID++, or the model's static range when only the raw
 /// report reaches it, and a light can report a wider range than the static one.

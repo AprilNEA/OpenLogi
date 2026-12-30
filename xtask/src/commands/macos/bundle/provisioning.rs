@@ -1,16 +1,11 @@
-//! The agent's provisioning profile: what lets a release claim the HID
-//! virtual-device entitlement.
-//!
 //! The agent types shortcut keys through a virtual HID keyboard
 //! (`openlogi_inject::VirtualKeyboard`), and creating one needs the restricted
 //! `com.apple.developer.hid.virtual.device` entitlement. A restricted
-//! entitlement is valid only with a provisioning profile that grants it:
-//! AMFI kills a process that claims one without such a profile, before `main`
-//! runs. A profile and the claim it backs must therefore ship together or not
-//! at all, so this module owns both. Given a profile, it embeds the profile in
-//! the agent and writes the entitlements the agent is signed with. Without
-//! one, the agent is signed without entitlements and its keys stay on
-//! `CGEventPost`.
+//! entitlement is valid only with a provisioning profile that grants it: AMFI
+//! kills a process that claims one without such a profile, before `main` runs.
+//! A profile and the claim it backs must therefore ship together or not at all,
+//! so this module owns both. Without a profile, the agent is signed without
+//! entitlements and its keys stay on `CGEventPost`.
 //!
 //! Every check a broken profile would fail at the user's first launch runs
 //! here, before anything is built or signed: the platform, the device scope,
@@ -27,7 +22,6 @@ use xshell::{Shell, cmd};
 
 use super::identity::{Channel, Component};
 
-/// The Developer ID provisioning profile `macos package` embeds in the agent.
 pub(in crate::commands::macos) const AGENT_PROFILE_ENV: &str =
     "OPENLOGI_AGENT_PROVISIONING_PROFILE";
 
@@ -38,8 +32,6 @@ const HID_VIRTUAL_DEVICE: &str = "com.apple.developer.hid.virtual.device";
 /// Where macOS looks for a bundle's profile.
 const EMBEDDED_PROFILE: &str = "Contents/embedded.provisionprofile";
 
-/// A provisioning profile checked to grant the production agent the HID
-/// virtual-device entitlement.
 #[derive(Debug)]
 pub(crate) struct AgentProfile {
     source: PathBuf,
@@ -50,8 +42,6 @@ pub(crate) struct AgentProfile {
 }
 
 impl AgentProfile {
-    /// Decode the profile at `path` and check it against the production
-    /// agent's identity.
     pub(crate) fn load(path: &Path) -> Result<Self> {
         let sh = Shell::new()?;
         let output = cmd!(sh, "security cms -D -i {path}")
@@ -70,7 +60,6 @@ impl AgentProfile {
         Ok(profile)
     }
 
-    /// Check the decoded `profile` against the agent's `bundle_id` at `now`.
     fn from_plist(
         source: &Path,
         profile: &Value,
@@ -159,9 +148,8 @@ impl AgentProfile {
         })
     }
 
-    /// The entitlements the agent is signed with: the virtual keyboard's grant
-    /// plus the two identifiers AMFI matches it to the profile by. Nothing
-    /// else the profile grants is claimed.
+    /// AMFI matches the virtual keyboard's grant to the profile by the two
+    /// identifiers. Nothing else the profile grants is claimed.
     fn entitlements(&self) -> Dictionary {
         let mut entitlements = Dictionary::new();
         entitlements.insert(
@@ -173,9 +161,8 @@ impl AgentProfile {
         entitlements
     }
 
-    /// Embed the profile in the agent bundle at `agent` and write the
-    /// entitlements file into `scratch`. Runs before the agent is signed,
-    /// because the signature seals the embedded profile.
+    /// Runs before the agent is signed, because the signature seals the embedded
+    /// profile.
     pub(super) fn install(&self, agent: &Path, scratch: &Path) -> Result<PathBuf> {
         let embedded = agent.join(EMBEDDED_PROFILE);
         fs_err::copy(&self.source, &embedded)?;
@@ -186,9 +173,7 @@ impl AgentProfile {
         Ok(path)
     }
 
-    /// Read the signed agent at `agent` back: it must claim exactly
-    /// [`Self::entitlements`] and be signed by a certificate the profile
-    /// includes. `scratch` receives the extracted certificates.
+    /// `scratch` receives the extracted certificates.
     pub(super) fn verify_signed(&self, agent: &Path, scratch: &Path) -> Result<()> {
         let sh = Shell::new()?;
         let output = cmd!(sh, "codesign -d --entitlements - --xml {agent}")

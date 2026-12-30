@@ -1,5 +1,3 @@
-//! `openlogi diag dpi` — DPI write round-trip.
-
 use std::fmt;
 
 use anyhow::{Context, Result};

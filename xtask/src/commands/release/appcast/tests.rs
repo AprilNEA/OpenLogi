@@ -260,7 +260,6 @@ fn appcast_without_notes_has_no_description_item() {
     );
 }
 
-/// Arguments for a stable `tag`, whose build version is its version.
 fn args(dist: &Path, stage: &Path, tag: &str, public_key: &str) -> Args {
     Args {
         dist: dist.to_path_buf(),
@@ -288,8 +287,7 @@ fn release_dist() -> tempfile::TempDir {
     dist
 }
 
-/// A delta in `dist` with the metadata `release sparkle-deltas` writes next
-/// to it (`SparkleDelta::write_metadata`'s format).
+/// The metadata is in `SparkleDelta::write_metadata`'s format.
 fn delta(dist: &Path, dmg: &str, from: &str, to: &str, contents: &[u8]) -> String {
     let name = format!("{dmg}.from-{from}.sparkle.delta");
     touch(dist, &name, contents);

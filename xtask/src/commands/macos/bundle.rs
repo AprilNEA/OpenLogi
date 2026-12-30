@@ -1,5 +1,3 @@
-//! Assembling `OpenLogi.app`: the order the pieces go in, and why.
-
 mod embed;
 pub(crate) mod identity;
 mod provisioning;
@@ -23,8 +21,6 @@ use crate::support::update_feed::{self, MacArch};
 use crate::support::xcode;
 use identity::{Channel, Component};
 
-// The rest of the macOS domain reaches these through `bundle::`, the module
-// that owns them conceptually.
 pub(super) use embed::{EmbeddedHelper, HELPERS, agent_service_label, write_agent_launch_plist};
 pub(super) use provisioning::{AGENT_PROFILE_ENV, AgentProfile};
 pub(super) use signing::{SIGN_IDENTITY_ENV, quoted_identity};
@@ -45,8 +41,6 @@ impl DistributionTarget {
         }
     }
 
-    /// The architecture a bundle for `target` runs on: the host's when no
-    /// target is given.
     pub(crate) fn arch(target: Option<Self>) -> Result<MacArch> {
         match target {
             Some(Self::Aarch64) => Ok(MacArch::Arm64),
@@ -56,8 +50,6 @@ impl DistributionTarget {
     }
 }
 
-/// Build `OpenLogi.app` wearing `channel`'s identity, signing it with whatever
-/// local identity is available (dev) or leaving it unsigned (production).
 pub(crate) fn run(channel: Channel) -> Result<()> {
     build_bundle(
         channel,
@@ -69,11 +61,7 @@ pub(crate) fn run(channel: Channel) -> Result<()> {
     )
 }
 
-/// Build the bundle that ships: always the production identity, signed with the
-/// Developer ID identity when one is given, and updating through Sparkle when
-/// given its `feed`. The agent embeds `agent_profile` when one is given; the
-/// caller checks that a signing identity comes with it. Every bundle carries
-/// `build_version` as its `CFBundleVersion` when one is given.
+/// The caller checks that a signing identity comes with `agent_profile`.
 pub(crate) fn run_for_distribution(
     sign_identity: Option<&str>,
     agent_profile: Option<&AgentProfile>,

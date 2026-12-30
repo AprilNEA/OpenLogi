@@ -1,12 +1,7 @@
-//! `openlogi diag` — real-device smoke tests for the HID++ write path.
-//!
-//! Most subcommands exercise direct HID++ reads and verified writes. The
-//! intent is diagnosis, not persistent configuration: nothing here touches
-//! `config.toml` or talks to the GUI. They run through the same `openlogi_hid`
-//! API the GPUI app uses, so a green diag means the GUI's write path works on
-//! this host. `host-switch` instead goes through the running agent, because
-//! the agent owns the device's HID channel and the device leaves this
-//! computer's radio link after the write.
+//! The intent is diagnosis, not persistent configuration: nothing here touches
+//! `config.toml` or talks to the GUI. Most subcommands run through the same
+//! `openlogi_hid` API the agent uses for the GUI, so a green diag means the
+//! GUI's write path works on this host.
 
 use anyhow::{Result, anyhow};
 use clap::Subcommand;
@@ -86,24 +81,19 @@ impl DiagCmd {
         }
     }
 
-    /// Whether this subcommand opens a device itself. `host-switch` writes
-    /// through the agent's channel, so it needs no Input Monitoring grant of
-    /// its own.
+    /// `host-switch` writes through the agent's channel, so it needs no Input
+    /// Monitoring grant of its own.
     #[cfg(target_os = "macos")]
     fn opens_devices_directly(&self) -> bool {
         !matches!(self, Self::HostSwitch(_))
     }
 }
 
-/// One online, paired device discovered during enumeration, already resolved to
-/// the [`DeviceRoute`] needed to talk to it. Builds a Bolt route when the device
-/// is behind a receiver, a direct route otherwise (USB cable / Bluetooth).
 struct Candidate {
     route: DeviceRoute,
     name: String,
 }
 
-/// Enumerate inventories and resolve every *online* paired device to a route.
 async fn online_devices() -> Result<Vec<Candidate>> {
     let inventories = openlogi_hid::enumerate().await?;
     let mut out = Vec::new();
@@ -133,15 +123,12 @@ fn online_candidates(inventory: &DeviceInventory) -> Vec<Candidate> {
     candidates
 }
 
-/// The one device in `devices` whose name contains `query`,
-/// case-insensitively.
-///
-/// When several names contain it, the one whose whole name equals `query`
-/// wins, so "MX Master 3S" still picks that mouse beside an "MX Master 3S for
-/// Mac". Any other ambiguity is an error that lists the matches: a diag that
-/// writes to a device must not pick one of them by enumeration order. So is a
-/// chosen route that another online device shares: two Bluetooth-direct
-/// devices with one vendor/product id have one route, whatever their names.
+/// When several names contain `query`, the one whose whole name equals it wins,
+/// so "MX Master 3S" still picks that mouse beside an "MX Master 3S for Mac".
+/// Any other ambiguity is an error that lists the matches: a diag that writes
+/// to a device must not pick one of them by enumeration order. So is a chosen
+/// route that another online device shares: two Bluetooth-direct devices with
+/// one vendor/product id have one route, whatever their names.
 fn select_named_device(devices: &[Candidate], query: &str) -> Result<(DeviceRoute, String)> {
     let needle = query.to_lowercase();
     let matches: Vec<&Candidate> = devices
@@ -188,8 +175,7 @@ fn ambiguous_err(matches: &[&Candidate], query: &str) -> anyhow::Error {
     )
 }
 
-/// Pick an online device by name from an inventory the agent reported, for
-/// subcommands that write through the agent instead of opening a device.
+/// For subcommands that write through the agent instead of opening a device.
 pub(crate) fn select_inventory_device(
     inventories: &[DeviceInventory],
     query: &str,
@@ -198,7 +184,6 @@ pub(crate) fn select_inventory_device(
     select_named_device(&devices, query)
 }
 
-/// Build a helpful "couldn't pick a device" error that lists what *is* online.
 fn no_match_err(devices: &[Candidate], query: Option<&str>) -> anyhow::Error {
     if devices.is_empty() {
         return anyhow!("no online HID++ device found — is a Logi device paired and awake?");
@@ -217,18 +202,11 @@ fn no_match_err(devices: &[Candidate], query: Option<&str>) -> anyhow::Error {
     }
 }
 
-/// Pick the device a diag should run against.
-///
-/// Selection order:
-/// 1. If `query` is set, the one online device whose name contains it
-///    (case-insensitive), as [`select_named_device`] decides — ambiguous
-///    matches are refused.
-/// 2. Else, if `required_features` is non-empty, the first online device whose
-///    HID++ feature table exposes *any* of them. This is what stops a
-///    mouse-only diag (DPI, SmartShift) from picking a paired keyboard when
-///    several devices are online — a real hazard on Bluetooth-direct setups
-///    where each device enumerates as its own inventory.
-/// 3. Else, the first online device (the original behaviour).
+/// Without a `query`, the first online device that exposes *any* of
+/// `required_features` wins. This is what stops a mouse-only diag (DPI,
+/// SmartShift) from picking a paired keyboard when several devices are online —
+/// a real hazard on Bluetooth-direct setups where each device enumerates as its
+/// own inventory.
 pub(crate) async fn select_device(
     query: Option<&str>,
     required_features: &[u16],

@@ -1,10 +1,4 @@
-//! `openlogi assets sync` — pull every device's bundle-required files
-//! into the openlogi-desktop crate so `cargo bundle` can pick them up.
-//!
-//! Probes OpenLogi's asset mirrors, fetches `index.json`, writes per-device
-//! files (skipping cache hits via sha256 compare), and prunes depots that no
-//! longer appear in the registry. Default `--out` matches the cargo-bundle
-//! resources path so the workflow is
+//! Default `--out` matches the cargo-bundle resources path so the workflow is
 //! `openlogi assets sync && cargo bundle --release`.
 
 use std::collections::HashSet;
@@ -15,8 +9,8 @@ use anyhow::{Context as _, Result};
 use clap::Args;
 use openlogi_assets::{AssetRegistry, FRONT_RENDER_FILES, FetchOutcome, METADATA_FILES, http};
 
-/// Returns true when `name` is an *optional* asset OpenLogi fetches when the
-/// registry lists it but never warns about when it's absent:
+/// Optional assets are fetched when the registry lists them but never warned
+/// about when absent:
 /// - `side_core.png` / `side.png` — the dedicated buttons render, present
 ///   only on devices (e.g. MX Master) whose `device_buttons_image` is a
 ///   distinct side view. Devices that reuse the hero render don't ship one.
@@ -98,11 +92,9 @@ pub fn run(args: SyncArgs) -> Result<()> {
         let dir = http::safe_component_path(&out, depot, "asset depot")?;
         fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
 
-        // Per-depot baseline (metadata + manifest + hero render, either
-        // schema) + every optional asset (side render + colour variants)
-        // the registry lists. A depot that ships no hotspot metadata or
-        // hero render won't render in the GUI (cameras, receivers, bare
-        // keyboards) — warn, but still bundle whatever it does have.
+        // A depot that ships no hotspot metadata or hero render won't render in the GUI
+        // (cameras, receivers, bare keyboards) — warn, but still bundle whatever it
+        // does have.
         let baseline = entry.baseline_files();
         let wanted: Vec<&openlogi_assets::FileEntry> = entry
             .files
