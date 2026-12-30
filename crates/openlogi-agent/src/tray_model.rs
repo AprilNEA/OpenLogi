@@ -11,10 +11,10 @@ use std::collections::BTreeMap;
 
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::brand::{DeeplinkCommand, DeviceLink};
-use openlogi_core::config::{Config, canonical_device_key};
+use openlogi_core::config::{Config, canonical_device_key, canonical_route_scoped_device_key};
 use openlogi_core::device::{
     BatteryAttention, BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceKind,
-    LightCapabilities, StandaloneDevice, prettify_codename,
+    DeviceModelInfo, LightCapabilities, StandaloneDevice, prettify_codename,
 };
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
 use openlogi_core::diagnostics::ConnectionKind;
@@ -417,7 +417,12 @@ fn devices(snapshot: &AgentSnapshot, config: &Config) -> Vec<DeviceRow> {
             let unit_id = model.map_or([0; 4], |model| model.unit_id);
             let stable = DeviceStableId::from_parts(route.as_ref(), device.slot, serial, unit_id);
             let identity = DeviceIdentity::from_parts(serial, unit_id);
-            let known = Known::of(config, &stable, device.online.then_some(&identity));
+            let probe = device.online.then_some(&identity);
+            let known = if model.is_some_and(DeviceModelInfo::is_identity_free) {
+                Known::of_route_scoped(config, &stable, probe)
+            } else {
+                Known::of(config, &stable, probe)
+            };
             let capabilities = device.capabilities.unwrap_or_else(|| {
                 if device.hidpp10 {
                     Capabilities::presumed_for_hidpp10(device.kind)
@@ -529,12 +534,41 @@ impl Known {
     /// app does. A device the config has never seen links by the key its
     /// settings would be saved under.
     fn of(config: &Config, stable: &DeviceStableId, identity: Option<&DeviceIdentity>) -> Self {
-        let key = config.resolve_device_key(stable, identity);
-        let name = key
+        Self::resolved(
+            config,
+            config.resolve_device_key(stable, identity),
+            canonical_device_key(stable, identity),
+        )
+    }
+
+    /// [`Self::of`] for a route-scoped device: one whose snapshot is
+    /// identity-free, so its wire route is the key its settings live under.
+    fn of_route_scoped(
+        config: &Config,
+        stable: &DeviceStableId,
+        identity: Option<&DeviceIdentity>,
+    ) -> Self {
+        Self::resolved(
+            config,
+            config.resolve_route_scoped_device_key(stable, identity),
+            canonical_route_scoped_device_key(stable, identity),
+        )
+    }
+
+    /// [`Self::of`] from the key the config resolves the device to and the
+    /// canonical key its settings fold onto. The display name comes from the
+    /// resolved key — what the settings app shows for it right now — and the
+    /// settings link from either.
+    fn resolved(
+        config: &Config,
+        resolved: Option<PhysicalDeviceKey>,
+        canonical: Option<PhysicalDeviceKey>,
+    ) -> Self {
+        let name = resolved
             .as_ref()
             .and_then(|key| config.device_custom_name(key.as_str()))
             .map(str::to_owned);
-        let key = key.or_else(|| canonical_device_key(stable, identity));
+        let key = resolved.or(canonical);
         let settings = key
             .clone()
             .and_then(DeviceLink::new)

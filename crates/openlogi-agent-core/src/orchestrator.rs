@@ -123,7 +123,12 @@ impl AgentDevice {
     /// key cached when this inventory record was built.
     fn resolve_config_key(&self, config: &Config) -> Option<PhysicalDeviceKey> {
         let identity = DeviceIdentity::from_parts(self.serial.as_deref(), self.unit_id);
-        config.resolve_device_key(&stable_id(self), self.online.then_some(&identity))
+        config
+            .resolve_device_key(&stable_id(self), self.online.then_some(&identity))
+            // An identity-free direct device is keyed by its route, which the
+            // inventory pass already resolved and cached here. Re-resolving
+            // cannot improve on it: it will never report an identity.
+            .or_else(|| PhysicalDeviceKey::parse(&self.config_key))
     }
 }
 

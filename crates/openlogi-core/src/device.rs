@@ -606,6 +606,22 @@ impl DeviceModelInfo {
         .find(|(_, pid)| *pid == product_id)
         .map(|(kind, _)| kind)
     }
+
+    /// Whether this snapshot carries no device identity and no model id at
+    /// all — a `0x0003` **v0** `DeviceInformation` (an older device such as
+    /// the G302) that predates the serial, unit-id, transport, and model-id
+    /// fields. Such a device never gains an identity, so its HID route is
+    /// the only stable handle configuration can be keyed by; a half-read
+    /// probe of a capable device keeps its model id and must not answer
+    /// `true`.
+    #[must_use]
+    pub fn is_identity_free(&self) -> bool {
+        self.serial_number
+            .as_deref()
+            .is_none_or(|serial| serial.trim().is_empty())
+            && self.unit_id == [0; 4]
+            && !self.model_ids.iter().any(|model_id| *model_id != 0)
+    }
 }
 
 /// One of the individual transports packed into [`DeviceModelInfo::model_ids`],

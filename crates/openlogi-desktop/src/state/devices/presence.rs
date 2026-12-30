@@ -129,11 +129,13 @@ impl DeviceRecord {
     /// This record as the merge keeps it after a snapshot omitted it, or
     /// `None` once it goes.
     ///
-    /// Two kinds never earn grace. An all-zero direct unit id is only a
-    /// transient probe result: if the next snapshot resolves a physical
-    /// serial/unit key, keeping this record through the miss grace would show
-    /// both cards. And a camera reappears under a new capture id after a port
-    /// change, so a stale `cam-live` record would sit beside the new one.
+    /// Two kinds never earn grace. A half-read probe record (an all-zero unit
+    /// id that still carries a model id) is transient: if the next snapshot
+    /// resolves a physical serial/unit key, keeping this record through the
+    /// miss grace would show both cards. (An identity-free `0x0003` v0 device
+    /// is persistent under its route and earns grace like any other.) And a
+    /// camera reappears under a new capture id after a port change, so a stale
+    /// `cam-live` record would sit beside the new one.
     pub(in crate::state) fn missed(&self) -> Option<Self> {
         if !self.is_persistent() || self.kind == DeviceKind::Camera {
             return None;
