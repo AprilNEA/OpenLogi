@@ -16,7 +16,10 @@ use hidpp::protocol::v20::Hidpp20Error;
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
-use super::{ArmedCapture, ArmedReporting, RepairGuard, ReportingChangeStream, ReprogControlsV4};
+use super::{
+    ArmedCapture, ArmedReporting, CaptureStop, MonitorShutdown, RepairGuard, ReportingChangeStream,
+    ReprogControlsV4,
+};
 use crate::reprog_controls::{CidReportingChangeEcho, ControlId};
 
 const WINDOW: Duration = Duration::from_mins(1);
@@ -115,27 +118,30 @@ impl ReportingChanges {
         armed: &A,
         wheel_reset: bool,
         guard: &RepairGuard<'_>,
-    ) {
+        shutdown: &mut MonitorShutdown<'_>,
+    ) -> Result<(), CaptureStop> {
         let Some((controls, reporting)) = armed.armed_reporting() else {
-            return;
+            return Ok(());
         };
         for &owned in reporting {
             let recovery = self.recovery_for(owned.cid);
             if wheel_reset || recovery.verification == Verification::Retry {
                 recovery
-                    .verify(controls, owned, A::NAME, Source::Wheel(guard))
-                    .await;
+                    .verify(controls, owned, A::NAME, Source::Wheel(guard), shutdown)
+                    .await?;
             }
         }
+        Ok(())
     }
 
     pub(super) async fn answer<A: ArmedCapture>(
         &mut self,
         armed: &A,
         echo: CidReportingChangeEcho,
-    ) {
+        shutdown: &mut MonitorShutdown<'_>,
+    ) -> Result<(), CaptureStop> {
         let Some((controls, reporting)) = armed.armed_reporting() else {
-            return;
+            return Ok(());
         };
         let cid = echo.cid;
         let raw_cid = cid.0;
@@ -146,11 +152,11 @@ impl ReportingChanges {
                 ?echo,
                 "another client changed a control that capture does not divert"
             );
-            return;
+            return Ok(());
         };
         self.recovery_for(cid)
-            .verify(controls, owned, A::NAME, Source::Foreign(echo))
-            .await;
+            .verify(controls, owned, A::NAME, Source::Foreign(echo), shutdown)
+            .await
     }
 
     fn recovery_for(&mut self, cid: ControlId) -> &mut ControlRecovery {
@@ -165,16 +171,18 @@ impl ControlRecovery {
         owned: ArmedReporting,
         capture: &'static str,
         trigger: Source<'_>,
-    ) {
+        shutdown: &mut MonitorShutdown<'_>,
+    ) -> Result<(), CaptureStop> {
         if self.verification == Verification::Unsupported {
-            return;
+            return Ok(());
         }
         let idle = matches!(trigger, Source::Wheel(_));
-        let result = verify_control(controls, owned, self, capture, trigger).await;
+        let result = verify_control(controls, owned, self, capture, trigger, shutdown).await?;
         // A foreign echo alone must not schedule idle work.
         if idle || result != Verification::Retry {
             self.verification = result;
         }
+        Ok(())
     }
 }
 
@@ -226,7 +234,8 @@ async fn verify_control(
     budget: &mut ControlRecovery,
     capture: &'static str,
     trigger: Source<'_>,
-) -> Verification {
+    shutdown: &mut MonitorShutdown<'_>,
+) -> Result<Verification, CaptureStop> {
     let cid = owned.cid;
     let raw_cid = cid.0;
     let source = match trigger {
@@ -238,14 +247,20 @@ async fn verify_control(
             );
             "another client"
         }
-        Source::Wheel(guard) if !guard.current() => return Verification::Retry,
+        Source::Wheel(guard) if !guard.current() => return Ok(Verification::Retry),
         Source::Wheel(_) => "wheel recovery",
     };
     // Read the full state. A change notification contains only the fields written.
-    let current = match controls.get_cid_reporting(cid).await {
+    let current = match shutdown.read(controls.get_cid_reporting(cid)).await? {
         Ok(current) => current,
         Err(error) => {
-            return Verification::failed(&error, cid, capture, source, "getCidReporting");
+            return Ok(Verification::failed(
+                &error,
+                cid,
+                capture,
+                source,
+                "getCidReporting",
+            ));
         }
     };
     let Some(change) = owned.redivert_change(current) else {
@@ -254,12 +269,12 @@ async fn verify_control(
             cid = format_args!("{raw_cid:#06x}"),
             "control remains diverted"
         );
-        return Verification::Complete;
+        return Ok(Verification::Complete);
     };
     if let Source::Wheel(guard) = trigger
-        && !guard.can_write().await
+        && !guard.can_write(shutdown).await?
     {
-        return Verification::Retry;
+        return Ok(Verification::Retry);
     }
     match budget.take(Instant::now()) {
         Redivert::Allowed => {}
@@ -270,9 +285,9 @@ async fn verify_control(
                 cid = format_args!("{raw_cid:#06x}"),
                 "control repeatedly lost diversion, leaving it native for now"
             );
-            return Verification::Retry;
+            return Ok(Verification::Retry);
         }
-        Redivert::StillExhausted => return Verification::Retry,
+        Redivert::StillExhausted => return Ok(Verification::Retry),
     }
     if let Source::Foreign(echo) = trigger {
         info!(
@@ -292,9 +307,15 @@ async fn verify_control(
     // before cleanup, or it can divert the control again after the restore.
     let repair = controls.clone().drain_writes();
     if let Err(error) = repair.set_cid_reporting(cid, change).await {
-        return Verification::failed(&error, cid, capture, source, "setCidReporting");
+        return Ok(Verification::failed(
+            &error,
+            cid,
+            capture,
+            source,
+            "setCidReporting",
+        ));
     }
-    Verification::Complete
+    Ok(Verification::Complete)
 }
 
 #[cfg(test)]

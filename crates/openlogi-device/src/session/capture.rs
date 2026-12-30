@@ -209,7 +209,7 @@ pub(super) async fn run_capture<A: ArmedCapture>(
 ) -> CaptureSessionOutcome {
     let CaptureHost {
         sink,
-        mut shutdown,
+        shutdown,
         channel_slot,
         registry,
         device_io,
@@ -254,22 +254,28 @@ pub(super) async fn run_capture<A: ArmedCapture>(
     // reconfigure. Re-arm on every broadcast, or the captured controls
     // silently revert to their native functions after the first nap.
     let root = RootFeature::new(Arc::clone(&chan), device_index, FeatureIndex::ROOT);
-    let wake_feature = tokio::select! {
-        biased;
-        requested = &mut shutdown => Err(stop_as_requested(requested, registry, &shared)),
-        found = root.get_feature(WirelessDeviceStatusFeature::ID) => found.map_err(|error| {
-            // Only a successful lookup can establish that wake reports are
-            // unsupported. A transient failure must retire this epoch so its
-            // supervisor retries discovery before trusting capture again.
-            warn!(
-                ?error,
-                index = device_index.get(),
-                capture = A::NAME,
-                "wake feature discovery failed — restarting capture"
-            );
-            stop_for_current_publication(registry, &shared)
-        }),
+    let mut shutdown = MonitorShutdown {
+        receiver: shutdown,
+        registry,
+        shared: &shared,
     };
+    let wake_feature = shutdown
+        .read(root.get_feature(WirelessDeviceStatusFeature::ID))
+        .await
+        .and_then(|found| {
+            found.map_err(|error| {
+                // Only a successful lookup can establish that wake reports are
+                // unsupported. A transient failure must retire this epoch so its
+                // supervisor retries discovery before trusting capture again.
+                warn!(
+                    ?error,
+                    index = device_index.get(),
+                    capture = A::NAME,
+                    "wake feature discovery failed — restarting capture"
+                );
+                stop_for_current_publication(registry, &shared)
+            })
+        });
     let stop = match wake_feature {
         Ok(info) => {
             let wireless = info.map(|info| {
@@ -286,7 +292,7 @@ pub(super) async fn run_capture<A: ArmedCapture>(
                 },
                 wireless,
                 changes,
-                shutdown,
+                &mut shutdown,
                 device_io,
             )
             .await
@@ -324,19 +330,33 @@ pub(super) async fn run_capture<A: ArmedCapture>(
     outcome
 }
 
-/// Shutdown and inventory replacement can become ready on the same turn. Prefer
-/// the typed channel transition so teardown never blindly writes through a
-/// transport already known to be obsolete. A handoff already names the
-/// successor route, so it must not fall back onto the transport the device
-/// left.
-fn stop_as_requested(
-    requested: Result<CaptureSessionStop, oneshot::error::RecvError>,
-    registry: &ChannelRegistry,
-    shared: &SharedChannel,
-) -> CaptureStop {
-    match requested {
-        Ok(CaptureSessionStop::Handoff(route)) => CaptureStop::Handoff(route),
-        Ok(CaptureSessionStop::Shutdown) | Err(_) => stop_for_current_publication(registry, shared),
+struct MonitorShutdown<'a> {
+    receiver: oneshot::Receiver<CaptureSessionStop>,
+    registry: &'a ChannelRegistry,
+    shared: &'a SharedChannel,
+}
+
+impl MonitorShutdown<'_> {
+    // Shutdown and inventory replacement can become ready on the same turn.
+    // Prefer the typed channel transition so teardown never writes through
+    // an obsolete transport. A handoff already names the successor route.
+    async fn requested(&mut self) -> CaptureStop {
+        match (&mut self.receiver).await {
+            Ok(CaptureSessionStop::Handoff(route)) => CaptureStop::Handoff(route),
+            Ok(CaptureSessionStop::Shutdown) | Err(_) => {
+                stop_for_current_publication(self.registry, self.shared)
+            }
+        }
+    }
+
+    // Only reads can be abandoned. A repair write must finish before cleanup
+    // or it can re-divert a control after the session has restored it.
+    async fn read<T>(&mut self, read: impl Future<Output = T>) -> Result<T, CaptureStop> {
+        tokio::select! {
+            biased;
+            stop = self.requested() => Err(stop),
+            result = read => Ok(result),
+        }
     }
 }
 
@@ -443,11 +463,10 @@ async fn monitor<A: ArmedCapture>(
     mut context: CaptureMonitor<'_, A>,
     wireless: Option<WirelessDeviceStatusFeature>,
     mut changes: ReportingChanges,
-    shutdown: oneshot::Receiver<CaptureSessionStop>,
+    shutdown: &mut MonitorShutdown<'_>,
     mut device_io: DeviceIoGate,
 ) -> CaptureStop {
     let mut wake_events = wireless.as_ref().map(EmittingFeature::listen);
-    let mut shutdown = std::pin::pin!(shutdown);
     let mut watchdog = context.activity.map(Watchdog::new);
     let mut probe = if context.armed.captured_thumbwheel().is_some() {
         IdleProbe::WheelStatus
@@ -487,9 +506,7 @@ async fn monitor<A: ArmedCapture>(
                 info!(index = context.device_index.get(), capture = A::NAME, "inventory replaced or removed capture channel — restarting session");
                 return transition;
             }
-            requested = &mut shutdown => {
-                return stop_as_requested(requested, context.registry, context.shared);
-            }
+            stop = shutdown.requested() => return stop,
             event = async {
                 match wake_events.as_ref() {
                     Some(events) => events.recv().await.ok(),
@@ -506,8 +523,10 @@ async fn monitor<A: ArmedCapture>(
                 }
             }
             echo = changes.next() => {
-                if device_io.allows_io() {
-                    changes.answer(&*context.armed, echo).await;
+                if device_io.allows_io()
+                    && let Err(stop) = changes.answer(&*context.armed, echo, shutdown).await
+                {
+                    return stop;
                 }
             }
             () = context.armed.retarget_requested() => {
@@ -532,7 +551,10 @@ async fn monitor<A: ArmedCapture>(
                 {
                     continue;
                 }
-                let outcome = probe_capture(&context, &mut changes, &device_io, &mut probe).await;
+                let outcome = match probe_capture(&context, &mut changes, &device_io, &mut probe, shutdown).await {
+                    Ok(outcome) => outcome,
+                    Err(stop) => return stop,
+                };
                 if watchdog.liveness.finish_ping(
                     Instant::now(),
                     watchdog.activity.seq(),
@@ -586,12 +608,13 @@ impl RepairGuard<'_> {
 
     // A receiver slot can change during a button read or between repairs.
     // Recheck publication after each identity read.
-    async fn can_write(&self) -> bool {
-        self.current()
-            && RepairTarget::identify(self.shared)
-                .await
+    async fn can_write(&self, shutdown: &mut MonitorShutdown<'_>) -> Result<bool, CaptureStop> {
+        Ok(self.current()
+            && shutdown
+                .read(RepairTarget::identify(self.shared))
+                .await?
                 .is_ok_and(|found| found == Some(self.target))
-            && self.current()
+            && self.current())
     }
 }
 
@@ -624,12 +647,13 @@ async fn probe_capture<A: ArmedCapture>(
     changes: &mut ReportingChanges,
     device_io: &DeviceIoGate,
     probe: &mut IdleProbe,
-) -> PingOutcome {
+    shutdown: &mut MonitorShutdown<'_>,
+) -> Result<PingOutcome, CaptureStop> {
     let captured = context.armed.captured_thumbwheel();
     let wheel_reset = if let Some((wheel, _)) = captured
         && matches!(probe, IdleProbe::WheelStatus)
     {
-        match wheel.is_native().await {
+        match shutdown.read(wheel.is_native()).await? {
             Ok(native) => native,
             Err(error) => {
                 if unsupported_operation(&error) {
@@ -639,19 +663,19 @@ async fn probe_capture<A: ArmedCapture>(
                         "thumb wheel status unsupported, switching to root pings"
                     );
                 }
-                return probe_error(&error);
+                return Ok(probe_error(&error));
             }
         }
     } else {
-        let outcome = ping_outcome(context.shared).await;
+        let outcome = shutdown.read(ping_outcome(context.shared)).await?;
         if outcome != PingOutcome::Delivered {
-            return outcome;
+            return Ok(outcome);
         }
         // A pending button retry still needs a turn after a wheel refusal.
         false
     };
     let Some((wheel, target)) = captured else {
-        return PingOutcome::Delivered;
+        return Ok(PingOutcome::Delivered);
     };
     let guard = RepairGuard {
         target,
@@ -661,10 +685,10 @@ async fn probe_capture<A: ArmedCapture>(
     };
     if guard.current() {
         changes
-            .verify_after_reset(&*context.armed, wheel_reset, &guard)
-            .await;
+            .verify_after_reset(&*context.armed, wheel_reset, &guard, shutdown)
+            .await?;
     }
-    if wheel_reset && guard.can_write().await {
+    if wheel_reset && guard.can_write(shutdown).await? {
         warn!(
             index = context.device_index.get(),
             "thumb wheel reverted to native reporting, restoring capture"
@@ -685,7 +709,7 @@ async fn probe_capture<A: ArmedCapture>(
             }
         }
     }
-    PingOutcome::Delivered
+    Ok(PingOutcome::Delivered)
 }
 
 /// A stop can cancel this ping, and an abandoned request holds back a different
@@ -693,20 +717,19 @@ async fn probe_capture<A: ArmedCapture>(
 /// which may go out at once.
 async fn ping_outcome(shared: &SharedChannel) -> PingOutcome {
     match determine_version(shared.channel(), shared.device_index()).await {
-        Err(ChannelError::Timeout | ChannelError::NoResponse) => PingOutcome::AllSilent,
         // A pong and an error reply both prove that this channel still
         // receives device replies.
         Ok(_) => PingOutcome::Delivered,
-        Err(_) => PingOutcome::ChannelFailed,
+        Err(error) => probe_error(&v20::Hidpp20Error::Channel(error)),
     }
 }
 
 /// A failed status read counts the same way as a failed root ping.
 fn probe_error(error: &v20::Hidpp20Error) -> PingOutcome {
     match error {
-        v20::Hidpp20Error::Channel(
-            hidpp::channel::ChannelError::Timeout | hidpp::channel::ChannelError::NoResponse,
-        ) => PingOutcome::AllSilent,
+        v20::Hidpp20Error::Channel(ChannelError::Timeout | ChannelError::NoResponse) => {
+            PingOutcome::AllSilent
+        }
         // A feature error or unsupported response still proves delivery.
         v20::Hidpp20Error::Feature(_) | v20::Hidpp20Error::UnsupportedResponse => {
             PingOutcome::Delivered
