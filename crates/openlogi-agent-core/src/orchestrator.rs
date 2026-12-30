@@ -1077,6 +1077,7 @@ impl Orchestrator {
             shift_bindings_for(&self.config, key)
         });
         HookMaps {
+            gesture_policies: openlogi_core::binding::GesturePolicy::for_maps(gestures.iter()),
             bindings,
             gestures,
             pointer,
@@ -2349,8 +2350,8 @@ impl Orchestrator {
     /// per-app effective too (HID++ dispatch reads them at event time). Both
     /// hook maps are recomputed: a per-app override of the gesture owner turns
     /// it into a single action for that app, dropping it from the OS-hook
-    /// gesture set — so the gesture map is app-scoped too. The dedicated HID++
-    /// gesture map is not app-scoped and stays untouched.
+    /// gesture set. HID++ gesture maps receive the same per-app overlay when
+    /// capture plans are republished.
     ///
     /// Only the identifier decides whether any of that runs: an application
     /// that merely changed its localized name resolves to the same bindings,
@@ -2358,8 +2359,8 @@ impl Orchestrator {
     /// divert set is part of its identity) over nothing. The observable cell
     /// still gets the whole value — it dedupes on its own, and its recent list
     /// is the only source a client has for these identifiers. Returns whether
-    /// the app changed in a way that alters bindings (the old or new app has a
-    /// per-app override), so active button lifecycles must be canceled.
+    /// the app transition involves a per-app override and can invalidate old
+    /// presses.
     pub fn set_current_app(&mut self, app: Option<ForegroundApp>) -> bool {
         let id = app.as_ref().map(|app| app.id.clone());
         self.observable.set_foreground(app);
@@ -2371,9 +2372,8 @@ impl Orchestrator {
         // Capture plans are app-scoped (per-app binding overlays); republish
         // them with the keyboard's effective bindings.
         self.publish_device_runtime();
-        // Only a per-app override on either side changes what a held button
-        // resolves to. Without one, keep the hold: a gesture that switches
-        // desktops changes the front app and must not end its own hold (#1634).
+        // An override can change admission with a stationary pointer or change
+        // bindings on a device other than the one selected in the GUI.
         let overridden = |app: Option<&str>| {
             app.is_some_and(|app| {
                 self.config

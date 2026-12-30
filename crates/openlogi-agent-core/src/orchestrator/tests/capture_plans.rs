@@ -230,7 +230,7 @@ fn app_switch_republishes_capture_plans() {
 }
 
 #[test]
-fn app_switch_cancels_held_buttons_only_when_a_per_app_override_is_involved() {
+fn app_switch_requests_press_cancellation_only_with_a_per_app_override() {
     let mut config = Config::default();
     config.set_per_app_binding("a", "editor", ButtonId::Back, Some(Action::Undo));
     let mut orch = orchestrator(config);
@@ -243,6 +243,99 @@ fn app_switch_cancels_held_buttons_only_when_a_per_app_override_is_involved() {
     // Entering or leaving an app with a profile changes the bindings.
     assert!(orch.set_current_app(Some(ForegroundApp::unnamed("editor".into()))));
     assert!(orch.set_current_app(Some(ForegroundApp::unnamed("safari".into()))));
+}
+
+#[test]
+fn app_switch_invalidates_held_buttons_when_pointer_focus_admission_changes() {
+    use crate::runtime::FocusBinding;
+    use openlogi_core::binding::LongPressBinding;
+    use openlogi_hook::{PointerContext, PointerTarget};
+
+    let mut config = Config::default();
+    let binding = Binding::LongPress(LongPressBinding::new(Action::Copy, Action::Paste));
+    config.set_binding("a", ButtonId::Back, binding.clone());
+    config.set_per_app_binding("a", "editor", ButtonId::Back, Some(Action::Undo));
+    let mut orch = orchestrator(config);
+    orch.devices = vec![dev("a", 1, true)];
+    orch.rebuild();
+    let browser = ForegroundApp::unnamed("browser".into());
+    orch.set_current_app(Some(browser.clone()));
+    orch.set_pointer_context(PointerContext {
+        app: Some(browser),
+        target: PointerTarget::Window {
+            process_id: 41,
+            window_id: 7,
+        },
+    });
+
+    {
+        let maps = orch.shared.hook_maps.read().unwrap();
+        assert_eq!(maps.bindings[&ButtonId::Back], binding);
+        assert_eq!(
+            maps.pointer.as_ref().unwrap().press(ButtonId::Back).focus,
+            FocusBinding::Shared
+        );
+    }
+
+    let invalidate = orch.set_current_app(Some(ForegroundApp::unnamed("editor".into())));
+    let maps = orch.shared.hook_maps.read().unwrap();
+    assert_eq!(maps.bindings[&ButtonId::Back], binding);
+    assert_eq!(
+        maps.pointer.as_ref().unwrap().press(ButtonId::Back).focus,
+        FocusBinding::Distinct
+    );
+    assert!(
+        invalidate,
+        "a pending press must lose its old focus admission"
+    );
+}
+
+#[test]
+fn app_switch_invalidates_held_buttons_before_a_secondary_diversion_retires() {
+    use crate::capture_plan::DeviceCapturePlan;
+    use openlogi_core::binding::LongPressBinding;
+    use openlogi_core::config::MouseProfileTarget;
+
+    let mut config = Config::default();
+    config.app_settings.mouse_profile_target = MouseProfileTarget::Focused;
+    let binding = Binding::LongPress(LongPressBinding::new(Action::Copy, Action::Paste));
+    config.set_binding("b", ButtonId::Back, binding.clone());
+    config.set_per_app_binding("b", "editor", ButtonId::Back, Some(Action::MouseBack));
+    let mut orch = orchestrator(config);
+    orch.devices = vec![dev("a", 1, true), dev("b", 2, true)];
+    orch.rebuild();
+    orch.set_os_mouse_hook_available(true);
+    assert_eq!(orch.current_key(), Some("a"));
+
+    let capture_plans = orch.shared.capture_plans.clone();
+    let targets_back = |plan: &DeviceCapturePlan| {
+        plan.target
+            .spec
+            .divert_buttons
+            .iter()
+            .any(|&(_, button)| button == ButtonId::Back)
+    };
+    let before = capture_plans.borrow().clone();
+    let secondary = before
+        .plans()
+        .iter()
+        .find(|p| p.dispatch.config_key == "b")
+        .unwrap();
+    assert!(targets_back(secondary));
+    assert_eq!(secondary.dispatch.bindings[&ButtonId::Back], binding);
+
+    let invalidate = orch.set_current_app(Some(ForegroundApp::unnamed("editor".into())));
+    let after = capture_plans.borrow();
+    let secondary = after
+        .plans()
+        .iter()
+        .find(|p| p.dispatch.config_key == "b")
+        .unwrap();
+    assert!(!targets_back(secondary));
+    assert!(
+        invalidate,
+        "a pending press must be invalidated before native reporting is restored"
+    );
 }
 
 #[test]
