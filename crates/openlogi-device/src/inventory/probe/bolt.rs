@@ -2,20 +2,14 @@
 //! the arrival drain adds what is live, and the slots' feature tables are walked
 //! concurrently once the register phase is released.
 
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use futures_concurrency::future::Join as _;
 use hidpp::{
     channel::HidppChannel,
     receiver::{
         NotificationFlags,
-        bolt::{
-            DeviceConnection as BoltDeviceConnection, Event as BoltEvent, Receiver as BoltReceiver,
-        },
+        bolt::{DeviceConnection as BoltDeviceConnection, Receiver as BoltReceiver},
     },
 };
 use openlogi_core::device::{DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo};
@@ -24,7 +18,7 @@ use tracing::{debug, warn};
 
 use super::{
     MAX_BOLT_SLOTS, NodeProbe, PassContext, ProbeResult, RECEIVER_OPERATION_TIMEOUT,
-    RECEIVER_UID_TIMEOUT, arrival_wait,
+    RECEIVER_UID_TIMEOUT, collect_arrivals,
 };
 use crate::backend::NodeInfo;
 use crate::host_lock::ReceiverRegisterPhase;
@@ -290,7 +284,7 @@ async fn drain_device_arrival(
     subscriptions: Option<&EventSubscriptionHandle>,
     idle_timeout: Duration,
 ) -> Vec<BoltDeviceConnection> {
-    let rx = bolt.listen();
+    let mut events = std::pin::pin!(bolt.listen());
     // Triggering a snapshot fabricates the same connection messages as a real
     // lifecycle event. Suppress raw reconciliation requests only during this
     // drain, whose typed receiver consumes every such message into the current
@@ -314,18 +308,5 @@ async fn drain_device_arrival(
         return Vec::new();
     }
 
-    let mut out = Vec::new();
-    let mut seen_slots = HashSet::with_capacity(usize::from(pairing_count));
-    loop {
-        let wait = arrival_wait(seen_slots.len(), pairing_count, idle_timeout);
-        match timeout(wait, rx.recv()).await {
-            Ok(Ok(BoltEvent::DeviceConnection(c))) => {
-                seen_slots.insert(c.index);
-                out.push(c);
-            }
-            Ok(Ok(_)) => {} // BoltEvent is non_exhaustive; ignore future variants
-            Ok(Err(_)) | Err(_) => break,
-        }
-    }
-    out
+    collect_arrivals(&mut events, pairing_count, idle_timeout).await
 }
