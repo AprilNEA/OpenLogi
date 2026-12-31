@@ -54,7 +54,7 @@ pub(super) fn standalone(device: &mut StandaloneDevice) -> Result<()> {
 pub(super) fn easy_switch_hosts(hosts: &mut EasySwitchHosts) {
     for slot in &mut hosts.slots {
         if let Some(name) = slot.name.as_mut() {
-            let mut synthetic = format!("Computer {}", u16::from(slot.index) + 1);
+            let mut synthetic = format!("Computer {}", slot.index.display_number());
             synthetic.truncate(usize::from(slot.name_max_len).max(1));
             *name = synthetic;
         }

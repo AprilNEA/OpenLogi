@@ -11,8 +11,8 @@ use std::time::Duration;
 use gpui::{Context, Subscription};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
-    WriteError,
+    ForceSensingInfo, HostSlot, OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel,
+    SmartShiftStatus, WriteError,
 };
 use swr_core::{
     IntoKeyPrefix, MaybeSend, MaybeSync, QueryHandle, QueryOptions, QueryState, Retry, RetryPolicy,
@@ -418,7 +418,7 @@ pub(crate) struct DeviceReads {
 /// answer to one also covers every earlier rename, and none of the later ones.
 #[derive(Default)]
 pub(crate) struct HostRenames {
-    writes: WriteTracker<(u8, String)>,
+    writes: WriteTracker<(HostSlot, String)>,
     /// Without the pending names.
     reading: Option<Arc<EasySwitchHosts>>,
     /// Kept until another rename is sent or one lands.
@@ -838,7 +838,7 @@ impl DeviceReads {
         &mut self,
         key: &ConfigKey,
         route: &DeviceRoute,
-        slot: u8,
+        slot: HostSlot,
         name: &str,
     ) -> Option<WriteId> {
         let read = self

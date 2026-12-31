@@ -26,6 +26,7 @@ use hidpp::{
     },
 };
 use openlogi_core::device::UnitId;
+use openlogi_core::hid::HostSlot;
 
 use super::{HostSwitchError, timed_hidpp};
 use crate::SharedChannel;
@@ -170,11 +171,11 @@ impl FollowerCookies {
         Ok(Some(Self { feature, values }))
     }
 
-    async fn write(&self, slots: &[u8], cookie: u8) -> Result<(), HostSwitchError> {
+    async fn write(&self, slots: &[HostSlot], cookie: u8) -> Result<(), HostSwitchError> {
         for &slot in slots {
             timed_hidpp(
                 "writing follower cookie",
-                self.feature.set_cookie(slot, cookie),
+                self.feature.set_cookie(slot.get(), cookie),
             )
             .await?;
         }
@@ -186,7 +187,7 @@ impl FollowerCookies {
 enum LinkPlan {
     Linked,
     LinkedToAnotherKeyboard(u8),
-    Fill(Vec<u8>),
+    Fill(Vec<HostSlot>),
 }
 
 fn link_slots(cookies: &[u8], lead: LeadCookie) -> LinkPlan {
@@ -204,15 +205,15 @@ fn link_slots(cookies: &[u8], lead: LeadCookie) -> LinkPlan {
     }
 }
 
-fn release_slots(cookies: &[u8], lead: LeadCookie) -> Vec<u8> {
+fn release_slots(cookies: &[u8], lead: LeadCookie) -> Vec<HostSlot> {
     slots_holding(cookies, lead.get())
 }
 
-fn slots_holding(cookies: &[u8], value: u8) -> Vec<u8> {
-    (0..=u8::MAX)
+fn slots_holding(cookies: &[u8], value: u8) -> Vec<HostSlot> {
+    (0..u8::MAX)
         .zip(cookies)
         .filter(|&(_, &cookie)| cookie == value)
-        .map(|(slot, _)| slot)
+        .filter_map(|(slot, _)| HostSlot::new(slot))
         .collect()
 }
 
@@ -220,6 +221,7 @@ fn slots_holding(cookies: &[u8], value: u8) -> Vec<u8> {
 mod tests {
     use super::{LeadCookie, LinkPlan, link_slots, release_slots};
     use openlogi_core::device::UnitId;
+    use openlogi_core::hid::HostSlot;
 
     fn lead(byte: u8) -> LeadCookie {
         LeadCookie(std::num::NonZeroU8::new(byte).expect("test cookies are non-zero"))
@@ -262,9 +264,16 @@ mod tests {
     fn linking_fills_only_zero_slots() {
         assert_eq!(
             link_slots(&[0, 0, 0], lead(7)),
-            LinkPlan::Fill(vec![0, 1, 2])
+            LinkPlan::Fill(vec![
+                HostSlot::new(0).unwrap(),
+                HostSlot::new(1).unwrap(),
+                HostSlot::new(2).unwrap()
+            ])
         );
-        assert_eq!(link_slots(&[7, 0, 7], lead(7)), LinkPlan::Fill(vec![1]));
+        assert_eq!(
+            link_slots(&[7, 0, 7], lead(7)),
+            LinkPlan::Fill(vec![HostSlot::new(1).unwrap()])
+        );
         assert_eq!(link_slots(&[7, 7, 7], lead(7)), LinkPlan::Linked);
     }
 
@@ -282,7 +291,10 @@ mod tests {
 
     #[test]
     fn releasing_clears_only_the_keyboard_byte() {
-        assert_eq!(release_slots(&[7, 9, 7], lead(7)), vec![0, 2]);
-        assert_eq!(release_slots(&[0, 9, 0], lead(7)), Vec::<u8>::new());
+        assert_eq!(
+            release_slots(&[7, 9, 7], lead(7)),
+            vec![HostSlot::new(0).unwrap(), HostSlot::new(2).unwrap()]
+        );
+        assert_eq!(release_slots(&[0, 9, 0], lead(7)), Vec::<HostSlot>::new());
     }
 }
