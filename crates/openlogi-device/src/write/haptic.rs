@@ -1,8 +1,7 @@
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hidpp::{
-    channel::HidppChannel,
     device::Device,
     feature::{
         CreatableFeature,
@@ -14,7 +13,7 @@ use hidpp::{
 };
 use tracing::debug;
 
-use crate::SharedChannel;
+use crate::{SharedChannel, WeakSharedChannel};
 
 use super::unit_id::unit_id;
 use super::{HidppOperation, WriteError, classify_hidpp_error};
@@ -42,14 +41,6 @@ impl Haptics {
     }
 }
 
-async fn open_device(channel: &Arc<HidppChannel>, device_index: u8) -> Result<Device, WriteError> {
-    Device::new(Arc::clone(channel), device_index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable {
-            index: device_index,
-        })
-}
-
 async fn resolve_feature(
     device: &mut Device,
 ) -> Result<(Arc<HapticFeedbackFeature>, u8), WriteError> {
@@ -70,11 +61,8 @@ async fn resolve_feature(
 }
 
 /// Logi Options+ reads the same waveform mask when it starts the feature.
-async fn open_haptics(
-    channel: &Arc<HidppChannel>,
-    device_index: u8,
-) -> Result<Haptics, WriteError> {
-    let mut device = open_device(channel, device_index).await?;
+async fn open_haptics(shared: &SharedChannel) -> Result<Haptics, WriteError> {
+    let mut device = shared.open().await?;
     let (feature, feature_index) = resolve_feature(&mut device).await?;
     let capabilities = feature.get_capabilities().await.map_err(|error| {
         classify_hidpp_error(error, HidppOperation::PlayHaptic, HapticFeedbackFeature::ID)
@@ -144,8 +132,7 @@ fn ensure_ready(status: Option<HapticStatus>) -> Result<(), WriteError> {
 /// next play (the `Weak` keeps the allocation alive, so the address cannot be
 /// recycled into a false match) and the feature is re-resolved.
 struct FeatureLocation {
-    channel: Weak<HidppChannel>,
-    device_index: u8,
+    channel: WeakSharedChannel,
     feature_index: u8,
     waveforms: SupportedWaveforms,
     status: Option<HapticStatus>,
@@ -153,18 +140,13 @@ struct FeatureLocation {
 
 static CACHED_LOCATION: Mutex<Option<FeatureLocation>> = Mutex::new(None);
 
-fn cached_feature(channel: &Arc<HidppChannel>, index: u8) -> Option<Haptics> {
+fn cached_feature(shared: &SharedChannel) -> Option<Haptics> {
     let guard = CACHED_LOCATION.lock().ok()?;
     let location = guard.as_ref()?;
-    (location.device_index == index
-        && location
-            .channel
-            .upgrade()
-            .is_some_and(|live| Arc::ptr_eq(&live, channel)))
-    .then(|| Haptics {
+    location.channel.is(shared).then(|| Haptics {
         feature: Arc::new(<HapticFeedbackFeature as CreatableFeature>::new(
-            Arc::clone(channel),
-            index,
+            Arc::clone(shared.channel()),
+            shared.device_index(),
             location.feature_index,
         )),
         feature_index: location.feature_index,
@@ -176,11 +158,10 @@ fn cached_feature(channel: &Arc<HidppChannel>, index: u8) -> Option<Haptics> {
 /// Unconditional: an entry for a channel the enumerator retires later holds
 /// nothing alive and can never match another channel, so no store/retire ordering
 /// can produce wreckage.
-fn store_cached_location(channel: &Arc<HidppChannel>, device_index: u8, haptics: &Haptics) {
+fn store_cached_location(shared: &SharedChannel, haptics: &Haptics) {
     if let Ok(mut guard) = CACHED_LOCATION.lock() {
         *guard = Some(FeatureLocation {
-            channel: Arc::downgrade(channel),
-            device_index,
+            channel: shared.downgrade(),
             feature_index: haptics.feature_index,
             waveforms: haptics.waveforms,
             status: haptics.status,
@@ -254,10 +235,8 @@ pub enum HapticRestoreOutcome {
 pub async fn ensure_haptics_armed_on(
     shared: &SharedChannel,
 ) -> Result<Option<HapticRestore>, WriteError> {
-    let channel = shared.channel();
-    let index = shared.device_index();
-    let haptics = open_haptics(channel, index).await?;
-    store_cached_location(channel, index, &haptics);
+    let haptics = open_haptics(shared).await?;
+    store_cached_location(shared, &haptics);
     let feature = haptics.feature;
     let config = feature.get_configuration().await.map_err(|error| {
         clear_cached_location();
@@ -266,7 +245,8 @@ pub async fn ensure_haptics_armed_on(
     if config.flags.contains(HapticConfigFlags::ENABLED) || config.intensity.get() == 0 {
         return Ok(None);
     }
-    let mut device = open_device(channel, index)
+    let mut device = shared
+        .open()
         .await
         .inspect_err(|_| clear_cached_location())?;
     let unit = unit_id(&mut device, HidppOperation::PlayHaptic)
@@ -306,7 +286,7 @@ pub async fn restore_haptics_on(
 ) -> Result<HapticRestoreOutcome, WriteError> {
     let classify =
         |error| classify_hidpp_error(error, HidppOperation::PlayHaptic, HapticFeedbackFeature::ID);
-    let mut device = open_device(shared.channel(), shared.device_index()).await?;
+    let mut device = shared.open().await?;
     if unit_id(&mut device, HidppOperation::PlayHaptic).await? != restore.unit {
         return Ok(HapticRestoreOutcome::OtherDevice);
     }
@@ -343,17 +323,15 @@ pub async fn play_haptic_on(
     shared: &SharedChannel,
     waveform: HapticWaveform,
 ) -> Result<(), WriteError> {
-    let channel = shared.channel();
-    let index = shared.device_index();
-    if let Some(haptics) = cached_feature(channel, index) {
+    if let Some(haptics) = cached_feature(shared) {
         haptics.check(waveform)?;
         if haptics.feature.play(waveform).await.is_ok() {
             return Ok(());
         }
         clear_cached_location();
     }
-    let haptics = open_haptics(channel, index).await?;
-    store_cached_location(channel, index, &haptics);
+    let haptics = open_haptics(shared).await?;
+    store_cached_location(shared, &haptics);
     haptics.check(waveform)?;
     haptics.feature.play(waveform).await.map_err(|error| {
         clear_cached_location();
@@ -366,6 +344,7 @@ mod tests {
     use std::assert_matches;
     use std::sync::Mutex as StdMutex;
 
+    use hidpp::channel::HidppChannel;
     use hidpp::feature::device_information::DeviceInformationFeature;
 
     use super::*;
@@ -510,7 +489,7 @@ mod tests {
         let shared = shared_channel(raw).await;
         let result = ensure_haptics_armed_on(&shared).await;
         let writes = config_writes(&handle);
-        let cached = cached_feature(shared.channel(), shared.device_index()).is_some();
+        let cached = cached_feature(&shared).is_some();
         (result, writes, cached)
     }
 
@@ -549,7 +528,8 @@ mod tests {
     }
 
     async fn scripted_device(shared: &SharedChannel) -> Device {
-        open_device(shared.channel(), shared.device_index())
+        shared
+            .open()
             .await
             .expect("the scripted device answers the ping")
     }
@@ -763,7 +743,7 @@ mod tests {
         );
         assert!(config_writes(&handle).is_empty(), "nothing was written");
         assert!(
-            cached_feature(shared.channel(), shared.device_index()).is_none(),
+            cached_feature(&shared).is_none(),
             "a refused repair leaves no cached location behind"
         );
     }
@@ -771,26 +751,43 @@ mod tests {
     #[tokio::test]
     async fn the_cache_matches_exactly_the_channel_it_was_stored_for() {
         let _slot = CACHE_SLOT.lock().await;
-        let channel = silent_channel().await;
+        let channel = SharedChannel::new(
+            silent_channel().await,
+            DeviceRoute::Bolt {
+                receiver_uid: "haptic-test".into(),
+                slot: 2,
+            },
+        );
         let haptics = Haptics {
-            feature: Arc::new(HapticFeedbackFeature::new(Arc::clone(&channel), 2, 7)),
+            feature: Arc::new(HapticFeedbackFeature::new(
+                Arc::clone(channel.channel()),
+                2,
+                7,
+            )),
             feature_index: 7,
             waveforms: SupportedWaveforms::empty(),
             status: None,
         };
-        store_cached_location(&channel, 2, &haptics);
+        store_cached_location(&channel, &haptics);
         assert!(
-            cached_feature(&channel, 2).is_some(),
+            cached_feature(&channel).is_some(),
             "the stored channel at the stored index is a hit"
         );
         assert!(
-            cached_feature(&channel, 3).is_none(),
+            cached_feature(&SharedChannel::new(
+                Arc::clone(channel.channel()),
+                DeviceRoute::Bolt {
+                    receiver_uid: "haptic-test".into(),
+                    slot: 3
+                }
+            ))
+            .is_none(),
             "another device index is a miss"
         );
 
-        let other = silent_channel().await;
+        let other = SharedChannel::new(silent_channel().await, channel.route().clone());
         assert!(
-            cached_feature(&other, 2).is_none(),
+            cached_feature(&other).is_none(),
             "another channel is a miss — identity, not address, decides"
         );
 
@@ -799,14 +796,14 @@ mod tests {
         // including a fresh channel that might reuse the allocation, which
         // the surviving Weak makes impossible.
         drop(channel);
-        let replacement = silent_channel().await;
+        let replacement = SharedChannel::new(silent_channel().await, other.route().clone());
         assert!(
-            cached_feature(&replacement, 2).is_none(),
+            cached_feature(&replacement).is_none(),
             "a dead entry must not match any later channel"
         );
 
         clear_cached_location();
-        assert!(cached_feature(&replacement, 2).is_none());
+        assert!(cached_feature(&replacement).is_none());
     }
 
     #[tokio::test]
@@ -823,7 +820,7 @@ mod tests {
         );
         assert_eq!(plays(&handle), Vec::<u8>::new());
         assert!(
-            cached_feature(shared.channel(), shared.device_index()).is_some(),
+            cached_feature(&shared).is_some(),
             "a refusal is a fact about the device; the location stays cached"
         );
 
@@ -908,7 +905,7 @@ mod tests {
         );
         assert_eq!(plays(&handle), Vec::<u8>::new());
         assert!(
-            cached_feature(shared.channel(), shared.device_index()).is_some(),
+            cached_feature(&shared).is_some(),
             "a refusal is a fact about the device; the location stays cached"
         );
 

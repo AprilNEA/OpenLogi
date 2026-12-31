@@ -23,7 +23,6 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use hidpp::{
-    channel::HidppChannel,
     device::Device,
     feature::{
         CreatableFeature as _,
@@ -190,26 +189,13 @@ impl ReportRateControl {
     }
 }
 
-async fn open_control(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-) -> Result<ReportRateControl, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    ReportRateControl::open(&mut device, index).await
+async fn open_control(shared: &SharedChannel) -> Result<ReportRateControl, WriteError> {
+    ReportRateControl::open(&mut shared.open().await?, shared.device_index()).await
 }
 
 /// Read the report rate and the rates the device lists.
 pub async fn get_report_rate_info_on(shared: &SharedChannel) -> Result<ReportRateInfo, WriteError> {
-    get_report_rate_info_on_channel(shared.channel(), shared.device_index()).await
-}
-
-async fn get_report_rate_info_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-) -> Result<ReportRateInfo, WriteError> {
-    open_control(channel, index)
+    open_control(shared)
         .await?
         .info(HidppOperation::ReadReportRate)
         .await
@@ -221,15 +207,8 @@ pub async fn set_report_rate_on(
     shared: &SharedChannel,
     rate: ReportRate,
 ) -> Result<ReportRateInfo, WriteError> {
-    set_report_rate_on_channel(shared.channel(), shared.device_index(), rate).await
-}
-
-pub(crate) async fn set_report_rate_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-    rate: ReportRate,
-) -> Result<ReportRateInfo, WriteError> {
-    let control = open_control(channel, index).await?;
+    let index = shared.device_index();
+    let control = open_control(shared).await?;
     let before = control.info(HidppOperation::WriteReportRate).await?;
     if !before.supports(rate) {
         return Err(WriteError::ReportRateUnsupported { requested: rate });

@@ -5,7 +5,6 @@
 //! to the firmware. [`set_dpi_led_on`] does the same.
 
 use hidpp::{
-    device::Device,
     feature::CreatableFeature,
     feature::led_control::{LedControlFeature, LedKind, LedState},
     protocol::v20::Hidpp20Error,
@@ -27,9 +26,7 @@ pub enum DpiLed {
 /// Light (`on`) or darken the DPI LED of the mouse.
 pub async fn set_dpi_led_on(shared: &SharedChannel, on: bool) -> Result<DpiLed, WriteError> {
     let index = shared.device_index();
-    let mut device = Device::new(std::sync::Arc::clone(shared.channel()), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let mut device = shared.open().await?;
     let Some(leds) = find_feature::<LedControlFeature>(&mut device).await? else {
         return Ok(DpiLed::Missing);
     };

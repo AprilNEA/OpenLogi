@@ -16,12 +16,9 @@
 //! gates on — and only a paired slot, the only kind Options+ offers to
 //! rename. The name is read back afterwards.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use hidpp::{
-    channel::HidppChannel,
-    device::Device,
     feature::{
         CreatableFeature as _,
         hosts_info::{
@@ -36,7 +33,7 @@ use tracing::debug;
 use crate::SharedChannel;
 use openlogi_core::hid::{EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind};
 
-use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature};
+use super::{HidppOperation, WriteError, classify_hidpp_error};
 
 /// Bounds a `HostsInfo` lookup that another operation makes on its way, which
 /// must not use up that operation's budget: the agent gives a whole
@@ -193,28 +190,11 @@ async fn write_name(
     Ok(())
 }
 
-async fn open_hosts(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-) -> Result<Arc<HostsInfoFeature>, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    open_feature::<HostsInfoFeature>(&mut device).await
-}
-
 /// Read the Easy-Switch slots on an already-open [`SharedChannel`].
 pub async fn get_easy_switch_hosts_on(
     shared: &SharedChannel,
 ) -> Result<EasySwitchHosts, WriteError> {
-    get_easy_switch_hosts_on_channel(shared.channel(), shared.device_index()).await
-}
-
-async fn get_easy_switch_hosts_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-) -> Result<EasySwitchHosts, WriteError> {
-    let feature = open_hosts(channel, index).await?;
+    let feature = shared.open_feature::<HostsInfoFeature>().await?;
     read_hosts(&feature, HidppOperation::ReadHosts).await
 }
 
@@ -226,16 +206,8 @@ pub async fn rename_easy_switch_host_on(
     slot: u8,
     name: &str,
 ) -> Result<EasySwitchHosts, WriteError> {
-    rename_easy_switch_host_on_channel(shared.channel(), shared.device_index(), slot, name).await
-}
-
-async fn rename_easy_switch_host_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-    slot: u8,
-    name: &str,
-) -> Result<EasySwitchHosts, WriteError> {
-    let feature = open_hosts(channel, index).await?;
+    let index = shared.device_index();
+    let feature = shared.open_feature::<HostsInfoFeature>().await?;
     let before = read_hosts(&feature, HidppOperation::RenameHost).await?;
     let name = before.name_for(slot, name)?;
     let Some(target) = before.slot(slot) else {

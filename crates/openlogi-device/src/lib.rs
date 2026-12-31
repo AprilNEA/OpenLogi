@@ -93,13 +93,13 @@ pub use write::{
     get_sidetone_on, get_smartshift_status, get_smartshift_status_on, get_unit_id_on,
     keep_os_layout_on, key_display_for, litra_model_for_route, matches_litra, play_haptic_on,
     raw_feature_calls, read_battery_raw, read_litra_state, release_reprog_controls,
-    rename_easy_switch_host_on, restore_haptics_on, set_disable_keys_on,
-    set_disable_keys_write_through_on, set_dpi, set_dpi_led_on, set_dpi_on, set_dpi_target_on,
-    set_fn_lock_on, set_force_sensing_on, set_pointer_speed_on, set_report_rate_on,
-    set_scroll_inversion_on, set_scroll_resolution, set_scroll_resolution_on,
-    set_scroll_wheel_mode_on, set_sidetone, set_sidetone_on, set_smartshift, set_smartshift_on,
-    set_smartshift_sensitivity, set_smartshift_torque, toggle_smartshift, toggle_smartshift_on,
-    update_backlight_on, watch_button_spy, watch_litra, write_key_image_on,
+    rename_easy_switch_host_on, restore_haptics_on, set_disable_keys_write_through_on, set_dpi,
+    set_dpi_led_on, set_dpi_on, set_dpi_target_on, set_fn_lock_on, set_force_sensing_on,
+    set_pointer_speed_on, set_report_rate_on, set_scroll_inversion_on, set_scroll_resolution,
+    set_scroll_resolution_on, set_scroll_wheel_mode_on, set_sidetone, set_sidetone_on,
+    set_smartshift, set_smartshift_on, set_smartshift_sensitivity, set_smartshift_torque,
+    toggle_smartshift, toggle_smartshift_on, update_backlight_on, watch_button_spy, watch_litra,
+    write_key_image_on,
 };
 
 /// Scripted transport helpers for tests in higher layers.

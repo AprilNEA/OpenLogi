@@ -1,8 +1,4 @@
-use std::sync::Arc;
-
 use hidpp::{
-    channel::HidppChannel,
-    device::Device,
     feature::CreatableFeature,
     feature::hires_wheel::{
         HiResWheelFeature, WheelEventTarget, WheelMode as HidppWheelMode,
@@ -13,7 +9,7 @@ pub use openlogi_core::config::ScrollResolution;
 pub use openlogi_core::hid::scroll::{ScrollReportingTarget, ScrollWheelMode};
 use tracing::debug;
 
-use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
+use super::{HidppOperation, WriteError, classify_hidpp_error, with_route};
 use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
@@ -23,9 +19,8 @@ pub async fn get_scroll_wheel_mode(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
 ) -> Result<ScrollWheelMode, WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        get_scroll_wheel_mode_on_channel(&channel, index).await
+        get_scroll_wheel_mode_on(&channel).await
     })
     .await
 }
@@ -34,15 +29,7 @@ pub async fn get_scroll_wheel_mode(
 pub async fn get_scroll_wheel_mode_on(
     shared: &SharedChannel,
 ) -> Result<ScrollWheelMode, WriteError> {
-    get_scroll_wheel_mode_on_channel(shared.channel(), shared.device_index()).await
-}
-
-async fn get_scroll_wheel_mode_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-) -> Result<ScrollWheelMode, WriteError> {
-    let mut device = open_device(channel, index).await?;
-    let feature = open_feature::<HiResWheelFeature>(&mut device).await?;
+    let feature = shared.open_feature::<HiResWheelFeature>().await?;
     read_mode(&feature).await
 }
 
@@ -53,9 +40,8 @@ pub async fn set_scroll_resolution(
     route: &DeviceRoute,
     resolution: ScrollResolution,
 ) -> Result<ScrollWheelMode, WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        change_wheel_mode_on_channel(&channel, index, Some(resolution), None, false).await
+        set_scroll_resolution_on(&channel, resolution).await
     })
     .await
 }
@@ -65,14 +51,7 @@ pub async fn set_scroll_resolution_on(
     shared: &SharedChannel,
     resolution: ScrollResolution,
 ) -> Result<ScrollWheelMode, WriteError> {
-    change_wheel_mode_on_channel(
-        shared.channel(),
-        shared.device_index(),
-        Some(resolution),
-        None,
-        false,
-    )
-    .await
+    change_wheel_mode_on(shared, Some(resolution), None).await
 }
 
 /// Set wheel resolution and inversion on an already-open [`SharedChannel`].
@@ -83,14 +62,7 @@ pub async fn set_scroll_wheel_mode_on(
     resolution: ScrollResolution,
     inverted: bool,
 ) -> Result<ScrollWheelMode, WriteError> {
-    change_wheel_mode_on_channel(
-        shared.channel(),
-        shared.device_index(),
-        Some(resolution),
-        Some(inverted),
-        true,
-    )
-    .await
+    change_wheel_mode_on(shared, Some(resolution), Some(inverted)).await
 }
 
 /// Preserves the current resolution. Enabling inversion selects native HID
@@ -103,27 +75,19 @@ pub async fn set_scroll_inversion_on(
     shared: &SharedChannel,
     inverted: bool,
 ) -> Result<(), WriteError> {
-    change_wheel_mode_on_channel(
-        shared.channel(),
-        shared.device_index(),
-        None,
-        Some(inverted),
-        true,
-    )
-    .await
-    .map(|_| ())
+    change_wheel_mode_on(shared, None, Some(inverted))
+        .await
+        .map(|_| ())
 }
 
-async fn change_wheel_mode_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
+async fn change_wheel_mode_on(
+    shared: &SharedChannel,
     resolution: Option<ScrollResolution>,
     inverted: Option<bool>,
-    require_invert_support: bool,
 ) -> Result<ScrollWheelMode, WriteError> {
-    let mut device = open_device(channel, index).await?;
-    let feature = open_feature::<HiResWheelFeature>(&mut device).await?;
-    if require_invert_support {
+    let index = shared.device_index();
+    let feature = shared.open_feature::<HiResWheelFeature>().await?;
+    if inverted.is_some() {
         let capabilities = feature.get_wheel_capabilities().await.map_err(|error| {
             classify_hidpp_error(error, HidppOperation::ReadWheelMode, HiResWheelFeature::ID)
         })?;
@@ -157,12 +121,6 @@ async fn change_wheel_mode_on_channel(
     validate_applied(read_back, desired)?;
     debug!(index, ?read_back, "wheel mode written and verified");
     Ok(read_back)
-}
-
-async fn open_device(channel: &Arc<HidppChannel>, index: u8) -> Result<Device, WriteError> {
-    Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })
 }
 
 async fn read_mode(feature: &HiResWheelFeature) -> Result<ScrollWheelMode, WriteError> {

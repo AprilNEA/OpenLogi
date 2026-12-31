@@ -1,8 +1,6 @@
 //! The unit ID tells apart two devices on one route: two devices paired into one
 //! receiver slot in turn, or two units of one model on a direct route.
 
-use std::sync::Arc;
-
 use hidpp::device::Device;
 use hidpp::feature::CreatableFeature;
 use hidpp::feature::device_information::DeviceInformationFeature;
@@ -32,9 +30,6 @@ pub async fn get_unit_id_on(
     shared: &SharedChannel,
     operation: HidppOperation,
 ) -> Result<Option<[u8; 4]>, WriteError> {
-    let index = shared.device_index();
-    let mut device = Device::new(Arc::clone(shared.channel()), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let mut device = shared.open().await?;
     unit_id(&mut device, operation).await
 }

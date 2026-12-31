@@ -16,8 +16,24 @@ use hidpp::{
     feature::{CreatableFeature, disable_keys::DisableKeysFeature},
 };
 
+use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::channel::route::{DeviceRoute, open_route_channel};
+
+impl SharedChannel {
+    /// Ping the device addressed by this connection and route.
+    pub async fn open(&self) -> Result<Device, WriteError> {
+        let index = self.device_index();
+        Device::new(Arc::clone(self.channel()), index)
+            .await
+            .map_err(|_| WriteError::DeviceUnreachable { index })
+    }
+
+    /// Open a required feature without enumerating the full feature table.
+    pub async fn open_feature<F: CreatableFeature + 'static>(&self) -> Result<Arc<F>, WriteError> {
+        open_feature::<F>(&mut self.open().await?).await
+    }
+}
 
 mod backlight;
 mod button_spy;
@@ -50,9 +66,7 @@ pub use diagnostics::{
     dump_features, dump_firmware_entities, dump_reprog_controls, dump_reprog_reporting,
     raw_feature_calls, read_battery_raw, release_reprog_controls,
 };
-pub use disable_keys::{
-    get_disable_keys_on, set_disable_keys_on, set_disable_keys_write_through_on,
-};
+pub use disable_keys::{get_disable_keys_on, set_disable_keys_write_through_on};
 pub use dpi::{
     Dpi, DpiCapabilities, DpiInfo, DpiTarget, get_dpi, get_dpi_info, get_dpi_info_on, set_dpi,
     set_dpi_on, set_dpi_target_on,
@@ -101,7 +115,6 @@ pub use pointer_scaling::{
     PointerScaling, get_pointer_scaling, get_pointer_speed_on, set_pointer_scaling,
     set_pointer_speed_on,
 };
-pub(crate) use report_rate::set_report_rate_on_channel;
 pub use report_rate::{get_report_rate_info_on, set_report_rate_on};
 pub use sidetone::{get_sidetone, get_sidetone_on, set_sidetone, set_sidetone_on};
 pub use smartshift::{
@@ -187,11 +200,11 @@ pub(crate) async fn with_route<F, Fut, T>(
     f: F,
 ) -> Result<T, WriteError>
 where
-    F: FnOnce(Arc<HidppChannel>) -> Fut,
+    F: FnOnce(SharedChannel) -> Fut,
     Fut: std::future::Future<Output = Result<T, WriteError>>,
 {
     match open_route_channel(backend, route).await? {
-        Some(channel) => f(channel).await,
+        Some(channel) => f(SharedChannel::new(channel, route.clone())).await,
         None => Err(WriteError::DeviceNotFound),
     }
 }

@@ -3,7 +3,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hidpp::{
-    channel::HidppChannel,
     device::Device,
     feature::{
         CreatableFeature,
@@ -328,20 +327,17 @@ pub async fn get_smartshift_status(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
 ) -> Result<SmartShiftStatus, WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        get_smartshift_status_on_channel(&channel, index).await
+        get_smartshift_status_on(&channel).await
     })
     .await
 }
 
-pub(super) async fn get_smartshift_status_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
+/// Read SmartShift mode and sensitivity on an already-open [`SharedChannel`].
+pub async fn get_smartshift_status_on(
+    shared: &SharedChannel,
 ) -> Result<SmartShiftStatus, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let mut device = shared.open().await?;
     let smartshift = SmartShift::open(&mut device).await?;
     smartshift.status().await
 }
@@ -356,11 +352,8 @@ pub async fn set_smartshift_sensitivity(
     route: &DeviceRoute,
     value: SmartShiftAutoDisengage,
 ) -> Result<SmartShiftStatus, WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        let mut device = Device::new(Arc::clone(&channel), index)
-            .await
-            .map_err(|_| WriteError::DeviceUnreachable { index })?;
+        let mut device = channel.open().await?;
         let smartshift = SmartShift::open(&mut device).await?;
         smartshift.set_sensitivity(value).await?;
         smartshift.status().await
@@ -378,11 +371,8 @@ pub async fn set_smartshift_torque(
     route: &DeviceRoute,
     value: TunableTorque,
 ) -> Result<SmartShiftStatus, WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        let mut device = Device::new(Arc::clone(&channel), index)
-            .await
-            .map_err(|_| WriteError::DeviceUnreachable { index })?;
+        let mut device = channel.open().await?;
         let smartshift = SmartShift::open(&mut device).await?;
         smartshift.set_torque(value).await?;
         smartshift.status().await
@@ -399,26 +389,21 @@ pub async fn toggle_smartshift(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
 ) -> Result<SmartShiftMode, WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        toggle_smartshift_on_channel(&channel, index).await
+        toggle_smartshift_on(&channel).await
     })
     .await
 }
 
-/// Retries once on the same transient errors as [`set_smartshift_on_channel`] —
+/// Retries once on the same transient errors as [`set_smartshift_on`] —
 /// a ModeShift binding can race concurrent HID++ traffic the same way (#485).
 /// The target is decided once, from the first read. A retried write re-sends
 /// it rather than toggling again: the first write may have landed even when
 /// its reply did not confirm it, and a second read-and-flip would turn the
 /// mode back.
-pub(super) async fn toggle_smartshift_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-) -> Result<SmartShiftMode, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+pub async fn toggle_smartshift_on(shared: &SharedChannel) -> Result<SmartShiftMode, WriteError> {
+    let index = shared.device_index();
+    let mut device = shared.open().await?;
     let (smartshift, target) = retry_transient_toggle(index, async || {
         let smartshift = SmartShift::open(&mut device).await?;
         let status = smartshift.status().await?;
@@ -459,9 +444,8 @@ pub async fn set_smartshift(
     route: &DeviceRoute,
     status: SmartShiftStatus,
 ) -> Result<(), WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        set_smartshift_on_channel(&channel, index, status).await
+        set_smartshift_on(&channel, status).await
     })
     .await
 }
@@ -469,14 +453,17 @@ pub async fn set_smartshift(
 /// Retries once after a short delay on transient device errors — the first
 /// post-start reapply races concurrent opens of the same Bolt/Unifying node and
 /// can return `InvalidArgument` for byte-identical parameters (#485).
-pub(super) async fn set_smartshift_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
+///
+/// The values are volatile and should be re-applied after reconnect. Only a
+/// changed tunable torque offered by the device is written.
+///
+/// Returns [`WriteError::FeatureUnsupported`] without `0x2111` or `0x2110`.
+pub async fn set_smartshift_on(
+    shared: &SharedChannel,
     desired: SmartShiftStatus,
 ) -> Result<(), WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let index = shared.device_index();
+    let mut device = shared.open().await?;
     let smartshift = SmartShift::open(&mut device).await?;
     let current = smartshift.status().await.ok();
     if current.is_some_and(|current| status_matches_desired(current, desired)) {
@@ -522,35 +509,6 @@ pub(super) async fn set_smartshift_on_channel(
         }
         Err(err) => Err(err),
     }
-}
-
-/// Toggle SmartShift on an already-open [`SharedChannel`].
-pub async fn toggle_smartshift_on(shared: &SharedChannel) -> Result<SmartShiftMode, WriteError> {
-    toggle_smartshift_on_channel(shared.channel(), shared.device_index()).await
-}
-
-/// Read SmartShift mode and sensitivity on an already-open [`SharedChannel`].
-pub async fn get_smartshift_status_on(
-    shared: &SharedChannel,
-) -> Result<SmartShiftStatus, WriteError> {
-    get_smartshift_status_on_channel(shared.channel(), shared.device_index()).await
-}
-
-/// The values are volatile device state and should be re-applied after
-/// reconnect. Callers that mean to change one field should read the current
-/// [`SmartShiftStatus`] and update it.
-///
-/// The tunable torque is written only when it differs from the device's
-/// current level and the device advertises tunable torque; otherwise the
-/// device keeps its own value.
-///
-/// `FeatureUnsupported` when the device exposes neither HID++ `0x2111`
-/// (MX Master 3 / 3S) nor the older `0x2110` (MX Master 2S).
-pub async fn set_smartshift_on(
-    shared: &SharedChannel,
-    status: SmartShiftStatus,
-) -> Result<(), WriteError> {
-    set_smartshift_on_channel(shared.channel(), shared.device_index(), status).await
 }
 
 #[cfg(test)]

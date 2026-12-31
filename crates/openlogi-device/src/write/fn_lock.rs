@@ -17,7 +17,6 @@
 use std::sync::Arc;
 
 use hidpp::{
-    channel::HidppChannel,
     device::Device,
     feature::{
         CreatableFeature as _,
@@ -168,30 +167,18 @@ async fn current_host(
 
 /// Read the keyboard's Fn-lock state on an already-open [`SharedChannel`].
 pub async fn get_fn_lock_on(shared: &SharedChannel) -> Result<FnLockState, WriteError> {
-    get_fn_lock_on_channel(shared.channel(), shared.device_index()).await
-}
-
-async fn get_fn_lock_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-) -> Result<FnLockState, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let mut device = shared.open().await?;
     FnInversion::open(&mut device, HidppOperation::ReadFnLock)
         .await?
         .get()
         .await
 }
 
-pub(super) async fn set_fn_lock_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-    on: bool,
-) -> Result<FnLockState, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+/// `true` = the F-row sends F1–F12 without holding Fn. A keyboard that did not
+/// take the write surfaces as [`WriteError::UnsupportedResponse`].
+pub async fn set_fn_lock_on(shared: &SharedChannel, on: bool) -> Result<FnLockState, WriteError> {
+    let index = shared.device_index();
+    let mut device = shared.open().await?;
     let fn_inversion = FnInversion::open(&mut device, HidppOperation::WriteFnLock).await?;
     let echoed = fn_inversion.set(inversion_for(on)).await?;
     if echoed.fn_lock != on {
@@ -206,12 +193,6 @@ pub(super) async fn set_fn_lock_on_channel(
     }
     debug!(index, on, "fn-lock written");
     Ok(echoed)
-}
-
-/// `true` = the F-row sends F1–F12 without holding Fn. A keyboard that did not
-/// take the write surfaces as [`WriteError::UnsupportedResponse`].
-pub async fn set_fn_lock_on(shared: &SharedChannel, on: bool) -> Result<FnLockState, WriteError> {
-    set_fn_lock_on_channel(shared.channel(), shared.device_index(), on).await
 }
 
 #[cfg(test)]
