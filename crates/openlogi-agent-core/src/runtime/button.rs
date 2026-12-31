@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use openlogi_core::binding::{Action, Binding, ButtonId, LONG_PRESS_THRESHOLD};
 use openlogi_hook::EventDevice;
+use openlogi_inject::KeyboardModifiers;
 use tracing::warn;
 
 use super::ActionDispatchTarget;
@@ -115,6 +116,17 @@ pub(crate) enum PressControl {
     Key(u16),
 }
 
+impl PressControl {
+    /// What a shortcut this control presses does with the modifiers held on
+    /// the keyboard. A key matched its trigger by them, a button did not.
+    pub(crate) const fn keyboard_modifiers(&self) -> KeyboardModifiers {
+        match self {
+            Self::Button(_) => KeyboardModifiers::Join,
+            Self::Key(_) => KeyboardModifiers::Omit,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct PressKey {
     source: ButtonSource,
@@ -149,6 +161,13 @@ pub(crate) struct PressToken {
     id: PressId,
     key: PressKey,
     generation: u64,
+}
+
+impl PressToken {
+    /// The physical control whose press this token identifies.
+    pub(crate) fn control(&self) -> &PressControl {
+        &self.key.control
+    }
 }
 
 #[cfg(test)]
@@ -264,7 +283,7 @@ impl ActivePress {
     }
 
     pub(crate) fn control(&self) -> &PressControl {
-        &self.token.key.control
+        self.token.control()
     }
 
     pub(crate) fn device_key(&self) -> Option<&str> {

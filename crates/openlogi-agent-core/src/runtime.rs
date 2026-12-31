@@ -31,6 +31,7 @@ use crate::hardware::{
 use crate::pointer_speed::{PrecisionPress, Restore, ShiftRestore, SpeedPlace, SpeedWrite};
 use crate::{DpiCycleState, DpiCycles, PointerSpeeds};
 use openlogi_hid::{DeviceRoute, Dpi};
+use openlogi_inject::KeyboardModifiers;
 
 /// `None` blocks without a timeout, so an idle worker never wakes on its own:
 /// whoever changes its state out of band (shutdown, generation invalidation)
@@ -257,8 +258,15 @@ fn agent_request(action: &Action, device_key: Option<&str>) -> Option<ActionRequ
 }
 
 impl ActionExecutor {
+    /// Run an action no press on a device carries: the Actions Ring's choice.
+    /// A key with modifiers can hold the ring open, so they are not joined.
     fn dispatch(&self, action: &Action, device_key: Option<&str>) {
-        self.dispatch_to(action, device_key, ActionDispatchTarget::capture());
+        self.dispatch_to(
+            action,
+            device_key,
+            ActionDispatchTarget::capture(),
+            KeyboardModifiers::Omit,
+        );
     }
 
     /// `false` when that device is not an online mouse that `press` acts on.
@@ -439,7 +447,13 @@ impl ActionExecutor {
         true
     }
 
-    fn dispatch_to(&self, action: &Action, device_key: Option<&str>, target: ActionDispatchTarget) {
+    fn dispatch_to(
+        &self,
+        action: &Action,
+        device_key: Option<&str>,
+        target: ActionDispatchTarget,
+        keyboard: KeyboardModifiers,
+    ) {
         if let Some(request) = agent_request(action, device_key) {
             if self.requests.send(request).is_err() {
                 warn!(action = %action.label(), "agent runtime unavailable — request ignored");
@@ -515,7 +529,7 @@ impl ActionExecutor {
                         action,
                         target,
                         openlogi_inject::ax_navigate_browser,
-                        || openlogi_inject::execute(action),
+                        || openlogi_inject::execute(action, keyboard),
                     ) {
                         browser_nav_debounce_commit(reservation);
                     } else {
@@ -527,7 +541,7 @@ impl ActionExecutor {
                 None
             }
             other => {
-                openlogi_inject::execute(other);
+                openlogi_inject::execute(other, keyboard);
                 None
             }
         };
@@ -771,7 +785,12 @@ impl ButtonEventHandler {
             return;
         }
         if !self.held.start(press, action) {
-            self.executor.dispatch_to(action, device_key, target);
+            self.executor.dispatch_to(
+                action,
+                device_key,
+                target,
+                press.control().keyboard_modifiers(),
+            );
         }
     }
 }
@@ -849,6 +868,7 @@ impl ActionDispatcher {
             action,
             device_key,
             ActionDispatchTarget::for_pointer(pointer, openlogi_hook::frontmost_safari_pid),
+            KeyboardModifiers::Join,
         );
     }
 
@@ -1224,6 +1244,7 @@ mod tests {
                 )),
                 || None,
             ),
+            KeyboardModifiers::Join,
         );
 
         assert_eq!(
@@ -1302,8 +1323,18 @@ mod tests {
             )
         };
 
-        executor.dispatch_to(&Action::NextKeypadPage, Some("keypad"), unavailable());
-        executor.dispatch_to(&Action::PreviousKeypadPage, Some("keypad"), unavailable());
+        executor.dispatch_to(
+            &Action::NextKeypadPage,
+            Some("keypad"),
+            unavailable(),
+            KeyboardModifiers::Join,
+        );
+        executor.dispatch_to(
+            &Action::PreviousKeypadPage,
+            Some("keypad"),
+            unavailable(),
+            KeyboardModifiers::Join,
+        );
 
         for turn in [PageTurn::Next, PageTurn::Previous] {
             assert_eq!(

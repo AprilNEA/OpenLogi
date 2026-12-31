@@ -748,10 +748,18 @@ digit as its navigation key while Num Lock is off. On Windows, `NumpadEquals`
 uses the OEM keypad-equals virtual key; support depends on the keyboard layout
 and receiving application.
 
-`CustomShortcut` emits an immediate key-down/key-up pair. `HoldShortcut` keeps
-the chord down until the originating physical button is released, and also
-releases it if capture is interrupted, the binding becomes invalid, or the
-agent shuts down. Use it for push-to-talk and other hold-to-activate controls.
+`CustomShortcut` emits an immediate key-down/key-up pair. On macOS, a button
+adds the modifiers held on the keyboard to it: with Shift down, a button bound
+to `Up` presses Shift+Up. A `[keyboard.bindings]` trigger does not, because its
+modifiers are part of the trigger, and neither does the Actions Ring. A
+modifier that was already down when the agent started watching input, or
+resumed after macOS paused it (around sleep, for example), is not added until
+you release it and press it again.
+
+`HoldShortcut` keeps the chord down until the originating physical button is
+released, and also releases it if capture is interrupted, the binding becomes
+invalid, or the agent shuts down. Use it for push-to-talk and other
+hold-to-activate controls.
 
 `TapKeyHoldingModifiers` splits the chord: the modifiers are held for the same
 lifetime as `HoldShortcut`, while the ordinary key is tapped exactly once when
