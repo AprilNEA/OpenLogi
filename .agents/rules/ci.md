@@ -162,6 +162,7 @@ warning that host clippy `-D warnings` does not surface still fails CI.
 | `clippy (windows)` | `cargo clippy --workspace --all-targets -- -D warnings` | **Windows**. Elsewhere: `devenv tasks run openlogi:check-windows` (ring-free subset, not the full workspace) |
 | `clippy (macos)` | `cargo clippy --workspace --all-targets -- -D warnings` | **macOS** only. CI runs it on Apple Silicon; it is the one job that lints the macOS `cfg` (`tests (macos)` compiles it, without clippy), and no other host can reproduce it |
 | `wasm (portable crates)` | `cargo check -p openlogi-hidpp -p openlogi-device --target wasm32-unknown-unknown` then `cargo check -p openlogi-core --no-default-features --target wasm32-unknown-unknown` | any (needs the `wasm32-unknown-unknown` std; devenv installs it) |
+| `lean proofs` | `cargo xtask ci lean`, which runs `lake exe cache get`, `lake build --wfail`, `lake lint`, and `lake check` in `proofs/`. CI runs it only when a file other than Markdown changes in `proofs/`. It checks the Lean models, so it does not notice a change to the Rust code that a model describes | Linux (needs [elan](https://github.com/leanprover/elan) and `bubblewrap`; about 13 minutes) |
 | `CI results` | none — the aggregate every other job feeds, and the one status check the master ruleset requires. Passes when every job succeeded or was skipped by the path filter; fails on any failure or cancellation. `ci_results_needs_every_job` fails when a job is missing from its `needs` | n/a |
 
 CI always sets `CARGO_TERM_COLOR=always`, `CARGO_INCREMENTAL=0`, and
@@ -176,7 +177,7 @@ limit, because Cargo never prunes it. In the other jobs `rust-cache` stores only
 job. PRs read the default branch's sccache objects but do not write their isolated
 merge-ref cache.
 
-The `fmt` job selects all workspace test jobs with the path filter in `ci.yml`. Source, fixture, test-resource, dependency, toolchain, and CI changes run those jobs; pure Markdown and unrelated design assets skip them. The workflow still reports each skipped job, so required checks do not remain pending. PRs use the full PR diff; pushes use the full pushed range. Local test commands always run, regardless of changed paths.
+The `fmt` job selects all workspace test jobs with the path filter in `ci.yml`. Source, fixture, test-resource, dependency, toolchain, and CI changes run those jobs; pure Markdown and unrelated design assets skip them. A second filter selects `lean proofs` when `proofs/` changes. The workflow still reports each skipped job, so required checks do not remain pending. PRs use the full PR diff; pushes use the full pushed range. Local test commands always run, regardless of changed paths.
 
 ### ast-grep rules
 
@@ -231,6 +232,7 @@ only on macOS CI (`cargo test -p openlogi-desktop i18n`).
 | `crates/openlogi-ui/locales/**` | `cargo test -p openlogi-ui locale`; also `cargo test -p openlogi-desktop i18n` when binary wiring or desktop resolution changed |
 | `devenv.nix` / `.envrc` / `devenv.lock` | devenv CI: `(cd packaging && nix fmt -- --check ../devenv.nix)` and `devenv --no-tui shell -- true` |
 | `flake.nix` / `packaging/flake.*` / `packaging/linux/**` | Nix CI: `(cd packaging && nix fmt -- --check flake.nix linux/package.nix linux/nixos-module.nix ../flake.nix ../devenv.nix)`, `nix flake check ./packaging --all-systems --no-build --show-trace`, and, for the deprecated root alias, `nix flake check --all-systems --no-build --no-write-lock-file` |
+| `proofs/**`, or Rust code that a `Model.lean` or a proof header names as its source | `lean`; for the Rust code, first update the model |
 | `xtask/src/commands/lint/**` | `cargo test -p xtask lint::` and `cargo xtask lint sweep-allows`; the PR runs Stale allows on all three hosts |
 | `xtask/**` / `packaging/**` | unsigned `cargo xtask` package for that platform; the Build workflow is not part of `cargo xtask ci` |
 
