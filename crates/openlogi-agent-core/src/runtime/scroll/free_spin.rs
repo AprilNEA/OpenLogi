@@ -105,17 +105,6 @@ const SPEED_WINDOW: Duration = Duration::from_millis(120);
 /// Enough for every window above.
 const HISTORY: Duration = Duration::from_millis(400);
 
-/// Why a free spin was judged stopped by hand.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StopReason {
-    /// No report for longer than the current speed allows.
-    Silence,
-    /// The short-window speed collapsed.
-    Brake,
-    /// The speed fell faster than friction can slow the wheel.
-    Decel,
-}
-
 /// What changed on this update.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WheelPhase {
@@ -125,7 +114,7 @@ pub enum WheelPhase {
     FreeSpin,
     /// Reports until the gesture ends are the wheel settling and must not
     /// scroll.
-    Stopped(StopReason),
+    Stopped,
 }
 
 #[derive(Clone, Copy)]
@@ -205,8 +194,8 @@ impl FreeSpinDetector {
     /// silence, so output driven by it slows during the few milliseconds before
     /// a stop is confirmed rather than running on at full pace.
     #[must_use]
-    pub fn speed(&self, at: Instant) -> f64 {
-        self.rate(at, SPEED_WINDOW)
+    pub fn speed(&self, at: Instant) -> super::WheelSpeed {
+        super::WheelSpeed(self.rate(at, SPEED_WINDOW))
     }
 
     /// `notches` is signed.
@@ -299,46 +288,53 @@ impl FreeSpinDetector {
                     self.gesture_start = Some(at);
                     self.peak = 0.0;
                     self.peak_at = None;
-                } else if let Some(reason) = self.stop_reason(at) {
-                    self.phase = WheelPhase::Stopped(reason);
+                } else if self.stopped(at) {
+                    self.phase = WheelPhase::Stopped;
                     self.settle = Some(Settle::new(at));
                 }
             }
-            WheelPhase::Stopped(_) => {}
+            WheelPhase::Stopped => {}
         }
         self.phase
     }
 
-    fn stop_reason(&self, at: Instant) -> Option<StopReason> {
-        let last = self.reports.back()?.at;
+    fn stopped(&self, at: Instant) -> bool {
+        let Some(last) = self.reports.back().map(|report| report.at) else {
+            return false;
+        };
         // The reference speed ends at the last report: measured up to `at`,
         // the silence being judged would drag it down and hide the stop.
         let speed = self.rate(last, LONG_WINDOW);
         if speed >= STOP_MIN_SPEED {
             let silence = at.saturating_duration_since(last);
             if silence > silence_limit(speed) {
-                return Some(StopReason::Silence);
+                return true;
             }
             if self.rate(at, BRAKE_WINDOW) < BRAKE_RATIO * speed {
-                return Some(StopReason::Brake);
+                return true;
             }
         } else if let Some(limit) = self.slow_silence_limit()
             && at.saturating_duration_since(last) > limit
         {
-            return Some(StopReason::Silence);
+            return true;
         }
         let since = self
             .free_spin_since
             .map_or(Duration::ZERO, |start| at.saturating_duration_since(start));
         if since > DECEL_RECENT + LONG_WINDOW {
-            let recent_from = at.checked_sub(DECEL_RECENT)?;
-            let before = self.rate_between(recent_from.checked_sub(LONG_WINDOW)?, recent_from);
+            let Some(recent_from) = at.checked_sub(DECEL_RECENT) else {
+                return false;
+            };
+            let Some(before_from) = recent_from.checked_sub(LONG_WINDOW) else {
+                return false;
+            };
+            let before = self.rate_between(before_from, recent_from);
             let recent = self.rate_between(recent_from, at);
             if before >= DECEL_MIN_SPEED && recent < before * (1.0 - DECEL_FRACTION) {
-                return Some(StopReason::Decel);
+                return true;
             }
         }
-        None
+        false
     }
 
     /// `None` until there are gaps to go by, and once the wheel may be about to
@@ -503,7 +499,7 @@ mod tests {
         let (next_poll, _) = spin(&mut detector, start, |_| 70.0, Duration::from_millis(800));
         assert_eq!(detector.phase(), WheelPhase::FreeSpin);
         let mut at = next_poll;
-        while !matches!(detector.tick(at), WheelPhase::Stopped(_)) {
+        while !matches!(detector.tick(at), WheelPhase::Stopped) {
             at += Duration::from_millis(1);
             assert!(
                 at - next_poll < Duration::from_millis(100),
@@ -524,10 +520,10 @@ mod tests {
             |t| 200.0 - 33.0 * t,
             Duration::from_secs(5),
         );
-        assert!(!phases.iter().any(|p| matches!(p, WheelPhase::Stopped(_))));
+        assert!(!phases.iter().any(|p| matches!(p, WheelPhase::Stopped)));
         assert_eq!(detector.phase(), WheelPhase::FreeSpin);
         let mut at = next_poll;
-        while !matches!(detector.tick(at), WheelPhase::Stopped(_)) {
+        while !matches!(detector.tick(at), WheelPhase::Stopped) {
             at += Duration::from_millis(1);
             assert!(
                 at - next_poll < Duration::from_millis(120),
@@ -549,10 +545,10 @@ mod tests {
                 |t| 200.0 - 33.0 * t,
                 Duration::from_secs_f64((200.0 - stopped_at) / 33.0),
             );
-            assert!(phases.iter().all(|p| !matches!(p, WheelPhase::Stopped(_))));
+            assert!(phases.iter().all(|p| !matches!(p, WheelPhase::Stopped)));
             assert_eq!(detector.phase(), WheelPhase::FreeSpin);
             let mut at = stopped;
-            while !matches!(detector.tick(at), WheelPhase::Stopped(_)) {
+            while !matches!(detector.tick(at), WheelPhase::Stopped) {
                 at += Duration::from_millis(1);
                 assert!(
                     at - stopped < Duration::from_millis(45),
@@ -568,12 +564,12 @@ mod tests {
         let start = Instant::now();
         let (next_poll, _) = spin(&mut detector, start, |_| 200.0, Duration::from_millis(600));
         let mut at = next_poll;
-        while !matches!(detector.tick(at), WheelPhase::Stopped(_)) {
+        while !matches!(detector.tick(at), WheelPhase::Stopped) {
             at += Duration::from_millis(1);
         }
         assert!(matches!(
             detector.report(at + Duration::from_millis(5), 1.0),
-            WheelPhase::Stopped(_)
+            WheelPhase::Stopped
         ));
         assert_eq!(
             detector.report(at + Duration::from_millis(10), -1.0),
@@ -593,7 +589,7 @@ mod tests {
                 Duration::from_millis(600),
             );
             let mut at = next_poll;
-            while !matches!(detector.tick(at), WheelPhase::Stopped(_)) {
+            while !matches!(detector.tick(at), WheelPhase::Stopped) {
                 at += Duration::from_millis(1);
             }
             at
@@ -604,7 +600,7 @@ mod tests {
         let at = stopped(&mut detector);
         assert!(matches!(
             detector.report(ms(at, 8), 1.0),
-            WheelPhase::Stopped(_)
+            WheelPhase::Stopped
         ));
         assert_eq!(detector.report(ms(at, 15), 1.0), WheelPhase::Ratchet);
 
@@ -613,7 +609,7 @@ mod tests {
         for t in [5, 10, 15] {
             assert!(matches!(
                 detector.report(ms(at, t), 0.3),
-                WheelPhase::Stopped(_)
+                WheelPhase::Stopped
             ));
         }
         assert_eq!(detector.report(ms(at, 20), 0.3), WheelPhase::Ratchet);
@@ -637,12 +633,12 @@ mod tests {
         let mut from = 0;
         while let Some(offset) = phases[from..]
             .iter()
-            .position(|p| matches!(p, WheelPhase::Stopped(_)))
+            .position(|p| matches!(p, WheelPhase::Stopped))
         {
             let start = from + offset;
             let lasted = phases[start..]
                 .iter()
-                .position(|p| !matches!(p, WheelPhase::Stopped(_)))
+                .position(|p| !matches!(p, WheelPhase::Stopped))
                 .unwrap_or(phases.len() - start);
             let kept_turning = report_ms
                 .iter()
@@ -704,7 +700,7 @@ mod tests {
         let (next_poll, _) = spin(&mut detector, start, |_| 200.0, Duration::from_millis(400));
         assert_eq!(detector.phase(), WheelPhase::FreeSpin);
         assert_eq!(detector.report(next_poll, -2.0), WheelPhase::Ratchet);
-        let speed = detector.speed(next_poll);
+        let speed = detector.speed(next_poll).0;
         assert!(
             speed <= 2.0 / SPEED_WINDOW.as_secs_f64() + 1e-9,
             "the reversal kept the old spin's speed: {speed}"
@@ -739,7 +735,7 @@ mod tests {
                 );
                 assert!(phases.contains(&WheelPhase::FreeSpin));
                 assert!(
-                    !phases.iter().any(|p| matches!(p, WheelPhase::Stopped(_))),
+                    !phases.iter().any(|p| matches!(p, WheelPhase::Stopped)),
                     "natural decay ending at {last_friction} notches/s² judged a stop"
                 );
                 assert_eq!(phases.last(), Some(&WheelPhase::Ratchet));
@@ -754,7 +750,7 @@ mod tests {
         let (stopped_at, _) = spin(&mut detector, start, |_| 200.0, Duration::from_millis(800));
         assert_eq!(detector.phase(), WheelPhase::FreeSpin);
         let mut at = stopped_at;
-        while !matches!(detector.tick(at), WheelPhase::Stopped(_)) {
+        while !matches!(detector.tick(at), WheelPhase::Stopped) {
             at += Duration::from_millis(1);
             assert!(
                 at - stopped_at < Duration::from_millis(50),
@@ -794,7 +790,7 @@ mod tests {
             |t| (150.0 - 730.0 * t).max(40.0),
             Duration::from_millis(250),
         );
-        assert!(phases.iter().any(|p| matches!(p, WheelPhase::Stopped(_))));
+        assert!(phases.iter().any(|p| matches!(p, WheelPhase::Stopped)));
     }
 
     /// Answers the gesture's label, the instant of its last report, and the
@@ -826,7 +822,7 @@ mod tests {
                 WheelPhase::FreeSpin => {
                     free_spin.get_or_insert(at);
                 }
-                WheelPhase::Stopped(_) => {
+                WheelPhase::Stopped => {
                     stopped.get_or_insert(at);
                 }
                 WheelPhase::Ratchet => {}
