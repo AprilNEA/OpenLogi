@@ -99,6 +99,13 @@ macro_rules! mic_settings {
             fn reread_microphone(&mut self, key: &DeviceKey, cause: Reread) {
                 $(self.reread::<$setting>(key, cause);)*
             }
+
+            /// Stop reading an offline microphone: nothing answers until it is
+            /// back, and then it is read afresh. A choice it has not answered
+            /// goes too, because it is not known to hold.
+            pub(crate) fn retire_microphone(&mut self, key: &DeviceKey) {
+                $(self.forget::<$setting>(key);)*
+            }
         }
     };
 }
@@ -150,8 +157,6 @@ enum Reread {
     Refreshed,
     /// The agent announced a change on it.
     Announced,
-    /// It came back over the route it had.
-    Reconnected,
 }
 
 impl DeviceReads {
@@ -225,12 +230,6 @@ impl DeviceReads {
         self.reread_microphone(key, Reread::Announced);
     }
 
-    /// Nothing the earlier connection still answers counts, so a choice sent
-    /// over it is not known to hold.
-    pub(crate) fn microphone_reconnected(&mut self, key: &DeviceKey) {
-        self.reread_microphone(key, Reread::Reconnected);
-    }
-
     fn reread<T: MicSetting>(&mut self, key: &DeviceKey, cause: Reread) {
         let Some(read) = T::reads_mut(self).get_mut(key) else {
             return;
@@ -243,12 +242,6 @@ impl DeviceReads {
             (Reread::Followed | Reread::Refreshed, Some(_)) => {}
             (Reread::Announced, Some(choice)) => choice.reread = true,
             (Reread::Announced, None) => self.read_afresh::<T>(key),
-            (Reread::Reconnected, choice) => {
-                if let Some(choice) = choice.take() {
-                    read.load = choice.confirmed;
-                }
-                self.read_afresh::<T>(key);
-            }
         }
     }
 

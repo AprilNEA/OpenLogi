@@ -196,6 +196,9 @@ impl AppState {
                 entry.refresh_after_pending.clear();
             }
         }
+        for record in self.devices.records.iter().filter(|r| !r.is_online()) {
+            self.pointer.reads.retire_microphone(&record.device_key());
+        }
         for key in &settings_moved {
             // The old readings stay on screen until the device answers.
             self.revalidate_device_settings(key);
@@ -207,7 +210,6 @@ impl AppState {
             self.retry_failed_reads(key);
             self.pointer.refused_pointer_speeds.remove(key);
             self.pointer.refused_force_sensing.remove(key);
-            self.pointer.reads.microphone_reconnected(key);
         }
         for key in &disable_keys_invalidated {
             self.invalidate_disable_keys(key);

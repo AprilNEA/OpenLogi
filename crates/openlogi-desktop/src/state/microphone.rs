@@ -301,10 +301,10 @@ impl AppState {
     /// Read the active microphone's settings again, those whose read gave up
     /// included. Its knobs, mute button and pattern button change them
     /// without telling the host, so the window coming to the front asks for
-    /// everything it shows. No-op unless the active device is an online
-    /// microphone already being read: its return reads it again.
+    /// everything it shows. No-op unless the active device is a microphone
+    /// already being read, which an offline one is not.
     pub(crate) fn refresh_current_microphone(&mut self) -> StateEvents {
-        if let Some(key) = self.addressable_key() {
+        if let Some(key) = self.current_record().map(DeviceRecord::device_key) {
             self.pointer.reads.refresh_microphone(&key);
         }
         StateEvents::none()
@@ -315,18 +315,10 @@ impl AppState {
     /// buttons, so the page asks again on a period. A read that gave up is
     /// left to its retry line: only a value on screen can be out of date.
     pub(crate) fn follow_current_microphone(&mut self) -> StateEvents {
-        if let Some(key) = self.addressable_key() {
+        if let Some(key) = self.current_record().map(DeviceRecord::device_key) {
             self.pointer.reads.follow_microphone(&key);
         }
         StateEvents::none()
-    }
-
-    /// `None` while the active device is offline: its reads stay subscribed,
-    /// but nothing answers them.
-    fn addressable_key(&self) -> Option<DeviceKey> {
-        self.current_record()
-            .filter(|record| record.addressable_route().is_some())
-            .map(DeviceRecord::device_key)
     }
 
     pub(super) fn load_current_microphone(&mut self, cx: &mut gpui::Context<Self>) {
