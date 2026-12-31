@@ -72,18 +72,14 @@ pub(super) fn general_page(
     // on Windows); Linux has no tray, so no switch.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let group = group.item(
-        SettingItem::new(
+        switch_item(
             if cfg!(target_os = "macos") {
                 tr!("app.show_in_menu_bar")
             } else {
                 tr!("app.show_in_the_notification_area")
             },
-            SettingField::switch(
-                |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().show_in_menu_bar),
-                |enabled, cx| {
-                    AppState::apply(cx, |state| state.commit_show_in_menu_bar(enabled));
-                },
-            ),
+            |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().show_in_menu_bar),
+            AppState::commit_show_in_menu_bar,
         )
         .description(if cfg!(target_os = "macos") {
             tr!("app.menu_bar_visibility_description")
@@ -160,54 +156,51 @@ fn mouse_profile_target_item() -> SettingItem {
     .description(tr!("pointer.mouse_profile_target_description"))
 }
 
-fn smooth_scrolling_item() -> SettingItem {
+fn switch_item(
+    title: SharedString,
+    checked: impl Fn(&App) -> bool + 'static,
+    commit: fn(&mut AppState, bool) -> crate::state::StateEvents,
+) -> SettingItem {
     SettingItem::new(
+        title,
+        SettingField::switch(checked, move |enabled, cx| {
+            AppState::apply(cx, |state| commit(state, enabled));
+        }),
+    )
+}
+
+fn smooth_scrolling_item() -> SettingItem {
+    switch_item(
         tr!("pointer.smooth_scrolling"),
-        SettingField::switch(
-            |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().smooth_scroll),
-            |enabled, cx| {
-                AppState::apply(cx, |state| state.commit_smooth_scroll(enabled));
-            },
-        ),
+        |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().smooth_scroll),
+        AppState::commit_smooth_scroll,
     )
     .description(tr!("pointer.smooth_scrolling_description"))
 }
 
 fn animate_desktop_switch_item() -> SettingItem {
-    SettingItem::new(
+    switch_item(
         tr!("app.animate_desktop_switch"),
-        SettingField::switch(
-            |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().animate_desktop_switch),
-            |enabled, cx| {
-                AppState::apply(cx, |state| state.commit_animate_desktop_switch(enabled));
-            },
-        ),
+        |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().animate_desktop_switch),
+        AppState::commit_animate_desktop_switch,
     )
     .description(tr!("app.animate_desktop_switch_description"))
 }
 
 fn low_battery_notifications_item() -> SettingItem {
-    SettingItem::new(
+    switch_item(
         tr!("app.low_battery_notifications"),
-        SettingField::switch(
-            |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().low_battery_notifications),
-            |enabled, cx| {
-                AppState::apply(cx, |state| state.commit_low_battery_notifications(enabled));
-            },
-        ),
+        |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().low_battery_notifications),
+        AppState::commit_low_battery_notifications,
     )
     .description(tr!("app.low_battery_notifications_description"))
 }
 
 fn lock_key_notifications_item() -> SettingItem {
-    SettingItem::new(
+    switch_item(
         tr!("app.lock_key_notifications"),
-        SettingField::switch(
-            |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().lock_key_notifications),
-            |enabled, cx| {
-                AppState::apply(cx, |state| state.commit_lock_key_notifications(enabled));
-            },
-        ),
+        |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().lock_key_notifications),
+        AppState::commit_lock_key_notifications,
     )
     // macOS gives Num Lock and Scroll Lock no meaning, so the indicator shows
     // only Caps Lock there (`LockKey::is_indicated_here`).
@@ -219,33 +212,20 @@ fn lock_key_notifications_item() -> SettingItem {
 }
 
 fn microphone_mute_indicator_item() -> SettingItem {
-    SettingItem::new(
+    switch_item(
         tr!("common.enable"),
-        SettingField::switch(
-            |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().microphone_mute_indicator),
-            |enabled, cx| {
-                AppState::apply(cx, |state| state.commit_microphone_mute_indicator(enabled));
-            },
-        ),
+        |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().microphone_mute_indicator),
+        AppState::commit_microphone_mute_indicator,
     )
     .description(tr!("app.microphone_mute_indicator_description"))
 }
 
 /// Show the microphone badge label alongside its icon.
 fn microphone_indicator_text_item() -> SettingItem {
-    SettingItem::new(
+    switch_item(
         tr!("app.microphone_indicator_show_text"),
-        SettingField::switch(
-            |cx| {
-                AppState::try_read(cx)
-                    .is_none_or(|s| s.app_settings().microphone_indicator_show_text)
-            },
-            |enabled, cx| {
-                AppState::apply(cx, |state| {
-                    state.commit_microphone_indicator_show_text(enabled)
-                });
-            },
-        ),
+        |cx| AppState::try_read(cx).is_none_or(|s| s.app_settings().microphone_indicator_show_text),
+        AppState::commit_microphone_indicator_show_text,
     )
 }
 
@@ -311,14 +291,10 @@ fn sensitivity_item<T: SliderUnit + std::fmt::Display>(
 
 /// A persisted config value the agent reads; the setter never unregisters.
 fn launch_at_login_item() -> SettingItem {
-    SettingItem::new(
+    switch_item(
         tr!("app.launch_at_login"),
-        SettingField::switch(
-            |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().launch_at_login),
-            |enabled, cx| {
-                AppState::apply(cx, |state| state.commit_launch_at_login(enabled));
-            },
-        ),
+        |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().launch_at_login),
+        AppState::commit_launch_at_login,
     )
     .description(if cfg!(target_os = "macos") {
         tr!("app.launch_at_login_macos_description")
