@@ -125,3 +125,73 @@ async fn a_device_without_the_control_refuses_the_console() {
 
     refused.expect_err("a mouse has no microphone mute");
 }
+
+#[tokio::test]
+async fn a_level_outside_the_yetis_range_stops_at_its_end() {
+    let agent = MockAgent::new(super::test_state());
+    let before = yeti(&agent).await;
+    let gain = before.controls.gain.expect("the Yeti has gain");
+    let volume = before.controls.headphone_volume.expect("and a volume");
+
+    let louder = set(&agent, MicrophoneChange::Gain(MilliDecibels::new(50_000))).await;
+    let quieter = set(
+        &agent,
+        MicrophoneChange::HeadphoneVolume(MilliDecibels::new(-90_000)),
+    )
+    .await;
+
+    let mut expected = before;
+    expected.controls.gain = Some(GainStage {
+        level: gain.max,
+        ..gain
+    });
+    assert_eq!(louder.as_ref(), Ok(&expected));
+    expected.controls.headphone_volume = Some(GainStage {
+        level: volume.min,
+        ..volume
+    });
+    assert_eq!(quieter.as_ref(), Ok(&expected));
+    assert_eq!(yeti(&agent).await, expected);
+}
+
+#[tokio::test]
+async fn a_change_to_a_control_the_yeti_lacks_is_refused() {
+    let agent = MockAgent::new(super::test_state());
+    {
+        let controls = &mut agent.state.lock().await.microphone.controls;
+        controls.monitoring = None;
+        controls.monitoring_level = None;
+    }
+    let before = yeti(&agent).await;
+
+    let switched = set(&agent, MicrophoneChange::Monitoring(true)).await;
+    let leveled = set(
+        &agent,
+        MicrophoneChange::MonitoringLevel(MilliDecibels::new(0)),
+    )
+    .await;
+
+    assert_eq!(switched, Err(MicrophoneError::NoSuchControl));
+    assert_eq!(leveled, Err(MicrophoneError::NoSuchControl));
+    assert_eq!(yeti(&agent).await, before);
+}
+
+/// Change a control of the Blue Yeti as a client does.
+async fn set(agent: &MockAgent, change: MicrophoneChange) -> Result<Microphone, MicrophoneError> {
+    let id = yeti(agent).await.id;
+    let answer = agent
+        .clone()
+        .set_microphone(tarpc::context::current(), id, change);
+    in_time("the Yeti's answer", answer).await
+}
+
+/// The Blue Yeti as the snapshot shows it to a client.
+async fn yeti(agent: &MockAgent) -> Microphone {
+    let snapshot = agent.clone().snapshot(tarpc::context::current());
+    let snapshot = in_time("the snapshot", snapshot).await;
+    snapshot
+        .microphones
+        .into_iter()
+        .next()
+        .expect("every mock session has the Yeti")
+}
