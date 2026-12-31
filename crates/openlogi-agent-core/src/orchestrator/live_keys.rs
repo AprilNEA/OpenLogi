@@ -90,8 +90,8 @@ impl Orchestrator {
     }
 
     /// Every picture a key face is configured with, for the live-key watcher
-    /// to read the versions of ([`PictureRevisions::read`]) outside this
-    /// orchestrator's lock. Touches no file.
+    /// to follow the versions of
+    /// ([`PictureWatch`](openlogi_core::config::PictureWatch)). Touches no file.
     #[must_use]
     pub fn key_picture_paths(&self) -> BTreeSet<PathBuf> {
         self.config.key_picture_paths()
@@ -100,13 +100,13 @@ impl Orchestrator {
     /// Take in freshly read picture versions and repaint the keys whose
     /// picture changed on disk. A face carries its picture's version
     /// ([`KeyPicture`]), so a file replaced at the same path — which saves no
-    /// config — is drawn again within a watcher tick. Publishes nothing when
+    /// config — is drawn again within two watcher ticks. Publishes nothing when
     /// every face is unchanged.
     ///
     /// [`KeyPicture`]: crate::watchers::key_display::KeyPicture
-    pub fn set_picture_revisions(&mut self, revisions: PictureRevisions) {
-        if self.picture_revisions != revisions {
-            self.picture_revisions = revisions;
+    pub fn set_picture_revisions(&mut self, revisions: &PictureRevisions) {
+        if self.picture_revisions != *revisions {
+            self.picture_revisions = revisions.clone();
             publish_arc_if_changed(
                 &self.publications.key_display_specs,
                 self.key_display_specs_for(),

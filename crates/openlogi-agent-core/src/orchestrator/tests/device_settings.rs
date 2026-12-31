@@ -1646,14 +1646,14 @@ fn picture_revision_reads_do_not_block_device_updates() {
     );
 
     let read = PictureRevisions::read(orch.key_picture_paths());
-    orch.set_picture_revisions(read.clone());
+    orch.set_picture_revisions(&read);
     let first = picture_of(&orch);
     assert_eq!(first, KeyPicture::of(&path, &read));
     assert_ne!(first, KeyPicture::of(&path, &PictureRevisions::default()));
 
     std::fs::write(&path, b"replaced, and longer").expect("picture replaced");
     assert_eq!(picture_of(&orch), first, "still no file access of its own");
-    orch.set_picture_revisions(PictureRevisions::read(orch.key_picture_paths()));
+    orch.set_picture_revisions(&PictureRevisions::read(orch.key_picture_paths()));
     assert_ne!(
         picture_of(&orch),
         first,

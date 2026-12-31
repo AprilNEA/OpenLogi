@@ -4,20 +4,17 @@
 //! threads, because a source may be a command, and each value is drawn as
 //! soon as it is read: a slow command delays no other key, and an active
 //! key's time runs out on schedule whatever is being read. The same tick
-//! reads the key pictures' file versions — off the orchestrator's lock — so
+//! follows the key pictures' file versions ([`PictureWatch`]), so
 //! a key whose picture was replaced on disk is redrawn.
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use openlogi_agent_core::live_keys::{LiveReader, LiveSources};
 use openlogi_agent_core::orchestrator::Orchestrator;
-use openlogi_core::config::PictureRevisions;
-use tokio::sync::{Mutex, mpsc};
+use openlogi_core::config::PictureWatch;
+use tokio::sync::Mutex;
 use tokio::time::{Interval, MissedTickBehavior};
-use tracing::debug;
 
 /// How often the watcher looks for due keys and ended activations.
 const TICK: Duration = Duration::from_secs(1);
@@ -60,58 +57,29 @@ impl Drop for LiveKeyWatcher {
 async fn watch(orchestrator: Arc<Mutex<Orchestrator>>, sources: LiveSources) {
     let mut reader = LiveReader::new(move |read: &_| sources.read(read));
     let mut tick = live_tick();
-    let (pictures_tx, mut pictures_rx) = mpsc::unbounded_channel();
-    // At most one picture-version read at a time: one stuck on an
-    // unavailable share holds back only the next one, never the watcher.
-    let mut reading_pictures = false;
+    let mut pictures = PictureWatch::default();
     loop {
         tokio::select! {
             _ = tick.tick() => {
-                let (reads, in_flight, pictures) = {
+                let (reads, in_flight) = {
                     let mut orchestrator = orchestrator.lock().await;
                     let now = Instant::now();
                     orchestrator.expire_live_keys(now);
-                    let pictures = (!reading_pictures).then(|| orchestrator.key_picture_paths());
+                    let paths = orchestrator.key_picture_paths();
+                    orchestrator.set_picture_revisions(pictures.poll(&paths));
                     let reads = orchestrator.live_key_reads(now);
-                    (reads, orchestrator.live_reads_in_flight(), pictures)
+                    (reads, orchestrator.live_reads_in_flight())
                 };
                 // A key removed or given another source since its read was
                 // started: that read's command must not still run.
                 reader.keep_only(&in_flight);
                 reader.start(reads);
-                if let Some(paths) = pictures {
-                    reading_pictures = true;
-                    read_picture_revisions(paths, pictures_tx.clone());
-                }
             }
             Some(done) = reader.next() => {
                 orchestrator.lock().await.set_live_value(done);
             }
-            Some(revisions) = pictures_rx.recv() => {
-                reading_pictures = false;
-                if let Some(revisions) = revisions {
-                    orchestrator.lock().await.set_picture_revisions(revisions);
-                }
-            }
         }
     }
-}
-
-/// Read the versions of the key pictures at `paths` off the async threads,
-/// without holding the orchestrator, and hand them back over `done`; `None`
-/// when the read panicked, which leaves the versions as they were.
-fn read_picture_revisions(
-    paths: BTreeSet<PathBuf>,
-    done: mpsc::UnboundedSender<Option<PictureRevisions>>,
-) {
-    tokio::spawn(async move {
-        let revisions = tokio::task::spawn_blocking(move || PictureRevisions::read(paths))
-            .await
-            .ok();
-        if done.send(revisions).is_err() {
-            debug!("live-key watcher gone — picture versions dropped");
-        }
-    });
 }
 
 /// The watcher's schedule: every [`TICK`], the first one a full period after
@@ -126,6 +94,9 @@ fn live_tick() -> Interval {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::path::PathBuf;
+
     use super::*;
 
     /// Set for the agent [`agent_exit_ends_live_commands`] starts: the file

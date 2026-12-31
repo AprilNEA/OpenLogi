@@ -550,7 +550,7 @@ The keypad's LCD keys have four more per-device settings:
   `direction` (`vertical`, `horizontal` or `diagonal`), `image` is a picture
   file drawn behind the label, `symbol` is `{ lucide = "<icon name>" }` or an
   `{ emoji = "…" }`, and `icon` keeps the action's icon. A picture file
-  replaced at the same path is drawn again within a second. A key styled on a
+  replaced at the same path is drawn again within two seconds. A key styled on a
   page that `keypad_pages` later removes loses its style with its binding.
 - `per_app_key_faces`, by application and then grid key: the faces a key shows
   while that application is in front, in the same form as `key_faces`. The

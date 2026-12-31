@@ -52,6 +52,8 @@ pub use flow::{
 };
 pub use function_key::FunctionKey;
 pub use identity::canonical_device_key;
+#[cfg(feature = "fs")]
+pub use key_face::PictureWatch;
 pub use key_face::{
     FileRevision, GradientDirection, KeyFaceStyle, KeyGradient, KeySymbol, PictureRevisions,
     is_local_picture_path,

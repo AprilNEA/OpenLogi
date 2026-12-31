@@ -3,6 +3,12 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(feature = "fs")]
+mod watch;
+
+#[cfg(feature = "fs")]
+pub use watch::PictureWatch;
+
 use serde::{Deserialize, Serialize};
 
 use crate::color::Rgb;
@@ -81,17 +87,17 @@ pub struct FileRevision {
 /// The versions of the pictures on keys, as last read from disk.
 ///
 /// Reading a version is a file-system call, which can stall on a slow or
-/// unavailable share, so it happens in [`Self::read`], off the threads that
-/// draw or hold a lock; everything else only looks a version up. The agent
+/// unavailable share, so `PictureWatch` does it on threads of its own;
+/// everything else only looks a version up. The agent
 /// redraws a key, and the settings app reloads its preview, when a picture's
 /// version changes — a file replaced at the same path saves no config.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PictureRevisions(std::collections::BTreeMap<PathBuf, Option<FileRevision>>);
 
 impl PictureRevisions {
-    /// Read the version of each picture in `paths`. Blocking: run it off the
-    /// async and UI threads, and never under a lock other work waits on. A
-    /// path [`is_local_picture_path`] rejects is never touched, and a file
+    /// Read the version of each picture in `paths`, one after the other.
+    /// Blocking, and one that hangs holds up the rest: follow the pictures on
+    /// keys with a [`PictureWatch`] instead. A path [`is_local_picture_path`] rejects is never touched, and a file
     /// that cannot be read has no version, so its becoming readable is a
     /// change.
     #[cfg(feature = "fs")]

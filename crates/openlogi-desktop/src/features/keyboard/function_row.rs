@@ -47,7 +47,8 @@ use openlogi_core::binding::{
     Action, ActionRingIcon, ButtonId, GKeyProfile, KeypadPage, WorkflowStep,
 };
 use openlogi_core::config::{
-    GamingKeyMode, KeyDisplayBrightness, KeyFaceStyle, PictureRevisions, ThumbwheelSensitivity,
+    GamingKeyMode, KeyDisplayBrightness, KeyFaceStyle, PictureRevisions, PictureWatch,
+    ThumbwheelSensitivity,
 };
 
 use super::editors::{
@@ -378,12 +379,12 @@ impl FunctionRowView {
 
     /// Reload a key face's picture once its file is replaced on disk, which
     /// saves no config and so repaints nothing on its own. Every
-    /// [`PICTURE_POLL`] the versions of the configured pictures are read on
-    /// the background executor — never in a render, which a stalled file
-    /// system would freeze — and a changed one is loaded again
-    /// ([`reload_replaced_pictures`]). One read at a time: the next waits for
-    /// the last.
+    /// [`PICTURE_POLL`] the versions of the configured pictures are looked at
+    /// ([`PictureWatch`], which blocks neither this thread nor one picture on
+    /// another) and a changed one is loaded again
+    /// ([`reload_replaced_pictures`]).
     fn watch_pictures(cx: &mut Context<Self>) -> gpui::Task<()> {
+        let mut watch = PictureWatch::default();
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(PICTURE_POLL).await;
@@ -392,10 +393,7 @@ impl FunctionRowView {
                 else {
                     continue;
                 };
-                let read = cx
-                    .background_executor()
-                    .spawn(async move { PictureRevisions::read(paths) })
-                    .await;
+                let read = watch.poll(&paths).clone();
                 let applied = this.update(cx, |view, cx| {
                     let old = std::mem::replace(&mut view.picture_revisions, read);
                     if reload_replaced_pictures(&old, &view.picture_revisions, cx) {
