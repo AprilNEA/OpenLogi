@@ -120,7 +120,7 @@ impl ScrollPhase {
 
 /// The phase of a three-finger frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DockPhase {
+pub(super) enum DockPhase {
     Began,
     Changed,
     Ended,
@@ -129,7 +129,7 @@ enum DockPhase {
 
 impl DockPhase {
     /// The `IOHIDEventPhaseBits` value the Dock reads.
-    const fn bits(self) -> u32 {
+    pub(super) const fn bits(self) -> u32 {
         match self {
             Self::Began => 1,
             Self::Changed => 2,
@@ -657,7 +657,7 @@ impl DockDrag {
         }
         self.progress += delta;
         self.flick.sample_over(DOCK_VELOCITY_SPAN, delta, 0.0, at);
-        spaces::post_dock_drag(self.axis, phase.bits(), self.progress, None, self.natural);
+        spaces::post_dock_drag(self.axis, phase, self.progress, None, self.natural);
     }
 
     fn release(self, at: Instant) {
@@ -682,7 +682,7 @@ impl DockDrag {
         );
         spaces::post_dock_drag(
             self.axis,
-            phase.bits(),
+            phase,
             self.progress,
             Some(velocity),
             self.natural,
@@ -692,7 +692,7 @@ impl DockDrag {
     fn cancel(self) {
         spaces::post_dock_drag(
             self.axis,
-            DockPhase::Cancelled.bits(),
+            DockPhase::Cancelled,
             self.progress,
             Some(0.0),
             self.natural,

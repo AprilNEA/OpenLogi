@@ -1066,19 +1066,17 @@ pub enum SmoothScrollPhase {
     Cancelled,
 }
 
-/// On macOS wheel ticks become phaseless continuous pixel events at ten points
-/// per tick, matching the line/point relationship carried in native continuous
-/// events.
-pub fn post_smooth_scroll(delta: ScrollDelta, phase: SmoothScrollPhase) {
+/// Posts smoothed wheel output without declaring a trackpad gesture. On macOS
+/// pixel output keeps its fractional remainder separate from [`post_scroll`].
+pub fn post_smooth_scroll(delta: ScrollDelta) {
     if !delta.is_finite() {
         return;
     }
     cfg_select! {
         target_os = "macos" => {
-            macos::post_smooth_scroll(delta, phase);
+            macos::post_smooth_scroll(delta);
         }
         _ => {
-            let _ = phase;
             post_scroll(delta);
         }
     }
@@ -1098,7 +1096,8 @@ pub fn post_phased_scroll(delta: ScrollDelta, phase: SmoothScrollPhase) {
             macos::post_phased_scroll(delta, phase);
         }
         _ => {
-            post_smooth_scroll(delta, phase);
+            let _ = phase;
+            post_smooth_scroll(delta);
         }
     }
 }

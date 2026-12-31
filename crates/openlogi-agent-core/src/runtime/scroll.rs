@@ -218,7 +218,7 @@ impl ScrollFrame {
             #[cfg(not(target_os = "macos"))]
             FrameUnit::Pixels { .. } => self.wheel_delta().into(),
         };
-        openlogi_inject::post_smooth_scroll(delta, self.phase);
+        openlogi_inject::post_smooth_scroll(delta);
     }
 }
 
