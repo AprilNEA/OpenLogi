@@ -16,6 +16,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
+/// Lets a test map keys without reading the foreground window's layout.
+pub(super) trait KeyboardLayout: Copy {
+    /// 0 when no key produces `vk`.
+    fn scan_code(self, vk: u16) -> u16;
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ForegroundLayout(HKL);
 
@@ -31,14 +37,6 @@ impl ForegroundLayout {
         Self(unsafe { GetKeyboardLayout(thread) })
     }
 
-    /// 0 when no key produces `vk`.
-    pub(super) fn scan_code(self, vk: u16) -> u16 {
-        // SAFETY: MapVirtualKeyExW reads no caller memory; the layout handle is
-        // an identifier the system returned, not a pointer it dereferences.
-        let scan = unsafe { MapVirtualKeyExW(u32::from(vk), MAPVK_VK_TO_VSC, self.0) };
-        u16::try_from(scan).unwrap_or(0)
-    }
-
     /// 0 when the key produces none.
     #[cfg(test)]
     pub(super) fn virtual_key(self, scan: u16) -> u16 {
@@ -46,5 +44,14 @@ impl ForegroundLayout {
         // SAFETY: as in `scan_code`.
         let vk = unsafe { MapVirtualKeyExW(u32::from(scan), MAPVK_VSC_TO_VK, self.0) };
         u16::try_from(vk).unwrap_or(0)
+    }
+}
+
+impl KeyboardLayout for ForegroundLayout {
+    fn scan_code(self, vk: u16) -> u16 {
+        // SAFETY: MapVirtualKeyExW reads no caller memory; the layout handle is
+        // an identifier the system returned, not a pointer it dereferences.
+        let scan = unsafe { MapVirtualKeyExW(u32::from(vk), MAPVK_VK_TO_VSC, self.0) };
+        u16::try_from(scan).unwrap_or(0)
     }
 }

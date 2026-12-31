@@ -9,9 +9,11 @@ mod text;
 
 pub(super) use text::type_text;
 
+use std::collections::VecDeque;
 use std::mem::size_of;
 use std::os::windows::process::CommandExt;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::Duration;
 
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -37,10 +39,29 @@ use super::{HeldKey, HeldOutput, KeyPhase, QuantizedScroll, ScrollQuantizer};
 
 mod keyboard_layout;
 
-use keyboard_layout::ForegroundLayout;
+use keyboard_layout::{ForegroundLayout, KeyboardLayout};
 
 const WHEEL_DELTA: i32 = 120;
 const WHEEL_DELTA_F64: f64 = 120.0;
+
+/// Delay between pressing chord modifiers and pressing the chord key during
+/// off-hook workflow execution so low-level hook apps (`mstsc.exe`,
+/// `Windows365.exe`) observe the modifiers down before the key arrives.
+const WORKFLOW_CHORD_MODIFIER_LEAD: Duration = Duration::from_millis(12);
+
+/// Hold duration for the chord key during workflow execution before releasing
+/// the key and its modifiers together in one atomic `SendInput` batch.
+const WORKFLOW_CHORD_KEY_HOLD: Duration = Duration::from_millis(18);
+
+/// First and longest wait before a workflow chord posts again the up edges
+/// `SendInput` refused, as it does while the lock screen has the input desktop.
+const WORKFLOW_RELEASE_RETRY_MIN: Duration = Duration::from_millis(50);
+const WORKFLOW_RELEASE_RETRY_MAX: Duration = Duration::from_secs(1);
+
+/// Held by a workflow chord from its first down edge to its last up edge, so
+/// chords of overlapping workflows never see each other's modifiers. Only
+/// workflow threads may wait for it: a chord sleeps while holding it.
+static WORKFLOW_CHORD: Mutex<()> = Mutex::new(());
 
 static SCROLL_QUANTIZER: LazyLock<Mutex<ScrollQuantizer>> =
     LazyLock::new(|| Mutex::new(ScrollQuantizer::default()));
@@ -72,14 +93,14 @@ impl Key {
 
     /// Preserve keypad Enter's E0 prefix before the usage is lost: its
     /// virtual key and scan code alone identify the main Return key.
-    fn for_usage(usage: KeyboardUsage, layout: ForegroundLayout) -> Option<Self> {
+    fn for_usage(usage: KeyboardUsage, layout: impl KeyboardLayout) -> Option<Self> {
         let vk = super::hid_usage_to_windows(usage.code())?;
         let mut key = Self::for_vk(vk, layout);
         key.extended |= usage.code() == 0x58;
         Some(key)
     }
 
-    fn for_vk(vk: u16, layout: ForegroundLayout) -> Self {
+    fn for_vk(vk: u16, layout: impl KeyboardLayout) -> Self {
         if posts_virtual_key_alone(vk) {
             return Self::plain(vk);
         }
@@ -316,12 +337,91 @@ pub(super) fn post_mouse_edge(button: MouseButton, phase: KeyPhase) {
     send_inputs(&[mouse_input(flags, data)]);
 }
 
-fn post_vk(vk: u16, modifiers: &[u16]) {
-    let layout = ForegroundLayout::current();
-    let key = Key::for_vk(vk, layout);
-    super::with_held_output(|held| {
-        let down = KeysDown::current(held);
-        send_inputs(&chord_inputs(key, modifiers, layout, &down));
+fn post_vk(vk: u16, modifiers: &'static [u16]) {
+    post_one_shot(OneShot::VirtualKey(vk, modifiers));
+}
+
+/// A tapped chord, kept as configured until it is sent so that it takes the
+/// layout and the held keys of that moment.
+#[derive(Debug)]
+pub(super) enum OneShot {
+    Combo(KeyCombo),
+    VirtualKey(u16, &'static [u16]),
+}
+
+impl OneShot {
+    fn inputs(&self, layout: impl KeyboardLayout, down: &KeysDown) -> Vec<INPUT> {
+        match self {
+            Self::Combo(combo) => combo_inputs(combo, layout, down).unwrap_or_else(|| {
+                warn_unmapped(combo);
+                Vec::new()
+            }),
+            Self::VirtualKey(vk, modifiers) => {
+                chord_inputs(Key::for_vk(*vk, layout), modifiers, layout, down)
+            }
+        }
+    }
+}
+
+/// The paced workflow chord's progress, kept in [`HeldOutput`] so its lock
+/// orders it with one-shot chords. Only its own methods change it.
+#[derive(Debug, Default)]
+pub(super) enum WorkflowChord {
+    #[default]
+    Up,
+    /// A one-shot chord sent now would arrive with the workflow's modifiers.
+    /// The workflow thread sends these once its own chord is up, because the
+    /// caller may be the input hook and cannot wait.
+    Down(VecDeque<OneShot>),
+    /// `SendInput` refused the release. It refuses one-shot chords as well, and
+    /// keeping them would fire them all after, say, the screen is unlocked.
+    Stuck,
+}
+
+impl WorkflowChord {
+    fn press(&mut self) {
+        *self = Self::Down(VecDeque::new());
+    }
+
+    fn refuse_release(&mut self) {
+        *self = Self::Stuck;
+    }
+
+    /// Once the workflow's keys are up, the next one-shot chord to send. The
+    /// workflow chord counts as up only when none is left, so a new one-shot
+    /// chord cannot overtake those that waited.
+    fn next_waiting(&mut self) -> Option<OneShot> {
+        if let Self::Down(waiting) = self
+            && let Some(chord) = waiting.pop_front()
+        {
+            return Some(chord);
+        }
+        *self = Self::Up;
+        None
+    }
+
+    /// Returns `chord` if it can be sent now.
+    fn admit(&mut self, chord: OneShot) -> Option<OneShot> {
+        match self {
+            Self::Up => Some(chord),
+            Self::Down(waiting) => {
+                waiting.push_back(chord);
+                None
+            }
+            Self::Stuck => {
+                tracing::warn!(?chord, "a workflow chord is still down; press ignored");
+                None
+            }
+        }
+    }
+}
+
+fn post_one_shot(chord: OneShot) {
+    super::with_held_output_mut(|held| {
+        if let Some(chord) = held.workflow_chord.admit(chord) {
+            let down = KeysDown::current(held);
+            send_inputs(&chord.inputs(ForegroundLayout::current(), &down));
+        }
     });
 }
 
@@ -330,7 +430,7 @@ fn post_vk(vk: u16, modifiers: &[u16]) {
 fn chord_inputs(
     key: Key,
     modifiers: &[u16],
-    layout: ForegroundLayout,
+    layout: impl KeyboardLayout,
     down: &KeysDown,
 ) -> Vec<INPUT> {
     if down.contains(key.vk) {
@@ -381,11 +481,7 @@ impl KeysDown {
             [VK_LCONTROL, VK_LSHIFT, VK_LMENU, VK_LWIN]
                 .into_iter()
                 .filter(|&vk| modifier_down(vk))
-                .chain(
-                    held.owners
-                        .keys()
-                        .filter_map(|&key| held_key(key, layout).map(|key| key.vk)),
-                )
+                .chain(owned_vks(held, layout))
                 .collect(),
         )
     }
@@ -405,6 +501,12 @@ impl KeysDown {
         .filter(|&key| modifier_vk(key).is_some_and(|vk| self.contains(vk)))
         .collect()
     }
+}
+
+fn owned_vks(held: &HeldOutput, layout: impl KeyboardLayout) -> impl Iterator<Item = u16> {
+    held.owners
+        .keys()
+        .filter_map(move |&key| held_key(key, layout).map(|key| key.vk))
 }
 
 pub(super) fn held_modifiers_down(held: &HeldOutput) -> Vec<HeldKey> {
@@ -471,22 +573,203 @@ fn send_scroll(delta: QuantizedScroll) {
 }
 
 pub(super) fn press_combo(combo: &KeyCombo) {
-    let layout = ForegroundLayout::current();
-    let sent = super::with_held_output(|held| {
-        let inputs = combo_inputs(combo, layout, &KeysDown::current(held))?;
-        send_inputs(&inputs);
-        Some(())
-    });
-    if sent.is_none() {
-        tracing::warn!(
-            usage = combo.key().code(),
-            chord = %combo.rendered_label(),
-            "CustomShortcut key has no Windows mapping yet; press ignored"
-        );
+    post_one_shot(OneShot::Combo(combo.clone()));
+}
+
+fn warn_unmapped(combo: &KeyCombo) {
+    tracing::warn!(
+        usage = combo.key().code(),
+        chord = %combo.rendered_label(),
+        "CustomShortcut key has no Windows mapping yet; press ignored"
+    );
+}
+
+/// Execution boundary for paced workflow chords so tests can drive
+/// [`press_workflow_combo_with`] with a fake clock and keyboard layout, recorded
+/// `SendInput` batches, and concurrent [`HeldOutput`] transitions between sleeps.
+trait WorkflowPacer {
+    type Layout: KeyboardLayout;
+
+    fn layout(&self) -> Self::Layout;
+    fn with_held_mut<R>(
+        &mut self,
+        f: impl FnOnce(&mut HeldOutput, &[HeldKey], &mut dyn FnMut(&[INPUT]) -> usize) -> R,
+    ) -> R;
+    fn sleep(&mut self, delay: Duration);
+}
+
+struct LiveWorkflowPacer;
+
+impl WorkflowPacer for LiveWorkflowPacer {
+    type Layout = ForegroundLayout;
+
+    fn layout(&self) -> ForegroundLayout {
+        ForegroundLayout::current()
+    }
+
+    fn with_held_mut<R>(
+        &mut self,
+        f: impl FnOnce(&mut HeldOutput, &[HeldKey], &mut dyn FnMut(&[INPUT]) -> usize) -> R,
+    ) -> R {
+        super::with_held_output_mut(|held| {
+            let already_down = held_modifiers_down(held);
+            let mut send = |inputs: &[INPUT]| send_inputs_counted(inputs);
+            f(held, &already_down, &mut send)
+        })
+    }
+
+    fn sleep(&mut self, delay: Duration) {
+        std::thread::sleep(delay);
     }
 }
 
-fn combo_inputs(combo: &KeyCombo, layout: ForegroundLayout, down: &KeysDown) -> Option<Vec<INPUT>> {
+/// Press `combo` from a workflow worker thread with phased modifier lead,
+/// key hold, and one atomic key-up + modifier-up release batch.
+///
+/// Never call this on the input-hook thread: it sleeps between down edges so
+/// low-level keyboard hook clients (`mstsc.exe`, `Windows365.exe`) reliably
+/// observe the modifiers before the key arrives. While active, the chord owns
+/// the keys it pressed in [`HeldOutput`] without holding the mutex across
+/// sleeps, so a hold that starts or ends between phases and the chord never
+/// release a key the other still holds.
+pub(super) fn press_workflow_combo(combo: &KeyCombo) {
+    if !press_workflow_combo_with(combo, &mut LiveWorkflowPacer) {
+        warn_unmapped(combo);
+    }
+}
+
+fn press_workflow_combo_with(combo: &KeyCombo, pacer: &mut impl WorkflowPacer) -> bool {
+    let _chord = WORKFLOW_CHORD
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    // Read after the wait, during which the foreground window can change.
+    let layout = pacer.layout();
+    let Some(key) = Key::for_usage(combo.key(), layout) else {
+        return false;
+    };
+    let mut owned = super::held_keys_for_modifiers(combo.modifiers());
+
+    let phase = pacer.with_held_mut(|held, already_down, send| {
+        // A held ordinary key prevents the chord, as it does a one-shot one.
+        if owned_vks(held, layout).any(|vk| vk == key.vk) {
+            return None;
+        }
+        held.workflow_chord.press();
+        let mut down = held.claim_keys(&owned, already_down);
+        let inputs = held_key_inputs(&down, layout, KeyPhase::Down);
+        let sent = if inputs.is_empty() { 0 } else { send(&inputs) };
+        let refused = down.split_off(sent);
+        // Never pressed, so they get no up edge either.
+        held.release_keys(&refused);
+        Some((down, refused))
+    });
+    let Some((accepted, refused)) = phase else {
+        return true;
+    };
+    if !refused.is_empty() {
+        tracing::warn!("SendInput refused a workflow chord's modifiers; chord dropped");
+        owned.retain(|modifier| !refused.contains(modifier));
+        release_workflow_keys(owned, layout, pacer);
+        return true;
+    }
+    if !accepted.is_empty() {
+        pacer.sleep(WORKFLOW_CHORD_MODIFIER_LEAD);
+    }
+
+    // The key is claimed only once it goes down: a hold that starts during the
+    // modifier lead must still press it, and then keeps the key to itself.
+    let ordinary = HeldKey::key(combo.key());
+    let pressed = pacer.with_held_mut(|held, _already_down, send| {
+        if owned_vks(held, layout).any(|vk| vk == key.vk) {
+            return false;
+        }
+        held.claim_keys(&[ordinary], &[]);
+        let pressed = send(&[key_input(key, KeyPhase::Down)]) > 0;
+        if !pressed {
+            tracing::warn!("SendInput refused a workflow chord's key; chord dropped");
+            held.release_keys(&[ordinary]);
+        }
+        pressed
+    });
+    if pressed {
+        owned.push(ordinary);
+        pacer.sleep(WORKFLOW_CHORD_KEY_HOLD);
+    }
+    release_workflow_keys(owned, layout, pacer);
+    true
+}
+
+/// Give up a workflow chord's keys, posting the up edges of those no hold still
+/// owns in one batch, last pressed first.
+///
+/// The keys whose up edge `SendInput` refuses are still down, so the chord
+/// keeps owning them and tries again until they are up. It waits outside the
+/// [`HeldOutput`] lock, so only workflow threads are held back.
+///
+/// The one-shot chords that waited for this one follow once its keys are up.
+fn release_workflow_keys(
+    mut owned: Vec<HeldKey>,
+    layout: impl KeyboardLayout,
+    pacer: &mut impl WorkflowPacer,
+) {
+    let mut retry = WORKFLOW_RELEASE_RETRY_MIN;
+    loop {
+        owned = pacer.with_held_mut(|held, _already_down, send| {
+            let mut up = held.release_keys(&owned);
+            if up.is_empty() {
+                return up;
+            }
+            up.reverse();
+            let mut refused = up.split_off(send(&held_key_inputs(&up, layout, KeyPhase::Up)));
+            refused.reverse();
+            held.claim_keys(&refused, &[]);
+            if !refused.is_empty() {
+                held.workflow_chord.refuse_release();
+            }
+            refused
+        });
+        if owned.is_empty() {
+            break;
+        }
+        if retry == WORKFLOW_RELEASE_RETRY_MIN {
+            tracing::warn!("SendInput refused a workflow chord's release; retrying");
+        }
+        pacer.sleep(retry);
+        retry = (retry * 2).min(WORKFLOW_RELEASE_RETRY_MAX);
+    }
+
+    loop {
+        // Any chord, this one included, may have moved the focus, so each
+        // takes the layout of the window that will receive it.
+        let layout = pacer.layout();
+        let sent = pacer.with_held_mut(|held, already_down, send| {
+            let Some(chord) = held.workflow_chord.next_waiting() else {
+                return false;
+            };
+            let down = KeysDown(
+                already_down
+                    .iter()
+                    .filter_map(|&key| modifier_vk(key))
+                    .chain(owned_vks(held, layout))
+                    .collect(),
+            );
+            let inputs = chord.inputs(layout, &down);
+            if send(&inputs) != inputs.len() {
+                tracing::warn!(?chord, "SendInput refused part of a waiting chord");
+            }
+            true
+        });
+        if !sent {
+            break;
+        }
+    }
+}
+
+fn combo_inputs(
+    combo: &KeyCombo,
+    layout: impl KeyboardLayout,
+    down: &KeysDown,
+) -> Option<Vec<INPUT>> {
     let key = Key::for_usage(combo.key(), layout)?;
     Some(chord_inputs(key, &combo_modifiers(combo), layout, down))
 }
@@ -501,22 +784,25 @@ fn combo_modifiers(combo: &KeyCombo) -> Vec<u16> {
 }
 
 pub(super) fn hold_keys(keys: &[HeldKey], phase: KeyPhase) {
-    let layout = ForegroundLayout::current();
-    let keys: Vec<_> = keys
-        .iter()
-        .filter_map(|key| held_key(*key, layout))
-        .collect();
-    let mut inputs: Vec<_> = keys.iter().map(|key| key_input(*key, phase)).collect();
+    let mut inputs = held_key_inputs(keys, ForegroundLayout::current(), phase);
     if phase == KeyPhase::Up {
         inputs.reverse();
     }
     send_inputs(&inputs);
 }
 
+/// One edge for each of `keys` under `layout`, in the order given.
+fn held_key_inputs(keys: &[HeldKey], layout: impl KeyboardLayout, phase: KeyPhase) -> Vec<INPUT> {
+    keys.iter()
+        .filter_map(|&key| held_key(key, layout))
+        .map(|key| key_input(key, phase))
+        .collect()
+}
+
 /// The release looks the scan code up again instead of reusing the press's.
 /// The two differ only if the layout changes during the hold, and the
 /// virtual key, which the system's key state is indexed by, stays the same.
-fn held_key(key: HeldKey, layout: ForegroundLayout) -> Option<Key> {
+fn held_key(key: HeldKey, layout: impl KeyboardLayout) -> Option<Key> {
     let HeldKey::Key(usage) = key else {
         return modifier_vk(key).map(|vk| Key::for_vk(vk, layout));
     };
@@ -541,26 +827,32 @@ fn modifier_vk(key: HeldKey) -> Option<u16> {
 }
 
 fn send_inputs(inputs: &[INPUT]) {
-    let Ok(input_count) = u32::try_from(inputs.len()) else {
-        tracing::warn!(
-            requested = inputs.len(),
-            "too many SendInput events requested"
-        );
-        return;
-    };
-    let Ok(input_size) = i32::try_from(size_of::<INPUT>()) else {
-        tracing::warn!("INPUT size does not fit the Win32 SendInput contract");
-        return;
-    };
-    // SAFETY: inputs.as_ptr()/input_count describe a valid initialized INPUT slice; SendInput copies it and returns the count injected.
-    let sent = unsafe { SendInput(input_count, inputs.as_ptr(), input_size) };
-    if sent != input_count {
+    let sent = send_inputs_counted(inputs);
+    if sent != inputs.len() {
         tracing::warn!(
             requested = inputs.len(),
             sent,
             "SendInput accepted fewer events than requested"
         );
     }
+}
+
+/// Post `inputs` and return how many of them `SendInput` accepted.
+fn send_inputs_counted(inputs: &[INPUT]) -> usize {
+    let Ok(input_count) = u32::try_from(inputs.len()) else {
+        tracing::warn!(
+            requested = inputs.len(),
+            "too many SendInput events requested"
+        );
+        return 0;
+    };
+    let Ok(input_size) = i32::try_from(size_of::<INPUT>()) else {
+        tracing::warn!("INPUT size does not fit the Win32 SendInput contract");
+        return 0;
+    };
+    // SAFETY: inputs.as_ptr()/input_count describe a valid initialized INPUT slice; SendInput copies it and returns the count injected.
+    let sent = unsafe { SendInput(input_count, inputs.as_ptr(), input_size) };
+    usize::try_from(sent).unwrap_or(0)
 }
 
 #[expect(
@@ -614,9 +906,14 @@ fn mouse_input(flags: u32, data: i32) -> INPUT {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU16, Ordering};
+    use std::time::Duration;
 
-    use openlogi_core::binding::{KeyCombo, KeyboardUsage, NativeAction, Shortcut};
+    use openlogi_core::binding::{
+        BareModifiers, HeldKeys, KeyCombo, KeyboardUsage, NativeAction, Shortcut,
+    };
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -625,15 +922,19 @@ mod tests {
         UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
     };
 
+    use super::super::HeldChordKind;
     use super::{
-        ForegroundLayout, HeldKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, Key, KeyPhase, KeysDown, ShortcutKeys,
-        VK_BROWSER_BACK, VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME,
-        VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MEDIA_NEXT_TRACK,
-        VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_RWIN,
-        VK_S, VK_SHIFT, VK_SNAPSHOT, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
-        chord_inputs, combo, combo_inputs, combo_modifiers, held_key, is_extended_key, key_input,
-        modifier_down_with, native_chord, send_inputs, shell_command,
+        ForegroundLayout, HeldKey, HeldOutput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, Key, KeyPhase, KeyboardLayout, KeysDown, OneShot,
+        PoisonError, ShortcutKeys, VK_BROWSER_BACK, VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE,
+        VK_DOWN, VK_END, VK_HOME, VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN,
+        VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT, VK_PRIOR,
+        VK_RIGHT, VK_RWIN, VK_S, VK_SHIFT, VK_SNAPSHOT, VK_TAB, VK_UP, VK_VOLUME_DOWN,
+        VK_VOLUME_MUTE, VK_VOLUME_UP, WORKFLOW_CHORD, WORKFLOW_CHORD_KEY_HOLD,
+        WORKFLOW_CHORD_MODIFIER_LEAD, WORKFLOW_RELEASE_RETRY_MAX, WORKFLOW_RELEASE_RETRY_MIN,
+        WorkflowChord, WorkflowPacer, chord_inputs, combo, combo_inputs, combo_modifiers, held_key,
+        is_extended_key, key_input, modifier_down_with, native_chord, post_vk, press_combo,
+        press_workflow_combo_with, send_inputs, shell_command,
     };
 
     fn usage(label: &str) -> KeyboardUsage {
@@ -1046,6 +1347,627 @@ mod tests {
         assert!(modifier_down_with(VK_LWIN, |vk| vk == VK_LWIN));
         assert!(modifier_down_with(VK_LWIN, |vk| vk == VK_RWIN));
         assert!(!modifier_down_with(VK_LWIN, |_| false));
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum PacedEvent {
+        Send(Vec<(u16, bool)>),
+        Sleep(Duration),
+    }
+
+    struct FakeWorkflowPacer<F = fn(usize, &mut HeldOutput, &mut Vec<PacedEvent>)> {
+        held: HeldOutput,
+        physical_down: Vec<HeldKey>,
+        events: Vec<PacedEvent>,
+        sleeps: usize,
+        send_results: Vec<usize>,
+        layout: Arc<AtomicU16>,
+        scans: Vec<u16>,
+        /// Every send changes the layout, as a window switch can.
+        switch_layout: bool,
+        on_sleep: F,
+    }
+
+    /// Gives every key the same scan code.
+    #[derive(Clone, Copy)]
+    struct FakeLayout(u16);
+
+    impl KeyboardLayout for FakeLayout {
+        fn scan_code(self, _vk: u16) -> u16 {
+            self.0
+        }
+    }
+
+    impl FakeWorkflowPacer {
+        fn new(physical_down: Vec<HeldKey>) -> Self {
+            Self {
+                physical_down,
+                ..Self::with_on_sleep(|_, _, _| {})
+            }
+        }
+
+        fn with_send_results(send_results: Vec<usize>) -> Self {
+            Self {
+                send_results,
+                ..Self::new(Vec::new())
+            }
+        }
+    }
+
+    impl<F> FakeWorkflowPacer<F>
+    where
+        F: FnMut(usize, &mut HeldOutput, &mut Vec<PacedEvent>),
+    {
+        fn with_on_sleep(on_sleep: F) -> Self {
+            Self {
+                held: HeldOutput::default(),
+                physical_down: Vec::new(),
+                events: Vec::new(),
+                sleeps: 0,
+                send_results: Vec::new(),
+                layout: Arc::new(AtomicU16::new(1)),
+                scans: Vec::new(),
+                switch_layout: false,
+                on_sleep,
+            }
+        }
+    }
+
+    impl<F> WorkflowPacer for FakeWorkflowPacer<F>
+    where
+        F: FnMut(usize, &mut HeldOutput, &mut Vec<PacedEvent>),
+    {
+        type Layout = FakeLayout;
+
+        fn layout(&self) -> FakeLayout {
+            FakeLayout(self.layout.load(Ordering::SeqCst))
+        }
+
+        fn with_held_mut<R>(
+            &mut self,
+            f: impl FnOnce(&mut HeldOutput, &[HeldKey], &mut dyn FnMut(&[INPUT]) -> usize) -> R,
+        ) -> R {
+            let mut send = |inputs: &[INPUT]| {
+                for input in inputs {
+                    // SAFETY: all workflow inputs are constructed by `key_input`.
+                    let ki = unsafe { input.Anonymous.ki };
+                    assert_ne!(
+                        ki.wScan, 0,
+                        "workflow key {:#x} must carry a scan code",
+                        ki.wVk
+                    );
+                    self.scans.push(ki.wScan);
+                }
+                if self.switch_layout {
+                    self.layout.fetch_add(1, Ordering::SeqCst);
+                }
+                self.events.push(PacedEvent::Send(edges(inputs)));
+                if self.send_results.is_empty() {
+                    inputs.len()
+                } else {
+                    self.send_results.remove(0)
+                }
+            };
+            f(&mut self.held, &self.physical_down, &mut send)
+        }
+
+        fn sleep(&mut self, delay: Duration) {
+            self.events.push(PacedEvent::Sleep(delay));
+            let sleep_index = self.sleeps;
+            self.sleeps += 1;
+            (self.on_sleep)(sleep_index, &mut self.held, &mut self.events);
+        }
+    }
+
+    /// The production workflow executor sends `[mods DOWN]`, waits
+    /// [`WORKFLOW_CHORD_MODIFIER_LEAD`], sends `[key DOWN]`, waits
+    /// [`WORKFLOW_CHORD_KEY_HOLD`], and releases `[key UP, mods UP]` in one
+    /// atomic `SendInput` batch. Removing either wait, flattening into one
+    /// send, or splitting key-up from modifier-up fails this test.
+    #[test]
+    fn workflow_chord_execution() {
+        let rdp = "Ctrl+Alt+Home"
+            .parse::<KeyCombo>()
+            .expect("valid RDP escape chord");
+        let mut pacer = FakeWorkflowPacer::new(Vec::new());
+        assert!(press_workflow_combo_with(&rdp, &mut pacer));
+        assert_eq!(
+            pacer.events,
+            [
+                PacedEvent::Send(vec![(VK_LCONTROL, false), (VK_LMENU, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_MODIFIER_LEAD),
+                PacedEvent::Send(vec![(VK_HOME, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_KEY_HOLD),
+                PacedEvent::Send(vec![(VK_HOME, true), (VK_LMENU, true), (VK_LCONTROL, true),]),
+            ]
+        );
+    }
+
+    /// A modifier-free key skips the modifier-lead sleep while still holding
+    /// the key for [`WORKFLOW_CHORD_KEY_HOLD`] before releasing it.
+    #[test]
+    fn workflow_chord_skips_modifier_lead_without_modifiers_to_press() {
+        let bare = "Home".parse::<KeyCombo>().expect("valid key");
+        let mut pacer = FakeWorkflowPacer::new(Vec::new());
+        assert!(press_workflow_combo_with(&bare, &mut pacer));
+        assert_eq!(
+            pacer.events,
+            [
+                PacedEvent::Send(vec![(VK_HOME, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_KEY_HOLD),
+                PacedEvent::Send(vec![(VK_HOME, true)]),
+            ]
+        );
+    }
+
+    /// Paced workflow chords keep `KeysDown` filtering: modifiers already
+    /// held physically are excluded from both the down batch and the atomic
+    /// release batch (#2413).
+    #[test]
+    fn workflow_chord_preserves_modifiers_already_down() {
+        let desktop = "Ctrl+Super+Left"
+            .parse::<KeyCombo>()
+            .expect("valid desktop switch chord");
+
+        let mut partial = FakeWorkflowPacer::new(vec![HeldKey::Control]);
+        assert!(press_workflow_combo_with(&desktop, &mut partial));
+        assert_eq!(
+            partial.events,
+            [
+                PacedEvent::Send(vec![(VK_LWIN, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_MODIFIER_LEAD),
+                PacedEvent::Send(vec![(VK_LEFT, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_KEY_HOLD),
+                PacedEvent::Send(vec![(VK_LEFT, true), (VK_LWIN, true)]),
+            ]
+        );
+
+        let mut all_held = FakeWorkflowPacer::new(vec![HeldKey::Control, HeldKey::Super]);
+        assert!(press_workflow_combo_with(&desktop, &mut all_held));
+        assert_eq!(
+            all_held.events,
+            [
+                PacedEvent::Send(vec![(VK_LEFT, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_KEY_HOLD),
+                PacedEvent::Send(vec![(VK_LEFT, true)]),
+            ]
+        );
+    }
+
+    /// Paced workflow chords hold temporary ownership in [`HeldOutput`] across
+    /// sleeps without locking across them:
+    /// - A held binding ending during the wait must not lift a shared modifier
+    ///   before the workflow's atomic release.
+    /// - A held binding starting during the wait inherits `Press::Posted`, so
+    ///   the workflow leaves that modifier down and the hold releases it later.
+    #[test]
+    fn workflow_hold_overlap() {
+        let desktop = "Ctrl+Super+Left"
+            .parse::<KeyCombo>()
+            .expect("valid desktop switch chord");
+        let held_ctrl = HeldChordKind::Modifiers(
+            "Ctrl"
+                .parse::<BareModifiers>()
+                .expect("valid Ctrl modifier"),
+        );
+
+        // 1. A held Ctrl binding is already active and releases during the 12 ms wait.
+        let mut pacer = FakeWorkflowPacer {
+            physical_down: vec![HeldKey::Control],
+            ..FakeWorkflowPacer::with_on_sleep(
+                |sleep_index: usize, held: &mut HeldOutput, events: &mut Vec<PacedEvent>| {
+                    if sleep_index == 0 {
+                        let transition = held.transition_around(Some(&held_ctrl), None, &[]);
+                        assert!(
+                            transition.up.is_empty(),
+                            "ending hold must not release Ctrl while workflow still owns it"
+                        );
+                        events.push(PacedEvent::Send(Vec::new()));
+                    }
+                },
+            )
+        };
+        let initial = pacer.held.transition_around(None, Some(&held_ctrl), &[]);
+        assert_eq!(initial.down, [HeldKey::Control]);
+        assert!(press_workflow_combo_with(&desktop, &mut pacer));
+        assert_eq!(
+            pacer.events,
+            [
+                PacedEvent::Send(vec![(VK_LWIN, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_MODIFIER_LEAD),
+                PacedEvent::Send(Vec::new()),
+                PacedEvent::Send(vec![(VK_LEFT, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_KEY_HOLD),
+                PacedEvent::Send(vec![(VK_LEFT, true), (VK_LWIN, true), (VK_LCONTROL, true),]),
+            ]
+        );
+
+        // 2. A held Ctrl binding starts during the 12 ms wait while the workflow owns Ctrl.
+        let mut pacer = FakeWorkflowPacer::with_on_sleep(
+            |sleep_index: usize, held: &mut HeldOutput, _events: &mut Vec<PacedEvent>| {
+                if sleep_index == 0 {
+                    // System async key state reports Ctrl down because the workflow pressed it.
+                    let transition =
+                        held.transition_around(None, Some(&held_ctrl), &[HeldKey::Control]);
+                    assert!(transition.down.is_empty());
+                }
+            },
+        );
+        assert!(press_workflow_combo_with(&desktop, &mut pacer));
+        assert_eq!(
+            pacer.events,
+            [
+                PacedEvent::Send(vec![(VK_LCONTROL, false), (VK_LWIN, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_MODIFIER_LEAD),
+                PacedEvent::Send(vec![(VK_LEFT, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_KEY_HOLD),
+                // Ctrl stays down because the concurrent hold still owns it.
+                PacedEvent::Send(vec![(VK_LEFT, true), (VK_LWIN, true)]),
+            ]
+        );
+        // Dropping the surviving hold releases Ctrl because it inherited Press::Posted.
+        let final_release = pacer.held.transition_around(Some(&held_ctrl), None, &[]);
+        assert_eq!(final_release.up, [HeldKey::Control]);
+    }
+
+    /// A workflow that starts while another one's chord is down posts nothing
+    /// until that chord is up, so neither key arrives with the other's modifiers.
+    #[test]
+    fn workflow_chord_isolation() {
+        let copy = "Ctrl+C".parse::<KeyCombo>().expect("valid chord");
+        let switch = "Alt+Tab".parse::<KeyCombo>().expect("valid chord");
+
+        std::thread::scope(|scope| {
+            let mut overlapping = None;
+            let mut pacer = FakeWorkflowPacer::with_on_sleep(
+                |_: usize, _: &mut HeldOutput, _: &mut Vec<PacedEvent>| {
+                    let overlapping = overlapping.get_or_insert_with(|| {
+                        scope.spawn(|| {
+                            let mut pacer = FakeWorkflowPacer::new(Vec::new());
+                            assert!(press_workflow_combo_with(&switch, &mut pacer));
+                            pacer.events
+                        })
+                    });
+                    // The fake pacer never sleeps, so an unblocked chord is done by now.
+                    std::thread::sleep(Duration::from_millis(50));
+                    assert!(
+                        !overlapping.is_finished(),
+                        "a second chord ran while the first was down"
+                    );
+                },
+            );
+            assert!(press_workflow_combo_with(&copy, &mut pacer));
+            assert_eq!(pacer.sleeps, 2);
+
+            let events = overlapping
+                .expect("the second workflow started")
+                .join()
+                .expect("the second workflow finished");
+            assert_eq!(
+                events,
+                [
+                    PacedEvent::Send(vec![(VK_LMENU, false)]),
+                    PacedEvent::Sleep(WORKFLOW_CHORD_MODIFIER_LEAD),
+                    PacedEvent::Send(vec![(VK_TAB, false)]),
+                    PacedEvent::Sleep(WORKFLOW_CHORD_KEY_HOLD),
+                    PacedEvent::Send(vec![(VK_TAB, true), (VK_LMENU, true)]),
+                ]
+            );
+        });
+    }
+
+    /// A one-shot chord pressed while a workflow chord is down waits for its
+    /// release, so neither arrives with the other's modifiers. The chords that
+    /// waited keep their order and the keys a hold still has.
+    #[test]
+    fn workflow_one_shot_isolation() {
+        let copy = "Ctrl+C".parse::<KeyCombo>().expect("valid chord");
+        let c = Key::for_usage(copy.key(), FakeLayout(1)).expect("C").vk;
+        let held_shift =
+            HeldChordKind::Modifiers("Shift".parse::<BareModifiers>().expect("valid modifier"));
+
+        let mut pacer = FakeWorkflowPacer::with_on_sleep(
+            |sleep_index: usize, held: &mut HeldOutput, _: &mut Vec<PacedEvent>| {
+                let one_shot = if sleep_index == 0 {
+                    OneShot::Combo("Alt+Tab".parse().expect("valid chord"))
+                } else {
+                    held.transition_around(None, Some(&held_shift), &[]);
+                    OneShot::VirtualKey(VK_S, &[VK_LWIN, VK_LSHIFT])
+                };
+                assert!(held.workflow_chord.admit(one_shot).is_none());
+            },
+        );
+        assert!(press_workflow_combo_with(&copy, &mut pacer));
+        assert_eq!(
+            pacer.events,
+            [
+                PacedEvent::Send(vec![(VK_LCONTROL, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_MODIFIER_LEAD),
+                PacedEvent::Send(vec![(c, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_KEY_HOLD),
+                PacedEvent::Send(vec![(c, true), (VK_LCONTROL, true)]),
+                PacedEvent::Send(vec![
+                    (VK_LMENU, false),
+                    (VK_TAB, false),
+                    (VK_TAB, true),
+                    (VK_LMENU, true),
+                ]),
+                PacedEvent::Send(vec![
+                    (VK_LWIN, false),
+                    (VK_S, false),
+                    (VK_S, true),
+                    (VK_LWIN, true),
+                ]),
+            ]
+        );
+        assert!(matches!(pacer.held.workflow_chord, WorkflowChord::Up));
+    }
+
+    /// A waiting chord such as Alt+Tab can switch windows, so the one after it
+    /// takes the layout of the window that will receive it.
+    #[test]
+    fn workflow_waiting_chord_layout() {
+        let home = "Home".parse::<KeyCombo>().expect("valid key");
+        let mut pacer = FakeWorkflowPacer {
+            switch_layout: true,
+            ..FakeWorkflowPacer::with_on_sleep(
+                |_: usize, held: &mut HeldOutput, _: &mut Vec<PacedEvent>| {
+                    for _ in 0..2 {
+                        let one_shot = OneShot::VirtualKey(VK_S, &[]);
+                        assert!(held.workflow_chord.admit(one_shot).is_none());
+                    }
+                },
+            )
+        };
+        assert!(press_workflow_combo_with(&home, &mut pacer));
+        // Home keeps its layout for both edges; its two sends change it to 3.
+        assert_eq!(pacer.scans, [1, 1, 3, 3, 4, 4]);
+    }
+
+    /// Every one-shot path asks the workflow chord first. F20 keeps a failure
+    /// harmless, as it would post the key for real.
+    #[test]
+    fn one_shot_paths_wait_for_a_workflow_chord() {
+        const VK_F20: u16 = 0x83;
+        let set = |chord| {
+            crate::inject::with_held_output_mut(|held| {
+                std::mem::replace(&mut held.workflow_chord, chord)
+            })
+        };
+
+        let mut pressed = WorkflowChord::default();
+        pressed.press();
+        set(pressed);
+        press_combo(&"F20".parse().expect("valid key"));
+        post_vk(VK_F20, &[]);
+        let WorkflowChord::Down(mut waiting) = set(WorkflowChord::Up) else {
+            panic!("the workflow chord is still down");
+        };
+        assert!(matches!(
+            waiting.make_contiguous(),
+            [OneShot::Combo(_), OneShot::VirtualKey(VK_F20, [])]
+        ));
+    }
+
+    /// One-shot chords never outlast a refused release: they would all fire
+    /// when the screen is unlocked.
+    #[test]
+    fn workflow_refused_release_drops_one_shots() {
+        let copy = "Ctrl+C".parse::<KeyCombo>().expect("valid chord");
+        let mut pacer = FakeWorkflowPacer {
+            send_results: vec![1, 1, 0, 2],
+            ..FakeWorkflowPacer::with_on_sleep(
+                |_: usize, held: &mut HeldOutput, _: &mut Vec<PacedEvent>| {
+                    let one_shot = OneShot::VirtualKey(VK_TAB, &[VK_LMENU]);
+                    assert!(held.workflow_chord.admit(one_shot).is_none());
+                },
+            )
+        };
+        assert!(press_workflow_combo_with(&copy, &mut pacer));
+        assert_eq!(pacer.sleeps, 3);
+        assert!(matches!(
+            pacer.events.last(),
+            Some(PacedEvent::Send(edges)) if edges.last() == Some(&(VK_LCONTROL, true))
+        ));
+        assert!(matches!(pacer.held.workflow_chord, WorkflowChord::Up));
+    }
+
+    /// The user can switch windows while a chord waits for another one, so it
+    /// takes the layout of the window that will receive it.
+    #[test]
+    fn workflow_layout_after_wait() {
+        let copy = "Ctrl+C".parse::<KeyCombo>().expect("valid chord");
+        let layout = Arc::new(AtomicU16::new(1));
+
+        std::thread::scope(|scope| {
+            let running_chord = WORKFLOW_CHORD
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let waiting = scope.spawn(|| {
+                let mut pacer = FakeWorkflowPacer::new(Vec::new());
+                pacer.layout = Arc::clone(&layout);
+                assert!(press_workflow_combo_with(&copy, &mut pacer));
+                pacer.scans
+            });
+            // Long enough for a lookup made before the wait to see the old layout.
+            std::thread::sleep(Duration::from_millis(50));
+            layout.store(2, Ordering::SeqCst);
+            drop(running_chord);
+
+            let scans = waiting.join().expect("the waiting workflow finished");
+            assert_eq!(scans, [2; 4]);
+        });
+    }
+
+    /// A hold of the chord's ordinary key that starts while the workflow has it
+    /// down keeps it past the workflow's release. One that had the key first
+    /// prevents the workflow's press, as it does a one-shot chord's.
+    #[test]
+    fn workflow_key_hold_overlap() {
+        let left = "Left".parse::<KeyCombo>().expect("valid key");
+        let hold = HeldChordKind::Chord(left.clone(), HeldKeys::WholeChord);
+        let left_key = HeldKey::key(left.key());
+        let workflow_events = [
+            PacedEvent::Send(vec![(VK_LEFT, false)]),
+            PacedEvent::Sleep(WORKFLOW_CHORD_KEY_HOLD),
+        ];
+
+        // The hold starts during the 18 ms wait and takes over the key.
+        let mut pacer = FakeWorkflowPacer::with_on_sleep(
+            |_: usize, held: &mut HeldOutput, _: &mut Vec<PacedEvent>| {
+                let transition = held.transition_around(None, Some(&hold), &[]);
+                assert!(transition.down.is_empty());
+            },
+        );
+        assert!(press_workflow_combo_with(&left, &mut pacer));
+        assert_eq!(pacer.events, workflow_events);
+        let release = pacer.held.transition_around(Some(&hold), None, &[]);
+        assert_eq!(release.up, [left_key]);
+
+        // The hold was already down, so not even the modifiers are posted.
+        let chord = "Ctrl+Left".parse::<KeyCombo>().expect("valid chord");
+        let mut pacer = FakeWorkflowPacer::new(Vec::new());
+        pacer.held.transition_around(None, Some(&hold), &[]);
+        assert!(press_workflow_combo_with(&chord, &mut pacer));
+        assert!(pacer.events.is_empty());
+        let release = pacer.held.transition_around(Some(&hold), None, &[]);
+        assert_eq!(release.up, [left_key]);
+
+        // A hold that starts during the modifier lead presses the key itself,
+        // so the workflow only takes its modifiers back.
+        let mut pacer = FakeWorkflowPacer::with_on_sleep(
+            |sleep_index: usize, held: &mut HeldOutput, _: &mut Vec<PacedEvent>| {
+                if sleep_index == 0 {
+                    let transition = held.transition_around(None, Some(&hold), &[]);
+                    assert_eq!(transition.down, [left_key]);
+                }
+            },
+        );
+        assert!(press_workflow_combo_with(&chord, &mut pacer));
+        assert_eq!(
+            pacer.events,
+            [
+                PacedEvent::Send(vec![(VK_LCONTROL, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_MODIFIER_LEAD),
+                PacedEvent::Send(vec![(VK_LCONTROL, true)]),
+            ]
+        );
+    }
+
+    /// A refused up edge leaves its key down, so the chord keeps owning exactly
+    /// the refused keys and posts them again, in the same order, until
+    /// `SendInput` accepts them.
+    #[test]
+    fn workflow_chord_retries_a_refused_release() {
+        let rdp = "Ctrl+Alt+Home"
+            .parse::<KeyCombo>()
+            .expect("valid RDP escape chord");
+        let release = vec![(VK_HOME, true), (VK_LMENU, true), (VK_LCONTROL, true)];
+
+        // Refused outright, then only Home accepted, then the rest.
+        let mut pacer = FakeWorkflowPacer::with_send_results(vec![2, 1, 0, 1, 2]);
+        assert!(press_workflow_combo_with(&rdp, &mut pacer));
+        assert_eq!(
+            pacer.events[4..],
+            [
+                PacedEvent::Send(release.clone()),
+                PacedEvent::Sleep(WORKFLOW_RELEASE_RETRY_MIN),
+                PacedEvent::Send(release),
+                PacedEvent::Sleep(WORKFLOW_RELEASE_RETRY_MIN * 2),
+                PacedEvent::Send(vec![(VK_LMENU, true), (VK_LCONTROL, true)]),
+            ]
+        );
+        assert!(pacer.held.owners.is_empty());
+
+        // The modifiers of a chord that never got its key down retry as well.
+        let mut pacer = FakeWorkflowPacer::with_send_results(vec![1, 0, 1]);
+        assert!(press_workflow_combo_with(&rdp, &mut pacer));
+        assert_eq!(
+            pacer.events,
+            [
+                PacedEvent::Send(vec![(VK_LCONTROL, false), (VK_LMENU, false)]),
+                PacedEvent::Send(vec![(VK_LCONTROL, true)]),
+                PacedEvent::Sleep(WORKFLOW_RELEASE_RETRY_MIN),
+                PacedEvent::Send(vec![(VK_LCONTROL, true)]),
+            ]
+        );
+        assert!(pacer.held.owners.is_empty());
+
+        // A long refusal, such as a locked session, settles at the longest wait.
+        let mut results = vec![2, 1];
+        results.extend([0; 8]);
+        let mut pacer = FakeWorkflowPacer::with_send_results(results);
+        assert!(press_workflow_combo_with(&rdp, &mut pacer));
+        assert_eq!(
+            pacer.events[pacer.events.len() - 2],
+            PacedEvent::Sleep(WORKFLOW_RELEASE_RETRY_MAX)
+        );
+        assert!(pacer.held.owners.is_empty());
+    }
+
+    /// A rejected or partial modifier-down send cancels the workflow chord
+    /// before the ordinary key can fire bare, balances any modifiers that were
+    /// accepted, and rolls back `HeldOutput` ownership. A rejected key-down
+    /// similarly releases the modifiers immediately without a stray key-up.
+    #[test]
+    fn workflow_chord_send_failure() {
+        let rdp = "Ctrl+Alt+Home"
+            .parse::<KeyCombo>()
+            .expect("valid RDP escape chord");
+
+        // 1. Modifier batch completely rejected: no Home-down, no sleeps, clean ownership.
+        let mut rejected = FakeWorkflowPacer::with_send_results(vec![0]);
+        assert!(press_workflow_combo_with(&rdp, &mut rejected));
+        assert_eq!(
+            rejected.events,
+            [PacedEvent::Send(vec![
+                (VK_LCONTROL, false),
+                (VK_LMENU, false),
+            ])]
+        );
+        assert_eq!(
+            rejected
+                .held
+                .claim_keys(&[HeldKey::Control, HeldKey::Alt], &[]),
+            [HeldKey::Control, HeldKey::Alt],
+            "failed modifier batch must roll back HeldOutput ownership"
+        );
+
+        // 2. Partial modifier batch (only Ctrl accepted): immediately balances Ctrl-up, no Home-down.
+        let mut partial = FakeWorkflowPacer::with_send_results(vec![1, 1]);
+        assert!(press_workflow_combo_with(&rdp, &mut partial));
+        assert_eq!(
+            partial.events,
+            [
+                PacedEvent::Send(vec![(VK_LCONTROL, false), (VK_LMENU, false)]),
+                PacedEvent::Send(vec![(VK_LCONTROL, true)]),
+            ]
+        );
+        assert_eq!(
+            partial
+                .held
+                .claim_keys(&[HeldKey::Control, HeldKey::Alt], &[]),
+            [HeldKey::Control, HeldKey::Alt]
+        );
+
+        // 3. Modifiers succeed, Home-down rejected: immediately releases Alt-up + Ctrl-up without Home-up.
+        let mut key_rejected = FakeWorkflowPacer::with_send_results(vec![2, 0, 2]);
+        assert!(press_workflow_combo_with(&rdp, &mut key_rejected));
+        assert_eq!(
+            key_rejected.events,
+            [
+                PacedEvent::Send(vec![(VK_LCONTROL, false), (VK_LMENU, false)]),
+                PacedEvent::Sleep(WORKFLOW_CHORD_MODIFIER_LEAD),
+                PacedEvent::Send(vec![(VK_HOME, false)]),
+                PacedEvent::Send(vec![(VK_LMENU, true), (VK_LCONTROL, true)]),
+            ]
+        );
+        assert_eq!(
+            key_rejected
+                .held
+                .claim_keys(&[HeldKey::Control, HeldKey::Alt], &[]),
+            [HeldKey::Control, HeldKey::Alt]
+        );
     }
 
     #[test]
