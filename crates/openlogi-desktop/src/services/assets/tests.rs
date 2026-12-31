@@ -1323,6 +1323,15 @@ fn a_drawable_colour_variant_keeps_its_renders_and_metadata() {
         dir.join("58ee56b0-5ca6-4e7b-b764-2d1746094b78")
     );
     assert_eq!(first_front_marker_x(&asset), Some(535.0));
+    assert_eq!(
+        asset
+            .side_view
+            .as_ref()
+            .expect("the variant side view")
+            .image_path,
+        dir.join("642c5810-f750-48db-99b1-9dc46f750908"),
+        "a drawable depot-keyed variant must not use the base side view"
+    );
 }
 
 const G502X_PLUS_EXT2_FRONT: &str = "3253a30b-28e6-4704-85ea-a14a2e5b5df6";
