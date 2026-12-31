@@ -15,9 +15,10 @@ use crate::pointer_speed::{SavedSpeed, SpeedWrite};
 
 use super::devices::{
     FollowerCookieState, FollowerCookieWrite, RECONNECT_REAPPLY_CONFIRM_RETRIES,
-    VOLATILE_REAPPLY_CONFIRM_RETRIES, carry_lifecycle_budgets, configured_force_sensing,
-    configured_report_rate, configured_wheel_mode, keeps_os_layout, plan_disabled_keys_recovery,
-    plan_reapply, reapply_targets, reconnect_follower_cookies, saved_speed, stable_id,
+    VOLATILE_REAPPLY_CONFIRM_RETRIES, carry_lifecycle_budgets, configured_fn_lock,
+    configured_force_sensing, configured_report_rate, configured_wheel_mode, keeps_os_layout,
+    plan_disabled_keys_recovery, plan_reapply, reapply_targets, reconnect_follower_cookies,
+    saved_speed, stable_id,
 };
 use super::{AgentDevice, Orchestrator};
 
@@ -350,7 +351,7 @@ impl Orchestrator {
         if let Some(lighting) = device.and_then(|d| d.effective_lighting(&route_key)) {
             crate::hardware::set_lighting_in_background(self.shared.device(&route), lighting);
         }
-        if let Some(fn_lock) = self.config.fn_lock(key) {
+        if let Some(fn_lock) = configured_fn_lock(&self.config, dev) {
             self.shared.write_fn_lock_in_background(&route, fn_lock);
         }
         if let Some(force) = configured_force_sensing(&self.config, dev) {

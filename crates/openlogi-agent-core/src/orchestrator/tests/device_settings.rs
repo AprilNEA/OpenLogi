@@ -33,7 +33,7 @@ fn publishes(orch: &Orchestrator, (vendor, product): (u16, u16)) -> bool {
 
 /// A wheel-hold button scrolls sideways the way its main wheel scrolls: with
 /// the native invert bit, as the link it is reached by is set; without it, as
-/// the hook reverses it from the device-level setting.
+/// the hook reverses it from the same link setting.
 #[test]
 fn held_wheel_inversion_follows_the_main_wheel_on_its_link() {
     let mut config = Config::default();
@@ -65,9 +65,44 @@ fn held_wheel_inversion_follows_the_main_wheel_on_its_link() {
         ..Capabilities::default()
     });
     assert!(
-        wheel_inverted(&config, &device),
-        "the hook reverses from the device-level setting"
+        !wheel_inverted(&config, &device),
+        "the hook also follows the link override"
     );
+}
+
+#[test]
+fn disabling_a_reversed_mouse_never_writes_its_firmware() {
+    let mut config = Config::default();
+    config.set_invert_scroll("mouse", true);
+    let mut orch = orchestrator(config.clone());
+    let mut mouse = dev("mouse", 1, true);
+    mouse.capabilities = Some(Capabilities {
+        scroll_inversion: true,
+        ..Capabilities::default()
+    });
+    orch.devices.push(mouse);
+    orch.set_os_mouse_hook_available(true);
+    orch.rebuild();
+    orch.publications.wheel_writes.lock().unwrap().clear();
+
+    config.set_device_enabled("mouse", false);
+    orch.replace_config(config.clone());
+    assert!(wheel_writes_to(&orch, "mouse").is_empty());
+    config.set_device_enabled("mouse", true);
+    orch.replace_config(config);
+    assert!(!wheel_writes_to(&orch, "mouse").is_empty());
+}
+
+#[test]
+fn a_disabled_keyboard_defers_its_fn_lock_until_enabled() {
+    use crate::orchestrator::devices::configured_fn_lock;
+    let keyboard = keyboard("kbd", 1, true);
+    let mut config = Config::default();
+    config.set_fn_lock("kbd", true);
+    config.set_device_enabled("kbd", false);
+    assert_eq!(configured_fn_lock(&config, &keyboard), None);
+    config.set_device_enabled("kbd", true);
+    assert_eq!(configured_fn_lock(&config, &keyboard), Some(true));
 }
 
 #[test]
@@ -609,6 +644,13 @@ fn a_reload_writes_a_changed_force_only_to_an_online_enabled_device() {
         changed_force_sensing(&previous, &config, &devices),
         vec![(bolt(2), 6000)],
         "a disabled device is left native, and a removed force writes nothing"
+    );
+    let disabled = config.clone();
+    config.set_device_enabled("disabled", true);
+    assert_eq!(
+        changed_force_sensing(&disabled, &config, &devices),
+        vec![(bolt(3), 6000)],
+        "enabling writes the force saved while disabled"
     );
 }
 

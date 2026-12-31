@@ -270,11 +270,9 @@ impl Orchestrator {
         self.observable.set_camera_active(active);
         self.lights.manual_power.clear();
         let mut applied = 0;
-        for dev in self
-            .devices
-            .iter()
-            .filter(|dev| dev.online && dev.route.is_some())
-        {
+        for dev in self.devices.iter().filter(|dev| {
+            dev.online && dev.route.is_some() && self.config.device_enabled(&dev.config_key)
+        }) {
             let (Some(capabilities), Some(mut light)) = (
                 dev.light_capabilities,
                 self.config
@@ -334,6 +332,7 @@ impl Orchestrator {
 
     pub(super) fn effective_online_lights(&self) -> HashMap<String, LightSettings> {
         self.online_lights()
+            .filter(|(dev, _, _)| self.config.device_enabled(&dev.config_key))
             .filter_map(|(dev, _, _)| {
                 let light = self.effective_light_settings(&dev.config_key)?;
                 Some((dev.config_key.clone(), light))
@@ -350,6 +349,7 @@ impl Orchestrator {
         previous: &HashMap<String, LightSettings>,
     ) -> Vec<LightWrite> {
         self.online_lights()
+            .filter(|(dev, _, _)| self.config.device_enabled(&dev.config_key))
             .filter_map(|(dev, route, capabilities)| {
                 let light = self.effective_light_settings(&dev.config_key)?;
                 let unchanged = previous.get(&dev.config_key).is_some_and(|before| {

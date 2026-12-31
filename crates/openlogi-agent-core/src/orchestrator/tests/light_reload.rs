@@ -82,6 +82,25 @@ fn a_changed_light_setting_is_written() {
 }
 
 #[test]
+fn a_disabled_light_is_written_only_after_enabling() {
+    let initial = settings(true, 65, 4600);
+    let mut orch = with_light(config_with(Some(initial)), full_light());
+    let changed = settings(false, 80, 6500);
+    let mut config = config_with(Some(changed));
+    config.set_device_enabled(KEY, false);
+    assert!(orch.replace_config(config.clone()).is_empty());
+    config.set_device_enabled(KEY, true);
+    assert_eq!(
+        orch.replace_config(config),
+        vec![LightWrite {
+            route: route(),
+            light: changed,
+            capabilities: full_light(),
+        }]
+    );
+}
+
+#[test]
 fn a_change_the_light_cannot_take_is_not_written() {
     let brightness_only = LightCapabilities {
         power: true,
