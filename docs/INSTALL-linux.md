@@ -250,8 +250,10 @@ The packages and `install.sh` put the rules in `/usr/lib/udev/rules.d`. A file
 with the same name in `/etc/udev/rules.d` takes precedence over that copy. If
 the one in `/etc` has rules of its own, **Grant access…** leaves it alone and
 names it: remove that file and try again to use the bundled rules. A copy with
-the same rules, or an unmodified copy from an older OpenLogi, does not get in
-the way.
+the same rules does not get in the way. An unmodified OpenLogi copy in `/etc`
+is removed by **Grant access…** when the package ships the rules, so the
+packaged file takes effect again after upgrades. Without a packaged copy, it is
+kept, and a copy from an older OpenLogi is replaced with the current rules.
 
 Verify access (should open without error):
 

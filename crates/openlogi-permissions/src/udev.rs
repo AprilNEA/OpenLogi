@@ -45,7 +45,8 @@ use std::process::{Command, Stdio};
 const RULES: &str = include_str!("../../../packaging/linux/udev/70-openlogi.rules");
 
 /// The only rule lines an older release installed (v0.6.8 to v0.6.23). An
-/// unmodified copy of that file is ours, so [`place_rules`] replaces it.
+/// unmodified copy of that file is ours: [`place_rules`] removes it when the
+/// package ships the rules, and replaces it with [`RULES`] otherwise.
 const FIRST_RELEASE_RULES: &str = r#"SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", TAG+="uaccess"
 SUBSYSTEM=="hidraw", KERNELS=="*:046D:*", TAG+="uaccess"
 KERNEL=="uinput", TAG+="uaccess", OPTIONS+="static_node=uinput"
@@ -206,8 +207,8 @@ pub enum InstallError {
     /// The host's rules belong to a package manager or sandbox.
     #[error("the udev rules on this system are managed by {0}")]
     Managed(RulesManager),
-    /// The rules file could not be written.
-    #[error("could not write {}: {error}", path.display())]
+    /// The rules file could not be written or removed.
+    #[error("could not update {}: {error}", path.display())]
     Write {
         /// The file being written.
         path: PathBuf,
@@ -235,9 +236,11 @@ pub enum InstallError {
 }
 
 /// Needs root. Writes nothing when the installed file already matches, so a
-/// package's copy is left untouched and the run only re-applies it. Refuses
-/// with [`InstallError::Overridden`] when `/etc/udev/rules.d` holds a copy
-/// with other rules, which would take precedence over the bundled rules.
+/// package's copy is left untouched and the run only re-applies it. When the
+/// package ships the rules, an unmodified OpenLogi copy in `/etc/udev/rules.d`
+/// is removed so the package copy takes effect. Refuses with
+/// [`InstallError::Overridden`] when `/etc/udev/rules.d` holds a copy with
+/// other rules, which would take precedence over the bundled rules.
 pub fn install_rules() -> Result<(), InstallError> {
     if let Some(manager) = rules_manager() {
         return Err(InstallError::Managed(manager));
@@ -252,32 +255,49 @@ pub fn install_rules() -> Result<(), InstallError> {
     Ok(())
 }
 
-/// Write [`RULES`] into `admin_dir` unless `packaged_dir` already holds them.
-/// A copy in `admin_dir` with the same rule lines is left alone, whatever its
-/// comments. One with the first release's rule lines is replaced. Any other
-/// copy, or one that cannot be read, belongs to the administrator and is never
-/// overwritten. A dangling symlink counts as no copy.
+/// Makes the packaged copy in `packaged_dir` the one udev reads. When it
+/// holds [`RULES`], an unmodified OpenLogi copy in `admin_dir` is removed, so
+/// it cannot shadow the package after later upgrades. Otherwise a copy with
+/// the same rule lines is left alone, whatever its comments, and one with the
+/// first release's rule lines is replaced. Any other copy, or one that cannot
+/// be read, belongs to the administrator and is never changed. A dangling
+/// symlink counts as no copy.
 fn place_rules(packaged_dir: &Path, admin_dir: &Path) -> Result<(), InstallError> {
     let path = admin_dir.join(RULES_FILE);
     let overridden = || InstallError::Overridden { path: path.clone() };
+    let packaged = holds_rules(packaged_dir);
     match fs::read(&path) {
         Ok(current) => {
             let current = std::str::from_utf8(&current).map_err(|_| overridden())?;
-            if rule_lines(current).eq(rule_lines(RULES)) {
-                Ok(())
-            } else if rule_lines(current).eq(rule_lines(FIRST_RELEASE_RULES)) {
+            let first_release = rule_lines(current).eq(rule_lines(FIRST_RELEASE_RULES));
+            if !first_release && !rule_lines(current).eq(rule_lines(RULES)) {
+                Err(overridden())
+            } else if packaged {
+                remove_admin_copy(&path)
+            } else if first_release {
                 write_rules(admin_dir)
             } else {
-                Err(overridden())
+                Ok(())
             }
         }
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            if holds_rules(packaged_dir) {
+            if packaged {
                 return Ok(());
             }
             write_rules(admin_dir)
         }
         Err(_) => Err(overridden()),
+    }
+}
+
+/// Deletes the administrator's copy. A copy that is already gone counts as done.
+fn remove_admin_copy(path: &Path) -> Result<(), InstallError> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(InstallError::Write {
+            path: path.to_path_buf(),
+            error,
+        }),
+        _ => Ok(()),
     }
 }
 

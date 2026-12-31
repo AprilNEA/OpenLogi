@@ -605,7 +605,8 @@ window names the reason:
 - On Linux, your own `/etc/udev/rules.d/70-openlogi.rules` replaces the packaged
   copy in `/usr/lib/udev/rules.d`. **Grant access…** does not overwrite a copy
   with your own changes, so remove it if you want the bundled rules back. An
-  unmodified copy from an older OpenLogi does not get in the way.
+  unmodified OpenLogi copy is removed by **Grant access…** when the package
+  ships the rules, so the packaged file takes effect again.
 
 The config stops loading when a peer name is empty, `self`, or has surrounding
 whitespace or control characters, two peers share a name or public key, two
