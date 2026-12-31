@@ -11,13 +11,34 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use openlogi_core::binding::{ButtonId, HeldDrag};
+use openlogi_core::hid::Dpi;
 
 use crate::runtime::{HidppSessionId, PressToken};
 
-/// Raw-XY travel, in sensor counts, before a drag-hold press counts as a
-/// drag: below it the press is still a click, as a hand never holds a mouse
-/// perfectly still.
+/// Raw-XY travel, in the counts of a [`DRAG_START_DPI`] sensor, before a
+/// drag-hold press counts as a drag: below it the press is still a click, as a
+/// hand never holds a mouse perfectly still.
 const DRAG_START_COUNTS: f64 = 12.0;
+/// What an MX mouse is set to until its DPI is changed.
+const DRAG_START_DPI: f64 = 1000.0;
+
+/// The swipe a drag-hold press plays, and the travel that starts it.
+pub(super) struct DragStart {
+    kind: HeldDrag,
+    counts: f64,
+}
+
+impl DragStart {
+    /// A sensor counts one hand movement in proportion to its DPI. Without a
+    /// known `dpi` the mouse is taken to be at [`DRAG_START_DPI`].
+    pub(super) fn new(kind: HeldDrag, dpi: Option<Dpi>) -> Self {
+        let scale = dpi.map_or(1.0, |dpi| f64::from(u32::from(dpi)) / DRAG_START_DPI);
+        Self {
+            kind,
+            counts: DRAG_START_COUNTS * scale,
+        }
+    }
+}
 
 /// Plays a drag hold's trackpad gesture. The live output posts through
 /// `openlogi-inject`; tests record instead, so they never post real events.
@@ -85,7 +106,7 @@ enum Held {
     /// A drag hold still owing its click, gathering travel toward a drag.
     DragPending {
         token: PressToken,
-        kind: HeldDrag,
+        start: DragStart,
         travel: (f64, f64),
     },
     /// A drag hold playing its trackpad gesture.
@@ -141,19 +162,19 @@ pub(super) struct HeldInteractions {
 }
 
 impl HeldInteractions {
-    /// A press the runtime admitted: a drag hold of `drag`, or a plain held
+    /// A press the runtime admitted: a drag hold that plays `drag`, or a plain held
     /// press. A press already held there was released unseen and is canceled.
     pub(super) fn start(
         &mut self,
         session: &HidppSessionId,
         button: ButtonId,
         token: PressToken,
-        drag: Option<HeldDrag>,
+        drag: Option<DragStart>,
     ) {
         let held = match drag {
-            Some(kind) => Held::DragPending {
+            Some(start) => Held::DragPending {
                 token,
-                kind,
+                start,
                 travel: (0.0, 0.0),
             },
             None => Held::Press(token),
@@ -244,15 +265,15 @@ impl HeldInteractions {
             }
             Held::DragPending {
                 token,
-                kind,
+                start,
                 travel,
             } => {
                 let travel = (travel.0 + dx, travel.1 + dy);
-                if travel.0.hypot(travel.1) < DRAG_START_COUNTS {
+                if travel.0.hypot(travel.1) < start.counts {
                     (
                         Some(Held::DragPending {
                             token,
-                            kind,
+                            start,
                             travel,
                         }),
                         Motion::Gathering,
@@ -264,13 +285,14 @@ impl HeldInteractions {
                     for (_, glide) in self.glides.drain(..) {
                         glide.stop();
                     }
-                    match output.begin(kind, travel.0, travel.1, at) {
+                    match output.begin(start.kind, travel.0, travel.1, at) {
                         // The platform cannot play it: the press keeps its
                         // click, and gathers no further.
                         None => (Some(Held::Press(token)), Motion::Ignored),
-                        Some(drag) if use_hold(&token) => {
-                            (Some(Held::Dragging { token, drag }), Motion::Started(kind))
-                        }
+                        Some(drag) if use_hold(&token) => (
+                            Some(Held::Dragging { token, drag }),
+                            Motion::Started(start.kind),
+                        ),
                         Some(drag) => {
                             drag.cancel();
                             (None, Motion::Stale)
@@ -385,7 +407,7 @@ mod tests {
             &session(),
             ButtonId::Forward,
             token(),
-            Some(HeldDrag::TwoFingerSwipe),
+            Some(DragStart::new(HeldDrag::TwoFingerSwipe, None)),
         );
         let started = held.motion(
             (&session(), ButtonId::Forward),
@@ -470,7 +492,7 @@ mod tests {
             &session(),
             ButtonId::Forward,
             token(),
-            Some(HeldDrag::TwoFingerSwipe),
+            Some(DragStart::new(HeldDrag::TwoFingerSwipe, None)),
         );
         let outcome = held.motion(
             (&session(), ButtonId::Forward),
@@ -495,7 +517,7 @@ mod tests {
             &session(),
             ButtonId::Forward,
             token(),
-            Some(HeldDrag::TwoFingerSwipe),
+            Some(DragStart::new(HeldDrag::TwoFingerSwipe, None)),
         );
         assert!(held.drag_held(&session()), "pending");
         let _ = held.motion(
@@ -522,7 +544,7 @@ mod tests {
             &session(),
             ButtonId::Forward,
             token(),
-            Some(HeldDrag::TwoFingerSwipe),
+            Some(DragStart::new(HeldDrag::TwoFingerSwipe, None)),
         );
         let _ = held.motion(
             (&session(), ButtonId::Forward),
@@ -535,5 +557,37 @@ mod tests {
             output.seen()[2..],
             [Seen::GlideStopped, Seen::Began(HeldDrag::TwoFingerSwipe)]
         );
+    }
+    /// One hand movement decides click or drag the same way at every DPI.
+    #[test]
+    fn drag_hold_dpi_boundary() {
+        let outcome = |dpi: Option<u16>, millimetres: f64| {
+            let mut held = HeldInteractions::default();
+            held.start(
+                &session(),
+                ButtonId::Back,
+                token(),
+                Some(DragStart::new(
+                    HeldDrag::ThreeFingerSwipe,
+                    dpi.map(Dpi::new),
+                )),
+            );
+            let counts = millimetres / 25.4 * f64::from(dpi.unwrap_or(1000));
+            held.motion(
+                (&session(), ButtonId::Back),
+                (0.0, counts, Instant::now()),
+                &Recorder::default(),
+                |_| true,
+                |_| true,
+            )
+        };
+        for dpi in [None, Some(400), Some(1000), Some(3200), Some(8000)] {
+            assert_eq!(outcome(dpi, 0.25), Motion::Gathering, "{dpi:?}");
+            assert_eq!(
+                outcome(dpi, 0.35),
+                Motion::Started(HeldDrag::ThreeFingerSwipe),
+                "{dpi:?}"
+            );
+        }
     }
 }

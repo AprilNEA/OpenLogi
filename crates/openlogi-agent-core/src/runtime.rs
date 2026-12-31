@@ -834,6 +834,12 @@ impl ActionDispatcher {
         self.executor.host_mode_entered(device_key);
     }
 
+    /// The DPI config or an action last set. Precision mode and a held DPI
+    /// shift lower it without a change here.
+    pub(crate) fn known_dpi(&self, device_key: &str) -> Option<Dpi> {
+        self.executor.dpi_cycle.read().ok()?.current(device_key)
+    }
+
     /// Does not block the input callback.
     pub fn dispatch(&self, action: &Action, device_key: Option<&str>) {
         self.executor.dispatch(action, device_key);
