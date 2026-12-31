@@ -4,12 +4,16 @@ Lean 4 models of a few OpenLogi algorithms, and machine-checked proofs about the
 
 A proof covers the model, not the Rust code. Each model names the Rust source it describes; when that source changes, update the model in the same pull request.
 
-| Module | Claim | Status |
+| Module | Claim | Holds when |
 |---|---|---|
-| `DeviceLocks` | Device reads and writes never deadlock, for any number of devices and requests | Planned |
-| `LabelLeaders` | The leader lines of the mouse labels never cross | Planned; false until the Rust card order is fixed |
-| `GlideCurve` | A momentum glide covers the same distance for every shape and frame rate | Planned |
-| `CursorEntry` | A cursor that arrives through Flow lands on a display, away from every exposed edge | Planned |
+| `DeviceLocks` | Device reads and writes never deadlock, for any number of devices and requests | Device I/O has a deadline, and the other assumptions listed in `Model.lean` hold |
+| `LabelLeaders` | The leader lines on one side of the mouse never cross, and every control gets a card | Every control is on the model, and no two cards share a height |
+| `GlideCurve` | A momentum glide covers `startSpeed * length`, for every shape and frame rate | Always, up to rounding |
+| `CursorEntry` | A cursor that arrives through Flow lands on a display, away from every exposed edge | Displays do not overlap and are more than 3 units wide and high; every exposed edge on the entry side is longer than 2 units |
+
+`CursorEntry.sliver_touches_edge` shows that the last condition is needed: when two displays are 2 units out of line, a cursor can enter through the sliver between them and touch the edge around the corner.
+
+The models use rational or real numbers, so no proof says anything about floating-point rounding.
 
 ## Layout
 
@@ -37,4 +41,4 @@ lake lint             # unused arguments, missing doc strings
 lake check            # replays the proofs in the kernel, rejects added axioms
 ```
 
-Run the first three while you work. `lake check` needs [bubblewrap](https://github.com/containers/bubblewrap), so it runs only on Linux, and takes minutes: run it before you merge.
+Run the first three while you work. `lake check` needs [bubblewrap](https://github.com/containers/bubblewrap), so it runs only on Linux, and takes about 13 minutes: run it before you merge.
