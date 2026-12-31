@@ -1,5 +1,4 @@
-//! `openlogi diag zones` — light each HID++ `0x8081` zone of a keyboard alone
-//! and record which key it drives, the map per-key colours need.
+//! Per-key colours need a map of which key each HID++ `0x8081` zone drives.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -29,14 +28,11 @@ pub struct ZonesArgs {
     pub output: PathBuf,
 }
 
-/// What one answer at the prompt asks the walk to do.
 #[derive(Debug, PartialEq, Eq)]
 enum Answer {
-    /// The key the lit zone drives, or `None` when nothing visible lit.
+    /// `None` when nothing visible lit.
     Key(Option<String>),
-    /// Go back one zone.
     Back,
-    /// End the walk.
     Quit,
 }
 
@@ -100,7 +96,6 @@ pub async fn run(args: ZonesArgs) -> Result<()> {
     Ok(())
 }
 
-/// Ask which key `zone` lit, reading the answer off the async runtime.
 /// `None` at the end of input.
 async fn prompt(zone: LitZone) -> Result<Option<String>> {
     print!(
@@ -120,8 +115,7 @@ async fn prompt(zone: LitZone) -> Result<Option<String>> {
     Ok(line)
 }
 
-/// The zone map as tab-separated `zone_id` (hex) and `key`; an empty key means
-/// nothing visible lit.
+/// An empty key means nothing visible lit.
 fn render(keys: &BTreeMap<u8, Option<String>>) -> String {
     let mut out = String::from("zone_id\tkey\n");
     for (zone_id, key) in keys {

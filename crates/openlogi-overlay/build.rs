@@ -1,6 +1,5 @@
-//! Build script for openlogi-overlay: embeds the Windows exe resources — the
-//! app icon and a VERSIONINFO block — so Task Manager and Explorer identify
-//! the ring helper instead of showing a generic blank binary.
+//! Embeds the Windows exe resources so Task Manager and Explorer identify the
+//! ring helper instead of showing a generic blank binary.
 //!
 //! Kept in sync with its twins in `crates/openlogi-agent/build.rs` and
 //! `crates/openlogi-desktop/build.rs` — only the description/filename strings

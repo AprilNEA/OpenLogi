@@ -24,8 +24,8 @@ const CMD_SHIFT: Modifiers = Modifiers {
     function: false,
 };
 
-/// A keystroke as GPUI's platforms report a shifted digit or symbol: the
-/// shifted character, without Shift.
+/// GPUI's platforms report a shifted digit or symbol as the shifted character,
+/// without Shift.
 fn reported(key: &str) -> Keystroke {
     Keystroke {
         modifiers: Modifiers {
@@ -96,8 +96,6 @@ fn shift_that_gpui_keeps_still_records() {
     );
 }
 
-/// A window whose root handles `CloseProbe` (bound to Cmd+W) and renders a
-/// recording area while `show_record_area` is set.
 struct Probe {
     focus: FocusHandle,
     record_area: FocusHandle,

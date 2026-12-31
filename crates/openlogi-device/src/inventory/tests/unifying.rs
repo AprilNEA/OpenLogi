@@ -331,8 +331,8 @@ const K470_FEATURES: [(u16, u8); 19] = [
 /// slot walking at the same time.
 const K470_REQUEST: Duration = Duration::from_millis(150);
 
-/// A K470 answering its first-sight walk. The battery replies are the ones
-/// #2444's reporter read from it; the four controls' ids are not a capture.
+/// The battery replies are the ones #2444's reporter read from a K470; the four
+/// controls' ids are not a capture.
 fn k470(request: &[u8]) -> Vec<u8> {
     const NAME: &[u8] = b"Wireless Keyboard";
     let mut response = vec![0; 20];

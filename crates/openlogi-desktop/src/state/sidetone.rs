@@ -1,13 +1,9 @@
-//! Headset sidetone: the level the headset plays the microphone back at.
-//!
 //! The headset stores the level itself and keeps it across power cycles, so
-//! nothing is persisted here. The reading is the swr-backed device query the
-//! device-read service owns, and the slider shows it.
+//! nothing is persisted here.
 //!
-//! A release of the slider writes the headset. Its answer is the level the
-//! headset confirms. A refusal reads the headset again, so the slider returns
-//! to the headset's own level; as for a mouse with no saved pointer speed,
-//! nothing else needs marking.
+//! A refusal reads the headset again, so the slider returns to the headset's
+//! own level; as for a mouse with no saved pointer speed, nothing else needs
+//! marking.
 
 use openlogi_core::hid::{DeviceRoute, SidetoneLevel, WriteError};
 use tracing::{debug, warn};
@@ -25,9 +21,8 @@ impl AppState {
         self.current_record().is_some_and(has_sidetone)
     }
 
-    /// The route to write the active headset's sidetone on, or `None` when it
-    /// has no `0x8300` or is offline. A wireless headset that is switched off
-    /// keeps its dongle's route, so the route alone does not say it answers.
+    /// A wireless headset that is switched off keeps its dongle's route, so the
+    /// route alone does not say it answers.
     #[must_use]
     pub fn current_sidetone_route(&self) -> Option<&DeviceRoute> {
         self.writable_sidetone().map(|(_, route)| route)
@@ -85,15 +80,12 @@ impl AppState {
         StateEvent::SidetoneChanged(key.clone()).into()
     }
 
-    /// Re-run `key`'s exhausted sidetone read — the "click to retry"
-    /// affordance on a [`SidetoneLoad::Failed`] headset.
     pub(crate) fn retry_sidetone_read(&mut self, key: &DeviceKey) -> StateEvents {
         self.pointer.reads.retry_sidetone(key);
         StateEvent::SidetoneChanged(key.clone()).into()
     }
 
-    /// `key`'s headset came back online: read it again in case another host
-    /// changed its level.
+    /// Read again in case another host changed its level.
     pub(super) fn sidetone_reconnected(&mut self, key: &DeviceKey) {
         self.pointer.reads.refresh_sidetone(key);
     }

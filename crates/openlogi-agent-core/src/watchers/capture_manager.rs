@@ -1,10 +1,6 @@
-//! The select loop the gesture and keyboard capture managers share.
-//!
-//! The two managers deliberately keep separate state machines (see
-//! [`super::capture_session`]): how many slots they track, how they lease the
-//! receiver, and what retiring a session cancels all differ. What they wait
-//! on, and in which order, does not. [`run`] is that loop; a
-//! [`CaptureManager`] is the state machine it drives.
+//! The gesture and keyboard managers deliberately keep separate state machines:
+//! what keys a slot, what a session targets, and what retiring a session cancels
+//! all differ. What they wait on, and in which order, does not.
 
 use openlogi_hid::{DeviceIoGate, PendingCaptureRestore};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -14,25 +10,19 @@ use super::retry::wait_for_deadline;
 use super::shutdown::ManagerCompletion;
 use crate::receiver_access::ReceiverRequestState;
 
-/// Firmware ownership a finished session could not release, and when its
-/// manager may next try.
 pub(super) struct PendingRestore {
     pub(super) token: PendingCaptureRestore,
     pub(super) retry_at: Instant,
 }
 
-/// One capture manager's state machine, as [`run`] drives it.
 pub(super) trait CaptureManager {
-    /// What the orchestrator publishes for this manager to keep armed.
     type Published: Clone;
-    /// An ordered report from one of the manager's session tasks.
     type Event;
 
-    /// Bring the tracked sessions in line with `published`. Only called while
-    /// host device I/O is allowed.
+    /// Only called while host device I/O is allowed.
     async fn reconcile(&mut self, requests: &ReceiverRequestState, published: &Self::Published);
 
-    /// Apply one session report. Returns whether it calls for a reconcile.
+    /// Returns whether the report calls for a reconcile.
     fn handle_session_event(
         &mut self,
         event: Self::Event,
@@ -41,18 +31,15 @@ pub(super) trait CaptureManager {
         published: &watch::Receiver<Self::Published>,
     ) -> bool;
 
-    /// The next instant recovery work can make progress, if any.
     fn deadline(&self, requests: &ReceiverRequestState, device_io_allowed: bool)
     -> Option<Instant>;
 
-    /// Whether any finished session still owes the firmware a restore.
     fn has_pending_restores(&self) -> bool;
 
-    /// Make every owed restore due now.
     fn expedite_pending_restores(&mut self);
 
-    /// Stop every tracked session, wait for each ordered completion, then
-    /// retain and retry owed restores until firmware ownership is released.
+    /// Must wait for each session's ordered completion, then retain and retry
+    /// owed restores until firmware ownership is released.
     async fn drain_for_shutdown(
         &mut self,
         events: &mut mpsc::UnboundedReceiver<Self::Event>,
@@ -61,25 +48,20 @@ pub(super) trait CaptureManager {
     );
 }
 
-/// Everything [`run`] waits on.
 pub(super) struct ManagerInputs<M: CaptureManager> {
-    /// The orchestrator's publication for this manager.
     pub(super) published: watch::Receiver<M::Published>,
-    /// Exclusive receiver requests, which suspend capture on every device
-    /// that pairing or a host transition takes.
+    /// These suspend capture on every device that pairing or a host transition
+    /// takes.
     pub(super) receiver_requests: watch::Receiver<ReceiverRequestState>,
-    /// Inventory channel publications: a change can unblock an owed restore.
+    /// A change can unblock an owed restore.
     pub(super) registry_changes: watch::Receiver<()>,
-    /// Host device-I/O gate.
     pub(super) device_io: DeviceIoGate,
-    /// Reports from the manager's session tasks.
     pub(super) events: mpsc::UnboundedReceiver<M::Event>,
-    /// The process lifecycle's stop request.
     pub(super) shutdown: oneshot::Receiver<()>,
 }
 
-/// A registry change matters only while a restore is owed; otherwise this
-/// never resolves. Returns whether the registry is still open.
+/// A registry change matters only while a restore is owed. Returns whether the
+/// registry is still open.
 async fn wait_for_registry_change(
     changes: &mut watch::Receiver<()>,
     has_pending_restore: bool,
@@ -90,8 +72,6 @@ async fn wait_for_registry_change(
     changes.changed().await.is_ok()
 }
 
-/// Drive `manager` until the lifecycle asks it to stop or one of its
-/// control-plane sources closes. Runs for the lifetime of the process.
 pub(super) async fn run<M: CaptureManager>(
     mut manager: M,
     inputs: ManagerInputs<M>,

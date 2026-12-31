@@ -1,15 +1,11 @@
-//! Step outputs for GitHub Actions.
-
 use std::io::Write as _;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, ensure};
 
-/// The variable GitHub Actions names a step's output file in.
 const OUTPUT_ENV: &str = "GITHUB_OUTPUT";
 
-/// Append `outputs` to the step's output file as `key=value` lines. Outside
-/// GitHub Actions, where the variable is unset, this does nothing.
+/// Does nothing outside GitHub Actions, where the variable is unset.
 pub(crate) fn write(outputs: &[(&str, &str)]) -> Result<()> {
     let Some(path) = std::env::var_os(OUTPUT_ENV) else {
         return Ok(());

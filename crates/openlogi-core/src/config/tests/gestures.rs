@@ -1,11 +1,8 @@
-//! Gesture mode as a per-button shape: seeding, demoting, and what survives a save.
-
 use super::*;
 
 #[test]
 fn set_gesture_direction_upgrades_single_to_gesture() {
     let mut cfg = Config::default();
-    // Start from a Single binding, then bind a swipe direction.
     cfg.set_binding(
         "2b042",
         ButtonId::Back,
@@ -15,7 +12,6 @@ fn set_gesture_direction_upgrades_single_to_gesture() {
 
     match cfg.stored_bindings("2b042").get(&ButtonId::Back) {
         Some(Binding::Gesture(map)) => {
-            // The prior single action is preserved as the Click entry.
             assert_eq!(
                 map.get(&GestureDirection::Click),
                 Some(&Action::BrowserBack)
@@ -57,7 +53,6 @@ fn set_gesture_direction_on_fresh_gesture_button_seeds_click() {
 #[test]
 fn set_gesture_mode_seeds_a_fresh_button_with_full_directions() {
     let mut cfg = Config::default();
-    // The dedicated HID++ gesture button gets the full default direction map.
     cfg.set_gesture_mode("2b042", ButtonId::GestureButton, true);
     match cfg.stored_bindings("2b042").get(&ButtonId::GestureButton) {
         Some(Binding::Gesture(map)) => {
@@ -68,9 +63,8 @@ fn set_gesture_mode_seeds_a_fresh_button_with_full_directions() {
         other => panic!("expected full default gesture map, got {other:?}"),
     }
 
-    // A fresh OS-hook button also gets all five directions, not just a Click:
-    // its native action stays as Click, and the swipe arms are defaults — so
-    // the GUI's shown defaults are exactly what the runtime dispatches.
+    // All five directions, not just a Click, so the GUI's shown defaults are
+    // exactly what the runtime dispatches.
     cfg.set_gesture_mode("2b042", ButtonId::Forward, true);
     match cfg.stored_bindings("2b042").get(&ButtonId::Forward) {
         Some(Binding::Gesture(map)) => {
@@ -89,16 +83,12 @@ fn set_gesture_mode_seeds_a_fresh_button_with_full_directions() {
         }
         other => panic!("expected full gesture map for Forward, got {other:?}"),
     }
-    // Both promotions coexist — no exclusivity.
     assert!(cfg.is_gesture_mode("2b042", ButtonId::GestureButton));
     assert!(cfg.is_gesture_mode("2b042", ButtonId::Forward));
 }
 
 #[test]
 fn gesture_state_roundtrips_through_shapes_without_the_owner_field() {
-    // Since v4 the binding shape is the whole persisted truth: gesture
-    // state survives a save/load cycle with no `gesture_owner` scalar in
-    // the document.
     let mut cfg = Config::default();
     cfg.set_gesture_mode("2b042", ButtonId::Back, true);
     cfg.set_gesture_mode("4082d", ButtonId::GestureButton, false);
@@ -118,8 +108,7 @@ fn gesture_state_roundtrips_through_shapes_without_the_owner_field() {
 #[test]
 fn invalid_gesture_owner_string_is_tolerated_not_fatal() {
     // A hand-edit typo in gesture_owner must NOT fail the whole-document parse
-    // (which would revert every device's settings to defaults). It degrades
-    // to "infer" while the rest of the device config survives.
+    // (which would revert every device's settings to defaults).
     let toml = "\
 schema_version = 2
 
@@ -135,22 +124,15 @@ Back = \"Copy\"
 
     let cfg =
         Config::load_from_path(&path).expect("an invalid gesture_owner must not fail the load");
-    // The rest of the device config survived...
     assert_eq!(
         cfg.stored_bindings("2b042").get(&ButtonId::Back),
         Some(&Binding::Single(Action::Copy))
     );
-    // ...and the bad owner degraded to inference (HID++ button default here),
-    // so the dedicated button keeps its default gesture mode.
     assert!(cfg.is_gesture_mode("2b042", ButtonId::GestureButton));
 }
 
-// ── Shape-driven gesture mode (the owner lock removed) ──
-
 #[test]
 fn gesture_mode_is_per_button_and_not_exclusive() {
-    // The owner lock is gone: promoting a second button must not demote the
-    // dedicated gesture button's default gesture mode.
     let mut cfg = Config::default();
     cfg.set_gesture_mode("2b042", ButtonId::MiddleClick, true);
 
@@ -166,8 +148,6 @@ fn gesture_mode_is_per_button_and_not_exclusive() {
 
 #[test]
 fn set_gesture_mode_on_keeps_click_and_seeds_directions() {
-    // Promoting a single-bound button keeps its action as the Click entry
-    // and seeds every swipe arm, so the button exposes the full five-way set.
     let mut cfg = Config::default();
     cfg.set_binding("2b042", ButtonId::Back, Binding::Single(Action::Copy));
     cfg.set_gesture_mode("2b042", ButtonId::Back, true);
@@ -215,7 +195,7 @@ fn set_gesture_mode_off_demotes_to_the_click_action() {
 #[test]
 fn set_gesture_mode_off_without_click_falls_back_to_the_default() {
     // A sparse hand-edited map with no Click must not demote to a dead
-    // Single(None) — the button falls back to its canonical single default.
+    // Single(None).
     let mut cfg = Config::default();
     let mut map = BTreeMap::new();
     map.insert(GestureDirection::Up, Action::Copy);

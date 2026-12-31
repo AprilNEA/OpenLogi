@@ -95,21 +95,17 @@ pub fn is_reserved_keyboard_control(cid: u16) -> bool {
     RESERVED_KEYBOARD_CONTROLS.contains(&cid)
 }
 
-/// Which keys the keyboard session captures, by the plane each one reports
-/// on. Both maps dispatch the edges they emit as the [`ButtonId`] the caller
-/// chose.
+/// Which keys the keyboard session captures, by the plane each reports on.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct KeyboardWanted {
     /// `0x1b04` controls to divert, keyed by control ID. Controls the device
-    /// doesn't expose (or can't divert) are skipped with a debug log, so a
-    /// partially-supported keyboard degrades per key rather than failing whole.
+    /// doesn't expose (or can't divert) are skipped, so a partially-supported
+    /// keyboard degrades per key rather than failing whole.
     pub controls: BTreeMap<u16, ButtonId>,
     /// Keypad grid keys to observe, keyed by the wire index the vendor report
     /// carries (the numbering [`openlogi_core::binding::GridKey`] pins).
-    /// Arming them writes nothing to the device.
     pub grid: BTreeMap<u8, ButtonId>,
-    /// The G-series gaming cluster: whether to take the G-key row, and
-    /// which keys above it to listen to.
+    /// What to do with the G-series gaming cluster.
     pub gaming: GamingWanted,
 }
 
@@ -125,18 +121,12 @@ pub struct GamingWanted {
 }
 
 /// Capture the requested keyboard controls on `route` until `host.shutdown`
-/// resolves, forwarding [`CapturedInput::ButtonDown`] and
-/// [`CapturedInput::ButtonUp`] edges to `host.sink`.
+/// resolves.
 ///
-/// `wanted` names the keys to capture as a [`KeyboardWanted`]: `0x1b04`
-/// controls to divert and keypad grid keys to observe, each mapped to the
-/// [`ButtonId`] its edges dispatch as. The caller publishes only the keys
-/// that carry a real binding, possibly none. The session follows every new
-/// value in place: it hands back the controls that left the set, diverts the
-/// controls that joined it, and does not write a control that stays; grid
-/// keys need no write at all. A per-app binding change therefore costs a few
-/// writes instead of a full re-arm, during which every key would run its
-/// native function (#2140).
+/// The session follows every new value of `wanted` in place and does not write
+/// a control that stays. A per-app binding change therefore costs a few writes
+/// instead of a full re-arm, during which every key would run its native
+/// function (#2140).
 ///
 /// Runs on the exact channel currently published by `host.registry`. A
 /// registry miss returns [`CaptureError::DeviceNotFound`] without falling back
@@ -159,12 +149,6 @@ pub async fn run_keyboard_capture_session(
     Ok(run_capture(shared, armed, host).await)
 }
 
-/// Divert the wanted controls of the keyboard behind `shared`.
-///
-/// A failure mid-way tries to hand every possibly-diverted control back to the
-/// firmware. If compensation is incomplete, the returned failure carries an
-/// opaque restore capability for the manager to retain and retry.
-///
 /// A stop on `shutdown` ends arming before the first divert. After that, the
 /// caller hears it once the keys are armed.
 async fn arm_keyboard(
@@ -182,8 +166,6 @@ async fn arm_keyboard(
     Ok(armed)
 }
 
-/// Look up what arming needs to know about the keyboard behind `shared`, with
-/// no key diverted yet.
 async fn read_keyboard(
     shared: &SharedChannel,
     wanted: watch::Receiver<KeyboardWanted>,
@@ -224,20 +206,17 @@ async fn read_keyboard(
     })
 }
 
-/// The keys a session dispatches, and which of them are held. The report
-/// handler reads it on the channel's read thread while a divert-set change
-/// updates it, so the session and the handler share it behind a `Mutex`.
+/// The report handler reads it on the channel's read thread while a divert-set
+/// change updates it, so the session and the handler share it behind a
+/// `Mutex`.
 #[derive(Debug, Default)]
 struct DivertedKeys {
-    /// Every key the session has diverted, and the button it dispatches as.
     buttons: BTreeMap<u16, ButtonId>,
-    /// The diverted keys physically held, as of the last report.
     held: BTreeSet<u16>,
 }
 
 impl DivertedKeys {
-    /// Diff one full diverted-control snapshot into exactly one edge per
-    /// physical transition. Unchanged snapshots are deliberately silent.
+    /// Unchanged snapshots are deliberately silent.
     fn report(&mut self, cids: &[u16], sink: &mpsc::UnboundedSender<CapturedInput>) {
         for (&cid, &button) in &self.buttons {
             let now = cids.contains(&cid);
@@ -255,25 +234,20 @@ impl DivertedKeys {
         }
     }
 
-    /// Stop dispatching `cid`. A press still held gets no release edge: the
-    /// binding change that removed the key also cancels the owner's input
-    /// lifecycles.
+    /// A press still held gets no release edge: the binding change that
+    /// removed the key also cancels the owner's input lifecycles.
     fn remove(&mut self, cid: u16) {
         self.buttons.remove(&cid);
         self.held.remove(&cid);
     }
 }
 
-/// The firmware writes that take a session from the keys it has diverted to
-/// the keys its owner wants. A key in both sets is not written: it stays
-/// diverted, so it never runs its native function in between.
+/// A key in both sets is not written: it stays diverted, so it never runs its
+/// native function in between.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct DivertChange {
-    /// Diverted keys the owner no longer wants, to hand back to the firmware.
     hand_back: Vec<u16>,
-    /// Wanted keys this keyboard can divert that are not diverted yet.
     divert: Vec<(u16, ButtonId)>,
-    /// Diverted keys that stay, with the button each dispatches as now.
     keep: Vec<(u16, ButtonId)>,
 }
 
@@ -301,15 +275,11 @@ impl DivertChange {
         change
     }
 
-    /// Whether the change writes nothing.
     fn writes_nothing(&self) -> bool {
         self.hand_back.is_empty() && self.divert.is_empty()
     }
 }
 
-/// Whether a session may divert `cid` on the keyboard whose `0x1b04` control
-/// table is `table`. A key it may not divert is logged and left native, so
-/// support degrades per key.
 fn can_divert(cid: u16, table: &[CtrlIdInfo]) -> bool {
     if is_reserved_keyboard_control(cid) {
         warn!(
@@ -328,23 +298,16 @@ fn can_divert(cid: u16, table: &[CtrlIdInfo]) -> bool {
     divertable
 }
 
-/// Marks a grid-key frame's payload as the held-id list.
 const GRID_ID_LIST: u8 = 0x01;
 
-/// Decode one keypad grid-key vendor PDU into the ids it reports held.
-///
 /// The MX Creative Keypad's framing, hardware-verified 2026-10: a 32-byte
 /// report `13 ff 02 00 [seq] 01 [id, …]` (channel framing owned by
-/// [`crate::keypad_vendor`]) whose NUL-terminated payload lists
-/// every grid key held *now* — a press names the key, the release that
-/// follows names none, and a chord names every held key in one frame. `seq`
-/// is a rolling counter (`c0`…`cf` on a live capture) that carries no edge
-/// of its own; the reference decoder (`node-logitech-mx-creative-console`)
-/// reads the payload the same way. Both payload selectors are pinned (`00`
-/// sub-report, `01` id-list marker). Anything else on the node — HID++
-/// replies, drawing acks, other vendor traffic — decodes to `None`; the
-/// index table itself is owned by [`openlogi_core::binding::GridKey`], so
-/// this decodes a frame, not identity.
+/// [`crate::keypad_vendor`]) whose NUL-terminated payload lists every grid key
+/// held *now* — a press names the key, the release that follows names none,
+/// and a chord names every held key in one frame. `seq` is a rolling counter
+/// (`c0`…`cf` on a live capture) that carries no edge of its own; the
+/// reference decoder (`node-logitech-mx-creative-console`) reads the payload
+/// the same way.
 fn grid_key_frame(bytes: &[u8]) -> Option<impl Iterator<Item = u8> + '_> {
     match input_payload(bytes, VendorFunction::GridKeys)? {
         [_seq, GRID_ID_LIST, ids @ ..] if !ids.is_empty() => {
@@ -354,10 +317,8 @@ fn grid_key_frame(bytes: &[u8]) -> Option<impl Iterator<Item = u8> + '_> {
     }
 }
 
-/// Diff one grid-key vendor frame's held set against `down` into edges: a
-/// bound key the frame newly holds goes down, a held one it no longer names
-/// comes up, releases first. Repeated frames change nothing, and unbound
-/// indices never enter the state, so their firmware function is all they do.
+/// Unbound indices never enter the state, so their firmware function is all
+/// they do.
 fn emit_grid_edges(
     down: &mut BTreeSet<u8>,
     bytes: &[u8],
@@ -377,64 +338,59 @@ fn emit_grid_edges(
     *down = held;
 }
 
-/// The keypad grid keys a session dispatches, and which of them are held.
-/// The raw-report handler reads it on the channel's read thread while a
-/// wanted-set change updates it, so it is shared like [`DivertedKeys`]. No
-/// firmware state is owned here — these keys report whatever the binding does.
+/// Shared like [`DivertedKeys`]. No firmware state is owned here — these keys
+/// report whatever the binding does.
 #[derive(Debug, Default)]
 struct GridKeys {
-    /// Bound grid keys, keyed by the wire index.
     buttons: BTreeMap<u8, ButtonId>,
-    /// The bound grid keys physically held, as of the last frame.
     held: BTreeSet<u8>,
 }
 
 impl GridKeys {
-    /// Diff one vendor frame into edges (see [`emit_grid_edges`]).
     fn report(&mut self, bytes: &[u8], sink: &mpsc::UnboundedSender<CapturedInput>) {
         emit_grid_edges(&mut self.held, bytes, &self.buttons, sink);
     }
 
-    /// Dispatch `wanted` from now on. A held key that left the set is
-    /// forgotten without a release edge, as [`DivertedKeys::remove`] does.
+    /// A held key that left the set gets no release edge, as in
+    /// [`DivertedKeys::remove`].
     fn follow(&mut self, wanted: &BTreeMap<u8, ButtonId>) {
         self.buttons.clone_from(wanted);
         self.held.retain(|index| wanted.contains_key(index));
     }
 }
 
-/// Where a keyboard's M-key and MR features sit in its feature table, or
-/// `None` for one it lacks. The G-key row's `0x8010` index travels in its
-/// [`GRow`].
+/// `None` for a feature the keyboard lacks.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct GamingFeatures {
     m_keys: Option<u8>,
     macro_record: Option<u8>,
 }
 
-/// Who owns a G-series keyboard's `0x8010` G-key row, as far as the session
-/// has written it. A write passes through an owed state while it is in
-/// flight and stays there when it fails, since a transport failure does not
-/// prove the firmware ignored it.
+/// A write passes through an owed state while it is in flight and stays there
+/// when it fails, since a transport failure does not prove the firmware
+/// ignored it.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum GRow {
-    /// The gaming cluster has not been looked up: nothing has asked for it.
+    /// Nothing has asked for the gaming cluster.
     #[default]
     NotLookedUp,
-    /// The keyboard has no `0x8010`, so it has no row to take.
     NoGKeys,
-    /// The row runs its onboard actions.
-    Free { index: u8 },
-    /// The take has been written but has not landed.
-    TakeOwed { index: u8 },
+    Free {
+        index: u8,
+    },
+    TakeOwed {
+        index: u8,
+    },
     /// The firmware reports the row instead of running its onboard actions.
-    Taken { index: u8 },
-    /// The release has been written but has not landed.
-    ReleaseOwed { index: u8 },
+    Taken {
+        index: u8,
+    },
+    ReleaseOwed {
+        index: u8,
+    },
 }
 
 impl GRow {
-    /// The `0x8010` index the row's reports arrive on, once looked up.
     fn index(self) -> Option<u8> {
         match self {
             Self::NotLookedUp | Self::NoGKeys => None,
@@ -445,12 +401,11 @@ impl GRow {
         }
     }
 
-    /// The row's index from the moment its take is written until its
-    /// release is: the firmware has been asked to report the row. Its
-    /// reports dispatch from before the take lands, so the first one is not
-    /// dropped, and a wake takes it again. A row being handed back does
-    /// neither: the owner no longer wants it, and a press it dispatched
-    /// would lose its release once the firmware has the row back.
+    /// The firmware has been asked to report the row. Its reports dispatch
+    /// from before the take lands, so the first one is not dropped, and a wake
+    /// takes it again. A row being handed back does neither: the owner no
+    /// longer wants it, and a press it dispatched would lose its release once
+    /// the firmware has the row back.
     fn claimed(self) -> Option<u8> {
         match self {
             Self::TakeOwed { index } | Self::Taken { index } => Some(index),
@@ -460,14 +415,12 @@ impl GRow {
         }
     }
 
-    /// The row's index while the firmware may hold it, so teardown hands it
-    /// back: exactly the states [`Self::release`] writes from.
+    /// The firmware may hold the row in these states, so teardown hands it
+    /// back.
     fn owed(self) -> Option<u8> {
         self.release().map(RowWrite::index)
     }
 
-    /// The write that takes the row, or `None` when it is taken or there is
-    /// none. An owed row is written again either way.
     fn take(self) -> Option<RowWrite> {
         match self {
             Self::Free { index } | Self::TakeOwed { index } | Self::ReleaseOwed { index } => {
@@ -477,8 +430,6 @@ impl GRow {
         }
     }
 
-    /// The write that hands the row back, or `None` when it is free or there
-    /// is none.
     fn release(self) -> Option<RowWrite> {
         match self {
             Self::TakeOwed { index } | Self::Taken { index } | Self::ReleaseOwed { index } => {
@@ -489,8 +440,6 @@ impl GRow {
     }
 }
 
-/// One ownership write to a G-key row, from [`GRow::take`] or
-/// [`GRow::release`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RowWrite {
     Take { index: u8 },
@@ -504,8 +453,8 @@ impl RowWrite {
         }
     }
 
-    /// The row from before the write is sent until it lands. It is owed
-    /// before the write, so a failed one is still handed back.
+    /// The row is owed before the write is sent, so a failed one is still
+    /// handed back.
     fn owed(self) -> GRow {
         match self {
             Self::Take { index } => GRow::TakeOwed { index },
@@ -513,7 +462,6 @@ impl RowWrite {
         }
     }
 
-    /// The row once the write has landed.
     fn landed(self) -> GRow {
         match self {
             Self::Take { index } => GRow::Taken { index },
@@ -522,29 +470,20 @@ impl RowWrite {
     }
 }
 
-/// The gaming-cluster keys a session reports, and which of them are held.
-/// The report handler reads it on the channel's read thread while a
-/// wanted-set change or a reconnect updates it, so it is shared like
-/// [`DivertedKeys`].
+/// Shared like [`DivertedKeys`].
 #[derive(Debug, Default)]
 struct GamingKeys {
-    /// Who owns the G-key row. Its G-key reports dispatch while it is
-    /// [`GRow::claimed`].
     row: GRow,
-    /// The M-key and MR feature indices, once looked up.
     features: GamingFeatures,
-    /// The keys above the row whose presses dispatch.
     mode_keys: BTreeSet<ModeKey>,
     g_held: GKeys,
     m_held: MKeys,
     mr_held: bool,
-    /// Where an interrupted press is reported, once the session listens.
+    /// `None` until the session listens.
     sink: Option<mpsc::UnboundedSender<CapturedInput>>,
 }
 
 impl GamingKeys {
-    /// Diff one `0x8010` / `0x8020` / `0x8030` state report into edges, one
-    /// per physical transition of a key the session reports.
     fn report(
         &mut self,
         msg: &v20::Message,
@@ -616,9 +555,8 @@ impl GamingKeys {
         self.mr_held = now;
     }
 
-    /// Move the G-key row to `row`. A held G-key is forgotten without a
-    /// release edge once the row stops dispatching, as
-    /// [`DivertedKeys::remove`] forgets a key.
+    /// A held G-key gets no release edge once the row stops dispatching, as in
+    /// [`DivertedKeys::remove`].
     fn set_row(&mut self, row: GRow) {
         self.row = row;
         if row.claimed().is_none() {
@@ -626,9 +564,8 @@ impl GamingKeys {
         }
     }
 
-    /// Report `wanted`'s mode keys from now on. A held key that leaves the
-    /// set is forgotten without a release edge, as [`DivertedKeys::remove`]
-    /// does.
+    /// A held key that leaves the set gets no release edge, as in
+    /// [`DivertedKeys::remove`].
     fn follow(&mut self, wanted: &BTreeSet<ModeKey>) {
         self.mode_keys.clone_from(wanted);
         for (key, bit) in [
@@ -643,12 +580,11 @@ impl GamingKeys {
         self.mr_held &= wanted.contains(&ModeKey::MacroRecord);
     }
 
-    /// Forget every held key after the keyboard power-cycled. It reports the
-    /// keys up again only as a state with nothing held, which would be no
-    /// edge from a stale held state, so the next press would be swallowed.
-    /// A press that was in progress ends without its release action. With
-    /// the row taken it is sent even when nothing was held: the keyboard is
-    /// back on M1, so the profile the agent selected for G1–G5 starts over.
+    /// A power-cycled keyboard reports the keys up again only as a state with
+    /// nothing held, which would be no edge from a stale held state, so the
+    /// next press would be swallowed. With the row taken the interruption is
+    /// sent even when nothing was held: the keyboard is back on M1, so the
+    /// profile the agent selected for G1–G5 starts over.
     fn interrupt(&mut self) {
         let held = !self.g_held.is_empty() || !self.m_held.is_empty() || self.mr_held;
         if (held || self.row.claimed().is_some())
@@ -662,7 +598,6 @@ impl GamingKeys {
     }
 }
 
-/// Send the edge of `button` going from `was` to `now` held, if any.
 fn edge(was: bool, now: bool, button: ButtonId, sink: &mpsc::UnboundedSender<CapturedInput>) {
     if now && !was {
         let _ = sink.send(CapturedInput::ButtonDown(button));
@@ -672,55 +607,41 @@ fn edge(was: bool, now: bool, button: ButtonId, sink: &mpsc::UnboundedSender<Cap
 }
 
 struct ArmedKeys {
-    /// The keyboard's `0x1b04` feature, `None` on one without it.
     controls: Option<ReprogControlsV4>,
-    /// The keyboard's `0x1b04` control table, read once at arming, so a
-    /// divert-set change writes only the keys that change.
+    /// Read once at arming, so a divert-set change writes only the keys that
+    /// change.
     table: Vec<CtrlIdInfo>,
-    /// Every key whose diversion may have been written, with the reporting
-    /// state that teardown hands back.
+    /// Every key whose diversion may have been written.
     reporting: Vec<ArmedReporting>,
-    /// What the report handler dispatches.
     keys: Arc<Mutex<DivertedKeys>>,
-    /// What the raw-report handler dispatches.
     grid: Arc<Mutex<GridKeys>>,
-    /// The keyboard's root feature, for looking up the gaming cluster the
-    /// first time the owner asks for it.
+    /// For looking up the gaming cluster the first time the owner asks for it.
     root: Arc<RootFeature>,
-    /// The session's channel and device, for the gaming-cluster writes.
     channel: Arc<HidppChannel>,
     device_index: u8,
-    /// What the report handler dispatches for the gaming cluster, and who
-    /// owns the G-key row.
     gaming: Arc<Mutex<GamingKeys>>,
-    /// Other clients' reporting changes on `controls`, until the running
-    /// session takes them.
     reporting_changes: Option<ReportingChangeStream>,
-    /// The keys the owner wants captured. [`ArmedCapture::retarget`] marks a
-    /// value seen when it applies it.
+    /// [`ArmedCapture::retarget`] marks a value seen when it applies it.
     wanted: watch::Receiver<KeyboardWanted>,
 }
 
 impl ArmedKeys {
-    /// The dispatch state, recovered even if a prior holder panicked — every
-    /// critical section is panic-free, so the data is consistent.
+    /// Recovered even if a prior holder panicked — every critical section is
+    /// panic-free, so the data is consistent.
     fn keys(&self) -> MutexGuard<'_, DivertedKeys> {
         self.keys.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The grid dispatch state, recovered like [`Self::keys`].
     fn grid(&self) -> MutexGuard<'_, GridKeys> {
         self.grid.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The gaming dispatch state, recovered like [`Self::keys`].
     fn gaming(&self) -> MutexGuard<'_, GamingKeys> {
         self.gaming.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Take or hand back the G-key row and follow the cluster keys `wanted`
-    /// names. The row is taken only from a keyboard whose column OpenLogi
-    /// models whole; a longer one would silence keys nothing can bind.
+    /// The row is taken only from a keyboard whose column OpenLogi models
+    /// whole; a longer one would silence keys nothing can bind.
     async fn follow_gaming(&mut self, wanted: &GamingWanted) -> Result<(), CaptureError> {
         if *wanted != GamingWanted::default() && self.gaming().row == GRow::NotLookedUp {
             let root = Arc::clone(&self.root);
@@ -776,7 +697,6 @@ impl ArmedKeys {
         GamingGKeysFeature::new(Arc::clone(&self.channel), self.device_index, index)
     }
 
-    /// Hand back the keys `change` drops, then divert the keys it adds.
     async fn apply(&mut self, change: DivertChange) -> Result<(), CaptureError> {
         // An empty `0x1b04` table never yields a change, so a change always
         // has the feature it writes through.
@@ -864,7 +784,6 @@ impl ArmedCapture for ArmedKeys {
     ) -> impl Fn(&[u8]) + Send + Sync + 'static {
         let grid = Arc::clone(&self.grid);
         move |bytes| {
-            // Recovered like the control handler's guard above.
             grid.lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .report(bytes, &sink);
@@ -957,8 +876,7 @@ mod tests {
     /// The keyboard catalog names keys; the mouse capture path owns the
     /// standard-button, gesture-source and DPI-shift control families. One
     /// control must not be both, or a device would carry two `ButtonId`s for
-    /// one key — so the catalog never claims a family member or a reserved
-    /// control (they remain bindable as `control:0x…`).
+    /// one key. The unclaimed ones remain bindable as `control:0x…`.
     #[test]
     fn keyboard_catalog_never_claims_a_mouse_owned_or_reserved_control() {
         let mouse_owned: Vec<u16> = reprog_controls::BACK_CIDS
@@ -979,7 +897,6 @@ mod tests {
         assert!(claimed.is_empty(), "{claimed:?}");
     }
 
-    /// A gaming state report on feature `index`, as the keyboard sends it.
     fn gaming_report(index: u8, held: &[u8]) -> v20::Message {
         let mut payload = [0u8; 16];
         payload[..held.len()].copy_from_slice(held);
@@ -1021,9 +938,8 @@ mod tests {
         keys.report(&gaming_report(index, held), 0xff, &sink);
     }
 
-    /// Each row write is owed from before it is sent, so a session torn
-    /// down while the write waits, or after it failed, still hands the row
-    /// back.
+    /// A session torn down while the write waits, or after it failed, still
+    /// hands the row back.
     #[test]
     fn a_row_write_is_owed_back_from_before_it_is_sent() {
         let take = GRow::Free { index: G }
@@ -1039,11 +955,6 @@ mod tests {
         assert_eq!(release.landed(), GRow::Free { index: G });
     }
 
-    /// A failed write leaves the row owed the way it was going, since a
-    /// transport failure does not prove the firmware ignored it. A take
-    /// owed still dispatches, is taken again on wake, and is written again;
-    /// a release owed does neither, and is written again by teardown or the
-    /// next change. Neither is mistaken for the other.
     #[test]
     fn a_failed_row_write_stays_owed_the_way_it_was_going() {
         let take = Some(RowWrite::Take { index: G });
@@ -1067,11 +978,6 @@ mod tests {
         }
     }
 
-    /// G-key reports dispatch from the moment the take is written, so the
-    /// first report is not dropped while the write waits for its reply.
-    /// They stop when the release is written: a key held then is forgotten
-    /// without a release edge, and a press the firmware reports before the
-    /// release lands starts nothing it could no longer end.
     #[test]
     fn g_keys_dispatch_from_the_take_write_to_the_release_write() {
         let (mut keys, mut inputs) = cluster(GRow::Free { index: G }, &[]);
@@ -1136,10 +1042,8 @@ mod tests {
         );
     }
 
-    /// A keyboard that power-cycles with a G-key held reports it up only as
-    /// a state with nothing held. Without forgetting the held state on
-    /// reconnect, the next press of that key would be no edge and its
-    /// action would not run.
+    /// Without forgetting the held state on reconnect, the next press of that
+    /// key would be no edge and its action would not run.
     #[test]
     fn a_reconnect_interrupts_held_keys_and_the_next_press_goes_down() {
         let (mut keys, mut inputs) = cluster(GRow::Taken { index: G }, &[ModeKey::MacroRecord]);
@@ -1158,7 +1062,6 @@ mod tests {
                 CapturedInput::ButtonDown(ButtonId::ModeKey(ModeKey::MacroRecord)),
             ]
         );
-        // Nothing held, nothing to interrupt.
         keys.set_row(GRow::Free { index: G });
         keys.follow(&BTreeSet::new());
         keys.interrupt();
@@ -1198,8 +1101,6 @@ mod tests {
         );
     }
 
-    /// A key removed while held is forgotten: its next snapshot emits
-    /// nothing, and a later divert starts it released.
     #[test]
     fn a_removed_key_emits_no_edges() {
         let mut keys = DivertedKeys {
@@ -1241,8 +1142,6 @@ mod tests {
             .collect()
     }
 
-    /// Only the keys that leave or join the set are written. A key the
-    /// keyboard cannot divert, or a reserved one, never enters the change.
     #[test]
     fn a_divert_change_writes_only_the_keys_that_change() {
         let table = [
@@ -1275,8 +1174,7 @@ mod tests {
         );
     }
 
-    /// A grid PDU as the keypad sends it: `13 ff 02 00 [seq] 01 [id, …]`
-    /// padded to the 32 bytes the node carries.
+    /// Padded to the 32 bytes the node carries.
     fn grid_pdu(seq: u8, ids: &[u8]) -> Vec<u8> {
         let mut pdu = vec![0x13, 0xff, 0x02, 0x00, seq, 0x01];
         pdu.extend_from_slice(ids);
@@ -1310,14 +1208,12 @@ mod tests {
         let mut ack = vec![0x13, 0xff, 0x02, 0x2b, 0xc1, 0x00, 0x01];
         ack.resize(32, 0);
         assert_eq!(frame_ids(&ack), None);
-        // And a frame with the id-list marker replaced also decodes to nothing.
+        // The id-list marker replaced.
         assert_eq!(frame_ids(&[0x13, 0xff, 0x02, 0x00, 0x01, 0x02, 0x05]), None);
     }
 
-    /// The live sequence: a press frame names the key and the release frame
-    /// names none, whatever the rolling counter's parity — the counter wraps
-    /// from `cf` to `c0` mid-capture, and a press lands on even and odd
-    /// values alike.
+    /// The counter wraps from `cf` to `c0` mid-capture, and a press lands on
+    /// even and odd values alike.
     #[test]
     fn a_press_and_its_empty_release_frame_make_one_edge_pair() {
         let grid = BTreeMap::from([
@@ -1349,8 +1245,6 @@ mod tests {
         let (sink, mut inputs) = mpsc::unbounded_channel();
         let mut down = BTreeSet::new();
 
-        // A repeated frame must not double the edge, and an unbound key —
-        // alone or held with a bound one — must not touch the state.
         emit_grid_edges(&mut down, &grid_pdu(0x01, &[2]), &grid, &sink);
         emit_grid_edges(&mut down, &grid_pdu(0x02, &[2]), &grid, &sink);
         emit_grid_edges(&mut down, &grid_pdu(0x03, &[2, 7]), &grid, &sink);
@@ -1367,8 +1261,6 @@ mod tests {
         assert_eq!(down, BTreeSet::default());
     }
 
-    /// A grid key that leaves the wanted set while held is forgotten: its
-    /// release frame emits nothing, and a key that stays keeps its state.
     #[test]
     fn a_grid_key_removed_while_held_emits_no_release() {
         let mut grid = GridKeys::default();
@@ -1402,7 +1294,6 @@ mod tests {
         let (sink, mut inputs) = mpsc::unbounded_channel();
         let mut down = BTreeSet::new();
 
-        // Press both as a chord, release 3 while 8 stays held, then release 8.
         emit_grid_edges(&mut down, &grid_pdu(0x01, &[3, 8]), &grid, &sink);
         emit_grid_edges(&mut down, &grid_pdu(0x02, &[8]), &grid, &sink);
         emit_grid_edges(&mut down, &grid_pdu(0x03, &[]), &grid, &sink);
@@ -1419,9 +1310,6 @@ mod tests {
         assert_eq!(down, BTreeSet::default());
     }
 
-    /// A wake that cannot take the G-key row back leaves every G-key on its
-    /// onboard action, so the session has to end and arm again. A row whose
-    /// release is still owed is not taken again.
     #[tokio::test]
     async fn a_g_key_row_that_cannot_be_retaken_after_wake_ends_the_session() {
         use crate::channel::scripted::{ScriptedRawHidChannel, scripted_channel};

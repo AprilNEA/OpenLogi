@@ -1,19 +1,16 @@
 use super::*;
 
-/// A tar-sized stand-in: the rewrite never looks inside the tar.
+/// The rewrite never looks inside the tar.
 const TAR: &[u8] = b"usr/bin/openlogi\0usr/bin/openlogi-agent\0usr/bin/openlogi-desktop\0";
 
 const CONTROL: &[u8] = b"control.tar.gz bytes, kept as they are";
 
-/// Size of the block [`far_repeat`] writes twice.
 const BLOCK: usize = 256 * 1024;
 
-/// Zeros between the two copies. 9 MiB is farther than the 8 MiB that zstd
-/// level 19 and xz preset 6 reach by default, so only the configured window
-/// finds the second copy.
+/// 9 MiB is farther than the 8 MiB that zstd level 19 and xz preset 6 reach by
+/// default, so only the configured window finds the second copy.
 const GAP: usize = 9 * 1024 * 1024;
 
-/// Incompressible bytes from a fixed xorshift seed.
 fn noise(len: usize) -> Vec<u8> {
     let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
     (0..len)
@@ -26,8 +23,7 @@ fn noise(len: usize) -> Vec<u8> {
         .collect()
 }
 
-/// A block, [`GAP`] zeros, then the same block: the shape of two binaries
-/// that share code megabytes apart.
+/// The shape of two binaries that share code megabytes apart.
 fn far_repeat() -> Vec<u8> {
     let block = noise(BLOCK);
     let mut tar = block.clone();
@@ -54,7 +50,6 @@ fn deb(members: &[(&[u8], &[u8])]) -> Vec<u8> {
     builder.into_inner().unwrap()
 }
 
-/// Every member's header and body, in archive order.
 fn members(deb: &[u8]) -> Vec<(ar::Header, Vec<u8>)> {
     let mut archive = ar::Archive::new(deb);
     let mut members = Vec::new();

@@ -10,7 +10,6 @@ fn lease() -> ExclusiveReceiverLease {
     )
 }
 
-/// Admit and activate the next session, as `PairingManager::start` does.
 fn live(owner: &mut SessionOwner) -> PairingSessionId {
     let id = owner.begin_admission().expect("the owner is idle");
     owner
@@ -87,7 +86,6 @@ fn selection_closes_discovery_only_once_its_command_is_sent() {
     assert_eq!(sent, Some((id, device(2).address)));
     assert_eq!(owner.phase(), Some(PairingPhase::Pairing));
 
-    // Discovery the watcher queued before the selection is dropped.
     for queued in [
         PairingEvent::DeviceFound(device(3)),
         PairingEvent::Searching,

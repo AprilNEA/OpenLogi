@@ -14,22 +14,16 @@ use openlogi_core::uinput;
 
 use crate::PermissionStatus;
 
-/// Probe Linux input-device access: `/dev/uinput` (read/write), at least one
-/// Logitech `/dev/hidraw*` (read/write), and those devices' `/dev/input/event*`
-/// nodes (read).
+/// `/dev/uinput`, hidraw and the event nodes all matter, and the last is not
+/// implied by the other two. HID++ rides hidraw, so DPI and SmartShift work off
+/// that alone, while button remapping needs the hook to read the mouse's event
+/// node — which `logind` does not grant on its own for a Bluetooth-direct
+/// mouse, whose node hangs off `/devices/virtual/misc/uhid` and has no seat.
+/// Leftover rules from another Logitech manager typically cover hidraw and
+/// uinput but not that, so reporting on two probes called such a system
+/// `Granted` while remapping silently did nothing.
 ///
-/// All three matter, and the third is not implied by the other two. HID++ rides
-/// hidraw, so DPI and SmartShift work off that alone, while button remapping
-/// needs the hook to read the mouse's event node — which `logind` does not grant
-/// on its own for a Bluetooth-direct mouse, whose node hangs off
-/// `/devices/virtual/misc/uhid` and has no seat. Leftover rules from another
-/// Logitech manager typically cover hidraw and uinput but not that, so reporting
-/// on two probes called such a system `Granted` while remapping silently did
-/// nothing.
-///
-/// - `Granted` — all three are accessible.
-/// - `Denied` — any one of them is present but inaccessible.
-/// - `Unknown` — uinput is fine but no Logitech hidraw is connected.
+/// `Unknown` when uinput is fine but no Logitech hidraw is connected.
 #[must_use]
 pub fn input_device_access() -> PermissionStatus {
     Probes {
@@ -40,40 +34,28 @@ pub fn input_device_access() -> PermissionStatus {
     .into()
 }
 
-/// What probing the Logitech `/dev/hidraw*` nodes established.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HidrawProbe {
-    /// At least one Logitech hidraw opened read/write.
     Accessible,
-    /// A Logitech hidraw is present but `open()` was refused.
     Denied,
-    /// No Logitech hidraw is connected to probe.
     NonePresent,
 }
 
-/// What probing the hook-relevant Logitech `/dev/input/event*` nodes
-/// established.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EventProbe {
-    /// Every matching node opened for reading.
     Readable,
-    /// At least one matching node refused `open()`.
     Denied,
-    /// No matching node was found to probe.
     NonePresent,
 }
 
-/// All three probes, taken together.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Probes {
-    /// `/dev/uinput` opened for reading and writing.
     pub(crate) uinput_read_write: bool,
     pub(crate) hidraw: HidrawProbe,
     pub(crate) event: EventProbe,
 }
 
-/// The verdict is a total function of the three probes — split from the
-/// probing itself so it is testable without device nodes.
+/// Split from the probing itself so it is testable without device nodes.
 ///
 /// `EventProbe::NonePresent` does not block `Granted`: with an accessible
 /// hidraw it points at sysfs being unreadable rather than at a permission
@@ -91,14 +73,13 @@ impl From<Probes> for PermissionStatus {
     }
 }
 
-/// Can the injector and the hook create their virtual devices on
-/// `/dev/uinput`? NotFound (module not loaded) counts as no.
+/// `NotFound` (module not loaded) counts as no.
 fn probe_uinput() -> bool {
     probe_uinput_at(Path::new("/dev/uinput"))
 }
 
-/// Open `node` for reading and writing, as `evdev`'s
-/// `VirtualDeviceBuilder::new` does before it creates a device.
+/// Opens `node` as `evdev`'s `VirtualDeviceBuilder::new` does before it creates
+/// a device.
 ///
 /// A write-only probe is not enough. Another package's rule that sets the
 /// node's mode to `0620` clamps the ACL mask, so logind's `uaccess` entry
@@ -143,29 +124,23 @@ fn probe_logitech_hidraw() -> HidrawProbe {
     }
 }
 
-/// Probe the Logitech `/dev/input/event*` nodes the hook would grab.
-///
 /// Read access is what the hook needs: it enumerates event nodes, keeps the
 /// Logitech mice, and grabs them exclusively. `evdev::enumerate` silently skips
 /// any node it cannot open, so a denied node does not surface as an error — the
 /// mouse simply never appears and remapping does nothing.
 ///
-/// Only the nodes the hook would actually grab count, and among those one denial
-/// outweighs any number of readable siblings — the opposite of
+/// One denial outweighs any number of readable siblings — the opposite of
 /// [`probe_logitech_hidraw`], which stops at the first device it can open.
-///
-/// The asymmetry is the point. HID++ needs some route to the device, so one
-/// reachable hidraw really is enough. The hook needs *each* mouse's own event
-/// node, so stopping at the first readable one would let one mouse mask another
-/// whose node is denied — and which is seen first is only filesystem order.
+/// HID++ needs some route to the device, so one reachable hidraw really is
+/// enough. The hook needs *each* mouse's own event node, so stopping at the
+/// first readable one would let one mouse mask another whose node is denied —
+/// and which is seen first is only filesystem order.
 ///
 /// The capability filter is not optional. A single Logitech device publishes
 /// several event nodes, and the non-pointer ones legitimately have no `uaccess`
 /// ACL: a G502 exposes `Logitech G502 HERO Gaming Mouse Keyboard` alongside the
 /// mouse, root-owned, on a correctly configured machine. Counting every node of
 /// a Logitech device would report `Denied` for that, which is a working system.
-/// [`is_hookable_logitech_mouse`] applies the same `clicks && moves` test the
-/// hook's own `is_hookable_mouse` does.
 ///
 /// Clicking and moving is not enough either: the node must also be one the
 /// OpenLogi udev rules grant, and they grant only what udev classifies as a
@@ -173,7 +148,7 @@ fn probe_logitech_hidraw() -> HidrawProbe {
 /// whose receiver node also reports `REL_X`, `REL_Y` and `BTN_LEFT` — the MX
 /// Keys and the Craft on a Unifying receiver — so their nodes stay root-owned
 /// on a correctly configured machine, and their keystrokes stay private.
-/// Counting such a node reported `Denied` (#2365). See [`UdevMouse`].
+/// Counting such a node reported `Denied` (#2365).
 fn probe_logitech_event() -> EventProbe {
     let Ok(entries) = fs::read_dir("/dev/input") else {
         return EventProbe::NonePresent;
@@ -185,21 +160,16 @@ fn probe_logitech_event() -> EventProbe {
     classify_event_nodes(names.iter().map(String::as_str), &SystemNodes)
 }
 
-/// What [`classify_event_nodes`] reads about each `/dev/input` entry: the
-/// running system's, or a fixture's in the tests.
+/// Reads the running system's nodes, or a fixture's in the tests.
 pub(crate) trait EventNodes {
     /// The entry's sysfs `device/<attr>`, e.g. `attr(node, "id/vendor")`.
     fn attr(&self, node: &str, attr: &str) -> Option<String>;
 
-    /// What udev's database says the entry is.
     fn udev_mouse(&self, node: &str) -> UdevMouse;
 
-    /// Open the entry for reading, as the hook does.
     fn open(&self, node: &str) -> Result<(), ErrorKind>;
 }
 
-/// sysfs under `/sys/class/input`, udev's database under `/run/udev/data`, and
-/// the nodes under `/dev/input`.
 struct SystemNodes;
 
 impl EventNodes for SystemNodes {
@@ -226,8 +196,8 @@ impl EventNodes for SystemNodes {
     }
 }
 
-/// udev's answer to whether an event node is a mouse: the `ID_INPUT_MOUSE`
-/// property that `70-openlogi.rules` matches before it tags a node `uaccess`.
+/// `ID_INPUT_MOUSE` is the property that `70-openlogi.rules` matches before it
+/// tags a node `uaccess`.
 ///
 /// Only [`UdevMouse::NotMouse`] takes a node out of the probe. Without a record
 /// (no udev, or a sandbox that hides its database) the capability test decides
@@ -239,18 +209,15 @@ impl EventNodes for SystemNodes {
 /// refuses `open()` reports `Denied`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UdevMouse {
-    /// The record sets `ID_INPUT_MOUSE=1`.
     Mouse,
     /// The record does not: the `input_id` builtin, or an hwdb entry such as
     /// the MX Keys' `ID_INPUT_MOUSE=0`, classified the node as something else.
     NotMouse,
-    /// udev keeps no record of the node that this process can read.
     Unrecorded,
 }
 
 impl UdevMouse {
-    /// Classify a udev database record, whose `E:` lines are the node's
-    /// properties.
+    /// The `E:` lines of a record are the node's properties.
     pub(crate) fn from_record(record: &str) -> Self {
         if record.lines().any(|line| line == "E:ID_INPUT_MOUSE=1") {
             Self::Mouse
@@ -260,9 +227,8 @@ impl UdevMouse {
     }
 }
 
-/// The decision half of [`probe_logitech_event`], over `/dev/input` entry
-/// names and what [`EventNodes`] reads about them — so which nodes count is
-/// testable without device nodes. Only a candidate node is opened.
+/// Split from [`probe_logitech_event`] so which nodes count is testable without
+/// device nodes.
 pub(crate) fn classify_event_nodes<'a>(
     nodes: impl IntoIterator<Item = &'a str>,
     source: &impl EventNodes,
@@ -279,8 +245,6 @@ pub(crate) fn classify_event_nodes<'a>(
     )
 }
 
-/// Fold each node's open outcome into an [`EventProbe`], denial first.
-///
 /// Split from [`probe_logitech_event`] so the precedence rule is testable
 /// without device nodes — in particular that it does not depend on the order
 /// the nodes happen to be walked in.
@@ -310,8 +274,6 @@ pub(crate) fn fold_event_access(
     }
 }
 
-/// Is this event node a Logitech mouse the hook would grab?
-///
 /// Vendor comes from sysfs `device/id/vendor` (four hex digits, e.g. `046d`);
 /// the rest mirrors the hook's `is_hookable_mouse`, which needs a device that
 /// both clicks and moves relatively. The combo-device exclusions it also applies
@@ -346,8 +308,6 @@ const REL_X_BIT: usize = 0x00;
 const REL_Y_BIT: usize = 0x01;
 const BTN_LEFT_BIT: usize = 0x110;
 
-/// Is `bit` set in a sysfs capability bitmap?
-///
 /// The kernel prints these as space-separated hex words, most significant
 /// first — `ffff0000 0 0 0 0` sets `BTN_LEFT` (bit 0x110) in the fifth word from
 /// the end. Reversing gives word `bit / 64` at its natural index.

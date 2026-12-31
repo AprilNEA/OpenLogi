@@ -1,6 +1,3 @@
-//! HID++ `0x8300 Sidetone` reads and writes: how much of a headset's
-//! microphone it plays back into its own earcups.
-//!
 //! The headset keeps the level across power cycles (measured on a G535), so
 //! nothing here is saved or written again on reconnect.
 
@@ -31,8 +28,7 @@ pub async fn get_sidetone(
     .await
 }
 
-/// Write `level` to the headset `route` reaches and return the level it
-/// confirms.
+/// Write `level` to the headset `route` reaches and return the level it confirms.
 pub async fn set_sidetone(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
@@ -52,8 +48,8 @@ pub async fn get_sidetone_on(shared: &SharedChannel) -> Result<SidetoneLevel, Wr
     read(&feature).await
 }
 
-/// Write `level` on an already-open [`SharedChannel`] and return the level
-/// the headset confirms.
+/// Write `level` on an already-open [`SharedChannel`] and return the level the
+/// headset confirms.
 pub async fn set_sidetone_on(
     shared: &SharedChannel,
     level: SidetoneLevel,

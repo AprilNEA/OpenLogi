@@ -27,7 +27,6 @@ fn cache_dirty_tracks_only_persistable_keys() {
         "non-persistable fresh probe dirtied the cache"
     );
 
-    // Its eviction is equally invisible to the persisted file.
     let nobody = HashSet::new();
     for _ in 0..=CACHE_MISS_GRACE {
         e.evict_unseen(&nobody, &nobody);
@@ -35,7 +34,6 @@ fn cache_dirty_tracks_only_persistable_keys() {
     assert!(!e.cache.contains_key(&unifying), "entry should be evicted");
     assert!(!e.cache_dirty, "non-persistable eviction dirtied the cache");
 
-    // A Bolt probe is what the file stores — that one dirties it.
     let bolt = CacheKey::Bolt {
         unit_id: [1, 2, 3, 4],
     };
@@ -54,7 +52,6 @@ fn cache_entry_survives_grace_then_evicts() {
     };
     e.cache.insert(key.clone(), cache_entry());
     let nobody = HashSet::new();
-    // Missing for the whole grace window: kept.
     for _ in 0..CACHE_MISS_GRACE {
         e.evict_unseen(&nobody, &nobody);
         assert!(
@@ -62,7 +59,6 @@ fn cache_entry_survives_grace_then_evicts() {
             "evicted inside the grace window"
         );
     }
-    // One miss past the grace: evicted.
     e.evict_unseen(&nobody, &nobody);
     assert!(
         !e.cache.contains_key(&key),
@@ -212,8 +208,7 @@ async fn successful_channel_open_resets_eviction_but_not_inventory_grace() {
     assert!(first_incomplete_probe.inventory.is_none());
 }
 
-/// A backend whose `open_hidpp` sleeps for a fixed delay before failing,
-/// standing in for a slow BLE-direct connection handshake.
+/// Stands in for a slow BLE-direct connection handshake.
 struct SlowOpenBackend {
     delay: Duration,
 }
@@ -251,8 +246,7 @@ impl crate::backend::HidBackend for SlowOpenBackend {
 }
 
 /// BLE-direct devices measured 10-15s each to open, fully serialized, because
-/// `prepare_nodes` opened one node at a time. Three nodes that each take
-/// `DELAY` to open must finish in about one `DELAY`, not three.
+/// `prepare_nodes` opened one node at a time.
 ///
 /// Uses paused virtual time instead of a wall-clock ceiling: `SlowOpenBackend`
 /// sleeps via `tokio::time::sleep`, so with time paused a serialized open
@@ -290,11 +284,7 @@ async fn opening_multiple_nodes_does_not_serialize_a_slow_connection_handshake()
 }
 
 /// A backend can report the same node twice in one enumeration pass (a
-/// duplicate hotplug event, a receiver re-listing a slot). The cache stays
-/// empty for every occurrence of a not-yet-cached node until the concurrent
-/// opens finish, so without deduplicating `to_open` the duplicate would be
-/// opened a second time and end up live through two channels — the exact
-/// split-delivery state `ChannelCache` exists to prevent.
+/// duplicate hotplug event, a receiver re-listing a slot).
 #[tokio::test]
 async fn a_duplicate_candidate_opens_only_one_channel() {
     let info = scripted_node_info("duplicated");
@@ -312,8 +302,7 @@ async fn a_duplicate_candidate_opens_only_one_channel() {
     );
 }
 
-/// A backend whose single node opens into the channel that `open` builds. The
-/// channel always reports itself connected, whatever it does with requests.
+/// The channel always reports itself connected, whatever it does with requests.
 struct DirectChannelBackend {
     node: NodeInfo,
     open: fn() -> ScriptedRawHidChannel,
@@ -350,14 +339,12 @@ impl crate::backend::HidBackend for DirectChannelBackend {
     }
 }
 
-/// A handle that looks alive yet can no longer reach the device: it rejects
-/// every write.
+/// A handle that looks alive yet can no longer reach the device.
 fn rejecting_writes() -> ScriptedRawHidChannel {
     ScriptedRawHidChannel::with_failing_writes(|_| None, |_| true).0
 }
 
-/// A device that answers the protocol ping and fails every other request, as
-/// a lossy link presents a walk whose replies go missing.
+/// As a lossy link presents a walk whose replies go missing.
 fn answering_only_its_ping() -> ScriptedRawHidChannel {
     ScriptedRawHidChannel::with_responder(|request| {
         ping_reply(request).or_else(|| Some(feature_error(request, 0x01)))
@@ -371,8 +358,6 @@ fn answering_as_hidpp10() -> ScriptedRawHidChannel {
     ScriptedRawHidChannel::with_responder(|request| Some(register_error(request, 0x01))).0
 }
 
-/// A due cache entry for a pointer device whose last walk completed, and is
-/// due to be repeated.
 fn stale_pointer_entry() -> Cached {
     let mut last_good = cache_entry();
     last_good.walked_at = None;
@@ -389,8 +374,7 @@ fn stale_pointer_entry() -> Cached {
     last_good
 }
 
-/// A due cache entry for a pointer device whose walk is not due yet, so its
-/// refresh is the ping alone.
+/// Its walk is not due yet, so its refresh is the ping alone.
 fn stale_pointer_entry_walked_recently() -> Cached {
     let mut last_good = stale_pointer_entry();
     last_good.walked_at = Some(Instant::now());
@@ -415,8 +399,7 @@ async fn enumerator_with_open_direct_node(
     enumerator
 }
 
-/// A stale direct-device probe whose refresh fails is a failed probe, not a
-/// cache hit. Serving the cached answer in its place reports an unreachable
+/// Serving the cached answer in place of a failed refresh reports an unreachable
 /// channel healthy, so the ledger never retires it and the device stays dead
 /// until the agent restarts. A silent device takes the same branch once its
 /// request times out; rejected writes reach it without waiting.
@@ -544,10 +527,9 @@ async fn a_due_refresh_over_a_new_channel_repeats_the_walk() {
     );
 }
 
-/// A stale direct-device probe whose device answers the ping but not the
-/// re-read keeps its channel and stays published. The ping shows that the
-/// channel delivers replies. Retiring it for a re-read that a lossy Bluetooth
-/// link cut short ends control capture on a working device (#2107).
+/// The ping shows that the channel delivers replies. Retiring it for a re-read
+/// that a lossy Bluetooth link cut short ends control capture on a working
+/// device (#2107).
 #[tokio::test]
 async fn a_direct_reprobe_answered_by_its_ping_keeps_the_channel() {
     let info = scripted_node_info("lossy-direct");
@@ -586,9 +568,8 @@ async fn a_direct_reprobe_answered_by_its_ping_keeps_the_channel() {
     );
 }
 
-/// A direct node that answers as HID++ 1.0 is settled, not failed. The answer
-/// is definitive; counting it as a failure retired and reopened the channel
-/// every few passes for as long as the device stayed plugged in (#2432).
+/// The answer is definitive; counting it as a failure retired and reopened the
+/// channel every few passes for as long as the device stayed plugged in (#2432).
 #[tokio::test]
 async fn a_direct_hidpp10_answer_keeps_the_channel() {
     let info = scripted_node_info("hidpp10-direct");

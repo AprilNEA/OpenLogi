@@ -112,8 +112,7 @@ fn main_window_renders_profile_confirmation_dialogs(cx: &mut gpui::TestAppContex
     assert!(cx.debug_bounds("profile-confirmation").is_none());
 }
 
-/// The device rename dialog must paint its own Save and Cancel buttons: a
-/// plain gpui-component dialog draws only the footer it is given.
+/// A plain gpui-component dialog draws only the footer it is given.
 #[gpui::test]
 fn the_device_rename_dialog_offers_save_and_cancel(cx: &mut gpui::TestAppContext) {
     use gpui::{AppContext as _, Modifiers};
@@ -173,9 +172,7 @@ fn the_device_rename_dialog_offers_save_and_cancel(cx: &mut gpui::TestAppContext
     );
 }
 
-/// Open the main window on the detail screen of `inventory`'s first device,
-/// past the connecting frame and the accessibility gate, and return its root
-/// view. Callers hold `LOCALE_LOCK`.
+/// Callers hold `LOCALE_LOCK`.
 fn open_device_detail(
     cx: &mut gpui::TestAppContext,
     inventory: openlogi_core::device::DeviceInventory,
@@ -230,7 +227,6 @@ fn open_device_detail(
     (app_view, cx)
 }
 
-/// Show the Device tab of the known mouse in a window of `size`.
 fn open_device_tab(
     cx: &mut gpui::TestAppContext,
     size: gpui::Size<gpui::Pixels>,
@@ -253,8 +249,7 @@ fn open_device_tab(
     cx
 }
 
-/// The photo fills the card's height beside the facts, and moves above them in
-/// the minimum window, where the two do not fit side by side.
+/// In the minimum window the photo and the facts do not fit side by side.
 #[gpui::test]
 fn the_device_photo_sits_beside_the_facts_where_both_fit(cx: &mut gpui::TestAppContext) {
     use gpui::{px, size};
@@ -312,9 +307,6 @@ fn the_device_page_renames_its_device(cx: &mut gpui::TestAppContext) {
     assert_eq!(name.as_deref(), Some("Desk"));
 }
 
-/// The Pointer tab's Scrolling card carries the smooth-wheel switch, shows the
-/// saved setting (a smooth wheel turned on earlier switches off) and knows this
-/// link has `0x2121` (so it switches back on).
 #[gpui::test]
 fn the_pointer_tab_offers_the_smooth_wheel(cx: &mut gpui::TestAppContext) {
     use gpui::{Modifiers, px, size};
@@ -364,10 +356,9 @@ fn the_pointer_tab_offers_the_smooth_wheel(cx: &mut gpui::TestAppContext) {
     );
 }
 
-/// Each detail tab opens at its top. One call site builds every tab's
-/// scrolling body, so with a shared scroll position the Actions Ring opened
-/// as far down as the Pointer tab had been scrolled, its title hidden under
-/// the profile bar.
+/// One call site builds every tab's scrolling body, so with a shared scroll
+/// position the Actions Ring opened as far down as the Pointer tab had been
+/// scrolled, its title hidden under the profile bar.
 #[gpui::test]
 fn a_tab_opens_at_its_top_after_another_tab_scrolled(cx: &mut gpui::TestAppContext) {
     use gpui::{Bounds, Modifiers, Pixels, ScrollDelta, ScrollEvent, point, px, size};
@@ -415,9 +406,7 @@ fn a_tab_opens_at_its_top_after_another_tab_scrolled(cx: &mut gpui::TestAppConte
     );
 }
 
-/// A section name too long for the fixed-width rail takes a second line inside
-/// its row. The Spanish Actions Ring is one: cut to a single line, it reads
-/// "Anillo de acc…".
+/// The Spanish Actions Ring, cut to a single line, reads "Anillo de acc…".
 #[gpui::test]
 fn a_long_section_name_wraps_inside_the_rail(cx: &mut gpui::TestAppContext) {
     use crate::services::i18n::LOCALE_LOCK;
@@ -450,8 +439,7 @@ fn a_long_section_name_wraps_inside_the_rail(cx: &mut gpui::TestAppContext) {
     );
 }
 
-/// The wrapped name makes the rail taller. At 125% in the minimum window, the
-/// rail still fits: its last section is on screen and a click opens it.
+/// The wrapped name makes the rail taller.
 #[gpui::test]
 fn the_last_section_opens_below_a_wrapped_name_in_the_minimum_window(
     cx: &mut gpui::TestAppContext,
@@ -504,10 +492,9 @@ fn the_last_section_opens_below_a_wrapped_name_in_the_minimum_window(
     assert_eq!(after, DetailTab::Device, "the click opens the last section");
 }
 
-/// #2506: a profile strip wider than the window scrolls inside its bar. With
-/// the Buttons tab at its automatic minimum width, the strip's full width
-/// became the tab's, which ran past the window's right edge and cut off the
-/// inspector and the Add app button.
+/// #2506: with the Buttons tab at its automatic minimum width, the strip's full
+/// width became the tab's, which ran past the window's right edge and cut off
+/// the inspector and the Add app button.
 #[gpui::test]
 fn a_long_profile_strip_keeps_the_buttons_inspector_in_the_window(cx: &mut gpui::TestAppContext) {
     use gpui::{px, size};
@@ -560,10 +547,9 @@ fn a_long_profile_strip_keeps_the_buttons_inspector_in_the_window(cx: &mut gpui:
     );
 }
 
-/// "Charging" replaces the bogus percentage only when charging *and* the
-/// reading is still 0% or absent with no level (cold start, no cached
-/// pre-charge value). A non-zero charge, a real 0% while discharging, or a
-/// level-only reading keeps something to show.
+/// On a cold start with no cached pre-charge value, a charging device's 0% is
+/// bogus. A non-zero charge, a real 0% while discharging, or a level-only
+/// reading keeps something to show.
 #[test]
 fn charging_without_reading_suppresses_percentage() {
     let b = |percentage, status| BatteryInfo {
@@ -587,7 +573,6 @@ fn charging_without_reading_suppresses_percentage() {
         Some(0),
         BatteryStatus::Discharging
     )));
-    // A level-only device that is charging still has its level to show.
     assert!(!battery_charging_no_reading(&b(
         None,
         BatteryStatus::Charging
@@ -599,11 +584,8 @@ fn charging_without_reading_suppresses_percentage() {
     }));
 }
 
-/// Builds a [`DeviceModelInfo`] with `transports` and the packed per-transport
-/// PIDs a real device would report for them (ascending bit order: Bluetooth,
-/// BTLE, eQuad, USB — see [`DeviceModelInfo::model_ids`]), so tests can probe
-/// `connection_glyph` with a `Direct` route's product id matching one of
-/// the live slots.
+/// `pids` are packed as a real device would report them, in ascending bit
+/// order: Bluetooth, BTLE, eQuad, USB (see [`DeviceModelInfo::model_ids`]).
 fn model_with_pids(transports: DeviceTransports, pids: &[u16]) -> DeviceModelInfo {
     let mut model_ids = [0u16; 3];
     model_ids[..pids.len()].copy_from_slice(pids);
@@ -617,8 +599,8 @@ fn model_with_pids(transports: DeviceTransports, pids: &[u16]) -> DeviceModelInf
     }
 }
 
-/// Nano and Lightspeed receivers ride the Unifying route but are not
-/// Unifying receivers, so they never wear the Unifying logo.
+/// Nano and Lightspeed receivers ride the Unifying route but are not Unifying
+/// receivers.
 #[test]
 fn nano_and_lightspeed_receivers_get_the_dongle_icon() {
     let route = DeviceRoute::Unifying {
@@ -672,7 +654,6 @@ fn connection_icon_matches_route() {
         connection_glyph(Some(&uni), None, None, None),
         ConnectionGlyph::Unifying
     );
-    // The matching USB PID selects the cable icon.
     let direct_wired_pid = DeviceRoute::Direct {
         vendor_id: 0x046d,
         product_id: 0xb019,
@@ -705,10 +686,6 @@ fn connection_icon_matches_route() {
         ),
         ConnectionGlyph::Cable
     );
-    // An all-false table is a 0x0003 v0 snapshot: no transport bits at all.
-    // On a live direct route that is an old wired product (the G302), so it
-    // reads as a cable rather than Bluetooth. See
-    // `connection_icon_reads_an_all_false_transport_table_as_a_live_cable`.
     let direct_unknown_pid = DeviceRoute::Direct {
         vendor_id: 0x046d,
         product_id: 0xc07f,
@@ -738,7 +715,6 @@ fn connection_icon_matches_route() {
         connection_glyph(Some(&direct_unknown_pid), None, None, None),
         ConnectionGlyph::Bluetooth
     );
-    // No route and no model information means the default icon.
     assert_eq!(
         connection_glyph(None, None, None, None),
         ConnectionGlyph::Unknown
@@ -1182,8 +1158,7 @@ fn keyboard_mode_switches_keep_one_profile_and_update_the_icon() {
         ),
         (8, ModelTransport::Usb, 0xc370, "action-icons/usb.svg"),
     ];
-    // HID++ packs at most three enabled transport slots. Exercise every valid
-    // combination, with both serial-backed and unit-only physical identities.
+    // HID++ packs at most three enabled transport slots.
     for mask in (1u8..16).filter(|mask| mask.count_ones() <= 3) {
         let active_slots: Vec<_> = slots.iter().filter(|(bit, ..)| mask & bit != 0).collect();
         let pids: Vec<_> = active_slots.iter().map(|(_, _, pid, _)| *pid).collect();
@@ -1343,7 +1318,7 @@ fn record(kind: DeviceKind, capabilities: Option<Capabilities>) -> DeviceRecord 
 }
 
 /// An `svg` without its own text color paints nothing, which left the list
-/// row's transport glyph blank. Every transport must carry the corner color.
+/// row's transport glyph blank.
 #[gpui::test]
 fn home_transport_icon_paints_in_its_transport_color(cx: &mut gpui::TestAppContext) {
     use gpui::{Hsla, Styled as _, rgb};
@@ -1391,8 +1366,6 @@ fn home_transport_icon_paints_in_its_transport_color(cx: &mut gpui::TestAppConte
     }
 }
 
-/// Every Home grid card takes one column's width, so a short last row lines
-/// up under the rows above instead of stretching its cards.
 #[gpui::test]
 fn home_grid_cards_share_one_column_width(cx: &mut gpui::TestAppContext) {
     use gpui::{AppContext as _, px, size};
@@ -1471,12 +1444,10 @@ fn gallery_order_moves_connected_devices_first_stably() {
     assert_eq!(ordered_device_indices(&records), vec![1, 3, 0, 2]);
 }
 
-/// #1699: unlike the #127 scenario below, kind resolution itself can stay
-/// wrong (a Bluetooth-direct MX Master 3S kept kind=Keyboard despite
-/// measuring real buttons+pointer capabilities) — the panel choice has to
-/// tolerate that directly, not just rely on kind having been corrected
-/// upstream. A measured pointer capability must win Buttons over Keys even
-/// then, and Keys must not also show for the same record.
+/// #1699: unlike the #127 scenario below, kind resolution itself can stay wrong
+/// (a Bluetooth-direct MX Master 3S kept kind=Keyboard despite measuring real
+/// buttons+pointer capabilities) — the panel choice has to tolerate that
+/// directly, not just rely on kind having been corrected upstream.
 #[test]
 fn tabs_prefer_buttons_when_a_keyboard_kind_measures_a_pointer() {
     let caps = Some(Capabilities {
@@ -1517,9 +1488,8 @@ fn tabs_prefer_buttons_when_a_keyboard_kind_measures_a_pointer() {
     );
 }
 
-/// Tabs follow measured capabilities, not kind — the core of the #127 fix.
-/// A device the Bolt register mislabels as Keyboard but whose 0x0005 probe
-/// returns Mouse ends up with kind=Mouse; measured caps drive the tabs.
+/// The core of the #127 fix: a device the Bolt register mislabels as Keyboard
+/// but whose 0x0005 probe returns Mouse ends up with kind=Mouse.
 #[test]
 fn tabs_follow_capabilities_not_kind() {
     let caps = Some(Capabilities {
@@ -1549,7 +1519,6 @@ fn tabs_follow_capabilities_not_kind() {
         macro_record: false,
         change_host: false,
     });
-    // After 0x0005 kind-correction the record has kind=Mouse, not Keyboard.
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Mouse, caps));
     assert!(tabs.contains(&DetailTab::Buttons));
     assert!(tabs.contains(&DetailTab::Pointer));
@@ -1607,9 +1576,8 @@ fn pointer_scaling_shows_pointer_tab_without_adjustable_dpi() {
     );
 }
 
-/// A keyboard that exposes ReprogControls (buttons=true) but has no resolved
-/// asset should not get the mouse-model Buttons panel — the generic mouse
-/// hotspot layout (Middle Click, DPI Toggle, …) is wrong for a keyboard.
+/// The generic mouse hotspot layout (Middle Click, DPI Toggle, …) is wrong for
+/// a keyboard.
 #[test]
 fn keyboard_without_asset_hides_buttons_tab() {
     let caps = Some(Capabilities {
@@ -1683,14 +1651,13 @@ fn keyboard_with_buttons_shows_keys_tab() {
     // A key can be bound to the Actions Ring action, so the ring needs its
     // own editor tab even on a keyboard that has no mouse model (#1833).
     assert!(tabs.contains(&DetailTab::ActionsRing));
-    // Keys stays the keyboard's opening tab: adding the ring editor must not
-    // reassign `default_for` away from the main keyboard screen.
+    // Adding the ring editor must not reassign `default_for` away from the main
+    // keyboard screen.
     assert_eq!(DetailTab::default_for(&keyboard), DetailTab::Keys);
 }
 
-/// A numpad is keyboard-like: the MX Creative Keypad (kind Numpad, buttons
-/// measured from its 0x1b04 table) shows Keys with neither the mouse Buttons
-/// panel nor Pointer.
+/// As on the MX Creative Keypad: kind Numpad, buttons measured from its 0x1b04
+/// table.
 #[test]
 fn numpad_with_buttons_shows_keys_tab() {
     let caps = Some(Capabilities {
@@ -1704,9 +1671,9 @@ fn numpad_with_buttons_shows_keys_tab() {
     assert!(!tabs.contains(&DetailTab::Pointer));
 }
 
-/// A sleeping keyboard whose slot was never probed has no capability data,
-/// but a resolved depot already says which controls it has: the Keys tab
-/// shows them so bindings can be set before the keyboard wakes.
+/// A sleeping keyboard whose slot was never probed has no capability data, but
+/// a resolved depot already says which controls it has, so bindings can be set
+/// before the keyboard wakes.
 #[test]
 fn keyboard_with_a_depot_but_no_capabilities_shows_keys_tab() {
     let mut keyboard = record(DeviceKind::Keyboard, None);
@@ -1726,8 +1693,6 @@ fn keyboard_with_a_depot_but_no_capabilities_shows_keys_tab() {
     assert!(!DetailTab::tabs_for(&record(DeviceKind::Keyboard, None)).contains(&DetailTab::Keys));
 }
 
-/// Each panel is independent: a lighting-only device (e.g. a keyboard with
-/// RGB but no remappable keys yet) shows only Lighting + Device.
 #[test]
 fn lighting_only_device_shows_only_lighting() {
     let caps = Some(Capabilities {
@@ -1755,7 +1720,7 @@ fn light_tab_follows_light_capabilities() {
     );
 }
 
-/// A G535 measures sidetone and nothing else, so it opens on the Audio tab.
+/// A G535 measures sidetone and nothing else.
 #[test]
 fn a_sidetone_headset_opens_on_the_audio_tab() {
     let caps = Some(Capabilities {
@@ -1770,8 +1735,6 @@ fn a_sidetone_headset_opens_on_the_audio_tab() {
     assert_eq!(DetailTab::default_for(&headset), DetailTab::Audio);
 }
 
-/// An unprobed (offline) device has no measured capabilities and falls back
-/// to a kind presumption, so a sleeping mouse keeps its button/pointer tabs.
 #[test]
 fn unprobed_mouse_falls_back_to_presumed_capabilities() {
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Mouse, None));
@@ -1800,8 +1763,7 @@ fn hidpp10_device_gets_only_host_side_tabs() {
     assert!(!DetailTab::tabs_for(&keyboard).contains(&DetailTab::Lighting));
 }
 
-/// An unprobed, unidentified device presumes nothing — only the info tab,
-/// rather than guessing wrong panels (the old Unknown+Direct→lighting bug).
+/// Guards the old Unknown+Direct→lighting bug, which guessed wrong panels.
 #[test]
 fn unprobed_unknown_device_shows_only_device_tab() {
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Unknown, None));
@@ -1810,8 +1772,6 @@ fn unprobed_unknown_device_shows_only_device_tab() {
 
 mod corpus;
 
-/// A receiver-paired card names its slot, as a slot rather than the
-/// device's Easy-Switch channel; a direct device has no slot to name.
 #[test]
 fn receiver_slot_is_named_only_for_receiver_routes() {
     use openlogi_core::hid::ReceiverBrand;
@@ -1855,7 +1815,6 @@ fn receiver_slot_is_named_only_for_receiver_routes() {
     assert_eq!(connection_summary(&direct), "Direct connection");
 }
 
-/// A healthy status — hook live — with `secure_input` as given.
 fn status_with(secure_input: openlogi_ipc::SecureInput) -> openlogi_ipc::AgentStatus {
     openlogi_ipc::AgentStatus {
         accessibility_granted: true,
@@ -1919,8 +1878,6 @@ fn secure_input_needs_attention_only_while_it_pauses_a_key_binding() {
     );
 }
 
-/// Open the main window with Terminal holding Secure Input, F1 bound when
-/// `bind_a_key`, and return its root view.
 fn open_main_window_with_secure_input(
     cx: &mut gpui::TestAppContext,
     bind_a_key: bool,
@@ -1971,7 +1928,6 @@ fn f1() -> openlogi_core::config::KeyTrigger {
     "f1".parse().expect("parse key trigger")
 }
 
-/// Draw a frame and report whether the attention bar names Secure Input.
 fn secure_input_notice_drawn(cx: &mut gpui::VisualTestContext) -> bool {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.debug_bounds("secure-input-notice").is_some()
@@ -2011,8 +1967,7 @@ fn a_key_binding_edit_repaints_the_secure_input_notice(cx: &mut gpui::TestAppCon
         let repainted = Rc::clone(&repainted);
         cx.observe(&view, move |_, _| repainted.set(true))
     });
-    // What the Keys tab does: commit the binding and report the change
-    // against the device on screen.
+    // As the Keys tab does it.
     let edit_f1 = |cx: &mut gpui::VisualTestContext, action: Option<Action>| {
         cx.update(|_, cx| {
             AppState::apply(cx, |state| {
@@ -2038,7 +1993,6 @@ fn a_key_binding_edit_repaints_the_secure_input_notice(cx: &mut gpui::TestAppCon
     assert!(!secure_input_notice_drawn(cx));
 }
 
-/// Whether the menu bar's Add Device can be chosen.
 fn menu_offers_add_device(cx: &mut gpui::VisualTestContext) -> bool {
     use gpui::OwnedMenuItem;
 
@@ -2057,11 +2011,6 @@ fn menu_offers_add_device(cx: &mut gpui::VisualTestContext) -> bool {
     })
 }
 
-/// A lost agent first marks the window's last state as reconnecting, and
-/// every Add Device entry shuts: the header's, the empty state's, and the
-/// menu bar's. Once it is unreachable, the notice replaces only the content:
-/// the header keeps Settings usable, and Retry asks the IPC client to try
-/// again now.
 #[gpui::test]
 fn an_unreachable_agent_keeps_the_header_and_offers_retry(cx: &mut gpui::TestAppContext) {
     use gpui::{AppContext as _, Modifiers};
@@ -2168,9 +2117,6 @@ fn an_unreachable_agent_keeps_the_header_and_offers_retry(cx: &mut gpui::TestApp
     );
 }
 
-/// While the window reconnects, a device the agent last reported connected
-/// is shown as reconnecting — on its card in every Home layout and in the
-/// detail header — and one it reported offline stays offline.
 #[gpui::test]
 fn a_lost_agent_marks_connected_devices_as_reconnecting(cx: &mut gpui::TestAppContext) {
     use std::{cell::RefCell, rc::Rc};
@@ -2270,8 +2216,6 @@ fn a_lost_agent_marks_connected_devices_as_reconnecting(cx: &mut gpui::TestAppCo
     );
 }
 
-/// The header's Flow button opens the Flow window once; pressing it again
-/// focuses that window instead of opening another.
 #[gpui::test]
 fn the_flow_button_opens_one_flow_window(cx: &mut gpui::TestAppContext) {
     use gpui::{AppContext as _, Modifiers};
@@ -2323,10 +2267,8 @@ fn the_flow_button_opens_one_flow_window(cx: &mut gpui::TestAppContext) {
     );
 }
 
-/// A G-series mouse carries the gaming control tables and no `0x1b04`. The
-/// OS hook still remaps its middle/back/forward, so it gets the Buttons panel,
-/// with or without a layout for the model (#392, #730, #877). It gets no
-/// Actions Ring, so its buttons are not offered one either.
+/// A G-series mouse carries the gaming control tables and no `0x1b04`, but the
+/// OS hook still remaps its middle/back/forward (#392, #730, #877).
 #[test]
 fn a_mouse_without_reprogcontrols_gets_buttons_but_no_ring() {
     let caps = Some(Capabilities::from_feature_ids(&[0x2201, 0x8100, 0x8110]));
@@ -2344,10 +2286,8 @@ fn a_mouse_without_reprogcontrols_gets_buttons_but_no_ring() {
     }
 }
 
-/// The function-row remapper has no OS-hook fallback: it diverts every key
-/// over `0x1b04`. A gaming keyboard has the gaming tables and no
-/// ReprogControls, so Keys would open a panel whose capture session cannot
-/// start. The feature list is a real G713 dump (#886).
+/// Without `0x1b04` only a depot's OS-hook F-row earns the Keys tab, and this
+/// record has no depot. The feature list is a real G713 dump (#886).
 #[test]
 fn a_gaming_keyboard_gets_no_keys_or_mouse_tabs() {
     let g713 = Capabilities::from_feature_ids(&[

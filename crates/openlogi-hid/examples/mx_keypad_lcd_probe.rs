@@ -52,8 +52,7 @@ use image::{ExtendedColorType, ImageEncoder as _};
 
 const KEY_VID: u16 = 0x046d;
 const KEY_PID: u16 = 0xc354;
-/// `0x8040` BrightnessControl's index in this keypad's feature table (the
-/// recorded fixture's table; the probe verifies it with a root lookup).
+/// The probe finds its feature index with a root lookup.
 const BRIGHTNESS_FEATURE: u16 = 0x8040;
 const SWID: u8 = 0x0b;
 
@@ -91,8 +90,6 @@ async fn open_keypad() -> Result<(async_hid::DeviceReader, async_hid::DeviceWrit
     Err("keypad ff43:1a02 node not found".into())
 }
 
-/// Send a short HID++ request and wait for its reply (same feature index and
-/// function/swid byte), printing anything else that arrives meanwhile.
 async fn request(
     reader: &mut async_hid::DeviceReader,
     writer: &mut async_hid::DeviceWriter,

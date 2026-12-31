@@ -89,9 +89,7 @@ fn is_frame_end(request: &[u8]) -> bool {
     request[2] == 7 && request[3] >> 4 == 7
 }
 
-/// The unit ID [`response`] reports through `0x0003`.
 const UNIT: [u8; 4] = [0xa1, 0xb2, 0xc3, 0xd4];
-/// The unit ID of another device paired to the same receiver slot.
 const OTHER_UNIT: [u8; 4] = [1, 2, 3, 4];
 
 fn lease(control: u8, device: Option<[u8; 4]>) -> RgbControlLease {
@@ -106,8 +104,7 @@ fn is_unit_id_read(request: &[u8]) -> bool {
     request[2] == 9 && request[3] >> 4 == 0
 }
 
-/// `respond`, but the device reports `unit` as its unit ID, or has no
-/// `0x0003` at all with `None`.
+/// `None` is a device with no `0x0003` at all.
 fn unit(
     respond: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static,
     unit: Option<[u8; 4]>,
@@ -142,7 +139,6 @@ fn partial(empty: bool) -> impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'st
     }
 }
 
-/// `respond`, but `manageSwControl` reads `control` and `events`.
 fn reporting(
     respond: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static,
     control: u8,
@@ -157,7 +153,6 @@ fn reporting(
     }
 }
 
-/// `respond`, but the device already reports cluster control as held.
 fn held(
     respond: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static,
 ) -> impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static {
@@ -223,7 +218,6 @@ async fn rgb_per_key_paints_under_a_compensated_claim_with_a_static_base() {
             "zone and cluster discovery precede the claim"
         );
 
-        // The Static base goes only on the cluster that offers it.
         let effects: Vec<_> = reports.iter().filter(|r| is_effect(r)).collect();
         let expected: &[[u8; 5]] = if empty {
             &[]
@@ -499,7 +493,6 @@ async fn rgb_release_clears_cluster_and_power_control_and_keeps_the_events() {
             .await
             .unwrap()
             .unwrap();
-        // Every write identifies the device, held control or not.
         let previous = if already_held { HELD } else { PREVIOUS[1] };
         assert_eq!(lease, self::lease(previous, Some(UNIT)));
 
@@ -755,7 +748,6 @@ async fn rgb_held_writes_identify_the_device_they_reached() {
     assert!(!lease.continues(&self::lease(PREVIOUS[1], Some(UNIT))));
     assert!(lease.continues(&self::lease(PREVIOUS[1], Some(OTHER_UNIT))));
 
-    // Its own lease hands it back.
     release_rgb_control(&shared, lease, || true).await.unwrap();
     assert_eq!(
         control_writes(&handle.written_reports()),
@@ -772,7 +764,6 @@ async fn rgb_without_device_information_claims_and_releases_unchecked() {
         .unwrap()
         .unwrap();
     assert_eq!(lease, self::lease(PREVIOUS[1], None));
-    // Nor does it pass for a continuation of a device that had a unit ID.
     assert!(!lease.continues(&self::lease(PREVIOUS[1], Some(UNIT))));
 
     release_rgb_control(&shared, lease, || true).await.unwrap();

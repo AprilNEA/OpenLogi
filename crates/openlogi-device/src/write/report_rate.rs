@@ -42,24 +42,20 @@ use openlogi_core::hid::{ReportRate, ReportRateInfo};
 
 use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
 
-/// The intervals `0x8060` can express, in milliseconds.
 fn legacy_intervals_ms() -> RangeInclusive<u8> {
     1..=8
 }
 
-/// The rate of a `0x8060` report interval, rounded to the nearest hertz.
 fn legacy_rate(interval_ms: u8) -> ReportRate {
     let interval_ms = u16::from(interval_ms.max(1));
     ReportRate::new((1000 + interval_ms / 2) / interval_ms)
 }
 
-/// The `0x8060` interval whose rate is `rate`, if there is one.
 fn legacy_interval(rate: ReportRate) -> Option<u8> {
     legacy_intervals_ms().find(|&interval_ms| legacy_rate(interval_ms) == rate)
 }
 
-/// The rates in a `0x8060` interval list, ascending: bit `n` is an interval
-/// of `n + 1` ms.
+/// Bit `n` is an interval of `n + 1` ms.
 fn legacy_rates(list: ReportRateList) -> Vec<ReportRate> {
     legacy_intervals_ms()
         .rev()
@@ -79,20 +75,18 @@ const EXTENDED_RATES: [ExtendedReportRate; 7] = [
     ExtendedReportRate::Hz8000,
 ];
 
-/// The rate of a `0x8061` setting: 125 Hz doubled once per step.
+/// 125 Hz doubled once per step.
 fn extended_rate(setting: ExtendedReportRate) -> ReportRate {
     ReportRate::new(125 << u8::from(setting))
 }
 
-/// The `0x8061` setting whose rate is `rate`, if there is one.
 fn extended_setting(rate: ReportRate) -> Option<ExtendedReportRate> {
     EXTENDED_RATES
         .into_iter()
         .find(|&setting| extended_rate(setting) == rate)
 }
 
-/// The rates in a `0x8061` rate list, ascending: bit `n` is the `n`th
-/// setting. Bits past 8 kHz name no rate and are ignored.
+/// Bit `n` is the `n`th setting. Bits past 8 kHz name no rate and are ignored.
 fn extended_rates(list: ExtendedReportRateList) -> Vec<ReportRate> {
     EXTENDED_RATES
         .into_iter()
@@ -101,9 +95,6 @@ fn extended_rates(list: ExtendedReportRateList) -> Vec<ReportRate> {
         .collect()
 }
 
-/// The `0x8061` connection type of a device answering at HID++ `index`: the
-/// direct self-index is the USB cable, a receiver slot the gaming-wireless
-/// link.
 fn connection_for(index: u8) -> ConnectionType {
     if index == DIRECT_DEVICE_INDEX {
         ConnectionType::Wired
@@ -112,20 +103,15 @@ fn connection_for(index: u8) -> ConnectionType {
     }
 }
 
-/// Whichever report-rate feature the device exposes, normalised onto hertz.
 enum ReportRateControl {
-    /// `0x8061`, read for the connection the device is on.
     Extended {
         feature: Arc<ExtendedReportRateFeature>,
         connection: ConnectionType,
     },
-    /// `0x8060`.
     Legacy(Arc<ReportRateFeature>),
 }
 
 impl ReportRateControl {
-    /// Open `0x8061`, or `0x8060` when the device has no `0x8061`. Any other
-    /// failure to open `0x8061` propagates unchanged.
     async fn open(device: &mut Device, index: u8) -> Result<Self, WriteError> {
         match open_feature::<ExtendedReportRateFeature>(device).await {
             Ok(feature) => Ok(Self::Extended {
@@ -150,7 +136,6 @@ impl ReportRateControl {
         }
     }
 
-    /// The rate the device reports at now, failing as `operation`.
     async fn current(&self, operation: HidppOperation) -> Result<ReportRate, WriteError> {
         let classify = |e| classify_hidpp_error(e, operation, self.feature_hex());
         match self {
@@ -169,8 +154,7 @@ impl ReportRateControl {
         }
     }
 
-    /// The current rate and every rate the device lists, failing as
-    /// `operation`. A device that lists none answered nothing usable.
+    /// A device that lists no rate answered nothing usable.
     async fn info(&self, operation: HidppOperation) -> Result<ReportRateInfo, WriteError> {
         let classify = |e| classify_hidpp_error(e, operation, self.feature_hex());
         let supported = match self {
@@ -194,7 +178,7 @@ impl ReportRateControl {
         Ok(ReportRateInfo { current, supported })
     }
 
-    /// Write `rate`, which the caller has checked the device lists.
+    /// The caller has checked that the device lists `rate`.
     async fn write(&self, rate: ReportRate) -> Result<(), WriteError> {
         let unsupported = WriteError::ReportRateUnsupported { requested: rate };
         let classify =
@@ -234,8 +218,7 @@ pub async fn get_report_rate_info(
     .await
 }
 
-/// Read the report rate and the rates the device lists on an already-open
-/// [`SharedChannel`].
+/// Read the report rate and the rates the device lists.
 pub async fn get_report_rate_info_on(shared: &SharedChannel) -> Result<ReportRateInfo, WriteError> {
     get_report_rate_info_on_channel(shared.channel(), shared.device_index()).await
 }
@@ -250,8 +233,7 @@ async fn get_report_rate_info_on_channel(
         .await
 }
 
-/// Set the report rate on `route` and return what the device reports
-/// afterwards. A rate the device does not list fails with
+/// A rate the device does not list fails with
 /// [`WriteError::ReportRateUnsupported`] before anything is written.
 pub async fn set_report_rate(
     backend: &dyn HidBackend,
@@ -265,8 +247,7 @@ pub async fn set_report_rate(
     .await
 }
 
-/// Set the report rate on an already-open [`SharedChannel`] — the fast path
-/// that skips enumeration and channel setup.
+/// The fast path that skips enumeration and channel setup.
 pub async fn set_report_rate_on(
     shared: &SharedChannel,
     rate: ReportRate,

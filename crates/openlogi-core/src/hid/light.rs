@@ -1,7 +1,4 @@
-//! Semantic standalone-light commands — pure data, no I/O.
-//!
-//! The driver that encodes [`LightCommand`] into a device-specific raw HID
-//! report (e.g. Litra) lives in `openlogi_hid::write::litra`.
+//! Semantic standalone-light commands.
 
 use serde::{Deserialize, Serialize};
 
@@ -17,14 +14,12 @@ pub enum LightCommand {
     BrightnessPercent(u8),
     /// Set colour temperature in Kelvin.
     TemperatureKelvin(u16),
-    /// Set brightness in the native unit advertised by the selected model.
-    /// This is primarily a diagnostic/CLI convenience; persisted settings
-    /// remain normalized percentages.
+    /// Set brightness in the native unit advertised by the selected model;
+    /// persisted settings remain normalized percentages.
     BrightnessNative(u16),
 }
 
-/// Expand protocol-neutral saved settings into only the controls advertised
-/// by a standalone light. Unsupported controls are omitted rather than sent
+/// Controls a standalone light does not advertise are omitted rather than sent
 /// speculatively, which keeps power-only and brightness-only drivers usable.
 #[must_use]
 pub fn commands_for_light_settings(

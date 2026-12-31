@@ -274,12 +274,10 @@ test('lifecycle state machine enforces valid transitions and refuses every illeg
     assert.equal(isMainOwned(awaiting), true);
     assert.equal(isVisible(awaiting), false);
 
-    // Illegal reveal before restore.
     const revealBeforeRestore = transitionWindowPhase(awaiting, {type: 'reveal'}, hooks);
     assert.equal(revealBeforeRestore.accepted, false);
     assert.equal(revealBeforeRestore.state.phase, WindowPhase.AWAITING_MAP);
 
-    // Valid restore -> HiddenRestoring.
     actor.opacity = 0;
     const restoring = transitionWindowPhase(awaiting, {
         type: 'restore',
@@ -289,7 +287,6 @@ test('lifecycle state machine enforces valid transitions and refuses every illeg
     assert.equal(restoring.accepted, true);
     assert.equal(restoring.state.phase, WindowPhase.HIDDEN_RESTORING);
 
-    // Illegal duplicate restore while HiddenRestoring.
     const doubleRestore = transitionWindowPhase(restoring.state, {
         type: 'restore',
         target: {x: 10, y: 20, width: 1000, height: 700},
@@ -297,7 +294,6 @@ test('lifecycle state machine enforces valid transitions and refuses every illeg
     }, hooks);
     assert.equal(doubleRestore.accepted, false);
 
-    // Valid reveal -> Visible, restoring opacity.
     const visible = transitionWindowPhase(restoring.state, {type: 'reveal'}, hooks);
     assert.equal(visible.accepted, true);
     assert.equal(visible.state.phase, WindowPhase.VISIBLE);
@@ -305,19 +301,16 @@ test('lifecycle state machine enforces valid transitions and refuses every illeg
     assert.equal(actor.opacity, 200);
     assert.deepEqual(cleared, [99]);
 
-    // Illegal restore and reveal while Visible.
     assert.equal(
         transitionWindowPhase(visible.state, {type: 'restore', target: null}, hooks).accepted,
         false);
     assert.equal(transitionWindowPhase(visible.state, {type: 'reveal'}, hooks).accepted, false);
 
-    // Valid stop -> Stopped.
     const stopped = transitionWindowPhase(visible.state, {type: 'stop'}, hooks);
     assert.equal(stopped.accepted, true);
     assert.equal(stopped.state.phase, WindowPhase.STOPPED);
     assert.equal(isMainOwned(stopped.state), false);
 
-    // Every transition after Stopped is refused (restore-after-stop, reveal-after-stop, stop-after-stop).
     assert.equal(
         transitionWindowPhase(stopped.state, {
             type: 'restore',
@@ -332,7 +325,6 @@ test('lifecycle state machine enforces valid transitions and refuses every illeg
 test('disabling before map or before reveal cancels timers and restores actor opacity', () => {
     const saved = serializeState({main: {x: 40, y: 50, width: 1100, height: 740}});
 
-    // Disable before map (AwaitingMap with actor hidden at opacity 0).
     const actorBeforeMap = {opacity: 210};
     const unmappedMain = makeWindow({mapped: false, actor: actorBeforeMap});
     const beforeMap = makeHarness([unmappedMain], saved);
@@ -344,7 +336,6 @@ test('disabling before map or before reveal cancels timers and restores actor op
     assert.equal(beforeMap.timers.size, 0);
     assert.equal(unmappedMain.listeners.size, 0);
 
-    // Disable before the 80 ms reveal fires (HiddenRestoring).
     const actorBeforeReveal = {opacity: 240};
     const mappedMain = makeWindow({mapped: true, actor: actorBeforeReveal});
     const beforeReveal = makeHarness([mappedMain], saved);
@@ -383,7 +374,6 @@ test('unrelated windows never read or log titles and auxiliary OpenLogi windows 
         assert.equal(line.includes('Settings'), false);
     }
 
-    // Even if Settings closes, saved main placement stays untouched.
     settingsDialog.emit('unmanaged');
     harness.tracker.disable();
     assert.deepEqual(harness.writes, []);
@@ -400,12 +390,10 @@ test('main window restores saved frame, reveals, skips maximized frames, and per
     assert.deepEqual(main.moves, [{x: 80, y: 90, width: 1200, height: 760}]);
     assert.equal(actor.opacity, 0);
 
-    // Reveal timer makes it Visible and restores opacity.
     harness.runTimers(80);
     assert.equal(harness.tracker.phase, WindowPhase.VISIBLE);
     assert.equal(actor.opacity, 255);
 
-    // Maximized frame is ignored.
     const maxWin = makeWindow({
         mapped: true,
         actor,
@@ -418,7 +406,6 @@ test('main window restores saved frame, reveals, skips maximized frames, and per
     harness.runTimers(300);
     assert.deepEqual(harness.writes, []);
 
-    // Normal move persists.
     main.get_maximized = () => 0;
     main.setFrame({x: 150, y: 160, width: 1180, height: 740});
     main.emit('position-changed');
@@ -451,7 +438,6 @@ test('save state machine enforces valid transitions and refuses every illegal on
     const r1 = {x: 10, y: 20, width: 1100, height: 700};
     const r2 = {x: 30, y: 40, width: 1120, height: 720};
 
-    // Unloaded refuses every transition except load.
     const unloaded = createUnloadedSaveState();
     assert.equal(unloaded.phase, SavePhase.UNLOADED);
     assert.equal(savedMainFrame(unloaded), null);
@@ -463,7 +449,6 @@ test('save state machine enforces valid transitions and refuses every illegal on
     assert.equal(scheduled, 0);
     assert.equal(writes.length, 0);
 
-    // Unloaded -> load -> Clean.
     const cleanRes = transitionSavePhase(unloaded, {type: 'load', state: null}, hooks);
     assert.equal(cleanRes.accepted, true);
     assert.equal(cleanRes.state.phase, SavePhase.CLEAN);
@@ -475,7 +460,6 @@ test('save state machine enforces valid transitions and refuses every illegal on
         transitionSavePhase(cleanRes.state, {type: 'schedule', main: {x: 0, y: 0, width: 0, height: 10}}, hooks).accepted,
         false);
 
-    // Clean -> schedule(r1) -> SaveScheduled; duplicate schedule(r1) refused; schedule(r2) reuses timer.
     const sched1 = transitionSavePhase(cleanRes.state, {type: 'schedule', main: r1}, hooks);
     assert.equal(sched1.accepted, true);
     assert.equal(sched1.state.phase, SavePhase.SAVE_SCHEDULED);
@@ -492,7 +476,6 @@ test('save state machine enforces valid transitions and refuses every illegal on
     assert.equal(sched2.state.timer, 1);
     assert.equal(scheduled, 1);
 
-    // SaveScheduled -> mismatched timerFired refused; failing write enters RetryPending without timer.
     assert.equal(transitionSavePhase(sched2.state, {type: 'timerFired', timer: 999}, hooks).accepted, false);
     writeResult = false;
     const retry = transitionSavePhase(sched2.state, {type: 'timerFired', timer: 1}, hooks);
@@ -501,7 +484,6 @@ test('save state machine enforces valid transitions and refuses every illegal on
     assert.equal('timer' in retry.state, false);
     assert.deepEqual(retry.state.state.main, r2);
 
-    // RetryPending refuses timerFired and load; flush with succeeding write -> Clean; dedup holds.
     assert.equal(transitionSavePhase(retry.state, {type: 'timerFired', timer: 1}, hooks).accepted, false);
     assert.equal(transitionSavePhase(retry.state, {type: 'load', state: null}, hooks).accepted, false);
     writeResult = true;
@@ -510,7 +492,6 @@ test('save state machine enforces valid transitions and refuses every illegal on
     assert.equal(flushedClean.state.phase, SavePhase.CLEAN);
     assert.equal(transitionSavePhase(flushedClean.state, {type: 'schedule', main: r2}, hooks).accepted, false);
 
-    // SaveScheduled -> flush cancels timer and cleans; SaveScheduled -> unload cancels timer, writes, unloads.
     const r3 = {x: 60, y: 70, width: 1140, height: 760};
     const sched3 = transitionSavePhase(flushedClean.state, {type: 'schedule', main: r3}, hooks);
     assert.equal(sched3.state.phase, SavePhase.SAVE_SCHEDULED);
@@ -530,7 +511,6 @@ test('save state machine enforces valid transitions and refuses every illegal on
     assert.equal(writes.length, writesBeforeUnload + 1);
     assert.deepEqual(parseState(writes[writes.length - 1]), {main: r4});
 
-    // After unload, every save event is refused with zero writes and zero timers.
     const writesAfterUnload = writes.length;
     const scheduledAfterUnload = scheduled;
     assert.equal(transitionSavePhase(unloadedAgain.state, {type: 'schedule', main: r1}, hooks).accepted, false);
@@ -549,18 +529,15 @@ test('tracker save phases retry failed writes and refuse saves after disable', (
     assert.equal(harness.tracker.phase, WindowPhase.VISIBLE);
     assert.equal(harness.tracker.savePhase, SavePhase.CLEAN);
 
-    // Move schedules save -> SaveScheduled.
     main.setFrame({x: 160, y: 180, width: 1200, height: 780});
     main.emit('position-changed');
     assert.equal(harness.tracker.savePhase, SavePhase.SAVE_SCHEDULED);
 
-    // Simulated write failure moves to RetryPending.
     harness.setWriteResult(false);
     harness.runTimers(300);
     assert.equal(harness.tracker.savePhase, SavePhase.RETRY_PENDING);
     assert.equal(harness.writes.length, 0);
 
-    // Re-enable writes and disable tracker -> final save flushes on unload.
     harness.setWriteResult(true);
     harness.tracker.disable();
     assert.equal(harness.tracker.savePhase, SavePhase.UNLOADED);
@@ -570,7 +547,6 @@ test('tracker save phases retry failed writes and refuse saves after disable', (
         main: {x: 160, y: 180, width: 1200, height: 780},
     });
 
-    // Events and disable after stop perform no writes or timers and stay Unloaded.
     main.setFrame({x: 220, y: 240, width: 1240, height: 800});
     main.emit('position-changed');
     harness.tracker.disable();
@@ -593,12 +569,10 @@ test('poll retries a failed save without moving the window', () => {
     assert.equal(harness.tracker.savePhase, SavePhase.RETRY_PENDING);
     assert.equal(harness.writes.length, 0);
 
-    // Poll while writes still fail stays in RetryPending.
     harness.runTimers(1000);
     assert.equal(harness.tracker.savePhase, SavePhase.RETRY_PENDING);
     assert.equal(harness.writes.length, 0);
 
-    // Restore write access and poll without moving the window.
     harness.setWriteResult(true);
     harness.runTimers(1000);
     assert.equal(harness.tracker.savePhase, SavePhase.CLEAN);
@@ -607,7 +581,6 @@ test('poll retries a failed save without moving the window', () => {
         main: {x: 160, y: 180, width: 1200, height: 780},
     });
 
-    // Subsequent polls stay quiet while Clean.
     harness.runTimers(1000);
     assert.equal(harness.tracker.savePhase, SavePhase.CLEAN);
     assert.equal(harness.writes.length, 1);

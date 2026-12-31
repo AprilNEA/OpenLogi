@@ -47,9 +47,8 @@ mod reapply;
 mod rgb_wake_paint;
 mod saved_settings;
 
-/// An orchestrator wired to a state cell nobody subscribes to. The publishing
-/// paths still run, so a mutator that stops republishing shows up here rather
-/// than only in the running agent.
+/// The publishing paths still run, so a mutator that stops republishing shows
+/// up here rather than only in the running agent.
 fn orchestrator(config: Config) -> Orchestrator {
     Orchestrator::new(config, Arc::new(ObservableState::new("test".to_string())))
 }
@@ -75,7 +74,6 @@ fn dev(key: &str, slot: u8, online: bool) -> AgentDevice {
     }
 }
 
-/// The one keyboard spec `orch` publishes, or `None` when it publishes none.
 fn sole_keyboard_spec(orch: &Orchestrator) -> Option<KeyboardSpec> {
     let mut specs = orch.keyboard_specs_for();
     assert!(

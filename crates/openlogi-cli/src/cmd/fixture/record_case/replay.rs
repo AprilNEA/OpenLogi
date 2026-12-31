@@ -1,5 +1,3 @@
-//! Sanitized route derivation and strict production-operation self-replay.
-
 use anyhow::{Result, bail};
 use openlogi_device::DeviceRoute;
 use openlogi_device::replay::{ReplayBackend, ReplayTopology};

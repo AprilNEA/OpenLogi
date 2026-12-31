@@ -33,8 +33,6 @@ use openlogi_device::write::{
 use openlogi_device::{ButtonSpyError, ButtonSpyWatch, LightWatch};
 use openlogi_device::{DeviceIoGate, DeviceIoSignal, DeviceRoute};
 
-/// This host's HID stack.
-///
 /// Public because the entry points with a wide parameter list — a capture
 /// session, a pairing flow — are clearer passed a backend than wrapped again;
 /// an agent that drives them names its backend once and hands it down.
@@ -43,8 +41,7 @@ pub fn backend() -> Arc<dyn HidBackend> {
     native_backend()
 }
 
-/// Control the process-wide native HID activity gate from the host lifecycle
-/// observer.
+/// Control the process-wide native HID activity gate.
 #[must_use]
 pub fn device_io_signal() -> DeviceIoSignal {
     crate::transport::device_io_signal()
@@ -76,8 +73,7 @@ pub async fn get_sidetone(route: &DeviceRoute) -> Result<SidetoneLevel, WriteErr
     device::get_sidetone(&*native_backend(), route).await
 }
 
-/// Write a sidetone level to the headset `route` reaches and return the
-/// level it confirms.
+/// Write a sidetone level to the headset `route` reaches.
 pub async fn set_sidetone(
     route: &DeviceRoute,
     level: SidetoneLevel,
@@ -90,8 +86,7 @@ pub async fn get_pointer_scaling(route: &DeviceRoute) -> Result<PointerScaling, 
     device::get_pointer_scaling(&*native_backend(), route).await
 }
 
-/// Write a pointer-motion scaling to the device `route` reaches and return the
-/// value it applied.
+/// Write a pointer-motion scaling to the device `route` reaches.
 pub async fn set_pointer_scaling(
     route: &DeviceRoute,
     scaling: PointerScaling,
@@ -165,8 +160,8 @@ pub async fn get_onboard(route: &DeviceRoute) -> Result<OnboardState, WriteError
     device::get_onboard(&*native_backend(), route).await
 }
 
-/// Read the HID++ `0x8110` slot mapping of the mouse `route` reaches and
-/// start its button spy, unless the mouse is in host mode.
+/// Start the button spy of the mouse `route` reaches, unless it is in host
+/// mode.
 pub async fn watch_button_spy(route: &DeviceRoute) -> Result<ButtonSpyWatch, ButtonSpyError> {
     device::watch_button_spy(&*native_backend(), route).await
 }
@@ -186,8 +181,7 @@ pub async fn get_backlight(route: &DeviceRoute) -> Result<BacklightState, WriteE
     device::get_backlight(&*native_backend(), route).await
 }
 
-/// Apply one change to the backlight of the keyboard `route` reaches and
-/// read it back; see [`device::update_backlight`].
+/// Apply one change to the backlight of the keyboard `route` reaches.
 pub async fn update_backlight(
     route: &DeviceRoute,
     change: BacklightChange,
@@ -234,8 +228,7 @@ pub async fn set_keyboard_color_with(
     .await
 }
 
-/// Light each `0x8081` zone of the keyboard `route` reaches alone, so a person
-/// can name the key each zone id drives. See [`device::walk_per_key_zones`].
+/// Light each `0x8081` zone alone, so a person can name the key it drives.
 pub async fn walk_per_key_zones(
     route: &DeviceRoute,
     lit: openlogi_core::color::Rgb,
@@ -249,8 +242,7 @@ pub async fn play_haptic(route: &DeviceRoute, waveform: HapticWaveform) -> Resul
     device::play_haptic(&*native_backend(), route, waveform).await
 }
 
-/// Apply a light command to the Litra `route` reaches, returning the state
-/// it reports afterwards (`None` when only its raw report reaches it).
+/// `None` when only the Litra's raw report reaches it.
 pub async fn apply_litra(
     route: &DeviceRoute,
     model: LitraModel,
@@ -259,8 +251,8 @@ pub async fn apply_litra(
     device::apply_litra(&*native_backend(), route, model, command).await
 }
 
-/// Read the state of the Litra `route` reaches (`None` when only its raw
-/// report reaches it, which reads nothing back).
+/// `None` when only the Litra's raw report reaches it, which reads nothing
+/// back.
 pub async fn read_litra_state(
     route: &DeviceRoute,
     model: LitraModel,
@@ -268,8 +260,7 @@ pub async fn read_litra_state(
     device::read_litra_state(&*native_backend(), route, model).await
 }
 
-/// Watch the Litra `route` reaches for changes made on the light itself
-/// (`None` when only its raw report reaches it, which announces nothing).
+/// `None` when only the Litra's raw report reaches it, which announces nothing.
 pub async fn watch_litra(
     route: &DeviceRoute,
     model: LitraModel,
@@ -283,7 +274,7 @@ pub async fn dump_features(route: &DeviceRoute) -> Result<Vec<FeatureEntry>, Wri
 }
 
 /// Call one HID++ 2.0 feature of the device `route` reaches with raw
-/// parameters. See [`device::raw_feature_calls`].
+/// parameters.
 pub async fn raw_feature_calls(
     route: &DeviceRoute,
     feature_id: u16,
@@ -306,16 +297,14 @@ pub async fn dump_reprog_controls(
     device::dump_reprog_controls(&*native_backend(), route).await
 }
 
-/// Read every reprogrammable control of the device `route` reaches together
-/// with its current reporting state.
+/// Read every reprogrammable control with its current reporting state.
 pub async fn dump_reprog_reporting(
     route: &DeviceRoute,
 ) -> Result<Vec<ReprogControlReporting>, WriteError> {
     device::dump_reprog_reporting(&*native_backend(), route).await
 }
 
-/// Land every reprogrammable control of the device `route` reaches on native
-/// reporting, returning the ones that were not already there as found.
+/// Returns the controls that were not already on native reporting, as found.
 pub async fn release_reprog_controls(
     route: &DeviceRoute,
 ) -> Result<Vec<ReprogControlReporting>, WriteError> {
@@ -327,20 +316,16 @@ pub async fn read_battery_raw(route: &DeviceRoute) -> Result<String, WriteError>
     device::read_battery_raw(&*native_backend(), route).await
 }
 
-/// An enumerator over this host's HID stack, with a memory-only probe cache.
-///
-/// One-shot callers (the CLI) want exactly this: nothing to warm-start from and
-/// nothing left behind.
+/// The probe cache is memory-only: one-shot callers (the CLI) have nothing to
+/// warm-start from and leave nothing behind.
 #[must_use]
 pub fn enumerator() -> Enumerator {
     Enumerator::with_backend(native_backend())
 }
 
-/// An enumerator over this host's HID stack whose probe cache is the on-disk
-/// one, so a device fully probed once keeps its identity across restarts.
-///
-/// Falls back to memory-only when no data dir resolves — a warm start is an
-/// optimization, never a requirement.
+/// The probe cache is the on-disk one, so a device fully probed once keeps its
+/// identity across restarts. Falls back to memory-only when no data dir
+/// resolves — a warm start is an optimization, never a requirement.
 #[must_use]
 pub fn persisted_enumerator() -> Enumerator {
     let enumerator = enumerator();

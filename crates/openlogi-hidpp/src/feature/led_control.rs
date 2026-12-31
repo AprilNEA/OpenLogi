@@ -1,5 +1,4 @@
-//! Implements the `LedControl` feature (ID `0x1300`): the LEDs a device lets
-//! software drive, such as the DPI LED of the MX Ergo.
+//! Implements the `LedControl` feature (ID `0x1300`).
 //!
 //! The firmware drives the LEDs until software takes control of them with
 //! `SetSWControl`. Logi Options+ takes control before it lights the DPI LED
@@ -40,8 +39,6 @@ impl LedKind {
     }
 }
 
-/// A state software can set on an LED with `SetLEDState`.
-///
 /// The spec lists more states (blink, breathing and others) as bits of the
 /// same field. OpenLogi writes only these two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -100,7 +97,6 @@ impl LedInfo {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x1300, version = 0)]
 pub struct LedControlFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
@@ -121,8 +117,7 @@ impl LedControlFeature {
         Ok(LedInfo::from_payload(&payload))
     }
 
-    /// Whether software drives the LEDs now, not the firmware
-    /// (`GetSWControl`).
+    /// Whether software drives the LEDs now, not the firmware (`GetSWControl`).
     pub async fn get_sw_control(&self) -> Result<bool, Hidpp20Error> {
         let payload = self.endpoint.call(2, [0; 3]).await?.extend_payload();
         Ok(payload[0] != 0)
@@ -137,8 +132,8 @@ impl LedControlFeature {
         Ok(())
     }
 
-    /// Sets the LED at `index` to `state` (`SetLEDState`). The LED shows it
-    /// only while software drives the LEDs ([`Self::set_sw_control`]).
+    /// `SetLEDState`. The LED shows `state` only while software drives the LEDs
+    /// ([`Self::set_sw_control`]).
     pub async fn set_led_state(&self, index: u8, state: LedState) -> Result<(), Hidpp20Error> {
         let mut args = [0; 16];
         args[0] = index;

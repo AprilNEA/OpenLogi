@@ -21,18 +21,15 @@ use crate::ui::components::{PanelCard, Pill, Toggle, divided_rows, toggle_row};
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{Palette, Typography as _};
 
-/// What the card needs about the selected device.
 pub(super) struct BacklightFacts {
     key: DeviceKey,
     load: BacklightLoad,
     reachable: bool,
-    /// Which timer steps are on screen. Not a keyboard setting.
+    /// Not a keyboard setting.
     steps: DurationSteps,
 }
 
 impl BacklightFacts {
-    /// The selected device's backlight facts, or `None` when nothing is
-    /// selected or the device reports no backlight control.
     pub(super) fn current(cx: &App) -> Option<Self> {
         let state = AppState::try_read(cx)?;
         if !state.current_backlight_supported() {
@@ -48,9 +45,8 @@ impl BacklightFacts {
     }
 }
 
-/// The card, or `None` to hide it: no control, a keyboard that turned out not
-/// to have one, or an offline keyboard (the page header already says it is
-/// offline, and there is no reading to show).
+/// An offline keyboard hides the card: the page header already says it is
+/// offline, and there is no reading to show.
 pub(super) fn backlight_card(facts: Option<BacklightFacts>, pal: Palette) -> Option<AnyElement> {
     let BacklightFacts {
         key,
@@ -75,9 +71,8 @@ pub(super) fn backlight_card(facts: Option<BacklightFacts>, pal: Palette) -> Opt
     Some(PanelCard::new(tr!("device.backlight"), Icon::new(IconName::Sun), body).into_any_element())
 }
 
-/// One row per control the keyboard accepts. While the backlight is off, the
-/// level and how it is chosen have nothing to act on, so those rows are shown
-/// but disabled; battery saving still applies.
+/// While the backlight is off, the level and how it is chosen have nothing to
+/// act on, so those rows are shown but disabled; battery saving still applies.
 fn backlight_rows(state: BacklightState, steps: DurationSteps, pal: Palette) -> impl IntoElement {
     let lit_row = toggle_row(
         "backlight-row",
@@ -129,8 +124,6 @@ fn backlight_rows(state: BacklightState, steps: DurationSteps, pal: Palette) -> 
     )
 }
 
-/// Why the keys are dark when the firmware, not the user, turned them off;
-/// otherwise where the setting lives.
 fn lit_caption(state: BacklightState) -> gpui::SharedString {
     match state.status {
         _ if !state.enabled => tr!("device.light_the_keys_description"),
@@ -143,9 +136,8 @@ fn lit_caption(state: BacklightState) -> gpui::SharedString {
     }
 }
 
-/// The brightness levels as pills, `0` (dark) up to the highest the keyboard
-/// reports; the selected pill is the level the keys show now, whoever chose
-/// it.
+/// Level `0` is dark. The selected pill is the level the keys show now, whoever
+/// chose it.
 fn level_row(state: BacklightState, pal: Palette) -> impl IntoElement {
     v_flex()
         .debug_selector(|| "backlight-level-row".into())
@@ -182,10 +174,7 @@ fn level_row(state: BacklightState, pal: Palette) -> impl IntoElement {
         )
 }
 
-/// The timer, 5 through 30 seconds plus the longer steps when extended
-/// durations are on, through the two hours `0x1982` can store. The selected
-/// pill is the keyboard's current timer when it is one of the steps on
-/// screen.
+/// The longest step is the two hours `0x1982` can store.
 fn duration_row(state: BacklightState, steps: DurationSteps, pal: Palette) -> impl IntoElement {
     v_flex()
         .debug_selector(|| "backlight-duration-row".into())
@@ -252,9 +241,8 @@ fn duration_pills(state: BacklightState, steps: &[u16]) -> impl IntoElement {
         }))
 }
 
-/// A step label: seconds under a minute, otherwise minutes or hours. Never
-/// built by concatenating a translated unit onto a number the other way
-/// around — each shape is its own catalog string.
+/// Never built by concatenating a translated unit onto a number: each shape is
+/// its own catalog string.
 fn duration_label(seconds: u16) -> gpui::SharedString {
     if seconds < 60 {
         tr!("device.backlight_duration_seconds", seconds => seconds)
@@ -271,8 +259,6 @@ fn duration_label(seconds: u16) -> gpui::SharedString {
     }
 }
 
-/// The usual explanation, or the seconds the keyboard actually stored when
-/// they are not one of the steps this row is showing.
 fn duration_caption(state: BacklightState, steps: DurationSteps) -> gpui::SharedString {
     match state.duration {
         Some(timer) if !steps.contains(timer.seconds()) => tr!(
@@ -299,7 +285,6 @@ mod tests {
         BacklightControls, BacklightDuration, BacklightMode, BacklightState, BacklightStatus,
     };
 
-    /// A test duration; the type guarantees every constructed value is legal.
     fn duration(seconds: u16) -> BacklightDuration {
         BacklightDuration::try_from(seconds).expect("a listed step is a valid duration")
     }
@@ -331,7 +316,7 @@ mod tests {
         }
     }
 
-    /// Hosts the card at a narrow card width so long captions have to wrap.
+    /// Narrow, so long captions have to wrap.
     struct CardHost(BacklightState);
 
     impl Render for CardHost {

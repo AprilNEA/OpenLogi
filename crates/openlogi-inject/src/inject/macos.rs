@@ -15,7 +15,6 @@ use openlogi_core::binding::{
 
 use super::{HeldKey, HeldModifiers, KeyPhase};
 
-/// Shared resolver for private ApplicationServices and SkyLight SPI.
 #[expect(
     unsafe_code,
     reason = "private ApplicationServices SPI symbols are resolved via dlopen/dlsym FFI"
@@ -27,12 +26,9 @@ mod app_services;
 )]
 mod ax;
 mod browser;
-/// WindowServer window/space actions (Mission Control, App Exposé, Show
-/// Desktop, Launchpad).
-///
-/// These are driven by the Dock, and synthesising their keyboard shortcut is
-/// unreliable — the WindowServer matcher needs the exact configured key
-/// (incl. the Fn flag) and Show Desktop's in particular doesn't respond. So
+/// These actions are driven by the Dock, and synthesising their keyboard
+/// shortcut is unreliable — the WindowServer matcher needs the exact configured
+/// key (incl. the Fn flag) and Show Desktop's in particular doesn't respond. So
 /// we post the action straight to the Dock via the private
 /// `CoreDockSendNotification` SPI, which fires it regardless of the user's
 /// Keyboard settings.
@@ -57,21 +53,15 @@ mod main_thread;
 )]
 mod menu_shortcut;
 mod scroll;
-/// Space switches — DockSwipe events, instant or a timed slide, or the user's
-/// Space shortcut for a slide — with read-only, per-display Space
-/// confirmation.
 #[expect(
     unsafe_code,
     reason = "read-only SkyLight SPI and AppKit notification registration require FFI"
 )]
 mod spaces;
-/// Screenshots and Space switches, posted through their system symbolic
-/// hotkey records.
-///
-/// That respects the user's configured shortcut instead of assuming one, and
-/// is independent of the keyboard layout because each record names a
-/// physical key. Screenshots temporarily enable a hotkey the user has
-/// disabled; Space switches only read theirs.
+/// Going through the system records respects the user's configured shortcut
+/// instead of assuming one, and is independent of the keyboard layout because
+/// each record names a physical key. Screenshots temporarily enable a hotkey
+/// the user has disabled; Space switches only read theirs.
 #[expect(
     unsafe_code,
     reason = "CGS symbolic hotkey SPI is only reachable via dlopen/dlsym FFI"
@@ -104,8 +94,6 @@ const NX_KEYTYPE_PLAY: i32 = 16;
 const NX_KEYTYPE_NEXT: i32 = 17;
 const NX_KEYTYPE_PREVIOUS: i32 = 18;
 
-/// macOS implementation: classify `action` into an [`Effect`] and dispatch
-/// to the appropriate event helper.
 pub(super) fn execute(action: &Action) {
     match action.effect() {
         // Suppressed input: captured but deliberately produces no event.
@@ -126,7 +114,6 @@ pub(super) fn execute(action: &Action) {
         Effect::Media(key) => post_media_key(nx_key(key)),
         Effect::Native(native) => dispatch_native(native),
         Effect::Script(script) => super::dispatch_script(script),
-        // TypeText emits a unicode string, layout-independent.
         Effect::Text(text) => type_text(text),
         Effect::AgentSide => {
             tracing::debug!(
@@ -137,8 +124,6 @@ pub(super) fn execute(action: &Action) {
     }
 }
 
-/// Synthesise a click for `button` at the cursor location. Extra buttons
-/// post the real button4/5 the OS treats as back/forward.
 fn dispatch_click(button: MouseButton) {
     match button {
         MouseButton::Left => post_click(CGMouseButton::Left),
@@ -151,18 +136,15 @@ fn dispatch_click(button: MouseButton) {
     }
 }
 
-/// Shortcuts pressed as the frontmost app's menu item, so AppKit's remapping
-/// of a shortcut the layout cannot reach finds them (see [`menu_shortcut`]).
+/// Pressed as the frontmost app's menu item, so AppKit's remapping of a
+/// shortcut the layout cannot reach finds them (see [`menu_shortcut`]).
 const MENU_SHORTCUTS: [Shortcut; 2] = [Shortcut::BrowserBack, Shortcut::BrowserForward];
 
-/// Install the probes [`menu_shortcut`] reads. Must run on the main thread
-/// before the run loop starts.
+/// Must run before the run loop starts.
 pub(super) fn prepare_menu_shortcuts(mtm: objc2::MainThreadMarker) {
     menu_shortcut::prepare(mtm, MENU_SHORTCUTS.map(combo));
 }
 
-/// Press `combo` as the frontmost app's menu item. Without one, press the
-/// keys the menus show it as under the current layout, as the user would.
 fn press_menu_shortcut(combo: &KeyCombo) {
     let localized = menu_shortcut::localized(combo);
     match menu_shortcut::press_menu_item(combo, localized.as_ref()) {
@@ -225,8 +207,6 @@ fn modifier_flags(modifiers: menu_shortcut::Modifiers) -> CGEventFlags {
     flags
 }
 
-/// The macOS chord for each named [`Shortcut`].
-///
 /// Parsed through [`KeyCombo`]'s existing, tested `FromStr` rather than
 /// hand-built modifier bits — the table stays a flat, auditable list of
 /// chord strings instead of a second bit-packing call site.
@@ -254,16 +234,11 @@ fn combo(shortcut: Shortcut) -> KeyCombo {
     super::parse_shortcut(text)
 }
 
-/// The Apple menu's Lock Screen chord. The menu item matches the character Q,
-/// so the chord goes through the layout like any shortcut.
+/// The menu item matches the character Q, so the chord goes through the layout
+/// like any shortcut.
 const LOCK_SCREEN_CHORD: &str = "Cmd+Ctrl+Q";
 
-/// Dispatch a window-manager or power [`NativeAction`].
-///
-/// Window-manager actions and screenshots go straight to the Dock or
-/// WindowServer through private SPIs rather than a synthesised keyboard chord
-/// — see the module docs on [`mission_control`] and friends for why. Lock
-/// Screen is an Apple menu item, reachable only by its chord.
+/// Lock Screen is an Apple menu item, reachable only by its chord.
 fn dispatch_native(native: NativeAction) {
     match native {
         NativeAction::MissionControl => mission_control(),
@@ -293,9 +268,6 @@ fn nx_key(key: MediaKey) -> i32 {
     }
 }
 
-/// Post a mouse-down + mouse-up pair for `button` at the cursor's current
-/// location.
-///
 /// Posted at the HID tap location, so OpenLogi's own event tap sees the
 /// synthetic click too: a `LeftClick`/`RightClick` flows straight through
 /// (the tap never owns the primary buttons), and a `MiddleClick` is left
@@ -324,14 +296,11 @@ fn post_click(button: CGMouseButton) {
     }
 }
 
-/// Post a down + up pair for an "extra" mouse button by its raw button
-/// number (3 = back / "button 4", 4 = forward / "button 5"). These are the
-/// native events browsers and most apps interpret as back/forward.
+/// Raw button numbers: 3 = back / "button 4", 4 = forward / "button 5". These
+/// are the native events browsers and most apps interpret as back/forward.
 ///
-/// `CGMouseButton` only names Left/Right/Center, so we create an
-/// `OtherMouse` event and override `MOUSE_EVENT_BUTTON_NUMBER` to address
-/// buttons ≥ 3. Tagged via [`tag_synthetic`] so OpenLogi's own event tap
-/// ignores it instead of re-translating it into a Back/Forward press.
+/// `CGMouseButton` only names Left/Right/Center, so we create an `OtherMouse`
+/// event and override `MOUSE_EVENT_BUTTON_NUMBER` to address buttons ≥ 3.
 fn post_other_button(button_number: i64) {
     let Ok(src) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
         tracing::warn!("CGEventSource::new failed for extra mouse button");
@@ -354,12 +323,11 @@ fn post_other_button(button_number: i64) {
     }
 }
 
-/// Stamp [`SYNTHETIC_EVENT_USER_DATA`](super::SYNTHETIC_EVENT_USER_DATA)
-/// into the event's source user-data so OpenLogi's own event tap recognises
-/// and skips its own injections instead of treating them as fresh input
-/// (e.g. re-translating a synthesized button 4/5 into a Back/Forward press,
-/// misreading a remapped click as a new gesture hold, or firing a remapped
-/// key's binding from a shortcut that presses it).
+/// The tag lets OpenLogi's own event tap recognise and skip its own injections
+/// instead of treating them as fresh input (e.g. re-translating a synthesized
+/// button 4/5 into a Back/Forward press, misreading a remapped click as a new
+/// gesture hold, or firing a remapped key's binding from a shortcut that
+/// presses it).
 fn tag_synthetic(ev: &CGEvent) {
     ev.set_integer_value_field(
         EventField::EVENT_SOURCE_USER_DATA,
@@ -367,8 +335,6 @@ fn tag_synthetic(ev: &CGEvent) {
     );
 }
 
-/// Post `event` at `location`.
-///
 /// `CGEventPost` autoreleases a copy of the event's data on every call. The
 /// worker threads that post have no run loop to drain it, so without a pool
 /// here every posted event would stay allocated until its thread ends (#2893).
@@ -376,26 +342,22 @@ fn post_event(event: &CGEvent, location: CGEventTapLocation) {
     objc2::rc::autoreleasepool(|_| event.post(location));
 }
 
-/// Post one keyboard edge for `vk`: through the virtual HID keyboard when it
-/// carries the edge, otherwise as a `CGEvent` with `flags` set. The virtual
-/// keyboard ignores `flags`, because it already holds the modifier keys
-/// whose edges preceded this one.
+/// The virtual keyboard ignores `flags`, because it already holds the modifier
+/// keys whose edges preceded this one.
 fn post_key_phase(vk: u16, flags: CGEventFlags, phase: KeyPhase) {
     if !virtual_keyboard::edge(vk, phase) {
         post_cg_key_phase(vk, flags, phase);
     }
 }
 
-/// Post one keyboard edge for `vk` with `flags` set as a `CGEvent`.
 fn post_cg_key_phase(vk: u16, flags: CGEventFlags, phase: KeyPhase) {
     if let Some(event) = key_event(vk, flags, phase) {
         post_synthetic_keyboard_cg_event(&event);
     }
 }
 
-/// Post a synthesized keyboard `CGEvent` at the HID tap location. In tests
-/// the event is recorded instead of posted, so routing tests can tell CGEvents
-/// from virtual-HID output apart.
+/// In tests the event is recorded instead of posted, so routing tests can tell
+/// CGEvents from virtual-HID output apart.
 pub(super) fn post_synthetic_keyboard_cg_event(event: &CGEvent) {
     #[cfg(test)]
     record_posted_cg_event(event);
@@ -450,8 +412,6 @@ fn record_posted_cg_event(event: &CGEvent) {
     });
 }
 
-/// One keyboard edge for `vk` with `flags` set, tagged as OpenLogi's own so
-/// the hook lets it through.
 fn key_event(vk: u16, mut flags: CGEventFlags, phase: KeyPhase) -> Option<CGEvent> {
     let Ok(src) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
         tracing::warn!("CGEventSource::new failed");
@@ -472,24 +432,17 @@ fn key_event(vk: u16, mut flags: CGEventFlags, phase: KeyPhase) -> Option<CGEven
     Some(event)
 }
 
-/// Post a key-down + key-up pair for `vk` with `flags` set. ⌃←/⌃→ use
-/// CGEvents to retain Fn and numeric-pad flags; other keys use the virtual
-/// HID keyboard when it carries the pair. The CGEvent path presses and
-/// releases each modifier as a key of its own (see
-/// [`symbolic_hotkey::post_keystroke`]).
+/// ⌃←/⌃→ use CGEvents to retain Fn and numeric-pad flags.
 fn post_key(vk: u16, flags: CGEventFlags) {
     if symbolic_hotkey::needs_arrow_flags(vk, flags) || !virtual_keyboard::tap(vk, flags) {
         symbolic_hotkey::post_keystroke(vk, flags);
     }
 }
 
-/// The keys a typed character can go down on: A, S, D. The unicode payload
-/// decides the inserted character, so the key is only a placeholder.
+/// A, S, D. The unicode payload decides the inserted character, so the key is
+/// only a placeholder.
 const TYPED_TEXT_KEYS: [u16; 3] = [0x00, 0x01, 0x02];
 
-/// Type an arbitrary unicode string, one key press per character, each
-/// carrying its unicode payload via `CGEventKeyboardSetUnicodeString`.
-///
 /// The events are built and posted under the held-chord lock, on a key no
 /// held chord keeps down: a key-up on a held key would end that hold early.
 /// Every event is built before the first is posted.
@@ -508,15 +461,13 @@ pub(super) fn type_text(text: &str) {
     });
 }
 
-/// The first of [`TYPED_TEXT_KEYS`] no held chord keeps down. Only meaningful
-/// under the held-chord lock, as [`held_key_down`] is.
+/// Only meaningful under the held-chord lock, as [`held_key_down`] is.
 fn typed_text_key() -> Option<u16> {
     TYPED_TEXT_KEYS.into_iter().find(|&vk| !held_key_down(vk))
 }
 
-/// A key-down and a key-up on `vk` for each character of `text`, as a
-/// keyboard types it. The flags are cleared, so a modifier the user or a held
-/// chord holds cannot turn a character into a shortcut.
+/// The flags are cleared, so a modifier the user or a held chord holds cannot
+/// turn a character into a shortcut.
 fn text_events(text: &str, vk: u16) -> Option<Vec<CGEvent>> {
     let mut events = Vec::new();
     for ch in text.chars() {
@@ -530,8 +481,6 @@ fn text_events(text: &str, vk: u16) -> Option<Vec<CGEvent>> {
     Some(events)
 }
 
-/// Press a key chord described by a `KeyCombo` modifier bitmask + virtual
-/// keycode. Used by the workflow sequencer's `PressKey` step.
 pub(super) fn press_combo(combo: &KeyCombo) {
     // Super is Command on macOS, so it selects a layout's Command layer too.
     let Some(vk) = key_for(combo.key(), combo.has_command() || combo.has_super()) else {
@@ -544,8 +493,7 @@ pub(super) fn press_combo(combo: &KeyCombo) {
     post_key(vk, combo_flags(combo));
 }
 
-/// The key that types `usage`'s character under the user's keyboard layout;
-/// keys a layout never moves, and characters it types only with Shift or
+/// Keys a layout never moves, and characters it types only with Shift or
 /// Option, keep their US ANSI position (see [`keyboard_layout`]).
 fn key_for(usage: KeyboardUsage, command: bool) -> Option<u16> {
     usage
@@ -554,8 +502,6 @@ fn key_for(usage: KeyboardUsage, command: bool) -> Option<u16> {
         .or_else(|| hid_usage_to_macos(usage.code()))
 }
 
-/// Emit the physical-key edges whose shared ownership changed, preserving the
-/// aggregate synthetic modifier state on every event.
 pub(super) fn hold_keys(
     keys: &[HeldKey],
     phase: KeyPhase,
@@ -589,8 +535,8 @@ fn post_held_key(key: HeldKey, phase: KeyPhase, modifiers: &mut HeldModifiers) {
     post_key_phase(vk, flags, phase);
 }
 
-/// The key each held chord key went down on, so its release lifts the same
-/// key even if the keyboard layout changed while it was held.
+/// A release lifts the key the press went down on even if the keyboard layout
+/// changed while it was held.
 static HELD_KEY_PRESSES: LazyLock<Mutex<HashMap<KeyboardUsage, u16>>> =
     LazyLock::new(Mutex::default);
 
@@ -626,8 +572,7 @@ fn held_key(usage: KeyboardUsage, phase: KeyPhase, modifiers: HeldModifiers) -> 
     }
 }
 
-/// Whether a held chord keeps the ordinary key `vk` down. Only meaningful
-/// under the held-chord lock, which orders every held-key edge.
+/// Only meaningful under the held-chord lock, which orders every held-key edge.
 fn held_key_down(vk: u16) -> bool {
     HELD_KEY_PRESSES
         .lock()
@@ -682,8 +627,6 @@ pub(super) fn run_shell_command(cmd: &str) {
     super::run_to_end(command, "shell command");
 }
 
-/// Post a media/system key event (play/pause, track navigation, volume).
-///
 /// Runs on the hook/gesture dispatch threads, which have no run loop to
 /// drain autorelease pools, and both `NSEvent` creation and the `CGEvent`
 /// getter autorelease temporaries — so the exchange sits inside an
@@ -731,11 +674,8 @@ fn post_media_key(nx_key: i32) {
     });
 }
 
-/// Put the system to sleep via `pmset sleepnow` — sleep has no CGEvent
-/// equivalent, and `pmset` performs the console user's sleep request
-/// without privileges. Fire-and-forget; a spawn failure is logged. The
-/// child is reaped on a detached thread so it can't linger as a zombie
-/// in this long-running agent.
+/// The child is reaped on a detached thread so it can't linger as a zombie in
+/// this long-running agent.
 fn sleep_system() {
     match std::process::Command::new("/usr/bin/pmset")
         .arg("sleepnow")

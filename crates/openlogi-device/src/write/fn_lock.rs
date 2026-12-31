@@ -1,9 +1,6 @@
-//! HID++ keyboard Fn-lock reads and writes — fn inversion `0x40a3`
-//! (multi-host), with the single-host `0x40a2` and then the original `0x40a0`
-//! as fallbacks.
-//!
-//! All three expose one `fnInversionState` with the meaning the `0x40a2` /
-//! `0x40a3` specifications give it (for `0x40a0`, reverse-engineered from
+//! `0x40a3` (multi-host), `0x40a2` (single-host) and the original `0x40a0`
+//! expose one `fnInversionState` with the meaning the `0x40a2` / `0x40a3`
+//! specifications give it (for `0x40a0`, reverse-engineered from
 //! Logi Options+): **inversion on** means a bare F-key performs its
 //! printed media/shortcut function and Fn+F-key produces the F-key;
 //! **inversion off** means a bare F-key is the F-key and Fn+F-key the
@@ -43,9 +40,8 @@ use openlogi_core::hid::FnLockState;
 
 use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
 
-/// Whether a failure to open the fn-inversion feature `feature` should move
-/// on to the next, older one. Only that feature being missing qualifies;
-/// transport and protocol errors propagate unchanged.
+/// Only that feature being missing moves on to the older one; transport and
+/// protocol errors propagate unchanged.
 fn is_missing(err: &WriteError, feature: u16) -> bool {
     matches!(
         err,
@@ -53,8 +49,6 @@ fn is_missing(err: &WriteError, feature: u16) -> bool {
     )
 }
 
-/// The firmware inversion state for an Fn-lock setting: Fn-lock on (F-keys
-/// first) is inversion *off*.
 fn inversion_for(fn_lock: bool) -> FnInversionState {
     if fn_lock {
         FnInversionState::Off
@@ -63,33 +57,23 @@ fn inversion_for(fn_lock: bool) -> FnInversionState {
     }
 }
 
-/// The Fn-lock setting a firmware inversion state reports.
 fn fn_lock_for(inversion: FnInversionState) -> bool {
     matches!(inversion, FnInversionState::Off)
 }
 
-/// Whichever fn-inversion feature the keyboard exposes, normalised onto one
-/// getter/setter. Multi-host boards (Easy-Switch) carry `0x40a3`; single-host
-/// boards carry `0x40a2`, and older ones only the original `0x40a0`.
+/// Multi-host boards (Easy-Switch) carry `0x40a3`; single-host boards carry
+/// `0x40a2`, and older ones only the original `0x40a0`.
 enum FnInversion {
-    /// `0x40a3 FnInversionForMultiHostDevices`, addressed at the slot the
-    /// keyboard is talking to.
     MultiHost {
         feature: Arc<FnInversionMultiHostFeature>,
         host: HostIndex,
     },
-    /// `0x40a2 FnInversionWithDefaultState`.
     SingleHost(Arc<FnInversionWithDefaultStateFeature>),
-    /// `0x40a0 FnInversion`: the current state only, with no default and no
-    /// write echo.
+    /// The current state only, with no default and no write echo.
     Legacy(Arc<FnInversionFeature>),
 }
 
 impl FnInversion {
-    /// Open whichever fn-inversion feature the device exposes: `0x40a3`, then
-    /// `0x40a2`, then `0x40a0`, moving on only when the previous one is
-    /// missing. `addressing` decides how a multi-host keyboard is addressed —
-    /// see [`HostAddressing`].
     async fn open(device: &mut Device, addressing: HostAddressing) -> Result<Self, WriteError> {
         match open_feature::<FnInversionMultiHostFeature>(device).await {
             Ok(feature) => {
@@ -126,7 +110,6 @@ impl FnInversion {
         self.read(HidppOperation::ReadFnLock).await
     }
 
-    /// Read the state, failing as `operation`.
     async fn read(&self, operation: HidppOperation) -> Result<FnLockState, WriteError> {
         let classify = |e| classify_hidpp_error(e, operation, self.feature_hex());
         let (state, default_state) = match self {
@@ -152,8 +135,7 @@ impl FnInversion {
         })
     }
 
-    /// Write the inversion state and return what the keyboard echoes back —
-    /// or, for `0x40a0`, whose reply carries no state, what it reads back.
+    /// `0x40a0`'s reply carries no state, so there the state is read back.
     async fn set(&self, state: FnInversionState) -> Result<FnLockState, WriteError> {
         let (state, default_state) = match self {
             Self::MultiHost { feature, host } => {
@@ -185,26 +167,22 @@ impl FnInversion {
     }
 }
 
-/// How a multi-host (`0x40a3`) keyboard's Easy-Switch slot is named in a
-/// request.
 #[derive(Debug, Clone, Copy)]
 enum HostAddressing {
     /// The spec's `0xFF` "current host" selector. Right for a read: every
     /// known firmware answers it, and it needs no second feature.
     Current,
-    /// The slot `0x1815 HostsInfo` reports, resolved first. Required for a
-    /// write, which the MX Keys S firmware drops when addressed as `0xFF`;
-    /// `operation` names the write in the error a failed lookup carries.
+    /// Required for a write, which the MX Keys S firmware drops when addressed
+    /// as `0xFF`; `operation` names the write in the error a failed lookup
+    /// carries.
     ExplicitSlot { operation: HidppOperation },
 }
 
-/// The Easy-Switch slot the keyboard is currently talking to, read from
-/// `0x1815 HostsInfo`. A keyboard without that feature is addressed as
-/// `0xFF`, the spec's own "current host" selector and the only one it
-/// offers. A keyboard that has the feature but fails the read fails the
-/// `operation`: guessing `0xFF` there would send the MX Keys S the very write
-/// its firmware ignores, and the echo check would then blame the keyboard
-/// for a lookup that never happened.
+/// A keyboard without `0x1815 HostsInfo` is addressed as `0xFF`, the spec's own
+/// "current host" selector and the only one it offers. A keyboard that has the
+/// feature but fails the read fails the `operation`: guessing `0xFF` there would
+/// send the MX Keys S the very write its firmware ignores, and the echo check
+/// would then blame the keyboard for a lookup that never happened.
 async fn current_host(
     device: &mut Device,
     operation: HidppOperation,
@@ -255,10 +233,8 @@ async fn get_fn_lock_on_channel(
         .await
 }
 
-/// Write the keyboard's Fn-lock state on `route`: `true` = the F-row sends
-/// F1–F12 without holding Fn. Returns the state the keyboard reports after
-/// the write; a keyboard that did not take it surfaces as
-/// [`WriteError::UnsupportedResponse`].
+/// `true` = the F-row sends F1–F12 without holding Fn. A keyboard that did not
+/// take the write surfaces as [`WriteError::UnsupportedResponse`].
 pub async fn set_fn_lock(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
@@ -271,7 +247,6 @@ pub async fn set_fn_lock(
     .await
 }
 
-/// The Fn-lock write itself, on an already-open channel at HID++ `index`.
 pub(super) async fn set_fn_lock_on_channel(
     channel: &Arc<HidppChannel>,
     index: u8,
@@ -302,8 +277,7 @@ pub(super) async fn set_fn_lock_on_channel(
     Ok(echoed)
 }
 
-/// Write keyboard Fn-lock on an already-open [`SharedChannel`] — the fast
-/// path that skips enumeration and channel setup.
+/// The fast path that skips enumeration and channel setup.
 pub async fn set_fn_lock_on(shared: &SharedChannel, on: bool) -> Result<FnLockState, WriteError> {
     set_fn_lock_on_channel(shared.channel(), shared.device_index(), on).await
 }

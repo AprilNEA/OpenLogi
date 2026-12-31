@@ -1,5 +1,3 @@
-//! Validated fixture-only atomic publication.
-
 use std::io::Write as _;
 use std::path::Path;
 

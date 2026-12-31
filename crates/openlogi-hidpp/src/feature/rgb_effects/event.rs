@@ -1,12 +1,5 @@
 //! Events emitted by the `RgbEffects` feature (`0x8071`).
 //!
-//! Events `0`–`2` are decoded field by field. Event `3` is
-//! reverse-engineered and its payload layout is unknown, so
-//! [`RgbEffectsEvent::NvEffectSync`] carries the payload unparsed. Treat it
-//! as a hint to re-read the non-volatile configuration with
-//! [`get_nv_config`](super::RgbEffectsFeature::get_nv_config) (function
-//! `3`). Events `4` and above are dropped.
-//!
 //! [`RgbEffectsEvent::PowerModeSetElsewhere`] is no numbered event: it is a
 //! `setRgbPowerMode` response that answers no request of this channel.
 
@@ -48,8 +41,7 @@ pub enum RgbEffectsEvent {
         params: [u8; CLUSTER_EFFECT_PARAM_COUNT],
         /// Persistence the effect was applied with.
         persistence: RgbPersistence,
-        /// Power-mode target the effect applies to, or `None` when the device
-        /// reported a value this crate does not model.
+        /// `None` when the device reported a value this crate does not model.
         power_mode: Option<PowerModeTarget>,
     },
     /// The device's stored (non-volatile) effect configuration may have
@@ -92,8 +84,6 @@ pub enum RgbEffectsEvent {
     },
 }
 
-/// Decodes an unsolicited `0x8071` event payload by its sub-id. Sub-ids `4`
-/// and above return `None`.
 pub(super) fn decode_event(sub_id: u8, payload: &[u8; 16]) -> Option<RgbEffectsEvent> {
     match sub_id {
         0 => Some(RgbEffectsEvent::EffectSync {

@@ -1,6 +1,3 @@
-//! SmartShift write feedback against stale reads, and the re-read after the
-//! mouse changes its wheel mode itself, and the config floor on every write.
-
 use openlogi_core::config::{SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift};
 
 use super::fn_lock::drain;
@@ -67,11 +64,8 @@ fn stale_smartshift_reads_do_not_resolve_newer_writes() {
     assert!(smartshift_read_is_current(None, None));
 }
 
-/// Firmware can report a threshold below the configuration floor (an MX Master 3
-/// reports `4`, #2079), and the free-spin pill writes the read threshold back.
-/// The write must not save a config the next launch refuses to parse: the
-/// device and the config both get the default instead. A threshold the config
-/// accepts, and permanent ratchet, pass through unchanged.
+/// An MX Master 3 reports a threshold of `4`, below the configuration floor
+/// (#2079).
 #[test]
 fn a_write_saves_only_a_threshold_the_config_loader_accepts() {
     let threshold =
@@ -135,7 +129,6 @@ fn status(mode: SmartShiftMode) -> SmartShiftStatus {
     }
 }
 
-/// The SmartShift reads the state has queued. Every other read is dropped.
 fn smartshift_reads(
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
 ) -> Vec<ReadSmartShift> {
@@ -148,8 +141,6 @@ fn smartshift_reads(
         .collect()
 }
 
-/// Answer the SmartShift read the state has queued, returning the route it
-/// was asked on. Every other read is left unanswered.
 fn answer_smartshift_read(
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
     status: SmartShiftStatus,
@@ -163,8 +154,6 @@ fn answer_smartshift_read(
     route
 }
 
-/// Install `state` with live swr-backed reads, as the app does, and have it
-/// read the selected mouse.
 fn install(state: AppState, cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         let runtime: Arc<dyn swr_core::Runtime> = Arc::new(swr_gpui::GpuiRuntime::new(cx));
@@ -190,8 +179,7 @@ fn smartshift_load(cx: &gpui::TestAppContext, key: &DeviceKey) -> SmartShiftLoad
 
 /// The mouse's mode-shift button switches the wheel itself, and the mouse
 /// reports it with a `0x2121` ratchet switch, which the agent counts in
-/// `settings_revision`. The SmartShift card re-reads instead of showing the
-/// old mode.
+/// `settings_revision`.
 #[gpui::test]
 fn a_mode_change_the_mouse_reports_re_reads_smartshift(cx: &mut gpui::TestAppContext) {
     let unit_id = [0xa3, 0x93, 0xca, 0xe0];
@@ -225,7 +213,7 @@ fn a_mode_change_the_mouse_reports_re_reads_smartshift(cx: &mut gpui::TestAppCon
 
 /// The mouse can change its mode while a SmartShift read is still out. That
 /// read may carry the old mode, so the change starts a new read instead of
-/// waiting for it, and a late answer to the old read does not win.
+/// waiting for it.
 #[gpui::test]
 fn a_mode_change_during_a_read_starts_a_new_read(cx: &mut gpui::TestAppContext) {
     let unit_id = [0xa3, 0x93, 0xca, 0xe0];

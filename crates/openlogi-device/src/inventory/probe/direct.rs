@@ -17,9 +17,8 @@ use crate::inventory::mappings::{
     direct_identity_kind, normalize_serial_number, resolve_device_kind, unit_id_is_physical,
 };
 
-/// Prefer the device's own HID++ marketing name over the host HID collection
-/// label. Windows Bluetooth frequently exposes only a generic `"Mouse"`, while
-/// feature `0x0005` carries the real model name (for example MX Master 2S).
+/// Windows Bluetooth frequently exposes only a generic `"Mouse"`, while feature
+/// `0x0005` carries the real model name (for example MX Master 2S).
 pub(in crate::inventory) fn preferred_direct_codename(
     marketing_name: Option<&str>,
     os_name: &str,
@@ -63,17 +62,6 @@ pub(in crate::inventory) fn backfill_direct_serial(
     }
 }
 
-/// Probe a HID++ channel that doesn't host a Bolt receiver — for
-/// Bluetooth-direct, USB-C, or otherwise wired devices that present
-/// themselves as a HID++ device rather than a receiver (P2.4).
-///
-/// Addresses the device at index `0xff` (HID++'s "self" slot) and reads
-/// the same battery + model-info features the Bolt path uses. Yields no
-/// inventory when the channel doesn't respond to HID++ at `0xff` (in which
-/// case it's neither a receiver nor a direct device we recognise) — healthy
-/// only if that rejection rests on a completed feature walk or a HID++ 1.0
-/// answer, so a device that merely failed to answer is settled as a failed
-/// probe instead.
 pub(super) async fn probe_direct(
     channel: Arc<HidppChannel>,
     info: &NodeInfo,
@@ -95,8 +83,8 @@ pub(super) async fn probe_direct(
     let id = CacheKey::Direct(info.id.clone());
     let cached = pass.cache.get(&id);
     // A direct device's HID node is present (it is the candidate), so probe it
-    // as online: reuse the cached probe while fresh, otherwise probe. Whether
-    // the device behind it is linked is the probe's answer, not this call's.
+    // as online. Whether the device behind it is linked is the probe's answer,
+    // not this call's.
     let (mut probe, mut outcome) = probe_or_reuse(
         &channel,
         ProbeTarget {
@@ -122,23 +110,18 @@ pub(super) async fn probe_direct(
         );
         return rejected_node();
     }
-    // Hybrid peripheral discriminator. A genuine directly-attached device is
-    // either wireless/Bluetooth — which reports a battery — or exposes a
-    // configuration feature (buttons / pointer / lighting). A Bolt receiver's
-    // secondary HID interface also answers DeviceInformation at 0xff, but
-    // exposes neither battery nor those features, so it's filtered out here.
-    // Without this guard a Bolt setup ends up with two entries in `device_list`:
-    // the real mouse (via the Bolt path) and a phantom "direct device" pointing
-    // at the receiver, which sits at index 0 and steals every DPI / SmartShift
-    // write attempt. We reuse the capabilities the probe already derived from
-    // the feature table — no extra round-trip.
-    // A completed feature-table walk is what makes this probe's verdict
-    // trustworthy: without it (the device never answered, or it did not answer
-    // its refresh ping and the cache stood in) a rejection below would be
-    // indistinguishable from a transient glitch, so the node is settled as a
-    // failed probe and its last inventory replayed. A refresh that the device
-    // answered but did not finish re-reading still counts: its cached walk is
-    // complete, and the ping shows the channel works (#2107).
+    // A genuine directly-attached device is either wireless/Bluetooth — which
+    // reports a battery — or exposes a configuration feature (buttons / pointer
+    // / lighting). A Bolt receiver's secondary HID interface also answers
+    // DeviceInformation at 0xff, but exposes neither battery nor those features,
+    // so it's filtered out here. Without this guard a Bolt setup ends up with two
+    // entries in `device_list`: the real mouse (via the Bolt path) and a phantom
+    // "direct device" pointing at the receiver, which sits at index 0 and steals
+    // every DPI / SmartShift write attempt.
+    //
+    // A refresh that the device answered but did not finish re-reading still
+    // counts as a completed walk: its cached walk is complete, and the ping shows
+    // the channel works (#2107).
     let capabilities = probe.capabilities();
     let walk_succeeded = capabilities.is_some() && probe.refresh == Refresh::Answered;
     let caps = capabilities.unwrap_or_default();
@@ -149,8 +132,6 @@ pub(super) async fn probe_direct(
     // A walk that never completed says nothing about what this node is: the
     // discriminator below would read "no battery, no config feature" off an
     // empty probe and reject a real mouse as a receiver's secondary interface.
-    // Settle it as a transient failure and keep the node's cache entry, so the
-    // last-good inventory is replayed while the link recovers.
     if !walk_succeeded {
         debug!(
             vid = format_args!("{:04x}", info.vendor_id),
@@ -170,9 +151,6 @@ pub(super) async fn probe_direct(
         return rejected_node();
     }
 
-    // Direct devices have no receiver codename register. Prefer the device's
-    // own 0x0005 marketing name; the Windows Bluetooth HID collection often
-    // calls every pointing device simply `"Mouse"`.
     let codename = preferred_direct_codename(probe.marketing_name.as_deref(), &info.name);
     debug!(os_name = %info.name, name = %codename, "BT-direct / wired device recognised");
     backfill_direct_serial(
@@ -217,10 +195,8 @@ pub(super) async fn probe_direct(
     }
 }
 
-/// A node that answered as something this path does not list: a receiver's
-/// secondary interface, or a HID++ 1.0 device. The answer is authoritative, so
-/// the node is healthy with no inventory. It is neither cached nor kept:
-/// `Unkeyed` lets any prior entry for the node be evicted.
+/// The answer is authoritative, so the node is healthy with no inventory.
+/// `Unkeyed` lets any prior cache entry for the node be evicted.
 fn rejected_node() -> NodeProbe {
     NodeProbe {
         inventory: None,
@@ -229,9 +205,7 @@ fn rejected_node() -> NodeProbe {
     }
 }
 
-/// A probe that could not check the node. The ledger replays its last-good
-/// inventory and counts the failure toward retiring the channel; the cache
-/// entry is kept so the device's identity survives the outage.
+/// The cache entry is kept so the device's identity survives the outage.
 fn failed_probe(info: &NodeInfo) -> NodeProbe {
     NodeProbe {
         inventory: None,
@@ -278,8 +252,6 @@ mod tests {
 
     // Regression: direct peripherals with no HID++ serial and an all-zero unit id
     // need a stable `serial:` config key across Bluetooth reconnects.
-    // Counter-proof: dropping the `model.serial_number = Some(...)` assignments
-    // in `backfill_direct_serial` leaves `serial_number` as `None` here.
     #[test]
     fn direct_device_without_hidpp_serial_inherits_os_serial() {
         let mut model = Some(sample_model(None, [0; 4]));
@@ -378,8 +350,6 @@ mod tests {
     }
 
     // Regression: a stable non-zero unit id must not be displaced by host serial.
-    // Counter-proof: removing the `!unit_id_is_physical(model.unit_id)` gate in
-    // `backfill_direct_serial` sets `serial_number` and breaks the assertion below.
     #[test]
     fn direct_device_with_physical_unit_id_does_not_inherit_os_serial() {
         let mut model = Some(sample_model(None, [0xfc, 0, 0, 0]));
@@ -399,9 +369,6 @@ mod tests {
 
     // Regression: settings under `unit:<hex>` must keep resolving after the PR's
     // transport-serial backfill runs on the same probe result.
-    // Counter-proof: the same `!unit_id_is_physical` gate — when removed,
-    // `resolve_device_key` answers `serial:…` with no saved entry and
-    // `invert_scroll` is false even though `unit:fc000000` is set.
     #[test]
     fn direct_transport_serial_backfill_preserves_unit_keyed_settings() {
         use openlogi_core::config::Config;

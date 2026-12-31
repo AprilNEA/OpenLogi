@@ -249,7 +249,6 @@ fn preparation_timeout_cancels_late_output_but_keeps_the_worker_lease() {
             let result = run(&mut backend, Direction::Next, gate);
             (backend.posts, result)
         });
-        // Advance the waiter's clock to its deadline while preparation is held.
         assert_eq!(wait.wait(deadline), Err(Failure::TimedOut));
         assert!(Lease::acquire(&busy).is_none());
         // Later actions can proceed now. Releasing the stalled preparation
@@ -357,7 +356,6 @@ fn slide_progress_moves_monotonically_toward_the_neighbour() {
             assert!(pair[1] > pair[0], "travel must grow: {travel:?}");
         }
         assert!(moving.iter().all(|t| *t > 0.0 && *t < 1.0), "{travel:?}");
-        // The release lets go where the last frame left off, past 95%.
         assert_eq!(travel.last(), moving.last());
         assert!(travel.last().is_some_and(|t| *t > 0.95), "{travel:?}");
     }
@@ -377,7 +375,6 @@ fn slide_eases_out() {
     }
 }
 
-/// A clock that moves only when the slide sleeps. One sleep can end late.
 struct FakePace {
     now: Duration,
     /// The index of the sleep that ends late, and by how much.
@@ -416,7 +413,6 @@ impl Pace<usize> for FakePace {
     }
 }
 
-/// The slide's frame times, each with its index as the frame.
 fn indexed_slide() -> Vec<(Duration, usize)> {
     slide(Direction::Next)
         .iter()

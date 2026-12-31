@@ -8,7 +8,6 @@ use super::*;
 use crate::services::assets::AssetResolver;
 use crate::state::Sources;
 
-/// A ring whose top slot sends `Super+K`, optionally named by the user.
 fn shortcut_layout(label: Option<&str>) -> ActionRingLayout {
     let combo: KeyCombo = "Super+K".parse().expect("a valid chord");
     let action = RingAction::new(Action::CustomShortcut(combo)).expect("a valid ring action");
@@ -40,8 +39,8 @@ fn preview_names_an_unlabelled_slot_by_its_action() {
     );
 }
 
-/// The panel in a column narrower than the ring and the slot editor side
-/// by side, as the Actions Ring tab is at the main window's minimum width.
+/// Narrower than the ring and the slot editor side by side, as the Actions Ring
+/// tab is at the main window's minimum width.
 struct NarrowHost {
     panel: Entity<ActionRingPanel>,
 }
@@ -54,7 +53,6 @@ impl Render for NarrowHost {
 
 const NARROW_W: f32 = 500.;
 
-/// Draw the panel in the narrow column with an ephemeral config.
 fn draw_narrow_panel(cx: &mut TestAppContext) -> &mut VisualTestContext {
     cx.update(gpui_kit::init);
     cx.update(|cx| {
@@ -89,9 +87,7 @@ fn the_slot_editor_wraps_below_the_ring_in_a_narrow_column(cx: &mut TestAppConte
     );
 }
 
-/// The Small / Medium / Large segment sits under the Ring size caption, at
-/// the row's leading edge, instead of beside the text where it would leave
-/// the caption a few words per line.
+/// Beside the text, the segment would leave the caption a few words per line.
 #[gpui::test]
 fn the_ring_size_segment_sits_under_its_caption(cx: &mut TestAppContext) {
     let cx = draw_narrow_panel(cx);

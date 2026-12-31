@@ -51,24 +51,21 @@ mod tests {
     use cmd::fixture::verify::VerifyArgs;
     use cmd::fixture::{FixtureCmd, FixtureRecordCmd};
 
-    /// Clap's own structural validation (arg ID collisions, invalid
-    /// `conflicts_with` targets, etc.) — cheap and catches a broken derive
-    /// tree before it ever reaches a user.
+    /// Cheap, and catches a broken derive tree before it ever reaches a user.
     #[test]
     fn cli_command_tree_is_well_formed() {
         Cli::command().debug_assert();
     }
 
-    /// A bare `openlogi` invocation must remain valid — `run()` defaults the
-    /// missing subcommand to `list`.
+    /// `run()` defaults the missing subcommand to `list`.
     #[test]
     fn bare_invocation_has_no_subcommand() {
         let cli = Cli::try_parse_from(["openlogi"]).expect("bare invocation parses");
         assert!(cli.cmd.is_none());
     }
 
-    /// A bare `openlogi backlight` must stay valid — `run` treats a missing
-    /// action as `status`, so it can never write to the device by accident.
+    /// `run` treats a missing action as `status`, so it can never write to the
+    /// device by accident.
     #[test]
     fn backlight_defaults_to_status_and_accepts_a_device_filter() {
         let cli = Cli::try_parse_from(["openlogi", "backlight", "--device", "MX KEYS S"])

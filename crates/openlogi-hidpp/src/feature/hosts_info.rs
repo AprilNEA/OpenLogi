@@ -6,8 +6,6 @@ use openlogi_hidpp_derive::Feature;
 use crate::{feature::FeatureEndpoint, protocol::v20::Hidpp20Error};
 
 bitflags::bitflags! {
-    /// Host-management capabilities.
-    ///
     /// Byte 0 of the `getFeatureInfos` reply. Logi Options+ 2.8 reads bytes
     /// 0 and 1 as one big-endian 16-bit mask and gates rename (`F4`), move
     /// (`F5`), delete (`F6`) and set-OS (`F8`) on its bits `0x0200`,
@@ -156,12 +154,10 @@ pub struct HostDescriptorPage {
     pub body: [u8; 14],
 }
 
-/// Bytes of friendly name one `getHostFriendlyName` / `setHostFriendlyName`
-/// transfer carries.
+/// Bytes of friendly name one transfer carries.
 pub const HOST_NAME_CHUNK_LEN: usize = 14;
 
-/// One chunk of a host slot's friendly name, as `getHostFriendlyName`
-/// returns it.
+/// One chunk of a host slot's friendly name, from `getHostFriendlyName`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -170,13 +166,10 @@ pub struct HostNameChunk {
     pub host_index: HostIndex,
     /// Byte offset of this chunk into the name, as the device echoes it.
     pub offset: u8,
-    /// The name bytes from `offset` on. Bytes past the name's length are
-    /// padding the caller drops.
+    /// Bytes past the name's length are padding the caller drops.
     pub bytes: [u8; HOST_NAME_CHUNK_LEN],
 }
 
-/// Operating system recorded for a host slot.
-///
 /// The values are Logi Options+ 2.8's `HostInfo.OSType`, which it writes to
 /// and reads from the device unchanged (reverse-engineered).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, TryFromPrimitive)]
@@ -227,7 +220,6 @@ pub struct HostOsVersion {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x1815, version = 2)]
 pub struct HostsInfoFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
@@ -284,8 +276,7 @@ impl HostsInfoFeature {
         })
     }
 
-    /// Retrieves the chunk of `host`'s friendly name that starts `offset`
-    /// bytes in (`getHostFriendlyName`, function 3).
+    /// `getHostFriendlyName`, function 3.
     ///
     /// The second request byte is a byte offset, not a page number: Logi
     /// Options+ and Solaar both advance it by the bytes already read. The
@@ -310,8 +301,7 @@ impl HostsInfoFeature {
         })
     }
 
-    /// Writes `bytes` into `host`'s friendly name `offset` bytes in
-    /// (`setHostFriendlyName`, function 4).
+    /// `setHostFriendlyName`, function 4.
     ///
     /// Logi Options+ writes a whole name buffer of the slot's maximum length
     /// this way, padded with zero bytes, one [`HOST_NAME_CHUNK_LEN`]-byte
@@ -330,12 +320,10 @@ impl HostsInfoFeature {
         Ok(())
     }
 
-    /// Retrieves the OS type and version recorded for `host`
-    /// (`getHostOsVersion`, function 7).
+    /// `getHostOsVersion`, function 7.
     ///
     /// The reply is `[host, os_type, major, minor (BE u16), patch (BE u16)]`
-    /// (reverse-engineered from Logi Options+ 2.8). An OS type outside
-    /// [`HostOsType`] fails as [`Hidpp20Error::UnsupportedResponse`].
+    /// (reverse-engineered from Logi Options+ 2.8).
     pub async fn get_host_os_version(
         &self,
         host: HostIndex,
@@ -366,9 +354,6 @@ mod tests {
     use crate::nibble::U4;
     use crate::protocol::v20::{Message, MessageHeader};
 
-    /// Run `call` against a device at index 3 / feature index 0x0c that
-    /// answers function `function` with `reply`; returns the result and the
-    /// request bytes after the 4-byte header.
     fn answered<T, F>(
         function: u8,
         reply: Message,
