@@ -48,6 +48,8 @@
     <img alt="Português" src="https://img.shields.io/badge/Portugu%C3%AAs-lightgrey?style=flat"></a>
     <a href="docs/README.tr.md">
     <img alt="Türkçe" src="https://img.shields.io/badge/T%C3%BCrk%C3%A7e-lightgrey?style=flat"></a>
+    <a href="docs/README.fa.md">
+    <img alt="فارسی" src="https://img.shields.io/badge/%D9%81%D8%A7%D8%B1%D8%B3%DB%8C-lightgrey?style=flat"></a>
 </div>
 
 <p align="center">
@@ -103,7 +105,7 @@ Things OpenLogi does that Options+ won't:
 <table>
     <tr>
         <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/buttons.png" width="400" alt="Button mapping for an MX Master 4, with the gesture button inspector open"></td>
-        <td width="50%"><b>Remap any button</b><ul><li>A built-in action catalog, custom shortcuts, typed text, or multi-step workflows</li><li>Separate tap and hold actions, and hold-to-talk chords that release with the button</li><li>Gestures on Middle Click, Back/Forward, DPI/ModeShift, the gesture button, and the haptic panel</li></ul></td>
+        <td width="50%"><b>Remap any button</b><ul><li>A built-in action catalog, custom shortcuts, typed text, or multi-step workflows</li><li>Separate tap and hold actions, and hold-to-talk chords that release with the button</li><li>Gestures on Middle Click, Back/Forward, DPI/ModeShift, the gesture button, and the haptic panel</li><li>Hold Back or Forward and drag for a two- or three-finger trackpad swipe that follows your hand (macOS)</li></ul></td>
     </tr>
     <tr>
         <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/actions-ring.png" width="400" alt="Actions Ring editor with eight slots around the cursor"></td>
@@ -162,12 +164,16 @@ Feature coverage depends on what each device reports; the app shows only the con
 | Feature | macOS | Windows | Linux |
 | --- | --- | --- | --- |
 | Mouse button remapping and gestures | ✓ | ✓ | ✓ |
+| Mouse buttons 6–9 as actions, for apps that bind them | ✓ | — | ✓ |
 | Dedicated keyboard keys (media, emoji, screenshot, …) | ✓ | ✓ | ✓ |
-| Keyboard F-key (F1–F12) remapping | ✓ | ✓ | — |
+| Keyboard F-key (F1–F12) remapping | ✓ | ✓ | Keys on a grabbed Logitech node ([details](docs/CONFIGURATION.md)) |
 | Per-application profiles | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME with the [companion extension](crates/openlogi-hook/gnome-shell-extension/README.md), KDE Plasma with the [companion KWin script](crates/openlogi-hook/kwin-script/README.md) |
 | Mouse profile follows the window under the pointer | ✓ | ✓ | X11 only |
 | Actions Ring at the cursor | ✓ | ✓ | ✓; GNOME Wayland needs the [companion extension](crates/openlogi-hook/gnome-shell-extension/README.md) |
 | Media keys | Native | Native | D-Bus MPRIS |
+| Microphone mute action | Core Audio | Core Audio | Native microphone mute key |
+| Microphone mute indicator | ✓ | — | — |
+| Copied text goes along with [Flow](docs/CONFIGURATION.md#copied-text) | — | Between Windows computers | — |
 | Window-manager actions (desktops, Mission Control, …) | Native | Native equivalents | GNOME, KDE (KWin), Hyprland; some macOS-only actions do nothing |
 | Menu-bar / tray icon | ✓ | ✓ | — |
 | Device controls in the menu-bar / tray menu | ✓ | — | — |
@@ -202,6 +208,8 @@ brew install --cask openlogi
 ```
 
 Open OpenLogi and grant **Accessibility** and **Input Monitoring** when macOS asks. OpenLogi then updates itself through Sparkle.
+
+If OpenLogi reports a missing menu-bar icon, click **Open Menu Bar Settings…** in the alert. Make sure macOS allows OpenLogi to show its icon, then return to the alert and click **Try again**. You don't need to restart the app.
 
 ### Linux
 

@@ -1,13 +1,9 @@
-//! Schema versions and the strictness of the current one.
-
 use std::collections::BTreeSet;
 
 use super::*;
 
 #[test]
 fn rejects_next_schema_version_but_accepts_v1() {
-    // A future version is rejected loudly; the current and older versions
-    // load (older ones migrate through the shim).
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");
     let future = SCHEMA_VERSION + 1;
@@ -65,6 +61,64 @@ fn v9_without_disabled_keys_loads_and_a_save_stamps_the_current_schema() {
     );
     let reloaded = Config::load_from_path(&path).expect("reload v10 config");
     assert_eq!(reloaded.disabled_keys("keyboard"), Some(&disabled_keys));
+}
+
+#[test]
+fn a_v12_file_keeps_its_settings_when_a_drag_hold_moves_it_to_the_current_schema() {
+    use crate::binding::{DragHoldBinding, HeldDrag, WheelHoldBinding};
+    use crate::config::MicrophoneIndicatorPosition;
+
+    const KEY: &str = "unit:4f4c4401";
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    fs::write(
+        &path,
+        r#"schema_version = 12
+[app_settings]
+microphone_mute_indicator = true
+microphone_indicator_position = "bottom_left"
+[flow]
+clipboard = false
+[devices."unit:4f4c4401".bindings]
+Back = "MouseButton6"
+Forward = { click = "Copy", wheel = "HorizontalScroll" }
+"#,
+    )
+    .expect("write v12 config");
+
+    let (mut config, mut file) = ConfigFile::load_from_path(&path).expect("load v12 config");
+    config.set_drag_hold(KEY, ButtonId::Back, Some(HeldDrag::TwoFingerSwipe));
+    file.save(&config).expect("save the current schema");
+
+    let saved = fs::read_to_string(&path).expect("read saved config");
+    assert!(
+        saved.starts_with(&format!("schema_version = {SCHEMA_VERSION}\n")),
+        "saved header: {saved}"
+    );
+    let reloaded = Config::load_from_path(&path).expect("reload the current schema");
+    assert!(reloaded.app_settings.microphone_mute_indicator);
+    assert_eq!(
+        reloaded.app_settings.microphone_indicator_position,
+        MicrophoneIndicatorPosition::BottomLeft
+    );
+    assert!(!reloaded.flow.clipboard);
+    assert_eq!(
+        reloaded.stored_bindings(KEY),
+        BTreeMap::from([
+            (
+                ButtonId::Back,
+                Binding::DragHold(DragHoldBinding::new(
+                    Action::MouseButton6,
+                    HeldDrag::TwoFingerSwipe
+                ))
+            ),
+            (
+                ButtonId::Forward,
+                Binding::WheelHold(WheelHoldBinding::horizontal_scroll(Action::Copy))
+            ),
+        ])
+    );
 }
 
 #[test]

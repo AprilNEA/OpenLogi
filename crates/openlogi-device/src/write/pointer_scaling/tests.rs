@@ -1,22 +1,16 @@
-//! Tests for the bounded `0x2205` pointer-speed reads and writes.
-
 use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
 
-/// The `0x2205` feature index on the scripted mouse.
 const SCALING_INDEX: u8 = 0x0d;
-/// HID++ 2.0 `Busy`.
 const BUSY: u8 = 0x08;
 
 /// A mouse whose firmware stores every scaling it is sent, unclipped, as the
 /// MX Ergo does (#1372).
 struct Mouse {
     scaling: u16,
-    /// Whether a read after a write fails with `Busy`.
     fails_read_back: bool,
-    /// Every scaling written.
     writes: Vec<u16>,
 }
 

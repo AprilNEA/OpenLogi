@@ -1,10 +1,3 @@
-//! A G-series keyboard's gaming cluster: whether OpenLogi runs G1–G5 instead
-//! of the keyboard's onboard actions, and what M1–M3 do then.
-//!
-//! Both are per-device `config.toml` settings the agent reads when it builds
-//! the keyboard's capture session; the bindings themselves are ordinary
-//! per-device bindings ([`openlogi_core::binding::ButtonId::GKey`]).
-
 use openlogi_core::binding::GKeyProfile;
 use openlogi_core::config::{GKeyOwner, GamingKeyMode};
 
@@ -12,22 +5,18 @@ use super::devices::DeviceRecord;
 use super::events::StateEvents;
 use super::{AppState, StateEvent};
 
-/// The selected keyboard's gaming cluster as the Keys tab shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct GamingKeys {
-    /// Whether M1–M3 report presses (`0x8020`).
+    /// HID++ `0x8020`.
     pub(crate) m_keys: bool,
-    /// Whether MR reports presses (`0x8030`).
+    /// HID++ `0x8030`.
     pub(crate) macro_record: bool,
-    /// Whether OpenLogi runs G1–G5 instead of the onboard actions.
     pub(crate) software_control: bool,
     /// What M1–M3 do while OpenLogi runs G1–G5.
     pub(crate) mode: GamingKeyMode,
 }
 
 impl AppState {
-    /// The selected device's gaming cluster, or `None` when it has no
-    /// `0x8010` G-keys.
     #[must_use]
     pub(crate) fn current_gaming_keys(&self) -> Option<GamingKeys> {
         let record = self.current_record()?;
@@ -44,8 +33,7 @@ impl AppState {
         })
     }
 
-    /// Hand the selected keyboard's G1–G5 to `owner` and persist it. The
-    /// agent takes or releases the row on reload.
+    /// The agent takes or releases the row on reload.
     pub(crate) fn commit_g_key_owner(&mut self, owner: GKeyOwner) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
         let Some(key) = self.gaming_config_key() else {
@@ -59,7 +47,6 @@ impl AppState {
         events
     }
 
-    /// Persist what M1–M3 do on the selected keyboard.
     pub(crate) fn commit_gaming_key_mode(&mut self, mode: GamingKeyMode) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
         let Some(key) = self.gaming_config_key() else {
@@ -73,7 +60,6 @@ impl AppState {
         events
     }
 
-    /// The name the user gave the selected keyboard's G-key `profile`.
     #[must_use]
     pub(crate) fn current_g_key_profile_name(&self, profile: GKeyProfile) -> Option<&str> {
         let key = self
@@ -82,9 +68,7 @@ impl AppState {
         self.config.g_key_profile_name(key, profile)
     }
 
-    /// Name the selected keyboard's G-key `profile` and persist it; a blank
-    /// name clears it. The name only labels the profile here, so the agent
-    /// is not reloaded.
+    /// The name only labels the profile here, so the agent is not reloaded.
     pub(crate) fn commit_g_key_profile_name(
         &mut self,
         profile: GKeyProfile,
@@ -108,7 +92,6 @@ impl AppState {
         events
     }
 
-    /// The config key of the selected device when it has G-keys to set.
     fn gaming_config_key(&self) -> Option<String> {
         self.current_record()
             .filter(|record| record.capabilities.is_some_and(|c| c.g_keys))

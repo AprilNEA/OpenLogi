@@ -1,5 +1,5 @@
-//! `openlogi diag mouse-buttons` — print which HID++ `0x8110` slot each
-//! button of a G-series mouse lands on, the data a `GamingLayout` needs.
+//! A `GamingLayout` needs the HID++ `0x8110` slot each button of a G-series
+//! mouse lands on.
 
 use std::fmt;
 use std::time::Duration;
@@ -7,7 +7,6 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use openlogi_hid::ButtonSpyError;
-use openlogi_ipc::client::ConnectError;
 
 use crate::cmd::diag::select_device;
 
@@ -26,12 +25,7 @@ pub struct MouseButtonsArgs {
 pub async fn run(args: MouseButtonsArgs) -> Result<()> {
     // The agent arms host mode on a G-series mouse whenever it connects or
     // wakes, and the watch holds host mode itself: they cannot share it.
-    if !matches!(
-        crate::agent::connect().await,
-        Err(ConnectError::Endpoint(_))
-    ) {
-        bail!("the OpenLogi agent is running; quit it, then run this again");
-    }
+    let _agent_lock = crate::agent::exclude().await?;
     // 0x8110 = MouseButtonSpy, the G-series button report.
     let (route, name) = select_device(args.device.as_deref(), &[0x8110]).await?;
     println!("device: {name} ({route})");
@@ -85,8 +79,7 @@ pub async fn run(args: MouseButtonsArgs) -> Result<()> {
     Ok(())
 }
 
-/// The slots a spy mask holds, with the G number G HUB prints for each:
-/// slot `n` is `G{n + 1}`.
+/// G HUB prints slot `n` as `G{n + 1}`.
 struct HeldSlots(u16);
 
 impl fmt::Display for HeldSlots {

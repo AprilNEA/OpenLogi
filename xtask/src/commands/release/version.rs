@@ -1,6 +1,3 @@
-//! `release version`: what a release tag says, checked against the commit it
-//! names.
-
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, ensure};
@@ -19,16 +16,8 @@ pub(crate) struct Args {
     tag: String,
 }
 
-/// Print the tag's `channel`, `version`, `build_version`, `stamp_version` and
-/// `previous_tag` as `key=value` lines, and append them to the step's GitHub
-/// Actions outputs. `stamp_version` is [`ReleaseTag::stamp_version`], empty
-/// for a stable tag. `previous_tag` is [`ReleaseTag::notes_base`], empty for
-/// the first release.
-///
-/// Fails unless `HEAD` is the tagged commit and carries the workspace version
-/// [`ReleaseTag::tagged_workspace_version`] names: a stable tag's own version,
-/// or for a beta the stable release it follows. A beta's number must also be
-/// the count of commits from that stable release.
+/// Among the outputs, `stamp_version` is empty for a stable tag, and
+/// `previous_tag` for the first release.
 pub(crate) fn run(args: &Args) -> Result<()> {
     let sh = Shell::new()?;
     let root = PathBuf::from(cmd!(sh, "git rev-parse --show-toplevel").quiet().read()?);

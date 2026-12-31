@@ -1,6 +1,6 @@
-//! Logical mouse button identifiers and the action vocabulary each one can
-//! bind to. Lives in `openlogi-core` because the [`config`](crate::config)
-//! schema serializes these directly — the GUI re-exports them.
+//! Logical mouse button identifiers and the action vocabulary each one can bind
+//! to. Lives in `openlogi-core` because the [`config`](crate::config) schema
+//! serializes these directly.
 //!
 //! When [`Action`] gains new variants, keep the existing variant names stable:
 //! the TOML config keys/values use the enum variant identifiers verbatim, so
@@ -52,4 +52,7 @@ pub use swipe::{
     GESTURE_HOLD_FOR_SWIPE, GESTURE_REARM_PAUSE, GESTURE_REPEAT_DISTANCE, GESTURE_SWIPE_DEADZONE,
     GESTURE_SWIPE_THRESHOLD, SwipeAccumulator, detect_swipe,
 };
-pub use value::{Binding, HeldWheel, LONG_PRESS_THRESHOLD, LongPressBinding, WheelHoldBinding};
+pub use value::{
+    Binding, DragHoldBinding, HeldDrag, HeldWheel, LONG_PRESS_THRESHOLD, LongPressBinding,
+    WheelHoldBinding,
+};

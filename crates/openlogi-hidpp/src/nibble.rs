@@ -31,8 +31,7 @@ impl U4 {
     }
 }
 
-/// Combines two nibbles to a byte, with `a` being set to the 4 leftmost and
-/// `b` being set to the 4 rightmost bits.
+/// `a` becomes the 4 leftmost and `b` the 4 rightmost bits.
 #[must_use]
 pub fn combine(a: U4, b: U4) -> u8 {
     a.to_hi() | b.to_lo()

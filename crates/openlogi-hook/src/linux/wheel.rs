@@ -52,7 +52,6 @@ const START_THRESHOLD: u32 = 47;
 /// still before it is at rest again.
 const SCROLL_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// A wheel axis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WheelAxis {
     Vertical,
@@ -75,7 +74,6 @@ impl WheelAxis {
     }
 }
 
-/// A wheel event from a device with a hi-res wheel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WheelEvent {
     HiRes(WheelAxis, i32),
@@ -99,7 +97,6 @@ impl TryFrom<InputEvent> for WheelEvent {
     }
 }
 
-/// The way the wheel last moved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Direction {
     axis: WheelAxis,
@@ -108,35 +105,30 @@ struct Direction {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Phase {
-    /// Movement accumulates until it passes [`START_THRESHOLD`].
     #[default]
     Resting,
-    /// Movement is delivered as it comes. `last` is the latest delivery.
-    Scrolling { last: SystemTime },
+    Scrolling {
+        last: SystemTime,
+    },
 }
 
-/// Wheel movement on one axis, in hi-res units and low-res counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Movement {
     hi_res: i32,
     low_res: i32,
 }
 
-/// What became of the current report's hi-res movement on one axis.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum HiRes {
     /// None arrived, or the callback took the one that was delivered.
     #[default]
     NotForwarded,
-    /// Held back while the wheel is at rest.
     Held,
-    /// Passed through to the desktop.
     Forwarded,
 }
 
 #[derive(Debug, Default)]
 struct Axis {
-    /// Movement held while the wheel is at rest.
     held: Movement,
     /// The current report's low-res count, plus the held count that its
     /// hi-res movement released.
@@ -144,7 +136,6 @@ struct Axis {
     hi_res: HiRes,
 }
 
-/// The pass-through wheel state of one grabbed hi-res mouse.
 #[derive(Debug, Default)]
 pub(super) struct PassThroughWheel {
     phase: Phase,
@@ -154,10 +145,8 @@ pub(super) struct PassThroughWheel {
 }
 
 impl PassThroughWheel {
-    /// Take a hi-res movement of `value` on `axis`, reported at `at`. Returns
-    /// the hi-res event to dispatch, which includes what was held on that
-    /// axis, or `None` while the wheel stays at rest. A zero movement carries
-    /// no direction and changes nothing.
+    /// `None` while the wheel stays at rest. A zero movement carries no direction
+    /// and changes nothing.
     pub(super) fn hi_res(
         &mut self,
         axis: WheelAxis,
@@ -192,8 +181,6 @@ impl PassThroughWheel {
         ))
     }
 
-    /// Take a low-res count. It goes out at the end of the report, with the
-    /// hi-res movement on the same axis.
     pub(super) fn low_res(&mut self, axis: WheelAxis, value: i32) {
         let state = self.axis(axis);
         state.low_res = state.low_res.saturating_add(value);
@@ -205,10 +192,8 @@ impl PassThroughWheel {
         self.axis(axis).hi_res = HiRes::Forwarded;
     }
 
-    /// End the report: push the low-res events that go out with it into
-    /// `pending`. `inverted` applies software scroll inversion to the
-    /// vertical count too, so it agrees with its hi-res event for clients
-    /// that read the discrete axis.
+    /// `inverted` applies software scroll inversion to the vertical count too, so
+    /// it agrees with its hi-res event for clients that read the discrete axis.
     pub(super) fn end_report(&mut self, pending: &mut Vec<InputEvent>, inverted: bool) {
         for axis in [WheelAxis::Vertical, WheelAxis::Horizontal] {
             let state = self.axis(axis);
@@ -259,15 +244,11 @@ mod tests {
         start() + Duration::from_millis(ms)
     }
 
-    /// The hi-res value [`PassThroughWheel::hi_res`] delivers, if any.
     fn hi(wheel: &mut PassThroughWheel, axis: WheelAxis, value: i32, at: u64) -> Option<i32> {
         wheel.hi_res(axis, value, ms(at)).map(|event| event.value())
     }
 
-    /// One report on the vertical axis: a hi-res movement, with a low-res
-    /// count when `low_res` is not zero. `forward` is the callback's answer.
-    /// Returns the delivered hi-res value and the low-res events the report
-    /// sends, as `(code, value)`.
+    /// `forward` is the callback's answer. The low-res events are `(code, value)`.
     fn report(
         wheel: &mut PassThroughWheel,
         hi_res: i32,
@@ -288,8 +269,6 @@ mod tests {
         (delivered, sent)
     }
 
-    // Debouncing
-
     /// The two middle clicks of #2241 as the MX Master 2S reported them: the
     /// wheel rocks 1/8 of a notch up as it is pressed and back while it is
     /// held or as it is released. libinput scrolls neither click.
@@ -302,8 +281,6 @@ mod tests {
         assert_eq!(hi(&mut wheel, Vertical, -15, 11_453), None);
     }
 
-    /// A turn from rest scrolls once it has moved past the threshold, by all
-    /// it has moved, and then follows every movement.
     #[test]
     fn a_turn_from_rest_scrolls_by_all_it_moved_past_the_threshold() {
         let mut wheel = PassThroughWheel::default();
@@ -321,7 +298,7 @@ mod tests {
         assert_eq!(hi(&mut wheel, Vertical, 1, 8), Some(48));
     }
 
-    /// A detented wheel moves a whole notch per report, which passes at once.
+    /// A detented wheel moves a whole notch per report.
     #[test]
     fn a_whole_notch_scrolls_at_once() {
         let mut wheel = PassThroughWheel::default();
@@ -329,7 +306,6 @@ mod tests {
         assert_eq!(hi(&mut wheel, Horizontal, 120, 8), Some(120));
     }
 
-    /// The delivered event is the hi-res event of the axis that moved.
     #[test]
     fn the_delivered_event_names_its_hi_res_axis() {
         let mut wheel = PassThroughWheel::default();
@@ -355,8 +331,6 @@ mod tests {
         assert_eq!(hi(&mut wheel, Vertical, 15, 116), Some(60));
     }
 
-    /// Reversing a scrolling wheel puts it back at rest, so a small step back
-    /// is held like any movement from rest.
     #[test]
     fn a_reversal_while_scrolling_starts_from_rest() {
         let mut wheel = PassThroughWheel::default();
@@ -367,9 +341,8 @@ mod tests {
         assert_eq!(hi(&mut wheel, Vertical, -15, 32), Some(-60));
     }
 
-    /// A scrolling wheel that stays still for the timeout is at rest again.
-    /// One that moves sooner keeps scrolling. The times are the reports'
-    /// own, so a backlog read at one instant keeps its pause.
+    /// The times are the reports' own, so a backlog read at one instant keeps its
+    /// pause.
     #[test]
     fn a_pause_of_the_timeout_ends_the_scroll() {
         let mut wheel = PassThroughWheel::default();
@@ -385,8 +358,6 @@ mod tests {
         assert_eq!(hi(&mut wheel, Vertical, 15, 0), Some(15));
     }
 
-    /// Each axis is a direction of its own. Switching axis is a change of
-    /// direction, and each axis keeps what it holds.
     #[test]
     fn switching_axis_is_a_change_of_direction() {
         let mut wheel = PassThroughWheel::default();
@@ -404,8 +375,6 @@ mod tests {
         assert_eq!(hi(&mut wheel, Vertical, 0, 8), None);
         assert_eq!(hi(&mut wheel, Vertical, 15, 16), Some(15));
     }
-
-    // Low-res counts
 
     #[test]
     fn a_low_res_count_goes_out_with_its_forwarded_hi_res_movement() {
@@ -465,7 +434,6 @@ mod tests {
         );
     }
 
-    /// A held tick follows its movement into the action injector too.
     #[test]
     fn a_held_tick_is_dropped_when_the_callback_takes_its_movement() {
         let mut wheel = PassThroughWheel::default();
@@ -474,9 +442,6 @@ mod tests {
         assert_eq!(report(&mut wheel, 15, 0, 16, true), (Some(15), vec![]));
     }
 
-    /// A forwarded low-res count is negated with its hi-res event, so a
-    /// client reading the discrete axis scrolls the same way as one reading
-    /// the hi-res axis.
     #[test]
     fn inversion_negates_the_forwarded_low_res_count() {
         let mut wheel = PassThroughWheel::default();
@@ -488,8 +453,6 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].value(), -1);
     }
-
-    // Classification
 
     #[test]
     fn wheel_events_are_classified_by_axis_and_resolution() {

@@ -46,8 +46,8 @@ fn test_state_with_unavailable_reads() -> State {
         .expect("unavailable settings should preserve capability consistency")
 }
 
-/// Give the mouse slot (`settings[0]`) the backlight capability, so a profile
-/// that offers it a backlight setting stays consistent with its inventory.
+/// Keeps a profile that offers the mouse slot (`settings[0]`) a backlight
+/// setting consistent with its inventory.
 fn advertise_mouse_backlight(profile: &mut DeviceProfile) {
     let capabilities = profile
         .inventories
@@ -641,8 +641,6 @@ mod corpus;
 #[path = "tests/flow_pairing.rs"]
 mod flow_pairing;
 
-/// The built-in profile, with the mouse slot offering `hosts` as its
-/// Easy-Switch channels.
 fn test_state_with_easy_switch(hosts: openlogi_core::hid::EasySwitchHosts) -> State {
     let mut profile = built_in_profile().expect("built-in profile should construct");
     profile
@@ -1037,4 +1035,55 @@ async fn disable_keys_write_mismatch_is_retained_and_reported() {
             .bits(),
         0xa0
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn microphone_indicator_wakes_when_settings_reload() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static SHOW_TEXT: AtomicBool = AtomicBool::new(true);
+    fn settings() -> AppSettings {
+        AppSettings {
+            microphone_mute_indicator: true,
+            microphone_indicator_show_text: SHOW_TEXT.load(Ordering::SeqCst),
+            ..AppSettings::default()
+        }
+    }
+    SHOW_TEXT.store(true, Ordering::SeqCst);
+    let mut agent = MockAgent::new(test_state());
+    agent.settings = settings;
+    let previous = agent.microphone_indicator_state();
+    let pending = agent
+        .clone()
+        .microphone_indicator(tarpc::context::current(), previous);
+    tokio::pin!(pending);
+    assert!(
+        futures::poll!(pending.as_mut()).is_pending(),
+        "unchanged settings wait"
+    );
+    SHOW_TEXT.store(false, Ordering::SeqCst);
+    agent
+        .clone()
+        .reload_saved_config_with_verdict(
+            tarpc::context::current(),
+            SavedConfig {
+                revision: openlogi_core::config::ConfigRevision::default(),
+                chosen: Vec::new(),
+            },
+        )
+        .await
+        .expect("GUI settings reload");
+    let observed = tokio::time::timeout(Duration::from_millis(10), pending)
+        .await
+        .expect("settings reload must wake the indicator without waiting for the audio timeout");
+    assert!(!observed.appearance.show_text);
+
+    // A save may land between two requests, before the next subscription exists.
+    SHOW_TEXT.store(true, Ordering::SeqCst);
+    let latest = tokio::time::timeout(
+        Duration::from_millis(10),
+        agent.microphone_indicator(tarpc::context::current(), observed),
+    )
+    .await
+    .expect("a presentation change already made must return immediately");
+    assert!(latest.appearance.show_text);
 }

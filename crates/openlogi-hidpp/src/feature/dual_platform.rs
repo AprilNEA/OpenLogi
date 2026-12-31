@@ -1,5 +1,4 @@
-//! Implements the `DualPlatform` feature (ID `0x4530`) that selects which of two
-//! OS platforms a device sends HID codes for.
+//! Implements the `DualPlatform` feature (ID `0x4530`).
 //!
 //! This is the predecessor of [`MultiPlatform`](super::multi_platform)
 //! (`0x4531`); a device exposing `0x4531` should be driven through that feature
@@ -24,8 +23,6 @@ const FN_GET_PLATFORM: u8 = 0;
 /// answers with an error instead of taking a write.
 const FN_SET_PLATFORM: u8 = 2;
 
-/// The platform a [`DualPlatformFeature`] device is configured for.
-///
 /// The selection is persistent and chosen by the user during pairing or by short
 /// pressing an OS-selection button; there is no default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, TryFromPrimitive)]
@@ -52,10 +49,8 @@ pub enum DualPlatformEvent {
 #[derive(Feature)]
 #[creatable(id = 0x4530, version = 0)]
 pub struct DualPlatformFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 
-    /// Publishes decoded events to listeners.
     events: EventSource<DualPlatformEvent>,
 }
 
@@ -82,9 +77,8 @@ impl DualPlatformFeature {
         DualPlatformSelection::try_from(payload[0]).map_err(|_| Hidpp20Error::UnsupportedResponse)
     }
 
-    /// Sets the platform and returns the device's echo of the new setting.
-    ///
-    /// This does not trigger a [`DualPlatformEvent::PlatformChanged`] event.
+    /// Returns the device's echo. This does not trigger a
+    /// [`DualPlatformEvent::PlatformChanged`] event.
     pub async fn set_platform(
         &self,
         platform: DualPlatformSelection,

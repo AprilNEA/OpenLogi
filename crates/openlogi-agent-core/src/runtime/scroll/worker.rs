@@ -28,8 +28,8 @@ struct ScrollPreferenceSnapshot {
     vertical_sensitivity: VerticalScrollSensitivity,
 }
 
-/// Atomically published settings read from input callbacks and the scroll
-/// worker without taking the orchestrator's config lock.
+/// Read from input callbacks and the scroll worker without taking the
+/// orchestrator's config lock.
 ///
 /// The smooth-scroll flag occupies the high bit and the validated `1..=100`
 /// sensitivity occupies the low seven bits. One byte therefore publishes a
@@ -91,8 +91,6 @@ enum ScrollOutputMode {
     Smooth {
         at: Instant,
     },
-    /// Smoothing is off and the impulse is a diverted horizontal wheel tick,
-    /// emitted at once inside a phased gesture.
     Phased {
         at: Instant,
     },
@@ -100,18 +98,16 @@ enum ScrollOutputMode {
     /// whose own per-device switch asked for smoothing by diverting it.
     Eased {
         at: Instant,
-        /// The raw signed wheel notches before sensitivity scaling, which
-        /// momentum scrolling's free-spin detector measures speed in.
+        /// Raw and signed, before sensitivity scaling: momentum scrolling's
+        /// free-spin detector measures speed in these.
         notches: f64,
-        /// The momentum-scrolling settings of the wheel's device, resolved;
-        /// `None` while momentum scrolling is off for it.
+        /// `None` while momentum scrolling is off for the wheel's device.
         momentum: Option<MomentumParams>,
     },
     Direct,
 }
 
 impl ScrollOutputMode {
-    /// Output for a diverted HID++ impulse under the given smoothing setting.
     /// `None` leaves the distance to direct, unphased wheel output.
     fn hidpp(smoothing: bool, impulse: WheelDelta, at: Instant) -> Option<Self> {
         if smoothing {
@@ -132,8 +128,6 @@ struct ScrollInput {
 }
 
 impl ScrollInput {
-    /// The output this input gets under the current smoothing setting.
-    ///
     /// A toggle can land between enqueue and dequeue. The physical event was
     /// already consumed by then, so input queued under the other setting is
     /// reclassified as if it were submitted now rather than dropped; a
@@ -169,7 +163,6 @@ impl ScrollInput {
 
 enum ScrollCommand {
     Input(ScrollInput),
-    /// Cancel both wheels of a HID++ capture session.
     CancelSession(HidppSessionId),
     Wake,
 }
@@ -187,15 +180,20 @@ enum ScrollControl {
     Shutdown(ShutdownRequest),
 }
 
-/// Highest overflow-cancelled HID++ session epoch per device in this worker
-/// generation. A successor may emit while late input from its predecessor
-/// remains rejected, and repeated session restarts replace one watermark.
-struct OverflowCancellations {
+/// Which queued input was cancelled after it was accepted.
+///
+/// The generation moves when hook motion is cancelled, and only hook input is
+/// bound to it: the OS interrupting the hook says nothing about a wheel that
+/// reports over HID++.
+struct Cancellations {
     generation: u64,
-    sessions: HashMap<String, u64>,
+    /// The latest overflow-cancelled `(epoch, generation)` per device. A
+    /// successor may emit while late input from its predecessor remains
+    /// rejected, and repeated session restarts replace one watermark.
+    sessions: HashMap<String, (u64, u64)>,
 }
 
-impl OverflowCancellations {
+impl Cancellations {
     fn new(generation: u64) -> Self {
         Self {
             generation,
@@ -203,15 +201,12 @@ impl OverflowCancellations {
         }
     }
 
-    fn cancel(&mut self, session: &HidppSessionId, generation: u64) -> bool {
-        if generation != self.generation {
-            return false;
-        }
+    fn cancel(&mut self, session: &HidppSessionId, generation: u64) {
+        let cancelled = (session.epoch(), generation);
         self.sessions
             .entry(session.device_key().to_owned())
-            .and_modify(|epoch| *epoch = (*epoch).max(session.epoch()))
-            .or_insert_with(|| session.epoch());
-        true
+            .and_modify(|latest| *latest = (*latest).max(cancelled))
+            .or_insert(cancelled);
     }
 
     fn advance_to(&mut self, generation: u64) -> bool {
@@ -219,24 +214,20 @@ impl OverflowCancellations {
             return false;
         }
         self.generation = generation;
-        self.sessions.clear();
         true
     }
 
     fn accepts(&self, input: &ScrollInput) -> bool {
-        input.generation == self.generation
-            && match &input.source {
-                ScrollSource::OsHook(_) => true,
-                ScrollSource::Hidpp(session, _) => self
-                    .sessions
-                    .get(session.device_key())
-                    .is_none_or(|cancelled_epoch| session.epoch() > *cancelled_epoch),
-            }
+        match &input.source {
+            ScrollSource::OsHook(_) => input.generation == self.generation,
+            ScrollSource::Hidpp(session, _) => self
+                .sessions
+                .get(session.device_key())
+                .is_none_or(|cancelled| (session.epoch(), input.generation) > *cancelled),
+        }
     }
 }
 
-/// Cloneable, non-owning capability for physical input producers.
-///
 /// Submission is always non-blocking. `false` asks each producer to use its
 /// source-appropriate direct-output fallback.
 #[derive(Clone)]
@@ -249,8 +240,6 @@ pub struct ScrollInputHandle {
 }
 
 impl ScrollInputHandle {
-    /// Queue one ordinary wheel impulse from the current OS-hook thread.
-    ///
     /// Pixel input, zero/non-finite distance, a full queue, or an unavailable
     /// worker are rejected so the callback fails open. With smoothing disabled,
     /// only a changed vertical distance is accepted; the worker emits that
@@ -279,14 +268,11 @@ impl ScrollInputHandle {
         self.try_enqueue(ScrollSource::current_hook(), scaled, output)
     }
 
-    /// Queue one diverted thumb-wheel impulse from an active HID++ session.
-    ///
-    /// With smoothing on the impulse is eased. With it off, a horizontal-only
-    /// impulse becomes a phased gesture, because AppKit's swipe recognizers
-    /// (e.g. Messages revealing timestamps) ignore horizontal scrolls that
-    /// carry no scroll phase. Anything else is rejected, which tells the
-    /// already-diverted caller to inject the distance directly; unlike an OS
-    /// hook, there is no physical event to pass through.
+    /// With smoothing off, a horizontal-only impulse becomes a phased gesture,
+    /// because AppKit's swipe recognizers (e.g. Messages revealing timestamps)
+    /// ignore horizontal scrolls that carry no scroll phase. Anything else is
+    /// rejected, which tells the already-diverted caller to inject the distance
+    /// directly; unlike an OS hook, there is no physical event to pass through.
     #[must_use]
     pub(crate) fn try_hidpp_scroll(&self, session: &HidppSessionId, delta: ScrollDelta) -> bool {
         if !self.accepting.load(Ordering::Acquire) {
@@ -309,13 +295,9 @@ impl ScrollInputHandle {
         )
     }
 
-    /// Queue one diverted main-wheel impulse from an active HID++ session.
-    ///
     /// Always eased, whatever the app-wide smoothing setting says: the
-    /// device's own smooth-wheel switch is what diverted the wheel. The
-    /// vertical distance is scaled by the main-wheel sensitivity, as the hook
-    /// scales a native wheel. `momentum` is the device's resolved
-    /// momentum-scrolling settings, `None` while it is off for the device.
+    /// device's own smooth-wheel switch is what diverted the wheel. `momentum`
+    /// is `None` while momentum scrolling is off for the device.
     ///
     /// # Errors
     ///
@@ -377,10 +359,10 @@ impl ScrollInputHandle {
 
     /// Invalidate every accepted OS-hook animation without blocking.
     pub fn cancel_hooks(&self) {
-        self.cancel_all();
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.wake();
     }
 
-    /// Cancel output belonging to one HID++ capture-session incarnation.
     pub(crate) fn cancel_hidpp_session(&self, session: &HidppSessionId) {
         let generation = self.generation.load(Ordering::Acquire);
         match self
@@ -401,11 +383,6 @@ impl ScrollInputHandle {
                 }
             }
         }
-    }
-
-    fn cancel_all(&self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        self.wake();
     }
 
     fn wake(&self) {
@@ -526,25 +503,16 @@ fn run_worker(
     let mut observed_smoothing = preferences.smooth_scroll_enabled();
     // An overflow-cancelled incarnation stays tombstoned so accepted input that
     // was already queued when control overtook the saturated queue is ignored.
-    let mut cancellations = OverflowCancellations::new(shared_generation.load(Ordering::Acquire));
+    let mut cancellations = Cancellations::new(shared_generation.load(Ordering::Acquire));
     loop {
         while let Ok(control) = controls.try_recv() {
             match control {
                 ScrollControl::CancelOverflowSession {
                     session,
-                    generation: cancelled_generation,
+                    generation,
                 } => {
-                    // A control from a generation this worker has not observed
-                    // yet is not stale: catch up first, or it is dropped and
-                    // the cancelled session's queued input is accepted below.
-                    if cancelled_generation > cancellations.generation
-                        && cancellations.advance_to(shared_generation.load(Ordering::Acquire))
-                    {
-                        engine.cancel_all(emit_smooth);
-                    }
-                    if cancellations.cancel(&session, cancelled_generation) {
-                        engine.cancel_session(&session, emit_smooth);
-                    }
+                    cancellations.cancel(&session, generation);
+                    engine.cancel_session(&session, emit_smooth);
                 }
                 ScrollControl::Shutdown(request) => {
                     engine.cancel_all(emit_smooth);
@@ -563,12 +531,9 @@ fn run_worker(
         let toggled = smoothing != observed_smoothing;
         observed_smoothing = smoothing;
         if cancellations.advance_to(shared_generation.load(Ordering::Acquire)) {
-            // Every accepted command from before the transition carries the
-            // old generation and is rejected below, so its source tombstone
-            // can no longer protect anything. A delayed old-generation control
-            // is also ignored above instead of recreating it.
-            engine.cancel_all(emit_smooth);
-        } else if toggled {
+            engine.cancel_hooks(emit_smooth);
+        }
+        if toggled {
             engine.cancel_all(emit_smooth);
         }
 
@@ -730,9 +695,6 @@ mod tests {
         assert!(matches!(queued.output, ScrollOutputMode::Phased { .. }));
     }
 
-    /// The device's own switch diverted the wheel to ease it, so its input
-    /// eases and takes the main-wheel sensitivity under either app-wide
-    /// smoothing setting, at submission and after a toggle while queued.
     #[test]
     fn a_diverted_main_wheel_is_eased_and_scaled_whatever_the_app_setting() {
         for smoothing in [false, true] {
@@ -756,8 +718,6 @@ mod tests {
         }
     }
 
-    /// A diverted main wheel's input carries its device's momentum settings
-    /// to the worker, so each mouse glides by its own.
     #[test]
     fn a_diverted_main_wheel_carries_its_devices_momentum_settings() {
         let (input, receiver, _controls) = standalone_input(1, preferences(true, 14));
@@ -780,9 +740,6 @@ mod tests {
         }
     }
 
-    /// What the runtime cannot ease comes back as given; what it cannot
-    /// queue comes back scaled, so the caller's direct injection scrolls as
-    /// far as the eased output would have.
     #[test]
     fn a_diverted_main_wheel_hands_back_what_it_cannot_take() {
         let (input, receiver, _controls) = standalone_input(1, preferences(true, 7));
@@ -1090,7 +1047,6 @@ mod tests {
             output,
         };
 
-        // Queued with smoothing on, dequeued with it off.
         assert!(matches!(
             input(&hidpp, 1.0, 0.0, ScrollOutputMode::Smooth { at }).output_under(false),
             ScrollOutputMode::Phased { at: kept } if kept == at
@@ -1103,7 +1059,6 @@ mod tests {
             input(&hook, 0.0, 1.0, ScrollOutputMode::Smooth { at }).output_under(false),
             ScrollOutputMode::Direct
         ));
-        // Queued with smoothing off, dequeued with it on.
         assert!(matches!(
             input(&hidpp, 1.0, 0.0, ScrollOutputMode::Phased { at }).output_under(true),
             ScrollOutputMode::Smooth { at: kept } if kept == at
@@ -1112,7 +1067,6 @@ mod tests {
             input(&hook, 0.0, 1.0, ScrollOutputMode::Direct).output_under(true),
             ScrollOutputMode::Direct
         ));
-        // Input that still fits the setting is unchanged.
         assert!(matches!(
             input(&hidpp, 1.0, 0.0, ScrollOutputMode::Phased { at }).output_under(false),
             ScrollOutputMode::Phased { at: kept } if kept == at
@@ -1184,10 +1138,6 @@ mod tests {
         assert!(matches!(queued.output, ScrollOutputMode::Smooth { .. }));
     }
 
-    /// The thumb wheel and the diverted main wheel of one session are
-    /// separate sources, so one's momentum and easing never reach the
-    /// other's motion — and both belong to the session its cancellation
-    /// ends.
     #[test]
     fn the_main_and_thumb_wheels_are_separate_sources_of_one_session() {
         let (input, commands, _controls) = standalone_input(2, preferences(true, 14));
@@ -1285,23 +1235,27 @@ mod tests {
     }
 
     #[test]
-    fn generation_transition_retires_overflow_tombstone_without_reviving_late_input() {
+    fn a_generation_change_rejects_queued_hook_input_and_no_late_hidpp_input_revives() {
         let cancelled = HidppSessionId::with_epoch("mouse-a", 7);
         let successor = HidppSessionId::with_epoch("mouse-a", 8);
-        let input = |session: &HidppSessionId, generation| ScrollInput {
+        let other = HidppSessionId::with_epoch("mouse-b", 3);
+        let queued = |source, generation| ScrollInput {
             generation,
-            source: ScrollSource::Hidpp(session.clone(), HidppWheel::Thumb),
+            source,
             impulse: WheelDelta { x: 0.0, y: 1.0 },
             output: ScrollOutputMode::Direct,
         };
-        let mut cancellations = OverflowCancellations::new(0);
+        let input = |session: &HidppSessionId, generation| {
+            queued(
+                ScrollSource::Hidpp(session.clone(), HidppWheel::Thumb),
+                generation,
+            )
+        };
+        let hook = |generation| queued(ScrollSource::current_hook(), generation);
+        let mut cancellations = Cancellations::new(0);
         cancellations.cancel(&cancelled, 0);
         assert!(!cancellations.accepts(&input(&cancelled, 0)));
         assert!(cancellations.accepts(&input(&successor, 0)));
-        assert!(
-            !cancellations.accepts(&input(&cancelled, 0)),
-            "a newer session must not resurrect late accepted input from its predecessor"
-        );
 
         cancellations.cancel(&successor, 0);
         assert_eq!(
@@ -1310,86 +1264,23 @@ mod tests {
             "new session epochs replace rather than accumulate tombstones"
         );
 
+        assert!(cancellations.accepts(&hook(0)));
         assert!(cancellations.advance_to(1));
-        assert!(cancellations.sessions.is_empty());
+        assert!(!cancellations.accepts(&hook(0)));
+        assert!(cancellations.accepts(&hook(1)));
+        assert!(
+            cancellations.accepts(&input(&other, 0)),
+            "cancelling hooks must not reject queued HID++ input"
+        );
         assert!(!cancellations.accepts(&input(&successor, 0)));
         assert!(cancellations.accepts(&input(&successor, 1)));
 
-        assert!(!cancellations.cancel(&successor, 0));
+        cancellations.cancel(&cancelled, 1);
         assert!(
-            cancellations.accepts(&input(&successor, 1)),
-            "a delayed old-generation control must not recreate its tombstone"
+            !cancellations.accepts(&input(&cancelled, 1))
+                && cancellations.accepts(&input(&successor, 1)),
+            "a late cancellation of the predecessor must not reach its successor"
         );
-    }
-
-    #[test]
-    fn stale_overflow_control_does_not_cancel_current_generation_motion() {
-        let preferences = preferences(true, 14);
-        let (commands, command_rx) = mpsc::sync_channel(2);
-        let (controls, control_rx) = mpsc::channel();
-        let generation = Arc::new(AtomicU64::new(1));
-        let session = HidppSessionId::with_epoch("mouse-a", 7);
-        let (emitted, frames) = mpsc::channel();
-        let worker_generation = Arc::clone(&generation);
-        let worker = thread::spawn(move || {
-            run_worker(
-                |deadline| receive_command(&command_rx, deadline),
-                &control_rx,
-                &worker_generation,
-                &preferences,
-                &mut |frame| emitted.send(frame).expect("frame receiver remains open"),
-                &mut |_| {},
-            );
-        });
-
-        commands
-            .send(ScrollCommand::Input(ScrollInput {
-                generation: 1,
-                source: ScrollSource::Hidpp(session.clone(), HidppWheel::Thumb),
-                impulse: WheelDelta { x: 0.0, y: 1.0 },
-                output: ScrollOutputMode::Smooth { at: Instant::now() },
-            }))
-            .expect("worker command channel remains open");
-        assert_eq!(
-            frames
-                .recv_timeout(Duration::from_secs(1))
-                .expect("current-generation motion begins")
-                .phase,
-            openlogi_inject::SmoothScrollPhase::Began
-        );
-
-        controls
-            .send(ScrollControl::CancelOverflowSession {
-                session,
-                generation: 0,
-            })
-            .expect("worker control channel remains open");
-        commands
-            .send(ScrollCommand::Wake)
-            .expect("wake reaches the worker");
-
-        let terminal = loop {
-            let phase = frames
-                .recv_timeout(Duration::from_secs(1))
-                .expect("current-generation motion reaches a terminal phase")
-                .phase;
-            if matches!(
-                phase,
-                openlogi_inject::SmoothScrollPhase::Ended
-                    | openlogi_inject::SmoothScrollPhase::Cancelled
-            ) {
-                break phase;
-            }
-        };
-        assert_eq!(
-            terminal,
-            openlogi_inject::SmoothScrollPhase::Ended,
-            "a stale control must not cancel current-generation engine state"
-        );
-
-        drop(commands);
-        drop(controls);
-        worker.join().expect("worker exits cleanly");
     }
 
     #[test]
@@ -1523,6 +1414,42 @@ mod tests {
             }
             assert_eq!(phase, openlogi_inject::SmoothScrollPhase::Changed);
         }
+        runtime.shutdown();
+    }
+
+    /// macOS disables the event tap whenever a callback runs late, while a
+    /// diverted wheel keeps reporting over HID++.
+    #[test]
+    fn cancelling_hooks_lets_a_hidpp_scroll_finish() {
+        let (frames, received) = mpsc::channel();
+        let mut runtime = ScrollRuntime::spawn_with(
+            preferences(true, 14),
+            move |frame| {
+                frames
+                    .send(frame)
+                    .expect("test frame receiver remains open");
+            },
+            |_| {},
+        )
+        .expect("spawn scroll worker");
+        let input = runtime.input();
+        let session = HidppSessionId::with_epoch("mouse-a", 1);
+        assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(0.0, 10.0)));
+
+        let mut moved = 0.0;
+        let last = loop {
+            let frame = received
+                .recv_timeout(Duration::from_secs(1))
+                .expect("the scroll reaches a terminal phase");
+            moved += frame.delta.y;
+            match frame.phase {
+                openlogi_inject::SmoothScrollPhase::Began => input.cancel_hooks(),
+                openlogi_inject::SmoothScrollPhase::Changed => {}
+                terminal => break terminal,
+            }
+        };
+        assert_eq!(last, openlogi_inject::SmoothScrollPhase::Ended);
+        assert!((moved - 10.0).abs() < 1.0e-9, "moved {moved} of 10 ticks");
         runtime.shutdown();
     }
 }

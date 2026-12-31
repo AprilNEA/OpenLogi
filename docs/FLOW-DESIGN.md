@@ -1,10 +1,12 @@
 # Flow — cross-machine device handoff (design)
 
-Status: **proposal** — nothing here is implemented yet. This document records
-the intended architecture, the protocol decisions and their rationale, and the
-prior-art research they rest on, so implementation can start from settled
-ground. Once milestones land, durable decisions graduate into
-[DECISIONS.md](DECISIONS.md).
+Status: **partly implemented**. Pairing, the peer link, handoff at a screen edge
+on macOS, Windows and Linux X11, and the Flow window shipped in 0.9.0. Clipboard
+sync carries plain text between Windows computers. Clipboard sync on macOS and
+Linux, copied files, and outgoing handoffs on Wayland are not implemented; see
+[Milestones](#milestones-demo-first). This document records the architecture,
+the protocol decisions and their rationale, and the prior-art research they rest
+on. Durable decisions graduate into [DECISIONS.md](DECISIONS.md).
 
 The peer protocol itself is specified normatively in
 [FLOW-PROTOCOL.md](FLOW-PROTOCOL.md) (framing, stream binding, state
@@ -156,6 +158,7 @@ IPC client; nothing about the three-process model changes.
 |---|---|---|
 | Peer networking | `openlogi-flow` (new) | Discovery, pairing, encrypted transport, peer message protocol. Pure network — knows no HID, no hook. |
 | Flow orchestration | `openlogi-agent-core/src/flow/` (new) | Edge detection, device↔channel mapping, the handoff state machine, keyboard-follow linkage. Bridges `openlogi-flow` to device I/O and the hook. |
+| Clipboard access | `openlogi-clipboard` | Read and write the OS clipboard's plain text. Windows only so far. |
 | Config | `openlogi-core` | `[flow]` TOML section: enabled, peer trust store reference, edge layout. |
 | IPC surface | `openlogi-ipc` | Appended RPCs + snapshot fields for status, pairing, layout (see [IPC integration](#ipc-integration)). |
 | GUI | `openlogi-desktop` | Settings page: discovered peers, pairing confirmation, screen-arrangement editor. |
@@ -441,6 +444,8 @@ detector, which reports "crossed edge E at normalized position t".
 - The thread needs the OS mouse hook to wake it. With
   `app_settings.capture_mouse_events = false`, or without Accessibility on
   macOS, no edge fires; incoming handoffs still work.
+- The snapshot's `FlowStatus::edge_off` names which of these stops edges
+  firing, and the Flow window shows it instead of Ready.
 
 ## Agent runtime
 
@@ -449,7 +454,9 @@ agent's shared handles. The orchestrator pushes the `[flow]` section and the
 device inventory to it after every configuration or inventory change; equal
 values wake nobody. Once the agent arms, a supervisor runs at most one
 generation: it starts one when Flow is enabled and has a peer, and replaces
-it when the `[flow]` section changes. A generation that cannot start, for
+it when Flow is turned off or on or when a peer changes. It hands every other
+`[flow]` change to the running generation, which applies it to the next
+crossing and keeps its connections. A generation that cannot start, for
 example because its port is taken, is retried after 30 s or on the next
 change. Agent shutdown stops Flow before the HID++ watchers.
 
@@ -460,17 +467,27 @@ channels, and every network read and write has a deadline.
 
 An outgoing transfer (`flow/runtime/sender.rs`) has two phases:
 
-1. **Hardware.** Take the exclusive receiver lease (2 s), check that device
-   I/O is allowed, and prepare each device's switch (1 s each). If any device
+1. **Hardware.** Take the exclusive lease on the devices that move (2 s),
+   check that device I/O is allowed, and prepare each device's switch (1 s
+   each). Capture sessions on those devices hand their controls back, and a
+   settings write to them stops and starts over once the lease is free; the
+   other devices carry on. If any device
    cannot switch, no device moves, so a keyboard never stays behind its
-   mouse. The peer hears nothing until this phase succeeds.
+   mouse. A device that a peer is said to hold is the exception: when it does
+   not answer, it is away and is left out. The peer hears nothing until this
+   phase succeeds.
 2. **Negotiation.** Send the request (2 s). After an accept, start a write
    only while the first half of the peer's arm window is open, counted from
    when the request was sent, because the peer may open its window as soon
    as the request arrives; each write has a 1 s deadline. Release the lease after the writes. When no write started,
    cancel the transfer; otherwise wait for the peer's result.
 
-One transfer runs at a time, in either direction.
+A host sends one transfer at a time and receives one at a time. While the
+pointing device of an incoming transfer is on its way, crossings here are
+ignored; once it arrived, a crossing ends that transfer and starts a new one.
+
+A keyboard that sleeps during a crossing wakes on the computer it was on.
+`flow/follow_up.rs` remembers it and decides when to send it on.
 
 ## Config sketch
 

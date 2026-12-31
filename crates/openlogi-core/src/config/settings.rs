@@ -16,8 +16,6 @@ use crate::device::ChangedOnLight;
 use crate::hid::{LightCommand, SmartShiftAutoDisengage, SmartShiftThreshold, TunableTorque};
 use crate::update_feed::UpdateChannel;
 
-/// Light/dark appearance preference. `System` follows the OS appearance (the
-/// historical behaviour); `Light` / `Dark` force a mode regardless of the OS.
 /// Platform-free so the core crate stays GUI-agnostic — the GUI maps this onto
 /// gpui-component's `ThemeMode`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,11 +30,78 @@ pub enum Appearance {
     Dark,
 }
 
-/// User-selected scale for text and rem-based interface spacing.
-///
-/// The core stores a semantic choice rather than GPUI pixels; the desktop maps
-/// each variant's percentage onto the window's rem size. Keeping the supported
-/// range finite lets every layout be verified at every scale.
+/// Placement of the microphone mute indicator within each display's visible area.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MicrophoneIndicatorPosition {
+    /// Upper-left corner.
+    TopLeft,
+    /// Center of the top edge.
+    TopCenter,
+    /// Upper-right corner.
+    #[default]
+    TopRight,
+    /// Middle of the left edge.
+    MiddleLeft,
+    /// Middle of the right edge.
+    MiddleRight,
+    /// Lower-left corner.
+    BottomLeft,
+    /// Center of the bottom edge.
+    BottomCenter,
+    /// Lower-right corner.
+    BottomRight,
+}
+
+impl MicrophoneIndicatorPosition {
+    /// Positions in the order shown in settings.
+    pub const ALL: [Self; 8] = [
+        Self::TopLeft,
+        Self::TopCenter,
+        Self::TopRight,
+        Self::MiddleLeft,
+        Self::MiddleRight,
+        Self::BottomLeft,
+        Self::BottomCenter,
+        Self::BottomRight,
+    ];
+
+    /// Catalog key for this position.
+    #[must_use]
+    pub const fn translation_key(self) -> &'static str {
+        match self {
+            Self::TopLeft => "app.indicator_top_left",
+            Self::TopCenter => "app.indicator_top_center",
+            Self::TopRight => "app.indicator_top_right",
+            Self::MiddleLeft => "app.indicator_middle_left",
+            Self::MiddleRight => "app.indicator_middle_right",
+            Self::BottomLeft => "app.indicator_bottom_left",
+            Self::BottomCenter => "app.indicator_bottom_center",
+            Self::BottomRight => "app.indicator_bottom_right",
+        }
+    }
+}
+
+/// Presentation of the microphone indicator, shared with the overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MicrophoneIndicatorAppearance {
+    /// Include the translated mute label alongside the icon.
+    pub show_text: bool,
+    /// Placement on each display.
+    pub position: MicrophoneIndicatorPosition,
+}
+
+impl Default for MicrophoneIndicatorAppearance {
+    fn default() -> Self {
+        Self {
+            show_text: true,
+            position: MicrophoneIndicatorPosition::TopRight,
+        }
+    }
+}
+
+/// The core stores a semantic choice rather than GPUI pixels. Keeping the
+/// supported range finite lets every layout be verified at every scale.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UiScale {
@@ -67,10 +132,8 @@ impl UiScale {
     }
 }
 
-/// Layout used for the Home device gallery.
-///
-/// This is a presentation preference: the GUI owns how each mode renders, while
-/// core keeps the persisted vocabulary platform-free alongside [`Appearance`].
+/// The GUI owns how each mode renders, while core keeps the persisted
+/// vocabulary platform-free alongside [`Appearance`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceViewMode {
@@ -83,8 +146,6 @@ pub enum DeviceViewMode {
     Carousel,
 }
 
-/// Which icon the app wears.
-///
 /// Variant names are one string doing three jobs, and all three are part of a
 /// contract: the value persisted in `config.toml`, the file each alternate
 /// ships as inside the macOS bundle, and the name the build compiles its source
@@ -97,8 +158,7 @@ pub enum DeviceViewMode {
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum AppIcon {
-    /// The icon the app is signed with, and the one it wears until a user picks
-    /// another.
+    /// The icon the app is signed with.
     #[default]
     Openlogi,
     /// The geometric mark on a faceted, light-refracting fill.
@@ -109,20 +169,16 @@ impl AppIcon {
     /// Every icon, in the order Settings offers them.
     pub const ALL: [Self; 2] = [Self::Openlogi, Self::Prism];
 
-    /// Whether this is the icon the installed bundle already wears — the one
-    /// case a frontend applies by clearing its override rather than by handing
-    /// the system a file.
+    /// The one case a frontend applies by clearing its override rather than by
+    /// handing the system a file.
     #[must_use]
     pub fn is_default(self) -> bool {
         matches!(self, Self::Openlogi)
     }
 }
 
-/// Preferred source for on-demand device assets.
-///
-/// `Automatic` races every built-in mirror; the other variants pin a sync to
-/// one source. The GUI maps this persisted preference to the shared asset
-/// client's source type, keeping endpoint URLs and npm routing out of config.
+/// The GUI maps this to the shared asset client's source type, keeping endpoint
+/// URLs and npm routing out of config.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AssetSourcePreference {
@@ -142,16 +198,13 @@ pub enum AssetSourcePreference {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MouseProfileTarget {
-    /// Use the application under the pointer wherever it can be identified,
-    /// and the focused one elsewhere.
+    /// The app under the pointer where it can be identified, else the focused one.
     #[default]
     Pointer,
     /// Use the application with keyboard focus.
     Focused,
 }
 
-/// App-wide preferences not tied to any particular device.
-///
 /// All fields are `#[serde(default)]` so adding a new one is backward
 /// compatible — old config files just keep the default for the new field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,114 +214,86 @@ pub enum MouseProfileTarget {
     reason = "independent on/off user preferences, not a state machine"
 )]
 pub struct AppSettings {
-    /// Start the background agent at login. **On by default**: the agent is
-    /// what keeps remaps working, so a fresh install that silently died on
-    /// reboot would be broken-by-default. On macOS this is a *sunk* switch:
-    /// the `SMAppService` login item stays registered either way (visible and
-    /// revocable under System Settings › Login Items — that consent surface
-    /// is what makes the default defensible), and the agent itself reads this
-    /// value when launchd starts it — off, and with no client connecting, it
-    /// idles out instead of arming. On Linux/Windows the agent reconciles its
-    /// autostart unit / Run-key with it. A config written before the flip
+    /// **On by default**: the agent is what keeps remaps working, so a fresh
+    /// install that silently died on reboot would be broken-by-default. On macOS
+    /// this is a *sunk* switch: the `SMAppService` login item stays registered
+    /// either way (visible and revocable under System Settings › Login Items — that
+    /// consent surface is what makes the default defensible), and the agent itself
+    /// reads this value when launchd starts it — off, and with no client
+    /// connecting, it idles out instead of arming. A config written before the flip
     /// keeps the value it saved.
     #[serde(default = "default_true")]
     pub launch_at_login: bool,
-    /// Opt-in update check (P2.8). **Off by default** to honour the
-    /// README's "no telemetry, no auto-update poller" promise. When true,
-    /// the app makes exactly one `HEAD /repos/AprilNEA/OpenLogi/releases/
-    /// latest` request per launch and logs whether a newer version is
-    /// available — no automatic download.
+    /// **Off by default** to honour the "no telemetry, no auto-update poller"
+    /// promise. When true, the app checks its update feed exactly once per launch;
+    /// [`Self::auto_install_updates`] decides whether it downloads.
     #[serde(default)]
     pub check_for_updates: bool,
-    /// Opt-in automatic install. When true *and* [`Self::check_for_updates`]
-    /// surfaces a newer version, the GUI downloads and stages it in the
-    /// background; the update is applied on the next restart (never mid-session,
-    /// and never auto-relaunched). **Off by default** — it only acts after a
-    /// check the user already opted into, and stays inert in unsigned dev builds
-    /// where verification fails closed.
+    /// Applied on the next restart (never mid-session, and never auto-relaunched).
+    /// **Off by default** — it only acts after a check the user already opted into,
+    /// and stays inert in unsigned dev builds where verification fails closed.
     #[serde(default)]
     pub auto_install_updates: bool,
-    /// True once the first-run "check for updates?" prompt has been answered
-    /// (either way), so it is never shown again. The prompt is how a
-    /// privacy-conscious default of `check_for_updates = false` still lets a
-    /// user opt in on first launch.
+    /// Set whichever way the first-run "check for updates?" prompt was answered.
+    /// The prompt is how a privacy-conscious default of `check_for_updates = false`
+    /// still lets a user opt in on first launch.
     #[serde(default)]
     pub update_prompt_seen: bool,
-    /// The update channel picked in Settings → Updates, or `None` to follow
-    /// the running version's channel (see [`UpdateChannel::followed`]). The
-    /// updater reads it once per launch, so a change applies after a restart.
-    /// Omitted from the file until a user picks a channel.
+    /// `None` follows the running version's channel (see
+    /// [`UpdateChannel::followed`]). The updater reads it once per launch, so a
+    /// change applies after a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_channel: Option<UpdateChannel>,
-    /// Whether OpenLogi shows a macOS menu-bar (status item) icon — and, on
-    /// Windows, the notification-area (tray) icon. `true` (default) → the
-    /// agent is visible in the menu bar / tray; `false` → it runs with no
-    /// visible presence (macOS additionally keeps the ordinary Dock icon
-    /// while a window is open). Ignored on Linux.
+    /// Also the Windows notification-area (tray) icon. macOS additionally keeps the
+    /// ordinary Dock icon while a window is open. Ignored on Linux.
     #[serde(default = "default_true")]
     pub show_in_menu_bar: bool,
-    /// Whether the agent installs the OS-level mouse hook (CGEventTap /
-    /// exclusive `evdev` grab / `WH_MOUSE_LL`) that intercepts mouse events
-    /// for button remapping. `true` (default) keeps remapping active;
-    /// `false` is an escape hatch that leaves every input device untouched
-    /// (on Linux: no exclusive grabs at all; on macOS the agent also skips
-    /// the startup Accessibility prompt). HID++-side features — DPI,
-    /// SmartShift, the gesture button, the thumb wheel — are unaffected.
-    /// Takes effect on agent restart.
+    /// `false` is an escape hatch that leaves every input device untouched (on
+    /// Linux: no exclusive grabs at all; on macOS the agent also skips the startup
+    /// Accessibility prompt). HID++-side features — DPI, SmartShift, the gesture
+    /// button, the thumb wheel — are unaffected. Takes effect on agent restart.
     #[serde(default = "default_true")]
     pub capture_mouse_events: bool,
-    /// Whether ordinary mouse-wheel input is replaced with a finite smooth
-    /// scroll animation. **Off by default**: while enabled the OS hook
-    /// suppresses eligible physical wheel events only after its non-blocking
-    /// scroll worker accepts them. Trackpad and other continuous pixel input
-    /// remains native. Windows' low-level hook cannot attribute wheel messages
-    /// to a device, so the preference applies to every traditional mouse-wheel
-    /// message there.
+    /// **Off by default**: while enabled the OS hook suppresses eligible physical
+    /// wheel events only after its non-blocking scroll worker accepts them.
+    /// Trackpad and other continuous pixel input remains native. Windows' low-level
+    /// hook cannot attribute wheel messages to a device, so the preference applies
+    /// to every traditional mouse-wheel message there.
     #[serde(default)]
     pub smooth_scroll: bool,
-    /// Distance multiplier for traditional vertical mouse-wheel input.
     /// [`VerticalScrollSensitivity::DEFAULT`] means 1×; trackpad and other
     /// continuous pixel input is never scaled.
     #[serde(default)]
     pub vertical_scroll_sensitivity: VerticalScrollSensitivity,
-    /// Momentum scrolling for a smoothed main wheel: the default for every
-    /// mouse, which a device's
+    /// The default for every mouse, which a device's
     /// [`DeviceConfig::momentum_scrolling`](crate::config::DeviceConfig::momentum_scrolling)
-    /// overrides. Off by default.
+    /// overrides.
     #[serde(default)]
     pub momentum_scrolling: MomentumScrolling,
-    /// Which app icon the user picked. Applied at launch, and whenever it
-    /// changes, by whichever process owns a surface showing one — on macOS the
-    /// GUI hands the choice to the Dock and writes it onto the bundle (so the
-    /// icon survives a quit), and the agent restyles the menu-bar item, which
-    /// is its own glyph and no one else's to set. Elsewhere it is inert.
-    /// Defaults to the icon the app is signed with.
+    /// On macOS the GUI hands the choice to the Dock and writes it onto the bundle
+    /// (so the icon survives a quit), and the agent restyles the menu-bar item,
+    /// which is its own glyph and no one else's to set. Elsewhere it is inert.
     #[serde(default)]
     pub app_icon: AppIcon,
-    /// Whether the GUI automatically downloads device images from the selected
-    /// source when a device appears. `true` (default) keeps the current behavior;
     /// `false` makes no asset network requests at all (the app falls back to
     /// bundled art and the synthetic silhouette). A manual "Refresh assets" in
     /// Settings still fetches on demand regardless.
     #[serde(default = "default_true")]
     pub auto_download_assets: bool,
-    /// Preferred mirror for automatic and manual device-asset downloads.
-    /// Defaults to racing all built-in mirrors; `OPENLOGI_ASSETS` remains a
-    /// process-level override for development and diagnostics.
+    /// `OPENLOGI_ASSETS` remains a process-level override for development and
+    /// diagnostics.
     #[serde(default)]
     pub asset_source: AssetSourcePreference,
-    /// UI language as a BCP-47-ish locale code matching the GUI's bundled
-    /// locales (e.g. `"en"`, `"de"`, `"pt-BR"`, `"zh-CN"`, `"zh-TW"`; see the
-    /// GUI's `i18n::SUPPORTED`). `None` means "follow the system locale", which
-    /// the GUI resolves at startup. Stored here so a user's explicit choice
-    /// survives restarts regardless of the OS setting.
+    /// A BCP-47-ish locale code matching the GUI's bundled locales (e.g. `"en"`,
+    /// `"pt-BR"`, `"zh-CN"`). `None` means "follow the system locale", which the
+    /// GUI resolves at startup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
-    /// Thumb-wheel responsiveness. It scales both the speed of the wheel's
-    /// continuous horizontal or remapped vertical scroll and how few rotation
-    /// increments a custom wheel action needs to fire.
-    /// [`ThumbwheelSensitivity::DEFAULT`] means 1× scroll speed; the wheel is
-    /// only diverted from native scrolling once this leaves the default.
+    /// Scales both the speed of the wheel's continuous horizontal or remapped
+    /// vertical scroll and how few rotation increments a custom wheel action needs
+    /// to fire. [`ThumbwheelSensitivity::DEFAULT`] means 1× scroll speed; any other
+    /// value diverts the wheel from native scrolling, as a customized thumb-wheel
+    /// binding does.
     #[serde(default)]
     pub thumbwheel_sensitivity: ThumbwheelSensitivity,
     /// Light/dark appearance preference. Defaults to following the OS.
@@ -280,51 +305,47 @@ pub struct AppSettings {
     /// Layout used for the Home device gallery. Defaults to the responsive grid.
     #[serde(default)]
     pub device_view_mode: DeviceViewMode,
-    /// Name of the theme used in light mode (a [`crate`]-agnostic string
-    /// matching a gpui-component theme, e.g. `"OpenLogi Light"`). `None` uses
-    /// the OpenLogi brand light theme.
+    /// The name of a gpui-component theme, e.g. `"OpenLogi Light"`. `None` uses the
+    /// OpenLogi brand light theme.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme_light: Option<String>,
-    /// Name of the theme used in dark mode. `None` uses the OpenLogi brand dark
-    /// theme.
+    /// `None` uses the OpenLogi brand dark theme.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme_dark: Option<String>,
-    /// Corner-radius override for the UI, in pixels (the Appearance page offers
-    /// `0` / `6` / `12`). `None` keeps each theme's own radius.
+    /// In pixels (the Appearance page offers `0` / `6` / `12`). `None` keeps each
+    /// theme's own radius.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_radius: Option<u8>,
-    /// Application used to select per-app mouse button bindings. Defaults to
-    /// the application under the pointer; unsupported platforms and
-    /// unidentified pointer targets use focus.
+    /// Unsupported platforms and unidentified pointer targets use focus.
     #[serde(default)]
     pub mouse_profile_target: MouseProfileTarget,
-    /// Whether the overlay shows a notice when a device's battery runs low.
-    /// **On by default**, as in Logi Options+. A device announces itself once
-    /// per discharge and again only after it has been charged; see
-    /// [`BatteryInfo::needs_attention`](crate::device::BatteryInfo::needs_attention)
-    /// for what counts as low.
+    /// **On by default**, as in Logi Options+. A device announces itself once per
+    /// discharge and again only after it has been charged.
     #[serde(default = "default_true")]
     pub low_battery_notifications: bool,
-    /// Whether the overlay briefly shows a lock key a keyboard turned on or
-    /// off. **On by default.** Caps Lock shows on every platform; Num Lock
-    /// and Scroll Lock do not show on macOS, as in Logi Options+ (see
+    /// Num Lock and Scroll Lock do not show on macOS, as in Logi Options+ (see
     /// [`LockKey::is_indicated_here`](crate::device::LockKey::is_indicated_here)).
     #[serde(default = "default_true")]
     pub lock_key_notifications: bool,
-    /// Whether Previous Desktop and Next Desktop slide to the neighbouring
-    /// desktop the way a three-finger swipe does. **On by default**, as in
-    /// Logi Options+; off switches instantly. Only macOS reads it.
+    /// Whether desktops slide the way a three-finger swipe does. **On by default**,
+    /// as in Logi Options+; off switches instantly. Only macOS reads it.
     #[serde(default = "default_true")]
     pub animate_desktop_switch: bool,
+    /// Show a persistent badge while the default microphone is muted (macOS).
+    #[serde(default)]
+    pub microphone_mute_indicator: bool,
+    /// Show the mute label alongside the microphone icon.
+    #[serde(default = "default_true")]
+    pub microphone_indicator_show_text: bool,
+    /// Placement of the microphone badge on each display.
+    #[serde(default)]
+    pub microphone_indicator_position: MicrophoneIndicatorPosition,
 }
 
 const SENSITIVITY_MIN: u8 = 1;
 const SENSITIVITY_MAX: u8 = 100;
 const SENSITIVITY_DEFAULT: u8 = 14;
 
-/// Traditional vertical mouse-wheel responsiveness on OpenLogi's `1..=100`
-/// scale.
-///
 /// This is deliberately distinct from [`ThumbwheelSensitivity`]: vertical
 /// sensitivity changes only scroll distance and never changes a custom action
 /// threshold.
@@ -426,8 +447,8 @@ impl ThumbwheelSensitivity {
         Ok(value) => value,
         Err(_) => panic!("valid maximum thumb-wheel sensitivity"),
     };
-    /// Out-of-the-box sensitivity. At this value scrolling runs at 1× and
-    /// remains native unless a thumb-wheel binding is customized.
+    /// At this value scrolling runs at 1× and remains native unless a thumb-wheel
+    /// binding is customized.
     pub const DEFAULT: Self = match Self::try_new(SENSITIVITY_DEFAULT) {
         Ok(value) => value,
         Err(_) => panic!("valid default thumb-wheel sensitivity"),
@@ -487,8 +508,16 @@ fn rounded_sensitivity(value: f32) -> u8 {
 }
 
 impl AppSettings {
-    /// `skip_serializing_if` helper: true when nothing diverges from the
-    /// default, so empty settings don't clutter `config.toml`.
+    /// Presentation to send to the microphone indicator.
+    #[must_use]
+    pub const fn microphone_indicator_appearance(&self) -> MicrophoneIndicatorAppearance {
+        MicrophoneIndicatorAppearance {
+            show_text: self.microphone_indicator_show_text,
+            position: self.microphone_indicator_position,
+        }
+    }
+
+    /// True when nothing diverges from the default, so `config.toml` can omit it.
     #[must_use]
     pub fn is_default(&self) -> bool {
         self == &Self::default()
@@ -523,45 +552,43 @@ impl Default for AppSettings {
             low_battery_notifications: true,
             lock_key_notifications: true,
             animate_desktop_switch: true,
+            microphone_mute_indicator: false,
+            microphone_indicator_show_text: true,
+            microphone_indicator_position: MicrophoneIndicatorPosition::default(),
         }
     }
 }
 
-/// Momentum scrolling for a mouse whose main wheel OpenLogi smooths (its
-/// per-device Smooth wheel switch).
+/// Once SmartShift lets the wheel spin freely, the page glides off at the speed
+/// the wheel was spun and stops the moment a finger stops the wheel. Ratchet
+/// scrolling stays notch by notch.
 ///
-/// Once SmartShift lets the wheel spin freely, the page glides off at the
-/// speed the wheel was spun, slows along the chosen [`GlideShape`], and stops
-/// the moment a finger stops the wheel. Ratchet scrolling stays notch by
-/// notch. This is the on-disk shape; consumers take [`Self::resolve`], which
-/// clamps a hand-edited value into its range once, so no consumer
-/// re-validates it.
+/// This is the on-disk shape; consumers take [`Self::resolve`], which clamps a
+/// hand-edited value into its range once, so no consumer re-validates it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MomentumScrolling {
     /// Whether momentum scrolling is on. **Off by default.**
     pub enabled: bool,
-    /// How far one wheel notch scrolls, in reference pixels — ratchet steps
-    /// and the glide's start speed alike. macOS receives pixel events; other
-    /// platforms scale native wheel ticks relative to the default distance,
-    /// leaving their final pixel distance to the application.
+    /// In reference pixels — ratchet steps and the glide's start speed alike. macOS
+    /// receives pixel events; other platforms scale native wheel ticks relative to
+    /// the default distance, leaving their final pixel distance to the application.
     pub pixels_per_notch: u16,
     /// How the glide slows down toward its stop.
     pub glide_shape: GlideShape,
-    /// The fastest one spin sends the page gliding, in pixels per second;
-    /// repeated spins speed it up to three times past it.
+    /// In pixels per second for one spin; repeated spins speed the glide up to
+    /// three times past it.
     pub max_glide_speed: u16,
-    /// The glide's time constant, in milliseconds: it covers its start speed
-    /// times this, whatever its shape.
+    /// In milliseconds: the glide covers its start speed times this, whatever its
+    /// shape.
     pub glide_ms: u16,
-    /// Speed-up per repeated spin onto a still-running glide, in percent
-    /// (135 = ×1.35 per spin); 100 turns it off.
+    /// Per repeated spin onto a still-running glide, in percent (135 = ×1.35 per
+    /// spin); 100 turns it off.
     pub repeat_boost: u16,
 }
 
-/// How a glide slows toward its stop: its speed falls as `(1 − t/T)^p`.
-/// Every shape covers the same distance; a higher `p` brakes earlier and
-/// trails a longer, softer tail.
+/// A glide's speed falls as `(1 − t/T)^p`. Every shape covers the same
+/// distance; a higher `p` brakes earlier and trails a longer, softer tail.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GlideShape {
@@ -580,8 +607,8 @@ impl GlideShape {
     /// Every shape, sharpest first.
     pub const ALL: [Self; 4] = [Self::Sharp, Self::Linear, Self::Smooth, Self::Floaty];
 
-    /// The exponent `p` of the glide's speed curve. Crate-private: consumers
-    /// read the curve through [`GlideCurve`](crate::scroll::GlideCurve).
+    /// Crate-private: consumers read the curve through
+    /// [`GlideCurve`](crate::scroll::GlideCurve).
     #[must_use]
     pub(crate) const fn exponent(self) -> f64 {
         match self {
@@ -593,9 +620,8 @@ impl GlideShape {
     }
 }
 
-/// Momentum-scrolling settings resolved for the agent: every value inside its
-/// selectable range and in physical units. Only [`MomentumScrolling::resolve`]
-/// builds one, and only while momentum scrolling is on.
+/// Only [`MomentumScrolling::params`] builds one, with every value inside its
+/// selectable range and in physical units.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MomentumParams {
     pixels_per_notch: f64,
@@ -653,15 +679,14 @@ impl MomentumScrolling {
     /// Largest selectable repeat speed-up, percent.
     pub const REPEAT_BOOST_MAX: u16 = 200;
 
-    /// The settings the agent runs with, each clamped into its range — or
     /// `None` while momentum scrolling is off.
     #[must_use]
     pub fn resolve(&self) -> Option<MomentumParams> {
         self.enabled.then(|| self.params())
     }
 
-    /// These settings clamped into their ranges, whether or not momentum
-    /// scrolling is on — for showing what they would do.
+    /// Whether or not momentum scrolling is on — for showing what the settings
+    /// would do.
     #[must_use]
     pub fn params(&self) -> MomentumParams {
         MomentumParams {
@@ -696,17 +721,11 @@ impl Default for MomentumScrolling {
     }
 }
 
-/// serde default for the on-by-default [`AppSettings`] toggles
-/// ([`AppSettings::show_in_menu_bar`], [`AppSettings::capture_mouse_events`],
-/// [`AppSettings::auto_download_assets`],
-/// [`AppSettings::low_battery_notifications`],
-/// [`AppSettings::animate_desktop_switch`]), so configs predating a field keep
-/// the out-of-the-box behavior.
+/// Configs predating a field keep the out-of-the-box behavior.
 fn default_true() -> bool {
     true
 }
 
-/// Per-device RGB lighting: a single static color, brightness, and on/off.
 /// Deliberately basic — per-key effects are a later addition.
 ///
 /// Crosses the agent↔GUI IPC (`set_lighting`), so field order is wire format —
@@ -715,12 +734,11 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Lighting {
-    /// Master on/off for the device's lighting. The color and brightness
-    /// persist while disabled, so re-enabling restores the previous look.
+    /// The color and brightness persist while disabled, so re-enabling restores the
+    /// previous look.
     #[serde(default = "default_lighting_enabled")]
     pub enabled: bool,
-    /// Static color as 6 hex digits `"RRGGBB"` (no leading `#`). A value
-    /// that does not parse is rejected with its TOML location.
+    /// Saved as 6 hex digits `"RRGGBB"`; a leading `#` still loads.
     #[serde(
         default = "default_lighting_color",
         deserialize_with = "deserialize_lighting_color"
@@ -734,20 +752,17 @@ pub struct Lighting {
     pub brightness: u8,
 }
 
-/// Persisted settings for a standalone light such as Logitech Litra.
-///
 /// Brightness is stored as a normalized percentage so the same config shape
-/// works for lumen-based, percentage-based, and stepped light protocols. The
-/// selected driver maps it to its native range when applying the setting.
+/// works for lumen-based, percentage-based, and stepped light protocols.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LightSettings {
     /// Whether the light should be on.
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Link power to aggregate host-camera activity. This is a policy setting:
-    /// brightness, colour temperature, and the persisted manual power choice
-    /// remain independent from the transient effective power state.
+    /// Links power to host-camera activity. This is a policy setting: brightness,
+    /// colour temperature, and the persisted manual power choice remain independent
+    /// from the transient effective power state.
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto_camera: bool,
     /// Brightness across the device's advertised range.
@@ -793,9 +808,9 @@ impl LightSettings {
         }
     }
 
-    /// The settings once a light has taken `command`. A brightness in the
-    /// light's native unit changes nothing saved: settings keep brightness as
-    /// a percentage of the light's range, which the command does not name.
+    /// A brightness in the light's native unit changes nothing saved: settings keep
+    /// brightness as a percentage of the light's range, which the command does not
+    /// name.
     pub fn apply(&mut self, command: LightCommand) {
         match command {
             LightCommand::Power(enabled) => self.enabled = enabled,
@@ -849,7 +864,6 @@ fn default_lighting_brightness() -> u8 {
     100
 }
 
-/// Reject brightness outside the UI and hardware contract.
 fn deserialize_brightness<'de, D>(deserializer: D) -> Result<u8, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -864,8 +878,7 @@ where
     }
 }
 
-/// Accept the optional `#` prefix supported by older releases, then parse the
-/// validated RGB value.
+/// Older releases supported an optional `#` prefix.
 fn deserialize_lighting_color<'de, D>(deserializer: D) -> Result<Rgb, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -878,26 +891,20 @@ where
         .map_err(serde::de::Error::custom)
 }
 
-/// Per-webcam UVC controls, keyed by control name (`brightness`, `focus`,
-/// `focus_auto`, …). Each value is the raw device unit (its scale comes from
-/// the camera's own min/max); auto toggles store 0/1. Persisted so values
-/// survive an unplug or reboot — the GUI re-applies them over USB when the
-/// camera is next viewed, since the hardware only retains them until it loses
-/// power. Serializes to the same TOML table the earlier fixed-field struct
+/// Keyed by control name (`brightness`, `focus`, `focus_auto`, …). Each value
+/// is the raw device unit (its scale comes from the camera's own min/max); auto
+/// toggles store 0/1. Persisted because the hardware only retains them until it
+/// loses power; the GUI re-applies them over USB when the camera is next
+/// viewed. Serializes to the same TOML table the earlier fixed-field struct
 /// wrote, so existing saved controls load unchanged.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct CameraControls(pub BTreeMap<String, i32>);
 
-/// The frame size and rate a webcam's live preview asks for when it opens its
-/// stream, picked in the Camera tab.
-///
 /// Not a UVC control: nothing is written to the camera for it, and other
 /// applications negotiate their own mode. So it is stored beside
-/// [`CameraControls`], not in it, and camera profiles neither capture nor
-/// apply it. A camera that no longer offers the mode opens at its default.
-/// Every value is non-zero, so a zero refuses to load like any other
-/// out-of-range setting.
+/// [`CameraControls`], not in it, and camera profiles neither capture nor apply
+/// it. A camera that no longer offers the mode opens at its default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CameraStreamMode {
@@ -919,10 +926,9 @@ pub enum OnboardMemory {
     Profile(crate::hid::ProfileIndex),
 }
 
-/// Who runs a G-series keyboard's G1–G5 (HID++ `0x8010`). The keyboard has
-/// no per-key ownership: OpenLogi takes the whole row or none of it, so
-/// taking it silences every G-key without a binding. Only this explicit
-/// choice takes it, never a saved G-key binding.
+/// HID++ `0x8010`. The keyboard has no per-key ownership: OpenLogi takes the
+/// whole row or none of it, so taking it silences every G-key without a
+/// binding. Only this explicit choice takes it, never a saved G-key binding.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GKeyOwner {
@@ -934,17 +940,15 @@ pub enum GKeyOwner {
     OpenLogi,
 }
 
-/// What M1–M3 and MR do while OpenLogi runs a G-series keyboard's G-keys
-/// ([`GKeyOwner::OpenLogi`]).
+/// Applies only while OpenLogi runs the G-keys ([`GKeyOwner::OpenLogi`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GamingKeyMode {
-    /// M1–M3 switch G1–G5 between three profiles, starting on M1 each time
-    /// capture starts. MR keeps its onboard function.
+    /// M1–M3 switch G1–G5 between three profiles, starting on M1 each time capture
+    /// starts. MR keeps its onboard function.
     #[default]
     Profiles,
-    /// G1–G5, M1–M3 and MR are nine keys with a binding each. G1–G5 run their
-    /// M1 profile.
+    /// Nine keys with a binding each; G1–G5 run their M1 profile.
     NineButtons,
 }
 
@@ -964,32 +968,27 @@ pub enum ScrollResolution {
 pub enum WheelMode {
     /// Free-spin — the wheel rotates without détentes.
     Free,
-    /// Ratchet (clicky) scrolling. With SmartShift enabled the firmware
-    /// auto-releases into free-spin past the configured
-    /// [`auto_disengage`](SmartShift::auto_disengage) speed.
+    /// With SmartShift enabled the firmware auto-releases into free-spin past the
+    /// configured [`auto_disengage`](SmartShift::auto_disengage) speed.
     Ratchet,
 }
 
-/// SmartShift auto-disengage out-of-box default (`16` ≈ 4 turn/s, per the
-/// x2110 / x2111 spec). The sensitivity slider's default.
+/// `16` ≈ 4 turn/s, per the x2110 / x2111 spec.
 pub const SMARTSHIFT_AUTO_DISENGAGE_DEFAULT: SmartShiftThreshold =
     match SmartShiftThreshold::try_new(16) {
         Ok(value) => value,
         Err(_) => panic!("valid default SmartShift threshold"),
     };
 
-/// Smallest auto-disengage threshold OpenLogi will store or apply (`8` ≈
-/// 2 turn/s). Below this the ratchet releases into free-spin at everyday scroll
-/// speeds, leaving the wheel "stuck" spinning (#317); `0` is also the firmware
-/// "do not change" sentinel that must never be stored as a real value. A
-/// persisted threshold below this floor is rejected on load.
+/// `8` ≈ 2 turn/s. Below this the ratchet releases into free-spin at everyday
+/// scroll speeds, leaving the wheel "stuck" spinning (#317); `0` is also the
+/// firmware "do not change" sentinel that must never be stored as a real value.
 pub const SMARTSHIFT_MIN_AUTO_DISENGAGE: SmartShiftThreshold = match SmartShiftThreshold::try_new(8)
 {
     Ok(value) => value,
     Err(_) => panic!("valid minimum SmartShift threshold"),
 };
 
-/// Reject a persisted auto-disengage threshold below the supported floor.
 fn deserialize_auto_disengage<'de, D>(deserializer: D) -> Result<SmartShiftAutoDisengage, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1005,10 +1004,9 @@ where
     }
 }
 
-/// Per-device SmartShift wheel configuration, persisted so the agent can
-/// re-apply it when the device reconnects: the values are written to device
-/// RAM and do not survive a power cycle (#189), despite earlier assumptions
-/// that the device kept them in NVM.
+/// Persisted so the agent can re-apply it when the device reconnects: the
+/// values are written to device RAM and do not survive a power cycle (#189),
+/// despite earlier assumptions that the device kept them in NVM.
 ///
 /// Config-file only — never crosses the IPC (the agent reads it from
 /// `config.toml` on reload), so it is free to evolve without a
@@ -1018,20 +1016,17 @@ where
 pub struct SmartShift {
     /// The persisted wheel mode, re-applied to device RAM on reconnect.
     pub mode: WheelMode,
-    /// SmartShift auto-disengage threshold (`0x08`–`0xFE`, in 0.25 turn/s
-    /// steps), or `0xFF` for a permanently engaged ratchet. A persisted value
-    /// below [`SMARTSHIFT_MIN_AUTO_DISENGAGE`] is rejected on load.
+    /// `0x08`–`0xFE`, in 0.25 turn/s steps, or `0xFF` for a permanently engaged
+    /// ratchet.
     #[serde(deserialize_with = "deserialize_auto_disengage")]
     pub auto_disengage: SmartShiftAutoDisengage,
-    /// Tunable-torque level in percent of the wheel's maximum force
-    /// (`1`–`100`), `0` when the device reports no torque level. A persisted
-    /// value above `100` is rejected on load.
+    /// In percent of the wheel's maximum force (`1`–`100`), `0` when the device
+    /// reports no torque level.
     #[serde(with = "crate::hid::smartshift::optional_tunable_torque")]
     pub tunable_torque: Option<TunableTorque>,
 }
 
 impl SmartShift {
-    /// Whether a firmware auto-disengage value is safe to persist and reapply.
     /// The config parser and interactive writers share this policy.
     #[must_use]
     pub fn accepts_auto_disengage(value: SmartShiftAutoDisengage) -> bool {
@@ -1039,23 +1034,19 @@ impl SmartShift {
     }
 }
 
-/// The v3-and-older owner-lock choice: which control owned a device's single
-/// gesture role. Deserialize-only since v4 — the load migration
-/// (`Config::migrate_owner_locked_gestures`) consumes it and rewrites the
-/// binding shapes, which are the whole truth from then on. Read as a bare TOML
-/// scalar (`"Off"` or a [`ButtonId`] name).
+/// The v3-and-older owner-lock choice. Deserialize-only since v4 — the load
+/// migration (`Config::migrate_owner_locked_gestures`) consumes it and rewrites
+/// the binding shapes, which are the whole truth from then on. Read as a bare
+/// TOML scalar (`"Off"` or a [`ButtonId`] name).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum GestureOwner {
-    /// Gestures were explicitly turned off for this device.
     Off,
-    /// The named button owned the gesture role.
     Button(ButtonId),
 }
 
-/// Lenient legacy deserializer for v3-and-older `gesture_owner`. Those releases
-/// already treated an unknown value as absent and inferred the owner; preserving
-/// that behavior keeps migration compatible. Current schemas reject the field
-/// before device deserialization.
+/// v3-and-older releases already treated an unknown value as absent and
+/// inferred the owner; preserving that behavior keeps migration compatible.
+/// Current schemas reject the field before device deserialization.
 pub(super) fn deserialize_gesture_owner<'de, D>(
     deserializer: D,
 ) -> Result<Option<GestureOwner>, D::Error>

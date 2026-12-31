@@ -37,7 +37,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
-use self::dispatch::InputDispatcher;
+use self::dispatch::{InputDispatcher, LiveDrags, SharedDragOutput};
 use super::capture_manager::{self, CaptureManager, ManagerInputs, PendingRestore};
 use super::capture_session::{
     CaptureRecovery, CaptureSession, CaptureSlot, ReconcileAction, settle_capture_task,
@@ -59,6 +59,8 @@ pub struct GestureOutputs {
     actions: ActionDispatcher,
     scroll: ScrollInputHandle,
     hook_maps: SharedHookMaps,
+    /// Where drag holds play their trackpad gestures.
+    drags: SharedDragOutput,
 }
 
 impl GestureOutputs {
@@ -73,6 +75,7 @@ impl GestureOutputs {
             actions,
             scroll,
             hook_maps,
+            drags: Arc::new(LiveDrags),
         }
     }
 
@@ -89,8 +92,6 @@ impl GestureOutputs {
         }
     }
 
-    /// Post a diverted main wheel's scroll, eased by the scroll runtime
-    /// under its device's resolved momentum-scrolling settings.
     fn post_main_wheel_scroll(
         &self,
         session: &HidppSessionId,
@@ -106,8 +107,8 @@ impl GestureOutputs {
 }
 
 /// Spawn the capture-manager thread. It owns a current-thread tokio runtime that
-/// keeps one capture session pointed at the active device and dispatches each
-/// captured input.
+/// keeps one capture session per device in the capture plans and dispatches
+/// each captured input.
 #[must_use]
 pub fn spawn(
     capture_plans: &SharedCapturePlans,
@@ -150,7 +151,6 @@ enum SessionEvent {
 struct GestureManagerState {
     slots: HashMap<PhysicalDeviceKey, GestureSlot>,
     input_dispatcher: InputDispatcher,
-    lease: std::sync::Weak<SessionReceiverLease>,
 }
 
 #[derive(Clone)]
@@ -168,11 +168,9 @@ struct GestureManagerContext {
     shutdown: oneshot::Receiver<()>,
 }
 
-/// The OS-hook record of the buttons one capture session diverted (#2158).
-///
-/// The session's own forwarder and completion tasks write it, not the manager
+/// The session's own forwarder and completion tasks write this, not the manager
 /// loop. The hook must know a button's owner before the kernel's echo of the
-/// button's first press arrives, and the manager can be busy awaiting
+/// button's first press arrives (#2158), and the manager can be busy awaiting
 /// another device's I/O.
 #[derive(Clone)]
 struct DivertedButtonRecord {
@@ -189,8 +187,8 @@ impl DivertedButtonRecord {
         }
     }
 
-    /// Hand every recorded button back to the hook. Called once the session's
-    /// task has ended and its inputs are drained, so it reports no more.
+    /// Called once the session's task has ended and its inputs are drained, so
+    /// it reports no more.
     fn release(&self) {
         if let Ok(mut maps) = self.hook_maps.write() {
             maps.diverted_buttons.release(&self.session);
@@ -198,10 +196,9 @@ impl DivertedButtonRecord {
     }
 }
 
-/// Forward one capture session's inputs onto the manager's ordered event
-/// channel. The sender closes only after the device listener has been dropped.
-/// A diverted-button report goes into `diverted` instead, before any press
-/// the session reports after it is forwarded.
+/// The sender closes only after the device listener has been dropped. A
+/// diverted-button report goes into `diverted` instead, before any press the
+/// session reports after it is forwarded.
 fn spawn_input_forwarder(
     physical_key: PhysicalDeviceKey,
     session: HidppSessionId,
@@ -240,9 +237,8 @@ async fn report_done_after_inputs(
     let _ = events.send(SessionEvent::Done(done));
 }
 
-/// Settle the session task, then report its completion once every input it
-/// accepted has been forwarded. Apart from [`spawn_session`] so the path a
-/// panicking body takes can be driven in a test without a device.
+/// Apart from [`spawn_session`] so the path a panicking body takes can be
+/// driven in a test without a device.
 async fn complete_session(
     session_task: tokio::task::JoinHandle<Option<PendingCaptureRestore>>,
     forward_task: tokio::task::JoinHandle<()>,
@@ -267,8 +263,7 @@ async fn complete_session(
     .await;
 }
 
-/// Return the plan that owns an input from the currently tracked session. An
-/// active session follows compatible plan updates; a deliberately stopped
+/// An active session follows compatible plan updates; a deliberately stopped
 /// session keeps its frozen plan and remains admissible until its task reports
 /// that native firmware reporting has been restored.
 fn dispatch_context_for<'a>(
@@ -279,22 +274,20 @@ fn dispatch_context_for<'a>(
         .map(|session| (session.id(), session.dispatch()))
 }
 
-/// Snapshot the sessions that should be armed. An exclusive request
-/// temporarily makes the wanted set empty so normal teardown restores every
-/// control.
-#[cfg(test)]
-fn wanted_sessions(
-    requests: ReceiverRequestState,
-    capture_plans: &SharedCapturePlans,
-) -> Vec<DeviceCapturePlan> {
-    if requests.any() {
-        return Vec::new();
-    }
-    capture_plans.borrow().plans().to_vec()
+/// An exclusive request withdraws the sessions on the devices it takes, so
+/// normal teardown restores their controls.
+fn wanted_sessions<'a>(
+    requests: &ReceiverRequestState,
+    published: &'a CapturePublication,
+) -> Vec<&'a DeviceCapturePlan> {
+    published
+        .plans()
+        .iter()
+        .filter(|plan| !requests.covers(&plan.target.route))
+        .collect()
 }
 
-/// Whether two dispatch plans resolve every input to the same action, differing
-/// at most in the pointer context they were selected for.
+/// The plans may still differ in the pointer context they were selected for.
 fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
     let DispatchPlan {
         config_key,
@@ -335,8 +328,8 @@ fn reconcile_session(
     }
 }
 
-/// Stop command for a target change. A different route must be restored through
-/// the successor; the same route, including a reconnect rearm, uses shutdown.
+/// A different route must be restored through the successor; the same route,
+/// including a reconnect rearm, uses shutdown.
 fn stop_for_target_change(
     current: &CaptureTarget,
     wanted: Option<&CaptureTarget>,
@@ -349,9 +342,24 @@ fn stop_for_target_change(
     }
 }
 
-/// Reconcile one tracked slot directly against the latest publication. Input
-/// calls this before dispatch so an event cannot slip between publishing a hot
-/// action update and processing its notification.
+/// The lease lasts as long as the restore takes. When an exclusive operation
+/// already wants the device there, the session stops without that route, and the
+/// manager restores through it once the operation is over.
+fn lease_handoff(
+    stop: CaptureSessionStop,
+    receiver_access: &ReceiverAccess,
+) -> (CaptureSessionStop, Option<SessionReceiverLease>) {
+    let CaptureSessionStop::Handoff(route) = &stop else {
+        return (stop, None);
+    };
+    match receiver_access.try_acquire_for_session(std::slice::from_ref(route)) {
+        Some(lease) => (stop, Some(lease)),
+        None => (CaptureSessionStop::Shutdown, None),
+    }
+}
+
+/// Input calls this before dispatch so an event cannot slip between publishing
+/// a hot action update and processing its notification.
 fn reconcile_published_session(
     key: &PhysicalDeviceKey,
     session: &mut RunningSession,
@@ -359,38 +367,23 @@ fn reconcile_published_session(
     capture_plans: &SharedCapturePlans,
     dispatcher: &mut InputDispatcher,
 ) {
-    if receiver_requests.borrow().any() {
-        reconcile_session(session, None, dispatcher);
-    } else {
-        let published = capture_plans.borrow();
-        let wanted = published
-            .plans()
-            .iter()
-            .find(|plan| plan.target.physical_key == *key)
-            .map(|plan| (&plan.target, &plan.dispatch));
-        reconcile_session(session, wanted, dispatcher);
-    }
+    let published = capture_plans.borrow();
+    let wanted = wanted_sessions(&receiver_requests.borrow(), &published)
+        .into_iter()
+        .find(|plan| plan.target.physical_key == *key)
+        .map(|plan| (&plan.target, &plan.dispatch));
+    reconcile_session(session, wanted, dispatcher);
 }
 
-fn acquire_session_lease(
-    receiver_access: &ReceiverAccess,
-    lease: &mut std::sync::Weak<SessionReceiverLease>,
-) -> Option<Arc<SessionReceiverLease>> {
-    if let Some(existing) = lease.upgrade() {
-        return Some(existing);
-    }
-    let fresh = Arc::new(receiver_access.try_acquire_for_session()?);
-    *lease = Arc::downgrade(&fresh);
-    Some(fresh)
-}
-
-/// Retry owed restores. `routes` is the latest physical-device publication; `None` keeps each token on its current route.
+/// A restore on a device that an exclusive operation holds stays owed. Returns
+/// the leases of the others.
 async fn retry_pending_restores(
     slots: &mut HashMap<PhysicalDeviceKey, GestureSlot>,
-    registry: &openlogi_hid::ChannelRegistry,
-    routes: Option<&CapturePublication>,
+    access: &DeviceAccess,
+    published: &CapturePublication,
     now: Instant,
-) {
+) -> Vec<SessionReceiverLease> {
+    let mut leases = Vec::new();
     let keys: Vec<_> = slots
         .iter()
         .filter(|(_, slot)| {
@@ -410,14 +403,23 @@ async fn retry_pending_restores(
         };
         // Routes include devices capture skips. A same-route retry keeps the
         // replacement-only policy set by a channel change.
-        let elected = routes
-            .and_then(|routes| routes.restore_route(&key))
+        let elected = published
+            .restore_route(&key)
+            .filter(|route| *route != pending.token.route())
             .cloned();
+        let route = elected.as_ref().unwrap_or_else(|| pending.token.route());
+        let Some(lease) = access
+            .receiver_access
+            .try_acquire_for_session(std::slice::from_ref(route))
+        else {
+            recovery.pending_restore = Some(pending);
+            slots.insert(key, GestureSlot::Recovering(recovery));
+            continue;
+        };
+        leases.push(lease);
         let outcome = match elected {
-            Some(route) if route != *pending.token.route() => {
-                pending.token.retry_via(route, registry).await
-            }
-            _ => pending.token.retry(registry).await,
+            Some(route) => pending.token.retry_via(route, &access.registry).await,
+            None => pending.token.retry(&access.registry).await,
         };
         if let CaptureSessionOutcome::RestorePending(token) = outcome {
             recovery.pending_restore = Some(PendingRestore {
@@ -429,10 +431,11 @@ async fn retry_pending_restores(
             slots.insert(key, GestureSlot::Recovering(recovery));
         }
     }
+    leases
 }
 
 fn next_deadline(
-    requests: ReceiverRequestState,
+    requests: &ReceiverRequestState,
     device_io_allowed: bool,
     slots: &HashMap<PhysicalDeviceKey, GestureSlot>,
 ) -> Option<Instant> {
@@ -451,11 +454,14 @@ impl GestureManagerState {
         Self {
             slots: HashMap::new(),
             input_dispatcher: InputDispatcher::new(outputs),
-            lease: std::sync::Weak::new(),
         }
     }
 
-    fn deadline(&self, requests: ReceiverRequestState, device_io_allowed: bool) -> Option<Instant> {
+    fn deadline(
+        &self,
+        requests: &ReceiverRequestState,
+        device_io_allowed: bool,
+    ) -> Option<Instant> {
         next_deadline(requests, device_io_allowed, &self.slots)
     }
 
@@ -480,12 +486,11 @@ impl GestureManagerState {
 
     async fn reconcile(
         &mut self,
-        requests: ReceiverRequestState,
+        requests: &ReceiverRequestState,
         device_io_allowed: bool,
         published: &Arc<CapturePublication>,
         channels: &SessionChannels,
     ) {
-        let receiver_access = &channels.access.receiver_access;
         // Keep existing passive listeners and their firmware ownership intact
         // while the host has paused device I/O. Retiring them here would issue
         // restoration writes during a DarkWake; retries and successors wait
@@ -494,11 +499,7 @@ impl GestureManagerState {
             return;
         }
         let now = Instant::now();
-        let wanted = if requests.any() {
-            &[][..]
-        } else {
-            published.plans()
-        };
+        let wanted = wanted_sessions(requests, published);
         for (key, slot) in &mut self.slots {
             let Some(session) = slot.session_mut() else {
                 continue;
@@ -523,22 +524,10 @@ impl GestureManagerState {
             !recovery.is_empty()
         });
 
-        // Firmware ownership outlives the desired plan. Keep the strong lease
+        // Firmware ownership outlives the desired plan. Keep the leases
         // through successor spawning so restore→rearm is uninterrupted.
-        let due_restore = self.slots.values().any(|slot| {
-            slot.recovery()
-                .and_then(|recovery| recovery.pending_restore.as_ref())
-                .is_some_and(|pending| pending.retry_at <= now)
-        });
-        let restore_lease = if due_restore {
-            acquire_session_lease(receiver_access, &mut self.lease)
-        } else {
-            None
-        };
-        if restore_lease.is_some() {
-            let routes = (!requests.any()).then_some(published.as_ref());
-            retry_pending_restores(&mut self.slots, &channels.access.registry, routes, now).await;
-        }
+        let _restored =
+            retry_pending_restores(&mut self.slots, &channels.access, published, now).await;
 
         for plan in wanted {
             let key = &plan.target.physical_key;
@@ -548,7 +537,10 @@ impl GestureManagerState {
             }) {
                 continue;
             }
-            let Some(session_lease) = acquire_session_lease(receiver_access, &mut self.lease)
+            let Some(session_lease) = channels
+                .access
+                .receiver_access
+                .try_acquire_for_session(std::slice::from_ref(&plan.target.route))
             else {
                 self.slots.insert(
                     key.clone(),
@@ -635,9 +627,6 @@ impl GestureManagerState {
     }
 }
 
-/// Stop every tracked capture epoch and wait until each session task has
-/// reported ordered completion. Retain and retry pending restore tokens until
-/// the firmware ownership has been released.
 async fn drain_for_shutdown(
     state: &mut GestureManagerState,
     event_rx: &mut mpsc::UnboundedReceiver<SessionEvent>,
@@ -676,21 +665,17 @@ async fn drain_for_shutdown(
             // deliberately remains here rather than losing these tokens.
             std::future::pending::<()>().await;
         }
-        if let Some(_lease) =
-            acquire_session_lease(&channels.access.receiver_access, &mut state.lease)
-        {
-            // Clone before the await. Only this publication can move a stale
-            // handoff onto the route inventory still names, including a device
-            // whose capture plan was withdrawn.
-            let publication = Arc::clone(&capture_plans.borrow());
-            retry_pending_restores(
-                &mut state.slots,
-                &channels.access.registry,
-                Some(&publication),
-                Instant::now(),
-            )
-            .await;
-        }
+        // Clone before the await. Only this publication can move a stale
+        // handoff onto the route inventory still names, including a device
+        // whose capture plan was withdrawn.
+        let publication = Arc::clone(&capture_plans.borrow());
+        retry_pending_restores(
+            &mut state.slots,
+            &channels.access,
+            &publication,
+            Instant::now(),
+        )
+        .await;
         if state.has_pending_restores() {
             tokio::time::sleep(RETRY_DELAY).await;
             state.expedite_pending_restores();
@@ -698,8 +683,6 @@ async fn drain_for_shutdown(
     }
 }
 
-/// The gesture manager as the shared loop drives it: many slots, one weak
-/// receiver lease shared by every session.
 struct GestureManager {
     state: GestureManagerState,
     channels: SessionChannels,
@@ -709,7 +692,7 @@ impl CaptureManager for GestureManager {
     type Published = Arc<CapturePublication>;
     type Event = SessionEvent;
 
-    async fn reconcile(&mut self, requests: ReceiverRequestState, published: &Self::Published) {
+    async fn reconcile(&mut self, requests: &ReceiverRequestState, published: &Self::Published) {
         self.state
             .reconcile(requests, true, published, &self.channels)
             .await;
@@ -726,7 +709,11 @@ impl CaptureManager for GestureManager {
             .handle_session_event(event, device_io_allowed, receiver_requests, published)
     }
 
-    fn deadline(&self, requests: ReceiverRequestState, device_io_allowed: bool) -> Option<Instant> {
+    fn deadline(
+        &self,
+        requests: &ReceiverRequestState,
+        device_io_allowed: bool,
+    ) -> Option<Instant> {
         self.state.deadline(requests, device_io_allowed)
     }
 
@@ -755,9 +742,6 @@ impl CaptureManager for GestureManager {
     }
 }
 
-/// Keep one capture session alive per online device, restarting a session when
-/// its device's plan changes, and dispatch incoming inputs against the plan of
-/// the device they arrived on. Runs for the lifetime of the process.
 async fn manage(context: GestureManagerContext) -> ManagerCompletion {
     let GestureManagerContext {
         capture_plans,
@@ -771,11 +755,7 @@ async fn manage(context: GestureManagerContext) -> ManagerCompletion {
     let device_io = access.device_io.clone();
     // Capture sessions run as detached tasks, so an unexpected exit (a transient
     // HID++ read error, a sleep-wake glitch, brief radio loss) would otherwise go
-    // unnoticed. Each session reports its completion here, tagged with its device
-    // key and the epoch it started under: a dead *current* session re-arms on the
-    // retry deadline, a deliberately stopped one immediately frees its key for the
-    // replacement once its teardown has drained, and stale completions are
-    // ignored by the shared capture-session lifecycle.
+    // unnoticed. Each session reports its completion here.
     let channels = SessionChannels {
         events,
         access,
@@ -798,12 +778,10 @@ async fn manage(context: GestureManagerContext) -> ManagerCompletion {
     .await
 }
 
-/// Start one device's capture session plus its input-forwarding task, and
-/// return the manager's tracking entry for it.
 fn spawn_session(
     id: HidppSessionId,
     plan: DeviceCapturePlan,
-    lease: Arc<SessionReceiverLease>,
+    lease: SessionReceiverLease,
     channels: &SessionChannels,
 ) -> RunningSession {
     let DeviceCapturePlan {
@@ -834,23 +812,33 @@ fn spawn_session(
     let slot = Arc::clone(&channels.access.channel);
     let registry = channels.access.registry.clone();
     let device_io = channels.access.device_io.clone();
+    let receiver_access = channels.access.receiver_access.clone();
     // The session body runs in a task of its own so that even a panic in it
     // still reaches the completion report below (`settle_capture_task`).
     let session_task = tokio::spawn(async move {
         let _lease = lease;
-        match run_capture_session(
+        let (stop, shutdown) = oneshot::channel();
+        let mut session = std::pin::pin!(run_capture_session(
             session_route,
             session_spec,
             CaptureHost {
                 sink: session_tx,
-                shutdown: stop_rx,
+                shutdown,
                 channel_slot: slot,
                 registry: &registry,
                 device_io,
             },
-        )
-        .await
-        {
+        ));
+        let outcome = tokio::select! {
+            outcome = &mut session => outcome,
+            requested = stop_rx => {
+                let requested = requested.unwrap_or(CaptureSessionStop::Shutdown);
+                let (requested, _restoring) = lease_handoff(requested, &receiver_access);
+                let _ = stop.send(requested);
+                session.await
+            }
+        };
+        match outcome {
             Ok(CaptureSessionOutcome::Restored) => None,
             Ok(CaptureSessionOutcome::RestorePending(pending)) => Some(pending),
             Err(failure) => {

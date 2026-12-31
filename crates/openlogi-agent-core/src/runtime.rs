@@ -32,12 +32,9 @@ use crate::pointer_speed::{PrecisionPress, Restore, ShiftRestore, SpeedPlace, Sp
 use crate::{DpiCycleState, DpiCycles, PointerSpeeds};
 use openlogi_hid::{DeviceRoute, Dpi};
 
-/// Wait for a runtime worker's next command, or until its earliest deadline.
-///
 /// `None` blocks without a timeout, so an idle worker never wakes on its own:
 /// whoever changes its state out of band (shutdown, generation invalidation)
-/// sends an explicit wake command after publishing that change. A deadline
-/// that has already passed returns without blocking.
+/// sends an explicit wake command after publishing that change.
 fn receive_command<T>(
     commands: &mpsc::Receiver<T>,
     deadline: Option<Instant>,
@@ -61,11 +58,8 @@ pub enum PageTurn {
     Next,
 }
 
-/// An action the agent itself carries out rather than the OS injector,
-/// or the outcome of a device write an action made, handed from the
-/// dispatcher to the agent's lifecycle loop, which owns the state it
-/// changes. An action carries the config key of the device it was pressed
-/// on, when the source knows one.
+/// Handed to the agent's lifecycle loop, which owns the state these change.
+/// `device_key` is `None` when the source does not know the pressing device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActionRequest {
     /// Open the Actions Ring ([`Action::ShowActionsRing`]).
@@ -87,33 +81,30 @@ pub enum ActionRequest {
     SwitchHost {
         /// The pressing device.
         device_key: Option<String>,
-        /// The zero-based channel.
+        /// Zero-based.
         slot: u8,
     },
-    /// A DPI or pointer-speed write an action made to the mouse at `route`
-    /// settled. The mouse broadcasts nothing for a host write, so the agent
-    /// announces it and clients read the mouse's settings again instead of
-    /// showing what they read before (#2425).
+    /// The mouse broadcasts nothing for a host write, so the agent announces it
+    /// and clients read the mouse's settings again instead of showing what they
+    /// read before (#2425).
     SettingsWritten {
         /// The mouse written.
         route: DeviceRoute,
     },
 }
 
-/// Application identity captured with a physical press and retained through
-/// asynchronous button dispatch.
+/// Captured with the physical press and retained through asynchronous
+/// dispatch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ActionDispatchTarget {
-    /// Safari's Accessibility target at the instant the physical press arrived.
     SafariProcess(i32),
-    /// The ordinary browser-navigation shortcut target captured outside Safari.
+    /// The ordinary browser-navigation shortcut, outside Safari.
     Keyboard,
-    /// The pointer context that selected the binding. Validated off the tap
-    /// before output. Keystrokes from a binding that the focused application
-    /// shares go where focused mode sends them. Other keystrokes need the
-    /// identified hovered window to have focus. A shared binding and an
-    /// unidentified target retain the frontmost Safari captured with the
-    /// press, as focused mode does.
+    /// Validated off the tap before output. Keystrokes from a binding that the
+    /// focused application shares go where focused mode sends them. Other
+    /// keystrokes need the identified hovered window to have focus. A shared
+    /// binding and an unidentified target retain the frontmost Safari captured
+    /// with the press, as focused mode does.
     Pointer {
         target: openlogi_hook::PointerTarget,
         focus: FocusBinding,
@@ -130,8 +121,6 @@ impl ActionDispatchTarget {
         press: Option<PointerPress>,
         capture_safari_pid: impl FnOnce() -> Option<i32>,
     ) -> Self {
-        // Focused mode, a shared binding, and an unidentified target send
-        // Safari navigation where focus is at the press.
         let safari_pid = press
             .is_none_or(|press| {
                 press.target == openlogi_hook::PointerTarget::Unavailable
@@ -158,7 +147,6 @@ struct HeldShortcuts {
     by_press: HashMap<PressToken, HeldOutput>,
 }
 
-/// The synthetic output one accepted press keeps down.
 enum HeldOutput {
     Chord(openlogi_inject::HeldChord),
     /// A button remapped to a mouse click holds that click for as long as it
@@ -169,7 +157,6 @@ enum HeldOutput {
     ),
 }
 
-/// Whether `action` keeps output down for the length of its press.
 fn holds_output(action: &Action) -> bool {
     action.held_chord().is_some()
         || action.held_modifier().is_some()
@@ -248,15 +235,9 @@ struct ActionExecutor {
     requests: tokio::sync::mpsc::UnboundedSender<ActionRequest>,
 }
 
-/// The request the agent handles itself for `action` pressed on
-/// `device_key`, or `None` for an action the executor runs.
-///
 /// The ring is drawn by OpenLogi at the cursor and acts on no window, so no
-/// pointer target gates it. It must not: while the ring is showing, the
-/// pointer is over the ring's own floating window, which classifies as
-/// `PointerTarget::Unavailable`, and a gated second trigger press could never
-/// close the ring. A keypad page turn acts on the keypad alone, so no window
-/// gates it either.
+/// pointer target gates it. A keypad page turn acts on the keypad alone, so no
+/// window gates it either.
 fn agent_request(action: &Action, device_key: Option<&str>) -> Option<ActionRequest> {
     let device_key = device_key.map(str::to_owned);
     match action {
@@ -280,8 +261,6 @@ impl ActionExecutor {
         self.dispatch_to(action, device_key, ActionDispatchTarget::capture());
     }
 
-    /// Turn precision mode on or off for the mouse `device_key` names, or
-    /// the selected device, and write the speed that follows. Returns
     /// `false` when that device is not an online mouse that `press` acts on.
     fn toggle_precision_mode(&self, device_key: Option<&str>, press: PrecisionPress) -> bool {
         let Some((on, write)) = self.pointer_speeds.toggle_precision(device_key, press) else {
@@ -292,19 +271,14 @@ impl ActionExecutor {
         true
     }
 
-    /// Write `write` in the background, and settle the restore it carries
-    /// once it lands.
     fn write_speed(&self, write: SpeedWrite) {
         self.write_speed_reading(write, None);
     }
 
-    /// [`Self::write_speed`], first reading the sensor DPI into `before`.
     fn write_speed_reading(&self, write: SpeedWrite, before: Option<DpiBeforeShift>) {
         self.write_speed_then(write, before, || {});
     }
 
-    /// Write the DPI a preset action picked. If the mouse rejects it, the
-    /// cache forgets that DPI, so a DPI shift reads the mouse instead.
     fn write_preset(&self, route: &DeviceRoute, dpi: Dpi) {
         let rejected = self.preset_rejected(route.clone());
         self.write_speed_then(
@@ -316,9 +290,9 @@ impl ActionExecutor {
         );
     }
 
-    /// What a preset write the mouse at `route` rejected does with its DPI:
-    /// the mouse kept its old DPI, so the cache forgets the rejected one,
-    /// unless a newer choice has replaced it meanwhile.
+    /// The mouse kept its old DPI, so the cache forgets the rejected one, unless
+    /// a newer choice has replaced it meanwhile. A DPI shift then reads the
+    /// mouse instead.
     fn preset_rejected(&self, route: DeviceRoute) -> impl FnOnce(Dpi) + Send + 'static {
         let cycles = Arc::clone(&self.dpi_cycle);
         move |dpi| match cycles.write() {
@@ -327,9 +301,6 @@ impl ActionExecutor {
         }
     }
 
-    /// [`Self::write_speed_reading`], running `on_failed` when the mouse
-    /// rejects the write or it times out. Either way, the write is then
-    /// announced ([`Self::announce_written`]).
     fn write_speed_then(
         &self,
         write: SpeedWrite,
@@ -365,10 +336,8 @@ impl ActionExecutor {
         );
     }
 
-    /// Ask the agent, once called, to announce that a write an action made
-    /// to the mouse at `route` settled, so clients read its settings again.
-    /// A failed write is announced too: a timeout can follow a write the
-    /// mouse took.
+    /// A failed write is announced too: a timeout can follow a write the mouse
+    /// took.
     fn announce_written(&self, route: &DeviceRoute) -> impl FnOnce() + Send + 'static {
         let requests = self.requests.clone();
         let route = route.clone();
@@ -382,8 +351,8 @@ impl ActionExecutor {
         }
     }
 
-    /// `device_key`'s session entered host mode, which may have loaded the
-    /// stored profile's DPI: write the saved one again, as a reconnect does.
+    /// Host mode may have loaded the stored profile's DPI: write the saved one
+    /// again, as a reconnect does.
     fn host_mode_entered(&self, device_key: &str) {
         let Some(write) = self.pointer_speeds.host_mode_write(device_key) else {
             return;
@@ -397,8 +366,6 @@ impl ActionExecutor {
         self.write_speed(write);
     }
 
-    /// Step `device_key`'s DPI presets one up for [`Action::NextDpiPreset`],
-    /// else one down, without wrapping.
     fn step_dpi(
         &self,
         device_key: Option<&str>,
@@ -419,10 +386,10 @@ impl ActionExecutor {
         }
     }
 
-    /// [`Self::step_dpi`] for a mouse whose DPI OpenLogi never set: its
-    /// preset index says nothing about where it is, so the write reads the
-    /// mouse first and steps from that. `false` when the DPI is known, or
-    /// there is no preset or mouse to step, so the plain step runs.
+    /// When OpenLogi never set the DPI, the preset index says nothing about
+    /// where the mouse is, so the write reads the mouse first and steps from
+    /// that. `false` when the DPI is known, or there is no preset or mouse to
+    /// step, so the plain step runs.
     fn step_dpi_from_reading(&self, device_key: Option<&str>, action: &Action) -> bool {
         let unknown = self.dpi_cycle.read().ok().and_then(|cycles| {
             let key = device_key.or(cycles.selected.as_deref())?;
@@ -539,11 +506,9 @@ impl ActionExecutor {
                 }
                 return;
             }
-            // Browser navigation uses Safari's captured Accessibility target
-            // or, elsewhere, the platform shortcut (on macOS pressed as the
-            // frontmost app's menu item), not a native mouse click. Preserve
-            // the press-time target through queued dispatch and debounce
-            // duplicate capture paths before either output.
+            // Browser navigation is not a native mouse click. Preserve the
+            // press-time target through queued dispatch and debounce duplicate
+            // capture paths before either output.
             Action::BrowserBack | Action::BrowserForward => {
                 if let Some(reservation) = browser_nav_debounce_begin(action) {
                     if dispatch_browser_navigation(
@@ -569,8 +534,7 @@ impl ActionExecutor {
         self.write_dpi_action(action, next);
     }
 
-    /// Write the DPI a preset action picked, `next`; `None` when it had no
-    /// preset to pick.
+    /// `next` is `None` when the action had no preset to pick.
     fn write_dpi_action(&self, action: &Action, next: Option<(Dpi, Option<DeviceRoute>)>) {
         if let Some((dpi, target)) = next {
             // No target: a dev environment without a real device.
@@ -598,10 +562,9 @@ impl ActionExecutor {
     }
 }
 
-/// Log a bound action the OS input hook captured, from the worker that
-/// dispatches it. The hook's callback logs nothing on this path: the file
-/// appender's lock and its daily rollover must not run inside the callback
-/// the hook watchdog guards (#2096).
+/// The hook's callback logs nothing on this path: the file appender's lock and
+/// its daily rollover must not run inside the callback the hook watchdog guards
+/// (#2096).
 fn log_bound_action(control: &PressControl, action: &Action) {
     match control {
         PressControl::Button(button) => {
@@ -613,11 +576,9 @@ fn log_bound_action(control: &PressControl, action: &Action) {
     }
 }
 
-/// Held DPI-shift presses per device.
-///
-/// Releasing the last one returns to the DPI config or an action last set, so
-/// a preset picked during the hold stays. When OpenLogi never set one, it
-/// returns to the DPI read from the mouse before the shift.
+/// Releasing the last held shift returns to the DPI config or an action last
+/// set, so a preset picked during the hold stays. When OpenLogi never set one,
+/// it returns to the DPI read from the mouse before the shift.
 #[derive(Default)]
 struct HeldDpiShifts {
     by_press: HashMap<PressToken, String>,
@@ -823,8 +784,6 @@ pub struct ActionDispatcher {
     buttons: ButtonInputHandle,
 }
 
-/// Unique owner of the button worker plus its cloneable action dispatcher.
-///
 /// Keep this value in the agent's main runtime so graceful shutdown can stop
 /// and join the worker after capture sources have stopped producing input.
 pub struct ActionRuntime {
@@ -871,13 +830,17 @@ impl ActionRuntime {
 }
 
 impl ActionDispatcher {
-    /// Write `device_key`'s saved DPI again after its session entered host
-    /// mode.
     pub(crate) fn host_mode_entered(&self, device_key: &str) {
         self.executor.host_mode_entered(device_key);
     }
 
-    /// Route one action without blocking the input callback.
+    /// The DPI config or an action last set. Precision mode and a held DPI
+    /// shift lower it without a change here.
+    pub(crate) fn known_dpi(&self, device_key: &str) -> Option<Dpi> {
+        self.executor.dpi_cycle.read().ok()?.current(device_key)
+    }
+
+    /// Does not block the input callback.
     pub fn dispatch(&self, action: &Action, device_key: Option<&str>) {
         self.executor.dispatch(action, device_key);
     }
@@ -895,8 +858,6 @@ impl ActionDispatcher {
         );
     }
 
-    /// Queue one OS-hook down edge from `device` without blocking the
-    /// callback. The returned token uniquely identifies this accepted press.
     pub(crate) fn try_hook_button_down(
         &self,
         device: Option<&openlogi_hook::EventDevice>,
@@ -908,7 +869,6 @@ impl ActionDispatcher {
             .try_hook_down_with_target(device, button, binding, target)
     }
 
-    /// Queue one OS-hook up edge from `device` without blocking the callback.
     pub(crate) fn try_hook_button_up(
         &self,
         device: Option<&openlogi_hook::EventDevice>,
@@ -917,7 +877,6 @@ impl ActionDispatcher {
         self.buttons.try_hook_up(device, button)
     }
 
-    /// Queue one function-key down edge without blocking the hook callback.
     pub(crate) fn try_hook_key_down(
         &self,
         keycode: u16,
@@ -929,20 +888,21 @@ impl ActionDispatcher {
             .is_some()
     }
 
-    /// Queue one function-key up edge without blocking the hook callback.
     pub(crate) fn try_hook_key_up(&self, keycode: u16) -> bool {
         self.buttons.try_hook_key_up(keycode)
     }
 
-    /// Execute a semantic gesture action only if its exact press is still live.
     pub(crate) fn try_dispatch_while_pressed(&self, press: &PressToken, action: &Action) -> bool {
         self.buttons.try_trigger_while_pressed(press, action)
     }
 
-    /// Record that the wheel moved while `press` was down, so a wheel-hold
-    /// button's release does not also fire its click.
-    pub(crate) fn try_wheel_while_pressed(&self, press: &PressToken) -> bool {
-        self.buttons.try_wheel_while_pressed(press)
+    pub(crate) fn press_is_current(&self, press: &PressToken) -> bool {
+        self.buttons.is_current(press)
+    }
+
+    /// Keeps a hold button's release from also firing its click.
+    pub(crate) fn try_hold_used_while_pressed(&self, press: &PressToken) -> bool {
+        self.buttons.try_hold_used_while_pressed(press)
     }
 
     /// End a gesture hold whose release was lost before another button takes
@@ -951,14 +911,11 @@ impl ActionDispatcher {
         self.buttons.cancel_stale_press(press);
     }
 
-    /// Cancel every active press owned by the current OS-hook callback thread.
-    /// This is the terminal edge for
-    /// [`openlogi_hook::MouseEvent::CaptureInterrupted`].
+    /// The terminal edge for [`openlogi_hook::MouseEvent::CaptureInterrupted`].
     pub(crate) fn cancel_hook_thread_buttons(&self) {
         self.buttons.cancel_hook_thread();
     }
 
-    /// Queue one HID++ down edge for a specific capture session.
     pub(crate) fn try_hidpp_button_down(
         &self,
         session: &HidppSessionId,
@@ -974,13 +931,11 @@ impl ActionDispatcher {
         )
     }
 
-    /// Queue one HID++ up edge for a specific capture session.
     pub(crate) fn try_hidpp_button_up(&self, session: &HidppSessionId, button: ButtonId) -> bool {
         self.buttons.try_hidpp_up(session, button)
     }
 
-    /// Deliver an instantaneous HID++ button tap as one balanced lifecycle.
-    /// Used only for firmware reports that expose no physical release edge.
+    /// For firmware reports that expose no physical release edge.
     pub(crate) fn dispatch_hidpp_button_pulse(
         &self,
         session: &HidppSessionId,
@@ -996,43 +951,37 @@ impl ActionDispatcher {
         );
     }
 
-    /// Cancel presses from a HID++ session that is stopping or has died.
     pub(crate) fn cancel_hidpp_session(&self, session: &HidppSessionId) {
         self.buttons.cancel_hidpp_session(session);
     }
 
-    /// Cancel the G-key presses a HID++ keyboard session holds after its M
-    /// profile changed; its other keys keep running.
     pub(crate) fn cancel_hidpp_g_keys(&self, session: &HidppSessionId) {
         self.buttons.cancel_hidpp_g_keys(session);
     }
 
-    /// Invalidate every active lifecycle after a binding/profile change or
-    /// capture-owner transition. Events already queued under the old
-    /// generation are ignored even if they arrive after this call's wake-up.
+    /// Events already queued under the old generation are ignored even if they
+    /// arrive after this call's wake-up.
     pub fn cancel_all_buttons(&self) {
         self.buttons.invalidate_all();
     }
 
-    /// End only pointer-scoped presses when the hovered window changes.
     /// Keyboard and explicitly focus-scoped holds keep their own lifecycles.
     /// Preserve presses already admitted against the newly published target.
     pub fn cancel_pointer_buttons_except(&self, current: openlogi_hook::PointerTarget) {
         self.buttons.cancel_pointer_except(current);
     }
 
-    /// Cancel only presses owned by an OS-hook callback. HID++ capture does not
-    /// depend on Accessibility and remains active when the native hook stops.
+    /// HID++ capture does not depend on Accessibility and remains active when the
+    /// native hook stops.
     pub fn cancel_hook_buttons(&self) {
         self.buttons.cancel_hooks();
     }
 }
 
-/// Minimum time between two BrowserBack (or two BrowserForward) navigation
-/// dispatches shared across OS-hook and HID++ capture paths.
+/// Per direction, and shared across OS-hook and HID++ capture paths.
 const BROWSER_NAV_DEBOUNCE: Duration = Duration::from_millis(150);
 
-/// Per-direction last-dispatch timestamps: `(last_back, last_forward)`.
+/// `(last_back, last_forward)`.
 static BROWSER_NAV_LAST: Mutex<(Option<Instant>, Option<Instant>)> = Mutex::new((None, None));
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1142,9 +1091,8 @@ mod tests {
     }
 
     /// The MX Ergo's precision button keeps its default Cycle DPI Presets
-    /// binding. The mouse has no DPI presets and scales its pointer with
-    /// `0x2205`, so each press switches precision mode instead of being
-    /// dropped (#1372). A mouse that is not scaled still drops the press.
+    /// binding, so each press switches precision mode instead of being dropped
+    /// (#1372).
     #[test]
     fn cycle_dpi_presets_toggles_precision_mode_on_a_scaled_mouse() {
         let pointer_speeds = Arc::new(PointerSpeeds::default());
@@ -1170,8 +1118,8 @@ mod tests {
         assert!(!pointer_speeds.precision("master"));
     }
 
-    /// Presets saved for a scaled mouse, by an older panel or by hand, do not
-    /// take the press: the mouse has no DPI to write them to.
+    /// An older panel or a hand edit can save presets for a scaled mouse, which
+    /// has no DPI to write them to.
     #[test]
     fn cycle_dpi_presets_prefers_precision_mode_over_saved_presets() {
         let route = openlogi_core::hid::DeviceRoute::Unifying {
@@ -1212,8 +1160,7 @@ mod tests {
     }
 
     /// A DPI mouse has DPI to cycle, so its DPI button keeps cycling the
-    /// presets (#1931). Its precision button sets the lowest DPI, and a
-    /// preset press ends precision mode: the mouse leaves the lowest DPI.
+    /// presets (#1931).
     #[test]
     fn a_dpi_mouse_cycles_its_presets_and_a_preset_ends_precision_mode() {
         let route = openlogi_core::hid::DeviceRoute::Unifying {
@@ -1297,9 +1244,6 @@ mod tests {
         );
     }
 
-    /// The release of a button that opened the ring reaches the agent, which
-    /// decides whether the hold chose a slot. A press canceled before its
-    /// release was seen must not choose.
     #[test]
     fn a_ring_trigger_reports_its_release_unless_canceled() {
         let (_signal, device_io) = openlogi_hid::device_io_channel();
@@ -1343,8 +1287,6 @@ mod tests {
         );
     }
 
-    /// Page actions go to the agent, keyed by the pressing keypad, and — like
-    /// the ring — no pointer target gates them: the press acts on the keypad.
     #[test]
     fn page_actions_reach_the_agent_as_page_turns() {
         let (_signal, device_io) = openlogi_hid::device_io_channel();
@@ -1451,8 +1393,7 @@ mod tests {
         );
     }
 
-    /// Release and cancellation both drop the owner. Dropping the map does
-    /// too, which is the path shutdown and unwinding take.
+    /// Dropping the map is the path shutdown and unwinding take.
     #[test]
     fn releasing_or_dropping_a_held_mouse_click_posts_the_up_edge() {
         let recorder = openlogi_inject::record_mouse_edges();
@@ -1477,9 +1418,7 @@ mod tests {
         );
     }
 
-    /// Hosts without held mouse output keep the one-shot click: the press
-    /// does not take an owner.
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     #[test]
     fn mouse_clicks_stay_one_shot_where_held_output_is_absent() {
         let press = PressToken::hook_for_test(1, ButtonId::Forward);
@@ -1489,7 +1428,6 @@ mod tests {
         held.end(&press);
     }
 
-    /// An executor for one mouse with presets and no reachable device.
     fn dpi_shift_executor(current: Option<Dpi>) -> ActionExecutor {
         let mut cycles = DpiCycles::default();
         cycles.by_key.insert(
@@ -1509,9 +1447,8 @@ mod tests {
         executor
     }
 
-    /// [`dpi_shift_executor`] over a mouse that answers at 800 DPI, and the
-    /// requests the executor hands the agent. `accept` runs on each DPI
-    /// write and says whether the mouse takes it.
+    /// The mouse answers at 800 DPI; `accept` says whether it takes each DPI
+    /// write.
     async fn answered_dpi_executor(
         current: Option<Dpi>,
         accept: impl Fn() -> bool + Send + Sync + 'static,
@@ -1532,8 +1469,6 @@ mod tests {
         (executor, received, route)
     }
 
-    /// The next request the executor hands the agent, once a background
-    /// write settled.
     async fn next_request(
         received: &mut tokio::sync::mpsc::UnboundedReceiver<ActionRequest>,
     ) -> ActionRequest {
@@ -1543,10 +1478,7 @@ mod tests {
             .expect("the executor still holds its sender")
     }
 
-    /// The mouse broadcasts nothing for a DPI a preset action writes, so
-    /// the agent announces the write once it settles and the GUI reads the
-    /// mouse again instead of showing the DPI from before (#2425). A write
-    /// the mouse rejects is announced as well.
+    /// Without the announcement the GUI shows the DPI from before (#2425).
     #[tokio::test]
     async fn a_dpi_preset_write_is_announced_once_it_settles() {
         for accept in [true, false] {
@@ -1563,8 +1495,6 @@ mod tests {
         }
     }
 
-    /// A preset step on a mouse whose DPI OpenLogi never set reads the
-    /// mouse before it writes, and is announced the same way.
     #[tokio::test]
     async fn a_dpi_step_from_the_mouse_reading_is_announced() {
         let (executor, mut received, route) = answered_dpi_executor(None, || true).await;
@@ -1577,10 +1507,6 @@ mod tests {
         );
     }
 
-    /// A DPI shift announces both its write and the restore its release
-    /// writes, so the GUI follows the mouse down and back. A restore the
-    /// mouse rejects is announced as well, as a timed-out one is: the mouse
-    /// may have taken it.
     #[tokio::test]
     async fn a_dpi_shift_and_its_restore_are_announced() {
         for restore_lands in [true, false] {
@@ -1624,8 +1550,6 @@ mod tests {
         }
     }
 
-    /// A preset step reads the mouse first only while OpenLogi never set its
-    /// DPI; once it did, the index is where the mouse is.
     #[test]
     fn a_dpi_step_reads_the_mouse_only_while_its_dpi_is_unknown() {
         let unknown = dpi_shift_executor(None);
@@ -1637,9 +1561,8 @@ mod tests {
         assert!(!known.step_dpi_from_reading(Some("mouse"), &Action::NextDpiPreset));
     }
 
-    /// A preset step caches its DPI when the write is requested. When the
-    /// mouse rejects it, the next DPI shift must not return to that DPI: the
-    /// rejection forgets it, so the shift reads the mouse and returns there.
+    /// A preset step caches its DPI when the write is requested. When the mouse
+    /// rejects it, the next DPI shift must not return to that DPI.
     #[test]
     fn a_rejected_preset_step_leaves_the_dpi_shift_returning_to_the_old_dpi() {
         let executor = dpi_shift_executor(Some(Dpi::new(400)));
@@ -1662,7 +1585,6 @@ mod tests {
         assert_eq!(shift.restore_to(&cycles), Some(Dpi::new(400)));
     }
 
-    /// A rejection that arrives after a newer preset pick leaves that pick.
     #[test]
     fn a_rejected_preset_step_keeps_a_newer_pick() {
         let executor = dpi_shift_executor(Some(Dpi::new(400)));
@@ -1733,8 +1655,6 @@ mod tests {
         assert_eq!(held.by_device.values().next().unwrap().before.get(), None);
     }
 
-    /// A panel write the mouse rejects during a hold clears `current`, so
-    /// the release falls back to the DPI the shift started from.
     #[test]
     fn a_rejected_panel_dpi_during_a_shift_still_returns_to_the_start() {
         let executor = dpi_shift_executor(Some(Dpi::new(1200)));
@@ -1777,14 +1697,12 @@ mod tests {
         assert_eq!(held.restore_to(&cycles), None);
         held.before.set(Dpi::new(1200));
         assert_eq!(held.restore_to(&cycles), Some(Dpi::new(1200)));
-        // A preset picked during the hold stays after release.
         cycles.state_for(Some("mouse")).unwrap().step_up();
         assert_eq!(held.restore_to(&cycles), Some(Dpi::new(1600)));
     }
 
-    /// Precision mode turned on during the hold sets the DPI, and its write
-    /// may still be waiting, so the release writes nothing after it and
-    /// forgets its reading.
+    /// Precision mode's write may still be waiting, so the release writes
+    /// nothing after it.
     #[test]
     fn dpi_shift_release_leaves_precision_mode_alone() {
         let speeds = Arc::new(PointerSpeeds::default());
@@ -1816,9 +1734,8 @@ mod tests {
         assert_eq!(before.get(), None, "the reading goes with the restore");
     }
 
-    /// A quick press while precision mode is on: the shift's own low write
-    /// ended the mode and still waits when the press ends. The release must
-    /// restore anyway, and owe nothing once it has.
+    /// A quick press while precision mode is on: the shift's own low write ended
+    /// the mode and still waits when the press ends.
     #[test]
     fn a_quick_dpi_shift_in_precision_mode_still_restores() {
         let speeds = Arc::new(PointerSpeeds::default());
@@ -1853,8 +1770,6 @@ mod tests {
         );
     }
 
-    /// After a session enters host mode the saved DPI is written again, and
-    /// a DPI shift returns to it rather than to a preset picked before.
     #[test]
     fn entering_host_mode_writes_the_saved_dpi_again() {
         let speeds = Arc::new(PointerSpeeds::default());

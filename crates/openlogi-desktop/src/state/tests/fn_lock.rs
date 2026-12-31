@@ -1,10 +1,8 @@
-//! Fn-lock: the toggle persists the setting, writes the keyboard through the agent, and shows what it echoes.
-
 use super::*;
-use crate::services::ipc::{Command, SetFnLock};
+use crate::services::ipc::{Command, ReadFnLock, SetFnLock};
+use crate::state::FnLockLoad;
 use openlogi_core::hid::FnLockState;
 
-/// An MX Keys Mini on a Bolt receiver, with or without an fn-inversion feature.
 pub(super) fn keyboard_inventory(fn_lock: bool) -> DeviceInventory {
     DeviceInventory {
         receiver: ReceiverInfo {
@@ -141,7 +139,6 @@ fn a_fn_lock_toggled_on_the_keyboard_marks_it_for_a_re_read() {
     assert_eq!(events, [StateEvent::InventoryChanged]);
     assert_eq!(state.devices()[0].settings_revision, 1);
     assert_eq!(settings_moved(&before, state.devices()), [key]);
-    // The same snapshot again changes nothing.
     assert!(
         state
             .refresh_inventories(&[toggled], &[], &resolver, &[])
@@ -166,8 +163,6 @@ fn only_a_device_still_on_its_route_is_re_read_for_a_moved_revision() {
         moved(|record| record.settings_revision += 1),
         [old[0].device_key()]
     );
-    // Another route counts from its own channel, and the reroute path
-    // drops the device's reads instead.
     assert!(
         moved(|record| {
             record.settings_revision += 1;
@@ -183,4 +178,90 @@ fn only_a_device_still_on_its_route_is_re_read_for_a_moved_revision() {
         })
         .is_empty()
     );
+}
+
+pub(crate) fn take_read(
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+) -> Option<ReadFnLock> {
+    drain(receiver)
+        .into_iter()
+        .find_map(|command| match command {
+            Command::ReadFnLock(read) => Some(read),
+            _ => None,
+        })
+}
+
+fn fail_fn_lock_reads(
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+    cx: &mut gpui::TestAppContext,
+) {
+    while let Some(read) = take_read(receiver) {
+        let _ = read.reply.send(Err(WriteError::AgentUnavailable));
+        cx.run_until_parked();
+    }
+    assert!(matches!(current_load(cx), FnLockLoad::Failed(_)));
+}
+
+/// Installed as the app's state, with the one keyboard selected.
+pub(crate) fn keyboard_with_an_unread_fn_lock(
+    cx: &mut gpui::TestAppContext,
+) -> tokio::sync::mpsc::UnboundedReceiver<Command> {
+    let (state, mut receiver) = keyboard_state(true);
+    super::pointer_speed::install(state, cx);
+    fail_fn_lock_reads(&mut receiver, cx);
+    receiver
+}
+
+fn current_load(cx: &gpui::TestAppContext) -> FnLockLoad {
+    cx.read(|cx| {
+        AppState::try_read(cx)
+            .expect("state installed")
+            .current_fn_lock_load()
+    })
+}
+
+#[gpui::test]
+fn reselecting_a_keyboard_reads_again_a_fn_lock_it_failed_to_read(cx: &mut gpui::TestAppContext) {
+    let resolver = AssetResolver::new();
+    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut other = keyboard_inventory(false);
+    other.receiver.unique_id = Some("OL-BOLT-0002".to_string());
+    other.paired[0]
+        .model_info
+        .as_mut()
+        .expect("the fixture keyboard has a model")
+        .unit_id = [1, 2, 3, 4];
+    let mut state = AppState::new(Sources {
+        inventories: &[keyboard_inventory(true), other],
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+    let index = |state: &AppState, fn_lock: bool| {
+        state
+            .devices()
+            .iter()
+            .position(|record| record.capabilities.is_some_and(|c| c.fn_lock) == fn_lock)
+            .expect("one keyboard of each kind")
+    };
+    let (keyboard, other) = (index(&state, true), index(&state, false));
+    let _ = state.select_device(keyboard);
+    super::pointer_speed::install(state, cx);
+    fail_fn_lock_reads(&mut receiver, cx);
+
+    for selected in [other, keyboard] {
+        cx.update(|cx| {
+            AppState::apply(cx, |state| state.select_device(selected));
+            AppState::load_current_device_reads(cx);
+        });
+    }
+
+    assert_eq!(current_load(cx), FnLockLoad::Loading);
+    cx.run_until_parked();
+    let read = take_read(&mut receiver).expect("the keyboard is asked again");
+    let reading = FnLockState {
+        fn_lock: true,
+        default_fn_lock: None,
+    };
+    let _ = read.reply.send(Ok(reading));
+    cx.run_until_parked();
+    assert_eq!(current_load(cx), FnLockLoad::Ready(Arc::new(reading)));
 }

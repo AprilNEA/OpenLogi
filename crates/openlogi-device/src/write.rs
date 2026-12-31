@@ -46,8 +46,9 @@ pub use backlight::{get_backlight, get_backlight_on, update_backlight, update_ba
 pub use button_spy::{ButtonSpyError, ButtonSpyWatch, watch_button_spy};
 pub use diagnostics::{
     FeatureEntry, FirmwareEntity, FirmwareEntityInfo, RAW_BATTERY_FEATURES, RAW_FEATURE_PARAMS,
-    RawFeatureAnswers, RawFeatureCall, RawFeatureReply, ReprogControlEntry, dump_features,
-    dump_firmware_entities, dump_reprog_controls, raw_feature_calls, read_battery_raw,
+    RawFeatureAnswers, RawFeatureCall, RawFeatureReply, ReprogControlEntry, ReprogControlReporting,
+    dump_features, dump_firmware_entities, dump_reprog_controls, dump_reprog_reporting,
+    raw_feature_calls, read_battery_raw, release_reprog_controls,
 };
 pub use disable_keys::{
     get_disable_keys, get_disable_keys_on, set_disable_keys, set_disable_keys_on,
@@ -58,7 +59,7 @@ pub use dpi::{
     set_dpi_on, set_dpi_target_on,
 };
 pub use dpi_led::{DpiLed, set_dpi_led_on};
-pub(crate) use easy_switch::read_name as read_host_friendly_name;
+pub(crate) use easy_switch::{HOSTS_INFO_BUDGET, read_name as read_host_friendly_name};
 pub use easy_switch::{
     get_easy_switch_hosts, get_easy_switch_hosts_on, rename_easy_switch_host,
     rename_easy_switch_host_on,
@@ -115,21 +116,15 @@ pub use smartshift::{
 pub use unit_id::get_unit_id_on;
 
 // commands_for_light_settings operates purely on openlogi_core config/device
-// types with no HID++ I/O, so it lives in `openlogi_core::hid::light`; this
-// module's callers name it through here, next to the writes it feeds.
+// types with no HID++ I/O, so it lives in `openlogi_core::hid::light`.
 pub use openlogi_core::hid::light::commands_for_light_settings;
 
 pub(crate) use error::classify_hidpp_error;
 pub(crate) use force_sensing::{force_button_is_changeable, panel_button};
 
-/// Look up `F` on a device by HID++ feature ID, register it with
-/// [`Device::add_feature`], and return the typed wrapper.
-///
-/// The direct lookup via `root().get_feature(id)` returns the assigned index
-/// unconditionally; `add_feature` then attaches our wrapper to that index. This
-/// keeps route-based write/read paths independent from full feature-table
-/// enumeration and also works for feature wrappers that are not in the central
-/// registry yet.
+/// The direct lookup via `root().get_feature(id)` keeps route-based write/read
+/// paths independent from full feature-table enumeration and also works for
+/// feature wrappers that are not in the central registry yet.
 pub(crate) async fn open_feature<F: CreatableFeature + 'static>(
     device: &mut Device,
 ) -> Result<Arc<F>, WriteError> {
@@ -138,8 +133,6 @@ pub(crate) async fn open_feature<F: CreatableFeature + 'static>(
         .map(|(feature, _)| feature)
 }
 
-/// [`open_feature`], also returning the feature version the device reports
-/// in the same root `getFeature` reply.
 pub(crate) async fn open_feature_with_version<F: CreatableFeature + 'static>(
     device: &mut Device,
 ) -> Result<(Arc<F>, u8), WriteError> {
@@ -174,8 +167,6 @@ async fn open_feature_write_through<F: CreatableFeature + 'static>(
     register_feature::<F>(device, info).map(|(feature, _)| feature)
 }
 
-/// Boilerplate-eater: open the channel that reaches `route`, then run `f` once
-/// with it. The caller addresses features at [`DeviceRoute::device_index`].
 pub(crate) async fn with_route<F, Fut, T>(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
@@ -191,12 +182,9 @@ where
     }
 }
 
-/// Write `report` whole through `channel`'s raw-report path, for the report
-/// widths an HID++ message cannot carry — the per-key lighting frame and the
-/// keypad's image write.
+/// For the report widths an HID++ message cannot carry.
 ///
-/// A transport timeout is `operation`'s [`WriteError::RequestTimedOut`]. A
-/// short write is an error too: the device acts only on a complete report.
+/// A short write is an error too: the device acts only on a complete report.
 pub(crate) async fn write_whole_raw_report(
     channel: &HidppChannel,
     report: &[u8],

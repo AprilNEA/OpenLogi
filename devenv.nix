@@ -131,8 +131,7 @@ in
         # whole graphics toolchain.
         RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps \
           --document-private-items --exclude openlogi-ui \
-          --exclude openlogi-desktop --exclude openlogi-overlay \
-          --exclude openlogi-agent
+          --exclude openlogi-desktop --exclude openlogi-overlay
       '';
     };
     "openlogi:ci" = {
@@ -171,9 +170,8 @@ in
     };
     "openlogi:check-windows" = {
       description = "Lint the Windows code paths locally (check-only cross lint).";
-      # The crate list, the `cargo-clippy` vs `cargo clippy` trap, and why this
-      # is not CI's `clippy (windows)` job all live in one place now:
-      # `WINDOWS_LINT_CRATES` in xtask/src/commands/ci/jobs.rs.
+      # `WINDOWS_LINT_CRATES` in xtask/src/commands/ci/jobs/steps.rs owns the crate
+      # list and says why this is not CI's `clippy (windows)` job.
       exec = "cargo run -p xtask -- ci clippy-windows";
     };
     "openlogi:assets" = {

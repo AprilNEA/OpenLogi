@@ -1,5 +1,3 @@
-//! Replace a running agent that speaks an older IPC protocol.
-//!
 //! The binary watcher (see [`crate::binary_watch`]) keeps a *future*
 //! stale agent from outliving an update — but the watcher only exists in
 //! binaries that ship it, so the first protocol bump still strands every
@@ -15,7 +13,7 @@
 //! `protocol_version` handshake is wire-stable across versions (method 0,
 //! plain `u32`), so this works against any past agent. A holder that is the
 //! same version or newer means *we* are the duplicate (or the stale one),
-//! and we exit as before.
+//! and we exit.
 //!
 //! SIGTERM, not a polite RPC: past protocols have no quit method. A holder
 //! too old to handle the signal dies by it, which under launchd is a
@@ -35,16 +33,13 @@ use tracing::info;
 #[cfg(unix)]
 use tracing::warn;
 
-/// How long to wait for the singleton lock after terminating the stale
-/// holder (20 × 200 ms). SIGTERM delivery and process teardown are fast; the
-/// budget mostly covers a slow exit under load.
+/// SIGTERM delivery and process teardown are fast; the budget mostly covers a
+/// slow exit under load.
 #[cfg(unix)]
 const LOCK_RETRY: (u32, Duration) = (20, Duration::from_millis(200));
 
-/// Try to replace the agent currently holding `agent.lock`, returning the
-/// acquired lock guard on success. `None` means the holder stays (it is
-/// current or newer, unreachable, or couldn't be terminated) and the caller
-/// should exit as a duplicate.
+/// `None` means the holder stays (it is current or newer, unreachable, or
+/// couldn't be terminated) and the caller should exit as a duplicate.
 pub fn try_replace_stale() -> Option<InstanceGuard> {
     if cfg!(debug_assertions) {
         // A dev agent losing the lock to the user's production agent is the

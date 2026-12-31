@@ -57,18 +57,18 @@ use openlogi_core::hid::{
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
     AgentResponse, AgentSnapshot, AgentStatus, BacklightObservation, ChosenLight, ClientKind,
-    ConfigReloadError, FlowIdentity, FlowLinkState, FlowPairTarget, FlowPairingCommandError,
-    FlowPairingFailure, FlowPairingPeer, FlowPairingPhase, FlowPeerStatus, FlowPlatform,
-    FlowStatus, ForegroundApps, FoundDevice, Identity, InventoryHealth, LockKeyChange,
-    LockKeyObservation, MonitorEvent, Notice, NoticeKind, NoticeObservation, Observation,
-    ObservedLight, PROTOCOL_VERSION, PairingCommandError, PairingFailure, PairingPhase,
-    PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict, SecureInput,
+    ConfigReloadError, FlowEdgeOff, FlowIdentity, FlowLinkState, FlowPairTarget,
+    FlowPairingCommandError, FlowPairingFailure, FlowPairingPeer, FlowPairingPhase, FlowPeerStatus,
+    FlowPlatform, FlowStatus, ForegroundApps, FoundDevice, Identity, InventoryHealth,
+    LockKeyChange, LockKeyObservation, MonitorEvent, Notice, NoticeKind, NoticeObservation,
+    Observation, ObservedLight, PROTOCOL_VERSION, PairingCommandError, PairingFailure,
+    PairingPhase, PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict, SecureInput,
     VirtualKeyboardStatus,
 };
 use succession::{Compat, Run};
 
-/// Serialize exactly as the transport does (`tokio_serde::formats::Bincode`
-/// with its default `O = bincode::DefaultOptions`).
+/// Exactly as the transport does (`tokio_serde::formats::Bincode` with its
+/// default `O = bincode::DefaultOptions`).
 fn wire_bytes<T: serde::Serialize>(value: &T) -> String {
     let bytes = bincode::DefaultOptions::new()
         .serialize(value)
@@ -119,7 +119,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 46);
+    assert_eq!(PROTOCOL_VERSION, 49);
 }
 
 #[test]
@@ -325,9 +325,7 @@ fn semantic_read_requests() {
     );
 }
 
-/// After a save, the GUI names the revision of the file it wrote, as the 32
-/// bytes of its digest, and the controls of lights the user set without a
-/// write to the light.
+/// The revision crosses the wire as the 32 bytes of its digest.
 #[test]
 fn reload_saved_config() {
     assert_wire(
@@ -406,15 +404,11 @@ fn sidetone_calls() {
     assert_wire(&AgentResponse::SetSidetone(Ok(level)), "320028");
 }
 
-/// The overlay long-polls the backlight indicator by generation, like
-/// the other observe calls.
 #[test]
 fn observe_backlight() {
     assert_wire(&AgentRequest::ObserveBacklight { since: 7 }, "2507");
 }
 
-/// The overlay long-polls the notices by generation; a low-battery notice
-/// carries the device's name and kind and the reading that made it low.
 #[test]
 fn notices() {
     assert_wire(&AgentRequest::ObserveNotices { since: 5 }, "2605");
@@ -447,8 +441,6 @@ fn notices() {
     );
 }
 
-/// The overlay long-polls the lock-key indicator by generation; it carries
-/// the key that changed, whether it is now on, and the configured locale.
 #[test]
 fn lock_keys() {
     assert_wire(&AgentRequest::ObserveLockKeys { since: 4 }, "2704");
@@ -518,6 +510,12 @@ fn easy_switch_channel_actions() {
     assert_wire(&Action::EasySwitchChannel1, "3e");
     assert_wire(&Action::EasySwitchChannel2, "3f");
     assert_wire(&Action::EasySwitchChannel3, "40");
+}
+
+/// The microphone action follows the existing action variants on the wire.
+#[test]
+fn microphone_mute_action() {
+    assert_wire(&openlogi_core::binding::Action::MuteMicrophone, "41");
 }
 
 /// The Easy-Switch channel icons are unit variants appended after `Ban`, so
@@ -714,7 +712,7 @@ fn agent_snapshot() {
     };
     assert_wire(
         &snapshot,
-        "010001010705302e362e360100000000000000000000000000\
+        "010001010705302e362e36010000000000000000000000000000\
          e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     );
 
@@ -725,19 +723,22 @@ fn agent_snapshot() {
     };
     assert_wire(
         &observed,
-        "03010001010705302e362e360100000000000000000000000000\
+        "03010001010705302e362e36010000000000000000000000000000\
          e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     );
 }
 
-/// Flow state rides the snapshot. The key travels as its canonical
-/// `ed25519:<hex>` text, so a corrupt key fails to decode.
+/// The key travels as its canonical `ed25519:<hex>` text, so a corrupt key
+/// fails to decode.
 #[test]
 fn flow_status() {
     assert_wire(&FlowLinkState::Connected, "00");
     assert_wire(&FlowLinkState::Degraded, "01");
     assert_wire(&FlowLinkState::Lost, "02");
-    assert_wire(&FlowStatus::default(), "000000");
+    assert_wire(&FlowEdgeOff::NoPointer, "00");
+    assert_wire(&FlowEdgeOff::MouseCaptureOff, "01");
+    assert_wire(&FlowEdgeOff::NoMouseHook, "02");
+    assert_wire(&FlowStatus::default(), "00000000");
     assert_wire(
         &FlowStatus {
             enabled: true,
@@ -747,10 +748,11 @@ fn flow_status() {
                 state: FlowLinkState::Degraded,
             }],
             pairing: Some(FlowPairingPhase::Searching),
+            edge_off: Some(FlowEdgeOff::NoPointer),
         },
         "0101046465736b48656432353531393a\
          61626162616261626162616261626162616261626162616261626162616261626162616261626162\
-         616261626162616261626162616261626162616261626162010100",
+         6162616261626162616261626162616261626162616261620101000100",
     );
 }
 
@@ -864,8 +866,6 @@ fn flow_pairing() {
     );
 }
 
-/// The foreground application rides the snapshot, so both halves are pinned:
-/// the `None`/empty resting shape and a populated one.
 #[test]
 fn foreground_apps() {
     assert_wire(&ForegroundApps::default(), "0000");
@@ -975,6 +975,7 @@ fn device_inventory() {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                drag_hold: false,
             }),
             settings_revision: 7,
             hidpp10: false,
@@ -982,7 +983,7 @@ fn device_inventory() {
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b01010100000101010101000101010101010100000001000000000700",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b0101010000010101010100010101010101010000000100000000000700",
     );
 }
 
@@ -1136,8 +1137,7 @@ fn device_settings_payloads() {
     let smartshift: Result<SmartShiftStatus, WriteError> = Ok(representative_smartshift_status());
     assert_wire(&smartshift, "0001103c");
 
-    // `Rgb` serializes as the same hex string the field used to hold raw, so
-    // the pinned bytes are identical to the pre-newtype encoding.
+    // `Rgb` serializes as a hex string, not as three bytes.
     assert_wire(
         &Lighting {
             enabled: true,
@@ -1186,9 +1186,8 @@ fn semantic_read_payloads() {
             | BacklightControls::LEVEL
             | BacklightControls::DURATION,
     });
-    // v36 appends `power_save` and `controls`; the timer's `duration` and
-    // `duration` ride v41 as the controls bit set (30 seconds) — the
-    // validated timer now serializes as an `Option` tag plus its seconds.
+    // `controls` is one bit set, and the validated timer an `Option` tag plus
+    // its seconds (30).
     assert_wire(&backlight, "000101020408010b011e");
 
     let fn_lock: Result<FnLockState, WriteError> = Ok(FnLockState {
@@ -1204,8 +1203,6 @@ fn semantic_read_payloads() {
     assert_wire(&legacy, "000100");
 }
 
-/// A light the agent reads over HID++, with a brightness limit and settings
-/// changed on the light.
 #[test]
 fn observed_light() {
     let brightness =
@@ -1453,8 +1450,16 @@ fn pointer_speed_and_precision_mode() {
     assert_wire(&Action::TogglePrecisionMode, "36");
 }
 
-/// The press force of a force-sensing button (the MX Master 4's Haptic Sense
-/// Panel): raw device values as varints, all of them past one byte.
+#[test]
+fn extra_mouse_button_actions() {
+    use openlogi_core::binding::Action;
+    assert_wire(&Action::MouseButton6, "42");
+    assert_wire(&Action::MouseButton7, "43");
+    assert_wire(&Action::MouseButton8, "44");
+    assert_wire(&Action::MouseButton9, "45");
+}
+
+/// Raw device values as varints, all of them past one byte.
 #[test]
 fn force_sensing_dtos_and_errors() {
     let route = DeviceRoute::Bolt {
@@ -1513,5 +1518,37 @@ fn disable_keys_requests_are_appended() {
             desired: DisableKeysMask::CAPS_LOCK,
         },
         "2d000846303044434146450101",
+    );
+}
+
+/// The indicator query is appended to the service and carries the last state.
+#[test]
+fn microphone_indicator_request_and_response() {
+    assert_wire(
+        &AgentRequest::MicrophoneIndicator {
+            previous: openlogi_ipc::MicrophoneIndicatorObservation {
+                state: openlogi_ipc::MicrophoneMuteState::Muted,
+                ..Default::default()
+            },
+        },
+        "3a02000102",
+    );
+    assert_wire(
+        &AgentResponse::MicrophoneIndicator(openlogi_ipc::MicrophoneIndicatorObservation {
+            state: openlogi_ipc::MicrophoneMuteState::Muted,
+            ..Default::default()
+        }),
+        "3a02000102",
+    );
+    assert_wire(
+        &AgentResponse::MicrophoneIndicator(openlogi_ipc::MicrophoneIndicatorObservation {
+            state: openlogi_ipc::MicrophoneMuteState::Muted,
+            appearance: openlogi_core::config::MicrophoneIndicatorAppearance {
+                show_text: false,
+                position: openlogi_core::config::MicrophoneIndicatorPosition::BottomCenter,
+            },
+            language: None,
+        }),
+        "3a02000006",
     );
 }

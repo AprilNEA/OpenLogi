@@ -1,23 +1,13 @@
-//! Holds back the wheel's spring-back as a scroll stops.
-//!
 //! When a finger stops the main wheel, the wheel can spring back by a step
 //! right after its last forward tick, and that bounce scrolls the page
-//! backwards. Only that moment is guarded: for a short lock period after the
-//! last tick in one direction, the first step the other way — up to
-//! [`BOUNCE_MAX_NOTCHES`], however many reports it arrives in — is held
-//! instead of scrolled. Anything more is a real reversal: the held motion and
-//! the new tick are released together, so nothing is lost and the page turns
-//! around at once. A held step is dropped as a bounce when the wheel turns
-//! forward again, or when the next tick comes after the lock has run out.
-//!
-//! Everywhere else — mid-scroll, or scrolling back and forth deliberately —
-//! ticks pass straight through, and the caller turns the lock off where a
-//! wheel cannot spring back.
+//! backwards. Only that moment is guarded. Anything more than a step is a real
+//! reversal: the held motion and the new tick are released together, so nothing
+//! is lost and the page turns around at once.
 
 use std::time::{Duration, Instant};
 
-/// The most opposite-direction motion a spring-back is: one step. Any more
-/// within the lock is a deliberate reversal.
+/// A spring-back is one step. Any more within the lock is a deliberate
+/// reversal.
 const BOUNCE_MAX_NOTCHES: f64 = 1.0;
 
 /// What to do with one tick.
@@ -25,16 +15,15 @@ const BOUNCE_MAX_NOTCHES: f64 = 1.0;
 pub enum Admit<T> {
     /// Scroll it now.
     Pass(T),
-    /// Hold it: it may be a bounce.
+    /// It may be a bounce.
     Hold,
-    /// A reversal is confirmed: scroll every held tick and this one, oldest
-    /// first.
+    /// A reversal is confirmed: every held tick and this one, oldest first.
     Release(Vec<T>),
 }
 
 /// One wheel's lock state.
 pub struct ReverseLock<T> {
-    /// Direction (±1) and instant of the last tick that scrolled.
+    /// Direction (±1) of the last tick that scrolled.
     last: Option<(f64, Instant)>,
     held: Vec<T>,
     held_notches: f64,
@@ -51,9 +40,8 @@ impl<T> Default for ReverseLock<T> {
 }
 
 impl<T> ReverseLock<T> {
-    /// Decide on a tick of signed `notches` at `at`, carrying `payload`.
-    /// `lock` is how long after the last scrolled tick a step the other way
-    /// is held; zero turns the lock off.
+    /// `lock` is how long after the last scrolled tick a step the other way is
+    /// held; zero turns the lock off.
     pub fn admit(&mut self, notches: f64, at: Instant, lock: Duration, payload: T) -> Admit<T> {
         let direction = notches.signum();
         let Some((last_direction, last_at)) = self.last else {
@@ -71,7 +59,6 @@ impl<T> ReverseLock<T> {
         self.held.push(payload);
         self.held_notches += notches.abs();
         if self.held_notches > BOUNCE_MAX_NOTCHES {
-            // More than one step: a real reversal.
             self.held_notches = 0.0;
             self.last = Some((direction, at));
             return Admit::Release(std::mem::take(&mut self.held));
@@ -102,9 +89,7 @@ mod tests {
         for t in [0, 8, 15, 23] {
             assert_eq!(lock.admit(-1.0, ms(start, t), LOCK, t), Admit::Pass(t));
         }
-        // One step back 60 ms after the last forward tick.
         assert_eq!(lock.admit(1.0, ms(start, 83), LOCK, 83), Admit::Hold);
-        // The next scroll the original way drops it.
         assert_eq!(
             lock.admit(-1.0, ms(start, 900), LOCK, 900),
             Admit::Pass(900)

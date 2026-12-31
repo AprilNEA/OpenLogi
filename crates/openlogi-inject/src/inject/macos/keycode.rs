@@ -1,12 +1,7 @@
-//! USB HID keyboard usages and the macOS virtual keycodes of the same keys.
-//!
-//! A virtual keycode names a physical key position, as a HID usage does, so
-//! the two vocabularies are one table read in both directions: shortcut
-//! synthesis turns a configured usage into the key a `CGEvent` presses, and
-//! the virtual HID keyboard turns that key back into the usage its report
-//! carries. The positions are US ANSI ones, the layout an unidentified
-//! keyboard is translated with. The top row's keycodes stay with
-//! [`FunctionKey`], which owns them for every process.
+//! A virtual keycode names a physical key position, as a HID usage does, so the
+//! two vocabularies are one table read in both directions. The positions are US
+//! ANSI ones, the layout an unidentified keyboard is translated with. The top
+//! row's keycodes stay with [`FunctionKey`], which owns them for every process.
 //!
 //! One usage reads in a single direction only: a Mac keyboard has no Print
 //! Screen key, and macOS reads a PC keyboard's Print Screen as F13, so
@@ -15,20 +10,19 @@
 use openlogi_core::binding::KeyboardUsage;
 use openlogi_core::config::FunctionKey;
 
-/// `Keyboard Escape`, the usage of [`FunctionKey::Esc`].
 const ESCAPE: u8 = 0x29;
 
-/// `Keyboard PrintScreen`, a key a Mac keyboard lacks.
+/// A key a Mac keyboard lacks.
 const PRINT_SCREEN: u8 = 0x46;
 
-/// `Keyboard F13`, the usage macOS reads [`PRINT_SCREEN`] as.
+/// The usage macOS reads [`PRINT_SCREEN`] as.
 const F13: u8 = 0x68;
 
-/// Every key outside the top row: `(HID usage, macOS virtual keycode)`.
+/// `(HID usage, macOS virtual keycode)`.
 ///
-/// Besides the keys a [`KeyboardUsage`] can name, it carries the rest of the keys a synthesized edge presses: the
-/// ISO and JIS typing keys a keyboard layout can place a shortcut's character
-/// on, and the left modifiers a held chord holds.
+/// Besides the keys a [`KeyboardUsage`] can name, it carries the ISO and JIS
+/// typing keys a keyboard layout can place a shortcut's character on, and the
+/// left modifiers a held chord holds.
 const KEYS: &[(u8, u16)] = &[
     (0x04, 0x00), // A
     (0x05, 0x0b), // B
@@ -124,8 +118,6 @@ fn keys() -> impl Iterator<Item = (u8, u16)> {
     KEYS.iter().copied()
 }
 
-/// The usage macOS reads `usage` as: F13 for [`PRINT_SCREEN`], which has no
-/// key of its own on a Mac, and the usage itself for every other key.
 const fn read_by_macos(usage: u8) -> u8 {
     match usage {
         PRINT_SCREEN => F13,
@@ -133,14 +125,13 @@ const fn read_by_macos(usage: u8) -> u8 {
     }
 }
 
-/// The usage of the key macOS presses for `usage`, so held chords count
-/// their owners by the key that goes down: Print Screen holds F13.
+/// Held chords count their owners by the key that goes down: Print Screen holds
+/// F13.
 pub(in crate::inject) fn pressed_usage(usage: KeyboardUsage) -> KeyboardUsage {
     // `read_by_macos` returns `usage` itself or F13, both valid usages.
     KeyboardUsage::try_new(read_by_macos(usage.code())).unwrap_or(usage)
 }
 
-/// The macOS virtual keycode of the key with HID usage `usage`.
 pub(super) fn hid_usage_to_macos(usage: u8) -> Option<u16> {
     let usage = read_by_macos(usage);
     function_key(usage).map(FunctionKey::keycode).or_else(|| {
@@ -150,7 +141,6 @@ pub(super) fn hid_usage_to_macos(usage: u8) -> Option<u16> {
     })
 }
 
-/// The HID usage of the key with macOS virtual keycode `vk`.
 pub(super) fn macos_to_hid_usage(vk: u16) -> Option<u8> {
     FunctionKey::from_keycode(vk)
         .and_then(function_key_usage)
@@ -161,8 +151,7 @@ pub(super) fn macos_to_hid_usage(vk: u16) -> Option<u8> {
         })
 }
 
-/// The top-row key with HID usage `usage`: Escape, then F1–F12 and F13–F19,
-/// which the HID usage table numbers in two separate runs.
+/// The HID usage table numbers F1–F12 and F13–F19 in two separate runs.
 fn function_key(usage: u8) -> Option<FunctionKey> {
     match usage {
         ESCAPE => Some(FunctionKey::Esc),
@@ -172,7 +161,6 @@ fn function_key(usage: u8) -> Option<FunctionKey> {
     }
 }
 
-/// The HID usage of top-row key `key`, the inverse of [`function_key`].
 fn function_key_usage(key: FunctionKey) -> Option<u8> {
     let n = FunctionKey::ALL.iter().position(|&each| each == key)?;
     let n = u8::try_from(n).ok()?;
@@ -210,8 +198,7 @@ mod tests {
         }
     }
 
-    /// A shortcut naming Print Screen presses F13, the key macOS reads a PC
-    /// keyboard's Print Screen as; F13 still reads back as F13 (#1641).
+    /// #1641: macOS reads a PC keyboard's Print Screen as F13.
     #[test]
     fn print_screen_presses_f13() {
         assert_eq!(hid_usage_to_macos(0x46), Some(FunctionKey::F13.keycode()));
@@ -222,8 +209,7 @@ mod tests {
         assert_eq!(pressed_usage(usage(0x04)), usage(0x04));
     }
 
-    /// A key a layout can put a shortcut's character on must have a usage,
-    /// or the virtual keyboard could not press what the layout lookup chose.
+    /// Otherwise the virtual keyboard could not press what the layout lookup chose.
     #[test]
     fn every_layout_typing_key_round_trips() {
         for vk in typing_keys() {

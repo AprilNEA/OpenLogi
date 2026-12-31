@@ -1,10 +1,3 @@
-//! The mock HID transport the crate's tests run a live channel on.
-//!
-//! [`MockRawHidChannel`] stands in for the HID node and [`MockRawHidHandle`]
-//! is the test's side of it: it queues replies, injects incoming reports, and
-//! records what was written. Tests across the crate use it, not only the
-//! channel's own, so the module is `pub(crate)`.
-
 use std::{
     collections::VecDeque,
     error::Error,
@@ -20,7 +13,6 @@ use async_trait::async_trait;
 
 use super::{HidppChannel, HidppMessage, LONG_REPORT_LENGTH, RawHidChannel};
 
-/// A live channel over the mock transport.
 pub(crate) async fn channel_with_reader(raw: MockRawHidChannel) -> HidppChannel {
     HidppChannel::from_raw_channel(raw)
         .await

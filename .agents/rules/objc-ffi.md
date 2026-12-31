@@ -28,7 +28,7 @@ files; **keep this table in sync when you add or move one**:
 |---|---|
 | `openlogi-agent/src/activity_macos.rs` | the device-I/O gate's levels: the `IOPMConnection` powerd subscription (hand-declared SPI, see below) and the `CGSessionCopyCurrentDictionary` console read |
 | `openlogi-agent/src/status_item.rs` | safe `objc2` wrappers over `NSStatusItem` / `NSMenu` / `NSMenuItem` |
-| `openlogi-agent/src/tray.rs` | the menu-bar semantics, `MenuTarget` + `SessionTarget` (`define_class!`), the Accessory `NSApplication` loop, the `NSWorkspace` session (fast-user-switch) notifications |
+| `openlogi-agent/src/tray.rs` | the menu-bar semantics, `MenuTarget` + `SessionTarget` + the `NSApplicationDelegate` `AppDelegate` (`define_class!`), the Accessory `NSApplication` loop, the `NSWorkspace` session (fast-user-switch) notifications, `terminate:` routed to the graceful exit, the `NSRunningApplication` quit of a running GUI |
 | `openlogi-agent-core/src/watchers/camera.rs` | the CoreMediaIO "camera is running" property read |
 | `openlogi-camera/src/capture_macos.rs` | `AVCaptureSession` capture + the `define_class!` frame delegate, and the Camera TCC prompt |
 | `openlogi-camera/src/macos.rs` | `AVCaptureDevice` enumeration (`objc2-av-foundation`), with `modelID` read as nullable |
@@ -41,7 +41,10 @@ files; **keep this table in sync when you add or move one**:
 | `openlogi-hook/src/macos/probe.rs` | Flow's pointer probe: the modifier read (`CGEventSourceFlagsState`), `CGGetActiveDisplayList` / `CGDisplayBounds`, and the `CGWarpMouseCursorPosition` warp |
 | `openlogi-hook/src/macos/secure_input.rs` | the Secure Event Input read: `IsSecureEventInputEnabled` (hand-declared, see below) and the `kCGSSessionSecureInputPID` entry of `CGSessionCopyCurrentDictionary`, named through `foreground.rs`'s `NSRunningApplication` conversion |
 | `openlogi-hook/src/macos/sender.rs` | the HID sender-id lookup and the IOKit registry walk that resolves it to a device |
-| `openlogi-inject/src/inject/macos.rs` | CGEvent key and click synthesis, media-key `NSEvent`s |
+| `openlogi-hook/src/macos/hid_watch.rs` | the `IOHIDManager` watcher of every mouse — device arrival/removal, wheel input values, and button element reads — on its own thread and run loop, never the tap's; the sender-less button and wheel attribution in `senderless_button.rs` / `translate.rs` above it is safe code |
+| `openlogi-inject/src/inject/macos.rs` | media-key `NSEvent`s |
+| `openlogi-inject/src/inject/macos/event.rs` | `SyntheticEvent`: the creation, synthetic tag, and posting of every key, click, and scroll `CGEvent` |
+| `openlogi-inject/src/inject/macos/microphone.rs` | Core Audio default-input lookup, mute property reads and writes, and default-device and mute property listeners |
 | `openlogi-inject/src/inject/macos/scroll.rs` | CGEvent scroll synthesis, including the continuous-scroll phase fields, and the zoom retyping of wheel events while Accessibility Zoom's scroll modifiers are held (`+[NSEvent modifierFlags]` and the `com.apple.universalaccess` defaults) |
 | `openlogi-inject/src/inject/macos/ax.rs` | the shared `AXUIElement` attribute reads (`CFRetained` adoption of the Copy-rule out-pointer) and `AXChildren` iteration |
 | `openlogi-inject/src/inject/macos/browser.rs` | Safari's toolbar-button navigation over `ax.rs`, and the off-thread `NSWorkspace` Safari validation |
@@ -119,11 +122,18 @@ every 2 s tray refresh under the old `cocoa`/`objc` 0.x path).
   there. Do **not** copy gpui's own `NSThread.isMainThread` + `dispatch2`
   runtime-check idiom; we use the compile-time `MainThreadMarker` guarantee.
 - The tray needs no `static` and no `thread_local`: `run_app_loop` is `-> !`, so
-  the status item, its `MenuTarget`, the `SessionTarget` and the powerd
-  `PowerConnection` are bound as locals that outlive `NSApplication::run()`.
-  They must stay bound — menu items reference their target *weakly*, the
-  notification center does the same, and the power callback's `param` points
-  into the connection's own `Arc`.
+  the status item, its `MenuTarget`, the `SessionTarget`, the `AppDelegate` and
+  the powerd `PowerConnection` are bound as locals that outlive
+  `NSApplication::run()`. They must stay bound — menu items reference their
+  target *weakly*, the notification center does the same,
+  `NSApplication.delegate` is a weak property, and the power callback's
+  `param` points into the connection's own `Arc`.
+- The agent's `NSApplication` always has a delegate, and its
+  `applicationShouldTerminate:` never returns: it blocks the main thread in the
+  same lifecycle handoff the menu's Quit uses until the core has restored
+  firmware capture and exited. Without it AppKit answers `terminate:` — an
+  Apple-Event quit, logout, shutdown — with a bare `exit()` that leaves every
+  diverted control leaked in device RAM (#917).
 - `openlogi-camera`'s frame delegate is deliberately the opposite: an
   `NSObject` subclass with no `thread_kind`, because AVFoundation drives it on
   a background dispatch queue. Its one ivar is the owning session's
@@ -233,8 +243,6 @@ its single user. The current set, all deliberate:
   open-source `IOKitUser/pwr_mgt.subproj/IOPMLibPrivate.h`, so `objc2-io-kit`
   cannot generate it. It is the only API that reports a DarkWake → FullWake
   transition, which is why the gate needs it (see `docs/DECISIONS.md`).
-- `openlogi-agent-core/src/watchers/camera.rs`: the CoreMediaIO property API —
-  its typed framework crate is not in the tree.
 - `openlogi-inject`: the `dlopen`/`dlsym`-resolved private SPIs
   (`CoreDockSendNotification`, the CGS symbolic-hotkey trio), and in
   `keyboard_layout.rs` Text Input Source Services, `LMGetKbdType`, and
@@ -261,11 +269,14 @@ under a `SAFETY` comment. Where it currently lives on macOS:
 - `agent/lifecycle/armed_session.rs` — `SessionGetInfo` (`objc2-security`,
   `AuthSession`) and `sysctlbyname("kern.bootsessionuuid")`: two out-pointer reads
   that identify the login session, so the dormancy gate can re-arm a crash respawn.
+- `agent-core/src/watchers/camera.rs` — `objc2-core-media-io` property reads
+  write device IDs and running flags into caller-provided buffers. Check the
+  returned byte counts before reading either buffer.
 - `hook/macos.rs` — the whole tap (Core Graphics / Core Foundation C APIs),
   `AXIsProcessTrusted[WithOptions]` with the two extern statics they need
   (`kAXTrustedCheckOptionPrompt`, `kCFBooleanTrue`), and the `kern.sleeptime` /
   `kern.waketime` `sysctlbyname` reads the lifecycle watchdog gates its gap
-  discount on. Its module-wide `#![expect(unsafe_code)]` covers the three files
+  discount on. Its module-wide `#![expect(unsafe_code)]` covers the hook files
   below as well.
 - `hook/macos/foreground.rs` — the `NSWorkspace` activation-observer
   registration and typed notification payload, and `NSString::to_str(pool)`
@@ -273,6 +284,12 @@ under a `SAFETY` comment. Where it currently lives on macOS:
 - `hook/macos/secure_input.rs` — the `CGSession` dictionary cast.
 - `hook/macos/sender.rs` — the sender-id `extern` calls and the IOKit registry
   walk, including the Create-rule `CFString` / `CFNumber` wraps.
+- `hook/macos/hid_watch.rs` — the `IOHIDManager` setup and its C callbacks
+  (their context is the watched state, which the watcher thread keeps alive
+  until it has closed the manager), the unchecked element type, and the `Send`
+  impls that let the tap thread hold a retained device and wake the watcher's
+  run loop. Keep the `IOHIDDeviceGetValue` out-pointer nullable: the binding
+  types it as never null.
 - `hook/macos/probe.rs` — the `CGGetActiveDisplayList` out-pointers; the rest of
   Flow's pointer probe is safe `objc2-core-graphics`.
 - `inject/macos/ax.rs` — AX attribute-copy out-pointers and the unchecked
@@ -337,6 +354,8 @@ temporaries. The call sites that keep an explicit
   internal autoreleased temporaries are drained as well. The Secure Event
   Input app read names its app through the same conversion, on the
   secure-input watcher thread, under its own pool.
+- `openlogi-inject`'s `SyntheticEvent` posting — the scroll and action workers, where
+  `CGEventPost` autoreleases a copy of the event's data on every call (#2893).
 - `openlogi-inject`'s `post_media_key` — the hook/gesture dispatch threads, where
   both the `NSEvent` creation and the `CGEvent` getter autorelease temporaries.
 - `openlogi-inject`'s `ax_browser_navigate` — the action worker, where `to_str`
@@ -361,7 +380,8 @@ Every ObjC / Core-framework crate is declared **once** in the workspace table �
 `objc2`, `objc2-app-kit`, `objc2-foundation`, `objc2-core-foundation`,
 `objc2-core-graphics`, `objc2-application-services`, `objc2-io-kit`,
 `objc2-service-management`, `objc2-security`, `objc2-av-foundation`,
-`objc2-core-media`, `objc2-core-video`, `block2`, `core-graphics`, `core-foundation`. The header-gated ones carry
+`objc2-core-media`, `objc2-core-media-io`, `objc2-core-video`, `block2`,
+`core-graphics`, `core-foundation`. The header-gated ones carry
 `default-features = false` there, and each member inherits with
 `workspace = true` and adds only the feature modules it uses. A new one belongs
 in that table too, never inline in a member manifest: the unified version is what

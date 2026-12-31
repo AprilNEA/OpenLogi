@@ -1,5 +1,4 @@
-//! Decodes the `MacroRecord` feature (ID `0x8030`): a gaming keyboard's MR
-//! key.
+//! Decodes the `MacroRecord` feature (ID `0x8030`), a keyboard's MR key.
 //!
 //! Logitech publishes no function table for it. The state event is
 //! reverse-engineered (Solaar's rule engine, checked on a G913): function `0`

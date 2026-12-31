@@ -1,7 +1,3 @@
-//! Sans-I/O accumulator for diverted `0x1b04` reports: which armed source
-//! holds the raw-XY stream, the button edges and gestures that follow, and
-//! which held wheel-hold button the raw wheel belongs to.
-
 use std::num::NonZeroU8;
 
 use openlogi_core::binding::{ButtonId, GestureDirection, SwipeAccumulator};
@@ -11,39 +7,32 @@ use tracing::{debug, trace};
 use super::{CapturedInput, GESTURE_SOURCE_BUTTONS};
 use crate::reprog_controls::{RawControlEvent, RawWheelEvent, RawWheelResolution};
 
-/// The hold that owns raw-XY motion, or the absence of one. Raw-XY reports
-/// carry no source attribution, so the first held source owns the accumulated
-/// motion until it is released (first hold wins); the per-hold qualifiers live
-/// inside the variant so none can outlive the hold it belongs to.
+/// Raw-XY reports carry no source attribution, so the first held source owns
+/// the accumulated motion until it is released (first hold wins); the per-hold
+/// qualifiers live inside the variant so none can outlive the hold it belongs
+/// to.
 #[derive(Default)]
 enum HoldState {
-    /// No armed gesture source is held: raw-XY reports are stray and dropped.
+    /// Raw-XY reports are stray and dropped.
     #[default]
     Idle,
-    /// `cid` began the current hold; its events dispatch as `button`. When the
-    /// holder releases, a still-held source takes the hold over.
     Holding {
-        /// The `0x1b04` control that owns this hold.
         cid: u16,
-        /// The [`ButtonId`] the hold's gestures dispatch as.
         button: ButtonId,
-        /// Mid-swipe travel accumulated over this hold.
         swipe: SwipeAccumulator,
-        /// A second armed source is held alongside the holder. Overlap motion
-        /// could belong to either control — dropped until the overlap ends.
+        /// Overlap motion could belong to either control — dropped until the
+        /// overlap ends.
         overlap: bool,
-        /// The hold's next raw-XY sample must be dropped: the first sample of
-        /// a fresh hold is not travel made during it. It carries whatever the
-        /// sensor accumulated since the previous raw-XY report — on an
-        /// MX Master 3S, the hand's return stroke since the last gesture,
-        /// thousands of units pointing the wrong way — and on the haptic
-        /// panel a contact jump (see
+        /// The first sample of a fresh hold is not travel made during it. It
+        /// carries whatever the sensor accumulated since the previous raw-XY
+        /// report — on an MX Master 3S, the hand's return stroke since the last
+        /// gesture, thousands of units pointing the wrong way — and on the
+        /// haptic panel a contact jump (see
         /// [`crate::reprog_controls::HAPTIC_PANEL_CID`]).
         skip_first_raw_xy: bool,
     },
 }
 
-/// Begin a hold for `cid`, its swipe accumulator started fresh.
 fn begin_hold(cid: u16, button: ButtonId, overlap: bool, skip_first_raw_xy: bool) -> HoldState {
     let mut swipe = SwipeAccumulator::default();
     swipe.begin();
@@ -56,28 +45,17 @@ fn begin_hold(cid: u16, button: ButtonId, overlap: bool, skip_first_raw_xy: bool
     }
 }
 
-/// Movement + button state accumulated across messages. Lives behind a `Mutex`
-/// because the channel's read thread invokes the listener by shared reference.
 #[derive(Default)]
 pub(super) struct CaptureAccum {
-    /// The hold owning raw-XY motion, if any (see [`HoldState`]).
     hold: HoldState,
-    /// The armed gesture sources held in the last event, for edge detection:
-    /// a source not previously held that becomes the holder is a fresh touch
-    /// (its first raw-XY sample is then stale and discarded).
     gestures_down: Vec<u16>,
-    /// Whether any DPI/ModeShift control was held in the last event — for
-    /// rising-edge press detection.
     dpi_down: bool,
-    /// Diverted standard-button and wheel-hold CIDs held in the last event,
-    /// in press order.
+    /// In press order.
     buttons_down: Vec<u16>,
 }
 
 #[cfg(test)]
 impl CaptureAccum {
-    /// Test-only seam mirroring [`SwipeAccumulator::backdate_hold_for_test`]
-    /// for the current hold. A no-op while idle.
     pub(super) fn backdate_hold_for_test(&mut self) {
         if let HoldState::Holding { swipe, .. } = &mut self.hold {
             swipe.backdate_hold_for_test();
@@ -85,10 +63,8 @@ impl CaptureAccum {
     }
 }
 
-/// The [`ButtonId`] a gesture-source CID dispatches as, per
-/// [`GESTURE_SOURCE_BUTTONS`]; `None` for a CID that is not a gesture source.
-/// A spec listing an unknown CID therefore never begins a hold — the press is
-/// dropped rather than misattributed.
+/// A spec listing an unknown CID never begins a hold — the press is dropped
+/// rather than misattributed.
 fn gesture_source_button(cid: u16) -> Option<ButtonId> {
     GESTURE_SOURCE_BUTTONS
         .into_iter()
@@ -106,9 +82,8 @@ fn captured_gesture_button(cid: u16, gesture_button_cids: &[(u16, ButtonId)]) ->
 }
 
 impl CaptureAccum {
-    /// Update the accumulator and emit on a decoded `0x1b04` event: preserve
-    /// physical button edges, and commit a gesture swipe the instant it
-    /// crosses the threshold (mid-swipe, like Options+) rather than on release.
+    /// Commits a gesture swipe the instant it crosses the threshold (mid-swipe,
+    /// like Options+) rather than on release.
     pub(super) fn on_event(
         &mut self,
         event: RawControlEvent,
@@ -138,9 +113,6 @@ impl CaptureAccum {
                     )
                     .collect();
                 self.hold = match std::mem::take(&mut self.hold) {
-                    // The holder is still down. While a second armed source is
-                    // held alongside it, unattributed raw-XY motion is dropped
-                    // (see [`HoldState::Holding::overlap`]).
                     HoldState::Holding {
                         cid,
                         button,
@@ -155,8 +127,6 @@ impl CaptureAccum {
                         skip_first_raw_xy,
                     },
                     previous => {
-                        // No holder, or the holder released: a released hold that
-                        // never committed a direction is a plain click...
                         if let HoldState::Holding {
                             button, mut swipe, ..
                         } = previous
@@ -166,11 +136,9 @@ impl CaptureAccum {
                             let _ =
                                 sink.send(CapturedInput::Gesture(button, GestureDirection::Click));
                         }
-                        // ...and the first still-held source begins (or takes
-                        // over) the hold. A source not down in the previous event
-                        // is a fresh touch, so its stale first sample is
-                        // discarded; one that was already held has had that
-                        // sample dropped during the overlap.
+                        // A source not down in the previous event is a fresh touch, so its
+                        // stale first sample is discarded; one that was already held has
+                        // had that sample dropped during the overlap.
                         match held.first() {
                             Some(&(cid, button)) => begin_hold(
                                 cid,
@@ -227,8 +195,6 @@ impl CaptureAccum {
     }
 
     fn on_raw_xy(&mut self, dx: i16, dy: i16, sink: &mpsc::UnboundedSender<CapturedInput>) {
-        // Motion is attributed to the holding source; outside a hold the report
-        // is stray and dropped.
         let HoldState::Holding {
             button,
             swipe,
@@ -240,20 +206,22 @@ impl CaptureAccum {
             return;
         };
         trace!(dx, dy, %button, "gesture travel");
-        // A fresh hold's first sample predates the hold; summing it would
-        // commit a bogus direction instantly. It is spent whether or not an
-        // overlap would have dropped it anyway.
+        // Summing it would commit a bogus direction instantly. It is spent
+        // whether or not an overlap would have dropped it anyway.
         if *skip_first_raw_xy {
             *skip_first_raw_xy = false;
             return;
         }
-        // While two armed sources are held the report could belong to either
-        // control — drop it rather than miscommit a swipe through the holder's map.
         if *overlap {
             return;
         }
-        // Commit the instant a clean direction emerges (mid-swipe, repeatable per hold);
-        // the accumulator gates on hold duration internally and drops travel that
+        let _ = sink.send(CapturedInput::Motion {
+            button: *button,
+            dx,
+            dy,
+            at: std::time::Instant::now(),
+        });
+        // The accumulator gates on hold duration internally and drops travel that
         // arrives outside a hold.
         if let Some(direction) = swipe.accumulate(i32::from(dx), i32::from(dy)) {
             debug!(?direction, %button, "gesture committed");
@@ -261,12 +229,10 @@ impl CaptureAccum {
         }
     }
 
-    /// Attribute one raw wheel report to the earliest-pressed wheel-hold
-    /// button still held. Raw wheel carries no source, and the firmware sends
-    /// it only while such a control is held; a report with none held (a
-    /// release that crossed it in flight) is dropped, as is a high-resolution
-    /// report from a wheel whose multiplier is unknown, which cannot be
-    /// scaled to notches.
+    /// Raw wheel carries no source, and the firmware sends it only while a
+    /// wheel-hold control is held; a report with none held (a release that
+    /// crossed it in flight) is dropped, as is a high-resolution report from a
+    /// wheel whose multiplier is unknown, which cannot be scaled to notches.
     pub(super) fn on_raw_wheel(
         &self,
         event: RawWheelEvent,
@@ -307,8 +273,8 @@ impl CaptureAccum {
     }
 }
 
-/// Test seam for the pre-existing raw-XY/plain-button cases, none of which
-/// carries a standard-button gesture hold.
+/// None of the raw-XY/plain-button cases carries a standard-button gesture
+/// hold.
 #[cfg(test)]
 pub(super) fn handle_reprog(
     acc: &mut CaptureAccum,

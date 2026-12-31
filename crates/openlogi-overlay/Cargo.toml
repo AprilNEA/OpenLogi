@@ -32,6 +32,7 @@ tracing = { workspace = true }
 # An in-memory agent, and a paused clock, for the observation loop's tests.
 openlogi-ipc = { path = "../openlogi-ipc", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
+futures-lite = { workspace = true }
 # A headless app, for the windows an indicator opens and closes.
 gpui = { workspace = true, features = ["test-support"] }
 

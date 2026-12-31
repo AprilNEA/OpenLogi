@@ -6,9 +6,7 @@
 # Flatpak is simply how software is installed.
 #
 # A bundle is a one-time install, not a subscription: `flatpak update` has no
-# remote to check. That is a deliberate limit of this change rather than an
-# oversight, and closing it needs a repository to serve, which is a larger
-# decision than adding a build artifact.
+# remote to check. Closing that deliberate gap needs a repository to serve.
 #
 # Nothing about the application is patched here. Only the build environment
 # lives in this manifest, because that part is genuinely packaging's problem:
@@ -33,14 +31,12 @@ sdk-extensions:
 command: openlogi-desktop
 
 finish-args:
-  # ── display ────────────────────────────────────────────────────────────────
   - --socket=wayland
   - --socket=fallback-x11
   - --share=ipc
   # GPUI renders through wgpu/Vulkan.
   - --device=dri
 
-  # ── device access ──────────────────────────────────────────────────────────
   # /dev/hidraw* for HID++ I/O, /dev/input/event* for the evdev read side of the
   # hook, /dev/uinput for the synthetic-event write side. `--device=all` is the
   # only permission covering hidraw and uinput; `--device=input` leaves both out.
@@ -50,14 +46,15 @@ finish-args:
   # The rules ship inside the app at /app/share/openlogi/udev/ for that purpose.
   - --device=all
 
-  # ── network ────────────────────────────────────────────────────────────────
   # Device render images are fetched from the asset mirrors and cached in the
   # app's data dir. No account, no telemetry.
   - --share=network
 
-  # ── D-Bus ──────────────────────────────────────────────────────────────────
   # Media-key actions drive whatever player is on the bus, over MPRIS.
   - --talk-name=org.mpris.MediaPlayer2.*
+
+  # Shortcuts follow the keyboard layout; only KDE says which one is active.
+  - --talk-name=org.kde.keyboard
 
 modules:
   - name: openlogi
@@ -87,7 +84,6 @@ modules:
       - cargo build --release --locked
           -p openlogi -p openlogi-desktop -p openlogi-overlay -p openlogi-agent
 
-      # ── binaries ─────────────────────────────────────────────────────────
       # All four. The GUI owns no device I/O (it is a pure IPC client) and it
       # launches the agent from beside its own executable, so a bundle missing
       # the agent starts, renders, and lists nothing.
@@ -96,7 +92,6 @@ modules:
       - install -Dm755 target/release/openlogi-overlay /app/bin/openlogi-overlay
       - install -Dm755 target/release/openlogi-agent   /app/bin/openlogi-agent
 
-      # ── XDG integration ──────────────────────────────────────────────────
       # Flatpak requires both files to be named for the application ID, which
       # the packaged .desktop entry is not, and there is no AppStream metadata
       # in the tree at all — software centres need it to list the app.
@@ -115,7 +110,6 @@ modules:
             "/app/share/icons/hicolor/${px}x${px}/apps/org.openlogi.OpenLogi.png";
         done
 
-      # ── host-side udev rules ─────────────────────────────────────────────
       # A Flatpak cannot write /etc/udev/rules.d. Ship the same rules the .deb
       # and .rpm install so the user can copy them out; docs/INSTALL-linux.md
       # carries the one-time command.

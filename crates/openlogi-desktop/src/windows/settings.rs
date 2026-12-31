@@ -80,7 +80,7 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    /// Sidebar index — must track the `.page(...)` order in `render`.
+    /// Must track the `.page(...)` order in `render`.
     fn index(self) -> usize {
         match self {
             Self::General => 0,
@@ -100,7 +100,7 @@ impl SettingsPage {
     }
 }
 
-/// Appearance-page theme-grid filter. View-local (not persisted) UI state.
+/// View-local (not persisted) UI state.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum ThemeFilter {
     #[default]
@@ -113,27 +113,19 @@ pub(super) enum ThemeFilter {
 pub struct SettingsView {
     focus_handle: FocusHandle,
     appearance_obs: Option<Subscription>,
-    /// Refreshes host-owned snapshots when Settings becomes active again.
     _activation_obs: Subscription,
     _state_obs: Subscription,
-    /// Refreshes installation metadata when the startup probe completes.
     _installation_obs: Subscription,
-    /// Which themes the Appearance grid shows (All / Light / Dark).
     theme_filter: ThemeFilter,
-    /// Free-text filter for the Appearance theme grid (search 50+ themes by name).
     theme_search: Entity<InputState>,
-    /// Page selected when the window first opens. Consumed once by the Settings
-    /// widget's keyed state, so it only steers a fresh open (an already-open
-    /// window is just focused).
+    /// Consumed once by the Settings widget's keyed state, so it only steers a
+    /// fresh open (an already-open window is just focused).
     initial_page: SettingsPage,
     language_select: Entity<SelectState<Vec<language::LanguageOption>>>,
     asset_source_select: Entity<SelectState<Vec<assets::AssetSourceOption>>>,
     thumbwheel_sensitivity: CommitSlider<ThumbwheelSensitivity>,
     vertical_scroll_sensitivity: CommitSlider<VerticalScrollSensitivity>,
-    /// The General page's momentum-scrolling card: the app-wide default.
     momentum_panel: Entity<MomentumPanel>,
-    /// Shared app-wide updater, surfaced on the Updates page. A launch-time
-    /// check result is already visible when the window opens.
     updater: Entity<Updater>,
     #[expect(
         dead_code,
@@ -145,23 +137,15 @@ pub struct SettingsView {
     copied: bool,
     /// Bumped on each copy so a stale reset timer can't clear a newer confirmation.
     copied_gen: u64,
-    /// Asset-cache size blurb, computed once when the window opens rather than
-    /// re-walking the cache on every render. A snapshot — reopen to refresh
-    /// after a Clear.
+    /// Cached rather than re-walking the asset cache on every render.
     asset_cache_desc: SharedString,
-    /// Snapshot of the agent service's registration status, taken when the
-    /// window opens, regains focus, and after every settings change (the status
-    /// read is an XPC round-trip, so it must not run per frame). Drives the
-    /// General page's "switched off in System Settings" notice while keeping
-    /// the render path on this intentional cache.
+    /// Taken when the window opens, regains focus, and after every settings change:
+    /// the status read is an XPC round-trip, so it must not run per frame.
     registration_status: crate::platform::registration::ServiceStatus,
-    /// The Permissions page's "Grant access…" run, which installs the udev
-    /// rules through pkexec.
     #[cfg(target_os = "linux")]
     input_access_grant: permissions::InputAccessGrant,
-    /// Drives the debug live event monitor: polls the agent on a timer while the
-    /// Settings window is open. Dropping it with the view stops polling, which
-    /// lets the agent's idle janitor turn monitoring back off.
+    /// Dropping it with the view stops polling, which lets the agent's idle janitor
+    /// turn monitoring back off.
     #[cfg(all(target_os = "macos", debug_assertions))]
     _monitor_task: gpui::Task<()>,
 }
@@ -171,8 +155,7 @@ impl SettingsView {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         // Reuse the app-wide shared updater installed at launch, so a launch-time
-        // check result is already visible. Fall back to a fresh one if it somehow
-        // wasn't installed.
+        // check result is already visible.
         let updater = crate::platform::updater::shared(cx)
             .unwrap_or_else(|| crate::platform::updater::new_entity(cx));
         let updater_obs = cx.observe(&updater, |_, _, cx| cx.notify());
@@ -210,9 +193,6 @@ impl SettingsView {
         let vertical_scroll_sensitivity = Self::vertical_scroll_sensitivity_slider(cx);
         let momentum_panel = cx.new(|cx| MomentumPanel::new(MomentumScope::General, cx));
 
-        // Poll the agent's live event monitor while this window is open. The task
-        // is held in the view, so closing Settings drops it, polling stops, and
-        // the agent disables monitoring on its own.
         #[cfg(all(target_os = "macos", debug_assertions))]
         let monitor_task = cx.spawn(async move |_view, cx| {
             loop {
@@ -292,9 +272,8 @@ impl SettingsView {
                     );
                 }
                 if matches!(event, StateEvent::LanguageChanged) {
-                    // The cache-size line is localized text cached in view
-                    // state (it interpolates an IO-derived size); rebuild it
-                    // in the new locale.
+                    // The cache-size line is localized text cached in view state (it interpolates
+                    // an IO-derived size).
                     this.asset_cache_desc = assets::cache_size_description();
                 }
                 if matches!(
@@ -325,8 +304,6 @@ impl SettingsView {
         })
     }
 
-    /// The thumb-wheel sensitivity slider. The label tracks the live slider
-    /// value while it is dragged; persistence happens once on release.
     fn thumbwheel_sensitivity_slider(
         cx: &mut Context<Self>,
     ) -> CommitSlider<ThumbwheelSensitivity> {
@@ -343,7 +320,6 @@ impl SettingsView {
         )
     }
 
-    /// The vertical scroll sensitivity slider, committed once it is released.
     fn vertical_scroll_sensitivity_slider(
         cx: &mut Context<Self>,
     ) -> CommitSlider<VerticalScrollSensitivity> {
@@ -421,11 +397,8 @@ pub fn open(cx: &mut App) {
     open_at(SettingsPage::General, cx);
 }
 
-/// Open the Settings window on a specific page, or focus it if it's already
-/// open. The page only steers a *fresh* open — an already-open window is just
-/// focused on whatever page it last showed (the Settings widget owns selection).
-/// The window's native title — one definition for open and the live-language
-/// retitle ([`windows::retitle_open`]), so the two cannot drift.
+/// One definition for open and the live-language retitle
+/// ([`windows::retitle_open`]), so the two cannot drift.
 pub(crate) fn window_title() -> SharedString {
     tr!("app.settings")
 }
@@ -435,8 +408,8 @@ pub fn open_at(page: SettingsPage, cx: &mut App) {
         |reg| &mut reg.settings,
         window_title(),
         // Wide enough that the pages' custom rows keep slack under fonts wider
-        // than the macOS system font (Segoe UI tipped the old 840 into
-        // clipping the hero rows' trailing buttons on Windows).
+        // than the macOS system font (at 840, Segoe UI clips the hero rows'
+        // trailing buttons on Windows).
         Size::new(px(920.), px(640.)),
         move |window, cx| SettingsView::new(page, window, cx),
         cx,
@@ -493,10 +466,8 @@ impl Render for SettingsView {
                 self.registration_status,
             ))
             .page(updates::updates_page(self.updater.clone()));
-        // Registered only where grants exist to manage — see the `mod
-        // permissions` cfg for why Windows skips it.
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let settings = settings.page(permissions::permissions_page(view.clone(), has_camera));
+        let settings = settings.page(permissions::permissions_page(view.clone(), has_camera, cx));
         let settings = settings
             .page(appearance::appearance_page(
                 view.clone(),
@@ -511,9 +482,7 @@ impl Render for SettingsView {
             ))
             .page(receivers::receivers_page(&receivers))
             .page(about::about_page(view, self.copied));
-        // Surfaces competing macOS event taps (a pointer-lag cause) and, in debug
-        // builds, the full tap list and a live event monitor. Appended after
-        // About so [`SettingsPage::index`] stays platform-independent.
+        // Appended after About so it shifts no [`SettingsPage::index`].
         #[cfg(target_os = "macos")]
         let settings = settings.page(diagnostics::diagnostics_page());
 
@@ -554,9 +523,6 @@ mod tests {
     use crate::services::ipc::{UnpairFailure, UnpairIntent};
     use crate::state::Sources;
 
-    /// A refused unpair is explained by the window that sent it: Settings
-    /// shows its own failure even though the main window owns the card
-    /// dialog, and stays silent about the main window's.
     #[gpui::test]
     fn a_refused_unpair_is_explained_in_the_settings_window_that_sent_it(cx: &mut TestAppContext) {
         let _locale = LOCALE_LOCK.lock().unwrap();

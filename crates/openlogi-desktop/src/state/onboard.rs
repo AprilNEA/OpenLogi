@@ -1,11 +1,9 @@
-//! G-series onboard memory.
-
 use std::time::Duration;
 
 use gpui::App;
 use openlogi_core::binding::{GamingButtons, GamingLayout};
 use openlogi_core::config::OnboardMemory;
-use openlogi_core::hid::{OnboardMode, OnboardState};
+use openlogi_core::hid::{DpiInfo, OnboardMode, OnboardState, ReportRateInfo};
 
 use super::events::StateEvents;
 use super::load::{Load, OnboardLoad};
@@ -26,8 +24,7 @@ impl AppState {
             .and_then(|record| GamingLayout::for_model_key(&record.model_key))
     }
 
-    /// The buttons the Buttons panel draws for a gaming mouse: its model's
-    /// layout, or the standard buttons for a model nobody has dumped.
+    /// A model nobody has dumped gets the standard buttons.
     #[must_use]
     pub fn current_button_layout(&self) -> Option<&'static GamingLayout> {
         self.current_record()
@@ -40,7 +37,7 @@ impl AppState {
     #[must_use]
     pub fn current_onboard_load(&self) -> OnboardLoad {
         self.current_record()
-            .and_then(|record| self.pointer.reads.onboard_load(&record.device_key()))
+            .and_then(|record| self.pointer.reads.load(&record.device_key()))
             .cloned()
             .unwrap_or_default()
     }
@@ -54,8 +51,8 @@ impl AppState {
             .effective_onboard_memory(key, self.current_gaming_layout())
     }
 
-    /// Who controls the mouse now, which is not always who config asked for:
-    /// a host setup the mouse rejected leaves it on its own profile.
+    /// Not always who config asked for: a host setup the mouse rejected leaves it
+    /// on its own profile.
     #[must_use]
     pub fn current_onboard_active(&self) -> Option<OnboardMemory> {
         let reading = match self.current_onboard_load() {
@@ -65,8 +62,8 @@ impl AppState {
         active_memory(reading.as_deref(), self.current_onboard_memory())
     }
 
-    /// Whether a G-series mouse's stored profile owns its report rate: its
-    /// `0x8060` takes a write only while OpenLogi controls the mouse.
+    /// A G-series mouse's `0x8060` takes a write only while OpenLogi controls the
+    /// mouse.
     #[must_use]
     pub fn current_report_rate_locked(&self) -> bool {
         self.current_onboard_supported()
@@ -88,16 +85,15 @@ impl AppState {
         events
     }
 
-    /// Re-read the active G-series mouse now and once more after the agent has
-    /// settled, for a change made outside the Pointer tab: a binding edit can
-    /// move the mouse in or out of host mode.
+    /// For a change made outside the Pointer tab: a binding edit can move the mouse
+    /// in or out of host mode.
     pub(crate) fn refresh_onboard(cx: &mut App) {
         let supported = Self::update(cx, |state, _| {
             let key = state
                 .current_record()
                 .filter(|_| state.current_onboard_supported())
                 .map(DeviceRecord::device_key)?;
-            state.pointer.reads.refresh_onboard(&key);
+            state.pointer.reads.refresh::<OnboardState>(&key);
             Some(())
         });
         if supported.is_some() {
@@ -105,8 +101,7 @@ impl AppState {
         }
     }
 
-    /// Re-read the active mouse while the agent applies a change: early for
-    /// the usual case, and again once it has had time to settle.
+    /// Early for the usual case, and again once the agent has had time to settle.
     pub(crate) fn refresh_onboard_later(cx: &mut App) {
         const WAITS: [Duration; 2] = [Duration::from_millis(700), Duration::from_millis(1300)];
         Self::update(cx, |state, cx| {
@@ -118,10 +113,10 @@ impl AppState {
                     cx.background_executor().timer(wait).await;
                     state
                         .update(cx, |state, _| {
-                            state.pointer.reads.refresh_onboard(&key);
+                            state.pointer.reads.refresh::<OnboardState>(&key);
                             // A profile switch also changes the DPI and report rate.
-                            state.pointer.reads.retry_dpi(&key);
-                            state.pointer.reads.retry_report_rate(&key);
+                            state.pointer.reads.retry::<DpiInfo>(&key);
+                            state.pointer.reads.retry::<ReportRateInfo>(&key);
                         })
                         .ok();
                 }
@@ -144,11 +139,10 @@ impl AppState {
         };
         self.pointer
             .reads
-            .ensure_onboard(key, route, self.ipc_sender(), cx);
+            .ensure::<OnboardState>(key, route, self.ipc_sender(), cx);
     }
 }
 
-/// The mode the mouse reports, or `requested` until it has been read.
 fn active_memory(
     reading: Option<&OnboardState>,
     requested: Option<OnboardMemory>,

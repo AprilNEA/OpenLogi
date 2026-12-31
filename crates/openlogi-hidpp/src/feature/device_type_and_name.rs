@@ -1,5 +1,4 @@
-//! Implements the `DeviceTypeAndName` feature (ID `0x0005`) that provides some
-//! information about the marketing type and name of a device.
+//! Implements the `DeviceTypeAndName` feature (ID `0x0005`).
 
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 use openlogi_hidpp_derive::Feature;
@@ -13,7 +12,6 @@ use crate::{
 #[derive(Clone, Feature)]
 #[creatable(id = 0x0005, version = 0)]
 pub struct DeviceTypeAndNameFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
@@ -23,16 +21,8 @@ impl DeviceTypeAndNameFeature {
         Ok(self.endpoint.call(0, [0; 3]).await?.extend_payload()[0])
     }
 
-    /// Retrieves a chunk of characters of the marketing name of the device,
-    /// starting at a specific index (inclusive).
-    ///
-    /// Depending on the device and channel capabilities, this function will
-    /// return at most 3 or 16 characters of the device name.
-    ///
-    /// Use this function in conjunction with [`Self::get_device_name_count`] to
-    /// retrieve the whole device name.\
-    /// A convenience wrapper implementing this functionality is provided as
-    /// [`Self::get_whole_device_name`].
+    /// Returns at most 3 or 16 characters, depending on the device and channel
+    /// capabilities.
     pub async fn get_device_name(&self, index: u8) -> Result<Vec<u8>, Hidpp20Error> {
         let response = self.endpoint.call(1, [index, 0x00, 0x00]).await?;
 
@@ -42,10 +32,6 @@ impl DeviceTypeAndNameFeature {
         }
     }
 
-    /// Retrieves the whole marketing name of the device by first calling
-    /// [`Self::get_device_name_count`] once and then repeatedly calling
-    /// [`Self::get_device_name`] until all characters were received.
-    ///
     /// The chunks are joined before decoding: a multi-byte UTF-8 character
     /// can straddle two of them.
     pub async fn get_whole_device_name(&self) -> Result<String, Hidpp20Error> {
@@ -71,8 +57,7 @@ impl DeviceTypeAndNameFeature {
     }
 }
 
-/// Represents the type of a HID++2.0 device as returned by the
-/// [`DeviceTypeAndNameFeature`] feature.
+/// Device type from [`DeviceTypeAndNameFeature::get_device_type`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, IntoPrimitive, TryFromPrimitive)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]

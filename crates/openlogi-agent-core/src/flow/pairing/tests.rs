@@ -29,8 +29,6 @@ struct Computer {
 }
 
 impl Computer {
-    /// A computer whose codes stay valid for `code_timeout` when it answers
-    /// a pairing request.
     fn new(code_timeout: Option<Duration>) -> Self {
         let identity = MachineIdentity::generate().expect("identity");
         let key = flow_key(identity.public_key());
@@ -68,7 +66,6 @@ impl Computer {
         FlowPairTarget::Address(self.address.clone())
     }
 
-    /// Wait until the published pairing phase satisfies `wanted`.
     async fn phase(&self, wanted: impl Fn(&FlowPairingPhase) -> bool) -> FlowPairingPhase {
         let mut observations = self.observable.subscribe();
         let observed = timeout(
@@ -110,7 +107,6 @@ impl Computer {
         }
     }
 
-    /// The peers saved in this computer's config: key and addresses.
     fn saved(&self) -> Vec<(FlowPublicKey, Vec<String>)> {
         if !self.config.exists() {
             return Vec::new();
@@ -126,7 +122,6 @@ impl Computer {
     }
 }
 
-/// A loopback UDP port nothing listens on right now.
 fn free_port() -> u16 {
     UdpSocket::bind("127.0.0.1:0")
         .and_then(|socket| socket.local_addr())
@@ -134,8 +129,6 @@ fn free_port() -> u16 {
         .port()
 }
 
-/// Both computers show the same code, and each saves the other only once
-/// both users confirmed, whichever confirms first.
 #[tokio::test]
 async fn two_computers_pair_and_save_each_other() {
     for initiator_confirms_first in [true, false] {
@@ -189,8 +182,6 @@ async fn two_computers_pair_and_save_each_other() {
     }
 }
 
-/// Cancelling shows the other computer that this one cancelled, and saves
-/// nothing on either.
 #[tokio::test]
 async fn cancelling_tells_the_other_computer() {
     let initiator = Computer::started(None).await;
@@ -210,15 +201,12 @@ async fn cancelling_tells_the_other_computer() {
         .await;
     assert!(initiator.saved().is_empty() && responder.saved().is_empty());
 
-    // Dismissing the result lists the nearby computers again.
     initiator.pairing.cancel().await.expect("dismiss");
     initiator
         .phase(|phase| *phase == FlowPairingPhase::Searching)
         .await;
 }
 
-/// The computer that answers decides how long the code stays valid; when
-/// nobody confirms in time, both computers say so.
 #[tokio::test]
 async fn an_unconfirmed_code_times_out_on_both_computers() {
     let initiator = Computer::started(None).await;
@@ -236,8 +224,6 @@ async fn an_unconfirmed_code_times_out_on_both_computers() {
     assert!(initiator.saved().is_empty() && responder.saved().is_empty());
 }
 
-/// A computer already pairing turns a third one away, and an address with
-/// nobody behind it fails without waiting for a code.
 #[tokio::test]
 async fn busy_and_unreachable_computers_fail_the_attempt() {
     let initiator = Computer::started(None).await;
@@ -252,7 +238,6 @@ async fn busy_and_unreachable_computers_fail_the_attempt() {
 
     third.pairing.pair(responder.target()).await.expect("pair");
     assert_eq!(third.failure().await, FlowPairingFailure::PeerBusy);
-    // The attempt in progress goes on.
     assert!(matches!(
         responder.observable.snapshot().flow.pairing,
         Some(FlowPairingPhase::ShowingCode { .. })

@@ -29,27 +29,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::device::{DeviceInventory, RawDeviceAddress};
 
-/// HID++ device index that addresses a directly-attached device's own
-/// features (USB-cable or Bluetooth, no receiver indirection).
+/// HID++ self-index that addresses a directly-attached device's own features.
 pub const DIRECT_DEVICE_INDEX: u8 = 0xff;
 
-/// How to reach a controllable HID++ device.
-///
 /// Crosses the agent↔GUI IPC (every per-device RPC takes one), so variant and
 /// field order are wire format — changes require a `PROTOCOL_VERSION` bump
 /// (guarded by `openlogi-ipc/tests/wire_format.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DeviceRoute {
-    /// Paired to a Logi Bolt receiver. `receiver_uid` disambiguates multiple
-    /// plugged-in receivers; `slot` is the device's pairing slot (1..=6).
+    /// Paired to a Logi Bolt receiver. `slot` is the pairing slot (1..=6).
     Bolt {
         /// Receiver unique ID used to select the physical Bolt receiver.
         receiver_uid: String,
         /// Pairing slot of the target device on that receiver.
         slot: u8,
     },
-    /// Paired to a Logi Unifying receiver. Same addressing structure as Bolt
-    /// (receiver channel + pairing slot) but the receiver speaks HID++ 1.0.
+    /// Paired to a Logi Unifying receiver, which speaks HID++ 1.0.
     Unifying {
         /// Receiver unique ID used to select the physical Unifying receiver.
         receiver_uid: String,
@@ -66,9 +61,8 @@ pub enum DeviceRoute {
         /// USB/HID product ID of the direct device.
         product_id: u16,
     },
-    /// Standalone raw-HID device, such as a Litra light. The identity is an
-    /// opaque transport-generated value used to disambiguate duplicate HID
-    /// nodes; this route must never be passed to HID++ channel code.
+    /// Standalone raw-HID device, such as a Litra light. This route must never
+    /// be passed to HID++ channel code.
     RawHid {
         /// HID vendor ID.
         vendor_id: u16,
@@ -78,31 +72,27 @@ pub enum DeviceRoute {
         usage_page: u16,
         /// HID usage ID.
         usage_id: u16,
-        /// Stable/opaque device identity selected during enumeration.
+        /// Opaque transport-generated value that disambiguates duplicate nodes.
         identity: String,
     },
 }
 
-/// Whether `product_id` is a receiver that speaks the Unifying HID++ 1.0
-/// register protocol — a Unifying receiver proper, or a protocol-compatible
-/// Nano or Lightspeed receiver. Such receivers are addressed with
-/// [`DeviceRoute::Unifying`].
+/// Includes protocol-compatible Nano and Lightspeed receivers, which are
+/// addressed with [`DeviceRoute::Unifying`] too.
 #[must_use]
 pub fn speaks_unifying_protocol(product_id: u16) -> bool {
     find_receiver(LOGITECH_VENDOR_ID, product_id)
         .is_some_and(|receiver| receiver.protocol == ReceiverProtocol::Unifying)
 }
 
-/// Whether `product_id` is a known Logitech receiver dongle of any family
-/// (Bolt, Unifying, or Lightspeed).
+/// Whether `product_id` is a known Logitech receiver dongle of any family.
 #[must_use]
 pub fn is_receiver_pid(product_id: u16) -> bool {
     find_receiver(LOGITECH_VENDOR_ID, product_id).is_some()
 }
 
-/// Human-readable name for a receiver identified by `product_id`, used to label
-/// it in the inventory. Lightspeed receivers share the Unifying protocol path
-/// but are surfaced under their own name.
+/// Lightspeed receivers share the Unifying protocol path but are surfaced under
+/// their own name.
 #[must_use]
 pub fn receiver_display_name(product_id: u16) -> &'static str {
     match find_receiver(LOGITECH_VENDOR_ID, product_id).map(|receiver| receiver.brand) {
@@ -113,8 +103,7 @@ pub fn receiver_display_name(product_id: u16) -> &'static str {
     }
 }
 
-/// The route that reaches a standalone raw-HID interface: its address,
-/// field for field. The one place an address becomes a route.
+/// The one place an address becomes a route.
 impl From<&RawDeviceAddress> for DeviceRoute {
     fn from(address: &RawDeviceAddress) -> Self {
         Self::RawHid {
@@ -128,7 +117,6 @@ impl From<&RawDeviceAddress> for DeviceRoute {
 }
 
 impl DeviceRoute {
-    /// Whether two receiver routes use the same physical HID transport.
     /// Direct routes cannot prove identity because they carry only VID/PID.
     #[must_use]
     pub fn shares_transport(&self, other: &Self) -> bool {
@@ -155,8 +143,7 @@ impl DeviceRoute {
         }
     }
 
-    /// The HID++ device index features are addressed at for this route: the
-    /// pairing slot for a Bolt device, the self-index for a direct one.
+    /// The HID++ device index features are addressed at for this route.
     #[must_use]
     pub fn device_index(&self) -> u8 {
         match self {
@@ -165,12 +152,9 @@ impl DeviceRoute {
         }
     }
 
-    /// The known keypad this route reaches, or `None` for any other device.
-    ///
     /// Only a direct route carries the USB identity the keypad registry is
-    /// keyed by, and the keypads it lists are wired-only. Everything that
-    /// needs "is this that keypad" — its LCD keys, its key grid — asks here
-    /// rather than matching a route against the registry itself.
+    /// keyed by, and the keypads it lists are wired-only. Ask here rather than
+    /// matching a route against the registry.
     #[must_use]
     pub fn keypad(&self) -> Option<&'static KeypadDescriptor> {
         let Self::Direct {
@@ -183,17 +167,11 @@ impl DeviceRoute {
         find_keypad(*vendor_id, *product_id)
     }
 
-    /// Build the route that reaches a paired device from a receiver inventory.
-    ///
-    /// Picks [`DeviceRoute::Unifying`] or [`DeviceRoute::Bolt`] based on the
-    /// receiver's identity in [`RECEIVERS`] (Unifying proper plus
-    /// protocol-compatible Nano and Lightspeed receivers). Any receiver that
-    /// does not speak the Unifying protocol — including future Bolt variants
-    /// whose PID is not yet registered — defaults to [`DeviceRoute::Bolt`] so
-    /// writes keep working rather than silently dropping.
-    /// [`DeviceRoute::Direct`] is used for directly-attached devices
-    /// (slot == [`DIRECT_DEVICE_INDEX`] with no receiver UID). Returns `None`
-    /// when the receiver UID is unknown (writes are skipped, not mis-routed).
+    /// Any receiver that does not speak the Unifying protocol — including future
+    /// Bolt variants whose PID is not yet registered — defaults to
+    /// [`DeviceRoute::Bolt`] so writes keep working rather than silently
+    /// dropping. Returns `None` when the receiver UID is unknown (writes are
+    /// skipped, not mis-routed).
     #[must_use]
     pub fn for_slot(inv: &DeviceInventory, slot: u8) -> Option<Self> {
         match &inv.receiver.unique_id {
@@ -204,10 +182,6 @@ impl DeviceRoute {
                 })
             }
             Some(uid) => {
-                // Default to Bolt for any receiver that does not speak the
-                // Unifying protocol. This covers both known Bolt receivers and
-                // any future Bolt-compatible receiver with a new PID — returning
-                // None would silently drop writes for such receivers.
                 if find_receiver(LOGITECH_VENDOR_ID, inv.receiver.product_id)
                     .is_none_or(|receiver| receiver.protocol != ReceiverProtocol::Bolt)
                 {
@@ -365,8 +339,6 @@ mod tests {
             keypad.keypad().map(|keypad| keypad.name),
             Some("MX Creative Keypad")
         );
-        // Another wired Logitech device, and the same product ID through a
-        // receiver slot, are not that keypad.
         let other = DeviceRoute::Direct {
             vendor_id: 0x046d,
             product_id: 0xc548,
