@@ -9,7 +9,10 @@ use crate::{
     channel::mock::{MockRawHidChannel, MockRawHidHandle, channel_with_reader},
     feature::{CreatableFeature, registry},
     nibble::U4,
-    protocol::v20::{Hidpp20Error, Message, MessageHeader},
+    protocol::{
+        DeviceIndex,
+        v20::{FeatureIndex, Hidpp20Error, Message, MessageHeader},
+    },
 };
 
 async fn channel() -> (Arc<crate::channel::HidppChannel>, MockRawHidHandle) {
@@ -19,8 +22,8 @@ async fn channel() -> (Arc<crate::channel::HidppChannel>, MockRawHidHandle) {
 
 fn reply(feature_index: u8, function: u8, payload: &[u8]) -> Message {
     let header = MessageHeader {
-        device_index: 0xff,
-        feature_index,
+        device_index: DeviceIndex::DIRECT,
+        feature_index: FeatureIndex::new(feature_index),
         function_id: U4::from_lo(function),
         software_id: U4::from_lo(1),
     };
@@ -46,7 +49,7 @@ fn registry_accepts_the_version_zero_features() {
 fn reads_the_pattern_with_function_one() {
     futures::executor::block_on(async {
         let (channel, handle) = channel().await;
-        let feature = PolarPatternFeature::new(channel, 0xff, 5);
+        let feature = PolarPatternFeature::new(channel, DeviceIndex::DIRECT, FeatureIndex::new(5));
         handle.queue_response(reply(5, 1, &[3]).into());
         assert_eq!(
             feature.get_pattern().await.unwrap(),
@@ -63,7 +66,7 @@ fn reads_the_pattern_with_function_one() {
 fn selects_the_pattern_with_function_two() {
     futures::executor::block_on(async {
         let (channel, handle) = channel().await;
-        let feature = PolarPatternFeature::new(channel, 0xff, 5);
+        let feature = PolarPatternFeature::new(channel, DeviceIndex::DIRECT, FeatureIndex::new(5));
         handle.queue_response(reply(5, 2, &[4]).into());
         assert_eq!(
             feature
@@ -83,7 +86,7 @@ fn selects_the_pattern_with_function_two() {
 fn a_pattern_outside_one_to_four_is_refused() {
     futures::executor::block_on(async {
         let (channel, handle) = channel().await;
-        let feature = PolarPatternFeature::new(channel, 0xff, 5);
+        let feature = PolarPatternFeature::new(channel, DeviceIndex::DIRECT, FeatureIndex::new(5));
         handle.queue_response(reply(5, 1, &[0]).into());
         assert!(matches!(
             feature.get_pattern().await,
@@ -96,7 +99,8 @@ fn a_pattern_outside_one_to_four_is_refused() {
 fn reads_the_headphone_volume_from_field_zero() {
     futures::executor::block_on(async {
         let (channel, handle) = channel().await;
-        let feature = HeadphoneVolumeFeature::new(channel, 0xff, 7);
+        let feature =
+            HeadphoneVolumeFeature::new(channel, DeviceIndex::DIRECT, FeatureIndex::new(7));
         handle.queue_response(reply(7, 2, &[0, 0, 0x02, 0x34]).into());
         assert_eq!(feature.get_volume().await.unwrap(), 52);
         assert_eq!(
@@ -110,7 +114,8 @@ fn reads_the_headphone_volume_from_field_zero() {
 fn writes_the_headphone_volume_with_the_level_kind() {
     futures::executor::block_on(async {
         let (channel, handle) = channel().await;
-        let feature = HeadphoneVolumeFeature::new(channel, 0xff, 7);
+        let feature =
+            HeadphoneVolumeFeature::new(channel, DeviceIndex::DIRECT, FeatureIndex::new(7));
         handle.queue_response(reply(7, 3, &[0, 0x02, 48]).into());
         assert_eq!(feature.set_volume(48).await.unwrap(), 48);
         assert_eq!(
@@ -124,7 +129,8 @@ fn writes_the_headphone_volume_with_the_level_kind() {
 fn a_volume_above_one_hundred_is_refused() {
     futures::executor::block_on(async {
         let (channel, handle) = channel().await;
-        let feature = HeadphoneVolumeFeature::new(channel, 0xff, 7);
+        let feature =
+            HeadphoneVolumeFeature::new(channel, DeviceIndex::DIRECT, FeatureIndex::new(7));
         handle.queue_response(reply(7, 2, &[0, 0, 0x02, 101]).into());
         assert!(matches!(
             feature.get_volume().await,
@@ -137,7 +143,7 @@ fn a_volume_above_one_hundred_is_refused() {
 fn reads_one_as_muted_from_field_zero() {
     futures::executor::block_on(async {
         let (channel, handle) = channel().await;
-        let feature = MicSettingsFeature::new(channel, 0xff, 8);
+        let feature = MicSettingsFeature::new(channel, DeviceIndex::DIRECT, FeatureIndex::new(8));
         handle.queue_response(reply(8, 2, &[0, 0, 0, 1]).into());
         assert!(feature.get_mute().await.unwrap());
         assert_eq!(
@@ -151,7 +157,7 @@ fn reads_one_as_muted_from_field_zero() {
 fn unmuting_writes_the_switch_kind_and_returns_the_echo() {
     futures::executor::block_on(async {
         let (channel, handle) = channel().await;
-        let feature = MicSettingsFeature::new(channel, 0xff, 8);
+        let feature = MicSettingsFeature::new(channel, DeviceIndex::DIRECT, FeatureIndex::new(8));
         handle.queue_response(reply(8, 3, &[0, 0, 0]).into());
         assert!(!feature.set_mute(false).await.unwrap());
         assert_eq!(
@@ -165,7 +171,7 @@ fn unmuting_writes_the_switch_kind_and_returns_the_echo() {
 fn a_mute_value_other_than_zero_or_one_is_refused() {
     futures::executor::block_on(async {
         let (channel, handle) = channel().await;
-        let feature = MicSettingsFeature::new(channel, 0xff, 8);
+        let feature = MicSettingsFeature::new(channel, DeviceIndex::DIRECT, FeatureIndex::new(8));
         handle.queue_response(reply(8, 2, &[0, 0, 0, 2]).into());
         assert!(matches!(
             feature.get_mute().await,
@@ -178,7 +184,7 @@ fn a_mute_value_other_than_zero_or_one_is_refused() {
 fn reads_the_gain_from_field_one() {
     futures::executor::block_on(async {
         let (channel, handle) = channel().await;
-        let feature = MicSettingsFeature::new(channel, 0xff, 8);
+        let feature = MicSettingsFeature::new(channel, DeviceIndex::DIRECT, FeatureIndex::new(8));
         handle.queue_response(reply(8, 2, &[0, 1, 0x02, 0x50]).into());
         assert_eq!(feature.get_gain().await.unwrap(), 80);
         assert_eq!(
@@ -192,7 +198,7 @@ fn reads_the_gain_from_field_one() {
 fn writes_the_gain_with_the_level_kind() {
     futures::executor::block_on(async {
         let (channel, handle) = channel().await;
-        let feature = MicSettingsFeature::new(channel, 0xff, 8);
+        let feature = MicSettingsFeature::new(channel, DeviceIndex::DIRECT, FeatureIndex::new(8));
         handle.queue_response(reply(8, 3, &[0, 0x02, 96]).into());
         assert_eq!(feature.set_gain(96).await.unwrap(), 96);
         assert_eq!(
@@ -204,8 +210,8 @@ fn writes_the_gain_with_the_level_kind() {
 
 fn short_reply(feature_index: u8, function: u8, payload: [u8; 3]) -> Message {
     let header = MessageHeader {
-        device_index: 0xff,
-        feature_index,
+        device_index: DeviceIndex::DIRECT,
+        feature_index: FeatureIndex::new(feature_index),
         function_id: U4::from_lo(function),
         software_id: U4::from_lo(1),
     };
@@ -216,7 +222,7 @@ fn short_reply(feature_index: u8, function: u8, payload: [u8; 3]) -> Message {
 fn a_short_read_reply_is_refused_not_read_as_zero() {
     futures::executor::block_on(async {
         let (channel, handle) = channel().await;
-        let feature = MicSettingsFeature::new(channel, 0xff, 8);
+        let feature = MicSettingsFeature::new(channel, DeviceIndex::DIRECT, FeatureIndex::new(8));
         handle.queue_response(short_reply(8, 2, [0, 1, 0x02]).into());
         assert!(matches!(
             feature.get_gain().await,
@@ -229,7 +235,7 @@ fn a_short_read_reply_is_refused_not_read_as_zero() {
 fn a_read_reply_about_another_field_is_refused() {
     futures::executor::block_on(async {
         let (channel, handle) = channel().await;
-        let feature = MicSettingsFeature::new(channel, 0xff, 8);
+        let feature = MicSettingsFeature::new(channel, DeviceIndex::DIRECT, FeatureIndex::new(8));
         // Asked for the gain (field 1), answered about mute (field 0).
         handle.queue_response(reply(8, 2, &[0, 0, 0, 1]).into());
         assert!(matches!(
@@ -243,7 +249,8 @@ fn a_read_reply_about_another_field_is_refused() {
 fn a_write_reply_without_the_kind_echo_is_refused() {
     futures::executor::block_on(async {
         let (channel, handle) = channel().await;
-        let feature = HeadphoneVolumeFeature::new(channel, 0xff, 7);
+        let feature =
+            HeadphoneVolumeFeature::new(channel, DeviceIndex::DIRECT, FeatureIndex::new(7));
         handle.queue_response(reply(7, 3, &[0, 0, 48]).into());
         assert!(matches!(
             feature.set_volume(48).await,
@@ -256,8 +263,12 @@ fn a_write_reply_without_the_kind_echo_is_refused() {
 fn a_read_reply_of_another_kind_is_refused() {
     futures::executor::block_on(async {
         let (channel, handle) = channel().await;
-        let volume = HeadphoneVolumeFeature::new(Arc::clone(&channel), 0xff, 7);
-        let settings = MicSettingsFeature::new(channel, 0xff, 8);
+        let volume = HeadphoneVolumeFeature::new(
+            Arc::clone(&channel),
+            DeviceIndex::DIRECT,
+            FeatureIndex::new(7),
+        );
+        let settings = MicSettingsFeature::new(channel, DeviceIndex::DIRECT, FeatureIndex::new(8));
         // Each value is legal for its reader; only the kind is not.
         handle.queue_response(reply(7, 2, &[0, 0, 0, 1]).into());
         assert!(matches!(
@@ -281,7 +292,7 @@ fn a_read_reply_of_another_kind_is_refused() {
 fn a_reply_that_does_not_echo_the_leading_zero_is_refused() {
     futures::executor::block_on(async {
         let (channel, handle) = channel().await;
-        let feature = MicSettingsFeature::new(channel, 0xff, 8);
+        let feature = MicSettingsFeature::new(channel, DeviceIndex::DIRECT, FeatureIndex::new(8));
         handle.queue_response(reply(8, 2, &[1, 1, 0x02, 62]).into());
         assert!(matches!(
             feature.get_gain().await,
@@ -301,7 +312,7 @@ fn a_reply_that_does_not_echo_the_leading_zero_is_refused() {
 fn reads_the_blend_without_the_write_flag() {
     futures::executor::block_on(async {
         let (channel, handle) = channel().await;
-        let feature = BlendFeature::new(channel, 0xff, 6);
+        let feature = BlendFeature::new(channel, DeviceIndex::DIRECT, FeatureIndex::new(6));
         handle.queue_response(reply(6, 2, &[0, 0, 51, 0]).into());
         assert_eq!(feature.get_blend().await.unwrap(), 51);
         assert_eq!(
@@ -315,7 +326,7 @@ fn reads_the_blend_without_the_write_flag() {
 fn writes_the_blend_with_the_write_flag() {
     futures::executor::block_on(async {
         let (channel, handle) = channel().await;
-        let feature = BlendFeature::new(channel, 0xff, 6);
+        let feature = BlendFeature::new(channel, DeviceIndex::DIRECT, FeatureIndex::new(6));
         handle.queue_response(reply(6, 2, &[1, 0, 30, 1]).into());
         assert_eq!(feature.set_blend(30).await.unwrap(), 30);
         assert_eq!(
@@ -329,7 +340,7 @@ fn writes_the_blend_with_the_write_flag() {
 fn a_blend_reply_to_the_other_call_or_out_of_range_is_refused() {
     futures::executor::block_on(async {
         let (channel, handle) = channel().await;
-        let feature = BlendFeature::new(channel, 0xff, 6);
+        let feature = BlendFeature::new(channel, DeviceIndex::DIRECT, FeatureIndex::new(6));
         // A write's answer, a reply without the echoed zero, and 101 %.
         for answer in [[1, 0, 51, 1], [0, 1, 51, 0], [0, 0, 101, 0]] {
             handle.queue_response(reply(6, 2, &answer).into());

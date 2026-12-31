@@ -23,9 +23,9 @@ use openlogi_core::hid::{HeadphoneVolume, MicBlend, MicGain, MicPattern};
 use tracing::info;
 
 use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
-use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
+use crate::{DeviceIndex, SharedChannel};
 
 /// How long the microphone may take to answer the ping that opens an
 /// operation.
@@ -149,7 +149,7 @@ async fn read_gain(feature: &MicSettingsFeature) -> Result<MicGain, WriteError> 
 /// The confirmation is the write's own echo.
 async fn write_gain(
     feature: &MicSettingsFeature,
-    index: u8,
+    index: DeviceIndex,
     gain: MicGain,
 ) -> Result<MicGain, WriteError> {
     const OP: HidppOperation = HidppOperation::WriteMicGain;
@@ -159,7 +159,7 @@ async fn write_gain(
         .map_err(|e| classify_settings(e, OP))?;
     let applied = MicGain::try_new(raw)
         .map_err(|_| classify_settings(Hidpp20Error::UnsupportedResponse, OP))?;
-    info!(index, %gain, %applied, "microphone gain written");
+    info!(index = index.get(), %gain, %applied, "microphone gain written");
     Ok(applied)
 }
 
@@ -173,14 +173,17 @@ async fn read_mute(feature: &MicSettingsFeature) -> Result<bool, WriteError> {
 /// The confirmation is the write's own echo.
 async fn write_mute(
     feature: &MicSettingsFeature,
-    index: u8,
+    index: DeviceIndex,
     mute: bool,
 ) -> Result<bool, WriteError> {
     let applied = feature
         .set_mute(mute)
         .await
         .map_err(|e| classify_settings(e, HidppOperation::WriteMicMute))?;
-    info!(index, mute, applied, "microphone mute written");
+    info!(
+        index = index.get(),
+        mute, applied, "microphone mute written"
+    );
     Ok(applied)
 }
 
@@ -197,7 +200,7 @@ async fn read_volume(feature: &HeadphoneVolumeFeature) -> Result<HeadphoneVolume
 /// The confirmation is the write's own echo.
 async fn write_volume(
     feature: &HeadphoneVolumeFeature,
-    index: u8,
+    index: DeviceIndex,
     volume: HeadphoneVolume,
 ) -> Result<HeadphoneVolume, WriteError> {
     const OP: HidppOperation = HidppOperation::WriteHeadphoneVolume;
@@ -207,7 +210,7 @@ async fn write_volume(
         .map_err(|e| classify_volume(e, OP))?;
     let applied = HeadphoneVolume::try_new(raw)
         .map_err(|_| classify_volume(Hidpp20Error::UnsupportedResponse, OP))?;
-    info!(index, %volume, %applied, "microphone headphone volume written");
+    info!(index = index.get(), %volume, %applied, "microphone headphone volume written");
     Ok(applied)
 }
 
@@ -222,7 +225,7 @@ async fn read_pattern(feature: &PolarPatternFeature) -> Result<MicPattern, Write
 /// The confirmation is the write's own echo.
 async fn write_pattern(
     feature: &PolarPatternFeature,
-    index: u8,
+    index: DeviceIndex,
     pattern: MicPattern,
 ) -> Result<MicPattern, WriteError> {
     let echoed = feature
@@ -231,7 +234,7 @@ async fn write_pattern(
         .map_err(|e| classify_pattern(e, HidppOperation::WriteMicPattern))?;
     let applied = from_wire(echoed);
     info!(
-        index,
+        index = index.get(),
         ?pattern,
         ?applied,
         "microphone polar pattern written"
@@ -251,7 +254,7 @@ async fn read_blend(feature: &BlendFeature) -> Result<MicBlend, WriteError> {
 /// The confirmation is the write's own echo.
 async fn write_blend(
     feature: &BlendFeature,
-    index: u8,
+    index: DeviceIndex,
     blend: MicBlend,
 ) -> Result<MicBlend, WriteError> {
     const OP: HidppOperation = HidppOperation::WriteMicBlend;
@@ -261,7 +264,7 @@ async fn write_blend(
         .map_err(|e| classify_blend(e, OP))?;
     let applied = MicBlend::try_new(raw)
         .map_err(|_| classify_blend(Hidpp20Error::UnsupportedResponse, OP))?;
-    info!(index, %blend, %applied, "microphone blend written");
+    info!(index = index.get(), %blend, %applied, "microphone blend written");
     Ok(applied)
 }
 
