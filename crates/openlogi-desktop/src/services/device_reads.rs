@@ -31,7 +31,7 @@ use crate::state::{
 
 const ROOT: &str = "device-read";
 
-const READ_RETRY_POLICY: RetryPolicy = RetryPolicy {
+pub(super) const READ_RETRY_POLICY: RetryPolicy = RetryPolicy {
     // Retry at once: a wait would add latency to device tabs.
     interval: Duration::ZERO,
     max_retries: Some(2),
@@ -65,7 +65,7 @@ pub(crate) trait DeviceSetting: PartialEq + MaybeSend + MaybeSync + Sized + 'sta
 
     /// A permanent error is not retried and shows the setting as unsupported.
     fn is_permanent(error: &WriteError) -> bool {
-        matches!(error, WriteError::FeatureUnsupported { .. })
+        feature_unsupported(error)
     }
 
     fn shown(_writes: &mut Self::Writes, reading: Arc<Self>) -> Arc<Self> {
@@ -544,7 +544,10 @@ impl DeviceReads {
         let fetch_route = route.clone();
         let fetcher = Retry::new(
             runtime,
-            move |_| read_ipc::<T>(fetch_route.clone(), commands.clone()),
+            move |_| {
+                let route = fetch_route.clone();
+                read_ipc(move |reply| T::request(route, reply), commands.clone())
+            },
             READ_RETRY_POLICY,
         )
         .retry_if(|error| !T::is_permanent(error));
@@ -559,11 +562,11 @@ impl DeviceReads {
             read_through(&client, query_key::<T>(&key), &handle);
         }
         let query = Query::from_handle(handle, cx);
-        let load = project_load(query.read(cx));
+        let load = project_load(query.read(cx), T::is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
             let query_state = query_state.read(cx);
-            let load = project_load::<T>(query_state);
+            let load = project_load(query_state, T::is_permanent);
             if state.device_reads_mut().update(&observed_key, flight, load) {
                 T::answered(state, &observed_key, query_state, confirms);
                 cx.emit(T::changed(observed_key.clone()));
@@ -949,13 +952,13 @@ pub(super) fn read_through<T>(
     }
 }
 
-async fn read_ipc<T: DeviceSetting>(
-    route: DeviceRoute,
+pub(super) async fn read_ipc<T>(
+    request: impl FnOnce(Reply<T>) -> Command,
     commands: mpsc::UnboundedSender<Command>,
 ) -> Result<Cached<T>, WriteError> {
     let (reply, result) = oneshot::channel();
     commands
-        .send(T::request(route, reply))
+        .send(request(reply))
         .map_err(|_| WriteError::AgentUnavailable)?;
     result
         .await
@@ -963,7 +966,14 @@ async fn read_ipc<T: DeviceSetting>(
         .map(|value| Some(Arc::new(value)))
 }
 
-fn project_load<T: DeviceSetting>(state: &QueryState<Cached<T>, WriteError>) -> Load<Arc<T>> {
+pub(super) fn feature_unsupported(error: &WriteError) -> bool {
+    matches!(error, WriteError::FeatureUnsupported { .. })
+}
+
+pub(super) fn project_load<T>(
+    state: &QueryState<Cached<T>, WriteError>,
+    is_permanent: impl FnOnce(&WriteError) -> bool,
+) -> Load<Arc<T>> {
     let data = state.data.as_deref().and_then(Option::as_ref);
     if state.is_validating && data.is_none() {
         return Load::Loading;
@@ -971,10 +981,10 @@ fn project_load<T: DeviceSetting>(state: &QueryState<Cached<T>, WriteError>) -> 
     if !state.is_validating
         && let Some(error) = state.error.as_deref()
     {
-        return if T::is_permanent(error) {
-            Load::Unsupported(error.to_string())
+        return if is_permanent(error) {
+            Load::Unsupported(error.clone())
         } else {
-            Load::Failed(error.to_string())
+            Load::Failed(error.clone())
         };
     }
     data.cloned().map_or(Load::Unknown, Load::Ready)
@@ -1048,18 +1058,18 @@ mod tests {
 
     #[test]
     fn swr_state_projects_to_the_five_load_states() {
+        let project_load = |state: &QueryState<Cached<DpiInfo>, WriteError>| {
+            super::project_load(state, DpiInfo::is_permanent)
+        };
         let info = Arc::new(DpiInfo {
             current: Dpi::new(1600),
             capabilities: DpiCapabilities::new(vec![800, 1600]).expect("valid DPI list"),
         });
         assert_eq!(
-            project_load(&state::<DpiInfo>(None, None, false, false)),
+            project_load(&state(None, None, false, false)),
             Load::Unknown
         );
-        assert_eq!(
-            project_load(&state::<DpiInfo>(None, None, true, true)),
-            Load::Loading
-        );
+        assert_eq!(project_load(&state(None, None, true, true)), Load::Loading);
         assert_eq!(
             project_load(&state(
                 Some(Arc::new(Some(info.clone()))),
@@ -1078,24 +1088,24 @@ mod tests {
             )),
             Load::Ready(info.clone())
         );
-        assert!(matches!(
+        assert_eq!(
             project_load(&state(
                 Some(Arc::new(Some(info))),
                 Some(Arc::new(WriteError::AgentUnavailable)),
                 false,
                 false,
             )),
-            Load::Failed(_)
-        ));
-        assert!(matches!(
-            project_load(&state::<DpiInfo>(
+            Load::Failed(WriteError::AgentUnavailable)
+        );
+        assert_eq!(
+            project_load(&state(
                 None,
                 Some(Arc::new(WriteError::EmptyDpiList)),
                 false,
                 false,
             )),
-            Load::Unsupported(_)
-        ));
+            Load::Unsupported(WriteError::EmptyDpiList)
+        );
     }
 
     #[test]
@@ -1108,7 +1118,7 @@ mod tests {
         let validating = state(Some(Arc::new(Some(optimistic.clone()))), None, false, true);
 
         assert_eq!(
-            project_load(&validating),
+            project_load(&validating, SmartShiftStatus::is_permanent),
             Load::Ready(optimistic.clone()),
             "the optimistic value stays visible while confirmation is in flight"
         );

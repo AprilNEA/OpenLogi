@@ -56,3 +56,30 @@ rule:
         - kind: field_declaration
         - kind: parameter
     - regex: '\b(write|write_id|confirms):\s*(Option<)?u64\b'
+---
+id: gui-device-read-policy-owner
+language: rust
+severity: error
+message: services/device_reads.rs owns retry and Load projection for device reads; reuse READ_RETRY_POLICY and project_load instead of rebuilding the policy.
+files:
+  - crates/openlogi-desktop/src/services/*reads.rs
+ignores:
+  - crates/openlogi-desktop/src/services/device_reads.rs
+rule:
+  any:
+    - pattern: RetryPolicy { $$$FIELDS }
+    - pattern:
+        context: 'type Snapshot = QueryState<$DATA, WriteError>;'
+        selector: generic_type
+---
+id: gui-read-request-owner
+language: rust
+severity: error
+message: services/ipc/request.rs read_requests! owns route-scoped reads and unavailable replies; add a read_requests! entry instead of another Request implementation.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+rule:
+  pattern: impl Request for $NAME { $$$BODY }
+constraints:
+  NAME:
+    regex: '^Read[A-Z]'

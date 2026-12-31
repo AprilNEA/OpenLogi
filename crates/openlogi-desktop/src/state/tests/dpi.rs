@@ -40,7 +40,7 @@ fn the_configured_value_is_used_while_the_live_read_is_pending() {
 
 #[test]
 fn the_configured_value_is_used_when_the_live_read_failed() {
-    let failed = Load::Failed("device unreachable".to_string());
+    let failed = Load::Failed(WriteError::AgentUnavailable);
     assert_eq!(
         resolve_dpi(Some(&failed), Some(Dpi::new(400))),
         Dpi::new(400)

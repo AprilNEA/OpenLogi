@@ -467,14 +467,16 @@ mod tests {
             (ForceSensingLoad::Unknown, None, true),
             (ForceSensingLoad::Loading, None, true),
             (
-                ForceSensingLoad::Failed("unreachable".to_string()),
+                ForceSensingLoad::Failed(openlogi_core::hid::WriteError::AgentUnavailable),
                 None,
                 true,
             ),
             (ForceSensingLoad::Ready(Arc::new(PANEL)), Some(PANEL), true),
             (ForceSensingLoad::Ready(Arc::new(unchangeable)), None, false),
             (
-                ForceSensingLoad::Unsupported("no 0x19c0".to_string()),
+                ForceSensingLoad::Unsupported(openlogi_core::hid::WriteError::FeatureUnsupported {
+                    feature_hex: 0x19c0,
+                }),
                 None,
                 false,
             ),

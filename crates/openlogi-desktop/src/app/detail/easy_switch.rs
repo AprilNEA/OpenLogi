@@ -671,7 +671,12 @@ mod tests {
                 "no channels"
             );
             assert!(
-                !card(Load::Unsupported("0x1815".into()), true),
+                !card(
+                    Load::Unsupported(WriteError::FeatureUnsupported {
+                        feature_hex: 0x1815
+                    }),
+                    true
+                ),
                 "the read found no hosts feature"
             );
             for load in [Load::Unknown, Load::Loading] {
@@ -686,7 +691,7 @@ mod tests {
                 "an offline device keeps its last reading"
             );
             assert!(
-                card(Load::Failed("timeout".into()), true),
+                card(Load::Failed(WriteError::AgentUnavailable), true),
                 "a failed read offers a retry"
             );
         });

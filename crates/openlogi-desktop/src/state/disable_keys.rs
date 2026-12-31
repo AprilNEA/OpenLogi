@@ -2615,8 +2615,10 @@ mod tests {
         for load in [
             Load::Unknown,
             Load::Loading,
-            Load::Failed("read failed".into()),
-            Load::Unsupported("unsupported".into()),
+            Load::Failed(WriteError::AgentUnavailable),
+            Load::Unsupported(WriteError::FeatureUnsupported {
+                feature_hex: 0x4521,
+            }),
         ] {
             let facts = GateFacts {
                 load,

@@ -77,8 +77,10 @@ fn only_a_rate_the_last_reading_lists_is_a_pick_target() {
     for unread in [
         Load::Unknown,
         Load::Loading,
-        Load::Failed("unreachable".to_string()),
-        Load::Unsupported("no report-rate feature".to_string()),
+        Load::Failed(WriteError::AgentUnavailable),
+        Load::Unsupported(WriteError::FeatureUnsupported {
+            feature_hex: 0x8061,
+        }),
     ] {
         assert!(pick_target(&unread, ReportRate::new(1000)).is_none());
     }

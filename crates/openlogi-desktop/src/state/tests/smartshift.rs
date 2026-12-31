@@ -33,7 +33,7 @@ fn smartshift_write_feedback_requires_the_written_value() {
         smartshift_write_outcome(
             expected,
             Some(&Load::<Arc<SmartShiftStatus>>::Failed(
-                "timeout".to_string(),
+                WriteError::AgentUnavailable
             ))
         ),
         Some(ConfirmationOutcome::Failed)

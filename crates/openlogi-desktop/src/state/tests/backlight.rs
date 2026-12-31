@@ -192,8 +192,10 @@ fn a_change_targets_a_reading_that_accepts_it_and_is_altered_by_it() {
     for unread in [
         Load::Unknown,
         Load::Loading,
-        Load::Failed("unreachable".to_string()),
-        Load::Unsupported("no backlight feature".to_string()),
+        Load::Failed(WriteError::AgentUnavailable),
+        Load::Unsupported(WriteError::FeatureUnsupported {
+            feature_hex: 0x1982,
+        }),
     ] {
         assert_eq!(
             change_target(&unread, BacklightChange::Enabled(false)),
