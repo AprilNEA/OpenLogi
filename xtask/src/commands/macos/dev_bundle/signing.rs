@@ -1,5 +1,3 @@
-//! Which certificate the dev bundle is signed with, and remembering it.
-//!
 //! macOS ties an Accessibility or Input-Monitoring grant to the bundle's
 //! designated requirement, which for a development certificate pins the leaf
 //! cert. Signing the dev bundles with a *different* certificate therefore
@@ -21,30 +19,26 @@ use xshell::{Shell, cmd};
 
 use super::super::bundle::quoted_identity;
 
-/// The prefix that marks a local development certificate.
 const DEVELOPMENT: &str = "Apple Development:";
 
-/// How the dev bundle gets signed.
 pub(super) enum Signing {
-    /// With a real development certificate, so grants survive a rebuild.
+    /// Grants survive a rebuild.
     Identity(String),
-    /// No certificate is available. Ad-hoc signatures are identified by their
-    /// own hash, so every rebuild is a new identity and the grants go with it.
+    /// Ad-hoc signatures are identified by their own hash, so every rebuild is a
+    /// new identity and the grants go with it.
     AdHoc,
-    /// `OPENLOGI_DEV_CODESIGN=0`.
     Skipped,
 }
 
 impl Signing {
-    /// Whether the executable must be copied into the bundle rather than
-    /// hardlinked: `codesign` rewrites the Mach-O in place, and a hardlink
-    /// would corrupt Cargo's own artifact behind its back.
+    /// `codesign` rewrites the Mach-O in place, and a hardlink would corrupt
+    /// Cargo's own artifact behind its back.
     pub(super) const fn rewrites_binaries(&self) -> bool {
         !matches!(self, Self::Skipped)
     }
 
-    /// Sign `targets` in the order given — nested helpers before the app that
-    /// seals them, since an outer signature covers what is already inside.
+    /// `targets` lists nested helpers before the app that seals them, since an
+    /// outer signature covers what is already inside.
     pub(super) fn run(&self, targets: &[PathBuf]) -> Result<()> {
         let identity = match self {
             Self::Identity(identity) => identity.as_str(),
@@ -63,8 +57,6 @@ impl Signing {
     }
 }
 
-/// Decide how to sign, announcing anything that costs the developer a grant.
-///
 /// `app` is consulted when nothing is remembered yet: an existing bundle is
 /// itself a record of the choice, and the one the current grants are tied to,
 /// so inheriting it means introducing the state file cannot be the thing that
@@ -117,8 +109,7 @@ pub(super) fn resolve(app: &Path) -> Result<Signing> {
     Ok(Signing::Identity(first.clone()))
 }
 
-/// Every development certificate in the keychain, sorted so that even a first
-/// run on a fresh machine is deterministic.
+/// Sorted so that even a first run on a fresh machine is deterministic.
 fn development_identities() -> Result<Vec<String>> {
     let sh = Shell::new()?;
     let Ok(output) = cmd!(sh, "security find-identity -v -p codesigning").read() else {
@@ -133,7 +124,6 @@ fn development_identities() -> Result<Vec<String>> {
     Ok(identities)
 }
 
-/// The certificate an already-built bundle carries, if it is readable.
 fn signed_with(app: &Path) -> Option<String> {
     let sh = Shell::new().ok()?;
     // `codesign -d` writes its report to stderr, which `read_stderr` collects.
@@ -148,8 +138,8 @@ fn signed_with(app: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Where the choice is kept: under the dev profile's config directory, which
-/// `cargo clean` does not touch.
+/// Under the dev profile's config directory, which `cargo clean` does not
+/// touch.
 fn state_path() -> Result<PathBuf> {
     Ok(paths::config_dir_for(super::CHANNEL.into())
         .context("resolving the dev profile's config directory")?

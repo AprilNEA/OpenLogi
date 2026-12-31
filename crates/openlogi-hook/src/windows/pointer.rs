@@ -1,4 +1,3 @@
-//! Read-only native HWND hit-testing and exact foreground identity checks.
 #![expect(unsafe_code, reason = "read-only Win32 window and cursor queries")]
 
 use std::sync::{Mutex, PoisonError};
@@ -12,8 +11,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::hook::application_for_process;
 use crate::{PointerContext, PointerTarget};
 
-/// The previous lookup's root window, keyed with its owning PID so a recycled
-/// HWND cannot inherit another process's identity.
+/// Keyed with its owning PID so a recycled HWND cannot inherit another
+/// process's identity.
 struct Resolved {
     window: usize,
     process_id: Option<i32>,
@@ -29,9 +28,8 @@ pub(crate) fn pointer_context_supported() -> bool {
 }
 
 impl PointerContext {
-    /// **Windows only.** Whether this session can read the cursor at all. It
-    /// cannot while another desktop takes the input — the lock screen, a UAC
-    /// prompt, a disconnected remote session — and every
+    /// **Windows only.** False while another desktop takes the input — the lock
+    /// screen, a UAC prompt, a disconnected remote session — and every
     /// [`pointer_context`](crate::pointer_context) lookup then reports
     /// [`PointerTarget::Unavailable`], for as long as the user is away.
     #[must_use]
@@ -130,7 +128,6 @@ pub(crate) fn pointer_context() -> Option<PointerContext> {
     Some(context)
 }
 
-/// Classify a root window the cache has not seen under this owner.
 fn resolve(window: HWND, process_id: Option<i32>) -> Option<PointerContext> {
     if is_desktop(window) {
         return Some(PointerContext {

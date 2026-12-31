@@ -200,10 +200,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       # `rust-toolchain.toml` pins the channel to `stable`, and rustup honours
-      # that file over whatever toolchain this job installs — so for its whole
-      # life this check silently ran stable and never once verified the floor.
-      # RUSTUP_TOOLCHAIN outranks the file, and the install step below reads it;
-      # keep it in step with `rust-version`.
+      # that file over whatever toolchain this job installs, so without
+      # RUSTUP_TOOLCHAIN, which outranks the file, this check would silently
+      # run stable. The install step below reads it too; keep it in step with
+      # `rust-version`.
       RUSTUP_TOOLCHAIN: "1.100"
     strategy:
       fail-fast: false
@@ -265,8 +265,7 @@ jobs:
             pkg-config
       # Everything except the GPUI crates, which would drag the whole graphics
       # toolchain into this job. Excluding by name rather than listing the
-      # covered crates keeps a new crate documented by default — the hid-only
-      # version of this step let five broken links rot in `openlogi-core`.
+      # covered crates keeps a new crate documented by default.
       - name: cargo doc
         env:
           RUSTDOCFLAGS: "-D warnings"
@@ -277,11 +276,6 @@ jobs:
             --exclude openlogi-overlay \
             --exclude openlogi-agent
 
-  # openlogi-core / openlogi-hid / openlogi-assets / openlogi / openlogi-hook
-  # all compile on Linux today (the hook crate has stubs for non-macOS targets).
-  # openlogi-desktop needs GPUI's wayland / x11 system libs; the same dependency set
-  # the clippy job installs is sufficient. Test workspace there as well so the
-  # config-roundtrip and binding suites run on a non-macOS host.
   test-linux:
     needs: fmt
     # A formatting failure must not suppress tests after successful path detection.
@@ -354,9 +348,8 @@ jobs:
       - if: ${{ matrix.target }}
         run: cargo test --workspace --all-targets --target ${{ matrix.target }}
 
-  # Runs the workspace's tests on Windows — including the `cfg(windows)` ones,
-  # which `clippy (windows)` only compiles and no other host can execute. The
-  # same shape as the Linux job: everything but the desktop crate.
+  # The only job that executes the `cfg(windows)` tests: `clippy (windows)`
+  # just compiles them, and no other host can run them.
   test-windows:
     needs: fmt
     # A formatting failure must not suppress tests after successful path detection.

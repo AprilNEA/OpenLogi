@@ -72,11 +72,9 @@ jobs:
         id: version
         run: cargo xtask release version --tag "$GITHUB_REF_NAME"
 
-  # Build (and sign/notarize) every platform's installers. The build matrix
-  # lives in a reusable workflow so PRs / manual dispatches can build the same
-  # installers UNSIGNED for testing; a tag run passes sign: true for the
-  # signed, notarized artifacts the publish job ships. A branch dispatch
-  # builds unsigned: the `release` environment would refuse it anyway.
+  # The build matrix lives in a reusable workflow so PRs / manual dispatches
+  # can build the same installers UNSIGNED for testing. A branch dispatch
+  # builds unsigned too: the `release` environment would refuse it anyway.
   build:
     name: Build installers
     needs: version
@@ -321,8 +319,7 @@ jobs:
           trap 'rm -f "$key_file"' EXIT
           # The secret key file is stored base64-encoded in 1Password so its two
           # lines survive paste/round-trip (a raw multi-line value can have its
-          # newline mangled to a space — see the GitHub App key note above).
-          # `tr -d` drops any wrapping whitespace before decoding.
+          # newline mangled to a space).
           printf '%s' "$OPENLOGI_UPDATE_MINISIGN_SECRET_KEY" | tr -d '[:space:]' | base64 -d > "$key_file"
           # The installer, Windows binaries, and Linux packages get the same
           # minisign treatment as the DMGs: manual verification today, and the
@@ -451,7 +448,7 @@ jobs:
 
       # Bundles that embed Sparkle read one feed per architecture; older
       # bundles read latest.json, and update into a Sparkle one through it.
-      # The manifests go up first, then the feeds, as before records.
+      # The manifests go up first, then the feeds.
       - name: Upload the channel files to R2
         env:
           AWS_ACCESS_KEY_ID: ${{ env.CLOUDFLARE_R2_ACCESS_KEY_ID }}

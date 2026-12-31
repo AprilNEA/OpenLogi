@@ -1,5 +1,5 @@
-//! The controls panel's hardware boundary. Tests substitute the UVC transfers,
-//! not the panel's load lifecycle, rows, or persistence.
+//! Tests substitute the UVC transfers, not the panel's load lifecycle, rows, or
+//! persistence.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,8 +10,7 @@ use tracing::debug;
 
 use crate::ui::commit_slider::SliderRange;
 
-/// The UVC calls the panel makes. `Send + Sync` because the initial read runs
-/// on the background executor.
+/// `Send + Sync` because the initial read runs on the background executor.
 pub(super) trait Uvc: Send + Sync {
     fn read_camera_state(&self, uid: &str) -> Result<CameraState, ControlError>;
     fn apply_settings(
@@ -54,11 +53,11 @@ impl Uvc for SystemUvc {
     }
 }
 
-/// The panel's camera access. A background load holds its camera's lock from
-/// the first read through the re-apply, so a newer load of the same camera
-/// reads only after an older one finished writing. Edits never take a lock:
-/// a camera's edits open only once its newest load has landed, by when every
-/// older load of it is canceled and will not write.
+/// A background load holds its camera's lock from the first read through the
+/// re-apply, so a newer load of the same camera reads only after an older one
+/// finished writing. Edits never take a lock: a camera's edits open only once
+/// its newest load has landed, by when every older load of it is canceled and
+/// will not write.
 pub(super) struct Hardware {
     uvc: Arc<dyn Uvc>,
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -96,8 +95,6 @@ impl Hardware {
     }
 }
 
-/// Set when the panel drops the load that owns it: the camera changed, or the
-/// panel went away. The load checks it before writing.
 #[derive(Default)]
 pub(super) struct Cancel(Arc<AtomicBool>);
 
@@ -113,8 +110,7 @@ impl Drop for Cancel {
     }
 }
 
-/// The settings saved for a camera, gathered on the UI thread so the load can
-/// run without touching `AppState`.
+/// Gathered on the UI thread so the load can run without touching `AppState`.
 #[derive(Default)]
 pub(super) struct Saved {
     pub(super) autos: Vec<(AutoToggle, bool)>,
@@ -137,30 +133,24 @@ impl Saved {
     }
 }
 
-/// What a background load publishes to the panel.
 pub(super) struct Loaded {
-    /// The state to build rows from — ranges and defaults as the device
-    /// reports them, each `current` what the hardware holds after the saved
-    /// settings were re-asserted. `None` when the camera is unreachable or a
-    /// rejected re-apply left its state unknown.
+    /// Each `current` is what the hardware holds after the saved settings were
+    /// re-asserted. `None` when the camera is unreachable or a rejected
+    /// re-apply left its state unknown.
     pub(super) state: Option<CameraState>,
     /// The saved settings did not stick, so the active profile no longer
     /// describes the hardware.
     pub(super) reapply_failed: bool,
 }
 
-/// Read the camera and re-assert the saved auto/value differences in one
-/// batched device-open. Blocking: runs on the background executor.
+/// Blocking: runs on the background executor.
 ///
-/// Saved auto states win over the device's, then saved values win for
-/// controls whose auto is off. `apply_settings` isn't atomic — it writes the
-/// auto mode, then the value — so a rejected batch can leave the hardware
-/// between states and the pre-write snapshot untrustworthy: the device is
-/// re-read, and a re-read that also fails yields no state rather than the stale
-/// pre-write one.
+/// `apply_settings` isn't atomic — it writes the auto mode, then the value — so
+/// a rejected batch can leave the hardware between states and the pre-write
+/// snapshot untrustworthy: the device is re-read, and a re-read that also fails
+/// yields no state rather than the stale pre-write one.
 ///
-/// A load whose `canceled` flag is set by the time it would write returns
-/// without writing; nothing reads its result.
+/// Nothing reads the result of a canceled load.
 pub(super) fn load(hw: &Hardware, uid: &str, saved: &Saved, canceled: &AtomicBool) -> Loaded {
     let uvc = hw.uvc.as_ref();
     let camera = hw.camera_lock(uid);
@@ -225,8 +215,6 @@ pub(super) fn load(hw: &Hardware, uid: &str, saved: &Saved, canceled: &AtomicBoo
             };
         }
     };
-    // Keep the first read's rows; take each `current` from the live read,
-    // falling back to the first read for anything the re-read lost.
     for ((toggle, st), (_, first)) in state.autos.iter_mut().zip(&read.autos) {
         st.current = live
             .autos

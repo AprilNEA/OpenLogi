@@ -1,6 +1,3 @@
-//! Pre-warmed hidden ring window, opened once when the macOS overlay starts
-//! and reused across every Actions Ring invocation.
-//!
 //! On macOS, creating a fresh GPUI window (`NSPanel` + `CAMetalLayer` + Metal
 //! renderer) cost ~81 ms on the first invocation and ~19 ms on every steady-state
 //! invocation thereafter. Opening the single reusable `RingView` window hidden at
@@ -19,8 +16,6 @@ use tracing::debug;
 use crate::platform;
 use crate::ring::{Geometry, RingPointer, RingView, ring_window_options, window_title};
 
-/// The reusable ring window, sized like a medium ring, opened hidden and
-/// non-focusing.
 fn options() -> WindowOptions {
     let edge = px(Geometry::of(ActionRingSize::Medium).window);
     WindowOptions {
@@ -33,9 +28,6 @@ fn options() -> WindowOptions {
     }
 }
 
-/// Pre-create the single parked `RingView` window if one does not already
-/// exist, warm its Metal renderer off screen, and leave it parked for reuse.
-///
 /// Await it before presenting a ring: an invocation that came while the window
 /// was still opening would not find it, and would open a second one.
 pub(crate) async fn warm_up(cx: &mut AsyncApp) {

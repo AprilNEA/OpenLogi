@@ -11,40 +11,35 @@ use super::{CALL_TIMEOUT, LINGER, Link, Role, SETUP_TIMEOUT};
 #[cfg(test)]
 mod tests;
 
-/// Where a pairing attempt stands, and what it holds there: the peer once
-/// known, the link while connected, and one deadline whose meaning the
-/// stage gives.
-///
-/// `C` is the connection, `Arc<FlowConnection>` in the agent. Only the
-/// named transitions change the stage; one the stage does not allow
+/// Only the named transitions change the stage; one the stage does not allow
 /// answers [`InvalidTransition`] and changes nothing.
 pub(super) struct Stage<C> {
     step: Step<C>,
 }
 
 enum Step<C> {
-    /// This side dials the computer the user picked: `peer` is the one
-    /// found, `None` for an address the user typed.
+    /// `peer` is `None` for an address the user typed.
     Dialing {
         peer: Option<FlowPairingPeer>,
         timeout: Instant,
     },
-    /// Another computer connects to this one. The user sees nothing yet.
-    Accepting { timeout: Instant },
-    /// Connected; the setup timeout still bounds the way to the code.
-    Connected { live: Live<C>, timeout: Instant },
-    /// The responder set how long the code stays valid, which now bounds
-    /// the attempt. Both sides show it: connecting until both nonces are
-    /// verified, then the code, then waiting for the peer once this side
-    /// confirmed.
+    Accepting {
+        timeout: Instant,
+    },
+    /// The setup timeout still bounds the way to the code.
+    Connected {
+        live: Live<C>,
+        timeout: Instant,
+    },
+    /// The responder set how long the code stays valid, which now bounds the
+    /// attempt. The user sees the code only once both nonces are verified.
     Code {
         live: Live<C>,
         timeout: Instant,
         /// This side's `PairConfirm` is out and unanswered.
         confirming: bool,
     },
-    /// The attempt ended, and its ceremony with it. The connection stays
-    /// open until the peer closes it or `linger` passes.
+    /// The connection stays open until the peer closes it or `linger` passes.
     Ending {
         connection: C,
         ending: Ending,
@@ -52,7 +47,6 @@ enum Step<C> {
     },
 }
 
-/// A connected attempt that has not ended.
 #[derive(Clone)]
 pub(super) struct Live<C> {
     role: Role,
@@ -61,36 +55,29 @@ pub(super) struct Live<C> {
 }
 
 impl<C> Live<C> {
-    /// Which side of the ceremony this one plays.
     pub(super) const fn role(&self) -> Role {
         self.role
     }
 
-    /// The other computer, as it introduced itself on the connection.
     pub(super) const fn peer(&self) -> &FlowPairingPeer {
         &self.peer
     }
 }
 
-/// Why an ended attempt still holds its connection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Ending {
-    /// Its last frames are on their way to the peer.
     Flushing,
     /// The peer is saved; this side's `PairConfirm`, which the peer needs to
     /// save this side, may still be on its way.
     Paired,
 }
 
-/// When an attempt's deadline passes, and what that means.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Deadline {
-    /// The running attempt fails with `failure`.
     Timeout {
         at: Instant,
         failure: FlowPairingFailure,
     },
-    /// The ended attempt closes its connection.
     Linger(Instant),
 }
 
@@ -102,12 +89,10 @@ impl Deadline {
     }
 }
 
-/// A transition the attempt's stage does not allow.
 #[derive(Debug, Eq, PartialEq)]
 pub(super) struct InvalidTransition;
 
 impl<C> Stage<C> {
-    /// Dialing the computer the user picked, from `now`.
     pub(super) fn dialing(peer: Option<FlowPairingPeer>, now: Instant) -> Self {
         Self {
             step: Step::Dialing {
@@ -117,7 +102,6 @@ impl<C> Stage<C> {
         }
     }
 
-    /// Accepting a computer that connects, from `now`.
     pub(super) fn accepting(now: Instant) -> Self {
         Self {
             step: Step::Accepting {
@@ -143,8 +127,6 @@ impl<C> Stage<C> {
         }
     }
 
-    /// Whether the user sees the attempt. One another computer started
-    /// shows once its code's validity runs; an ended one no longer shows.
     pub(super) fn shown(&self) -> bool {
         match &self.step {
             Step::Dialing { .. } | Step::Code { .. } => true,
@@ -153,7 +135,6 @@ impl<C> Stage<C> {
         }
     }
 
-    /// What the user sees of the attempt, `None` while it is not shown.
     pub(super) fn phase(&self) -> Option<FlowPairingPhase> {
         if !self.shown() {
             return None;
@@ -183,7 +164,6 @@ impl<C> Stage<C> {
         Some(phase)
     }
 
-    /// The other computer, while the attempt runs and knows it.
     pub(super) fn peer(&self) -> Option<&FlowPairingPeer> {
         match &self.step {
             Step::Dialing { peer, .. } => peer.as_ref(),
@@ -192,7 +172,6 @@ impl<C> Stage<C> {
         }
     }
 
-    /// The connected attempt, until it ends.
     pub(super) const fn live(&self) -> Option<&Live<C>> {
         match &self.step {
             Step::Connected { live, .. } | Step::Code { live, .. } => Some(live),
@@ -222,9 +201,7 @@ impl<C> Stage<C> {
         }
     }
 
-    /// The dial or the inbound handshake connected to `peer` over `link`;
-    /// the setup timeout runs on. Answers the role the connection gives
-    /// this side: the side that dialed starts the ceremony.
+    /// The setup timeout runs on. The side that dialed starts the ceremony.
     pub(super) fn connect(
         &mut self,
         peer: FlowPairingPeer,
@@ -238,13 +215,11 @@ impl<C> Stage<C> {
         Ok(role)
     }
 
-    /// This side's `PairConfirm` went out.
     pub(super) fn confirm_sent(&mut self) -> Result<(), InvalidTransition> {
         *self.ensure_code()? = true;
         Ok(())
     }
 
-    /// This side's `PairConfirm` was answered.
     pub(super) fn confirm_answered(&mut self) -> Result<(), InvalidTransition> {
         *self.ensure_code()? = false;
         Ok(())
@@ -265,7 +240,6 @@ impl<C> Stage<C> {
         }
     }
 
-    /// The code step's `confirming`.
     const fn ensure_code(&mut self) -> Result<&mut bool, InvalidTransition> {
         match &mut self.step {
             Step::Code { confirming, .. } => Ok(confirming),
@@ -279,8 +253,6 @@ impl<C> Stage<C> {
 }
 
 impl<C: Clone> Stage<C> {
-    /// The responder's `PairPrompted` keeps the code valid for `valid_for`
-    /// from `now`, which replaces the setup timeout.
     pub(super) fn prompted(
         &mut self,
         valid_for: Duration,
@@ -295,14 +267,12 @@ impl<C: Clone> Stage<C> {
         Ok(())
     }
 
-    /// End the attempt and let what it sent reach the peer.
     pub(super) fn flush(&mut self, now: Instant) -> Result<(), InvalidTransition> {
         self.end(Ending::Flushing, now + LINGER).map(drop)
     }
 
-    /// Both users confirmed and this side saved the peer: end the attempt,
-    /// handing back its ceremony. While this side's `PairConfirm` is out,
-    /// the connection waits for its answer.
+    /// While this side's `PairConfirm` is out, the connection waits for its
+    /// answer.
     pub(super) fn paired(&mut self, now: Instant) -> Result<Live<C>, InvalidTransition> {
         let wait = if *self.ensure_code()? {
             CALL_TIMEOUT

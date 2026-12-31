@@ -16,20 +16,16 @@ use crate::{
     protocol::{self, ProtocolVersion, v20::Hidpp20Error},
 };
 
-/// Represents a single HID++ device connected to a [`HidppChannel`].
-///
-/// This is used only for peripheral devices and not receivers.
+/// A HID++ peripheral device, not a receiver, on a [`HidppChannel`].
 #[derive(Clone)]
 pub struct Device {
-    /// The underlying HID++ channel.
     chan: Arc<HidppChannel>,
 
-    /// Cached handle to the root feature. [`Self::new`] always installs one
-    /// before returning, so [`Self::root`] can hand it back directly instead
-    /// of going through the generic (and fallible) `features` lookup.
+    /// [`Self::new`] always installs one before returning, so [`Self::root`] can
+    /// hand it back directly instead of going through the generic (and fallible)
+    /// `features` lookup.
     root: Arc<RootFeature>,
 
-    /// The initialized implementation of features the device supports.
     features: HashMap<TypeId, Arc<dyn Feature>>,
 
     /// The index of the device on the HID++ channel.
@@ -41,15 +37,6 @@ pub struct Device {
 
 impl Device {
     /// Tries to initialize a device on a HID++ channel.
-    ///
-    /// This will automatically ping the device to determine the protocol
-    /// version it supports via [`protocol::determine_version`].
-    ///
-    /// Returns [`DeviceError::DeviceNotFound`] if there is no device with the
-    /// specified index connected to the channel.
-    ///
-    /// Returns [`DeviceError::UnsupportedProtocolVersion`] if the device only
-    /// supports [`ProtocolVersion::V10`].
     pub async fn new(chan: Arc<HidppChannel>, device_index: u8) -> Result<Self, DeviceError> {
         let version = protocol::determine_version(&chan, device_index).await?;
         Self::from_version(chan, device_index, version)
@@ -95,29 +82,20 @@ impl Device {
         })
     }
 
-    /// A convenience wrapper around [`Self::get_feature`] to obtain the root
-    /// feature.
+    /// Obtains the root feature.
     #[must_use]
     pub fn root(&self) -> Arc<RootFeature> {
         Arc::clone(&self.root)
     }
 
-    /// Adds a new feature implementation to the list of available features.
-    /// This will override an existing implementation of the same type.
-    /// The caller is responsible for making sure the device actually supports
-    /// the feature.
+    /// Overrides an existing implementation of the same type. The caller is
+    /// responsible for making sure the device actually supports the feature.
     pub fn add_feature_instance<F: Feature>(&mut self, feature: F) -> Arc<F> {
         insert_feature(&mut self.features, feature)
     }
 
-    /// Adds a new feature implementation to the list of available features.
-    /// This will override an existing implementation of the same type.
     /// The caller is responsible for making sure the device actually supports
     /// the feature.
-    ///
-    /// This method uses [`CreatableFeature`] to automatically create an
-    /// instance of the feature implementation and adds it using
-    /// [`Self::add_feature_instance`].
     pub fn add_feature<F: CreatableFeature>(&mut self, feature_index: u8) -> Arc<F> {
         self.add_feature_instance(F::new(
             Arc::clone(&self.chan),
@@ -126,17 +104,13 @@ impl Device {
         ))
     }
 
-    /// Checks whether a specific feature implementation is provided by the
-    /// device.
+    /// Checks whether the device provides a feature implementation.
     #[must_use]
     pub fn provides_feature<F: Feature>(&self) -> bool {
         self.features.contains_key(&TypeId::of::<F>())
     }
 
     /// Tries to retrieve a feature implementation from the device.
-    ///
-    /// Returns [`None`] if the requested feature implementation is not
-    /// provided.
     #[must_use]
     pub fn get_feature<F: Feature>(&self) -> Option<Arc<F>> {
         self.features
@@ -145,10 +119,7 @@ impl Device {
             .and_then(|feat| Arc::downcast::<F>(feat).ok())
     }
 
-    /// Tries to detect all features supported by the device and add
-    /// implementations for them using [`feature::registry::lookup_version`].
-    ///
-    /// Returns a vector containing all feature IDs supported by the device.
+    /// Adds implementations for all known features the device supports.
     ///
     /// Returns `Ok(None)` if the [`FeatureSetFeature`] feature, which is
     /// required for feature enumeration, is not supported by the device.
@@ -198,9 +169,6 @@ impl Device {
     }
 }
 
-/// Inserts a feature implementation into a device's feature map, returning a
-/// concretely-typed handle to it.
-///
 /// Building the `Arc<F>` once and coercing a clone to `Arc<dyn Feature>` for
 /// storage avoids an erase-then-downcast round trip through the map, so the
 /// returned handle can never fail to be `F`.
@@ -213,8 +181,6 @@ fn insert_feature<F: Feature>(
     feat_rc
 }
 
-/// Per-attempt deadline for one feature-table read during enumeration.
-///
 /// The channel's default [`crate::channel::SEND_RESPONSE_TIMEOUT`] (5s) is
 /// longer than the budget most callers give the whole walk, so with it one
 /// dropped report would consume the caller's entire probe budget and abort
@@ -222,19 +188,14 @@ fn insert_feature<F: Feature>(
 /// milliseconds; past this the report is lost, and re-asking beats waiting.
 const FEATURE_READ_TIMEOUT: Duration = Duration::from_millis(700);
 
-/// Attempts per feature-table entry before enumeration gives up on it.
-///
 /// Bluetooth-direct links drop individual reports while the table itself stays
 /// stable, so a lost entry is worth re-asking for rather than discarding a walk
 /// that may already be thirty entries deep.
 const FEATURE_READ_ATTEMPTS: u8 = 4;
 
-/// Pause between attempts, letting the link drain before re-asking.
+/// Lets the link drain before re-asking.
 const FEATURE_READ_BACKOFF: Duration = Duration::from_millis(120);
 
-/// Reads one feature-table entry, re-asking under a short per-attempt deadline
-/// when the link drops the report.
-///
 /// A feature-level refusal ([`Hidpp20Error::Feature`]) or an unsupported
 /// response returns immediately: the device answered, so re-asking cannot
 /// change the answer. Only transport failures are retried.
@@ -282,9 +243,8 @@ mod tests {
 
     use super::{FEATURE_READ_ATTEMPTS, read_feature_entry};
 
-    /// An entry whose report is lost is re-asked rather than abandoned. Aborting
-    /// on the first lost report is what made Bluetooth-direct enumeration give
-    /// up mid-table, which callers then misread as "not a peripheral".
+    /// Aborting on the first lost report is what made Bluetooth-direct enumeration
+    /// give up mid-table, which callers then misread as "not a peripheral".
     #[test]
     fn lost_feature_entry_is_retried_before_giving_up() {
         futures::executor::block_on(async {

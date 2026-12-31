@@ -12,7 +12,7 @@ const CALCULATOR: ButtonId = ButtonId::control(0x000a);
 
 mod selection;
 
-/// Render the real selected-key inspector without image/depot downloads.
+/// Without image/depot downloads.
 struct CalculatorInspector {
     view: Entity<FunctionRowView>,
 }

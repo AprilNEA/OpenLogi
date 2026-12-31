@@ -1,6 +1,3 @@
-//! `openlogi diag hidpp` — call one HID++ 2.0 feature with raw parameters and
-//! print what it answers, to learn an undocumented feature's functions.
-//!
 //! Nothing here knows what a function does: a call can change the device as
 //! easily as read it. Start with the functions a feature's family uses for
 //! reads (function 0 is usually its capabilities).
@@ -94,8 +91,6 @@ fn print_answer(feature: u16, index: u8, call: &RawFeatureCall, answer: &str) {
     );
 }
 
-/// `params` without its trailing zero bytes, at least one byte, for a
-/// shorter echo of what was sent.
 fn trimmed(params: &[u8]) -> &[u8] {
     let len = params
         .iter()
@@ -140,8 +135,7 @@ fn hex(bytes: &[u8]) -> String {
         .join(" ")
 }
 
-/// Print `question` and read one line off the async runtime; `None` at the
-/// end of input.
+/// `None` at the end of input.
 async fn prompt(question: &str) -> Result<Option<String>> {
     print!("{question}");
     std::io::stdout().flush()?;

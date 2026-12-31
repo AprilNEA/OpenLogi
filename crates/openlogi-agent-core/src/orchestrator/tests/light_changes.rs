@@ -51,7 +51,6 @@ fn glow(key: &str, route: DeviceRoute, online: bool) -> AgentDevice {
     light
 }
 
-/// An orchestrator holding `config` with one Litra Glow online under [`KEY`].
 fn with_glow(config: Config) -> Orchestrator {
     let mut orch = orchestrator(config);
     orch.devices.push(glow(KEY, route(), true));
@@ -74,7 +73,7 @@ fn config_with(light: LightSettings) -> Config {
     config
 }
 
-/// The light's state: `brightness` in lumens, 135 lm being 50 % of its range.
+/// `brightness` in lumens, 135 lm being 50 % of the light's range.
 fn state(on: bool, brightness: u16, temperature_kelvin: u16) -> LightState {
     LightState {
         capabilities: capabilities(),
@@ -96,7 +95,6 @@ fn change(state: LightState, power: bool, brightness: bool, temperature: bool) -
     }
 }
 
-/// The light pressed off, to 135 lm (50 %) and to 5000 K on its own buttons.
 fn pressed_everything() -> LightChange {
     change(state(false, 135, 5000), true, true, true)
 }
@@ -220,7 +218,6 @@ fn saving_the_changed_values_adopts_them_without_a_write() {
 fn a_newer_saved_value_replaces_the_change_and_is_written() {
     let mut orch = with_glow(config_with(settings(true, 80, 4000)));
     orch.light_changed(&route(), pressed_everything());
-    // Brightness is saved anew; power and temperature stay as pressed.
     let updated = config_with(settings(true, 90, 4000));
     assert_eq!(
         orch.replace_config(updated),
@@ -261,8 +258,6 @@ fn taken(changed: ChangedOnLight) -> TakenLightChange {
     }
 }
 
-/// What a GUI write of `command` to the light on `route` takes, held as for
-/// a write in flight.
 fn writing(
     orch: &mut Orchestrator,
     route: &DeviceRoute,
@@ -438,7 +433,6 @@ fn a_reload_during_a_gui_write_replaces_what_the_write_took() {
     let Some(brightness) = orch.light_writing(&route(), LightCommand::BrightnessNative(200)) else {
         panic!("the pressed brightness is taken");
     };
-    // A CLI edit sets 70 % while the write is in flight.
     let _ = orch.replace_config(config_with(settings(true, 70, 4000)));
     assert_eq!(
         orch.claimed(&brightness),
@@ -470,7 +464,6 @@ fn a_reload_during_a_gui_write_keeps_what_it_did_not_replace() {
     let Some(brightness) = orch.light_writing(&route(), LightCommand::BrightnessNative(200)) else {
         panic!("the pressed brightness is taken");
     };
-    // A CLI edit of the temperature only, while the write is in flight.
     let _ = orch.replace_config(config_with(settings(true, 80, 4500)));
     orch.light_write_failed(brightness);
     assert_eq!(
@@ -529,7 +522,6 @@ async fn a_snapshot_published_during_a_gui_write_no_longer_offers_the_old_change
         async {
             let mut orch = orch.lock().await;
             assert_eq!(changed_on_light(&orch).brightness_percent, None);
-            // The light announces a press while the write is under way.
             orch.light_changed(&route(), change(state(false, 60, 5000), false, true, false));
             Ok(())
         },
@@ -645,7 +637,7 @@ fn a_change_on_a_route_no_online_light_has_is_ignored() {
     );
 }
 
-/// The light's own buttons set it to 135 lm (50 %) and then to 158 lm (60 %).
+/// 158 lm is 60 % of the light's range.
 fn pressed_to_50_then_60(orch: &mut Orchestrator) {
     orch.light_changed(&route(), change(state(true, 135, 4000), false, true, false));
     orch.light_changed(&route(), change(state(true, 158, 4000), false, true, false));
@@ -665,7 +657,6 @@ fn writes_brightness(percent: u8) -> Vec<LightWrite> {
     }]
 }
 
-/// The controls of the Glow the user set in the GUI without a write.
 fn chose(power: bool, brightness: bool, temperature: bool) -> ChosenLight {
     ChosenLight {
         device: KEY.to_owned(),
@@ -697,7 +688,6 @@ fn a_gui_save_of_an_earlier_report_keeps_the_newer_change_on_the_light() {
         orch.effective_light_settings(KEY),
         Some(settings(true, 60, 4000))
     );
-    // Its save of 60 % then adopts the newer press.
     assert_eq!(
         orch.replace_saved_config(config_with(settings(true, 60, 4000)), &[]),
         Vec::new()
@@ -846,7 +836,6 @@ fn a_control_chosen_for_another_light_keeps_the_change() {
     assert_eq!(brightness_changed_on_light(&orch), Some(60));
 }
 
-/// Power off at 3000 K on the Glow, then on at 3500 K.
 fn switched_and_warmed_twice(orch: &mut Orchestrator) {
     orch.light_changed(&route(), change(state(false, 135, 3000), true, false, true));
     orch.light_changed(&route(), change(state(true, 135, 3500), true, false, true));
@@ -896,8 +885,7 @@ fn a_gui_save_that_removes_a_control_drops_its_change_on_the_light() {
 
 #[test]
 fn a_save_that_removes_a_control_drops_its_change_on_the_light() {
-    // A hand edit that removes the value: the file no longer holds the
-    // value the change stood in for.
+    // The file no longer holds the value the change stood in for.
     let mut orch = with_glow(config_with(settings(true, 80, 4000)));
     orch.light_changed(&route(), change(state(true, 135, 3500), false, false, true));
     orch.replace_config(config_with(LightSettings {

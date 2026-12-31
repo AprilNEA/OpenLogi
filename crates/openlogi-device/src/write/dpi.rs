@@ -24,8 +24,7 @@ use crate::channel::route::{DIRECT_DEVICE_INDEX, DeviceRoute};
 use super::{HidppFeatureErrorKind, HidppOperation, WriteError, classify_hidpp_error, with_route};
 
 // DpiCapabilities and DpiInfo are pure IPC wire data with no HID++ I/O, so
-// they live in `openlogi_core::hid::dpi`; the DPI writes name them through
-// here.
+// they live in `openlogi_core::hid::dpi`.
 pub use openlogi_core::hid::dpi::{Dpi, DpiCapabilities, DpiInfo};
 
 /// Sensor 0 is the only sensor OpenLogi drives: the UI exposes one DPI value
@@ -33,23 +32,18 @@ pub use openlogi_core::hid::dpi::{Dpi, DpiCapabilities, DpiInfo};
 /// first.
 const SENSOR: u8 = 0;
 
-/// Maximum open `(channel, device_index)` DPI descriptors retained in memory.
 /// Small bounded LRU covers multi-mouse setups without unbounded growth.
 const MAX_CACHED_DPI_CHANNELS: usize = 8;
 
-/// Total budget for the optional `0x0003` identity check that qualifies or
-/// verifies a receiver-slot DPI cache entry.
-///
-/// The check runs alongside a DPI read or write whose caller gives the whole
-/// operation 5 s (`openlogi-agent-core`'s `WRITE_TIMEOUT`), the same duration
-/// as [`hidpp::channel::SEND_RESPONSE_TIMEOUT`]. A live receiver slot answers
+/// The optional `0x0003` identity check runs alongside a DPI read or write whose
+/// caller gives the whole operation 5 s (`openlogi-agent-core`'s
+/// `WRITE_TIMEOUT`), the same duration as
+/// [`hidpp::channel::SEND_RESPONSE_TIMEOUT`]. A live receiver slot answers
 /// well inside 250 ms; bounding the optional check ensures a slot that answers
 /// DPI but ignores or drops `0x0003` falls back to uncached I/O instead of
 /// exhausting the caller's deadline before the DPI write is sent.
 const CACHE_IDENTITY_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 
-/// Immutable feature-table and sensor-capability facts captured once per live
-/// `(HidppChannel, device_index)`.
 #[derive(Clone, Copy)]
 enum CachedDpiKind {
     Adjustable {
@@ -87,11 +81,9 @@ struct CachedDpi {
     supported: DpiCapabilities,
 }
 
-/// Process-wide cache of resolved DPI feature indices and immutable supported
-/// DPI lists, keyed weakly by live [`HidppChannel`] identity plus device index
-/// and gated on [`CachedDpiIdentity`] for receiver slots.
-/// Never keeps a retired channel alive; any identity mismatch or error evicts
-/// its entry so the call self-heals through a fresh ping and feature lookup.
+/// Keyed weakly, so it never keeps a retired channel alive; an identity mismatch
+/// or an error other than `DpiUnsupported` and `DpiNotApplied` evicts its entry,
+/// so a stale one self-heals through a fresh ping and feature lookup.
 static DPI_CACHE: Mutex<Vec<CachedDpi>> = Mutex::new(Vec::new());
 
 fn cached_dpi(
@@ -167,20 +159,16 @@ fn evict_cached_dpi(channel: &Arc<HidppChannel>, device_index: u8) {
     });
 }
 
-/// Whichever DPI feature a device actually exposes.
-///
 /// `0x2201 AdjustableDpi` is the original; `0x2202 ExtendedAdjustableDpi` is
-/// its successor, and some mice expose only the latter (`openlogi diag
-/// features` shows which). `Capabilities::from_feature_ids` turns the DPI panel
-/// on for *either* ID, so both have to be drivable from here — otherwise a
-/// `0x2202`-only mouse gets a panel that cannot read or write anything.
+/// its successor, and some mice expose only the latter.
+/// `Capabilities::from_feature_ids` turns the DPI panel on for *either* ID, so
+/// both have to be drivable from here — otherwise a `0x2202`-only mouse gets a
+/// panel that cannot read or write anything.
 enum DpiFeature {
     /// `0x2201` — one DPI per sensor, described as a flat list of values.
     Adjustable {
         feature: Arc<AdjustableDpiFeature>,
         feature_index: u8,
-        /// The feature version the device's feature table reports for
-        /// `0x2201`.
         version: u8,
     },
 
@@ -194,8 +182,7 @@ enum DpiFeature {
 }
 
 impl DpiFeature {
-    /// Construct a feature handle directly from cached channel-scoped metadata,
-    /// avoiding a `Device::new` ping and `root().get_feature` lookup.
+    /// Avoids a `Device::new` ping and `root().get_feature` lookup.
     fn from_cached(channel: &Arc<HidppChannel>, device_index: u8, kind: CachedDpiKind) -> Self {
         match kind {
             CachedDpiKind::Adjustable {
@@ -246,12 +233,9 @@ impl DpiFeature {
         }
     }
 
-    /// Opens whichever DPI feature `device` exposes, preferring `0x2201`.
-    ///
-    /// The preference is deliberate and not protocol-driven: `0x2201` is the
-    /// path every device that works today already takes, so trying it first
-    /// keeps `0x2202` support purely additive. A device exposing both behaves
-    /// exactly as it did before.
+    /// The preference for `0x2201` is deliberate and not protocol-driven: it is
+    /// the path every device that works today already takes, so trying it first
+    /// keeps `0x2202` support purely additive.
     async fn open(device: &mut Device) -> Result<Self, WriteError> {
         if let Some(info) = feature_info(device, AdjustableDpiFeature::ID).await? {
             return Ok(Self::Adjustable {
@@ -275,7 +259,6 @@ impl DpiFeature {
         })
     }
 
-    /// The HID++ feature ID being driven, for error reporting.
     const fn id(&self) -> u16 {
         match self {
             Self::Adjustable { .. } => AdjustableDpiFeature::ID,
@@ -283,7 +266,6 @@ impl DpiFeature {
         }
     }
 
-    /// The number of motion sensors the device reports.
     async fn sensor_count(&self) -> Result<u8, Hidpp20Error> {
         match self {
             Self::Adjustable { feature, .. } => feature.get_sensor_count().await,
@@ -291,7 +273,6 @@ impl DpiFeature {
         }
     }
 
-    /// The DPI currently configured on [`SENSOR`].
     async fn current_dpi(&self) -> Result<Dpi, Hidpp20Error> {
         match self {
             Self::Adjustable { feature, .. } => feature.get_sensor_dpi(SENSOR).await.map(Dpi::from),
@@ -303,7 +284,6 @@ impl DpiFeature {
         }
     }
 
-    /// [`SENSOR`]'s default DPI, or `None` when the device reports none.
     async fn default_dpi(&self) -> Result<Option<Dpi>, Hidpp20Error> {
         let default = match self {
             Self::Adjustable {
@@ -320,7 +300,6 @@ impl DpiFeature {
         Ok(default.map(Dpi::from))
     }
 
-    /// Every DPI value [`SENSOR`] accepts, as a flat list.
     async fn supported_dpi(&self) -> Result<Vec<u16>, Hidpp20Error> {
         match self {
             Self::Adjustable { feature, .. } => feature.get_sensor_dpi_list(SENSOR).await,
@@ -336,8 +315,8 @@ impl DpiFeature {
         }
     }
 
-    /// Sets [`SENSOR`]'s DPI, caching `0x2202` sensor capabilities on first
-    /// read so subsequent writes skip `getSensorCapabilities`.
+    /// Caches `0x2202` sensor capabilities on first read so subsequent writes
+    /// skip `getSensorCapabilities`.
     async fn set_dpi(
         &mut self,
         channel: &Arc<HidppChannel>,
@@ -379,9 +358,6 @@ impl DpiFeature {
     }
 }
 
-/// Resolves `feature_hex` to its feature-table entry (runtime index and
-/// feature version), or `None` when the device does not expose it.
-///
 /// Unlike [`open_feature`](super::open_feature) an absent feature is not an
 /// error here — [`DpiFeature::open`] uses absence to fall through to the next
 /// candidate, and only a transport failure should abort the probe.
@@ -396,9 +372,6 @@ async fn feature_info(
         .map_err(|e| classify_hidpp_error(e, HidppOperation::ResolveFeature, feature_hex))
 }
 
-/// Flattens `0x2202`'s fixed-value / stepped-range description into the flat
-/// list [`DpiCapabilities`] is built from.
-///
 /// A stepped range's endpoints are inclusive and the high endpoint is always
 /// selectable even when it is not an exact multiple of `step` from the low one.
 /// Adjacent ranges may share an endpoint; `DpiCapabilities::new` deduplicates.
@@ -424,9 +397,7 @@ pub(super) fn expand_dpi_ranges(ranges: &[DpiRange]) -> Vec<u16> {
     values
 }
 
-/// Read the device's current DPI on sensor 0 — companion to [`set_dpi`].
-/// Used by `openlogi diag dpi` and any future Settings → Diagnostics
-/// surface that wants to display the current value without writing.
+/// Read the current DPI on sensor 0.
 pub async fn get_dpi(backend: &dyn HidBackend, route: &DeviceRoute) -> Result<Dpi, WriteError> {
     let index = route.device_index();
     with_route(backend, route, move |channel| async move {
@@ -449,14 +420,12 @@ async fn get_dpi_on_channel(
         .map_err(|e| classify_hidpp_error(e, HidppOperation::ReadDpi, feature.id()))
 }
 
-/// Classify a HID++ error from the DPI reads of `feature_hex`. The reads send
-/// fixed arguments (sensor 0), so a device that announces the feature but
-/// rejects a read (`Unsupported`, `InvalidFunctionId` or `InvalidArgument`) or
-/// returns a structurally invalid DPI description (`UnsupportedResponse`) will
-/// keep doing so. These map to the permanent [`WriteError::FeatureUnsupported`].
-/// The G602 (wpid `402c`) rejects `getSensorDpiList` with `InvalidArgument`.
-/// Channel, timeout, `Busy` and other errors are forwarded through
-/// [`classify_hidpp_error`] as transient so callers may retry.
+/// The DPI reads send fixed arguments (sensor 0), so a device that announces the
+/// feature but rejects a read or returns a structurally invalid DPI description
+/// will keep doing so: that maps to the permanent
+/// [`WriteError::FeatureUnsupported`]. The G602 (wpid `402c`) rejects
+/// `getSensorDpiList` with `InvalidArgument`. Other errors are forwarded as
+/// transient so callers may retry.
 fn classify_dpi_error(feature_hex: u16, error: Hidpp20Error) -> WriteError {
     match error {
         Hidpp20Error::Feature(
@@ -467,8 +436,7 @@ fn classify_dpi_error(feature_hex: u16, error: Hidpp20Error) -> WriteError {
     }
 }
 
-/// Read the current DPI and the supported DPI values for sensor 0 in one
-/// route/channel session.
+/// Read the current DPI and the supported DPI values for sensor 0.
 pub async fn get_dpi_info(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
@@ -480,7 +448,6 @@ pub async fn get_dpi_info(
     .await
 }
 
-/// Raw HID++ 2.0 errors that can result from a stale cached DPI feature index.
 /// Checked before [`classify_dpi_error`], which folds `InvalidFunctionId`,
 /// `Unsupported`, and `UnsupportedResponse` into permanent
 /// [`WriteError::FeatureUnsupported`].
@@ -493,8 +460,8 @@ fn is_stale_cached_hidpp_error(error: &Hidpp20Error) -> bool {
     )
 }
 
-/// Errors from a cached `0x0003` identity check that indicate the feature table
-/// at that receiver slot no longer matches the cached mouse.
+/// These errors indicate the feature table at that receiver slot no longer
+/// matches the cached mouse.
 fn is_stale_cached_identity_error(error: &Hidpp20Error) -> bool {
     matches!(
         error,
@@ -509,10 +476,9 @@ fn is_stale_cached_identity_error(error: &Hidpp20Error) -> bool {
     )
 }
 
-/// Errors that can result from a stale cached feature index on the write path
-/// (which classifies through [`classify_hidpp_error`] rather than
-/// [`classify_dpi_error`]). Explicit device rejections (`InvalidArgument`,
-/// `Busy`, etc.) and transport errors surface without issuing a duplicate write.
+/// The write path classifies through [`classify_hidpp_error`] rather than
+/// [`classify_dpi_error`]. Explicit device rejections (`InvalidArgument`, `Busy`,
+/// etc.) and transport errors surface without issuing a duplicate write.
 fn is_stale_cached_feature_error(error: &WriteError) -> bool {
     matches!(
         error,
@@ -525,9 +491,6 @@ fn is_stale_cached_feature_error(error: &WriteError) -> bool {
     )
 }
 
-/// Look up a cached DPI descriptor and, for receiver slots, verify the live
-/// `0x0003` unit ID before allowing the caller to reuse the cached feature
-/// index or supported-DPI table.
 async fn verify_cached_dpi(
     channel: &Arc<HidppChannel>,
     index: u8,
@@ -582,11 +545,9 @@ async fn verify_cached_dpi(
     }
 }
 
-/// Read the device identity required to safely cache DPI metadata for
-/// `(channel, index)`. Receiver slots must report a `0x0003` unit ID within
-/// [`CACHE_IDENTITY_PROBE_TIMEOUT`]; without one we skip caching rather than
-/// delaying the DPI write or risking stale capabilities after a slot
-/// replacement.
+/// Without a `0x0003` unit ID within [`CACHE_IDENTITY_PROBE_TIMEOUT`] we skip
+/// caching a receiver slot rather than delaying the DPI write or risking stale
+/// capabilities after a slot replacement.
 async fn probe_cache_identity(
     device: &mut Device,
     channel: &Arc<HidppChannel>,
@@ -685,8 +646,7 @@ pub(super) async fn get_dpi_info_on_channel(
     })
 }
 
-/// A DPI to write, resolved against what sensor 0 reports when the write
-/// runs.
+/// Resolved against what sensor 0 reports when the write runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DpiTarget {
     /// This DPI. The write fails when the sensor does not list it.
@@ -711,10 +671,6 @@ pub async fn set_dpi(
     .await
 }
 
-/// The DPI write itself, on an already-open channel at HID++ `index`. Shared by
-/// [`set_dpi`] (which opens a fresh channel) and [`set_dpi_on`]
-/// (which reuses one).
-///
 /// Fails with [`WriteError::DpiUnsupported`], without writing, when `dpi` is
 /// not in the device-reported supported list, and with
 /// [`WriteError::DpiNotApplied`] when the device still reads back a different
@@ -729,9 +685,7 @@ pub(super) async fn set_dpi_on_channel(
         .map(|_| ())
 }
 
-/// The DPI write behind [`set_dpi_on_channel`] and [`set_dpi_target_on`]:
-/// resolve `target` against the sensor, write it and return the DPI written,
-/// or `None` when [`DpiTarget::Default`] finds no default.
+/// `None` when [`DpiTarget::Default`] finds no default.
 async fn set_dpi_target_on_channel(
     channel: &Arc<HidppChannel>,
     index: u8,
@@ -854,15 +808,13 @@ async fn apply_dpi_target(
     }
 }
 
-/// Write DPI on an already-open [`SharedChannel`] — the fast path that skips
-/// enumeration and channel setup.
+/// The fast path that skips enumeration and channel setup.
 pub async fn set_dpi_on(shared: &SharedChannel, dpi: Dpi) -> Result<(), WriteError> {
     set_dpi_on_channel(shared.channel(), shared.device_index(), dpi).await
 }
 
-/// Write `target` to sensor 0 on an already-open [`SharedChannel`] and return
-/// the DPI written, or `None` when [`DpiTarget::Default`] finds no default.
-/// Resolving and writing in one call keeps both on one transport turn.
+/// Returns the DPI written, or `None` when [`DpiTarget::Default`] finds no
+/// default. Resolving and writing in one call keeps both on one transport turn.
 pub async fn set_dpi_target_on(
     shared: &SharedChannel,
     target: DpiTarget,

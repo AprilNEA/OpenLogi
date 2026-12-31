@@ -1,6 +1,3 @@
-//! What a stopped capture session waits for: a write on its way, and no answer
-//! that it only reads.
-
 use std::time::Duration;
 
 use hidpp::channel::STALE_REPLY_GRACE;
@@ -16,7 +13,6 @@ use crate::channel::scripted::reporting_writes;
 use crate::session::capture::IDLE_INTERVAL;
 use crate::session::capture_restore::CaptureSessionFailure;
 
-/// Stop `session` and require that it ends well before a lost answer times out.
 async fn stop_promptly(session: Session) -> Result<CaptureSessionOutcome, CaptureSessionFailure> {
     session.shutdown.send(CaptureSessionStop::Shutdown).unwrap();
     tokio::time::timeout(Duration::from_secs(1), session.task)
@@ -25,8 +21,8 @@ async fn stop_promptly(session: Session) -> Result<CaptureSessionOutcome, Captur
         .expect("the session task does not panic")
 }
 
-/// Arming first reads the device, and an answer can be lost for good, as while
-/// the link comes up. A stop does not wait for it: nothing is diverted yet.
+/// An answer can be lost for good, as while the link comes up, and nothing is
+/// diverted yet.
 #[tokio::test]
 async fn a_stop_does_not_wait_for_an_answer_that_arming_reads() {
     for bound in [None, Some(STALE_VOLUME_DOWN.cid)] {
@@ -48,10 +44,8 @@ async fn a_stop_does_not_wait_for_an_answer_that_arming_reads() {
     }
 }
 
-/// A stop does wait for a release that is already on its way. Otherwise a
-/// keyboard session that takes over could divert the key, and the release could
-/// land after that and leave the new binding dead. Arming ends there, also when
-/// no other key is left to release.
+/// Otherwise a keyboard session that takes over could divert the key, and the
+/// release could land after that and leave the new binding dead.
 #[tokio::test]
 async fn a_stop_waits_for_a_release_on_its_way() {
     for (key, released) in [
@@ -97,8 +91,6 @@ async fn a_stop_waits_for_a_release_on_its_way() {
     }
 }
 
-/// An armed session looks up the wake feature before it monitors the device. A
-/// stop does not wait for that answer either, and still hands the key back.
 #[tokio::test]
 async fn a_stop_does_not_wait_for_the_wake_feature_lookup() {
     for (bound, handed_back) in [
@@ -127,9 +119,8 @@ async fn a_stop_does_not_wait_for_the_wake_feature_lookup() {
     }
 }
 
-/// A session pings a device that has gone quiet, and a sleeping device may not
-/// answer. A stop does not wait for the pong, and neither does whoever opens the
-/// device next, such as the Flow crossing that asked for the stop.
+/// A sleeping device may not answer. Whoever opens the device next, such as the
+/// Flow crossing that asked for the stop, does not wait for the pong either.
 #[tokio::test]
 async fn a_stop_does_not_wait_for_a_pong() {
     let (registry, handle) = stale_keyboard().await;

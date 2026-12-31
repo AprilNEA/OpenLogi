@@ -253,9 +253,8 @@ jobs:
           p12-file-base64: ${{ env.APPLE_CERTIFICATE }}
           p12-password: ${{ env.APPLE_CERTIFICATE_PASSWORD }}
 
-      # A beta builds at its own version, so its bundles, packages and
-      # update engine all report it. `cargo xtask release stamp-version`
-      # writes it into the workspace manifests and Cargo.lock, uncommitted.
+      # A beta builds at its own version, so its bundles, packages and update
+      # engine all report it.
       - name: Stamp the release version
         if: ${{ inputs.stamp_version }}
         shell: bash
@@ -519,13 +518,10 @@ jobs:
           : "${AZURE_SIGNING_ACCOUNT:?Configure AZURE_SIGNING_ACCOUNT in the release Environment}"
           : "${AZURE_CERT_PROFILE:?Configure AZURE_CERT_PROFILE in the release Environment}"
 
-      # The minisign public key the binary embeds and the base URL its
-      # manifest URL derives from, read above with the Azure config. Without
-      # this env the exe ships with no key, and the updater's Strict policy
-      # fails every Windows check with "policy requires a minisign signature,
-      # but no public key is configured" — auto-update never worked on Windows.
-      # Same rationale as the Azure gate above: an empty key would rebuild the
-      # broken no-key release instead of failing here with the cause named.
+      # Without this env the exe ships with no key, and the updater's Strict
+      # policy fails every Windows check with "policy requires a minisign
+      # signature, but no public key is configured". Fail here instead, with the
+      # cause named.
       - name: Validate updater config
         if: ${{ inputs.sign }}
         shell: bash
@@ -534,9 +530,6 @@ jobs:
           : "${OPENLOGI_UPDATE_BASE_URL:?Configure OPENLOGI_UPDATE_BASE_URL in the release Environment}"
           : "${OPENLOGI_UPDATE_MINISIGN_PUBLIC_KEY:?Configure OPENLOGI_UPDATE_MINISIGN_PUBLIC_KEY in the release Environment}"
 
-      # A beta builds at its own version, so its bundles, packages and
-      # update engine all report it. `cargo xtask release stamp-version`
-      # writes it into the workspace manifests and Cargo.lock, uncommitted.
       - name: Stamp the release version
         if: ${{ inputs.stamp_version }}
         shell: bash
@@ -545,16 +538,13 @@ jobs:
         run: cargo run -q -p xtask -- release stamp-version --version "$STAMP_VERSION"
 
       # The CLI ships inside the same zip and MSI rather than as a separate
-      # artifact, so job and artifact names carry no GUI qualifier. The GUI is
-      # a thin IPC client; the headless agent (ported in
-      # #167) owns the device I/O, input hook, and IPC server, and the GUI
-      # spawns a sibling `openlogi-agent.exe` when the pipe is absent — so the
+      # artifact, so job and artifact names carry no GUI qualifier. The GUI
+      # spawns a sibling `openlogi-agent.exe` when the pipe is absent, so the
       # agent MUST ship next to the GUI or the app connects to nothing (#347).
-      # The updater env mirrors the macOS bundle step: openlogi-desktop reads the
-      # key and update host via option_env! at compile time and derives the
-      # manifest URL from the host itself. Unsigned builds get empty values:
-      # the app then reads the official host and keeps the fail-closed dev
-      # behaviour, since no key is embedded.
+      # openlogi-desktop reads the updater key and host via option_env! at
+      # compile time. Unsigned builds get empty values: the app then reads the
+      # official host and keeps the fail-closed dev behaviour, since no key is
+      # embedded.
       - name: Build OpenLogi executables
         shell: bash
         run: |
@@ -701,10 +691,8 @@ jobs:
       # Needed for packaging/windows/OpenLogi.wxs.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The portable zip from this arch's windows leg, containing the
-      # already-signed OpenLogi.exe, openlogi-agent.exe, openlogi-overlay.exe,
-      # and openlogi.exe. The MSI packages exactly the bytes the portable
-      # artifact ships.
+      # The MSI packages exactly the already-signed bytes the portable artifact
+      # ships.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: OpenLogi-windows-${{ matrix.arch }}
@@ -913,12 +901,8 @@ jobs:
           NFPM_SHA256: ${{ matrix.nfpm_sha256 }}
         run: |
           sudo apt-get update
-          # The Linux packaging task builds openlogi-desktop, which links GPUI's full
-          # wayland / x11 stack — keep this in sync with ci.yml's Linux deps
-          # (the proven set). The previous short list was missing
-          # libxkbcommon-x11-dev / libwayland-dev / libx11-xcb-dev, so every
-          # tagged Linux build failed to link (`-lxkbcommon-x11`) and took the
-          # whole GitHub Release down with it.
+          # openlogi-desktop links GPUI's full wayland / x11 stack — keep this in
+          # sync with ci.yml's Linux deps.
           # `zstd` lets `linux package` read the Arch package's .PKGINFO back.
           sudo apt-get install -y \
             libudev-dev \
@@ -930,9 +914,6 @@ jobs:
           echo "${NFPM_SHA256}  /tmp/nfpm.deb" | sha256sum -c
           sudo dpkg -i /tmp/nfpm.deb
 
-      # A beta builds at its own version, so its bundles, packages and
-      # update engine all report it. `cargo xtask release stamp-version`
-      # writes it into the workspace manifests and Cargo.lock, uncommitted.
       - name: Stamp the release version
         if: ${{ inputs.stamp_version }}
         shell: bash
@@ -1053,9 +1034,6 @@ jobs:
             "org.freedesktop.Sdk//${RUNTIME_VERSION}" \
             "org.freedesktop.Sdk.Extension.llvm20//${RUNTIME_VERSION}"
 
-      # A beta builds at its own version, so its bundles, packages and
-      # update engine all report it. `cargo xtask release stamp-version`
-      # writes it into the workspace manifests and Cargo.lock, uncommitted.
       # The AppStream stamp below reads the version back, so this goes first.
       # The bundle itself builds inside the Flatpak SDK; only this step
       # compiles on the runner, so only a stamped run sets up a toolchain.
@@ -1133,12 +1111,6 @@ jobs:
           path: dist/*
           # Already a compressed OSTree stream; zipping it again buys nothing.
           compression-level: 0
-
-  # Single owner of the GitHub Release. softprops/action-gh-release@v3 creates the
-  # release as a draft, uploads every asset to that (mutable) draft, then publishes
-  # it as its final step — so the release only becomes immutable once all DMGs and
-  # checksums are attached. The static updater assets are pushed to R2 *before* that
-  # softprops call, so the GitHub Release is the last thing published.
 
   # Surfaces each platform's result as a workflow output so the caller's publish
   # gate can ship a partial release (e.g. the macOS DMG even when a Windows leg

@@ -1,4 +1,3 @@
-//! Native Windows foreground-application activation observer.
 #![expect(
     unsafe_code,
     reason = "the foreground observer owns a Win32 event hook and message pump"
@@ -23,35 +22,27 @@ use super::worker::{ForegroundChanges, NotificationLatch, WorkerEvent, WorkerPha
 use crate::pointer::note_activity;
 use crate::{ForegroundApp, HookBackend};
 
-/// Thread message asking the observer pump to take an authoritative foreground
-/// snapshot. No `HWND` is carried: events queued before the initial snapshot
-/// must not replay stale window identities after it.
+/// No `HWND` is carried: events queued before the initial snapshot must not
+/// replay stale window identities after it.
 const WM_FOREGROUND_CHANGED: u32 = WM_APP + 1;
 
 type ActivationCallback = Box<dyn Fn(Option<ForegroundApp>) + Send + Sync + 'static>;
 
-/// Typed setup and worker failures for the Windows foreground observer.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub(crate) enum ForegroundApplicationObserverError {
-    /// The dedicated message-pump thread could not be spawned.
     #[error("could not spawn Windows foreground observer thread: {0}")]
     ThreadSpawn(String),
-    /// The setup thread exited without reporting a setup result.
     #[error("Windows foreground observer thread exited during setup")]
     ThreadExitedDuringSetup,
     /// Only one process-global WinEvent callback owner can be installed.
     #[error("another Windows foreground observer is already installed")]
     AlreadyInstalled,
-    /// The process-global callback ownership mutex was poisoned.
     #[error("Windows foreground observer callback ownership is poisoned")]
     CallbackOwnershipPoisoned,
-    /// `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` failed.
     #[error("SetWinEventHook(EVENT_SYSTEM_FOREGROUND) failed with GetLastError={code}")]
     HookSetup { code: u32 },
-    /// The WinEvent callback could not queue delivery on its owning thread.
     #[error("Windows foreground observer could not queue an event: GetLastError={code}")]
     EventDelivery { code: u32 },
-    /// The owning thread's Win32 message loop failed.
     #[error("Windows foreground observer message loop failed with GetLastError={code}")]
     MessageLoop { code: u32 },
     /// The worker stopped without a typed native failure or a stop request.
@@ -133,8 +124,8 @@ impl Drop for WinEventHook {
     }
 }
 
-/// Worker-owned registration. Callback ownership is always cleared before the
-/// native hook is released, including unwinding and setup-channel failure.
+/// Callback ownership is always cleared before the native hook is released,
+/// including unwinding and setup-channel failure.
 struct Registration {
     target: Arc<CallbackTarget>,
     hook: Option<WinEventHook>,
@@ -152,8 +143,6 @@ struct Ready {
     target: Arc<CallbackTarget>,
 }
 
-/// RAII owner of the independent Windows foreground-observer worker.
-///
 /// Dropping it first prevents further callback queueing, then posts `WM_QUIT`
 /// and synchronously joins the owning thread. The thread unhooks its WinEvent
 /// registration before the join completes.
@@ -167,7 +156,6 @@ pub(crate) struct ForegroundApplicationObserver {
 }
 
 impl ForegroundApplicationObserver {
-    /// Return a typed failure if the worker can no longer deliver changes.
     pub(crate) fn check_health(&self) -> Result<(), ForegroundApplicationObserverError> {
         if let Some(code) = self.target.delivery_failure() {
             return Err(ForegroundApplicationObserverError::EventDelivery { code });
@@ -215,8 +203,6 @@ impl Drop for ForegroundApplicationObserver {
     }
 }
 
-/// Subscribe to native foreground changes and publish an initial snapshot.
-///
 /// Registration happens before the initial authoritative read. Native bursts
 /// are coalesced into a fresh [`Backend::frontmost_app`] read on the owning
 /// message-pump thread, so startup events cannot replay a stale HWND after the
@@ -389,10 +375,9 @@ fn clear_callback_target(target: &Arc<CallbackTarget>) {
     }
 }
 
-/// Win32 callback: coalesce and enqueue only. Process lookup, deduplication,
-/// and user delivery stay outside this native boundary on the owning pump.
-/// A new foreground window can also surface under a resting pointer, so this
-/// wakes the pointer-context watcher too.
+/// Process lookup, deduplication, and user delivery stay outside this native
+/// boundary on the owning pump. A new foreground window can also surface under
+/// a resting pointer, so this wakes the pointer-context watcher too.
 unsafe extern "system" fn foreground_event_proc(
     _hook: HWINEVENTHOOK,
     _event: u32,

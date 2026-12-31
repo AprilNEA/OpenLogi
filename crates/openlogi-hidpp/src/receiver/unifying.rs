@@ -28,39 +28,31 @@ use crate::{
 #[non_exhaustive]
 #[repr(u8)]
 pub enum Register {
-    /// Controls which notifications the receiver emits. Wireless device-arrival
-    /// (`0x41`) events are only re-broadcast while wireless notifications are
-    /// enabled here; see [`Receiver::set_wireless_notifications`].
+    /// Wireless device-arrival (`0x41`) events are only re-broadcast while
+    /// wireless notifications are enabled here.
     Notifications = 0x00,
 
-    /// Enables or disables wireless device-connection notifications; also used
-    /// to read the pairing count and to trigger device-arrival events.
+    /// Used to read the pairing count and to trigger device-arrival events.
     Connections = 0x02,
 
-    /// Provides information about the receiver and paired devices. It uses
-    /// sub-registers, as defined in [`InfoSubRegister`], to differentiate
-    /// between different kinds of information.
+    /// Information about the receiver and paired devices, see [`InfoSubRegister`].
     ReceiverInfo = 0xb5,
 }
 
-/// Represents the known sub-registers of the [`Register::ReceiverInfo`]
-/// register.
+/// Represents the known sub-registers of [`Register::ReceiverInfo`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, IntoPrimitive, TryFromPrimitive)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 #[repr(u8)]
 pub enum InfoSubRegister {
-    /// Provides general information about the receiver (serial number, pairing
-    /// slot count).
+    /// General receiver information (serial number, pairing slot count).
     ReceiverInfo = 0x03,
 
-    /// Provides information about a specific paired device. The device index
-    /// (4 bits) must be added to this base address to form the actual
-    /// sub-register: `0x50 | (device_index & 0x0f)`.
+    /// The device index (4 bits) must be added to this base address to form the
+    /// actual sub-register: `0x50 | (device_index & 0x0f)`.
     DevicePairingInformation = 0x50,
 
-    /// Provides the codename of a specific paired device. The device index (4
-    /// bits) must be added: `0x60 | (device_index & 0x0f)`.
+    /// The device index (4 bits) must be added: `0x60 | (device_index & 0x0f)`.
     ///
     /// NOTE: `0x60` is the *Bolt* base. Wire-verified Unifying receivers store
     /// names at base `0x40 + (n-1)` instead, so name reads go directly through
@@ -79,9 +71,6 @@ pub struct Receiver {
 
 impl Receiver {
     /// Tries to initialize a new [`Receiver`] from a raw HID++ channel.
-    ///
-    /// Returns [`ReceiverError::UnknownReceiver`] when the channel's VID/PID
-    /// doesn't match any known Unifying receiver.
     pub fn new(chan: Arc<HidppChannel>) -> Result<Self, ReceiverError> {
         if find_receiver(chan.vendor_id, chan.product_id)
             .is_none_or(|receiver| receiver.protocol != ReceiverProtocol::Unifying)
@@ -119,7 +108,6 @@ impl Receiver {
         self.emitter.create_receiver()
     }
 
-    /// Counts the number of devices currently paired to this receiver.
     /// Offline (sleeping) devices are included since pairings are persistent.
     pub async fn count_pairings(&self) -> Result<u8, ReceiverError> {
         let response = self
@@ -134,12 +122,11 @@ impl Receiver {
         Ok(response[1])
     }
 
-    /// Enables or disables wireless device-connection notifications.
-    ///
     /// The receiver only re-broadcasts `0x41` device-arrival events (the source
-    /// for [`Self::trigger_device_arrival`]) while this is on. With it off the
-    /// trigger write is ACK'd but emits nothing — which is why a paired, online
-    /// device can fail to enumerate. Solaar enables this before listing.
+    /// for [`Self::trigger_device_arrival`]) while these notifications are on.
+    /// With them off the trigger write is ACK'd but emits nothing — which is why
+    /// a paired, online device can fail to enumerate. Solaar enables this before
+    /// listing.
     ///
     /// Read-modify-write of just the `WIRELESS` bit so it can't clobber other
     /// [`NotificationFlags`] — notably `SOFTWARE_PRESENT`, which the pairing
@@ -159,10 +146,9 @@ impl Receiver {
         Ok(())
     }
 
-    /// Triggers device-arrival notifications for every paired slot, online or
-    /// not — the notification's link-status bit distinguishes (Solaar uses the
-    /// same trigger as its "scan all devices" pass). Used to enumerate paired
-    /// devices at startup.
+    /// Triggers notifications for every paired slot, online or not — the
+    /// notification's link-status bit distinguishes (Solaar uses the same
+    /// trigger as its "scan all devices" pass).
     pub async fn trigger_device_arrival(&self) -> Result<(), ReceiverError> {
         self.chan
             .write_register(
@@ -175,8 +161,7 @@ impl Receiver {
         Ok(())
     }
 
-    /// Provides general information about the receiver (serial number and
-    /// pairing slot count).
+    /// Reads the serial number and pairing slot count of the receiver.
     pub async fn get_receiver_info(&self) -> Result<ReceiverInfo, ReceiverError> {
         let response = self
             .chan
@@ -194,8 +179,7 @@ impl Receiver {
         })
     }
 
-    /// Retrieves the pairing information for the device at `device_index`
-    /// (1-based slot number).
+    /// `device_index` is the 1-based slot number.
     pub async fn get_device_pairing_information(
         &self,
         device_index: u8,
@@ -227,13 +211,10 @@ impl Receiver {
     }
 }
 
-/// The sub-id of the only notification this receiver emits: a paired slot's
-/// connection status changed, or was re-reported by
-/// [`Receiver::trigger_device_arrival`].
+/// The only notification this receiver emits.
 const DEVICE_CONNECTION_SUB_ID: u8 = 0x41;
 
-/// Decodes an unsolicited receiver message into the event it carries, or
-/// `None` for a report this crate does not model.
+/// Returns `None` for a report this crate does not model.
 ///
 /// Public so consumers can decode captured reports and fabricate events from
 /// wire bytes in their own tests without a HID channel behind them.
@@ -274,8 +255,7 @@ pub struct ReceiverInfo {
     pub pairing_slots: u8,
 }
 
-/// Represents information about a paired device as read from the pairing
-/// register.
+/// Information about a paired device as read from the pairing register.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -292,8 +272,6 @@ pub struct DevicePairingInformation {
     pub unit_id: [u8; 4],
 }
 
-/// Represents the kind of a device paired to a Unifying receiver.
-///
 /// The low nibble of the device-info byte, in the HID++ 1.0 device-type
 /// encoding Bolt uses too: `0x05` and `0x06` are reserved, and remote,
 /// trackball and touchpad sit at `0x07`–`0x09`. The values follow the Linux
@@ -303,8 +281,8 @@ pub struct DevicePairingInformation {
 #[non_exhaustive]
 #[repr(u8)]
 pub enum DeviceKind {
-    /// Unknown device kind — also the fold target for values this crate
-    /// does not model (kind is identity-only and must never drop an event).
+    /// Also the fold target for values this crate does not model (kind is
+    /// identity-only and must never drop an event).
     #[num_enum(default)]
     Unknown = 0x00,
     /// Keyboard device.
@@ -323,9 +301,7 @@ pub enum DeviceKind {
     Touchpad = 0x09,
 }
 
-/// Represents a device-connection event fired by the receiver when a paired
-/// device's link status changes, or re-broadcast for a paired slot in
-/// response to [`Receiver::trigger_device_arrival`].
+/// A device-connection event fired by the receiver for a paired slot.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -349,10 +325,7 @@ pub struct DeviceConnection {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub enum Event {
-    /// Fired whenever a paired device connects or reconnects, and for *every*
-    /// paired slot — offline ones included — in response to
-    /// [`Receiver::trigger_device_arrival`], with
-    /// [`DeviceConnection::online`] carrying the link status.
+    /// A paired slot's link status, see [`DeviceConnection::online`].
     DeviceConnection(DeviceConnection),
 }
 
@@ -367,8 +340,6 @@ mod tests {
     use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
     use crate::protocol::v10::{Message, MessageHeader, MessageType};
 
-    /// Builds the long notification the receiver broadcasts, with `payload`
-    /// laid out exactly as the 17 bytes following the header.
     fn notification(device_index: u8, sub_id: u8, payload: [u8; 17]) -> Message {
         Message::Long(
             MessageHeader {

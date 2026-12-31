@@ -41,80 +41,51 @@ pub(crate) mod menu;
 mod status;
 mod widgets;
 
-// The mouse diagram paints the same keyboard-lighting glow as the Home
-// gallery card, so it reaches these through the crate-stable `crate::app::…`
-// path rather than the internal `app::home` submodule.
 pub(crate) use home::{glow_canvas, keyboard_glow};
-/// Which screen the root view is showing.
-///
-/// GPUI has no router, so navigation is a tiny view-local enum that selects
-/// which subtree [`AppView::render`] builds. It is deliberately *not* in
-/// [`AppState`]: the route is pure UI presentation, whereas
-/// [`AppState::current_record`] is functional (it drives the hook bindings,
-/// DPI, and persisted selection). The detail route is keyed by the record's
-/// user-facing identity rather than an index so a hot-plug that reorders
-/// or drops the device list can't silently swap the user onto another device —
-/// including a same-model camera that shares its settings key. Render validates
-/// the key against the live selection and pops back to [`Route::Home`] when it
-/// no longer matches.
+/// Deliberately *not* in [`AppState`]: the route is pure UI presentation,
+/// whereas [`AppState::current_record`] is functional (it drives the hook
+/// bindings, DPI, and persisted selection). The detail route is keyed by the
+/// record's user-facing identity rather than an index so a hot-plug that
+/// reorders or drops the device list can't silently swap the user onto another
+/// device — including a same-model camera that shares its settings key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Route {
-    /// The device gallery.
     Home,
-    /// A single device's settings, identified by its user-facing record key.
     Device { record_key: String },
 }
 
-/// The active section of the device-detail screen, reset to the device's first
-/// tab whenever a device is opened.
-///
-/// The tab *set* depends on what the device can do — see
-/// [`DetailTab::tabs_for`]. That keeps a keyboard from rendering a mouse
-/// silhouette and an irrelevant DPI panel (issue #19).
+/// The tab *set* depends on what the device can do. That keeps a keyboard from
+/// rendering a mouse silhouette and an irrelevant DPI panel (issue #19).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DetailTab {
-    /// The mouse model with clickable button hotspots.
     Buttons,
-    /// Cursor-centred eight-slot action launcher.
     ActionsRing,
-    /// The keyboard function-row remapper with clickable F-key bubbles.
     Keys,
-    /// Pointer tuning — DPI and presets.
     Pointer,
-    /// RGB lighting — color, brightness, on/off.
     Lighting,
-    /// Live webcam preview (UVC cameras only).
     Camera,
     /// Standalone light controls driven by a raw-HID device driver.
     Light,
-    /// Headset audio — sidetone.
     Audio,
-    /// Device info and configuration.
     Device,
 }
 
-/// Whether `record` has an Actions Ring to open: binding the action anywhere
-/// else would open a ring nothing can configure.
+/// Binding the action on a device without this tab would open a ring nothing
+/// can configure.
 pub(crate) fn offers_actions_ring(record: &DeviceRecord) -> bool {
     DetailTab::tabs_for(record).contains(&DetailTab::ActionsRing)
 }
 
 impl DetailTab {
-    /// The detail sections shown for `record`, in tab order. Always non-empty:
-    /// every device gets at least the info tab.
+    /// Always non-empty: every device gets at least the info tab.
     ///
     /// Each panel is gated on the device's actual [`Capabilities`] — the HID++
-    /// features it announced — not on its [`DeviceKind`]. A panel shows iff the
-    /// device can do that thing, so a misclassified device can't lose its
-    /// panels (issue #127). Devices we never probed (offline at startup) have no
-    /// measured capabilities; we presume a set from their kind so a sleeping
-    /// mouse still shows its (host-side) button bindings. A HID++ 1.0 device
-    /// has no table at all; it is presumed only the host-side set, so it gets
-    /// no Pointer tab whose DPI control would have no effect (#2161).
-    ///
-    /// The Buttons panel renders a mouse-model silhouette with hotspots. It is
-    /// only useful for pointer-type devices; keyboards get the Keys panel
-    /// instead, even when they expose ReprogControls over HID++.
+    /// features it announced — not on its [`DeviceKind`], so a misclassified device
+    /// can't lose its panels (issue #127). Devices we never probed (offline at
+    /// startup) have no measured capabilities; we presume a set from their kind so
+    /// a sleeping mouse still shows its (host-side) button bindings. A HID++ 1.0
+    /// device has no table at all; it is presumed only the host-side set, so it
+    /// gets no Pointer tab whose DPI control would have no effect (#2161).
     ///
     /// [`Capabilities`]: openlogi_core::device::Capabilities
     fn tabs_for(record: &DeviceRecord) -> Vec<Self> {
@@ -130,8 +101,7 @@ impl DetailTab {
         let can_show_mouse_model =
             caps.pointer || matches!(record.kind, DeviceKind::Mouse | DeviceKind::Trackball);
         let mut tabs = Vec::new();
-        // A webcam is a UVC device with no HID++ capabilities; its detail screen
-        // leads with the live preview, then the generic info tab.
+        // A webcam is a UVC device with no HID++ capabilities.
         if matches!(record.kind, DeviceKind::Camera) {
             tabs.push(Self::Camera);
         }
@@ -193,7 +163,6 @@ impl DetailTab {
         tabs
     }
 
-    /// The first (default) tab for `record` — what a freshly opened device shows.
     fn default_for(record: &DeviceRecord) -> Self {
         Self::tabs_for(record)
             .first()
@@ -201,8 +170,6 @@ impl DetailTab {
             .unwrap_or(Self::Device)
     }
 
-    /// Whether this tab, on `state`'s selected device, edits per-application
-    /// profiles.
     fn edits_app_profiles(self, state: &AppState) -> bool {
         match self {
             Self::Buttons | Self::ActionsRing => true,
@@ -252,26 +219,20 @@ pub struct AppView {
     audio_panel: Entity<AudioPanel>,
     profile_icons: ProfileIconCache,
     app_catalog: Entity<AppCatalogPicker>,
-    /// Redraw the profile picker after discovery, filtering, or expansion changes.
     _app_catalog_obs: Subscription,
     appearance_obs: Option<Subscription>,
-    /// Invalidates the root only for semantic state changes its current route
-    /// reads; feature entities subscribe to their own events directly.
     #[expect(dead_code, reason = "held to keep the AppState subscription alive")]
     state_obs: Subscription,
     /// Explains a forget the receiver refused, which needs the window.
     #[expect(dead_code, reason = "held to keep the AppState subscription alive")]
     removal_obs: Subscription,
-    /// Whether the last frame was the fail-closed configuration-error screen.
-    /// A successful save must redraw that screen even though the error is gone.
+    /// A successful save must redraw the fail-closed configuration-error screen
+    /// even though the error is gone.
     config_issue_visible: bool,
     accessibility_dismissed: bool,
-    /// Which section of the device-detail screen is showing.
     active_tab: DetailTab,
 }
 
-/// Open the dialog that says why a pairing the user asked to remove stayed —
-/// a forgotten device's, or a leftover slot's.
 fn explain_refused_removals(
     state: &Entity<AppState>,
     window: &mut Window,
@@ -381,9 +342,8 @@ impl AppView {
         }
     }
 
-    /// Whether `event` changes what the root view draws for the page and tab
-    /// on screen. Every event is matched here by name, so a new one has to be
-    /// placed; panels that own a surface subscribe to it themselves.
+    /// Every event is matched here by name, so a new one has to be placed; panels
+    /// that own a surface subscribe to it themselves.
     fn repaints_for(&self, event: &StateEvent, cx: &App) -> bool {
         let is_current =
             |key| AppState::try_read(cx).is_some_and(|state| state.is_current_device(key));
@@ -456,19 +416,13 @@ impl AppView {
         self.appearance_obs = Some(sub);
     }
 
-    /// Drill into a device's settings from the gallery: make it the active
-    /// device and show its page.
     fn open_device(&mut self, record_key: String, cx: &mut Context<Self>) {
         activate_device(&record_key, cx);
         self.show_device(record_key, cx);
     }
 
-    /// Switch the route to the detail screen of the active device,
-    /// `record_key`.
     fn show_device(&mut self, record_key: String, cx: &mut Context<Self>) {
         self.route = Route::Device { record_key };
-        // Land on the device's first relevant tab — Buttons for a mouse,
-        // Lighting for a wired keyboard, Device for everything else.
         self.active_tab = AppState::try_global(cx)
             .map(|state| state.read(cx))
             .and_then(AppState::current_record)
@@ -476,18 +430,15 @@ impl AppView {
         cx.notify();
     }
 
-    /// Return to the device gallery. Leaves the active-device selection
-    /// untouched — the route is purely presentational.
     fn go_home(&mut self, cx: &mut Context<Self>) {
         self.route = Route::Home;
         cx.notify();
     }
 
-    /// Attach the window-level back-navigation listeners to `root`: a mouse
-    /// configurator should honor the hardware it configures. Two routes reach
-    /// us — the native navigate button (its default binding never diverts, so
-    /// the OS still sees it), and the contextual [`NavigateBack`] action, bound
-    /// to Alt+Left (what a rebound BrowserBack action injects on Linux and what
+    /// A mouse configurator should honor the hardware it configures. Two routes
+    /// reach us — the native navigate button (its default binding never diverts, so
+    /// the OS still sees it), and the contextual [`NavigateBack`] action, bound to
+    /// Alt+Left (what a rebound BrowserBack action injects on Linux and what
     /// keyboard users expect).
     fn with_back_navigation(root: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         root.on_mouse_down(
@@ -569,8 +520,6 @@ impl AppView {
     }
 }
 
-/// Make `record_key` the functionally active device: hook bindings, DPI, and
-/// the persisted selection follow [`AppState::select_device`].
 fn activate_device(record_key: &str, cx: &mut App) {
     AppState::apply(cx, |state| {
         state
@@ -584,10 +533,9 @@ fn activate_device(record_key: &str, cx: &mut App) {
 
 fn request_accessibility(origin: &ClickEvent, window: &mut Window, cx: &mut App) {
     // Ask the *agent* to fire the prompt (it owns the hook, so the system dialog
-    // must name and authorize openlogi-agent — prompting in the GUI would grant
-    // the wrong binary), then open the System Settings pane so the user can flip
-    // the switch, or drag the agent in when its row is missing. Shared by the
-    // gate button, the footer, and the Settings window.
+    // must name and authorize openlogi-agent — prompting in the GUI would grant the
+    // wrong binary), then open the System Settings pane so the user can flip the
+    // switch, or drag the agent in when its row is missing.
     if let Some(state) = AppState::try_global(cx) {
         state.read(cx).request_accessibility_prompt();
     }
@@ -603,8 +551,6 @@ fn request_accessibility(origin: &ClickEvent, window: &mut Window, cx: &mut App)
     let _ = (origin, window);
 }
 
-/// Client-side main-window titlebar: window controls (minimize / maximize /
-/// close on Linux + Windows), the drag region, and the app name centred.
 /// Replaces the native titlebar so Linux — where the compositor declines
 /// server-side decorations and gpui falls back to client-side ones it doesn't
 /// paint — still gets a titlebar and window controls. On macOS the widget
@@ -655,11 +601,9 @@ impl AppView {
             .tab_group()
             .track_focus(&self.focus_handle)
             .key_context(APP_KEY_CONTEXT)
-            // Drawn only where the compositor left the chrome to us — as the
-            // first row of every frame, including the pre-connection and error
-            // frames, so it is present from the first frame on. A compositor
-            // that decorates the window itself (KWin, and macOS / Windows)
-            // reports `Server` and this stays out of the way.
+            // The first row of every frame, including the pre-connection and error frames,
+            // so it is present from the first frame on. A compositor that decorates the
+            // window itself (KWin, and macOS / Windows) reports `Server`.
             .when(crate::windows::needs_client_titlebar(window), |this| {
                 this.child(app_title_bar(cx))
             });
@@ -684,13 +628,10 @@ impl AppView {
                 .into_any_element();
         }
 
-        // The agent is the source of truth for both the permission state and
-        // the device list; `AgentLink` is everything the GUI knows about it.
-        // Until the first snapshot lands, hold a neutral connecting frame:
-        // rendering the permission gate (and then the empty state) off
-        // assumed-denied defaults flashed both screens at every already-set-up
-        // user on launch. A missing global reads the same way — "nothing is
-        // known yet".
+        // Until the first snapshot lands, hold a neutral connecting frame: rendering
+        // the permission gate (and then the empty state) off assumed-denied defaults
+        // flashed both screens at every already-set-up user on launch. A missing global
+        // reads the same way — "nothing is known yet".
         let link = AppState::try_global(cx)
             .map(|state| state.read(cx))
             .map_or(AgentLink::Connecting, |s| s.agent_link().clone());
@@ -733,10 +674,10 @@ impl AppView {
             .map(|state| state.read(cx))
             .is_some_and(|s| !s.devices().is_empty());
 
-        // Resolve the route. A detail route lives only while its device is
-        // still the live selection; if a hot-plug dropped or reordered it (or
-        // the selection fell back to another device) pop quietly back to the
-        // gallery rather than render a different device under the same screen.
+        // A detail route lives only while its device is still the live selection; if a
+        // hot-plug dropped or reordered it (or the selection fell back to another
+        // device) pop quietly back to the gallery rather than render a different device
+        // under the same screen.
         let show_device = match &self.route {
             Route::Home => false,
             Route::Device { record_key } => AppState::try_global(cx)
@@ -751,10 +692,9 @@ impl AppView {
         window.set_window_title(&widgets::main_window_title(show_device, cx));
 
         let (header_el, content_el) = if show_device {
-            // Resolve the active section once for both the navigation rail and
-            // its workspace. The stored tab may not belong to this device — it
-            // can linger across a hot-plug onto a different kind — so fall back
-            // to the device's first tab without mutating `active_tab`.
+            // The stored tab may not belong to this device — it can linger across a
+            // hot-plug onto a different kind — so fall back to the device's first tab
+            // without mutating `active_tab`.
             let record = AppState::try_read(cx)
                 .and_then(AppState::current_record)
                 .cloned();

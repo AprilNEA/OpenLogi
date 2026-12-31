@@ -34,7 +34,6 @@ async fn warm_up_keeps_one_parked_ring_window_for_reuse(cx: &mut TestAppContext)
         "the warm-up ring window must finish parked with no active session"
     );
 
-    // A second warm-up call must not allocate a duplicate window.
     warm_up(&mut app).await;
     assert_eq!(cx.update(|cx| cx.windows().len()), 1);
 }

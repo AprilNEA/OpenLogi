@@ -20,15 +20,13 @@ pub struct GamingHeadsetDescriptor {
     pub vendor_id: u16,
     /// USB product ID of the headset's dongle.
     pub product_id: u16,
-    /// HID usage page of the vendor collection used as this device's stable
-    /// identity node.
+    /// HID usage page of the vendor collection used as the stable identity node.
     pub usage_page: u16,
     /// HID usage ID of that vendor collection.
     pub usage_id: u16,
     /// Marketed product name.
     pub name: &'static str,
-    /// Model ID the openlogi-org/assets index lists for this headset, used to
-    /// resolve its device image.
+    /// Model ID the openlogi-org/assets index lists for this headset.
     pub registry_model_id: &'static str,
 }
 
@@ -56,7 +54,7 @@ pub const GAMING_HEADSETS: &[GamingHeadsetDescriptor] = &[
     // G735 LIGHTSPEED. Its dongle (046D:0AD8) exposes vendor collections on
     // 0xff00/0x0001 and 0xff03/0x0001..0x0003; 0xff00/0x0001 is used here as
     // the stable identity node, matching the precedent of the older G533/G930
-    // vendor page. Identity only — no control protocol implemented.
+    // vendor page.
     GamingHeadsetDescriptor::logitech(0x0ad8, 0xff00, 0x0001, "G735 Gaming Headset", "0ad8"),
 ];
 

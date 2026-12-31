@@ -6,8 +6,7 @@
 //! page buttons, then:
 //!   WINDOW 1 (30 s): NO keepalive. Press page buttons AND grid keys.
 //!   WINDOW 2 (30 s): re-divert, then 1 s keepalive pump. Press again.
-//! Every report is logged with a timestamp so counts are unambiguous, and both
-//! buttons are restored to native reporting before exit.
+//! Every report is logged with a timestamp so counts are unambiguous.
 //!
 //! Quit any running OpenLogi agent/GUI first.
 

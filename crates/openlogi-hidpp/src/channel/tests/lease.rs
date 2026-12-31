@@ -1,6 +1,3 @@
-//! Software-id policies: the ids each one can send, and leases released
-//! exactly once, after the read thread and the raw channel are gone.
-
 use super::*;
 
 static RELEASED_SW_IDS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
@@ -47,8 +44,7 @@ fn final_lease_releases_after_read_thread_and_raw_channel_stop() {
     });
 }
 
-/// A lease that reports its release to `free`, standing in for the transport's
-/// table entry and OS lock.
+/// Stands in for the transport's table entry and OS lock.
 struct RecordingLease {
     id: u8,
     free: fn(u8),

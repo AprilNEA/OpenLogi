@@ -19,9 +19,8 @@ use super::Orchestrator;
 use crate::hardware::HardwareContext;
 use crate::watchers::light::WatchedLight;
 
-/// The change made on a light that [`Orchestrator::light_writing`] took for a
-/// GUI write. It keeps the light's config key, so a failed write puts the
-/// change back even when the light went offline during the write.
+/// Keeps the light's config key, so a failed write puts the change back even
+/// when the light went offline during the write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TakenLightChange {
     /// Config key of the light the change was taken from.
@@ -30,18 +29,15 @@ pub struct TakenLightChange {
     pub changed: ChangedOnLight,
 }
 
-/// A GUI write's claim on the change made on a light that it took
-/// ([`Orchestrator::light_writing`]). The orchestrator holds the taken change
-/// until [`Orchestrator::light_written`] or [`Orchestrator::light_write_failed`]
-/// settles the write, so a reload during the write replaces it as it
-/// replaces the others.
+/// The orchestrator holds the taken change until
+/// [`Orchestrator::light_written`] or [`Orchestrator::light_write_failed`]
+/// settles the write, so a reload during the write replaces it as it replaces
+/// the others.
 #[derive(Debug, PartialEq, Eq)]
 #[must_use = "settle the write with `light_written` or `light_write_failed`"]
 pub struct LightWriteClaim(u64);
 
 impl Orchestrator {
-    /// The online lights to watch: those with light controls on a Litra
-    /// route.
     pub(super) fn watched_lights(&self) -> Vec<WatchedLight> {
         self.online_lights()
             .filter_map(|(_, route, _)| {
@@ -62,10 +58,7 @@ impl Orchestrator {
         self.publish_lights();
     }
 
-    /// Record a watched light's new state: one it announced, or one an
-    /// OpenLogi write read back. A control changed on the light itself stands
-    /// in for its saved value. The power of a
-    /// camera-linked light is kept as a manual choice instead, as the GUI's
+    /// The power of a camera-linked light is kept as a manual choice, as the GUI's
     /// power switch keeps it, so the next camera transition still applies.
     pub fn light_changed(&mut self, route: &DeviceRoute, change: LightChange) {
         let Some(key) = self.online_light_key(route) else {
@@ -110,12 +103,9 @@ impl Orchestrator {
         self.publish_lights();
     }
 
-    /// Take the change made on the light for the control a GUI write is about
-    /// to set: from here on the light is given the user's choice in OpenLogi,
-    /// so no state published during the write still offers the older value as
-    /// the setting. A change the light announces after this is newer than the
-    /// write and stands. Returns the claim on what was taken, if anything,
-    /// for [`Self::light_written`] or [`Self::light_write_failed`].
+    /// From here on the light is given the user's choice in OpenLogi, so no state
+    /// published during the write still offers the older value as the setting. A
+    /// change the light announces after this is newer than the write and stands.
     pub fn light_writing(
         &mut self,
         route: &DeviceRoute,
@@ -152,18 +142,14 @@ impl Orchestrator {
         Some(LightWriteClaim(claim))
     }
 
-    /// Settle a write that succeeded: the light holds the user's choice, so
-    /// what the write took is gone.
+    /// The light holds the user's choice, so what the write took is gone.
     pub fn light_written(&mut self, LightWriteClaim(claim): LightWriteClaim) {
         self.light_writes.remove(&claim);
     }
 
-    /// Put back what [`Self::light_writing`] took once the write failed: the
-    /// light may still hold the value changed on it. That holds as well for a
-    /// light that went offline during the write, so its reconnect writes the
-    /// change back too. A newer change the light announced during the write
-    /// is kept instead, and a value that a reload during the write replaced
-    /// is not put back.
+    /// The light may still hold the value changed on it. That holds as well for a
+    /// light that went offline during the write, so its reconnect writes the change
+    /// back too.
     pub fn light_write_failed(&mut self, LightWriteClaim(claim): LightWriteClaim) {
         let Some(TakenLightChange {
             key,
@@ -179,17 +165,13 @@ impl Orchestrator {
         self.publish_lights();
     }
 
-    /// What the write of `claim` holds, until it settles.
     #[cfg(test)]
     pub(super) fn claimed(&self, claim: &LightWriteClaim) -> Option<&TakenLightChange> {
         self.light_writes.get(&claim.0)
     }
 
-    /// Drop the changes made on a light that the new config holds or
-    /// replaced. A value the config now holds needs no stand-in. Whether
-    /// another saved value replaces a change depends on `source`. The same
-    /// holds for the changes that writes in flight took, so a write that
-    /// fails after the reload does not put a replaced value back.
+    /// Also covers the changes that writes in flight took, so a write that fails
+    /// after the reload does not put a replaced value back.
     pub(super) fn forget_saved_light_changes(
         &mut self,
         previous: &Config,
@@ -206,9 +188,8 @@ impl Orchestrator {
         });
     }
 
-    /// Publish what each online light last read back, with the changes made
-    /// on it. A light read on a route it no longer has is left out until its
-    /// new watch reads it.
+    /// A light read on a route it no longer has is left out until its new watch
+    /// reads it.
     pub(super) fn publish_lights(&self) {
         let lights = self
             .online_lights()
@@ -228,7 +209,6 @@ impl Orchestrator {
         self.observable.set_lights(lights);
     }
 
-    /// The config key of the online light on `route`.
     fn online_light_key(&self, route: &DeviceRoute) -> Option<String> {
         self.online_lights()
             .find(|(_, light_route, _)| *light_route == route)
@@ -236,13 +216,10 @@ impl Orchestrator {
     }
 }
 
-/// Run `write`, a GUI write of `command` to the light on `route`, with the
-/// change made on the light for that control taken before it starts and put
-/// back if it fails, unless a reload during the write replaced it. The GUI
-/// saves the light's published changes as its settings and receives the
+/// The GUI saves the light's published changes as its settings and receives the
 /// snapshots answered during a write after the write's own result, so a
-/// snapshot from inside the write must already show the control as the
-/// user's choice.
+/// snapshot from inside the write must already show the control as the user's
+/// choice.
 ///
 /// # Errors
 ///
@@ -265,9 +242,8 @@ pub async fn write_light(
     written
 }
 
-/// Turn the camera-linked light on `route` on or off as a manual choice,
-/// which lasts until the next camera transition, as the settings app's power
-/// switch does for a light linked to the camera.
+/// The manual choice lasts until the next camera transition, as the settings
+/// app's power switch does for a light linked to the camera.
 ///
 /// # Errors
 ///
@@ -291,8 +267,7 @@ pub async fn write_manual_light_power(
     Ok(())
 }
 
-/// Where the config a reload loads comes from, which decides whether a
-/// saved value replaces a change made on a light.
+/// Decides whether a saved value replaces a change made on a light.
 #[derive(Debug, Clone, Copy)]
 pub enum ConfigSource<'a> {
     /// A file the agent did not see saved: at startup, or after a hand edit
@@ -312,9 +287,8 @@ pub enum ConfigSource<'a> {
 }
 
 impl<'a> ConfigSource<'a> {
-    /// The source of a file at revision `read`, loaded after the GUI saved
-    /// `saved`. Only the file the GUI wrote is its save: a file at another
-    /// revision was edited since, so it is loaded.
+    /// Only the file the GUI wrote is its save: a file at another revision was
+    /// edited since, so it is loaded.
     #[must_use]
     pub fn of_saved(read: ConfigRevision, saved: &'a SavedConfig) -> Self {
         if read == saved.revision {
@@ -327,13 +301,10 @@ impl<'a> ConfigSource<'a> {
     }
 }
 
-/// Whether a reload removed a saved value.
 fn removed<T: Copy>(before: Option<T>, after: Option<T>) -> bool {
     before.is_some() && after.is_none()
 }
 
-/// Drop the values in `changed`, made on the light under `key`, that the
-/// config held in place of `previous` holds or replaced.
 fn forget_saved_changes(
     key: &str,
     changed: &mut ChangedOnLight,
@@ -392,8 +363,6 @@ fn forget_saved_changes(
     );
 }
 
-/// Forget one value changed on a light once the config holds it, or once
-/// the saved value replaced it.
 fn forget_saved<T: Copy + PartialEq>(changed: &mut Option<T>, after: Option<T>, replaced: bool) {
     let Some(value) = *changed else {
         return;

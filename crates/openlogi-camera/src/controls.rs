@@ -1,6 +1,3 @@
-//! Platform-independent control vocabulary shared by every UVC backend
-//! (IOKit on macOS, DirectShow on Windows, stubs elsewhere).
-
 use thiserror::Error;
 
 /// One adjustable camera control, mapped to a UVC selector by each backend.
@@ -24,7 +21,7 @@ pub enum CameraControl {
 }
 
 impl CameraControl {
-    /// Every control, in the order the UI lists them (lens first, then image).
+    /// In the order the UI lists them (lens first, then image).
     pub const ALL: [Self; 15] = [
         Self::Zoom,
         Self::Pan,
@@ -43,7 +40,7 @@ impl CameraControl {
         Self::Tint,
     ];
 
-    /// Stable snake_case identifier used for config persistence and the CLI.
+    /// Stable identifier used for config persistence and the CLI.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
@@ -76,12 +73,10 @@ impl CameraControl {
         }
     }
 
-    /// Whether a batch that applies `autos` hands this control over to its
-    /// auto mode, so the batch must not write the control's manual value.
-    ///
-    /// The camera rejects a manual write to a control its auto mode owns. A
-    /// batch that switches the auto on *and* carries the gated value — a reset
-    /// to defaults, or a profile that engages every auto mode — would fail on
+    /// When `true`, the batch that applies `autos` must not write this control's
+    /// manual value: the camera rejects a manual write to a control its auto mode
+    /// owns. A batch that switches the auto on *and* carries the gated value — a
+    /// reset to defaults, or a profile that engages every auto mode — would fail on
     /// that value, and the caller would discard the whole batch. The toggle
     /// expresses the intent; the manual value is redundant. Switching the auto
     /// *off* is exactly when the value must be written, so that stays writable.
@@ -105,7 +100,7 @@ impl AutoToggle {
     /// Every toggle, matching [`CameraControl::auto_toggle`] pairs.
     pub const ALL: [Self; 3] = [Self::Focus, Self::Exposure, Self::WhiteBalance];
 
-    /// Stable snake_case identifier used for config persistence and the CLI.
+    /// Stable identifier used for config persistence and the CLI.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
@@ -123,8 +118,7 @@ pub struct AutoState {
     pub default: bool,
 }
 
-/// Everything the controls UI needs, read in a single device-open: each
-/// supported control's range and each supported auto toggle's state.
+/// Read in a single device-open.
 #[derive(Debug, Clone, Default)]
 pub struct CameraState {
     pub controls: Vec<(CameraControl, ControlRange)>,
@@ -162,16 +156,15 @@ impl ControlRange {
 /// Why a UVC control operation failed.
 #[derive(Debug, Clone, Error)]
 pub enum ControlError {
-    /// No matching camera device (or it exposes no controllable unit).
+    /// Also when the camera exposes no controllable unit.
     #[error("no matching UVC device")]
     NotFound,
-    /// The selected camera can't be uniquely identified: its unique id didn't
-    /// resolve to a USB location and more than one Logitech camera is attached,
-    /// so a write could hit the wrong device. Fails closed instead of guessing.
+    /// The camera's unique id didn't resolve to a USB location and more than one
+    /// Logitech camera is attached, so a write could hit the wrong device. Fails
+    /// closed instead of guessing.
     #[error("camera could not be uniquely identified")]
     Ambiguous,
-    /// The camera rejected or didn't support the control — or the platform
-    /// has no UVC control backend at all.
+    /// Also when the platform has no UVC control backend at all.
     #[error("camera does not support that control")]
     Unsupported,
     /// A platform API call failed (open, bind, or the control transfer).
@@ -201,17 +194,13 @@ mod tests {
     #[test]
     fn a_control_handed_to_auto_is_skipped() {
         let autos = [(AutoToggle::Exposure, true)];
-        // Exposure is gated by the toggle being switched on...
         assert!(CameraControl::Exposure.handed_to_auto(&autos));
-        // ...while ungated controls, and controls gated by a *different*
-        // toggle, still apply.
         assert!(!CameraControl::Zoom.handed_to_auto(&autos));
         assert!(!CameraControl::Focus.handed_to_auto(&autos));
     }
 
     #[test]
     fn a_control_taken_off_auto_still_applies() {
-        // Switching auto *off* is exactly when the manual value must be written.
         let autos = [(AutoToggle::Focus, false)];
         assert!(!CameraControl::Focus.handed_to_auto(&autos));
     }

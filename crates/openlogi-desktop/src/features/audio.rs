@@ -1,11 +1,7 @@
-//! The Audio tab of a headset: its sidetone level.
-//!
 //! Sidetone plays the microphone back into the earcups, so the wearer hears
-//! their own voice. The slider runs from 0 % (off) to 100 %, as HID++
-//! `0x8300` documents. A release goes through [`AppState::commit_sidetone`],
-//! which writes the headset; the headset keeps the level across power
-//! cycles, so nothing is saved. When the headset refuses the write, the
-//! slider returns to the level the headset reads back.
+//! their own voice. The slider runs from 0 % (off) to 100 %, as HID++ `0x8300`
+//! documents. The headset keeps the level across power cycles, so nothing is
+//! saved.
 
 use gpui::{
     AnyElement, App, Context, IntoElement, ParentElement, Render, Styled, Subscription, Window, div,
@@ -52,7 +48,6 @@ impl Render for AudioPanel {
     }
 }
 
-/// What the sidetone row needs about the selected headset.
 struct SidetoneFacts {
     key: DeviceKey,
     load: SidetoneLoad,
@@ -60,8 +55,6 @@ struct SidetoneFacts {
 }
 
 impl SidetoneFacts {
-    /// The selected headset's facts, or `None` when nothing is selected or
-    /// the device has no `0x8300`.
     fn current(cx: &App) -> Option<Self> {
         let state = AppState::try_read(cx)?;
         if !state.current_sidetone_supported() {
@@ -75,8 +68,6 @@ impl SidetoneFacts {
         })
     }
 
-    /// The level to put the slider on, or `None` while the slider must not
-    /// show: the headset is offline, or its reading has not landed.
     fn slider_level(&self) -> Option<SidetoneLevel> {
         match &self.load {
             SidetoneLoad::Ready(level) if self.reachable => Some(**level),
@@ -85,16 +76,12 @@ impl SidetoneFacts {
     }
 }
 
-/// The slider, kept across frames, with the headset it was built for.
 struct SidetoneSlider {
     key: DeviceKey,
     slider: CommitSlider<SidetoneLevel>,
 }
 
 impl SidetoneSlider {
-    /// Keep `current` in step with `facts`: drop the slider when it must not
-    /// show, build one for a newly selected headset, or move the thumb when
-    /// the level changed underneath it.
     fn sync<V: 'static>(
         current: &mut Option<Self>,
         facts: &SidetoneFacts,
@@ -128,8 +115,6 @@ impl SidetoneSlider {
     }
 }
 
-/// The row: a header with the level as a percent, the slider or a status
-/// line, and what the setting does.
 fn sidetone_section(
     facts: SidetoneFacts,
     slider: Option<&SidetoneSlider>,

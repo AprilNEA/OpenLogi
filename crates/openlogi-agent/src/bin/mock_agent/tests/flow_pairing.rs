@@ -1,5 +1,3 @@
-//! The scripted Flow pairing, driven as the GUI and the console drive it.
-
 use std::path::PathBuf;
 
 use openlogi_core::config::FlowPeerName;
@@ -40,7 +38,6 @@ impl Demo {
         self.agent.clone().snapshot(context()).await.flow.pairing
     }
 
-    /// The names saved in `[[flow.peers]]`, with their addresses.
     fn saved(&self) -> Vec<(String, Vec<String>)> {
         let config = Config::load_from_path(&self.config).expect("the config loads");
         assert!(config.flow.layout().is_empty(), "pairing places no screen");

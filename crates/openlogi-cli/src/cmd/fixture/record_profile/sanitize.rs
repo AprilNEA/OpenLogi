@@ -1,5 +1,3 @@
-//! Relation-preserving synthetic identity projection for semantic profiles.
-
 use anyhow::{Result, anyhow};
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
 use openlogi_core::hid::EasySwitchHosts;
@@ -51,9 +49,8 @@ pub(super) fn standalone(device: &mut StandaloneDevice) -> Result<()> {
     Ok(())
 }
 
-/// Replace every computer name with `Computer N`, N the one-based slot: a
-/// host name is whatever its owner called the computer, often their own name.
-/// Cut to the slot's size so the profile still validates.
+/// A host name is whatever its owner called the computer, often their own name.
+/// The replacement is cut to the slot's size so the profile still validates.
 pub(super) fn easy_switch_hosts(hosts: &mut EasySwitchHosts) {
     for slot in &mut hosts.slots {
         if let Some(name) = slot.name.as_mut() {

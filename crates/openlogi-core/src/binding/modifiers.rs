@@ -1,18 +1,9 @@
-//! Keyboard modifiers: their bit layout and the names a binding spells them
-//! with.
-//!
-//! [`Modifiers`] is the set a [`super::KeyCombo`] carries beside its key.
-//! [`BareModifiers`] is a non-empty set held with no key at all, the payload
-//! of `Action::HoldModifier`.
-
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use thiserror::Error;
 
 bitflags::bitflags! {
-    /// A set of keyboard modifiers, possibly empty.
-    ///
     /// Crosses the agent↔GUI IPC as one byte — changes to the layout require
     /// a `PROTOCOL_VERSION` bump (guarded by
     /// `openlogi-ipc/tests/wire_format.rs`).
@@ -35,8 +26,6 @@ bitflags::bitflags! {
 }
 
 impl Modifiers {
-    /// The modifier a binding token names, ignoring case, or `None` for any
-    /// other token.
     pub(super) fn from_token(token: &str) -> Option<Self> {
         match token.to_ascii_lowercase().as_str() {
             "cmd" | "command" => Some(Self::COMMAND),
@@ -48,7 +37,6 @@ impl Modifiers {
         }
     }
 
-    /// Canonical user-facing label, or `None` for the empty set.
     pub(super) fn rendered_label(self) -> Option<String> {
         let mut parts = Vec::new();
         if self.contains(Self::COMMAND) {
@@ -70,9 +58,6 @@ impl Modifiers {
     }
 }
 
-/// One or more modifiers held with no ordinary key: the payload of
-/// `Action::HoldModifier`.
-///
 /// Never empty, so a binding cannot hold nothing. Human-readable formats store
 /// the canonical label (`"Ctrl+Shift"`); binary IPC stores the validated
 /// [`Modifiers`] byte.

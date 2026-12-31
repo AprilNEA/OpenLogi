@@ -1,5 +1,3 @@
-//! Which devices the asset sync targets.
-
 use super::*;
 
 #[test]
