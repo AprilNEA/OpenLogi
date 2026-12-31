@@ -321,14 +321,14 @@ fn identity_plan(
 ) -> Result<HidCassetteIdentityPlan> {
     let mut plan = HidCassetteIdentityPlan::default();
     let model = match selected_route {
-        DeviceRoute::Bolt { receiver_uid, slot } => {
+        DeviceRoute::Bolt { receiver_uid, .. } => {
             plan.insert(
                 SanitizedIdentityKind::ReceiverUniqueId,
                 receiver_uid.as_bytes().to_vec(),
             )?;
-            selected_model(profile, selected_route, *slot)?
+            selected_model(profile, selected_route)?
         }
-        DeviceRoute::Unifying { receiver_uid, slot } => {
+        DeviceRoute::Unifying { receiver_uid, .. } => {
             let ordinal = classify_synthetic_profile_identity(
                 SyntheticIdentityKind::UnifyingReceiverRoute,
                 receiver_uid,
@@ -339,13 +339,9 @@ fn identity_plan(
                     .ok_or_else(|| anyhow!("could not derive synthetic Unifying serial"))?
                     .to_vec();
             plan.insert(SanitizedIdentityKind::ReceiverSerialNumber, serial)?;
-            selected_model(profile, selected_route, *slot)?
+            selected_model(profile, selected_route)?
         }
-        DeviceRoute::Direct { .. } => selected_model(
-            profile,
-            selected_route,
-            openlogi_core::hid::DIRECT_DEVICE_INDEX,
-        )?,
+        DeviceRoute::Direct { .. } => selected_model(profile, selected_route)?,
         DeviceRoute::RawHid { .. } => {
             bail!("raw-HID devices support profile-only contributions")
         }
@@ -357,18 +353,9 @@ fn identity_plan(
 fn selected_model<'a>(
     profile: &'a DeviceProfile,
     route: &DeviceRoute,
-    slot: u8,
 ) -> Result<&'a DeviceModelInfo> {
-    profile
-        .inventories
-        .iter()
-        .find(|inventory| {
-            inventory
-                .paired
-                .iter()
-                .any(|device| DeviceRoute::for_slot(inventory, device.slot).as_ref() == Some(route))
-        })
-        .and_then(|inventory| inventory.paired.iter().find(|device| device.slot == slot))
+    route
+        .find_in(&profile.inventories)
         .and_then(|device| device.model_info.as_ref())
         .ok_or_else(|| anyhow!("selected profile route has no identity-bearing device model"))
 }
