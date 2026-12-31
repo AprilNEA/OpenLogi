@@ -1782,12 +1782,18 @@ impl FunctionRowView {
         let view_for_native = view.clone();
         let target_for_native = target.clone();
         let (resting, resting_icon) = unbound_binding(&target);
+        let resting = if app.is_some() {
+            tr!("profiles.use_the_default_profile")
+        } else {
+            resting
+        };
         rows.push(
             v_flex().child(
                 MenuRow::new("panel-native")
                     .debug_selector(|| "key-panel-native".into())
                     .selected(uses_default)
                     .role(Role::MenuItem)
+                    .aria_label(resting.clone())
                     .child(
                         h_flex()
                             .items_center()
@@ -1799,11 +1805,7 @@ impl FunctionRowView {
                                     .flex_none()
                                     .text_color(pal.text_muted),
                             )
-                            .child(div().child(if app.is_some() {
-                                tr!("profiles.use_the_default_profile")
-                            } else {
-                                resting
-                            })),
+                            .child(div().child(resting)),
                     )
                     .when(uses_default, |row| {
                         row.child(

@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::ipc::{Command, SetFnLock};
+use crate::services::ipc::{Command, ReadFnLock, SetFnLock};
 use crate::state::FnLockLoad;
 use openlogi_core::hid::FnLockState;
 
@@ -180,28 +180,36 @@ fn only_a_device_still_on_its_route_is_re_read_for_a_moved_revision() {
     );
 }
 
+pub(crate) fn take_read(
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+) -> Option<ReadFnLock> {
+    drain(receiver)
+        .into_iter()
+        .find_map(|command| match command {
+            Command::ReadFnLock(read) => Some(read),
+            _ => None,
+        })
+}
+
 fn fail_fn_lock_reads(
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
     cx: &mut gpui::TestAppContext,
-) -> usize {
-    let mut failed = 0;
-    loop {
-        let reads: Vec<_> = drain(receiver)
-            .into_iter()
-            .filter_map(|command| match command {
-                Command::ReadFnLock(read) => Some(read),
-                _ => None,
-            })
-            .collect();
-        if reads.is_empty() {
-            return failed;
-        }
-        for read in reads {
-            failed += 1;
-            let _ = read.reply.send(Err(WriteError::AgentUnavailable));
-        }
+) {
+    while let Some(read) = take_read(receiver) {
+        let _ = read.reply.send(Err(WriteError::AgentUnavailable));
         cx.run_until_parked();
     }
+    assert!(matches!(current_load(cx), FnLockLoad::Failed(_)));
+}
+
+/// Installed as the app's state, with the one keyboard selected.
+pub(crate) fn keyboard_with_an_unread_fn_lock(
+    cx: &mut gpui::TestAppContext,
+) -> tokio::sync::mpsc::UnboundedReceiver<Command> {
+    let (state, mut receiver) = keyboard_state(true);
+    super::pointer_speed::install(state, cx);
+    fail_fn_lock_reads(&mut receiver, cx);
+    receiver
 }
 
 fn current_load(cx: &gpui::TestAppContext) -> FnLockLoad {
@@ -237,8 +245,7 @@ fn reselecting_a_keyboard_reads_again_a_fn_lock_it_failed_to_read(cx: &mut gpui:
     let (keyboard, other) = (index(&state, true), index(&state, false));
     let _ = state.select_device(keyboard);
     super::pointer_speed::install(state, cx);
-    assert!(fail_fn_lock_reads(&mut receiver, cx) > 0);
-    assert!(matches!(current_load(cx), FnLockLoad::Failed(_)));
+    fail_fn_lock_reads(&mut receiver, cx);
 
     for selected in [other, keyboard] {
         cx.update(|cx| {
@@ -249,13 +256,7 @@ fn reselecting_a_keyboard_reads_again_a_fn_lock_it_failed_to_read(cx: &mut gpui:
 
     assert_eq!(current_load(cx), FnLockLoad::Loading);
     cx.run_until_parked();
-    let read = drain(&mut receiver)
-        .into_iter()
-        .find_map(|command| match command {
-            Command::ReadFnLock(read) => Some(read),
-            _ => None,
-        })
-        .expect("the keyboard is asked again");
+    let read = take_read(&mut receiver).expect("the keyboard is asked again");
     let reading = FnLockState {
         fn_lock: true,
         default_fn_lock: None,

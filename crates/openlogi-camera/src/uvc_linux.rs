@@ -384,6 +384,11 @@ mod tests {
     }
 
     #[test]
+    fn tint_is_the_kernels_hue_control() {
+        assert_eq!(control_id(CameraControl::Tint), v4l::v4l_sys::V4L2_CID_HUE);
+    }
+
+    #[test]
     fn every_control_has_a_known_class() {
         // apply_settings batches per class; a control outside both would be
         // silently dropped from every batch.

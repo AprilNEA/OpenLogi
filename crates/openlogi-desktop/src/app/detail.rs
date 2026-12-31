@@ -3,8 +3,9 @@
 
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Rems, Role, SharedString,
-    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, rems,
+    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Rems, Role,
+    SharedString, StatefulInteractiveElement as _, Styled, Window, div,
+    prelude::FluentBuilder as _, px, rems,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -975,7 +976,7 @@ struct KeyboardFacts {
 
 /// The Fn-lock state shown is the keyboard's own reading once it lands, so a
 /// change made on the keyboard (Fn+Esc) is visible too.
-fn keyboard_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
+fn keyboard_card(pal: Palette, cx: &App) -> impl IntoElement + use<> {
     let facts = AppState::try_read(cx).map_or_else(KeyboardFacts::default, |state| KeyboardFacts {
         fn_lock_supported: state.current_fn_lock_supported(),
         fn_lock: state.current_fn_lock_shown(),
@@ -1054,12 +1055,13 @@ mod tests {
     use gpui::{AppContext as _, Modifiers, VisualTestContext};
     use gpui_kit::component::WindowExt;
     use openlogi_core::config::{Config, MomentumScrolling};
+    use openlogi_core::hid::FnLockState;
 
     use super::overview::device_enabled_row;
     use super::{HiresWheel, smooth_wheel_caption, smooth_wheel_row};
     use crate::services::assets::AssetResolver;
     use crate::services::i18n::LOCALE_LOCK;
-    use crate::state::tests::{KNOWN_MOUSE_KEY, direct_inventory};
+    use crate::state::tests::{KNOWN_MOUSE_KEY, direct_inventory, fn_lock};
     use crate::state::{AppState, Sources};
     use crate::ui::theme;
 
@@ -1414,5 +1416,39 @@ mod tests {
             smooth_wheel_caption(HiresWheel::Nowhere),
             tr!("pointer.smooth_wheel_unsupported")
         );
+    }
+
+    struct KeyboardCard;
+
+    impl Render for KeyboardCard {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(super::keyboard_card(theme::palette(cx), cx))
+        }
+    }
+
+    #[gpui::test]
+    fn an_unread_fn_lock_offers_a_retry_that_asks_the_keyboard_again(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        cx.update(gpui_kit::init);
+        let mut commands = fn_lock::keyboard_with_an_unread_fn_lock(cx);
+        let (_, cx) = cx.add_window_view(|_, _| KeyboardCard);
+        draw(cx);
+
+        cx.update(|window, cx| window.click("fn-lock-retry", cx));
+        cx.run_until_parked();
+
+        let read = fn_lock::take_read(&mut commands).expect("the click asks the keyboard again");
+        let _ = read.reply.send(Ok(FnLockState {
+            fn_lock: true,
+            default_fn_lock: None,
+        }));
+        cx.run_until_parked();
+        draw(cx);
+        cx.update(|window, _| assert!(window.try_find("fn-lock-retry").is_none()));
     }
 }
