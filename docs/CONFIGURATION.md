@@ -136,12 +136,14 @@ optional physical device key.
   is back on. A notice already on screen still closes on its own.
 - `lock_key_notifications` (default `true`): when a keyboard with the HID++
   `LockKeyState` feature (`0x4220`) reports Caps Lock turning on or off, the
-  agent shows an indicator in the centre of the screen for 1.5 seconds. On
-  Windows and Linux it does the same for Num Lock and Scroll Lock. macOS gives
-  those two keys no meaning, so they show nothing there. A change replaces the
-  one on screen. The state a keyboard reports when it connects is not
-  announced. With the setting off the agent shows nothing, and an indicator
-  already on screen still closes on its own. Fn Lock is not shown.
+  agent shows an indicator at the bottom of the primary display for 1.5
+  seconds. On Windows and Linux it does the same for Num Lock and Scroll Lock.
+  macOS gives those two keys no meaning, so they show nothing there. A change
+  replaces the one on screen. The state a keyboard reports when it connects is
+  not announced. With the setting off the agent shows nothing, and an indicator
+  already on screen still closes on its own. Fn Lock is not shown. The keyboard
+  backlight indicator opens in the same place. On Wayland the compositor picks
+  the display, and one without layer-shell support picks the position too.
 - `animate_desktop_switch` (default `true`, macOS only): Previous Desktop and
   Next Desktop slide to the neighbouring Space. The agent types the "Move left
   a space" or "Move right a space" shortcut from System Settings → Keyboard →
