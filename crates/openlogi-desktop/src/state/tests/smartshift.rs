@@ -40,30 +40,42 @@ fn smartshift_write_feedback_requires_the_written_value() {
     );
 }
 
-#[test]
-fn stale_smartshift_reads_do_not_resolve_newer_writes() {
-    let expected = SmartShiftStatus {
-        mode: SmartShiftMode::Ratchet,
-        auto_disengage: SmartShiftAutoDisengage::Threshold(SmartShiftThreshold::from_rounded(12.0)),
-        tunable_torque: None,
-    };
-    let mut write = SmartShiftDeviceState::default();
-    let first = crate::state::WriteId::next();
-    let second = crate::state::WriteId::next();
-    write.queue(expected, second);
+#[gpui::test]
+fn stale_smartshift_reads_do_not_resolve_newer_writes(cx: &mut gpui::TestAppContext) {
+    let resolver = AssetResolver::new();
+    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let state = AppState::new(Sources {
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+    install(state, cx);
+    answer_smartshift_read(&mut receiver, status(SmartShiftMode::Ratchet));
+    cx.run_until_parked();
 
-    assert!(
-        !smartshift_read_is_current(Some(second), Some(&write)),
-        "a tagged read cannot land before its confirmation request starts"
+    cx.update(|cx| AppState::update_smartshift(cx, status(SmartShiftMode::Free)));
+    cx.run_until_parked();
+    let [first] = <[ReadSmartShift; 1]>::try_from(smartshift_reads(&mut receiver))
+        .unwrap_or_else(|_| panic!("one first confirmation"));
+    cx.update(|cx| AppState::update_smartshift(cx, status(SmartShiftMode::Ratchet)));
+    cx.run_until_parked();
+    let [second] = <[ReadSmartShift; 1]>::try_from(smartshift_reads(&mut receiver))
+        .unwrap_or_else(|_| panic!("one replacement confirmation"));
+    let _ = first.reply.send(Ok(status(SmartShiftMode::Free)));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| AppState::try_read(cx)
+            .unwrap()
+            .current_smartshift_write_status()),
+        Some(crate::state::SmartShiftWriteStatus::Applying)
     );
-    assert!(!smartshift_read_is_current(None, Some(&write)));
-    assert_eq!(write.begin_confirmation(), Some(second));
-    assert!(smartshift_read_is_current(Some(second), Some(&write)));
-    assert!(!smartshift_read_is_current(Some(first), Some(&write)));
-    assert!(!smartshift_read_is_current(None, Some(&write)));
-    write.reset();
-    assert!(!smartshift_read_is_current(Some(second), Some(&write)));
-    assert!(smartshift_read_is_current(None, None));
+    let _ = second.reply.send(Ok(status(SmartShiftMode::Ratchet)));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| AppState::try_read(cx)
+            .unwrap()
+            .current_smartshift_write_status()),
+        Some(crate::state::SmartShiftWriteStatus::Confirmed)
+    );
 }
 
 /// An MX Master 3 reports a threshold of `4`, below the configuration floor

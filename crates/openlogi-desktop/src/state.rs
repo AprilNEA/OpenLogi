@@ -235,7 +235,6 @@ impl AppState {
                 state.apply_dpi_read(&key);
             }
             state.load_current::<SmartShiftStatus>(cx);
-            state.confirm_current_smartshift(cx);
             state.load_current::<openlogi_core::hid::FnLockState>(cx);
             state.load_current::<openlogi_core::hid::ReportRateInfo>(cx);
             state.load_current::<openlogi_core::hid::PointerSpeed>(cx);

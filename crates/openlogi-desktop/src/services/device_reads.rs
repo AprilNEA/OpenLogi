@@ -158,8 +158,10 @@ impl DeviceSetting for SmartShiftStatus {
         query: &QueryState<Cached<Self>, WriteError>,
         confirms: Option<WriteId>,
     ) {
-        if smartshift_read_is_settled(query) {
-            state.apply_smartshift_read(key, confirms);
+        if smartshift_read_is_settled(query)
+            && let Some(write_id) = confirms
+        {
+            state.apply_smartshift_read(key, write_id);
         }
     }
 }

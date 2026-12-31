@@ -37,10 +37,7 @@ use super::devices::build_device_list;
 use super::devices::presence::INVENTORY_MISS_GRACE;
 use super::dpi::resolve_dpi;
 use super::scroll::set_scroll_resolution_if_supported;
-use super::smartshift::{
-    ConfirmationOutcome, SmartShiftDeviceState, smartshift_read_is_current,
-    smartshift_write_outcome,
-};
+use super::smartshift::{ConfirmationOutcome, smartshift_write_outcome};
 use super::{
     AppState, ConfigPersistence, DeviceKey, DeviceRecord, LightCommandStatus, Link, Load, Presence,
     RemovalOrigin, Sources, StateEvent,
