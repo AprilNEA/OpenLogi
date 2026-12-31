@@ -413,8 +413,8 @@ fn action_ring_tab(
         ))
 }
 
-/// A responsive two-column grid that still fits the window's 720 px minimum
-/// width, so these short controls don't force a vertical scroll.
+/// Two columns where the window is wide enough, so these short controls don't
+/// force a vertical scroll.
 fn pointer_tab(
     dpi_panel: &gpui::Entity<DpiPanel>,
     smartshift_panel: &gpui::Entity<SmartShiftPanel>,
@@ -559,10 +559,9 @@ fn onboard_memory_control(
 }
 
 fn pointer_grid_card(card: impl IntoElement) -> impl IntoElement {
-    // At 100%, two cards plus one 16 px gap fit exactly inside the 720 px
-    // window minimum after this tab's 20 px side insets, while still leaving a
-    // usable slider: 332·2 + 16 + 20·2 = 720. In rems, the whole relationship
-    // scales together.
+    // Narrow enough to keep two columns in a small window, and still leave a
+    // usable slider. At 100% they need an 888 px window: the 168 px rail, this
+    // tab's 20 px side insets, and 332·2 + 16. Below that the cards stack.
     div().min_w(COLUMN_MIN_W).flex_1().h_full().child(card)
 }
 

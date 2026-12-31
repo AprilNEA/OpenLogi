@@ -115,8 +115,8 @@ async fn window(
             keepalive_acks += 1;
             continue;
         }
-        // A notification carries a feature index != keepalive.
         let line = format!("    {t:6.1}s  {}", hex(&buf[..n]));
+        // The device index of a device without a receiver, so this is HID++.
         if buf[1] == 0xff {
             notes += 1;
             println!("NOTE  {line}");

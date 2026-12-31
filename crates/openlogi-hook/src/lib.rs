@@ -332,13 +332,14 @@ pub enum MouseEvent {
     Scroll {
         /// Signed two-axis distance with its native unit preserved.
         delta: ScrollDelta,
-        /// `true` when the OS attributes this scroll to a trackpad / Magic Mouse
-        /// gesture rather than a mouse wheel, so a consumer can transform the
-        /// wheel while leaving native trackpad scrolling alone (issue #126).
+        /// `true` when this scroll comes from a trackpad rather than a mouse
+        /// wheel, so a consumer can transform the wheel while leaving native
+        /// trackpad scrolling alone (issue #126).
         ///
-        /// On macOS this is resolved from the `IOHIDEvent` sender's IOKit device
-        /// identity, because Logitech free-spin wheels can carry the same phase
-        /// flags as a trackpad. Sender-less events fall back to the phase fields.
+        /// On macOS this is resolved from the product name of the `IOHIDEvent`
+        /// sender, because Logitech free-spin wheels can carry the same phase
+        /// flags as a trackpad. Sender-less events fall back to the phase fields,
+        /// so a Magic Mouse, which is no trackpad by name, is `true` only then.
         /// Always `false` on Linux/Windows, where the wheel and trackpad arrive
         /// as distinct event types rather than one flagged stream.
         from_trackpad: bool,

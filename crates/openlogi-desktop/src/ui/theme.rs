@@ -86,8 +86,7 @@ impl ContentWidth {
 }
 
 /// Uniform across detail tabs so the content's start doesn't shift when
-/// switching tabs (the pointer tab's two-column grid is sized against this
-/// exact value; see its card min-width).
+/// switching tabs.
 pub const SCREEN_PAD: DynamicSpacing = DynamicSpacing::Base20;
 /// Shared so surfaces that must agree do not each hand-pick a `p_*` / `gap_*`
 /// step.
