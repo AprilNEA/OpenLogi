@@ -53,7 +53,7 @@ use strum::VariantArray as _;
 use super::latest_json::Manifest;
 use crate::support::github_output;
 use crate::support::release_tag::{BuildVersion, ReleaseTag};
-use crate::support::update_feed::{self, APPCAST_CHANNEL, MacArch};
+use crate::support::update_feed::{self, APPCAST_CHANNEL, MacArch, PerArch};
 
 /// How every feed `Appcast::render` writes ends. Items go right before it.
 const FEED_END: &str = "  </channel>\n</rss>\n";
@@ -75,7 +75,7 @@ pub(crate) struct Args {
     output_dir: PathBuf,
     /// Public update base URL, for example `https://updates.openlogi.org`.
     #[arg(long, env = update_feed::BASE_URL_ENV)]
-    base_url: String,
+    base_url: update_feed::UpdateHost,
 }
 
 #[derive(Debug)]
@@ -85,8 +85,8 @@ struct Record {
     manifest: Manifest,
     /// As the host serves it.
     manifest_text: String,
-    /// As each architecture's appcast spells it, in [`MacArch`] order.
-    items: Vec<String>,
+    /// As each architecture's appcast spells it.
+    items: PerArch<String>,
 }
 
 #[derive(Debug)]
@@ -226,8 +226,7 @@ fn read_record(dir: &Path, tag: ReleaseTag) -> Result<Record> {
     let (manifest, manifest_text) = read_manifest(&manifest_path)?;
     check_manifest(&manifest, &tag, &manifest_path)?;
     let mut build = None;
-    let mut items = Vec::new();
-    for arch in MacArch::VARIANTS {
+    let items = PerArch::try_from_fn(|arch| -> Result<_> {
         let path = dir.join(arch.appcast_file_name());
         let found = feed_items(&fs_err::read_to_string(&path)?)
             .with_context(|| format!("could not read {}", path.display()))?;
@@ -242,8 +241,8 @@ fn read_record(dir: &Path, tag: ReleaseTag) -> Result<Record> {
             .check(&tag)
             .with_context(|| format!("{} is not {tag}'s record", path.display()))?;
         same_build(&mut build, item_build, &path)?;
-        items.push(item.text.clone());
-    }
+        Ok(item.text.clone())
+    })?;
     Ok(Record {
         tag,
         build: build.context("no macOS architectures")?,
@@ -272,8 +271,7 @@ fn stable_stand_in(mirror: &Path) -> Result<Option<Record>> {
     check_manifest(&manifest, &tag, &manifest_path)?;
     let version = tag.version().to_string();
     let mut build = None;
-    let mut items = Vec::new();
-    for arch in MacArch::VARIANTS {
+    let items = PerArch::try_from_fn(|arch| -> Result<_> {
         let path = dir.join(arch.appcast_file_name());
         let mut found = feed_items(&fs_err::read_to_string(&path)?)
             .with_context(|| format!("could not read {}", path.display()))?
@@ -293,8 +291,8 @@ fn stable_stand_in(mirror: &Path) -> Result<Option<Record>> {
             format!("{} does not offer {tag} as a release does", path.display())
         })?;
         same_build(&mut build, item_build, &path)?;
-        items.push(item.text);
-    }
+        Ok(item.text)
+    })?;
     Ok(Some(Record {
         tag,
         build: build.context("no macOS architectures")?,
@@ -360,7 +358,10 @@ struct ChannelFile {
     contents: String,
 }
 
-fn compose(selection: &Selection<'_>, base_url: &str) -> Result<Vec<ChannelFile>> {
+fn compose(
+    selection: &Selection<'_>,
+    base_url: &update_feed::UpdateHost,
+) -> Result<Vec<ChannelFile>> {
     let mut beta_manifest = selection.beta_channel().manifest.clone();
     UpdateChannel::Beta
         .as_str()
@@ -381,10 +382,10 @@ fn compose(selection: &Selection<'_>, base_url: &str) -> Result<Vec<ChannelFile>
         .into_iter()
         .chain([selection.stable])
         .collect();
-    for (index, arch) in MacArch::VARIANTS.iter().enumerate() {
+    for arch in MacArch::VARIANTS {
         let items: Vec<&str> = offered
             .iter()
-            .map(|record| record.items[index].as_str())
+            .map(|record| record.items.get(*arch).as_str())
             .collect();
         let contents = feed(base_url, *arch, &items)?;
         check_feed(&contents, &offered)
@@ -397,8 +398,8 @@ fn compose(selection: &Selection<'_>, base_url: &str) -> Result<Vec<ChannelFile>
     Ok(files)
 }
 
-fn feed(base_url: &str, arch: MacArch, items: &[&str]) -> Result<String> {
-    let envelope = Appcast::new("OpenLogi", update_feed::appcast_url(base_url, arch))
+fn feed(base_url: &update_feed::UpdateHost, arch: MacArch, items: &[&str]) -> Result<String> {
+    let envelope = Appcast::new("OpenLogi", base_url.appcast_url(arch))
         .description(format!(
             "OpenLogi updates ({} channel)",
             APPCAST_CHANNEL.as_str()

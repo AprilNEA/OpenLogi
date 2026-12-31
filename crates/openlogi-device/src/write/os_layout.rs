@@ -15,24 +15,17 @@
 mod tests;
 
 use std::cmp::Reverse;
-use std::sync::Arc;
 
-use hidpp::{
-    channel::HidppChannel,
-    device::Device,
-    feature::{
-        CreatableFeature as _,
-        hosts_info::HostIndex,
-        multi_platform::{
-            MultiPlatformCapabilities, MultiPlatformFeature, OsMask, PlatformDescriptor,
-        },
-    },
+use hidpp::feature::{
+    CreatableFeature as _,
+    hosts_info::HostIndex,
+    multi_platform::{MultiPlatformCapabilities, MultiPlatformFeature, OsMask, PlatformDescriptor},
 };
 use tracing::debug;
 
 use crate::SharedChannel;
 
-use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature};
+use super::{HidppOperation, WriteError, classify_hidpp_error};
 
 /// The operating system a keyboard's platform descriptors are matched against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,24 +157,13 @@ pub async fn keep_os_layout_on(
     host: HostOs,
     still_wanted: impl Fn() -> bool,
 ) -> Result<OsLayoutOutcome, WriteError> {
-    keep_os_layout_on_channel(shared.channel(), shared.device_index(), host, still_wanted).await
-}
-
-async fn keep_os_layout_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-    host: HostOs,
-    still_wanted: impl Fn() -> bool,
-) -> Result<OsLayoutOutcome, WriteError> {
+    let index = shared.device_index();
     if !still_wanted() {
         return Ok(OsLayoutOutcome::Withdrawn);
     }
     let classify =
         |e| classify_hidpp_error(e, HidppOperation::WriteOsLayout, MultiPlatformFeature::ID);
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    let feature = open_feature::<MultiPlatformFeature>(&mut device).await?;
+    let feature = shared.open_feature::<MultiPlatformFeature>().await?;
     let info = feature.get_feature_infos().await.map_err(classify)?;
     let slot = match info.current_host {
         HostIndex::Slot(slot) if slot < info.host_count => HostIndex::Slot(slot),

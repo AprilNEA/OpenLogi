@@ -14,6 +14,8 @@ Rust sources, in `crates/`:
 * `openlogi-hook/src/edge.rs`: `ExposedEdges`, the display edges that lead off the computer.
 * `openlogi-agent-core/src/flow/edge/detector.rs`: `contains_with_tolerance`, when a cursor touches
   an edge.
+* `openlogi-agent-core/src/flow/edge.rs`: `EntrySpot`, which validates the entry side and a finite
+  fraction in `0..=1` before placement.
 * `openlogi-agent-core/src/flow/pointer.rs`: `entry_position`, where an arriving cursor lands.
 
 The model uses rational numbers instead of `f64`, and one definition for both axes where the Rust

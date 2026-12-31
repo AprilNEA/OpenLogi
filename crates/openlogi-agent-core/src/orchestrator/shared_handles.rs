@@ -1,7 +1,6 @@
 //! The handles the orchestrator hands to the hook, the watchers and the IPC
 //! server, and the device reads and writes made through them.
 
-use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use openlogi_core::config::{Config, KeyDisplayBrightness};
@@ -17,7 +16,7 @@ use crate::capture_plan::SharedCapturePlans;
 use crate::flow::FlowController;
 use crate::hardware::{DeviceAccess, DeviceOp, HardwareContext, WriteOrder, show_precision_led};
 use crate::observable::ObservableState;
-use crate::pointer_speed::{AppWrite, SavedSpeed};
+use crate::pointer_speed::{SavedSpeed, SpeedPlace};
 use crate::receiver_access::ReceiverAccess;
 use crate::runtime::hook::SharedHookMaps;
 use crate::runtime::scroll::ScrollPreferences;
@@ -65,10 +64,6 @@ pub struct SharedHandles {
     /// What every online keypad's LCD keys should show; empty while no
     /// keypad with display keys is present.
     pub key_display_specs: SharedKeyDisplaySpecs,
-    /// Incremented when a device reconnects or the system wakes, so capture
-    /// sessions re-arm volatile HID++ control diversion even when route and
-    /// online flags look unchanged.
-    pub capture_rearm_generation: Arc<AtomicU64>,
     /// Pairing/host transitions are exclusive; capture sessions share under read
     /// leases.
     pub receiver_access: ReceiverAccess,
@@ -149,7 +144,6 @@ impl SharedHandles {
             keyboard_specs: publications.keyboard_specs.subscribe(),
             keyboard_channel: Arc::default(),
             key_display_specs: publications.key_display_specs.subscribe(),
-            capture_rearm_generation: Arc::default(),
             receiver_access,
             flow,
             transport_turns: crate::hardware::TransportTurns::default(),
@@ -335,7 +329,9 @@ impl SharedHandles {
         route: &DeviceRoute,
         speed: PointerSpeed,
     ) -> Result<PointerSpeed, WriteError> {
-        let AppWrite { ticket, restore } = self
+        let SpeedPlace {
+            ticket, precision, ..
+        } = self
             .pointer_speeds
             .app_write(route, SavedSpeed::Scaled(Some(speed)));
         let speeds = Arc::clone(&self.pointer_speeds);
@@ -346,10 +342,10 @@ impl SharedHandles {
                 |c| async move {
                     let started = tokio::time::Instant::now();
                     let applied = openlogi_hid::set_pointer_speed_on(&c, speed).await?;
-                    if let Some(restore) = restore {
-                        show_precision_led(&c, false, started).await;
-                        speeds.restored(&restore);
+                    if let Some(on) = precision.led() {
+                        show_precision_led(&c, on, started).await;
                     }
+                    precision.applied(&speeds);
                     Ok(applied)
                 },
                 |c| async move { openlogi_hid::get_pointer_speed_on(&c).await },
@@ -429,7 +425,9 @@ impl SharedHandles {
     /// writes nothing and answers [`WriteError::WriteSuperseded`], so its caller
     /// saves nothing: the newer write decides the DPI.
     pub async fn set_dpi(&self, route: &DeviceRoute, dpi: Dpi) -> Result<(), WriteError> {
-        let AppWrite { ticket, restore } = self
+        let SpeedPlace {
+            ticket, precision, ..
+        } = self
             .pointer_speeds
             .app_write(route, SavedSpeed::Dpi(Some(dpi)));
         // A DPI shift returns here, not to the last preset picked. Recorded
@@ -447,10 +445,10 @@ impl SharedHandles {
                 |c| async move {
                     let started = tokio::time::Instant::now();
                     openlogi_hid::set_dpi_on(&c, dpi).await?;
-                    if let Some(restore) = restore {
-                        show_precision_led(&c, false, started).await;
-                        speeds.restored(&restore);
+                    if let Some(on) = precision.led() {
+                        show_precision_led(&c, on, started).await;
                     }
+                    precision.applied(&speeds);
                     Ok(())
                 },
                 |_| async {

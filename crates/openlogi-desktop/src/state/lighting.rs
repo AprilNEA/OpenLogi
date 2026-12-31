@@ -1,9 +1,8 @@
 use openlogi_core::config::Lighting;
-use openlogi_core::device_order::PhysicalDeviceKey;
 use tracing::debug;
 
 use super::events::StateEvents;
-use super::{AppState, StateEvent};
+use super::{AppState, DeviceRecord, StateEvent};
 
 impl AppState {
     /// The lighting config for the active device, or the default when none is
@@ -11,28 +10,17 @@ impl AppState {
     #[must_use]
     pub fn lighting(&self) -> Lighting {
         self.current_record()
-            .and_then(|record| {
-                let key = record.persistent_config_key()?;
-                self.lighting_for(key, &record.route_key)
-            })
+            .and_then(|record| self.lighting_for(record))
             .unwrap_or_default()
     }
     /// `None` also when overridden to unset on that link.
     #[must_use]
-    pub fn lighting_for(&self, key: &str, route_key: &str) -> Option<Lighting> {
-        if PhysicalDeviceKey::is_transient(key)
-            || self
-                .devices
-                .records
-                .iter()
-                .any(|record| record.config_key == key && !record.is_persistent())
-        {
-            return None;
-        }
+    pub fn lighting_for(&self, record: &DeviceRecord) -> Option<Lighting> {
+        let key = record.settings_key()?;
         self.config
             .devices
-            .get(key)
-            .and_then(|device| device.effective_lighting(route_key))
+            .get(key.as_str())
+            .and_then(|device| device.effective_lighting(&record.route_key))
             .cloned()
     }
     /// Persist a new lighting config for the active device and push it to the

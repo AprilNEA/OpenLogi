@@ -80,6 +80,22 @@ mod wheel_resolution;
 /// which is what settings are now written under.
 pub(crate) const KNOWN_MOUSE_KEY: &str = "unit:a393cae0";
 
+pub(crate) fn state_with_inventory(
+    config: Config,
+    inventories: &[DeviceInventory],
+) -> (
+    AppState,
+    tokio::sync::mpsc::UnboundedReceiver<crate::services::ipc::Command>,
+) {
+    let resolver = AssetResolver::new();
+    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let state = AppState::new(Sources {
+        inventories,
+        ..Sources::in_memory(config, &resolver, commands)
+    });
+    (state, receiver)
+}
+
 pub(crate) fn direct_inventory(unit_id: [u8; 4]) -> DeviceInventory {
     DeviceInventory {
         receiver: ReceiverInfo {
@@ -144,18 +160,13 @@ fn lighting_changed(key: &DeviceKey) -> StateEvent {
 
 /// A state holding the one persistent mouse, so per-device config has a key.
 pub(super) fn state_with_a_known_mouse() -> AppState {
-    let resolver = AssetResolver::new();
-    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
     inventory.paired[0]
         .capabilities
         .as_mut()
         .unwrap()
         .dpi_gestures = true;
-    AppState::new(Sources {
-        inventories: &[inventory],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
-    })
+    state_with_inventory(Config::ephemeral(), &[inventory]).0
 }
 
 fn app(id: &str, display_name: &str) -> ForegroundApp {

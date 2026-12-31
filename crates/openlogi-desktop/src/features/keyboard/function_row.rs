@@ -52,7 +52,7 @@ use openlogi_core::config::{
 };
 
 use super::editors::{
-    PowerUserKind, text_editor_placeholder, text_editor_seed, workflow_editor_seed,
+    PowerUserKind, TextEditorKind, text_editor_placeholder, text_editor_seed, workflow_editor_seed,
 };
 use crate::app::{glow_canvas, keyboard_glow};
 use crate::features::binding_editor::{
@@ -168,25 +168,6 @@ const UNSET_KEY_BRIGHTNESS: KeyDisplayBrightness = match KeyDisplayBrightness::t
     Ok(value) => value,
     Err(_) => panic!("valid default key brightness"),
 };
-
-/// These commit directly without input rejection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TextEditorKind {
-    TypeText,
-    RunAppleScript,
-    RunShellCommand,
-}
-
-impl TextEditorKind {
-    #[must_use]
-    pub const fn power_user_kind(self) -> PowerUserKind {
-        match self {
-            Self::TypeText => PowerUserKind::TypeText,
-            Self::RunAppleScript => PowerUserKind::RunAppleScript,
-            Self::RunShellCommand => PowerUserKind::RunShellCommand,
-        }
-    }
-}
 
 /// Saving after the key, page, G-profile, device, or app profile moves is
 /// refused.
@@ -335,7 +316,7 @@ impl FunctionRowView {
                 AppState::apply(cx, |state| {
                     state
                         .current_record()
-                        .map(DeviceRecord::device_key)
+                        .and_then(DeviceRecord::settings_key)
                         .map_or_else(StateEvents::none, |key| {
                             state.commit_device_thumbwheel_sensitivity(&key, sensitivity)
                         })
@@ -850,11 +831,7 @@ impl FunctionRowView {
             }
             EditorState::Text { target, kind, .. } => {
                 let (target, kind) = (target.clone(), *kind);
-                let action = match kind {
-                    TextEditorKind::TypeText => Action::TypeText(raw_text),
-                    TextEditorKind::RunAppleScript => Action::RunAppleScript(raw_text),
-                    TextEditorKind::RunShellCommand => Action::RunShellCommand(raw_text),
-                };
+                let action = kind.action(raw_text);
                 self.finish_target_commit(&target, expected_target, action)
             }
             EditorState::Closed
@@ -2648,46 +2625,51 @@ fn panel_action_rows(
     children.push(
         v_flex()
             .child(editor_section(tr!("actions.power_user").to_string(), *pal))
-            .children(power_user_actions.iter().enumerate().map(
-                |(idx, (kind, label, icon_path))| {
-                    let kind = *kind;
-                    let view = view.clone();
-                    let row_target = target.clone();
-                    let selected = power_user_selected(current, kind);
-                    MenuRow::new(format!("panel-power-{idx}"))
-                        .selected(selected)
-                        .role(Role::MenuItem)
-                        .aria_label(label.clone())
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    svg()
-                                        .path(*icon_path)
-                                        .size_4()
-                                        .flex_none()
-                                        .text_color(pal.text_muted),
-                                )
-                                .child(div().child(label.clone())),
-                        )
-                        .when(selected, |s| {
-                            s.child(
-                                gpui_kit::component::Icon::new(
-                                    gpui_kit::component::IconName::Check,
-                                )
-                                .size_3()
-                                .text_color(rgb(ACCENT_BLUE)),
+            .children(
+                power_user_actions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (kind, _, _))| kind.is_available())
+                    .map(|(idx, (kind, label, icon_path))| {
+                        let kind = *kind;
+                        let view = view.clone();
+                        let row_target = target.clone();
+                        let selected = power_user_selected(current, kind);
+                        MenuRow::new(format!("panel-power-{idx}"))
+                            .debug_selector(move || format!("panel-power-{idx}"))
+                            .selected(selected)
+                            .role(Role::MenuItem)
+                            .aria_label(label.clone())
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        svg()
+                                            .path(*icon_path)
+                                            .size_4()
+                                            .flex_none()
+                                            .text_color(pal.text_muted),
+                                    )
+                                    .child(div().child(label.clone())),
                             )
-                        })
-                        .on_click(move |_ev, _window, cx| {
-                            let row_target = row_target.clone();
-                            view.update(cx, |v, vcx| {
-                                v.open_editor_for_target(kind, row_target, vcx);
-                            });
-                        })
-                },
-            )),
+                            .when(selected, |s| {
+                                s.child(
+                                    gpui_kit::component::Icon::new(
+                                        gpui_kit::component::IconName::Check,
+                                    )
+                                    .size_3()
+                                    .text_color(rgb(ACCENT_BLUE)),
+                                )
+                            })
+                            .on_click(move |_ev, _window, cx| {
+                                let row_target = row_target.clone();
+                                view.update(cx, |v, vcx| {
+                                    v.open_editor_for_target(kind, row_target, vcx);
+                                });
+                            })
+                    }),
+            ),
     );
     children
 }

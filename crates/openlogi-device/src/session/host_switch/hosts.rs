@@ -8,7 +8,7 @@ use hidpp::{
     device::Device,
     feature::{
         CreatableFeature,
-        hosts_info::{HostIndex, HostSlotStatus, HostsInfoFeature},
+        hosts_info::{HostIndex, HostsInfoFeature},
     },
     protocol::v20::{self, Hidpp20Error},
 };
@@ -16,7 +16,7 @@ use tokio::time::timeout;
 use tracing::debug;
 
 use super::{HIDPP_OPERATION_TIMEOUT, timed_hidpp};
-use crate::write::read_host_friendly_name;
+use crate::write::{host_slot_is_paired, read_host_friendly_name};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct HostSlot {
@@ -54,7 +54,7 @@ impl HostTable {
 
 const SET_HOST_FRIENDLY_NAME: u8 = 4;
 
-async fn locate_hosts_info(device: &mut Device) -> Option<(u8, Arc<HostsInfoFeature>)> {
+pub(super) async fn locate_hosts_info(device: &mut Device) -> Option<(u8, Arc<HostsInfoFeature>)> {
     match timed_hidpp(
         "locating hosts-info feature",
         device.root().get_feature(HostsInfoFeature::ID),
@@ -158,7 +158,7 @@ async fn read_slots(feature: &HostsInfoFeature) -> Result<HostTable, Hidpp20Erro
             None
         };
         slots.push(HostSlot {
-            empty: slot.status == HostSlotStatus::Empty && slot.name_len == 0,
+            empty: !host_slot_is_paired(slot),
             name,
         });
     }

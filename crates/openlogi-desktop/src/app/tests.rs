@@ -133,11 +133,16 @@ fn the_device_rename_dialog_offers_save_and_cancel(cx: &mut gpui::TestAppContext
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let resolver = AssetResolver::new();
         let state = cx.new(|_| {
-            AppState::new(Sources::in_memory(
-                openlogi_core::config::Config::ephemeral(),
-                &resolver,
-                commands,
-            ))
+            AppState::new(Sources {
+                inventories: &[crate::state::tests::direct_inventory([
+                    0xa3, 0x93, 0xca, 0xe0,
+                ])],
+                ..Sources::in_memory(
+                    openlogi_core::config::Config::ephemeral(),
+                    &resolver,
+                    commands,
+                )
+            })
         });
         AppState::set_global(state, cx);
     });
@@ -146,10 +151,15 @@ fn the_device_rename_dialog_offers_save_and_cancel(cx: &mut gpui::TestAppContext
         Root::new(view, window, cx)
     });
     cx.update(|window, cx| {
+        let state = AppState::try_read(cx).unwrap();
+        let record = state.current_record().unwrap();
+        let key = record.settings_key().unwrap();
+        let record_key = record.record_identity();
         open_rename_dialog(
             window,
             cx,
-            "direct:046d:b35b:unit:a393cae0".to_owned(),
+            record_key,
+            key,
             String::new(),
             "MX Keys".to_owned(),
         );
@@ -1116,7 +1126,9 @@ fn assert_keyboard_modes(
         }
         if original_key.is_none() {
             original_key = Some(key.clone());
-            let _ = state.commit_device_custom_name(&key, "My keyboard");
+            let settings_key = record.settings_key().unwrap();
+            let record_key = record.record_identity();
+            let _ = state.commit_device_custom_name(&record_key, &settings_key, "My keyboard");
             let _ = state.commit_binding(ButtonId::control(0x00c0), Action::Screenshot);
         }
         assert_keyboard_profile(&state, original_key.as_deref().unwrap(), icon);

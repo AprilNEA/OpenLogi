@@ -299,6 +299,7 @@ fn control_row(
         );
 
     let value_button = BaseButton::new(("camera-control-value", ix))
+        .debug_selector(move || format!("camera-control-value-{ix}"))
         .w(VALUE_W)
         .flex_shrink_0()
         .justify_end()

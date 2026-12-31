@@ -109,24 +109,23 @@ pub(crate) fn cameras() -> Vec<Camera> {
     let described = nodes().into_iter().map(|node| {
         let color = Device::with_path(&node.path)
             .ok()
-            .and_then(|device| color_capability(&device));
+            .map_or(ColorCapability::Unknown, |device| color_capability(&device));
         (node.usb_device.clone(), describe(&node), color)
     });
     merge_by_usb_device(described)
 }
 
-/// A node whose formats couldn't be read (`None`) ranks between a confirmed
+/// A node whose formats couldn't be read ranks between a confirmed
 /// color node and a confirmed monochrome one, so an enumeration failure never
 /// hands the listing to a node we *know* is IR-only.
-fn color_rank(color: Option<bool>) -> u8 {
-    match color {
-        Some(true) => 2,
-        None => 1,
-        Some(false) => 0,
-    }
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ColorCapability {
+    Monochrome,
+    Unknown,
+    Color,
 }
 
-/// Color capability (see [`color_rank`]) decides first, so a mono-only IR
+/// Color capability decides first, so a mono-only IR
 /// node can never become the capture/control target while a sibling that is
 /// (or may be) the color sensor exists — regardless of `/dev/videoN` order
 /// or of either node's format enumeration failing.
@@ -136,13 +135,13 @@ fn color_rank(color: Option<bool>) -> u8 {
 /// i.e. *unknown*, not "0x0". When nothing decides, the first-seen node
 /// keeps its place.
 fn merge_by_usb_device(
-    nodes: impl IntoIterator<Item = (PathBuf, Camera, Option<bool>)>,
+    nodes: impl IntoIterator<Item = (PathBuf, Camera, ColorCapability)>,
 ) -> Vec<Camera> {
-    let mut by_device: Vec<(PathBuf, Camera, Option<bool>)> = Vec::new();
+    let mut by_device: Vec<(PathBuf, Camera, ColorCapability)> = Vec::new();
     for (usb_device, camera, color) in nodes {
         match by_device.iter_mut().find(|(dev, _, _)| *dev == usb_device) {
             Some((_, best, best_color)) => {
-                let candidate_wins = match color_rank(color).cmp(&color_rank(*best_color)) {
+                let candidate_wins = match color.cmp(best_color) {
                     std::cmp::Ordering::Greater => true,
                     std::cmp::Ordering::Less => false,
                     std::cmp::Ordering::Equal => {
@@ -165,19 +164,24 @@ fn merge_by_usb_device(
     by_device.into_iter().map(|(_, camera, _)| camera).collect()
 }
 
-/// `None` when the format list can't be read. IR sensors report single-channel
+/// Unknown when the format list can't be read. IR sensors report single-channel
 /// formats (`GREY`/`Y8`, `Y10`, `Y12`, `Y16`) where the color sensor reports
 /// YUV/RGB/compressed formats.
-fn color_capability(device: &Device) -> Option<bool> {
-    let formats = device.enum_formats().ok()?;
+fn color_capability(device: &Device) -> ColorCapability {
+    let Ok(formats) = device.enum_formats() else {
+        return ColorCapability::Unknown;
+    };
     if formats.is_empty() {
-        return None;
+        return ColorCapability::Unknown;
     }
-    Some(
-        formats
-            .iter()
-            .any(|format| !is_monochrome_fourcc(format.fourcc)),
-    )
+    if formats
+        .iter()
+        .any(|format| !is_monochrome_fourcc(format.fourcc))
+    {
+        ColorCapability::Color
+    } else {
+        ColorCapability::Monochrome
+    }
 }
 
 fn is_monochrome_fourcc(fourcc: FourCC) -> bool {
@@ -359,8 +363,8 @@ mod tests {
         let ir = camera("Logitech BRIO", Some((340, 340)));
 
         let cameras = merge_by_usb_device([
-            (usb_device.clone(), main.clone(), Some(true)),
-            (usb_device, ir, Some(false)),
+            (usb_device.clone(), main.clone(), ColorCapability::Color),
+            (usb_device, ir, ColorCapability::Monochrome),
         ]);
 
         assert_eq!(cameras, vec![main]);
@@ -375,12 +379,12 @@ mod tests {
             (
                 PathBuf::from("/sys/devices/usb1/1-1"),
                 one.clone(),
-                Some(true),
+                ColorCapability::Color,
             ),
             (
                 PathBuf::from("/sys/devices/usb1/1-2"),
                 two.clone(),
-                Some(true),
+                ColorCapability::Color,
             ),
         ]);
 
@@ -405,8 +409,12 @@ mod tests {
         let ir = camera("Logitech BRIO", Some((340, 340)));
 
         let cameras = merge_by_usb_device([
-            (usb_device.clone(), primary_unknown.clone(), Some(true)),
-            (usb_device, ir, Some(false)),
+            (
+                usb_device.clone(),
+                primary_unknown.clone(),
+                ColorCapability::Color,
+            ),
+            (usb_device, ir, ColorCapability::Monochrome),
         ]);
 
         assert_eq!(cameras, vec![primary_unknown]);
@@ -420,14 +428,22 @@ mod tests {
         // `/dev/video10` can sort before its sibling color node
         // `/dev/video2` (nodes() sorts lexicographically by path, and "1" <
         // "2"). The IR node here is first-seen and would win under plain
-        // "first-seen wins", but `color_rank` must override that.
+        // "first-seen wins", but color capability must override that.
         let usb_device = PathBuf::from("/sys/devices/usb1/1-1");
         let ir_seen_first = camera("video10-ir", None);
         let color_seen_second = camera("video2-color", None);
 
         let cameras = merge_by_usb_device([
-            (usb_device.clone(), ir_seen_first, Some(false)),
-            (usb_device, color_seen_second.clone(), Some(true)),
+            (
+                usb_device.clone(),
+                ir_seen_first,
+                ColorCapability::Monochrome,
+            ),
+            (
+                usb_device,
+                color_seen_second.clone(),
+                ColorCapability::Color,
+            ),
         ]);
 
         assert_eq!(cameras, vec![color_seen_second]);
@@ -452,8 +468,16 @@ mod tests {
         let color_unreadable = camera("video2-color", None);
 
         let cameras = merge_by_usb_device([
-            (usb_device.clone(), ir_seen_first, Some(false)),
-            (usb_device, color_unreadable.clone(), None),
+            (
+                usb_device.clone(),
+                ir_seen_first,
+                ColorCapability::Monochrome,
+            ),
+            (
+                usb_device,
+                color_unreadable.clone(),
+                ColorCapability::Unknown,
+            ),
         ]);
 
         assert_eq!(cameras, vec![color_unreadable]);
@@ -466,8 +490,8 @@ mod tests {
         let color = camera("color", Some((1920, 1080)));
 
         let cameras = merge_by_usb_device([
-            (usb_device.clone(), ir, Some(false)),
-            (usb_device, color.clone(), Some(true)),
+            (usb_device.clone(), ir, ColorCapability::Monochrome),
+            (usb_device, color.clone(), ColorCapability::Color),
         ]);
 
         assert_eq!(cameras, vec![color]);

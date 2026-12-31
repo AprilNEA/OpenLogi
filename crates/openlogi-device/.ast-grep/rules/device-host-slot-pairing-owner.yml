@@ -1,0 +1,12 @@
+id: device-host-slot-pairing-owner
+language: rust
+severity: error
+message: Use write::host_slot_is_paired; a stored name overrides an Empty status on MX Vertical.
+files:
+  - crates/openlogi-device/src/**/*.rs
+ignores:
+  - crates/openlogi-device/src/write/easy_switch.rs
+rule:
+  any:
+    - pattern: $SLOT.status == HostSlotStatus::$STATUS
+    - pattern: $SLOT.status != HostSlotStatus::$STATUS

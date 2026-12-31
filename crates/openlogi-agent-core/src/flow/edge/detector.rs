@@ -64,10 +64,7 @@ pub struct EdgeCrossing {
     pub velocity: Velocity,
 }
 
-/// Built only through [`Default`] or [`Self::new`], so a detector never runs on
-/// a NaN, infinite or negative distance or speed. A zero dwell or velocity
-/// threshold permits immediate contact triggering; a zero cooldown disables
-/// rate limiting.
+/// Fixed thresholds for edge contact, dwell, rearm, and cooldown.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EdgeDetectorParams {
     edge_tolerance: f64,
@@ -76,70 +73,6 @@ pub struct EdgeDetectorParams {
     arrival_velocity_threshold: f64,
     rearm_distance: f64,
     cooldown: Duration,
-}
-
-/// Why [`EdgeDetectorParams::new`] refused a set of thresholds.
-#[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
-pub enum InvalidEdgeDetectorParams {
-    /// A distance or speed that is NaN, infinite or negative.
-    #[error("{field} must be a finite, non-negative number, not {value}")]
-    NotFiniteOrNegative {
-        /// The threshold that was refused.
-        field: &'static str,
-        /// The refused value.
-        value: f64,
-    },
-    /// A cursor still touching the edge already reaches such a distance, so a
-    /// crossing would repeat without the cursor leaving.
-    #[error("rearm distance {rearm_distance} must exceed edge tolerance {edge_tolerance}")]
-    RearmWithinTolerance {
-        /// The refused rearm distance.
-        rearm_distance: f64,
-        /// The edge tolerance it must exceed.
-        edge_tolerance: f64,
-    },
-}
-
-impl EdgeDetectorParams {
-    /// Distances are in desktop units, the arrival velocity in desktop units per
-    /// second.
-    ///
-    /// # Errors
-    ///
-    /// [`InvalidEdgeDetectorParams::NotFiniteOrNegative`] for a NaN, infinite
-    /// or negative `edge_tolerance`, `arrival_velocity_threshold` or
-    /// `rearm_distance`, and [`InvalidEdgeDetectorParams::RearmWithinTolerance`]
-    /// when `rearm_distance` does not exceed `edge_tolerance`.
-    pub fn new(
-        edge_tolerance: f64,
-        dwell_time: Duration,
-        arrival_velocity_threshold: f64,
-        rearm_distance: f64,
-        cooldown: Duration,
-    ) -> Result<Self, InvalidEdgeDetectorParams> {
-        for (field, value) in [
-            ("edge tolerance", edge_tolerance),
-            ("arrival velocity threshold", arrival_velocity_threshold),
-            ("rearm distance", rearm_distance),
-        ] {
-            if !(value.is_finite() && value >= 0.0) {
-                return Err(InvalidEdgeDetectorParams::NotFiniteOrNegative { field, value });
-            }
-        }
-        if rearm_distance <= edge_tolerance {
-            return Err(InvalidEdgeDetectorParams::RearmWithinTolerance {
-                rearm_distance,
-                edge_tolerance,
-            });
-        }
-        Ok(Self {
-            edge_tolerance,
-            dwell_time,
-            arrival_velocity_threshold,
-            rearm_distance,
-            cooldown,
-        })
-    }
 }
 
 impl Default for EdgeDetectorParams {

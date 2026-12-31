@@ -15,7 +15,7 @@ use openlogi_core::binding::{
 };
 use openlogi_hid::DeviceRoute;
 use openlogi_ipc::{
-    ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, Generation, OBSERVE_HOLD,
+    ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, Generation,
     RingObservation,
 };
 use tokio::sync::watch;
@@ -241,12 +241,7 @@ impl ActionRingManager {
 
     /// Serve one [`Agent::observe_action_ring`](openlogi_ipc::Agent::observe_action_ring).
     pub async fn observe(&self, since: Generation) -> RingObservation {
-        let mut rx = self.published.subscribe();
-        let changed = rx.wait_for(|observed| observed.generation != since);
-        match tokio::time::timeout(OBSERVE_HOLD, changed).await {
-            Ok(Ok(observed)) => observed.clone(),
-            Ok(Err(_)) | Err(_) => self.published.borrow().clone(),
-        }
+        crate::observable::observe_change(&self.published, since).await
     }
 
     fn publish(&self, state: &State) {

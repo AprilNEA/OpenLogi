@@ -6,7 +6,7 @@ use std::{
     sync::{LazyLock, Mutex, PoisonError},
 };
 
-use atomic_write_file::AtomicWriteFile;
+use crate::fs::write_atomic;
 use serde::Deserialize;
 use thiserror::Error;
 use toml_edit::{DocumentMut, Item, Table};
@@ -232,9 +232,11 @@ impl ConfigFile {
             // Atomic like the config write itself: this is the only copy of
             // the pre-migration file, so an interrupted write must not be
             // able to leave a truncated one behind.
-            write_atomic(&backup, original.as_bytes()).map_err(|source| ConfigError::Write {
-                path: backup,
-                source,
+            write_atomic(&backup, original.as_bytes(), Some(0o600)).map_err(|source| {
+                ConfigError::Write {
+                    path: backup,
+                    source,
+                }
             })?;
         }
 
@@ -246,9 +248,11 @@ impl ConfigFile {
             path: self.path.clone(),
             source,
         })?;
-        write_atomic(&target, body.as_bytes()).map_err(|source| ConfigError::Write {
-            path: target,
-            source,
+        write_atomic(&target, body.as_bytes(), Some(0o600)).map_err(|source| {
+            ConfigError::Write {
+                path: target,
+                source,
+            }
         })?;
         // The migrated file is gone from disk now, and its copy is safely
         // beside it — only here is the debt actually settled, so only here is
@@ -441,12 +445,16 @@ pub(super) fn backup_existing_config(path: &Path, current: &[u8]) -> io::Result<
     for generation in (1..CONFIG_BACKUP_GENERATIONS).rev() {
         let source = config_backup_path(path, generation)?;
         match fs::read(&source) {
-            Ok(bytes) => write_atomic(&config_backup_path(path, generation + 1)?, &bytes)?,
+            Ok(bytes) => write_atomic(
+                &config_backup_path(path, generation + 1)?,
+                &bytes,
+                Some(0o600),
+            )?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
     }
-    write_atomic(&config_backup_path(path, 1)?, current)
+    write_atomic(&config_backup_path(path, 1)?, current, Some(0o600))
 }
 
 /// `config.toml` yields `config.toml.v4.bak`. Appended, not substituted —
@@ -501,21 +509,4 @@ pub(super) fn resolve_symlinks(path: &Path) -> io::Result<PathBuf> {
         io::ErrorKind::InvalidInput,
         "too many levels of symbolic links",
     ))
-}
-
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    #[cfg_attr(
-        not(unix),
-        expect(unused_mut, reason = "only the unix path mutates the options")
-    )]
-    let mut options = AtomicWriteFile::options();
-    #[cfg(unix)]
-    {
-        use atomic_write_file::unix::OpenOptionsExt as _;
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.preserve_mode(false).mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    io::Write::write_all(&mut file, bytes)?;
-    file.commit()
 }

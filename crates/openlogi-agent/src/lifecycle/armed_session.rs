@@ -125,9 +125,7 @@ impl Record {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let staged = self.path.with_extension("tmp");
-        std::fs::write(&staged, session.encode())?;
-        std::fs::rename(&staged, &self.path)
+        openlogi_core::fs::write_atomic(&self.path, session.encode().as_bytes(), None)
     }
 
     fn clear(&self) {

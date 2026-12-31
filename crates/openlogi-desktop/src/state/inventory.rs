@@ -172,6 +172,7 @@ impl AppState {
             self.disable_keys_reads.revalidate_device_settings(key);
         }
         for key in &reconnected {
+            self.retry_failed_reads(key);
             self.pointer_speed_reconnected(key);
             self.sidetone_reconnected(key);
             self.force_sensing_reconnected(key);
@@ -371,16 +372,7 @@ impl AppState {
         // A device left in `Failed` (transient read errors exhausted its retry
         // budget) gets one fresh attempt each time it is re-selected.
         if let Some(key) = self.current_record().map(DeviceRecord::device_key) {
-            if matches!(
-                self.pointer.reads.load::<SmartShiftStatus>(&key),
-                Some(Load::Failed(_))
-            ) {
-                self.retry_smartshift(&key);
-            }
-            self.pointer.reads.retry_failed(&key);
-            if matches!(self.disable_keys_reads.load(&key), Load::Failed(_)) {
-                self.disable_keys_reads.retry(&key);
-            }
+            self.retry_failed_reads(&key);
         }
         // Adopt the newly selected device's known DPI so the panel doesn't keep showing
         // the previous device's number until a fresh read lands.
@@ -400,6 +392,19 @@ impl AppState {
         self.persist_and_reload("selected device");
         selected
     }
+
+    fn retry_failed_reads(&mut self, key: &DeviceKey) {
+        if matches!(
+            self.pointer.reads.load::<SmartShiftStatus>(key),
+            Some(Load::Failed(_))
+        ) {
+            self.retry_smartshift(key);
+        }
+        self.pointer.reads.retry_failed(key);
+        if matches!(self.disable_keys_reads.load(key), Load::Failed(_)) {
+            self.disable_keys_reads.retry(key);
+        }
+    }
 }
 
 impl super::AppState {
@@ -414,35 +419,35 @@ impl super::AppState {
     /// through. The card's leftover slots ([`DeviceRecord::stale_pairings`]) are
     /// unpaired first, one at a time, so none of them returns as a card without its
     /// settings.
-    pub(crate) fn forget_device(&mut self, record_key: &str) -> StateEvents {
+    pub(crate) fn forget_device(&mut self, record_key: &super::RecordKey) -> StateEvents {
         let Some(record) = self
             .devices
             .records
             .iter()
-            .find(|record| record.record_key() == record_key)
+            .find(|record| record.record_identity() == *record_key)
         else {
             return StateEvents::none();
         };
         if record.is_online() {
             return StateEvents::none();
         }
-        let config_key = record.persistent_config_key().map(str::to_string);
+        let config_key = record.settings_key();
         let Some(route @ (DeviceRoute::Bolt { .. } | DeviceRoute::Unifying { .. })) =
             record.route.clone()
         else {
-            return self.drop_device(record_key, config_key.as_deref());
+            return self.drop_device(record_key, config_key.as_ref());
         };
         let mut pending = record.stale_pairings.clone();
         pending.push(route);
-        self.send_forget_unpair(record_key.to_string(), config_key, pending)
+        self.send_forget_unpair(record_key.clone(), config_key, pending)
     }
 
     /// The intent carries the rest of `pending` so [`Self::apply_unpaired`] can
     /// continue once the first is gone.
     fn send_forget_unpair(
         &mut self,
-        record_key: String,
-        config_key: Option<String>,
+        record_key: super::RecordKey,
+        config_key: Option<super::SettingsKey>,
         mut pending: Vec<DeviceRoute>,
     ) -> StateEvents {
         if pending.is_empty() {
@@ -468,23 +473,23 @@ impl super::AppState {
         }
     }
 
-    fn record_name(&self, record_key: &str) -> String {
+    fn record_name(&self, record_key: &super::RecordKey) -> String {
         self.devices
             .records
             .iter()
-            .find(|record| record.record_key() == record_key)
+            .find(|record| record.record_identity() == *record_key)
             .map_or_else(
                 || record_key.to_string(),
                 |record| record.display_name.clone(),
             )
     }
 
-    pub(crate) fn remove_stale_pairings(&mut self, record_key: &str) -> StateEvents {
+    pub(crate) fn remove_stale_pairings(&mut self, record_key: &super::RecordKey) -> StateEvents {
         let Some(record) = self
             .devices
             .records
             .iter()
-            .find(|record| record.record_key() == record_key)
+            .find(|record| record.record_identity() == *record_key)
         else {
             return StateEvents::none();
         };
@@ -544,7 +549,7 @@ impl super::AppState {
                 record_key,
                 config_key,
                 ..
-            } => self.apply_device_unpaired(&record_key, route, config_key.as_deref(), result),
+            } => self.apply_device_unpaired(&record_key, route, config_key.as_ref(), result),
             UnpairIntent::StalePairing { name, origin } => match result {
                 Ok(()) => StateEvents::none(),
                 Err(failure) => StateEvent::StalePairingRemovalFailed {
@@ -564,9 +569,9 @@ impl super::AppState {
     /// can only be a sighting from before the unpair, so it does not count.
     pub(crate) fn apply_device_unpaired(
         &mut self,
-        record_key: &str,
+        record_key: &super::RecordKey,
         route: &DeviceRoute,
-        config_key: Option<&str>,
+        config_key: Option<&super::SettingsKey>,
         result: Result<(), UnpairFailure>,
     ) -> StateEvents {
         match result {
@@ -584,15 +589,15 @@ impl super::AppState {
     /// settings.
     fn device_is_back(
         &self,
-        record_key: &str,
+        record_key: &super::RecordKey,
         unpaired: &DeviceRoute,
-        config_key: Option<&str>,
+        config_key: Option<&super::SettingsKey>,
     ) -> bool {
         self.devices.records.iter().any(|record| {
             record.is_online()
                 && record.addressable_route() != Some(unpaired)
-                && (record.record_key() == record_key
-                    || config_key.is_some_and(|key| record.persistent_config_key() == Some(key)))
+                && (record.record_identity() == *record_key
+                    || config_key.is_some_and(|key| record.settings_key().as_ref() == Some(key)))
         })
     }
 
@@ -600,9 +605,14 @@ impl super::AppState {
     /// the write lands. A failed save restores the persisted revision, so returning
     /// early keeps memory, disk, and the gallery in agreement: the device honestly
     /// stays instead of vanishing until the next inventory refresh resurrects it.
-    fn drop_device(&mut self, record_key: &str, config_key: Option<&str>) -> StateEvents {
+    fn drop_device(
+        &mut self,
+        record_key: &super::RecordKey,
+        config_key: Option<&super::SettingsKey>,
+    ) -> StateEvents {
         if let Some(config_key) = config_key {
-            self.config.edit(|config| config.remove_device(config_key));
+            self.config
+                .edit(|config| config.remove_device(config_key.as_str()));
             if !self.persist_and_reload("device removed") {
                 return StateEvents::none();
             }
@@ -611,7 +621,7 @@ impl super::AppState {
             .devices
             .records
             .iter()
-            .position(|record| record.record_key() == record_key)
+            .position(|record| record.record_identity() == *record_key)
         else {
             return StateEvents::none();
         };

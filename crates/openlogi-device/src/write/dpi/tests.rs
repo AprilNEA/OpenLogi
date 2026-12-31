@@ -911,7 +911,7 @@ async fn dpi_write_survives_silent_cache_identity_probe() -> Result<(), WriteErr
             "DPI write must still land after a silent cache identity probe"
         );
         assert!(
-            cached_dpi(shared.channel(), 1).is_none(),
+            cached_dpi(&shared).is_none(),
             "slot must remain uncached when 0x0003 identity probe times out"
         );
     }
@@ -985,7 +985,7 @@ async fn cached_dpi_write_survives_silent_identity_recheck() -> Result<(), Write
         },
     );
     set_dpi_on(&shared, Dpi::new(1600)).await?;
-    assert!(cached_dpi(shared.channel(), 2).is_some());
+    assert!(cached_dpi(&shared).is_some());
 
     mouse
         .lock()
@@ -1007,6 +1007,6 @@ async fn cached_dpi_write_survives_silent_identity_recheck() -> Result<(), Write
         mouse.lock().unwrap_or_else(PoisonError::into_inner).current,
         800
     );
-    assert!(cached_dpi(shared.channel(), 2).is_none());
+    assert!(cached_dpi(&shared).is_none());
     Ok(())
 }

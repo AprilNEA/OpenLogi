@@ -26,10 +26,11 @@ use crate::flow::devices::{InventoryDevice, OutgoingDevice, Presence};
 use crate::flow::edge::{ArmedSides, EdgeCrossing};
 use crate::flow::follow_up::{FollowUp, Validity};
 use crate::flow::handoff::{
-    ArmDecision, CancelOutcome, CompletedTransfer, IncomingLedger, entry_point,
+    ArmDecision, CancelOutcome, CompletedTransfer, IncomingLedger, TransferId, entry_point,
 };
 use crate::flow::pointer::{PointerSettings, PointerThread};
 use crate::observable::ObservableState;
+use crate::watchers::retry::wait_for_deadline;
 
 pub(super) struct ActorPeer {
     key: PublicKey,
@@ -73,7 +74,7 @@ pub(super) struct ActorInputs {
 
 struct Outgoing {
     peer: PublicKey,
-    transfer_id: u64,
+    transfer_id: TransferId,
     /// Taken when the peer's result arrives.
     result: Option<oneshot::Sender<proto::HandoffResult>>,
     task: JoinHandle<()>,
@@ -199,7 +200,7 @@ impl Actor {
                     }
                     self.inventory_changed();
                 }
-                () = sleep_until(deadline) => self.expire(),
+                () = wait_for_deadline(deadline) => self.expire(),
                 // No longer polled once the pointer thread is gone.
                 Ok(()) = self.sees_edges.changed() => {
                     self.observable.set_flow_pointer(*self.sees_edges.borrow_and_update());
@@ -383,7 +384,7 @@ impl Actor {
         let transfer_id = sender::new_transfer_id();
         info!(
             peer = %peer.name,
-            transfer = transfer_id,
+            transfer = transfer_id.get(),
             devices = devices.len(),
             "Flow handoff starting"
         );
@@ -427,7 +428,7 @@ impl Actor {
         }
     }
 
-    fn sent(&mut self, transfer_id: u64, report: &SendReport) {
+    fn sent(&mut self, transfer_id: TransferId, report: &SendReport) {
         if self
             .outgoing
             .as_ref()
@@ -435,7 +436,7 @@ impl Actor {
         {
             self.outgoing = None;
         }
-        info!(transfer = transfer_id, ?report, "Flow handoff sent");
+        info!(transfer = transfer_id.get(), ?report, "Flow handoff sent");
     }
 
     fn request(&mut self, peer: PublicKey, rpc: IncomingRpc) {
@@ -554,7 +555,7 @@ impl Actor {
                     .outgoing
                     .as_mut()
                     .filter(|outgoing| {
-                        outgoing.peer == peer && outgoing.transfer_id == result.transfer_id
+                        outgoing.peer == peer && outgoing.transfer_id.get() == result.transfer_id
                     })
                     .and_then(|outgoing| outgoing.result.take());
                 if let Some(waiting) = waiting {
@@ -686,13 +687,6 @@ impl Actor {
 /// older than what they hold, so counting from zero again would be ignored.
 fn initial_revision() -> u64 {
     unix_millis()
-}
-
-async fn sleep_until(deadline: Option<Instant>) {
-    match deadline {
-        Some(deadline) => tokio::time::sleep_until(deadline).await,
-        None => std::future::pending().await,
-    }
 }
 
 #[cfg(test)]

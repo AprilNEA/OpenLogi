@@ -2,11 +2,13 @@ use std::collections::VecDeque;
 use std::future::pending;
 use std::sync::{Arc, Mutex};
 
-use openlogi_core::device::{DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo};
+use openlogi_core::device::{
+    Capabilities, DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo,
+};
 use openlogi_core::hid::WriteError;
 use openlogi_ipc::client::ProtocolSkew;
 use openlogi_ipc::testing::{Answer, in_memory_agent};
-use openlogi_ipc::{AgentRequest, AgentResponse, AgentStatus, ForegroundApps};
+use openlogi_ipc::{AgentRequest, AgentResponse};
 
 use super::*;
 
@@ -14,18 +16,6 @@ type Step = Box<dyn FnOnce(AgentRequest) -> Answer + Send>;
 
 fn snapshot() -> AgentSnapshot {
     AgentSnapshot {
-        status: AgentStatus {
-            accessibility_granted: false,
-            hook_installed: false,
-            launch_at_login: false,
-            inventory: InventoryHealth::Ready,
-            protocol_version: 0,
-            agent_version: "test-agent".into(),
-            input_monitoring_granted: true,
-            hid_open_failures: false,
-            secure_input: openlogi_ipc::SecureInput::Off,
-            virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
-        },
         inventory: vec![DeviceInventory {
             receiver: ReceiverInfo {
                 name: "Test Bolt receiver".into(),
@@ -46,16 +36,7 @@ fn snapshot() -> AgentSnapshot {
                 hidpp10: false,
             }],
         }],
-        standalone: Vec::new(),
-        camera_active: false,
-        pairing: None,
-        foreground: ForegroundApps {
-            current: None,
-            recent: Vec::new(),
-        },
-        lights: Vec::new(),
-        flow: openlogi_ipc::FlowStatus::default(),
-        config_revision: openlogi_core::config::ConfigRevision::default(),
+        ..openlogi_ipc::testing::snapshot()
     }
 }
 
@@ -294,6 +275,25 @@ async fn selection_refusals_never_issue_device_rpcs() {
         let (result, out) = run(snapshot, Some(BacklightAction::Off), query, vec![]).await;
         failure(result, &out, message);
     }
+}
+
+#[tokio::test]
+async fn an_exact_name_wins_over_a_longer_backlight_name() {
+    let mut inventory = snapshot();
+    inventory.inventory[0].paired[0].codename = Some("MX Keys S".into());
+    let mut other = inventory.inventory[0].paired[0].clone();
+    other.codename = Some("MX Keys S for Mac".into());
+    other.slot = 2;
+    inventory.inventory[0].paired.push(other);
+    let (result, out) = run(
+        inventory,
+        None,
+        Some("MX Keys S"),
+        vec![read(route(), state())],
+    )
+    .await;
+    result.unwrap();
+    assert!(out.contains("device: MX Keys S ("));
 }
 
 #[tokio::test]

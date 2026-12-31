@@ -1,21 +1,15 @@
 //! Agent-owned state for the transient keyboard backlight indicator.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use openlogi_ipc::{BacklightObservation, Generation, OBSERVE_HOLD};
+use openlogi_ipc::{BacklightObservation, Generation};
 use tokio::sync::watch;
 
 pub(crate) const DISPLAY_LIFETIME: Duration = Duration::from_millis(1500);
 
 #[derive(Clone)]
 pub struct BacklightOverlayManager {
-    state: Arc<Mutex<State>>,
     published: watch::Sender<BacklightObservation>,
-}
-
-struct State {
-    generation: Generation,
 }
 
 impl Default for BacklightOverlayManager {
@@ -27,54 +21,40 @@ impl Default for BacklightOverlayManager {
             visible: false,
         };
         let (published, _) = watch::channel(initial);
-        Self {
-            state: Arc::new(Mutex::new(State { generation: 0 })),
-            published,
-        }
+        Self { published }
     }
 }
 
 impl BacklightOverlayManager {
     /// Show the latest event and hide it after the transient display lifetime.
     pub fn show(&self, current_level: u8, levels: u8, visible: bool) {
-        let generation = {
-            let mut state = self.state();
-            state.generation = state.generation.wrapping_add(1);
-            self.published.send_replace(BacklightObservation {
-                generation: state.generation,
+        let mut generation = 0;
+        self.published.send_modify(|state| {
+            generation = state.generation.wrapping_add(1);
+            *state = BacklightObservation {
+                generation,
                 current_level,
                 levels,
                 visible,
-            });
-            state.generation
-        };
+            };
+        });
         let published = self.published.clone();
-        let state = Arc::clone(&self.state);
         tokio::spawn(async move {
             tokio::time::sleep(DISPLAY_LIFETIME).await;
-            let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
-            if state.generation == generation {
-                state.generation = state.generation.wrapping_add(1);
-                published.send_modify(|observation| {
-                    observation.generation = state.generation;
-                    observation.visible = false;
-                });
-            }
+            published.send_if_modified(|observation| {
+                if observation.generation != generation {
+                    return false;
+                }
+                observation.generation = observation.generation.wrapping_add(1);
+                observation.visible = false;
+                true
+            });
         });
     }
 
     /// Observe the current indicator state.
     pub async fn observe(&self, since: Generation) -> BacklightObservation {
-        let mut receiver = self.published.subscribe();
-        let changed = receiver.wait_for(|state| state.generation != since);
-        match tokio::time::timeout(OBSERVE_HOLD, changed).await {
-            Ok(Ok(state)) => state.clone(),
-            Ok(Err(_)) | Err(_) => self.published.borrow().clone(),
-        }
-    }
-
-    fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::observable::observe_change(&self.published, since).await
     }
 }
 

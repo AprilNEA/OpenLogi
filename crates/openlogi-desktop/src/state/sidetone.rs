@@ -6,7 +6,7 @@
 //! marking.
 
 use openlogi_core::hid::{DeviceRoute, SidetoneLevel, WriteError};
-use tracing::{debug, warn};
+use tracing::warn;
 
 use super::device_key::DeviceKey;
 use super::devices::DeviceRecord;
@@ -38,10 +38,7 @@ impl AppState {
     /// What is known of the active headset's sidetone reading.
     #[must_use]
     pub fn current_sidetone_load(&self) -> SidetoneLoad {
-        self.current_record()
-            .and_then(|record| self.pointer.reads.load(&record.device_key()))
-            .cloned()
-            .unwrap_or_default()
+        self.current_load()
     }
 
     /// Write `level` to the active headset through the agent. The slider
@@ -81,27 +78,12 @@ impl AppState {
     }
 
     pub(crate) fn retry_sidetone_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry::<SidetoneLevel>(key);
-        StateEvent::SidetoneChanged(key.clone()).into()
+        self.retry_read::<SidetoneLevel>(key)
     }
 
     /// Read again in case another host changed its level.
     pub(super) fn sidetone_reconnected(&mut self, key: &DeviceKey) {
         self.pointer.reads.refresh::<SidetoneLevel>(key);
-    }
-
-    pub(super) fn load_current_sidetone(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some((key, route)) = self
-            .current_record()
-            .filter(|record| has_sidetone(record))
-            .and_then(|record| Some((record.device_key(), record.route.clone()?)))
-        else {
-            return;
-        };
-        debug!(key = %key, "reading the headset's sidetone");
-        self.pointer
-            .reads
-            .ensure::<SidetoneLevel>(key, route, self.ipc_sender(), cx);
     }
 }
 

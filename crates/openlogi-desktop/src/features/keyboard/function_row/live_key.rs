@@ -16,6 +16,7 @@ use openlogi_core::config::{LiveKey, LiveSource};
 
 use super::FunctionRowView;
 use crate::features::binding_editor::editor_section;
+use crate::features::keyboard::editors::TextEditorKind;
 use crate::state::AppState;
 use crate::ui::components::{Pill, Toggle, control_input, localize_placeholder};
 use crate::ui::theme::{Palette, Typography as _};
@@ -76,8 +77,7 @@ fn command_text(action: Option<&Action>) -> String {
 
 /// The action a typed command makes: `None` when it is empty.
 pub(super) fn command_action(text: &str) -> Option<Action> {
-    let text = text.trim();
-    (!text.is_empty()).then(|| Action::RunShellCommand(text.to_owned()))
+    TextEditorKind::RunShellCommand.parse(text.trim().to_owned())
 }
 
 impl FunctionRowView {

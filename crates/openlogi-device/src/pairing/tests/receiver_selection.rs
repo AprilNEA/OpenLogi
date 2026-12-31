@@ -34,7 +34,23 @@ fn backend(tag: &str) -> ReplayBackend {
 /// `receivers` are `(name, product ID, unique ID)`. Each answers only its
 /// unique-ID read.
 fn backend_with(tag: &str, receivers: &[(&str, u16, &str)]) -> ReplayBackend {
-    let mut nodes = Vec::new();
+    let mut nodes = vec![ReplayNode {
+        info: NodeInfo {
+            id: node_id(tag, "denied-keyboard"),
+            vendor_id: 0x046d,
+            product_id: 0xb35b,
+            usage_page: 0xff00,
+            usage_id: 2,
+            name: "Unrelated keyboard".into(),
+            manufacturer: None,
+            serial_number: None,
+        },
+        presence: NodePresence::Present,
+        open_outcome: OpenOutcome::Denied,
+        channel: None,
+        raw_writer: RawWriterAvailability::Unavailable,
+        receiver_slots: Vec::new(),
+    }];
     let mut channels = Vec::new();
     let mut cassettes = Vec::new();
     for &(name, product_id, uid) in receivers {

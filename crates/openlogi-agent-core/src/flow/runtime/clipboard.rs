@@ -28,7 +28,7 @@ use openlogi_flow::clipboard::{
 use openlogi_flow::frame::{Envelope, FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
 use openlogi_flow::sas::PublicKey;
-use openlogi_flow::transport::{FlowConnection, IncomingRpc, TransportError, message_envelope};
+use openlogi_flow::transport::{FlowConnection, IncomingRpc, message_envelope};
 use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
@@ -221,8 +221,8 @@ impl ClipboardSync {
         };
         let offer = running.ledger().offered_to(peer);
         let served =
-            tokio::time::timeout(TRANSFER_TIMEOUT, serve_fetch(rpc, offer.as_deref())).await;
-        match served.unwrap_or(Err(TransportError::StreamTimeout)) {
+            crate::flow::within(TRANSFER_TIMEOUT, serve_fetch(rpc, offer.as_deref())).await;
+        match served {
             Ok(Served::Sent { sequence }) => {
                 running.ledger().served(peer, sequence);
                 debug!(sequence, "Flow clipboard text sent");
@@ -280,12 +280,15 @@ impl Shared {
             debug!("the Flow peer already had this clipboard text");
             return;
         };
-        let sent = match message_envelope(FrameKind::ClipboardAnnounce, &offer.announce()) {
-            Ok(announce) => tokio::time::timeout(NOTIFY_TIMEOUT, connection.notify(announce))
+        let sent = crate::flow::within(NOTIFY_TIMEOUT, async {
+            connection
+                .notify(message_envelope(
+                    FrameKind::ClipboardAnnounce,
+                    &offer.announce(),
+                )?)
                 .await
-                .unwrap_or(Err(TransportError::StreamTimeout)),
-            Err(error) => Err(error),
-        };
+        })
+        .await;
         match sent {
             Ok(()) => debug!(
                 sequence = offer.sequence(),

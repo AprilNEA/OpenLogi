@@ -43,8 +43,7 @@ use hidpp::{
             ANNOUNCEMENT_MIN_VERSION, ChangeHostFeature, ChangeHostFeatureCapabilities,
             HostChangeRequest, decode_host_change_request,
         },
-        device_information::DeviceInformationFeature,
-        hosts_info::{HostIndex, HostSlotStatus, HostsInfoFeature},
+        hosts_info::HostIndex,
     },
     protocol::v20,
 };
@@ -1064,18 +1063,14 @@ async fn ensure_unit_id(device: &mut Device, expected: [u8; 4]) -> Result<(), Ho
     if expected == [0; 4] {
         return Ok(());
     }
-    let Some(info) = timed_hidpp(
-        "locating device information feature",
-        device.root().get_feature(DeviceInformationFeature::ID),
+    let Some(reported) = timed_hidpp(
+        "reading unit ID",
+        crate::write::unit_id(device, HidppOperation::ChangeHost),
     )
     .await?
     else {
         return Ok(());
     };
-    let feature = device.add_feature::<DeviceInformationFeature>(info.index);
-    let reported = timed_hidpp("reading unit ID", feature.get_device_info())
-        .await?
-        .unit_id;
     if reported == expected {
         Ok(())
     } else {
@@ -1487,27 +1482,16 @@ async fn host_slot_is_empty(device: &mut Device, host: u8) -> bool {
 }
 
 async fn slot_reported_empty(device: &mut Device, host: u8) -> bool {
-    let feature = timed_hidpp(
-        "locating hosts-info feature",
-        device.root().get_feature(HostsInfoFeature::ID),
-    )
-    .await;
-    let index = match feature {
-        Ok(Some(info)) => info.index,
-        Ok(None) => return false,
-        Err(error) => {
-            debug!(host, %error, "hosts-info lookup failed; treating the slot as usable");
-            return false;
-        }
+    let Some((_, hosts_info)) = hosts::locate_hosts_info(device).await else {
+        return false;
     };
-    let hosts_info = device.add_feature::<HostsInfoFeature>(index);
     match timed_hidpp(
         "reading host slot status",
         hosts_info.get_host_info(HostIndex::Slot(host)),
     )
     .await
     {
-        Ok(slot) => slot.status == HostSlotStatus::Empty && slot.name_len == 0,
+        Ok(slot) => !crate::write::host_slot_is_paired(slot),
         Err(error) => {
             debug!(host, %error, "host slot status is unreadable; treating the slot as usable");
             false

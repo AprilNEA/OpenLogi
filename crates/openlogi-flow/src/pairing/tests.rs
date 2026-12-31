@@ -59,7 +59,6 @@ fn commit_reveal_agrees_on_one_code_and_pairs() {
     let now = Instant::now();
     let (mut initiator, mut responder) = sessions();
     let start = initiator.start(INITIATOR_NONCE).unwrap();
-    assert_eq!(initiator.role(), Some(PairingRole::Initiator));
     assert_eq!(
         start.nonce_commitment,
         NonceCommitment::commit(INITIATOR_KEY, RESPONDER_KEY, INITIATOR_NONCE)
@@ -70,7 +69,6 @@ fn commit_reveal_agrees_on_one_code_and_pairs() {
     let prompted = responder
         .receive_start(&start, RESPONDER_NONCE, now, None)
         .unwrap();
-    assert_eq!(responder.role(), Some(PairingRole::Responder));
     assert_eq!(prompted.nonce, RESPONDER_NONCE.as_bytes().to_vec());
     assert_eq!(
         responder.state(),

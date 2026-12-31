@@ -1,6 +1,7 @@
 //! A `commit_*` whose value is already set writes nothing and is still reported.
 
 use super::device_key::DeviceKey;
+use super::devices::SettingsKey;
 use super::events::StateEvents;
 use super::{AppState, StateEvent};
 use crate::platform::app_icon::AppIconExt as _;
@@ -169,13 +170,20 @@ impl AppState {
         self.config.device_enabled(key)
     }
 
-    /// `record_key` is distinct per live serial-less camera even though their
+    /// The record key is distinct per live serial-less camera even though their
     /// hardware settings intentionally share a model-scoped config key.
     pub fn commit_device_custom_name(
         &mut self,
-        record_key: &str,
+        record_key: &super::RecordKey,
+        key: &SettingsKey,
         custom_name: &str,
     ) -> StateEvents {
+        if !self.devices.records.iter().any(|record| {
+            record.record_identity() == *record_key && record.settings_key().as_ref() == Some(key)
+        }) {
+            return StateEvents::none();
+        }
+        let record_key = record_key.as_str();
         let custom_name = match custom_name.trim() {
             "" => None,
             name => Some(name.to_string()),
@@ -203,8 +211,8 @@ impl AppState {
     }
 
     /// The agent tears down or re-arms the device's capture session on reload.
-    pub fn commit_device_enabled(&mut self, key: &DeviceKey, enabled: bool) -> StateEvents {
-        let events = StateEvent::DeviceConfigChanged(key.clone()).into();
+    pub fn commit_device_enabled(&mut self, key: &SettingsKey, enabled: bool) -> StateEvents {
+        let events = StateEvent::DeviceConfigChanged(key.device_key().clone()).into();
         let key = key.as_str();
         if self.config.device_enabled(key) == enabled {
             return events;
@@ -228,10 +236,10 @@ impl AppState {
     /// instead of pinning today's default forever.
     pub fn commit_device_thumbwheel_sensitivity(
         &mut self,
-        key: &DeviceKey,
+        key: &SettingsKey,
         sensitivity: ThumbwheelSensitivity,
     ) -> StateEvents {
-        let events = StateEvent::DeviceConfigChanged(key.clone()).into();
+        let events = StateEvent::DeviceConfigChanged(key.device_key().clone()).into();
         let key = key.as_str();
         let override_value =
             (sensitivity != self.config.app_settings.thumbwheel_sensitivity).then_some(sensitivity);

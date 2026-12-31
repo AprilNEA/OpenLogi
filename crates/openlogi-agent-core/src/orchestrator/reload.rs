@@ -12,7 +12,8 @@ use crate::pointer_speed::ReloadChange;
 use super::Orchestrator;
 use super::devices::{
     assignments_changed, changed_follower_cookies, changed_force_sensing, changed_key_brightness,
-    config_keeps_os_layout, configured_dpi, newly_kept_os_layouts, pick_current,
+    config_keeps_os_layout, configured_dpi, configured_fn_lock, newly_kept_os_layouts,
+    pick_current,
 };
 use super::lights::{ConfigSource, LightWrite};
 
@@ -129,8 +130,8 @@ impl Orchestrator {
             let Some(route) = dev.route.clone() else {
                 continue;
             };
-            let fn_lock = self.config.fn_lock(&dev.config_key);
-            if fn_lock == previous.fn_lock(&dev.config_key) {
+            let fn_lock = configured_fn_lock(&self.config, dev);
+            if fn_lock == configured_fn_lock(previous, dev) {
                 continue;
             }
             if let Some(fn_lock) = fn_lock {

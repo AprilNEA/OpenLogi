@@ -41,6 +41,12 @@ openlogi diag host-switch --device "MX Master 3S" --host 1   # move a device to 
 Running `openlogi` with no subcommand defaults to `list`. Set
 `OPENLOGI_LOG=debug` for verbose tracing in the CLI, GUI, or agent.
 
+Fixture recording and contribution commands reject empty or whitespace-only `--id`, `--name`, and `--channel` values during argument parsing, before checking output paths or contacting the agent or hardware. For capture, privacy review, and replay verification, see [mock-device testing](MOCK_DEVICE_TESTING.md).
+
+`openlogi diag dpi` and `openlogi diag smartshift` attempt to restore the original setting before judging the test result, including when readback fails. SmartShift restores the full original status instead of toggling a second time. `--leave-flipped` explicitly skips SmartShift restoration. If both the test and restoration fail, the diagnostic reports both errors.
+
+`openlogi camera get` reads UVC controls from the first Logitech camera, or the unique ID selected by `--camera`. A camera lookup or control-read failure exits nonzero. A successful read with no adjustable controls prints an empty-controls message. `openlogi camera set CONTROL VALUE` writes the camera's registers; macOS rejects values that do not fit the control's wire representation instead of truncating them.
+
 `openlogi diag pointer-speed` temporarily changes the selected device's pointer scaling. The command attempts to restore and verify the original scaling even when the test write fails. `--device NAME` selects a device; `--target RAW` sets the temporary 8.8 fixed-point value (`256` is 1×). By default, the command halves the current value, or doubles it when the raw value is `1`. Firmware may accept extreme values without clipping. A restoration error means the original speed could not be confirmed.
 
 `openlogi diag mouse-buttons` starts the HID++ `0x8110` button spy of a G-series mouse and prints the held slots on every press and release, with the G number G HUB shows for each slot. This is the slot order a new model's button layout needs. In onboard mode the active profile drives the buttons, and a button it leaves unbound may report nothing, so the command puts a mouse with `0x8100` in host mode for the watch, where every slot reports and each slot sends the HID button the printed mapping gives it (`0` sends nothing). It listens for `--duration SECS` (default 60), then stops the spy and restores onboard mode. Ctrl-C skips the restore; switch the mouse off and on to leave host mode. The command refuses to run while the OpenLogi agent runs, and keeps the agent from starting until it exits, because the agent arms host mode itself. It also refuses a mouse already in host mode, or one whose mode it cannot read, because G HUB or another program owns the spy then. A mouse left in host mode by an interrupted watch, or by a program that quit without restoring it, leaves host mode only when it is switched off and on.
@@ -81,7 +87,9 @@ openlogi backlight --device "MX Keys" battery-saving on
 ```
 
 `--device NAME` is a case-insensitive name substring, not the automation API's
-opaque route ID. It must match exactly one online HID++ device. Without it,
+opaque route ID. A unique exact name wins over longer substring matches, so
+`MX Keys S` selects that keyboard beside `MX Keys S for Mac`. Otherwise the
+name must match exactly one online HID++ device. Without it,
 automatic selection requires exactly one online device with measured backlight
 support. Unknown capabilities require an explicit name and an agent read;
 known unsupported devices are refused. An incomplete inventory, missing route,

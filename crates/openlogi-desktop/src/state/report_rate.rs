@@ -26,10 +26,7 @@ impl AppState {
     /// What is known of the active mouse's report rate.
     #[must_use]
     pub fn current_report_rate_load(&self) -> ReportRateLoad {
-        self.current_record()
-            .and_then(|record| self.pointer.reads.load(&record.device_key()))
-            .cloned()
-            .unwrap_or_default()
+        self.current_load()
     }
 
     /// The panel only offers listed rates, so a `rate` that [`pick_target`] finds
@@ -118,25 +115,7 @@ impl AppState {
     }
 
     pub(crate) fn retry_report_rate_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry::<ReportRateInfo>(key);
-        StateEvent::ReportRateChanged(key.clone()).into()
-    }
-
-    pub(super) fn load_current_report_rate(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some((key, route)) = self
-            .current_record()
-            .filter(|record| {
-                record
-                    .capabilities
-                    .is_some_and(|capabilities| capabilities.report_rate)
-            })
-            .and_then(|record| Some((record.device_key(), record.route.clone()?)))
-        else {
-            return;
-        };
-        self.pointer
-            .reads
-            .ensure::<ReportRateInfo>(key, route, self.ipc_sender(), cx);
+        self.retry_read::<ReportRateInfo>(key)
     }
 }
 

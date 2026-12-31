@@ -20,7 +20,7 @@ use openlogi_flow::discovery::{
 };
 use openlogi_flow::frame::Envelope;
 use openlogi_flow::generated as proto;
-use openlogi_flow::negotiation::{PROTOCOL_MAX, PROTOCOL_MIN};
+use openlogi_flow::negotiation::PROTOCOL_RANGE;
 use openlogi_flow::sas::PublicKey;
 use openlogi_flow::session::{
     LinkState, PeerConfig, SessionManager, SessionManagerError, SessionPolicy, TrustedInitialState,
@@ -35,6 +35,7 @@ use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 use super::devices::InventoryDevice;
+use super::handoff::TransferId;
 use super::identity::{self, IdentityLoadError};
 use super::pointer::{PointerThread, PointerWaker};
 use crate::observable::ObservableState;
@@ -78,7 +79,7 @@ enum Event {
         envelope: Envelope,
     },
     Sent {
-        transfer_id: u64,
+        transfer_id: TransferId,
         report: SendReport,
     },
 }
@@ -396,8 +397,8 @@ pub(super) fn bind(
 
 pub(super) fn hello(local_key: PublicKey, capabilities: &[proto::Capability]) -> proto::Hello {
     proto::Hello {
-        proto_min: PROTOCOL_MIN,
-        proto_max: PROTOCOL_MAX,
+        proto_min: PROTOCOL_RANGE.min(),
+        proto_max: PROTOCOL_RANGE.max(),
         public_key: local_key.as_bytes().to_vec(),
         machine_name: machine_name(),
         platform: platform().into(),
@@ -408,7 +409,10 @@ pub(super) fn hello(local_key: PublicKey, capabilities: &[proto::Capability]) ->
 }
 
 fn advertise(endpoint: &FlowEndpoint) -> Result<Option<MdnsAdvertiser>, FlowRuntimeError> {
-    let record = MdnsRecord::new(endpoint.public_key(), PROTOCOL_MIN, PROTOCOL_MAX)?;
+    let record = MdnsRecord {
+        public_key: endpoint.public_key(),
+        protocols: PROTOCOL_RANGE,
+    };
     let port = endpoint.local_addr()?.port();
     match MdnsAdvertiser::start(record, port) {
         Ok(advertiser) => Ok(Some(advertiser)),
@@ -420,7 +424,7 @@ fn advertise(endpoint: &FlowEndpoint) -> Result<Option<MdnsAdvertiser>, FlowRunt
 }
 
 fn browse() -> Option<Arc<dyn CandidateSource>> {
-    match MdnsCandidateSource::browse(PROTOCOL_MIN, PROTOCOL_MAX) {
+    match MdnsCandidateSource::browse(PROTOCOL_RANGE) {
         Ok(browser) => Some(Arc::new(browser)),
         Err(error) => {
             warn!(%error, "Flow mDNS browsing is unavailable; only manual addresses work");

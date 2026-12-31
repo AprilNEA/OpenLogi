@@ -32,3 +32,14 @@ rule:
           has:
             field: name
             regex: '^tests$'
+---
+id: gui-manifest-variant-owner
+language: rust
+severity: error
+message: services/assets/images.rs owns variant resource lookup; use find_variant_in_manifest with DepotResource so model and depot candidates stay identical.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+ignores:
+  - crates/openlogi-desktop/src/services/assets/images.rs
+rule:
+  pattern: $MANIFEST.resource_for_variant($$$ARGS)

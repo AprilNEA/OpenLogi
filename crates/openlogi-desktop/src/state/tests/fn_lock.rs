@@ -221,6 +221,48 @@ fn current_load(cx: &gpui::TestAppContext) -> FnLockLoad {
 }
 
 #[gpui::test]
+fn sleeping_keyboards_are_not_read_and_waking_retries_a_failed_read(cx: &mut gpui::TestAppContext) {
+    let resolver = AssetResolver::new();
+    let mut inventory = keyboard_inventory(true);
+    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &[inventory.clone()],
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+    inventory.paired[0].online = false;
+    let _ = state.refresh_inventories(&[inventory.clone()], &[], &resolver, &[]);
+    super::pointer_speed::install(state, cx);
+    assert!(
+        take_read(&mut receiver).is_none(),
+        "sleep keeps the route but cannot answer"
+    );
+
+    let mut refresh = |online, cx: &mut gpui::TestAppContext| {
+        inventory.paired[0].online = online;
+        cx.update(|cx| {
+            AppState::apply(cx, |state| {
+                state.refresh_inventories(&[inventory.clone()], &[], &resolver, &[])
+            });
+            AppState::load_current_device_reads(cx);
+        });
+        cx.run_until_parked();
+    };
+    refresh(true, cx);
+    assert_eq!(current_load(cx), FnLockLoad::Loading);
+    fail_fn_lock_reads(&mut receiver, cx);
+    refresh(false, cx);
+    refresh(true, cx);
+    let read = take_read(&mut receiver).expect("wake grants another attempt on the same route");
+    let reading = FnLockState {
+        fn_lock: true,
+        default_fn_lock: Some(false),
+    };
+    read.reply.send(Ok(reading)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(current_load(cx), FnLockLoad::Ready(Arc::new(reading)));
+}
+
+#[gpui::test]
 fn reselecting_a_keyboard_reads_again_a_fn_lock_it_failed_to_read(cx: &mut gpui::TestAppContext) {
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();

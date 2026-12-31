@@ -34,7 +34,7 @@ use super::retry::RETRY_DELAY;
 use super::shutdown::{ManagerCompletion, WatcherHandle};
 use crate::hardware::DeviceAccess;
 use crate::receiver_access::{ReceiverRequestState, SessionReceiverLease};
-use crate::runtime::{ActionDispatcher, HidppSessionId};
+use crate::runtime::{ActionDispatcher, CaptureEpoch, HidppSessionId};
 
 mod rearm;
 mod rotary;
@@ -254,14 +254,14 @@ fn dispatch_input(
 /// reconnected, restarted, or woken keyboard starts on M1 like its firmware
 /// does, and two keyboards never share one.
 #[derive(Debug, Default)]
-struct GKeyProfiles(HashMap<DeviceRoute, (u64, GKeyProfile)>);
+struct GKeyProfiles(HashMap<DeviceRoute, (CaptureEpoch, GKeyProfile)>);
 
 impl GKeyProfiles {
     fn forget(&mut self, route: &DeviceRoute) {
         self.0.remove(route);
     }
 
-    fn active(&self, route: &DeviceRoute, epoch: u64) -> GKeyProfile {
+    fn active(&self, route: &DeviceRoute, epoch: CaptureEpoch) -> GKeyProfile {
         match self.0.get(route) {
             Some(&(selected_by, profile)) if selected_by == epoch => profile,
             _ => GKeyProfile::M1,
@@ -271,7 +271,7 @@ impl GKeyProfiles {
     fn resolve(
         &mut self,
         route: &DeviceRoute,
-        epoch: u64,
+        epoch: CaptureEpoch,
         mode: GamingKeyMode,
         input: CapturedInput,
     ) -> Resolved {
@@ -613,7 +613,7 @@ impl KeyboardManagerState {
                 else {
                     self.dispatcher.cancel_hidpp_session(&input.session);
                     debug!(
-                        epoch = input.session.epoch(),
+                        epoch = %input.session.epoch(),
                         "input from a stale keyboard session — ignored"
                     );
                     return false;

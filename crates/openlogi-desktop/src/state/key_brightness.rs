@@ -180,20 +180,6 @@ impl AppState {
         self.pointer.reads.refresh::<KeyDisplayBrightness>(key);
     }
 
-    pub(super) fn load_current_key_brightness(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some((key, route)) = self
-            .current_record()
-            .filter(|record| has_key_brightness(record))
-            .and_then(|record| Some((record.device_key(), record.route.clone()?)))
-        else {
-            return;
-        };
-        debug!(key = %key, "reading the keypad's display-key brightness");
-        self.pointer
-            .reads
-            .ensure::<KeyDisplayBrightness>(key, route, self.ipc_sender(), cx);
-    }
-
     /// Save `brightness` as `key`'s display-key brightness when the device
     /// persists settings and the level differs from the saved one.
     fn save_key_brightness(&mut self, key: &DeviceKey, brightness: KeyDisplayBrightness) {

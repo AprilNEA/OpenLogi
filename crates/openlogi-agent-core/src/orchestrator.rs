@@ -6,11 +6,8 @@
 //! CGEventTap hook and the HID++ gesture watcher read, and rebuilds them from a
 //! [`Config`] plus the latest device inventory.
 //!
-//! Unlike the GUI, the agent never runs lazy DPI-capability discovery, so
-//! [`DpiCycleState::capabilities`] stays `None` and presets cycle at their raw
-//! (still valid) values — exactly the GUI's "window never opened" behaviour.
-//!
-//! [`DpiCycleState::capabilities`]: crate::DpiCycleState::capabilities
+//! The agent cycles the configured DPI presets without probing capabilities;
+//! the hardware writer resolves each requested DPI against the sensor.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

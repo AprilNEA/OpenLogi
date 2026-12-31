@@ -26,7 +26,9 @@ pub(super) fn configured_wheel_mode(
     os_mouse_hook_available: bool,
     software: &ScrollInversion,
 ) -> Option<WheelModeChange> {
-    if main_wheel_divert(config, dev, os_mouse_hook_available).is_some() {
+    if !config.device_enabled(&dev.config_key)
+        || main_wheel_divert(config, dev, os_mouse_hook_available).is_some()
+    {
         return None;
     }
     let (resolution, wanted_inversion) = wheel_settings(config, dev)?;
@@ -265,11 +267,10 @@ fn has_wheel(kind: DeviceKind) -> bool {
 /// Unknown capabilities write and reverse nothing, so nothing is inverted.
 pub(super) fn wheel_inverted(config: &Config, dev: &AgentDevice) -> bool {
     match dev.capabilities {
-        Some(capabilities) if capabilities.scroll_inversion => config
+        Some(_) => config
             .devices
             .get(dev.config_key.as_str())
             .is_some_and(|d| d.effective_invert_scroll(&stable_id(dev).route_key())),
-        Some(_) => config.invert_scroll(&dev.config_key),
         None => false,
     }
 }
@@ -285,9 +286,19 @@ pub(super) fn configured_report_rate(config: &Config, dev: &AgentDevice) -> Opti
 
 /// Nothing is written to a device the user never set a force for.
 pub(super) fn configured_force_sensing(config: &Config, dev: &AgentDevice) -> Option<u16> {
+    if !config.device_enabled(&dev.config_key) {
+        return None;
+    }
     dev.capabilities
         .is_some_and(|caps| caps.force_sensing)
         .then(|| config.force_sensing(&dev.config_key))
+        .flatten()
+}
+
+pub(super) fn configured_fn_lock(config: &Config, dev: &AgentDevice) -> Option<bool> {
+    config
+        .device_enabled(&dev.config_key)
+        .then(|| config.fn_lock(&dev.config_key))
         .flatten()
 }
 
@@ -299,7 +310,7 @@ pub(super) fn changed_force_sensing(
 ) -> Vec<(DeviceRoute, u16)> {
     devices
         .iter()
-        .filter(|dev| dev.online && config.device_enabled(&dev.config_key))
+        .filter(|dev| dev.online)
         .filter_map(|dev| {
             let force = configured_force_sensing(config, dev)?;
             (Some(force) != configured_force_sensing(previous, dev))
@@ -837,10 +848,9 @@ pub(super) fn settings_moved(prev: &[AgentDevice], next: &[AgentDevice]) -> Vec<
         .enumerate()
         .filter(|(_, dev)| dev.online && dev.route.is_some())
         .filter(|(_, dev)| {
-            let id = stable_id(dev);
-            prev.iter().find(|p| stable_id(p) == id).is_some_and(|p| {
-                p.online && p.route == dev.route && p.settings_revision != dev.settings_revision
-            })
+            prev.iter()
+                .find(|p| same_device_lifecycle(p, dev))
+                .is_some_and(|p| p.online && p.settings_revision != dev.settings_revision)
         })
         .map(|(idx, _)| idx)
         .collect()
@@ -855,10 +865,9 @@ pub(super) fn os_layout_appeared(prev: &[AgentDevice], next: &[AgentDevice]) -> 
         .enumerate()
         .filter(|(_, dev)| dev.online && dev.route.is_some() && has_os_layout(dev))
         .filter(|(_, dev)| {
-            let id = stable_id(dev);
             prev.iter()
-                .find(|p| stable_id(p) == id)
-                .is_some_and(|p| p.online && p.route == dev.route && !has_os_layout(p))
+                .find(|p| same_device_lifecycle(p, dev))
+                .is_some_and(|p| p.online && !has_os_layout(p))
         })
         .map(|(idx, _)| idx)
         .collect()

@@ -15,6 +15,7 @@ use openlogi_core::binding::{Action, ApplicationTarget, Category, GestureDirecti
 
 pub(crate) use self::shortcut_mode::{ShortcutError, ShortcutMode};
 pub(crate) use self::shortcut_recorder::{Recording, RecordsShortcut, ShortcutRecorder};
+use crate::features::keyboard::editors::TextEditorKind;
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{MenuRow, control_input};
 use crate::ui::section::section_label;
@@ -311,7 +312,7 @@ pub(crate) fn command_editor(
         tr!("actions.run_shell_command_heading"),
         input,
         invalid,
-        move |command, window, cx| match run_command_action(command) {
+        move |command, window, cx| match TextEditorKind::RunShellCommand.parse(command) {
             Some(action) => (on_pick)(action, window, cx),
             None => (on_invalid)(cx),
         },
@@ -319,16 +320,7 @@ pub(crate) fn command_editor(
     )
 }
 
-/// A blank command would run nothing.
-fn run_command_action(command: String) -> Option<Action> {
-    if command.trim().is_empty() {
-        None
-    } else {
-        Some(Action::RunShellCommand(command))
-    }
-}
-
-fn add_field_editor(
+pub(crate) fn add_field_editor(
     id_prefix: &'static str,
     field: &'static str,
     heading: gpui::SharedString,
@@ -389,11 +381,14 @@ mod tests {
     #[test]
     fn run_command_field_commits_its_text_and_rejects_a_blank_command() {
         assert_eq!(
-            run_command_action("snipaste snip".to_string()),
+            TextEditorKind::RunShellCommand.parse("snipaste snip".to_string()),
             Some(Action::RunShellCommand("snipaste snip".to_string()))
         );
-        assert_eq!(run_command_action(String::new()), None);
-        assert_eq!(run_command_action("  \t".to_string()), None);
+        assert_eq!(TextEditorKind::RunShellCommand.parse(String::new()), None);
+        assert_eq!(
+            TextEditorKind::RunShellCommand.parse("  \t".to_string()),
+            None
+        );
     }
 
     /// [`action_icon_path`] is exhaustive over [`Action`], so the compiler

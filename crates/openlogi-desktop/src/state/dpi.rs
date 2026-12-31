@@ -2,7 +2,6 @@
 //! saved DPI again at every reconnect, so saving a value the device refused or
 //! did not apply would show that value and re-send it at each reconnect.
 
-use gpui::Context;
 use openlogi_core::hid::{Dpi, DpiCapabilities, DpiInfo, WriteError};
 use tracing::{debug, warn};
 
@@ -21,23 +20,8 @@ impl AppState {
         self.current_record().is_some_and(has_adjustable_dpi)
     }
 
-    pub(super) fn load_current_dpi(&mut self, cx: &mut Context<Self>) {
-        let Some((key, route)) = self
-            .current_record()
-            .filter(|record| has_adjustable_dpi(record))
-            .and_then(|record| Some((record.device_key(), record.route.clone()?)))
-        else {
-            return;
-        };
-        self.pointer
-            .reads
-            .ensure::<DpiInfo>(key.clone(), route, self.ipc_sender(), cx);
-        self.apply_dpi_read(&key);
-    }
-
     pub(crate) fn retry_dpi_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry::<DpiInfo>(key);
-        StateEvent::DpiChanged(key.clone()).into()
+        self.retry_read::<DpiInfo>(key)
     }
 
     /// Replace the DPI preset list for the currently selected device: persist

@@ -36,10 +36,7 @@ impl AppState {
 
     #[must_use]
     pub fn current_onboard_load(&self) -> OnboardLoad {
-        self.current_record()
-            .and_then(|record| self.pointer.reads.load(&record.device_key()))
-            .cloned()
-            .unwrap_or_default()
+        self.current_load()
     }
 
     #[must_use]
@@ -123,23 +120,6 @@ impl AppState {
             })
             .detach();
         });
-    }
-
-    pub(super) fn load_current_onboard(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some((key, route)) = self
-            .current_record()
-            .filter(|record| {
-                record
-                    .capabilities
-                    .is_some_and(|capabilities| capabilities.onboard_profiles)
-            })
-            .and_then(|record| Some((record.device_key(), record.route.clone()?)))
-        else {
-            return;
-        };
-        self.pointer
-            .reads
-            .ensure::<OnboardState>(key, route, self.ipc_sender(), cx);
     }
 }
 

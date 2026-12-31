@@ -34,7 +34,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use windows::Win32::Media::MediaFoundation::{
     IMFActivate, IMFMediaSource, IMFSample, IMFSourceReader, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
@@ -90,12 +90,6 @@ pub struct CameraStream {
 }
 
 impl CameraStream {
-    /// The most recently delivered frame, or `None` before the first arrives.
-    #[must_use]
-    pub fn latest_frame(&self) -> Option<Arc<Frame>> {
-        self.shared.latest.lock().ok().and_then(|slot| slot.clone())
-    }
-
     /// A sole consumer that unwraps the [`Arc`] gets the pixel buffer without
     /// copying it.
     #[must_use]
@@ -173,18 +167,12 @@ pub fn start_stream(
 
 /// # Errors
 /// As [`start_stream`], plus [`CaptureError::Timeout`] when no frame arrives.
-pub fn capture_frame(unique_id: &str, timeout: Duration) -> Result<Frame, CaptureError> {
+pub fn capture_frame(unique_id: &str, _timeout: Duration) -> Result<Frame, CaptureError> {
     let stream = start_stream(unique_id, None)?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Some(frame) = stream.take_frame() {
-            return Ok(Arc::unwrap_or_clone(frame));
-        }
-        if Instant::now() >= deadline {
-            return Err(CaptureError::Timeout);
-        }
-        std::thread::sleep(Duration::from_millis(30));
-    }
+    stream
+        .take_frame()
+        .map(Arc::unwrap_or_clone)
+        .ok_or(CaptureError::Timeout)
 }
 
 /// Desktop apps are governed only by the system-wide privacy toggle, which

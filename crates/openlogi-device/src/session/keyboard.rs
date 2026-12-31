@@ -40,7 +40,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use hidpp::feature::CreatableFeature as _;
-use hidpp::feature::device_information::DeviceInformationFeature;
 use hidpp::feature::gaming_g_keys::{GKeys, GamingGKeysEvent, GamingGKeysFeature};
 use hidpp::feature::gaming_m_keys::{self, GamingMKeysEvent, MKeys};
 use hidpp::feature::macro_record::{self, MacroRecordEvent};
@@ -49,7 +48,7 @@ use hidpp::feature::multi_roller::{
 };
 use hidpp::protocol::v20;
 use openlogi_core::binding::{ButtonId, GKey, ModeKey, Rotary};
-use openlogi_core::hid::{DIRECT_DEVICE_INDEX, DialpadDescriptor, paired_dialpad};
+use openlogi_core::hid::{DIRECT_DEVICE_INDEX, DialpadDescriptor, HidppOperation, paired_dialpad};
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
 
@@ -195,7 +194,7 @@ async fn read_keyboard(
     shared: &SharedChannel,
     wanted: watch::Receiver<KeyboardWanted>,
 ) -> Result<ArmedKeys, CaptureError> {
-    let device = open_device(shared).await?;
+    let mut device = open_device(shared).await?;
     let root = device.root();
     // A G713 has the gaming cluster and no `0x1b04` at all: its controls are
     // then simply never divertable.
@@ -216,7 +215,7 @@ async fn read_keyboard(
     // Subscribed before the first diversion write (see
     // `subscribe_reporting_changes`).
     let reporting_changes = controls.as_ref().map(subscribe_reporting_changes);
-    let rollers = arm_rollers(shared, &device).await?;
+    let rollers = arm_rollers(shared, &mut device).await?;
     Ok(ArmedKeys {
         controls,
         table,
@@ -240,7 +239,7 @@ async fn read_keyboard(
 /// cannot be told from whole steps.
 async fn arm_rollers(
     shared: &SharedChannel,
-    device: &hidpp::device::Device,
+    device: &mut hidpp::device::Device,
 ) -> Result<Option<ArmedRollers>, CaptureError> {
     let routed = shared.route().dialpad();
     if routed.is_none() && shared.device_index() == DIRECT_DEVICE_INDEX {
@@ -260,7 +259,7 @@ async fn arm_rollers(
     // A receiver slot names no product, so a device with rollers is asked.
     let dialpad = match routed {
         Some(dialpad) => dialpad,
-        None => match reported_dialpad(shared, device).await? {
+        None => match reported_dialpad(device).await? {
             Some(dialpad) => dialpad,
             None => return Ok(None),
         },
@@ -305,26 +304,12 @@ async fn arm_rollers(
 /// The known dialpad the device says it is through `0x0003`. A session has
 /// no wireless PID to offer: it asks the device itself.
 async fn reported_dialpad(
-    shared: &SharedChannel,
-    device: &hidpp::device::Device,
+    device: &mut hidpp::device::Device,
 ) -> Result<Option<&'static DialpadDescriptor>, CaptureError> {
-    let Some(info) = device
-        .root()
-        .get_feature(DeviceInformationFeature::ID)
+    let reported = crate::write::device_information(device, HidppOperation::ResolveFeature)
         .await
-        .map_err(CaptureError::from)?
-    else {
-        return Ok(None);
-    };
-    let reported = DeviceInformationFeature::new(
-        Arc::clone(shared.channel()),
-        shared.device_index(),
-        info.index,
-    )
-    .get_device_info()
-    .await
-    .map_err(CaptureError::from)?;
-    Ok(paired_dialpad(None, &reported.model_id))
+        .map_err(|error| CaptureError::Hidpp(error.to_string()))?;
+    Ok(reported.and_then(|reported| paired_dialpad(None, &reported.model_id)))
 }
 
 /// A dialpad's `0x4610` rollers, and which of its rotary controls the session
@@ -1015,32 +1000,19 @@ impl ArmedCapture for ArmedKeys {
     }
 
     async fn rearm(&self) -> bool {
-        if let Some(controls) = &self.controls {
-            for &reporting in &self.reporting {
-                if let Err(e) = controls
-                    .set_cid_reporting_full(reporting.cid, divert_keyboard_key(reporting.original))
-                    .await
-                {
-                    warn!(
-                        cid = format_args!("{:#06x}", reporting.cid),
-                        error = ?e,
-                        "re-divert after wake failed — key stays native until next wake"
-                    );
-                }
-            }
+        if let Some(controls) = &self.controls
+            && !super::capture::rearm_reporting(controls, &self.reporting).await
+        {
+            return false;
         }
         if let Some(rollers) = &self.rollers {
             for id in rollers.diverted_ids() {
-                if let Err(e) = rollers
+                if let Err(error) = rollers
                     .feature
                     .set_mode(id, RollerReportingMode::Diverted)
                     .await
                 {
-                    warn!(
-                        roller = id.0,
-                        error = %e,
-                        "re-divert after wake failed — roller stays native until next wake"
-                    );
+                    warn!(roller = id.0, %error, "re-divert after wake failed — roller stays native until next wake");
                 }
             }
         }
@@ -1119,6 +1091,7 @@ mod tests {
     use crate::channel::scripted::{
         ScriptedRawHidChannel, feature_error, ping_reply, scripted_channel,
     };
+    use hidpp::feature::device_information::DeviceInformationFeature;
     use openlogi_core::binding::{GridKey, KNOWN_CONTROLS};
 
     /// The `0x4610` rollers a session resolves for a device in pairing slot 3
@@ -1192,8 +1165,8 @@ mod tests {
                     slot: 3,
                 },
             );
-            let device = open_device(&shared).await.expect("the device answers");
-            arm_rollers(&shared, &device)
+            let mut device = open_device(&shared).await.expect("the device answers");
+            arm_rollers(&shared, &mut device)
                 .await
                 .map(|armed| armed.map(|armed| armed.rollers))
         })
@@ -1688,6 +1661,67 @@ mod tests {
             ]
         );
         assert_eq!(down, BTreeSet::default());
+    }
+
+    #[tokio::test]
+    async fn a_key_that_cannot_be_rediverted_after_wake_ends_the_session() {
+        use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let divert_fails = Arc::new(AtomicBool::new(false));
+        let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder({
+            let divert_fails = Arc::clone(&divert_fails);
+            move |request| {
+                if request[2] == G && divert_fails.load(Ordering::Relaxed) {
+                    return Some(feature_error(request, 2));
+                }
+                let mut response = vec![0; 20];
+                response[..4].copy_from_slice(&request[..4]);
+                response[0] = 0x11;
+                if request[2] == 0 {
+                    response[4] = 4;
+                }
+                Some(response)
+            }
+        });
+        let channel = scripted_channel(raw).await;
+        let device = hidpp::device::Device::new(Arc::clone(&channel), 0xff)
+            .await
+            .expect("the scripted keyboard answers");
+        let controls = ReprogControlsV4::new(Arc::clone(&channel), 0xff, G);
+        let armed = ArmedKeys {
+            controls: Some(controls),
+            table: Vec::new(),
+            reporting: vec![ArmedReporting::keyboard(
+                0x00c7,
+                crate::reprog_controls::CidReporting {
+                    cid: crate::reprog_controls::ControlId(0x00c7),
+                    diverted: false,
+                    persistently_diverted: false,
+                    force_raw_xy: false,
+                    raw_xy: false,
+                    remap: None,
+                    analytics_key_events: false,
+                    raw_wheel: false,
+                },
+            )],
+            keys: Arc::default(),
+            grid: Arc::default(),
+            root: device.root(),
+            channel,
+            device_index: 0xff,
+            gaming: Arc::default(),
+            rollers: None,
+            reporting_changes: None,
+            wanted: watch::channel(KeyboardWanted::default()).1,
+        };
+
+        assert!(
+            armed.rearm().await,
+            "successful diversion keeps capture active"
+        );
+        divert_fails.store(true, Ordering::Relaxed);
+        assert!(!armed.rearm().await, "a native key must restart capture");
     }
 
     #[tokio::test]

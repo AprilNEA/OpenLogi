@@ -303,28 +303,14 @@ impl Orchestrator {
                     .collect();
             }
             let committed = configured_dpi(&self.config, dev);
-            let previous = guard
-                .by_key
-                .get(&dev.config_key)
-                .filter(|state| state.committed == committed);
-            let current = previous.map_or(committed, |state| state.current);
-            let before_shift = guard
-                .by_key
-                .get(&dev.config_key)
-                .map_or_else(Default::default, |state| state.before_shift.clone());
-            let nearest = current.and_then(|dpi| crate::dpi::nearest_preset(&presets, dpi));
-            let same_presets = previous.filter(|state| state.presets == presets);
             by_key.insert(
                 dev.config_key.clone(),
-                DpiCycleState {
-                    index: same_presets.map_or_else(|| nearest.unwrap_or(0), |state| state.index),
-                    capabilities: same_presets.and_then(|state| state.capabilities.clone()),
+                DpiCycleState::published(
                     presets,
-                    target: Some(route),
-                    current,
+                    route,
                     committed,
-                    before_shift,
-                },
+                    guard.by_key.get(&dev.config_key),
+                ),
             );
         }
         guard.selected = selected.map(str::to_owned);

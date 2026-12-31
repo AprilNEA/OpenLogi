@@ -1,4 +1,4 @@
-use super::{PACKAGE_NAME, PACKAGED_BINS, nfpm_version, pkgver};
+use super::{PACKAGE_NAME, PACKAGED_BINS, Packager, nfpm_version, pkgver};
 
 /// `nfpm.yaml` decides what actually ships, so a binary listed there but
 /// missing from [`PACKAGED_BINS`] is never built — the drift that shipped
@@ -35,10 +35,16 @@ fn package_name_is_the_one_nfpm_builds() {
 
 #[test]
 fn an_arch_beta_keeps_its_pre_release_in_pkgver() {
-    assert_eq!(nfpm_version("archlinux", "0.8.18-beta.1"), "0.8.18beta.1");
-    assert_eq!(nfpm_version("archlinux", "0.8.18-beta.10"), "0.8.18beta.10");
     assert_eq!(
-        nfpm_version("archlinux", "0.8.18-rc-1.2"),
+        nfpm_version(Packager::Arch, "0.8.18-beta.1"),
+        "0.8.18beta.1"
+    );
+    assert_eq!(
+        nfpm_version(Packager::Arch, "0.8.18-beta.10"),
+        "0.8.18beta.10"
+    );
+    assert_eq!(
+        nfpm_version(Packager::Arch, "0.8.18-rc-1.2"),
         "0.8.18rc_1.2",
         "the hyphens nfpm's Arch file name turns into underscores"
     );
@@ -46,9 +52,15 @@ fn an_arch_beta_keeps_its_pre_release_in_pkgver() {
 
 #[test]
 fn final_releases_and_other_packagers_get_the_version_unchanged() {
-    assert_eq!(nfpm_version("archlinux", "0.8.18"), "0.8.18");
-    assert_eq!(nfpm_version("deb", "0.8.18-beta.1"), "0.8.18-beta.1");
-    assert_eq!(nfpm_version("rpm", "0.8.18-beta.1"), "0.8.18-beta.1");
+    assert_eq!(nfpm_version(Packager::Arch, "0.8.18"), "0.8.18");
+    assert_eq!(
+        nfpm_version(Packager::Deb, "0.8.18-beta.1"),
+        "0.8.18-beta.1"
+    );
+    assert_eq!(
+        nfpm_version(Packager::Rpm, "0.8.18-beta.1"),
+        "0.8.18-beta.1"
+    );
 }
 
 #[test]

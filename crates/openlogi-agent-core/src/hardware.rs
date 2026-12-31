@@ -24,14 +24,13 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use openlogi_core::config::Lighting;
-#[cfg(test)]
-use openlogi_hid::DisableKeysMask;
 use openlogi_hid::{
     CaptureChannelSlot, ChannelRegistry, DeviceIoGate, DeviceRoute, Dpi, FollowerLink,
     FollowerRelease, HidppOperation, HostOs, HostSwitchError, LeadCookie, OsLayoutOutcome,
-    PointerSpeed, ReportRate, ScrollResolution, SharedChannel, SmartShiftStatus, WeakSharedChannel,
-    WriteError,
+    PointerSpeed, ReportRate, SharedChannel, SmartShiftStatus, WeakSharedChannel, WriteError,
 };
+#[cfg(test)]
+use openlogi_hid::{DisableKeysMask, ScrollResolution};
 use tokio::time::error::Elapsed;
 use tracing::{debug, info, warn};
 
@@ -1338,60 +1337,7 @@ pub(crate) fn reapply_mouse_volatile_in_background(
     });
 }
 
-/// What a variant leaves out keeps the device's current value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WheelModeChange {
-    /// Set the resolution and preserve the inversion bit.
-    Resolution(ScrollResolution),
-    /// Set the inversion bit and preserve the resolution.
-    Inversion(bool),
-    /// Set both.
-    ResolutionAndInversion {
-        /// The resolution to set.
-        resolution: ScrollResolution,
-        /// The inversion bit to set.
-        inverted: bool,
-    },
-}
-
-impl WheelModeChange {
-    /// `None` when neither is configured and the wheel stays unmanaged.
-    #[must_use]
-    pub fn new(resolution: Option<ScrollResolution>, inverted: Option<bool>) -> Option<Self> {
-        match (resolution, inverted) {
-            (Some(resolution), Some(inverted)) => Some(Self::ResolutionAndInversion {
-                resolution,
-                inverted,
-            }),
-            (Some(resolution), None) => Some(Self::Resolution(resolution)),
-            (None, Some(inverted)) => Some(Self::Inversion(inverted)),
-            (None, None) => None,
-        }
-    }
-
-    /// # Errors
-    ///
-    /// Whatever the HiResWheel write reports, including
-    /// [`WriteError::FeatureUnsupported`] on a wheel without the feature.
-    pub async fn apply_on(self, shared: &SharedChannel) -> Result<(), WriteError> {
-        match self {
-            Self::ResolutionAndInversion {
-                resolution,
-                inverted,
-            } => openlogi_hid::set_scroll_wheel_mode_on(shared, resolution, inverted)
-                .await
-                .map(|_| ()),
-            Self::Resolution(resolution) => {
-                openlogi_hid::set_scroll_resolution_on(shared, resolution)
-                    .await
-                    .map(|_| ())
-            }
-            Self::Inversion(inverted) => {
-                openlogi_hid::set_scroll_inversion_on(shared, inverted).await
-            }
-        }
-    }
-}
+pub use openlogi_hid::WheelModeChange;
 
 fn log_wheel_result(
     index: u8,
@@ -1694,7 +1640,7 @@ pub(crate) fn write_key_brightness_in_background(
 ///
 /// Resolves the configured colour (scaled by brightness, or black when the
 /// lighting is off) and writes every key over HID++ via
-/// [`openlogi_hid::set_keyboard_color_on`]. A registry miss and write
+/// [`openlogi_hid::set_keyboard_color_with`]. A registry miss and write
 /// failures are logged, not surfaced.
 pub fn set_lighting_in_background(op: DeviceOp, lighting: &Lighting) {
     match op.lighting(lighting) {

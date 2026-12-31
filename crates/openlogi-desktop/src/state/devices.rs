@@ -24,6 +24,30 @@ pub(super) mod presence;
 
 pub(crate) use presence::{Link, Presence};
 
+/// A user-facing record identity, including distinct serial-less camera cards.
+#[derive(Debug, Clone, PartialEq, Eq, derive_more::Display)]
+pub(crate) struct RecordKey(String);
+
+impl RecordKey {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A settings identity issued only for a persistent device record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SettingsKey(DeviceKey);
+
+impl SettingsKey {
+    pub(crate) fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    pub(super) fn device_key(&self) -> &DeviceKey {
+        &self.0
+    }
+}
+
 /// Mirrors fields of the source [`PairedDevice`] so the gallery can render
 /// straight from the device list — the list is the single source of truth for
 /// "which devices exist", keeping gallery order aligned with the active
@@ -129,6 +153,14 @@ impl DeviceRecord {
 
     pub(crate) fn device_key(&self) -> DeviceKey {
         DeviceKey::of_record(&self.config_key)
+    }
+
+    pub(crate) fn settings_key(&self) -> Option<SettingsKey> {
+        self.persistent.then(|| SettingsKey(self.device_key()))
+    }
+
+    pub(crate) fn record_identity(&self) -> RecordKey {
+        RecordKey(self.record_key())
     }
 
     pub(super) fn persistent_config_key(&self) -> Option<&str> {
