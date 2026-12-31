@@ -234,12 +234,15 @@ fn images_written(handle: &ReplayChannelHandle) -> Vec<Vec<u8>> {
 async fn an_image_refused_by_a_full_queue_is_sent_again() {
     let (shared, handle) = keypad_with_a_full_queue(3).await;
 
-    write_key_image_on(
-        &shared,
-        display(),
-        GridKey::TopRight,
-        &jpeg(900),
-        &KeyImageWrites::default(),
+    within(
+        write_key_image_on(
+            &shared,
+            display(),
+            GridKey::TopRight,
+            &jpeg(900),
+            &KeyImageWrites::default(),
+        ),
+        "the image was taken after the queue drained",
     )
     .await
     .unwrap();
@@ -256,12 +259,15 @@ async fn an_image_a_keypad_keeps_refusing_fails_in_time() {
     let (shared, _handle) = keypad_with_a_full_queue(usize::MAX).await;
     let started = tokio::time::Instant::now();
 
-    let error = write_key_image_on(
-        &shared,
-        display(),
-        GridKey::TopRight,
-        &jpeg(900),
-        &KeyImageWrites::default(),
+    let error = within(
+        write_key_image_on(
+            &shared,
+            display(),
+            GridKey::TopRight,
+            &jpeg(900),
+            &KeyImageWrites::default(),
+        ),
+        "the refused image failed",
     )
     .await
     .unwrap_err();

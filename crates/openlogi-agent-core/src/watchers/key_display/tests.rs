@@ -354,6 +354,7 @@ fn device_access() -> (impl Sized, DeviceAccess) {
 #[tokio::test]
 async fn outdated_faces_are_not_painted_to_the_end() {
     use openlogi_device::test_support::publish_scripted_channel;
+    use openlogi_hid::KEY_IMAGE_DEADLINE;
 
     let (_io, access) = device_access();
     let route = keypad(0xc354);
@@ -376,15 +377,19 @@ async fn outdated_faces_are_not_painted_to_the_end() {
     let writes = KeyImageWrites::default();
 
     let pending = painted.plan(&specs, Instant::now());
-    paint_all(
-        &pending,
-        &mut painted,
-        (&mut tiles, &Pictures::default()),
-        &access,
-        &writes,
-        || true,
+    tokio::time::timeout(
+        KEY_IMAGE_DEADLINE * 2,
+        paint_all(
+            &pending,
+            &mut painted,
+            (&mut tiles, &Pictures::default()),
+            &access,
+            &writes,
+            || true,
+        ),
     )
-    .await;
+    .await
+    .expect("painting one key ends within its deadline");
 
     let images = reports
         .written_reports()

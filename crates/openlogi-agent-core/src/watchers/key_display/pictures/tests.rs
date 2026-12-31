@@ -72,6 +72,13 @@ fn with_a_stalled_share() -> (Sender<()>, Pictures) {
     (answer, pictures)
 }
 
+/// Drives `pictures` until one more read is finished.
+async fn next_picture(pictures: &mut Pictures) {
+    tokio::time::timeout(Duration::from_secs(5), pictures.arrived())
+        .await
+        .expect("the picture's read reports a result within 5 s");
+}
+
 /// The key on the stalled share shows the rest of its face, the others are
 /// complete, and the picture is drawn once the share answers.
 #[tokio::test]
@@ -93,7 +100,7 @@ async fn a_stalled_picture_leaves_only_its_own_key_incomplete() {
     );
 
     answer.send(()).unwrap();
-    pictures.arrived().await;
+    next_picture(&mut pictures).await;
     assert_eq!(pictures.drawable(&specs).await, specs);
     assert!(pictures.layer(&stalled, 8).is_some());
 }
@@ -111,7 +118,7 @@ async fn hanging_reads_are_bounded_and_the_rest_catch_up() {
     drop(answer);
     assert_eq!(pictures.drawable(&specs).await.len(), 1);
     while !pictures.reading.is_empty() {
-        pictures.arrived().await;
+        next_picture(&mut pictures).await;
         pictures.drawable(&specs).await;
     }
     assert_eq!(pictures.drawable(&specs).await, specs);
