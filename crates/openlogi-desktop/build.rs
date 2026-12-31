@@ -1,15 +1,7 @@
-//! Build script for openlogi-desktop.
-//!
-//! Besides the existing update-manifest env hook, this embeds the upstream
-//! gpui-component themes *without* vendoring copies into this repo. Those theme
-//! files live only in the gpui-component git checkout (the compiled crate
-//! doesn't ship them), so we ask `cargo metadata` where gpui-component's source
-//! actually resides — which is correct across the local git cache, CI, and
-//! Nix's vendored `source-git` tree alike — and copy every theme file it holds
-//! into `OUT_DIR`, emitting an include list that `theme.rs` pulls in.
-//!
-//! `OPENLOGI_THEMES_DIR` overrides the lookup with an explicit path to the
-//! gpui-component `themes/` directory, as an escape hatch.
+//! The gpui-component theme files live only in its git checkout (the compiled
+//! crate doesn't ship them), so we ask `cargo metadata` where gpui-component's
+//! source actually resides — which is correct across the local git cache, CI,
+//! and Nix's vendored `source-git` tree alike.
 
 #![expect(
     clippy::expect_used,
@@ -58,11 +50,10 @@ fn main() {
     fs::write(out.join("builtin_themes.rs"), generated).expect("write builtin_themes.rs");
 }
 
-/// Embed the Windows exe resources — the app icon and a VERSIONINFO block —
-/// so Explorer, the taskbar, and Task Manager stop showing the generic blank
-/// binary. The `.rc` is generated here rather than committed so the version
-/// block tracks `CARGO_PKG_VERSION` (a literal would go stale the moment
-/// release-plz bumps). No-op off Windows targets.
+/// Without these, Explorer, the taskbar, and Task Manager show the generic
+/// blank binary. The `.rc` is generated here rather than committed so the
+/// version block tracks `CARGO_PKG_VERSION` (a literal would go stale the
+/// moment release-plz bumps).
 ///
 /// Kept in sync with the twin in `crates/openlogi-agent/build.rs` — only the
 /// description/filename strings differ.
@@ -127,8 +118,8 @@ END
         .expect("compile Windows resources");
 }
 
-/// Every `<stem>.json` in the upstream themes directory, sorted so the embedded
-/// order (and therefore the registry's) is stable across machines.
+/// Sorted so the embedded order (and therefore the registry's) is stable across
+/// machines.
 ///
 /// The set is read rather than listed: upstream both adds themes and retires
 /// them, and a hard-coded list turns either into a broken build or a theme
@@ -157,8 +148,6 @@ fn upstream_theme_stems(dir: &Path) -> Vec<String> {
     stems
 }
 
-/// Find the gpui-component `themes/` directory: an explicit override first, else
-/// the dependency's real source location as reported by `cargo metadata`.
 fn locate_themes_dir() -> PathBuf {
     if let Some(dir) = env::var_os("OPENLOGI_THEMES_DIR") {
         return PathBuf::from(dir);
@@ -189,8 +178,7 @@ fn locate_themes_dir() -> PathBuf {
     );
 }
 
-/// Run `cargo metadata` (locked, so it never mutates `Cargo.lock`) and parse
-/// its JSON stdout.
+/// Locked, so it never mutates `Cargo.lock`.
 fn cargo_metadata() -> serde_json::Value {
     println!("cargo:rerun-if-changed=../../Cargo.lock");
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());

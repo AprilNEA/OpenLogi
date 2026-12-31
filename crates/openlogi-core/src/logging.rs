@@ -1,5 +1,3 @@
-//! The `tracing` setup every OpenLogi process shares.
-//!
 //! Which variable holds the filter and what a process logs without it are one
 //! decision ([`crate::env::LOG`], [`crate::env::LOG_DEFAULT`]); so is turning
 //! the two into a filter. A process that spells that step itself can fall back
@@ -9,16 +7,14 @@
 
 use tracing_subscriber::EnvFilter;
 
-/// The filter every process installs: [`crate::env::LOG`] when it is set and
-/// parses, otherwise [`crate::env::LOG_DEFAULT`].
+/// The filter every process installs.
 #[must_use]
 pub fn env_filter() -> EnvFilter {
     EnvFilter::try_from_env(crate::env::LOG)
         .unwrap_or_else(|_| EnvFilter::new(crate::env::LOG_DEFAULT))
 }
 
-/// Log to stderr through [`env_filter`] — the whole setup for a process that,
-/// unlike the agent, keeps no log file of its own.
+/// For a process that, unlike the agent, keeps no log file of its own.
 ///
 /// # Panics
 ///

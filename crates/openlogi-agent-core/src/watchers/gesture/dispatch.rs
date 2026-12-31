@@ -19,9 +19,8 @@ use crate::capture_plan::DispatchPlan;
 use crate::runtime::hook::SharedHookMaps;
 use crate::runtime::{HidppSessionId, PointerPress, PressToken};
 
-/// Effective thumb-wheel configuration whose continuity is tied to one
-/// dispatch plan. A binding or sensitivity update clears accumulated state
-/// without cycling an unchanged HID++ diversion.
+/// A binding or sensitivity update clears accumulated state without cycling an
+/// unchanged HID++ diversion.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct WheelConfiguration {
     up: Action,
@@ -30,7 +29,6 @@ pub(super) struct WheelConfiguration {
 }
 
 impl WheelConfiguration {
-    /// Resolve both directional bindings and their shared sensitivity.
     pub(super) fn for_plan(plan: &DispatchPlan) -> Self {
         let action = |button| {
             plan.bindings
@@ -53,10 +51,8 @@ impl WheelConfiguration {
     }
 }
 
-/// Correlates what happens during a held press — a completed HID++ gesture,
-/// or wheel movement under a wheel-hold button — with the exact physical
-/// press token admitted by the shared button runtime. The runtime remains the
-/// sole authority on whether the token is still active.
+/// The shared button runtime remains the sole authority on whether a token is
+/// still active.
 #[derive(Default)]
 struct HeldPresses {
     tokens: HashMap<(HidppSessionId, ButtonId), PressToken>,
@@ -80,9 +76,9 @@ impl HeldPresses {
     }
 }
 
-/// Wheel state scoped to exact capture-session incarnations. Keying by session
-/// rather than device prevents a replacement epoch from inheriting progress or
-/// having its state removed by a stale completion from the previous epoch.
+/// Keying by session rather than device prevents a replacement epoch from
+/// inheriting progress or having its state removed by a stale completion from
+/// the previous epoch.
 #[derive(Default)]
 struct SessionWheels(HashMap<HidppSessionId, WheelAccumulators>);
 
@@ -96,8 +92,6 @@ impl SessionWheels {
     }
 }
 
-/// Input routing plus the per-session state retained between
-/// captured events. Capture-session lifecycle remains owned by the parent.
 pub(super) struct InputDispatcher {
     hook_maps: SharedHookMaps,
     outputs: GestureOutputs,
@@ -107,7 +101,6 @@ pub(super) struct InputDispatcher {
 }
 
 impl InputDispatcher {
-    /// Build a dispatcher for session-owned capture-plan snapshots.
     pub(super) fn new(outputs: GestureOutputs) -> Self {
         Self {
             hook_maps: outputs.hook_maps.clone(),
@@ -118,13 +111,11 @@ impl InputDispatcher {
         }
     }
 
-    /// Whether `session` still holds an admitted gesture press for `button`.
     #[cfg(test)]
     pub(super) fn holds_gesture_press(&self, session: &HidppSessionId, button: ButtonId) -> bool {
         self.held_presses.get(session, button).is_some()
     }
 
-    /// Cancel every input lifecycle retained for one capture session.
     pub(super) fn cancel_session(&mut self, session: &HidppSessionId) {
         self.outputs.cancel_session(session);
         self.wheels.cancel_session(session);
@@ -133,8 +124,7 @@ impl InputDispatcher {
         self.publish_shift(session);
     }
 
-    /// Tell the OS hook whether `session`'s device has G-Shift held, so its
-    /// gesture buttons resolve the shifted layer too.
+    /// Lets the OS hook's gesture buttons resolve the shifted layer too.
     fn publish_shift(&self, session: &HidppSessionId) {
         let key = session.device_key();
         if let Ok(mut maps) = self.hook_maps.write() {
@@ -146,7 +136,7 @@ impl InputDispatcher {
         }
     }
 
-    /// Hold G-Shift if `button` is bound to it; `true` when it was.
+    /// `true` when `button` is bound to G-Shift.
     fn start_gshift(
         &mut self,
         session: &HidppSessionId,
@@ -162,7 +152,6 @@ impl InputDispatcher {
         is_shift
     }
 
-    /// Release `button` if it is a held G-Shift button; `true` when it was.
     fn end_gshift(&mut self, session: &HidppSessionId, button: ButtonId) -> bool {
         let released = self.shift_held.release(session, button);
         if released {
@@ -171,9 +160,7 @@ impl InputDispatcher {
         released
     }
 
-    /// `button`'s binding, from the G-Shift layer while G-Shift is held, and
-    /// the pointer identity that the press carries. A gesture source has no
-    /// binding: its click/swipe map owns the press.
+    /// A gesture source has no binding: its click/swipe map owns the press.
     fn binding_for<'p>(
         &self,
         session: &HidppSessionId,
@@ -195,8 +182,6 @@ impl InputDispatcher {
         (binding, pointer)
     }
 
-    /// Route one captured input from `session` to its bound action or
-    /// re-synthesised scroll output.
     pub(super) fn dispatch(
         &mut self,
         session: &HidppSessionId,
@@ -291,8 +276,8 @@ impl InputDispatcher {
         }
     }
 
-    /// A firmware-reported tap with no hold, such as the thumb-wheel touch
-    /// sensor: fire `button`'s binding once.
+    /// For a firmware-reported tap with no hold, such as the thumb-wheel touch
+    /// sensor.
     fn dispatch_button_pulse(
         &self,
         session: &HidppSessionId,
@@ -314,9 +299,8 @@ impl InputDispatcher {
         );
     }
 
-    /// Main-wheel movement under a held wheel-hold button: scroll in its
-    /// place. The press learns of the movement first, so its click is
-    /// suppressed even when the scroll cannot be posted.
+    /// The press learns of the movement first, so its click is suppressed even
+    /// when the scroll cannot be posted.
     fn dispatch_held_wheel(
         &mut self,
         session: &HidppSessionId,
@@ -386,22 +370,20 @@ impl InputDispatcher {
     }
 }
 
-/// The horizontal scroll one held-wheel report stands for: away from the
-/// user scrolls left and toward the user right, matching the thumb wheel's
-/// default bindings, flipped when the device's wheel scrolls inverted (Logi
-/// Options+ flips it for natural scrolling the same way).
+/// Away from the user scrolls left and toward the user right, matching the
+/// thumb wheel's default bindings, flipped when the device's wheel scrolls
+/// inverted (Logi Options+ flips it for natural scrolling the same way).
 fn held_wheel_scroll(delta: i16, per_notch: NonZeroU8, inverted: bool) -> ScrollDelta {
     let notches = f64::from(delta) / f64::from(per_notch.get());
     let rightward = if inverted { notches } else { -notches };
     ScrollDelta::wheel_ticks(rightward, 0.0)
 }
 
-/// The scroll a diverted main wheel's movement stands for: `delta` units
-/// away from the user scroll up by `delta / per_notch` notches, as the wheel
-/// does natively. It is reversed for the device's inversion, which the
-/// wheel's native invert bit no longer applies while diverted, and for the
-/// OS's natural scrolling, which macOS applies to the wheel's own events but
-/// not to synthesised ones; both on cancel out.
+/// `delta` counts units away from the user, which scroll up as the wheel does
+/// natively. It is reversed for the device's inversion, which the wheel's
+/// native invert bit no longer applies while diverted, and for the OS's natural
+/// scrolling, which macOS applies to the wheel's own events but not to
+/// synthesised ones; both on cancel out.
 fn main_wheel_scroll(
     delta: i16,
     per_notch: NonZeroU8,
@@ -417,7 +399,7 @@ fn main_wheel_scroll(
     ScrollDelta::wheel_ticks(0.0, upward)
 }
 
-/// G-Shift buttons held per session; the layer stays on until all are released.
+/// The layer stays on until all of a session's held buttons are released.
 #[derive(Default)]
 struct HeldShift(HashMap<HidppSessionId, HashSet<ButtonId>>);
 
@@ -426,7 +408,6 @@ impl HeldShift {
         self.0.entry(session.clone()).or_default().insert(button);
     }
 
-    /// Whether `button` was a held G-Shift button.
     fn release(&mut self, session: &HidppSessionId, button: ButtonId) -> bool {
         self.0
             .get_mut(session)
@@ -438,7 +419,6 @@ impl HeldShift {
     }
 }
 
-/// The held G-Shift layer's binding for `button`.
 fn shift_binding(plan: &DispatchPlan, button: ButtonId, shifted: bool) -> Option<&Binding> {
     shifted.then(|| plan.shift_bindings.get(&button)).flatten()
 }

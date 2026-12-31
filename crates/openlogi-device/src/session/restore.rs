@@ -4,9 +4,7 @@
 //! restore cannot complete — inventory replaced the transport, or a write
 //! failed — the debt leaves the session as a [`PendingRestore`] token, which
 //! the caller retains and retries on whatever channel inventory publishes
-//! next. The capture sessions and the host-switch session share everything
-//! about that token except *what* it writes back, which is their
-//! [`RestorePlan`].
+//! next.
 
 use std::fmt;
 use std::future::Future;
@@ -19,8 +17,7 @@ use crate::{ChannelRegistry, DeviceRoute, SharedChannel};
 
 /// What one kind of session writes to hand its controls back to the firmware.
 pub trait RestorePlan {
-    /// Write every recorded control back through `current`, the channel
-    /// inventory publishes now, and report whether all of them landed.
+    /// Whether every recorded control was written back through `current`.
     ///
     /// How a write is bounded and whether it is repeated is the plan's own
     /// policy: the host-switch plan times each write and tries it twice, the
@@ -28,7 +25,6 @@ pub trait RestorePlan {
     fn restore_on(&self, current: &SharedChannel) -> impl Future<Output = bool> + Send;
 }
 
-/// Whether a retry may use the transport on which the session originally ran.
 #[derive(Clone, Copy)]
 enum RetiredChannelPolicy {
     /// Inventory declared the transport obsolete; wait for another current
@@ -43,10 +39,9 @@ enum RetiredChannelPolicy {
 
 /// Opaque firmware ownership that survives the transport which armed it.
 ///
-/// The token owns its original route and its [`RestorePlan`], and holds only a
-/// weak reference to the retired channel: every retry resolves the exact-route
-/// winner from the current inventory publication. It is consumed by every
-/// retry, and a failed retry returns it through
+/// The token holds only a weak reference to the retired channel: every retry
+/// resolves the exact-route winner from the current inventory publication. It
+/// is consumed by every retry, and a failed retry returns it through
 /// [`RestoreOutcome::RestorePending`], so callers cannot accidentally treat a
 /// borrowed `false` as completion.
 pub struct PendingRestore<P> {
@@ -66,7 +61,6 @@ impl<P: fmt::Debug> fmt::Debug for PendingRestore<P> {
 }
 
 impl<P> PendingRestore<P> {
-    /// Record that `plan` is owed to the device behind `retired`.
     pub(crate) fn owing(retired: &SharedChannel, plan: P) -> Self {
         Self {
             route: retired.route().clone(),
@@ -76,7 +70,6 @@ impl<P> PendingRestore<P> {
         }
     }
 
-    /// Debt aimed at `route` with no retired channel.
     pub(crate) fn without_channel(route: DeviceRoute, plan: P) -> Self {
         Self {
             route,
@@ -86,8 +79,6 @@ impl<P> PendingRestore<P> {
         }
     }
 
-    /// Permit a retry on the original channel after a normal teardown write
-    /// failed while that publication was still current.
     pub(crate) fn allow_current_channel(mut self) -> Self {
         self.retired_policy = RetiredChannelPolicy::CurrentAllowed;
         self
@@ -99,8 +90,6 @@ impl<P> PendingRestore<P> {
         &self.route
     }
 
-    /// Aim later retries at `route` and allow the channel that originally armed
-    /// capture when that route is still the current publication.
     pub(crate) fn retarget(mut self, route: DeviceRoute) -> Self {
         self.route = route;
         self.retired_policy = RetiredChannelPolicy::CurrentAllowed;
@@ -177,8 +166,7 @@ pub enum RestoreOutcome<P> {
     RestorePending(PendingRestore<P>),
 }
 
-/// A session setup failure plus any firmware ownership its rollback could not
-/// release.
+/// A setup failure plus any firmware ownership its rollback could not release.
 #[derive(Debug, Error)]
 #[error("{error}")]
 pub struct SessionFailure<E, P> {
@@ -217,8 +205,6 @@ impl<E, P> From<E> for SessionFailure<E, P> {
     }
 }
 
-/// Roll back a partially armed session without losing firmware ownership when
-/// any compensating write fails.
 pub(crate) async fn rollback_start<E, P: RestorePlan>(
     error: E,
     pending: Option<PendingRestore<P>>,

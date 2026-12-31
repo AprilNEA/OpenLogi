@@ -1,14 +1,9 @@
-//! Frontmost backend for GNOME Shell (Wayland and X11), via a small companion
-//! GNOME Shell extension that exports the focused window's WM_CLASS over D-Bus
-//! and signals every focus change.
-//!
 //! GNOME (Mutter) implements neither wlr-foreign-toplevel nor any portal for
 //! the focused window, and `org.gnome.Shell.Eval` is disabled by default, so a
 //! privileged GNOME Shell extension is the only way to read the focused window
 //! on a GNOME Wayland session. The extension lives in `gnome-shell-extension/`
 //! in this crate and must be installed and enabled for this backend to
-//! activate. When it is absent, [`GnomeShellSource::connect`] fails and backend
-//! selection falls through to the next candidate (XWayland via X11).
+//! activate.
 //!
 //! The extension returns the WM_CLASS — not the `.desktop` id — so the
 //! identifier matches the X11 backend's, keeping per-app profile keys
@@ -28,13 +23,12 @@ use zbus::proxy;
 
 use super::{FrontmostSource, PublishAppId, RECONNECT_DELAY, StopToken};
 
-/// Cap on every D-Bus call to the extension. Without it, a stalled GNOME Shell
+/// Without a cap on every D-Bus call to the extension, a stalled GNOME Shell
 /// could block backend selection or an explicit snapshot read indefinitely.
 const METHOD_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// D-Bus proxy for the OpenLogi GNOME Shell extension. The blocking proxy owns
-/// idle snapshots; the async proxy lets one worker select focus and owner
-/// streams without introducing a timer.
+/// The blocking proxy owns idle snapshots; the async proxy lets one worker
+/// select focus and owner streams without introducing a timer.
 #[proxy(
     interface = "org.openlogi.Frontmost",
     default_service = "org.openlogi.Frontmost",
@@ -42,17 +36,14 @@ const METHOD_TIMEOUT: Duration = Duration::from_secs(5);
     gen_blocking = true
 )]
 trait Frontmost {
-    /// WM_CLASS of the focused window, or "" when nothing is focused.
+    /// "" when nothing is focused.
     #[zbus(name = "GetFocusedWmClass")]
     fn get_focused_wm_class(&self) -> zbus::Result<String>;
 
-    /// Emitted whenever GNOME's focused window changes.
     #[zbus(signal, name = "FocusedWmClassChanged")]
     fn focused_wm_class_changed(&self, wm_class: &str) -> zbus::Result<()>;
 }
 
-/// Frontmost backend talking to the OpenLogi GNOME Shell extension over the
-/// session bus.
 struct GnomeShellSource {
     conn: Option<Connection>,
 }
@@ -237,7 +228,6 @@ impl FrontmostSource for GnomeShellSource {
     }
 }
 
-/// Candidate constructor registered in [`super::wayland_candidates`].
 pub(super) fn candidate() -> Option<Box<dyn FrontmostSource>> {
     GnomeShellSource::connect().map(|s| Box::new(s) as Box<dyn FrontmostSource>)
 }

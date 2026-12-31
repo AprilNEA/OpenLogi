@@ -9,8 +9,7 @@ pub enum RawControlEvent {
     /// slot is `0` when fewer than four are pressed; an all-zero array means
     /// every diverted control was released.
     DivertedButtons([u16; 4]),
-    /// `rawXYEvent`: signed movement deltas reported while a raw-XY control is
-    /// held.
+    /// `rawXYEvent`, sent while a raw-XY control is held.
     RawXy {
         /// Horizontal delta (`+` = right, in the device's raw units).
         dx: i16,
@@ -43,12 +42,7 @@ impl TryFrom<ReprogControlsEvent> for RawControlEvent {
     }
 }
 
-/// Decode a channel message into a [`RawControlEvent`] when it is an unsolicited
-/// `0x1b04` event for `(device_index, feature_index)`.
-///
-/// Returns `None` for request responses (`software_id != 0`), messages from a
-/// different device or feature, and events outside OpenLogi's gesture-control
-/// pipeline.
+/// Decode an unsolicited `0x1b04` event of OpenLogi's gesture pipeline.
 #[must_use]
 pub fn decode_event(
     msg: &v20::Message,
@@ -60,8 +54,7 @@ pub fn decode_event(
         .ok()
 }
 
-/// `divertedRawWheel`: the main wheel's movement while a control diverted
-/// with raw-wheel reporting is held.
+/// `divertedRawWheel`, sent while a control diverted with raw wheel is held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RawWheelEvent {
     /// Whether `delta` counts notches or high-resolution units.
@@ -71,8 +64,7 @@ pub struct RawWheelEvent {
     pub delta: i16,
 }
 
-/// Decode a channel message into a [`RawWheelEvent`] when it is an
-/// unsolicited `divertedRawWheel` event for `(device_index, feature_index)`.
+/// Decode an unsolicited `divertedRawWheel` event.
 #[must_use]
 pub fn decode_raw_wheel_event(
     msg: &v20::Message,
@@ -149,7 +141,6 @@ mod tests {
         assert_eq!(decode_event(&event(0, 5, p), 2, 7), None);
         // Right device + feature, but an event outside the gesture-control path.
         assert_eq!(decode_event(&event(2, 0, p), 2, 7), None);
-        // Wrong feature index.
         assert_eq!(decode_event(&event(0, 0, p), 2, 9), None);
     }
 
@@ -175,7 +166,6 @@ mod tests {
                 delta: 24,
             })
         );
-        // ...and the gesture-pipeline decoder leaves it alone.
         assert_eq!(decode_event(&event(4, 0, high), 2, 7), None);
     }
 

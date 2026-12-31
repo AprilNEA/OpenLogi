@@ -1,9 +1,4 @@
-//! Rasterize a key face into the JPEG tile a keypad's LCD key displays.
-//!
-//! Pure CPU work with no device I/O: the action's embedded icon (the same
-//! glyph the settings app and the Actions Ring draw) is rendered white on
-//! black, centred in a tile the size the panel's keys are, and encoded as
-//! the baseline JPEG the vendor image write carries.
+//! The vendor image write carries a baseline JPEG.
 
 use std::io::Cursor;
 
@@ -24,8 +19,8 @@ pub enum KeyFace {
     Icon(ActionRingIcon),
 }
 
-/// Why a face could not be turned into a tile. Every arm is a defect in the
-/// embedded artwork or the encoder, not a device condition.
+/// Every arm is a defect in the embedded artwork or the encoder, not a device
+/// condition.
 #[derive(Debug, Error)]
 pub enum RenderError {
     /// The icon's asset path names no embedded SVG.
@@ -42,17 +37,16 @@ pub enum RenderError {
     /// The tile size cannot be rasterized.
     #[error("cannot rasterize a {0}-pixel tile")]
     TileSize(u16),
-    /// The JPEG encoder refused the tile, or produced more than the image
-    /// write can declare.
+    /// Also when the encoder produced more than the image write can declare.
     #[error("cannot encode the tile: {0}")]
     Encode(String),
 }
 
-/// Share of the tile's side the glyph spans; the rest is margin, so the icon
-/// clears the key's rounded bezel.
+/// Share of the tile's side; the rest is margin, so the icon clears the key's
+/// rounded bezel.
 const GLYPH_SCALE: f32 = 0.55;
-/// Encoder quality for a flat two-tone glyph: high enough that the stroke
-/// edges stay clean, while a tile stays near 1–2 KiB, one image packet.
+/// High enough that the stroke edges stay clean, while a tile stays near
+/// 1–2 KiB, one image packet.
 const JPEG_QUALITY: u8 = 90;
 
 /// Render `face` as a `size`-square tile.

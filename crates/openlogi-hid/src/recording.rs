@@ -24,8 +24,6 @@ pub use model::*;
 #[cfg(test)]
 mod tests;
 
-/// Bounded, concurrency-safe native HID evidence recorder.
-///
 /// Observer callbacks only take a short in-memory lock and perform a
 /// non-blocking enqueue. Total accepted evidence is capped by `capacity`, even
 /// though a worker drains the queue concurrently. Overflow or premature
@@ -55,12 +53,9 @@ impl NativeRecorder {
         })
     }
 
-    /// Construct an explicit recording facade over the process-wide native HID
-    /// manager and device-I/O gate.
-    ///
-    /// The facade owns a separate enumeration handle cache, but it does not
-    /// construct another native HID manager. Normal [`crate::host::backend`]
-    /// callers remain unobserved.
+    /// The facade shares the process-wide native HID manager and device-I/O gate,
+    /// and owns only a separate enumeration handle cache. Normal
+    /// [`crate::host::backend`] callers remain unobserved.
     #[must_use]
     pub fn backend(&self) -> Arc<dyn HidBackend> {
         crate::transport::recording_backend(RecordingSink {
@@ -68,8 +63,6 @@ impl NativeRecorder {
         })
     }
 
-    /// Close the recorder, join its accumulator, and return grouped evidence.
-    ///
     /// All channels, raw writers, and recording backends should be dropped
     /// first. Finalizing with a live channel observer or raw writer fails so a
     /// caller cannot mistake an incomplete channel lifetime for a full capture.
@@ -402,19 +395,15 @@ impl RecorderShared {
     }
 }
 
-/// The recorder lifecycle. Every mutation is one of the named transitions
-/// below.
+/// Every mutation is one of the named transitions below.
 ///
 /// `finish` and `Drop` share the one [`Self::close`] transition, so nothing can
 /// leave a finalized recorder still accepting evidence. What an open recorder
 /// counts is read by nothing once it fails or closes, so it lives only in
 /// [`OpenRecorder`].
 enum RecorderState {
-    /// Accepting evidence.
     Open(OpenRecorder),
-    /// A capture failure refused further evidence; `finish` reports it.
     Failed(NativeRecordingError),
-    /// `finish` or `Drop` began finalization; nothing may record any more.
     Closed,
 }
 
@@ -438,8 +427,6 @@ impl RecorderState {
         })
     }
 
-    /// The open recorder, or why it refuses evidence: its failure, or
-    /// `Closed` once closed, whether or not it had failed first.
     fn ensure_open(&mut self) -> Result<&mut OpenRecorder, NativeRecordingError> {
         match self {
             Self::Open(open) => Ok(open),
@@ -448,8 +435,6 @@ impl RecorderState {
         }
     }
 
-    /// Start a channel lifetime and count it as a live producer.
-    ///
     /// The caller admits its start event afterwards. Counting first is sound:
     /// a failed admission fails the recorder, which then counts no producers.
     fn begin_channel(&mut self) -> Result<RecordedChannelId, NativeRecordingError> {
@@ -460,7 +445,6 @@ impl RecorderState {
         Ok(id)
     }
 
-    /// Start a raw-writer lifetime; see [`Self::begin_channel`].
     fn begin_raw_writer(&mut self) -> Result<RecordedRawWriterId, NativeRecordingError> {
         let open = self.ensure_open()?;
         let id = RecordedRawWriterId(open.next_raw_writer_id);
@@ -469,15 +453,12 @@ impl RecorderState {
         Ok(id)
     }
 
-    /// A channel observer or raw writer ended.
     fn end_producer(&mut self) {
         if let Self::Open(open) = self {
             open.producers = open.producers.saturating_sub(1);
         }
     }
 
-    /// Admit one event and return its sequence, or fail the recorder once
-    /// `capacity` events have been admitted.
     fn admit(&mut self) -> Result<RecordingSequence, NativeRecordingError> {
         let open = self.ensure_open()?;
         if open.accepted < open.capacity {
@@ -491,17 +472,14 @@ impl RecorderState {
         Err(error)
     }
 
-    /// Fail an open recorder. The first failure wins, and one after close is
-    /// ignored because close already fixed the verdict.
+    /// The first failure wins, and one after close is ignored because close already
+    /// fixed the verdict.
     fn fail(&mut self, error: NativeRecordingError) {
         if let Self::Open(_) = self {
             *self = Self::Failed(error);
         }
     }
 
-    /// Close the recorder for finalization and return the failure the
-    /// recording must report: the capture failure, else any live producer.
-    /// A second close is refused with `AlreadyFinalized`.
     fn close(&mut self) -> Result<Option<NativeRecordingError>, NativeRecordingError> {
         match mem::replace(self, Self::Closed) {
             Self::Open(open) => Ok((open.producers != 0).then_some(

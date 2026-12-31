@@ -1,19 +1,18 @@
-//! Hardware-side actions invoked from both the GPUI thread (slider release)
-//! and the OS-event hook thread (bound button press).
+//! Device reads and writes the agent runs for the IPC server (a setting changed
+//! in the GUI), the OS-event hook (a bound button press) and a reconnect.
 //!
-//! [`DeviceOp`] is the seam every device write and read goes through: it binds
-//! a [`DeviceRoute`] to the agent's capture/inventory channels (built via
+//! [`DeviceOp`] is the seam they go through: it binds a [`DeviceRoute`] to the
+//! agent's capture/inventory channels (built via
 //! [`crate::orchestrator::SharedHandles::device`] or
-//! [`crate::orchestrator::SharedHandles::keyboard_device`]), then either
-//! awaits [`DeviceOp::run`] (the IPC server's reads/writes, which must report
-//! their result to the GUI) or fires [`DeviceOp::detach`] (the OS-hook and
-//! reconnect paths, which must never block their caller). Both resolve the
-//! channel the same way every caller always did — a registry-confirmed
-//! capture channel or the exact current inventory channel; a registry miss is
-//! unavailable, never a fallback to re-enumerating and opening a competing
-//! connection.
+//! [`crate::orchestrator::SharedHandles::keyboard_device`]). Every read and
+//! write resolves to a registry-confirmed capture channel or the exact current
+//! inventory channel; a registry miss is unavailable, never a fallback to
+//! re-enumerating and opening a competing connection. The IPC server awaits its
+//! reads and writes, because they must report their result to the GUI; the
+//! OS-hook and reconnect paths write in the background, because they must never
+//! block their caller.
 //!
-//! `detach` runs background writes on one lazily-started shared worker thread
+//! Background writes run on one lazily-started shared worker thread
 //! (`openlogi-hw-write`) owning a single Tokio runtime, avoiding per-write OS
 //! thread and reactor creation while keeping device I/O off the agent's main
 //! runtime.
@@ -51,14 +50,12 @@ pub use context::HardwareContext;
 pub(crate) use disable_keys::{write_disabled_keys_in_background, write_manual_disable_keys};
 pub(crate) use write_order::{WriteOrder, WriteTicket};
 
-/// Upper bound on a single HID++ write. `hidpp` has no request timeout of its
-/// own, so without this an asleep / unresponsive device would hang (and leak)
-/// this background thread forever; a write to a live device completes in well
-/// under a second.
+/// `hidpp` bounds each request, but not a write that sends several; a write to
+/// a live device completes in well under a second.
 pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Physical transport behind a route. Slots on one receiver share a HID writer,
-/// so they share one turnstile even though their device indices differ.
+/// Slots on one receiver share a HID writer, so they share one turnstile even
+/// though their device indices differ.
 #[derive(Clone, PartialEq, Eq)]
 enum TransportKey {
     Bolt(String),
@@ -100,8 +97,6 @@ struct TransportEntry {
     turn: Weak<TransportTurn>,
 }
 
-/// Per-transport FIFO turns for agent-owned HID requests.
-///
 /// A caller waits for its turn before its device-response budget starts.
 /// Otherwise a slow wheel reconciliation could spend a queued SmartShift or DPI
 /// write's whole budget, including the round trip that confirms the device's
@@ -131,16 +126,13 @@ impl TransportTurns {
     }
 }
 
-/// Run `work` only after `turn` is held, so a timeout inside `work` measures
-/// the device transaction and not the queue ahead of it.
 async fn after_transport_turn<T>(turn: &TransportTurn, work: impl Future<Output = T>) -> T {
     let _queued = turn.lock().await;
     work.await
 }
 
-/// Resolve `op`'s current channel only after `turn` is held, then give `write`
-/// the whole [`WRITE_TIMEOUT`]. A channel cloned before the wait would pin a
-/// connection inventory has already retired.
+/// A channel cloned before the wait would pin a connection inventory has
+/// already retired.
 async fn timed_on_current_channel<T, F, Fut>(
     op: &DeviceOp,
     turn: &TransportTurn,
@@ -159,17 +151,14 @@ where
     .await
 }
 
-/// Upper bound on waiting, at exit, for lighting writes already running to
-/// record the `0x8071` control they take. A write is a handful of requests;
-/// the budget only matters when a device stopped answering.
+/// A write is a handful of requests; the budget only matters when a device
+/// stopped answering.
 const RGB_SETTLE_BUDGET: Duration = Duration::from_secs(2);
 
-/// Upper bound on handing `0x8071` software control back while the agent
-/// exits. One release is two requests; the budget only matters when a device
-/// stopped answering.
+/// One release is two requests; the budget only matters when a device stopped
+/// answering.
 const RGB_RELEASE_BUDGET: Duration = Duration::from_secs(2);
 
-/// Select the only Agent-authoritative channel for `route`.
 fn authoritative_channel(
     capture: Option<&CaptureChannelSlot>,
     registry: &ChannelRegistry,
@@ -187,14 +176,12 @@ fn authoritative_channel(
     .ok_or(WriteError::DeviceNotFound)
 }
 
-/// Hand every `0x8071` lease this session's lighting writes took back to the
-/// firmware, as G HUB and Solaar do on exit, so the device returns to its
-/// onboard effect and another host can take it. New lighting writes are
-/// refused first, and the ones already running get [`RGB_SETTLE_BUDGET`] to
-/// record their leases, so a write that claims during the exit is still
-/// handed back. Releases then run in parallel within [`RGB_RELEASE_BUDGET`];
-/// an absent device or failed release is logged, never allowed to hold up
-/// the exit.
+/// G HUB and Solaar also hand `0x8071` control back on exit, so the device
+/// returns to its onboard effect and another host can take it. New lighting
+/// writes are refused first, and the ones already running get
+/// [`RGB_SETTLE_BUDGET`] to record their leases, so a write that claims during
+/// the exit is still handed back. An absent device or failed release is logged,
+/// never allowed to hold up the exit.
 pub(crate) async fn release_session_rgb_control(access: &DeviceAccess) {
     let settle = tokio::time::Instant::now() + RGB_SETTLE_BUDGET;
     let jobs: Vec<_> = rgb_control::SESSION
@@ -247,8 +234,6 @@ pub struct DeviceAccess {
     pub receiver_access: ReceiverAccess,
     /// Host-lifecycle gate shared by every producer of proactive device I/O.
     pub device_io: DeviceIoGate,
-    /// Shared FIFO turns so one physical transport runs one agent-owned HID
-    /// request at a time, and the response timeout starts after the wait.
     pub(crate) transport_turns: TransportTurns,
 }
 
@@ -264,9 +249,8 @@ impl DeviceAccess {
     }
 }
 
-/// `unit` as a unit ID that tells a device from another one on its route:
-/// `None` for the all-zero ID of a device whose HID++ `0x0003` was never
-/// read, which names no device.
+/// The all-zero ID of a device whose HID++ `0x0003` was never read names no
+/// device.
 pub(crate) fn known_unit(unit: [u8; 4]) -> Option<[u8; 4]> {
     (unit != [0; 4]).then_some(unit)
 }
@@ -274,27 +258,22 @@ pub(crate) fn known_unit(unit: [u8; 4]) -> Option<[u8; 4]> {
 /// One device's HID++ write or read, bound to the agent's capture and
 /// inventory channels for `route`. Built via [`DeviceAccess::op`], usually
 /// through [`crate::orchestrator::SharedHandles::device`] or
-/// [`crate::orchestrator::SharedHandles::keyboard_device`] — the receiver-side
-/// counterpart of `openlogi_hid::write::with_route`'s "boilerplate-eater"
-/// pattern, applied to an already-open channel instead of a fresh one.
+/// [`crate::orchestrator::SharedHandles::keyboard_device`].
 pub struct DeviceOp {
     access: DeviceAccess,
     route: DeviceRoute,
-    /// The `0x0003` unit ID the device on the route must report for the op
-    /// to reach it (see [`Self::confirming`]); `None` reaches whichever
-    /// device is there.
+    /// The `0x0003` unit ID the device on the route must report; `None` reaches
+    /// whichever device is there.
     unit: Option<[u8; 4]>,
 }
 
-/// Why a device operation has no channel to write through right now.
 #[derive(Debug, Clone, Copy)]
 enum Unresolved {
     /// The host gate refuses proactive device I/O (sleep, lock, shutdown).
     IoSuspended,
-    /// Inventory publishes no channel for the route.
     NoChannel,
-    /// The op is bound to one device, which only a write's own preflight
-    /// confirms (see [`DeviceOp::confirming`]).
+    /// Only a write's own preflight confirms the one device the op is bound to (see
+    /// [`DeviceOp::confirming`]).
     Unconfirmed,
 }
 
@@ -308,7 +287,7 @@ impl fmt::Display for Unresolved {
     }
 }
 
-/// A requester sees both as "nothing to write to".
+/// A requester sees them all as "nothing to write to".
 impl From<Unresolved> for WriteError {
     fn from(_: Unresolved) -> Self {
         Self::DeviceNotFound
@@ -316,24 +295,18 @@ impl From<Unresolved> for WriteError {
 }
 
 impl DeviceOp {
-    /// Reach only the device on the route that reports `unit` through HID++
-    /// `0x0003`, as `None` reaches any. [`Self::run`], [`Self::run_in_turn`],
-    /// [`Self::run_in_order`] and the manual Disable Keys write read the unit
-    /// ID on the channel they write through, after they hold the receiver
-    /// lease, and refuse another device with [`WriteError::DeviceNotFound`]:
-    /// a device paired into a receiver slot after a change was asked for
-    /// the one that left it never takes that change. Every other write
-    /// cannot confirm the device and refuses a bound op the same way.
+    /// The unit ID is read on the channel the write goes through, after the
+    /// receiver lease is held: a device paired into a receiver slot after a change
+    /// was asked for the one that left it never takes that change. Only
+    /// [`Self::run`], [`Self::run_in_turn`], [`Self::run_in_order`] and the manual
+    /// Disable Keys write can confirm the device; every other write refuses a bound
+    /// op.
     pub(crate) fn confirming(self, unit: Option<[u8; 4]>) -> Self {
         Self { unit, ..self }
     }
 
-    /// Resolve the authoritative channel without acquiring the receiver
-    /// lease. Callers that manage their own lease/thread lifecycle across
-    /// more than one write (the volatile-settings reapply sequence) resolve
-    /// once up front through this instead of [`Self::run`]/[`Self::detach`].
-    /// An op bound to one device does not resolve: only [`Self::reach`]
-    /// confirms that device.
+    /// Acquires no receiver lease. An op bound to one device does not resolve:
+    /// only [`Self::reach`] confirms that device.
     fn resolve(&self) -> Result<SharedChannel, Unresolved> {
         if self.unit.is_some() {
             return Err(Unresolved::Unconfirmed);
@@ -341,7 +314,6 @@ impl DeviceOp {
         self.route_channel()
     }
 
-    /// [`Self::resolve`] for any device on the route.
     fn route_channel(&self) -> Result<SharedChannel, Unresolved> {
         if !self.access.device_io.allows_io() {
             return Err(Unresolved::IoSuspended);
@@ -354,9 +326,6 @@ impl DeviceOp {
         .map_err(|_| Unresolved::NoChannel)
     }
 
-    /// Resolve the channel for `operation`, held under the receiver lease,
-    /// and for an op bound to one device confirm that device is the one on
-    /// it.
     async fn reach(&self, operation: HidppOperation) -> Result<SharedChannel, WriteError> {
         let shared = self.route_channel()?;
         if let Some(unit) = self.unit {
@@ -369,19 +338,14 @@ impl DeviceOp {
         Ok(shared)
     }
 
-    /// Lease the receiver, wait for this transport's HID turn, resolve the
-    /// authoritative channel, then run `f` against it under `WRITE_TIMEOUT`,
-    /// mapping a timeout to [`WriteError::RequestTimedOut`].
-    ///
     /// Lease-then-turn-then-resolve, not the other way around: both waits are
     /// unbounded, and a channel resolved before them could be retired by the
     /// inventory enumerator while still queued, leaving the write on a stale
     /// handle. The response budget starts only once the turn is held, so a
-    /// reply-confirmed SmartShift or DPI write queued behind another slot on
-    /// the same receiver still has the whole budget to send its request and
-    /// check the device's reply. Used by the IPC server's ordinary reads and
-    /// writes and the Actions Ring haptic path. Lighting uses
-    /// [`Self::lighting`] so rollback outlives the requester's deadline.
+    /// reply-confirmed SmartShift or DPI write queued behind another slot on the
+    /// same receiver still has the whole budget to send its request and check the
+    /// device's reply. Lighting uses [`Self::lighting`] so rollback outlives the
+    /// requester's deadline.
     pub async fn run<F, Fut, T>(self, op: HidppOperation, f: F) -> Result<T, WriteError>
     where
         F: FnOnce(SharedChannel) -> Fut,
@@ -402,15 +366,13 @@ impl DeviceOp {
         .await
     }
 
-    /// [`Self::run`] for a write ordered by `ticket`: lease the receiver,
-    /// wait for the device's earlier writes of the same setting, then resolve
-    /// the channel and give `write` — or `superseded`, when a newer write was
-    /// requested meanwhile — the whole `WRITE_TIMEOUT`.
+    /// For a write ordered by `ticket`, which a newer one supersedes (see
+    /// [`WriteTicket::write_or`]).
     ///
-    /// The wait is not part of the deadline: a pick queued behind a reconnect
-    /// write to a mouse that stopped answering still gets its full budget once
-    /// that write gives up. Resolving after the wait keeps [`Self::run`]'s
-    /// rule of never queueing on an already-resolved channel.
+    /// The wait for the device's earlier writes is not part of the deadline: a pick
+    /// queued behind a reconnect write to a mouse that stopped answering still gets
+    /// its full budget once that write gives up. Resolving after the wait keeps
+    /// [`Self::run`]'s rule of never queueing on an already-resolved channel.
     pub(crate) async fn run_in_turn<V, W, WriteFut, S, SupersededFut, T>(
         self,
         op: HidppOperation,
@@ -443,15 +405,12 @@ impl DeviceOp {
         .map_err(|_| WriteError::RequestTimedOut { operation: op })?
     }
 
-    /// [`Self::run`] for a write that must land after every earlier write of
-    /// the same setting and must not be skipped (see
-    /// [`WriteTicket::in_order`]): wait for those writes, then lease the
-    /// receiver, resolve the channel and give `write` the whole
-    /// `WRITE_TIMEOUT`.
+    /// For a write that must land after every earlier write of the same setting
+    /// and must not be skipped (see [`WriteTicket::in_order`]).
     ///
-    /// The wait comes before the lease. Waiting while holding it could
-    /// deadlock: a queued pairing session blocks new leases, so the earlier
-    /// write would wait for it, and it would wait for this one.
+    /// The wait for the device's earlier writes comes before the lease. Waiting
+    /// while holding it could deadlock: a queued pairing session blocks new leases,
+    /// so the earlier write would wait for it, and it would wait for this one.
     pub(crate) async fn run_in_order<W, WriteFut, T>(
         self,
         op: HidppOperation,
@@ -481,14 +440,11 @@ impl DeviceOp {
             .await
     }
 
-    /// Own the whole lighting transaction outside the requester runtime. The
+    /// Owns the whole lighting transaction outside the requester runtime: the
     /// worker leases and resolves AFTER obtaining its lighting route lock and
     /// retains that lease through any RGB rollback after requester cancellation.
-    /// A write that leaves `0x8071` software control held records its lease,
-    /// bound to the connection it went through, which
-    /// [`crate::orchestrator::SharedHandles::release_rgb_control`] hands back
-    /// when the agent leaves. Once that release has started, a new write is
-    /// refused as [`WriteError::DeviceNotFound`].
+    /// Once [`crate::orchestrator::SharedHandles::release_rgb_control`] has
+    /// started, a new write is refused as [`WriteError::DeviceNotFound`].
     pub fn lighting(
         self,
         lighting: &Lighting,
@@ -534,13 +490,10 @@ impl DeviceOp {
         })
     }
 
-    /// Return `lease` to the firmware through `connection`, the one the claim
-    /// went through, under the same route lock, receiver lease and I/O gate as
-    /// [`Self::lighting`]. A connection that has closed or stopped being the
-    /// route's publication means a replug or another device: the lease
-    /// describes nothing there, so nothing is sent. Behind an unchanged
-    /// connection, such as a receiver slot paired to another device since,
-    /// the release checks the unit ID its claim recorded.
+    /// A connection that has closed or stopped being the route's publication means
+    /// a replug or another device: the lease describes nothing there, so nothing is
+    /// sent. Behind an unchanged connection, such as a receiver slot paired to
+    /// another device since, the release checks the unit ID its claim recorded.
     fn release_rgb_control(
         self,
         connection: WeakSharedChannel,
@@ -574,17 +527,11 @@ impl DeviceOp {
         })
     }
 
-    /// Fire-and-forget `f` on its own OS thread and one-shot runtime, with the
-    /// standard three-arm outcome logging: a completed write and a failed
-    /// write both log at their own level, keyed by `label`; a device that
-    /// never answers within `WRITE_TIMEOUT` warns instead of hanging the
-    /// thread forever.
-    ///
-    /// A registry miss is checked on the calling thread before spawning, so a
-    /// write that already has no target never pays for a thread. The channel
-    /// that check returns is dropped immediately. The write resolves the
-    /// current channel again only after it holds the transport turn, so a
-    /// connection retired while it is queued is not pinned and not written.
+    /// A registry miss is checked on the calling thread, so a write that already
+    /// has no target is never queued. The channel that check returns is dropped
+    /// immediately. The write resolves the current channel again only after it
+    /// holds the transport turn, so a connection retired while it is queued is not
+    /// pinned and not written.
     pub fn detach<F, Fut, T>(self, label: &'static str, f: F)
     where
         F: FnOnce(SharedChannel) -> Fut + Send + 'static,
@@ -598,15 +545,9 @@ impl DeviceOp {
         });
     }
 
-    /// Core of [`Self::detach`], with the outcome handed to `log` instead of
-    /// an assumed logging shape. Used directly (bypassing `detach`) by any
-    /// write whose input carries a value worth logging — a written DPI, a
-    /// SmartShift config, an `on`/`off` flag, an RGB triple — so that value
-    /// stays in the log line instead of collapsing to the generic
-    /// `label`-only outcome message; native wheel-mode writes use the same
-    /// seam to log a `FeatureUnsupported` result at `debug` (unsupported
-    /// HiRes wheel/inversion is expected on plenty of mice), unlike every
-    /// other background write's `warn`.
+    /// Used directly (bypassing [`Self::detach`]) by any write whose input carries
+    /// a value worth logging, so that value stays in the log line instead of
+    /// collapsing to the generic `label`-only outcome message.
     fn spawn_write<F, Fut, T>(
         self,
         label: &'static str,
@@ -627,9 +568,8 @@ impl DeviceOp {
         );
     }
 
-    /// [`Self::spawn_timed_write`] for a write of configured values, which
-    /// stands aside for an exclusive operation and can then run again (see
-    /// [`replay`]).
+    /// For a write of configured values, which stands aside for an exclusive
+    /// operation and can then run again (see [`replay`]).
     fn spawn_replay<F, T>(
         self,
         label: &'static str,
@@ -645,11 +585,10 @@ impl DeviceOp {
         );
     }
 
-    /// [`Self::spawn_write`] for a write that bounds its own device I/O, as
-    /// `tokio::time::timeout` would: one that first waits its turn behind
-    /// the device's earlier writes (see [`within_turn`]) must not spend its
-    /// deadline on that wait. `f` resolves the channel itself, after that
-    /// wait, and must not close over one resolved beforehand.
+    /// For a write that bounds its own device I/O: one that first waits its turn
+    /// behind the device's earlier writes (see [`within_turn`]) must not spend its
+    /// deadline on that wait. `f` resolves the channel itself, after that wait, and
+    /// must not close over one resolved beforehand.
     fn spawn_timed_write<F, Fut, T>(
         self,
         label: &'static str,
@@ -662,10 +601,6 @@ impl DeviceOp {
         self.spawn_leased(label, |op| leased_after_turn(op, None, f), log);
     }
 
-    /// [`Self::spawn_timed_write`] for a write that must land after every
-    /// earlier write of the same setting and must not be skipped (see
-    /// [`WriteTicket::in_order`]). As in [`Self::run_in_order`], the write
-    /// waits for its turn before it leases the receiver.
     fn spawn_timed_write_in_order<F, Fut, T>(
         self,
         label: &'static str,
@@ -679,9 +614,8 @@ impl DeviceOp {
         self.spawn_leased(label, |op| leased_after_turn(op, Some(ticket), f), log);
     }
 
-    /// Run `write`, which leases the receiver itself, on the background
-    /// worker. It answers `None` when it did not run because host device I/O
-    /// was suspended.
+    /// `write` leases the receiver itself, and answers `None` when it did not run
+    /// because host device I/O was suspended.
     fn spawn_leased<F, Fut, T>(
         self,
         label: &'static str,
@@ -713,11 +647,8 @@ impl DeviceOp {
     }
 }
 
-/// Log how one bounded background write ended. Only the success line differs
-/// between writes, because it carries the value written, so `written` logs
-/// it. A failed write and one that timed out (an asleep or unresponsive
-/// device) both warn, naming `what` and the device. A device that left before
-/// the write's turn, as after a host switch, is nothing to warn about.
+/// A device that left before the write's turn, as after a host switch, is
+/// nothing to warn about.
 fn log_outcome<T>(
     index: u8,
     what: &str,
@@ -734,16 +665,12 @@ fn log_outcome<T>(
     }
 }
 
-/// Whether a bounded background write was rejected or timed out, so its
-/// device may not hold what it asked for.
 fn write_failed<T>(result: &Result<Result<T, WriteError>, Elapsed>) -> bool {
     matches!(result, Ok(Err(_)) | Err(_))
 }
 
-/// Wait for `ticket`'s turn, then for `transport`, then give whichever of
-/// `write` and `superseded` runs the whole `WRITE_TIMEOUT`. Every ordered
-/// write goes through here: neither wait is part of the deadline, and the
-/// transport turn is held only while that bounded I/O runs.
+/// Every ordered write goes through here: neither wait is part of the deadline,
+/// and the transport turn is held only while that bounded I/O runs.
 async fn within_turn<V, T, W, WriteFut, S, SupersededFut>(
     ticket: &WriteTicket<V>,
     transport: &TransportTurn,
@@ -767,9 +694,6 @@ where
 
 type BackgroundWriteJob = Box<dyn FnOnce() + Send + 'static>;
 
-/// Submit a local-task spawner to the lazily-started shared background write
-/// worker (`openlogi-hw-write`).
-///
 /// Reusing one worker thread and Tokio `LocalSet` eliminates per-write OS
 /// thread and reactor creation for button-triggered DPI/SmartShift writes and
 /// wake-time volatile re-applies, while keeping device I/O off the agent's
@@ -823,15 +747,11 @@ pub fn toggle_smartshift_in_background(op: DeviceOp) {
     );
 }
 
-/// Move `op`'s device to Easy-Switch `slot` in the background via
-/// [`openlogi_hid::switch_host_on_unit`], in the order of `ticket` and
-/// skipping none: a device that leaves this computer on the first switch must
-/// not have a later request land before it. Returns immediately.
+/// None of the requests is skipped: a device that leaves this computer on the
+/// first switch must not have a later request land before it.
 ///
-/// The write is refused when the route's device no longer reports `unit_id`,
-/// so a receiver slot re-paired while the request waited is not switched. A
-/// device without `0x1814`, an empty slot, or another device is logged and
-/// left where it is.
+/// The write is refused when the route's device no longer reports `unit_id`, so
+/// a receiver slot re-paired while the request waited is not switched.
 pub(crate) fn switch_host_in_background(
     op: DeviceOp,
     ticket: WriteTicket,
@@ -865,11 +785,6 @@ pub(crate) fn switch_host_in_background(
     );
 }
 
-/// Spawn an OS thread that writes the keyboard Fn-lock state to `op`'s device
-/// via [`openlogi_hid::set_fn_lock_on`], unless a newer Fn-lock write for the
-/// keyboard was requested after `ticket`. Returns immediately; failures (incl.
-/// keyboards that expose neither `0x40a3` nor `0x40a2` fn inversion, and a
-/// keyboard whose read-back disagrees with the write) are logged.
 pub(crate) fn write_fn_lock_in_background(op: DeviceOp, ticket: WriteTicket, on: bool) {
     let index = op.route.device_index();
     let turn = op.access.transport_turns.turn_for(&op.route);
@@ -904,11 +819,6 @@ pub(crate) fn write_fn_lock_in_background(op: DeviceOp, ticket: WriteTicket, on:
     );
 }
 
-/// Spawn an OS thread that writes the press force of `op`'s force-sensing
-/// button via [`openlogi_hid::set_force_sensing_on`], unless a newer
-/// press-force write for the device was requested after `ticket`. Returns
-/// immediately; failures (incl. a button that does not let software change
-/// its force, and a read-back that disagrees with the write) are logged.
 pub(crate) fn write_force_sensing_in_background(op: DeviceOp, ticket: WriteTicket, force: u16) {
     let index = op.route.device_index();
     let turn = op.access.transport_turns.turn_for(&op.route);
@@ -947,19 +857,9 @@ pub(crate) fn write_force_sensing_in_background(op: DeviceOp, ticket: WriteTicke
     );
 }
 
-/// Spawn an OS thread that writes `target` to `op`'s mouse, a `0x2205` speed
-/// via [`openlogi_hid::set_pointer_speed_on`] or a DPI via
-/// [`openlogi_hid::set_dpi_target_on`], unless a newer pointer-speed write
-/// for the mouse was requested after `ticket`. Returns immediately; failures
-/// are logged. `on_applied` runs only when the mouse took the write, or when
-/// it reports no default DPI to write.
-///
-/// When `led` is set, the same turn then lights (`true`) or darkens the DPI
-/// LED with [`show_precision_led`]. The LED never fails the speed write: it
-/// gives up before the turn's timeout would.
-///
-/// `on_failed` runs when the mouse rejected the write or it timed out, so the
-/// mouse may not have the target; not when a newer write superseded it.
+/// `on_applied` runs only when the mouse took the write, or when it reports no
+/// default DPI to write. `on_failed` means the mouse may not have the target;
+/// it does not run when a newer write superseded this one.
 pub(crate) fn write_pointer_speed_in_background(
     op: DeviceOp,
     ticket: WriteTicket,
@@ -1031,15 +931,12 @@ pub(crate) fn write_pointer_speed_in_background(
     );
 }
 
-/// How long after its speed write started a DPI LED write may run: one
-/// second less than [`WRITE_TIMEOUT`], which bounds the speed write and the
+/// One second less than [`WRITE_TIMEOUT`], which bounds the speed write and the
 /// LED write together.
 const PRECISION_LED_BUDGET: Duration = WRITE_TIMEOUT.saturating_sub(Duration::from_secs(1));
 
-/// Run `led`, a DPI LED write that follows a speed write started at
-/// `write_started`, until [`PRECISION_LED_BUDGET`] after that start. `None`
-/// when it ran out of time. The write gives up inside [`WRITE_TIMEOUT`], so
-/// a lost LED reply cannot time out the speed write that already landed.
+/// The LED write gives up inside [`WRITE_TIMEOUT`], so a lost LED reply cannot
+/// time out the speed write that already landed.
 async fn within_led_budget<T>(
     write_started: tokio::time::Instant,
     led: impl Future<Output = T>,
@@ -1049,10 +946,8 @@ async fn within_led_budget<T>(
         .ok()
 }
 
-/// Light (`on`) or darken the DPI LED of the mouse on `shared` for
-/// precision mode, after a speed write that started at `write_started`. A
-/// mouse without one gets no write. A failure or a lost reply is logged
-/// only: the LED is a hint, and the speed write it follows has landed.
+/// A failure or a lost reply is logged only: the LED is a hint, and the speed
+/// write it follows has landed.
 pub(crate) async fn show_precision_led(
     shared: &openlogi_hid::SharedChannel,
     on: bool,
@@ -1069,37 +964,27 @@ pub(crate) async fn show_precision_led(
     }
 }
 
-/// What a pointer-speed write that reached the mouse did.
 enum Landed {
-    /// The mouse applied this `0x2205` speed.
     Speed(PointerSpeed),
-    /// The mouse applied this DPI.
     Dpi(Dpi),
-    /// The write asked for the default DPI, and the mouse reports none.
     NoDefaultDpi,
 }
 
-/// The devices, by config key, whose "keep OS layout" is in effect as of the
-/// latest config. The orchestrator adds a device when it queues a layout
-/// write and drops it when a reload turns the setting off or disables the
-/// device. A queued write can wait behind pairing or a host switch, so it
-/// asks this set when it starts and again just before it writes, and does
-/// not land after the user opted out.
+/// A queued layout write can wait behind pairing or a host switch, so it asks
+/// this set when it starts and again just before it writes, and does not land
+/// after the user opted out.
 #[derive(Debug, Default)]
 pub(crate) struct KeptOsLayouts(Mutex<HashSet<String>>);
 
 impl KeptOsLayouts {
-    /// Record that `key`'s layout is kept.
     pub(crate) fn keep(&self, key: &str) {
         self.lock().insert(key.to_owned());
     }
 
-    /// Drop every device for which `still_kept` says no.
     pub(crate) fn retain(&self, still_kept: impl Fn(&str) -> bool) {
         self.lock().retain(|key| still_kept(key));
     }
 
-    /// Whether `key`'s layout is kept.
     pub(crate) fn contains(&self, key: &str) -> bool {
         self.lock().contains(key)
     }
@@ -1109,11 +994,6 @@ impl KeptOsLayouts {
     }
 }
 
-/// Spawn an OS thread that keeps `op`'s keyboard on `host`'s `0x4531`
-/// platform via [`openlogi_hid::keep_os_layout_on`], which writes only when
-/// the current Easy-Switch slot holds another platform. The write is
-/// withdrawn once `kept` no longer holds `key`. Returns immediately; failures
-/// (incl. a keyboard whose read-back disagrees with the write) are logged.
 pub(crate) fn keep_os_layout_in_background(
     op: DeviceOp,
     host: HostOs,
@@ -1142,16 +1022,14 @@ pub(crate) fn keep_os_layout_in_background(
     );
 }
 
-/// What one cookie write did for one keyboard.
 #[derive(Debug)]
 enum CookieOutcome {
     Released(LeadCookie, Result<FollowerRelease, HostSwitchError>),
     Linked(LeadCookie, Result<FollowerLink, HostSwitchError>),
 }
 
-/// The clears of one cookie write that the device has not confirmed. When
-/// the guard is dropped, it gives the clears that are left to `requeue`: the
-/// write failed, timed out, or did not run.
+/// Clears left when the guard is dropped go to `requeue`: the write failed,
+/// timed out, or did not run.
 struct UnconfirmedReleases<F: FnOnce(Vec<LeadCookie>)> {
     leads: Vec<LeadCookie>,
     requeue: Option<F>,
@@ -1165,7 +1043,6 @@ impl<F: FnOnce(Vec<LeadCookie>)> UnconfirmedReleases<F> {
         }
     }
 
-    /// Record that the device no longer holds `lead`.
     fn confirm(&mut self, lead: LeadCookie) {
         self.leads.retain(|pending| *pending != lead);
     }
@@ -1182,10 +1059,6 @@ impl<F: FnOnce(Vec<LeadCookie>)> Drop for UnconfirmedReleases<F> {
     }
 }
 
-/// Wait for `ticket`'s turn, when there is one, then lease the receiver and
-/// run `f`. Returns `None`, without running `f`, when host device I/O was
-/// suspended by then.
-///
 /// The wait comes before the lease. A write that waited while it held the
 /// lease would block a queued pairing session, and the pairing session would
 /// block the earlier write that this one waits for.
@@ -1211,9 +1084,6 @@ where
     }
 }
 
-/// Run `write`, which sets configured values, under a receiver lease. Returns
-/// `None`, without running `write`, when host device I/O was suspended by then.
-///
 /// `write` stands aside for an exclusive operation that wants the device: it
 /// stops where it is, even while it waits for an answer, and starts over once
 /// the operation ends. An answer lost while the link came up would otherwise
@@ -1237,15 +1107,8 @@ async fn replay<T>(op: &DeviceOp, write: impl AsyncFn(&DeviceOp) -> T) -> Option
     }
 }
 
-/// Spawn one write that clears the bytes in `release` from `op`'s pointing
-/// device and then writes the bytes in `link`, as Logi Options+ does (see
-/// [`openlogi_hid::link_follower_cookies_on`]). The writes for one device run
-/// in the order of their `ticket`, and none is skipped. Returns immediately;
-/// the outcome is logged.
-///
-/// A clear that fails, times out, or does not run because the device is gone
-/// or its I/O is suspended goes to `requeue`, which keeps it for the next
-/// time the device is online.
+/// `requeue` keeps a clear that did not land for the next time the device is
+/// online.
 pub(crate) fn write_follower_cookies_in_background(
     op: DeviceOp,
     ticket: WriteTicket,
@@ -1338,16 +1201,16 @@ fn log_cookie_outcome(index: u8, outcome: CookieOutcome) {
     }
 }
 
-/// The settings a mouse forgets when it power-cycles, as one reapply pushes
-/// them. `None` leaves that setting alone.
+/// The settings a mouse forgets when it power-cycles. `None` leaves that
+/// setting alone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VolatileMouseSettings {
     /// Native HiResWheel resolution and inversion.
     pub wheel: Option<WheelModeChange>,
     /// Sensor DPI.
     pub dpi: Option<Dpi>,
-    /// Report rate. Written only when the device lists it, and skipped when
-    /// the device already reports at it.
+    /// Written only when the device lists it, and skipped when the device already
+    /// reports at it.
     pub report_rate: Option<ReportRate>,
     /// SmartShift mode and thresholds.
     pub smartshift: Option<SmartShiftStatus>,
@@ -1361,21 +1224,13 @@ impl VolatileMouseSettings {
     }
 }
 
-/// Re-apply every volatile mouse setting for `op`'s device on a **single**
-/// background thread, sequentially, on the current inventory-owned channel.
-///
 /// This deliberately does NOT decompose into one [`DeviceOp::detach`] call per
 /// setting. Concurrent opens of the same Bolt/Unifying node share the OS input
 /// stream while correlating responses only by software id — they cross-talk and
 /// produce the intermittent SmartShift `InvalidArgument` seen in #485. So the
-/// lease is held for the whole sequence, and every write below runs on the one
-/// OS thread spawned here. When an exclusive operation wants the mouse, the
-/// sequence stops and starts over afterwards (see [`replay`]). Each write
-/// resolves the current channel only after it holds the transport turn, so a
-/// connection retired while the sequence is queued is not pinned. Takes `op` by
-/// reference (unlike every other function here) because it only ever reads its
-/// fields — it never hands the operation itself to [`DeviceOp::run`] or
-/// [`DeviceOp::detach`].
+/// lease is held for the whole sequence. Each write resolves the current
+/// channel only after it holds the transport turn, so a connection retired
+/// while the sequence is queued is not pinned.
 ///
 /// The report rate is the one setting here the GUI also writes on its own, so
 /// its write is numbered in `report_rate_order` now, as the reapply is
@@ -1473,8 +1328,7 @@ pub(crate) fn reapply_mouse_volatile_in_background(
     });
 }
 
-/// A change to a device's native HiResWheel mode. What a variant leaves out
-/// keeps the device's current value.
+/// What a variant leaves out keeps the device's current value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WheelModeChange {
     /// Set the resolution and preserve the inversion bit.
@@ -1491,8 +1345,7 @@ pub enum WheelModeChange {
 }
 
 impl WheelModeChange {
-    /// The change that sets whichever of the two is configured, or `None`
-    /// when neither is and the wheel stays unmanaged.
+    /// `None` when neither is configured and the wheel stays unmanaged.
     #[must_use]
     pub fn new(resolution: Option<ScrollResolution>, inverted: Option<bool>) -> Option<Self> {
         match (resolution, inverted) {
@@ -1506,8 +1359,6 @@ impl WheelModeChange {
         }
     }
 
-    /// Write the change through `shared`.
-    ///
     /// # Errors
     ///
     /// Whatever the HiResWheel write reports, including
@@ -1561,10 +1412,6 @@ fn log_wheel_result(
     });
 }
 
-/// Write the DPI `restore` yields once this write's turn comes, if any, and
-/// forget `before` once it is written. As a pointer-speed write does, it then
-/// sets the DPI LED when `led` says, runs `on_restored` once it landed, and
-/// `on_failed` when the mouse rejected it or the write timed out.
 pub(crate) fn restore_dpi_in_background(
     op: DeviceOp,
     ticket: WriteTicket,
@@ -1616,13 +1463,8 @@ pub(crate) fn restore_dpi_in_background(
     );
 }
 
-/// Read the DPI of `op`'s mouse once this write's turn comes, and write the
-/// DPI `step` picks from that reading, unless a newer pointer-speed write was
-/// requested after `ticket`, before or during the read. For a preset step on
-/// a mouse whose DPI OpenLogi never set. As a pointer-speed write does, it
-/// then sets the DPI LED when `led` says, and runs `on_applied` once it
-/// landed. `on_failed` gets the DPI `step` picked when the mouse rejected it
-/// or the write timed out.
+/// For a preset step on a mouse whose DPI OpenLogi never set. `on_failed` gets
+/// the DPI `step` picked.
 pub(crate) fn step_dpi_in_background(
     op: DeviceOp,
     ticket: WriteTicket,
@@ -1685,9 +1527,9 @@ pub(crate) fn step_dpi_in_background(
     );
 }
 
-/// Spawn an OS thread that reconciles the configured native HiResWheel mode
-/// for `op`'s device. Unsupported devices are expected and only logged at
-/// debug level. The write stands down if, by its turn, `capture_plans` hands
+/// Reconcile the configured native HiResWheel mode for `op`'s device in the
+/// background. Unsupported devices are expected and only logged at debug
+/// level. The write stands down if, by its turn, `capture_plans` hands
 /// the wheel to a capture session (see `write_native_wheel_mode`).
 pub fn write_scroll_wheel_mode_in_background(
     op: DeviceOp,
@@ -1708,10 +1550,8 @@ pub fn write_scroll_wheel_mode_in_background(
     );
 }
 
-/// What a native wheel-mode write did once it held its transport turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NativeWheelWrite {
-    /// The change was written.
     Written,
     /// A capture session now owns the wheel, so nothing was written.
     StoodDown,
@@ -1753,9 +1593,6 @@ async fn reapply_native_wheel(
     result
 }
 
-/// Write `change` through `shared` unless the latest capture publication
-/// hands the main wheel at `route` to a capture session.
-///
 /// Every resolution or inversion write also selects native reporting, so a
 /// write queued before a plan diverted the wheel would hand it back to the OS
 /// and leave the session's eased scrolling silently off until it re-arms. The
@@ -1810,8 +1647,8 @@ pub fn lighting_rgb(lighting: &Lighting) -> (u8, u8, u8) {
     (scale(r), scale(g), scale(b))
 }
 
-/// Bound any single HID++ call by [`WRITE_TIMEOUT`] so an asleep / unresponsive
-/// device can't hang the awaiting IPC handler indefinitely.
+/// An asleep / unresponsive device must not hang the awaiting IPC handler
+/// indefinitely.
 async fn timed<T>(
     operation: HidppOperation,
     fut: impl Future<Output = Result<T, WriteError>>,
@@ -1848,7 +1685,6 @@ mod tests {
         .op(route)
     }
 
-    /// The cookie of the keyboard with unit ID `unit`.
     fn lead(unit: u32) -> LeadCookie {
         LeadCookie::for_unit_id(unit.to_be_bytes()).expect("a nonzero unit ID")
     }
@@ -1939,10 +1775,8 @@ mod tests {
         }
     }
 
-    /// `DeviceOp::run` must fail fast on a registry miss ([`DeviceNotFound`])
-    /// and must never invoke `f` — a route that can't be resolved has no
-    /// channel to hand it, so running the caller's write would be a bug, not a
-    /// no-op.
+    /// A route that can't be resolved has no channel to hand `f`, so running the
+    /// caller's write would be a bug, not a no-op.
     #[tokio::test]
     async fn run_on_a_registry_miss_returns_device_not_found_without_calling_f() {
         let capture: CaptureChannelSlot = std::sync::Arc::new(RwLock::new(None));
@@ -2001,7 +1835,6 @@ mod tests {
         );
     }
 
-    /// Every combination of the two independently configured wheel settings.
     /// `Some(false)` is a configured inversion, not an absent one.
     #[test]
     fn a_wheel_mode_change_sets_exactly_what_is_configured() {
@@ -2025,8 +1858,6 @@ mod tests {
         );
     }
 
-    /// `DeviceOp::detach` resolves before spawning, so a registry miss must
-    /// return synchronously (no thread, no lease wait) and never call `f`.
     #[tokio::test]
     async fn detach_on_a_registry_miss_never_calls_f() {
         let capture: CaptureChannelSlot = std::sync::Arc::new(RwLock::new(None));
@@ -2051,9 +1882,8 @@ mod tests {
         );
     }
 
-    /// A reapply that cannot reach the mouse numbers no report-rate write:
-    /// a ticket that never writes would still make a pick already waiting
-    /// for its turn read the mouse instead of writing the user's rate.
+    /// A ticket that never writes would still make a pick already waiting for its
+    /// turn read the mouse instead of writing the user's rate.
     #[tokio::test]
     async fn a_reapply_that_cannot_resolve_leaves_a_waiting_pick_its_turn() {
         let capture: CaptureChannelSlot = std::sync::Arc::new(RwLock::new(None));
@@ -2085,8 +1915,6 @@ mod tests {
         );
     }
 
-    /// A backlight change to a keyboard that cannot be resolved fails, and
-    /// its turn passes on: the change requested after it still runs.
     #[tokio::test]
     async fn an_in_order_write_that_cannot_resolve_passes_its_turn_on() {
         let capture: CaptureChannelSlot = std::sync::Arc::new(RwLock::new(None));
@@ -2108,10 +1936,7 @@ mod tests {
         assert_eq!(ran.ok(), Some(true), "the next change gets its turn");
     }
 
-    /// A background write that waits behind the device's earlier write does
-    /// not hold the receiver lease meanwhile: a pairing session queued then
-    /// still gets the receiver, and the waiting write runs once the earlier
-    /// one finishes.
+    /// A pairing session queued meanwhile must still get the receiver.
     #[tokio::test]
     async fn an_ordered_background_write_waits_for_its_turn_before_the_lease() {
         let capture: CaptureChannelSlot = std::sync::Arc::new(RwLock::new(None));
@@ -2162,9 +1987,8 @@ mod tests {
         assert_eq!(queued.await.expect("no I/O timeout"), "superseded");
     }
 
-    /// A reconnect write to a mouse that stopped answering holds the turn
-    /// until its deadline. The pick queued behind it still gets the whole
-    /// deadline once its turn comes, rather than what the wait left over.
+    /// A reconnect write to a mouse that stopped answering holds the turn until its
+    /// deadline.
     #[tokio::test(start_paused = true)]
     async fn a_write_queued_behind_a_stalled_one_keeps_its_whole_deadline() {
         let rates = WriteOrder::default();
@@ -2209,9 +2033,7 @@ mod tests {
     /// A reply-confirmed SmartShift or DPI write checks the device's echo inside
     /// the same response budget as the request. Slots on one receiver share a
     /// writer, so a confirmed write queued behind the other slot must not spend
-    /// that budget while it waits, and must still have the whole budget — long
-    /// enough to send and confirm — once the writer is free. Another transport
-    /// is not queued behind that receiver.
+    /// that budget while it waits.
     #[tokio::test(start_paused = true)]
     async fn queued_reply_confirmed_write_keeps_its_whole_response_budget() {
         let turns = TransportTurns::default();
@@ -2293,10 +2115,8 @@ mod tests {
             .expect("the echo check still fits in the budget that started after the queue");
     }
 
-    /// A background worker queued on a transport must not keep the connection
-    /// it observed at schedule time. Inventory reopens a node only after every
-    /// other owner drops it, and the write has to use the channel published
-    /// once the turn is actually held.
+    /// Inventory reopens a node only after every other owner drops it, and the
+    /// write has to use the channel published once the turn is actually held.
     #[tokio::test]
     async fn queued_background_write_resolves_the_channel_after_the_turn() {
         let published = publish_direct_mouse().await;
@@ -2356,9 +2176,8 @@ mod tests {
         );
     }
 
-    /// Volatile reapply waits out the same transport queue. It has to drop the
-    /// connection it checked at schedule time, or a reload queued behind
-    /// another slot pins a node inventory is trying to reopen.
+    /// A reload queued behind another slot must not pin a node inventory is trying
+    /// to reopen.
     #[tokio::test]
     async fn queued_volatile_reapply_drops_the_connection_it_checked() {
         let published = publish_direct_mouse().await;
@@ -2391,18 +2210,14 @@ mod tests {
         );
 
         drop(held);
-        // It finishes without a connection instead of writing the retired one.
         wait_for_worker_lease(&receiver_access, &published.route, false).await;
         assert!(published.retired.upgrade().is_none());
     }
 
-    /// A capture publication with no plans: no session owns any wheel.
     fn no_capture_plans() -> SharedCapturePlans {
         tokio::sync::watch::channel(Arc::default()).1
     }
 
-    /// The publication of one capture plan for `route`, which hands that
-    /// device's main wheel to its session when `divert`.
     fn wheel_publication(route: &DeviceRoute, divert: bool) -> Arc<CapturePublication> {
         let mut plan = crate::capture_plan::plan_for_device(
             &openlogi_core::config::Config::default(),
@@ -2424,18 +2239,12 @@ mod tests {
         Arc::new(CapturePublication::from_plans(vec![plan]))
     }
 
-    /// The two background writes that set a native wheel mode.
     #[derive(Debug, Clone, Copy)]
     enum WheelWritePath {
-        /// The reload push of a changed resolution or inversion.
         Reload,
-        /// The reconnect re-apply of every volatile setting.
         Reapply,
     }
 
-    /// Reports the replay mouse receives from a wheel write queued on `path`
-    /// behind a held transport turn, after the capture publication changed
-    /// while it waited to one that diverts the wheel when `divert_while_queued`.
     async fn reports_from_a_queued_wheel_write(
         path: WheelWritePath,
         divert_while_queued: bool,
@@ -2489,10 +2298,7 @@ mod tests {
         written() - before
     }
 
-    /// A wheel write queued before a plan handed the wheel to a capture
-    /// session stands down at its turn on either path: writing a native mode
-    /// would select native reporting under the session. With the wheel still
-    /// native, the same write reaches the mouse.
+    /// Writing a native mode would select native reporting under the session.
     #[tokio::test]
     async fn a_queued_wheel_write_stands_down_once_capture_owns_the_wheel() {
         for path in [WheelWritePath::Reload, WheelWritePath::Reapply] {
@@ -2743,8 +2549,6 @@ mod tests {
         ]
     }
 
-    /// Wait until the background worker holds its lease on `route`, or, when
-    /// not `held`, until it is done with it.
     async fn wait_for_worker_lease(access: &ReceiverAccess, route: &DeviceRoute, held: bool) {
         tokio::time::timeout(Duration::from_secs(2), async {
             while access.is_shared(route) != held {
@@ -2755,11 +2559,8 @@ mod tests {
         .expect("the background write leases the receiver and finishes in time");
     }
 
-    /// The timeout every [`DeviceOp::run`] call relies on: a write that never
-    /// resolves within `WRITE_TIMEOUT` must map to
-    /// [`WriteError::RequestTimedOut`] carrying the operation, not hang
-    /// forever. Uses a paused clock so the test doesn't spend `WRITE_TIMEOUT`
-    /// (5s) of real wall-clock time.
+    /// Uses a paused clock so the test doesn't spend `WRITE_TIMEOUT` (5s) of real
+    /// wall-clock time.
     #[tokio::test(start_paused = true)]
     async fn timed_maps_an_elapsed_deadline_to_request_timed_out() {
         let handle = tokio::spawn(timed(

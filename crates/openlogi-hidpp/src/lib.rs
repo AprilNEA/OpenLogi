@@ -52,11 +52,11 @@
 //!     feature::{
 //!        CreatableFeature,
 //!        EmittingFeature,
-//!        feature_set::v0::FeatureSetFeatureV0,
-//!        thumbwheel::v0::{ThumbwheelEvent, ThumbwheelFeatureV0, ThumbwheelReportingMode},
+//!        feature_set::FeatureSetFeature,
+//!        thumbwheel::{ThumbwheelEvent, ThumbwheelFeature, ThumbwheelReportingMode},
 //!    },
 //!    nibble::U4,
-//!    receiver::{self, Receiver, bolt::BoltEvent},
+//!    receiver::{self, Receiver, bolt::Event},
 //! };
 //!
 //! // First, we will create the HID++ channel.
@@ -77,18 +77,19 @@
 //!
 //! // If a wireless receiver is handling the HID++ communication,
 //! // we can detect it.
-//! let receiver = receiver::detect(Arc::clone(&channel)).expect("no receiver
-//! was found");
+//! let receiver = receiver::detect(Arc::clone(&channel))
+//!     .expect("no receiver was found");
 //!
 //! // Assuming we have a Bolt receiver, we will now detect all connected
-//! devices. let Receiver::Bolt(bolt) = receiver else {
+//! // devices.
+//! let Receiver::Bolt(bolt) = receiver else {
 //!     panic!("no Bolt receiver");
 //! };
 //! tokio::spawn({
 //!     let rx = bolt.listen();
 //!
 //!     async move {
-//!         while let Ok(BoltEvent::DeviceConnection(event)) = rx.recv() {
+//!         while let Ok(Event::DeviceConnection(event)) = rx.recv().await {
 //!             println!("Paired device found: {:x?}", event);
 //!         }
 //!     }
@@ -98,7 +99,7 @@
 //!     .expect("could not trigger device arrival notification");
 //!
 //! // Let's say we found a device with the index 0x02 using this enumeration.
-//! We can now initialize it:
+//! // We can now initialize it:
 //! let mut device = Device::new(Arc::clone(&channel), 0x02)
 //!     .await
 //!     .expect("could not initialize device");
@@ -115,7 +116,7 @@
 //! // The resulting value will contain some information about the feature,
 //! // including its index:
 //! let info = root
-//!     .get_feature(FeatureSetFeatureV0::ID)
+//!     .get_feature(FeatureSetFeature::ID)
 //!     .await
 //!     .expect("could not look up feature")
 //!     .expect("FeatureSet feature is not supported");
@@ -137,7 +138,7 @@
 //! // `enumerate_features` function we just called automatically registers
 //! // these implementations for our device and we can now access them like this:
 //! let thumbwheel = device
-//!     .get_feature::<ThumbwheelFeatureV0>()
+//!     .get_feature::<ThumbwheelFeature>()
 //!     .expect("Thumbwheel feature is not supported");
 //! thumbwheel
 //!     .set_thumbwheel_reporting(ThumbwheelReportingMode::Diverted, false)

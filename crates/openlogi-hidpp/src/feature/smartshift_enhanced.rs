@@ -47,7 +47,7 @@ pub struct SmartShiftEnhancedStatus {
     pub current_tunable_torque: u8,
 }
 
-/// A tunable-torque level to write, in percent of the wheel's maximum force.
+/// In percent of the wheel's maximum force.
 ///
 /// Only `1..=100` is a level. Zero is the write-only "do not change"
 /// sentinel, which [`SmartShiftEnhancedStatusChange`] spells as `None`, and a
@@ -87,14 +87,9 @@ impl TorquePercent {
 pub struct SmartShiftEnhancedStatusChange {
     /// Wheel mode to apply, or `None` to leave unchanged.
     pub wheel_mode: Option<WheelMode>,
-    /// Automatic disengage threshold, or `None` to leave unchanged.
-    ///
     /// HID++ encodes `0` as “do not change”, so writable values must be non-zero.
     pub auto_disengage: Option<NonZeroU8>,
     /// Tunable torque, or `None` to leave unchanged.
-    ///
-    /// HID++ encodes `0` as “do not change”, so a written level is a
-    /// [`TorquePercent`].
     pub tunable_torque: Option<TorquePercent>,
 }
 
@@ -102,13 +97,10 @@ pub struct SmartShiftEnhancedStatusChange {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x2111, version = 0)]
 pub struct SmartShiftEnhancedFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
 impl SmartShiftEnhancedFeature {
-    /// Retrieves enhanced SmartShift capabilities and defaults.
-    ///
     /// The four fields need more bytes than a short reply holds, so the
     /// reply must be long: a short one would zero-fill the maximum force.
     /// Logi Options+ also refuses fewer than four bytes (reverse-engineered
@@ -132,8 +124,6 @@ impl SmartShiftEnhancedFeature {
         SmartShiftEnhancedStatus::from_payload(payload)
     }
 
-    /// Sets selected enhanced SmartShift fields and returns the resulting status.
-    ///
     /// A `None` field is encoded as `0`, the documented “do not change” value.
     pub async fn set_ratchet_control_mode(
         &self,
@@ -179,8 +169,6 @@ mod tests {
     use crate::nibble::U4;
     use crate::protocol::v20::{Message, MessageHeader};
 
-    /// Runs `call` on a feature at device 3, index 6 whose device answers
-    /// `function` with `reply`, and returns the result and the request sent.
     fn exchange<T, F>(
         function: u8,
         call: impl FnOnce(SmartShiftEnhancedFeature) -> F,

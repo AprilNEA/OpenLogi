@@ -1,6 +1,5 @@
-//! Teardown signalling for the foreground observer worker: a stop flag a
-//! backend can block on, paired with a wake pipe it can `poll` next to its
-//! display connection.
+//! The stop flag is paired with a wake pipe so a backend can `poll` it next to
+//! its display connection.
 
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
@@ -20,7 +19,6 @@ struct StopState {
     requested: AtomicBool,
     wait_lock: Mutex<()>,
     changed: Condvar,
-    /// Async observers parked on [`StopToken::stopped`].
     wakers: Mutex<Vec<Waker>>,
 }
 
@@ -119,8 +117,8 @@ impl StopToken {
         self.state.wait_timeout(timeout)
     }
 
-    /// Resolves once stop is requested, for observers that wait on async
-    /// transports and must not tear their transport down to be woken.
+    /// For observers that wait on async transports and must not tear their
+    /// transport down to be woken.
     pub(super) async fn stopped(&self) {
         std::future::poll_fn(|cx| self.state.poll_stopped(cx)).await;
     }
@@ -150,7 +148,6 @@ pub(super) enum PollResult {
     Error,
 }
 
-/// Wait for a native display fd, observer teardown, or an optional deadline.
 /// A deadline is used only for targeted reconnect/drain work; steady-state
 /// event delivery passes `None` and blocks indefinitely.
 pub(super) fn poll_source_or_stop(

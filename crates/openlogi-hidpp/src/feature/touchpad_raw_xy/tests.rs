@@ -1,5 +1,3 @@
-//! Unit tests for `TouchpadRawXy` info parsing and raw-event decoding.
-
 use std::assert_matches;
 
 use super::event::{TouchpadRawEvent, decode_event};

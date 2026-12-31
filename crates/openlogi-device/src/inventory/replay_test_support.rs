@@ -103,12 +103,9 @@ pub(super) struct HeadsetFixture {
     pub(super) cassette: HidCassette,
 }
 
-/// A G733-style headset dongle: its feature table is `FeatureSet` plus
-/// `0x1F20` at index 2 and nothing else, so the battery feature is the only
-/// evidence that a device sits behind the node. `adc_answers` scripts each
-/// successive `getAdcMeasurement` answer (see [`adc_reading`] /
-/// [`adc_error`]): the first rides the full probe, each later one a cache-hit
-/// battery re-read.
+/// A G733-style headset dongle: its battery feature is the only evidence that a
+/// device sits behind the node. The first of `adc_answers` rides the full probe,
+/// each later one a cache-hit battery re-read.
 pub(super) fn headset_fixture(adc_answers: &[Vec<u8>]) -> HeadsetFixture {
     battery_only_fixture(
         0x1f20,
@@ -118,14 +115,11 @@ pub(super) fn headset_fixture(adc_answers: &[Vec<u8>]) -> HeadsetFixture {
     )
 }
 
-/// The product id [`headset_fixture`] lists its dongle under.
 pub(super) const HEADSET_PRODUCT_ID: u16 = 0x0ab5;
 
-/// A node whose feature table is `FeatureSet` plus one battery feature
-/// (`feature_id`) at index 2 and nothing else. `answers` scripts each
-/// successive function-`0` read of that feature: the first rides the full
-/// probe, each later one a cache-hit battery re-read. A legacy `0x1000` also
-/// answers the probe's [`legacy_capability`] read.
+/// `feature_id` sits at index 2. The first of `answers` rides the full probe,
+/// each later one a cache-hit battery re-read. A legacy `0x1000` also answers
+/// the probe's [`legacy_capability`] read.
 pub(super) fn battery_only_fixture(
     feature_id: u16,
     product_id: u16,
@@ -178,12 +172,9 @@ pub(super) fn battery_only_fixture(
     }
 }
 
-/// A battery-powered keyboard or mouse: `FeatureSet`, the legacy `0x1000`
-/// battery at index 2, and one settings feature (`feature_id`, such as
-/// `0x40a3` or `0x2202`) at index 3 that the inventory probe lists but never
-/// reads. The battery answers 50 % to each of `battery_reads` reads: the
-/// first rides the full probe, each later one a cache-hit re-read. The probe
-/// also reads the battery's [`legacy_capability`].
+/// The legacy `0x1000` battery sits at index 2. `feature_id` sits at index 3;
+/// the inventory probe lists it but never reads it. The first battery read rides
+/// the full probe, each later one is a cache-hit re-read.
 pub(super) fn setting_fixture(
     feature_id: u16,
     product_id: u16,
@@ -239,8 +230,8 @@ pub(super) fn setting_fixture(
     }
 }
 
-/// A [`setting_fixture`] keyboard whose setting feature is the `0x4220`
-/// lock-key state at index 3. It answers one `getLockState` read with `keys`.
+/// The `0x4220` lock-key state sits at index 3 and answers one `getLockState`
+/// read.
 pub(super) fn lock_key_fixture(
     product_id: u16,
     name: &str,
@@ -255,8 +246,7 @@ pub(super) fn lock_key_fixture(
     fixture
 }
 
-/// The legacy `0x1000` `getBatteryCapability` answer for a battery at index 2,
-/// read once per full probe: four levels, rechargeable, no mileage, like the
+/// Read once per full probe: four levels, rechargeable, no mileage, like the
 /// `50`/`20` steps these fixtures report.
 fn legacy_capability() -> CassetteExchange {
     h20(
@@ -265,19 +255,16 @@ fn legacy_capability() -> CassetteExchange {
     )
 }
 
-/// A linked `getAdcMeasurement` answer.
 pub(super) fn adc_reading(voltage_mv: u16, flags: u8) -> Vec<u8> {
     let [high, low] = voltage_mv.to_be_bytes();
     short(0xff, 0x02, 0x00, [high, low, flags])
 }
 
-/// A HID++ 2.0 error answer to `getAdcMeasurement`.
 pub(super) fn adc_error(code: u8) -> Vec<u8> {
     vec![0x10, 0xff, 0xff, 0x02, 0x00, code, 0]
 }
 
-/// A `0x1001` `getBatteryInfo` answer for [`battery_only_fixture`]: the
-/// voltage as big-endian millivolts, then the charging flags.
+/// The voltage as big-endian millivolts, then the charging flags.
 pub(super) fn voltage_reading(voltage_mv: u16, flags: u8) -> Vec<u8> {
     let [high, low] = voltage_mv.to_be_bytes();
     short(0xff, 0x02, 0x00, [high, low, flags])

@@ -2,8 +2,6 @@ use serde::{Deserialize, Serialize};
 
 use super::super::Action;
 
-/// Presentation icon for an Actions Ring slot.
-///
 /// Variant names are persisted in TOML and declaration order is part of the
 /// agent IPC wire format, so variants are append-only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -125,10 +123,9 @@ pub enum ActionRingIcon {
 }
 
 impl ActionRingIcon {
-    /// Path of this glyph's embedded SVG, as the GPUI frontends' asset source
-    /// serves it. The catalogue of shipped glyphs is a property of the icon
-    /// set, so it lives with the variants rather than in either frontend —
-    /// `openlogi-ui` owns the bytes and tests that every variant resolves.
+    /// Path of this glyph's embedded SVG. The catalogue of shipped glyphs is a
+    /// property of the icon set, so it lives with the variants rather than in
+    /// either frontend.
     #[must_use]
     pub const fn asset_path(self) -> &'static str {
         match self {
@@ -316,10 +313,8 @@ impl ActionRingIcon {
     }
 }
 
-/// Builds [`ActionRingIcon::for_action`] from
-/// [`for_each_unit_action!`](super::super::action::for_each_unit_action)'s
-/// rows, splicing in the hand-written arms for payload-carrying variants so
-/// the generated `match` still covers every [`Action`] variant exhaustively.
+/// The arms for payload-carrying variants are hand-written so the generated
+/// `match` still covers every [`Action`] variant exhaustively.
 macro_rules! derive_action_icon {
     ( $( $variant:ident $label:literal $translation_key:literal $category:ident $icon:ident $( $tag:ident )? ),* $(,)? ) => {
         impl ActionRingIcon {

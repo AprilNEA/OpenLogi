@@ -28,12 +28,12 @@ impl ArmedSides {
     }
 }
 
-/// Cursor velocity in desktop units per second.
+/// Desktop units per second.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Velocity {
-    /// Horizontal velocity; positive points right.
+    /// Positive points right.
     pub x: f64,
-    /// Vertical velocity; positive points down.
+    /// Positive points down.
     pub y: f64,
 }
 
@@ -53,7 +53,7 @@ impl EdgeSide {
 pub struct EdgeCrossing {
     /// Exiting side.
     pub side: EdgeSide,
-    /// Position in `0..=1` over the cumulative exposed length of this side.
+    /// In `0..=1` over the cumulative exposed length of this side.
     ///
     /// Disconnected segments are traversed in [`ExposedEdges::for_side`] order;
     /// physical gaps consume no range. A receiver can apply the same cumulative
@@ -63,25 +63,17 @@ pub struct EdgeCrossing {
     pub velocity: Velocity,
 }
 
-/// Tunable thresholds for [`EdgeDetector`].
-///
 /// Built only through [`Default`] or [`Self::new`], so a detector never runs on
 /// a NaN, infinite or negative distance or speed. A zero dwell or velocity
 /// threshold permits immediate contact triggering; a zero cooldown disables
 /// rate limiting.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EdgeDetectorParams {
-    /// Maximum normal distance from a segment that counts as edge contact.
     edge_tolerance: f64,
-    /// Continuous edge contact required for a low-speed crossing.
     dwell_time: Duration,
-    /// Outward approach velocity that triggers immediately, in desktop units
-    /// per second.
+    /// Desktop units per second.
     arrival_velocity_threshold: f64,
-    /// Distance from every armed exposed segment required before another
-    /// approach can trigger.
     rearm_distance: f64,
-    /// Minimum interval between crossing events, even after leaving the edge.
     cooldown: Duration,
 }
 
@@ -96,8 +88,8 @@ pub enum InvalidEdgeDetectorParams {
         /// The refused value.
         value: f64,
     },
-    /// A rearm distance that a cursor still touching the edge already
-    /// reaches, so a crossing would repeat without the cursor leaving.
+    /// A cursor still touching the edge already reaches such a distance, so a
+    /// crossing would repeat without the cursor leaving.
     #[error("rearm distance {rearm_distance} must exceed edge tolerance {edge_tolerance}")]
     RearmWithinTolerance {
         /// The refused rearm distance.
@@ -108,8 +100,8 @@ pub enum InvalidEdgeDetectorParams {
 }
 
 impl EdgeDetectorParams {
-    /// Validated thresholds: distances in desktop units, the arrival
-    /// velocity in desktop units per second.
+    /// Distances are in desktop units, the arrival velocity in desktop units per
+    /// second.
     ///
     /// # Errors
     ///
@@ -149,8 +141,6 @@ impl EdgeDetectorParams {
     }
 }
 
-/// 1 px contact tolerance, 250 ms dwell, 900 px/s arrival, 12 px rearm
-/// distance and 500 ms cooldown.
 impl Default for EdgeDetectorParams {
     fn default() -> Self {
         Self {
@@ -163,12 +153,10 @@ impl Default for EdgeDetectorParams {
     }
 }
 
-/// Stateful detector that turns timestamped cursor samples into edge crossings.
-///
-/// Timestamps are durations from any monotonic caller-owned epoch. A fast
-/// outward arrival or a continuous dwell triggers. Afterward, the detector
-/// remains latched until the cursor moves at least `rearm_distance` from every
-/// armed edge; `cooldown` independently limits event frequency.
+/// Timestamps are durations from any monotonic caller-owned epoch. After a
+/// crossing, the detector remains latched until the cursor moves at least
+/// `rearm_distance` from every armed edge; `cooldown` independently limits
+/// event frequency.
 pub struct EdgeDetector {
     edges: ExposedEdges,
     armed_sides: ArmedSides,
@@ -198,23 +186,16 @@ impl EdgeDetector {
         }
     }
 
-    /// Replace display geometry after a platform reconfiguration notification.
-    ///
-    /// Any in-progress contact is discarded; a prior crossing's latch and
-    /// cooldown are retained so refreshing unchanged bounds cannot retrigger
-    /// while the cursor remains pinned.
+    /// A prior crossing's latch and cooldown are retained so refreshing unchanged
+    /// bounds cannot retrigger while the cursor remains pinned.
     pub fn set_edges(&mut self, edges: ExposedEdges) {
         self.edges = edges;
         self.previous = None;
         self.contact = None;
     }
 
-    /// When a sample at the cursor's current position could next report the
-    /// contact in progress: the later of its dwell's end and the cooldown's.
-    ///
-    /// A cursor resting on an edge produces no motion, so a caller that
-    /// samples on motion must also sample at this time. `None` while no
-    /// contact is in progress or the detector is latched.
+    /// A cursor resting on an edge produces no motion, so a caller that samples on
+    /// motion must also sample at this time.
     #[must_use]
     pub fn dwell_deadline(&self) -> Option<Duration> {
         if self.latched {
@@ -437,9 +418,8 @@ fn normal_coordinate(segment: EdgeSegment, position: DesktopPoint) -> f64 {
     }
 }
 
-/// Whether `position` touches `segment`: within `tolerance` across it and in
-/// its half-open span along it. The end is excluded because the point there
-/// leads into the display that ends the exposed stretch, or lies off this one.
+/// The end is excluded because the point there leads into the display that ends
+/// the exposed stretch, or lies off this one.
 fn contains_with_tolerance(segment: EdgeSegment, position: DesktopPoint, tolerance: f64) -> bool {
     let along = along_coordinate(segment, position);
     (normal_coordinate(segment, position) - segment.coordinate()).abs() <= tolerance

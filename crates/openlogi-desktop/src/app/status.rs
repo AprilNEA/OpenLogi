@@ -1,8 +1,3 @@
-//! Whole-window and contextual chrome for the agent-connection lifecycle: the
-//! pre-connection / outdated-build frames rendered in place of the real UI,
-//! the unreachable frame rendered in place of its content, and an attention
-//! bar shown only while something needs saying.
-
 use gpui::{App, Div, IntoElement, ParentElement, SharedString, Styled, div, px, rgb};
 use gpui_kit::component::{
     Icon, IconName, Sizable as _,
@@ -17,14 +12,13 @@ use crate::app::menu::open_config_folder;
 use crate::state::AppState;
 use crate::ui::theme::{self, ContentWidth, FOOTER_H, Palette, Typography as _};
 
-/// Centered spinner over a muted one-line caption — the quiet "still working"
-/// body shared by the pre-connection frame and the scanning state, so the two
+/// Shared by the pre-connection frame and the scanning state, so the two
 /// loading phases render as one continuous frame with only the caption
 /// changing. The spinner's repeating animation re-renders the window every
 /// frame while mounted, which is fine *because* both loading states are
-/// bounded: the connecting frame downgrades to the static
-/// [`unreachable_body`] when no snapshot arrives, and the scanning state ends
-/// with the agent reporting `Ready` or `Unavailable`.
+/// bounded: the connecting frame downgrades to the static [`unreachable_body`]
+/// when no snapshot arrives, and the scanning state ends with the agent
+/// reporting `Ready` or `Unavailable`.
 pub(super) fn loading_body(caption: SharedString, cx: &App) -> Div {
     let pal = theme::palette(cx);
     v_flex()
@@ -35,11 +29,9 @@ pub(super) fn loading_body(caption: SharedString, cx: &App) -> Div {
         .child(div().text_body().text_color(pal.text_muted).child(caption))
 }
 
-/// Static centered notice — icon, headline, muted caption — for the
-/// connection-problem frames. Unlike [`loading_body`] there is deliberately
-/// no animation: these frames can stay up indefinitely, and an infinite
-/// animation would pin the render loop for as long as they do (the same
-/// reasoning as the status dot's fixed glow).
+/// Unlike [`loading_body`] there is deliberately no animation: these frames can
+/// stay up indefinitely, and an infinite animation would pin the render loop
+/// for as long as they do.
 pub(super) fn notice_body(headline: SharedString, caption: SharedString, cx: &App) -> Div {
     let pal = theme::palette(cx);
     v_flex()
@@ -63,23 +55,17 @@ pub(super) fn notice_body(headline: SharedString, caption: SharedString, cx: &Ap
         )
 }
 
-/// Whole-window placeholder shown from window-open until the agent's first
-/// IPC snapshot lands — normally a fraction of a second. Deliberately
-/// neutral: no chrome, no claims about permissions or devices. If the agent
-/// stays unreachable, the IPC client downgrades the link and the Home header
-/// over [`unreachable_body`] replaces this frame.
+/// Normally up for a fraction of a second. Deliberately neutral: no chrome, no
+/// claims about permissions or devices.
 pub(super) fn connecting_body(cx: &App) -> Div {
     loading_body(tr!("agent.connecting_to_the_background_service"), cx).size_full()
 }
 
-/// Content frame once the agent has been unreachable well past startup or a
-/// loss: a spinner would be a lie at this point. It sits under the Home header,
-/// so Settings — where the usual causes are checked — stays reachable even
-/// where there is no menu bar. Polling (and the spawn retry) keeps running
-/// underneath, Retry cuts its wait short, and the first snapshot swaps the
-/// real UI back in. `retrying` while a retry is under way: only then does the
-/// frame animate, and the IPC client answers every retry within its
-/// unreachable window.
+/// Well past startup or a loss, a spinner would be a lie. This sits under the
+/// Home header, so Settings — where the usual causes are checked — stays
+/// reachable even where there is no menu bar. Only while `retrying` does the
+/// frame animate, and the IPC client answers every retry within its unreachable
+/// window.
 pub(super) fn unreachable_body(retrying: bool, cx: &App) -> Div {
     use gpui::InteractiveElement as _;
 
@@ -111,8 +97,6 @@ pub(super) fn unreachable_body(retrying: bool, cx: &App) -> Div {
     )
 }
 
-/// What to check before reinstalling: the usual reason the agent cannot run
-/// on this platform.
 fn unreachable_advice() -> SharedString {
     if cfg!(target_os = "macos") {
         tr!("agent.agent_unreachable_macos")
@@ -123,9 +107,8 @@ fn unreachable_advice() -> SharedString {
     }
 }
 
-/// Open Settings where [`unreachable_advice`] points: input-device access on
-/// Linux's Permissions page; on macOS the General page, which shows when the
-/// login item is switched off.
+/// Linux's Permissions page has input-device access; on macOS the General page
+/// shows when the login item is switched off.
 fn open_agent_settings(cx: &mut App) {
     use crate::windows::settings::{SettingsPage, open_at};
 
@@ -136,10 +119,9 @@ fn open_agent_settings(cx: &mut App) {
     open_at(page, cx);
 }
 
-/// Whole-window frame when the *agent* answered with a newer IPC protocol
-/// than this process speaks: the app bundle was updated while this window
-/// stayed open, and only a relaunch loads the new GUI. Without this frame the
-/// window would keep showing live-looking but frozen state.
+/// The app bundle was updated while this window stayed open, and only a
+/// relaunch loads the new GUI. Without this frame the window would keep showing
+/// live-looking but frozen state.
 pub(super) fn outdated_gui_body(cx: &App) -> Div {
     notice_body(
         tr!("agent.openlogi_was_updated"),
@@ -155,7 +137,6 @@ pub(super) fn outdated_gui_body(cx: &App) -> Div {
     )
 }
 
-/// Fail-closed frame for config load/save/conflict/reload failures.
 pub(super) fn config_issue_body(message: SharedString, cx: &App) -> Div {
     use gpui::InteractiveElement as _;
 
@@ -179,14 +160,9 @@ pub(super) fn config_issue_body(message: SharedString, cx: &App) -> Div {
         )
 }
 
-/// What the attention bar shows. Normal operation shows nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Attention {
-    /// The connection to the agent dropped and is being re-established, so
-    /// the window shows the agent's last state, not a live one.
     Reconnecting,
-    /// The user dismissed the permission gate while Accessibility is still
-    /// unavailable.
     Accessibility,
     /// macOS Secure Event Input is hiding key presses from the hook, so the
     /// user's OS-hook key bindings do not fire. Carries the name of the app
@@ -195,12 +171,9 @@ pub(super) enum Attention {
 }
 
 impl Attention {
-    /// Decide the attention bar for `status`. `has_key_bindings` is whether
-    /// the user bound any key through the OS hook (the Keys tab's F-row).
-    ///
-    /// Secure Event Input pauses only those bindings: mouse buttons,
-    /// scrolling, gestures and HID++-diverted controls keep working. So it
-    /// shows only when such a binding exists and the hook that would run it
+    /// Secure Event Input pauses only OS-hook key bindings (the Keys tab's F-row):
+    /// mouse buttons, scrolling, gestures and HID++-diverted controls keep working.
+    /// So it shows only when such a binding exists and the hook that would run it
     /// is installed. A missing Accessibility grant comes first: without it no
     /// binding fires at all.
     pub(super) fn for_status(status: &AgentStatus, has_key_bindings: bool) -> Option<Self> {
@@ -212,18 +185,15 @@ impl Attention {
             .map(|app| Self::SecureInput(app.map(|app| app.display_name.clone().into())))
     }
 
-    /// Whether adding the first key binding or removing the last one shows
-    /// or hides the bar for `status`. Only the root view draws the bar, so it
-    /// repaints on binding edits while this holds.
+    /// Only the root view draws the bar, so it repaints on binding edits while this
+    /// holds.
     pub(super) fn depends_on_key_bindings(status: &AgentStatus) -> bool {
         Self::for_status(status, true) != Self::for_status(status, false)
     }
 }
 
-/// Contextual attention bar. Normal operation has no footer; this row appears
-/// only while an [`Attention`] applies. The reconnecting spinner animates for
-/// as long as it shows, which is bounded: the IPC client either reconnects or
-/// declares the agent unreachable.
+/// The reconnecting spinner animates for as long as it shows, which is bounded:
+/// the IPC client either reconnects or declares the agent unreachable.
 pub(super) fn attention_footer(attention: Attention, cx: &App) -> impl IntoElement {
     let pal = theme::palette(cx);
     h_flex()
@@ -259,8 +229,8 @@ fn reconnecting_status(pal: Palette) -> impl IntoElement {
         )
 }
 
-/// Why key bindings are not firing. Nothing to click: Secure Event Input ends
-/// when the app that turned it on turns it off.
+/// Nothing to click: Secure Event Input ends when the app that turned it on
+/// turns it off.
 fn secure_input_status(app: Option<SharedString>, pal: Palette) -> impl IntoElement {
     use gpui::InteractiveElement as _;
 
@@ -286,8 +256,6 @@ fn secure_input_status(app: Option<SharedString>, pal: Palette) -> impl IntoElem
         )
 }
 
-/// Accessibility affordance that requests the grant on click (the native
-/// prompt + System Settings, via [`super::request_accessibility`]).
 #[cfg(target_os = "macos")]
 fn accessibility_status(pal: Palette) -> impl IntoElement {
     // Scoped here rather than at module level: these traits' only user is this

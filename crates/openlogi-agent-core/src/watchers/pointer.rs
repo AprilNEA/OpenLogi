@@ -16,8 +16,8 @@ use openlogi_hook::{PointerContext, PointerTarget};
 use tokio::sync::watch;
 use tracing::warn;
 
-/// The fastest re-query cadence: every poll on Linux, and the cap on macOS
-/// and Windows while mouse input keeps arriving.
+/// Every poll on Linux, and the cap on macOS and Windows while mouse input keeps
+/// arriving.
 const MOTION_INTERVAL: Duration = Duration::from_millis(50);
 
 /// The longest a focused watcher waits to notice its receivers closed. On
@@ -25,28 +25,25 @@ const MOTION_INTERVAL: Duration = Duration::from_millis(50);
 /// opening or closing under it need not report mouse input or move focus.
 const IDLE_RECHECK: Duration = Duration::from_secs(1);
 
-/// Whether mouse profiles follow the pointer. While they follow focus the
-/// orchestrator ignores every pointer context, so the watcher parks instead.
+/// While mouse profiles follow focus the orchestrator ignores every pointer
+/// context, so the watcher parks instead.
 static FOLLOWING: AtomicBool = AtomicBool::new(true);
 
 /// A ring can open or close via HID++ without an event reaching the tap.
 #[cfg(target_os = "macos")]
 static RING_CHANGED: AtomicBool = AtomicBool::new(false);
 
-/// The worker to wake on profile or ring changes.
 static WATCHER: Mutex<Option<Thread>> = Mutex::new(None);
 
-/// Observe the window or desktop under the pointer. Only context transitions
-/// are published; pointer motion within one window does not rebuild mappings.
-/// Native queries never run on the input callback, and a slow consumer retains
-/// only the latest snapshot rather than an unbounded history of hover changes.
+/// Only context transitions are published; pointer motion within one window
+/// does not rebuild mappings. Native queries never run on the input callback,
+/// and a slow consumer retains only the latest snapshot rather than an
+/// unbounded history of hover changes.
 ///
-/// On macOS and Windows the worker sleeps until the system-wide input hook
-/// reports mouse input or the foreground window changes, re-checking a resting
-/// pointer every `IDLE_RECHECK` and a surface that can vanish unannounced
-/// every `MOTION_INTERVAL`; on Linux (where evdev grabs only Logitech mice)
-/// it polls over a persistent X11 connection. It parks entirely while
-/// [`set_profile_target`] says mouse profiles follow focus.
+/// On macOS and Windows the worker re-checks a resting pointer every
+/// `IDLE_RECHECK` and a surface that can vanish unannounced every
+/// `MOTION_INTERVAL`; on Linux (where evdev grabs only Logitech mice) it polls
+/// over a persistent X11 connection.
 #[must_use]
 pub fn spawn() -> watch::Receiver<PointerContext> {
     let supported = openlogi_hook::pointer_context_supported();
@@ -70,11 +67,7 @@ pub fn spawn() -> watch::Receiver<PointerContext> {
     rx
 }
 
-/// Follow `mouse_profile_target`: with [`MouseProfileTarget::Focused`] the
-/// watcher stops querying, and switching back to
-/// [`MouseProfileTarget::Pointer`] resumes it with an immediate query. The
-/// orchestrator calls this when it is built and on every config reload; until
-/// then, the watcher follows the pointer.
+/// Until the first call, the watcher follows the pointer.
 pub fn set_profile_target(target: MouseProfileTarget) {
     let following = target == MouseProfileTarget::Pointer;
     // Only a resume has a parked watcher to wake.
@@ -152,7 +145,6 @@ fn run(tx: &watch::Sender<PointerContext>, following: &AtomicBool) {
     }
 }
 
-/// What a query found under the pointer, as far as how soon to look again goes.
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Surface {
@@ -186,16 +178,14 @@ impl Surface {
     }
 }
 
-/// Whether `app` is the Actions Ring helper. Its ring window takes clicks, so
-/// the pointer over it resolves to that process rather than to
-/// [`PointerTarget::Unavailable`].
+/// The ring window takes clicks, so the pointer over it resolves to that process
+/// rather than to [`PointerTarget::Unavailable`].
 #[cfg(target_os = "windows")]
 fn is_overlay(app: &ForegroundApp) -> bool {
     app.display_name
         .eq_ignore_ascii_case(brand::Helper::Overlay.executable())
 }
 
-/// Whether `app` is the Actions Ring helper bundle (production or dev).
 #[cfg(target_os = "macos")]
 fn is_overlay(app: &ForegroundApp) -> bool {
     let overlay_id = brand::Helper::Overlay.bundle_id();
@@ -203,9 +193,7 @@ fn is_overlay(app: &ForegroundApp) -> bool {
         || app.id.eq_ignore_ascii_case(&brand::dev_id(overlay_id))
 }
 
-/// After a query that found `surface`, park until mouse input, a foreground
-/// change, or `idle_wait`, then hold re-queries at least [`MOTION_INTERVAL`]
-/// apart. Returns how long the next wait may idle.
+/// Returns how long the next wait may idle.
 #[cfg(target_os = "windows")]
 fn wait_for_activity(
     idle_wait: Duration,
@@ -279,8 +267,8 @@ impl WatchClock for LiveClock {
 
 #[cfg(target_os = "macos")]
 impl<P: Fn() -> bool> PointerWatchState<P> {
-    /// Select one wait for this hit and retain only its continuation. Input
-    /// arrives before the OS applies it, so always follow it with a fast retry.
+    /// Input arrives before the OS applies it, so always follow it with a fast
+    /// retry.
     fn advance(
         self,
         surface: Surface,

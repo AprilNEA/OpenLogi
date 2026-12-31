@@ -6,8 +6,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{HidppOperation, WriteError};
 
-/// Raw HID++ `DisableKeys` mask.
-///
 /// Unknown bits are retained so callers can preserve device-advertised keys
 /// introduced by newer firmware without treating them as UI-editable keys.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -91,8 +89,6 @@ impl Not for DisableKeysMask {
     }
 }
 
-/// Capability and current-state snapshot for HID++ `DisableKeys`.
-///
 /// Field order is IPC wire format and must remain append-only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisableKeysState {
@@ -103,8 +99,6 @@ pub struct DisableKeysState {
 }
 
 impl DisableKeysState {
-    /// Validate a requested known-key mask and compute the exact replacement.
-    ///
     /// Advertised unknown disabled bits are preserved. Requested unknown bits,
     /// unsupported known bits, and unadvertised current bits are never written.
     pub fn replacement_for(

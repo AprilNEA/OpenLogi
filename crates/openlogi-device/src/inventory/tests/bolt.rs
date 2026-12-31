@@ -11,10 +11,8 @@ fn paired_slots(probe: &NodeProbe) -> Vec<u8> {
 
 #[test]
 fn bolt_probe_is_complete_when_count_matches_readable_slots() {
-    // Two paired slots, both readable, and the pairing-count register agrees.
-    // Empty slots are dropped in phase 1, so only occupied slots reach here;
-    // `join` yields them in slot order, so the devices must come out ordered
-    // without an explicit sort.
+    // `join` yields the occupied slots in slot order, so the devices must come
+    // out ordered without an explicit sort.
     let probe = assemble_bolt_probe(
         bolt_receiver_info(),
         Some(2),
@@ -116,10 +114,9 @@ fn bolt_probe_keeps_unkeyed_slots_separate() {
 
 #[test]
 fn bolt_probe_is_incomplete_when_a_counted_slot_is_unreadable() {
-    // The receiver reports two paired devices but only one slot's pairing
-    // register read this tick. Presenting that partial walk as the new truth is
-    // the #218 regression: it must stay incomplete so the ledger replays the
-    // last good snapshot instead of dropping the missing device.
+    // Presenting a partial walk as the new truth is the #218 regression: it must
+    // stay incomplete so the ledger replays the last good snapshot instead of
+    // dropping the missing device.
     let probe = assemble_bolt_probe(bolt_receiver_info(), Some(2), vec![bolt_slot(1)]);
     assert_eq!(
         paired_slots(&probe),
@@ -137,7 +134,7 @@ fn bolt_probe_is_incomplete_when_a_counted_slot_is_unreadable() {
 fn bolt_probe_is_incomplete_when_the_count_register_is_unanswered() {
     // A parked/unresponsive receiver channel returns no pairing count. Even with
     // slots surfaced from arrival events, the walk can't be trusted as the whole
-    // truth, so it stays incomplete and the ledger keeps the prior snapshot.
+    // truth.
     let probe = assemble_bolt_probe(bolt_receiver_info(), None, vec![bolt_slot(1), bolt_slot(2)]);
     assert_eq!(paired_slots(&probe), vec![1, 2]);
     assert_eq!(
@@ -147,17 +144,13 @@ fn bolt_probe_is_incomplete_when_the_count_register_is_unanswered() {
     );
 }
 
-/// The Logi Bolt receiver's product id.
 const BOLT_RECEIVER_PID: u16 = 0xc548;
 
-/// The unit id [`bolt_receiver_with_a_silent_slot`] reports for slot 1.
 const SILENT_SLOT_UNIT_ID: [u8; 4] = [0xde, 0xad, 0xbe, 0xef];
 
-/// A Bolt receiver with one paired mouse in slot 1. The receiver answers
-/// every register read at once — no arrival events, so the drain runs to its
-/// deadline and the slot is read from the pairing register — while the mouse
-/// itself, addressed at its slot index, never answers: a slot whose feature
-/// walk runs to its own budget and falls back to the cache.
+/// The receiver answers every register read at once — no arrival events, so the
+/// drain runs to its deadline and the slot is read from the pairing register —
+/// while the mouse itself, addressed at its slot index, never answers.
 fn bolt_receiver_with_a_silent_slot(request: &[u8]) -> Option<Vec<u8>> {
     let [_, device, sub_id, address, sub_register, ..] = *request else {
         return None;
@@ -220,8 +213,8 @@ fn quick_timeouts() -> ProbeTimeouts {
     }
 }
 
-/// A stale cache entry for the silent slot, so its walk runs and has
-/// something to fall back to when it times out.
+/// Stale, so the silent slot's walk runs and has something to fall back to when
+/// it times out.
 fn stale_silent_slot_cache() -> (CacheKey, HashMap<CacheKey, Cached>) {
     let key = CacheKey::Bolt {
         unit_id: SILENT_SLOT_UNIT_ID,
@@ -236,21 +229,16 @@ fn stale_silent_slot_cache() -> (CacheKey, HashMap<CacheKey, Cached>) {
     (key, cache)
 }
 
-/// The register-phase wait sits outside the receiver's I/O budget: a probe
-/// that waited for another process to release the phase — inside its wait
-/// budget — still gets the whole I/O budget the receiver's worst case was
-/// sized for, so a slow slot reaches its normal timeout-and-cache fallback
-/// and the receiver settles healthy. Composed with the wait plus the I/O
-/// exceeding the budget on purpose: under one deadline around both, this
-/// probe failed — and two such failures retire a working receiver's channel.
+/// Composed with the wait plus the I/O exceeding the budget on purpose: under
+/// one deadline around both, this probe failed — and two such failures retire a
+/// working receiver's channel.
 #[tokio::test]
 async fn a_receiver_probe_that_waited_for_its_register_phase_keeps_its_whole_io_budget() {
     let info = bolt_receiver_node("register-phase-wait");
     let timeouts = quick_timeouts();
     let lock_held_for = Duration::from_millis(600);
-    // Another process (here: this test) holds the receiver's register phase,
-    // releasing it inside the wait but late enough that wait + I/O outruns
-    // the receiver budget.
+    // Released inside the wait but late enough that wait + I/O outruns the
+    // receiver budget.
     let held = host_lock::try_lock(&host_lock::node_lock_name(&info.id))
         .unwrap()
         .expect("the test takes the phase first");
@@ -308,9 +296,7 @@ async fn a_receiver_probe_that_waited_for_its_register_phase_keeps_its_whole_io_
     );
 }
 
-/// A receiver whose register phase stays held past the wait is deferred
-/// without a byte of I/O: nothing was checked, so nothing is reported as
-/// failed.
+/// Nothing was checked, so nothing is reported as failed.
 #[tokio::test]
 async fn a_receiver_probe_defers_when_the_register_phase_is_held_past_the_wait() {
     let info = bolt_receiver_node("register-phase-held");
@@ -342,8 +328,6 @@ async fn a_receiver_probe_defers_when_the_register_phase_is_held_past_the_wait()
     );
 }
 
-/// The I/O budget still bounds the probe on its own: a receiver whose slot
-/// walk alone outruns it is a failed probe, for the ledger to replay through.
 #[tokio::test]
 async fn a_receiver_probe_whose_io_outruns_the_budget_is_failed() {
     let info = bolt_receiver_node("io-outruns-budget");
@@ -374,8 +358,7 @@ fn bolt_receiver_with_an_unanswered_uid(request: &[u8]) -> Option<Vec<u8>> {
     bolt_receiver_with_a_silent_slot(request)
 }
 
-/// A receiver UID is optional metadata. Losing that reply must not cancel
-/// the readable pairing table or prevent a slow slot from using its cache.
+/// A receiver UID is optional metadata.
 #[tokio::test]
 async fn a_bolt_receiver_with_an_unanswered_uid_keeps_its_slots() {
     let info = bolt_receiver_node("unanswered-uid");
@@ -426,7 +409,6 @@ fn bolt_receiver_with_an_unanswered_pairing_count(request: &[u8]) -> Option<Vec<
     bolt_receiver_with_a_silent_slot(request)
 }
 
-/// Check receiver liveness before metadata and stop when it does not answer.
 /// A dead channel still fails without spending the full receiver budget.
 #[tokio::test]
 async fn a_bolt_receiver_with_an_unanswered_pairing_count_stops_before_metadata() {
@@ -463,8 +445,8 @@ async fn a_bolt_receiver_with_an_unanswered_pairing_count_stops_before_metadata(
     );
 }
 
-/// [`bolt_receiver_with_a_silent_slot`], but slot 1's codename register holds
-/// a 14-byte name and so returns only its first 13 bytes (#1960).
+/// Slot 1's codename register holds a 14-byte name and so returns only its first
+/// 13 bytes (#1960).
 fn bolt_receiver_with_a_truncated_codename(request: &[u8]) -> Option<Vec<u8>> {
     if let [_, 0xff, 0x83, 0xb5, 0x61, ..] = *request {
         let mut report = vec![0x11, 0xff, 0x83, 0xb5, 0x61, 0x01, 14];
@@ -474,10 +456,8 @@ fn bolt_receiver_with_a_truncated_codename(request: &[u8]) -> Option<Vec<u8>> {
     bolt_receiver_with_a_silent_slot(request)
 }
 
-/// [`bolt_receiver_with_a_silent_slot`], but slot 1's codename register holds
-/// "MX Anywhere 3S" and answers each chunk read the way a Bolt receiver does
-/// (#1962): chunk `0x01` with the length and 13 bytes, chunk `0x02` with the
-/// rest.
+/// A Bolt receiver answers chunk `0x01` with the length and 13 bytes, chunk
+/// `0x02` with the rest (#1962).
 fn bolt_receiver_with_a_two_chunk_codename(request: &[u8]) -> Option<Vec<u8>> {
     if let [_, 0xff, 0x83, 0xb5, 0x61, chunk, ..] = *request {
         let mut report = vec![0x11, 0xff, 0x83, 0xb5, 0x61, chunk];
@@ -495,8 +475,6 @@ fn bolt_receiver_with_a_two_chunk_codename(request: &[u8]) -> Option<Vec<u8>> {
     bolt_receiver_with_a_silent_slot(request)
 }
 
-/// With no `0x0005` name to prefer, the receiver register's two chunks still
-/// give the whole name.
 #[tokio::test]
 async fn a_bolt_slot_without_a_marketing_name_reads_both_codename_chunks() {
     let info = bolt_receiver_node("two-chunk-codename");
@@ -524,8 +502,6 @@ async fn a_bolt_slot_without_a_marketing_name_reads_both_codename_chunks() {
     );
 }
 
-/// The receiver register truncates a long name; the device's own `0x0005`
-/// name, here from a fresh cache entry, is whole and wins.
 #[tokio::test]
 async fn a_bolt_slot_is_named_by_its_marketing_name_over_the_truncated_register() {
     let info = bolt_receiver_node("truncated-codename");
@@ -561,8 +537,6 @@ async fn a_bolt_slot_is_named_by_its_marketing_name_over_the_truncated_register(
     );
 }
 
-/// [`bolt_receiver_with_a_two_chunk_codename`], but the reply to chunk `0x02`
-/// is lost.
 fn bolt_receiver_losing_the_second_codename_chunk(request: &[u8]) -> Option<Vec<u8>> {
     if let [_, 0xff, 0x83, 0xb5, 0x61, 0x02, ..] = *request {
         return None;
@@ -570,10 +544,9 @@ fn bolt_receiver_losing_the_second_codename_chunk(request: &[u8]) -> Option<Vec<
     bolt_receiver_with_a_two_chunk_codename(request)
 }
 
-/// A lost reply to the optional second codename chunk costs a short wait
-/// (plus the next register read's stale-reply grace), not the channel's
-/// five-second default: the receiver probe still finishes inside a budget the
-/// default alone would overrun, and the slot keeps the name's first 13 bytes.
+/// A lost reply to the optional second codename chunk costs a short wait (plus
+/// the next register read's stale-reply grace), not the channel's five-second
+/// default, which alone would overrun the budget.
 #[tokio::test]
 async fn a_lost_second_codename_chunk_keeps_the_probe_inside_its_budget() {
     let info = bolt_receiver_node("lost-codename-chunk");
@@ -606,11 +579,8 @@ fn arrival_wait_shortens_once_all_expected_pairings_have_reported() {
     use super::super::probe::arrival_wait;
 
     let full = Duration::from_millis(1500);
-    // Still waiting for a second paired slot keeps the full idle timeout.
     assert_eq!(arrival_wait(0, 2, full), full);
     assert_eq!(arrival_wait(1, 2, full), full);
-    // Once all paired slots (or a zero-pairing receiver) are accounted for,
-    // wait only the short settle tail instead of 1.5 s.
     assert_eq!(arrival_wait(2, 2, full), Duration::from_millis(50));
     assert_eq!(arrival_wait(3, 2, full), Duration::from_millis(50));
     assert_eq!(arrival_wait(0, 0, full), Duration::from_millis(50));

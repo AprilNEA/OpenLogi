@@ -1,8 +1,5 @@
-//! Which device produced a `CGEvent`: the IOHID sender-id lookup behind the
-//! event, and the IOKit registry walk that turns that id into device facts.
-//!
-//! Both rest on symbols no crate binds, so their `extern` declarations live
-//! here, next to their only callers.
+//! The sender-id lookup and the registry walk rest on symbols no crate binds,
+//! so their `extern` declarations live here.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -15,14 +12,13 @@ use foreign_types_shared::ForeignType as _;
 
 use crate::EventDevice;
 
-/// Opaque `IOHIDEventRef` — the HID event backing a `CGEvent`.
 type IOHIDEventRef = *mut std::ffi::c_void;
 
-// Device-of-origin lookup. `CGEventCopyIOHIDEvent` (CoreGraphics) returns the
-// HID event behind a CGEvent; `IOHIDEventGetSenderID` (IOKit) yields the
-// registry id of the producing service. These are undocumented but long-stable
-// symbols (Mac Mouse Fix / Karabiner use them) — the only reliable way to tell a
-// hi-res mouse wheel from a trackpad, which carry identical CGEvent phase flags.
+// `CGEventCopyIOHIDEvent` (CoreGraphics) returns the HID event behind a
+// CGEvent; `IOHIDEventGetSenderID` (IOKit) yields the registry id of the
+// producing service. These are undocumented but long-stable symbols (Mac Mouse
+// Fix / Karabiner use them) — the only reliable way to tell a hi-res mouse
+// wheel from a trackpad, which carry identical CGEvent phase flags.
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGEventCopyIOHIDEvent(event: *const std::ffi::c_void) -> IOHIDEventRef;
@@ -36,8 +32,7 @@ unsafe extern "C" {
     fn CFRelease(cf: *const std::ffi::c_void);
 }
 
-/// The registry id of the device that produced `event`, via its backing
-/// IOHIDEvent. `None` for events with no HID backing (e.g. synthetic ones).
+/// `None` for events with no HID backing (e.g. synthetic ones).
 pub(super) fn event_sender_id(event: &CGEvent) -> Option<u64> {
     // SAFETY: `event.as_ptr()` is the live CGEventRef; `CGEventCopyIOHIDEvent`
     // returns a +1-retained IOHIDEvent (or null) which we release below.
@@ -52,10 +47,8 @@ pub(super) fn event_sender_id(event: &CGEvent) -> Option<u64> {
     Some(sender)
 }
 
-/// IOKit registry walk to read a device's HID usage page. `IORegistryEntryIDMatching`
-/// builds a matching dict for the service id; `IOServiceGetMatchingService` resolves
-/// it (and releases the dict); `IORegistryEntrySearchCFProperty` reads a property,
-/// searching parents so the usage page on the owning `IOHIDDevice` is found.
+/// `IORegistryEntrySearchCFProperty` searches parents so a property on the
+/// owning `IOHIDDevice` is found.
 type IoObjectT = u32;
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
@@ -74,8 +67,7 @@ unsafe extern "C" {
 const IO_REGISTRY_ITERATE_RECURSIVELY: u32 = 1;
 const IO_REGISTRY_ITERATE_PARENTS: u32 = 2;
 
-/// Resolve `sender_id` to its IO service, or `None`. Caller must
-/// `IOObjectRelease` the result.
+/// Caller must `IOObjectRelease` the result.
 fn open_service(sender_id: u64) -> Option<IoObjectT> {
     // SAFETY: returns a +1 matching dict; `IOServiceGetMatchingService` consumes it.
     let matching = unsafe { IORegistryEntryIDMatching(sender_id) };
@@ -87,8 +79,7 @@ fn open_service(sender_id: u64) -> Option<IoObjectT> {
     (service != 0).then_some(service)
 }
 
-/// Read property `key` off `service` (searching parents), as a `+1` CFTypeRef the
-/// caller owns. `None` if absent.
+/// A `+1` CFTypeRef the caller owns.
 fn service_property(service: IoObjectT, key: &str) -> Option<CFTypeRef> {
     let cf_key = CFString::new(key);
     let plane = c"IOService";
@@ -106,17 +97,16 @@ fn service_property(service: IoObjectT, key: &str) -> Option<CFTypeRef> {
     (!prop.is_null()).then_some(prop)
 }
 
-/// Cached device facts derived from the IOKit sender id behind a scroll event.
 #[derive(Clone, Default)]
 pub(super) struct SenderDeviceInfo {
     pub(super) event_device: EventDevice,
     pub(super) is_trackpad: bool,
 }
 
-/// Device facts for the registry id `sender_id`. A trackpad presents a *mouse*
-/// HID interface for scrolling, so usage can't separate it from a real wheel;
-/// product identity stays stable across wheel modes, unlike CGEvent phase.
-/// Cached per id because the registry walk is slow and identity never changes.
+/// A trackpad presents a *mouse* HID interface for scrolling, so usage can't
+/// separate it from a real wheel; product identity stays stable across wheel
+/// modes, unlike CGEvent phase. Cached per id because the registry walk is slow
+/// and identity never changes.
 pub(super) fn sender_device_info(sender_id: u64) -> SenderDeviceInfo {
     thread_local! {
         static CACHE: RefCell<HashMap<u64, SenderDeviceInfo>> = RefCell::new(HashMap::new());

@@ -21,8 +21,6 @@ use crate::test_support::{UNIT, publish_dpi_mouse, reporting_unit};
 
 const KEY: &str = "unit:12345678";
 
-/// A reload that loads the file into the orchestrator, as the agent's does,
-/// and counts itself.
 #[derive(Clone)]
 struct Reload {
     orchestrator: Arc<Mutex<Orchestrator>>,
@@ -46,14 +44,12 @@ struct Agent {
     settings: DeviceSettings<Reload>,
     reloads: Arc<AtomicUsize>,
     route: DeviceRoute,
-    /// The mouse, as a menu lists it.
     device: RoutedDevice,
 }
 
 impl Agent {
-    /// An agent that knows one mouse with a physical identity, saving to
-    /// `path`. Another mouse's settings are in the file already, and an
-    /// offline mouse is known by the route it was last seen on.
+    /// Another mouse's settings are in the file already, and an offline mouse is
+    /// known by the route it was last seen on.
     fn new(path: &Path, online: bool) -> Self {
         let mouse = AgentDevice {
             unit_id: UNIT,
@@ -140,8 +136,7 @@ async fn an_online_dpi_is_written_saved_and_reloaded() {
     );
 }
 
-/// A DPI the mouse refuses is not saved, so the agent does not re-send it
-/// at every reconnect.
+/// A saved DPI would be re-sent at every reconnect.
 #[tokio::test]
 async fn a_refused_dpi_is_not_saved() {
     let dir = tempfile::tempdir().unwrap();
@@ -166,8 +161,6 @@ async fn a_refused_dpi_is_not_saved() {
     assert_eq!(agent.reloads.load(Ordering::SeqCst), 0);
 }
 
-/// Another writer saves while the mouse takes the DPI: the save is refused
-/// and keeps the other writer's file, and nothing is reloaded.
 #[tokio::test]
 async fn a_file_changed_after_it_was_read_is_not_overwritten() {
     let dir = tempfile::tempdir().unwrap();
@@ -201,8 +194,7 @@ async fn a_file_changed_after_it_was_read_is_not_overwritten() {
 }
 
 /// No channel serves the offline mouse, so any write to it would fail the
-/// change: its DPI and wheel are saved under its identity and reloaded, for
-/// the reapply to write when it reconnects.
+/// change.
 #[tokio::test]
 async fn an_offline_device_is_only_saved() {
     let dir = tempfile::tempdir().unwrap();
@@ -243,9 +235,6 @@ async fn an_offline_device_is_only_saved() {
     assert!(!orchestrator.config.device_enabled(KEY));
 }
 
-/// An offline keyboard's Fn lock and disabled keys are saved for the
-/// reapply to write when it reconnects; a disabled key this version does not
-/// know is not saved.
 #[tokio::test]
 async fn an_offline_keyboards_fn_lock_and_disabled_keys_are_only_saved() {
     let dir = tempfile::tempdir().unwrap();
@@ -273,11 +262,8 @@ async fn an_offline_keyboards_fn_lock_and_disabled_keys_are_only_saved() {
     assert_eq!(agent.reloads.load(Ordering::SeqCst), 2);
 }
 
-/// A change asked for one device reaches no other on its route, such as a
-/// device paired into the same receiver slot. One that answers there when
-/// the change is written, before inventory has seen it, takes no write; one
-/// the agent already knows there has nothing saved for it either. The
-/// device itself still takes the change.
+/// A device paired into the same receiver slot can answer on the route before
+/// inventory has seen it.
 #[tokio::test]
 async fn a_replaced_receiver_slot_refuses_an_old_menu_action() {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -330,9 +316,6 @@ async fn a_replaced_receiver_slot_refuses_an_old_menu_action() {
     .expect("every change finishes");
 }
 
-/// A key toggled from a keyboard's disabled keys as it read them reaches a
-/// keyboard that also reports a disabled key this version does not know: the
-/// keyboard keeps that key, and the known one changes.
 #[tokio::test]
 async fn a_disabled_key_change_keeps_a_key_this_version_does_not_know() {
     let dir = tempfile::tempdir().unwrap();
@@ -341,8 +324,7 @@ async fn a_disabled_key_change_keeps_a_key_this_version_does_not_know() {
     let shared = agent.shared().await;
     let keyboard = super::disabled_keys::Keyboard::publish_on(&shared, agent.route.clone()).await;
 
-    // Caps Lock and an unknown key read as disabled (`0x81`); Caps Lock is
-    // turned back on.
+    // Caps Lock and an unknown key read as disabled (`0x81`).
     let read = DisableKeysMask::from_bits_retain(0x81);
     tokio::time::timeout(
         std::time::Duration::from_secs(10),
@@ -365,8 +347,6 @@ async fn a_disabled_key_change_keeps_a_key_this_version_does_not_know() {
     );
 }
 
-/// A keyboard at `route` in `registry` with `0x40a2` Fn inversion, which
-/// keeps the state written and starts with Fn lock off. Counts its writes.
 async fn publish_fn_lock_keyboard(
     registry: &openlogi_hid::ChannelRegistry,
     route: DeviceRoute,
@@ -409,9 +389,8 @@ async fn publish_fn_lock_keyboard(
     writes
 }
 
-/// A Fn-lock change a newer write superseded before its turn writes and
-/// saves nothing, even when the keyboard already has the state it asked for:
-/// the newer write decides the state, and the file must not say otherwise.
+/// The newer write decides the state, and the file must not say otherwise, even
+/// when the keyboard already has the state the older change asked for.
 #[tokio::test]
 async fn a_superseded_fn_lock_is_not_saved() {
     let dir = tempfile::tempdir().unwrap();

@@ -1,16 +1,12 @@
-//! Implements the `MousePointer` feature (ID `0x2200`) that reports a mouse's
-//! basic optical-sensor properties and pointer-tuning hints.
+//! Implements the `MousePointer` feature (ID `0x2200`).
 
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 use openlogi_hidpp_derive::Feature;
 
 use crate::{feature::FeatureEndpoint, protocol::v20::Hidpp20Error};
 
-/// The pointer-acceleration ("ballistics") curve a device suggests, based on its
-/// physical characteristics.
-///
-/// A host that provides multiple ballistics curves can pick a default from this
-/// hint; a host without its own ballistics ignores it.
+/// A hint: a host that provides multiple ballistics curves can pick a default
+/// from it; a host without its own ballistics ignores it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, TryFromPrimitive)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -26,8 +22,7 @@ pub enum PointerAcceleration {
     High = 3,
 }
 
-/// Mouse-pointer information returned by
-/// [`MousePointerFeature::get_mouse_pointer_info`].
+/// Sensor properties and pointer-tuning hints of a mouse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -41,14 +36,9 @@ pub struct MousePointerInfo {
     /// The acceleration curve the device suggests.
     pub pointer_acceleration: PointerAcceleration,
 
-    /// Whether the device suggests using the OS-native ballistics.
-    ///
-    /// `false` means the host may override the OS ballistics if it can; `true`
-    /// means the device suggests keeping the OS-native ballistics.
+    /// `false` means the host may override the OS ballistics if it can.
     pub suggest_os_ballistics: bool,
 
-    /// Whether the device suggests offering vertical-orientation tuning.
-    ///
     /// `true` for devices such as trackballs, where the host can let the user
     /// fine-tune X/Y movement relative to cursor movement.
     pub suggest_vertical_tuning: bool,
@@ -58,7 +48,6 @@ pub struct MousePointerInfo {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x2200, version = 0)]
 pub struct MousePointerFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
@@ -71,7 +60,6 @@ impl MousePointerFeature {
 }
 
 impl MousePointerInfo {
-    /// Decodes a `getMousePointerInfo` response payload.
     fn from_payload(payload: [u8; 16]) -> Result<Self, Hidpp20Error> {
         let flags = payload[2];
         Ok(Self {

@@ -1,6 +1,3 @@
-//! The Device tab's "Switch together" card: the Easy-Switch pointing devices
-//! that follow the selected keyboard to the same computer.
-
 use gpui::{
     App, InteractiveElement as _, IntoElement, ParentElement, Styled, div,
     prelude::FluentBuilder as _,
@@ -15,8 +12,8 @@ use crate::state::AppState;
 use crate::ui::components::Toggle;
 use crate::ui::theme::{self, Typography as _};
 
-/// Render the controlled table. AppState remains the sole owner of the
-/// selection; each row only asks it to link or unlink that row's device.
+/// AppState remains the sole owner of the selection; each row only asks it to
+/// link or unlink that row's device.
 pub(crate) fn target_table(cx: &mut App) -> impl IntoElement {
     let pal = theme::palette(cx);
     let targets =

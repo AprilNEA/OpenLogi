@@ -21,12 +21,12 @@
 //!
 //! ## Linux
 //!
-//! Access is device-file permissions rather than consent dialogs: write to
-//! `/dev/uinput` (the evdev/uinput hook's virtual devices) and read/write to
-//! `/dev/hidraw*` (HID++ to the Bolt receiver or a direct connection). Both
-//! come from the OpenLogi udev rules, which the `udev` module installs on
-//! request — the one remedy here that changes the system, and only when the
-//! user asks.
+//! Access is device-file permissions rather than consent dialogs: read/write to
+//! `/dev/uinput` (the evdev/uinput hook's virtual devices) and to `/dev/hidraw*`
+//! (HID++ to the Bolt receiver or a direct connection), and read to the mouse's
+//! `/dev/input/event*` node (the hook). All come from the OpenLogi udev rules,
+//! which the `udev` module installs on request — the one remedy here that
+//! changes the system, and only when the user asks.
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -73,7 +73,7 @@ pub use macos::{bluetooth, camera, input_monitoring, open_pane};
 #[cfg(target_os = "linux")]
 pub use linux::input_device_access;
 
-/// No-op: Linux has no pane to open — the udev-rules guide is shown inline in
-/// the Settings window instead.
+/// Linux has no pane to open — the udev-rules guide is shown inline in the
+/// Settings window instead.
 #[cfg(not(target_os = "macos"))]
 pub fn open_pane(_permission: Permission) {}

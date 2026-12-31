@@ -1,11 +1,6 @@
-//! Manual smoke-test for the OS-level mouse hook.
-//!
-//! Prints every mouse event to stdout and passes all events through unchanged.
-//! Press Ctrl-C to stop.
-//!
 //! # Linux permissions
 //!
-//! Requires read access to `/dev/input/eventN` and write access to
+//! Requires read access to `/dev/input/eventN` and read/write access to
 //! `/dev/uinput`. Add your user to the `input` group and apply a udev rule:
 //!
 //! ```sh
@@ -17,10 +12,9 @@
 //! cargo run --example print_events -p openlogi-hook
 //! ```
 
-// Linux-only smoke test. A crate-level `#![cfg(target_os = "linux")]` would
-// leave an empty crate with no `main` on other targets (E0601), breaking
-// `cargo build --all-targets` there — so gate the body on `main` instead and
-// provide a trivial fallback.
+// A crate-level `#![cfg(target_os = "linux")]` would leave an empty crate with
+// no `main` on other targets (E0601), breaking `cargo build --all-targets`
+// there — so gate the body on `main` instead.
 #[cfg(target_os = "linux")]
 fn main() {
     use openlogi_hook::{EventDisposition, Hook};
@@ -38,7 +32,6 @@ fn main() {
 
     println!("Hook running — move the mouse or click buttons. Press Ctrl-C to stop.");
 
-    // Block until Ctrl-C.
     let (tx, rx) = std::sync::mpsc::channel();
     #[expect(
         clippy::expect_used,

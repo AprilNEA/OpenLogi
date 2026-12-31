@@ -1,5 +1,4 @@
-//! Implements the `LockKeyState` feature (ID `0x4220`) that reports which of a
-//! keyboard's lock keys are engaged: Num Lock, Caps Lock and Scroll Lock.
+//! Implements the `LockKeyState` feature (ID `0x4220`).
 //!
 //! No public Logitech spec covers this feature. The layout here is
 //! reverse-engineered from Logi Options+ 2.8 (`devio::Feature4220LockKeyState`
@@ -26,7 +25,6 @@ mod tests;
 #[derive(Feature)]
 #[creatable(id = 0x4220, version = 0)]
 pub struct LockKeyStateFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
@@ -37,9 +35,6 @@ impl LockKeyStateFeature {
         Ok(Self::decode_broadcast(&payload))
     }
 
-    /// Decodes the lock keys from an unsolicited report on this feature's
-    /// index.
-    ///
     /// Infallible on purpose: every bit pattern is a valid lock state, and a
     /// bit this crate does not name is kept rather than dropped.
     #[must_use]
@@ -49,8 +44,6 @@ impl LockKeyStateFeature {
 }
 
 bitflags::bitflags! {
-    /// The lock keys a keyboard reports as engaged.
-    ///
     /// Unnamed bits are legal and kept, so a newer keyboard's extra lock key
     /// never makes the reading fail.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

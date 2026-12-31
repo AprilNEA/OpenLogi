@@ -90,9 +90,9 @@ fn bolt_receiver_info() -> ReceiverInfo {
     }
 }
 
-/// A readable slot's probe result. `Seen` models the fallback a feature-walk
-/// timeout produces (#251): the device still surfaces from its pairing-register
-/// identity, so a timed-out slot counts as readable here.
+/// `Seen` models the fallback a feature-walk timeout produces (#251): the device
+/// still surfaces from its pairing-register identity, so a timed-out slot counts
+/// as readable here.
 fn bolt_slot(slot: u8) -> (PairedDevice, CacheOutcome) {
     bolt_slot_with_identity(slot, [0, 0, 0, slot], true)
 }

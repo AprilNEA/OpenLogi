@@ -1,9 +1,6 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::sync::OnceLock;
 
-/// Resolve a symbol from ApplicationServices, caching the `dlopen`
-/// handle for the process lifetime. Returns `None` if the framework or
-/// symbol is unavailable on this macOS version.
 pub(super) fn symbol(symbol: &CStr) -> Option<*mut c_void> {
     const APP_SERVICES: &CStr =
         c"/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices";
