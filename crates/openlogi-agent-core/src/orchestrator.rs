@@ -58,7 +58,7 @@ pub use settings::{ConfigReload, DeviceSettings, RoutedDevice, SettingError};
 pub use shared_handles::SharedHandles;
 
 use devices::{FollowerCookieState, is_hidpp_device, stable_id};
-use inventory::InventoryState;
+use inventory::Inventory;
 use lights::Lights;
 use reapply::Reapply;
 use reload::desktop_switch;
@@ -104,18 +104,8 @@ pub struct Orchestrator {
     current: usize,
     current_app: Option<String>,
     pointer_context: openlogi_hook::PointerContext,
-    /// Kept so the IPC server can answer the GUI's `inventory()` polls without
-    /// re-enumerating (the agent owns all device I/O). The enum keeps "nothing
-    /// checked yet" and "enumeration broken" distinct from "checked and empty" so
-    /// the GUI can tell them apart.
-    inventory: InventoryState,
+    inventory: Inventory,
     reapply: Reapply,
-    /// Added to the published
-    /// [`PairedDevice::settings_revision`](openlogi_core::device::PairedDevice::settings_revision).
-    /// Disable Keys recovery and backlight writes can change the keyboard, and a
-    /// DPI action the mouse, without a firmware broadcast, so clients need this
-    /// move to read again.
-    settings_epochs: Vec<(DeviceRoute, u64)>,
     lights: Lights,
     /// Shared with the layout writes queued for these keyboards so a write
     /// withdraws itself once a reload turns the setting off or disables the device.
@@ -229,9 +219,8 @@ impl Orchestrator {
                 app: None,
                 target: openlogi_hook::PointerTarget::Unavailable,
             },
-            inventory: InventoryState::Pending,
+            inventory: Inventory::default(),
             reapply: Reapply::default(),
-            settings_epochs: Vec::new(),
             lights: Lights::default(),
             kept_os_layouts: Arc::default(),
             follower_cookies: Arc::default(),
