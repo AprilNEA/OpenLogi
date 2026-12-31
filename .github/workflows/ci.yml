@@ -28,8 +28,8 @@ env:
 
 # Runners: every job runs on Namespace (namespace.so), which sponsors
 # OpenLogi's CI. Labels pick the shape: 2x4 for jobs that compile nothing,
-# 8x16 for the Linux and Windows compile jobs (8x32 for Linux clippy and
-# MSRV, which need the memory), 6x14 for macOS. Namespace has no Intel Macs,
+# 8x16 for the Linux and Windows compile jobs (8x32 for Linux clippy, MSRV and
+# lean proofs, which need the memory), 6x14 for macOS. Namespace has no Intel Macs,
 # so the macOS x86_64 tests run on Apple Silicon under Rosetta 2.
 #
 # Cache policy:
@@ -489,9 +489,10 @@ jobs:
     if: ${{ !cancelled() && needs.fmt.outputs.proofs == 'true' }}
     name: lean proofs
     # `lake check` builds inside bwrap, which needs a privileged runner
-    # container for pivot_root.
+    # container for pivot_root. 32 GB: on 8x16 `lake lint` was killed by signal
+    # 9; it peaked at 18 GB for 9 modules and takes about 2 GB more for each one.
     runs-on:
-      - nscloud-ubuntu-24.04-amd64-8x16-with-features
+      - nscloud-ubuntu-24.04-amd64-8x32-with-features
       - namespace-features:container.privileged=true
     permissions:
       contents: read

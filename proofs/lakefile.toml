@@ -1,5 +1,7 @@
 name = "openlogi-proofs"
 defaultTargets = ["OpenLogi"]
+# Its memory grows by about 2 GB for each module: 18 GB for 9 modules. One module
+# alone (`lake lint -- OpenLogi.GlideCurve`) takes 3 GB.
 lintDriver = "batteries/runLinter"
 
 [leanOptions]

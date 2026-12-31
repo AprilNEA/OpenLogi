@@ -45,4 +45,4 @@ lake lint             # unused arguments, missing doc strings
 lake check            # replays the proofs in the kernel, rejects added axioms
 ```
 
-Run the first three while you work. `lake check` needs [bubblewrap](https://github.com/containers/bubblewrap), so it runs only on Linux, and takes about 13 minutes. CI runs all of them when this directory changes, as the `lean proofs` job; `cargo xtask ci lean` runs that job locally.
+Run the first three while you work. `lake lint` takes about 18 GB of memory for the whole project; `lake lint -- OpenLogi.GlideCurve` checks one module in 3 GB. `lake check` needs [bubblewrap](https://github.com/containers/bubblewrap), so it runs only on Linux, and takes about 13 minutes. CI runs all of them when this directory changes, as the `lean proofs` job; `cargo xtask ci lean` runs that job locally.
