@@ -3,7 +3,7 @@
 //!
 //! [`LiveKeys`] is the state, decided without I/O: which keys are due for a
 //! read, what they show, and what a press or a paging key does. The agent's
-//! watcher reads the due sources through a [`LiveReader`] ([`read_source`]
+//! watcher reads the due sources through a [`LiveReader`] ([`LiveSources::read`]
 //! off the async threads) and hands each value back as it arrives; the
 //! orchestrator draws them into the key faces.
 
@@ -487,61 +487,89 @@ pub fn parse_output(output: &str) -> LiveValue {
     )
 }
 
-/// Read one source. Blocking: run it off the async threads.
-#[must_use]
-pub fn read_source(read: &LiveRead) -> LiveValue {
-    match &read.source {
-        LiveSource::Command(command) => {
-            run_shell(command).map_or_else(LiveValue::unavailable, |out| parse_output(&out))
-        }
-        LiveSource::Volume => volume().map_or_else(LiveValue::unavailable, LiveValue::percent),
-        LiveSource::Battery(_) => read
-            .battery
-            .as_ref()
-            .and_then(|battery| battery.percentage)
-            .map_or_else(LiveValue::unavailable, LiveValue::percent),
-        LiveSource::Clock => {
-            let now = chrono::Local::now();
-            LiveValue::text(now.format("%H:%M").to_string())
-        }
-    }
+/// Reads live sources and owns the commands that takes. Clones share that
+/// ownership, so the agent can [`stop`](Self::stop) the commands its watcher
+/// started.
+#[derive(Clone, Debug, Default)]
+pub struct LiveSources {
+    commands: openlogi_inject::ShellCommands,
 }
 
-/// Run `command` through the platform shell, bounded by [`COMMAND_TIMEOUT`],
-/// and answer its standard output. The shell is the one a bound
-/// [`Action::RunShellCommand`] runs in ([`openlogi_inject::shell_output`]).
-fn run_shell(command: &str) -> Option<String> {
-    openlogi_inject::shell_output(command, COMMAND_TIMEOUT, MAX_OUTPUT)
-}
+impl LiveSources {
+    /// End every running source command and start no other until
+    /// [`Self::resume`]. Blocking, for about a second at most.
+    pub fn stop(&self) {
+        self.commands.stop();
+    }
 
-/// The output volume in percent, from the platform's own tool.
-fn volume() -> Option<u8> {
-    #[cfg(target_os = "linux")]
-    {
-        // `Volume: 0.45` or `Volume: 0.45 [MUTED]`.
-        let out = run_shell("wpctl get-volume @DEFAULT_AUDIO_SINK@")?;
-        let level: f64 = out.split_whitespace().nth(1)?.parse().ok()?;
-        if out.contains("MUTED") {
-            return Some(0);
+    /// Run source commands again, for an agent that stays after all.
+    pub fn resume(&self) {
+        self.commands.resume();
+    }
+
+    /// Read one source. Blocking: run it off the async threads.
+    #[must_use]
+    pub fn read(&self, read: &LiveRead) -> LiveValue {
+        match &read.source {
+            LiveSource::Command(command) => self
+                .run_shell(command)
+                .map_or_else(LiveValue::unavailable, |out| parse_output(&out)),
+            LiveSource::Volume => self
+                .volume()
+                .map_or_else(LiveValue::unavailable, LiveValue::percent),
+            LiveSource::Battery(_) => read
+                .battery
+                .as_ref()
+                .and_then(|battery| battery.percentage)
+                .map_or_else(LiveValue::unavailable, LiveValue::percent),
+            LiveSource::Clock => {
+                let now = chrono::Local::now();
+                LiveValue::text(now.format("%H:%M").to_string())
+            }
         }
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a level clamped to 0–100 before the cast"
-        )]
-        let percent = (level * 100.0).round().clamp(0.0, 100.0) as u8;
-        Some(percent)
     }
-    #[cfg(target_os = "macos")]
-    {
-        run_shell("/usr/bin/osascript -e 'output volume of (get volume settings)'")?
-            .trim()
-            .parse()
-            .ok()
+
+    /// Run `command` through the platform shell, bounded by
+    /// [`COMMAND_TIMEOUT`], and answer its standard output. The shell is the
+    /// one a bound [`Action::RunShellCommand`] runs in
+    /// ([`openlogi_inject::ShellCommands`]).
+    fn run_shell(&self, command: &str) -> Option<String> {
+        self.commands.output(command, COMMAND_TIMEOUT, MAX_OUTPUT)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        None
+
+    /// The output volume in percent, from the platform's own tool.
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        expect(clippy::unused_self, reason = "no volume reader on this platform")
+    )]
+    fn volume(&self) -> Option<u8> {
+        #[cfg(target_os = "linux")]
+        {
+            // `Volume: 0.45` or `Volume: 0.45 [MUTED]`.
+            let out = self.run_shell("wpctl get-volume @DEFAULT_AUDIO_SINK@")?;
+            let level: f64 = out.split_whitespace().nth(1)?.parse().ok()?;
+            if out.contains("MUTED") {
+                return Some(0);
+            }
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a level clamped to 0–100 before the cast"
+            )]
+            let percent = (level * 100.0).round().clamp(0.0, 100.0) as u8;
+            Some(percent)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.run_shell("/usr/bin/osascript -e 'output volume of (get volume settings)'")?
+                .trim()
+                .parse()
+                .ok()
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            None
+        }
     }
 }
 
@@ -552,7 +580,7 @@ mod tests {
     use super::*;
 
     /// The app offers the volume source where `LiveSource::is_readable_here`
-    /// says it reads, so that answer must match the platforms [`volume`] has
+    /// says it reads, so that answer must match the platforms [`LiveSources::volume`] has
     /// a reader for — the cfg arms above. A new backend changes both.
     #[test]
     fn the_volume_is_readable_exactly_where_it_has_a_reader() {

@@ -49,6 +49,7 @@ use tracing::{debug, info, warn};
 use openlogi_ipc::ClientKind;
 
 use self::transition::{Replacement, WatcherFleet};
+use crate::live_keys::LiveKeyWatcher;
 use crate::shutdown::{self, ShutdownRequest, ShutdownRequests, ShutdownSignals};
 use crate::startup::{self, Core, InputServices};
 use crate::virtual_keyboard::VirtualKeyboard;
@@ -234,6 +235,7 @@ impl Wanted {
             observable,
             event_monitor,
             inputs,
+            live_keys,
             backlight_overlay,
             ring_haptics,
             #[cfg(target_os = "macos")]
@@ -252,6 +254,7 @@ impl Wanted {
                 observable,
                 event_monitor,
                 inputs,
+                live_keys,
                 backlight_overlay,
                 ring_haptics,
                 signals,
@@ -279,6 +282,7 @@ struct Running {
     observable: Arc<ObservableState>,
     event_monitor: Arc<EventMonitor>,
     inputs: InputServices,
+    live_keys: LiveKeyWatcher,
     backlight_overlay: BacklightOverlayManager,
     ring_haptics: server::RingHapticPlayer,
     signals: ShutdownSignals,
@@ -781,7 +785,9 @@ impl Running {
 
     #[cfg(all(unix, not(target_os = "macos")))]
     fn restart(&mut self, Replacement { path, retry }: Replacement) {
+        self.live_keys.stop_commands();
         let error = crate::binary_watch::replace_process(&path);
+        self.live_keys.resume_commands();
         warn!(%error, path = %path.display(), "exec of the updated agent failed — restoring the current image and retrying");
         self.restart_hidpp_watchers();
         let _ = retry.send(());
@@ -861,6 +867,7 @@ impl Running {
         shutdown::release_hook_and_exit(
             self.hook.take(),
             &mut self.inputs,
+            &self.live_keys,
             std::mem::take(&mut self.virtual_keyboard),
             reason,
             tray_guard,

@@ -1,4 +1,4 @@
-//! A shell command's whole process tree, for [`super::shell_output`].
+//! A shell command's whole process tree, for [`super::ShellCommands`].
 //!
 //! Killing the shell alone leaves the processes it started running — a
 //! pipeline's stages, a command it put in the background — and those keep

@@ -25,6 +25,7 @@ use openlogi_hook::Hook;
 use tokio::sync::Mutex;
 use tracing::warn;
 
+use crate::live_keys::LiveKeyWatcher;
 use crate::server::AgentServer;
 use crate::{pairing, server};
 
@@ -34,6 +35,7 @@ pub(crate) struct Core {
     pub(crate) observable: Arc<ObservableState>,
     pub(crate) event_monitor: Arc<EventMonitor>,
     pub(crate) inputs: InputServices,
+    pub(crate) live_keys: LiveKeyWatcher,
     pub(crate) backlight_overlay: BacklightOverlayManager,
     pub(crate) ring_haptics: server::RingHapticPlayer,
     #[cfg(target_os = "macos")]
@@ -65,7 +67,7 @@ pub(crate) async fn bootstrap(config: Config) -> Option<Core> {
     // The GUI's first poll starts the janitor that turns it back off.
     let event_monitor = Arc::new(EventMonitor::default());
     // Keypad keys that show a live value.
-    tokio::spawn(crate::live_keys::watch(Arc::clone(&orchestrator)));
+    let live_keys = LiveKeyWatcher::spawn(Arc::clone(&orchestrator));
 
     let pairing = Arc::new(pairing::PairingManager::new(
         shared.clone(),
@@ -87,6 +89,7 @@ pub(crate) async fn bootstrap(config: Config) -> Option<Core> {
         observable,
         event_monitor,
         inputs,
+        live_keys,
         backlight_overlay,
         ring_haptics: server.ring_haptics.clone(),
         #[cfg(target_os = "macos")]
@@ -133,7 +136,7 @@ pub(crate) struct InputServices {
 }
 
 impl InputServices {
-    fn start(shared: &SharedHandles) -> Option<Self> {
+    pub(crate) fn start(shared: &SharedHandles) -> Option<Self> {
         let ring = Arc::new(ActionRingManager::default());
         let (sender, triggers) = tokio::sync::mpsc::unbounded_channel();
         let action_runtime = match ActionRuntime::new(

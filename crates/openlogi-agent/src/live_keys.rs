@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use openlogi_agent_core::live_keys::{LiveReader, read_source};
+use openlogi_agent_core::live_keys::{LiveReader, LiveSources};
 use openlogi_agent_core::orchestrator::Orchestrator;
 use openlogi_core::config::PictureRevisions;
 use tokio::sync::{Mutex, mpsc};
@@ -22,9 +22,43 @@ use tracing::debug;
 /// How often the watcher looks for due keys and ended activations.
 const TICK: Duration = Duration::from_secs(1);
 
+/// The running watcher's source commands. Dropping it ends them, which covers
+/// an agent that leaves before it armed; the armed exit calls
+/// [`Self::stop_commands`], as `process::exit` runs no destructors.
+pub(crate) struct LiveKeyWatcher {
+    sources: LiveSources,
+}
+
+impl LiveKeyWatcher {
+    pub(crate) fn spawn(orchestrator: Arc<Mutex<Orchestrator>>) -> Self {
+        let sources = LiveSources::default();
+        tokio::spawn(watch(orchestrator, sources.clone()));
+        Self { sources }
+    }
+
+    /// End the running source commands before this image does: each leads its
+    /// own process group and would outlive it, with nobody left to keep its
+    /// time limit.
+    pub(crate) fn stop_commands(&self) {
+        self.sources.stop();
+    }
+
+    /// Undo [`Self::stop_commands`] when a replacement did not happen.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub(crate) fn resume_commands(&self) {
+        self.sources.resume();
+    }
+}
+
+impl Drop for LiveKeyWatcher {
+    fn drop(&mut self) {
+        self.stop_commands();
+    }
+}
+
 /// Keep the live keys current until the process exits.
-pub(crate) async fn watch(orchestrator: Arc<Mutex<Orchestrator>>) {
-    let mut reader = LiveReader::new(read_source);
+async fn watch(orchestrator: Arc<Mutex<Orchestrator>>, sources: LiveSources) {
+    let mut reader = LiveReader::new(move |read: &_| sources.read(read));
     let mut tick = live_tick();
     let (pictures_tx, mut pictures_rx) = mpsc::unbounded_channel();
     // At most one picture-version read at a time: one stuck on an
@@ -93,6 +127,107 @@ fn live_tick() -> Interval {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Set for the agent [`agent_exit_ends_live_commands`] starts: the file
+    /// its live command writes its pid to.
+    #[cfg(unix)]
+    const EXITING_AGENT: &str = "OPENLOGI_TEST_EXITING_AGENT";
+
+    /// A command still running when the agent leaves ends with it. The exit
+    /// ends the process, so the test starts itself again as the agent that
+    /// leaves.
+    #[cfg(unix)]
+    #[test]
+    fn agent_exit_ends_live_commands() {
+        use std::process::{Command, Stdio};
+
+        if let Some(pid_file) = std::env::var_os(EXITING_AGENT) {
+            leave_while_a_command_runs(&PathBuf::from(pid_file));
+        }
+        let dir = tempfile::tempdir().expect("a directory for the pid");
+        let pid_file = dir.path().join("pid");
+        let left = Command::new(std::env::current_exe().expect("this test binary"))
+            .args(["--exact", "live_keys::tests::agent_exit_ends_live_commands"])
+            .env(EXITING_AGENT, &pid_file)
+            .stdout(Stdio::null())
+            .status()
+            .expect("the agent starts");
+        assert!(left.success(), "{left}");
+
+        let pid = std::fs::read_to_string(&pid_file).expect("the command ran");
+        let alive = || {
+            Command::new("kill")
+                .args(["-0", pid.trim()])
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        let survived = alive();
+        if survived {
+            let _ = Command::new("kill").args(["-9", pid.trim()]).status();
+        }
+        assert!(!survived, "the command outlived the agent");
+    }
+
+    /// Be an agent whose live key's command runs, and leave the way a quit
+    /// does.
+    #[cfg(unix)]
+    fn leave_while_a_command_runs(pid_file: &std::path::Path) -> ! {
+        use openlogi_agent_core::live_keys::{LiveKeys, LiveRead};
+        use openlogi_agent_core::observable::ObservableState;
+        use openlogi_core::binding::{ButtonId, GridKey, GridSlot, KeypadPage};
+        use openlogi_core::config::{Config, LiveKey, LiveSource};
+
+        use crate::startup::InputServices;
+        use crate::virtual_keyboard::VirtualKeyboard;
+
+        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+        let _entered = runtime.enter();
+        let orchestrator = Orchestrator::new(
+            Config::default(),
+            Arc::new(ObservableState::new("test".into())),
+        );
+        let mut inputs = InputServices::start(&orchestrator.shared()).expect("the input workers");
+        let watcher = LiveKeyWatcher::spawn(Arc::new(Mutex::new(orchestrator)));
+
+        let key = LiveKey::new(LiveSource::Command(format!(
+            "echo $$ > '{}'; sleep 30; true",
+            pid_file.display()
+        )));
+        let id = (
+            "pad".to_owned(),
+            ButtonId::Grid(GridSlot {
+                page: KeypadPage::FIRST,
+                key: GridKey::Middle,
+            }),
+        );
+        let (id, source, ticket) = LiveKeys::default()
+            .due([(id, &key)], Instant::now())
+            .pop()
+            .expect("a new key is due");
+        let sources = watcher.sources.clone();
+        std::thread::spawn(move || {
+            sources.read(&LiveRead {
+                id,
+                ticket,
+                source,
+                battery: None,
+            })
+        });
+        let begun = Instant::now();
+        while std::fs::read_to_string(pid_file).map_or(true, |pid| !pid.ends_with('\n')) {
+            assert!(begun.elapsed() < Duration::from_secs(4), "no command ran");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        crate::shutdown::release_hook_and_exit(
+            None,
+            &mut inputs,
+            &watcher,
+            VirtualKeyboard::default(),
+            "test",
+            None,
+        )
+    }
 
     /// With the clock paused, Tokio jumps straight to the next deadline: the
     /// first tick must land a full period after the watcher starts, not at

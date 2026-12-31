@@ -27,8 +27,10 @@ pub use macos::{VirtualKeyboard, is_virtual_keyboard_product, zoom_gesture_engag
 #[cfg(any(target_os = "macos", test))]
 mod space_switch;
 
+mod shell_commands;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod shell_tree;
+pub use shell_commands::ShellCommands;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -347,80 +349,6 @@ fn run_to_end(mut command: std::process::Command, kind: &'static str) {
         Ok(status) => tracing::warn!(kind, %status, "script exited with an error"),
         Err(error) => tracing::warn!(kind, %error, "script could not start"),
     }
-}
-
-/// Run `cmd` through the platform shell — the same process
-/// [`Action::RunShellCommand`] starts — and answer its standard output, at
-/// most `max_bytes` of it decoded lossily. `None` when it could not start, or
-/// when it or its output ran past `timeout`; the shell is then killed.
-///
-/// Blocking: call it off the async threads. Every process the command starts
-/// ends with it (its process group or job object): a pipeline stage or a
-/// background child cannot outlive the answer or keep its reader waiting.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-#[must_use]
-pub fn shell_output(cmd: &str, timeout: std::time::Duration, max_bytes: usize) -> Option<String> {
-    use std::io::Read as _;
-    use std::process::Stdio;
-    use std::time::{Duration, Instant};
-
-    let deadline = Instant::now() + timeout;
-    let mut command = platform::shell_command(cmd);
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let (mut child, tree) = shell_tree::ProcessTree::spawn(&mut command)
-        .inspect_err(|error| tracing::warn!(%error, "shell command not started"))
-        .ok()?;
-    let Some(stdout) = child.stdout.take() else {
-        drop(tree);
-        let _ = child.kill();
-        let _ = child.wait();
-        return None;
-    };
-    // Read on its own thread, so a command that writes more than the pipe
-    // holds is not stalled by a wait that never drains it.
-    let (sender, output) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let read = stdout
-            .take(u64::try_from(max_bytes).unwrap_or(u64::MAX))
-            .read_to_end(&mut bytes);
-        let _ = sender.send(read.map(|_| bytes));
-    });
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            _ => {
-                drop(tree);
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
-    // What the shell left running ends now, so its output pipe closes.
-    drop(tree);
-    let bytes = output
-        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .ok()?
-        .ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-/// No platform shell: nothing runs.
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-#[must_use]
-pub fn shell_output(
-    _cmd: &str,
-    _timeout: std::time::Duration,
-    _max_bytes: usize,
-) -> Option<String> {
-    None
 }
 
 /// No pipes: a child the command leaves running in the background then cannot
@@ -1163,10 +1091,13 @@ mod tests {
         let cmd = r#"echo {"label":"OK","progress":42}"#;
         #[cfg(not(windows))]
         let cmd = r#"echo '{"label":"OK","progress":42}'"#;
-        let out = super::shell_output(cmd, Duration::from_secs(10), 4096).expect("the shell runs");
+        let out = super::ShellCommands::default()
+            .output(cmd, Duration::from_secs(10), 4096)
+            .expect("the shell runs");
         assert_eq!(out.trim(), r#"{"label":"OK","progress":42}"#);
-        let capped =
-            super::shell_output("echo 0123456789", Duration::from_secs(10), 4).expect("runs");
+        let capped = super::ShellCommands::default()
+            .output("echo 0123456789", Duration::from_secs(10), 4)
+            .expect("runs");
         assert_eq!(capped, "0123");
     }
 
@@ -1178,8 +1109,9 @@ mod tests {
     fn the_suggested_live_key_command_prints_the_time() {
         use std::time::Duration;
         let command = openlogi_core::config::LiveSource::example_command();
-        let out =
-            super::shell_output(command, Duration::from_secs(10), 4096).expect("the shell runs");
+        let out = super::ShellCommands::default()
+            .output(command, Duration::from_secs(10), 4096)
+            .expect("the shell runs");
         let line = out.lines().next().unwrap_or_default();
         assert!(
             shows_a_time(line),
@@ -1241,7 +1173,8 @@ mod tests {
         #[cfg(not(windows))]
         let cmd = "sleep 30 & echo done";
         let started = Instant::now();
-        let out = super::shell_output(cmd, Duration::from_secs(20), 4096)
+        let out = super::ShellCommands::default()
+            .output(cmd, Duration::from_secs(20), 4096)
             .expect("the shell finishes before its timeout");
         assert!(out.contains("done"), "{out}");
         assert!(started.elapsed() < Duration::from_secs(10));
@@ -1258,7 +1191,7 @@ mod tests {
         let cmd = "sleep 30";
         let started = Instant::now();
         assert_eq!(
-            super::shell_output(cmd, Duration::from_millis(300), 4096),
+            super::ShellCommands::default().output(cmd, Duration::from_millis(300), 4096),
             None
         );
         assert!(started.elapsed() < Duration::from_secs(10));
