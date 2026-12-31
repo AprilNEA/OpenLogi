@@ -1,3 +1,5 @@
+//! Shared action-catalog rows and menu surfaces used by binding editors.
+
 use std::rc::Rc;
 
 use gpui::{

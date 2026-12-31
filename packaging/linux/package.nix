@@ -1,3 +1,8 @@
+# Nix package for OpenLogi on Linux (CLI + agent + GUI/overlay).
+#
+# Build via the flake in packaging/:
+#   nix build ./packaging#openlogi
+#
 # Dependencies come from rustPlatform's `cargoLock` (importCargoLock), not
 # fetchCargoVendor. The latter's single cargoHash covers one FOD containing
 # every dependency plus a copy of Cargo.lock, and the lock embeds the local

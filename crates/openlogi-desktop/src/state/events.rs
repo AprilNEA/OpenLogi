@@ -1,7 +1,12 @@
+//! The events [`AppState`] emits, the one place that emits them, and the one
+//! filter device panels listen through.
+//!
 //! A mutator decides which [`StateEvent`] its change causes and returns it as
 //! [`StateEvents`]; [`AppState::apply`] emits what the mutation reported. Views
 //! therefore never pick an event, and mutators stay free of a GPUI context so
-//! plain `#[test]`s can drive them.
+//! plain `#[test]`s can drive them. On the receiving side a panel names the
+//! events it renders and [`AppState::repaint_on`] decides whether one of them
+//! is about the device on screen.
 
 use gpui::{App, Context, EventEmitter, Subscription};
 

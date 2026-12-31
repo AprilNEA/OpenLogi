@@ -1,7 +1,10 @@
-//! `actool` renders an Icon Composer document into both an `.icns` (what macOS
-//! 13 through 25 draw, and what every list of our processes reads) and an asset
-//! catalog (what macOS 26 composes the layered icon from). Neither is a source
-//! file; both are build outputs of the same document.
+//! The macOS pipeline: Icon Composer documents in, an app bundle's icons out.
+//!
+//! `actool` renders a document — layers, fill and material, versioned as JSON
+//! plus its artwork — into both an `.icns` (what macOS 13 through 25 draw, and
+//! what every list of our processes reads) and an asset catalog (what macOS 26
+//! composes the layered icon from). Neither is a source file; both are build
+//! outputs of the same document.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;

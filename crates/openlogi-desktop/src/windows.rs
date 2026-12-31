@@ -1,6 +1,17 @@
+//! Application windows — the main window plus the auxiliary ones (Settings,
+//! Add Device, …) — and a registry that keeps each one a singleton. About and
+//! Updates are pages inside Settings, not their own windows.
+//!
 //! macOS apps open exactly one Settings window: re-triggering the menu item, ⌘,
 //! or a footer link focuses the existing window rather than stacking a second
-//! copy.
+//! copy. [`WindowRegistry`] holds a [`WindowSlot`] per window;
+//! [`open_or_focus`] activates the window when it is still open, otherwise
+//! opens a fresh one wired for per-window light/dark tracking via
+//! [`crate::ui::theme::apply_from_settings`].
+//!
+//! Every window opens through a [`WindowFit`], which shrinks its authored size
+//! and floor to the display's work area so none starts with its titlebar or
+//! lower edge off-screen.
 
 pub mod add_device;
 pub mod flow;

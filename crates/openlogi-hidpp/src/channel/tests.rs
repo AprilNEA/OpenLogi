@@ -1,3 +1,5 @@
+//! Channel tests: the shared fixtures, and one module per area.
+
 use super::mock::{MockRawHidChannel, channel_with_reader};
 use super::*;
 use std::{

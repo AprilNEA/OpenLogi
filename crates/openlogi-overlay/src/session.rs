@@ -1,3 +1,7 @@
+//! Two things that decide when this process should stop showing a ring, or
+//! stop running at all: the native click-away monitor, and the `succession`
+//! role that binds exactly one overlay to one agent run.
+
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicU64, AtomicUsize, Ordering},

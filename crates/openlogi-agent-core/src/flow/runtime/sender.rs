@@ -1,5 +1,12 @@
-//! The switches are prepared first, so every read happens before the peer
-//! hears of the transfer.
+//! Handing this host's devices to a peer.
+//!
+//! One task runs one outgoing transfer in two phases. The hardware phase
+//! takes the exclusive receiver lease within [`LEASE_BUDGET`] and prepares
+//! each device's switch, so every read happens before the peer hears of the
+//! transfer. The negotiation phase sends the request, writes the prepared
+//! switches while the accept's write window is open and device I/O is
+//! allowed, releases the lease, and then either cancels the transfer (no
+//! write started) or waits for the peer's result. Every step has a deadline.
 
 use std::future::Future;
 use std::hash::{BuildHasher as _, RandomState};

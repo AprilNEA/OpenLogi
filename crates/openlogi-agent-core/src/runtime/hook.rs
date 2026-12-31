@@ -1,3 +1,8 @@
+//! OS-hook capture and gesture interpretation.
+//!
+//! Installs the platform hook lazily, reads atomically published button maps,
+//! and converts callback-thread mouse/key input into the shared action runtime.
+
 mod diverted;
 
 use std::cell::RefCell;

@@ -1,3 +1,5 @@
+//! Pairing-nonce commitments and short authentication string derivation.
+//!
 //! The pairing ceremony is commit-then-reveal (FLOW-PROTOCOL.md §Pairing):
 //! the initiator commits to its nonce, the responder answers with its own
 //! nonce, and the initiator then opens the commitment. Neither side can choose

@@ -1,10 +1,24 @@
-//! Without the icon the app has no visible presence at all once the GUI window
-//! is closed — the agent keeps working but the user has no way to tell, or to
-//! get the window back (#347).
+//! The agent's Windows notification-area (tray) icon.
+//!
+//! Mirrors the macOS menu-bar item ([`crate::tray`]): the always-on agent
+//! hosts the tray, the GUI is on-demand. Without it the app has no visible
+//! presence at all once the GUI window is closed — the agent keeps working
+//! but the user has no way to tell, or to get the window back (#347).
 //!
 //! The menu is smaller than macOS's: Settings / About / Check-for-Updates go
 //! through `openlogi://` deeplinks there, and Windows has no scheme
-//! registration yet.
+//! registration yet — so just "Show Main Window" (also the left-click action)
+//! and "Quit OpenLogi". Show focuses the running GUI if there is one (a
+//! second launch would exit on the `openlogi.lock` singleton) or spawns the
+//! sibling `OpenLogi.exe` / `openlogi-desktop.exe`. Quit terminates the GUI
+//! first — a surviving GUI's IPC retry loop would immediately respawn the
+//! agent we are quitting — then exits.
+//!
+//! Everything runs on one dedicated thread: the hidden window, its message
+//! pump, and the menu. The icon is re-added when a `TaskbarCreated`
+//! broadcast finds it gone (an Explorer restart), and the glyph tracks the
+//! taskbar theme (black on a light taskbar, white on a dark one) at install
+//! time.
 
 #![expect(
     unsafe_code,

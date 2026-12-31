@@ -1,3 +1,6 @@
+//! Restart the agent when its on-disk executable is replaced — and stop it when
+//! that executable goes away for good.
+//!
 //! An app update (Homebrew cask, the in-app updater, a dev rebuild) swaps the
 //! bundle on disk while the old agent keeps running. launchd only restarts the
 //! process when it *exits*, so nothing would pick up the new binary until the
@@ -5,7 +8,8 @@
 //! IPC protocol on a version bump, sitting on its connecting screen with no way
 //! forward. Watching our own executable and replacing the process image once it
 //! changes keeps "the running agent is the installed binary" true within a few
-//! ticks, with no launchd or GUI involvement.
+//! ticks, with no launchd or GUI involvement. How a restart is actually carried
+//! out differs per OS and lives in [`relaunch`].
 //!
 //! The same stat answers the uninstall question. Dragging the app to the Trash
 //! does not stop the agent: it keeps running from the trashed bundle with its

@@ -1,4 +1,10 @@
-//! Only the order the process has to start in lives here.
+//! OpenLogi's desktop app: process bootstrap.
+//!
+//! Only the order the process has to start in lives here — logging, the
+//! single-instance guard, config, the UI locale, then the IPC client to the
+//! agent that owns every device. Everything past the GPUI `run` call belongs
+//! to [`runtime`], which owns the event loop and the state outliving any one
+//! event, and to [`windows`], which owns the windows themselves.
 
 // Without this Windows runs the exe as a console app and pops a terminal
 // window behind the UI. Debug builds keep the console so logs stay visible.

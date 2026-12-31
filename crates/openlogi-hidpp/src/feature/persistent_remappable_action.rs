@@ -1,4 +1,5 @@
-//! Implements the `PersistentRemappableAction` feature (ID `0x1c00`).
+//! Implements the `PersistentRemappableAction` feature (ID `0x1c00`) that
+//! persistently remaps a device control to a different HID action.
 //!
 //! Controls are identified by the same [`ControlId`]s as
 //! [`ReprogControls`](super::reprog_controls) (`0x1b04`); when both features are

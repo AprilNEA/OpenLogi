@@ -1,3 +1,5 @@
+//! The Bolt receiver probe: slot completeness, and the register-phase wait against the I/O budget.
+
 use super::*;
 
 fn paired_slots(probe: &NodeProbe) -> Vec<u8> {

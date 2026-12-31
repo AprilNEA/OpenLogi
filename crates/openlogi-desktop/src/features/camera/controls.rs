@@ -1,8 +1,15 @@
+//! Camera controls and profiles.
+//!
 //! Each slider drives a UVC control straight on the device, so a change is
 //! seen by every app that opens the camera — Google Meet, Zoom, OBS — not just
 //! our preview. Values are persisted per-camera and re-applied over USB when
 //! the camera is next viewed, since the hardware only holds them until it
-//! loses power.
+//! loses power. Focus/exposure/white-balance carry an Auto chip mirroring the
+//! device's auto modes; their sliders disable while auto owns the value.
+//!
+//! Profiles are one-click control snapshots: three built-ins (Default /
+//! Streaming / Video call) plus user-saved customs, applied to the hardware in
+//! a single batched device-open.
 
 use std::sync::Arc;
 use std::time::Duration;

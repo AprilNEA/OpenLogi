@@ -1,3 +1,6 @@
+//! Binding-map construction: overlay the stored per-device (and per-app)
+//! bindings on top of the built-in defaults.
+//!
 //! Keyed by `config_key` (`Option<&str>`) rather than any UI device record so
 //! both the agent and the GUI can build the effective map from a [`Config`].
 

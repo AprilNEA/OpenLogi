@@ -1,5 +1,15 @@
+//! The "Add device" window — drives a wireless pairing session.
+//!
 //! Pairing runs in the **agent** (it owns device I/O, so it opens the receiver,
-//! not the GUI).
+//! not the GUI). This window is a thin state machine that talks to the agent
+//! over IPC:
+//!
+//! - The buttons send [`StartPairing`] / [`PairDevice`] / [`CancelPairing`]
+//!   through the agent IPC client.
+//! - [`PairingUi`] — the latest session state, taken from the agent's observed
+//!   state by the runtime via [`apply_state`], or a refusal the agent never
+//!   turned into a session via [`apply_undeliverable`]. The view observes it
+//!   and repaints on change.
 //!
 //! Bolt is interactive (discover → pick → enter a passkey on the device);
 //! Unifying just opens a lock and waits for the next device to link, so it

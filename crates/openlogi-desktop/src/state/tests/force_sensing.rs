@@ -1,3 +1,7 @@
+//! Press force: a release writes the device through the agent, and the
+//! newest write's read-back is shown, and saved when it is the force asked
+//! for.
+
 use super::fn_lock::drain;
 pub(crate) use super::pointer_speed::install;
 use super::*;

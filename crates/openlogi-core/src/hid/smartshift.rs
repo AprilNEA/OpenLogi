@@ -1,4 +1,8 @@
-//! HID++ `SmartShift Enhanced` (feature `0x2111`).
+//! HID++ `SmartShift Enhanced` (feature `0x2111`) — wheel ratchet ↔
+//! free-spin control with sensitivity threshold.
+//!
+//! The protocol-level `0x2111` wrapper lives in `openlogi-hidpp`; this module
+//! keeps OpenLogi's IPC/config-facing mode and status types.
 //!
 //! Mode encoding (consistent across 0x2110 / 0x2111):
 //! - `wheelMode` `1` = free-spin (no ratchet, infinite scroll), `2` =

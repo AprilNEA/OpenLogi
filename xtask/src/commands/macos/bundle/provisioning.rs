@@ -1,11 +1,16 @@
+//! The agent's provisioning profile: what lets a release claim the HID
+//! virtual-device entitlement.
+//!
 //! The agent types shortcut keys through a virtual HID keyboard
 //! (`openlogi_inject::VirtualKeyboard`), and creating one needs the restricted
 //! `com.apple.developer.hid.virtual.device` entitlement. A restricted
-//! entitlement is valid only with a provisioning profile that grants it: AMFI
-//! kills a process that claims one without such a profile, before `main` runs.
-//! A profile and the claim it backs must therefore ship together or not at all,
-//! so this module owns both. Without a profile, the agent is signed without
-//! entitlements and its keys stay on `CGEventPost`.
+//! entitlement is valid only with a provisioning profile that grants it:
+//! AMFI kills a process that claims one without such a profile, before `main`
+//! runs. A profile and the claim it backs must therefore ship together or not
+//! at all, so this module owns both. Given a profile, it embeds the profile in
+//! the agent and writes the entitlements the agent is signed with. Without
+//! one, the agent is signed without entitlements and its keys stay on
+//! `CGEventPost`.
 //!
 //! Every check a broken profile would fail at the user's first launch runs
 //! here, before anything is built or signed: the platform, the device scope,

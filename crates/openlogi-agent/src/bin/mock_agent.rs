@@ -1,5 +1,9 @@
-//! The GUI needs zero changes: it connects, handshakes the real
-//! [`PROTOCOL_VERSION`], and renders whatever this binary scripts.
+//! Hardware-free mock agent for GUI development.
+//!
+//! Serves the same tarpc [`Agent`] service as the real agent, from a scripted
+//! in-memory inventory: no HID I/O, no input hook, no Accessibility. The GUI
+//! needs zero changes; it connects, handshakes the real [`PROTOCOL_VERSION`],
+//! and renders whatever this binary scripts.
 //!
 //! ```sh
 //! cargo run -p openlogi-agent --bin openlogi-agent-mock
@@ -13,10 +17,32 @@
 //! socket instead, where the shared `agent.lock` keeps the mock and a real
 //! agent from running at the same time in either direction.
 //!
-//! A semantic device profile loaded with `--fixture` runs in frozen test time:
-//! camera, foreground application, battery, and pairing never advance from wall
-//! time. The built-in demo covers every panel and both route kinds without
-//! hardware.
+//! With no arguments it retains the animated scripted demo. A semantic device
+//! profile loaded with `--fixture` runs in frozen test time instead: camera,
+//! foreground application, battery, and pairing never advance from wall time.
+//!
+//! Built-in demo behavior:
+//!
+//! - A Bolt receiver with an online mouse (DPI + SmartShift + battery that
+//!   drains ~1%/minute), an offline mouse, and a lighting-capable keyboard,
+//!   plus one directly-attached mouse — covering every panel and both route
+//!   kinds without hardware.
+//! - A standalone Litra light whose power / brightness / temperature writes
+//!   persist, and a `camera_active` flag that flips every 30s so the
+//!   camera-linked light rendering has something to follow.
+//! - DPI / SmartShift writes persist in memory and read back, so sliders and
+//!   toggles behave like a live device.
+//! - `start_pairing` runs a scripted Bolt flow: discovery → passkey → paired,
+//!   and the paired keyboard joins the inventory.
+//! - `start_flow_pairing` runs a scripted Flow pairing: two nearby computers
+//!   appear, any of them or a typed address shows a code, and once both users
+//!   confirm, the peer is saved in `config.toml` as the agent saves it.
+//!
+//! While it runs, the mock reads one console command per stdin line (`help`
+//! lists them) and changes what it reports: a device's battery, link, or
+//! failing reads and writes; a lock-key or backlight indicator; frozen test
+//! time; a Flow peer's link or the other side of Flow pairing; or every
+//! client connection, dropped as an agent restart drops them.
 
 use std::ffi::OsString;
 use std::fs;

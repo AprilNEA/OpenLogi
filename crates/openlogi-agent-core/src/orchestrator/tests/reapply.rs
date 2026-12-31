@@ -1,3 +1,5 @@
+//! Which devices re-apply their volatile settings, and how many confirming passes they get.
+
 use super::*;
 use crate::orchestrator::ForcedReapply;
 use std::collections::BTreeMap;

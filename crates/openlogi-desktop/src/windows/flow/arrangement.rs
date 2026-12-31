@@ -1,3 +1,9 @@
+//! The arrangement: this computer in the centre and each peer beyond the edge
+//! of this computer's screen that leads to it.
+//!
+//! A peer moves by dragging its tile onto another edge, or with the arrow
+//! keys once it is selected. Peers with no edge wait in a tray underneath.
+
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
     AppContext as _, Context, InteractiveElement as _, IntoElement, KeyDownEvent,

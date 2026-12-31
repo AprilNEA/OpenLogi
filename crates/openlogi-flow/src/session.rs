@@ -1,6 +1,9 @@
-//! The manager does not consume RPC or notification streams; embedders obtain
-//! the current [`FlowConnection`] through [`PeerSessionHandle`] and retain
-//! ownership of application protocol handling.
+//! Long-lived peer sessions over discovered address hints.
+//!
+//! The manager owns connection establishment and Ping/Pong datagrams. It does
+//! not consume RPC or notification streams; embedders obtain the current
+//! [`FlowConnection`] through [`PeerSessionHandle`] and retain ownership of
+//! application protocol handling.
 
 use std::{
     collections::{BTreeMap, BTreeSet},

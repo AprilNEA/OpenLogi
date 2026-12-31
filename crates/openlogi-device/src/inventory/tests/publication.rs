@@ -1,3 +1,5 @@
+//! What a settled tick publishes: exact routes, retired channels, ledger replay and tick health.
+
 use super::*;
 
 #[test]

@@ -1,3 +1,5 @@
+//! Frozen Flow frame envelope and protobuf payload helpers.
+
 use std::io;
 
 use buffa::Message;

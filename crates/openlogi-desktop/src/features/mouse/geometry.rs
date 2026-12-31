@@ -1,3 +1,8 @@
+//! Geometry helpers for the centre mouse model.
+//!
+//! These functions keep Logitech asset coordinate translation and fallback
+//! label layout separate from the GPUI element tree in `view`.
+
 use openlogi_assets::ImageEntry;
 use openlogi_core::binding::{ButtonId, GamingLayout};
 

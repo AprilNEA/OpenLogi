@@ -1,3 +1,5 @@
+//! Peer-address hints from mDNS and manually configured host strings.
+//!
 //! Discovery never establishes identity. Every address returned here is only a
 //! dial hint; the transport authenticates the responding machine against its
 //! Ed25519 public key during mutual TLS.

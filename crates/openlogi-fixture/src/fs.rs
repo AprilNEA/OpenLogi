@@ -1,3 +1,5 @@
+//! Opt-in filesystem boundary for strictly verified fixture assets.
+
 use std::collections::BTreeMap;
 use std::fs::{self, DirEntry};
 use std::path::{Path, PathBuf};

@@ -1,10 +1,22 @@
-//! These controls are *not* AVFoundation settings: they're USB Video Class
-//! control
+//! Device-level UVC Processing-Unit controls (brightness/contrast/…) over IOKit.
+//!
+//! These are *not* AVFoundation settings: they're USB Video Class control
 //! transfers to the camera's Processing Unit, so a change lands in the camera's
 //! own registers and is seen by every app — Google Meet, Zoom, OBS — not just
 //! our preview. This is the same mechanism `uvc-util` and "Webcam Settings" use,
 //! and it works while the camera is streaming because the request rides the
 //! default control endpoint, which the streaming driver does not own.
+//!
+//! Flow: match the USB device by vendor/product id (disambiguating on the
+//! AVFoundation `unique_id`'s location id when several identical cameras are
+//! attached), open it via the IOKit `IOUSBDeviceInterface` plug-in, parse the
+//! configuration descriptor for the VideoControl interface number and the
+//! Processing-Unit id, then issue UVC `GET_*`/`SET_CUR` requests.
+//!
+//! The IOKit handles themselves live in [`iokit`], which owns every `unsafe`
+//! block in this backend and hands the descriptor up as a plain `&[u8]`.
+//! What speed each camera's USB link runs at, as enumeration sees it, is
+//! [`link`]'s.
 
 mod iokit;
 mod link;

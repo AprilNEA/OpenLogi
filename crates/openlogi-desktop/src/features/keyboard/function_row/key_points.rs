@@ -1,21 +1,32 @@
-//! A Logi depot with `device_keys_image` markers names every remappable key by
-//! its HID++ `0x1b04` control ID (the `_c<decimal>` suffix of the slot ID).
-//! Those keys bind through the device's own HID++ diversion — the only path
-//! that reaches a media or shortcut key, which the OS hook never sees.
+//! Which keys the Keys tab shows, and where they sit on the keyboard render.
 //!
-//! A keypad carries no F-row at all. A depot marks its grid keys by the
-//! `_g<index>` suffix, since the vendor report that carries their presses names
-//! no control ID. Logi's own keypad depot marks none of them, so for the stock
-//! MX Creative Keypad render OpenLogi carries the key centres measured off that
-//! very render ([`stock_keypad_slots`]). Those keys are the keypad's identity
-//! fact ([`DeviceRoute::keypad`](openlogi_core::hid::DeviceRoute::keypad)): a
-//! number pad that is not that keypad has none of them, and is drawn from its
-//! own markers like a keyboard.
+//! [`key_surface`] answers both from one source. A Logi depot with
+//! `device_keys_image` markers names every remappable key by its HID++
+//! `0x1b04` control ID (the `_c<decimal>` suffix of the slot ID), so those
+//! keys are shown as [`KeyTarget::Control`] at their marked position and bind
+//! through the device's own HID++ diversion — the only path that reaches a
+//! media or shortcut key, which the OS hook never sees. A keyboard depot
+//! without such markers (the G513 family's pixel-marker files, or no depot
+//! at all) falls back to the OS-hook F-row: Esc and F1–F19 as
+//! [`KeyTarget::FunctionKey`], placed by the legacy pixel markers or by even
+//! spacing. A keypad is never that keyboard — it carries no F-row at all.
+//! Where its depot marks the grid keys — by the `_g<index>` suffix, since
+//! the vendor report that carries their presses names no control ID — the
+//! keys sit on the device render. Logi's own keypad depot marks none of
+//! them, so for the stock MX Creative Keypad render OpenLogi carries the key
+//! centres measured off that very render ([`stock_keypad_slots`]) and maps
+//! the keys onto it the same way. Otherwise the known keypad shows its own
+//! keys, the LCD grid keys and paging buttons, as the keycap layout the
+//! device model describes ([`KeyTarget::Grid`]). Either way every key binds
+//! per device like any control. Those keys are the keypad's identity fact
+//! ([`DeviceRoute::keypad`](openlogi_core::hid::DeviceRoute::keypad)): a
+//! number pad that is not that keypad has none of them, and is drawn from
+//! its own markers like a keyboard.
 //!
 //! The G913 and G915 depot marks only its G-keys, on a canvas other than the
 //! render it ships, so for that render OpenLogi carries the Esc, F-row and
-//! M-key centres measured off it ([`g913_slots`]). Its G1–G5 and M keys show
-//! once the user lets OpenLogi run them ([`GamingKeys`]): until then the
+//! M-key centres measured off it ([`g913_slots`]). Its G1–G5 and M keys
+//! show once the user lets OpenLogi run them ([`GamingKeys`]): until then the
 //! keyboard's onboard actions own them and there is nothing here to bind.
 
 use std::collections::HashSet;

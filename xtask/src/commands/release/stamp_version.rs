@@ -1,10 +1,18 @@
-//! A beta tags `master` without a version bump, so its tree carries the version
-//! of the stable release it follows. Its build must carry the beta's version
-//! instead: the built-in update engine compares the running version with the
-//! channel's, and every `CARGO_PKG_VERSION` (the About page, diagnostics, the
-//! Windows version resource, the Linux packages, the AppStream release) shows
-//! it. This rewrites what release-plz's bump would and nothing else in the
-//! tree.
+//! `release stamp-version`: give the workspace a release's own version before
+//! it builds, without committing.
+//!
+//! A beta tags `master` without a version bump, so its tree carries the
+//! version of the stable release it follows. Its build must carry the beta's
+//! version instead: the built-in update engine compares the running version
+//! with the channel's, and every `CARGO_PKG_VERSION` (the About page,
+//! diagnostics, the Windows version resource, the Linux packages, the
+//! AppStream release) shows it. This rewrites what release-plz's bump would:
+//! `[workspace.package].version`, the `version` of every path dependency and
+//! `[patch]` entry that points at a workspace crate, and the workspace
+//! crates' entries in `Cargo.lock`. A dependency is a workspace crate's by
+//! its `path`, not its name, so a registry or git crate of the same name is
+//! left alone. Nothing else in the tree changes, and the stamped tree must
+//! resolve as a `--locked` build would before the command succeeds.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};

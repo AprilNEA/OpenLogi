@@ -1,8 +1,10 @@
+//! The ring itself: the GPUI view, and the window it is drawn in.
+//!
 //! Where a client can place its own windows, the window is the ring: a square
 //! panel, sized by the ring's [`Geometry`], centred on the cursor and clamped
-//! to its display. Wayland allows neither half of that, so there each display
-//! gets a window covering it and the same panel is drawn at the pointer, in the
-//! one window that heard it last.
+//! to its display. Wayland allows
+//! neither half of that, so there each display gets a window covering it and
+//! the same panel is drawn at the pointer, in the one window that heard it last.
 
 use gpui::{
     AppContext as _, AsyncApp, Bounds, BoxShadow, ClickEvent, Context, Div, Entity, Hsla,

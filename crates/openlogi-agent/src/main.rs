@@ -1,3 +1,11 @@
+//! OpenLogi background agent — headless, always-on.
+//!
+//! Owns the CGEventTap hook and the HID++ device path (gesture capture, DPI,
+//! SmartShift), serves the GUI over a local-socket tarpc IPC, reconciles its own
+//! autostart, and (macOS) hosts the menu-bar status item. The async core walks
+//! the state machine in `lifecycle` on a tokio runtime; on macOS the process
+//! main thread hosts the AppKit run loop the menu bar requires.
+
 // Without this Windows runs the exe as a console app and pops a terminal
 // window whenever the GUI's sibling spawn or the Run-key autostart starts the
 // agent — "headless" must mean no window of any kind. Debug builds keep the

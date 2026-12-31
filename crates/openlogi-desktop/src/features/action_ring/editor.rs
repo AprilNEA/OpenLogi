@@ -1,3 +1,5 @@
+//! Categorized action, shortcut, path, and icon editor for one ring slot.
+
 use gpui::{
     Entity, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle,
     StatefulInteractiveElement as _, Styled, div, linear_color_stop, linear_gradient,

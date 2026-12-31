@@ -1,6 +1,9 @@
+//! Sending on the devices that missed a crossing.
+//!
 //! A keyboard that sleeps while the mouse crosses cannot be switched, and it
-//! wakes on the computer it was on. It is sent on once a device that crossed
-//! arrived at the peer, and for as long as that one stays there:
+//! wakes on the computer it was on. [`FollowUp`] remembers such devices after a
+//! crossing and says when to send them: once a device that crossed arrived at
+//! the peer, and for as long as that one stays there.
 //!
 //! - Only a device last known to be here, or on its way here, follows. The user
 //!   can bring one from another computer with its Easy-Switch key, and wants it

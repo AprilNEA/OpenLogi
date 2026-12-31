@@ -1,3 +1,5 @@
+//! The rows the camera controls panel renders: the profile chips, one slider or chip row per control, and the reset button.
+
 use crate::state::AppState;
 use crate::ui::components::{ProfileTab, control_button, segment, segment_track};
 use crate::ui::section::{section_label, settings_group};

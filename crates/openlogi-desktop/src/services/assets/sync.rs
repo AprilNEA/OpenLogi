@@ -1,5 +1,12 @@
-//! `index.json` is fetched first — even with no devices connected, so the
-//! registry is on disk before the first device needs resolving.
+//! Background sync against OpenLogi's asset mirrors.
+//!
+//! Always fetches `index.json` first — even with no devices connected, so
+//! the registry is on disk before the first device needs resolving. Then,
+//! for each connected device with a [`DeviceModelInfo`], resolves the
+//! matching depot from that fresh index and downloads any per-device files
+//! we don't already have cached (or whose sha256 differs). Failures bubble
+//! up to the caller's retry/backoff; the GUI falls back to whatever's
+//! currently on disk and ultimately to the synthetic silhouette.
 
 use std::fs;
 use std::path::Path;

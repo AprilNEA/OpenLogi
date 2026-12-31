@@ -1,3 +1,5 @@
+//! The capture accumulator: presses, taps, swipes and raw XY across the gesture sources.
+
 use super::*;
 
 const GESTURE: &[u16] = &[reprog_controls::GESTURE_BUTTON_CID];

@@ -1,4 +1,6 @@
-//! HID++ `Thumbwheel` (feature `0x2150`).
+//! HID++ `Thumbwheel` (feature `0x2150`) — divert the MX-line horizontal thumb
+//! wheel so its rotation and single-tap gesture arrive as HID++ events instead
+//! of native HID scroll.
 //!
 //! The wheel only has two reporting modes — Native (HID scroll) or Diverted
 //! (HID++ events) — there is no "report taps but keep scrolling" mode. So the

@@ -1,5 +1,16 @@
-//! The settings ([`MomentumScrolling`]) take effect on a mouse whose Smooth
-//! wheel is on.
+//! Momentum scrolling, for Settings → General and the Pointer tab.
+//!
+//! One switch turns it on; only then do its settings show: the distance a
+//! wheel notch scrolls, then the glide — its shape, picked from curve tiles
+//! ([`glide_shape`](super::glide_shape)), and its max speed, length and
+//! repeat speed-up. Each slider has seven distinct stops — the default in the
+//! middle — its value, and a one-line explanation; a button puts them all
+//! back to their defaults. The settings ([`MomentumScrolling`]) take effect on
+//! a mouse whose Smooth wheel is on. Settings → General edits the app-wide
+//! default and counts the mice with their own; the Pointer tab edits the
+//! selected mouse's own, says whether it has any, and offers to go back to
+//! the default. There, turning the glide on offers to turn on the mouse's
+//! Smooth wheel too, and the card says so when it is off.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{

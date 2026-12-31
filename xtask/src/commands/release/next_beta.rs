@@ -1,6 +1,10 @@
-//! A beta tags `master` between releases. Its version is the stable release the
-//! open release PR prepares, and its number is the count of commits since the
-//! stable release before it.
+//! `release next-beta`: the beta tag to cut on `HEAD`, checked the way
+//! `release version` checks it once the tag is pushed.
+//!
+//! A beta tags `master` between releases. Its version is the stable release
+//! the open release PR prepares, and its number is the count of commits since
+//! the stable release before it. The prerelease workflow runs this on
+//! `master`, then creates the tag it prints.
 //!
 //! It reads the `HEAD` commit and the tags, not the working tree, so an
 //! uncommitted edit cannot change the tag it names. It needs the whole history

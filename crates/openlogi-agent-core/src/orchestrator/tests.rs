@@ -1,3 +1,5 @@
+//! Orchestrator tests: the shared fixtures, and one module per area.
+
 use super::{
     AgentDevice, FollowerCookieState, FollowerCookieWrite, InventoryHealth, Orchestrator,
     RECONNECT_REAPPLY_CONFIRM_RETRIES, VOLATILE_REAPPLY_CONFIRM_RETRIES, build_devices,

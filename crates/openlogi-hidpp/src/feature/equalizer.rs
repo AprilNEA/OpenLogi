@@ -1,6 +1,8 @@
-//! Implements the `Equalizer` feature (ID `0x8310`, version 2).
+//! Implements the `Equalizer` feature (ID `0x8310`, version 2) that configures
+//! an audio device's equalizer (per-band gains) and microphone noise reduction.
 //!
-//! Each band has a fixed frequency (Hz) and an adjustable signed gain (dB). All
+//! The device exposes a single EQ table of `band_count` frequency bands; each
+//! band has a fixed frequency (Hz) and an adjustable signed gain (dB). All
 //! frequencies are big-endian `u16`; gains are signed `i8`.
 
 #[cfg(test)]

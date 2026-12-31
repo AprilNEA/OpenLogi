@@ -1,4 +1,11 @@
-//! Implements the `ColorLedEffects` feature (ID `0x8070`, version 7).
+//! Implements the `ColorLedEffects` feature (ID `0x8070`, version 7), the
+//! per-zone RGB effect engine used by Logitech keyboards and mice.
+//!
+//! Each device exposes one or more LED *zones*; each zone supports a set of
+//! *effects* (fixed color, breathing, color wave, …). An effect is applied with
+//! [`set_zone_effect`](ColorLedEffectsFeature::set_zone_effect), whose ten
+//! parameter bytes have effect-specific meaning, and can be stored volatilely or
+//! in EEPROM via [`Persistence`].
 //!
 //! Feature version 1 adds non-volatile configuration, software control of the
 //! LEDs and effect synchronization (functions 4, 5, 7, 8 and 13). Those

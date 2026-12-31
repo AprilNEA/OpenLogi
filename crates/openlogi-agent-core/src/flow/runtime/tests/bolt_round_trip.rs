@@ -1,3 +1,6 @@
+//! Two running generations hand a mouse and a keyboard to each other over a
+//! simulated radio.
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};

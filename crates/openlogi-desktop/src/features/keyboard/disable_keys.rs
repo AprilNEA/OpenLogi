@@ -1,4 +1,4 @@
-//! HID++ `0x4521 DisableKeys`.
+//! Device-panel controls for HID++ `0x4521 DisableKeys`.
 
 use gpui::{
     Context, ElementId, InteractiveElement as _, IntoElement, ParentElement, Render, Styled,

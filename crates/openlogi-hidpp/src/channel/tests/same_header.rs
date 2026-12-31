@@ -1,3 +1,5 @@
+//! Same-header requests: waiting, quarantine after a timeout, adoption, and ordering.
+
 use super::*;
 use crate::protocol::{ProtocolVersion, determine_version};
 

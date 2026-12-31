@@ -1,3 +1,5 @@
+//! Reusable, theme-aware desktop components.
+//!
 //! The `RenderOnce` components resolve the active palette at render time, so
 //! callers do not have to thread colours through them.
 

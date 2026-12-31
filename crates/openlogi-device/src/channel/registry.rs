@@ -1,3 +1,5 @@
+//! Registry of HID++ channels owned by the persistent inventory enumerator.
+
 mod confirmed_link;
 
 use confirmed_link::ConfirmedLink;

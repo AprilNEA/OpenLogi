@@ -1,3 +1,5 @@
+//! The speed a camera's USB link runs at, and the speed the camera could use.
+//!
 //! A UVC camera lists only the modes its link has the bandwidth for. On a
 //! USB 2.0 port, hub or cable a camera built for USB 3 therefore reports fewer
 //! resolutions and frame rates than it delivers on a SuperSpeed link, and
@@ -9,6 +11,11 @@
 //! answers "could this camera do more?" for any model, with no table to
 //! maintain. What it cannot answer is *which* modes are hidden: the camera
 //! only lists what fits the link it has.
+//!
+//! Where each platform gets both numbers is its own: macOS reads the registry
+//! and the BOS descriptor itself, Windows asks the hub driver, which has read
+//! them. Each records what a scan found with `remember_links`, and
+//! [`usb_link()`] reads it back.
 
 use std::collections::HashMap;
 use std::fmt;

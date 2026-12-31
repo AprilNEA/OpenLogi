@@ -1,8 +1,17 @@
+//! Which computer holds each Flow device.
+//!
 //! The inventory notices late that a device left, and can miss it. Alone it
 //! lets this host offer a device that is gone and refuse one that is on its
-//! way. [`Presence`] therefore joins it with what the peers say. A peer's
-//! `HandoffRequest` is evidence too: the peer read the device over HID++ to
-//! prepare the switch.
+//! way. [`Presence`] therefore joins it with what the peers say. A peer holds
+//! a device once
+//!
+//! - its `PeerState` starts to list the device,
+//! - its `HandoffRequest` names the device, which the peer read over HID++ to
+//!   prepare the switch, or
+//! - its `HandoffResult` says that the device arrived there.
+//!
+//! That ends when the peer's `PeerState` stops listing the device, when
+//! another peer holds it, or this host confirms that it reconnected.
 //!
 //! States, requests and results travel on separate streams, so they can arrive
 //! in another order than they were sent, and no clocks are compared between
@@ -10,8 +19,9 @@
 //! peer listed the device, or on a later connection. The first state of a
 //! connection does not say when the peer got its devices, so it starts none.
 //!
-//! A device keeps its [`Place`] while it sleeps, also when the inventory no
-//! longer lists it, as with a Bluetooth device that disconnected.
+//! The same evidence says where each device was last known to be, its [`Place`].
+//! A device keeps it while it sleeps, also when the inventory no longer lists
+//! it, as with a Bluetooth device that disconnected.
 
 use std::collections::HashMap;
 use std::sync::Arc;

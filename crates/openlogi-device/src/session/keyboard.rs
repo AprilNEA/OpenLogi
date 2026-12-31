@@ -1,18 +1,33 @@
-//! Live key capture for one keyboard.
+//! Live key capture for one keyboard: divert the bound `0x1b04` controls and
+//! turn their physical edges into [`CapturedInput`] the agent can dispatch.
 //!
-//! An unbound key is never diverted, so it keeps its native firmware function.
-//! The caller names controls by control ID ([`ButtonId::Control`]), so a key
+//! [`run_keyboard_capture_session`] is the keyboard counterpart of
+//! [`crate::session::gesture::run_capture_session`], and runs the same channel
+//! lifecycle: one open channel, one message listener, and every diverted
+//! control handed back to the firmware on shutdown. What is its own is the
+//! arming — diversion on exactly the controls the caller asks for (an unbound
+//! key is never diverted, so it keeps its native firmware function), kept in
+//! step with that request while the session runs — and the edge decoding.
+//!
+//! Which controls exist is the keyboard's business: the caller names them by
+//! control ID ([`ButtonId::Control`]) and this session diverts whichever of
+//! them the device's own `0x1b04` table reports as divertable, so a key
 //! OpenLogi has no catalog row for is captured exactly like a known one.
 //!
-//! The MX Creative Keypad reports its grid keys on a vendor report sharing its
-//! HID++ node, which never parses as a message, so they cannot ride diversion.
-//! They are observed, never armed.
+//! A keypad's grid keys join the same session through the channel's raw-report
+//! listener: the MX Creative Keypad reports them
+//! on a vendor report sharing its HID++ node, which never parses as a message,
+//! so they cannot ride diversion. They are observed, never armed — the session
+//! writes nothing on their behalf, and only the indices named in
+//! [`KeyboardWanted::grid`] emit edges.
 //!
-//! A G-series keyboard's G-key column (HID++ `0x8010`) has no per-key
-//! diversion: the session takes the whole row from its onboard actions only
-//! when [`KeyboardWanted::gaming`] asks for it — the user's explicit opt-in,
-//! never a saved binding. While the row is taken, the M1–M3 (`0x8020`) and MR
-//! (`0x8030`) keys report too; the session writes nothing for them.
+//! A G-series keyboard's gaming cluster joins the same session too. Its G-key
+//! column (HID++ `0x8010`) has no per-key diversion: the session takes the
+//! whole row from its onboard actions only when [`KeyboardWanted::gaming`]
+//! asks for it — the user's explicit opt-in, never a saved binding — and
+//! hands it back on teardown. While the row is taken, the M1–M3 (`0x8020`) and
+//! MR (`0x8030`) keys report too; the session listens to the ones the owner
+//! names and writes nothing for them.
 //!
 //! Diversion works on the key's *control* — the printed media/shortcut
 //! function — so it fires when Fn-lock is off (or via Fn+key when it is on).

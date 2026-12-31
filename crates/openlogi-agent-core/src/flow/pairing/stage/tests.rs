@@ -1,3 +1,5 @@
+//! The attempt's stages, reached through their transitions alone.
+
 use std::time::Duration;
 
 use openlogi_core::config::FlowPublicKey;

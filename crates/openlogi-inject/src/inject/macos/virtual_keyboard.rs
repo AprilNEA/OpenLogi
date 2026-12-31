@@ -1,3 +1,5 @@
+//! The virtual HID keyboard OpenLogi's key synthesis types through.
+//!
 //! A `CGEventPost`ed key enters the window server as software input. A key
 //! reported by an `IOHIDUserDevice` enters the HID event system where a USB
 //! keyboard's does, so the system processes it as it processes hardware

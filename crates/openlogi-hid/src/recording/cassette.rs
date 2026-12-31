@@ -1,3 +1,5 @@
+//! Strict cassette construction from one completed recorded channel.
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use hidpp::channel::RequestOutcome;

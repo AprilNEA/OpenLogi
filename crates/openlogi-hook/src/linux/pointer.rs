@@ -1,4 +1,4 @@
-//! XWayland is deliberately not a Wayland backend.
+//! Native X11 pointer queries. XWayland is deliberately not a Wayland backend.
 //!
 //! Keeps one persistent X11 connection and its interned atoms across queries so
 //! pointer tracking does not reconnect sockets or re-intern atoms on every

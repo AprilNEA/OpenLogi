@@ -1,3 +1,7 @@
+//! The wheel of a grabbed hi-res mouse as the pass-through device reports
+//! it: libinput's scroll-wheel debouncing, and the low-res count that goes
+//! out with each hi-res movement.
+//!
 //! # Debouncing
 //!
 //! libinput holds back small hi-res wheel movements from rest until they add

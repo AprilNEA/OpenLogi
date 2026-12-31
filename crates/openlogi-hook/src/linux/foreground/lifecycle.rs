@@ -1,3 +1,7 @@
+//! The foreground observer's two lifecycles as plain state, apart from the
+//! thread and the locks that drive them: who holds the one selected source,
+//! and what the observer worker has published.
+
 use std::mem;
 
 use crate::ForegroundApp;

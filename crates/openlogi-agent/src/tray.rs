@@ -1,11 +1,35 @@
+//! The agent's macOS AppKit loop, menu-bar item, and login-session observer.
+//!
+//! The always-on agent hosts the menu bar (the GUI is on-demand). The menu
+//! shows what needs attention, every device, the current application and Flow
+//! ([`TrayMenu`] decides which rows and what they say), then GUI-directed
+//! actions ("Show Main Window", Settings, About, Check for Updates) and "Quit
+//! OpenLogi"; the GitHub/help links live in the GUI's own menu bar, not here.
+//! Clicks fire on the main thread's AppKit run loop.
+//!
 //! The menu is rebuilt every time it is about to open, from the agent's
 //! in-memory snapshot and the config the core last handed over
-//! ([`set_config`]), so opening it waits on no device and no lock.
+//! ([`set_config`]), so opening it waits on no device and no lock. The icon is
+//! the one thing pushed: the core marks it when something needs the user
+//! ([`watch_attention`]).
+//!
+//! A device's submenu also changes its settings. Opening it shows what the
+//! tray last read from the device, starts a fresh read on the core's runtime,
+//! and fills in the answer when it lands, while the submenu is open. A click
+//! runs its change on the core the same way — through the layer the IPC
+//! handlers call, not the IPC — and the submenu shows a change that did not
+//! take the next time it opens. Webcams are listed from a scan on a blocking
+//! thread, refreshed each time the menu opens; the scan reads metadata only, so
+//! the agent never asks for the Camera permission.
 //!
 //! GUI-directed actions open [`DeeplinkCommand`] `openlogi://` URLs which macOS
 //! delivers to the GUI via Apple Events — works for both cold start (app
 //! launched then URL delivered) and warm reactivation (URL delivered to the
 //! running app).
+//!
+//! The device-I/O gate itself lives in `activity_macos`; this file only
+//! forwards the `NSWorkspace` session edges (fast user switching) to it and
+//! sequences the launch hold around `finishLaunching`.
 //!
 //! Every termination AppKit brokers — an Apple-Event quit from `osascript`,
 //! Activity Monitor, or Homebrew's cask `quit:`, plus logout and system
@@ -15,8 +39,11 @@
 //! bare `exit()` that skips restore entirely. Both exits take a running GUI
 //! with them ([`quit_gui`]): the agent is OpenLogi's lifetime — the GUI is
 //! on-demand and the menu-bar item can be hidden, so a quit addressed to the
-//! agent is the user quitting OpenLogi — and a GUI left behind would answer the
-//! lost socket by starting the agent again.
+//! agent is the user quitting OpenLogi — and a GUI left behind would answer
+//! the lost socket by starting the agent again.
+//!
+//! macOS-only. AppKit objects are `Retained<T>` (no #99-style leaks); the run
+//! loop owns the main thread for the agent's lifetime.
 
 #![expect(
     unsafe_code,

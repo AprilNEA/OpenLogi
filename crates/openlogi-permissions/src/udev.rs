@@ -1,9 +1,11 @@
-//! The remedy for a `Denied`
-//! [`input_device_access`](crate::input_device_access) has two halves in one
-//! executable. The desktop app calls [`grant_input_device_access`], which asks
-//! polkit (`pkexec`) to run the app's own executable again, as root, with one
-//! fixed argument. That process sees [`is_install_request`] first thing in
-//! `main`, runs [`install_rules`], and exits.
+//! Installing the OpenLogi udev rules — the Linux remedy for a `Denied`
+//! [`input_device_access`](crate::input_device_access).
+//!
+//! The remedy has two halves in one executable. The desktop app calls
+//! [`grant_input_device_access`], which asks polkit (`pkexec`) to run the
+//! app's own executable again, as root, with one fixed argument. That process
+//! sees [`is_install_request`] first thing in `main`, runs [`install_rules`],
+//! and exits.
 //!
 //! ## Security boundary
 //!
@@ -21,8 +23,9 @@
 //! ## Where the rules are not ours to write
 //!
 //! A Flatpak sandbox has neither the host's `/etc` nor pkexec, and on NixOS
-//! `/etc/udev` is generated from the system configuration. [`install_rules`]
-//! refuses to run on these hosts.
+//! `/etc/udev` is generated from the system configuration. [`rules_manager`]
+//! names those hosts. The desktop shows their own instructions instead of the
+//! button, and [`install_rules`] refuses to run on them.
 //!
 //! No group membership is involved: the rules tag nodes `uaccess`, which
 //! systemd-logind (or elogind) turns into an ACL for the user of the active

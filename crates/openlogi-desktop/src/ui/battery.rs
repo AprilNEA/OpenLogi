@@ -1,3 +1,9 @@
+//! Theme-aware battery visuals and readouts.
+//!
+//! The device gallery and the detail header use this component, and the
+//! device-details card its words, so charge thresholds, status labels, and the
+//! cold-start charging state stay consistent.
+
 use gpui::{
     App, BorderStyle, Bounds, Corners, FontWeight, Hsla, IntoElement, ParentElement, PathBuilder,
     RenderOnce, Styled, Window, canvas, point, prelude::FluentBuilder as _, px, quad, rgb, size,

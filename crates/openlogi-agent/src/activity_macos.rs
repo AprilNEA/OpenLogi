@@ -1,3 +1,5 @@
+//! The macOS host-activity levels behind the device-I/O gate.
+//!
 //! The gate exists to keep Logitech HID access off while the Mac is asleep or
 //! in a DarkWake: opening a Bluetooth HID device during a maintenance wake is
 //! what promoted an invisible wake into a lit external display (#656). That is

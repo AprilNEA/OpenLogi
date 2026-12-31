@@ -1,3 +1,5 @@
+//! Off-tap WindowServer hit testing and read-only AX focused-window validation.
+
 use std::ptr::NonNull;
 use std::sync::{LazyLock, Mutex, PoisonError, mpsc};
 use std::time::Duration;

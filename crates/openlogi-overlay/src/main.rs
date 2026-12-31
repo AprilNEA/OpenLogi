@@ -1,5 +1,10 @@
+//! Lightweight GPUI host for the cursor-centred Actions Ring, the notices the
+//! agent posts, and its transient keyboard indicators.
+//!
 //! This process is a pure IPC client. The agent owns HID++, session validation,
-//! haptic output, and action execution.
+//! haptic output, and action execution; the overlay only renders the
+//! agent-snapshotted actions and reports hover/activate/cancel interactions,
+//! and draws whichever notices and indicators the agent says are current.
 
 #![cfg_attr(
     all(target_os = "windows", not(debug_assertions)),

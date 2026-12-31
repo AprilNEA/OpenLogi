@@ -1,3 +1,6 @@
+//! Privacy-permission status, and the deep links that take a user to the
+//! system UI for fixing it.
+//!
 //! **Reading a status never prompts.** Prompting belongs to whichever process
 //! owns the resource: the agent raises the Accessibility prompt because it owns
 //! the event tap, and opens HID itself. A prompt from the wrong process records
@@ -19,11 +22,11 @@
 //! ## Linux
 //!
 //! Access is device-file permissions rather than consent dialogs: read/write to
-//! `/dev/uinput` (the evdev/uinput hook's virtual devices) and to
-//! `/dev/hidraw*` (HID++ to the Bolt receiver or a direct connection), and read
-//! to the mouse's `/dev/input/event*` node (the hook). All come from the
-//! OpenLogi udev rules, which the `udev` module installs on request — the one
-//! remedy here that changes the system, and only when the user asks.
+//! `/dev/uinput` (the evdev/uinput hook's virtual devices) and to `/dev/hidraw*`
+//! (HID++ to the Bolt receiver or a direct connection), and read to the mouse's
+//! `/dev/input/event*` node (the hook). All come from the OpenLogi udev rules,
+//! which the `udev` module installs on request — the one remedy here that
+//! changes the system, and only when the user asks.
 
 #[cfg(target_os = "linux")]
 mod linux;

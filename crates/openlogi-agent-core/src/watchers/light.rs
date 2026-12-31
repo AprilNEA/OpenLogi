@@ -1,7 +1,11 @@
-//! The agent's event loop keeps what a light reports over the saved settings
-//! until the GUI saves them — Logi Options+ treats a change made with the
-//! light's buttons as the new setting too. A light reached only through its raw
-//! report announces nothing, so its task ends.
+//! Watch standalone lights for changes made on the light itself.
+//!
+//! The orchestrator publishes the online Litra lights. This manager keeps one
+//! task per light that watches it over HID++ `0x1990` and sends what the
+//! light reads to the agent's event loop, which keeps those values over the
+//! saved settings until the GUI saves them — Logi Options+ treats a change
+//! made with the light's buttons as the new setting too. A light reached only
+//! through its raw report announces nothing, so its task ends.
 
 use std::sync::Arc;
 use std::time::Duration;

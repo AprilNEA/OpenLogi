@@ -1,4 +1,4 @@
-//! Split out of openlogi-core so the core stays platform- and IO-free.
+//! OS input-event synthesis split out of openlogi-core so the core stays platform- and IO-free.
 
 mod inject;
 #[cfg(target_os = "linux")]

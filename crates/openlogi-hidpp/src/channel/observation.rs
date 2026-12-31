@@ -1,3 +1,6 @@
+//! Optional observation of reports and request lifecycles at the point where
+//! the channel owns correlation.
+
 use std::{
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},

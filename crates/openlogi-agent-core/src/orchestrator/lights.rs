@@ -1,7 +1,11 @@
-//! A value changed on the light itself — its buttons or another program —
+//! What the online standalone lights report about themselves.
+//!
+//! A light reached over HID++ `0x1990` is watched by
+//! [`crate::watchers::light`]. Its state is published for the GUI, and a
+//! value changed on the light itself — its buttons or another program —
 //! stands in for the saved value until the GUI saves it. Logi Options+ makes
-//! such a change the new setting, so a reconnect or an unrelated save must not
-//! undo it.
+//! such a change the new setting, so a reconnect or an unrelated save must
+//! not undo it.
 
 use openlogi_core::config::{Config, ConfigRevision};
 use openlogi_core::device::{ChangedOnLight, LightState};

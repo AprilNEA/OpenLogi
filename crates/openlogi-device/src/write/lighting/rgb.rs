@@ -1,3 +1,7 @@
+//! Preflight and compensated ownership for `0x8071` software control: solid
+//! Static effects, `0x8081` per-key frames painted under the same claim, and
+//! the hand-back a long-lived host owes on exit.
+
 use std::sync::Arc;
 
 use hidpp::channel::{ChannelError, HidppChannel};

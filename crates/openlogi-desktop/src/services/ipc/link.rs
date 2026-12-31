@@ -1,9 +1,14 @@
-//! Each phase owns the facts that are true only in that phase. Dropping a
-//! [`LiveConnection`] cancels its observer and aborts every orphaned job, and
+//! The agent connection as the loop sees it: one typestate, each phase owning
+//! the facts that are true only in that phase.
+//!
+//! While up, [`LiveConnection`] owns the [`Observer`], its monotonic connection
+//! generation, and the `JoinSet` of in-flight RPCs started on that connection —
+//! so dropping it cancels the observer and aborts every orphaned job, and
 //! [`ConnectionOwner::accept_reply`] discards any reply whose generation is no
 //! longer current before it can publish to the GUI or tear down a replacement
-//! link. A fresh [`Down`] starts with a clean slate by construction rather than
-//! by resetting flags at every reconnect site.
+//! link. [`Down`] owns the outage clock and what the GUI has already been told
+//! about it, so a fresh outage starts with a clean slate by construction rather
+//! than by resetting flags at every reconnect site.
 
 use std::time::{Duration, Instant};
 

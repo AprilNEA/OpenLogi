@@ -1,3 +1,5 @@
+//! Scripted HID regressions for the real shared writer and policy lifecycle.
+
 use super::*;
 use crate::orchestrator::SharedHandles;
 use crate::receiver_access::ExclusiveAccessReason;

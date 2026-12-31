@@ -1,3 +1,6 @@
+//! Probe-classification cases, plus the uinput open mode on scratch files —
+//! no device nodes involved.
+
 use crate::PermissionStatus;
 use crate::linux::{EventProbe, HidrawProbe, Probes};
 

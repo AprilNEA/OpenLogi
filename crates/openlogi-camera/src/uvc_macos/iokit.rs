@@ -1,5 +1,16 @@
+//! The IOKit half of the macOS UVC backend: USB device discovery, registry
+//! reads, and the `IOUSBDeviceInterface` plug-in.
+//!
 //! Every handle IOKit hands out is `+1` and has to be released exactly once, on
 //! every path out — which is what each wrapper here exists to make automatic.
+//! [`IoObject`] releases an `io_object_t`, [`UsbInterface`] releases a plug-in
+//! interface, [`SeizedDevice`] closes the seize it opened, and CoreFoundation
+//! values arrive as `CFRetained`, whose drop *is* the release. So there is no
+//! hand-balanced teardown left to get wrong, and every `unsafe` block in the
+//! macOS backend lives in this file.
+//!
+//! The configuration descriptor leaves here as a plain `&[u8]` borrowed from
+//! the open device, so the descriptor parser above is ordinary safe code.
 
 #![expect(
     unsafe_code,

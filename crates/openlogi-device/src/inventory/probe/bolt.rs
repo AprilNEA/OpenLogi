@@ -1,3 +1,7 @@
+//! Probing a Bolt receiver: its pairing registers name every occupied slot,
+//! the arrival drain adds what is live, and the slots' feature tables are walked
+//! concurrently once the register phase is released.
+
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,

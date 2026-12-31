@@ -1,10 +1,17 @@
-//! A mouse that powers off, drops its Bluetooth link, or sleeps through a
-//! suspend loses its event node. Its device thread sees the hang-up and exits,
-//! and the node that comes back — often at the same path — belongs to a new
-//! device that nothing has grabbed (#1863).
+//! The thread that owns the per-mouse device threads and hooks a mouse again
+//! when its event node is re-created.
 //!
-//! inotify is freshness, not a completeness proof — the watch can fail to
-//! install — so the heartbeat stays as the backstop.
+//! A mouse that powers off, drops its Bluetooth link, or sleeps through a
+//! suspend loses its event node. Its device thread sees the hang-up and
+//! exits, and the node that comes back — often at the same path — belongs to
+//! a new device that nothing has grabbed (#1863). The supervisor rescans
+//! `/dev/input` and starts a device thread for every hookable mouse that has
+//! none.
+//!
+//! Three things wake it: an inotify event on `/dev/input`, a device thread
+//! exiting, and [`RESCAN_HEARTBEAT`]. inotify is freshness, not a
+//! completeness proof — the watch can fail to install — so the heartbeat
+//! stays as the backstop.
 
 use std::fs;
 use std::io;

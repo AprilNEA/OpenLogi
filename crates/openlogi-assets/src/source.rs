@@ -1,6 +1,10 @@
-//! The first source with a complete valid catalog supplies both `index.json`
-//! and every subsequent file URL for that run, so caches never mix mirrors
-//! mid-sync.
+//! Built-in asset mirror discovery and npm shard routing.
+//!
+//! A synchronization run races the production custom domain, the Cloudflare
+//! Pages alias of this build's asset release line, and the newest jsDelivr
+//! npm release of that line. The first source with a complete valid catalog
+//! supplies both `index.json` and every subsequent file URL for that run, so
+//! caches never mix mirrors mid-sync.
 
 use std::collections::HashMap;
 use std::fmt;

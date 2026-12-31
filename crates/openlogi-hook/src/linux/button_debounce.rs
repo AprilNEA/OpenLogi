@@ -1,3 +1,6 @@
+//! libinput's button debouncing, re-applied in front of the pass-through
+//! device.
+//!
 //! A worn switch bounces: one press reaches the kernel as a press, a release
 //! and a press again within a few milliseconds, and the desktop sees a double
 //! click. libinput filters bounces out of every physical pointer, but since

@@ -1,3 +1,6 @@
+//! Easy-Switch hosts: a rename writes the device through the agent — only one
+//! its last reading takes — and nothing is persisted on this computer.
+
 use super::fn_lock::drain;
 use super::*;
 use crate::services::ipc::{Command, ReadEasySwitchHosts, RenameEasySwitchHost};

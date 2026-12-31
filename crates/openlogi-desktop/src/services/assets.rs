@@ -1,3 +1,18 @@
+//! Device asset resolution and cache management.
+//!
+//! At render time [`AssetResolver::resolve`] probes (in order):
+//!
+//! 1. The macOS app bundle's `Contents/Resources/assets/` — populated at
+//!    packaging time by `openlogi assets sync` and shipped with every
+//!    release. Zero network at end-user runtime.
+//! 2. The per-user cache at `~/.local/share/openlogi/assets/` —
+//!    populated by [`sync::load_registry`] and [`sync::sync_target`] when
+//!    they run (debug builds and the bundle-missing safety net).
+//!
+//! Either tier missing the requested files falls through to the next, and
+//! ultimately to the synthetic silhouette. The write side ([`sync`]) always
+//! targets the user cache — the bundle is read-only.
+//!
 //! A resolver reads each asset from disk once and answers from memory after
 //! that, because the device list is rebuilt on every agent snapshot and the
 //! files behind it only change when a download lands or the cache is cleared.

@@ -1,3 +1,6 @@
+//! An `openlogi://` link opens the page it names, on a cold launch as well as
+//! in a running app, and never a device the link does not name.
+
 use gpui::{App, AppContext as _, TestAppContext};
 use openlogi_core::binding::{Action, ButtonId};
 use openlogi_core::brand::DeeplinkCommand;

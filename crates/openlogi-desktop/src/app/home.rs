@@ -1,3 +1,7 @@
+//! The Home (device gallery) screen: its top bar, switchable grid/list/carousel
+//! layouts, and the loading/empty states shown before the agent reports an
+//! inventory.
+
 mod views;
 
 pub(super) use views::device_gallery;

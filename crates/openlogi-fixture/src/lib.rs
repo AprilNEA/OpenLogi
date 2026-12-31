@@ -2,7 +2,9 @@
 //!
 //! A semantic [`DeviceProfile`] and raw [`HidCassette`] are deliberately
 //! separate assets. Default features validate both without file I/O, host access,
-//! or async work.
+//! or async work. The optional `fs` feature loads verified corpus assets.
+//! Replay transport and mutable topology live in
+//! `openlogi-device`.
 
 #![deny(missing_docs)]
 #![deny(rustdoc::bare_urls)]

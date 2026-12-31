@@ -1,6 +1,12 @@
-//! A plan carries its device's binding maps, which is what makes dispatch
-//! per-device: an input is resolved against the plan of the session it arrived
-//! on, never against a global selected-device map.
+//! Per-device capture plans: what each online device's HID++ capture session
+//! should divert, plus the device's own binding maps for dispatch.
+//!
+//! The orchestrator rebuilds the shared plan list from config + inventory for
+//! *every* online device (not just the GUI's selection), and the capture
+//! watcher diffs it into running sessions. Keeping the binding maps inside the
+//! plan is what makes dispatch per-device: an input is resolved against the
+//! plan of the session it arrived on, never against a global selected-device
+//! map.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

@@ -1,3 +1,7 @@
+//! Per-device config: [`DeviceIdentity`], [`DeviceConfig`], and the
+//! [`RawDeviceConfig`] migration shim that folds pre-v2 files into the
+//! unified `bindings` map.
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};

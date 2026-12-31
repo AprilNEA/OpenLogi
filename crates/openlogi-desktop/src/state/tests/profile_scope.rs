@@ -1,3 +1,5 @@
+//! Which per-app profile a window edits and shows.
+
 use super::*;
 
 #[test]

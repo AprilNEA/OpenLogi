@@ -1,3 +1,5 @@
+//! Tests for Linux systemd unit ownership and autostart reconciliation.
+
 use std::io;
 use std::path::{Path, PathBuf};
 

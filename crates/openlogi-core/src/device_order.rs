@@ -1,8 +1,11 @@
+//! Canonical device ordering shared by the GUI carousel and the agent's
+//! no-selection fallback.
+//!
 //! HID enumeration order shifts as devices wake, sleep, or are reselected, so
-//! the GUI carousel and the agent's no-selection fallback order devices by a
-//! stable, route-derived identity instead. The agent additionally excludes
-//! standalone raw-HID devices when choosing its input-capture target; they
-//! remain ordered here for inventory, display, and settings re-apply.
+//! both processes order devices by a stable, route-derived identity instead.
+//! Sharing the key keeps device order deterministic. The agent additionally
+//! excludes standalone raw-HID devices when choosing its input-capture target;
+//! they remain ordered here for inventory, display, and settings re-apply.
 
 use crate::hid::DeviceRoute;
 

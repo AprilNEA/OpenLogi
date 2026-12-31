@@ -1,3 +1,6 @@
+//! What the online standalone lights report: a value changed on the light
+//! itself stands in for the saved one until the GUI saves it, and only lights
+//! online on their own route are published and watched.
 use super::*;
 use crate::orchestrator::{ConfigSource, LightWrite, TakenLightChange};
 use crate::watchers::light::WatchedLight;

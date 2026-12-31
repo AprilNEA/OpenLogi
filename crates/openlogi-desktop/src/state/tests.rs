@@ -1,3 +1,5 @@
+//! AppState unit tests: the shared fixtures, and one module per area.
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

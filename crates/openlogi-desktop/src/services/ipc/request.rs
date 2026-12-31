@@ -1,12 +1,16 @@
-//! A request's RPC and the delivery of its outcome, including "no agent could
-//! be reached", live in one `impl`, so the unreachable answer cannot drift from
-//! the reachable one, and adding a request is one type plus one line in
-//! [`Command`], not an edit to parallel dispatch tables.
+//! What the GUI asks of the agent: one type per request.
 //!
-//! A read answers the task awaiting it over a `oneshot`. Any other outcome the
-//! state acts on goes through the GUI update stream, because the state is
-//! synchronous and the runtime is the one place that turns an IPC reply into a
-//! state event.
+//! A request knows two things about itself — how to make its RPC over a live
+//! client, and how to deliver the outcome to whoever asked, including the
+//! outcome "no agent could be reached". Both live in one `impl`, so the
+//! unreachable answer cannot drift from the reachable one, and adding a
+//! request is one type plus one line in [`Command`], not an edit to parallel
+//! dispatch tables.
+//!
+//! Replies take the shape the asker can consume. A read answers the task
+//! awaiting it over a `oneshot`. Any other outcome the state acts on goes
+//! through the GUI update stream, because the state is synchronous and the
+//! runtime is the one place that turns an IPC reply into a state event.
 
 use std::future::Future;
 use std::pin::Pin;

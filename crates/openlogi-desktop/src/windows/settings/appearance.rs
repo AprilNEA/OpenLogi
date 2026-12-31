@@ -1,3 +1,5 @@
+//! Appearance settings page: mode, theme grid, radius, scale, language.
+
 use super::language::{LanguageOption, language_select_field};
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::ElementId;

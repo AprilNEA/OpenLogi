@@ -1,10 +1,16 @@
-//! Everything here is data. It must never depend on `hidpp`, `async-hid`, or
-//! any platform-specific event/window API; those live in sibling crates.
+//! Shared types and configuration for OpenLogi.
 //!
-//! The exceptions are feature-gated: `fs` and `locale`, which reads the host's
-//! language preference, both on by default; and, off by default, `worker` and
-//! `logging`. Without them this crate touches no host at all, which is what the
-//! `wasm (portable crates)` CI job checks.
+//! Everything here is data — the device model, the action catalogue, the
+//! binding types, the shape of the config file. It must never depend on
+//! `hidpp`, `async-hid`, or any platform-specific event/window API; those live
+//! in sibling crates.
+//!
+//! The exceptions are feature-gated: reading and writing that config file
+//! (`fs`) and locale negotiation (`locale`), which reads the host's language
+//! preference, both on by default; and, off by default, the dedicated tokio
+//! worker thread the host crates run async work on (`worker`) and the `tracing`
+//! filter every process installs (`logging`). Without them this crate touches
+//! no host at all, which is what the `wasm (portable crates)` CI job checks.
 
 #![deny(missing_docs)]
 

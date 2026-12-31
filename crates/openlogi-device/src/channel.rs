@@ -1,3 +1,13 @@
+//! HID++ transport and channel lifecycle.
+//!
+//! Resolving a [`route::DeviceRoute`] to an open channel, and the strategies
+//! that keep one open: [`ChannelPool`] for sessions that open on demand,
+//! [`ChannelRegistry`] for channels owned by the inventory enumerator, and
+//! [`SharedChannel`] handles lent out to this crate's read/write entry points.
+//!
+//! Opening itself belongs to a [`crate::backend::HidBackend`]; nothing here
+//! names a HID stack.
+
 use std::sync::{Arc, Weak};
 
 use hidpp::channel::HidppChannel;

@@ -1,6 +1,10 @@
-//! Reads the raw HID++ `0x2121` movement reports of one wheel. Thresholds come
-//! from labelled recordings of an MX Master 4 (low-resolution reports on a
-//! ~7.5 ms poll grid, 1–3 notches each):
+//! Free-spin and stop detection for a diverted main wheel.
+//!
+//! Fed the raw HID++ `0x2121` movement reports of one wheel, the detector
+//! tells ratchet scrolling from a SmartShift free spin, and a natural
+//! spin-down from a finger stopping the wheel. Thresholds come from labelled
+//! recordings of an MX Master 4 (low-resolution reports on a ~7.5 ms poll
+//! grid, 1–3 notches each):
 //!
 //! - ratchet gestures peak at ≤ 80 notches/s over 100 ms; free spins reach
 //!   100–300/s within ~135 ms, gentle ones 50–120/s that keep going;

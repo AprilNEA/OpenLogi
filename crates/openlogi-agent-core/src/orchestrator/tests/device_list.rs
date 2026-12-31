@@ -1,3 +1,5 @@
+//! Building the device list and picking the capture target.
+
 use super::*;
 
 fn raw_light_dev(key: &str) -> AgentDevice {

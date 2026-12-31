@@ -1,5 +1,8 @@
 name: Build
 
+# Reusable build workflow. `release.yml` calls it with `sign: true` to produce
+# the signed/notarized installers it publishes; PRs labeled `needs: build` and
+# manual dispatches build the SAME installers UNSIGNED as run artifacts.
 # Every signing step and the protected `release` environment are gated on
 # `inputs.sign`, so an unsigned run needs no secrets at all — fork PRs (which
 # get none) build fine.

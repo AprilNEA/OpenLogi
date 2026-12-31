@@ -1,3 +1,5 @@
+//! The USB link each Logitech camera runs at, on Windows.
+//!
 //! Windows' hub driver already knows both halves of a [`UsbLink`]: the speed
 //! each port's device is running at, and whether that device declared support
 //! for SuperSpeed (it reads the BOS descriptor when the device enumerates).
@@ -13,9 +15,10 @@
 //! the camera's function (or the camera itself), whose parent is the USB
 //! device that holds the port number, whose parent is the hub.
 //!
-//! Every step can fail on a machine that is not the one this was written
-//! against, and any failure leaves the camera with no link, never with a wrong
-//! one.
+//! Like the macOS side this runs at enumeration, off the UI thread, and the
+//! UI reads what it found from memory: see [`crate::usb_link()`]. Every step
+//! can fail on a machine that is not the one this was written against, and any
+//! failure leaves the camera with no link, never with a wrong one.
 
 use crate::usb_link::{UsbLink, UsbSpeed};
 

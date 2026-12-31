@@ -1,7 +1,13 @@
-//! Implements the `Illumination` feature (ID `0x1990`).
+//! Implements the `Illumination` feature (ID `0x1990`) for devices with a
+//! controllable illumination light (brightness in Lumens and color temperature
+//! in Kelvin).
 //!
-//! Feature version 1 adds the effective-maximum brightness query and its
-//! events. All multi-byte fields in this feature are big-endian.
+//! Brightness and color temperature share the same control shape — an info
+//! query, a value get/set, and a level-list get/set — exposed as two parallel
+//! sets of methods. Feature version 1 adds the effective-maximum brightness
+//! query and its events.
+//!
+//! All multi-byte fields in this feature are big-endian.
 
 pub mod event;
 pub mod types;

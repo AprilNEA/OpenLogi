@@ -1,3 +1,5 @@
+//! The button runtime's worker thread: draining commands and inputs, settling long presses, and emitting the events the owner subscribed to.
+
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Instant;

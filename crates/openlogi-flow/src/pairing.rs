@@ -1,3 +1,5 @@
+//! Pairing ceremony state machine and injected peer-key persistence.
+//!
 //! The ceremony is commit-then-reveal (FLOW-PROTOCOL.md §Pairing):
 //!
 //! ```text

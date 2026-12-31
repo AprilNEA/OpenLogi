@@ -1,3 +1,5 @@
+//! Keyboard inter-key glow painted from a baked mask.
+//!
 //! A floating-key keyboard render (e.g. the G513) has many small *enclosed*
 //! transparent gaps between its keys. Painting only those holes in the device's
 //! lighting colour reads as the keyboard's RGB shining through the gaps — and
@@ -6,7 +8,9 @@
 //!
 //! Finding the holes is expensive (a full-image flood-fill), so the assets
 //! pipeline precomputes them once into each depot's `metadata.json` as a
-//! run-length-encoded mask. There is no pre-rendered PNG and no per-colour
+//! run-length-encoded mask. At runtime we decode that mask into normalized
+//! horizontal segments ([`GlowGeometry`]) once per resolve and paint them as
+//! scaled, tinted quads on the fly — no pre-rendered PNG and no per-colour
 //! texture, so a depot's whole lighting footprint is the segment list.
 
 use std::path::Path;

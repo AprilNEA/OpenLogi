@@ -1,3 +1,5 @@
+//! Per-device settings the orchestrator derives: wheel mode, host-switch links and the DPI cycle.
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 

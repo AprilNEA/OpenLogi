@@ -1,6 +1,12 @@
+//! Device DPI controls, and the report-rate row below them (see
+//! [`super::report_rate`]). A mouse that scales its pointer with HID++
+//! `0x2205` instead of adjustable DPI gets the pointer-speed row in place of
+//! the DPI controls (see [`super::pointer_speed`]).
+//!
 //! The slider range comes from the selected device's HID++ DPI capability
 //! (`0x2201` AdjustableDpi or `0x2202` ExtendedAdjustableDpi, whichever it
-//! reports).
+//! reports). Capability discovery runs in the background and the UI only
+//! exposes exact device-supported values once the list is known.
 
 use gpui::{
     AnyElement, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Window,

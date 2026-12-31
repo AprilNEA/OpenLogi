@@ -1,3 +1,7 @@
+//! Device settings the agent changes and saves itself: the device, the saved
+//! file and the reloaded orchestrator agree, a file another writer changed
+//! is not overwritten, and an offline device's settings are only saved.
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};

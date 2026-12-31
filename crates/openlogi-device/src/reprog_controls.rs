@@ -1,6 +1,14 @@
-//! HID++ `ReprogControlsV4` (feature `0x1b04`).
+//! HID++ `ReprogControlsV4` (feature `0x1b04`) — temporary control diversion
+//! and raw-XY reporting, the mechanism behind MX-line reprogrammable controls.
 //!
-//! While a control is diverted, the device emits these unsolicited events:
+//! The full protocol wrapper lives in `openlogi-hidpp`; this module keeps the
+//! raw-CID accessor the capture and host-switch sessions drive: `getCount` /
+//! `getCtrlIdInfo` (walk the control table and confirm a control can divert or
+//! report raw XY), `getCidReporting` (snapshot a control before arming it) and
+//! `setCidReporting` (turn diversion on or off, and hand the control back).
+//! While a control is diverted, the device emits these unsolicited events,
+//! the first two decoded by [`decode_event`] and the third by
+//! [`decode_raw_wheel_event`]:
 //!
 //! - function `0` `divertedButtonsEvent` — up to four currently-pressed CIDs.
 //! - function `1` `rawXYEvent` — signed `dx`/`dy` while a raw-XY control is held.

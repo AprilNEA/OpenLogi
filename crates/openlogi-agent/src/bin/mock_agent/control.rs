@@ -1,3 +1,6 @@
+//! The mock's control console: one command per stdin line changes what the
+//! mock reports while the GUI and overlay stay connected.
+//!
 //! The words are a manual development aid. Tests build [`Command`] values and
 //! call [`MockAgent::apply`] directly, so no test depends on the text.
 

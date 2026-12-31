@@ -1,3 +1,5 @@
+//! Backlight writes and publication to the other connected clients.
+
 use std::sync::Arc;
 
 use openlogi_agent_core::orchestrator::{Orchestrator, SharedHandles};

@@ -1,3 +1,6 @@
+//! Tests for reaching a Litra over HID++ `0x1990` and falling back to its
+//! fixed raw report.
+//!
 //! The scripted light answers `0x1990` at index 6 rather than the 4 the raw
 //! report hard-codes, so a test that passes proves the index came from the
 //! root feature.

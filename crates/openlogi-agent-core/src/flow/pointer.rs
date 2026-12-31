@@ -1,8 +1,17 @@
-//! The OS hook callback must never wait, so it only marks the pointer as moved
-//! and wakes this thread through a [`PointerWaker`]. A cursor resting on an
-//! edge sends no motion, so the thread also wakes itself when a pending dwell
-//! is due. It also places the cursor when a handoff arrives, so one thread
-//! reads and moves the cursor in one coordinate space.
+//! Flow's pointer thread: the one place that reads and moves the cursor.
+//!
+//! The OS hook callback must never wait, so it only marks the pointer as
+//! moved and wakes this thread through a [`PointerWaker`]. The thread then
+//! reads one pointer state per wake, feeds the edge detector, and reports each
+//! crossing to the Flow runtime without waiting for it. The hook reports
+//! motion before the desktop applies it, so the thread reads once more
+//! [`MOTION_SETTLE`] after the last motion. A cursor resting on an edge sends
+//! no motion, so the thread also wakes itself when a pending dwell is due.
+//! Every
+//! [`GEOMETRY_REFRESH`] it reads the display layout again and replaces the
+//! edges only when the layout changed. It also places the cursor when a
+//! handoff arrives, so one thread reads and moves the cursor in one coordinate
+//! space.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, TryRecvError};

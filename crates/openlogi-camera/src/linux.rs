@@ -1,3 +1,5 @@
+//! V4L2 device discovery on Linux.
+//!
 //! A UVC camera exposes several `/dev/video*` nodes — one for capture, plus a
 //! metadata node carrying UVC timing data. `VIDIOC_QUERYCAP`'s `capabilities`
 //! field reports the *union* across the physical device's nodes, so it reads

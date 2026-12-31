@@ -1,9 +1,21 @@
-//! Every device read and write resolves to a registry-confirmed capture channel
-//! or the exact current inventory channel; a registry miss is unavailable,
-//! never a fallback to re-enumerating and opening a competing connection. The
-//! IPC server awaits its reads and writes, because they must report their
-//! result to the GUI; the OS-hook and reconnect paths write in the background,
-//! because they must never block their caller.
+//! Device reads and writes the agent runs for the IPC server (a setting changed
+//! in the GUI), the OS-event hook (a bound button press) and a reconnect.
+//!
+//! [`DeviceOp`] is the seam they go through: it binds a [`DeviceRoute`] to the
+//! agent's capture/inventory channels (built via
+//! [`crate::orchestrator::SharedHandles::device`] or
+//! [`crate::orchestrator::SharedHandles::keyboard_device`]). Every read and
+//! write resolves to a registry-confirmed capture channel or the exact current
+//! inventory channel; a registry miss is unavailable, never a fallback to
+//! re-enumerating and opening a competing connection. The IPC server awaits its
+//! reads and writes, because they must report their result to the GUI; the
+//! OS-hook and reconnect paths write in the background, because they must never
+//! block their caller.
+//!
+//! Background writes run on one lazily-started shared worker thread
+//! (`openlogi-hw-write`) owning a single Tokio runtime, avoiding per-write OS
+//! thread and reactor creation while keeping device I/O off the agent's main
+//! runtime.
 
 use std::collections::HashSet;
 use std::fmt;

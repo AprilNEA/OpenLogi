@@ -1,3 +1,7 @@
+//! What goes inside the finished `.app`: the login-item helpers, the CLI, the
+//! agent's launchd service plist, and the check that every Mach-O the bundle
+//! promises is actually there.
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow};

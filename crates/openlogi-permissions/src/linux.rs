@@ -1,3 +1,5 @@
+//! Linux input-device access probes.
+//!
 //! There is no privacy-consent database here: access comes from the udev rules
 //! that put `/dev/uinput`, the Logitech `/dev/hidraw*` nodes, and those devices'
 //! `/dev/input/event*` nodes in reach of the user, so each probe is an `open()`

@@ -1,3 +1,5 @@
+//! Tests for the `0x8061` / `0x8060` report-rate reads and writes.
+
 use std::assert_matches;
 use std::sync::{Arc, Mutex};
 

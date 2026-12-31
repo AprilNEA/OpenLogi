@@ -1,8 +1,13 @@
+//! The application alias table: one name for an application across the
+//! identifiers each platform reports for it.
+//!
 //! [`ForegroundApp::id`](super::ForegroundApp::id) is a different string on
 //! each platform — a bundle identifier on macOS, a `WM_CLASS` or `app_id` on
 //! Linux, an executable path on Windows — so a per-app profile keyed by one of
 //! them stops applying when the same `config.toml` is used on another
-//! platform.
+//! platform. An alias lists one application's identifiers per platform, and a
+//! profile keyed `app:<alias>` applies wherever one of them is in front.
+//! [`overlay_for`](super::overlay_for) is the matcher that consults it.
 
 use std::collections::BTreeMap;
 use std::fmt;

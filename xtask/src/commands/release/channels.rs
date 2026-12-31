@@ -1,10 +1,26 @@
-//! The beta channel offers the newest beta only when it is newer than the
-//! newest stable release. "Newer" is the order of build versions, which follows
-//! the commits: a release cut later is newer. Sparkle and Windows Installer
-//! compare build versions too. The built-in update engine compares release
-//! versions instead, and never offers a lower one. The two orders disagree
-//! whenever a beta is numbered past a release cut after it, which happens when
-//! the release PR's version goes down in between: `0.9.0-beta.5` and then the
+//! The channel files: what each [`UpdateChannel`] offers, composed from the
+//! release records on the update host.
+//!
+//! Every release uploads its own feed record before this runs: `release
+//! latest-json` and `release appcast` write it. This command reads a copy of
+//! the host's records, picks the newest stable release and the newest beta,
+//! and writes:
+//!
+//! - the stable channel's `latest.json`: the newest stable release's manifest;
+//! - the beta channel's `latest.json`: the newest beta's manifest when the beta
+//!   is newer than the newest stable release, and the stable release's
+//!   otherwise, with its `channel` field naming the beta channel;
+//! - one Sparkle feed per architecture in [`APPCAST_CHANNEL`]'s directory: the
+//!   newest stable release's item, and before it the newest beta's when the
+//!   beta is newer. Sparkle offers the beta item only to apps that allow the
+//!   beta channel.
+//!
+//! "Newer" is the order of build versions, which follows the commits: a
+//! release cut later is newer. Sparkle and Windows Installer compare build
+//! versions too. The built-in update engine compares release versions
+//! instead, and never offers a lower one. The two orders disagree whenever a
+//! beta is numbered past a release cut after it, which happens when the
+//! release PR's version goes down in between: `0.9.0-beta.5` and then the
 //! stable `0.8.19`, or `0.9.0-beta.3` and then `0.8.19-beta.10`. The channels
 //! offer the release cut last, which has the earlier one's changes. Sparkle
 //! moves a Mac to it; the built-in engine keeps the higher-numbered beta until

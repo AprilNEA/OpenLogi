@@ -1,3 +1,13 @@
+//! Background HID++ key-capture watcher, one session per bound keyboard.
+//!
+//! Runs [`openlogi_hid::run_keyboard_capture_session`] on a dedicated thread
+//! for every keyboard-family device the orchestrator publishes in
+//! [`SharedKeyboardSpecs`] — an MX Keys and an MX Creative Keypad, or two
+//! keypads, capture side by side — restarts a device's session when its route
+//! changes, has it follow its set of bound keys in place, and dispatches each
+//! captured key press against the bindings of the device it arrived on
+//! through the common action path ([`crate::runtime::ActionDispatcher`]).
+//!
 //! The mouse capture watcher ([`super::gesture`]) and this one hold *shared*
 //! receiver leases, so both run concurrently; pairing still waits for (and
 //! excludes) both. Like the gesture watcher, this needs no macOS Accessibility

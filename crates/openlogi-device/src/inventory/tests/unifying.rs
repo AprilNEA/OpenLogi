@@ -1,3 +1,5 @@
+//! The Unifying receiver: arrival broadcasts, the arrival trigger and its retries, slot walks, and codename reads.
+
 use std::time::Duration;
 
 use hidpp::channel::SEND_RESPONSE_TIMEOUT;

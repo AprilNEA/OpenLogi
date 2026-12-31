@@ -1,3 +1,5 @@
+//! Per-device scroll inversion, wheel resolution and smooth wheel.
+
 use tracing::debug;
 
 use openlogi_core::config::{Config, MomentumScrolling};

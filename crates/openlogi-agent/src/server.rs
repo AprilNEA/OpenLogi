@@ -1,4 +1,9 @@
-//! The agent owns all device I/O, so the GUI never opens a device.
+//! tarpc IPC server: backs the [`Agent`] service with the orchestrator and the
+//! agent-core device-I/O helpers, listening on the agent's local IPC socket
+//! (a Unix-domain socket on Unix, a named pipe on Windows).
+//!
+//! The agent owns all HID I/O, so the GUI never opens a HID device — it routes
+//! "apply now" / "read" commands here, and observes snapshots.
 
 pub(crate) mod backlight;
 mod haptic_restore;

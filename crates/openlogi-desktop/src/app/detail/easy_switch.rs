@@ -1,5 +1,12 @@
-//! Nothing is stored on this computer: the device keeps each channel's name and
-//! OS in its own memory (HID++ `0x1815`), so every tile shows its last reading.
+//! The Device tab's Easy-Switch card: the computers a multi-host device keeps
+//! on its channels (HID++ `0x1815`), as Logi Options+ shows them — the
+//! channel, the computer's name and OS, how the channel connects — plus which
+//! one is this computer, with a rename for devices that allow it.
+//!
+//! Nothing is stored on this computer: the device keeps each channel's name
+//! and OS in its own memory, so every tile shows its last reading. A rename
+//! goes through [`AppState::rename_easy_switch_host`], which shows the name
+//! at once and lets the device's read-back replace it.
 
 use std::cell::Cell;
 use std::rc::Rc;

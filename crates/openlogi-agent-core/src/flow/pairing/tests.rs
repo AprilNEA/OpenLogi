@@ -1,3 +1,6 @@
+//! Two or three pairing endpoints on loopback, without mDNS, each saving to
+//! its own config file.
+
 use std::net::{SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::Arc;

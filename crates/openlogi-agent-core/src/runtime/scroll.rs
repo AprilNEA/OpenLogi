@@ -1,9 +1,21 @@
-//! Pixel-precise input never enters this runtime, so native trackpad and
-//! continuous wheel streams cannot be mixed with wheel ticks.
+//! Traditional wheel output owned by one dedicated worker.
 //!
-//! On Windows the momentum curve shapes a gain applied to incoming wheel
-//! reports, so the page keeps moving after the coast ends while reports are
-//! still arriving.
+//! Hook callbacks submit typed wheel impulses through [`ScrollInputHandle`]
+//! without blocking. The worker either scales and emits them directly,
+//! evaluates finite smooth motion from absolute timestamps, or, with smoothing
+//! off, wraps a diverted horizontal wheel in a phased gesture. Pixel-precise
+//! input never enters this runtime, so native trackpad and continuous wheel
+//! streams cannot be mixed with wheel ticks.
+//!
+//! With momentum scrolling on
+//! ([`MomentumScrolling`](openlogi_core::config::MomentumScrolling)), a
+//! smoothed main wheel tracks velocity: its free-spin detector tells ratchet
+//! scrolling from a SmartShift free spin, active input updates a smoothly
+//! followed speed target, and quiet input uses the configured coast curve.
+//! On Windows the same curve shapes a gain applied to incoming wheel reports,
+//! so the page keeps moving after the coast ends while reports are still
+//! arriving. A finger stopping the wheel ends the motion at once.
+//! Off, the wheel eases exactly as any other wheel does.
 
 mod free_spin;
 mod glide;

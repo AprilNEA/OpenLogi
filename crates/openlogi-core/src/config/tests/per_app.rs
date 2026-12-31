@@ -1,3 +1,5 @@
+//! Per-app overlays and the application selectors that pick them.
+
 use super::*;
 
 #[test]

@@ -1,3 +1,5 @@
+//! `openlogi backlight` — read and set the HID++ `0x1982` keyboard backlight.
+//!
 //! Unlike `diag`, this is persistent configuration: `setBacklightConfig` writes
 //! to the keyboard's non-volatile memory, so every change here survives
 //! reconnects, host switches, and power cycles with nothing re-applying it.

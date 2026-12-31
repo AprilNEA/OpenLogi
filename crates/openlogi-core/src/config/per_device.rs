@@ -1,5 +1,10 @@
+//! One device's stored settings, a field at a time: the getters and setters
+//! that address a [`DeviceConfig`](super::DeviceConfig) entry by its config key.
+//!
 //! A getter answers for a device with no entry the way a fresh entry would, and
-//! a setter creates the entry it needs.
+//! a setter creates the entry it needs. Settings with rules of their own live
+//! beside this file: gesture mode in [`gestures`](super::gestures),
+//! per-application profiles in [`per_app`](super::per_app).
 
 use std::collections::{BTreeMap, BTreeSet};
 

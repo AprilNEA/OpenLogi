@@ -1,6 +1,8 @@
-//! A package receipt must identify this executable (or its enclosing app), not
-//! merely another installed OpenLogi. Unmarked copies stay unknown; an app
-//! bundle is not proof of a DMG download.
+//! Read-only installation ownership of the running GUI, not its download history.
+//!
+//! Detection runs once off the UI thread. A package receipt must identify this
+//! executable (or its enclosing app), not merely another installed OpenLogi.
+//! Unmarked copies stay unknown; an app bundle is not proof of a DMG download.
 
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 use std::path::Path;

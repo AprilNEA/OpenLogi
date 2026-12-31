@@ -1,3 +1,11 @@
+//! On-demand device-pairing watcher.
+//!
+//! Unlike the polling watchers, this one is event-driven: it idles until the
+//! "Add device" window sends [`PairingControl::Start`], then runs a single
+//! [`openlogi_hid::run_pairing`] session — forwarding the user's device pick
+//! and cancel into it — and streams [`PairingSessionEvent`]s back to the agent.
+//! When the session ends it returns to idle, ready for the next open.
+//!
 //! Keeping the thread long-lived means the consumer's select loop can own one
 //! fixed [`PairingSessionEvent`] receiver and one [`PairingControl`] sender,
 //! instead of wiring a fresh channel on every window open.

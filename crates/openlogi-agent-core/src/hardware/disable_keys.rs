@@ -1,3 +1,5 @@
+//! Native ownership for complete Disable Keys writes.
+//!
 //! A requester can time out or cancel after the operating system has accepted
 //! a report. The worker retains its ordering guards through that native write,
 //! so a successor cannot enter the transport until the first write completes.

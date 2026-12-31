@@ -1,3 +1,6 @@
+//! The jobs in `ci.yml`: one row of facts each, and the plan each produces on
+//! this host.
+//!
 //! A job's plan is built before anything runs, so `--dry-run` prints exactly
 //! the commands a real run would execute.
 

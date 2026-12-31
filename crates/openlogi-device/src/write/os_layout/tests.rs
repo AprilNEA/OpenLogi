@@ -1,3 +1,5 @@
+//! Tests for keeping a keyboard on the host OS's `0x4531` platform.
+
 use std::sync::{Arc, Mutex};
 
 use super::*;

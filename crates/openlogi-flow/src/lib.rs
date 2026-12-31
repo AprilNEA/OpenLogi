@@ -1,3 +1,5 @@
+//! OpenLogi Flow's peer-protocol core.
+//!
 //! The normative protocol is [`FLOW-PROTOCOL.md`], and the authoritative
 //! protobuf schema is [`proto/flow.v1.proto`]. The envelope layout
 //! (`kind: u16 LE`, `flags: u16 LE`, `len: u32 LE`, then payload) and the

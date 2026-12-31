@@ -1,3 +1,7 @@
+//! SWR-backed device-setting reads (DPI, SmartShift, Fn lock, report rate,
+//! pointer speed, sidetone, press force, backlight, Easy-Switch hosts) keyed by device
+//! identity.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;

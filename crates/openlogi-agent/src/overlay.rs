@@ -1,3 +1,5 @@
+//! Supervision of the warm Actions Ring overlay helper.
+//!
 //! The helper owns no device state and exits harmlessly when its binary is not
 //! packaged. Keeping it warm removes process-start latency from panel presses.
 //!

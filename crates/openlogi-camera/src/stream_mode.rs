@@ -1,3 +1,6 @@
+//! The frame sizes and rates a camera can stream, and how a request for one is
+//! resolved against what the camera actually offers.
+//!
 //! Unlike brightness or zoom, resolution and frame rate are not registers the
 //! camera holds: UVC negotiates them with the camera every time a stream opens
 //! (the probe/commit handshake behind V4L2's set-format and set-parameters
@@ -5,9 +8,10 @@
 //! negotiate theirs when they open the camera, so a choice here shapes
 //! OpenLogi's preview and nothing else.
 //!
-//! The decisions between enumerating a camera's modes and opening its stream —
-//! what a missing request means, which rate survives a change of resolution —
-//! are made once, here.
+//! Everything here is platform-independent. A backend enumerates the modes its
+//! camera offers ([`StreamModes`]) and opens the stream at the mode it is
+//! handed; the decisions in between — what a missing request means, which rate
+//! survives a change of resolution — are made once, here.
 
 use std::cmp::Reverse;
 use std::fmt;

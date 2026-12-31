@@ -1,14 +1,37 @@
+//! Live camera preview, driven by the parent view's tab visibility.
+//!
 //! [`CameraPreview::set_target`] is the single lifecycle switch: the parent
-//! ([`crate::app::AppView`]) calls it each render. Passing `None` drops the
+//! ([`crate::app::AppView`]) calls it each render with the active camera's id
+//! while the live-preview tab is showing, or `None` otherwise. Passing `None`
+//! — leaving the tab, going home, or selecting another device — drops the
 //! `AVCaptureSession`, so the LED goes off and the camera leaves zero CPU,
 //! memory, and GPU texture behind. The camera is therefore active *only* while
 //! you are looking at it.
 //!
-//! The consent prompt must originate in-app because macOS only lists an app
-//! under Privacy → Camera after it has requested access at least once.
+//! While permission is undetermined the placeholder is a click target that
+//! fires the system consent prompt
+//! ([`crate::features::camera::request_camera_access`]) — the prompt must
+//! originate in-app because macOS only lists an app under Privacy → Camera
+//! after it has requested access at least once. Once the grant lands, the
+//! helper's typed permission event starts the deferred stream.
 //!
-//! The chosen mode shapes this preview only: other applications choose their
-//! own.
+//! While streaming it captures at the resolution and frame rate chosen in the
+//! dropdowns under the preview (720p at about 30 fps until one is chosen; they
+//! appear where the platform backend lists modes), rebuilds the GPU texture
+//! only when a new frame arrives, and repaints at the camera's delivery rate.
+//! The choice is saved per camera ([`AppState::commit_camera_stream_mode`]) and
+//! shapes this preview only: other applications choose their own, as the note
+//! under the dropdowns says. A camera on a slow USB link lists fewer modes than
+//! it can deliver, so when [`openlogi_camera::usb_link()`] shows it could run
+//! faster, a notice under the preview says so and what to try. A changed
+//! choice reopens the stream: the old one is dropped, the last frame stays on
+//! screen, and the new one opens after the camera has had
+//! [`openlogi_camera::RELEASE_DELAY`] to let go, on a timer so the UI thread
+//! never waits on the driver.
+//!
+//! When the camera cannot be opened at all the placeholder says why rather than
+//! waiting on a first frame that is never coming. Resource contention can clear
+//! without an event, so the preview retries on a timer while its tab is on screen.
 
 use crate::ui::theme::FocusRingStyle as _;
 use std::sync::Arc;

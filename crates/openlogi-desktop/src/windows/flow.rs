@@ -1,3 +1,10 @@
+//! The Flow window: where this computer sits among its peers, which devices
+//! follow the pointer to each one, and whether Flow can switch now.
+//!
+//! Every change goes through [`AppState`]'s `commit_flow_*` methods into
+//! `[flow]`; each peer's link state comes from the agent's snapshot. A new
+//! peer is paired from the Add Computer dialog.
+
 mod arrangement;
 mod inspector;
 mod pairing;

@@ -1,4 +1,4 @@
-//! JSON is an external contract, independent of bincode IPC.
+//! Agent-only automation. JSON is an external contract, independent of bincode IPC.
 
 use std::io::{self, Write as _};
 use std::num::NonZeroU8;

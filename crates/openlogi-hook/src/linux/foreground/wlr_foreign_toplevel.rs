@@ -1,15 +1,48 @@
-//! We deliberately return the native `app_id` rather than a lossy WM_CLASS
+//! Frontmost backend using the wlroots `zwlr_foreign_toplevel_management_v1`
+//! protocol.
+//!
+//! The manager hands out one handle per toplevel window; each handle reports
+//! its `app_id` and a `state` set. The frontmost window is the toplevel whose
+//! state set contains `activated`, and its `app_id` is what we return.
+//!
+//! Note on the returned identifier: this is the xdg-shell `app_id` (e.g.
+//! "org.mozilla.firefox", "Alacritty", "foot"), which is a *different namespace*
+//! from the `WM_CLASS` returned by the X11 and gnome-shell backends (e.g.
+//! "Firefox"). Because profile lookup is an exact match, a per-app profile
+//! created under wlroots will not match under GNOME/X11 and vice versa. We
+//! deliberately return the native `app_id` rather than a lossy WM_CLASS
 //! approximation (stripping reverse-DNS and capitalizing guesses wrong for many
 //! apps); reconciling the two namespaces belongs in a single normalization
 //! layer, not here.
 //!
-//! The protocol is implemented by wlroots-based compositors (sway, Hyprland,
-//! river, Wayfire, …). GNOME (Mutter) and KDE (KWin) do not advertise it.
+//! This protocol is implemented by wlroots-based compositors (sway, Hyprland,
+//! river, Wayfire, …). GNOME (Mutter) and KDE (KWin) do not advertise it, so
+//! [`connect`](WlrForeignToplevelSource::connect) returns `None` there and the
+//! caller falls through to the next backend candidate.
 //!
 //! ## Dispatch model
 //!
-//! While an observer exists, one worker owns the connection. A toplevel's
-//! pending fields become observable only on the protocol's `done` commit.
+//! While an observer exists, one worker owns the connection and continuously
+//! drives its event queue. A toplevel's pending fields become observable only
+//! on the protocol's `done` commit. `Finished` and transport errors drop the
+//! session and schedule one reconnect attempt at [`super::RECONNECT_DELAY`];
+//! there is no steady-state timer.
+//!
+//! The idle snapshot path retains a bounded `drain_events`: it flushes pending
+//! writes, then attempts a
+//!   non-blocking `prepare_read` + `read` with a short 25 ms `poll(2)` cap.
+//!   If nothing arrives in time the last known state is returned unchanged;
+//!   this is used only by explicit `frontmost_application()` reads when no
+//!   observer owns the transport.
+//!
+//! - **`timed_roundtrip`** (init path) — sends `wl_display.sync`, then loops
+//!   `flush` → `poll(2)` → `read` → `dispatch_pending` until the sync callback
+//!   fires or `INIT_TIMEOUT` (5 s) expires. If the deadline is hit the candidate
+//!   returns `None` so backend selection falls through — the same contract as
+//!   every other backend.
+//!
+//! Both helpers use `poll(2)` via the `libc` crate (already a Linux dependency)
+//! with `Instant`-based remaining-time accounting and `EINTR` retry.
 
 use std::collections::HashMap;
 use std::os::unix::io::AsRawFd;

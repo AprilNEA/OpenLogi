@@ -1,3 +1,5 @@
+//! Golden-bytes guard for the agent↔GUI wire format.
+//!
 //! The IPC transport serializes with tokio-serde's `Bincode::default()`, which
 //! is bincode 1.3 `DefaultOptions` — varint integers, little-endian, reject
 //! trailing. (The free functions `bincode::serialize`/`deserialize` use

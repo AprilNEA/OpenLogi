@@ -1,3 +1,5 @@
+//! Registration of the background agent's launchd service (macOS).
+//!
 //! The GUI owns this: `SMAppService` resolves plists against the *calling*
 //! app's bundle, so only this process can register the service. There is one
 //! service, registered once, and deliberately not coupled to the
@@ -5,8 +7,10 @@
 //! and supervision, while the preference is a config value the *agent* reads
 //! (the sunk-switch model), so the toggle never touches `SMAppService`. A
 //! service the user switched off under Login Items
-//! ([`ServiceStatus::RequiresApproval`]) is never re-registered; the settings
-//! window surfaces it instead.
+//! ([`ServiceStatus::RequiresApproval`]) is never re-registered; the
+//! settings window surfaces it instead. `macos` owns every `SMAppService`
+//! call; `unsupported` reports `ServiceStatus::Unsupported` (a variant that
+//! exists only off macOS) elsewhere.
 
 #[cfg(target_os = "macos")]
 mod macos;

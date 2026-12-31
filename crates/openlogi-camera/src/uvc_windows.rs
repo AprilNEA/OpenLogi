@@ -1,3 +1,5 @@
+//! Device-level UVC controls over DirectShow (Windows).
+//!
 //! Windows exposes the same UVC controls the macOS backend reaches over raw
 //! IOKit USB, but pre-mapped by the OS: `IAMVideoProcAmp` carries the image
 //! controls (brightness/contrast/…) and `IAMCameraControl` the lens controls
@@ -8,6 +10,13 @@
 //! Power-line frequency and AE priority have no name in those interfaces'
 //! enums, but the proxies forward any id to the driver's kernel-streaming
 //! property of the same number, so the two map like every other control.
+//!
+//! Enumeration also lives here: the DirectShow video-input category yields
+//! each camera's friendly name and its device path, whose embedded
+//! `vid_xxxx&pid_xxxx` markers give the USB identity. The device path is the
+//! OS capture id ([`Camera::unique_id`]); when it embeds a real USB serial
+//! (not a parent-generated instance id) that serial is preferred for the
+//! port-stable [`Camera::config_key`].
 
 #![expect(
     unsafe_code,

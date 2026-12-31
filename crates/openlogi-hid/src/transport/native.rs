@@ -1,6 +1,8 @@
-//! [`NativeBackend`] is the only [`HidBackend`] implementor in the tree today;
-//! a scripted one for tests and a WebHID one under wasm are the reasons the
-//! trait exists.
+//! The `async-hid` implementation of [`HidBackend`].
+//!
+//! Everything platform-specific about talking to the host HID stack is reached
+//! through this type. It is the only implementor in the tree today; a scripted
+//! one for tests and a WebHID one under wasm are the reasons the trait exists.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};

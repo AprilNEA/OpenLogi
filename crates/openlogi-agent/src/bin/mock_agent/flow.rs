@@ -1,7 +1,18 @@
-//! Lets the GUI's pairing window run on one computer.
+//! The mock's scripted Flow pairing, so the GUI's pairing window runs on one
+//! computer.
 //!
-//! Fixture runs keep test time frozen, so pairing refuses to open there, as the
-//! Bolt script does.
+//! Opening pairing finds two nearby computers, one after the other. Pairing
+//! with either, or with any typed address, connects and shows the code
+//! [`CODE`]; once the user confirms, the other computer's user confirms a
+//! few seconds later and the peer is saved in `config.toml` the way the
+//! agent saves it, through `ConfigFile::save`. The snapshot lists the peers
+//! saved there.
+//!
+//! The console's `flow` commands set a saved peer's link state, say why this
+//! computer cannot switch at a screen edge, make another computer start
+//! pairing with this one, make the other user confirm first, or fail the
+//! attempt for any reason. Fixture runs keep test time frozen, so
+//! pairing refuses to open there, as the Bolt script does.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

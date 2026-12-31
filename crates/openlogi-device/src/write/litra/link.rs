@@ -1,3 +1,5 @@
+//! Open HID++ links to Litra lights, shared by commands and watchers.
+//!
 //! A light reached over HID++ `0x1990` keeps its channel open: later commands
 //! reuse it instead of resolving the feature again, and a [`LightWatch`] hears
 //! the light's own notifications on it, so the light has one writer. Logi

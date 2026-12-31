@@ -1,3 +1,5 @@
+//! Persisting a change: the rollback on a read-only config and the agent reload that follows.
+
 use super::*;
 use openlogi_core::config::{ConfigEdit, ConfigFile, ConfigRevision, MouseProfileTarget};
 use openlogi_core::update_feed::UpdateChannel;

@@ -1,4 +1,5 @@
-//! Implements the `UnifiedBattery` feature (ID `0x1004`).
+//! Implements the `UnifiedBattery` feature (ID `0x1004`) that provides
+//! information about the battery status of the device.
 //!
 //! The `getStatus` reply (function `1`) and the status event (event `0`) share
 //! one layout. Bytes `0`–`2` are the state of charge, the level and the

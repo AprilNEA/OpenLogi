@@ -1,6 +1,24 @@
-//! The callouts have one key pitch of room, so with no key selected the
-//! inspector column lists every key by its full name. A selected key's panel
-//! replaces that list in place, so the board never moves under the pointer.
+//! The keyboard key remapper view — the Keys tab body.
+//!
+//! A two-pane inspector model (the "pro-tool" layout): the keyboard photo,
+//! with an icon callout over each key, beside a fixed inspector column. With
+//! no key selected the column lists every key by its full name with what it
+//! does now — the callouts have one key pitch of room, the list has the
+//! column's. Clicking a key **selects** it (no popover) and the column fades
+//! in its config panel in place, so the board never moves under the pointer.
+//! Only one key is selected at a time.
+//!
+//! Which keys appear is the asset's call (see [`key_points::key_surface`]): a
+//! depot with control markers shows the keyboard's own HID++ controls on the
+//! photo, each bound per device through [`AppState::commit_binding`] and
+//! diverted by the agent while bound; a keypad whose depot marks its keys,
+//! or whose render is the stock one OpenLogi measured, has its keys drawn on
+//! the device render itself, the way Options+ shows it; any other keypad
+//! shows its own keycaps drawn from the device model beside the render, bound
+//! the same per-device way; any other markerless device shows the OS-hook F-row,
+//! bound globally through [`AppState::commit_keyboard_binding`]. The panel
+//! lists the same action catalog the mouse picker uses, plus a Power User
+//! section.
 
 #![expect(
     clippy::needless_pass_by_value,

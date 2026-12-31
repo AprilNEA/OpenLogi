@@ -1,9 +1,12 @@
-//! No Linux display server reports the frontmost application the same way, so
-//! one [`FrontmostSource`] is selected per process: the wlroots
-//! foreign-toplevel protocol, the GNOME Shell extension or the KWin script on
-//! Wayland, X11 everywhere else, and a source that always answers `None` when
-//! nothing is reachable. That one source moves between the idle snapshot read
-//! and the observer worker; its transport is never duplicated.
+//! Which application is frontmost on Linux, and the observer that reports
+//! when it changes.
+//!
+//! No Linux display server answers this the same way, so one [`FrontmostSource`]
+//! is selected per process: the wlroots foreign-toplevel protocol, the GNOME
+//! Shell extension or the KWin script on Wayland, X11 everywhere else, and a
+//! source that always answers `None` when nothing is reachable. That one source
+//! moves between the idle snapshot read and the observer worker; its transport
+//! is never duplicated.
 
 use std::collections::HashMap;
 use std::io;

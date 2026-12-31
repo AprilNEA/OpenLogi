@@ -1,3 +1,5 @@
+//! Unit tests for `Illumination` payload parsing and event decoding.
+
 use std::assert_matches;
 
 use super::event::{IlluminationEvent, decode_event};

@@ -1,8 +1,13 @@
-//! The scan is lexical: it skips comments, string and char literals, so an
-//! `allow(` inside a doc comment or a `reason` string is never a site. Byte
-//! offsets come from the scan, not from `syn` spans, so xtask does not need
-//! `proc-macro2`'s `span-locations` feature — feature unification would turn it
-//! on for every proc macro in a `--workspace` build.
+//! Finds the outer attributes in a source file that carry an `allow`, and the
+//! edit that removes each one.
+//!
+//! The scan is lexical: it skips comments, string and char literals, and
+//! finds `#[` … `]` by bracket depth, so an `allow(` inside a doc comment or a
+//! `reason` string is never a site. Each attribute it finds is then parsed
+//! with `syn` to see whether it is `allow(…)` or a `cfg_attr` holding one.
+//! Byte offsets come from the scan, not from `syn` spans, so xtask does not
+//! need `proc-macro2`'s `span-locations` feature — feature unification would
+//! turn it on for every proc macro in a `--workspace` build.
 //!
 //! Inner `#![allow]` is out of scope: the `workspace-no-inner-allow` ast-grep
 //! guard rejects it.

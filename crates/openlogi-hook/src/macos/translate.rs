@@ -1,3 +1,7 @@
+//! Translation of a tapped `CGEvent` into the crate's [`MouseEvent`] and
+//! [`KeyEvent`] vocabulary: buttons, scroll deltas in the three encodings
+//! macOS attaches to an axis, pointer deltas, and modifier flags.
+//!
 //! This runs inside the tap callback. Device identity comes from
 //! [`super::sender`], which caches its registry walk per device.
 

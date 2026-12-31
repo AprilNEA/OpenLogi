@@ -1,3 +1,6 @@
+//! The device-detail screen: the header (back + name + section tabs), and the
+//! section bodies (Buttons, Keys, Pointer, Lighting, Camera, Device).
+
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Rems, Role, SharedString,

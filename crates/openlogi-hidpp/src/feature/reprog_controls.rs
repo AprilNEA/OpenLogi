@@ -1,5 +1,11 @@
-//! Implements `ReprogControlsV4` (feature `0x1b04`), which Logitech's v6
-//! document names `SpecialKeysMseButtons`.
+//! Implements `SpecialKeysMseButtons` / `ReprogControlsV4` (feature `0x1b04`).
+//!
+//! Logitech's v6 document names this feature `SpecialKeysMseButtons`: it
+//! enumerates physical and virtual controls, lets host software divert or remap
+//! them, and emits notifications for diverted buttons, raw XY, analytics key
+//! events, and raw wheel movement. The event stream also reports a reporting
+//! change that another client made (see
+//! [`ReprogControlsEvent::ReportingChangedElsewhere`]).
 
 use openlogi_hidpp_derive::Feature;
 

@@ -1,7 +1,11 @@
+//! Agent-side device pairing, exposed to the GUI over IPC.
+//!
 //! The agent owns all device I/O, so pairing — which opens the receiver — must
 //! run here: a GUI that opened a receiver channel would clash with the agent's
 //! live capture session on the same Bolt receiver (one process can't read the
-//! same HID node through two channels).
+//! same HID node through two channels). The GUI drives this over IPC
+//! (`start_pairing` / `pair_device` / `cancel_pairing` + a `next_pairing`
+//! long-poll for the event stream).
 //!
 //! While a session runs, the agent holds an exclusive receiver lease through
 //! [`SharedHandles::receiver_access`], so `run_pairing` can own the receiver's

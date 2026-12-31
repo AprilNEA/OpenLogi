@@ -1,4 +1,5 @@
-//! Implements the `HiResWheel` feature (ID `0x2121`).
+//! Implements the `HiResWheel` feature (ID `0x2121`) that allows configuring
+//! and using high-resolution scrolling.
 
 use std::hash::Hash;
 

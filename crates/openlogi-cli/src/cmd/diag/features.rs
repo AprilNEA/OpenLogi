@@ -1,3 +1,5 @@
+//! `openlogi diag features` — dump the device's HID++ feature table.
+//!
 //! Useful for figuring out *which* DPI / SmartShift / etc. feature ID a
 //! given peripheral exposes when the default wrappers (0x2201, 0x2111)
 //! aren't recognised.

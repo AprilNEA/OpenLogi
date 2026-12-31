@@ -1,3 +1,11 @@
+//! OS input-event synthesis for each [`Action`], split out of openlogi-core so
+//! the core schema stays platform- and IO-free.
+//!
+//! [`execute`] is the single entry point: it dispatches to the per-platform
+//! synthesiser (`macos::execute` / `linux::execute` / `windows::execute`), each
+//! of which translates an [`Action`] into the native event(s) — CGEvent/NSEvent
+//! on macOS, uinput/D-Bus on Linux, SendInput on Windows.
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;

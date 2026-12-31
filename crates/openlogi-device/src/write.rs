@@ -1,8 +1,12 @@
-//! HID++ reads and writes per feature.
+//! HID++ reads and writes per feature — DPI, SmartShift, wheel modes,
+//! lighting, backlight, and diagnostics.
 //!
-//! Each route-addressed call re-enumerates and re-opens, while the
-//! corresponding `_on` entry points reuse a [`crate::SharedChannel`] already
-//! owned by inventory or a standalone capture session.
+//! Each entry point takes a [`DeviceRoute`] and resolves it to an open channel
+//! through `open_route_channel`, so the same call works whether the device is
+//! behind a Bolt receiver or attached directly (USB cable / Bluetooth). Each
+//! route-addressed call re-enumerates and re-opens, while the corresponding
+//! `_on` entry points reuse a [`crate::SharedChannel`] already owned by
+//! inventory or a standalone capture session.
 
 use std::sync::Arc;
 

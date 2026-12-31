@@ -1,3 +1,5 @@
+//! What a config reload or an app switch publishes to the hook and the capture managers.
+
 use std::collections::BTreeSet;
 
 use openlogi_core::device_order::PhysicalDeviceKey;

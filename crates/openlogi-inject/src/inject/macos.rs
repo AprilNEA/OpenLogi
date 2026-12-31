@@ -1,3 +1,5 @@
+//! Platform helpers for synthesising OS-level input events on macOS.
+
 use core_graphics::event::{
     CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField,
 };

@@ -1,3 +1,7 @@
+//! What a device's submenu can change, and what each item says: decided from
+//! the device's capabilities, the config, and what the agent last read back
+//! from the device.
+//!
 //! Reading a device is the tray's job, off the main thread; here a reading is
 //! data. A submenu shows the last reading it has — kept between openings — so
 //! it opens at once, and the tray rebuilds it when a fresh one lands.

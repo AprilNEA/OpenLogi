@@ -1,3 +1,8 @@
+//! `resolve_dpi`'s precedence — a live read beats the persisted config value,
+//! which beats the hardcoded default — plus the `AppState`-level wiring that
+//! feeds it the configured value, and the DPI write: the editor saves a value
+//! only after the mouse took it. Only a device with adjustable DPI is read.
+
 use super::fn_lock::{drain, keyboard_inventory};
 use super::pointer_speed::install as install_reads;
 use super::*;

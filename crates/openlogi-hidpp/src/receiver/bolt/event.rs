@@ -1,3 +1,5 @@
+//! The notifications a Bolt receiver broadcasts, and their decoding.
+//!
 //! The receiver reports device arrivals, discovery results, and pairing
 //! progress as unsolicited HID++1.0 messages. Their layout is not publicly
 //! documented — it comes from reading other implementations (primarily Solaar)

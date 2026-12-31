@@ -1,5 +1,8 @@
-//! Nothing here performs I/O or reads the clock, so every deadline rule is
-//! testable without a network or HID.
+//! Handoff transaction state, owned by the Flow runtime actor.
+//!
+//! Nothing here performs I/O or reads the clock. The actor passes the current
+//! [`Instant`] in, sends what these types decide, and drives the timers they
+//! report, so every deadline rule is testable without a network or HID.
 //!
 //! Receiver rules:
 //! - The arrival window starts when the receiver decides to accept. That is

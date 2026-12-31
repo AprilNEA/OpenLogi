@@ -1,4 +1,8 @@
-//! HID++ `0x1982` keyboard-backlight state and changes.
+//! HID++ keyboard-backlight mode, status, read-back state, and changes.
+//!
+//! These types describe the semantic state of HID++ `Backlight` feature
+//! `0x1982`. The protocol conversion and transport operations that produce
+//! them remain in `openlogi-device`.
 
 use std::fmt;
 

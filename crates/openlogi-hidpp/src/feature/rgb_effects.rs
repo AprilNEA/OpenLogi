@@ -1,7 +1,13 @@
-//! Implements the `RgbEffects` feature (ID `0x8071`, version 4), the successor
-//! to [`ColorLedEffects`](super::color_led_effects), `0x8070`.
+//! Implements the `RgbEffects` feature (ID `0x8071`, version 4), the modern
+//! per-cluster RGB effect engine (successor to
+//! [`ColorLedEffects`](super::color_led_effects), `0x8070`).
 //!
 //! A device groups its LEDs into *clusters*, each supporting a set of *effects*.
+//! [`get_device_info`](RgbEffectsFeature::get_device_info),
+//! [`get_cluster_info`](RgbEffectsFeature::get_cluster_info) and
+//! [`get_effect_info`](RgbEffectsFeature::get_effect_info) decode the three
+//! general-info modes of the polymorphic `getInfo` function; effects are applied
+//! with [`set_rgb_cluster_effect`](RgbEffectsFeature::set_rgb_cluster_effect).
 //!
 //! Software must first take control with
 //! [`set_sw_control`](RgbEffectsFeature::set_sw_control) before applying effects

@@ -1,4 +1,8 @@
 //! Strict cassette replay over the production device-layer contracts.
+//!
+//! This module owns mutable virtual topology, replay channels, response
+//! barriers, and diagnostics. Persisted schemas and privacy verification live
+//! in `openlogi-fixture`.
 
 mod backend;
 mod barrier;

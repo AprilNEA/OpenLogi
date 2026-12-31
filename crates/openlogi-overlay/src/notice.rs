@@ -1,8 +1,12 @@
+//! Notices: one card per notice, stacked at the bottom of the screen, telling
+//! the user something the agent saw — today, that a device's battery is low.
+//!
 //! The agent decides what is showing and for how long
-//! ([`openlogi_ipc::NoticeObservation`]); this module only draws it. Clicking a
-//! card dismisses it here. The agent still lists it until its time is up, so
-//! [`NoticeShelf`] remembers the dismissal for exactly as long as the agent
-//! does.
+//! ([`openlogi_ipc::NoticeObservation`]); this module only draws it. The window
+//! opens when the first card arrives, is replaced whenever the cards change,
+//! and closes when none are left. Clicking a card dismisses it here. The agent
+//! still lists it until its time is up, so [`NoticeShelf`] remembers the
+//! dismissal for exactly as long as the agent does.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;

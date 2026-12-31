@@ -1,3 +1,14 @@
+//! Keypad LCD keys: keep each key's image in step with its binding.
+//!
+//! The orchestrator publishes one [`KeyDisplaySpec`] per online keypad whose
+//! keys are displays — what every key should show, derived from the same
+//! effective bindings the keyboard capture session dispatches. This watcher
+//! owns the device side: it remembers what it last painted on each panel,
+//! renders and writes only the keys that differ, and repaints a whole panel
+//! when the spec's panel generation moves (a reconnect — observed or only
+//! announced — or a system wake, after which the device shows its own
+//! default again).
+//!
 //! The images are volatile panel state with nothing to restore: a stop
 //! simply abandons any write in flight.
 //!

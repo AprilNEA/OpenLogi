@@ -1,8 +1,11 @@
-//! `_NET_ACTIVE_WINDOW` and the focused window's `WM_CLASS` each change the
-//! answer. The root announces a focus change, but only the window itself
-//! announces a `WM_CLASS` rewrite, so the observer also selects
-//! `PropertyChange` on the focused window. LibreOffice's `gen` backend maps its
-//! frame with a provisional class and later sets the module class
+//! The X11 frontmost source: `_NET_ACTIVE_WINDOW` on the root window, then
+//! the focused window's `WM_CLASS`. It is the whole answer on an X11 session
+//! and the XWayland fallback on every other.
+//!
+//! Either value changes the answer. The root announces a focus change, but only
+//! the window itself announces a `WM_CLASS` rewrite, so the observer also
+//! selects `PropertyChange` on the focused window. LibreOffice's `gen` backend
+//! maps its frame with a provisional class and later sets the module class
 //! (`libreoffice-calc`, …) on that same focused window (#2078).
 
 use std::os::fd::AsRawFd;

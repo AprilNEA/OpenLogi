@@ -1,3 +1,11 @@
+//! The keypad's surfaces in the Keys view: its binding-page bar, the drawn
+//! keycaps beside a markerless render, and the keys mapped onto a render
+//! whose positions are known — each grid key wearing the face the agent
+//! paints on its LCD.
+//!
+//! Selection, hover, and the config panel are the parent view's; these only
+//! draw the keypad and report clicks and hovers back to it.
+
 use gpui::{
     App, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     SharedString, StatefulInteractiveElement as _, Styled, Window, div, hsla,

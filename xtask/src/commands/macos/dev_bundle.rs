@@ -1,3 +1,6 @@
+//! Assemble the throwaway `target/dev/OpenLogi.app` that `cargo run -p
+//! openlogi-desktop` launches.
+//!
 //! A bare `target/debug/openlogi-desktop` has no `Info.plist` and no
 //! `Resources`, so macOS falls back to the executable name and a generic icon,
 //! registers no `openlogi://` handler, and gives TCC nothing stable to key a

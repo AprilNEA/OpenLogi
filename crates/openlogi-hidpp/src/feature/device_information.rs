@@ -1,4 +1,5 @@
-//! Implements the `DeviceInformation` feature (ID `0x0003`).
+//! Implements the `DeviceInformation` feature (ID `0x0003`) that provides some
+//! general information about the device.
 
 #[cfg(test)]
 mod tests;

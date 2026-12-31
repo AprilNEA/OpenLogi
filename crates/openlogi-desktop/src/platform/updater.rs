@@ -1,16 +1,41 @@
-//! - **Sparkle** installs on quit, and can replace an `/Applications` copy the
-//!   user cannot write to.
-//! - **The built-in engine** also installs on quit. On Windows msiexec does
-//!   that once this process has exited, and the MSI then starts the agent it
-//!   had to stop (`packaging/windows/OpenLogi.wxs`).
+//! Opt-in update checks: one shared [`Updater`], run by Sparkle where the
+//! bundle embeds it and by the built-in engine everywhere else.
+//!
+//! [`install`] builds the entity at GPUI startup and publishes it as a
+//! [`SharedUpdater`] global. Settings → Updates, the app menu and the consent
+//! prompt all drive that one entity and read the same [`UpdateStatus`] from
+//! it, whichever backend runs it:
+//!
+//! - **Sparkle** ([`gpui_updater_sparkle`]) when the running bundle embeds
+//!   `Sparkle.framework` — the macOS release bundle `xtask macos package`
+//!   builds. It reads its per-architecture appcast and EdDSA key from
+//!   `Info.plist`, installs on quit, and can replace an `/Applications` copy
+//!   the user cannot write to.
+//! - **The built-in engine** otherwise — Windows, Linux, an unbundled
+//!   `cargo run`, a bundle without Sparkle, or one whose Sparkle fails to
+//!   load — on the minisign-verified static `latest.json` manifest. It also
+//!   installs on quit. On Windows msiexec does that once this process has
+//!   exited, and the MSI then starts the agent it had to stop
+//!   (`packaging/windows/OpenLogi.wxs`). A portable Windows copy installs only
+//!   through "Restart to Update"; see [`download_update`].
 //!
 //! Neither backend polls. With [`AppSettings::check_for_updates`] on, exactly
-//! one check runs per launch and it opens no window. Sparkle's own schedule
-//! stays off: the bundle ships `SUEnableAutomaticChecks = NO`, and [`install`]
-//! switches it back off should the user defaults ever say otherwise.
+//! one check runs per launch and it opens no window; the result shows in
+//! Settings → Updates. With [`AppSettings::auto_install_updates`] also on, a
+//! found update downloads in the background and installs when the app quits,
+//! or at once through "Restart to Update". Sparkle's own schedule stays off:
+//! the bundle ships `SUEnableAutomaticChecks = NO`, and [`install`] switches
+//! it back off should the user defaults ever say otherwise.
 //!
-//! The [`UpdateChannel`] is decided once per launch, so one picked in Settings
-//! → Updates applies after a restart.
+//! A check the user asks for ("Check for Updates" in Settings → Updates or the
+//! app menu) works regardless of the settings. Under Sparkle it opens
+//! Sparkle's update window, which carries the release notes and the install
+//! button.
+//!
+//! Both backends follow one [`UpdateChannel`], which [`install`] decides once
+//! per launch with [`UpdateChannel::followed`]: the engine reads that
+//! channel's manifest, and Sparkle also offers the appcast items tagged with
+//! it. A channel picked in Settings → Updates applies after a restart.
 //!
 //! [`AppSettings::auto_install_updates`] is owned by the config; Sparkle's
 //! `automaticallyDownloadsUpdates` mirrors it. Sparkle's update window has a

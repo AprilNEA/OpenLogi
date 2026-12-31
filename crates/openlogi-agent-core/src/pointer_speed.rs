@@ -1,22 +1,45 @@
-//! A mouse sets its speed in one of two ways, as in Logi Options+: HID++
-//! `0x2205` scales the movement of a "scaled" mouse, such as the MX Ergo, and
-//! the sensor DPI (`0x2201` / `0x2202`) sets the speed of a "DPI" mouse. A
-//! mouse with both is a DPI mouse.
+//! Pointer speed and precision mode of the mice whose speed OpenLogi sets.
 //!
-//! Precision mode and the DPI LED that shows it follow Logi Options+.
+//! A mouse sets its speed in one of two ways, as in Logi Options+. HID++
+//! `0x2205` scales its movement ([`Capabilities::pointer_scaling`]): the
+//! "scaled" mice, such as the MX Ergo. Otherwise its sensor DPI sets the
+//! speed (`0x2201` / `0x2202`, [`Capabilities::pointer`]): the "DPI" mice.
+//! A mouse with both is a DPI mouse, as in Logi Options+.
 //!
-//! The mode lives in the agent process only. When it ends, by a press or a
-//! reload, online or offline, the mouse is owed its saved speed or its default.
-//! Every reconnect pass writes it until one write of it lands, so a write lost
-//! to a sleeping mouse does not leave it slow. The mode does not survive an
-//! agent restart: the new agent writes the saved speed or DPI, and a mouse with
-//! none saved stays at the precision speed until its button is pressed twice.
+//! Precision mode follows Logi Options+. A press of a button bound to
+//! [`Action::TogglePrecisionMode`] turns it on, and the mouse moves at its
+//! slowest speed: [`PointerSpeed::MIN`], or the lowest DPI its sensor lists.
+//! The next press turns it off, and the mouse returns to its saved speed or
+//! DPI. When none is saved, it returns to its default: 1× for a scaled mouse,
+//! the sensor's default DPI for a DPI mouse. Two other events end the mode:
+//! a speed or DPI the settings app writes, and a config reload that changes
+//! the mouse's saved speed or DPI or its button assignments. A DPI preset
+//! press ends it on a DPI mouse too.
 //!
-//! Every pointer-speed write is numbered in one `WriteOrder`, and each number
-//! is taken under the lock that reads or changes the mode. The newest number
-//! therefore always carries the newest state, and an older write that has not
-//! reached the mouse yet is skipped. For a DPI mouse, the DPI writes of the
-//! settings app and of the DPI preset actions take numbers too.
+//! The DPI LED shows the mode on a mouse with a `0x1300` LED of type DPI, as
+//! in Logi Options+: every write that sets the precision speed lights it,
+//! and every write that ends the precision speed darkens it. The other
+//! writes leave the LED alone, so a mouse that never used precision mode
+//! keeps the LED behavior of its firmware.
+//!
+//! The mode lives in the agent process only. It survives a reconnect,
+//! because the reconnect reapply writes the precision speed while the mode is
+//! on. When the mode ends, by a press or a reload, online or offline, the
+//! mouse is owed its saved speed or its default. Every reconnect pass writes
+//! it until one write of it lands, so a write lost to a sleeping mouse does
+//! not leave it slow. The mode does not survive an agent restart: the new
+//! agent writes the saved speed or DPI, and a mouse with none saved stays at
+//! the precision speed until its button is pressed twice.
+//!
+//! Every pointer-speed write is numbered in one `WriteOrder`, and each
+//! number is taken under the lock that reads or changes the mode. The newest
+//! number therefore always carries the newest state, and an older write that
+//! has not reached the mouse yet is skipped. For a DPI mouse, the DPI writes
+//! of the settings app and of the DPI preset actions take numbers too.
+//!
+//! [`Capabilities::pointer_scaling`]: openlogi_core::device::Capabilities::pointer_scaling
+//! [`Capabilities::pointer`]: openlogi_core::device::Capabilities::pointer
+//! [`Action::TogglePrecisionMode`]: openlogi_core::binding::Action::TogglePrecisionMode
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};

@@ -15,6 +15,10 @@
 //! - **Unifying** (`046d:c52b`, `046d:c532`): open a pairing *lock*; the next
 //!   powered-on unpaired device in range links on its own. No discovery list,
 //!   no passkey.
+//!
+//! Drive a session with [`run_pairing`]: it streams [`PairingEvent`]s out and
+//! takes [`PairingCommand`]s in (the Bolt device pick / cancel). [`unpair`]
+//! removes a slot; [`list_pairing_receivers`] reports what's connectable.
 
 use std::{collections::HashMap, sync::Arc};
 

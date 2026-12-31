@@ -1,4 +1,6 @@
-//! Implements the `TouchpadRawXy` feature (ID `0x6100`).
+//! Implements the `TouchpadRawXy` feature (ID `0x6100`) that exposes a
+//! touchpad's raw multi-touch data: pad characteristics, the raw-report mode,
+//! and a per-frame [`DualXyData`] event.
 
 pub mod event;
 

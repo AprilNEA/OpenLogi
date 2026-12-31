@@ -1,3 +1,5 @@
+//! The Flow actor: the one owner of a generation's mutable state.
+
 use std::sync::Arc;
 use std::time::Duration;
 

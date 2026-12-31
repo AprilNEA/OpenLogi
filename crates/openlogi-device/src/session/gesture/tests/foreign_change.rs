@@ -1,3 +1,6 @@
+//! A capture session that another client changes underneath: the `0x1b04`
+//! reporting changes it answers, and the ones it must not.
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};

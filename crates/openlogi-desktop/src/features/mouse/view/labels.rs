@@ -1,3 +1,5 @@
+//! The binding labels beside the mouse render: what each control card says and how it is placed in the side gutter.
+
 use super::super::hotspots::MouseControlId;
 use super::super::leader_lines::{Label, Side};
 use super::super::thumbwheel::{ThumbwheelPreset, custom_pair_label};

@@ -1,12 +1,24 @@
 //! Coalesced lifecycle events from inventory-owned HID++ channels.
 //!
-//! The events never mutate inventory: they request another authoritative
+//! The persistent [`super::Enumerator`] opens each OS HID node once. This
+//! module attaches one message listener to that existing channel and keeps
+//! only the feature indexes needed to recognize lifecycle notifications. The
+//! events never mutate inventory: they request another authoritative
 //! reconciliation from the enumerator.
 //!
-//! A broadcast that announces a change to a device *setting* also bumps that
-//! device's settings revision here, which the next reconciliation publishes as
-//! [`PairedDevice::settings_revision`]. A client re-reads the device's settings
-//! when it sees the revision move.
+//! A broadcast that announces a change to a device *setting* — Fn lock
+//! toggled on the keyboard, the DPI changed by a mouse button — also bumps
+//! that device's settings revision here, which the next reconciliation
+//! publishes as [`PairedDevice::settings_revision`]. A client re-reads the
+//! device's settings when it sees the revision move.
+//!
+//! A keyboard's backlight broadcast additionally carries its new level, which
+//! goes through a separate latest-value channel to the transient on-screen
+//! indicator ([`EventReceiver::backlights`]).
+//!
+//! A keyboard's lock-key broadcast (`0x4220`) is not inventory at all. It is
+//! compared with the device's last lock state, and each key that changed goes
+//! to the on-screen indicator ([`EventReceiver::take_lock_keys`]).
 //!
 //! [`PairedDevice::settings_revision`]: openlogi_core::device::PairedDevice::settings_revision
 

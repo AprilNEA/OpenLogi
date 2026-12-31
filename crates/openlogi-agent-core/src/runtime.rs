@@ -1,6 +1,9 @@
+//! Shared action runtime for every background input source.
+//!
 //! [`ActionRuntime`] uniquely owns lifecycle resources, while cloneable
 //! [`ActionDispatcher`] values let OS-hook and HID++ producers submit work
-//! without owning worker shutdown.
+//! without owning worker shutdown. Source-specific hook interpretation lives
+//! in [`hook`]; the button state machine remains an internal implementation.
 
 mod button;
 pub mod hook;

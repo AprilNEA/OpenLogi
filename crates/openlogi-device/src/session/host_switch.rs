@@ -1,6 +1,8 @@
 //! Keyboard-initiated host-switch synchronization.
 //!
-//! A session learns that its keyboard switches hosts in one of three ways:
+//! A session watches one keyboard and moves the linked pointing devices to
+//! the host that the keyboard switches to. It learns of a switch in one of
+//! three ways:
 //!
 //! - Announcement: a keyboard can announce a switch that the user starts on
 //!   it with a `ChangeHost` (`0x1814`) event, before it leaves this host.
@@ -9,7 +11,8 @@
 //!   [`ChangeHostFeatureCapabilities::ANNOUNCES_HOST_CHANGE`]
 //!   (reverse-engineered, see [`hidpp::feature::change_host`]). The session
 //!   listens on every keyboard, because some keyboards without that
-//!   capability also announce (a K880, #1145).
+//!   capability also announce (a K880, #1145). When the keyboard reports the
+//!   capability, the session leaves the reporting of its host keys alone.
 //! - Diverted keys: the session diverts the host keys (`0x1b04`), so the
 //!   keyboard does not switch by itself. The session moves the linked devices
 //!   first and the keyboard last: once the keyboard leaves this host, its
@@ -17,7 +20,10 @@
 //!   A key counts when it is released, not when it is pressed. The session
 //!   hands the keys back to the firmware before anything moves, and a K580
 //!   whose keys were handed back while one was held left this host by itself,
-//!   before the linked devices could follow (#2352).
+//!   before the linked devices could follow (#2352). A stop that a software
+//!   request asks for ([`HostSwitchStopReason::Handoff`]) waits, for a bounded
+//!   time, for a held key to come up before it hands the keys back, for the
+//!   same reason. Any other stop hands them back at once.
 //! - Analytics: the host keys keep their function and also report to
 //!   software.
 //!

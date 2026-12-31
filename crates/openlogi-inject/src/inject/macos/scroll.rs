@@ -1,3 +1,5 @@
+//! Synthetic scroll on macOS: the one-tick scroll actions, the fractional wheel, and the continuous smooth-scroll phases.
+
 use crate::inject::{QuantizedScroll, ScrollQuantizer, SmoothScrollPhase};
 use core_graphics::event::{CGEvent, CGEventTapLocation, EventField, ScrollEventUnit};
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};

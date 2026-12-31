@@ -1,3 +1,6 @@
+//! Wheel-hold controls: raw-wheel arming, the wheel multiplier, delivery, and
+//! the restore that hands the wheel back.
+
 use hidpp::channel::HidppChannel;
 use hidpp::nibble::U4;
 

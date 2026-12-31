@@ -1,4 +1,10 @@
-//! Implements the `Backlight` feature (ID `0x1982`, version 3).
+//! Implements the `Backlight` feature (ID `0x1982`, version 3) for keyboards
+//! with an adjustable backlight.
+//!
+//! The feature enables/disables the backlight, selects a backlight mode
+//! (automatic via the ambient-light sensor, temporary manual, or permanent
+//! manual), chooses a predefined effect, and configures the manual level and
+//! fade-out durations.
 //!
 //! All multi-byte fields in this feature are little-endian.
 

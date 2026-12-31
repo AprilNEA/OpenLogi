@@ -1,5 +1,12 @@
-//! Shared because more than one module needs a device with a feature table of its
-//! choosing; each module keeps its own responder.
+//! A scripted HID++ transport for tests: it answers requests from a per-device
+//! responder instead of talking to hardware.
+//!
+//! Shared because more than one module needs a device with a feature table of
+//! its choosing — `write` drives DPI and lighting against one, `host_switch`
+//! needs a keyboard whose host slots it can dictate. Each module keeps its own
+//! responder; only the plumbing lives here, plus the one device two modules
+//! drive: the `scripted_mouse` whose `0x1b04` table capture arming and the
+//! diagnostics both reconcile.
 
 use std::sync::Arc;
 

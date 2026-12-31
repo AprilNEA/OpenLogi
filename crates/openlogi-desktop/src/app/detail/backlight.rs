@@ -1,7 +1,11 @@
-//! Nothing is stored on this computer — the keyboard keeps its backlight (HID++
-//! `0x1982`) in its own memory and changes it by itself — so every row shows
-//! the keyboard's last reading, and only the controls that reading says it
-//! accepts are offered.
+//! The Device tab's backlight card: a keyboard's HID++ `0x1982` backlight.
+//!
+//! Nothing is stored on this computer — the keyboard keeps its backlight in
+//! its own memory and changes it by itself — so every row shows the
+//! keyboard's last reading, and only the controls that reading says it
+//! accepts are offered. Each one goes through [`AppState::commit_backlight`],
+//! which shows the change at once and lets the keyboard's read-back replace
+//! it.
 
 use gpui::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div,

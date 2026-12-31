@@ -1,8 +1,11 @@
-//! The agent owns a notice's whole life, so an overlay that starts or
-//! reconnects shows only what is still current and never a toast it missed.
-//! Nothing runs a timer: the long-poll that waits for a change also waits for
-//! the next notice to end, and every read and every post first drops the
-//! notices whose time is up.
+//! The notices the overlay shows: when the agent posts one, and how long it
+//! stays.
+//!
+//! The agent owns a notice's whole life. It posts the notice, and the notice
+//! ends when its time is up, so an overlay that starts or reconnects shows only
+//! what is still current and never a toast it missed. Nothing runs a timer:
+//! the long-poll that waits for a change also waits for the next notice to end,
+//! and every read and every post first drops the notices whose time is up.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};

@@ -1,9 +1,10 @@
 //! The route-addressed device API, wired to this host's HID stack.
 //!
-//! The layer that implements these functions takes a backend explicitly — that
-//! is what lets it be driven by a scripted device tree, or by another host's
-//! HID stack. Here *this* host's backend is supplied, for the overwhelmingly
-//! common caller who means "this machine".
+//! Resolving a [`DeviceRoute`] means enumerating and opening, so every function
+//! here needs a backend. The layer that implements them takes one explicitly —
+//! that is what lets it be driven by a scripted device tree, or by another
+//! host's HID stack. These are the same functions with *this* host's backend
+//! supplied, for the overwhelmingly common caller who means "this machine".
 //!
 //! Channel-addressed operations (the `_on` family) need no backend and are not
 //! wrapped: they act on a channel the caller already holds.

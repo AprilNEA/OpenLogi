@@ -1,3 +1,6 @@
+//! What each job actually runs. The facts about a job — its name, its hosts —
+//! are in the table one level up; this is only the behaviour.
+
 use std::path::Path;
 
 use anyhow::Result;

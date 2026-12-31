@@ -1,6 +1,10 @@
+//! The menu-bar menu as data: which rows it has and what each one says,
+//! decided from the agent's snapshot and config alone.
+//!
 //! Nothing here touches a toolkit, so every decision is tested once and each
-//! platform's tray only draws the result. Building the menu reads no device and
-//! writes nothing: it shows what the agent already holds in memory.
+//! platform's tray only draws the result (`tray` on macOS). Building the menu
+//! reads no device and writes nothing: it shows what the agent already holds
+//! in memory.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;

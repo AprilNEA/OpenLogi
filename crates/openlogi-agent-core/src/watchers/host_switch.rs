@@ -1,3 +1,5 @@
+//! Keep configured keyboard → pointing-device host-switch links armed.
+
 use std::time::Duration;
 
 use openlogi_hid::{

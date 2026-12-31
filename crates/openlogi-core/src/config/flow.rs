@@ -1,7 +1,9 @@
+//! Flow config for cross-machine device handoff.
+//!
 //! `[flow]` deserializes through [`FlowConfigParts`] and `TryFrom`, so every
 //! [`FlowConfig`] value satisfies the invariants documented on it. Consumers
-//! such as the agent compile host-specific state from it and never re-validate
-//! names, keys, references, or Easy-Switch slots.
+//! such as the agent compile host-specific state from it and never
+//! re-validate names, keys, references, or Easy-Switch slots.
 
 use std::{
     borrow::Borrow,

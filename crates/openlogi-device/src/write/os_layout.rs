@@ -1,3 +1,6 @@
+//! Keep a keyboard's `0x4531 MultiPlatform` layout on the host OS — the
+//! "keep keyboard in OS layout" setting of Logi Options+.
+//!
 //! A multi-platform keyboard keeps one platform (key layout) per Easy-Switch
 //! slot. Logi Options+ 2.8 (`feature_4531_multi_platform::_update_platform`)
 //! picks the platform whose descriptor covers the host OS

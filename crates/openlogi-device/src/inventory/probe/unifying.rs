@@ -1,3 +1,7 @@
+//! Probing a Unifying receiver: the device-arrival drain is its only device
+//! list, so the register phase is held across the slot walks and a receiver that
+//! answers its pairing count but not the arrival trigger is alive, not failed.
+
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fmt::Debug,

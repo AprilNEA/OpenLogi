@@ -1,3 +1,5 @@
+//! From agent snapshots to the device list: the canonical profile's projection, folding, battery-only changes, and forgetting a device.
+
 use super::*;
 
 /// Shares its receiver UID (`82839805`) and unit id (`6be9d300`) with

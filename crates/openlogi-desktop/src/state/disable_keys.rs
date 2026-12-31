@@ -1,3 +1,5 @@
+//! Guarded Disable Keys reads, writes, persistence, and recovery.
+
 use std::collections::BTreeSet;
 
 use gpui::{App, Context};

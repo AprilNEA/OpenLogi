@@ -1,7 +1,10 @@
-//! Pairing and host transitions announce their request first: from then on
-//! nobody gets a new shared lease on those devices, their sessions stop, and
-//! the request is granted once the last shared lease is gone. The other devices
-//! carry on.
+//! Shared and exclusive access coordination for receiver HID++ sessions.
+//!
+//! HID++ sessions and device writes hold a shared lease on the devices they
+//! talk to. Pairing takes every device, and a host transition takes the devices
+//! it moves. Both announce their request first: from then on nobody gets a new
+//! shared lease on those devices, their sessions stop, and the request is
+//! granted once the last shared lease is gone. The other devices carry on.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

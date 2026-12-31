@@ -1,3 +1,6 @@
+//! The key lifecycle, one transition per test, driven through the queue's
+//! own methods with explicit instants.
+
 use std::time::Duration;
 
 use super::*;

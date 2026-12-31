@@ -1,3 +1,7 @@
+//! What the Buttons workspace's binding editor is doing: which control the
+//! inspector edits, and whether the action picker is open on it and recording
+//! a shortcut.
+
 use openlogi_core::binding::{ButtonId, GestureDirection};
 
 use super::force_sensing::ForceSensingSlider;

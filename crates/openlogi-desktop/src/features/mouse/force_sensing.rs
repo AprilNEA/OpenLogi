@@ -1,7 +1,14 @@
-//! Only a device whose force-sensing button (HID++ `0x19c0`) lets software
-//! change its force, such as the MX Master 4, gets the slider. The force has no
-//! unit a user could read, so the slider shows no number. The newest write's
-//! read-back moves the slider and is saved when it is the force asked for.
+//! The press-force row of the Haptic Sense Panel's inspector.
+//!
+//! A device whose force-sensing button (HID++ `0x19c0`) lets software change
+//! its force, such as the MX Master 4, gets a slider from "Light" to "Firm"
+//! over the range the device reports. The force has no unit a user could
+//! read, so the slider shows no number. A release goes through
+//! [`AppState::commit_force_sensing`], which writes the device; the newest
+//! write's read-back moves the slider and is saved when it is the force asked
+//! for. When the device refuses the write, a note under the slider says so.
+//! While the reading is on its way, the row says so in place of the slider,
+//! as the pointer-speed row does.
 
 use gpui::{
     AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Styled, Window, div,

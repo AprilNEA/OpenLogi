@@ -1,7 +1,11 @@
-//! The published [`PairingPhase`] is [`SessionOwner::phase`], a projection of
-//! the state rather than a second copy of it. A stage change consumes the stage
-//! it leaves, and the fields are private to this module, so nothing outside it
-//! can move the phase except through a named transition.
+//! The receiver pairing session as one state machine.
+//!
+//! [`SessionOwner`] owns admission, the live session's resources and
+//! discovery, and the result a finished session leaves for the GUI. The
+//! published [`PairingPhase`] is [`SessionOwner::phase`], a projection of that
+//! state rather than a second copy of it. Each stage is a type, a stage change
+//! consumes the stage it leaves, and the fields are private to this module, so
+//! nothing outside it can move the phase except through a named transition.
 //!
 //! ```text
 //! Idle ──begin_admission──► Admitting ──activate──► Active ──terminal event──► Idle

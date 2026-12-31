@@ -1,7 +1,11 @@
-//! Every Logitech camera (StreamCam, Brio, C920, C922, C270, C930e, …) is a
-//! standard UVC device and enumerates the same way, unlike mice and keyboards,
-//! which speak HID++. So detection keys off the USB vendor id (`0x046d`) rather
-//! than any per-model quirk, with no model table to maintain.
+//! Generic discovery of Logitech USB Video Class (UVC) webcams.
+//!
+//! Mice and keyboards speak Logitech's proprietary HID++ (over a Bolt/Unifying
+//! receiver or directly) — see the `openlogi-hid` crate. Webcams don't: every
+//! Logitech camera (StreamCam, Brio, C920, C922, C270, C930e, …) is a standard
+//! UVC device and enumerates the same way. So detection keys off the USB vendor
+//! id (`0x046d`) rather than any per-model quirk — plug in *any* Logitech
+//! camera and it's recognised, with no model table to maintain.
 //!
 //! Two per-model facts are the exception, both kept in
 //! [`openlogi_device_registry::camera`]. A camera's name is its USB product
@@ -10,6 +14,20 @@
 //! registry. And UVC reports pan and tilt the same way whether a motor or a
 //! crop window moves the picture, so [`Camera::pan_tilt`] reads which from the
 //! registry too.
+//!
+//! macOS has the full backend (AVFoundation capture + IOKit UVC controls);
+//! Windows matches it with Media Foundation capture and DirectShow controls;
+//! Linux uses V4L2 for both, through the kernel's `uvcvideo` driver. Other
+//! platforms return an empty list.
+//!
+//! Resolution and frame rate are negotiated per stream, so a choice shapes only
+//! the stream that makes it: see [`StreamMode`]. The Linux, macOS and Windows
+//! backends list and honour them; any other platform reports [`StreamModes`]
+//! empty and streams at its fixed preset.
+//!
+//! A camera lists only the modes its USB link has the bandwidth for, so one on
+//! a slow port or cable offers less than it can deliver. [`usb_link()`] says when
+//! that is the case, on the platforms that can tell (macOS and Windows).
 
 use std::time::Duration;
 

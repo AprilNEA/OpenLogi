@@ -1,3 +1,5 @@
+//! Per-host sweep reports, and the verdict across hosts.
+//!
 //! A lint is stale only when every host ran and none of them raised it. One
 //! host's `silent` proves nothing on its own: `ServiceStatus` and
 //! `hid_usage_to_windows` are dead code on some hosts and live on others.

@@ -1,3 +1,22 @@
+//! Media Foundation camera capture (Windows): a one-shot snapshot and a live
+//! frame stream.
+//!
+//! A dedicated reader thread owns the whole Media Foundation object graph —
+//! device activation, `IMFSourceReader`, format negotiation — and pulls
+//! samples synchronously, decoding into the same tightly-packed BGRA
+//! [`Frame`]s the macOS backend produces. RGB32 sample memory is BGRX in
+//! little-endian byte order — the channel order gpui wants, but with an
+//! undefined fourth byte that is forced opaque during the copy.
+//! Dropping the [`CameraStream`] stops the thread, which releases the device
+//! (camera LED off).
+//!
+//! A preview streams at the [`StreamMode`] it is handed, when the camera offers
+//! it: the reader selects the native media type that offers it, which is what
+//! switches the camera to that size and rate. What the camera offers is read
+//! from its native media types by that same open, and kept for
+//! [`stream_modes`]. The mode belongs to the preview alone — other
+//! applications negotiate their own when they open the camera.
+//!
 //! There is no per-app consent prompt to drive here: desktop apps see the
 //! camera unless the system-wide privacy toggle blocks them, which surfaces
 //! as an activation error — reported as [`CaptureError::AccessDenied`].

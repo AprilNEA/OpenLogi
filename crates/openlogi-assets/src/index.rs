@@ -1,3 +1,5 @@
+//! Parses the `index.json` shared by OpenLogi's asset mirrors.
+//!
 //! Schema mirrors the file the assets repo's `stage_assets.py` emits:
 //!
 //! ```json
@@ -18,9 +20,10 @@
 //!
 //! A depot can answer to several model ids — a product's transports and
 //! hardware revisions share one asset depot (the MX Master 3S reports bolt
-//! pid `b034` over BTLE but `b043` via a Bolt receiver). `modelId` stays as the
-//! primary for older clients. Index files generated before `modelIds` existed
-//! omit it, so lookups fall back to `modelId`.
+//! pid `b034` over BTLE but `b043` via a Bolt receiver). `modelIds` carries
+//! the full set; `modelId` stays as the primary for older clients. Index
+//! files generated before `modelIds` existed simply omit it, so it defaults
+//! to empty and lookups fall back to `modelId`.
 
 use std::collections::HashMap;
 use std::path::Path;

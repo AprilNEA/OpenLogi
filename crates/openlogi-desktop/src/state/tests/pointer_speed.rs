@@ -1,3 +1,6 @@
+//! Pointer speed: a release persists the speed and writes the mouse through
+//! the agent; the slider shows the saved speed over the mouse's reading.
+
 use super::fn_lock::drain;
 use super::*;
 use crate::services::ipc::{Command, ReadPointerSpeed, SetPointerSpeed};

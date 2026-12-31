@@ -1,7 +1,14 @@
+//! A release's Sparkle feed record: one single-item appcast per macOS
+//! architecture, offering that architecture's notarized DMG of this release,
+//! signed with Sparkle's EdDSA key, plus the deltas `release sparkle-deltas`
+//! made from earlier releases. A beta's item carries `sparkle:channel`.
+//!
 //! Runs in the publish job after the DMGs are stapled — stapling rewrites the
 //! file, so a signature made before it would not match what users download.
-//! `release channels` copies the record's items, unchanged, into the feeds the
-//! bundles read.
+//! The publish job uploads the record next to the release's artifacts, and
+//! `release channels` copies its items, unchanged, into the feeds the bundles
+//! read. Rendering and signing are `gpui-updater-release`'s; what OpenLogi's
+//! feed says stays here.
 
 use std::path::{Path, PathBuf};
 

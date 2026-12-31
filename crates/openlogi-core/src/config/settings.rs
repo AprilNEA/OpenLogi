@@ -1,3 +1,7 @@
+//! App-wide and per-device *value* settings: [`AppSettings`], [`Appearance`],
+//! [`UiScale`], [`AppIcon`], [`Lighting`], [`ScrollResolution`], [`WheelMode`] /
+//! [`SmartShift`], and the legacy [`GestureOwner`], plus their serde helpers.
+
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::time::Duration;

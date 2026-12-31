@@ -1,3 +1,5 @@
+//! Resolve captured HID++ inputs against the active per-device plan.
+
 mod wheel;
 
 use std::collections::{HashMap, HashSet};

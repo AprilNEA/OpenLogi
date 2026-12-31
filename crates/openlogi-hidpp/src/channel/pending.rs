@@ -1,5 +1,12 @@
-//! [`PendingQueue`] is the only code that moves a [`CorrelationKey`] between
-//! its states: free, in flight, or stale ([`KeyState`]).
+//! The channel's pending requests: what is awaiting a reply, and which
+//! headers stay reserved for replies nobody waits for any more.
+//!
+//! [`PendingQueue`] owns the lifecycle of every [`CorrelationKey`] — free, in
+//! flight, or stale ([`KeyState`]) — and is the only code that moves a key
+//! between those states. A [`PendingRequest`] is one caller's entry in it,
+//! parked until its key is free and abandoned on drop. The parent module's
+//! read loop hands every incoming report to [`PendingQueue::resolve`], and its
+//! module docs say why two requests never share a header.
 
 use std::{
     collections::VecDeque,

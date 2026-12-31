@@ -1,4 +1,5 @@
-//! Implements the `PerKeyLighting` feature (ID `0x8081`, version 0).
+//! Implements the `PerKeyLighting` feature (ID `0x8081`, version 0) that sets
+//! individual RGB zones (typically per-key) on a keyboard.
 //!
 //! Zone updates are staged with the various `set_*_rgb_zones` functions and then
 //! committed as a frame with [`frame_end`](PerKeyLightingFeature::frame_end).

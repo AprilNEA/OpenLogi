@@ -1,4 +1,4 @@
-//! Runs on the action worker, never the tap.
+//! Admission of pointer-selected actions, on the action worker, never the tap.
 
 use std::collections::BTreeSet;
 

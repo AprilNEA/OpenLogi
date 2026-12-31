@@ -1,10 +1,14 @@
-//! Band cards alternate between two lanes so each can be about two key pitches
+//! Where the Keys tab puts each key's callout card and how its leader runs.
+//!
+//! Every card sits where its key is: a top-row key's card directly above it,
+//! a key down the board's right or left edge gets its card beside it. Band
+//! cards alternate between two lanes so each can be about two key pitches
 //! wide; a leader from the upper lane drops through the gap between two lower
 //! cards. Where keys of two rows sit almost on top of each other — a G-series
 //! keyboard's M keys over F1–F4 — the lanes follow the rows instead, so each
-//! row's cards read as a group. Cards that would overlap are pushed apart
-//! without changing their order (see [`spread_at_offsets`]), so no two leaders
-//! cross.
+//! row's cards read as a group. Cards that would overlap are pushed apart as
+//! little as possible without changing their order (see
+//! [`spread_at_offsets`]), so no two leaders cross.
 
 use super::{CALLOUT_BAND_H, KEY_CALLOUT_H, KEY_CALLOUT_TOP_LOWER, KEY_CALLOUT_TOP_UPPER};
 use crate::ui::callouts::{spread_at_offsets, spread_in_order};

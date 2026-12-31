@@ -1,3 +1,4 @@
+//! The probe cache: what it keys, when an entry ages out, and when a cached answer is reused.
 use super::*;
 use crate::channel::scripted::{feature_error, ping_reply, register_error};
 

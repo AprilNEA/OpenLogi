@@ -1,3 +1,5 @@
+//! Serializable device-model types.
+//!
 //! These mirror the HID++ types from the `hidpp` crate but live here so the
 //! CLI and any future GUI can depend on them without dragging in the protocol
 //! crate or its async transport.

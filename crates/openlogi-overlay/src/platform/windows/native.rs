@@ -1,6 +1,7 @@
-//! An HWND's target DPI is established while it is still a 1px bootstrap. The
-//! window is placed without activating it, so that no later click activates it
-//! either.
+//! The Win32 boundary: sample once, establish the HWND's target DPI while it
+//! is still a 1px bootstrap, then place the window without activating it, so
+//! that no later click activates it either. The ring and the notice share
+//! both halves; only their final geometry differs.
 
 use anyhow::{Context as _, Result, ensure};
 use gpui::{App, Bounds, DevicePixels, DisplayId, Pixels, Point, Size, Window, point, size};

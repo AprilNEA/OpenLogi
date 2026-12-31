@@ -1,3 +1,5 @@
+//! Physical-device attribution for macOS button events whose HID sender is zero.
+
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::marker::{PhantomData, PhantomPinned};

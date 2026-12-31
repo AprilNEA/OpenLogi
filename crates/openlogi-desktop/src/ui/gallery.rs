@@ -1,4 +1,4 @@
-//! For reviewing shared controls without app runtime state.
+//! Debug-only gallery for reviewing shared controls without app runtime state.
 
 use super::theme::FocusRingStyle as _;
 use gpui::{

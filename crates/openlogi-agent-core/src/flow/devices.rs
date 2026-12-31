@@ -1,7 +1,12 @@
-//! An offline device stays in the view because its transition to online is the
-//! receiver's evidence that a handoff arrived. A configured device the
-//! inventory does not list at all, such as a Bluetooth device connected to
-//! another computer, can still be named by a peer's request.
+//! The local devices Flow can move, and how they are described to peers.
+//!
+//! The orchestrator publishes every inventory device that has a physical key,
+//! online or not. [`LocalDevices::join`] keeps the ones the Flow configuration
+//! names. An offline device stays in the view because its transition to
+//! online is the receiver's evidence that a handoff arrived. A configured
+//! device the inventory does not list at all, such as a Bluetooth device
+//! connected to another computer, can still be named by a peer's request.
+//! [`Presence`] keeps that view up to date and says who holds each device.
 
 mod presence;
 

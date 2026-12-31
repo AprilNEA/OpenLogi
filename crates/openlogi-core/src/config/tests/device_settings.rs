@@ -1,3 +1,5 @@
+//! Per-device settings: DPI and its presets, SmartShift, scroll inversion and resolution, the smooth wheel and its momentum scrolling, keeping the OS layout, the report rate, the camera preview's mode, and the stored bindings.
+
 use super::*;
 use std::collections::BTreeSet;
 

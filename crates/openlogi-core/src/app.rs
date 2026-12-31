@@ -1,8 +1,13 @@
+//! The foreground application, in the form per-app profiles match against.
+//!
 //! Lives in the platform-free core crate because three layers need the same
 //! shape and none of them can see the others: `openlogi-hook` reads it from the
 //! window server, `openlogi-agent-core` holds it, and `openlogi-ipc` puts it on
 //! the wire. That last one makes this a wire type — see
 //! `crates/openlogi-ipc/AGENTS.md`.
+//!
+//! [`AppAliases`] is the `[apps]` table that names one application across
+//! platforms; [`overlay_for`] is the matcher that consults it.
 
 use std::collections::BTreeMap;
 use std::path::Path;

@@ -1,3 +1,5 @@
+//! Tests for the `0x1815` Easy-Switch reads and the host rename.
+
 use std::assert_matches;
 use std::sync::{Arc, Mutex};
 

@@ -1,6 +1,15 @@
-//! A write that changes nothing notifies nobody, so a reader can be told *when*
-//! to look instead of resampling on a timer. The cell has more than one writer,
-//! so it is shared as an `Arc` and every setter takes `&self`.
+//! The agent's observable state: one cell holding everything the GUI can see.
+//!
+//! Every fact in [`AgentSnapshot`] already has an event source inside the
+//! agent — the inventory watcher, the camera watcher, the accessibility
+//! watcher, a config reload, the hook being installed or dropped. Holding the
+//! composed value here carries those edges across the process boundary: a write
+//! that changes nothing notifies nobody, so a reader can be told *when* to look
+//! instead of resampling on a timer.
+//!
+//! The cell has more than one writer — [`Orchestrator`](crate::orchestrator::Orchestrator)
+//! for the device and config facts, the agent binary for the hook ones — so it
+//! is shared as an `Arc` and every setter takes `&self`.
 //!
 //! The overlay's notices ride beside the snapshot in a cell of their own,
 //! [`NoticeBoard`]: a notice comes and goes without moving the GUI's

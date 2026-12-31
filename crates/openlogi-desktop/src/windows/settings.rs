@@ -1,3 +1,7 @@
+//! The Settings window — a standalone OS window (⌘, / menu bar / the right
+//! panel's Configuration card) exposing the app-wide preferences in
+//! [`openlogi_core::config::AppSettings`].
+//!
 //! Uses gpui-component's Settings widget so page navigation, search, and the
 //! left sidebar share the same behaviour as the rest of that component set.
 

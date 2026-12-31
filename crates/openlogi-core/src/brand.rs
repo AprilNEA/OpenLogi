@@ -1,7 +1,14 @@
-//! Shared by the agent (which *emits* tray deep links and finds the overlay),
-//! the GUI (which *parses* the deep links and finds the agent), and the
-//! packaging tooling, so the command names can't drift across the process
-//! boundary and a helper is looked up at runtime by the name packaging gave it.
+//! Brand constants shared across the workspace: the project's public URLs,
+//! the `openlogi://` deep-link command vocabulary, the three processes' bundle
+//! identifiers, and the app bundle's layout — where the helpers live and what
+//! they are called on disk.
+//!
+//! All of it lives here, in the platform-free core crate, so the agent (which
+//! *emits* tray deep links and finds the overlay), the GUI (which *parses* the
+//! deep links and finds the agent), and the packaging tooling share a single
+//! source of truth: the command names can't drift across the process boundary,
+//! a helper is looked up at runtime by the name packaging gave it, and a rename
+//! touches one file.
 
 use std::borrow::Cow;
 use std::path::Path;

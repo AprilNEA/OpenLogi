@@ -1,8 +1,13 @@
+//! The Add Computer dialog: open Flow pairing, pick a nearby computer or
+//! enter an address, compare the code both computers show, and close once the
+//! agent has saved the new computer.
+//!
 //! The agent owns the pairing session and reports where it stands in each
-//! snapshot; the dialog keeps only what the user picks or types, in
-//! [`PairingForm`]. That form is its own entity because the dialog is built
-//! while [`FlowView`] renders, so the builder cannot read the view. Pairing is
-//! open exactly while the dialog is: closing it, or the window, stops pairing.
+//! snapshot ([`AppState::flow_pairing`]); the dialog draws that phase and
+//! keeps only what the user picks or types, in [`PairingForm`]. That form is
+//! its own entity because the dialog is built while [`FlowView`] renders, so
+//! the builder cannot read the view. Pairing is open exactly while the dialog
+//! is: closing it, or the window, stops pairing.
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,

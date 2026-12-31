@@ -1,3 +1,5 @@
+//! UVC controls on Linux, over V4L2.
+//!
 //! The kernel's `uvcvideo` driver already speaks UVC to the camera, so this
 //! backend issues `VIDIOC_G_CTRL` / `VIDIOC_S_CTRL` against standard control
 //! ids rather than the raw Processing Unit / Camera Terminal transfers the

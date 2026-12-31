@@ -1,3 +1,5 @@
+//! The action vocabulary a button can bind to, plus workflow steps.
+
 use serde::{Deserialize, Serialize};
 
 use super::application_target::ApplicationTarget;

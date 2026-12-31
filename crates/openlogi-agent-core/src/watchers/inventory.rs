@@ -1,3 +1,12 @@
+//! Event-first HID inventory reconciliation.
+//!
+//! A dedicated thread owns the persistent enumerator and every HID++ channel
+//! it opens. OS hotplug, receiver/device lifecycle broadcasts, native/system
+//! resume, bounded repair, and settings confirmation are typed reasons to run
+//! one full authoritative reconciliation. A recovery scan runs inside the probe
+//! cache's freshness window because some firmware/hosts miss lifecycle events
+//! and legacy or voltage battery features have no broadcast API.
+
 use std::collections::{BTreeMap, HashSet};
 use std::future::pending;
 use std::time::{Instant, SystemTime};

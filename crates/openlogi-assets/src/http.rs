@@ -1,3 +1,15 @@
+//! Blocking HTTP fetch + SHA-256 verification helpers.
+//!
+//! [`AssetClient`] wraps a single reused [`ureq::Agent`] — one connection
+//! pool and TLS session kept alive across the many per-file pulls a sync
+//! performs — plus the shared User-Agent and connect-timeout policy.
+//! Construct one per sync (per host) and call its `fetch_*` methods in a
+//! loop. Used by both the GUI runtime sync (per-device pull) and the CLI
+//! bundle sync (all-devices pull).
+//!
+//! The free functions below are stateless hash / local-file helpers with
+//! no relation to a host, so they stay off the client.
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};

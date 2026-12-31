@@ -1,3 +1,5 @@
+//! Switchable grid, list, and carousel layouts for the Home device gallery.
+
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
     AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,

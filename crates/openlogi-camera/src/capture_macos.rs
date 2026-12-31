@@ -1,14 +1,31 @@
-//! Capturing (unlike enumeration) needs Camera permission *and* an app bundle
-//! carrying `NSCameraUsageDescription`; from an unbundled binary macOS denies
-//! access, which surfaces as [`CaptureError::AccessDenied`].
+//! AVFoundation camera capture: a one-shot snapshot and a live frame stream.
 //!
-//! A stream mode belongs to the preview alone. The device object is shared by
-//! every process and keeps the last format anyone set, but an application that
-//! opens the camera sets its own, so nothing here is a setting for other
-//! applications to inherit.
+//! Both open an `AVCaptureSession` on the chosen camera and read BGRA frames
+//! through an `AVCaptureVideoDataOutput` delegate. Frames are kept in gpui's
+//! native **BGRA** order so the preview uploads them with no channel swap; the
+//! snapshot path swaps to RGBA once when it encodes the PNG. Capturing (unlike
+//! enumeration) needs Camera permission *and* an app bundle carrying
+//! `NSCameraUsageDescription`; from an unbundled binary macOS denies access,
+//! which surfaces as [`CaptureError::AccessDenied`].
 //!
-//! The frame delegate is driven on a background dispatch queue, so it inherits
-//! `NSObject`'s any-thread kind and needs no main-thread affinity (no
+//! A preview streams at the [`StreamMode`] it is handed, when the camera lists
+//! any (see [`stream_modes`]): the format and frame duration are set on the
+//! device itself, and the preview keeps the device's configuration lock until
+//! it ends. That lock is what makes the mode real: a session that does not
+//! hold it resets the device to its preset's format at `startRunning` (1080p
+//! at 24 fps by default), whatever was set before. The mode belongs to the
+//! preview alone. The device object is shared by every process and keeps the
+//! last format anyone set, but an application that opens the camera sets its
+//! own, so nothing here is a setting for other applications to inherit.
+//!
+//! The bindings are `objc2-av-foundation`, `objc2-core-media` and
+//! `objc2-core-video`, with **`Retained<T>` for every retained object**
+//! (session / output / delegate), so ownership is leak-proof by construction
+//! rather than hand-balanced `retain`/`release`. The frame
+//! delegate is an `NSObject` subclass declared with [`define_class!`] (the same
+//! macro the agent's tray target uses); its one ivar is the owning session's
+//! [`FrameSink`], and it is driven on a background dispatch queue, so it
+//! inherits `NSObject`'s any-thread kind and needs no main-thread affinity (no
 //! `MainThreadMarker`) — AVFoundation's session start/stop and its
 //! sample-buffer callback are all off-main.
 

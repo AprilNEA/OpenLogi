@@ -1,3 +1,5 @@
+//! Adjacent-Space switches with read-only, per-display Space confirmation.
+//!
 //! An animated switch types the user's own "Move left/right a space"
 //! shortcut when it is enabled, so the Dock plays the slide it plays for the
 //! keyboard (#1722, #1972). Otherwise, and for an instant switch, it posts

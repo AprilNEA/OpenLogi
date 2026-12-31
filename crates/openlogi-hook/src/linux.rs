@@ -1,9 +1,27 @@
+//! Linux `evdev` + `uinput` implementation of the OS-level mouse hook.
+//!
+//! Each physical mouse — a relative pointer with buttons — found under
+//! `/dev/input/` is grabbed exclusively; a paired `uinput` virtual device
+//! re-injects events the callback marks
+//! [`crate::EventDisposition::PassThrough`]. Events marked
+//! [`crate::EventDisposition::Suppress`] are consumed and never reach the desktop.
+//!
+//! Touch-driven devices (touchpads, touchscreens) and pointing sticks are
+//! never grabbed, even though they advertise mouse buttons: the virtual
+//! device mirrors only keys and relative axes, so a grab would swallow their
+//! multitouch `EV_ABS` stream (and the input properties libinput keys
+//! behavior on) with no way to re-inject it — killing the built-in pointer.
+//!
+//! A supervisor thread owns the per-mouse threads and grabs a mouse again
+//! when its event node is re-created by a power cycle, a Bluetooth
+//! reconnect, or a resume (see [`supervisor`]).
+//!
 //! # Permissions
 //!
 //! The process needs read access to `/dev/input/eventN` (typically the `input`
-//! group) and read/write access to `/dev/uinput` (the `input` or `uinput`
-//! group, or a `udev` rule granting access). Without the first, `start()`
-//! returns [`crate::HookError::NoDeviceFound`]; without the second,
+//! group) and read/write access to `/dev/uinput` (the `input` or `uinput` group,
+//! or a `udev` rule granting access). Without the first, `start()` returns
+//! [`crate::HookError::NoDeviceFound`]; without the second,
 //! [`crate::HookError::Linux`].
 #![expect(
     unsafe_code,

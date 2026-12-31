@@ -1,3 +1,6 @@
+//! Changes made on a light itself: the agent reports them, and the desktop
+//! keeps them as the light's settings, as Options+ does.
+
 use openlogi_core::device::{ChangedOnLight, LightState};
 use openlogi_ipc::{ChosenLight, ObservedLight};
 

@@ -1,8 +1,10 @@
+//! The primary application window.
+//!
 //! Kept a singleton through the same [`WindowRegistry`] slot the auxiliary
 //! windows use, so the dock-icon reopen handler, the tray's "Show Main Window"
 //! and any repeat call all land on the live window instead of stacking a
-//! duplicate — and a window closed while another window kept the app running
-//! can be brought back.
+//! duplicate — and a window closed while another window kept the app running can
+//! be brought back.
 
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};

@@ -1,3 +1,5 @@
+//! Loading and saving the file: the canonical example, backups and rotation, a missing file, comment-preserving tracked saves, and what the TOML layout omits.
+
 use super::*;
 
 #[test]

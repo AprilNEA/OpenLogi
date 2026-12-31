@@ -1,5 +1,7 @@
-//! Shared by mouse and keyboard capture without coupling their manager loops
-//! or input semantics.
+//! What capture owes the firmware and when it stops: the restore plan, the
+//! stop reasons and the reporting writes shared by mouse and keyboard capture
+//! without coupling their manager loops or input semantics. The token that
+//! carries an unfinished restore is `session::restore`'s.
 
 use std::fmt;
 use std::future::Future;

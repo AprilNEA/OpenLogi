@@ -1,3 +1,6 @@
+//! What a host-switch session owes the firmware, and how its teardown reports
+//! it. The token that carries an unfinished restore is `session::restore`'s.
+
 use std::{fmt, sync::Arc};
 
 use super::{ArmedControl, HostSwitchError, restore_host_controls};

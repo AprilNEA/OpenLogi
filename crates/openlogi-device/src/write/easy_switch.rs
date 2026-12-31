@@ -1,3 +1,6 @@
+//! HID++ `0x1815 HostsInfo` Easy-Switch slots: read every slot's pairing,
+//! connection, friendly name and OS, and rename the computer on a slot.
+//!
 //! The read follows Logi Options+ 2.8 (reverse-engineered): `getFeatureInfos`,
 //! then per slot `getHostInfo`, the friendly name in 14-byte chunks of
 //! `getHostFriendlyName` addressed by byte offset, and `getHostOsVersion`.
@@ -11,7 +14,7 @@
 //! instead, so a multi-byte UTF-8 character is never cut in half. Only a
 //! device whose capabilities include `SET_NAME` is written — the bit Options+
 //! gates on — and only a paired slot, the only kind Options+ offers to
-//! rename.
+//! rename. The name is read back afterwards.
 
 use std::sync::Arc;
 

@@ -1,14 +1,23 @@
+//! Pairing another computer for Flow, driven by the GUI over IPC.
+//!
 //! While the user has pairing open, the agent runs a pairing endpoint of its
 //! own beside the Flow runtime's. It trusts no key, so it carries only the
 //! pairing ceremony, and the runtime's endpoint, which trusts only pinned
-//! keys, never sees an unknown peer.
+//! keys, never sees an unknown peer. The pairing endpoint advertises itself
+//! under the pairing mDNS service, lists the other computers that do, and
+//! runs one [`PairingSession`] at a time, either side starting it.
 //!
-//! The agent reloads its config after a peer is saved: the new pin reaches the
-//! Flow runtime the way a hand edit would. The pairing connection itself
-//! closes; the runtime reaches the peer on its own endpoint.
+//! The session saves the peer through [`store::ConfigPeerStore`] only once
+//! both users confirmed the code, and the agent then reloads its config:
+//! the new pin reaches the Flow runtime the way a hand edit would. The
+//! pairing connection itself closes; the runtime reaches the peer on its own
+//! endpoint.
 //!
-//! Network reads, calls, and dials report back tagged with the attempt they
-//! belong to, so work of an attempt that ended is ignored.
+//! One task owns everything while pairing is open. Network reads, calls, and
+//! dials run in tasks of the current attempt and report back through one
+//! queue, tagged with the attempt they belong to, so work of an attempt that
+//! ended is ignored. The confirmation step that saves the peer runs on a
+//! blocking thread, and the task waits for it.
 
 mod stage;
 mod store;

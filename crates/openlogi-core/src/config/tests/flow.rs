@@ -1,3 +1,6 @@
+//! The `[flow]` section: parsing, defaults, editing through parts, and
+//! rejection of malformed or inconsistent entries.
+
 use super::*;
 use crate::device_order::PhysicalDeviceKey;
 

@@ -1,3 +1,5 @@
+//! Assembling `OpenLogi.app`: the order the pieces go in, and why.
+
 mod embed;
 pub(crate) mod identity;
 mod provisioning;

@@ -1,3 +1,11 @@
+//! Thumb-wheel binding state for one captured session's input dispatcher.
+//!
+//! Each physical rotation direction owns an independent state machine. Within
+//! one direction, continuous scrolling and discrete actions are mutually
+//! exclusive states; suppressed input clears either. Changing the effective
+//! binding or sensitivity discards progress and cooldown from the previous
+//! configuration.
+
 use std::time::{Duration, Instant};
 
 use openlogi_core::binding::{Action, ButtonId};

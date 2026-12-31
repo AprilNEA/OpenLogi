@@ -1,8 +1,14 @@
+//! Screen-edge geometry and crossing detection for Flow.
+//!
 //! Display bounds and cursor positions share one global desktop coordinate
 //! space in which the displays tile without overlap: points on macOS,
 //! root-window pixels on X11, and the virtual-screen coordinates that Win32
 //! reports to the agent on Windows. Per-monitor DIP scaling does not apply
 //! here, because displays with different scale factors would overlap in it.
+//!
+//! This module computes which display edges lead off this computer and turns
+//! a sustained or fast approach to one of them into a single crossing event.
+//! It performs no display enumeration or input I/O.
 
 mod detector;
 mod geometry;

@@ -1,3 +1,4 @@
+//! macOS `CGEventTap` implementation of the OS-level mouse hook.
 #![expect(
     unsafe_code,
     reason = "the event tap uses Core Graphics / Core Foundation C APIs, and workspace observation uses typed Objective-C notification APIs"

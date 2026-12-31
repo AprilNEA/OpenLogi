@@ -1,7 +1,10 @@
-//! A force-sensing button clicks at its firmware default with nothing written,
-//! so a caller writes a force only when the user saved one. Every write reads
-//! the button's range first and clamps into it: ranges differ from unit to
-//! unit, and the protocol layer refuses a force outside the range the button
+//! HID++ `0x19c0 ForceSensingButton` reads and writes: the press force of a
+//! force-sensing button such as the MX Master 4's Haptic Sense Panel.
+//!
+//! The button clicks at its firmware default with nothing written, so a
+//! caller writes a force only when the user saved one. Every write reads the
+//! button's range first and clamps into it: ranges differ from unit to unit,
+//! and the protocol layer refuses a force outside the range the button
 //! reports.
 
 use std::sync::Arc;

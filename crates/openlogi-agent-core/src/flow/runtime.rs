@@ -1,6 +1,11 @@
-//! One actor task holds every piece of mutable Flow state, so there is no lock
-//! to wait on: peer tasks and the pointer thread send the actor events, and
-//! the actor only queues frames for the peer writers.
+//! One running Flow generation.
+//!
+//! [`FlowRuntime::start`] binds the endpoint, starts mDNS, the peer sessions
+//! and the pointer thread, and hands every piece of mutable Flow state to one
+//! actor task. Nothing else holds Flow state, so there is no lock to wait on:
+//! peer tasks and the pointer thread send the actor events, and the actor only
+//! queues frames for the peer writers. A configuration change ends the
+//! generation and starts a new one.
 
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};

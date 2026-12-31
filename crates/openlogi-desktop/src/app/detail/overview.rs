@@ -1,3 +1,6 @@
+//! The Device tab's lead card: a photo of the selected device beside what it
+//! is and the switch that hands it to OpenLogi.
+
 use gpui::{
     AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _, Rems,
     SharedString, Styled as _, div, linear_color_stop, linear_gradient,

@@ -1,3 +1,6 @@
+//! Arming releases the `0x1b04` diversions no session owns: the write behind
+//! it, `release_change`, and the arm-time pass over a scripted mouse's table.
+
 use std::collections::BTreeMap;
 use std::time::Duration;
 

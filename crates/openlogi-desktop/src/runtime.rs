@@ -1,3 +1,11 @@
+//! The GUI's event loop: everything the app does that isn't a render.
+//!
+//! One task, spawned onto GPUI's executor, owning the state that outlives any
+//! single event — the merged device set, the asset resolver, the asset cache —
+//! and one `select!` arm per source that can change it: the agent's IPC
+//! updates, the camera scan, the Settings → Assets commands, finished
+//! downloads, and `openlogi://` deeplinks.
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;

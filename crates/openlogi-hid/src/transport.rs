@@ -1,3 +1,5 @@
+//! `RawHidChannel` implementation over `async-hid`.
+//!
 //! `hidpp` derives short/long-report support by reading the HID report
 //! descriptor, but `async-hid` does not expose descriptors. We avoid
 //! that path by pre-filtering to the Logitech HID++ vendor collections at

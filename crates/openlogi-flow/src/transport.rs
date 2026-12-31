@@ -1,3 +1,5 @@
+//! QUIC transport binding for Flow frames, streams, datagrams, and mutual trust.
+
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]

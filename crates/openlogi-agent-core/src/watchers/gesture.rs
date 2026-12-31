@@ -1,3 +1,21 @@
+//! Background HID++ control-capture watcher, one session per online device.
+//!
+//! Runs [`openlogi_hid::run_capture_session`] concurrently for every device in
+//! the shared capture-plan list (not just the GUI's selection), restarts a
+//! session when its device's plan — route, diverted controls, thumb-wheel
+//! arming — changes, and dispatches each captured input against the binding
+//! maps of the device it arrived on:
+//!
+//! - a gesture swipe through the gesture binding map,
+//! - a DPI/ModeShift or thumb-wheel-tap press through the button binding map,
+//! - thumb-wheel rotation through the
+//!   [`ThumbwheelScrollUp`](openlogi_core::binding::ButtonId::ThumbwheelScrollUp) /
+//!   [`ThumbwheelScrollDown`](openlogi_core::binding::ButtonId::ThumbwheelScrollDown)
+//!   bindings — either re-synthesised as continuous, sensitivity-scaled scroll
+//!   or accumulated into a custom action,
+//!
+//! all via the common [`crate::runtime::ActionDispatcher`].
+//!
 //! Unlike the CGEventTap hook, this needs no macOS Accessibility permission —
 //! the events arrive over HID++, and the bound action is synthesised the same
 //! way regardless.

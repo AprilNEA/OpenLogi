@@ -5,7 +5,9 @@
 //! they have an identity of their own: a G-key is its printed number, and
 //! because M1–M3 select one of three binding sets for the column, a G-key
 //! binding is keyed by the profile it belongs to ([`GKeySlot`]) the way a
-//! grid binding is keyed by its page.
+//! grid binding is keyed by its page. A press always reports the M1 slot
+//! ([`ButtonId::g_key`](super::ButtonId::g_key)); the active profile decides
+//! which slot's binding it runs.
 
 use std::borrow::Cow;
 

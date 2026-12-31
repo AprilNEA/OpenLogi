@@ -1,7 +1,11 @@
+//! The write-on-release slider the settings panels share.
+//!
 //! A [`SliderState`] reports a value on every drag frame, which is far more
-//! often than a device or `config.toml` should be written. So a panel shows the
-//! live value while the thumb moves, commits once on release, and re-seats the
-//! thumb when the committed value changes underneath it — never mid-drag.
+//! often than a device or `config.toml` should be written. So a panel shows
+//! the live value while the thumb moves, commits once on release, and re-seats
+//! the thumb when the committed value changes underneath it — never mid-drag.
+//! [`CommitSlider`] is that behaviour and the state it needs; the panel still
+//! renders the stock `Slider` from [`CommitSlider::slider`].
 
 use std::cell::Cell;
 use std::rc::Rc;

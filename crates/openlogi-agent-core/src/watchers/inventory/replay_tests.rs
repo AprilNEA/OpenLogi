@@ -1,3 +1,5 @@
+//! Replay-backed vertical coverage for the agent hardware boundary.
+
 use std::sync::Arc;
 use std::time::Duration;
 

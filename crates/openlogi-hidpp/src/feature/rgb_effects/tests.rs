@@ -1,3 +1,5 @@
+//! Unit tests for `RgbEffects` payload parsing and event decoding.
+
 use super::event::{RgbEffectsEvent, decode_event};
 use super::types::{
     ActivityEventType, DisplayPersistencyCapabilities, LedBinIndex, PowerModeTarget,

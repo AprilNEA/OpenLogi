@@ -1,5 +1,15 @@
-//! Controlled, in the same spirit as [`gpui_kit::component::tab::TabBar`]: the
-//! caller owns the selected index.
+//! A centered, horizontally scrolling carousel of equal-size cards.
+//!
+//! The row centres while its cards fit the viewport and becomes scrollable when
+//! they overflow. A card cut by an edge fades out into the surface behind the
+//! carousel instead of being clipped hard. Selecting an item scrolls it fully
+//! into view; arrows beside the row navigate the controlled selection.
+//!
+//! Controlled, in the same spirit as [`gpui_kit::component::tab::TabBar`]: the caller
+//! owns the selected index ([`Carousel::selected`]) and item count
+//! ([`Carousel::len`]), supplies items through [`Carousel::render_item`] (invoked
+//! per slot with whether it is selected), and reacts to
+//! navigation through [`Carousel::on_select`].
 //!
 //! ```ignore
 //! Carousel::new("devices", rems(15.))

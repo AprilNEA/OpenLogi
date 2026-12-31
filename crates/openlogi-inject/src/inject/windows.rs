@@ -1,3 +1,4 @@
+//! Windows helpers for synthesising OS-level input events via `SendInput`.
 #![expect(
     unsafe_code,
     reason = "SendInput and the low-level keyboard hook are the Win32 APIs for synthetic input and for watching it"

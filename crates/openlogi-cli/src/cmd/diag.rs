@@ -1,7 +1,12 @@
-//! The intent is diagnosis, not persistent configuration: nothing here touches
-//! `config.toml` or talks to the GUI. Most subcommands run through the same
-//! `openlogi_hid` API the agent uses for the GUI, so a green diag means the
-//! GUI's write path works on this host.
+//! `openlogi diag` — real-device smoke tests for the HID++ write path.
+//!
+//! Most subcommands exercise direct HID++ reads and verified writes. The intent
+//! is diagnosis, not persistent configuration: nothing here touches
+//! `config.toml` or talks to the GUI. They run through the same `openlogi_hid`
+//! API the agent uses for the GUI, so a green diag means the GUI's write path
+//! works on this host. `host-switch` instead goes through the running agent,
+//! because the agent owns the device's HID channel and the device leaves this
+//! computer's radio link after the write.
 
 use anyhow::{Result, anyhow};
 use clap::Subcommand;

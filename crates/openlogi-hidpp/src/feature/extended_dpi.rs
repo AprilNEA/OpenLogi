@@ -1,7 +1,10 @@
 //! Implements the `ExtendedAdjustableDpi` feature (ID `0x2202`).
 //!
 //! This is the modern successor to [`AdjustableDpi`](super::adjustable_dpi)
-//! (`0x2201`).
+//! (`0x2201`). On top of a single per-sensor DPI it adds independent X/Y DPI,
+//! lift-off distance, DPI-status LED control and a DPI calibration flow, and it
+//! describes the supported DPI as fixed values and stepped ranges rather than a
+//! flat list.
 
 pub mod event;
 pub mod types;

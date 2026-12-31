@@ -1,4 +1,5 @@
-//! Implements the `AdjustableDpi` feature (ID `0x2201`).
+//! Implements the `AdjustableDpi` feature (ID `0x2201`) that allows reading
+//! and changing a mouse sensor's DPI.
 
 use openlogi_hidpp_derive::Feature;
 

@@ -1,3 +1,5 @@
+//! Per-route setting intents, shared by foreground and background writers.
+//!
 //! A receiver lease is not a write queue. Hold a ticket's turn through readback;
 //! retries reuse their policy ticket instead of becoming a new user intent.
 //!
@@ -5,7 +7,7 @@
 //! and report rate; strict request order for backlight read-modify-writes and
 //! host renames; confirmed-policy ordering for Disable Keys. The latter keeps
 //! old retries behind manual choices and restores accepted policy when a newer
-//! request fails or is cancelled.
+//! request fails or is cancelled. All share the same per-route turn owner.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

@@ -1,6 +1,10 @@
+//! Which device-wide haptic enables the Actions Ring still owes back.
+//!
 //! Arming may turn a device's haptic engine on for a ring session
 //! ([`openlogi_hid::ensure_haptics_armed_on`]). That flag is device-wide, so
 //! leaving it on would override a user who turned haptics off in another app.
+//! This ledger decides when each enable is handed back; the worker in
+//! [`super::RingHapticPlayer`] does the I/O.
 
 use std::time::{Duration, Instant};
 

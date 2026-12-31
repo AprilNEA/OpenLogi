@@ -1,3 +1,13 @@
+//! OS-level mouse-event hook for OpenLogi.
+//!
+//! | Platform | Implementation |
+//! |----------|---------------|
+//! | macOS    | `CGEventTap` (same primitive used by Logi Options+) |
+//! | Linux    | `evdev` grab + `uinput` re-injection |
+//! | Windows  | `WH_MOUSE_LL` low-level mouse hook (motion is edge-clamped) |
+//!
+//! # Usage
+//!
 //! ```no_run
 //! use openlogi_hook::{Hook, MouseEvent, EventDisposition};
 //!

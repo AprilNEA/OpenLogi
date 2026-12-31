@@ -1,7 +1,10 @@
+//! Source-independent button and key lifecycle state.
+//!
 //! Capture backends report different raw shapes: OS hooks carry discrete
 //! edges, while HID++ diverted-control reports carry complete held-control
-//! snapshots. Producers normalise both into typed inputs for one worker, the
-//! sole owner of active presses.
+//! snapshots. Producers normalise both into typed inputs for one worker. The
+//! worker is the sole owner of active presses and emits balanced lifecycle
+//! events carrying a unique [`PressToken`].
 
 use std::collections::HashMap;
 use std::io;

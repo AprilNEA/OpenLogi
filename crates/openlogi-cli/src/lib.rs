@@ -1,3 +1,6 @@
+//! OpenLogi CLI implementation. The `openlogi` binary is a thin wrapper that
+//! calls [`run`]; the command tree and argument parsing live here.
+
 use std::process::ExitCode;
 
 use anyhow::Result;

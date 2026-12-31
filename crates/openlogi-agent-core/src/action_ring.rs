@@ -1,6 +1,8 @@
-//! Executable actions remain in the agent: the overlay receives an opaque
-//! session and a read-only presentation snapshot, and IPC commands can select
-//! only a slot from that authoritative snapshot.
+//! Agent-owned Actions Ring invocation and selection state.
+//!
+//! The overlay receives an opaque session and a read-only presentation
+//! snapshot. Executable actions remain in the agent, and IPC commands can
+//! select only a slot from that authoritative snapshot.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};

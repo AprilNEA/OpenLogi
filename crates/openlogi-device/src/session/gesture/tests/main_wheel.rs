@@ -1,3 +1,7 @@
+//! The main wheel's `0x2121` divert: the mode arming writes, what a refusal
+//! leaves behind, the movement reports it forwards, and the restore that
+//! hands the wheel back.
+
 use hidpp::channel::HidppChannel;
 use hidpp::nibble::U4;
 use openlogi_core::config::ScrollResolution;

@@ -1,15 +1,19 @@
 //! HID++ `0x1b04` reprogrammable controls as rebindable buttons.
 //!
 //! A Logitech keyboard's media and shortcut keys are not F-keys to the host:
-//! each is a *control* the firmware identifies by a 16-bit control ID (CID) and
-//! — once diverted — delivers as a HID++ notification instead of a keystroke.
-//! The CID is therefore the key's real identity, on the wire, in Options+'s own
+//! each is a *control* the firmware identifies by a 16-bit control ID (CID),
+//! reports in its `0x1b04` table with `divertable` and friends, and — once
+//! diverted — delivers as a HID++ notification instead of a keystroke. The
+//! CID is therefore the key's real identity, on the wire, in Options+'s own
 //! slot names (`c266` is `0x010A`), and here.
 //!
-//! A control outside the [`KNOWN_CONTROLS`] catalog is still a first-class
-//! [`ButtonId`](super::ButtonId), so a keyboard OpenLogi has never seen is
-//! bindable the day it ships, and adding a catalog row is a data change, not a
-//! new enum variant.
+//! [`Cid`] carries that identity — the codebase's own name for a `0x1b04`
+//! control ID. The [`KNOWN_CONTROLS`] catalog gives
+//! the controls OpenLogi has met a stable config name, an English label and a
+//! locale key; a control outside the catalog is still a first-class
+//! [`ButtonId`](super::ButtonId) — it is written as `control:0x0141` and shown
+//! by its number — so a keyboard OpenLogi has never seen is bindable the day it
+//! ships, and adding a catalog row is a data change, not a new enum variant.
 
 use std::borrow::Cow;
 use std::fmt;

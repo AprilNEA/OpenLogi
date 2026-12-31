@@ -1,3 +1,5 @@
+//! The agent's lifecycle as an explicit state machine.
+//!
 //! Every process start walks the same ladder, and each state is a type:
 //!
 //! ```text

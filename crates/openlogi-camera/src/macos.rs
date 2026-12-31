@@ -1,8 +1,18 @@
+//! AVFoundation-backed camera enumeration.
+//!
+//! `+[AVCaptureDevice devicesWithMediaType:AVMediaTypeVideo]` returns every
+//! video-capable capture device macOS knows about; for each we read the same
+//! `localizedName` / `uniqueID` / `modelID` strings `system_profiler
+//! SPCameraDataType` reports, plus the device's supported formats (resolution +
+//! frame rate). Vendor parsing + the Logitech filter live in the
+//! platform-independent parent module.
+//!
 //! All of this is metadata — no capture session is opened, so no Camera
 //! permission is required.
 //!
-//! The enclosing [`autoreleasepool`] is for what the frameworks autorelease
-//! internally: an off-run-loop caller thread has no pool of its own.
+//! The bindings are `objc2-av-foundation`'s, so every object arrives as a typed
+//! `Retained`. The enclosing [`autoreleasepool`] is for what the frameworks
+//! autorelease internally: an off-run-loop caller thread has no pool of its own.
 
 #![expect(
     unsafe_code,

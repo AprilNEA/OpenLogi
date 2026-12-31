@@ -1,3 +1,5 @@
+//! `openlogi fixture record case` capture and publication boundary.
+
 use std::fmt::Write as _;
 use std::io;
 use std::path::PathBuf;

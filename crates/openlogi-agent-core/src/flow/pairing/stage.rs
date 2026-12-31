@@ -1,3 +1,5 @@
+//! Where one pairing attempt stands, apart from its I/O.
+
 use std::time::Duration;
 
 use openlogi_flow::pairing::PairingState;

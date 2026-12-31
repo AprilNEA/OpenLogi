@@ -1,3 +1,5 @@
+//! Worker ownership and non-blocking producer capability for wheel output.
+
 use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;

@@ -1,3 +1,8 @@
+//! The swipe-gesture runtime machinery: travel thresholds, the
+//! [`detect_swipe`] classifier, and the [`SwipeAccumulator`] state machine
+//! shared by both gesture-capture paths. This is input processing, distinct
+//! from the `Action` vocabulary the parent [`binding`](super) module defines.
+
 use std::time::Instant;
 
 use super::GestureDirection;

@@ -1,5 +1,8 @@
-//! The agent owns every peer session; this module only reads their states from
-//! the snapshot. Each edit is built on `FlowConfigParts` and checked by
+//! Flow: the `[flow]` section of `config.toml` as the Flow window edits it,
+//! and the link state the agent reports for each peer.
+//!
+//! The agent owns every peer session; this module only reads their states
+//! from the snapshot. Each edit is built on `FlowConfigParts` and checked by
 //! `FlowConfig::try_from`, so a change that would break one of `[flow]`'s
 //! invariants is refused before anything is written.
 

@@ -1,4 +1,4 @@
-//! Model-level only, no unique identifiers by construction.
+//! Privacy-filtered diagnostics report for support tickets — model-level only, no unique identifiers by construction.
 
 use std::fmt::Write as _;
 

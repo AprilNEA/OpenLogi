@@ -1,3 +1,7 @@
+//! Probing a directly attached device: Bluetooth-direct or wired, addressed at
+//! its own index with no receiver in between, and told apart from a receiver's
+//! secondary HID interface by what its feature table exposes.
+
 use std::sync::Arc;
 
 use hidpp::channel::HidppChannel;

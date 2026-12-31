@@ -1,3 +1,5 @@
+//! Schema migrations, v1 through the current version: bindings, thumb-wheel pairs, gesture owners, direct-route keys and host-switch targets.
+
 use super::*;
 
 #[test]

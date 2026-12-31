@@ -1,3 +1,5 @@
+//! Testable state and timing for the macOS HID tap safety watchdogs.
+
 use std::panic::Location;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};

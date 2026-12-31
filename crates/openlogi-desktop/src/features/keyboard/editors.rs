@@ -1,4 +1,12 @@
-//! Draft state lives on the [`FunctionRowView`] so it survives re-rendering.
+//! Inline editors for the parameterised power-user actions, shown inside the
+//! config panel (the side inspector) once one is selected from the list.
+//!
+//! Each editor reuses the shared [`compact_panel`] surface. Draft state lives on
+//! the [`FunctionRowView`] so it survives re-rendering. Closing the editor
+//! returns to the action list; the panel itself closes when the key is
+//! deselected.
+//!
+//! [`compact_panel`]: crate::features::binding_editor::compact_panel
 
 #![expect(
     clippy::needless_pass_by_value,

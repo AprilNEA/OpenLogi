@@ -1,3 +1,7 @@
+//! Arming for gesture capture: which of one device's controls a session
+//! diverts, the firmware state that records, and how it is re-armed and handed
+//! back.
+
 use std::collections::BTreeSet;
 use std::num::NonZeroU8;
 use std::sync::Arc;

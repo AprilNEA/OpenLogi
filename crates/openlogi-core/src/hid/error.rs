@@ -1,4 +1,7 @@
-//! HID++ read/write error vocabulary.
+//! HID++ read/write error vocabulary — pure data, no I/O.
+//!
+//! The conversions from `hidpp` and backend error types into [`WriteError`] live
+//! in `openlogi_device::write::error`, which this crate must never depend on.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

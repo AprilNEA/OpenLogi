@@ -1,3 +1,6 @@
+//! The macOS implementation: `SMAppService` over `objc2-service-management`,
+//! plus the version marker that drives re-registration after an app update.
+
 use super::ServiceStatus;
 
 #[must_use]

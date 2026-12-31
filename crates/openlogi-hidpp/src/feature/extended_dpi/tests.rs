@@ -1,3 +1,5 @@
+//! Unit tests for `ExtendedAdjustableDpi` payload parsing and event decoding.
+
 use std::assert_matches;
 
 use super::event::{ExtendedDpiEvent, decode_event};

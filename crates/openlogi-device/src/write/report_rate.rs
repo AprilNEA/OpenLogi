@@ -1,17 +1,23 @@
-//! `0x8060 AdjustableReportRate` speaks report intervals of 1–8 ms, rounded to
-//! the nearest hertz (3 ms is 333 Hz). `0x8061 ExtendedAdjustableReportRate`
-//! (gaming mice that report faster than 1 kHz) names one of seven rates from
-//! 125 Hz to 8 kHz and keeps one per connection type, wired or gaming wireless.
-//! Its `setReportRate` takes no connection type — it sets the rate of the
-//! connection the device is on — so the read that checks the rate names that
-//! same connection, inferred from the HID++ index the device answers at: the
-//! direct self-index `0xff` is the USB cable, a receiver slot the wireless link.
+//! HID++ report-rate reads and writes — `0x8061 ExtendedAdjustableReportRate`
+//! (gaming mice that report faster than 1 kHz), with the original `0x8060
+//! AdjustableReportRate` as the fallback.
+//!
+//! Both are presented in whole hertz ([`ReportRate`]). `0x8060` speaks report
+//! intervals of 1–8 ms, rounded to the nearest hertz (3 ms is 333 Hz).
+//! `0x8061` names one of seven rates from 125 Hz to 8 kHz and keeps one per
+//! connection type, wired or gaming wireless. Its `setReportRate` takes no
+//! connection type — it sets the rate of the connection the device is on — so
+//! the read that lists and checks the rate names that same connection,
+//! inferred from the HID++ index the device answers at: the direct
+//! self-index `0xff` is the USB cable, a receiver slot the wireless link.
 //! The rates the device lists come from `getActualReportRateList`, which the
 //! specification defines for the current connection.
 //!
-//! A write is read back afterwards: a device whose onboard profile owns the rate
-//! acknowledges the write and keeps its own, which surfaces as
-//! [`WriteError::ReportRateNotApplied`] instead of a success nothing observed.
+//! A write asks only for a rate the device lists, is skipped when the device
+//! already reports at it, and is read back afterwards: a device whose onboard
+//! profile owns the rate acknowledges the write and keeps its own, which
+//! surfaces as [`WriteError::ReportRateNotApplied`] instead of a success
+//! nothing observed.
 
 use std::ops::RangeInclusive;
 use std::sync::Arc;

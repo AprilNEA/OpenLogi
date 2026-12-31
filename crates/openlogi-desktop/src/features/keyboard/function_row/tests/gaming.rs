@@ -1,3 +1,5 @@
+//! The G913 / G915 render's measured keys and the gaming cluster on it.
+
 use super::*;
 use crate::state::GamingKeys;
 use openlogi_core::binding::{GKey, GKeySlot, ModeKey};

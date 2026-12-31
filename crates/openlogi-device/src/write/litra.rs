@@ -1,10 +1,18 @@
-//! Litra is deliberately implemented beside, not inside, the HID++ feature
-//! writers.
+//! Driver for Logitech Litra lights.
 //!
-//! A light that does not answer HID++ `0x1990 Illumination` on its node gets the
-//! fixed-index raw report the driver has always sent, which carries no
-//! read-back; that answer is remembered for the node, so later commands go
-//! straight to the raw report.
+//! Litra is deliberately implemented beside, not inside, the HID++ feature
+//! writers. The shared device registry owns product matching; this driver owns
+//! semantic-range conversion and the two ways of reaching the light, while the
+//! generic transport only owns enumeration and opening the selected HID node.
+//!
+//! A command first goes to HID++ `0x1990 Illumination` on the light's node,
+//! resolved through the root feature and read back ([`illumination`]). A light
+//! that does not answer there gets the fixed-index raw report the driver has
+//! always sent, which carries no read-back; that answer is remembered for the
+//! node, so later commands go straight to the raw report.
+//!
+//! A light that answers HID++ stays open ([`link`]): commands reuse the
+//! channel, and [`watch`] reports changes made on the light itself.
 
 mod illumination;
 mod link;

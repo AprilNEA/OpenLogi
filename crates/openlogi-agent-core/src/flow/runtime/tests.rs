@@ -1,3 +1,5 @@
+//! A real peer endpoint drives a generation over loopback QUIC.
+
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;

@@ -1,5 +1,14 @@
-//! The device pages and Settings had drifted into three dialects, so
-//! [`SliderRow`] is the single rendering of a slider setting.
+//! The one layout every slider setting shares.
+//!
+//! A slider setting reads as one control: its label and live value on one
+//! line at the body step, what it does in a caption under the label, the
+//! slider across its container, and an optional caption under the slider for
+//! its range and step or a note about it. The device pages and Settings had
+//! drifted into three dialects — a muted label over a primary value, a caption
+//! label over an accent value that read as a link, and a narrow slider with
+//! the value beside it — so [`SliderRow`] is the single rendering of that row.
+//! The slider is still a [`CommitSlider`](super::commit_slider::CommitSlider)
+//! the caller owns and renders; the row only lays it out.
 
 use std::sync::Arc;
 

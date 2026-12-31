@@ -1,3 +1,5 @@
+//! Button, thumb-wheel, gesture and Actions Ring edits, global and per-app.
+
 use super::*;
 use openlogi_core::binding::LongPressBinding;
 

@@ -1,3 +1,5 @@
+//! The capture session lifecycle: arming, restore through a replacement channel, rollback, and teardown order.
+
 use super::*;
 use crate::channel::registry::PublicationState;
 use crate::channel::scripted::feature_error;

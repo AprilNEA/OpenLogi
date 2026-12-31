@@ -1,6 +1,10 @@
-//! Wire-format types for HID++ device control that need no device I/O, so the
-//! GUI (a pure IPC client) depends on this module directly instead of linking
-//! the HID stack.
+//! Wire-format types for HID++ device control that need no device I/O.
+//!
+//! These are the addressing scheme ([`route`]), read-back snapshots (DPI,
+//! SmartShift), and command/error vocabularies that cross the agent↔GUI IPC
+//! boundary. The HID++ device layer lives in the sibling `openlogi-device`
+//! crate; the GUI (a pure IPC client with no HID I/O of its own) depends on this
+//! module directly instead of linking the HID stack.
 
 pub mod backlight;
 pub mod disable_keys;

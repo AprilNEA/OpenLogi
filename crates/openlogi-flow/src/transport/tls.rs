@@ -1,3 +1,5 @@
+//! Ed25519 machine identities and bidirectional pinned-key TLS verification.
+
 use std::{
     collections::BTreeSet,
     fmt,

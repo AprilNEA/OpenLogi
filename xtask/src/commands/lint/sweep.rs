@@ -1,3 +1,5 @@
+//! Runs clippy once per `allow` site, with that site's `allow` removed.
+//!
 //! The tree is clippy-clean, so the baseline run raises none of the lints the
 //! `allow`s name. A lint whose count rises once its `allow` is gone fires on
 //! this host. Counting is by diagnostic code from `--message-format=json`, so

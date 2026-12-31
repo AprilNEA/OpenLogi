@@ -1,3 +1,5 @@
+//! Windows `WH_MOUSE_LL` + `WH_KEYBOARD_LL` implementation of the OS-level
+//! input hook.
 #![expect(
     unsafe_code,
     reason = "the low-level input hook is built on the Win32 C API"

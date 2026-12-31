@@ -1,3 +1,6 @@
+//! Derives `openlogi_hidpp`'s `Feature` / `CreatableFeature` boilerplate for
+//! feature structs whose `new` is purely mechanical.
+//!
 //! This crate is a private implementation detail of `openlogi-hidpp` (lib
 //! name `hidpp`): the generated code references that crate's internal
 //! `crate::channel`/`crate::feature` paths directly, so the derive only makes

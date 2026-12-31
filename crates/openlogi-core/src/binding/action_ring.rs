@@ -1,5 +1,8 @@
-//! The types live beside [`Action`] because they are persisted directly in
-//! `config.toml` and shared by the agent and GUI.
+//! Actions Ring configuration vocabulary.
+//!
+//! The ring is host-side UI: a trigger opens an eight-position layout and the
+//! agent executes the selected action. The types live beside [`Action`] because
+//! they are persisted directly in `config.toml` and shared by the agent and GUI.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;

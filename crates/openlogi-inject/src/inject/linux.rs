@@ -1,5 +1,9 @@
-//! If `/dev/uinput` is inaccessible (missing group membership or udev rule)
-//! every call logs a `warn` and returns without panicking.
+//! Linux helpers for synthesising OS-level input events via a shared `uinput`
+//! virtual device.
+//!
+//! The device is created lazily on first use. If `/dev/uinput` is inaccessible
+//! (missing group membership or udev rule) every call logs a `warn` and returns
+//! without panicking.
 
 use std::io;
 use std::path::{Path, PathBuf};

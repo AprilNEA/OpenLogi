@@ -1,3 +1,6 @@
+//! The macOS identity a bundle carries: `CFBundleIdentifier` plus the name
+//! macOS lists it under.
+//!
 //! macOS keys TCC grants (Accessibility, Input Monitoring) to a bundle's code
 //! identity, and `openlogi_core::paths` keys the config profile to that
 //! identifier's suffix. A shipped bundle wearing the dev identity therefore

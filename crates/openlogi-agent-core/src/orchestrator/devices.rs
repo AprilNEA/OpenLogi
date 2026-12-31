@@ -1,3 +1,7 @@
+//! The agent's device list: built from an inventory snapshot and ordered the
+//! way the GUI carousel is, then diffed across ticks into the volatile-settings
+//! re-apply plan, the host-switch links, and the follower cookie writes.
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 

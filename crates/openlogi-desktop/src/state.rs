@@ -1,9 +1,12 @@
-//! Anything that more than one view needs to read (current device, currently
-//! armed button, the DPI value the panel and the dot-preview share) lives here.
-//! Per-component scratch state (hover index) stays in the owning entity.
+//! App-wide UI state owned by a GPUI entity.
 //!
-//! [`AppState::new`] resolves every paired device's asset + DPI target up front
-//! so views can switch instantly when the active device changes — no
+//! Anything that more than one view needs to read (current device, currently
+//! armed button, the DPI value the panel and the dot-preview share) lives
+//! here. Per-component scratch state (hover index) stays
+//! in the owning entity.
+//!
+//! [`AppState::new`] resolves every paired device's asset + DPI target up
+//! front so views can switch instantly when the active device changes — no
 //! synchronous I/O during the device switch.
 //!
 //! A mutator's prefix says where the change goes: `commit_*` persists it to

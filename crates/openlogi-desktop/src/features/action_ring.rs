@@ -1,3 +1,5 @@
+//! Eight-slot Actions Ring editor for the active device.
+
 mod action_icons;
 mod editor;
 

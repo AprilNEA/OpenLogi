@@ -1,3 +1,5 @@
+//! Resolving a device's configuration key from its route and its own identity.
+//!
 //! A device's entry is keyed by what it *is* — its unit id or serial — so
 //! settings follow the device when it moves between a receiver and a cable.
 //! When the device is asleep its identity is unreadable and only the route is

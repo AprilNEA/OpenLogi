@@ -1,3 +1,5 @@
+//! Unit tests for `ColorLedEffects` payload parsing and event decoding.
+
 use std::assert_matches;
 
 use super::event::{ColorLedEffectsEvent, decode_event};

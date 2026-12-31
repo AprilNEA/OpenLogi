@@ -1,3 +1,5 @@
+//! `openlogi light` — discovery and manual control for standalone lights.
+//!
 //! The CLI intentionally uses the same Litra driver as the agent. It is a
 //! small hardware-facing surface for validating discovery, the HID++ `0x1990`
 //! read-back and the raw fallback before exercising the GPUI panel.

@@ -1,3 +1,5 @@
+//! Frontmost backend for KWin (KDE Plasma), fed by a companion KWin script.
+//!
 //! KWin is not wlroots-based, so it implements no `wlr-foreign-toplevel`, and
 //! its own `org.kde.KWin` D-Bus interface has no way to read the active window
 //! without user interaction: `getWindowInfo` needs a window UUID that nothing
@@ -9,8 +11,7 @@
 //! `workspace.activeWindow.resourceClass` and can `callDBus` out. So the flow
 //! runs the opposite way from the GNOME backend — there the shell serves and
 //! OpenLogi subscribes; here **OpenLogi serves and the script pushes** on every
-//! activation, because a KWin script can call D-Bus but cannot export a
-//! service.
+//! activation, because a KWin script can call D-Bus but cannot export a service.
 //!
 //! # Why this backend loads the script itself
 //!

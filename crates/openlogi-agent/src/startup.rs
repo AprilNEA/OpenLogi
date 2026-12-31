@@ -1,3 +1,9 @@
+//! Startup construction: everything built *before* arming.
+//!
+//! [`bootstrap`] assembles the [`Core`] — pure construction plus the IPC
+//! socket bind; the watcher fleets spawn later, at arming. The ladder itself
+//! is `crate::lifecycle`.
+
 use std::sync::Arc;
 use std::time::Duration;
 

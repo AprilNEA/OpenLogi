@@ -1,3 +1,6 @@
+//! Reading Input Monitoring the way a newly started agent would, and
+//! relaunching to use a grant this process cannot.
+//!
 //! macOS answers a running process's Input Monitoring check from what that
 //! process saw when it first asked, so a grant made after the agent's launch
 //! prompt never reaches it (#1304). The watcher in

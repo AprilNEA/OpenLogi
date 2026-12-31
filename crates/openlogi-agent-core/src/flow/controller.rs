@@ -1,5 +1,12 @@
-//! The configuration and the device inventory are `watch` values, so a burst of
-//! updates coalesces.
+//! Starts and stops Flow generations as the agent arms and as the Flow
+//! configuration changes.
+//!
+//! The orchestrator pushes the configuration and the device inventory; both
+//! are `watch` values, so a burst of updates coalesces. A supervisor task,
+//! spawned when the agent arms, runs at most one [`FlowRuntime`]: it starts
+//! one when Flow is enabled and has a peer, and replaces it whenever the
+//! configuration changes. The OS hook reaches the current generation's
+//! pointer thread through [`FlowInput`].
 
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;

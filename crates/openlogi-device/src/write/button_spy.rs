@@ -1,11 +1,12 @@
-//! Diagnostics for the fact a model's `GamingLayout` is built from: which slot a
-//! press lands on.
+//! G-series `0x8110` button spy for diagnostics: which slot a press lands
+//! on, the fact a model's `GamingLayout` is built from.
 //!
-//! In onboard mode the active profile decides what a button does, and a button
-//! the profile leaves unbound can report nothing (a G903, #2178). A watch
-//! therefore puts a mouse with `0x8100` in host mode, where every slot reports,
-//! and returns it to onboard mode when it stops. A mouse already in host mode
-//! belongs to the program that switched it, so a watch refuses it.
+//! In onboard mode the active profile decides what a button does, and a
+//! button the profile leaves unbound can report nothing (a G903, #2178).
+//! A watch therefore puts
+//! a mouse with `0x8100` in host mode, where every slot reports, and returns
+//! it to onboard mode when it stops. A mouse already in host mode belongs to
+//! the program that switched it, so a watch refuses it.
 
 use std::sync::Arc;
 

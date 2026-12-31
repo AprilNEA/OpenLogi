@@ -1,6 +1,9 @@
+//! `openlogi://` command dispatch.
+//!
 //! The agent's tray and external apps drive the GUI through the URL scheme
-//! rather than IPC, so every command here has to work both cold (macOS launches
-//! the app, then delivers the URL) and warm (delivered to the running app).
+//! rather than IPC, so every command here has to work both cold (macOS
+//! launches the app, then delivers the URL) and warm (delivered to the running
+//! app).
 
 use gpui::App;
 use openlogi_core::brand::{DeeplinkCommand, DeviceLink};

@@ -1,3 +1,5 @@
+//! `[flow]` edits the Flow window makes, and how ready Flow reads to it.
+
 use std::collections::BTreeMap;
 
 use openlogi_core::config::{

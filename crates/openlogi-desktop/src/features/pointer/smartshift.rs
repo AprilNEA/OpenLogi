@@ -1,9 +1,16 @@
-//! Sensitivity and permanent ratchet only apply in ratchet mode, so they grey
-//! out under free-spin.
+//! SmartShift wheel controls for the pointer-detail column.
 //!
-//! Each change is also persisted to `config.toml`: the device holds wheel mode
-//! / threshold / torque in volatile RAM that resets on a power cycle (#189), so
-//! the agent re-applies the saved config when the device reconnects.
+//! Three controls over the HID++ `0x2111` config: a wheel-mode segmented
+//! control (free-spin ↔ ratchet), an auto-disengage **sensitivity** slider,
+//! and a **permanent ratchet** toggle. The latter two only apply in ratchet
+//! mode, so they grey out under free-spin.
+//!
+//! Each change is written to the device *and* persisted to `config.toml` (via
+//! [`AppState::commit_smartshift`]): the device holds wheel mode / threshold /
+//! torque in volatile RAM that resets on a power cycle (#189), so the agent
+//! re-applies the saved config when the device reconnects. [`AppState`] reads
+//! the current value through the agent when selection/inventory lifecycle
+//! events make a device active; this view only consumes the resulting cache.
 
 use gpui::{
     AnyElement, App, Context, IntoElement, ParentElement, Render, SharedString, Styled,

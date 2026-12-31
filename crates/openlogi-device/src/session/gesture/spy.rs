@@ -1,3 +1,6 @@
+//! Host mode for mice with onboard profiles. With a known layout, captured
+//! buttons are muted in the `0x8110` mapping and dispatched from spy reports.
+
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hidpp::{
