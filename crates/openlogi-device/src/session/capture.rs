@@ -619,6 +619,10 @@ impl RepairGuard<'_> {
 }
 
 /// A definitive refusal applies to this operation for this capture session.
+/// [`UnsupportedResponse`] refuses nothing: the reply was malformed, or it
+/// answered another request, so the operation can succeed next time.
+///
+/// [`UnsupportedResponse`]: v20::Hidpp20Error::UnsupportedResponse
 pub(super) fn unsupported_operation(error: &v20::Hidpp20Error) -> bool {
     use v20::{ErrorType, Hidpp20Error};
 
@@ -631,7 +635,7 @@ pub(super) fn unsupported_operation(error: &v20::Hidpp20Error) -> bool {
                 | ErrorType::InvalidFeatureIndex
                 | ErrorType::InvalidFunctionId
                 | ErrorType::Unsupported
-        ) | Hidpp20Error::UnsupportedResponse
+        )
     )
 }
 
