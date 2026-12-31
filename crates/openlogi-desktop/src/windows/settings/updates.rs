@@ -1,5 +1,3 @@
-//! Updates settings page.
-
 use super::{
     App, AppState, Button, ButtonGroup, Disableable, Entity, FontWeight, IconName,
     InteractiveElement as _, ParentElement, RELEASES_URL, Selectable, SettingField, SettingGroup,
@@ -15,10 +13,6 @@ use gpui_kit::base::Link;
 use gpui_kit::component::ActiveTheme as _;
 use openlogi_core::update_feed::UpdateChannel;
 
-/// The Updates page: a hero card with the running build, its update status, and
-/// the contextual check / install / restart action; the opt-in auto-check and
-/// auto-install switches and the update channel; installation ownership and
-/// where updates come from.
 pub(super) fn updates_page(updater: Entity<Updater>) -> SettingPage {
     let hero = SettingGroup::new().item(SettingItem::render(move |_, _, cx| {
         update_hero(&updater, cx)
@@ -88,15 +82,13 @@ pub(super) fn updates_page(updater: Entity<Updater>) -> SettingPage {
         .group(source)
 }
 
-/// The Updates hero row: logo, name + version, a status pill, the live status
-/// message (or channel), and the one contextual action button.
 fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
     let pal = crate::ui::theme::palette(cx);
     let status = updater.read(cx).status().clone();
     let channel = crate::platform::updater::channel_in_use(cx);
 
-    // A short status tag for the settled states (semantic colours from the theme);
-    // transient states carry their detail in the message line instead.
+    // Settled states only: transient states carry their detail in the message line
+    // instead.
     let pill = match &status {
         UpdateStatus::UpToDate => Some(Tag::success().child(tr!("updates.up_to_date"))),
         UpdateStatus::Available(_) => Some(Tag::info().child(tr!("updates.update_available"))),
@@ -106,7 +98,6 @@ fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
     };
 
     let message = match &status {
-        UpdateStatus::Idle | UpdateStatus::UpToDate => None,
         UpdateStatus::Checking => Some(tr!("updates.checking_for_updates")),
         UpdateStatus::Available(v) => Some(tr!("updates.update_version_available", version => v)),
         UpdateStatus::Downloading { downloaded, total } => Some(match total {
@@ -121,13 +112,11 @@ fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
         }),
         UpdateStatus::Installing => Some(tr!("updates.installing")),
         UpdateStatus::Staged(v) => Some(tr!("updates.update_version_ready", version => v)),
-        UpdateStatus::Errored(e) => Some(tr!("updates.update_failed_message", error => e.clone())),
+        UpdateStatus::Errored(e) => Some(tr!("updates.update_failed_message", error => e)),
+        _ => None,
     };
 
-    let busy = matches!(
-        status,
-        UpdateStatus::Checking | UpdateStatus::Downloading { .. } | UpdateStatus::Installing
-    );
+    let busy = status.is_busy();
 
     let action = {
         let u = updater.clone();
@@ -136,7 +125,7 @@ fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
                 .outline()
                 .label(tr!("updates.download_install"))
                 .on_click(move |_, _, cx| {
-                    u.update(cx, Updater::download_and_install);
+                    crate::platform::updater::download_update(&u, cx);
                 }),
             UpdateStatus::Staged(_) => Button::new("update-restart")
                 .outline()
@@ -197,7 +186,6 @@ fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
         .child(div().flex_shrink_0().child(action.disabled(busy)))
 }
 
-/// The hero line's name for the channel this launch follows.
 fn channel_label(channel: UpdateChannel) -> gpui::SharedString {
     match channel {
         UpdateChannel::Stable => tr!("updates.stable_channel"),
@@ -205,12 +193,12 @@ fn channel_label(channel: UpdateChannel) -> gpui::SharedString {
     }
 }
 
-/// Stable / Beta. The selected one is the channel the settings make the next
-/// launch follow, picked or not; clicking one picks it.
+/// The selected one is the channel the settings make the next launch follow,
+/// picked or not.
 ///
-/// Each button commits its own channel. `ButtonGroup::on_click` runs only on
-/// a pointer click on the group, so Enter and Space on a focused button would
-/// not reach it.
+/// Each button commits its own channel. `ButtonGroup::on_click` runs only on a
+/// pointer click on the group, so Enter and Space on a focused button would not
+/// reach it.
 fn channel_segment(cx: &App) -> ButtonGroup {
     let current = crate::platform::updater::followed_channel(
         AppState::try_read(cx).map(AppState::app_settings),
@@ -233,7 +221,7 @@ fn channel_segment(cx: &App) -> ButtonGroup {
         }))
 }
 
-/// Read the published snapshot only; rendering must never probe the filesystem.
+/// Rendering must never probe the filesystem.
 fn installation_value(cx: &App) -> gpui::Stateful<gpui::Div> {
     let label = installation_label(*cx.global::<Installation>());
     div()
@@ -267,7 +255,6 @@ fn installation_label(installation: Installation) -> gpui::SharedString {
     }
 }
 
-/// The external release-notes field, using the standard setting-row type size.
 fn release_link(cx: &App) -> Link {
     let pal = crate::ui::theme::palette(cx);
     let link_color = cx.theme().link;
@@ -424,8 +411,6 @@ mod tests {
         rust_i18n::set_locale("en");
     }
 
-    /// Pointer clicks and Enter or Space on a focused button each pick their
-    /// channel. Clicking the channel the settings already follow records it.
     #[gpui::test]
     fn channel_buttons_commit_by_pointer_and_keyboard(cx: &mut TestAppContext) {
         struct Harness;
@@ -508,14 +493,12 @@ mod tests {
         rust_i18n::set_locale("en");
     }
 
-    /// Scroll the page to its end, where the source group is, and redraw.
-    ///
     /// The second scroll works around a `SettingPage` limitation, not a test
-    /// framework one. `SettingPage` keeps the virtualized list state of a page
-    /// and resets it only when the page's group count changes, so after a
-    /// scale change the first scroll still uses the group heights measured at
-    /// the old scale and can stop short of the end. The redraw remeasures the
-    /// groups it draws, and the second scroll uses those heights.
+    /// framework one. `SettingPage` keeps the virtualized list state of a page and
+    /// resets it only when the page's group count changes, so after a scale change
+    /// the first scroll still uses the group heights measured at the old scale and
+    /// can stop short of the end. The redraw remeasures the groups it draws, and
+    /// the second scroll uses those heights.
     fn scroll_to_sources(visual: &mut VisualTestContext) {
         for _ in 0..2 {
             visual.simulate_event(ScrollEvent {

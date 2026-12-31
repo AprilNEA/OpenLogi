@@ -48,6 +48,8 @@
     <img alt="Português" src="https://img.shields.io/badge/Portugu%C3%AAs-lightgrey?style=flat"></a>
     <a href="README.tr.md">
     <img alt="Türkçe" src="https://img.shields.io/badge/T%C3%BCrk%C3%A7e-blue?style=flat"></a>
+    <a href="README.fa.md">
+    <img alt="فارسی" src="https://img.shields.io/badge/%D9%81%D8%A7%D8%B1%D8%B3%DB%8C-lightgrey?style=flat"></a>
 </div>
 
 <p align="center">
@@ -159,7 +161,7 @@ Uygulama başına profiller, odaktaki uygulamayla birlikte değişir. Bir `[apps
 | --- | --- | --- | --- |
 | Fare tuşu yeniden atama ve jestler | ✓ | ✓ | ✓ |
 | Klavye F-tuşu yeniden atama | ✓ | ✓ | — |
-| Uygulama başına profiller | ✓ | ✓ | X11, wlroots (sway, Hyprland), [yardımcı eklentiyle](../crates/openlogi-hook/gnome-shell-extension/README.md) GNOME |
+| Uygulama başına profiller | ✓ | ✓ | X11, wlroots (sway, Hyprland), [yardımcı eklentiyle](../crates/openlogi-hook/gnome-shell-extension/README.md) GNOME, [yardımcı betikle](../crates/openlogi-hook/kwin-script/README.md) KDE Plasma |
 | Fare profili işaretçinin altındaki pencereyi takip eder | ✓ | ✓ | Yalnızca X11 |
 | Medya tuşları | Yerel | Yerel | D-Bus MPRIS |
 | Pencere yöneticisi eylemleri (masaüstleri, Mission Control, …) | Yerel | Yerel karşılıklar | GNOME, KDE (KWin), Hyprland; macOS'a özel bazı eylemler hiçbir şey yapmaz |

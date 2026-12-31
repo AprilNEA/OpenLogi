@@ -39,7 +39,7 @@ pub(super) use openlogi_core::config::{
 
 use crate::features::pointer::momentum::{MomentumPanel, MomentumScope};
 pub(super) use crate::services::assets::sync::{AssetCommand, AssetControl};
-pub(super) use crate::state::{AppState, StateEvent};
+pub(super) use crate::state::{AppState, RemovalOrigin, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 pub(super) use crate::ui::theme::{self, Palette};
 #[cfg(target_os = "macos")]
@@ -63,6 +63,7 @@ mod language;
 // where it has content. `SettingsPage::index` tracks the shift.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod permissions;
+mod receivers;
 mod updates;
 
 /// Which sidebar page the window opens to. Maps to the page order in
@@ -79,7 +80,7 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    /// Sidebar index — must track the `.page(...)` order in `render`.
+    /// Must track the `.page(...)` order in `render`.
     fn index(self) -> usize {
         match self {
             Self::General => 0,
@@ -90,16 +91,16 @@ impl SettingsPage {
             // there (see the `mod permissions` cfg).
             Self::About => {
                 if cfg!(any(target_os = "macos", target_os = "linux")) {
-                    5
+                    6
                 } else {
-                    4
+                    5
                 }
             }
         }
     }
 }
 
-/// Appearance-page theme-grid filter. View-local (not persisted) UI state.
+/// View-local (not persisted) UI state.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum ThemeFilter {
     #[default]
@@ -112,27 +113,19 @@ pub(super) enum ThemeFilter {
 pub struct SettingsView {
     focus_handle: FocusHandle,
     appearance_obs: Option<Subscription>,
-    /// Refreshes host-owned snapshots when Settings becomes active again.
     _activation_obs: Subscription,
     _state_obs: Subscription,
-    /// Refreshes installation metadata when the startup probe completes.
     _installation_obs: Subscription,
-    /// Which themes the Appearance grid shows (All / Light / Dark).
     theme_filter: ThemeFilter,
-    /// Free-text filter for the Appearance theme grid (search 50+ themes by name).
     theme_search: Entity<InputState>,
-    /// Page selected when the window first opens. Consumed once by the Settings
-    /// widget's keyed state, so it only steers a fresh open (an already-open
-    /// window is just focused).
+    /// Consumed once by the Settings widget's keyed state, so it only steers a
+    /// fresh open (an already-open window is just focused).
     initial_page: SettingsPage,
     language_select: Entity<SelectState<Vec<language::LanguageOption>>>,
     asset_source_select: Entity<SelectState<Vec<assets::AssetSourceOption>>>,
     thumbwheel_sensitivity: CommitSlider<ThumbwheelSensitivity>,
     vertical_scroll_sensitivity: CommitSlider<VerticalScrollSensitivity>,
-    /// The General page's momentum-scrolling card: the app-wide default.
     momentum_panel: Entity<MomentumPanel>,
-    /// Shared app-wide updater, surfaced on the Updates page. A launch-time
-    /// check result is already visible when the window opens.
     updater: Entity<Updater>,
     #[expect(
         dead_code,
@@ -144,23 +137,15 @@ pub struct SettingsView {
     copied: bool,
     /// Bumped on each copy so a stale reset timer can't clear a newer confirmation.
     copied_gen: u64,
-    /// Asset-cache size blurb, computed once when the window opens rather than
-    /// re-walking the cache on every render. A snapshot — reopen to refresh
-    /// after a Clear.
+    /// Cached rather than re-walking the asset cache on every render.
     asset_cache_desc: SharedString,
-    /// Snapshot of the agent service's registration status, taken when the
-    /// window opens, regains focus, and after every settings change (the status
-    /// read is an XPC round-trip, so it must not run per frame). Drives the
-    /// General page's "switched off in System Settings" notice while keeping
-    /// the render path on this intentional cache.
+    /// Taken when the window opens, regains focus, and after every settings change:
+    /// the status read is an XPC round-trip, so it must not run per frame.
     registration_status: crate::platform::registration::ServiceStatus,
-    /// The Permissions page's "Grant access…" run, which installs the udev
-    /// rules through pkexec.
     #[cfg(target_os = "linux")]
     input_access_grant: permissions::InputAccessGrant,
-    /// Drives the debug live event monitor: polls the agent on a timer while the
-    /// Settings window is open. Dropping it with the view stops polling, which
-    /// lets the agent's idle janitor turn monitoring back off.
+    /// Dropping it with the view stops polling, which lets the agent's idle janitor
+    /// turn monitoring back off.
     #[cfg(all(target_os = "macos", debug_assertions))]
     _monitor_task: gpui::Task<()>,
 }
@@ -170,37 +155,13 @@ impl SettingsView {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         // Reuse the app-wide shared updater installed at launch, so a launch-time
-        // check result is already visible. Fall back to a fresh one if it somehow
-        // wasn't installed.
+        // check result is already visible.
         let updater = crate::platform::updater::shared(cx)
             .unwrap_or_else(|| crate::platform::updater::new_entity(cx));
         let updater_obs = cx.observe(&updater, |_, _, cx| cx.notify());
         let installation_obs =
             cx.observe_global::<crate::platform::installation::Installation>(|_, cx| cx.notify());
-        let state_obs = cx.subscribe(&AppState::global(cx), |this, _, event: &StateEvent, cx| {
-            if matches!(event, StateEvent::LanguageChanged) {
-                // The cache-size line is localized text cached in view state
-                // (it interpolates an IO-derived size); rebuild it in the new
-                // locale.
-                this.asset_cache_desc = assets::cache_size_description();
-            }
-            if matches!(
-                event,
-                StateEvent::AgentChanged
-                    | StateEvent::DiagnosticsChanged
-                    | StateEvent::InventoryChanged
-                    | StateEvent::CameraPermissionChanged
-                    | StateEvent::SettingsChanged
-                    | StateEvent::LanguageChanged
-            ) {
-                // A settings change may have run the opportunistic
-                // registration ensure, so re-read the status snapshot.
-                if matches!(event, StateEvent::SettingsChanged) {
-                    this.refresh_registration_status(cx);
-                }
-                cx.notify();
-            }
-        });
+        let state_obs = Self::observe_state(window, cx);
         let activation_obs = Self::observe_registration_status(window, cx);
 
         let theme_search =
@@ -232,9 +193,6 @@ impl SettingsView {
         let vertical_scroll_sensitivity = Self::vertical_scroll_sensitivity_slider(cx);
         let momentum_panel = cx.new(|cx| MomentumPanel::new(MomentumScope::General, cx));
 
-        // Poll the agent's live event monitor while this window is open. The task
-        // is held in the view, so closing Settings drops it, polling stops, and
-        // the agent disables monitoring on its own.
         #[cfg(all(target_os = "macos", debug_assertions))]
         let monitor_task = cx.spawn(async move |_view, cx| {
             loop {
@@ -296,6 +254,48 @@ impl SettingsView {
         }
     }
 
+    fn observe_state(window: &mut Window, cx: &mut Context<Self>) -> Subscription {
+        cx.subscribe_in(
+            &AppState::global(cx),
+            window,
+            |this, _, event: &StateEvent, window, cx| {
+                if let StateEvent::StalePairingRemovalFailed {
+                    name,
+                    failure,
+                    origin: RemovalOrigin::Settings,
+                } = event
+                {
+                    // This window sent the request, so this window explains
+                    // the failure even when the main window is closed.
+                    crate::windows::unpair_failed::open_stale_pairing_removal_failed(
+                        window, cx, name, failure,
+                    );
+                }
+                if matches!(event, StateEvent::LanguageChanged) {
+                    // The cache-size line is localized text cached in view state (it interpolates
+                    // an IO-derived size).
+                    this.asset_cache_desc = assets::cache_size_description();
+                }
+                if matches!(
+                    event,
+                    StateEvent::AgentChanged
+                        | StateEvent::DiagnosticsChanged
+                        | StateEvent::InventoryChanged
+                        | StateEvent::CameraPermissionChanged
+                        | StateEvent::SettingsChanged
+                        | StateEvent::LanguageChanged
+                ) {
+                    // A settings change may have run the opportunistic
+                    // registration ensure, so re-read the status snapshot.
+                    if matches!(event, StateEvent::SettingsChanged) {
+                        this.refresh_registration_status(cx);
+                    }
+                    cx.notify();
+                }
+            },
+        )
+    }
+
     fn observe_registration_status(window: &mut Window, cx: &mut Context<Self>) -> Subscription {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
@@ -304,8 +304,6 @@ impl SettingsView {
         })
     }
 
-    /// The thumb-wheel sensitivity slider. The label tracks the live slider
-    /// value while it is dragged; persistence happens once on release.
     fn thumbwheel_sensitivity_slider(
         cx: &mut Context<Self>,
     ) -> CommitSlider<ThumbwheelSensitivity> {
@@ -322,7 +320,6 @@ impl SettingsView {
         )
     }
 
-    /// The vertical scroll sensitivity slider, committed once it is released.
     fn vertical_scroll_sensitivity_slider(
         cx: &mut Context<Self>,
     ) -> CommitSlider<VerticalScrollSensitivity> {
@@ -400,11 +397,8 @@ pub fn open(cx: &mut App) {
     open_at(SettingsPage::General, cx);
 }
 
-/// Open the Settings window on a specific page, or focus it if it's already
-/// open. The page only steers a *fresh* open — an already-open window is just
-/// focused on whatever page it last showed (the Settings widget owns selection).
-/// The window's native title — one definition for open and the live-language
-/// retitle ([`windows::retitle_open`]), so the two cannot drift.
+/// One definition for open and the live-language retitle
+/// ([`windows::retitle_open`]), so the two cannot drift.
 pub(crate) fn window_title() -> SharedString {
     tr!("app.settings")
 }
@@ -414,8 +408,8 @@ pub fn open_at(page: SettingsPage, cx: &mut App) {
         |reg| &mut reg.settings,
         window_title(),
         // Wide enough that the pages' custom rows keep slack under fonts wider
-        // than the macOS system font (Segoe UI tipped the old 840 into
-        // clipping the hero rows' trailing buttons on Windows).
+        // than the macOS system font (at 840, Segoe UI clips the hero rows'
+        // trailing buttons on Windows).
         Size::new(px(920.), px(640.)),
         move |window, cx| SettingsView::new(page, window, cx),
         cx,
@@ -445,6 +439,7 @@ impl Render for SettingsView {
         }
         let pal = theme::palette(cx);
         let view = cx.entity();
+        let receivers = AppState::try_read(cx).map_or_default(|state| state.receivers().to_vec());
         // Only surface the Camera permission when a webcam is actually present,
         // so people without a Logitech camera are never asked for camera access.
         // Gated to the platforms that register the permission page below (macOS
@@ -471,10 +466,8 @@ impl Render for SettingsView {
                 self.registration_status,
             ))
             .page(updates::updates_page(self.updater.clone()));
-        // Registered only where grants exist to manage — see the `mod
-        // permissions` cfg for why Windows skips it.
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let settings = settings.page(permissions::permissions_page(view.clone(), has_camera));
+        let settings = settings.page(permissions::permissions_page(view.clone(), has_camera, cx));
         let settings = settings
             .page(appearance::appearance_page(
                 view.clone(),
@@ -487,10 +480,9 @@ impl Render for SettingsView {
                 self.asset_source_select.clone(),
                 self.asset_cache_desc.clone(),
             ))
+            .page(receivers::receivers_page(&receivers))
             .page(about::about_page(view, self.copied));
-        // Surfaces competing macOS event taps (a pointer-lag cause) and, in debug
-        // builds, the full tap list and a live event monitor. Appended after
-        // About so [`SettingsPage::index`] stays platform-independent.
+        // Appended after About so it shifts no [`SettingsPage::index`].
         #[cfg(target_os = "macos")]
         let settings = settings.page(diagnostics::diagnostics_page());
 
@@ -515,5 +507,194 @@ impl Render for SettingsView {
                 )
             })
             .child(settings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+    use openlogi_core::config::Config;
+    use openlogi_core::hid::DeviceRoute;
+    use openlogi_ipc::PairingFailure;
+
+    use super::*;
+    use crate::services::assets::AssetResolver;
+    use crate::services::i18n::LOCALE_LOCK;
+    use crate::services::ipc::{UnpairFailure, UnpairIntent};
+    use crate::state::Sources;
+
+    #[gpui::test]
+    fn a_refused_unpair_is_explained_in_the_settings_window_that_sent_it(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::theme::register_builtin_themes(cx);
+            let (commands, _) = tokio::sync::mpsc::unbounded_channel();
+            let state = cx.new(|_| {
+                AppState::new(Sources::in_memory(
+                    Config::ephemeral(),
+                    &AssetResolver::new(),
+                    commands,
+                ))
+            });
+            AppState::set_global(state, cx);
+        });
+
+        let handle = cx.open_window(gpui::size(px(920.), px(640.)), |window, cx| {
+            let settings = cx.new(|cx| SettingsView::new(SettingsPage::General, window, cx));
+            gpui_kit::component::Root::new(settings, window, cx)
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+
+        let route = DeviceRoute::Bolt {
+            receiver_uid: "TEST-UID".to_string(),
+            slot: 2,
+        };
+        let failure = UnpairFailure::Refused(PairingFailure::ReceiverBusy);
+        let intent = |origin| UnpairIntent::StalePairing {
+            name: "MX Mechanical".to_string(),
+            origin,
+        };
+
+        visual.update(|_window, cx| {
+            AppState::apply(cx, |state| {
+                state.apply_unpaired(
+                    &route,
+                    intent(RemovalOrigin::MainWindow),
+                    Err(failure.clone()),
+                )
+            });
+        });
+        assert!(
+            !visual.update(gpui_kit::component::WindowExt::has_active_dialog),
+            "a failure sent from the main window belongs there, not in Settings"
+        );
+
+        visual.update(|_window, cx| {
+            AppState::apply(cx, |state| {
+                state.apply_unpaired(
+                    &route,
+                    intent(RemovalOrigin::Settings),
+                    Err(failure.clone()),
+                )
+            });
+        });
+        assert!(
+            visual.update(gpui_kit::component::WindowExt::has_active_dialog),
+            "Settings must explain an unpair it sent"
+        );
+    }
+
+    fn bolt_keyboard_leftovers_inventory() -> openlogi_core::device::DeviceInventory {
+        use openlogi_core::device::{
+            Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports,
+            PairedDevice, ReceiverInfo,
+        };
+        DeviceInventory {
+            receiver: ReceiverInfo {
+                name: "Bolt Receiver".to_string(),
+                vendor_id: 0x046d,
+                product_id: 0xc548,
+                unique_id: Some("OL-BOLT-UID-0002".to_string()),
+            },
+            paired: [2u8, 3, 4]
+                .into_iter()
+                .map(|slot| PairedDevice {
+                    slot,
+                    codename: Some("MX MCHNCL".to_string()),
+                    wpid: Some(0xb366),
+                    kind: DeviceKind::Keyboard,
+                    online: slot == 4,
+                    battery: None,
+                    model_info: Some(DeviceModelInfo {
+                        entity_count: 1,
+                        serial_number: Some("OLKB00000001".to_string()),
+                        unit_id: [0x4f, 0x4c, 0x4b, 0x01],
+                        transports: DeviceTransports::default(),
+                        model_ids: [0xb366, 0, 0],
+                        extended_model_id: 0,
+                    }),
+                    capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Keyboard)),
+                    settings_revision: 0,
+                    hidpp10: false,
+                })
+                .collect(),
+        }
+    }
+
+    #[gpui::test]
+    fn receivers_page_unpair_controls_fit_at_125_percent(cx: &mut TestAppContext) {
+        use gpui::{AppContext as _, Bounds, Modifiers, point, px, size};
+        use gpui_kit::component::setting::Settings;
+        use openlogi_core::config::UiScale;
+
+        struct ReceiversHarness;
+
+        impl gpui::Render for ReceiversHarness {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                let receivers =
+                    AppState::try_read(cx).map_or_default(|state| state.receivers().to_vec());
+                Settings::new("settings-receivers-test")
+                    .with_group_variant(GroupBoxVariant::Fill)
+                    .page(receivers::receivers_page(&receivers))
+            }
+        }
+
+        let inventory = bolt_keyboard_leftovers_inventory();
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        let (commands, mut ipc) = tokio::sync::mpsc::unbounded_channel();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::theme::register_builtin_themes(cx);
+            let mut config = Config::ephemeral();
+            config.app_settings.ui_scale = UiScale::ExtraLarge;
+            AppState::set_global(
+                cx.new(|_| {
+                    AppState::new(Sources {
+                        inventories: std::slice::from_ref(&inventory),
+                        ..Sources::in_memory(config, &AssetResolver::new(), commands)
+                    })
+                }),
+                cx,
+            );
+        });
+        let handle = cx.open_window(size(px(920.), px(640.)), |window, cx| {
+            let harness = cx.new(|_| ReceiversHarness);
+            gpui_kit::component::Root::new(harness, window, cx)
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        cx.run_until_parked();
+        visual.update(|window, cx| {
+            crate::ui::theme::apply_scale(window, UiScale::ExtraLarge);
+            window.draw(cx).clear(cx);
+        });
+        for _ in 0..2 {
+            visual.simulate_event(gpui::ScrollEvent {
+                position: point(px(700.), px(500.)),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-1000.))),
+                ..Default::default()
+            });
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let viewport = Bounds::new(point(px(0.), px(0.)), size(px(920.), px(640.)));
+        let button = visual
+            .debug_bounds("receiver-0-unpair-3")
+            .expect("slot 3's Unpair button renders in Settings");
+        assert!(
+            viewport.contains(&button.origin) && viewport.contains(&button.bottom_right()),
+            "the last leftover Unpair control fits the Settings window at 125%"
+        );
+        visual.simulate_click(button.center(), Modifiers::default());
+        assert!(
+            ipc.try_recv().is_ok(),
+            "the page wires the button to the agent"
+        );
     }
 }

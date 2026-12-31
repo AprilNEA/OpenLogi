@@ -1,5 +1,3 @@
-//! Runtime inventory evidence used to attribute receiver-open failures.
-
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
@@ -7,8 +5,6 @@ use openlogi_core::device::ReceiverInfo;
 
 use crate::backend::NodeId;
 
-/// Receiver identities learned by this backend's inventory enumerator.
-///
 /// Share this between an enumerator and pairing on the same backend. OS node
 /// identities are runtime hints, never persisted or sent over IPC. They only
 /// attribute an open failure; a channel that opens must still prove its UID

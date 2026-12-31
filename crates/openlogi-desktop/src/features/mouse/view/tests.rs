@@ -29,10 +29,15 @@ fn install_app_state(cx: &mut TestAppContext) {
 }
 
 fn picker_open(view: &MouseModelView) -> bool {
-    view.mode.drafts().is_some()
+    view.mode.tap_disclosed()
 }
 
-/// The open picker's drafts; panics while the picker is closed.
+fn thumbwheel_presets_open(view: &MouseModelView) -> bool {
+    view.mode
+        .selection()
+        .is_some_and(Selection::thumbwheel_presets_open)
+}
+
 fn picker_drafts(view: &MouseModelView) -> PickerDrafts {
     *view.mode.drafts().expect("the picker is open")
 }
@@ -43,9 +48,8 @@ fn click_picker_control(cx: &mut VisualTestContext, selector: &'static str) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
-/// Press `key` with Cmd+Shift held, in the order GPUI's platforms report a
-/// shifted digit or symbol: a modifier change that holds Shift, then the
-/// shifted character without Shift (#2121).
+/// In the order GPUI's platforms report a shifted digit or symbol: a modifier
+/// change that holds Shift, then the shifted character without Shift (#2121).
 fn press_shifted_symbol(cx: &mut VisualTestContext, key: &str) {
     let cmd = Modifiers {
         platform: true,
@@ -96,7 +100,6 @@ fn long_bindings_stay_inside_their_label_card(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(1200.), px(800.)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
-    // Selectors are `label-card-{MouseControlId:?}` / `label-value-row-{MouseControlId:?}`.
     for (card_selector, row_selector) in [
         (
             "label-card-Button(Forward)",
@@ -125,9 +128,8 @@ fn long_bindings_stay_inside_their_label_card(cx: &mut TestAppContext) {
 }
 
 /// At the smallest window with cards the synthetic model shrinks by its width
-/// until its five cards no longer fit beside it. The canvas grows to hold the
-/// ones that reach past the model, rather than leaving them over its edge
-/// where the clipped tab can cut them off.
+/// until its five cards no longer fit beside it, and over the canvas edge the
+/// clipped tab can cut them off.
 #[gpui::test]
 fn cards_that_reach_past_a_shrunk_model_stay_on_the_canvas(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
@@ -273,8 +275,7 @@ fn action_picker_renders_after_opening_through_the_inspector(cx: &mut TestAppCon
     cx.run_until_parked();
 }
 
-/// #2117: Record fills the custom shortcut field from the next key press, and
-/// Add commits the field as before.
+/// #2117: Record fills the custom shortcut field from the next key press.
 #[gpui::test]
 fn record_fills_the_custom_shortcut_from_the_next_key_press(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -333,8 +334,7 @@ fn record_fills_the_custom_shortcut_from_the_next_key_press(cx: &mut TestAppCont
             .is_some()
     );
 
-    // #2121: Cmd+Shift+] arrives as Cmd+`}`. Record refuses it and leaves
-    // the field as it was.
+    // #2121: Cmd+Shift+] arrives as Cmd+`}`.
     click_picker_control(cx, "inspector-action-custom-shortcut-record");
     press_shifted_symbol(cx, "}");
     view.read_with(cx, |view, _| {
@@ -372,10 +372,9 @@ fn record_fills_the_custom_shortcut_from_the_next_key_press(cx: &mut TestAppCont
 
 actions!(mouse_view_test, [CloseProbe]);
 
-/// Two mice, with the mouse view recording Forward's custom shortcut, and
-/// the count of Cmd+W presses that reach `CloseProbe`, bound app-wide as the
-/// app binds closing the window: the chord a recording that outlived its
-/// picker would swallow. Callers hold `LOCALE_LOCK` in English.
+/// The count is of Cmd+W presses that reach `CloseProbe`, bound app-wide as the
+/// app binds closing the window: the chord a recording that outlived its picker
+/// would swallow. Callers hold `LOCALE_LOCK` in English.
 fn recording_forward(
     cx: &mut TestAppContext,
 ) -> (
@@ -423,8 +422,7 @@ fn recording_forward(
     (view, closed, cx)
 }
 
-/// Switching devices ends the editor's mode, a recording included. The
-/// other mouse has a Forward button too, so a recording that survived would
+/// The other mouse has a Forward button too, so a recording that survived would
 /// keep its Record area, and the focus in it, and swallow the next Cmd+W.
 #[gpui::test]
 fn a_device_switch_ends_a_recording(cx: &mut TestAppContext) {
@@ -455,8 +453,6 @@ fn a_device_switch_ends_a_recording(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-/// Closing the picker, as picking an action or resetting the button does,
-/// ends its recording rather than leaving it to intercept key presses.
 #[gpui::test]
 fn closing_the_picker_ends_its_recording(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -484,8 +480,7 @@ fn closing_the_picker_ends_its_recording(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-/// #2122: a mouse button can be bound to a shell command from the picker, the
-/// way the Actions Ring and keyboard editors already allow.
+/// #2122: the Actions Ring and keyboard editors already allow this.
 #[gpui::test]
 fn the_action_picker_binds_a_button_to_a_shell_command(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -585,6 +580,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 shortcut_record_focus: &view.shortcut_record_focus,
                 invalid: InvalidDrafts::default(),
                 view: &entity,
+                toggle: MouseModelView::toggle_action_picker,
             },
             cx,
         );
@@ -615,6 +611,183 @@ fn selecting_another_control_closes_the_action_picker(cx: &mut TestAppContext) {
             Some(MouseControlId::Button(ButtonId::Forward))
         );
     });
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn thumbwheel_tap_picker_toggles_independently_of_the_rotation_picker(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(4000.)));
+    view.update(cx, |view, _| {
+        view.select(MouseControlId::ThumbwheelRotation);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    click_picker_control(cx, "inspector-current-thumbwheel-preset");
+    view.read_with(cx, |view, _| {
+        assert!(thumbwheel_presets_open(view));
+        assert!(!picker_open(view));
+    });
+
+    click_picker_control(cx, "inspector-current-action");
+    view.read_with(cx, |view, _| {
+        assert!(
+            thumbwheel_presets_open(view),
+            "opening the tap picker must not close the rotation preset picker"
+        );
+        assert!(picker_open(view));
+    });
+
+    click_picker_control(cx, "inspector-thumbwheel-tap-custom-shortcut-input");
+    cx.simulate_input("Cmd+K");
+    click_picker_control(cx, "inspector-current-thumbwheel-preset");
+    click_picker_control(cx, "inspector-current-thumbwheel-preset");
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.custom_shortcut_input.read(cx).value(), "Cmd+K");
+        assert!(picker_open(view));
+    });
+
+    click_picker_control(cx, "inspector-current-action");
+    view.read_with(cx, |view, _| {
+        assert!(
+            thumbwheel_presets_open(view),
+            "closing the tap picker must not close the rotation preset picker"
+        );
+        assert!(!picker_open(view));
+    });
+
+    click_picker_control(cx, "label-card-Button(Forward)");
+    view.read_with(cx, |view, _| {
+        assert!(!thumbwheel_presets_open(view));
+        assert!(!picker_open(view));
+    });
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn thumbwheel_inspector_renders_a_tap_action_picker_alongside_the_preset_picker(
+    cx: &mut TestAppContext,
+) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(4000.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    view.update(cx, |view, _| {
+        view.select(MouseControlId::ThumbwheelRotation);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "inspector-current-thumbwheel-preset");
+    click_picker_control(cx, "inspector-current-action");
+    assert!(
+        cx.debug_bounds("inspector-current-thumbwheel-preset")
+            .is_some()
+    );
+    assert!(cx.debug_bounds("inspector-current-action").is_some());
+    assert!(cx.debug_bounds("inspector-thumbwheel-tap-Copy").is_some());
+    assert!(
+        cx.debug_bounds("inspector-thumbwheel-tap-DpiShift")
+            .is_none(),
+        "a tap releases immediately, so it cannot offer DPI Shift"
+    );
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn clicking_the_rotation_card_keeps_a_typed_tap_draft(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1000.)));
+    view.update(cx, |view, _| {
+        view.select(MouseControlId::ThumbwheelRotation);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    click_picker_control(cx, "inspector-current-action");
+    assert!(cx.debug_bounds("inspector-thumbwheel-tap-Copy").is_some());
+    assert!(
+        cx.debug_bounds("inspector-thumbwheel-tap-DpiShift")
+            .is_none(),
+        "a tap releases immediately, so it cannot offer DPI Shift"
+    );
+    click_picker_control(cx, "inspector-thumbwheel-tap-custom-shortcut-input");
+    cx.simulate_input("Cmd+K");
+
+    click_picker_control(cx, "inspector-current-thumbwheel-preset");
+    assert!(cx.debug_bounds("inspector-thumbwheel-presets").is_some());
+    assert!(
+        cx.debug_bounds("inspector-thumbwheel-tap-custom-shortcut-input")
+            .is_some()
+    );
+    view.read_with(cx, |view, cx| {
+        assert!(thumbwheel_presets_open(view));
+        assert!(picker_open(view));
+        assert_eq!(view.custom_shortcut_input.read(cx).value(), "Cmd+K");
+    });
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn rotation_preset_editor_records_a_shortcut_without_the_tap_picker(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(4000.)));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+
+    view.update(cx, |view, _| {
+        view.select(MouseControlId::ThumbwheelRotation);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    click_picker_control(cx, "inspector-current-thumbwheel-preset");
+    view.read_with(cx, |view, _| {
+        assert!(thumbwheel_presets_open(view));
+        assert!(!picker_open(view));
+        assert!(view.mode.drafts().is_some());
+    });
+
+    click_picker_control(cx, "inspector-thumbwheel-action-custom-shortcut-record");
+    view.read_with(cx, |view, _| assert!(view.mode.is_recording()));
+    assert!(
+        cx.debug_bounds("inspector-thumbwheel-action-custom-shortcut-recording")
+            .is_some()
+    );
+
+    cx.simulate_keystrokes("f21");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    view.read_with(cx, |view, _| {
+        assert_eq!(picker_drafts(view).invalid.shortcut, Some(Unrecognized));
+        assert!(!view.mode.is_recording());
+    });
+    assert!(
+        cx.debug_bounds("inspector-thumbwheel-action-custom-shortcut-error")
+            .is_some()
+    );
+
     drop(view);
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
@@ -697,11 +870,9 @@ fn fallback_model_only_adds_thumbwheel_when_capability_is_measured() {
     );
 }
 
-/// Installs the known mouse, with or without raw wheel on Back/Forward, and
-/// opens the mouse view on it with `button` selected. Callers hold
-/// `LOCALE_LOCK` in English: a locale change from another test between a
-/// click's mouse-down redraw and its mouse-up reflows the inspector, and the
-/// release then misses the switch.
+/// Callers hold `LOCALE_LOCK` in English: a locale change from another test
+/// between a click's mouse-down redraw and its mouse-up reflows the inspector,
+/// and the release then misses the switch.
 fn wheel_hold_view(
     cx: &mut TestAppContext,
     raw_wheel: bool,
@@ -934,7 +1105,7 @@ fn a_gesture_button_without_raw_wheel_offers_no_wheel_hold(cx: &mut TestAppConte
 }
 
 /// An app profile replaces a gesture button's gestures with a button binding,
-/// which gets a release, so its picker offers the held actions too.
+/// which gets a release.
 #[gpui::test]
 fn an_inherited_gesture_button_offers_the_held_actions(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -962,9 +1133,7 @@ fn an_inherited_gesture_button_offers_the_held_actions(cx: &mut TestAppContext) 
     cx.run_until_parked();
 }
 
-/// Card metrics for values whose widest measures `widest` on one line and
-/// splits evenly onto more, with the card chrome and line height the default
-/// rem size gives.
+/// The card chrome and line height are what the default rem size gives.
 fn values(widest: f32) -> ValueMetrics {
     ValueMetrics {
         fit_w: [widest, widest / 2., widest / 3.],
@@ -973,7 +1142,6 @@ fn values(widest: f32) -> ValueMetrics {
     }
 }
 
-/// Every card sits inside the canvas, apart from its neighbours.
 fn assert_cards_on_the_canvas(layout: &ModelLayout) {
     let card_h = layout.card.h;
     for side in [Side::Left, Side::Right] {
@@ -998,11 +1166,9 @@ fn assert_cards_on_the_canvas(layout: &ModelLayout) {
     }
 }
 
-/// The smallest window with cards shrinks a G502's fallback model by its
-/// width to about 315 px, short of what its nine cards on one side need.
-/// They reach past the model into the tab's height, closing their gaps,
-/// instead of running off the canvas. Two-line cards would not fit at all,
-/// so a value too long for its card keeps one line.
+/// The smallest window with cards shrinks a G502's fallback model by its width
+/// to about 315 px, short of what its nine cards on one side need. Two-line
+/// cards would not fit at all.
 #[test]
 fn a_crowded_side_keeps_every_card_on_the_canvas() {
     let room = size(416., 526.);
@@ -1017,8 +1183,8 @@ fn a_crowded_side_keeps_every_card_on_the_canvas() {
     }
 }
 
-/// The fallback silhouette shrinks on a small window, but its cards keep
-/// their height, so they must be placed at the scaled size, not scaled after.
+/// The cards keep their height, so they must be placed at the scaled size, not
+/// scaled after.
 #[test]
 fn a_shrunk_fallback_model_keeps_its_cards_apart() {
     let target_h = MOUSE_MODEL_SIZE.1 * 0.776;
@@ -1076,9 +1242,7 @@ fn english_values_fit_on_one_line_beside_a_model_that_fits_the_room() {
     assert_cards_on_the_canvas(&layout);
 }
 
-/// A value no card is wide enough for — "DPI-Voreinstellungen
-/// durchschalten" in German — wraps onto a second line in the widest card
-/// the room allows, and the taller cards still fit beside the model.
+/// The value stands for "DPI-Voreinstellungen durchschalten" in German.
 #[test]
 fn a_value_too_long_for_the_widest_card_wraps_to_two_lines() {
     let layout = model_layout(None, None, DEFAULT_ROOM, 1256., true, values(267.));
@@ -1104,11 +1268,9 @@ fn a_value_too_long_for_the_widest_card_wraps_to_two_lines() {
     assert_cards_on_the_canvas(&layout);
 }
 
-/// The MX Master's six values in Russian with its thumb wheel on the
-/// desktop preset: "Предыдущий / следующий рабочий стол", the longest value
-/// its controls show in any shipped catalog, wraps past two lines even in the
-/// widest card the default window allows. Its card takes a third line instead
-/// of cutting the value off, and the taller cards still fit beside the model.
+/// The MX Master's thumb wheel is on the desktop preset: "Предыдущий /
+/// следующий рабочий стол" is the longest value its controls show in any
+/// shipped catalog.
 #[gpui::test]
 fn the_longest_translated_value_wraps_to_three_lines(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -1126,7 +1288,6 @@ fn the_longest_translated_value_wraps_to_three_lines(cx: &mut TestAppContext) {
     let (layout, lines_needed) = cx.update(|window, _| {
         let values = ValueMetrics::measure(shown, window);
         let layout = model_layout(None, None, DEFAULT_ROOM, 1256., true, values);
-        // How the value text wraps the longest value at the card's width.
         let wrapped = window
             .text_system()
             .shape_text(
@@ -1156,8 +1317,7 @@ fn the_longest_translated_value_wraps_to_three_lines(cx: &mut TestAppContext) {
     assert_cards_on_the_canvas(&layout);
 }
 
-/// The mouse view below chrome taller than the fixed reserve it used to
-/// assume, as the app's header, profile bar and status line together are.
+/// As tall as the app's header, profile bar and status line together are.
 struct UnderChrome {
     model: Entity<MouseModelView>,
 }
@@ -1203,14 +1363,16 @@ fn the_model_and_full_values_fit_the_canvas_area_below_the_chrome(cx: &mut TestA
     ] {
         let shown = cx.debug_bounds(selector).expect(selector);
         let full = cx.update(|window, _| {
+            use crate::ui::theme::Typography as _;
+            use gpui::{Refineable as _, Styled as _};
+            // The value row is body text, so the one-line width has to be
+            // measured in that style rather than the window default.
+            let mut style = window.text_style();
+            style.refine(gpui::div().text_body().text_style());
+            let font_size = style.font_size.to_pixels(window.rem_size());
             window
                 .text_system()
-                .shape_line(
-                    value.into(),
-                    px(15.),
-                    &[window.text_style().to_run(value.len())],
-                    None,
-                )
+                .shape_line(value.into(), font_size, &[style.to_run(value.len())], None)
                 .width
         });
         assert!(
@@ -1224,8 +1386,6 @@ fn the_model_and_full_values_fit_the_canvas_area_below_the_chrome(cx: &mut TestA
     cx.run_until_parked();
 }
 
-/// The mouse view with the fixture mouse and `config`, the thumb wheel
-/// selected and its picker closed, at `window` size.
 fn thumbwheel_view(
     cx: &mut TestAppContext,
     config: Config,
@@ -1263,8 +1423,6 @@ fn thumbwheel_binding(cx: &mut VisualTestContext, button: ButtonId) -> Option<Ac
     })
 }
 
-/// Pick Copy for `direction` through the Custom section, the way the user
-/// does: open the picker from the card, choose the direction, click the row.
 fn pick_copy_for(cx: &mut VisualTestContext, direction: &'static str) {
     click_picker_control(cx, "inspector-current-thumbwheel-preset");
     click_picker_control(cx, direction);
@@ -1291,7 +1449,6 @@ fn thumbwheel_custom_picker_commits_selected_direction(cx: &mut TestAppContext) 
         "the other direction keeps its action"
     );
 
-    // An app profile takes the pick as its own override of that direction.
     cx.update(|_, cx| {
         AppState::apply(cx, |state| {
             state.set_editing_app(Some("com.apple.Safari".into()))
@@ -1319,8 +1476,7 @@ fn thumbwheel_custom_picker_commits_selected_direction(cx: &mut TestAppContext) 
     cx.run_until_parked();
 }
 
-/// A wheel turn fires its action once, so the wheel's picker leaves out the
-/// actions that last as long as a press, and the shortcut editor's Hold mode.
+/// A wheel turn fires its action once.
 #[gpui::test]
 fn thumbwheel_picker_excludes_held_actions(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -1341,7 +1497,6 @@ fn thumbwheel_picker_excludes_held_actions(cx: &mut TestAppContext) {
             .is_none()
     );
 
-    // A button's picker still offers both.
     view.update(cx, |view, _| {
         view.close_action_picker();
         view.select(MouseControlId::Button(ButtonId::Forward));
@@ -1356,8 +1511,7 @@ fn thumbwheel_picker_excludes_held_actions(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-/// At the main window's minimum size and the 125% interface scale, the
-/// inspector scrolls far enough to show the wheel picker's last action.
+/// The main window's minimum size at the 125% interface scale.
 #[gpui::test]
 fn thumbwheel_picker_reaches_its_last_action_in_a_scaled_minimum_window(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();

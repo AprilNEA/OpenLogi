@@ -1,17 +1,12 @@
-//! Parses the per-depot hotspot metadata shipped by the Logi Options+
-//! installer (and re-hosted by assets.openlogi.org) — `core_metadata.json`
-//! on newer depots, `metadata.json` on older ones. The caller picks the
-//! filename and hands the path to [`Metadata::load_from`].
+//! Hotspot metadata ships as `core_metadata.json` on newer depots and
+//! `metadata.json` on older ones. The two generations *mostly* share a schema,
+//! but older `metadata.json` files (e.g. the G513 keyboard depot) identify
+//! assignments by `slotId` only — there is no `slotName` — so every
+//! observed-optional field must stay soft: one missing field would otherwise
+//! fail the whole file and drop the `origin` dimensions the renderer needs.
 //!
-//! The two generations *mostly* share a schema, but older `metadata.json`
-//! files (e.g. the G513 keyboard depot) identify assignments by `slotId`
-//! only — there is no `slotName` — so every observed-optional field must
-//! stay soft: one missing field would otherwise fail the whole file and
-//! drop the `origin` dimensions the renderer needs.
-//!
-//! Only the fields OpenLogi actually consumes are deserialized — every
-//! other field is silently ignored. The schema below is observed-from-the-
-//! wild, not derived from any Logitech specification.
+//! The schema below is observed-from-the-wild, not derived from any Logitech
+//! specification.
 //!
 //! ```json
 //! {
@@ -25,8 +20,7 @@
 //!       "origin": { "width": 687, "height": 1024 },
 //!       "assignments": [
 //!         { "slotId": "...", "slotName": "SLOT_NAME_MIDDLE_BUTTON",
-//!           "marker": { "x": 73, "y": 18 },
-//!           "label":  { "x": 1,  "y": 0  } }
+//!           "marker": { "x": 73, "y": 18 } }
 //!       ]
 //!     }
 //!   ]
@@ -34,9 +28,9 @@
 //! ```
 //!
 //! `marker.{x,y}` is a percentage 0..100 of the device image's origin
-//! dimensions. `label.{x,y}` is a direction code (-1 = left, 0 = centre,
-//! +1 = right; same for y) hinting where the annotation card should sit
-//! relative to the marker.
+//! dimensions (G-series depots: pixels). Assignments also carry a `label`,
+//! which is not read: Options+ depots put a −1/0/+1 direction code there,
+//! G HUB depots a pixel position that can be fractional.
 
 use std::path::Path;
 
@@ -66,9 +60,8 @@ pub struct Origin {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Assignment {
-    /// Logi's per-depot slot identifier, e.g. `mx-keys-mini-2b369_c266`. On
-    /// keyboard depots the `_c<decimal>` suffix is the key's HID++ `0x1b04`
-    /// control ID — see [`Assignment::control_id`]. Empty on depots that
+    /// E.g. `mx-keys-mini-2b369_c266`. On keyboard depots the `_c<decimal>`
+    /// suffix is the key's HID++ `0x1b04` control ID. Empty on depots that
     /// predate the field.
     #[serde(rename = "slotId", default)]
     pub slot_id: String,
@@ -81,15 +74,12 @@ pub struct Assignment {
     /// missing marker defaults to the origin rather than failing the file.
     #[serde(default)]
     pub marker: Point,
-    #[serde(default)]
-    pub label: Direction,
 }
 
 impl Assignment {
-    /// The HID++ `0x1b04` control ID Logi's slot identifier encodes: the
-    /// decimal after the trailing `_c`, as in `ergo-k860-6b359_c111` for the
-    /// Lock key (`0x006f`). `None` for settings slots
-    /// (`…_touchpad_settings`) and any depot that names slots differently.
+    /// The decimal after the trailing `_c`, as in `ergo-k860-6b359_c111` for the
+    /// Lock key (`0x006f`). `None` for settings slots (`…_touchpad_settings`)
+    /// and any depot that names slots differently.
     #[must_use]
     pub fn control_id(&self) -> Option<u16> {
         let (_, cid) = self.slot_id.rsplit_once("_c")?;
@@ -105,12 +95,11 @@ impl Assignment {
         rest.rsplit_once("_g")?.1.parse().ok()
     }
 
-    /// The keypad grid key Logi's slot identifier encodes: the row-major
-    /// wire index after the trailing `_g`, as in `mx-keys-c354_g5` for the
-    /// middle key of the 3×3 grid (1 = top-left). Grid keys report through
-    /// the vendor report, not `0x1b04` controls, so no Logitech depot
-    /// carries this suffix — only OpenLogi-authored depots do. Which
-    /// indices exist is the keypad model's decision, so the decode returns
+    /// The row-major wire index after the trailing `_g`, as in
+    /// `mx-keys-c354_g5` for the middle key of the 3×3 grid (1 = top-left). Grid
+    /// keys report through the vendor report, not `0x1b04` controls, so no
+    /// Logitech depot carries this suffix — only OpenLogi-authored depots do.
+    /// Which indices exist is the keypad model's decision, so the decode returns
     /// the raw number and the consumer validates it.
     #[must_use]
     pub fn grid_index(&self) -> Option<u8> {
@@ -125,20 +114,13 @@ pub struct Point {
     pub y: f32,
 }
 
-#[derive(Debug, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Direction {
-    pub x: i32,
-    pub y: i32,
-}
-
 impl Metadata {
     /// Load and parse a metadata JSON file from disk.
     pub fn load_from(path: &Path) -> Result<Self, AssetError> {
         http::load_json(path)
     }
 
-    /// Image dimensions (use the `device_image` entry — both entries
-    /// always share the same origin in practice).
+    /// Both image entries always share the same origin in practice.
     #[must_use]
     pub fn origin(&self) -> Option<Origin> {
         self.images.first().map(|i| i.origin)
@@ -150,9 +132,8 @@ impl Metadata {
         self.images.iter().find(|i| i.key == key)
     }
 
-    /// Raw assignment iterator over the `device_buttons_image` entry.
-    /// Slot-name → application-button mapping is intentionally left to
-    /// the consumer (the GUI owns the ButtonId enum).
+    /// Slot-name → application-button mapping is intentionally left to the
+    /// consumer: `openlogi-core`, not this crate, owns `ButtonId`.
     pub fn assignments(&self) -> impl Iterator<Item = &Assignment> + '_ {
         self.images
             .iter()
@@ -166,17 +147,12 @@ impl Metadata {
 mod tests {
     use super::Metadata;
 
-    /// Older keyboard depots (G513) identify assignments by `slotId` only —
-    /// no `slotName` — and add fields like `assignmentOffset`. Parsing must
-    /// not fail wholesale: the renderer still needs `origin`, and unknown
-    /// slot names already degrade to "no hotspot" in the consumer.
     #[test]
     fn gaming_slot_ids_decode_their_g_number() {
         let slot = |id: &str| super::Assignment {
             slot_id: id.into(),
             slot_name: String::new(),
             marker: super::Point::default(),
-            label: super::Direction::default(),
         };
         assert_eq!(slot("g502wireless_g7_m1").g_number(), Some(7));
         assert_eq!(slot("g502wireless_g11_m1").g_number(), Some(11));
@@ -211,9 +187,8 @@ mod tests {
         assert_eq!(cids, vec![Some(0x010a), None, None]);
     }
 
-    /// The `_g<index>` suffix OpenLogi-authored depots use for keypad grid
-    /// keys. The legacy G513 macro slot name also contains `_g` but never
-    /// decodes: the suffix must end the slot ID, not sit in its middle.
+    /// The legacy G513 macro slot name also contains `_g` but never decodes: the
+    /// suffix must end the slot ID, not sit in its middle.
     #[test]
     fn slot_ids_decode_their_grid_index() {
         let json = r#"{
@@ -239,6 +214,10 @@ mod tests {
         assert_eq!(indices, vec![Some(1), Some(9), None, None]);
     }
 
+    /// Older keyboard depots (G513) identify assignments by `slotId` only —
+    /// no `slotName` — and add fields like `assignmentOffset`. Parsing must
+    /// not fail wholesale: the renderer still needs `origin`, and unknown
+    /// slot names already degrade to "no hotspot" in the consumer.
     #[test]
     fn old_slot_id_only_metadata_parses() {
         let json = r#"{
@@ -261,10 +240,32 @@ mod tests {
         assert_eq!(meta.images[0].assignments[0].slot_name, "");
     }
 
+    /// G HUB depots put a pixel position in `label`, not a direction code,
+    /// and the G203 LIGHTSYNC's is fractional. A field nothing reads must not
+    /// fail the whole file and drop every marker with it.
+    #[test]
+    fn fractional_label_positions_parse() {
+        let json = r#"{
+          "images": [
+            {
+              "key": "device_image",
+              "origin": { "width": 1440, "height": 2791 },
+              "assignments": [
+                { "slotId": "g102g203_g1_m1",
+                  "marker": { "x": 374, "y": 816.5 },
+                  "label":  { "x": -1400, "y": 816.5 } }
+              ]
+            }
+          ]
+        }"#;
+        let meta: Metadata = serde_json::from_str(json).expect("G HUB label positions must parse");
+        let slot = &meta.images[0].assignments[0];
+        assert_eq!(slot.g_number(), Some(1));
+        assert_eq!(slot.marker, super::Point { x: 374.0, y: 816.5 });
+    }
+
     /// Camera depots (StreamCam) list settings-slot assignments with no
-    /// `marker` under their `device_camera_image` entry. Parsing must not
-    /// fail wholesale, and `assignments()` must not surface them (it reads
-    /// only the `device_buttons_image` entry).
+    /// `marker` under their `device_camera_image` entry.
     #[test]
     fn camera_metadata_without_markers_parses() {
         let json = r#"{

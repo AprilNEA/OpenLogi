@@ -24,10 +24,75 @@ use crate::orchestrator::Orchestrator;
 
 use super::{InventoryEvent, InventoryWatcher, spawn_with_hardware};
 
+fn empty_worker(
+    registry: ChannelRegistry,
+) -> (
+    super::InventoryWorker,
+    tokio::sync::mpsc::UnboundedReceiver<InventoryEvent>,
+    openlogi_hid::DeviceIoSignal,
+) {
+    use super::schedule::{Schedule, WakeDetector};
+    use std::time::{Instant, SystemTime};
+
+    let backend = Arc::new(
+        ReplayBackend::new(
+            ReplayTopology {
+                nodes: vec![],
+                channels: vec![],
+            },
+            vec![],
+        )
+        .expect("empty replay topology"),
+    );
+    let (signal, device_io) = device_io_channel();
+    let hardware = HardwareContext::injected(backend.clone(), device_io.clone());
+    let (events, published) = tokio::sync::mpsc::unbounded_channel();
+    let (_refresh, refresh_requests) = tokio::sync::mpsc::channel(1);
+    let (_rescan, rescans) = tokio::sync::mpsc::channel(1);
+    let (_notifier, hid_events) = openlogi_hid::inventory::events::event_channel();
+    let start = Instant::now();
+    let worker = super::InventoryWorker {
+        events,
+        refresh_requests,
+        rescans,
+        enumerator: hardware.enumerator().with_registry(registry),
+        hardware,
+        state: super::WatchState::default(),
+        hotplug: None,
+        hid_events,
+        schedule: Schedule::new(start),
+        wake_detector: WakeDetector::new(SystemTime::now(), start),
+        device_io,
+        refresh_open: true,
+        rescans_open: true,
+    };
+    (worker, published, signal)
+}
+
+#[tokio::test]
+async fn failed_capture_wakes_request_one_settings_replay_before_the_snapshot() {
+    let registry = ChannelRegistry::default();
+    let (mut worker, mut published, _signal) = empty_worker(registry.clone());
+    registry.report_failed_wake();
+    registry.report_failed_wake();
+    let trigger = tokio::time::timeout(Duration::from_secs(1), worker.next_trigger())
+        .await
+        .expect("a capture failure wakes inventory");
+    assert!(worker.settle_trigger(trigger).await);
+    assert!(worker.reconcile(trigger).await);
+    assert!(matches!(
+        drain(&mut published).as_slice(),
+        [InventoryEvent::DeviceWake, InventoryEvent::Snapshot { .. }]
+    ));
+    tokio::time::timeout(Duration::from_millis(20), worker.next_trigger())
+        .await
+        .expect_err("duplicate reports must coalesce");
+}
+
 #[tokio::test]
 async fn failed_confirmation_and_repairs_keep_delayed_work_until_recovery() {
-    use super::schedule::{DeadlinePurpose, ReconcileTrigger, Schedule, WakeDetector};
-    use std::time::{Instant, SystemTime};
+    use super::schedule::{DeadlinePurpose, ReconcileTrigger};
+    use std::time::Instant;
 
     async fn fail(worker: &mut super::InventoryWorker, trigger: ReconcileTrigger) {
         assert!(
@@ -43,38 +108,8 @@ async fn failed_confirmation_and_repairs_keep_delayed_work_until_recovery() {
         );
     }
 
-    let backend = Arc::new(
-        ReplayBackend::new(
-            ReplayTopology {
-                nodes: vec![],
-                channels: vec![],
-            },
-            vec![],
-        )
-        .expect("empty replay topology"),
-    );
-    let (_signal, device_io) = device_io_channel();
-    let hardware = HardwareContext::injected(backend.clone(), device_io.clone());
-    let (events, mut published) = tokio::sync::mpsc::unbounded_channel();
-    let (_refresh, refresh_requests) = tokio::sync::mpsc::channel(1);
-    let (_rescan, rescans) = tokio::sync::mpsc::channel(1);
-    let (_notifier, hid_events) = openlogi_hid::inventory::events::event_channel();
+    let (mut worker, mut published, _signal) = empty_worker(ChannelRegistry::default());
     let start = Instant::now();
-    let mut worker = super::InventoryWorker {
-        events,
-        refresh_requests,
-        rescans,
-        enumerator: hardware.enumerator(),
-        hardware,
-        state: super::WatchState::default(),
-        hotplug: None,
-        hid_events,
-        schedule: Schedule::new(start),
-        wake_detector: WakeDetector::new(SystemTime::now(), start),
-        device_io,
-        refresh_open: true,
-        rescans_open: true,
-    };
     assert!(worker.reconcile(ReconcileTrigger::Initial).await);
     assert!(matches!(
         published.try_recv().unwrap(),
@@ -284,7 +319,6 @@ fn direct_inventory_and_dpi_cassette() -> HidCassette {
     }
 }
 
-/// The feature walk one inventory probe of the replay mouse performs.
 fn direct_probe_exchanges() -> Vec<CassetteExchange> {
     vec![
         h20(
@@ -310,10 +344,10 @@ fn direct_probe_exchanges() -> Vec<CassetteExchange> {
     ]
 }
 
-/// A Bluetooth-direct mouse across one idle sleep. macOS tears down a BLE
-/// peripheral's HID node when the link drops and publishes a new one, under a
-/// new registry id, when it reconnects; both lifetimes speak for the same
-/// logical channel, so the cassette holds one probe for each.
+/// macOS tears down a BLE peripheral's HID node when the link drops and
+/// publishes a new one, under a new registry id, when it reconnects; both
+/// lifetimes speak for the same logical channel, so the cassette holds one probe
+/// for each.
 struct SleepingMouse {
     backend: Arc<ReplayBackend>,
     before_sleep: NodeId,
@@ -348,8 +382,6 @@ impl SleepingMouse {
         }
     }
 
-    /// The link drops: the old node leaves the OS tree and its open handle
-    /// goes dead.
     fn sleep(&self) {
         self.backend
             .set_node_presence(&self.before_sleep, NodePresence::Absent)
@@ -360,7 +392,6 @@ impl SleepingMouse {
         self.backend.emit_hotplug(HotplugEvent::Disconnected);
     }
 
-    /// The link comes back as a new node.
     fn wake(&self) {
         self.backend
             .set_channel_connection(CHANNEL, ChannelConnection::Connected)
@@ -379,7 +410,6 @@ const PUBLISH_WINDOW: Duration = Duration::from_secs(5);
 /// delays: a reconciliation the gate failed to hold would publish inside it.
 const PAUSED_WINDOW: Duration = Duration::from_secs(1);
 
-/// The first inventory snapshot within `window` that satisfies `wanted`.
 /// Repair retries publish their own snapshots, so the one a test waits for is
 /// not necessarily the next one.
 async fn published_within(
@@ -483,8 +513,8 @@ async fn a_mouse_that_wakes_while_device_io_is_paused_is_published_on_resume() {
     mouse.sleep();
     published(&mut watcher, <[DeviceInventory]>::is_empty).await;
 
-    // The mouse wakes while device I/O is paused: the inventory keeps serving
-    // its last snapshot, empty here, until the gate reopens.
+    // The inventory keeps serving its last snapshot, empty here, until the
+    // gate reopens.
     assert!(device_io_signal.suspend());
     mouse.wake();
     assert!(
@@ -622,9 +652,7 @@ async fn reopening_a_retired_channel_requests_device_wake_before_its_snapshot() 
 }
 
 /// After a wake the capture watchdog can find a direct channel dead long
-/// before inventory's own probes would (#2020). Its report must wake the
-/// worker, which retires the channel without probing it and reopens it, with
-/// the same single `DeviceWake` as the probe-driven path above.
+/// before inventory's own probes would (#2020).
 #[tokio::test]
 async fn a_capture_dead_channel_report_wakes_the_worker_and_replaces_the_channel() {
     use super::schedule::{ReconcileTrigger, Schedule, WakeDetector};

@@ -44,9 +44,8 @@ pub(crate) struct Args {
     include_windows: bool,
 }
 
-/// The built-in update engine's manifest. A release's feed record holds the
-/// one for that release alone; `release channels` serves it from a channel
-/// directory.
+/// A release's feed record holds the manifest for that release alone; `release
+/// channels` serves it from a channel directory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Manifest {
@@ -54,8 +53,8 @@ pub(super) struct Manifest {
     app_id: String,
     pub(super) version: String,
     pub(super) tag: String,
-    /// The channel the file is served on. A release's own record names the
-    /// release's channel; `release channels` renames it to the directory's.
+    /// A release's own record names the release's channel; `release channels`
+    /// renames it to the directory's.
     pub(super) channel: String,
     published_at: String,
     release_url: String,
@@ -77,9 +76,8 @@ struct Asset {
     minimum_os_version: String,
 }
 
-/// The per-OS constants of an updater-relevant artifact, derived from its file
-/// name. The Linux packages (`.deb`/`.rpm`) are deliberately absent: those
-/// installs update through the distro package manager, not the in-app updater.
+/// The Linux packages (`.deb`/`.rpm`) are deliberately absent: those installs
+/// update through the distro package manager, not the in-app updater.
 struct Classified {
     os: &'static str,
     arch: String,
@@ -122,12 +120,10 @@ pub(crate) fn run(args: &Args) -> Result<()> {
 }
 
 impl Manifest {
-    /// The manifest as the update host serves it.
     pub(super) fn render(&self) -> Result<String> {
         Ok(serde_json::to_string_pretty(self)? + "\n")
     }
 
-    /// Write [`Self::render`] to `path`, creating its directory.
     pub(super) fn write(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
             fs_err::create_dir_all(parent).with_context(|| {
@@ -187,9 +183,8 @@ fn collect_assets(dist: &Path, release_base: &str, include_windows: bool) -> Res
     Ok(assets)
 }
 
-/// Map an artifact file name onto its manifest constants; `None` for anything
-/// the updater can't consume (SHA256SUMS, the Linux packages, the minisigs
-/// themselves).
+/// `None` for anything the updater can't consume (SHA256SUMS, the Linux
+/// packages, the minisigs themselves).
 fn classify(name: &str) -> Option<Classified> {
     if let Some(stem) = name.strip_suffix(".dmg") {
         return Some(Classified {
@@ -221,8 +216,7 @@ fn classify(name: &str) -> Option<Classified> {
     None
 }
 
-/// The `arm64`/`x86_64` suffix after the `-<os>-` marker, or `None` when the
-/// stem doesn't carry one (which also filters out non-artifact archives).
+/// `None` also filters out non-artifact archives.
 fn platform_arch(stem: &str, marker: &str) -> Option<String> {
     let (_, arch) = stem.rsplit_once(marker)?;
     matches!(arch, "arm64" | "x86_64").then(|| arch.to_string())

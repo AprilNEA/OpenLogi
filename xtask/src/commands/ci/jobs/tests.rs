@@ -7,13 +7,12 @@ use super::{Action, GROUPS, Job};
 use crate::commands::ci::Host;
 use crate::support::fs::repo_root;
 
-/// `ci.yml`, or `None` when this tree carries no CI metadata at all.
-///
-/// The Nix package builds from a source derivation that deliberately excludes
-/// documentation and CI metadata — editing a workflow must not rebuild the
-/// application — and it runs `cargo test` inside that sandbox. The condition is
-/// the whole `.github` directory rather than the workflow file: a tree that has
-/// the directory but lost `ci.yml` is drift, and still fails below.
+/// `None` when this tree carries no CI metadata at all: the Nix package builds
+/// from a source derivation that deliberately excludes documentation and CI
+/// metadata — editing a workflow must not rebuild the application — and it runs
+/// `cargo test` inside that sandbox. The condition is the whole `.github`
+/// directory rather than the workflow file: a tree that has the directory but
+/// lost `ci.yml` is drift, and still fails below.
 fn workflow() -> Option<String> {
     let github = repo_root().expect("repo root").join(".github");
     if !github.is_dir() {
@@ -23,10 +22,9 @@ fn workflow() -> Option<String> {
     Some(fs_err::read_to_string(path).expect("ci.yml is readable"))
 }
 
-/// The workflow with its line continuations joined back up and every run of
-/// whitespace collapsed, so a command it wraps for readability is one line
-/// again — under either line ending, since a Windows checkout hands this test
-/// the file with CRLF.
+/// A command the workflow wraps for readability has to be one line again —
+/// under either line ending, since a Windows checkout hands this test the file
+/// with CRLF.
 fn workflow_commands(workflow: &str) -> String {
     workflow
         .lines()
@@ -114,13 +112,12 @@ fn wasm_checks_the_crates_ci_checks() {
     }
 }
 
-/// The job id and `name:` of the aggregate at the end of `ci.yml`: the one
-/// status check the master ruleset requires. It runs no command, so it has no
-/// [`Job`] and nothing to reproduce; what must not drift is its `needs`.
+/// The one status check the master ruleset requires. It runs no command, so it
+/// has no [`Job`] and nothing to reproduce; what must not drift is its `needs`.
 const AGGREGATE_JOB: (&str, &str) = ("ci-results", "CI results");
 
-/// The other direction: a job added to `ci.yml` that this runner cannot even
-/// name is a job nobody can reproduce locally.
+/// A job added to `ci.yml` that this runner cannot even name is a job nobody
+/// can reproduce locally.
 #[test]
 fn every_ci_yml_job_name_resolves() {
     let Some(workflow) = workflow() else {

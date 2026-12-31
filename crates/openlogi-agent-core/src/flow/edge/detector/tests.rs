@@ -384,7 +384,6 @@ fn params_refuse_a_rearm_distance_the_resting_cursor_already_reaches() {
         })
     );
     params_with(1.0, 900.0, 0.0).expect_err("a zero rearm distance never leaves the edge");
-    // Zero tolerance and zero arrival velocity stay legal.
     params_with(0.0, 0.0, 0.5).expect("zero tolerance and zero velocity are valid");
 }
 

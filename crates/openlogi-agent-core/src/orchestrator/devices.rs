@@ -16,33 +16,48 @@ use crate::hardware::WheelModeChange;
 use crate::pointer_speed::SavedSpeed;
 use crate::watchers::host_switch::HostSwitchLink;
 
-/// Resolve the two independently-gated HiResWheel settings for one device
-/// into the change that applies them. A setting the device cannot take, or
-/// that is not configured, is left out of the change and keeps the device's
-/// current value; `None` when that leaves nothing to write, and while the
-/// device's capture session owns the wheel ([`main_wheel_divert`]): that
-/// session writes the same settings along with its divert, and a write from
-/// here would hand the wheel back to native reporting under it.
+/// `None` also while the device's capture session owns the wheel
+/// ([`main_wheel_divert`]): that session writes the same settings along with
+/// its divert, and a write from here would hand the wheel back to native
+/// reporting under it.
 pub(super) fn configured_wheel_mode(
     config: &Config,
     dev: &AgentDevice,
     os_mouse_hook_available: bool,
+    selected_key: Option<&str>,
 ) -> Option<WheelModeChange> {
     if main_wheel_divert(config, dev, os_mouse_hook_available).is_some() {
         return None;
     }
-    let (resolution, inverted) = wheel_settings(config, dev)?;
+    let (resolution, wanted_inversion) = wheel_settings(config, dev)?;
+    // On the selected device, when the hook can reverse the wheel in software,
+    // leave the firmware invert bit clear: it would reverse the same signal
+    // macOS turns into Accessibility Zoom. The hook reverses scrolling instead
+    // (`Orchestrator::publish_scroll_inversion`) and can leave a zooming wheel
+    // alone. Every other native wheel keeps firmware inversion — unselected
+    // mice, Windows, and macOS without Accessibility — so direction does not
+    // depend on which device is selected.
+    let inverted = dev
+        .capabilities
+        .is_some_and(|capabilities| capabilities.scroll_inversion)
+        .then(|| {
+            let software_can_replace =
+                openlogi_hook::SOFTWARE_SCROLL_INVERSION && os_mouse_hook_available;
+            let is_selected = selected_key == Some(dev.config_key.as_str());
+            if software_can_replace && is_selected {
+                Some(false)
+            } else {
+                wanted_inversion
+            }
+        })
+        .flatten();
     WheelModeChange::new(resolution, inverted)
 }
 
-/// The main-wheel divert `dev`'s capture session arms for smooth scrolling,
-/// carrying the wheel settings [`configured_wheel_mode`] would otherwise
-/// write; `None` leaves the wheel native.
-///
-/// Diverting needs the device's opt-in, its `0x2121` wheel, and an agent that
-/// may post the scrolling in the wheel's place: the mouse hook running (on
-/// macOS, Accessibility granted) and mouse capture not switched off. Logi
-/// Options+ keeps the wheel native without Accessibility the same way.
+/// Diverting needs an agent that may post the scrolling in the wheel's place:
+/// the mouse hook running (on macOS, Accessibility granted) and mouse capture
+/// not switched off. Logi Options+ keeps the wheel native without Accessibility
+/// the same way.
 pub(super) fn main_wheel_divert(
     config: &Config,
     dev: &AgentDevice,
@@ -66,9 +81,6 @@ pub(super) fn main_wheel_divert(
     })
 }
 
-/// The configured wheel resolution and native inversion for `dev`, each
-/// `None` where the device cannot take it or nothing is configured; `None`
-/// overall while the device's capabilities are unknown.
 fn wheel_settings(
     config: &Config,
     dev: &AgentDevice,
@@ -86,13 +98,12 @@ fn wheel_settings(
     Some((resolution, inverted))
 }
 
-/// Whether the scrolling the agent posts for `dev`'s main wheel is reversed —
-/// a wheel-hold button's horizontal scroll and the diverted smooth wheel: the
-/// inversion its native wheel gets. A wheel with the native `0x2121`
-/// invert bit is written the value effective on the link `dev` is reached
-/// by ([`configured_wheel_mode`]); one without it is reversed by the hook
-/// from the device-level setting (`Orchestrator::publish_scroll_inversion`).
-/// Unknown capabilities write and reverse nothing, so nothing is inverted.
+/// The scrolling the agent posts for `dev`'s main wheel follows the inversion
+/// its native wheel gets. A wheel with the native `0x2121` invert bit is
+/// written the value effective on the link `dev` is reached by
+/// ([`configured_wheel_mode`]); one without it is reversed by the hook from the
+/// device-level setting (`Orchestrator::publish_scroll_inversion`). Unknown
+/// capabilities write and reverse nothing, so nothing is inverted.
 pub(super) fn wheel_inverted(config: &Config, dev: &AgentDevice) -> bool {
     match dev.capabilities {
         Some(capabilities) if capabilities.scroll_inversion => config
@@ -104,9 +115,8 @@ pub(super) fn wheel_inverted(config: &Config, dev: &AgentDevice) -> bool {
     }
 }
 
-/// The saved report rate to push to `dev`: only to a device with a
-/// report-rate feature, so a rate saved for a mouse is never written to
-/// whatever later answers under the same key without one.
+/// A rate saved for a mouse is never written to whatever later answers under
+/// the same key without a report-rate feature.
 pub(super) fn configured_report_rate(config: &Config, dev: &AgentDevice) -> Option<ReportRate> {
     dev.capabilities
         .is_some_and(|caps| caps.report_rate)
@@ -114,9 +124,7 @@ pub(super) fn configured_report_rate(config: &Config, dev: &AgentDevice) -> Opti
         .flatten()
 }
 
-/// The saved press force to push to `dev`: only when the user saved one and
-/// the probe found a force-sensing button whose force software may change,
-/// so nothing is written to a device the user never set a force for.
+/// Nothing is written to a device the user never set a force for.
 pub(super) fn configured_force_sensing(config: &Config, dev: &AgentDevice) -> Option<u16> {
     dev.capabilities
         .is_some_and(|caps| caps.force_sensing)
@@ -124,10 +132,7 @@ pub(super) fn configured_force_sensing(config: &Config, dev: &AgentDevice) -> Op
         .flatten()
 }
 
-/// The press-force writes a config reload owes: each online, enabled device
-/// whose saved force differs from `previous`'s, with the force to write. A
-/// removed force writes nothing — the device keeps the force it has — and a
-/// disabled device is left alone, as pointer speed leaves it.
+/// A removed force writes nothing: the device keeps the force it has.
 pub(super) fn changed_force_sensing(
     previous: &Config,
     config: &Config,
@@ -145,9 +150,8 @@ pub(super) fn changed_force_sensing(
         .collect()
 }
 
-/// How precision mode sets `dev`'s speed, with the value saved for it, or
-/// `None` when OpenLogi does not set its speed. A mouse with sensor DPI is a
-/// DPI mouse; [`Capabilities::pointer_scaling`] is never set on one.
+/// A mouse with sensor DPI is a DPI mouse; [`Capabilities::pointer_scaling`] is
+/// never set on one.
 ///
 /// [`Capabilities::pointer_scaling`]: openlogi_core::device::Capabilities::pointer_scaling
 pub(super) fn saved_speed(config: &Config, dev: &AgentDevice) -> Option<SavedSpeed> {
@@ -161,8 +165,6 @@ pub(super) fn saved_speed(config: &Config, dev: &AgentDevice) -> Option<SavedSpe
     }
 }
 
-/// The DPI saved for `dev` on its current link: what the volatile reapply
-/// writes.
 pub(super) fn configured_dpi(config: &Config, dev: &AgentDevice) -> Option<Dpi> {
     config
         .devices
@@ -170,9 +172,7 @@ pub(super) fn configured_dpi(config: &Config, dev: &AgentDevice) -> Option<Dpi> 
         .and_then(|device| device.effective_dpi(&stable_id(dev).route_key()))
 }
 
-/// Whether the button assignments of the device `key` names differ between
-/// `previous` and `config`: its bindings, its per-app bindings, or its
-/// Actions Ring. Logi Options+ ends precision mode on such a change.
+/// Logi Options+ ends precision mode on such a change.
 pub(super) fn assignments_changed(previous: &Config, config: &Config, key: &str) -> bool {
     // A device with no entry has the default assignments, so a reload that
     // only creates its entry (a first DPI preset, say) changes nothing.
@@ -184,16 +184,11 @@ pub(super) fn assignments_changed(previous: &Config, config: &Config, key: &str)
         || before.action_ring != after.action_ring
 }
 
-/// Build the agent device list from an inventory snapshot. Mirrors the GUI's
-/// `build_device_list` minus the asset/display fields: a device is included
-/// only once its HID++ DeviceInformation (`model_info`) has resolved, since the
-/// model key is derived from it.
+/// A device is included only once its HID++ DeviceInformation (`model_info`)
+/// has resolved, since the model key is derived from it.
 ///
-/// `config` is read, never written: [`Config::resolve_device_key`] needs it to
-/// answer where a device's settings actually live, which depends on what the
-/// persisted `links` index and the existing entries say. The agent never
-/// adopts a route — that is the GUI's job — so this call cannot change the
-/// answer for the next tick.
+/// `config` is read, never written. The agent never adopts a route — that is
+/// the GUI's job — so this call cannot change the answer for the next tick.
 pub(super) fn build_devices(
     config: &Config,
     inventories: &[DeviceInventory],
@@ -284,7 +279,6 @@ pub(super) fn build_devices(
     devices
 }
 
-/// Count one more settings change the agent made on `route` itself.
 pub(super) fn bump_settings_epoch(epochs: &mut Vec<(DeviceRoute, u64)>, route: &DeviceRoute) {
     match epochs.iter_mut().find(|(known, _)| known == route) {
         Some((_, epoch)) => *epoch = epoch.wrapping_add(1),
@@ -292,9 +286,8 @@ pub(super) fn bump_settings_epoch(epochs: &mut Vec<(DeviceRoute, u64)>, route: &
     }
 }
 
-/// The inventory clients see: each paired device's reported settings revision
-/// plus the agent's own changes on its route. Agent decisions keep the raw
-/// snapshot, whose revision only a device report moves.
+/// Agent decisions keep the raw snapshot, whose revision only a device report
+/// moves.
 pub(super) fn published_inventories<'a>(
     inventories: &'a [DeviceInventory],
     epochs: &[(DeviceRoute, u64)],
@@ -324,24 +317,28 @@ pub(super) fn published_inventories<'a>(
     )
 }
 
+/// One saved device can still occupy more than one Bolt slot.
+fn preferred_device<'a>(devices: &'a [AgentDevice], key: &str) -> Option<&'a AgentDevice> {
+    devices
+        .iter()
+        .filter(|device| device.config_key == key)
+        .min_by(|a, b| b.online.cmp(&a.online).then_with(|| a.slot.cmp(&b.slot)))
+}
+
 pub(super) fn host_switch_links(config: &Config, devices: &[AgentDevice]) -> Vec<HostSwitchLink> {
     config
         .devices
         .iter()
         .filter_map(|(keyboard_key, settings)| {
-            let keyboard = devices
-                .iter()
-                .find(|device| device.config_key == *keyboard_key && device.online)?
+            let keyboard = preferred_device(devices, keyboard_key)
+                .filter(|device| device.online)?
                 .route
                 .clone()?;
             let targets = settings
                 .host_switch_targets
                 .iter()
                 .filter_map(|target_key| {
-                    devices
-                        .iter()
-                        .find(|device| device.config_key == *target_key)
-                        .and_then(|device| device.route.clone())
+                    preferred_device(devices, target_key).and_then(|device| device.route.clone())
                 })
                 .collect::<Vec<_>>();
             (!targets.is_empty()).then_some(HostSwitchLink { keyboard, targets })
@@ -349,8 +346,6 @@ pub(super) fn host_switch_links(config: &Config, devices: &[AgentDevice]) -> Vec
         .collect()
 }
 
-/// The `ChangeHost` cookie writes for one linked pointing device.
-///
 /// Logi Options+ moves a pointing device after a keyboard only when the
 /// device's cookies name that keyboard. OpenLogi writes them for the links in
 /// its config, so that Options+ on the keyboard's other hosts moves the same
@@ -360,26 +355,18 @@ pub(super) fn host_switch_links(config: &Config, devices: &[AgentDevice]) -> Vec
 /// therefore not refused because the old keyboard's byte is still there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct FollowerCookieWrite {
-    /// The config key of the linked pointing device. A clear that does not
-    /// finish waits again under this key.
+    /// A clear that does not finish waits again under this config key.
     pub(super) key: String,
-    /// The linked pointing device.
     pub(super) follower: DeviceRoute,
-    /// The keyboard bytes to clear.
     pub(super) release: Vec<LeadCookie>,
-    /// The keyboard bytes to write after the clears.
     pub(super) link: Vec<LeadCookie>,
 }
 
-/// What the agent keeps between cookie plans.
-///
-/// - The held clears: the keyboard bytes that removed links left on devices
-///   that were offline, or that a clear did not remove, by the config key of
-///   each device. A clear runs when its device is next online.
-/// - The known bytes: the last byte seen for each keyboard, by config key. A
-///   keyboard that is asleep reports no unit ID, and a keyboard whose
-///   receiver is unplugged is not in the inventory. A link to it is still
-///   cleared or written with its known byte.
+/// A clear is held for a device that was offline, or on which it did not
+/// succeed, until the device is next online. The last byte seen for each
+/// keyboard is kept because a keyboard that is asleep reports no unit ID, and
+/// a keyboard whose receiver is unplugged is not in the inventory. A link to
+/// such a keyboard is still cleared or written with its known byte.
 ///
 /// Both are kept in memory only. After an agent restart, a byte that was held
 /// stays on the device until the user links and unlinks the pair again, and a
@@ -391,7 +378,6 @@ pub(super) struct FollowerCookieState {
 }
 
 impl FollowerCookieState {
-    /// Remember the byte of each device in `devices` that reports its unit ID.
     pub(super) fn remember_leads(&mut self, devices: &[AgentDevice]) {
         for device in devices {
             if let Some(lead) = LeadCookie::for_unit_id(device.unit_id) {
@@ -400,13 +386,10 @@ impl FollowerCookieState {
         }
     }
 
-    /// The byte that names `keyboard`: from its unit ID in `devices`, or else
-    /// the last byte seen for it.
     fn lead(&self, devices: &[AgentDevice], keyboard: &str) -> Option<LeadCookie> {
         lead_cookie(devices, keyboard).or_else(|| self.known.get(keyboard).copied())
     }
 
-    /// The bytes of the keyboards that `pairs` links to `follower`.
     fn linked_leads(
         &self,
         pairs: &BTreeSet<(&str, &str)>,
@@ -436,8 +419,6 @@ impl FollowerCookieState {
         }
     }
 
-    /// Keep the clears in `leads`, which did not finish on `follower`, until
-    /// it is next online.
     pub(super) fn requeue(&mut self, follower: &str, leads: impl IntoIterator<Item = LeadCookie>) {
         for lead in leads {
             self.add(follower, lead);
@@ -448,14 +429,12 @@ impl FollowerCookieState {
         self.held.remove(follower).unwrap_or_default()
     }
 
-    /// The clears held for `follower`.
     #[cfg(test)]
     pub(super) fn held_for(&self, follower: &str) -> &[LeadCookie] {
         self.held.get(follower).map_or(&[], Vec::as_slice)
     }
 }
 
-/// The cookie writes of one plan, one [`FollowerCookieWrite`] per device.
 #[derive(Default)]
 struct CookiePlan(BTreeMap<String, FollowerCookieWrite>);
 
@@ -485,10 +464,6 @@ impl CookiePlan {
         }
     }
 
-    /// The writes for `follower` when OpenLogi can write to it again: the
-    /// clears that `state` holds for it, then a link for each keyboard that
-    /// `pairs` links to it. A held clear for a keyboard that is linked again
-    /// is dropped.
     fn follower_online(
         &mut self,
         pairs: &BTreeSet<(&str, &str)>,
@@ -513,7 +488,6 @@ impl CookiePlan {
     }
 }
 
-/// Each keyboard → linked device pair that `config` names, by config key.
 fn host_switch_pairs(config: &Config) -> BTreeSet<(&str, &str)> {
     config
         .devices
@@ -528,17 +502,11 @@ fn host_switch_pairs(config: &Config) -> BTreeSet<(&str, &str)> {
         .collect()
 }
 
-/// The byte that names `keyboard`, when `devices` holds its unit ID. A
-/// keyboard that is asleep reports no unit ID.
+/// A keyboard that is asleep reports no unit ID.
 fn lead_cookie(devices: &[AgentDevice], keyboard: &str) -> Option<LeadCookie> {
-    devices
-        .iter()
-        .find(|device| device.config_key == keyboard)
-        .and_then(|device| LeadCookie::for_unit_id(device.unit_id))
+    preferred_device(devices, keyboard).and_then(|device| LeadCookie::for_unit_id(device.unit_id))
 }
 
-/// The route of `follower` when OpenLogi can write to it now: it is enabled,
-/// online, and has a route.
 fn writable_follower(
     config: &Config,
     devices: &[AgentDevice],
@@ -547,21 +515,14 @@ fn writable_follower(
     if !config.device_enabled(follower) {
         return None;
     }
-    devices
-        .iter()
-        .find(|device| device.config_key == follower && device.online)?
-        .route
-        .clone()
+    preferred_device(devices, follower)
+        .filter(|device| device.online)
+        .and_then(|device| device.route.clone())
 }
 
-/// The cookie writes that a config change asks for: clear each pair that
-/// `config` removes, and link each pair that it adds.
-///
-/// A removed pair whose device is offline or disabled is held in `state`. A
-/// byte that another keyboard still linked to the device shares is not
+/// A byte that another keyboard still linked to the device shares is not
 /// cleared. A device that `config` enables again gets the writes of a
-/// reconnect, because the changes made while it was disabled were not
-/// written.
+/// reconnect, because the changes made while it was disabled were not written.
 pub(super) fn changed_follower_cookies(
     previous: &Config,
     config: &Config,
@@ -607,9 +568,7 @@ pub(super) fn changed_follower_cookies(
     plan.into_writes()
 }
 
-/// The cookie writes that `dev` coming online asks for. The clears that
-/// `state` holds for `dev` run first. Then each pair that `dev` is part of
-/// is linked, which fills a cookie that the firmware cleared when a slot was
+/// Linking again fills a cookie that the firmware cleared when a slot was
 /// paired again, as Options+ does when a linked device connects.
 pub(super) fn reconnect_follower_cookies(
     config: &Config,
@@ -622,7 +581,6 @@ pub(super) fn reconnect_follower_cookies(
     if let Some(route) = writable_follower(config, devices, &dev.config_key) {
         plan.follower_online(&pairs, devices, &dev.config_key, &route, state);
     }
-    // A keyboard that comes online fills the cookies of the devices it links.
     for &(keyboard, follower) in &pairs {
         if keyboard != dev.config_key {
             continue;
@@ -637,9 +595,6 @@ pub(super) fn reconnect_follower_cookies(
     plan.into_writes()
 }
 
-/// The canonical identity of one device: what the GUI carousel orders by, what
-/// the config key is derived from, and what [`reapply_targets`] matches a device
-/// against across inventory ticks.
 pub(super) fn stable_id(dev: &AgentDevice) -> DeviceStableId {
     DeviceStableId::from_parts(
         dev.route.as_ref(),
@@ -649,10 +604,10 @@ pub(super) fn stable_id(dev: &AgentDevice) -> DeviceStableId {
     )
 }
 
-/// Whether two snapshots still describe the same device lifecycle. Receiver
-/// slots can be reused by another physical device without changing their
-/// stable ID. Missing identity fields are not replacement evidence: a later
-/// probe can enrich them while requests and confirmation budgets remain live.
+/// Receiver slots can be reused by another physical device without changing
+/// their stable ID. Missing identity fields are not replacement evidence: a
+/// later probe can enrich them while requests and confirmation budgets remain
+/// live.
 pub(super) fn same_device_lifecycle(previous: &AgentDevice, next: &AgentDevice) -> bool {
     if previous.route != next.route
         || (previous.unit_id != [0; 4]
@@ -675,7 +630,7 @@ pub(super) fn same_device_lifecycle(previous: &AgentDevice, next: &AgentDevice) 
 }
 
 /// Carry remaining attempts across identity enrichment, but never across a
-/// replacement or removal. Both confirmation schedulers use this transition.
+/// replacement or removal.
 pub(super) fn carry_lifecycle_budgets(
     previous: &[AgentDevice],
     next: &[AgentDevice],
@@ -692,13 +647,8 @@ pub(super) fn carry_lifecycle_budgets(
         .collect()
 }
 
-/// Indices into `next` of devices whose volatile settings need re-applying:
-/// a device whose stable identity is newly present (a first sighting, or a
-/// replug that re-enumerated under a new identity — e.g. a Bolt device that
-/// moved slots), or an offline→online transition (a reconnect after device
-/// sleep); plus — after a system wake — every online device. Devices are
-/// matched across ticks by [`same_device_lifecycle`]. Offline devices are never targeted
-/// (the write would just time out); they re-apply on their own transition.
+/// Offline devices are never targeted (the write would just time out); they
+/// re-apply on their own transition.
 pub(super) fn reapply_targets(
     prev: &[AgentDevice],
     next: &[AgentDevice],
@@ -723,10 +673,8 @@ pub(super) fn reapply_targets(
         .collect()
 }
 
-/// Indices into `next` of online devices whose settings revision moved since
-/// `prev`: the device reported a setting changed on it. A device is matched by
-/// [`stable_id`] and must keep its route, as the revision restarts when the
-/// device's channel is reopened.
+/// A device must keep its route, as the revision restarts when the device's
+/// channel is reopened.
 pub(super) fn settings_moved(prev: &[AgentDevice], next: &[AgentDevice]) -> Vec<usize> {
     next.iter()
         .enumerate()
@@ -741,10 +689,9 @@ pub(super) fn settings_moved(prev: &[AgentDevice], next: &[AgentDevice]) -> Vec<
         .collect()
 }
 
-/// Indices into `next` of online devices that report the `os_layout`
-/// capability on a route that was already online without it, such as a Bolt
-/// keyboard whose feature walk failed until after its reconnect reapply. A
-/// device that just came online or changed route is reapplied instead.
+/// Covers, for example, a Bolt keyboard whose feature walk failed until after
+/// its reconnect reapply. A device that just came online or changed route is
+/// reapplied instead.
 pub(super) fn os_layout_appeared(prev: &[AgentDevice], next: &[AgentDevice]) -> Vec<usize> {
     let has_os_layout = |dev: &AgentDevice| dev.capabilities.is_some_and(|caps| caps.os_layout);
     next.iter()
@@ -760,21 +707,15 @@ pub(super) fn os_layout_appeared(prev: &[AgentDevice], next: &[AgentDevice]) -> 
         .collect()
 }
 
-/// Whether `config` keeps the key layout of the device under `key` on the
-/// host OS, whatever the device supports: enabled, with the setting on.
 pub(super) fn config_keeps_os_layout(config: &Config, key: &str) -> bool {
     config.device_enabled(key) && config.keep_os_layout(key)
 }
 
-/// Whether `config` keeps `dev`'s key layout on the host OS: a keyboard whose
-/// platform software can set, enabled, with the setting on.
 pub(super) fn keeps_os_layout(config: &Config, dev: &AgentDevice) -> bool {
     dev.capabilities.is_some_and(|caps| caps.os_layout)
         && config_keeps_os_layout(config, &dev.config_key)
 }
 
-/// The devices whose "keep OS layout" takes effect going from `previous` to
-/// `config`: the setting turned on, or its device re-enabled.
 pub(super) fn newly_kept_os_layouts<'a>(
     previous: &'a Config,
     config: &'a Config,
@@ -785,30 +726,23 @@ pub(super) fn newly_kept_os_layouts<'a>(
         .filter(|dev| keeps_os_layout(config, dev) && !keeps_os_layout(previous, dev))
 }
 
-/// How many explicit confirmation passes a first-sighted or wake-targeted
-/// device keeps re-applying its volatile settings after the initial write. A
-/// cold restart leaves a Bolt/Unifying mouse slow to enumerate — and a system
-/// wake can enumerate a receiver whose mouse link is still re-establishing —
-/// so the first write (and a single confirm) can both time out against a
-/// still-booting device. Four confirmations are requested at two-second
-/// intervals; only a delayed confirmation consumes an attempt.
+/// A cold restart leaves a Bolt/Unifying mouse slow to enumerate — and a system
+/// wake can enumerate a receiver whose mouse link is still re-establishing — so
+/// the first write (and a single confirm) can both time out against a
+/// still-booting device. Confirmations are requested at two-second intervals;
+/// only a delayed confirmation consumes an attempt.
 pub(super) const VOLATILE_REAPPLY_CONFIRM_RETRIES: u8 = 4;
 
-/// The shorter confirmation budget for a link re-establishment (a device nap
-/// ending in an offline→online transition or a `0x1d4b` reconnect broadcast).
-/// The device was already booted, so it needs no boot-race ladder — but its
-/// single re-apply races the link still stabilizing, and drowsy firmware can
-/// ACK a write yet drop it, leaving the wrong sensor DPI live until the *next*
-/// nap. One confirming pass closes that hole without per-nap churn.
+/// For a link re-establishment (a device nap ending in an offline→online
+/// transition or a `0x1d4b` reconnect broadcast). The device was already
+/// booted, so it needs no boot-race ladder — but its single re-apply races the
+/// link still stabilizing, and drowsy firmware can ACK a write yet drop it,
+/// leaving the wrong sensor DPI live until the *next* nap. One confirming pass
+/// closes that hole without per-nap churn.
 pub(super) const RECONNECT_REAPPLY_CONFIRM_RETRIES: u8 = 1;
 
-/// Plan this refresh's volatile-settings writes: the [`reapply_targets`] set
-/// plus a bounded run of confirming re-applies, and the follow-up identities
-/// (with remaining retry counts) to confirm next refresh. `forced` re-applies
-/// to every online device carrying the caller's confirm budget (system wake
-/// keeps the boot ladder, a device reconnect the single link-race confirm);
-/// first sightings always queue the full boot ladder, and plain
-/// offline→online reconnects queue the link-race confirm.
+/// `forced` is the caller's confirm budget: a system wake keeps the boot
+/// ladder, a device reconnect the single link-race confirm.
 pub(super) fn plan_reapply(
     prev: &[AgentDevice],
     next: &[AgentDevice],
@@ -864,9 +798,8 @@ pub(super) fn plan_reapply(
     (targets, next_followup)
 }
 
-/// Plan confirming writes for a failed or cancelled Disable Keys request. The
-/// request's own bounded run is separate from [`plan_reapply`], because a manual
-/// key-disable request must not replay unrelated volatile settings.
+/// The request's own bounded run is separate from [`plan_reapply`], because a
+/// manual key-disable request must not replay unrelated volatile settings.
 pub(super) fn plan_disabled_keys_recovery(
     devices: &[AgentDevice],
     recovery: &BTreeMap<DeviceStableId, u8>,
@@ -894,10 +827,8 @@ pub(super) fn plan_disabled_keys_recovery(
     (targets, next_recovery)
 }
 
-/// Index of the selected HID++ input device. Prefer the saved selection while
-/// it is an online input route, otherwise the first online input route. If
-/// every input device is offline, preserve the saved selection (or the first
-/// input route) so its configuration remains stable. Standalone raw-HID
+/// If every input device is offline, the saved selection (or the first input
+/// route) is preserved so its configuration remains stable. Standalone raw-HID
 /// devices participate in inventory and settings re-apply but must never
 /// replace the mouse/keyboard capture target when selected in the GUI.
 pub(super) fn pick_current(devices: &[AgentDevice], saved: Option<&str>) -> usize {

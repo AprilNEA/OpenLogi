@@ -49,6 +49,8 @@
     <img alt="Português" src="https://img.shields.io/badge/Portugu%C3%AAs-lightgrey?style=flat"></a>
     <a href="README.tr.md">
     <img alt="Türkçe" src="https://img.shields.io/badge/T%C3%BCrk%C3%A7e-lightgrey?style=flat"></a>
+    <a href="README.fa.md">
+    <img alt="فارسی" src="https://img.shields.io/badge/%D9%81%D8%A7%D8%B1%D8%B3%DB%8C-lightgrey?style=flat"></a>
 </div>
 
 <p align="center">
@@ -160,7 +162,7 @@ OpenLogi 能做、而 Options+ 做不到的事：
 | --- | --- | --- | --- |
 | 鼠标按键映射和手势 | ✓ | ✓ | ✓ |
 | 键盘 F 键映射 | ✓ | ✓ | — |
-| 按应用配置 | ✓ | ✓ | X11、wlroots（sway、Hyprland），以及装有[配套扩展](../crates/openlogi-hook/gnome-shell-extension/README.md)的 GNOME |
+| 按应用配置 | ✓ | ✓ | X11、wlroots（sway、Hyprland），装有[配套扩展](../crates/openlogi-hook/gnome-shell-extension/README.md)的 GNOME，以及装有[配套脚本](../crates/openlogi-hook/kwin-script/README.md)的 KDE Plasma |
 | 鼠标配置跟随指针所在窗口 | ✓ | ✓ | 仅 X11 |
 | 媒体键 | 原生 | 原生 | D-Bus MPRIS |
 | 窗口管理动作（切换桌面、调度中心等） | 原生 | 原生对应功能 | GNOME、KDE（KWin）、Hyprland；部分 macOS 专属动作无效果 |

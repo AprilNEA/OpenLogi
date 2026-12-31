@@ -1,12 +1,11 @@
-//! Fixed binding inspector for the Buttons workspace.
-
 use crate::ui::theme::FocusRingStyle as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use gpui::{
     Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px, rgb, svg,
+    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, rgb,
+    svg,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -38,15 +37,15 @@ pub(super) const INSPECTOR_W: f32 = 328.;
 pub(super) struct BindingInspectorData<'a> {
     pub selected: Option<&'a Selection>,
     pub bindings: &'a BTreeMap<ButtonId, Action>,
-    /// The device's G-series layout, which names the stock functions of its
-    /// G buttons. `None` for a device without one.
+    /// Names the stock functions of the G buttons; `None` for a device without a
+    /// G-series layout.
     pub layout: Option<&'a GamingLayout>,
     pub gesture_maps: &'a BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     pub dpi_gestures: bool,
     /// The device reports raw wheel on Back/Forward, so holding one can
     /// scroll sideways (`Capabilities::virtual_thumbwheel`).
     pub virtual_thumbwheel: bool,
-    /// Buttons that hold the wheel to scroll sideways, from the global profile.
+    /// From the global profile.
     pub wheel_hold: &'a BTreeSet<ButtonId>,
     pub editing_app: Option<&'a str>,
     pub overridden: Option<&'a BTreeMap<ButtonId, Action>>,
@@ -71,14 +70,15 @@ pub(super) struct ActionPickerContext<'a> {
     pub wheel_direction: ThumbwheelDirection,
     /// Whether Record is waiting for the next key press.
     pub shortcut_recording: bool,
-    /// The Record button's area, which holds focus while recording.
+    /// Holds focus while recording.
     pub shortcut_record_focus: &'a FocusHandle,
     pub invalid: InvalidDrafts,
     pub view: &'a Entity<MouseModelView>,
+    /// The thumb wheel's rotation preset and its tap each pass their own, so
+    /// opening one leaves the other alone.
+    pub toggle: fn(&mut MouseModelView, &mut Window, &mut Context<MouseModelView>, bool),
 }
 
-/// Which custom-action editors rejected their last Add, so each shows an
-/// inline error until its text changes or the picker reopens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct InvalidDrafts {
     pub shortcut: Option<ShortcutError>,
@@ -86,20 +86,16 @@ pub(super) struct InvalidDrafts {
     pub command: bool,
 }
 
-/// Why the custom shortcut editor shows an error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ShortcutError {
-    /// The typed text, or the recorded key, is not a chord a shortcut can
-    /// send.
     Unrecognized,
-    /// Record saw Shift with a digit or symbol key, which it cannot record
-    /// (see [`Recording::ShiftedSymbol`]). Typing the chord still works.
+    /// Record cannot record Shift with a digit or symbol key (see
+    /// [`Recording::ShiftedSymbol`]). Typing the chord still works.
     ///
     /// [`Recording::ShiftedSymbol`]: crate::features::binding_editor::Recording::ShiftedSymbol
     ShiftedSymbol,
 }
 
-/// Whether the custom shortcut editor records a tapped or a held chord.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum ShortcutMode {
     #[default]
@@ -132,7 +128,7 @@ pub(super) fn binding_inspector(
             Some((button, direction)) => {
                 button_inspector(button, direction, &data, picker, pal, cx)
             }
-            None => thumbwheel_inspector(&data, picker, pal, cx),
+            None => thumbwheel_body(&data, picker, pal, cx),
         },
     };
 
@@ -304,8 +300,8 @@ fn button_inspector(
         })
 }
 
-/// The heading's status line. A button that holds the wheel is customized
-/// even while its press keeps the default action.
+/// A button that holds the wheel is customized even while its press keeps the
+/// default action.
 fn button_status(
     button: ButtonId,
     action: &Action,
@@ -322,9 +318,6 @@ fn button_status(
     }
 }
 
-/// Back/Forward's wheel-hold control: the switch in the global profile, or,
-/// in an app profile that has not overridden the button, a note that an
-/// action picked there replaces it.
 fn wheel_hold_section(
     button: ButtonId,
     data: &BindingInspectorData<'_>,
@@ -352,14 +345,14 @@ fn wheel_hold_section(
     }
 }
 
-/// Back/Forward's wheel-hold switch. Shown only in the global profile: a
-/// per-app entry holds one action, so the mode is device-wide. Turning it
-/// off stays possible on a device that does not report raw wheel, so a
-/// binding carried over from another mouse can be removed.
+/// Shown only in the global profile: a per-app entry holds one action, so the
+/// mode is device-wide. Turning it off stays possible on a device that does not
+/// report raw wheel, so a binding carried over from another mouse can be
+/// removed.
 ///
 /// The gesture inspector offers it too. Turning it on there leaves gesture
-/// mode, stashing the direction map, so the selected direction goes back
-/// to Click as "Use a single action" does.
+/// mode, stashing the direction map, so the selected direction goes back to
+/// Click.
 fn wheel_hold_row(
     button: ButtonId,
     enabled: bool,
@@ -593,11 +586,34 @@ fn gesture_directions(
         )
 }
 
-/// Whether the default-profile inspector may promote `button` into gesture
-/// mode. Per-app bindings are single-action overrides, so they cannot carry a
+/// Per-app bindings are single-action overrides, so they cannot carry a
 /// direction map.
 fn can_enable_gestures(button: ButtonId, editing_app: Option<&str>) -> bool {
     editing_app.is_none() && button.supports_gesture_mode()
+}
+
+fn thumbwheel_body(
+    data: &BindingInspectorData<'_>,
+    picker: ActionPickerContext<'_>,
+    pal: Palette,
+    cx: &Context<MouseModelView>,
+) -> gpui::Div {
+    let wheel_direction = data
+        .selected
+        .and_then(Selection::thumbwheel_custom_direction)
+        .unwrap_or(picker.wheel_direction);
+    let preset_picker = ActionPickerContext {
+        open: data
+            .selected
+            .is_some_and(Selection::thumbwheel_presets_open),
+        toggle: MouseModelView::toggle_thumbwheel_preset_picker,
+        wheel_direction,
+        ..picker
+    };
+    v_flex()
+        .gap_3()
+        .child(thumbwheel_inspector(data, preset_picker, pal, cx))
+        .child(thumbwheel_tap_section(data, picker, pal, cx))
 }
 
 #[expect(
@@ -657,6 +673,7 @@ fn thumbwheel_inspector(
             panel.child(
                 v_flex()
                     .gap_1()
+                    .debug_selector(|| "inspector-thumbwheel-presets".into())
                     .child(editor_section(tr!("common.preset"), pal))
                     .children(ThumbwheelPreset::ALL.into_iter().enumerate().map(
                         |(index, preset)| {
@@ -690,7 +707,7 @@ fn thumbwheel_inspector(
                                         state.commit_thumbwheel_preset(preset)
                                     });
                                     observer.update(cx, |view, cx| {
-                                        view.close_action_picker();
+                                        view.close_thumbwheel_preset_picker();
                                         cx.notify();
                                     });
                                 })
@@ -719,6 +736,80 @@ fn thumbwheel_inspector(
                     .on_click(move |_, _, cx| {
                         AppState::apply(cx, AppState::clear_app_thumbwheel);
                         observer.update(cx, |view, cx| {
+                            view.close_thumbwheel_preset_picker();
+                            cx.notify();
+                        });
+                    }),
+            )
+        })
+}
+
+fn thumbwheel_tap_section(
+    data: &BindingInspectorData<'_>,
+    picker: ActionPickerContext<'_>,
+    pal: Palette,
+    cx: &Context<MouseModelView>,
+) -> gpui::Div {
+    let tap_action = data
+        .bindings
+        .get(&ButtonId::Thumbwheel)
+        .cloned()
+        .unwrap_or_else(|| default_binding(ButtonId::Thumbwheel));
+    let tap_overridden = data
+        .overridden
+        .is_some_and(|overrides| overrides.contains_key(&ButtonId::Thumbwheel));
+    let tap_status = match (data.editing_app, tap_overridden) {
+        (Some(app), true) => tr!("actions.overridden_in_app", app => app.to_string()),
+        (Some(_), false) => tr!("profiles.inherited_from_default"),
+        (None, _) => tr!("pointer.device_default"),
+    };
+    let tap_observer = picker.view.clone();
+    let on_pick_tap: PickFn = Rc::new(move |action, _window, cx| {
+        AppState::apply(cx, |state| {
+            state.commit_binding(ButtonId::Thumbwheel, action)
+        });
+        tap_observer.update(cx, |view, cx| {
+            view.close_action_picker();
+            cx.notify();
+        });
+    });
+
+    v_flex()
+        .gap_3()
+        .child(inspector_heading(
+            tr!("pointer.thumb_wheel_tap"),
+            Some(tap_status),
+            pal,
+        ))
+        .child(current_action_card(&tap_action, picker, pal))
+        .when(picker.open, |panel| {
+            panel.child(action_library(
+                "inspector-thumbwheel-tap",
+                Some(&tap_action),
+                picker,
+                ActionOffer {
+                    // Held actions last for a press. A tap releases immediately,
+                    // so the button-only extras (DPI Shift, G Shift) stay off
+                    // this list. The catalog already leaves them out.
+                    extra: &[],
+                    hidden: data.hidden_actions,
+                },
+                Release::None,
+                &on_pick_tap,
+                pal,
+                cx,
+            ))
+        })
+        .when(tap_overridden, |panel| {
+            let observer = picker.view.clone();
+            panel.child(
+                control_button("inspector-thumbwheel-tap-use-default")
+                    .w_full()
+                    .icon(IconName::Undo)
+                    .label(tr!("profiles.use_the_default_profile"))
+                    .on_click(move |_, _, cx| {
+                        AppState::apply(cx, |state| state.clear_app_binding(ButtonId::Thumbwheel));
+                        observer.update(cx, |view, cx| {
                             view.close_action_picker();
                             cx.notify();
                         });
@@ -727,8 +818,6 @@ fn thumbwheel_inspector(
         })
 }
 
-/// Custom actions for the thumb wheel, one direction at a time: the
-/// Up / Down choice, then the same action library a button's picker offers.
 /// A pick binds only the chosen direction, so the pair can mix any actions.
 fn thumbwheel_custom_editor(
     current: [(ThumbwheelDirection, &Action); 2],
@@ -753,7 +842,7 @@ fn thumbwheel_custom_editor(
     let on_pick: PickFn = Rc::new(move |action, _window, cx| {
         AppState::apply(cx, |state| state.commit_binding(direction.button(), action));
         observer.update(cx, |view, cx| {
-            view.close_action_picker();
+            view.close_thumbwheel_preset_picker();
             cx.notify();
         });
     });
@@ -780,7 +869,7 @@ fn thumbwheel_custom_editor(
                         .label(label)
                         .on_click(move |_, _, cx| {
                             view.update(cx, |view, cx| {
-                                view.edit_picker_drafts(|drafts| drafts.wheel_direction = option);
+                                view.set_thumbwheel_custom_direction(option);
                                 cx.notify();
                             });
                         })
@@ -851,7 +940,8 @@ fn selection_card(
     picker: ActionPickerContext<'_>,
     pal: Palette,
 ) -> impl IntoElement {
-    let toggle = picker.view.clone();
+    let view = picker.view.clone();
+    let toggle = picker.toggle;
     let opening = !picker.open;
     let accessible_label = value.clone();
     BaseButton::new(id)
@@ -908,19 +998,15 @@ fn selection_card(
                 ),
         )
         .on_click(move |_, window, cx| {
-            toggle.update(cx, |view, cx| {
-                if opening {
-                    view.open_action_picker(window, cx);
-                } else {
-                    view.close_action_picker();
-                }
+            view.update(cx, |model, cx| {
+                toggle(model, window, cx, opening);
                 cx.notify();
             });
         })
 }
 
-/// Whether the control the picker binds delivers a release, so a held action
-/// can last as long as its press. Thumb-wheel turns fire once and have none.
+/// With a release a held action can last as long as its press. Thumb-wheel
+/// turns fire once and have none.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Release {
     Delivered,
@@ -999,10 +1085,8 @@ fn action_library(
         )
 }
 
-/// A single-field "Custom Shortcut" editor, matching the Action Ring editor's
-/// `shortcut_editor` (`features/action_ring/editor.rs`) so the same custom
-/// action is reachable from the plain per-button picker, not just the ring.
-/// Record fills the field from the next key press; Add commits the field.
+/// Makes the ring's custom action reachable from the plain per-button picker,
+/// not just the ring.
 #[expect(
     clippy::too_many_lines,
     reason = "the editor lays out its mode, field and error rows inline"
@@ -1119,8 +1203,6 @@ fn custom_shortcut_editor(
         })
 }
 
-/// One Tap / Hold segment of the custom shortcut editor; the current mode
-/// takes the selected border and fill.
 fn shortcut_mode_button(
     id_prefix: &'static str,
     picker: &ActionPickerContext<'_>,

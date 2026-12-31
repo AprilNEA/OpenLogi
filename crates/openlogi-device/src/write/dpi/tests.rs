@@ -18,42 +18,30 @@ const GET_RANGES: u8 = 2;
 const GET_PARAMETERS: u8 = 5;
 const SET_PARAMETERS: u8 = 6;
 
-/// HID++ 2.0 `InvalidArgument`.
 const INVALID_ARGUMENT: u8 = 0x02;
-/// HID++ 2.0 `Busy`.
 const BUSY: u8 = 0x08;
 
-/// The firmware side of a scripted DPI feature.
 trait Sensor: Send + 'static {
-    /// HID++ feature ID the sensor's feature lookup answers for.
     const FEATURE_ID: u16;
-    /// Feature index that lookup returns.
     const INDEX: u8;
 
-    /// Feature version that lookup reports.
     fn version(&self) -> u8 {
         0
     }
 
-    /// The HID++ 2.0 error code the sensor answers `request` with instead of
-    /// a payload, if any.
     fn rejects(&self, _request: &[u8]) -> Option<u8> {
         None
     }
 
-    /// The payload answering one request to [`Self::INDEX`].
     fn respond(&mut self, request: &[u8]) -> Option<[u8; 16]>;
 }
 
-/// A `0x2201` sensor that supports 800 and 1600 DPI.
 #[derive(Clone, Copy)]
 struct AdjustableSensor {
-    /// The `0x2201` version the feature lookup reports. The default DPI
-    /// field exists from version 1.
+    /// The default DPI field exists from version 1.
     version: u8,
     current: u16,
-    /// The value `getSensorDpi` puts in its default-DPI bytes; 0 reports
-    /// none.
+    /// `0` reports no default.
     default: u16,
     /// When set, every write is acknowledged but the sensor keeps this value.
     stuck_at: Option<u16>,
@@ -89,15 +77,11 @@ impl Sensor for AdjustableSensor {
     }
 }
 
-/// An [`AdjustableSensor`] that answers one `0x2201` function with a HID++
-/// 2.0 error. The G602 (wpid `402c`) answers `getSensorDpiList` with
-/// `InvalidArgument`.
+/// The G602 (wpid `402c`) answers `getSensorDpiList` with `InvalidArgument`.
 #[derive(Clone, Copy)]
 struct RejectingSensor {
     sensor: AdjustableSensor,
-    /// The function the sensor rejects.
     function: u8,
-    /// The HID++ 2.0 error code it answers that function with.
     error: u8,
 }
 
@@ -118,15 +102,12 @@ impl Sensor for RejectingSensor {
     }
 }
 
-/// A `0x2202` sensor that supports 400..=1600 DPI in steps of 400.
-///
-/// Its parameters read always reports a non-zero `dpiY` and a real lift-off
+/// The parameters read always reports a non-zero `dpiY` and a real lift-off
 /// distance, whatever the capability bits say, so a write that carries Y or
 /// LOD only because a read returned them is visible on the wire.
 #[derive(Clone, Copy)]
 struct ExtendedSensor {
     capabilities: SensorCapabilities,
-    /// Sensor index echoed by the `getSensorCapabilities` reply.
     capability_echo: u8,
     dpi_x: u16,
     dpi_y: u16,
@@ -181,9 +162,6 @@ impl Sensor for ExtendedSensor {
     }
 }
 
-/// Answer the root ping and feature lookup, and hand everything addressed to
-/// the sensor's feature index to the sensor, as a HID++ 2.0 error when the
-/// sensor rejects it.
 fn respond<S: Sensor>(sensor: &mut S, request: &[u8]) -> Option<Vec<u8>> {
     let mut payload = [0u8; 16];
     match (request[2], request[3] >> 4) {
@@ -247,7 +225,6 @@ impl Harness {
             .collect()
     }
 
-    /// The DPI of every `0x2201 setSensorDpi` request.
     fn dpi_writes(&self) -> Vec<u16> {
         self.requests_to(ADJUSTABLE_INDEX, SET_DPI)
             .iter()
@@ -255,8 +232,7 @@ impl Harness {
             .collect()
     }
 
-    /// The `(dpiX, dpiY, lod)` of every `0x2202 setSensorDpiParameters`
-    /// request.
+    /// `(dpiX, dpiY, lod)`.
     fn parameter_writes(&self) -> Vec<(u16, u16, u8)> {
         self.requests_to(EXTENDED_INDEX, SET_PARAMETERS)
             .iter()
@@ -504,7 +480,6 @@ async fn the_default_target_takes_the_feature_version_from_the_feature_table()
     Ok(())
 }
 
-/// The sensor every [`RejectingSensor`] case wraps.
 const LISTING_SENSOR: AdjustableSensor = AdjustableSensor {
     version: 1,
     current: 800,
@@ -547,4 +522,491 @@ async fn a_busy_dpi_list_read_stays_transient() {
             kind: HidppFeatureErrorKind::Busy,
         })
     );
+}
+
+#[tokio::test]
+async fn repeated_adjustable_dpi_writes_and_reads_reuse_cached_feature_and_capabilities()
+-> Result<(), WriteError> {
+    let harness = Harness::new(AdjustableSensor {
+        version: 1,
+        current: 800,
+        default: 1600,
+        stuck_at: None,
+    })
+    .await;
+
+    // First write opens the device, resolves 0x2201, reads supported DPI,
+    // writes, and reads back (5 reports).
+    set_dpi_on(&harness.shared, Dpi::new(1600)).await?;
+    let after_first_write = (harness.written)().len();
+    assert_eq!(after_first_write, 5);
+
+    // Second write reuses cached feature + supported list: only write + readback (2 reports).
+    set_dpi_on(&harness.shared, Dpi::new(800)).await?;
+    let after_second_write = (harness.written)().len();
+    assert_eq!(
+        after_second_write - after_first_write,
+        2,
+        "cached 0x2201 write should skip ping, getFeature, and getSensorDpiList"
+    );
+
+    let info = get_dpi_info_on(&harness.shared).await?;
+    assert_eq!(info.current, Dpi::new(800));
+    assert_eq!(
+        (harness.written)().len() - after_second_write,
+        1,
+        "cached 0x2201 get_dpi_info should send only getSensorDpi"
+    );
+
+    let before_invalid = (harness.written)().len();
+    assert_eq!(
+        set_dpi_on(&harness.shared, Dpi::new(1000)).await,
+        Err(WriteError::DpiUnsupported {
+            requested: Dpi::new(1000)
+        })
+    );
+    assert_eq!(
+        (harness.written)().len(),
+        before_invalid,
+        "unsupported DPI should be rejected without sending a report"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn repeated_extended_dpi_writes_cache_feature_ranges_and_sensor_capabilities()
+-> Result<(), WriteError> {
+    let harness = Harness::new(ExtendedSensor::new(
+        SensorCapabilities::DPI_Y | SensorCapabilities::LOD,
+    ))
+    .await;
+
+    // First write pays discovery: ping + getFeature(0x2201) + getFeature(0x2202)
+    // + getSensorDpiRanges + getSensorCapabilities + getSensorDpiParameters
+    // + setSensorDpiParameters + getSensorDpiParameters readback (8 reports).
+    set_dpi_on(&harness.shared, Dpi::new(1200)).await?;
+    let after_first = (harness.written)().len();
+    assert_eq!(after_first, 8);
+
+    // Second write skips discovery and getSensorCapabilities: only read current
+    // parameters + write + readback (3 reports).
+    set_dpi_on(&harness.shared, Dpi::new(1600)).await?;
+    assert_eq!(
+        (harness.written)().len() - after_first,
+        3,
+        "cached 0x2202 write should skip ping, feature lookups, ranges, and sensor capabilities"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn dpi_cache_rejects_replaced_slot_identity() -> Result<(), WriteError> {
+    const INFO_INDEX: u8 = 0x02;
+    const SLOT: u8 = 1;
+
+    struct SlotMouse {
+        unit_id: [u8; 4],
+        supported: [u16; 2],
+        current: u16,
+    }
+
+    let mouse = Arc::new(Mutex::new(SlotMouse {
+        unit_id: [0x11, 0x22, 0x33, 0x44],
+        supported: [800, 1600],
+        current: 800,
+    }));
+    let responder_mouse = Arc::clone(&mouse);
+    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+        if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) || request[1] != SLOT {
+            return None;
+        }
+        let mut mouse = responder_mouse
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut payload = [0u8; 16];
+        match (request[2], request[3] >> 4) {
+            (0x00, 0x01) => payload[0] = 4,
+            (0x00, 0x00) => match u16::from_be_bytes([request[4], request[5]]) {
+                0x0003 => payload[0] = INFO_INDEX,
+                0x2201 => payload[0] = ADJUSTABLE_INDEX,
+                _ => {}
+            },
+            (INFO_INDEX, 0x00) => {
+                payload[0] = 1;
+                payload[1..5].copy_from_slice(&mouse.unit_id);
+            }
+            (ADJUSTABLE_INDEX, GET_SENSOR_COUNT) => payload[0] = 1,
+            (ADJUSTABLE_INDEX, GET_DPI_LIST) => {
+                payload[0] = request[4];
+                payload[1..3].copy_from_slice(&mouse.supported[0].to_be_bytes());
+                payload[3..5].copy_from_slice(&mouse.supported[1].to_be_bytes());
+            }
+            (ADJUSTABLE_INDEX, GET_DPI) => {
+                payload[0] = request[4];
+                payload[1..3].copy_from_slice(&mouse.current.to_be_bytes());
+            }
+            (ADJUSTABLE_INDEX, SET_DPI) => {
+                mouse.current = u16::from_be_bytes([request[5], request[6]]);
+                payload[..3].copy_from_slice(&request[4..7]);
+            }
+            _ => return None,
+        }
+        let mut response = vec![0u8; 20];
+        response[0] = 0x11;
+        response[1..4].copy_from_slice(&request[1..4]);
+        response[4..].copy_from_slice(&payload);
+        Some(response)
+    });
+    let shared = SharedChannel::new(
+        scripted_channel(raw).await,
+        DeviceRoute::Bolt {
+            receiver_uid: "receiver-slot-identity".to_owned(),
+            slot: SLOT,
+        },
+    );
+
+    // Warm the slot cache with mouse A (supports 800, 1600).
+    set_dpi_on(&shared, Dpi::new(1600)).await?;
+    let after_first = handle.written_reports().len();
+    // Same mouse hits the verified cache: 0x0003 identity check + set + readback.
+    set_dpi_on(&shared, Dpi::new(800)).await?;
+    assert_eq!(
+        handle.written_reports().len() - after_first,
+        3,
+        "same receiver mouse should reuse cached DPI metadata after 0x0003 unit-ID check"
+    );
+
+    // Swap in mouse B on the exact same receiver channel, slot, and 0x2201
+    // feature index, but with a new unit ID and different supported DPI values.
+    {
+        let mut slot = mouse.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.unit_id = [0xAA, 0xBB, 0xCC, 0xDD];
+        slot.supported = [1000, 2000];
+        slot.current = 1000;
+    }
+
+    let info = get_dpi_info_on(&shared).await?;
+    assert_eq!(info.current, Dpi::new(1000));
+    assert_eq!(
+        info.capabilities.values(),
+        [Dpi::new(1000), Dpi::new(2000)],
+        "replaced receiver mouse must not inherit the prior mouse's cached DPI list"
+    );
+
+    // Re-warm cache with mouse B, then swap back to mouse A and write a DPI
+    // that mouse B does not support (1600): the cache must verify identity
+    // before rejecting with DpiUnsupported.
+    set_dpi_on(&shared, Dpi::new(2000)).await?;
+    {
+        let mut slot = mouse.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.unit_id = [0x11, 0x22, 0x33, 0x44];
+        slot.supported = [800, 1600];
+        slot.current = 800;
+    }
+    set_dpi_on(&shared, Dpi::new(1600)).await?;
+    assert_eq!(
+        mouse.lock().unwrap_or_else(PoisonError::into_inner).current,
+        1600
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cached_dpi_read_reopens_after_invalid_function() -> Result<(), WriteError> {
+    const INVALID_FUNCTION_ID: u8 = 0x07;
+    const MOVED_INDEX: u8 = 0x09;
+
+    struct MovingSensor {
+        active_index: u8,
+        current: u16,
+    }
+
+    let state = Arc::new(Mutex::new(MovingSensor {
+        active_index: ADJUSTABLE_INDEX,
+        current: 800,
+    }));
+    let responder_state = Arc::clone(&state);
+    let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+        if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
+            return None;
+        }
+        let state = responder_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut payload = [0u8; 16];
+        match (request[2], request[3] >> 4) {
+            (0x00, 0x01) => payload[0] = 4,
+            (0x00, 0x00) => {
+                if u16::from_be_bytes([request[4], request[5]]) == 0x2201 {
+                    payload[0] = state.active_index;
+                }
+            }
+            (index, _) if index == state.active_index => match request[3] >> 4 {
+                GET_SENSOR_COUNT => payload[0] = 1,
+                GET_DPI_LIST => {
+                    payload[0] = request[4];
+                    payload[1..7].copy_from_slice(&[0x03, 0x20, 0x06, 0x40, 0x00, 0x00]);
+                }
+                GET_DPI => {
+                    payload[0] = request[4];
+                    payload[1..3].copy_from_slice(&state.current.to_be_bytes());
+                }
+                _ => return None,
+            },
+            (ADJUSTABLE_INDEX, _) => return Some(feature_error(request, INVALID_FUNCTION_ID)),
+            _ => return None,
+        }
+        let mut response = vec![0u8; 20];
+        response[0] = 0x11;
+        response[1..4].copy_from_slice(&request[1..4]);
+        response[4..].copy_from_slice(&payload);
+        Some(response)
+    });
+    let shared = SharedChannel::new(
+        scripted_channel(raw).await,
+        DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb034,
+        },
+    );
+
+    let first = get_dpi_info_on(&shared).await?;
+    assert_eq!(first.current, Dpi::new(800));
+
+    // Move 0x2201 to MOVED_INDEX and make the stale ADJUSTABLE_INDEX answer
+    // InvalidFunctionId; the cached read must reopen instead of returning
+    // permanent FeatureUnsupported.
+    {
+        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.active_index = MOVED_INDEX;
+        state.current = 1600;
+    }
+    let reopened = get_dpi_info_on(&shared).await?;
+    assert_eq!(reopened.current, Dpi::new(1600));
+    assert_eq!(
+        reopened.capabilities.values(),
+        [Dpi::new(800), Dpi::new(1600)]
+    );
+    Ok(())
+}
+
+#[test]
+fn cache_identity_probe_budget_fits_inside_write_deadline() {
+    // Caller background writes (`openlogi-agent-core`'s WRITE_TIMEOUT) and
+    // channel responses share the 5 s SEND_RESPONSE_TIMEOUT budget. Even a
+    // worst-case timed-out cache check plus timed-out re-probe must leave
+    // almost the entire write budget for the actual DPI write.
+    let caller_budget = hidpp::channel::SEND_RESPONSE_TIMEOUT;
+    assert!(
+        CACHE_IDENTITY_PROBE_TIMEOUT >= Duration::from_millis(100),
+        "probe budget too tight for live receiver slots: {CACHE_IDENTITY_PROBE_TIMEOUT:?}"
+    );
+    assert!(
+        CACHE_IDENTITY_PROBE_TIMEOUT <= Duration::from_millis(500),
+        "advisory cache identity probe should be bounded to hundreds of milliseconds: {CACHE_IDENTITY_PROBE_TIMEOUT:?}"
+    );
+    assert!(
+        CACHE_IDENTITY_PROBE_TIMEOUT * 2 < caller_budget,
+        "verify + probe budgets ({:?}) must fit well inside caller deadline ({caller_budget:?})",
+        CACHE_IDENTITY_PROBE_TIMEOUT * 2
+    );
+}
+
+/// The HID++ response timeout runs on the wall clock, so with tokio's clock
+/// paused only [`CACHE_IDENTITY_PROBE_TIMEOUT`] can end a silent `0x0003`
+/// probe quickly: without it, a silent `0x0003` exchange would hold the write
+/// for the channel's full 5 s and trigger the caller's outer write timeout
+/// before the DPI write is even sent.
+#[tokio::test(start_paused = true)]
+async fn dpi_write_survives_silent_cache_identity_probe() -> Result<(), WriteError> {
+    const DEVICE_INFO_INDEX: u8 = 0x02;
+
+    #[derive(Clone, Copy)]
+    enum IdentityMode {
+        SilentDeviceInfo,
+        SilentFeatureLookup,
+    }
+
+    struct SlotMouse {
+        identity: IdentityMode,
+        current: u16,
+    }
+
+    for initial_mode in [
+        IdentityMode::SilentDeviceInfo,
+        IdentityMode::SilentFeatureLookup,
+    ] {
+        let mouse = Arc::new(Mutex::new(SlotMouse {
+            identity: initial_mode,
+            current: 800,
+        }));
+        let responder_mouse = Arc::clone(&mouse);
+        let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+            if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
+                return None;
+            }
+            let mut slot = responder_mouse
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let mut payload = [0u8; 16];
+            match (request[2], request[3] >> 4) {
+                (0x00, 0x01) => payload[0] = 4,
+                // IRoot::getFeature.
+                (0x00, 0x00) => match u16::from_be_bytes([request[4], request[5]]) {
+                    0x2201 => payload[0] = ADJUSTABLE_INDEX,
+                    0x0003 => match slot.identity {
+                        IdentityMode::SilentFeatureLookup => return None,
+                        IdentityMode::SilentDeviceInfo => payload[0] = DEVICE_INFO_INDEX,
+                    },
+                    _ => {}
+                },
+                // 0x0003 DeviceInformation::getDeviceInfo stays silent (falls
+                // into the wildcard below).
+                (ADJUSTABLE_INDEX, GET_DPI_LIST) => {
+                    payload[0] = request[4];
+                    payload[1..7].copy_from_slice(&[0x03, 0x20, 0x06, 0x40, 0x00, 0x00]);
+                }
+                (ADJUSTABLE_INDEX, GET_DPI) => {
+                    payload[0] = request[4];
+                    payload[1..3].copy_from_slice(&slot.current.to_be_bytes());
+                }
+                (ADJUSTABLE_INDEX, SET_DPI) => {
+                    slot.current = u16::from_be_bytes([request[5], request[6]]);
+                    payload[0] = request[4];
+                    payload[1..3].copy_from_slice(&slot.current.to_be_bytes());
+                }
+                _ => return None,
+            }
+            let mut response = vec![0u8; 20];
+            response[0] = 0x11;
+            response[1..4].copy_from_slice(&request[1..4]);
+            response[4..].copy_from_slice(&payload);
+            Some(response)
+        });
+        let shared = SharedChannel::new(
+            scripted_channel(raw).await,
+            DeviceRoute::Bolt {
+                receiver_uid: "rx-silent-0003".to_owned(),
+                slot: 1,
+            },
+        );
+
+        let wall_started = std::time::Instant::now();
+        let paused_started = tokio::time::Instant::now();
+        set_dpi_on(&shared, Dpi::new(1600)).await?;
+        assert!(
+            wall_started.elapsed() < Duration::from_secs(1),
+            "silent 0x0003 probe must not wait on channel SEND_RESPONSE_TIMEOUT, took {:?}",
+            wall_started.elapsed()
+        );
+        assert!(
+            paused_started.elapsed() >= CACHE_IDENTITY_PROBE_TIMEOUT
+                && paused_started.elapsed() < Duration::from_secs(1),
+            "probe should expire at CACHE_IDENTITY_PROBE_TIMEOUT and leave the caller budget intact, took {:?}",
+            paused_started.elapsed()
+        );
+        assert_eq!(
+            mouse.lock().unwrap_or_else(PoisonError::into_inner).current,
+            1600,
+            "DPI write must still land after a silent cache identity probe"
+        );
+        assert!(
+            cached_dpi(shared.channel(), 1).is_none(),
+            "slot must remain uncached when 0x0003 identity probe times out"
+        );
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn cached_dpi_write_survives_silent_identity_recheck() -> Result<(), WriteError> {
+    const DEVICE_INFO_INDEX: u8 = 0x02;
+
+    struct SlotMouse {
+        silent_info: bool,
+        current: u16,
+    }
+
+    let mouse = Arc::new(Mutex::new(SlotMouse {
+        silent_info: false,
+        current: 800,
+    }));
+    let responder_mouse = Arc::clone(&mouse);
+    let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+        if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
+            return None;
+        }
+        let mut slot = responder_mouse
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut payload = [0u8; 16];
+        match (request[2], request[3] >> 4) {
+            (0x00, 0x01) => payload[0] = 4,
+            (0x00, 0x00) => match u16::from_be_bytes([request[4], request[5]]) {
+                0x2201 => payload[0] = ADJUSTABLE_INDEX,
+                0x0003 => payload[0] = DEVICE_INFO_INDEX,
+                _ => {}
+            },
+            (DEVICE_INFO_INDEX, 0x00) => {
+                if slot.silent_info {
+                    return None;
+                }
+                payload[0] = 1;
+                payload[1..5].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+            }
+            (ADJUSTABLE_INDEX, GET_SENSOR_COUNT) => payload[0] = 1,
+            (ADJUSTABLE_INDEX, GET_DPI_LIST) => {
+                payload[0] = request[4];
+                payload[1..7].copy_from_slice(&[0x03, 0x20, 0x06, 0x40, 0x00, 0x00]);
+            }
+            (ADJUSTABLE_INDEX, GET_DPI) => {
+                payload[0] = request[4];
+                payload[1..3].copy_from_slice(&slot.current.to_be_bytes());
+            }
+            (ADJUSTABLE_INDEX, SET_DPI) => {
+                slot.current = u16::from_be_bytes([request[5], request[6]]);
+                payload[0] = request[4];
+                payload[1..3].copy_from_slice(&slot.current.to_be_bytes());
+            }
+            _ => return None,
+        }
+        let mut response = vec![0u8; 20];
+        response[0] = 0x11;
+        response[1..4].copy_from_slice(&request[1..4]);
+        response[4..].copy_from_slice(&payload);
+        Some(response)
+    });
+    let shared = SharedChannel::new(
+        scripted_channel(raw).await,
+        DeviceRoute::Bolt {
+            receiver_uid: "rx-silent-verify".to_owned(),
+            slot: 2,
+        },
+    );
+    set_dpi_on(&shared, Dpi::new(1600)).await?;
+    assert!(cached_dpi(shared.channel(), 2).is_some());
+
+    mouse
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .silent_info = true;
+    let started = std::time::Instant::now();
+    tokio::time::timeout(
+        hidpp::channel::SEND_RESPONSE_TIMEOUT,
+        set_dpi_on(&shared, Dpi::new(800)),
+    )
+    .await
+    .expect("DPI write must finish inside caller write deadline when cached 0x0003 check stalls")?;
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "verify + re-probe timeout must stay well inside 5 s write deadline, took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        mouse.lock().unwrap_or_else(PoisonError::into_inner).current,
+        800
+    );
+    assert!(cached_dpi(shared.channel(), 2).is_none());
+    Ok(())
 }

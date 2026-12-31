@@ -37,7 +37,24 @@ pub struct ReceiverDescriptor {
     pub protocol: ReceiverProtocol,
 }
 
+/// Pairing slots on a Logi Bolt receiver. Every Bolt slot is addressed by the
+/// probe, so this bounds its slot walk as well as what the GUI lists.
+pub const BOLT_PAIRING_SLOTS: u8 = 6;
+
+const UNIFYING_PAIRING_SLOTS: u8 = 6;
+
 impl ReceiverDescriptor {
+    /// `None` where the count is not recorded: Nano and Lightspeed receivers
+    /// differ by model.
+    #[must_use]
+    pub const fn pairing_slots(&self) -> Option<u8> {
+        match self.brand {
+            ReceiverBrand::Bolt => Some(BOLT_PAIRING_SLOTS),
+            ReceiverBrand::Unifying => Some(UNIFYING_PAIRING_SLOTS),
+            ReceiverBrand::Nano | ReceiverBrand::Lightspeed => None,
+        }
+    }
+
     const fn logitech(product_id: u16, brand: ReceiverBrand, protocol: ReceiverProtocol) -> Self {
         Self {
             vendor_id: LOGITECH_VENDOR_ID,
@@ -48,12 +65,8 @@ impl ReceiverDescriptor {
     }
 }
 
-/// All receiver identities supported by OpenLogi.
-///
 /// Each entry is a protocol claim and must be backed by hardware verification
-/// or an established reference implementation. Marketing families and protocol
-/// families are recorded separately: Nano and Lightspeed currently use
-/// [`ReceiverProtocol::Unifying`].
+/// or an established reference implementation.
 pub const RECEIVERS: &[ReceiverDescriptor] = &[
     ReceiverDescriptor::logitech(0xc52b, ReceiverBrand::Unifying, ReceiverProtocol::Unifying),
     ReceiverDescriptor::logitech(0xc532, ReceiverBrand::Unifying, ReceiverProtocol::Unifying),
@@ -142,6 +155,20 @@ mod tests {
                 receiver.product_id
             );
         }
+    }
+
+    #[test]
+    fn pairing_slots_are_recorded_only_where_the_family_fixes_them() {
+        let slots = |product_id| {
+            find_receiver(LOGITECH_VENDOR_ID, product_id)
+                .expect("known receiver")
+                .pairing_slots()
+        };
+
+        assert_eq!(slots(0xc548), Some(6), "Bolt");
+        assert_eq!(slots(0xc52b), Some(6), "Unifying");
+        assert_eq!(slots(0xc534), None, "Nano");
+        assert_eq!(slots(0xc53a), None, "Lightspeed");
     }
 
     #[test]

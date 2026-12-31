@@ -21,8 +21,6 @@ pub(crate) struct ClickAwaySession {
     windows: AtomicUsize,
 }
 
-/// Publication guard tied to one window of a ring.
-///
 /// Wayland opens one window per display, so one ring holds several guards. The
 /// session stays published until the last of them drops, and that drop
 /// compares the id it published so it cannot clear a ring that replaced it.
@@ -40,7 +38,6 @@ impl ClickAwaySession {
         }
     }
 
-    /// Publish `session_id` until the last guard opened for this ring is dropped.
     pub(crate) fn showing(self: &Arc<Self>, session_id: u64) -> ShowingRing {
         // Publish the id before the count so a reader cannot pair the previous ring with this window.
         if self.session_id.load(Ordering::Acquire) != session_id {
@@ -53,9 +50,8 @@ impl ClickAwaySession {
         }
     }
 
-    /// Session id at click time, or `None` when no ring is showing.
     #[must_use]
-    fn observe(&self) -> Option<u64> {
+    pub(crate) fn observe(&self) -> Option<u64> {
         if self.windows.load(Ordering::Acquire) == 0 {
             return None;
         }
@@ -79,16 +75,12 @@ impl Drop for ShowingRing {
     }
 }
 
-/// True when the click still names the ring that is open.
 #[must_use]
 pub(crate) const fn click_away_targets(observed: u64, open: u64) -> bool {
     observed != 0 && observed == open
 }
 
-/// Dismiss a showing ring when the user clicks anywhere off it, the way a
-/// transient popup closes on click-away — without swallowing that click.
-///
-/// The ring window only covers its own 360×360 bounds, so an outside click
+/// The ring window only covers its own bounds, so an outside click
 /// never reaches the window's handlers. A global monitor closes the gap:
 /// macOS only delivers it events routed to *other* applications, so clicks on
 /// the ring itself can't race the slot/cancel handlers, and monitors can't
@@ -120,62 +112,91 @@ pub(crate) fn spawn_click_away_dismissal(cx: &mut gpui::App, live: Arc<ClickAway
     .detach();
 }
 
-/// Drop the stub monitor; non-macOS has no native owner to keep alive.
+/// Non-macOS has no native owner to keep alive.
 #[cfg(not(target_os = "macos"))]
 const fn drop_unused_click_away_monitor(_monitor: Option<platform::ClickAwayMonitor>) {}
 
-/// Close every window of `session_id` from a click handled by `current`.
-pub(crate) fn dismiss_from_window(cx: &mut gpui::App, current: &mut gpui::Window, session_id: u64) {
+pub(crate) fn dismiss_from_window(
+    cx: &mut gpui::App,
+    current: &mut gpui::Window,
+    view: &gpui::Entity<RingView>,
+    session_id: u64,
+) {
     // `current` is checked out of the app while its click handler runs.
     close_ring_windows(cx, session_id);
-    current.remove_window();
+    #[cfg(target_os = "macos")]
+    {
+        if view.update(cx, |view, cx| view.park_session(session_id, cx)) {
+            platform::hide_ring_window(current);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = view;
+        current.remove_window();
+    }
 }
 
-/// Close every window showing ring `session_id`, reporting whether any was.
-///
 /// A ring is one window per display on Wayland (see [`crate::ring`]), so
 /// closing "the" ring means closing all of them: the windows the cursor was
 /// not on are transparent, but they still cover their display and would go on
 /// swallowing input after the ring the user interacted with had gone. The
 /// session id is what keeps a late teardown — a timeout, a queued click — from
 /// closing a ring that opened after it.
+///
+/// On macOS the reusable ring window is parked and ordered off screen rather
+/// than removed so later invocations skip `NSPanel`/Metal creation.
 pub(crate) fn close_ring_windows(cx: &mut gpui::App, session_id: u64) -> bool {
     let mut closed = false;
     for handle in cx.windows() {
         let Some(ring) = handle.downcast::<RingView>() else {
             continue;
         };
-        let removed = ring.update(cx, |view, window, _| {
-            if view.session_id() != session_id {
+        #[cfg(target_os = "macos")]
+        let dismissed = ring.update(cx, |view, window, cx| {
+            if !view.park_session(session_id, cx) {
+                return false;
+            }
+            platform::hide_ring_window(window);
+            true
+        });
+        #[cfg(not(target_os = "macos"))]
+        let dismissed = ring.update(cx, |view, window, _| {
+            if view.session_id() != Some(session_id) {
                 return false;
             }
             window.remove_window();
             true
         });
-        closed |= removed.unwrap_or(false);
+        closed |= dismissed.unwrap_or(false);
     }
     closed
 }
 
-/// Close every ring window, whichever session it shows.
-///
 /// For when the agent names the ring that should be showing, or none: any
-/// other ring is stale. Only ring windows close, so a notice that is showing
-/// stays up while rings come and go.
+/// other ring is stale. Only ring windows are touched, so a notice that is
+/// showing stays up while rings come and go.
 pub(crate) fn close_all_ring_windows(cx: &mut gpui::App) {
     for handle in cx.windows() {
         if let Some(ring) = handle.downcast::<RingView>() {
+            #[cfg(target_os = "macos")]
+            let _ = ring.update(cx, |view, window, cx| {
+                view.park(cx);
+                platform::hide_ring_window(window);
+            });
+            #[cfg(not(target_os = "macos"))]
             let _ = ring.update(cx, |_, window, _| window.remove_window());
         }
     }
 }
 
-/// Cancel the open ring only if it is still the session the click named.
 pub(crate) fn dismiss_click_away(cx: &mut gpui::App, session_id: u64) {
     let target = cx.windows().into_iter().find_map(|handle| {
         let ring = handle.downcast::<RingView>()?;
         ring.update(cx, |view, _, _| {
-            click_away_targets(session_id, view.session_id()).then(|| view.cancel())
+            view.session_id()
+                .is_some_and(|open| click_away_targets(session_id, open))
+                .then(|| view.cancel())
         })
         .ok()
         .flatten()
@@ -200,8 +221,6 @@ pub(crate) fn claim_the_role() -> Result<Tenancy> {
         .context("Actions Ring overlay single-instance check")
 }
 
-/// The agent run this overlay serves.
-///
 /// Seeded from the run token the supervisor passes in the environment, so even
 /// the first handshake catches an overlay left behind by a previous agent; a
 /// hand-started overlay adopts whichever run answers first.
@@ -216,7 +235,6 @@ pub(crate) fn allegiance() -> &'static Allegiance {
     })
 }
 
-/// The run token of the agent that started this process, when there is one.
 pub(crate) fn spawned_by() -> Option<Run> {
     std::env::var(RUN_ENV).ok()?.parse().ok().map(Run::from_raw)
 }

@@ -1,6 +1,3 @@
-//! `openlogi diag hidpp` — call one HID++ 2.0 feature with raw parameters and
-//! print what it answers, to learn an undocumented feature's functions.
-//!
 //! Nothing here knows what a function does: a call can change the device as
 //! easily as read it. Start with the functions a feature's family uses for
 //! reads (function 0 is usually its capabilities).
@@ -9,9 +6,7 @@ use std::io::Write as _;
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
-use openlogi_core::single_instance::{self, Role};
 use openlogi_hid::{RAW_FEATURE_PARAMS, RawFeatureCall, RawFeatureReply};
-use openlogi_ipc::client::ConnectError;
 
 use crate::cmd::diag::select_device;
 
@@ -34,19 +29,9 @@ pub struct HidppArgs {
 }
 
 pub async fn run(args: HidppArgs) -> Result<()> {
-    // The agent holds the device's channel and may write to it at any time.
-    // It takes this lock before any HID I/O, so holding it to the end keeps
-    // one from starting while a prompt waits; the endpoint check catches an
-    // agent that is already up.
-    let _agent_lock = single_instance::acquire(Role::Agent).context(
-        "could not take the agent's instance lock; quit the OpenLogi agent, then run this again",
-    )?;
-    if !matches!(
-        crate::agent::connect().await,
-        Err(ConnectError::Endpoint(_))
-    ) {
-        bail!("the OpenLogi agent is running; quit it, then run this again");
-    }
+    // The agent holds the device's channel and may write to it at any time,
+    // including while a prompt waits.
+    let _agent_lock = crate::agent::exclude().await?;
     let (route, name) = select_device(args.device.as_deref(), &[args.feature]).await?;
     println!("device: {name} ({route})");
 
@@ -106,8 +91,6 @@ fn print_answer(feature: u16, index: u8, call: &RawFeatureCall, answer: &str) {
     );
 }
 
-/// `params` without its trailing zero bytes, at least one byte, for a
-/// shorter echo of what was sent.
 fn trimmed(params: &[u8]) -> &[u8] {
     let len = params
         .iter()
@@ -152,8 +135,7 @@ fn hex(bytes: &[u8]) -> String {
         .join(" ")
 }
 
-/// Print `question` and read one line off the async runtime; `None` at the
-/// end of input.
+/// `None` at the end of input.
 async fn prompt(question: &str) -> Result<Option<String>> {
     print!("{question}");
     std::io::stdout().flush()?;

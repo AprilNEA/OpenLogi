@@ -1,5 +1,3 @@
-//! HID++ `0x2121 HiResWheel` mode reads and writes.
-
 use std::sync::Arc;
 
 use hidpp::{
@@ -48,8 +46,8 @@ async fn get_scroll_wheel_mode_on_channel(
     read_mode(&feature).await
 }
 
-/// Set only the wheel resolution while preserving the current inversion flag.
-/// Reporting is always normalized to native HID.
+/// Preserves the current inversion flag. Reporting is always normalized to native
+/// HID.
 pub async fn set_scroll_resolution(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
@@ -77,10 +75,8 @@ pub async fn set_scroll_resolution_on(
     .await
 }
 
-/// Set wheel resolution and native inversion together in one HID++ write.
-///
-/// This is the agent re-apply path: reading once and writing the complete mode
-/// avoids briefly exposing a mixed resolution/inversion state after reconnect.
+/// Reading once and writing the complete mode avoids briefly exposing a mixed
+/// resolution/inversion state after reconnect.
 pub async fn set_scroll_wheel_mode(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
@@ -110,9 +106,8 @@ pub async fn set_scroll_wheel_mode_on(
     .await
 }
 
-/// Write the device's native vertical-scroll inversion flag while preserving
-/// its current resolution. Enabling inversion selects native HID reporting;
-/// disabling it preserves the current reporting target so an unrelated
+/// Preserves the current resolution. Enabling inversion selects native HID
+/// reporting; disabling it preserves the current reporting target so an unrelated
 /// host-side consumer does not lose diverted wheel events.
 ///
 /// Returns [`WriteError::FeatureUnsupported`] when the device lacks `0x2121` or
@@ -131,8 +126,7 @@ pub async fn set_scroll_inversion(
     .await
 }
 
-/// Write scroll inversion on an already-open [`SharedChannel`], with the same
-/// reporting-target behavior as [`set_scroll_inversion`].
+/// Same reporting-target behavior as [`set_scroll_inversion`].
 pub async fn set_scroll_inversion_on(
     shared: &SharedChannel,
     inverted: bool,
@@ -296,7 +290,6 @@ mod tests {
 
     /// A wheel whose firmware keeps the analytics bit (byte 0 bit 3) and the
     /// two extension bytes Options+ writes as priority and rate (bytes 1 and 2).
-    /// The responder stores whatever `setWheelMode` sends, like the device does.
     fn stateful_wheel(
         initial: [u8; 3],
     ) -> (ScriptedRawHidChannel, crate::replay::ReplayChannelHandle) {
@@ -355,7 +348,6 @@ mod tests {
         let applied = set_scroll_resolution_on(&shared, ScrollResolution::High).await?;
 
         assert_eq!(applied, native(ScrollResolution::High, false));
-        // Only the resolution bit changes; analytics, priority and rate survive.
         assert_eq!(mode_writes(&handle), vec![[0b1010, 0x05, 0x07]]);
         Ok(())
     }

@@ -49,6 +49,8 @@
     <img alt="Português" src="https://img.shields.io/badge/Portugu%C3%AAs-lightgrey?style=flat"></a>
     <a href="README.tr.md">
     <img alt="Türkçe" src="https://img.shields.io/badge/T%C3%BCrk%C3%A7e-lightgrey?style=flat"></a>
+    <a href="README.fa.md">
+    <img alt="فارسی" src="https://img.shields.io/badge/%D9%81%D8%A7%D8%B1%D8%B3%DB%8C-lightgrey?style=flat"></a>
 </div>
 
 <p align="center">
@@ -73,7 +75,7 @@ Läuft auf macOS, Linux und Windows.
 Was OpenLogi kann und Options+ nicht:
 
 - **Leichtgewichtig bleiben.** Natives Rust + GPUI.
-- **Auf Linux laufen.** Linux ist in OpenLogi eine vollwertige Plattform.
+- **Unter Linux ausführen.** Linux ist in OpenLogi eine vollwertige Plattform.
 - **Gesten auf unterstützten Tasten.** Weise unterstützten Bedienelementen Gestenaktionen zu — oder schalte Gesten ganz ab.
 - **Konfiguration im Klartext.** Alles steckt in einer TOML-Datei, die sich beliebig zwischen Rechnern synchronisieren lässt.
 - **Skriptbar.** Neben der GUI gibt es eine echte CLI: eine JSON-[Automatisierungs-API](USAGE.md#automation-api) für DPI, SmartShift, Fn-Sperre und Abfragerate, dazu Hardware-Diagnosen.
@@ -160,7 +162,7 @@ Der Funktionsumfang hängt davon ab, was das jeweilige Gerät meldet; die App ze
 | --- | --- | --- | --- |
 | Umbelegung von Maustasten und Gesten | ✓ | ✓ | ✓ |
 | Umbelegung der F-Tasten | ✓ | ✓ | — |
-| Profile pro Anwendung | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME mit der [Begleiterweiterung](../crates/openlogi-hook/gnome-shell-extension/README.md) |
+| Profile pro Anwendung | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME mit der [Begleiterweiterung](../crates/openlogi-hook/gnome-shell-extension/README.md), KDE Plasma mit dem [Begleitskript](../crates/openlogi-hook/kwin-script/README.md) |
 | Mausprofil folgt dem Fenster unter dem Zeiger | ✓ | ✓ | Nur X11 |
 | Medientasten | Nativ | Nativ | D-Bus MPRIS |
 | Fenstermanager-Aktionen (Schreibtische, Mission Control, …) | Nativ | Native Entsprechungen | GNOME, KDE (KWin), Hyprland; einige reine macOS-Aktionen bewirken nichts |

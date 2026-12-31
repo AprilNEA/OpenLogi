@@ -1,5 +1,3 @@
-//! Device image and depot-manifest helpers.
-
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,7 +25,6 @@ mod height_device_image {
 
     use super::{HashMap, Path, PathBuf, RefCell, VecDeque};
 
-    /// Draw device artwork after filtering it to the display's physical pixel height.
     /// GPUI samples textures without mipmaps; feeding it the full-size Logitech
     /// renders makes fine surface textures alias when the device is drawn small.
     pub(crate) fn device_image(path: std::path::PathBuf, height: gpui::Pixels) -> gpui::Img {
@@ -264,15 +261,12 @@ mod height_device_image {
     }
 }
 
-/// The leading bytes [`read_image_dimensions`] reads: a WebP `VP8X` or
-/// `VP8 ` size ends at byte 30, a PNG one at byte 24.
+/// A WebP `VP8X` or `VP8 ` size ends at byte 30, a PNG one at byte 24.
 const DIMENSIONS_HEADER_LEN: usize = 30;
 
-/// Read a render's width and height from its file header.
-///
-/// The catalog ships renders as PNG and as WebP, many of them under a bare
-/// UUID name, so the leading bytes pick the format, not the extension. Only
-/// those bytes are read — much cheaper than decoding the whole image.
+/// The catalog ships renders as PNG and as WebP, many of them under a bare UUID
+/// name, so the leading bytes pick the format, not the extension. Only those
+/// bytes are read — much cheaper than decoding the whole image.
 pub(super) fn read_image_dimensions(path: &Path) -> std::io::Result<(u32, u32)> {
     use std::fs::File;
     use std::io::Read;
@@ -360,11 +354,10 @@ fn u14_le(bytes: [u8; 2]) -> u32 {
     u32::from(u16::from_le_bytes(bytes)) & FOURTEEN_BITS
 }
 
-/// Whether the file at `path` starts like an image format, so the GUI can
-/// draw it. The extension says nothing: the catalog names many renders by
-/// bare UUID, most of them PNG or WebP. G HUB ships some colour variants
-/// encrypted under the same kind of name (the pink and purple G502
-/// LIGHTSPEED, #2375), and no decoder reads those.
+/// The extension says nothing: the catalog names many renders by bare UUID,
+/// most of them PNG or WebP. G HUB ships some colour variants encrypted under
+/// the same kind of name (the pink and purple G502 LIGHTSPEED, #2375), and no
+/// decoder reads those.
 pub(super) fn is_drawable_image(path: &Path) -> bool {
     use std::fs::File;
     use std::io::Read;
@@ -376,11 +369,7 @@ pub(super) fn is_drawable_image(path: &Path) -> bool {
         .is_ok_and(|_| image::guess_format(&header).is_ok())
 }
 
-/// Look up the colour variant matching `ext` in an already-loaded depot
-/// manifest. Returns the `device_image` src filename — falling back to
-/// `device_camera_image`, the hero-render key webcam depots use instead — or
-/// `None` when the manifest lacks that variant. Pure — the caller loads the
-/// manifest once (see [`load_manifest`]) and reuses it across candidate bases.
+/// `device_camera_image` is the hero-render key webcam depots use instead.
 pub(super) fn variant_image_for(
     manifest: &DepotManifest,
     base_model_id: &str,
@@ -392,8 +381,6 @@ pub(super) fn variant_image_for(
         .map(str::to_string)
 }
 
-/// Helper that checks variants against candidate model IDs, including the depot name and
-/// any stripped `_ext\d+` stem (e.g. for depots like `pro_keyboard_ext1`).
 pub(super) fn find_variant_in_manifest<'a, F>(
     manifest: &DepotManifest,
     entry: &'a openlogi_assets::DeviceEntry,
@@ -413,8 +400,7 @@ where
     None
 }
 
-/// Enumerate candidate manifest bases: model IDs, the depot name, any stripped `_ext\d+` stem,
-/// and the bases of products the catalog files under the same depot (`DEPOT_SIBLINGS`).
+/// The stripped `_ext\d+` stem serves depots like `pro_keyboard_ext1`.
 pub(super) fn candidate_manifest_bases(
     entry: &openlogi_assets::DeviceEntry,
     depot: &str,
@@ -443,8 +429,7 @@ pub(super) fn candidate_manifest_bases(
     {
         candidates.push(stem.to_string());
     }
-    // A sibling's variants keep their own base (`g512_ext6` in the G513
-    // depot), tried after the depot's own bases.
+    // A sibling's variants keep their own base (`g512_ext6` in the G513 depot).
     for base in super::depot_sibling_manifest_bases(&entry.display_name) {
         if !candidates
             .iter()
@@ -456,9 +441,8 @@ pub(super) fn candidate_manifest_bases(
     candidates
 }
 
-/// Like [`variant_image_for`] but returns the `device_buttons_image`
-/// resource (typically `side_*.png`) — that's the view Logi calibrates
-/// the assignment markers against, so the mouse-model render uses it.
+/// Logi calibrates the assignment markers against this view (typically
+/// `side_*.png`), so the mouse-model render uses it.
 pub(super) fn buttons_image_for(
     manifest: &DepotManifest,
     base_model_id: &str,
@@ -469,8 +453,6 @@ pub(super) fn buttons_image_for(
         .map(str::to_string)
 }
 
-/// Like [`variant_image_for`] but returns the G-series side render
-/// ([`SIDE_VIEW_KEY`](super::SIDE_VIEW_KEY)).
 pub(super) fn side_image_for(
     manifest: &DepotManifest,
     base_model_id: &str,
@@ -481,12 +463,6 @@ pub(super) fn side_image_for(
         .map(str::to_string)
 }
 
-/// Like [`variant_image_for`] but returns the `image_metadata` resource —
-/// the hotspot-metadata JSON calibrated against this colour variant's
-/// renders. Depots whose variants are *handed* rather than coloured ship no
-/// well-known metadata name at all (Lift keys its metadata as
-/// `core_metadata_left.json` / `core_metadata_right.json`), so the manifest
-/// is the only place their filename appears.
 pub(super) fn metadata_for(
     manifest: &DepotManifest,
     base_model_id: &str,
@@ -497,9 +473,8 @@ pub(super) fn metadata_for(
         .map(str::to_string)
 }
 
-/// Load and parse a depot's `manifest.json`, or `None` when it's missing /
-/// malformed. Read once per [`load_files`](super::AssetResolver::load_files)
-/// so the variant lookups above don't re-parse it for each candidate base.
+/// Read once per [`load_files`](super::AssetResolver::load_files) so the
+/// variant lookups above don't re-parse it for each candidate base.
 pub(super) fn load_manifest(dir: &Path) -> Option<DepotManifest> {
     let manifest_path = dir.join("manifest.json");
     if !manifest_path.exists() {
@@ -527,18 +502,21 @@ pub(crate) struct FileStamp {
 }
 
 impl FileStamp {
+    /// Returns the raw bytes too, so callers can decode directly from memory
+    /// without a second read.
     #[must_use]
-    pub fn of(path: &Path) -> Option<Self> {
+    pub fn read_with_bytes(path: &Path) -> Option<(Self, Vec<u8>)> {
         use std::hash::{Hash as _, Hasher as _};
-        let bytes = std::fs::read(path).ok()?;
         let meta = std::fs::metadata(path).ok()?;
+        let bytes = std::fs::read(path).ok()?;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         bytes.hash(&mut hasher);
-        Some(Self {
+        let stamp = Self {
             len: meta.len(),
             modified: meta.modified().ok(),
             content_hash: hasher.finish(),
-        })
+        };
+        Some((stamp, bytes))
     }
 }
 
@@ -547,8 +525,6 @@ struct DecodedSource {
     premul_rgba: image::RgbaImage,
 }
 
-/// Identity token for an in-flight background image build, binding the request
-/// to the cache epoch in which it was created.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WorkTicket {
     epoch: u64,
@@ -571,13 +547,11 @@ enum SlotState {
     },
 }
 
-/// Result of requesting a scaled render through [`ScaledImageCache::begin_request`].
 pub(crate) enum RequestStep {
-    /// Fresh cached texture served directly from memory with zero file I/O.
     Ready(ScaledImageEntry),
-    /// Build already in flight for this key; draw `display` while waiting.
-    InFlight { display: Option<ScaledImageEntry> },
-    /// Caller should spawn a background worker for `ticket` and draw `display` meanwhile.
+    InFlight {
+        display: Option<ScaledImageEntry>,
+    },
     Spawn {
         ticket: WorkTicket,
         display: Option<ScaledImageEntry>,
@@ -614,6 +588,7 @@ struct ScaledCacheState {
     epoch: u64,
     next_ticket_id: u64,
     sources: HashMap<PathBuf, Arc<DecodedSource>>,
+    source_order: VecDeque<PathBuf>,
     slots: HashMap<ScaledKey, SlotState>,
     slot_order: VecDeque<ScaledKey>,
     fallbacks: VecDeque<(PathBuf, ScaledImageEntry)>,
@@ -637,8 +612,26 @@ impl ScaledCacheState {
         self.fallbacks.push_back((path, entry));
     }
 
+    fn touch_slot(&mut self, key: &ScaledKey) {
+        if self.slot_order.back() == Some(key) {
+            return;
+        }
+        self.slot_order.retain(|k| k != key);
+        self.slot_order.push_back(key.clone());
+    }
+
+    fn touch_source(&mut self, path: &Path) {
+        if self.source_order.back().is_some_and(|p| p == path) {
+            return;
+        }
+        self.source_order.retain(|p| p != path);
+        self.source_order.push_back(path.to_path_buf());
+    }
+
     fn insert_slot(&mut self, key: ScaledKey, state: SlotState) {
-        if !self.slots.contains_key(&key) {
+        if self.slots.contains_key(&key) {
+            self.touch_slot(&key);
+        } else {
             if self.slots.len() >= MAX_SCALED_CACHE_ENTRIES
                 && let Some(oldest) = self.slot_order.pop_front()
             {
@@ -655,6 +648,7 @@ impl ScaledCacheState {
             CacheTransition::Clear => {
                 self.epoch = self.epoch.wrapping_add(1);
                 self.sources.clear();
+                self.source_order.clear();
                 self.slots.clear();
                 self.slot_order.clear();
                 self.fallbacks.clear();
@@ -684,8 +678,15 @@ impl ScaledCacheState {
                 if epoch != self.epoch {
                     return TransitionOutcome::Published(false);
                 }
-                if self.sources.len() >= MAX_DECODED_SOURCES && !self.sources.contains_key(&path) {
-                    self.sources.clear();
+                if self.sources.contains_key(&path) {
+                    self.touch_source(&path);
+                } else {
+                    if self.sources.len() >= MAX_DECODED_SOURCES
+                        && let Some(oldest) = self.source_order.pop_front()
+                    {
+                        self.sources.remove(&oldest);
+                    }
+                    self.source_order.push_back(path.clone());
                 }
                 self.sources.insert(path.clone(), source);
                 let count = self.decode_counts.entry(path).or_insert(0);
@@ -707,6 +708,7 @@ impl ScaledCacheState {
                     needs_recheck,
                 } => {
                     if !needs_recheck {
+                        self.touch_slot(&key);
                         return RequestStep::Ready(image);
                     }
                     let ticket = self.issue_ticket();
@@ -788,8 +790,6 @@ impl ScaledCacheState {
     }
 }
 
-/// Thread-safe cache of decoded premultiplied-alpha sources and downscaled
-/// Lanczos-3 [`RenderImage`] textures.
 #[derive(Default)]
 pub(crate) struct ScaledImageCache {
     inner: Mutex<ScaledCacheState>,
@@ -817,12 +817,8 @@ impl ScaledImageCache {
         }
     }
 
-    /// Evaluate the request path for `(path, max_w, max_h)` without performing any
-    /// UI-thread file I/O:
-    /// - Returns [`RequestStep::Ready`] directly from memory when a verified texture is cached.
-    /// - Transitions to `SlotState::Building` with an epoch-bound [`WorkTicket`] on a miss
-    ///   or after [`Self::mark_for_refresh`], returning any bounded fallback texture for
-    ///   immediate non-blocking drawing while freshness/decode runs in the background.
+    /// Performs no UI-thread file I/O: freshness checks and decoding run in the
+    /// background while any fallback texture is drawn.
     #[must_use]
     pub fn begin_request(&self, path: &Path, max_w: u32, max_h: u32) -> RequestStep {
         let key = (path.to_path_buf(), max_w.max(1), max_h.max(1));
@@ -835,9 +831,8 @@ impl ScaledImageCache {
         }
     }
 
-    /// Execute the decode + Lanczos-3 build for `ticket` and attempt to publish it
-    /// through the single transition owner. Old workers from a cleared epoch
-    /// or superseded ticket are rejected and return `None`.
+    /// Old workers from a cleared epoch or superseded ticket are rejected and
+    /// return `None`.
     pub fn run_ticket(
         &self,
         path: &Path,
@@ -867,9 +862,9 @@ impl ScaledImageCache {
         let path = key.0.as_path();
         #[cfg(test)]
         self.stamp_reads.fetch_add(1, Ordering::Relaxed);
-        let stamp = FileStamp::of(path)?;
+        let (stamp, bytes) = FileStamp::read_with_bytes(path)?;
         let (prev_ready, cached_source) = {
-            let guard = self.inner.lock().ok()?;
+            let mut guard = self.inner.lock().ok()?;
             if guard.epoch != ticket.epoch {
                 return None;
             }
@@ -886,6 +881,9 @@ impl ScaledImageCache {
                 .get(path)
                 .filter(|src| src.stamp == stamp)
                 .cloned();
+            if src.is_some() {
+                guard.touch_source(path);
+            }
             (prev, src)
         };
 
@@ -898,7 +896,7 @@ impl ScaledImageCache {
         let source = if let Some(src) = cached_source {
             src
         } else {
-            let decoded = Arc::new(decode_premultiplied_source(path, stamp)?);
+            let decoded = Arc::new(decode_premultiplied_source(&bytes, stamp)?);
             let mut guard = self.inner.lock().ok()?;
             if !matches!(
                 guard.transition(CacheTransition::StoreDecodedSource {
@@ -987,26 +985,22 @@ fn global_scaled_cache() -> &'static ScaledImageCache {
     SCALED_IMAGE_CACHE.get_or_init(ScaledImageCache::new)
 }
 
-/// Evict all cached decoded sources and Lanczos-3 [`RenderImage`] textures when
-/// [`super::clear_cache`] wipes the on-disk asset cache.
 pub(crate) fn clear_scaled_image_cache() {
     if let Some(cache) = SCALED_IMAGE_CACHE.get() {
         cache.clear();
     }
 }
 
-/// Mark cached textures for background [`FileStamp`] revalidation after an
-/// asset sync finishes, so drawing [`SlotState::Ready`] hits never touches disk.
+/// Revalidation runs in the background, so drawing [`SlotState::Ready`] hits
+/// never touches disk.
 pub(crate) fn refresh_scaled_image_cache() {
     if let Some(cache) = SCALED_IMAGE_CACHE.get() {
         cache.mark_for_refresh();
     }
 }
 
-/// Contain-fit a box of `aspect` (`width / height`) centered inside `bounds`.
-///
-/// Shared by [`ScaledImage::fill_stage`] and Home's keyboard `glow_canvas` so
-/// a wide RGB keyboard's product render and its inter-key glow always fit the
+/// Shared by [`ScaledImage::fill_stage`] and Home's keyboard `glow_canvas` so a
+/// wide RGB keyboard's product render and its inter-key glow always fit the
 /// exact same stage rectangle at any card width up to `GALLERY_CARD_MAX_W`.
 #[must_use]
 pub(crate) fn contain_fit_bounds(bounds: Bounds<Pixels>, aspect: f32) -> Bounds<Pixels> {
@@ -1028,19 +1022,15 @@ pub(crate) fn contain_fit_bounds(bounds: Bounds<Pixels>, aspect: f32) -> Bounds<
     }
 }
 
+/// Sizes are logical pixels; an `Exact` box is already aspect-fitted.
 #[derive(Clone, Copy)]
 enum ScaledFit {
-    /// Fit inside the parent stage's runtime layout bounds (`size_full`),
-    /// sharing [`contain_fit_bounds`] with `glow_canvas`.
     StageContain,
-    /// Fit inside explicit `(max_w, max_h)` logical bounds while preserving aspect ratio.
     BoxContain { max_w: f32, max_h: f32 },
-    /// Render into an already aspect-fitted logical box `(width, height)`.
     Exact { width: f32, height: f32 },
 }
 
-/// HiDPI-aware GPUI image element that downscales high-resolution asset renders
-/// once via premultiplied-alpha Lanczos-3 to match the exact physical pixel box
+/// Downscales once to the exact physical pixel box
 /// (`logical_size * window.scale_factor()`), eliminating single-pass bilinear
 /// aliasing when GPUI lacks texture mipmaps.
 #[derive(IntoElement)]
@@ -1165,11 +1155,8 @@ impl RenderOnce for ScaledImage {
     }
 }
 
-/// Request a scaled [`RenderImage`] without blocking the UI thread:
-/// - Returns immediately on an exact `(path, max_w, max_h)` cache hit.
-/// - On a cache miss, schedules decoding/Lanczos-3 resizing on GPUI's background
-///   executor and returns the most recent cached [`RenderImage`] for `path` (if any)
-///   so interactive window resizing stays smooth and non-blocking.
+/// On a cache miss, returns the most recent cached [`RenderImage`] for `path`
+/// (if any) so interactive window resizing stays smooth and non-blocking.
 fn request_scaled_render_image(
     path: &Path,
     max_w: u32,
@@ -1199,9 +1186,6 @@ fn request_scaled_render_image(
     }
 }
 
-/// Decode `path` once and downscale with premultiplied-alpha Lanczos-3 to fit
-/// within `(max_w, max_h)` physical pixels, returning a cached `(RenderImage, dst_w, dst_h)`
-/// so GPUI maps 1 texel to 1 physical screen pixel without single-pass bilinear aliasing.
 #[cfg(test)]
 #[must_use]
 pub(crate) fn scaled_render_image(
@@ -1216,9 +1200,8 @@ pub(crate) fn scaled_render_image(
     clippy::cast_possible_truncation,
     reason = "premultiplied RGBA channel math is bounded within 0..=255"
 )]
-fn decode_premultiplied_source(path: &Path, stamp: FileStamp) -> Option<DecodedSource> {
-    let mut premul_rgba = image::ImageReader::open(path)
-        .ok()?
+fn decode_premultiplied_source(bytes: &[u8], stamp: FileStamp) -> Option<DecodedSource> {
+    let mut premul_rgba = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?
         .decode()
@@ -1234,9 +1217,18 @@ fn decode_premultiplied_source(path: &Path, stamp: FileStamp) -> Option<DecodedS
     // during subsequent Lanczos-3 resizes.
     for p in premul_rgba.pixels_mut() {
         let a = u16::from(p[3]);
-        p[0] = ((u16::from(p[0]) * a + 127) / 255) as u8;
-        p[1] = ((u16::from(p[1]) * a + 127) / 255) as u8;
-        p[2] = ((u16::from(p[2]) * a + 127) / 255) as u8;
+        if a == 255 {
+            continue;
+        }
+        if a == 0 {
+            p[0] = 0;
+            p[1] = 0;
+            p[2] = 0;
+        } else {
+            p[0] = ((u16::from(p[0]) * a + 127) / 255) as u8;
+            p[1] = ((u16::from(p[1]) * a + 127) / 255) as u8;
+            p[2] = ((u16::from(p[2]) * a + 127) / 255) as u8;
+        }
     }
 
     Some(DecodedSource { stamp, premul_rgba })
@@ -1270,7 +1262,6 @@ fn resize_decoded_source(
         image::imageops::resize(&source.premul_rgba, dst_w, dst_h, FilterType::Lanczos3)
     };
 
-    // 2. Un-premultiply back to straight alpha.
     for p in resized.pixels_mut() {
         let a = u16::from(p[3]);
         if a > 0 && a < 255 {
@@ -1280,13 +1271,13 @@ fn resize_decoded_source(
         }
     }
 
-    // 3. Apply a mild interior-only unsharp mask on larger renders (e.g. Keys view)
-    // so fine key sub-legends (F1..F12) stay crisp without ringing silhouette borders.
+    // Sharpening larger renders (e.g. Keys view) keeps fine key sub-legends
+    // (F1..F12) crisp; interior-only, so it does not ring silhouette borders.
     if dst_w >= 200 && dst_h >= 120 {
         sharpen_opaque_interior(&mut resized);
     }
 
-    // 4. GPUI's RenderImage expects BGRA byte order.
+    // GPUI's RenderImage expects BGRA byte order.
     for p in resized.pixels_mut() {
         p.0.swap(0, 2);
     }
@@ -1295,41 +1286,54 @@ fn resize_decoded_source(
     Some((render_img, dst_w, dst_h))
 }
 
+/// Uses a two-row sliding buffer instead of cloning the whole RGBA image.
 fn sharpen_opaque_interior(img: &mut image::RgbaImage) {
     let (w, h) = img.dimensions();
     if w < 3 || h < 3 {
         return;
     }
-    let src = img.clone();
+    let w = w as usize;
+    let h = h as usize;
+    let row_bytes = w * 4;
+    let raw: &mut [u8] = img.as_mut();
+    let mut prev_row = raw[..row_bytes].to_vec();
+    let mut curr_row = raw[row_bytes..row_bytes * 2].to_vec();
+
     for y in 1..(h - 1) {
+        let row_start = y * row_bytes;
+        let next_start = row_start + row_bytes;
+        let (before_next, after_row) = raw.split_at_mut(next_start);
+        let out_row = &mut before_next[row_start..];
+        let next_row = &after_row[..row_bytes];
+
         for x in 1..(w - 1) {
-            let center = src.get_pixel(x, y);
-            if center[3] < 245 {
+            let idx = x * 4;
+            if curr_row[idx + 3] < 245
+                || prev_row[idx + 3] < 245
+                || next_row[idx + 3] < 245
+                || curr_row[idx - 1] < 245
+                || curr_row[idx + 7] < 245
+            {
                 continue;
             }
-            let top = src.get_pixel(x, y - 1);
-            let bottom = src.get_pixel(x, y + 1);
-            let left = src.get_pixel(x - 1, y);
-            let right = src.get_pixel(x + 1, y);
-            if top[3] < 245 || bottom[3] < 245 || left[3] < 245 || right[3] < 245 {
-                continue;
-            }
-            let out = img.get_pixel_mut(x, y);
             for ch in 0..3 {
-                let c = i32::from(center[ch]);
-                let avg = (i32::from(top[ch])
-                    + i32::from(bottom[ch])
-                    + i32::from(left[ch])
-                    + i32::from(right[ch]))
+                let c = i32::from(curr_row[idx + ch]);
+                let avg = (i32::from(prev_row[idx + ch])
+                    + i32::from(next_row[idx + ch])
+                    + i32::from(curr_row[idx - 4 + ch])
+                    + i32::from(curr_row[idx + 4 + ch]))
                     / 4;
                 let diff = c - avg;
                 // Mild micro-contrast boost (0.35x) only for subtle legend transitions.
                 if diff.abs() <= 48 {
-                    out[ch] =
-                        u8::try_from((c + (diff * 35) / 100).clamp(0, 255)).unwrap_or(center[ch]);
+                    out_row[idx + ch] = u8::try_from((c + (diff * 35) / 100).clamp(0, 255))
+                        .unwrap_or(curr_row[idx + ch]);
                 }
             }
         }
+
+        std::mem::swap(&mut prev_row, &mut curr_row);
+        curr_row.copy_from_slice(next_row);
     }
 }
 
@@ -1455,5 +1459,105 @@ mod rendering_tests {
         let prepared = prepare_device_image(original.into(), 300);
         assert_eq!(prepared.dimensions(), (2, 3));
         assert_eq!(prepared.get_pixel(0, 0).0, [60, 40, 20, 128]);
+    }
+
+    #[test]
+    fn sharpen_opaque_interior_matches_reference_stencil_bit_for_bit() {
+        // Asymmetric channels, sharp interior edges, subtle legend transitions,
+        // and translucent border pixels so both skip and boost paths execute.
+        let mut actual = image::RgbaImage::from_fn(24, 18, |x, y| {
+            let r = u8::try_from((x * 11 + y * 5) % 256).unwrap_or(0);
+            let g = u8::try_from((x * 3 + y * 13) % 256).unwrap_or(0);
+            let b = u8::try_from((x * 7 + y * 17) % 256).unwrap_or(0);
+            let a = if x == 4 && y == 5 { 200 } else { 255 };
+            image::Rgba([r, g, b, a])
+        });
+        let src = actual.clone();
+        let mut expected = src.clone();
+        for y in 1..17 {
+            for x in 1..23 {
+                let center_px = src.get_pixel(x, y);
+                let top_px = src.get_pixel(x, y - 1);
+                let bottom_px = src.get_pixel(x, y + 1);
+                let left_px = src.get_pixel(x - 1, y);
+                let right_px = src.get_pixel(x + 1, y);
+                if center_px[3] < 245
+                    || top_px[3] < 245
+                    || bottom_px[3] < 245
+                    || left_px[3] < 245
+                    || right_px[3] < 245
+                {
+                    continue;
+                }
+                let out = expected.get_pixel_mut(x, y);
+                for ch in 0..3 {
+                    let center = i32::from(center_px[ch]);
+                    let avg = (i32::from(top_px[ch])
+                        + i32::from(bottom_px[ch])
+                        + i32::from(left_px[ch])
+                        + i32::from(right_px[ch]))
+                        / 4;
+                    let diff = center - avg;
+                    if diff.abs() <= 48 {
+                        out[ch] = u8::try_from((center + (diff * 35) / 100).clamp(0, 255))
+                            .unwrap_or(center_px[ch]);
+                    }
+                }
+            }
+        }
+
+        super::sharpen_opaque_interior(&mut actual);
+        assert_eq!(actual.as_raw(), expected.as_raw());
+    }
+
+    #[test]
+    fn decoded_source_cache_evicts_lru_instead_of_clearing_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = super::ScaledImageCache::new();
+        let total = super::MAX_DECODED_SOURCES + 2;
+        let mut paths = Vec::with_capacity(total);
+        for idx in 0..total {
+            let p = dir.path().join(format!("src_{idx}.png"));
+            let c = u8::try_from(idx % 250).unwrap_or(0);
+            image::RgbaImage::from_pixel(16, 16, image::Rgba([c, 80, 160, 255]))
+                .save(&p)
+                .unwrap();
+            paths.push(p);
+        }
+
+        for p in &paths[..super::MAX_DECODED_SOURCES] {
+            let _ = cache.get_or_build(p, 8, 8).unwrap();
+        }
+        // Touch path 0 by resizing it to another dimension so path 1 becomes LRU.
+        let _ = cache.get_or_build(&paths[0], 12, 12).unwrap();
+        assert_eq!(cache.decode_count(&paths[0]), 1);
+
+        let _ = cache
+            .get_or_build(&paths[super::MAX_DECODED_SOURCES], 8, 8)
+            .unwrap();
+        let _ = cache
+            .get_or_build(&paths[super::MAX_DECODED_SOURCES + 1], 8, 8)
+            .unwrap();
+
+        let _ = cache.get_or_build(&paths[0], 10, 10).unwrap();
+        assert_eq!(
+            cache.decode_count(&paths[0]),
+            1,
+            "recently used source must survive LRU eviction"
+        );
+        let _ = cache
+            .get_or_build(&paths[super::MAX_DECODED_SOURCES - 1], 10, 10)
+            .unwrap();
+        assert_eq!(
+            cache.decode_count(&paths[super::MAX_DECODED_SOURCES - 1]),
+            1,
+            "recent sources must not be wiped when capacity is exceeded"
+        );
+        let _ = cache.get_or_build(&paths[1], 10, 10).unwrap();
+        assert_eq!(
+            cache.decode_count(&paths[1]),
+            2,
+            "the least-recently-used source should have been evicted"
+        );
     }
 }

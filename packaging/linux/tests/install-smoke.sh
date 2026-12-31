@@ -216,7 +216,6 @@ expect_failure() {
   fi
 }
 
-# Parse/help and validation branches run under dash.
 dash -n "$INSTALLER"
 dash "$INSTALLER" --help >"$OUTPUT"
 assert_contains "$OUTPUT" '--package-manager MANAGER'
@@ -257,8 +256,6 @@ assert_not_contains "$MOCK_CURL_LOG" '/download/'
 MOCK_LATEST_TAG=v9.8.7
 export MOCK_LATEST_TAG
 
-# Latest-version resolution, architecture detection, apt detection, signature
-# and checksum verification, privilege boundary and user service startup.
 reset_logs
 MOCK_ARCH=x86_64
 export MOCK_ARCH
@@ -277,7 +274,6 @@ assert_contains "$OUTPUT" 'Authenticated and verified openlogi-v9.8.7-linux-amd6
 installed_temp=$(cat "$MOCK_PACKAGE_PATH")
 [ ! -d "${installed_temp%/*}" ]
 
-# Every supported override maps to the exact native package and command.
 for specification in \
   apt:deb:apt-get \
   dnf:rpm:dnf \
@@ -326,8 +322,6 @@ unset MOCK_BAD_SUM
 assert_contains "$OUTPUT" 'checksum verification failed'
 [ ! -s "$MOCK_LOG" ]
 
-# Source mode retains all four local binaries and shared Linux resources while
-# rewriting the packaged unit to the requested prefix.
 reset_logs
 SOURCE_REPO=${WORK_DIR}/source-repo
 mkdir -p \

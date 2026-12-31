@@ -16,20 +16,24 @@ fn the_warm_up_window_is_never_shown() {
 }
 
 #[gpui::test]
-fn every_warm_up_window_closes(cx: &mut TestAppContext) {
-    cx.update(warm_up);
-    cx.run_until_parked();
-    for round in 0..ROUNDS {
-        assert_eq!(
-            cx.update(|cx| cx.windows().len()),
-            1,
-            "round {round} opens one window at a time"
-        );
-        cx.executor().advance_clock(LINGER);
-        cx.run_until_parked();
-    }
-    assert!(
-        cx.update(|cx| cx.windows().is_empty()),
-        "a warm-up window left open would hold the display and its memory"
+async fn warm_up_keeps_one_parked_ring_window_for_reuse(cx: &mut TestAppContext) {
+    let mut app = cx.to_async();
+    warm_up(&mut app).await;
+    let windows = cx.update(|cx| cx.windows());
+    assert_eq!(
+        windows.len(),
+        1,
+        "warm-up should keep exactly one reusable ring window"
     );
+    let ring = windows[0]
+        .downcast::<RingView>()
+        .expect("the pre-created window must be a RingView");
+    assert_eq!(
+        ring.read_with(cx, |view, _| view.session_id()).unwrap(),
+        None,
+        "the warm-up ring window must finish parked with no active session"
+    );
+
+    warm_up(&mut app).await;
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1);
 }

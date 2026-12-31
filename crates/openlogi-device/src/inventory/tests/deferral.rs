@@ -1,5 +1,3 @@
-//! Deferred probes: what a held register phase does to liveness, miss aging and warm cache entries.
-
 use super::*;
 
 #[test]
@@ -15,7 +13,7 @@ fn settling_mixed_probe_verdicts_preserves_liveness_and_neutral_deferrals() {
         Some(known.clone()),
     );
     assert_eq!(healthy.inventory, Some(known.clone()));
-    assert!(!healthy.evict_channel);
+    assert!(!healthy.channel.retires());
 
     // Only real incomplete probes age the three-tick snapshot grace. A live
     // receiver resets the ordinary two-failure streak, but its fourth failed
@@ -43,15 +41,10 @@ fn settling_mixed_probe_verdicts_preserves_liveness_and_neutral_deferrals() {
             replay.then(|| known.clone()),
             "tick {tick}"
         );
-        assert_eq!(settled.evict_channel, evict, "tick {tick}");
+        assert_eq!(settled.channel.retires(), evict, "tick {tick}");
     }
 }
 
-/// A deferred tick is evidence of nothing about the node's devices either:
-/// the entries the node contributed are held out of miss aging, however many
-/// deferrals run back to back, while the entries of a node that was actually
-/// checked — and did not report them — age as before. Once the deferred node
-/// is probed again, normal aging resumes from where it stood.
 #[test]
 fn deferred_ticks_hold_the_nodes_cache_entries_out_of_miss_aging() {
     let mut e = Enumerator::with_backend(ScriptedBackend::new(Vec::new()));
@@ -64,8 +57,7 @@ fn deferred_ticks_hold_the_nodes_cache_entries_out_of_miss_aging() {
         verdict: ProbeVerdict::Healthy { complete: true },
         outcomes,
     };
-    // One pass's cache bookkeeping for a set of settled probes: the shape of
-    // `enumerate_reporting_completeness`, without the channels.
+    // The shape of `enumerate_reporting_completeness`, without the channels.
     let pass = |e: &mut Enumerator, probes: Vec<(&NodeId, NodeProbe)>| {
         let mut frozen = HashSet::new();
         let mut outcomes = Vec::new();
@@ -78,7 +70,6 @@ fn deferred_ticks_hold_the_nodes_cache_entries_out_of_miss_aging() {
         e.evict_unseen(&seen, &frozen);
     };
 
-    // Both nodes answer and contribute an entry each.
     pass(
         &mut e,
         vec![
@@ -93,8 +84,6 @@ fn deferred_ticks_hold_the_nodes_cache_entries_out_of_miss_aging() {
         ],
     );
 
-    // Then one pass past the grace in which the first node's probe is
-    // deferred and the second answers without its device.
     for _ in 0..=CACHE_MISS_GRACE {
         pass(
             &mut e,
@@ -117,8 +106,6 @@ fn deferred_ticks_hold_the_nodes_cache_entries_out_of_miss_aging() {
         "an evicted entry is no longer the node's to hold"
     );
 
-    // The deferred node is probed again and does not report its device:
-    // aging resumes.
     for _ in 0..=CACHE_MISS_GRACE {
         pass(&mut e, vec![(&deferred_node, answered(Vec::new()))]);
     }
@@ -128,10 +115,8 @@ fn deferred_ticks_hold_the_nodes_cache_entries_out_of_miss_aging() {
     );
 }
 
-/// A warm start loads persisted entries before any receiver has answered,
-/// so a receiver deferred from its very first probe has no record of what is
-/// its. Every unattributed entry is held for it until it is actually probed;
-/// an entry another node has claimed is not.
+/// A warm start loads persisted entries before any receiver has answered, so a
+/// receiver deferred from its very first probe has no record of what is its.
 #[test]
 fn a_node_deferred_before_its_first_probe_holds_every_unattributed_entry() {
     let mut e = Enumerator::with_backend(ScriptedBackend::new(Vec::new()));
@@ -139,8 +124,6 @@ fn a_node_deferred_before_its_first_probe_holds_every_unattributed_entry() {
     let checked_node = NodeId::from("checked-receiver".to_string());
     let persisted = CacheKey::Bolt { unit_id: [1; 4] };
     let claimed = CacheKey::Bolt { unit_id: [2; 4] };
-    // The persisted entry was loaded, never attributed; another node
-    // contributed — and now stops reporting — an entry of its own.
     e.cache.insert(persisted.clone(), cache_entry());
     let mut frozen = HashSet::new();
     let claim = NodeProbe {
@@ -260,10 +243,10 @@ fn partial_first_probe_does_not_abandon_unread_slots_during_deferral() {
         e.evict_unseen(&seen, &frozen);
     };
 
-    // The receiver reports two paired slots but only one identity is readable.
-    // Its identifying outcome is not a complete cache-ownership inventory.
+    // The partial walk's identifying outcome is not a complete cache-ownership
+    // inventory.
     let partial = assemble_bolt_probe(bolt_receiver_info(), Some(2), vec![bolt_slot(1)]);
-    assert_eq!(partial.verdict, ProbeVerdict::Failed);
+    assert_eq!(partial.verdict, ProbeVerdict::Partial);
     pass(&mut e, partial);
     assert_eq!(e.misses.get(&unread), Some(&1));
     for _ in 0..CACHE_MISS_GRACE {

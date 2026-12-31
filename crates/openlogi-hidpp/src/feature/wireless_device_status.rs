@@ -1,5 +1,4 @@
-//! Implements the `WirelessDeviceStatus` feature (ID `0x1d4b`) that notifies
-//! the host about device reconnections.
+//! Implements the `WirelessDeviceStatus` feature (ID `0x1d4b`).
 
 use std::sync::Arc;
 
@@ -12,7 +11,6 @@ use crate::{
 
 /// Implements the `WirelessDeviceStatus` / `0x1d4b` feature.
 pub struct WirelessDeviceStatusFeature {
-    /// Publishes decoded events to listeners.
     events: EventSource<WirelessDeviceStatusEvent>,
 }
 
@@ -56,9 +54,6 @@ impl DecodeEvent for WirelessDeviceStatusEvent {
 }
 
 impl WirelessDeviceStatusEvent {
-    /// Decodes one event payload for this feature, or returns `None` for an
-    /// unsupported event function.
-    ///
     /// Consumers that already own a channel-level listener can use this
     /// without constructing a second [`WirelessDeviceStatusFeature`].
     #[must_use]
@@ -67,20 +62,16 @@ impl WirelessDeviceStatusEvent {
     }
 }
 
-/// Represents an event emitted by the [`WirelessDeviceStatusFeature`]
-/// feature.
+/// An event emitted by [`WirelessDeviceStatusFeature`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub enum WirelessDeviceStatusEvent {
-    /// Is emitted whenever a device (re)connects to the host.
-    ///
-    /// This event is always enabled.
+    /// Always enabled; emitted whenever a device (re)connects to the host.
     StatusBroadcast(WirelessDeviceStatusBroadcast),
 }
 
-/// Represents the data of the [`WirelessDeviceStatusEvent::StatusBroadcast`]
-/// event.
+/// The data of [`WirelessDeviceStatusEvent::StatusBroadcast`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -95,8 +86,7 @@ pub struct WirelessDeviceStatusBroadcast {
     pub reason: WirelessDeviceStatusReason,
 }
 
-/// Represents a device status as reported in
-/// [`WirelessDeviceStatusBroadcast::status`].
+/// A status reported by the device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, FromPrimitive)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -111,8 +101,7 @@ pub enum WirelessDeviceStatus {
     Other(u8),
 }
 
-/// Represents a request as reported in
-/// [`WirelessDeviceStatusBroadcast::request`].
+/// A request the device expresses towards the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, FromPrimitive)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -127,8 +116,7 @@ pub enum WirelessDeviceStatusRequest {
     Other(u8),
 }
 
-/// Represents a broadcast reason as reported in
-/// [`WirelessDeviceStatusBroadcast::reason`].
+/// The reason for a status broadcast.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, FromPrimitive)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]

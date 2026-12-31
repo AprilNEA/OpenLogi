@@ -1,5 +1,3 @@
-//! `openlogi fixture record profile` Agent-only semantic capture.
-
 use std::future::Future;
 use std::path::PathBuf;
 
@@ -41,8 +39,8 @@ pub struct RecordProfileArgs {
     pub force: bool,
 }
 
-/// Capture only through the running Agent. This path deliberately has no
-/// native-enumeration import, fallback, or process-spawn branch.
+/// This path deliberately has no native-enumeration import, fallback, or
+/// process-spawn branch.
 pub async fn run(args: RecordProfileArgs) -> Result<()> {
     validate_metadata(&args)?;
     super::output::ensure_output_available(&args.output, args.force)?;
@@ -369,9 +367,8 @@ async fn capture_hidpp_settings(
     })
 }
 
-/// One setting family: what the capability facts settle without asking, else
-/// what the agent reads from the online device. `read` runs only in the
-/// second case, so no request goes out for a setting the facts settle.
+/// `read` runs only when the capability facts do not settle the setting, so no
+/// request goes out for one they do.
 async fn gated_read<T, Fut>(
     family: &'static str,
     online: bool,

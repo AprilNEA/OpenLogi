@@ -49,6 +49,8 @@
     <img alt="Português" src="https://img.shields.io/badge/Portugu%C3%AAs-lightgrey?style=flat"></a>
     <a href="README.tr.md">
     <img alt="Türkçe" src="https://img.shields.io/badge/T%C3%BCrk%C3%A7e-lightgrey?style=flat"></a>
+    <a href="README.fa.md">
+    <img alt="فارسی" src="https://img.shields.io/badge/%D9%81%D8%A7%D8%B1%D8%B3%DB%8C-lightgrey?style=flat"></a>
 </div>
 
 <p align="center">
@@ -160,7 +162,7 @@ Les fonctionnalités disponibles dépendent de ce que chaque appareil signale ; 
 | --- | --- | --- | --- |
 | Remappage des boutons de souris et gestes | ✓ | ✓ | ✓ |
 | Remappage des touches F du clavier | ✓ | ✓ | — |
-| Profils par application | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME avec l'[extension compagnon](../crates/openlogi-hook/gnome-shell-extension/README.md) |
+| Profils par application | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME avec l'[extension compagnon](../crates/openlogi-hook/gnome-shell-extension/README.md), KDE Plasma avec le [script compagnon](../crates/openlogi-hook/kwin-script/README.md) |
 | Le profil de la souris suit la fenêtre sous le pointeur | ✓ | ✓ | X11 uniquement |
 | Touches multimédia | Natif | Natif | D-Bus MPRIS |
 | Actions du gestionnaire de fenêtres (bureaux, Mission Control, …) | Natif | Équivalents natifs | GNOME, KDE (KWin), Hyprland ; certaines actions propres à macOS sont sans effet |

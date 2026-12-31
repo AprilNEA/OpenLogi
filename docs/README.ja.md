@@ -49,6 +49,8 @@
     <img alt="Português" src="https://img.shields.io/badge/Portugu%C3%AAs-lightgrey?style=flat"></a>
     <a href="README.tr.md">
     <img alt="Türkçe" src="https://img.shields.io/badge/T%C3%BCrk%C3%A7e-lightgrey?style=flat"></a>
+    <a href="README.fa.md">
+    <img alt="فارسی" src="https://img.shields.io/badge/%D9%81%D8%A7%D8%B1%D8%B3%DB%8C-lightgrey?style=flat"></a>
 </div>
 
 <p align="center">
@@ -160,7 +162,7 @@ OpenLogi にできて Options+ にできないこと：
 | --- | --- | --- | --- |
 | マウスボタンの再マッピングとジェスチャー | ✓ | ✓ | ✓ |
 | キーボードの F キー再マッピング | ✓ | ✓ | — |
-| アプリごとのプロファイル | ✓ | ✓ | X11、wlroots（sway、Hyprland）、GNOME（[コンパニオン拡張機能](../crates/openlogi-hook/gnome-shell-extension/README.md)が必要） |
+| アプリごとのプロファイル | ✓ | ✓ | X11、wlroots（sway、Hyprland）、GNOME（[コンパニオン拡張機能](../crates/openlogi-hook/gnome-shell-extension/README.md)が必要）、KDE Plasma（[コンパニオンスクリプト](../crates/openlogi-hook/kwin-script/README.md)が必要） |
 | マウスのプロファイルがポインター下のウィンドウに追従 | ✓ | ✓ | X11 のみ |
 | メディアキー | ネイティブ | ネイティブ | D-Bus MPRIS |
 | ウィンドウマネージャー操作（デスクトップ、Mission Control など） | ネイティブ | ネイティブの同等機能 | GNOME、KDE (KWin)、Hyprland。macOS 専用の一部操作は何もしない |

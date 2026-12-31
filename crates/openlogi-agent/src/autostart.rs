@@ -5,15 +5,15 @@
 //! [`reconcile`] dispatches to the platform's file, which owns its mechanism,
 //! its logging, and its tests:
 //!
-//! - **macOS** ([`macos`]): migration only. The GUI owns registration via
+//! - **macOS** (`macos`): migration only. The GUI owns registration via
 //!   `SMAppService` (the API resolves the service plist against the *calling*
 //!   app's bundle, so only the GUI can call it); the agent just removes the
 //!   hand-written legacy `~/Library/LaunchAgents` plists. A hand-edited
 //!   `config.toml` therefore takes effect the next time the GUI runs.
-//! - **Linux** ([`linux`]): a systemd **user** unit, written/removed and
+//! - **Linux** (`linux`): a systemd **user** unit, written/removed and
 //!   `systemctl --user` enabled/disabled. `Restart=on-failure` mirrors the
 //!   macOS service's `KeepAlive = {SuccessfulExit: false}` semantics.
-//! - **Windows** ([`windows`]): an `HKCU\…\Run` registry value — login launch
+//! - **Windows** (`windows`): an `HKCU\…\Run` registry value — login launch
 //!   only, no crash respawn.
 //!
 //! Every arm is idempotent — it writes only when the content differs and
@@ -45,8 +45,6 @@ pub fn reconcile(enabled: bool) {
     serialized(|| reconcile_unlocked(enabled));
 }
 
-/// One reconcile at a time, process-wide.
-///
 /// A poisoned lock is taken anyway: the arms propagate nothing, so a panic
 /// inside one left no state behind that the next reconcile needs to avoid.
 fn serialized<T>(f: impl FnOnce() -> T) -> T {
@@ -57,7 +55,7 @@ fn serialized<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// The per-platform dispatch, called with the lock held.
+/// Call with the lock held.
 fn reconcile_unlocked(enabled: bool) {
     #[cfg(target_os = "macos")]
     macos::reconcile(enabled);
@@ -81,8 +79,6 @@ mod tests {
 
     use super::serialized;
 
-    /// Two reconciles released at once must run one after the other: the
-    /// in-flight count seen inside the critical section never exceeds one.
     #[test]
     fn concurrent_reconciles_do_not_overlap() {
         const RACERS: usize = 8;
@@ -118,7 +114,6 @@ mod tests {
         );
     }
 
-    /// A panic inside one reconcile must not wedge every later one.
     #[test]
     fn a_poisoned_lock_is_still_taken() {
         let _ = thread::spawn(|| serialized(|| panic!("poison")))

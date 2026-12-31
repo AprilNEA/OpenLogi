@@ -68,9 +68,9 @@ pub(crate) struct PackageArgs {
 }
 
 impl PackageArgs {
-    /// The agent's provisioning profile, checked before the build starts so a
-    /// bad one fails in seconds rather than after the release compile. An
-    /// empty value counts as none, like the Sparkle key.
+    /// Checked before the build starts so a bad profile fails in seconds rather
+    /// than after the release compile. An empty value counts as none, like the
+    /// Sparkle key.
     fn agent_profile(&self) -> Result<Option<bundle::AgentProfile>> {
         let Some(path) = self
             .agent_provisioning_profile
@@ -87,8 +87,7 @@ impl PackageArgs {
         bundle::AgentProfile::load(path).map(Some)
     }
 
-    /// The build version to stamp, or `None` for the crate version. An empty
-    /// value counts as none: CI passes an unset input as an empty string.
+    /// An empty value counts as none: CI passes an unset input as an empty string.
     fn build_version(&self) -> Result<Option<BuildVersion>> {
         self.build_version
             .as_deref()
@@ -98,8 +97,7 @@ impl PackageArgs {
             .transpose()
     }
 
-    /// The Sparkle feed to embed, or `None` without a public key. An empty
-    /// value counts as none: CI passes unset secrets as empty strings.
+    /// An empty value counts as none: CI passes unset secrets as empty strings.
     fn sparkle_feed(&self) -> Result<Option<bundle::sparkle::Feed>> {
         let Some(public_key) = self
             .sparkle_public_key

@@ -9,29 +9,25 @@
 
 use crate::hid::DeviceRoute;
 
-/// A configuration key backed by enough information to identify one physical
-/// device across inventory snapshots and process restarts.
+/// Identifies one physical device across inventory snapshots and restarts.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PhysicalDeviceKey(String);
 
-/// A route-derived identity used to order devices deterministically.
-///
 /// Receiver UID + slot and serial/non-zero unit identities are stable and
 /// unique. OS-node identities on raw HID routes are deliberately retained here
 /// only so a transient inventory record can still be ordered; they cannot
 /// become a [`PhysicalDeviceKey`].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DeviceStableId {
-    /// Paired to a receiver — Bolt and Unifying share this variant so order
-    /// agrees regardless of receiver family.
+    /// Bolt and Unifying share this variant so order agrees regardless of receiver
+    /// family.
     Bolt {
         /// Case-folded receiver unique id.
         receiver_uid: String,
         /// Pairing slot on the receiver.
         slot: u8,
     },
-    /// Attached straight to the host (USB or Bluetooth), disambiguated by its
-    /// own [`DeviceIdentity`].
+    /// Attached straight to the host (USB or Bluetooth).
     Direct {
         /// USB vendor id.
         vendor_id: u16,
@@ -40,8 +36,7 @@ pub enum DeviceStableId {
         /// Disambiguates two same-model direct devices.
         identity: DeviceIdentity,
     },
-    /// A standalone raw-HID device, addressed by its USB/usage identifiers
-    /// plus an OS-node- or serial-derived identity string.
+    /// A standalone raw-HID device.
     RawHid {
         /// USB vendor id.
         vendor_id: u16,
@@ -54,8 +49,7 @@ pub enum DeviceStableId {
         /// Case-folded OS-node- or serial-derived identity.
         identity: String,
     },
-    /// No route was reported; ordered by pairing slot plus its own
-    /// [`DeviceIdentity`].
+    /// No route was reported.
     Unknown {
         /// Pairing slot, when known.
         slot: u8,
@@ -86,9 +80,8 @@ impl DeviceIdentity {
 }
 
 impl DeviceStableId {
-    /// Build the stable id from a device's route plus its identity fields.
-    /// `slot` is only consulted for a routeless device (the Bolt/Direct cases
-    /// carry their own slot / addressing inside the route).
+    /// `slot` is only consulted for a routeless device (the Bolt/Direct cases carry
+    /// their own slot / addressing inside the route).
     #[must_use]
     pub fn from_parts(
         route: Option<&DeviceRoute>,
@@ -132,8 +125,6 @@ impl DeviceStableId {
         }
     }
 
-    /// Route-derived key used while a device is present in a runtime snapshot.
-    ///
     /// Unlike [`Self::physical_key`], this also represents a direct or
     /// routeless device whose only reported identity is an all-zero unit id.
     /// Such a key is suitable for short-lived UI bookkeeping only and must not
@@ -164,15 +155,11 @@ impl DeviceStableId {
         }
     }
 
-    /// Key naming the *path* a device was reached by, with the device's own
-    /// identity removed.
-    ///
-    /// Used as the key of a config entry's `links` table, so one device
-    /// reached two ways indexes one entry. Only [`Self::Direct`] carries a
-    /// device identity that moves to the entry key; the others keep
-    /// [`Self::runtime_key`] unchanged — a receiver key already names the
-    /// receiver rather than the paired device, and raw/routeless identities
-    /// are OS node ids that cannot become an entry key.
+    /// Names only the *path*, so one device reached two ways indexes one entry of a
+    /// config's `links` table. Only [`Self::Direct`] carries a device identity that
+    /// moves to the entry key; the others keep [`Self::runtime_key`] unchanged — a
+    /// receiver key already names the receiver rather than the paired device, and a
+    /// raw/routeless key must still find the legacy entry written under it.
     #[must_use]
     pub fn route_key(&self) -> String {
         match self {
@@ -185,13 +172,9 @@ impl DeviceStableId {
         }
     }
 
-    /// The direct route a saved [`Self::route_key`] names — a config entry's
-    /// `links` key, `direct:<vid>:<pid>` — or `None` for any other key,
-    /// including a key that carries more after the product ID.
-    ///
-    /// The inverse of [`Self::route_key`]'s direct arm, so an offline entry
-    /// still says how it was reached: a route-keyed fact such as
-    /// [`DeviceRoute::keypad`] holds while the device is unplugged.
+    /// The inverse of [`Self::route_key`]'s direct arm, so an offline entry still
+    /// says how it was reached: a route-keyed fact such as [`DeviceRoute::keypad`]
+    /// holds while the device is unplugged.
     #[must_use]
     pub fn direct_route_of_key(key: &str) -> Option<DeviceRoute> {
         let (vendor_id, product_id) = key.strip_prefix("direct:")?.split_once(':')?;
@@ -203,12 +186,7 @@ impl DeviceStableId {
         })
     }
 
-    /// Stable key for persisted per-physical-device configuration.
-    ///
-    /// Receiver-connected devices are identified by receiver UID + pairing
-    /// slot. Direct and routeless devices require either a non-empty serial
-    /// number or a non-zero unit id. Raw HID devices require a serial-backed
-    /// route identity; OS node identities and all-zero unit ids are transient
+    /// `None` for OS node identities and all-zero unit ids, which are transient
     /// probe results, not physical identities.
     #[must_use]
     pub fn physical_key(&self) -> Option<PhysicalDeviceKey> {
@@ -225,12 +203,8 @@ impl DeviceStableId {
 }
 
 impl DeviceIdentity {
-    /// Whether this identity is non-trivial: a non-empty serial, or a unit id
-    /// that is not all-zero.
-    ///
-    /// A device that reports neither has no identity worth keying on, either
-    /// for [`DeviceStableId::physical_key`] or for a route-independent
-    /// [`Self::key`].
+    /// A device that reports neither a serial nor a non-zero unit id has no
+    /// identity worth keying on.
     pub(crate) fn is_physical(&self) -> bool {
         match self {
             Self::Serial(serial) => !serial.is_empty(),
@@ -238,9 +212,8 @@ impl DeviceIdentity {
         }
     }
 
-    /// This identity formatted as a bare `serial:`/`unit:` fragment, with no
-    /// route information. Callers that only want a key for a physical
-    /// identity should gate this behind [`Self::is_physical`] first.
+    /// Callers that only want a key for a physical identity should gate this behind
+    /// [`Self::is_physical`] first.
     pub(crate) fn key(&self) -> String {
         match self {
             Self::Serial(serial) => format!("serial:{serial}"),
@@ -250,11 +223,9 @@ impl DeviceIdentity {
 }
 
 impl PhysicalDeviceKey {
-    /// Parse a key emitted by [`DeviceStableId::physical_key`].
-    ///
-    /// Legacy model-scoped configuration keys intentionally return `None`;
-    /// callers can use that distinction when applying compatibility behavior
-    /// without treating a model identifier as a physical identity.
+    /// Legacy model-scoped configuration keys intentionally return `None`; callers
+    /// can use that distinction when applying compatibility behavior without
+    /// treating a model identifier as a physical identity.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         if receiver_key_is_valid(value)
@@ -269,25 +240,20 @@ impl PhysicalDeviceKey {
         }
     }
 
-    /// This key as the inventory writes it when it names the device by its
-    /// own identity: `serial:` or `unit:`, in lowercase like
-    /// [`DeviceIdentity::config_key`]. `None` for a key that names a route
-    /// that reaches the device.
+    /// In lowercase like [`DeviceIdentity::config_key`]. `None` for a key that
+    /// names a route that reaches the device.
     #[must_use]
     pub fn to_identity(&self) -> Option<Self> {
         identity_fragment_is_physical(&self.0).then(|| Self(self.0.to_ascii_lowercase()))
     }
 
-    /// Whether this key names a receiver's pairing slot rather than the device
-    /// paired there. Such a key passes to whichever device is paired into the
-    /// slot next.
+    /// A pairing-slot key passes to whichever device is paired into the slot next.
     #[must_use]
     pub fn names_pairing_slot(&self) -> bool {
         receiver_key_is_valid(&self.0)
     }
 
-    /// Whether `value` is a structurally valid runtime key whose only device
-    /// identity is the all-zero unit id.
+    /// Whether `value`'s only device identity is an all-zero unit id or OS node id.
     #[must_use]
     pub fn is_transient(value: &str) -> bool {
         direct_identity_fragment(value)
@@ -389,8 +355,6 @@ mod tests {
             slot: 2,
         };
         let id = DeviceStableId::from_parts(Some(&route), 2, None, [0; 4]);
-        // Unifying and Bolt share the same stable-id variant so the GUI and
-        // agent agree on carousel order regardless of receiver family.
         assert!(
             matches!(id, DeviceStableId::Bolt { ref receiver_uid, slot: 2 }
                 if receiver_uid == "da2699e1"),
@@ -516,8 +480,6 @@ mod tests {
 
     #[test]
     fn a_direct_route_key_drops_the_device_identity() {
-        // The identity moves to the entry key; the route names only the path, so
-        // the same mouse cabled and on its receiver can index the same entry.
         let id = DeviceStableId::Direct {
             vendor_id: 0x046d,
             product_id: 0xc08d,
@@ -529,10 +491,6 @@ mod tests {
 
     #[test]
     fn other_routes_keep_their_runtime_key() {
-        // A receiver key names the receiver and slot, never the paired device, so
-        // there is no identity to strip. Raw and routeless keys keep their
-        // identity because it is an OS node id, not a device identity that can
-        // move to the entry key.
         let bolt = DeviceStableId::Bolt {
             receiver_uid: "82839805".to_string(),
             slot: 1,
@@ -561,8 +519,7 @@ mod tests {
             DeviceStableId::direct_route_of_key(&id.route_key()),
             Some(wired)
         );
-        // A runtime key carries the device identity after the route: it is not
-        // a `links` key, and neither is any other shape.
+        // A runtime key carries the device identity after the route.
         for key in [
             id.runtime_key().as_str(),
             "direct:046d:c355:extra",

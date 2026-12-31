@@ -7,6 +7,10 @@
 //! land in the camera's own registers, so — exactly as on macOS — a change is
 //! seen by every app that opens the camera.
 //!
+//! Power-line frequency and AE priority have no name in those interfaces'
+//! enums, but the proxies forward any id to the driver's kernel-streaming
+//! property of the same number, so the two map like every other control.
+//!
 //! Enumeration also lives here: the DirectShow video-input category yields
 //! each camera's friendly name and its device path, whose embedded
 //! `vid_xxxx&pid_xxxx` markers give the USB identity. The device path is the
@@ -33,9 +37,7 @@ use crate::controls::{
     AutoState, AutoToggle, CameraControl, CameraState, ControlError, ControlRange,
 };
 
-/// CLSID_SystemDeviceEnum — the DirectShow device-category enumerator.
 const CLSID_SYSTEM_DEVICE_ENUM: GUID = GUID::from_u128(0x62be5d10_60eb_11d0_bd3b_00a0c911ce86);
-/// CLSID_VideoInputDeviceCategory — webcams and other video capture sources.
 const CLSID_VIDEO_INPUT_DEVICE_CATEGORY: GUID =
     GUID::from_u128(0x860bb310_5d01_11d0_bd3b_00a0c911ce86);
 // VideoProcAmp / CameraControl property ids (strmif.h). Raw values rather
@@ -51,21 +53,23 @@ const VPA_SHARPNESS: i32 = 4;
 const VPA_WHITE_BALANCE: i32 = 7;
 const VPA_BACKLIGHT_COMPENSATION: i32 = 8;
 const VPA_GAIN: i32 = 9;
+/// `KSPROPERTY_VIDEOPROCAMP_POWERLINE_FREQUENCY`, past the end of the enum.
+const VPA_POWER_LINE_FREQUENCY: i32 = 13;
 const CC_PAN: i32 = 0;
 const CC_TILT: i32 = 1;
 const CC_ZOOM: i32 = 3;
 const CC_EXPOSURE: i32 = 4;
 const CC_FOCUS: i32 = 6;
+/// `KSPROPERTY_CAMERACONTROL_AUTO_EXPOSURE_PRIORITY`, past the end of the enum.
+const CC_AE_PRIORITY: i32 = 19;
 /// `*_Flags_Auto` / `*_Flags_Manual` share values across both interfaces.
 const FLAG_AUTO: i32 = 0x1;
 const FLAG_MANUAL: i32 = 0x2;
 
-/// Which DirectShow interface carries a control, plus its property id.
 #[derive(Clone, Copy)]
 enum Prop {
     VideoProcAmp(i32),
     CameraControl(i32),
-    Unsupported,
 }
 
 impl CameraControl {
@@ -76,7 +80,8 @@ impl CameraControl {
             Self::Tilt => Prop::CameraControl(CC_TILT),
             Self::Focus => Prop::CameraControl(CC_FOCUS),
             Self::Exposure => Prop::CameraControl(CC_EXPOSURE),
-            Self::PowerLineFrequency | Self::LowLightCompensation => Prop::Unsupported,
+            Self::PowerLineFrequency => Prop::VideoProcAmp(VPA_POWER_LINE_FREQUENCY),
+            Self::LowLightCompensation => Prop::CameraControl(CC_AE_PRIORITY),
             Self::Brightness => Prop::VideoProcAmp(VPA_BRIGHTNESS),
             Self::Contrast => Prop::VideoProcAmp(VPA_CONTRAST),
             Self::Saturation => Prop::VideoProcAmp(VPA_SATURATION),
@@ -90,7 +95,6 @@ impl CameraControl {
 }
 
 impl AutoToggle {
-    /// The property whose auto/manual flag backs this toggle.
     fn prop(self) -> Prop {
         match self {
             Self::Focus => Prop::CameraControl(CC_FOCUS),
@@ -100,9 +104,8 @@ impl AutoToggle {
     }
 }
 
-/// Enumerate every video-input device DirectShow reports, with the USB
-/// vendor/product ids parsed out of the device path. Non-USB sources (virtual
-/// cameras) carry no `vid_`/`pid_` markers and are dropped.
+/// Non-USB sources (virtual cameras) carry no `vid_`/`pid_` markers and are
+/// dropped.
 pub fn enumerate() -> Vec<Camera> {
     let com = ComApartment::enter();
     monikers(&com).map_or_else(
@@ -116,8 +119,6 @@ pub fn enumerate() -> Vec<Camera> {
     )
 }
 
-/// Read a control's min/max/default/current straight from the device.
-///
 /// # Errors
 /// [`ControlError::NotFound`] when no camera matches `unique_id`,
 /// [`ControlError::Unsupported`] when the camera lacks the control.
@@ -130,17 +131,12 @@ pub fn control_range(
     dev.range(control.prop()).map(|(range, _)| range)
 }
 
-/// Read every supported control in a single device bind.
-///
 /// # Errors
 /// [`ControlError::NotFound`] when no camera matches `unique_id`.
 pub fn control_ranges(unique_id: &str) -> Result<Vec<(CameraControl, ControlRange)>, ControlError> {
     Ok(read_camera_state(unique_id)?.controls)
 }
 
-/// Read every supported control range *and* auto-toggle state in a single
-/// device bind — what the GUI controls panel builds itself from.
-///
 /// # Errors
 /// [`ControlError::NotFound`] when no camera matches `unique_id`.
 pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
@@ -172,7 +168,7 @@ pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
     Ok(state)
 }
 
-/// Write a control's current value (switching that property to manual).
+/// Also switches the property to manual.
 ///
 /// # Errors
 /// As [`control_range`].
@@ -186,8 +182,6 @@ pub fn set_control(
     dev.set(control.prop(), value, FLAG_MANUAL)
 }
 
-/// Switch an auto mode (focus / exposure / white balance) on or off.
-///
 /// # Errors
 /// As [`control_range`].
 pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), ControlError> {
@@ -196,7 +190,6 @@ pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), Con
     dev.set_auto(toggle.prop(), on)
 }
 
-/// Apply a batch of auto toggles and control values in a single device bind.
 /// Every write is attempted, but any failure surfaces so callers never persist
 /// a batch the hardware didn't take.
 ///
@@ -210,22 +203,50 @@ pub fn apply_settings(
 ) -> Result<(), ControlError> {
     let com = ComApartment::enter();
     let dev = Device::open(&com, unique_id)?;
-    let mut first_err = None;
-    for (toggle, on) in autos {
-        if let Err(e) = dev.set_auto(toggle.prop(), *on) {
-            first_err.get_or_insert(e);
-        }
-    }
-    for (control, value) in values {
-        if let Err(e) = dev.set(control.prop(), *value, FLAG_MANUAL) {
-            first_err.get_or_insert(e);
-        }
-    }
-    first_err.map_or(Ok(()), Err)
+    run_batch(autos, values, |write| match write {
+        BatchWrite::Auto(toggle, on) => dev.set_auto(toggle.prop(), on),
+        BatchWrite::Value(control, value, flags) => dev.set(control.prop(), value, flags),
+    })
+    .map_or(Ok(()), Err)
 }
 
-/// A camera's bound capture filter, with the two control interfaces it may
-/// implement (a camera without lens motors typically lacks `IAMCameraControl`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BatchWrite {
+    Auto(AutoToggle, bool),
+    Value(CameraControl, i32, i32),
+}
+
+fn run_batch(
+    autos: &[(AutoToggle, bool)],
+    values: &[(CameraControl, i32)],
+    mut write: impl FnMut(BatchWrite) -> Result<(), ControlError>,
+) -> Option<ControlError> {
+    let autos_planned = autos
+        .iter()
+        .map(|&(toggle, on)| BatchWrite::Auto(toggle, on));
+    let values_planned = values
+        .iter()
+        .map(|&(control, value)| BatchWrite::Value(control, value, value_flags(control, autos)));
+    let mut first_err = None;
+    for planned in autos_planned.chain(values_planned) {
+        if let Err(e) = write(planned) {
+            first_err.get_or_insert(e);
+        }
+    }
+    first_err
+}
+
+/// DirectShow carries auto/manual on every write, so a manual flag here would
+/// undo the auto mode the same batch just engaged.
+fn value_flags(control: CameraControl, autos: &[(AutoToggle, bool)]) -> i32 {
+    if control.handed_to_auto(autos) {
+        FLAG_AUTO
+    } else {
+        FLAG_MANUAL
+    }
+}
+
+/// A camera without lens motors typically lacks `IAMCameraControl`.
 ///
 /// Borrowing the apartment it was bound in is what keeps the interfaces from
 /// outliving it: callers enter the apartment first, so this drops first, and
@@ -238,8 +259,7 @@ struct Device<'a> {
 }
 
 impl<'a> Device<'a> {
-    /// Bind the capture filter whose device path equals `unique_id`. Exact
-    /// match only — guessing another camera could adjust the wrong hardware.
+    /// Exact match only — guessing another camera could adjust the wrong hardware.
     fn open(com: &'a ComApartment, unique_id: &str) -> Result<Self, ControlError> {
         let monikers = monikers(com).map_err(|e| ControlError::Io(e.to_string()))?;
         for moniker in monikers {
@@ -259,13 +279,27 @@ impl<'a> Device<'a> {
         Err(ControlError::NotFound)
     }
 
-    /// GetRange for `prop`: the control's bounds plus its capability flags.
+    /// The `i32` is the property's capability flags.
+    ///
+    /// Boolean AE priority needs synthetic bounds because UVC cameras commonly
+    /// implement only GET_CUR (the C922 reports 0..=0 while holding 1); with no
+    /// default either, the live value is the only safe reset target.
     fn range(&self, prop: Prop) -> Result<(ControlRange, i32), ControlError> {
+        if matches!(prop, Prop::CameraControl(CC_AE_PRIORITY)) {
+            let current = self.get(prop)?.0;
+            let range = ControlRange {
+                min: 0,
+                max: 1,
+                default: current,
+                current,
+                value_mask: None,
+            };
+            return Ok((range, 0));
+        }
         let (mut min, mut max, mut step, mut default, mut caps) = (0, 0, 0, 0, 0);
         // SAFETY: documented COM calls writing the five out-params.
         unsafe {
             match prop {
-                Prop::Unsupported => return Err(ControlError::Unsupported),
                 Prop::VideoProcAmp(id) => self
                     .proc_amp
                     .as_ref()
@@ -306,13 +340,12 @@ impl<'a> Device<'a> {
         ))
     }
 
-    /// Get for `prop`: the current value and its auto/manual flags.
+    /// The current value and its auto/manual flags.
     fn get(&self, prop: Prop) -> Result<(i32, i32), ControlError> {
         let (mut value, mut flags) = (0, 0);
         // SAFETY: documented COM calls writing the two out-params.
         unsafe {
             match prop {
-                Prop::Unsupported => return Err(ControlError::Unsupported),
                 Prop::VideoProcAmp(id) => self
                     .proc_amp
                     .as_ref()
@@ -329,17 +362,14 @@ impl<'a> Device<'a> {
         Ok((value, flags))
     }
 
-    /// Whether `prop` currently runs in auto mode.
     fn auto_engaged(&self, prop: Prop) -> Result<bool, ControlError> {
         Ok(self.get(prop)?.1 & FLAG_AUTO != 0)
     }
 
-    /// Set `prop` to `value` under `flags` (auto or manual).
     fn set(&self, prop: Prop, value: i32, flags: i32) -> Result<(), ControlError> {
         // SAFETY: documented COM calls; the device validates the value.
         unsafe {
             match prop {
-                Prop::Unsupported => return Err(ControlError::Unsupported),
                 Prop::VideoProcAmp(id) => self
                     .proc_amp
                     .as_ref()
@@ -355,16 +385,12 @@ impl<'a> Device<'a> {
         .map_err(|_| ControlError::Unsupported)
     }
 
-    /// Engage or release auto mode, keeping the current value in place.
     fn set_auto(&self, prop: Prop, on: bool) -> Result<(), ControlError> {
         let value = self.get(prop).map_or(0, |(v, _)| v);
         self.set(prop, value, if on { FLAG_AUTO } else { FLAG_MANUAL })
     }
 }
 
-/// Every video-input moniker DirectShow reports (empty when the category has
-/// no devices, which the enumerator signals with `S_FALSE`).
-///
 /// The monikers are COM objects belonging to the caller's apartment, so the
 /// guard is a parameter rather than something entered here: it proves one is
 /// live for the call, and leaves the caller — which drops the returned vector
@@ -400,8 +426,6 @@ fn monikers(_com: &ComApartment) -> windows::core::Result<Vec<IMoniker>> {
     }
 }
 
-/// Build a [`Camera`] from one moniker: friendly name + device path, with the
-/// USB ids parsed from the path's `vid_xxxx&pid_xxxx` markers.
 fn camera_from_moniker(moniker: &IMoniker) -> Option<Camera> {
     let unique_id = read_property(moniker, w!("DevicePath"))?;
     let (vendor_id, product_id) = parse_device_path_ids(&unique_id)?;
@@ -418,8 +442,6 @@ fn camera_from_moniker(moniker: &IMoniker) -> Option<Camera> {
     })
 }
 
-/// USB `iSerialNumber` embedded in a device-interface path, when present.
-///
 /// Paths look like `\\?\usb#vid_046d&pid_0893&mi_00#SERIAL#{guid}\global`.
 /// Windows fabricates a parent-relative instance id (always containing `&`)
 /// when the device has no serial — those are port-dependent and rejected.
@@ -432,8 +454,6 @@ pub(crate) fn usb_serial_from_device_path(path: &str) -> Option<String> {
     Some(instance.to_string())
 }
 
-/// Read one string property (`FriendlyName` / `DevicePath`) from a moniker's
-/// property bag.
 fn read_property(moniker: &IMoniker, name: windows::core::PCWSTR) -> Option<String> {
     // SAFETY: documented property-bag reads; the VARIANT is only interpreted
     // as a BSTR when the bag reports that type.
@@ -448,8 +468,6 @@ fn read_property(moniker: &IMoniker, name: windows::core::PCWSTR) -> Option<Stri
     }
 }
 
-/// Pull the hex USB vendor/product ids out of a device path such as
-/// `\\?\usb#vid_046d&pid_0893&mi_00#…`.
 fn parse_device_path_ids(path: &str) -> Option<(u16, u16)> {
     let lower = path.to_ascii_lowercase();
     let hex_after = |marker: &str| -> Option<u16> {
@@ -461,7 +479,85 @@ fn parse_device_path_ids(path: &str) -> Option<(u16, u16)> {
 
 #[cfg(test)]
 mod tests {
-    use super::usb_serial_from_device_path;
+    use super::{
+        BatchWrite, CC_AE_PRIORITY, FLAG_AUTO, FLAG_MANUAL, Prop, VPA_POWER_LINE_FREQUENCY,
+        run_batch, usb_serial_from_device_path, value_flags,
+    };
+    use crate::controls::{AutoToggle, CameraControl, ControlError};
+
+    /// Counter-proof: writing `FLAG_MANUAL` for every value in [`run_batch`],
+    /// or dropping the auto toggles, changes the recorded write sequence.
+    #[test]
+    fn batch_writes_autos_then_values_under_their_auto_flags() {
+        let autos = [(AutoToggle::Focus, true), (AutoToggle::Exposure, false)];
+        let values = [
+            (CameraControl::Focus, 42),
+            (CameraControl::Exposure, -5),
+            (CameraControl::Brightness, 128),
+            (CameraControl::PowerLineFrequency, 2),
+            (CameraControl::LowLightCompensation, 1),
+        ];
+        let mut sent = Vec::new();
+        let err = run_batch(&autos, &values, |write| {
+            sent.push(write);
+            Ok(())
+        });
+        assert!(err.is_none());
+        assert_eq!(
+            sent,
+            [
+                BatchWrite::Auto(AutoToggle::Focus, true),
+                BatchWrite::Auto(AutoToggle::Exposure, false),
+                BatchWrite::Value(CameraControl::Focus, 42, FLAG_AUTO),
+                BatchWrite::Value(CameraControl::Exposure, -5, FLAG_MANUAL),
+                BatchWrite::Value(CameraControl::Brightness, 128, FLAG_MANUAL),
+                BatchWrite::Value(CameraControl::PowerLineFrequency, 2, FLAG_MANUAL),
+                BatchWrite::Value(CameraControl::LowLightCompensation, 1, FLAG_MANUAL),
+            ]
+        );
+    }
+
+    #[test]
+    fn batch_attempts_every_write_and_reports_the_first_error() {
+        let autos = [(AutoToggle::Focus, true)];
+        let values = [(CameraControl::Zoom, 1), (CameraControl::Brightness, 2)];
+        let mut attempts = 0;
+        let err = run_batch(&autos, &values, |write| {
+            attempts += 1;
+            match write {
+                BatchWrite::Auto(..) => Err(ControlError::Unsupported),
+                BatchWrite::Value(..) => Err(ControlError::NotFound),
+            }
+        });
+        assert_eq!(attempts, 3);
+        assert!(matches!(err, Some(ControlError::Unsupported)));
+    }
+
+    #[test]
+    fn a_batched_value_keeps_the_auto_mode_its_batch_engaged() {
+        let autos = [(AutoToggle::Focus, true), (AutoToggle::Exposure, false)];
+        assert_eq!(value_flags(CameraControl::Focus, &autos), FLAG_AUTO);
+        assert_eq!(value_flags(CameraControl::Exposure, &autos), FLAG_MANUAL);
+        assert_eq!(
+            value_flags(CameraControl::WhiteBalance, &autos),
+            FLAG_MANUAL
+        );
+        assert_eq!(value_flags(CameraControl::Brightness, &autos), FLAG_MANUAL);
+    }
+
+    /// Neither id is in the DirectShow enums, so nothing but this pins them.
+    #[test]
+    fn flicker_and_low_light_use_the_driver_property_ids() {
+        assert!(matches!(
+            CameraControl::PowerLineFrequency.prop(),
+            Prop::VideoProcAmp(VPA_POWER_LINE_FREQUENCY)
+        ));
+        assert!(matches!(
+            CameraControl::LowLightCompensation.prop(),
+            Prop::CameraControl(CC_AE_PRIORITY)
+        ));
+        assert_eq!((VPA_POWER_LINE_FREQUENCY, CC_AE_PRIORITY), (13, 19));
+    }
 
     #[test]
     fn real_usb_serial_is_extracted() {

@@ -17,7 +17,7 @@ use thiserror::Error;
 const COMMIT_DOMAIN: &[u8] = b"openlogi-flow-pair-commit-v1";
 const SAS_INFO: &[u8] = b"openlogi-flow-sas-v1";
 
-/// A validated 32-byte Ed25519 public key.
+/// Ed25519.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct PublicKey([u8; 32]);
 
@@ -49,7 +49,7 @@ impl TryFrom<&[u8]> for PublicKey {
     }
 }
 
-/// The 16-byte `Hello.session_nonce`, fresh on every connection.
+/// `Hello.session_nonce`, fresh on every connection.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SessionNonce([u8; 16]);
 
@@ -86,8 +86,6 @@ impl TryFrom<&[u8]> for SessionNonce {
     }
 }
 
-/// One side's 16-byte pairing nonce.
-///
 /// The initiator's nonce stays secret until the responder has sent its own;
 /// both are discarded when the ceremony ends.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -100,8 +98,6 @@ impl fmt::Debug for PairingNonce {
 }
 
 impl PairingNonce {
-    /// Creates a pairing nonce from 16 bytes.
-    ///
     /// Production callers use [`Self::random`]; fixed values are for tests and
     /// protocol vectors.
     #[must_use]
@@ -134,8 +130,6 @@ impl TryFrom<&[u8]> for PairingNonce {
 pub struct NonceCommitment([u8; 32]);
 
 impl NonceCommitment {
-    /// Commits the initiator to `nonce` for this ordered pair of identities.
-    ///
     /// `c = SHA-256("openlogi-flow-pair-commit-v1" ‖ pk_initiator ‖ pk_responder ‖ nonce)`.
     #[must_use]
     pub fn commit(initiator: PublicKey, responder: PublicKey, nonce: PairingNonce) -> Self {
@@ -148,7 +142,7 @@ impl NonceCommitment {
         Self(digest.into())
     }
 
-    /// Returns whether `nonce` opens this commitment, in constant time.
+    /// In constant time.
     #[must_use]
     pub fn opens_to(
         &self,
@@ -195,7 +189,7 @@ impl HelloDigest {
 /// Everything one role contributes to the pairing code.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PairingParty {
-    /// The TLS-authenticated Ed25519 identity.
+    /// TLS-authenticated.
     pub key: PublicKey,
     /// Digest of the `Hello` payload this party sent.
     pub hello: HelloDigest,
@@ -239,7 +233,7 @@ pub struct RandomError;
 pub struct SasCode(u32);
 
 impl SasCode {
-    /// Returns the numeric code in the range `0..1_000_000`.
+    /// In the range `0..1_000_000`.
     #[must_use]
     pub const fn value(self) -> u32 {
         self.0
@@ -252,8 +246,6 @@ impl fmt::Display for SasCode {
     }
 }
 
-/// Derives the Flow SAS in role order.
-///
 /// `HKDF-SHA256(salt = h_I ‖ h_R, ikm = pk_I ‖ pk_R ‖ n_I ‖ n_R,
 /// info = "openlogi-flow-sas-v1")`, first four output bytes big-endian,
 /// `mod 1_000_000`. Both peers know who sent `PairStart`, so they assign the

@@ -1,5 +1,3 @@
-//! Unit tests for `PerKeyLighting` request encoding.
-
 use std::assert_matches;
 
 use super::{
@@ -44,7 +42,6 @@ fn individual_zones_caps_at_four() {
         color: RED,
     }; 6];
     let args = individual_zones_args(&zones);
-    // Only four slots (16 bytes) are produced; the 5th/6th are dropped.
     assert_eq!(args[12..16], [1, 0xff, 0, 0]);
 }
 
@@ -177,8 +174,6 @@ fn maps_enum_wire_values() {
     assert_eq!(u8::from(FramePersistence::VolatileAndNonVolatile), 1);
 }
 
-/// What a setter returns when the device answers it with `reply`, built
-/// from the header the request went out with.
 fn answered<F>(
     function: u8,
     call: impl FnOnce(super::PerKeyLightingFeature) -> F,
@@ -210,7 +205,6 @@ where
     })
 }
 
-/// A long reply repeating `args`, with `edit` applied to it.
 fn echo(
     args: [u8; 16],
     edit: impl FnOnce(&mut [u8; 16]),

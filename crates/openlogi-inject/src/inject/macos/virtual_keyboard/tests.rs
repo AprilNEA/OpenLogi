@@ -21,8 +21,8 @@ const SHIFT_USAGE: u8 = 0xe1;
 /// `kIOReturnNoDevice` (`0xe00002c0`).
 const DEVICE_GONE: SendError = SendError(-536_870_208);
 
-/// A sink that records every report it is asked to send, and rejects every
-/// send from the `fail_from`th on, as a device that went away does.
+/// Rejects every send from the `fail_from`th on, as a device that went away
+/// does.
 #[derive(Clone, Default)]
 pub(super) struct Recorder {
     sent: Arc<Mutex<Vec<Report>>>,
@@ -303,8 +303,7 @@ fn an_installation_stops_holding_the_slot_once_its_device_fails() {
     );
 }
 
-/// Holds Command and Left Arrow as a held chord does, through a device that
-/// rejects every report after those two.
+/// The device rejects every report after those two.
 fn holding_command_and_left_arrow() -> Option<Installed<Recorder>> {
     let recorder = Recorder::failing_from(2);
     let mut slot = Some(installed(&recorder));
@@ -405,8 +404,7 @@ fn flags_map_to_the_left_modifier_bits() {
     }
 }
 
-/// The descriptor must declare exactly the input report [`Report`] lays
-/// out, and no output or feature report the device has no handler for.
+/// The device has no handler for an output or feature report.
 #[test]
 fn the_descriptor_declares_one_input_report_of_report_len_bytes() {
     const INPUT: u8 = 0x80;
@@ -450,7 +448,6 @@ fn only_the_virtual_keyboard_product_is_recognised() {
     assert!(!is_virtual_keyboard_product(""));
 }
 
-/// The integer a properties dictionary holds under `key`.
 fn number_property(properties: &CFDictionary<CFString, CFType>, key: &str) -> Option<i32> {
     properties
         .get(&CFString::from_str(key))?
@@ -482,8 +479,6 @@ fn the_device_ids_match_no_keyboard_it_could_be_mistaken_for() {
         541, 542, 543, 544, 545, 546, 556, 557, 558, 569, 570, 571, 591, 592, 593, 597, 598, 599,
         0xf00b,
     ];
-    // Apple Silicon built-in keyboards on the FIFO transport report vendor
-    // and product ID 0, so a device without IDs looks like one of them.
     assert_ne!(VENDOR_ID, 0);
     assert_ne!(PRODUCT_ID, 0);
     // `openlogi-hid` opens every Logitech device as a HID++ candidate.

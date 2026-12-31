@@ -1,5 +1,3 @@
-//! Regression tests for the source-independent button lifecycle.
-
 use std::time::Instant;
 
 use openlogi_core::binding::{LongPressBinding, WheelHoldBinding};
@@ -31,8 +29,6 @@ fn hook_press_bound(id: u64, binding: &Binding) -> ActivePress {
     }
 }
 
-/// Press `binding` on Back, feed `inputs`, and return every event the runtime
-/// emitted after the press.
 fn events_after_press(
     binding: &Binding,
     inputs: impl FnOnce(&ActivePress) -> Vec<ButtonInput>,
@@ -328,7 +324,7 @@ fn hook_actions_retain_the_press_time_target_across_focus_changes() {
     let input = owner.input();
     let target = ActionDispatchTarget::SafariProcess(417);
     let token = input
-        .try_hook_down_with_target(ButtonId::Back, None, target)
+        .try_hook_down_with_target(None, ButtonId::Back, None, target)
         .expect("Safari down should be queued");
     let ButtonRuntimeEvent::Started(started) = recv_event(&received) else {
         panic!("down should start the press lifecycle");
@@ -336,7 +332,12 @@ fn hook_actions_retain_the_press_time_target_across_focus_changes() {
     assert_eq!(started.target(), target);
 
     input
-        .try_hook_down_with_target(ButtonId::Forward, None, ActionDispatchTarget::Keyboard)
+        .try_hook_down_with_target(
+            None,
+            ButtonId::Forward,
+            None,
+            ActionDispatchTarget::Keyboard,
+        )
         .expect("post-focus-change down should be queued");
     assert!(matches!(
         recv_event(&received),
@@ -420,6 +421,7 @@ fn pointer_change_cancels_old_target_but_preserves_keyboard_and_new_target() {
         let current = PointerTarget::Desktop;
         let old_press = input
             .try_hook_down_with_target(
+                None,
                 ButtonId::Back,
                 Some(&bound),
                 ActionDispatchTarget::for_pointer(Some(PointerPress::distinct(old)), || Some(417)),
@@ -427,6 +429,7 @@ fn pointer_change_cancels_old_target_but_preserves_keyboard_and_new_target() {
             .expect("old down");
         let new_press = input
             .try_hook_down_with_target(
+                None,
                 ButtonId::Forward,
                 None,
                 ActionDispatchTarget::for_pointer(Some(PointerPress::distinct(current)), || {
@@ -449,7 +452,7 @@ fn pointer_change_cancels_old_target_but_preserves_keyboard_and_new_target() {
         };
         assert_eq!(press.token(), &old_press);
         assert_eq!(reason, EndReason::Canceled(CancelReason::Invalidated));
-        assert!(input.try_hook_up(ButtonId::Forward));
+        assert!(input.try_hook_up(None, ButtonId::Forward));
         let ButtonRuntimeEvent::Ended { press, .. } = recv_event(&received) else {
             panic!("new target must survive");
         };
@@ -477,6 +480,7 @@ fn pointer_change_retargets_a_gesture_hold_instead_of_canceling_it() {
     let current = PointerTarget::Desktop;
     let hold = input
         .try_hook_down_with_target(
+            None,
             ButtonId::GestureButton,
             None,
             ActionDispatchTarget::for_pointer(Some(PointerPress::distinct(old)), || None),
@@ -842,7 +846,7 @@ fn worker_schedules_the_long_action_without_a_capture_thread_timer() {
             ..
         }
     ));
-    assert!(input.try_hook_up(ButtonId::Back));
+    assert!(input.try_hook_up(None, ButtonId::Back));
     assert!(matches!(
         recv_event(&received),
         ButtonRuntimeEvent::Ended {
@@ -945,7 +949,7 @@ fn an_idle_worker_fires_a_long_press_at_its_threshold_without_further_input() {
         "long action fired late, after {elapsed:?}"
     );
 
-    assert!(input.try_hook_up(ButtonId::Back));
+    assert!(input.try_hook_up(None, ButtonId::Back));
     assert!(matches!(
         recv_event(&received),
         ButtonRuntimeEvent::Ended {
@@ -1084,8 +1088,8 @@ fn overdue_long_press_precedes_unrelated_queued_actions() {
     assert!(matches!(&events[2], ButtonRuntimeEvent::Started(_)));
 }
 
-/// A hook press on `button`, bound to a long press whose threshold has already
-/// passed, as a backlogged worker reads its down.
+/// The threshold has already passed, as when a backlogged worker reads the
+/// down.
 fn overdue_long_press(id: u64, button: ButtonId) -> ActivePress {
     let pressed_at = Instant::now()
         .checked_sub(LONG_PRESS_THRESHOLD)
@@ -1106,7 +1110,6 @@ fn queue_input(commands: &mpsc::SyncSender<ButtonCommand>, input: ButtonInput) {
         .expect("test queue should accept the input");
 }
 
-/// Each event's kind and press, in emission order.
 fn emission_order(events: &[ButtonRuntimeEvent]) -> Vec<(&'static str, &PressToken)> {
     events
         .iter()
@@ -1118,9 +1121,7 @@ fn emission_order(events: &[ButtonRuntimeEvent]) -> Vec<(&'static str, &PressTok
         .collect()
 }
 
-/// Stop a `run_worker` thread with the handshake
-/// `ButtonRuntimeOwner::shutdown_with_timeout` performs: request shutdown, then
-/// wake a worker that may be waiting without a deadline.
+/// The handshake `ButtonRuntimeOwner::shutdown_with_timeout` performs.
 fn shut_down_worker(
     shutdown: &mpsc::Sender<ShutdownRequest>,
     commands: &mpsc::SyncSender<ButtonCommand>,
@@ -1359,7 +1360,7 @@ fn a_release_observed_before_the_threshold_wins_despite_worker_backlog() {
         recv_event(&received),
         ButtonRuntimeEvent::Started(_)
     ));
-    assert!(input.try_hook_up(ButtonId::Back));
+    assert!(input.try_hook_up(None, ButtonId::Back));
     thread::sleep(LONG_PRESS_THRESHOLD + Duration::from_millis(20));
     resume.send(()).expect("worker should still be blocked");
 
@@ -1407,6 +1408,44 @@ fn function_key_hold_has_one_balanced_lifecycle() {
     assert_eq!(press.token, token);
     assert_eq!(reason, EndReason::Released);
     assert!(owner.shutdown());
+}
+
+/// On macOS and Windows one OS hook delivers every function key. When the
+/// agent stops that hook, `cancel_hooks` must end a function key still held,
+/// or the shortcut it holds would stay down without its key-up.
+#[test]
+fn capture_stop_releases_function_key_hold() {
+    let (sent, received) = mpsc::channel();
+    let mut owner = ButtonRuntimeOwner::spawn(move |event| {
+        sent.send(event)
+            .expect("test receiver should stay connected");
+    })
+    .expect("button worker should start");
+    let input = owner.input();
+    let action = Action::HoldShortcut("Ctrl+Space".parse().expect("valid shortcut"));
+    let token = input
+        .try_hook_key_down(0x7a, &action, ActionDispatchTarget::Keyboard)
+        .expect("key down should be queued");
+    assert!(matches!(
+        recv_event(&received),
+        ButtonRuntimeEvent::Started(_)
+    ));
+
+    input.cancel_hooks();
+    let ButtonRuntimeEvent::Ended { press, reason } = recv_event(&received) else {
+        panic!("stopping capture must end the held function key");
+    };
+    assert_eq!(press.token, token);
+    assert!(matches!(reason, EndReason::Canceled(_)), "{reason:?}");
+    // The physical key-up still arrives later; it has no press left to end.
+    assert!(input.try_hook_key_up(0x7a));
+    assert!(owner.shutdown());
+    assert!(
+        received
+            .try_iter()
+            .all(|event| !matches!(event, ButtonRuntimeEvent::Ended { .. })),
+        "the press ended once, at the stop"
+    );
 }
 
 #[test]
@@ -1461,8 +1500,8 @@ fn shutdown_deadline_includes_a_blocked_terminal_handler() {
     let _ = release_tx.send(());
 }
 
-/// The worker logs the actions the OS hook captured, which no longer log on
-/// the hook's own callback; HID++ presses keep logging in their watchers.
+/// The worker logs only the actions the OS hook captured; HID++ presses keep
+/// logging in their watchers.
 #[test]
 fn a_press_says_whether_the_os_hook_captured_it() {
     let (sent, received) = mpsc::channel();

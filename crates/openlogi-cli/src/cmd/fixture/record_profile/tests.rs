@@ -550,8 +550,8 @@ impl Agent for TestAgent {
     }
 }
 
-/// The client end of an in-process agent, past the handshake `connect_as`
-/// would have run: what `capture_connected` receives.
+/// Past the handshake `connect_as` would have run, which is what
+/// `capture_connected` receives.
 fn test_client(agent: TestAgent) -> AgentClient {
     let (client_transport, server_transport) = tarpc::transport::channel::unbounded();
     tokio::spawn(
@@ -568,8 +568,6 @@ fn fixture_agent() -> TestAgent {
     fixture_agent_with(|_| {})
 }
 
-/// [`fixture_agent`], with `edit` applied to the profile before the agent's
-/// snapshot is taken from it.
 fn fixture_agent_with(edit: impl FnOnce(&mut DeviceProfile)) -> TestAgent {
     let mut profile: DeviceProfile =
         serde_json::from_str(CANONICAL_DEVICE_PROFILE_JSON).expect("canonical profile parses");

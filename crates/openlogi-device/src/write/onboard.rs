@@ -1,4 +1,4 @@
-//! G-series onboard memory reads; the capture session owns the writes.
+//! Reads only: the capture session owns the writes.
 
 use std::sync::Arc;
 

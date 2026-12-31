@@ -10,8 +10,8 @@ use crate::observable::ObservableState;
 
 const WAIT: Duration = Duration::from_secs(5);
 
-/// A disabled configuration whose peer has key `[byte; 32]`. Disabled, so
-/// the supervisor never binds a socket or touches the identity file.
+/// Disabled, so the supervisor never binds a socket or touches the identity
+/// file.
 fn disabled(byte: u8) -> FlowConfig {
     let mut config = config_with_key(FlowPublicKey::from_bytes([byte; 32]), Vec::new());
     config.enabled = false;
@@ -24,6 +24,7 @@ fn controller(config: &FlowConfig) -> (FlowController, Arc<ObservableState>) {
     let controller = FlowController::new(
         config,
         Arc::clone(&observable),
+        hardware.registry,
         hardware.channel_pool,
         hardware.receiver_access,
         hardware.device_io,

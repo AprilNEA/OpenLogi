@@ -44,7 +44,7 @@ impl ReceiverSlots {
         Ok(())
     }
 
-    /// Check only explicit declarations. Unspecified slots carry no liveness claim.
+    /// Unspecified slots carry no liveness claim.
     pub(super) fn validate(
         &self,
         request: Option<&[u8]>,

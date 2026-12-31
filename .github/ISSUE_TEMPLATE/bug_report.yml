@@ -147,7 +147,8 @@ body:
       description: |
         Re-run with verbose logging and paste the relevant output.
         CLI: `OPENLOGI_LOG=debug openlogi <command>`.
-        GUI: launch from a terminal with `OPENLOGI_LOG=debug /Applications/OpenLogi.app/Contents/MacOS/OpenLogi`.
+        GUI on macOS: close every OpenLogi window first (only one GUI runs at a time), then launch it from a terminal with `OPENLOGI_LOG=debug /Applications/OpenLogi.app/Contents/MacOS/openlogi-desktop`.
+        Agent (it reads and writes the device): paste the relevant lines from the newest `agent.<date>.log` in `~/.local/state/openlogi/` (or `$XDG_STATE_HOME/openlogi/`; Windows: `%USERPROFILE%\.local\state\openlogi\`).
       render: shell
 
   - type: checkboxes
@@ -156,5 +157,6 @@ body:
       label: macOS permissions (if applicable)
       description: System Settings → Privacy & Security
       options:
-        - label: OpenLogi has **Accessibility** permission (needed to remap buttons via the event tap).
-        - label: OpenLogi has **Input Monitoring** permission (needed for Bluetooth-direct devices and capture).
+        - label: "**OpenLogi Agent** has **Accessibility** permission (needed to remap buttons via the event tap)."
+        - label: "**OpenLogi Agent** has **Input Monitoring** permission (needed to read HID++ data from any device, including Bluetooth-direct ones)."
+        - label: "CLI only: the terminal app you run `openlogi` from has **Input Monitoring** permission (needed when a command opens devices itself, such as `openlogi diag` or `openlogi list` with no agent running)."

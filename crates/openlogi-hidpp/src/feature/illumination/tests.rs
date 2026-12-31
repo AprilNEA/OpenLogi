@@ -142,11 +142,8 @@ fn pages_a_full_non_linear_table_with_one_level_count() {
             [1 << 5, (14 << 4) | 15]
         ]
     );
-    // The last page carries one value; the rest of its payload stays zero.
     assert!(pages[2][4..].iter().all(|&b| b == 0));
 
-    // Each page decodes as the matching slice of the table, so reading the
-    // table back page by page yields exactly what was written.
     let mut read_back = Vec::new();
     for (page, expected_start) in pages.iter().zip([0, 7, 14]) {
         let LevelConfig::NonLinear {
@@ -266,8 +263,6 @@ fn ignores_unknown_event_sub_id() {
     assert!(decode_event(9, &[0; 16]).is_none());
 }
 
-/// Totality: the clamp-source event must decode for any source byte; an
-/// unknown source folds to `Other(_)` and the brightness sibling survives.
 #[test]
 fn keeps_clamp_event_with_unknown_source() {
     for byte in 0..=u8::MAX {
@@ -286,8 +281,6 @@ fn keeps_clamp_event_with_unknown_source() {
     }
 }
 
-/// The reply a reader gets when the device answers function `function`
-/// with `reply`.
 fn read_with<T, F>(
     function: u8,
     read: impl FnOnce(super::IlluminationFeature) -> F,
@@ -391,9 +384,6 @@ fn info_and_level_reads_refuse_a_short_reply() {
     );
 }
 
-/// `getBrightnessEffectiveMax` goes out only from feature version 1, and only
-/// when the brightness control flags a dynamic maximum. Any other light gets
-/// `Unsupported` without a request.
 #[test]
 fn the_effective_maximum_needs_version_one_and_the_dynamic_maximum_flag() {
     use std::num::NonZeroU16;

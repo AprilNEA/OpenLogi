@@ -1,11 +1,7 @@
-//! Platform-independent capture vocabulary shared by every capture backend
-//! (AVFoundation on macOS, Media Foundation on Windows, stubs elsewhere).
-
 use thiserror::Error;
 
-/// One decoded camera frame, tightly-packed BGRA8 (`width * height * 4` bytes) —
-/// gpui's native texture order, so the preview uploads it without a channel
-/// swap. The snapshot path swaps to RGBA when it writes the PNG.
+/// Tightly-packed BGRA8 (`width * height * 4` bytes) — gpui's native texture
+/// order, so the preview uploads it without a channel swap.
 #[derive(Clone)]
 pub struct Frame {
     pub width: u32,
@@ -16,8 +12,8 @@ pub struct Frame {
 /// Why a capture attempt failed.
 #[derive(Debug, Clone, Error)]
 pub enum CaptureError {
-    /// Camera permission is denied/restricted, or this process can't request
-    /// it (e.g. an unbundled macOS binary with no `NSCameraUsageDescription`).
+    /// Also when this process can't request permission (e.g. an unbundled macOS
+    /// binary with no `NSCameraUsageDescription`).
     #[error(
         "camera access denied — grant Camera permission \
          (on macOS, run inside an app bundle with NSCameraUsageDescription)"
@@ -29,8 +25,7 @@ pub enum CaptureError {
     /// The session ran but produced no frame within the timeout.
     #[error("camera produced no frame in time")]
     Timeout,
-    /// Hardware resources needed to start capture are unavailable. Another
-    /// application using the camera is one possible cause, not a certainty.
+    /// Another application using the camera is one possible cause, not a certainty.
     #[error("camera resources are unavailable; another application may be using the camera")]
     ResourcesUnavailable,
     /// A platform capture object failed to construct.

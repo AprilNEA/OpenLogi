@@ -1,18 +1,13 @@
-//! The dedicated tokio thread OpenLogi's host crates run async work on.
-//!
 //! Neither GPUI process owns an async runtime, and the agent keeps its device
 //! watchers and hardware writers off its main runtime, so each of them puts a
-//! current-thread runtime on an OS thread of its own. That choice — which
-//! runtime flavour, with which drivers, failing how — was once written out at
-//! every such site; this module makes it once. Behind the `worker` feature so
-//! the portable core stays free of tokio.
+//! current-thread runtime on an OS thread of its own. Behind the `worker`
+//! feature so the portable core stays free of tokio.
 
 use std::io;
 
 use tokio::runtime::Runtime;
 
-/// Build the current-thread runtime a dedicated worker runs on, with every
-/// driver tokio was compiled with.
+/// Build the current-thread runtime a dedicated worker runs on.
 ///
 /// # Errors
 ///
@@ -24,14 +19,11 @@ pub fn runtime() -> io::Result<Runtime> {
         .build()
 }
 
-/// Spawn a named worker thread that owns a current-thread runtime, and hand
-/// the runtime to `run`.
-///
 /// The runtime is built before the thread starts, so a failure reaches the
-/// caller instead of a thread that silently never ran. `run` typically blocks
-/// on one future; when the order of teardown matters — a completion that must
-/// not be acknowledged before the runtime has cancelled its tasks — `run` drops
-/// the runtime explicitly before it reports.
+/// caller instead of a thread that silently never ran. When the order of
+/// teardown matters — a completion that must not be acknowledged before the
+/// runtime has cancelled its tasks — `run` drops the runtime explicitly before
+/// it reports.
 ///
 /// # Errors
 ///

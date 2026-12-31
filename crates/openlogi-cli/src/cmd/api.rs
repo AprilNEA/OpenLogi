@@ -39,6 +39,8 @@ pub enum ApiCommand {
     Status,
     /// List agent-known devices, opaque IDs, battery and measured capabilities.
     Devices,
+    /// Ask the running agent to reload config.toml after an external edit.
+    Reload,
     /// Read DPI, or set it immediately (add --save to persist).
     Dpi {
         /// Exact opaque ID returned by `api devices`; names are not accepted.
@@ -168,8 +170,7 @@ pub async fn run(args: ApiArgs) -> Result<ExitCode> {
     })
 }
 
-/// Whether the agent measured the device at `route` and found that software
-/// cannot set its key layout. Unmeasured capabilities are not a refusal.
+/// Unmeasured capabilities are not a refusal.
 fn measured_without_os_layout(snapshot: &AgentSnapshot, route: &DeviceRoute) -> bool {
     snapshot.inventory.iter().any(|inventory| {
         inventory.paired.iter().any(|paired| {
@@ -205,6 +206,7 @@ async fn execute(
             "inventory": inventory_health(snapshot.status.inventory),
             "devices": devices(&snapshot),
         })),
+        ApiCommand::Reload => reload(client).await,
         ApiCommand::Dpi { device, set } => {
             dpi(client, select_device(&snapshot, &device)?, set).await
         }
@@ -271,7 +273,20 @@ async fn execute(
     Ok(result)
 }
 
-/// Read the Fn lock, or set it to `set` first and check that it took.
+async fn reload(client: &AgentClient) -> Result<Value, ApiError> {
+    match agent::call(client.reload_config(context::current())).await {
+        Ok(Ok(())) => Ok(json!({ "reloaded": true })),
+        Ok(Err(error)) => Err(ApiError::new(
+            "config_reload_failed",
+            format!("agent rejected reload: {}", error.message),
+        )),
+        Err(error) => Err(ApiError::new(
+            "config_reload_unknown",
+            format!("reload acknowledgement was lost: {error:?}"),
+        )),
+    }
+}
+
 async fn fn_lock(
     client: &AgentClient,
     route: DeviceRoute,
@@ -307,8 +322,7 @@ async fn fn_lock(
     }))
 }
 
-/// Read the DPI, or set it to `set` first and check that it took. A save
-/// staged the requested DPI when it was prepared.
+/// A save staged the requested DPI when it was prepared.
 async fn dpi(
     client: &AgentClient,
     route: DeviceRoute,
@@ -379,8 +393,7 @@ async fn report_rate(
     }))
 }
 
-/// Read the Easy-Switch channels, or rename the computer on `rename`'s
-/// one-based channel first.
+/// `rename`'s channel is one-based.
 async fn easy_switch(
     client: &AgentClient,
     route: DeviceRoute,

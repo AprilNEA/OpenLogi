@@ -1,10 +1,6 @@
-//! Small leaf UI pieces shared between the Home and device-detail screens:
-//! panel chrome, status pills, and the header buttons that appear on both
-//! screens.
-
 use gpui::{
     App, Context, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, SharedString,
-    Styled, Window, div, prelude::FluentBuilder as _, px, rgb,
+    Styled, Window, WindowControlArea, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_kit::component::{
     Disableable as _, Icon, IconName, Sizable as _,
@@ -16,11 +12,34 @@ use openlogi_core::hid::{DeviceRoute, ReceiverBrand};
 
 use super::AppView;
 use crate::state::{AppState, DeviceRecord};
+use crate::ui::caption;
 use crate::ui::components::control_button;
-use crate::ui::theme::{self, Palette, Typography as _};
+use crate::ui::theme::{self, HEADER_H, Palette, Typography as _};
+use crate::windows::CAPTION_IN_HEADER;
 
-/// "← Devices" affordance on the detail screen; returns to the gallery without
-/// changing the active-device selection.
+/// Where the window has no native caption this row is the drag region, and it
+/// keeps clear of the window controls pinned over its corner.
+pub(super) fn top_bar(pal: Palette) -> gpui::Div {
+    h_flex()
+        .h(px(HEADER_H))
+        .flex_shrink_0()
+        .w_full()
+        .px_5()
+        .gap_3()
+        .items_center()
+        .border_b_1()
+        .border_color(pal.border)
+        .when(CAPTION_IN_HEADER, |this| {
+            this.window_control_area(WindowControlArea::Drag)
+                .pr(caption::CONTROLS_W + px(12.))
+        })
+}
+
+/// Keeps a control clickable inside the drag region of a [`top_bar`].
+pub(super) fn bar_action() -> gpui::Div {
+    div().flex_shrink_0().occlude()
+}
+
 pub(super) fn back_button(cx: &mut Context<AppView>) -> impl IntoElement {
     let view = cx.entity();
     Button::new("detail-back")
@@ -31,10 +50,9 @@ pub(super) fn back_button(cx: &mut Context<AppView>) -> impl IntoElement {
         .on_click(move |_, _, cx| view.update(cx, AppView::go_home))
 }
 
-/// Settings button in the Home header: opens the Settings window. The visible
-/// label keeps the action discoverable without requiring hover.
+/// The visible label keeps the action discoverable without requiring hover.
 pub(super) fn settings_button() -> impl IntoElement {
-    Button::new("home-settings")
+    control_button("home-settings")
         .outline()
         .icon(IconName::Settings)
         .label(tr!("app.settings"))
@@ -43,9 +61,6 @@ pub(super) fn settings_button() -> impl IntoElement {
         .on_click(|_, _, cx| crate::windows::settings::open(cx))
 }
 
-/// Opens the Flow window. Its dot repeats Flow's status — green when the
-/// pointer can cross to a peer, amber when something blocks it — and the
-/// tooltip and accessible label say it in words.
 pub(super) fn flow_button() -> impl IntoElement {
     FlowButton
 }
@@ -76,21 +91,17 @@ impl RenderOnce for FlowButton {
     }
 }
 
-/// Whether the agent answers right now. Pairing runs in the agent, and only a
-/// live link confirms what the window last heard about a device, so every Add
-/// Device entry and connectivity readout asks here.
+/// Pairing runs in the agent, and only a live link confirms what the window
+/// last heard about a device, so every Add Device entry and connectivity
+/// readout asks here.
 pub(super) fn agent_live(state: &AppState) -> bool {
     state.agent_status().is_some()
 }
 
-/// Primary action that opens the pairing window, in the Home header and as
-/// the empty state's call to action; `id` tells the two apart.
 pub(super) fn add_device_button(id: &'static str) -> impl IntoElement {
     AddDeviceButton { id }
 }
 
-/// [`add_device_button`]: pairing runs in the agent, so without a live
-/// connection the button is disabled and its tooltip says why.
 #[derive(IntoElement)]
 struct AddDeviceButton {
     id: &'static str,
@@ -128,19 +139,16 @@ pub(super) fn main_window_title(show_device: bool, cx: &Context<AppView>) -> Sha
         )
 }
 
-/// What the window may say about a device's connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Connectivity {
     Connected,
-    /// Connected when the agent link dropped. The last state stays on
-    /// screen, but nothing confirms it until the agent answers again.
+    /// The last state stays on screen, but nothing confirms it until the agent
+    /// answers again.
     Reconnecting,
     Offline,
 }
 
 impl Connectivity {
-    /// A device the agent last reported `online`, while the link is
-    /// `agent_live` or not.
     pub(super) fn new(online: bool, agent_live: bool) -> Self {
         match (online, agent_live) {
             (false, _) => Self::Offline,
@@ -158,9 +166,8 @@ impl Connectivity {
     }
 }
 
-/// The detail screen's connectivity pill. It reads the agent link itself, so
-/// a lost agent turns "Connected" into the reconnecting state wherever the
-/// pill shows.
+/// It reads the agent link itself, so a lost agent turns "Connected" into the
+/// reconnecting state wherever the pill shows.
 pub(super) fn status_badge(online: bool, pal: Palette) -> impl IntoElement {
     StatusBadge { online, pal }
 }
@@ -177,13 +184,8 @@ impl RenderOnce for StatusBadge {
         let connectivity =
             Connectivity::new(online, AppState::try_read(cx).is_some_and(agent_live));
         h_flex()
-            .gap_1()
+            .gap_1p5()
             .items_center()
-            .rounded_full()
-            .border_1()
-            .border_color(pal.border)
-            .px_2()
-            .py_1()
             .text_caption()
             .text_color(pal.text_muted)
             .child(connectivity_dot(connectivity, pal))
@@ -191,9 +193,9 @@ impl RenderOnce for StatusBadge {
     }
 }
 
-/// Connectivity indicator: connected is solid and offline is hollow, so those
-/// never depend on hue alone. Reconnecting takes the connecting amber and is
-/// always named in words too, beside the dot or in its card's hover tip.
+/// Connected is solid and offline is hollow, so those never depend on hue
+/// alone. Reconnecting takes the connecting amber and is always named in words
+/// too, beside the dot or in its card's hover tip.
 pub(super) fn connectivity_dot(connectivity: Connectivity, pal: Palette) -> impl IntoElement {
     let dot = div().size_1p5().rounded_full().border_1();
     match connectivity {
@@ -204,19 +206,6 @@ pub(super) fn connectivity_dot(connectivity: Connectivity, pal: Palette) -> impl
             .debug_selector(|| "device-reconnecting".into()),
         Connectivity::Offline => dot.border_color(pal.text_muted),
     }
-}
-
-pub(super) fn sidebar_action(
-    id: &'static str,
-    icon: IconName,
-    label: SharedString,
-    handler: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    control_button(id)
-        .icon(icon)
-        .label(label)
-        .on_click(handler)
-        .flex_1()
 }
 
 pub(super) fn route_label(
@@ -239,11 +228,8 @@ pub(super) fn route_label(
     }
 }
 
-/// The receiver pairing slot a device sits in — "Slot 4" — or `None` for a
-/// device with no receiver between it and the host.
-///
-/// Called a slot, not a channel: a receiver slot is unrelated to the
-/// device's own Easy-Switch channel, and the two are easy to confuse.
+/// Called a slot, not a channel: a receiver slot is unrelated to the device's
+/// own Easy-Switch channel, and the two are easy to confuse.
 pub(super) fn receiver_slot_label(record: &DeviceRecord) -> Option<SharedString> {
     matches!(
         record.route,
@@ -252,8 +238,6 @@ pub(super) fn receiver_slot_label(record: &DeviceRecord) -> Option<SharedString>
     .then(|| tr!("device.receiver_slot_number", number => record.slot.to_string()))
 }
 
-/// How a device is reached, in words: the transport, plus the receiver slot
-/// when there is one ("Bolt receiver · Slot 4").
 pub(super) fn connection_summary(record: &DeviceRecord) -> String {
     let route = route_label(record.route.as_ref(), record.receiver_brand);
     match receiver_slot_label(record) {

@@ -1,5 +1,3 @@
-//! The `IOHIDUserDevice` behind the virtual keyboard.
-//!
 //! The device is never scheduled on a dispatch queue, so it needs no
 //! activation and no cancel handler: releasing the last reference removes
 //! it, as it does for Logi Options+'s gesture keyboard. Without a queue it
@@ -19,14 +17,12 @@ use objc2_io_kit::{
 
 use super::{REPORT_LEN, Report, SendError, Sink};
 
-/// [`REPORT_LEN`] as the `CFIndex` the report call takes.
 #[expect(
     clippy::cast_possible_wrap,
     reason = "the eight-byte report length fits a CFIndex"
 )]
 const REPORT_LEN_INDEX: CFIndex = REPORT_LEN as CFIndex;
 
-/// A created virtual HID device; dropping it removes the device.
 pub(super) struct Device(CFRetained<IOHIDUserDevice>);
 
 // SAFETY: `IOHIDUserDevice` is a CoreFoundation object, whose retain and
@@ -36,9 +32,7 @@ pub(super) struct Device(CFRetained<IOHIDUserDevice>);
 unsafe impl Send for Device {}
 
 impl Device {
-    /// Create a HID device with `descriptor` as its report descriptor and
-    /// `product`, `vendor_id` and `product_id` as its identity. `None` when
-    /// the system refuses, as it does for a process without the
+    /// `None` when the system refuses, as it does for a process without the
     /// `com.apple.developer.hid.virtual.device` entitlement.
     pub(super) fn create(
         product: &str,
@@ -54,9 +48,6 @@ impl Device {
     }
 }
 
-/// The properties a device is created with: its report descriptor as
-/// `CFData`, its product name as a `CFString`, and its vendor and product
-/// IDs as `CFNumber`s.
 pub(super) fn properties(
     product: &str,
     vendor_id: u16,
@@ -105,7 +96,6 @@ impl Sink for Device {
     }
 }
 
-/// A HID property key as the `CFString` a properties dictionary takes.
 fn key(name: &CStr) -> Option<CFRetained<CFString>> {
     name.to_str().ok().map(CFString::from_str)
 }

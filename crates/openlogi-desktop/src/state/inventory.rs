@@ -1,5 +1,3 @@
-//! Device list refresh, transient adoption, and selection.
-
 use std::collections::{BTreeMap, HashSet};
 
 use openlogi_core::config::{Config, DeviceIdentity};
@@ -17,16 +15,14 @@ use crate::state::devices::{
 };
 
 use super::device_key::DeviceKey;
-use super::events::StateEvents;
+use super::events::{RemovalOrigin, StateEvents};
 use super::load::Load;
 use super::{AppState, StateEvent};
 
 impl AppState {
-    /// Every known device model that can be resolved to an asset depot.
-    ///
-    /// This reads the UI's merged device list rather than only the latest live
-    /// inventory, so a temporarily incomplete probe can still download art for
-    /// a device restored from its persisted identity.
+    /// Reads the UI's merged device list rather than only the latest live
+    /// inventory, so a temporarily incomplete probe can still download art for a
+    /// device restored from its persisted identity.
     pub(crate) fn asset_models(&self) -> Vec<AssetTarget> {
         let mut seen = HashSet::new();
         self.devices
@@ -47,17 +43,11 @@ impl AppState {
             })
             .collect()
     }
-    /// Replace the merged device catalog from a fresh inventory snapshot,
-    /// preserving the active device by `config_key` when possible. If
-    /// the previously-selected device disappeared, the selection falls back
-    /// to index 0. Reports [`StateEvent::InventoryChanged`] when anything
-    /// actually changed.
-    ///
-    /// No-op (reporting nothing) when the rebuilt list equals the current one,
-    /// so the caller skips the window refresh. The comparison is whole-record,
-    /// which is what lets every input tier — the agent snapshot, the camera
-    /// scan, and the asset cache — share one rebuild path without any of them
-    /// needing to announce which fields it might have touched.
+    /// Reports nothing when the rebuilt list equals the current one, so the caller
+    /// skips the window refresh. The comparison is whole-record, which is what lets
+    /// every input tier — the agent snapshot, the camera scan, and the asset cache
+    /// — share one rebuild path without any of them needing to announce which
+    /// fields it might have touched.
     pub fn refresh_inventories(
         &mut self,
         inventories: &[DeviceInventory],
@@ -66,15 +56,13 @@ impl AppState {
         cameras: &[openlogi_camera::Camera],
     ) -> StateEvents {
         let new_list = build_device_list(inventories, standalone, resolver, &self.config, cameras);
-        // Adoption runs before anything else touches the config, and only for
-        // a record the snapshot read online (`DeviceRecord::sighting_key`).
         // The agent never writes config, so the GUI is the only adopter.
         //
-        // Ordering is load-bearing: `persist_identities` keys off each
-        // record's `config_key`, so running it first would write a bare
-        // canonical entry beside the un-folded legacy one — and a bare entry
-        // is exactly what `Config::resolve_device_key` must not let out-rank
-        // the legacy entry holding the user's settings.
+        // Ordering is load-bearing: `persist_identities` keys off each record's
+        // `config_key`, so running it first would write a bare canonical entry beside
+        // the un-folded legacy one — and a bare entry is exactly what
+        // `Config::resolve_device_key` must not let out-rank the legacy entry holding
+        // the user's settings.
         let adopted = self.config.edit(|config| adopt_routes(config, &new_list));
         // The fold moved those settings to the canonical key, so records built
         // a moment ago still name the key it consumed. Rebuild, or
@@ -115,15 +103,12 @@ impl AppState {
         } else if identities_changed {
             self.persist_config("device identity");
         }
-        // Whole-record equality, not a field allowlist. Most fields of a
-        // `DeviceRecord` are rendered somewhere, so almost any of them
-        // differing is a real change; an allowlist silently drops the fields
-        // nobody thought to add — `battery` and the resolved `asset` were
-        // both being swallowed here. Structural comparison also makes the
-        // guard immune to new fields, which is what an allowlist can never
-        // be. The one exception is a grace-kept card's miss count: nothing
-        // renders it, but the next merge counts on from it, so it is kept
+        // Whole-record equality, not a field allowlist: an allowlist silently drops the
+        // fields nobody thought to add — `battery` and the resolved `asset` were both
+        // being swallowed here. The one exception is a grace-kept card's miss count:
+        // nothing renders it, but the next merge counts on from it, so it is kept
         // without reporting a change.
+        let receiver_events = self.replace_receivers(inventories, &merged_list);
         if merged_list.len() == self.devices.records.len()
             && merged_list
                 .iter()
@@ -131,7 +116,7 @@ impl AppState {
                 .all(|(new, old)| new.shows_as(old))
         {
             self.devices.records = merged_list;
-            return StateEvents::none();
+            return receiver_events;
         }
 
         let previous_key = self.current_record().map(DeviceRecord::inventory_key);
@@ -205,15 +190,33 @@ impl AppState {
             .retain_present(|key| present.contains(key));
         self.disable_keys_reads
             .retain_present(|key| present.contains(key));
-        // The active device may have changed (selection fell back to index 0
-        // when the previous one vanished); re-seed the displayed DPI so it
-        // tracks the now-current device rather than the old one.
+        // The active device may have changed (selection fell back to index 0 when the
+        // previous one vanished).
         self.pointer.dpi = self.dpi_for_current();
         self.refresh_binding_projections();
         // Display state only — the agent runs its own inventory watcher and
         // rebuilds the live binding/DPI maps itself.
         StateEvent::InventoryChanged.into()
     }
+
+    /// A receiver's slots can change while every card stays the same — a
+    /// receiver plugged in with nothing on it, or a leftover pairing already
+    /// gone from the list — so they are stored and compared on their own.
+    fn replace_receivers(
+        &mut self,
+        inventories: &[DeviceInventory],
+        devices: &[DeviceRecord],
+    ) -> StateEvents {
+        let receivers = super::receivers::build_receivers(inventories, devices);
+        let changed = receivers != self.receivers;
+        self.receivers = receivers;
+        if changed {
+            StateEvent::InventoryChanged.into()
+        } else {
+            StateEvents::none()
+        }
+    }
+
     pub(crate) fn merge_inventory_snapshot(
         &mut self,
         new_list: Vec<DeviceRecord>,
@@ -228,8 +231,8 @@ impl AppState {
 
         for previous in &self.devices.records {
             let inv = previous.inventory_key();
-            // Listed again: the snapshot's record replaces the previous one
-            // whole, presence included, which ends any grace it was in.
+            // The snapshot's record replaces the previous one whole, presence included,
+            // which ends any grace it was in.
             if let Some(record) = by_key.remove(&inv).or_else(|| adopted.remove(&inv)) {
                 merged.push(record);
                 continue;
@@ -268,29 +271,24 @@ impl AppState {
         sort_device_list(&mut merged);
         merged
     }
-    /// Pair each transient direct record in the snapshot with the device it
-    /// physically is. A transient key (`…:unit:00000000`) is a half-read probe
-    /// of some existing device, not a new one (#482): when exactly one known
-    /// card sharing its `direct:<vid>:<pid>` wire identity is not live online —
-    /// so the half-read probe can only be that device — the transient record is
-    /// folded into that card instead of surfacing beside it (or evicting it).
-    /// With no such card the transient is dropped as probe noise when its wire
-    /// product is already live online, and an ambiguous one (two known
-    /// same-model cards absent) is left alone.
+    /// A transient key (`…:unit:00000000`) is a half-read probe of some existing
+    /// device, not a new one (#482): when exactly one known card sharing its
+    /// `direct:<vid>:<pid>` wire identity is not live online — so the half-read
+    /// probe can only be that device — the transient record is folded into that
+    /// card instead of surfacing beside it (or evicting it). With no such card the
+    /// transient is probe noise when its wire product is already live online, and
+    /// an ambiguous one (two known same-model cards absent) is left alone.
     ///
     /// The wire identity is compared through [`DeviceRecord::route_key`], not
-    /// `config_key`: since Task 6 a persistent record's `config_key` may
-    /// already be the device's own transport-free identity (`unit:…`) rather
-    /// than a `direct:<vid>:<pid>:…` runtime key, so `direct_key_prefix` can
-    /// no longer be relied on to parse it back out. The persisted link index
-    /// backs an offline placeholder that has already been adopted once, but
-    /// two same-model direct devices can only ever have *one* owner for a
-    /// shared `direct:<vid>:<pid>` route (`Config::adopt_route` is
-    /// exclusive), so the absent twin also needs a route-independent proof:
-    /// [`record_wire_pid`] compares the HID++ model id the offline
-    /// placeholder persisted against the one the half-read probe itself
-    /// reports (`model_info` survives a half read even when the unit id
-    /// does not).
+    /// `config_key`: since Task 6 a persistent record's `config_key` may already be
+    /// the device's own transport-free identity (`unit:…`) rather than a
+    /// `direct:<vid>:<pid>:…` runtime key, so `direct_key_prefix` can no longer be
+    /// relied on to parse it back out. The persisted link index backs an offline
+    /// placeholder that has already been adopted once, but two same-model direct
+    /// devices can only ever have *one* owner for a shared `direct:<vid>:<pid>`
+    /// route (`Config::adopt_route` is exclusive), so the absent twin also needs a
+    /// route-independent proof: [`record_wire_pid`], because `model_info` survives
+    /// a half read even when the unit id does not.
     pub(crate) fn adopt_transient_records(
         &self,
         by_key: &mut BTreeMap<String, DeviceRecord>,
@@ -305,14 +303,6 @@ impl AppState {
             let Some(prefix) = direct_key_prefix(&key) else {
                 continue;
             };
-            // A live record's own `route_key` proves wire compatibility
-            // directly. An offline placeholder carries no live route, so
-            // fall back first to its persisted link index (the route it was
-            // last adopted on) and, failing that, to a wire-pid match
-            // against the transient probe itself — the only proof available
-            // for a same-model sibling that has never been adopted, since a
-            // shared `direct:<vid>:<pid>` route can be indexed to at most one
-            // device at a time.
             let same_wire = |record: &DeviceRecord| {
                 record.is_persistent()
                     && (record.route_key == prefix
@@ -350,8 +340,7 @@ impl AppState {
                 }
                 continue;
             };
-            // Last tick's record carries the freshest identity; the offline
-            // placeholder built from config is the fallback.
+            // Last tick's record carries the freshest identity.
             let known = self
                 .devices
                 .records
@@ -370,12 +359,9 @@ impl AppState {
         }
         adopted
     }
-    /// Make the device at `idx` active. Out-of-range indices are silently
-    /// ignored so callers can pass them straight through from UI events.
-    /// Persists the new selection (by config key, not index — index isn't
-    /// stable across restarts), reloads bindings for the new device, and
-    /// pushes the new map into the hook-shared `Arc`. Reports
-    /// [`StateEvent::DeviceSelected`] only when the selection changed.
+    /// Out-of-range indices are silently ignored so callers can pass them straight
+    /// through from UI events. The selection persists by config key, not index —
+    /// index isn't stable across restarts.
     pub fn select_device(&mut self, idx: usize) -> StateEvents {
         if !self.devices.select(idx) {
             return StateEvents::none();
@@ -397,9 +383,8 @@ impl AppState {
                 self.disable_keys_reads.retry(&key);
             }
         }
-        // The pointer editor value follows the active device; adopt the newly
-        // selected device's known DPI so the panel doesn't keep showing the
-        // previous device's number until a fresh read lands.
+        // Adopt the newly selected device's known DPI so the panel doesn't keep showing
+        // the previous device's number until a fresh read lands.
         self.pointer.dpi = self.dpi_for_current();
         self.refresh_binding_projections();
         let Some(key) = self
@@ -419,21 +404,17 @@ impl AppState {
 }
 
 impl super::AppState {
-    /// Forget an offline device: drop its persisted identity, custom name,
-    /// and per-device settings, and remove its placeholder card. Live devices
-    /// are never offered this — the next inventory snapshot would simply
-    /// re-register them. Reports [`StateEvent::InventoryChanged`] once the
-    /// card is gone.
+    /// Live devices are never offered this — the next inventory snapshot would
+    /// simply re-register them.
     ///
-    /// A receiver keeps a device's pairing until it is told to drop it, and
-    /// the next inventory would bring that card back (#1581), so a device on
-    /// a receiver is unpaired first; [`Self::apply_device_unpaired`] finishes
-    /// once the receiver has answered. A connected receiver lists every slot
-    /// it pairs, so a card without a route is one whose receiver is absent:
-    /// there is nothing to unpair, and once the receiver returns its slot
-    /// shows again with a route to unpair through. The card's leftover slots
-    /// ([`DeviceRecord::stale_pairings`]) are unpaired first, one at a time,
-    /// so none of them returns as a card without its settings.
+    /// A receiver keeps a device's pairing until it is told to drop it, and the
+    /// next inventory would bring that card back (#1581), so a device on a receiver
+    /// is unpaired first. A connected receiver lists every slot it pairs, so a card
+    /// without a route is one whose receiver is absent: there is nothing to unpair,
+    /// and once the receiver returns its slot shows again with a route to unpair
+    /// through. The card's leftover slots ([`DeviceRecord::stale_pairings`]) are
+    /// unpaired first, one at a time, so none of them returns as a card without its
+    /// settings.
     pub(crate) fn forget_device(&mut self, record_key: &str) -> StateEvents {
         let Some(record) = self
             .devices
@@ -457,8 +438,8 @@ impl super::AppState {
         self.send_forget_unpair(record_key.to_string(), config_key, pending)
     }
 
-    /// Ask the receiver to drop the first of `pending`, carrying the rest so
-    /// [`Self::apply_unpaired`] can continue once it is gone.
+    /// The intent carries the rest of `pending` so [`Self::apply_unpaired`] can
+    /// continue once the first is gone.
     fn send_forget_unpair(
         &mut self,
         record_key: String,
@@ -488,8 +469,6 @@ impl super::AppState {
         }
     }
 
-    /// The display name of `record_key`'s card, or the key itself once the
-    /// card is gone.
     fn record_name(&self, record_key: &str) -> String {
         self.devices
             .records
@@ -501,10 +480,6 @@ impl super::AppState {
             )
     }
 
-    /// Ask the receiver to drop every leftover slot folded into
-    /// `record_key`'s card ([`DeviceRecord::stale_pairings`]). The device, its
-    /// card, and its settings stay; once the receiver lets a slot go, the
-    /// agent's next inventory stops listing it.
     pub(crate) fn remove_stale_pairings(&mut self, record_key: &str) -> StateEvents {
         let Some(record) = self
             .devices
@@ -517,23 +492,41 @@ impl super::AppState {
         let name = record.display_name.clone();
         let routes = record.stale_pairings.clone();
         for route in routes {
-            let sent = self.send_ipc(UnpairDevice {
-                route,
-                intent: UnpairIntent::StalePairing { name: name.clone() },
-            });
-            if !sent {
-                return StateEvent::StalePairingRemovalFailed {
-                    name,
-                    failure: UnpairFailure::AgentUnreachable,
-                }
-                .into();
+            let events = self.remove_stale_pairing(route, &name, RemovalOrigin::MainWindow);
+            if !events.is_empty() {
+                return events;
             }
         }
         StateEvents::none()
     }
 
-    /// The receiver's answer to an [`UnpairDevice`], dispatched on what the
-    /// removal was for.
+    /// Nothing local changes; the agent's next inventory stops listing the slot.
+    /// `origin` names the window that asked, so its own failure dialog answers.
+    pub(crate) fn remove_stale_pairing(
+        &mut self,
+        route: DeviceRoute,
+        name: &str,
+        origin: RemovalOrigin,
+    ) -> StateEvents {
+        let sent = self.send_ipc(UnpairDevice {
+            route,
+            intent: UnpairIntent::StalePairing {
+                name: name.to_string(),
+                origin,
+            },
+        });
+        if sent {
+            StateEvents::none()
+        } else {
+            StateEvent::StalePairingRemovalFailed {
+                name: name.to_string(),
+                failure: UnpairFailure::AgentUnreachable,
+                origin,
+            }
+            .into()
+        }
+    }
+
     pub(crate) fn apply_unpaired(
         &mut self,
         route: &DeviceRoute,
@@ -553,20 +546,23 @@ impl super::AppState {
                 config_key,
                 ..
             } => self.apply_device_unpaired(&record_key, route, config_key.as_deref(), result),
-            UnpairIntent::StalePairing { name } => match result {
+            UnpairIntent::StalePairing { name, origin } => match result {
                 Ok(()) => StateEvents::none(),
-                Err(failure) => StateEvent::StalePairingRemovalFailed { name, failure }.into(),
+                Err(failure) => StateEvent::StalePairingRemovalFailed {
+                    name,
+                    failure,
+                    origin,
+                }
+                .into(),
             },
         }
     }
 
-    /// The receiver's answer to [`Self::forget_device`]'s unpair. The
-    /// inventory rescan the unpair triggers may already have dropped the
-    /// card, so the settings go by `config_key` whether it is still shown or
-    /// not — unless the device is online again through another route, in
-    /// which case the card and settings are that pairing's now. Online
-    /// through the `route` just unpaired can only be a sighting from before
-    /// the unpair, so it does not count.
+    /// The inventory rescan the unpair triggers may already have dropped the card,
+    /// so the settings go by `config_key` whether it is still shown or not — unless
+    /// the device is online again through another route, in which case the card and
+    /// settings are that pairing's now. Online through the `route` just unpaired
+    /// can only be a sighting from before the unpair, so it does not count.
     pub(crate) fn apply_device_unpaired(
         &mut self,
         record_key: &str,
@@ -585,8 +581,7 @@ impl super::AppState {
         }
     }
 
-    /// Whether the forgotten device is online again through a route other
-    /// than `unpaired` — as its old card, or as a new card that owns the same
+    /// It may be back as its old card, or as a new card that owns the same
     /// settings.
     fn device_is_back(
         &self,
@@ -602,11 +597,10 @@ impl super::AppState {
         })
     }
 
-    /// Drop `config_key`'s settings, then the card. Dropping the config entry
-    /// *is* the deletion, so the card only follows once the write lands. A
-    /// failed save restores the persisted revision, so returning early keeps
-    /// memory, disk, and the gallery in agreement: the device honestly stays
-    /// instead of vanishing until the next inventory refresh resurrects it.
+    /// Dropping the config entry *is* the deletion, so the card only follows once
+    /// the write lands. A failed save restores the persisted revision, so returning
+    /// early keeps memory, disk, and the gallery in agreement: the device honestly
+    /// stays instead of vanishing until the next inventory refresh resurrects it.
     fn drop_device(&mut self, record_key: &str, config_key: Option<&str>) -> StateEvents {
         if let Some(config_key) = config_key {
             self.config.edit(|config| config.remove_device(config_key));
@@ -680,21 +674,19 @@ pub(super) fn persist_identities(config: &mut Config, list: &[DeviceRecord]) -> 
     changed
 }
 
-/// Fold the route of every record the snapshot read online under a
-/// persistent key ([`DeviceRecord::sighting_key`]) into its canonical config
-/// entry, so a device reached both ways in one snapshot resolves to the one
-/// entry its settings actually live under.
+/// Lets a device reached both ways in one snapshot resolve to the one entry its
+/// settings actually live under.
 ///
 /// A route two online records share cannot be attributed to either one —
 /// `route_key` for a Direct route strips the device's own identity, so two
-/// same-model direct devices seen online in the same snapshot report the
-/// *same* route key. `Config::adopt_route` is exclusive per route, so
-/// adopting it for one twin only gets it stolen back by the other on the
-/// very next tick — a persist-and-reload storm that also churns the loser's
-/// `LinkConfig` (including any per-link overrides) on every refresh. Such a
-/// route is therefore skipped entirely; the route-derived key each twin
-/// already falls back to is the correct answer when nothing can tell them
-/// apart by route alone. Returns whether any entry changed.
+/// same-model direct devices seen online in the same snapshot report the *same*
+/// route key. `Config::adopt_route` is exclusive per route, so adopting it for
+/// one twin only gets it stolen back by the other on the very next tick — a
+/// persist-and-reload storm that also churns the loser's `LinkConfig`
+/// (including any per-link overrides) on every refresh. Such a route is
+/// therefore skipped entirely; the route-derived key each twin already falls
+/// back to is the correct answer when nothing can tell them apart by route
+/// alone.
 ///
 /// The fold target is the record's *canonical* key, never its `config_key`:
 /// those differ precisely in the case adoption exists to resolve — settings
@@ -726,11 +718,9 @@ pub(super) fn adopt_routes(config: &mut Config, list: &[DeviceRecord]) -> bool {
     adopted
 }
 
-/// The devices in `new` that changed a setting themselves since `old` — Fn
-/// lock toggled on the keyboard, a DPI button — and whose readings must be
-/// re-read. Only a record still on its route qualifies: a revision is
-/// counted per channel, and a device that moved has its reads dropped
-/// instead.
+/// These devices' readings must be re-read. Only a record still on its route
+/// qualifies: a revision is counted per channel, and a device that moved has
+/// its reads dropped instead.
 pub(super) fn settings_moved(old: &[DeviceRecord], new: &[DeviceRecord]) -> Vec<DeviceKey> {
     new.iter()
         .filter(|new| {
@@ -744,9 +734,7 @@ pub(super) fn settings_moved(old: &[DeviceRecord], new: &[DeviceRecord]) -> Vec<
         .collect()
 }
 
-/// The devices in `new` that came back online since `old`: offline before,
-/// or online on another route. The agent writes their saved settings again
-/// when they connect.
+/// The agent writes a device's saved settings again when it connects.
 pub(super) fn reconnected(old: &[DeviceRecord], new: &[DeviceRecord]) -> Vec<DeviceKey> {
     new.iter()
         .filter(|new| {

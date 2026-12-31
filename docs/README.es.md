@@ -48,6 +48,8 @@
     <img alt="Português" src="https://img.shields.io/badge/Portugu%C3%AAs-lightgrey?style=flat"></a>
     <a href="README.tr.md">
     <img alt="Türkçe" src="https://img.shields.io/badge/T%C3%BCrk%C3%A7e-lightgrey?style=flat"></a>
+    <a href="README.fa.md">
+    <img alt="فارسی" src="https://img.shields.io/badge/%D9%81%D8%A7%D8%B1%D8%B3%DB%8C-lightgrey?style=flat"></a>
 </div>
 
 <p align="center">
@@ -159,7 +161,7 @@ Las funciones disponibles dependen de lo que informe cada dispositivo; la aplica
 | --- | --- | --- | --- |
 | Reasignación de botones del ratón y gestos | ✓ | ✓ | ✓ |
 | Reasignación de las teclas F del teclado | ✓ | ✓ | — |
-| Perfiles por aplicación | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME con la [extensión complementaria](../crates/openlogi-hook/gnome-shell-extension/README.md) |
+| Perfiles por aplicación | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME con la [extensión complementaria](../crates/openlogi-hook/gnome-shell-extension/README.md), KDE Plasma con el [script complementario](../crates/openlogi-hook/kwin-script/README.md) |
 | El perfil del ratón sigue a la ventana bajo el puntero | ✓ | ✓ | Solo X11 |
 | Teclas multimedia | Nativo | Nativo | D-Bus MPRIS |
 | Acciones del gestor de ventanas (escritorios, Mission Control, …) | Nativo | Equivalentes nativos | GNOME, KDE (KWin), Hyprland; algunas acciones exclusivas de macOS no hacen nada |

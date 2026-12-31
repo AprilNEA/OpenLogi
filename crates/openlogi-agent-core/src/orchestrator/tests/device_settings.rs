@@ -11,9 +11,6 @@ use super::*;
 use crate::receiver_access::ExclusiveAccessReason;
 use crate::test_support::publish_dpi_mouse;
 
-/// A wheel-hold button scrolls sideways the way its main wheel scrolls: with
-/// the native invert bit, as the link it is reached by is set; without it, as
-/// the hook reverses it from the device-level setting.
 #[test]
 fn held_wheel_inversion_follows_the_main_wheel_on_its_link() {
     let mut config = Config::default();
@@ -87,7 +84,7 @@ fn configured_wheel_mode_gates_resolution_and_inversion_independently() {
         ..Capabilities::default()
     });
     assert_eq!(
-        configured_wheel_mode(&config, &device, true),
+        configured_wheel_mode(&config, &device, true, Some("a")),
         Some(WheelModeChange::Resolution(ScrollResolution::Low))
     );
 
@@ -96,18 +93,22 @@ fn configured_wheel_mode_gates_resolution_and_inversion_independently() {
         scroll_inversion: true,
         ..Capabilities::default()
     });
+    // The selected device's invert bit is cleared when the hook can reverse the
+    // wheel in software, so a zooming wheel keeps its own direction.
+    let selected_inversion = if openlogi_hook::SOFTWARE_SCROLL_INVERSION {
+        WheelModeChange::Inversion(false)
+    } else {
+        WheelModeChange::Inversion(true)
+    };
     assert_eq!(
-        configured_wheel_mode(&config, &device, true),
-        Some(WheelModeChange::Inversion(true))
+        configured_wheel_mode(&config, &device, true, Some("a")),
+        Some(selected_inversion)
     );
 
     device.capabilities = None;
-    assert_eq!(configured_wheel_mode(&config, &device, true), None);
+    assert_eq!(configured_wheel_mode(&config, &device, true, None), None);
 }
 
-/// Momentum scrolling measures the diverted wheel's speed, so with it on for
-/// the device the divert asks for high-resolution reports; off, the wheel
-/// reports as before.
 #[test]
 fn momentum_scrolling_diverts_the_wheel_in_high_resolution() {
     let mut config = Config::default();
@@ -125,7 +126,6 @@ fn momentum_scrolling_diverts_the_wheel_in_high_resolution() {
     assert!(!divert(&config));
     config.app_settings.momentum_scrolling.enabled = true;
     assert!(divert(&config));
-    // The device's own setting wins over the app-wide default.
     config.set_device_momentum_scrolling(
         "a",
         Some(openlogi_core::config::MomentumScrolling::default()),
@@ -133,10 +133,6 @@ fn momentum_scrolling_diverts_the_wheel_in_high_resolution() {
     assert!(!divert(&config), "this mouse turned it off for itself");
 }
 
-/// Smooth scrolling diverts the wheel only with the device's opt-in, its
-/// `0x2121` wheel, the mouse hook and mouse capture. The divert carries the
-/// settings the re-apply would write, and the re-apply stands down while the
-/// session owns the wheel.
 #[test]
 fn the_main_wheel_is_diverted_only_with_every_gate_open() {
     let mut config = Config::default();
@@ -159,16 +155,15 @@ fn the_main_wheel_is_diverted_only_with_every_gate_open() {
         })
     );
     assert_eq!(
-        configured_wheel_mode(&config, &device, true),
+        configured_wheel_mode(&config, &device, true, Some("a")),
         None,
         "the capture session writes the mode with its divert"
     );
 
-    // Without the hook nothing may post the scrolling: the wheel stays
-    // native and the re-apply writes its mode as before.
     assert_eq!(main_wheel_divert(&config, &device, false), None);
+    // Without the hook, native inversion carries the saved direction.
     assert_eq!(
-        configured_wheel_mode(&config, &device, false),
+        configured_wheel_mode(&config, &device, false, Some("a")),
         Some(WheelModeChange::ResolutionAndInversion {
             resolution: ScrollResolution::High,
             inverted: true,
@@ -200,9 +195,6 @@ fn the_main_wheel_is_diverted_only_with_every_gate_open() {
     assert_eq!(main_wheel_divert(&config, &device, true), None, "opted out");
 }
 
-/// The agent's own wheel-mode writes, the reconnect re-apply and the reload
-/// push, leave a smooth wheel to the session that diverts it, and write its
-/// mode again once the hook that posts its scrolling goes away.
 #[test]
 fn the_agent_writes_no_wheel_mode_under_a_diverting_session() {
     let mut config = Config::default();
@@ -233,7 +225,125 @@ fn configured_wheel_mode_leaves_unset_resolution_unmanaged() {
         ..Capabilities::default()
     });
 
-    assert_eq!(configured_wheel_mode(&config, &device, true), None);
+    assert_eq!(
+        configured_wheel_mode(&config, &device, true, Some("a")),
+        None
+    );
+}
+
+#[test]
+fn native_wheel_inversion_stays_on_unselected_devices() {
+    let mut config = Config::default();
+    config.set_invert_scroll("inverted", true);
+    config.set_invert_scroll("plain", false);
+    let wheel = Capabilities {
+        hires_wheel: false,
+        scroll_inversion: true,
+        ..Capabilities::default()
+    };
+    let inverted_mouse = || {
+        let mut device = dev("inverted", 1, true);
+        device.capabilities = Some(wheel);
+        device
+    };
+    assert_eq!(
+        configured_wheel_mode(&config, &inverted_mouse(), true, Some("plain")),
+        Some(WheelModeChange::Inversion(true)),
+        "firmware carries inversion when this mouse is not selected"
+    );
+    let selected_inverted = if openlogi_hook::SOFTWARE_SCROLL_INVERSION {
+        WheelModeChange::Inversion(false)
+    } else {
+        WheelModeChange::Inversion(true)
+    };
+    assert_eq!(
+        configured_wheel_mode(&config, &inverted_mouse(), true, Some("inverted")),
+        Some(selected_inverted),
+        "the selected mouse clears the bit for software reversal when the hook can replace it"
+    );
+}
+
+/// Toggling Accessibility must swap firmware and software inversion without
+/// leaving both on or neither on.
+#[test]
+fn native_wheel_hook_handoff() {
+    let mut config = Config::default();
+    config.set_invert_scroll("a", true);
+    config.set_selected_device(Some("a".into()));
+    let mut device = dev("a", 1, true);
+    device.capabilities = Some(Capabilities {
+        scroll_inversion: true,
+        ..Capabilities::default()
+    });
+    let mut orch = orchestrator(config);
+    orch.devices = vec![device];
+    orch.current = 0;
+
+    orch.set_os_mouse_hook_available(true);
+    let hook_on = orch.wheel_mode_change(&orch.devices[0]);
+    assert_eq!(
+        orch.published_scroll_inversion.load(Ordering::Relaxed),
+        openlogi_hook::SOFTWARE_SCROLL_INVERSION,
+        "software inversion follows the hook only where it can replace firmware"
+    );
+
+    orch.set_os_mouse_hook_available(false);
+    assert_eq!(
+        orch.wheel_mode_change(&orch.devices[0]),
+        Some(WheelModeChange::Inversion(true)),
+        "firmware carries inversion when the hook is gone"
+    );
+    assert!(
+        !orch.published_scroll_inversion.load(Ordering::Relaxed),
+        "software inversion stands down without the hook"
+    );
+
+    orch.set_os_mouse_hook_available(true);
+    let hook_on_again = orch.wheel_mode_change(&orch.devices[0]);
+    if openlogi_hook::SOFTWARE_SCROLL_INVERSION {
+        assert_eq!(hook_on, Some(WheelModeChange::Inversion(false)));
+        assert_eq!(hook_on_again, Some(WheelModeChange::Inversion(false)));
+    } else {
+        assert_eq!(hook_on, Some(WheelModeChange::Inversion(true)));
+        assert_eq!(hook_on_again, Some(WheelModeChange::Inversion(true)));
+    }
+}
+
+#[test]
+fn publish_scroll_inversion_uses_the_link_override() {
+    let mut device = dev("mouse", 1, true);
+    device.capabilities = Some(Capabilities {
+        scroll_inversion: true,
+        ..Capabilities::default()
+    });
+    let mut config = Config::default();
+    config.set_selected_device(Some("mouse".into()));
+    config.set_invert_scroll("mouse", false);
+    config
+        .devices
+        .get_mut("mouse")
+        .expect("device")
+        .links
+        .insert(
+            stable_id(&device).route_key(),
+            LinkConfig {
+                overrides: openlogi_core::config::LinkOverrides {
+                    invert_scroll: Some(true),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+    let mut orch = orchestrator(config);
+    orch.set_os_mouse_hook_available(true);
+    orch.devices = vec![device];
+    orch.current = 0;
+    orch.rebuild();
+    assert_eq!(
+        orch.published_scroll_inversion.load(Ordering::Relaxed),
+        openlogi_hook::SOFTWARE_SCROLL_INVERSION,
+        "the link override turns software inversion on where it can replace firmware"
+    );
 }
 
 #[test]
@@ -246,14 +356,12 @@ fn configured_report_rate_needs_the_feature_and_a_saved_rate() {
         easy_switch: false,
         ..Capabilities::default()
     });
-    // Nothing saved: the device keeps its own rate.
     assert_eq!(configured_report_rate(&config, &device), None);
     config.set_report_rate("a", ReportRate::new(2000));
     assert_eq!(
         configured_report_rate(&config, &device),
         Some(ReportRate::new(2000))
     );
-    // A device without either report-rate feature is never written.
     device.capabilities = Some(Capabilities::default());
     assert_eq!(configured_report_rate(&config, &device), None);
     device.capabilities = None;
@@ -268,11 +376,9 @@ fn configured_force_sensing_needs_the_capability_and_a_saved_force() {
         force_sensing: true,
         ..Capabilities::default()
     });
-    // Nothing saved: the device keeps its own force.
     assert_eq!(configured_force_sensing(&config, &device), None);
     config.set_force_sensing("a", 4500);
     assert_eq!(configured_force_sensing(&config, &device), Some(4500));
-    // A device whose force software may not change is never written.
     device.capabilities = Some(Capabilities::default());
     assert_eq!(configured_force_sensing(&config, &device), None);
     device.capabilities = None;
@@ -321,7 +427,6 @@ fn bolt(slot: u8) -> DeviceRoute {
     }
 }
 
-/// A keyboard in `slot` whose `0x0003` unit ID is `unit`.
 fn keyboard_with_unit(key: &str, slot: u8, unit: u8, online: bool) -> AgentDevice {
     let mut keyboard = dev(key, slot, online);
     keyboard.kind = openlogi_core::device::DeviceKind::Keyboard;
@@ -346,7 +451,6 @@ fn linking(links: &[(&str, &[&str])]) -> Config {
     config
 }
 
-/// The cookie write for the device `key` in Bolt `slot`.
 fn cookie_write(
     key: &str,
     slot: u8,
@@ -478,7 +582,6 @@ fn a_pending_clear_is_dropped_when_the_link_comes_back() {
 
 #[test]
 fn a_clear_that_did_not_finish_runs_on_the_next_reconnect() {
-    // The write failed, timed out, or found the mouse gone.
     let devices = [
         keyboard_with_unit("keyboard", 1, 1, true),
         dev("mouse", 2, true),
@@ -611,6 +714,26 @@ fn a_reconnect_links_each_pair_that_the_device_is_part_of() {
 }
 
 #[test]
+fn host_switch_target_prefers_online_bolt_pairing() {
+    let config = linking(&[("keyboard", &["mouse"])]);
+    let unit = [0, 0, 0, 42];
+    let mut stale = dev("mouse", 2, false);
+    stale.unit_id = unit;
+    let mut live = dev("mouse", 4, true);
+    live.unit_id = unit;
+    let devices = [keyboard_with_unit("keyboard", 1, 1, true), stale, live];
+
+    let links = host_switch_links(&config, &devices);
+
+    assert_eq!(links.len(), 1);
+    assert_eq!(
+        links[0].targets,
+        vec![bolt(4)],
+        "the online route must win over an older offline slot"
+    );
+}
+
+#[test]
 fn host_switch_links_keep_sleeping_targets_but_require_online_keyboard() {
     let mut config = Config::default();
     config
@@ -715,8 +838,6 @@ fn dpi_shift_returns_to_the_dpi_saved_for_the_current_link() {
     assert_eq!(state.current, Some(Dpi::new(800)));
 }
 
-/// A DPI written from the Pointer panel is where a DPI shift returns, even
-/// when it equals the saved DPI and a reload therefore changes nothing.
 #[tokio::test]
 async fn a_panel_dpi_write_is_where_a_dpi_shift_returns() {
     let mut config = Config::default();
@@ -728,7 +849,6 @@ async fn a_panel_dpi_write_is_where_a_dpi_shift_returns() {
     orch.devices = vec![mouse];
     orch.rebuild();
     publish_dpi_mouse(&orch.shared.channel_registry, route.clone(), || true).await;
-    // A preset action picks 800.
     if let Ok(mut cycles) = orch.shared.dpi_cycle.write() {
         cycles.by_key.get_mut("mouse").unwrap().set(0);
     }
@@ -744,8 +864,7 @@ async fn a_panel_dpi_write_is_where_a_dpi_shift_returns() {
     assert_eq!(dpi.by_key["mouse"].index, 1);
 }
 
-/// A panel write the mouse rejects is not where a DPI shift returns. The
-/// mouse may be anywhere then, so the shift reads it.
+/// The mouse may be anywhere after a rejected write, so the shift reads it.
 #[tokio::test]
 async fn a_rejected_panel_dpi_write_makes_a_dpi_shift_read_the_mouse() {
     let mut config = Config::default();
@@ -756,7 +875,6 @@ async fn a_rejected_panel_dpi_write_makes_a_dpi_shift_read_the_mouse() {
     orch.devices = vec![mouse];
     orch.rebuild();
     publish_dpi_mouse(&orch.shared.channel_registry, route.clone(), || false).await;
-    // A preset action picked 800 earlier.
     if let Ok(mut cycles) = orch.shared.dpi_cycle.write() {
         cycles.by_key.get_mut("mouse").unwrap().set(0);
     }
@@ -772,8 +890,6 @@ async fn a_rejected_panel_dpi_write_makes_a_dpi_shift_read_the_mouse() {
     assert_eq!(dpi.by_key["mouse"].current, None);
 }
 
-/// A preset picked while a panel write runs stays, even when the mouse
-/// rejects the panel write.
 #[tokio::test]
 async fn a_rejected_panel_dpi_write_keeps_a_preset_picked_meanwhile() {
     let mut config = Config::default();
@@ -807,8 +923,7 @@ async fn a_rejected_panel_dpi_write_keeps_a_preset_picked_meanwhile() {
     assert_eq!(dpi.by_key["mouse"].current, Some(Dpi::new(800)));
 }
 
-/// A DPI write a newer one superseded before its turn writes nothing and
-/// says so, so the caller does not save a DPI the mouse never took.
+/// The caller must not save a DPI the mouse never took.
 #[tokio::test]
 async fn a_superseded_dpi_write_answers_superseded_without_writing() {
     let mouse = dev("mouse", 1, true);
@@ -844,9 +959,8 @@ async fn a_superseded_dpi_write_answers_superseded_without_writing() {
     assert_eq!(writes.load(Ordering::SeqCst), 1);
 }
 
-/// A mouse that reconnects is back at its onboard DPI, so a DPI shift reads
-/// it again instead of returning to a reading from before. A reload keeps
-/// the reading, since the mouse did not change.
+/// A mouse that reconnects is back at its onboard DPI. A reload keeps the
+/// reading, since the mouse did not change.
 #[test]
 fn a_reconnect_forgets_the_dpi_read_before_a_shift() {
     let mouse = || dev("mouse", 1, true);
@@ -915,11 +1029,10 @@ fn keyboard(key: &str, slot: u8, online: bool) -> AgentDevice {
 #[test]
 fn keyboard_spec_diverts_exactly_the_bound_controls() {
     let mut config = Config::default();
-    // A catalogued key and a key OpenLogi has no catalog row for — both
-    // stored, both diverted by their CID. A key explicitly bound to
-    // `Action::None` is stored too, and is diverted just the same: presence
-    // in the config is the user's explicit choice to suppress it (#1747),
-    // not a reason to leave it native.
+    // A catalogued key and a key OpenLogi has no catalog row for. A key explicitly
+    // bound to `Action::None` is diverted just the same: presence in the config is
+    // the user's explicit choice to suppress it (#1747), not a reason to leave it
+    // native.
     config.set_binding(
         "kbd",
         ButtonId::control(0x010a),
@@ -959,10 +1072,6 @@ fn keyboard_spec_diverts_exactly_the_bound_controls() {
     assert_eq!(spec.config_key, "kbd");
 }
 
-/// Bound keypad grid keys carry the same gate as controls but change no
-/// firmware: they publish the spec — the observed set is capture identity —
-/// keyed by their wire index, and an `Action::None` one is left native like
-/// any other unbound key.
 #[test]
 fn grid_only_bindings_publish_their_index_set() {
     let mut config = Config::default();
@@ -1015,8 +1124,6 @@ fn keyboard_spec_is_absent_without_a_real_binding_or_for_a_disabled_keyboard() {
     );
 }
 
-/// A G-series keyboard's G-key row is OpenLogi's only once the user takes it
-/// over, bound or not, and then its M keys follow the cluster mode.
 #[test]
 fn a_taken_over_g_key_row_captures_without_bindings() {
     use openlogi_core::binding::ModeKey;
@@ -1067,9 +1174,7 @@ fn a_taken_over_g_key_row_captures_without_bindings() {
     );
 }
 
-/// Every bound keyboard-family device captures at once, each on its own
-/// route with its own keys and bindings — asleep or not — so a keyboard and
-/// a keypad never compete for one session.
+/// A keyboard and a keypad must never compete for one session.
 #[test]
 fn every_bound_keyboard_publishes_its_own_spec() {
     let mut config = Config::default();
@@ -1109,9 +1214,8 @@ fn every_bound_keyboard_publishes_its_own_spec() {
     );
 }
 
-/// Two inventory entries on one route — a direct route names only a VID/PID —
-/// still reach one device, so they publish one spec: the online entry's, and
-/// with both asleep the first in inventory order.
+/// A direct route names only a VID/PID, so two inventory entries on one route
+/// still reach one device.
 #[test]
 fn entries_sharing_a_route_publish_one_spec_preferring_the_online_one() {
     let mut config = Config::default();
@@ -1135,8 +1239,6 @@ fn entries_sharing_a_route_publish_one_spec_preferring_the_online_one() {
 
 #[test]
 fn keyboard_spec_skips_a_keyboard_with_no_bound_controls() {
-    // Two keyboards, bindings only on the one inventory order puts second:
-    // the session goes to the bound keyboard, not to the first one found.
     let mut config = Config::default();
     config.set_binding(
         "bound",
@@ -1147,8 +1249,6 @@ fn keyboard_spec_skips_a_keyboard_with_no_bound_controls() {
     orch.devices = vec![keyboard("unbound", 1, true), keyboard("bound", 2, true)];
     assert_eq!(sole_keyboard_spec(&orch).expect("spec").config_key, "bound");
 
-    // An unbound keyboard being online does not make it a candidate: the
-    // bound one holds the session even while asleep.
     orch.devices = vec![keyboard("unbound", 1, true), keyboard("bound", 2, false)];
     assert_eq!(sole_keyboard_spec(&orch).expect("spec").config_key, "bound");
 }
@@ -1169,11 +1269,31 @@ fn keyboard_spec_ignores_an_unbound_stale_slot_while_the_live_keyboard_sleeps() 
     assert_eq!(sole_keyboard_spec(&orch).expect("spec").config_key, "live");
 }
 
+/// A keyboard paired to two slots of one receiver has an entry per slot under
+/// one key. Both keep their spec, so a running session survives a nap.
+#[test]
+fn keyboard_specs_say_which_of_two_links_is_online() {
+    let mut config = Config::default();
+    config.set_binding(
+        "kbd",
+        ButtonId::control(0x010a),
+        Binding::Single(Action::Screenshot),
+    );
+    let mut orch = orchestrator(config);
+    orch.devices = vec![keyboard("kbd", 1, false), keyboard("kbd", 3, true)];
+    assert_eq!(
+        orch.keyboard_specs_for()
+            .iter()
+            .map(|spec| spec.online)
+            .collect::<Vec<_>>(),
+        [false, true]
+    );
+}
+
 #[test]
 fn keyboard_spec_never_diverts_reserved_controls() {
-    // The Easy-Switch host keys belong to the host-switch session and the
-    // primary clicks must never be swallowed; a binding that names one is
-    // left native, and a binding naming only those publishes no session.
+    // The Easy-Switch host keys belong to the host-switch session and the primary
+    // clicks must never be swallowed.
     let mut config = Config::default();
     config.set_binding(
         "kbd",
@@ -1208,7 +1328,7 @@ fn keyboard_spec_never_diverts_reserved_controls() {
     );
 }
 
-/// The registry's MX Creative Keypad, wired: a route the LCD lookup knows.
+/// A route the LCD lookup knows.
 fn wired_keypad(key: &str, online: bool) -> AgentDevice {
     let keypad = &openlogi_device_registry::keypad::KEYPADS[0];
     AgentDevice {
@@ -1222,9 +1342,8 @@ fn wired_keypad(key: &str, online: bool) -> AgentDevice {
     }
 }
 
-/// Each grid key shows its bound action's glyph, and a key that does nothing
-/// — unbound, or bound to `None` — shows nothing: the same "bound" rule the
-/// capture set uses, so a lit key always does something.
+/// The same "bound" rule the capture set uses, so a lit key always does
+/// something.
 #[test]
 fn keypad_key_faces_follow_the_bound_actions() {
     use crate::watchers::key_display::KeyFace;
@@ -1258,9 +1377,6 @@ fn keypad_key_faces_follow_the_bound_actions() {
     assert_eq!(spec.display.key_size, 118);
 }
 
-/// Only a device whose panel the registry describes gets a spec — a bound
-/// numpad-kind device on another route does not — and a keypad that is
-/// offline or disabled publishes nothing to paint.
 #[test]
 fn key_display_specs_need_a_present_enabled_display_keypad() {
     let mut config = Config::default();
@@ -1282,8 +1398,8 @@ fn key_display_specs_need_a_present_enabled_display_keypad() {
     assert!(orch.key_display_specs_for().is_empty());
 }
 
-/// The wired keypad as the enumerator reports it, so a test drives the
-/// orchestrator's own reconnect handling through inventory refreshes.
+/// Lets a test drive the orchestrator's own reconnect handling through
+/// inventory refreshes.
 fn keypad_inventory(online: bool) -> DeviceInventory {
     let keypad = &openlogi_device_registry::keypad::KEYPADS[0];
     let mut inventory = direct_inventory(None, [1, 2, 3, 4]);
@@ -1305,10 +1421,8 @@ fn panel_generation(orch: &Orchestrator) -> u64 {
     spec.generation
 }
 
-/// The panel repaints whenever the keypad's volatile settings re-apply: on
-/// coming back online, and on a reconnect the snapshot cannot show — its own
-/// `0x1d4b` broadcast or a replaced channel, which arrive as a forced
-/// re-apply. A steady snapshot and its confirming re-applies repaint nothing.
+/// A reconnect the snapshot cannot show — the keypad's own `0x1d4b` broadcast
+/// or a replaced channel — arrives as a forced re-apply.
 #[test]
 fn every_keypad_reconnect_moves_its_panel_generation() {
     let mut orch = orchestrator(Config::default());
@@ -1334,8 +1448,6 @@ fn every_keypad_reconnect_moves_its_panel_generation() {
     );
 }
 
-/// Another device coming online moves only its own epoch, so the keypad
-/// keeps what it shows.
 #[test]
 fn another_device_reconnecting_leaves_the_keypad_painted() {
     let mut orch = orchestrator(Config::default());
@@ -1388,8 +1500,6 @@ fn on_page(number: u8, key: GridKey) -> ButtonId {
     })
 }
 
-/// A two-page keypad: Copy on page 1's middle key, Paste on page 2's middle
-/// and Undo on page 2's top-left.
 fn paged_keypad() -> Orchestrator {
     let mut config = Config::default();
     config.set_keypad_pages("keypad", page(2));
@@ -1413,9 +1523,6 @@ fn paged_keypad() -> Orchestrator {
     orch
 }
 
-/// The capture session observes every key bound on any page, so turning the
-/// page swaps only what a press dispatches — the capture identity, and with
-/// it the running session, stays put.
 #[test]
 fn a_page_turn_swaps_dispatch_without_changing_the_observed_keys() {
     use crate::runtime::PageTurn;
@@ -1438,7 +1545,6 @@ fn a_page_turn_swaps_dispatch_without_changing_the_observed_keys() {
             .bindings
             .contains_key(&ButtonId::grid(GridKey::TopLeft))
     );
-    // Two pages: the paging buttons are bound to the page actions.
     assert_eq!(
         first.bindings.get(&ButtonId::Control(
             openlogi_core::binding::Cid::RIGHT_PAGING
@@ -1491,8 +1597,6 @@ fn the_lcd_follows_the_current_page_and_turns_wrap() {
     );
 }
 
-/// A single-page device has nothing to turn, a turn with no device is
-/// dropped, and a page the config has since removed reads as page 1.
 #[test]
 fn page_turns_need_pages_and_a_removed_page_falls_back_to_the_first() {
     use crate::runtime::PageTurn;

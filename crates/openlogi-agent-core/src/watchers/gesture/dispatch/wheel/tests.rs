@@ -1,5 +1,3 @@
-//! Thumb-wheel state-transition tests.
-
 use super::*;
 
 /// The resolutions traced off an MX Master 4 over Bolt: 20 ratchets per
@@ -22,6 +20,12 @@ fn scroll_delta(output: WheelOutput) -> ScrollDelta {
         panic!("expected fractional scroll output");
     };
     delta
+}
+
+fn rolling(action: &Action, scale: ScrollScale, now: Instant) -> WheelDirection {
+    let mut direction = WheelDirection::default();
+    direction.advance(action, SCROLL_DEAD_ZONE, scale, now);
+    direction
 }
 
 fn assert_distance(actual: f64, expected: f64) {
@@ -82,8 +86,11 @@ fn a_revolution_scrolls_its_native_amount_however_finely_the_wheel_reports() {
     let now = Instant::now();
     let mut distance = 0.0;
     for _ in 0..120 {
-        distance +=
-            scroll_delta(direction.advance(&Action::HorizontalScrollRight, 1, scale, now)).x();
+        if let WheelOutput::Scroll(delta) =
+            direction.advance(&Action::HorizontalScrollRight, 1, scale, now)
+        {
+            distance += delta.x();
+        }
     }
     assert_distance(distance, 20.0);
 }
@@ -95,19 +102,24 @@ fn sensitivity_multiplies_the_native_amount() {
     let now = Instant::now();
     let mut distance = 0.0;
     for _ in 0..120 {
-        distance +=
-            scroll_delta(direction.advance(&Action::HorizontalScrollRight, 1, scale, now)).x();
+        if let WheelOutput::Scroll(delta) =
+            direction.advance(&Action::HorizontalScrollRight, 1, scale, now)
+        {
+            distance += delta.x();
+        }
     }
     assert_distance(distance, 40.0);
 }
 
 #[test]
 fn sub_tick_distance_is_emitted_without_integer_accumulation() {
-    let output = WheelDirection::default().advance(
+    let now = Instant::now();
+    let scale = unscaled(ThumbwheelSensitivity::from_rounded(7.0));
+    let output = rolling(&Action::HorizontalScrollRight, scale, now).advance(
         &Action::HorizontalScrollRight,
         1,
-        unscaled(ThumbwheelSensitivity::from_rounded(7.0)),
-        Instant::now(),
+        scale,
+        now,
     );
     assert_eq!(
         output,
@@ -132,7 +144,7 @@ fn all_scroll_bindings_emit_on_their_configured_axis_and_sign() {
         ),
     ] {
         assert_eq!(
-            WheelDirection::default().advance(&action, 1, scale, now),
+            rolling(&action, scale, now).advance(&action, 1, scale, now),
             WheelOutput::Scroll(expected)
         );
     }
@@ -140,9 +152,9 @@ fn all_scroll_bindings_emit_on_their_configured_axis_and_sign() {
 
 #[test]
 fn scroll_scale_changes_apply_only_to_the_current_delta() {
-    let mut direction = WheelDirection::default();
     let now = Instant::now();
     let traced = ScrollScale::new(TRACED, ThumbwheelSensitivity::DEFAULT);
+    let mut direction = rolling(&Action::HorizontalScrollRight, traced, now);
 
     assert_distance(
         scroll_delta(direction.advance(&Action::HorizontalScrollRight, 1, traced, now)).x(),
@@ -151,11 +163,11 @@ fn scroll_scale_changes_apply_only_to_the_current_delta() {
     assert_eq!(
         direction.advance(
             &Action::HorizontalScrollRight,
-            1,
+            SCROLL_DEAD_ZONE,
             unscaled(ThumbwheelSensitivity::DEFAULT),
             now,
         ),
-        WheelOutput::Scroll(ScrollDelta::wheel_ticks(1.0, 0.0)),
+        WheelOutput::Scroll(ScrollDelta::wheel_ticks(f64::from(SCROLL_DEAD_ZONE), 0.0)),
         "the new resolution must not combine with hidden old-scale progress"
     );
 }
@@ -258,9 +270,7 @@ fn a_continuous_spin_fires_a_custom_action_once_until_the_wheel_pauses() {
 
 /// Reverted line (pre-53b89318): `last_fired.is_some_and(|t| now - t < ACTION_COOLDOWN)`.
 /// Twenty-ms reports across 600 ms cross that fire-based window at 200 ms, so a
-/// threshold-1 binding refires mid-spin. That is why
-/// [`a_continuous_spin_fires_a_custom_action_once_until_the_wheel_pauses`] fails
-/// when the fix is reverted.
+/// threshold-1 binding refires mid-spin.
 #[test]
 fn continuous_spin_counter_proof_fire_based_cooldown_refires() {
     let start = Instant::now();
@@ -422,7 +432,6 @@ fn sensitivity_changes_discard_progress_and_cooldown() {
 
 #[test]
 fn a_repeatable_action_fires_once_per_threshold_crossed_in_one_swipe() {
-    // Volume bindings repeat across thresholds and bypass the discrete cooldown.
     let mut direction = WheelDirection::default();
     let now = Instant::now();
     let scale = unscaled(ThumbwheelSensitivity::DEFAULT);
@@ -433,7 +442,6 @@ fn a_repeatable_action_fires_once_per_threshold_crossed_in_one_swipe() {
         WheelOutput::FireAction(3),
         "a swipe spanning three thresholds at once must fire three times"
     );
-    // The very next event, an instant later, still fires — no cooldown gate.
     assert_eq!(
         direction.advance(&Action::VolumeUp, threshold, scale, now),
         WheelOutput::FireAction(1),
@@ -443,7 +451,6 @@ fn a_repeatable_action_fires_once_per_threshold_crossed_in_one_swipe() {
 
 #[test]
 fn a_single_event_never_fires_more_than_the_repeat_cap() {
-    // A maximum report at threshold 1 must still respect the per-event cap.
     let mut direction = WheelDirection::default();
     let now = Instant::now();
     let scale = unscaled(ThumbwheelSensitivity::MAX);
@@ -457,7 +464,6 @@ fn a_single_event_never_fires_more_than_the_repeat_cap() {
 
 #[test]
 fn a_capped_event_discards_its_excess_distance_instead_of_carrying_it_over() {
-    // Distance discarded by the cap must not create another burst on a later nudge.
     let mut direction = WheelDirection::default();
     let now = Instant::now();
     let scale = unscaled(ThumbwheelSensitivity::MAX);
@@ -505,8 +511,8 @@ fn changing_modes_discards_discrete_progress() {
         WheelOutput::Idle
     );
     assert_eq!(
-        direction.advance(&Action::HorizontalScrollRight, 1, scale, now),
-        WheelOutput::Scroll(ScrollDelta::wheel_ticks(1.0, 0.0))
+        direction.advance(&Action::HorizontalScrollRight, SCROLL_DEAD_ZONE, scale, now),
+        WheelOutput::Scroll(ScrollDelta::wheel_ticks(f64::from(SCROLL_DEAD_ZONE), 0.0))
     );
     assert_eq!(
         direction.advance(&Action::VolumeUp, 1, scale, now),
@@ -556,5 +562,58 @@ fn stale_custom_progress_decays() {
     assert_eq!(
         direction.advance(&Action::VolumeUp, threshold - 1, scale, after_decay),
         WheelOutput::FireAction(1)
+    );
+}
+
+#[test]
+fn a_touch_below_the_dead_zone_does_not_scroll() {
+    let mut direction = WheelDirection::default();
+    let now = Instant::now();
+    let scale = unscaled(ThumbwheelSensitivity::DEFAULT);
+    let later = now + ACTION_DECAY + Duration::from_millis(1);
+
+    for (magnitude, at) in [(SCROLL_DEAD_ZONE - 1, now), (SCROLL_DEAD_ZONE - 1, later)] {
+        assert_eq!(
+            direction.advance(&Action::HorizontalScrollRight, magnitude, scale, at),
+            WheelOutput::Idle,
+            "touches separated by a pause must not add up to a scroll"
+        );
+    }
+}
+
+#[test]
+fn a_touch_after_a_finished_roll_does_not_scroll() {
+    let now = Instant::now();
+    let scale = unscaled(ThumbwheelSensitivity::DEFAULT);
+    let mut direction = rolling(&Action::HorizontalScrollRight, scale, now);
+    let later = now + ACTION_DECAY + Duration::from_millis(1);
+
+    assert_eq!(
+        direction.advance(&Action::HorizontalScrollRight, 1, scale, later),
+        WheelOutput::Idle,
+        "a pause must end the roll, so the next touch meets the dead zone again"
+    );
+}
+
+#[test]
+fn a_roll_crossing_the_dead_zone_scrolls_its_full_distance() {
+    let mut direction = WheelDirection::default();
+    let now = Instant::now();
+    let scale = unscaled(ThumbwheelSensitivity::DEFAULT);
+
+    for _ in 1..SCROLL_DEAD_ZONE {
+        assert_eq!(
+            direction.advance(&Action::HorizontalScrollLeft, 1, scale, now),
+            WheelOutput::Idle
+        );
+    }
+    assert_eq!(
+        direction.advance(&Action::HorizontalScrollLeft, 1, scale, now),
+        WheelOutput::Scroll(ScrollDelta::wheel_ticks(-f64::from(SCROLL_DEAD_ZONE), 0.0)),
+        "the crossing report releases the held increments"
+    );
+    assert_eq!(
+        direction.advance(&Action::HorizontalScrollLeft, 1, scale, now),
+        WheelOutput::Scroll(ScrollDelta::wheel_ticks(-1.0, 0.0))
     );
 }
