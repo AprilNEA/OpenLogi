@@ -11,9 +11,9 @@
 #   moves.
 #
 # When a git pin (gpui-component, ...) is bumped, update the corresponding
-# entry below — the failing build prints the correct hash to paste. Nix CI
-# watches Cargo.lock and the workspace manifests so that failure happens in the
-# PR that moves the pin.
+# entry below — the failing build prints the correct hash to paste. Nix CI does
+# not run for a change to Cargo.lock alone, so a PR that moves a pin and misses
+# its hash fails only in the weekly build.
 {
   lib,
   stdenv,
