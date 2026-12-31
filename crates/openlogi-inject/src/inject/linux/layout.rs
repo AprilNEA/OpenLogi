@@ -10,22 +10,25 @@
 //! every chord, so a layout switch applies to the next one. Without either, a
 //! key keeps its US position.
 
+mod reader;
 mod wayland;
 mod x11;
+
+use std::sync::LazyLock;
 
 use evdev::KeyCode;
 use xkbcommon::xkb;
 
-use super::HeldKey;
+use reader::LayoutReader;
 
 /// XKB keycodes are evdev codes offset by 8, under Wayland and X11 alike.
 const EVDEV_OFFSET: u16 = 8;
 
 /// A key, and the modifiers that make it type the wanted character.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct LayoutKey {
-    pub(super) code: KeyCode,
-    pub(super) modifiers: Vec<HeldKey>,
+pub(in super::super) struct LayoutKey {
+    pub(in super::super) code: KeyCode,
+    pub(in super::super) modifiers: Vec<KeyCode>,
 }
 
 /// The keymap of the session and the index of the layout active in it.
@@ -37,7 +40,7 @@ struct ActiveKeymap {
 /// The keys whose character a layout decides. The keypad is left out: it types
 /// `-` and `/` on every layout, but a chord that names them means the main keys.
 #[rustfmt::skip]
-pub(super) const TYPING_KEYS: &[KeyCode] = &[
+const TYPING_KEYS: &[KeyCode] = &[
     KeyCode::KEY_A, KeyCode::KEY_B, KeyCode::KEY_C, KeyCode::KEY_D,
     KeyCode::KEY_E, KeyCode::KEY_F, KeyCode::KEY_G, KeyCode::KEY_H,
     KeyCode::KEY_I, KeyCode::KEY_J, KeyCode::KEY_K, KeyCode::KEY_L,
@@ -57,7 +60,7 @@ pub(super) const TYPING_KEYS: &[KeyCode] = &[
 
 /// The keys a layout or an XKB option turns into `AltGr`, the usual one first.
 /// Neo has it on Caps Lock and the key left of Enter.
-pub(super) const ALT_GR_KEYS: &[KeyCode] = &[
+const ALT_GR_KEYS: &[KeyCode] = &[
     KeyCode::KEY_RIGHTALT,
     KeyCode::KEY_CAPSLOCK,
     KeyCode::KEY_BACKSLASH,
@@ -69,12 +72,38 @@ pub(super) const ALT_GR_KEYS: &[KeyCode] = &[
     KeyCode::KEY_COMPOSE,
 ];
 
-/// The key that types `ch` under the user's layouts. `None` when none of them
-/// types it, or when there is no keymap to ask.
-pub(super) fn layout_key(ch: char) -> Option<LayoutKey> {
-    wayland::active_keymap()
-        .or_else(x11::active_keymap)?
-        .key_typing(ch)
+pub(in super::super) trait LayoutLookup {
+    /// The key that types `ch` under the user's layouts. `None` when none of
+    /// them types it, or when there is no keymap to ask.
+    fn layout_key(&self, ch: char) -> Option<LayoutKey>;
+}
+
+/// The layout of the running desktop session.
+pub(in super::super) struct SessionLayout;
+
+impl LayoutLookup for SessionLayout {
+    fn layout_key(&self, ch: char) -> Option<LayoutKey> {
+        LAYOUT_READER.as_ref()?.layout_key(ch)
+    }
+}
+
+static LAYOUT_READER: LazyLock<Option<LayoutReader>> = LazyLock::new(|| {
+    LayoutReader::spawn(DisplayServer)
+        .map_err(|e| tracing::warn!("no thread to read the keyboard layout: {e}"))
+        .ok()
+});
+
+/// Blocks until the display server answers, so only [`LayoutReader`] asks it.
+struct DisplayServer;
+
+impl LayoutLookup for DisplayServer {
+    fn layout_key(&self, ch: char) -> Option<LayoutKey> {
+        active_keymap()?.key_typing(ch)
+    }
+}
+
+fn active_keymap() -> Option<ActiveKeymap> {
+    wayland::active_keymap().or_else(x11::active_keymap)
 }
 
 impl ActiveKeymap {
@@ -94,10 +123,10 @@ impl ActiveKeymap {
     }
 
     fn key_in(&self, layout: xkb::LayoutIndex, ch: char) -> Option<LayoutKey> {
-        let mut levels = vec![Vec::new(), vec![HeldKey::Shift]];
+        let mut levels = vec![Vec::new(), vec![KeyCode::KEY_LEFTSHIFT]];
         if let Some(alt_gr) = self.alt_gr(layout) {
             levels.push(vec![alt_gr]);
-            levels.push(vec![HeldKey::Shift, alt_gr]);
+            levels.push(vec![KeyCode::KEY_LEFTSHIFT, alt_gr]);
         }
         let find = |wanted: &dyn Fn(xkb::Keysym) -> bool| {
             levels.iter().find_map(|modifiers| {
@@ -117,24 +146,20 @@ impl ActiveKeymap {
         Some(key)
     }
 
-    fn alt_gr(&self, layout: xkb::LayoutIndex) -> Option<HeldKey> {
+    fn alt_gr(&self, layout: xkb::LayoutIndex) -> Option<KeyCode> {
         let state = self.state(layout, &[]);
-        ALT_GR_KEYS
-            .iter()
-            .copied()
-            .find(|&code| {
-                matches!(
-                    state.key_get_one_sym(xkb_keycode(code)),
-                    xkb::Keysym::ISO_Level3_Shift | xkb::Keysym::ISO_Level3_Latch
-                )
-            })
-            .map(HeldKey::AltGr)
+        ALT_GR_KEYS.iter().copied().find(|&code| {
+            matches!(
+                state.key_get_one_sym(xkb_keycode(code)),
+                xkb::Keysym::ISO_Level3_Shift | xkb::Keysym::ISO_Level3_Latch
+            )
+        })
     }
 
     fn key_on(
         &self,
         layout: xkb::LayoutIndex,
-        modifiers: &[HeldKey],
+        modifiers: &[KeyCode],
         wanted: impl Fn(xkb::Keysym) -> bool,
     ) -> Option<KeyCode> {
         let state = self.state(layout, modifiers);
@@ -144,13 +169,10 @@ impl ActiveKeymap {
             .find(|&code| wanted(state.key_get_one_sym(xkb_keycode(code))))
     }
 
-    fn state(&self, layout: xkb::LayoutIndex, modifiers: &[HeldKey]) -> xkb::State {
+    fn state(&self, layout: xkb::LayoutIndex, modifiers: &[KeyCode]) -> xkb::State {
         let mut state = xkb::State::new(&self.keymap);
         state.update_mask(0, 0, 0, 0, 0, layout);
-        for code in modifiers
-            .iter()
-            .filter_map(|&key| super::modifier_keycode(key))
-        {
+        for &code in modifiers {
             state.update_key(xkb_keycode(code), xkb::KeyDirection::Down);
         }
         state
@@ -196,11 +218,11 @@ mod tests {
     use evdev::KeyCode;
     use xkbcommon::xkb;
 
-    use super::super::{HeldKey, KEY_CAPABILITIES};
+    use super::super::KEY_CAPABILITIES;
     use super::{ALT_GR_KEYS, ActiveKeymap, LayoutKey, TYPING_KEYS};
 
-    const SHIFT: &[HeldKey] = &[HeldKey::Shift];
-    const ALT_GR: &[HeldKey] = &[HeldKey::AltGr(KeyCode::KEY_RIGHTALT)];
+    const SHIFT: &[KeyCode] = &[KeyCode::KEY_LEFTSHIFT];
+    const ALT_GR: &[KeyCode] = &[KeyCode::KEY_RIGHTALT];
 
     fn keymap(layouts: &str, variants: &str, layout: xkb::LayoutIndex) -> ActiveKeymap {
         let keymap = xkb::Keymap::new_from_names(
@@ -216,7 +238,7 @@ mod tests {
         ActiveKeymap { keymap, layout }
     }
 
-    fn assert_typed(keymap: &ActiveKeymap, ch: char, code: KeyCode, modifiers: &[HeldKey]) {
+    fn assert_typed(keymap: &ActiveKeymap, ch: char, code: KeyCode, modifiers: &[KeyCode]) {
         assert_eq!(
             keymap.key_typing(ch),
             Some(LayoutKey {
@@ -307,7 +329,7 @@ mod tests {
             &keymap("de", "neo", 0),
             '[',
             KeyCode::KEY_E,
-            &[HeldKey::AltGr(KeyCode::KEY_CAPSLOCK)],
+            &[KeyCode::KEY_CAPSLOCK],
         );
     }
 

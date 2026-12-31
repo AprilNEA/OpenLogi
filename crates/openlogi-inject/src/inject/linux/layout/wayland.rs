@@ -18,6 +18,9 @@ use super::ActiveKeymap;
 /// The first `wl_seat` version whose keyboard can be released.
 const SEAT_VERSION: u32 = 5;
 
+/// Far above any real keymap.
+const MAX_KEYMAP_SIZE: u32 = 4 << 20;
+
 /// `None` as well when the session has no Wayland compositor.
 pub(super) fn active_keymap() -> Option<ActiveKeymap> {
     let keymap = compositor_keymap()?;
@@ -65,13 +68,19 @@ fn compositor_keymap() -> Option<xkb::Keymap> {
             .map_err(|e| tracing::debug!("reading the Wayland keymap failed: {e}"))
             .ok()?;
     }
-    let (fd, size) = fetch.keymap?;
+    let KeymapFetch::Ready(KeymapText { fd, size }) = fetch else {
+        return None;
+    };
     parse_keymap(read_keymap(fd, size)?)
 }
 
 /// Compositors may give every client the same open file, so this reads by
 /// position and leaves the shared file offset alone.
 fn read_keymap(fd: OwnedFd, size: u32) -> Option<String> {
+    if size > MAX_KEYMAP_SIZE {
+        tracing::debug!(size, "the compositor's keymap is too large to be one");
+        return None;
+    }
     let mut text = vec![0; usize::try_from(size).ok()?];
     std::fs::File::from(fd).read_exact_at(&mut text, 0).ok()?;
     // The text is NUL-terminated, and `size` counts the terminator.
@@ -89,11 +98,46 @@ fn parse_keymap(text: String) -> Option<xkb::Keymap> {
     )
 }
 
-#[derive(Default)]
-struct KeymapFetch {
-    seat: Option<WlSeat>,
-    keyboard: Option<WlKeyboard>,
-    keymap: Option<(OwnedFd, u32)>,
+#[derive(Debug)]
+struct KeymapText {
+    fd: OwnedFd,
+    size: u32,
+}
+
+/// How far the compositor has come in handing over its keymap. Each step is a
+/// request answered by the next event. Only [`KeymapFetch::advance`] changes it.
+#[derive(Debug, Default)]
+enum KeymapFetch {
+    #[default]
+    AwaitingSeat,
+    AwaitingKeyboard,
+    AwaitingKeymap,
+    Ready(KeymapText),
+}
+
+#[derive(Debug)]
+enum FetchEvent {
+    Seat,
+    Keyboard,
+    Keymap(KeymapText),
+}
+
+impl KeymapFetch {
+    /// Whether `event` was the awaited one; any other leaves the state alone. A
+    /// layout edited during the fetch replaces the keymap.
+    fn advance(&mut self, event: FetchEvent) -> bool {
+        let next = match (&*self, event) {
+            // Every seat is bound until one has a keyboard.
+            (Self::AwaitingSeat | Self::AwaitingKeyboard, FetchEvent::Seat) => {
+                Self::AwaitingKeyboard
+            }
+            (Self::AwaitingKeyboard, FetchEvent::Keyboard) => Self::AwaitingKeymap,
+            (Self::AwaitingKeymap | Self::Ready(_), FetchEvent::Keymap(text)) => Self::Ready(text),
+            _ => return false,
+        };
+        *self = next;
+        true
+    }
 }
 
 impl Dispatch<WlRegistry, ()> for KeymapFetch {
@@ -111,9 +155,9 @@ impl Dispatch<WlRegistry, ()> for KeymapFetch {
             version,
         } = event
             && interface == "wl_seat"
-            && state.seat.is_none()
+            && state.advance(FetchEvent::Seat)
         {
-            state.seat = Some(registry.bind(name, version.min(SEAT_VERSION), queue, ()));
+            registry.bind::<WlSeat, _, _>(name, version.min(SEAT_VERSION), queue, ());
         }
     }
 }
@@ -132,9 +176,9 @@ impl Dispatch<WlSeat, ()> for KeymapFetch {
             capabilities: WEnum::Value(capabilities),
         } = event
             && capabilities.contains(wl_seat::Capability::Keyboard)
-            && state.keyboard.is_none()
+            && state.advance(FetchEvent::Keyboard)
         {
-            state.keyboard = Some(seat.get_keyboard(queue, ()));
+            seat.get_keyboard(queue, ());
         }
     }
 }
@@ -154,7 +198,65 @@ impl Dispatch<WlKeyboard, ()> for KeymapFetch {
             size,
         } = event
         {
-            state.keymap = Some((fd, size));
+            state.advance(FetchEvent::Keymap(KeymapText { fd, size }));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FetchEvent, KeymapFetch, KeymapText, MAX_KEYMAP_SIZE, read_keymap};
+
+    fn keymap(size: u32) -> FetchEvent {
+        let file = std::fs::File::open("/dev/null").expect("/dev/null must open");
+        FetchEvent::Keymap(KeymapText {
+            fd: file.into(),
+            size,
+        })
+    }
+
+    #[test]
+    fn a_fetch_ends_with_the_latest_keymap() {
+        let mut fetch = KeymapFetch::default();
+        for event in [
+            FetchEvent::Seat,
+            FetchEvent::Seat,
+            FetchEvent::Keyboard,
+            keymap(1),
+            keymap(2),
+        ] {
+            assert!(fetch.advance(event));
+        }
+        assert!(matches!(
+            fetch,
+            KeymapFetch::Ready(KeymapText { size: 2, .. })
+        ));
+    }
+
+    #[test]
+    fn an_oversized_keymap_is_not_read() {
+        let zeros = || std::fs::File::open("/dev/zero").expect("/dev/zero must open");
+        assert_eq!(read_keymap(zeros().into(), 8).as_deref(), Some(""));
+        assert_eq!(read_keymap(zeros().into(), MAX_KEYMAP_SIZE + 1), None);
+    }
+
+    #[test]
+    fn a_step_out_of_order_changes_nothing() {
+        let mut fetch = KeymapFetch::default();
+        assert!(!fetch.advance(FetchEvent::Keyboard), "no seat yet");
+        assert!(!fetch.advance(keymap(1)), "no seat yet");
+        assert!(matches!(fetch, KeymapFetch::AwaitingSeat));
+
+        assert!(fetch.advance(FetchEvent::Seat));
+        assert!(!fetch.advance(keymap(1)), "no keyboard yet");
+        assert!(matches!(fetch, KeymapFetch::AwaitingKeyboard));
+
+        assert!(fetch.advance(FetchEvent::Keyboard));
+        assert!(!fetch.advance(FetchEvent::Seat), "one keyboard is enough");
+        assert!(
+            !fetch.advance(FetchEvent::Keyboard),
+            "one keyboard is enough"
+        );
+        assert!(matches!(fetch, KeymapFetch::AwaitingKeymap));
     }
 }
