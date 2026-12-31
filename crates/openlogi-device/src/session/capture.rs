@@ -53,6 +53,13 @@ use crate::{
     SharedChannel, WriteError,
 };
 
+#[cfg(test)]
+tokio::task_local! {
+    /// Receives one message for each idle probe that the session's monitor
+    /// finishes, after every request and repair of that probe.
+    pub(super) static FINISHED_IDLE_PROBES: mpsc::UnboundedSender<()>;
+}
+
 /// The reconnect broadcast arrives the instant the link is back, occasionally
 /// before the device accepts feature writes again.
 const REARM_SETTLE_DELAY: Duration = Duration::from_millis(200);
@@ -567,6 +574,8 @@ async fn monitor<A: ArmedCapture>(
                     warn!(index = context.device_index.get(), capture = A::NAME, "capture channel stopped delivering — restarting session on a fresh channel");
                     return stop_for_dead_channel(context.registry, context.shared);
                 }
+                #[cfg(test)]
+                let _ = FINISHED_IDLE_PROBES.try_with(|finished| finished.send(()));
             }
         }
     }

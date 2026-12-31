@@ -14,6 +14,7 @@ use super::*;
 use crate::channel::scripted::feature_error;
 use crate::device_io_channel;
 use crate::replay::{ReplayChannelHandle, ReplayWriteBarrier};
+use crate::session::capture::FINISHED_IDLE_PROBES;
 
 const REPROG_INDEX: u8 = 2;
 const WIRELESS: u8 = 5;
@@ -294,6 +295,7 @@ struct Session {
     signal: crate::DeviceIoSignal,
     incoming: mpsc::UnboundedSender<Vec<u8>>,
     inputs: mpsc::UnboundedReceiver<CapturedInput>,
+    finished_idle_probes: mpsc::UnboundedReceiver<()>,
     capture: CaptureTask,
 }
 
@@ -316,7 +318,8 @@ impl Session {
         let (sink, inputs) = mpsc::unbounded_channel();
         let (shutdown, shutdown_rx) = oneshot::channel();
         let (signal, device_io) = device_io_channel();
-        let task = tokio::spawn(async move {
+        let (finished, finished_idle_probes) = mpsc::unbounded_channel();
+        let task = tokio::spawn(FINISHED_IDLE_PROBES.scope(finished, async move {
             let spec = CaptureSpec {
                 capture_thumbwheel: true,
                 controls: vec![
@@ -333,11 +336,12 @@ impl Session {
                 device_io,
             };
             run_capture_session(route, spec, host).await
-        });
+        }));
         Self {
             signal,
             incoming,
             inputs,
+            finished_idle_probes,
             capture: CaptureTask { shutdown, task },
         }
     }
@@ -570,7 +574,7 @@ async fn bolt_wake_cannot_leave_a_partly_armed_session_running() {
 
 #[tokio::test]
 async fn idle_probe_recovers_a_silent_reset_on_a_responsive_mouse() {
-    let (session, handle, state, wheel) = create_test_context().await;
+    let (mut session, handle, state, wheel) = create_test_context().await;
     assert_eq!(wheel.lock().unwrap().mode, 1);
     assert_eq!(state.lock().unwrap()[&GESTURE_CID].0, DIVERTED_RAW_XY);
 
@@ -578,17 +582,16 @@ async fn idle_probe_recovers_a_silent_reset_on_a_responsive_mouse() {
     wheel.lock().unwrap().mode = 0;
     let remap = [0, 0x56];
     state.lock().unwrap().insert(GESTURE_CID, (0, remap));
-    advance_to_probe().await;
+    run_idle_probe(&mut session, &handle).await;
 
-    written_until(&handle, "the wheel and gesture repairs", |reports| {
-        requests(reports, 3, GESTURE_CID).len() == 2 && wheel.lock().unwrap().mode == 1
-    })
-    .await;
+    assert_eq!(wheel.lock().unwrap().mode, 1);
     assert_eq!(
         state.lock().unwrap()[&GESTURE_CID],
         (DIVERTED_RAW_XY, remap)
     );
-    assert_eq!(requests(&handle.written_reports(), 3, MIDDLE_CID).len(), 1);
+    let reports = handle.written_reports();
+    assert_eq!(requests(&reports, 3, GESTURE_CID).len(), 2);
+    assert_eq!(requests(&reports, 3, MIDDLE_CID).len(), 1);
     session.stop().await;
     assert_eq!(wheel.lock().unwrap().mode, 0);
 }
@@ -695,11 +698,10 @@ async fn idle_probe_recovers_buttons_when_repair_was_blocked_after_the_wheel_wri
 
 #[tokio::test]
 async fn idle_probe_leaves_a_healthy_mouse_alone() {
-    let (session, handle, _, _) = create_test_context().await;
+    let (mut session, handle, _, _) = create_test_context().await;
     let before = handle.written_reports().len();
-    advance_to_probe().await;
 
-    written_until(&handle, "the idle probe", |reports| reports.len() > before).await;
+    run_idle_probe(&mut session, &handle).await;
 
     session.stop().await;
     let reports = handle.written_reports();
@@ -725,12 +727,11 @@ async fn idle_probe_leaves_a_healthy_mouse_alone() {
 
 #[tokio::test]
 async fn idle_probe_does_not_infer_a_reset_from_an_unknown_mode() {
-    let (session, handle, _, wheel) = create_test_context().await;
+    let (mut session, handle, _, wheel) = create_test_context().await;
     wheel.lock().unwrap().mode = 0xff;
 
     let before = handle.written_reports().len();
-    advance_to_probe().await;
-    written_until(&handle, "the idle probe", |reports| reports.len() > before).await;
+    run_idle_probe(&mut session, &handle).await;
 
     assert_eq!(wheel.lock().unwrap().mode, 0xff);
     session.stop().await;
@@ -798,12 +799,9 @@ async fn idle_probe_retries_failed_button_reads_and_writes_after_the_wheel_recov
         run_idle_probe(&mut session, &handle).await;
         assert_eq!(wheel.lock().unwrap().mode, 1);
         assert_eq!(state.lock().unwrap()[&GESTURE_CID].0, 0);
-        advance_to_probe().await;
+        run_idle_probe(&mut session, &handle).await;
 
-        written_until(&handle, "gesture retry", |_| {
-            state.lock().unwrap()[&GESTURE_CID].0 == DIVERTED_RAW_XY
-        })
-        .await;
+        assert_eq!(state.lock().unwrap()[&GESTURE_CID].0, DIVERTED_RAW_XY);
         assert_eq!(requests(&handle.written_reports(), 3, MIDDLE_CID).len(), 1);
         session.stop().await;
     }
@@ -929,11 +927,11 @@ async fn idle_probe_retries_only_the_busy_button_after_a_definitive_error() {
 async fn unsupported_wheel_status_at_arming_keeps_capture_and_uses_root_pings() {
     let (raw, handle, _, wheel) = create_mouse();
     wheel.lock().unwrap().status_error = Some(ErrorType::Unsupported);
-    let session = Session::start_on(raw, direct_route()).await;
+    let mut session = Session::start_on(raw, direct_route()).await;
     wait_until_armed(&handle).await;
     assert_eq!(wheel.lock().unwrap().mode, 1);
 
-    assert_idle_ping(&handle).await;
+    assert_idle_ping(&mut session, &handle).await;
     session.stop().await;
     assert_eq!(wheel.lock().unwrap().mode, 0);
 }
@@ -956,17 +954,14 @@ async fn a_malformed_wheel_status_at_arming_still_lets_the_idle_probe_find_a_res
 
 #[tokio::test]
 async fn idle_probe_stops_reading_a_refused_status_but_retries_a_busy_read() {
-    let (session, handle, _, wheel) = create_test_context().await;
+    let (mut session, handle, _, wheel) = create_test_context().await;
     for error in [ErrorType::Busy, ErrorType::InvalidFunctionId] {
         wheel.lock().unwrap().status_error = Some(error);
-        advance_to_probe().await;
-        written_until(&handle, "wheel status read", |_| {
-            wheel.lock().unwrap().status_error.is_none()
-        })
-        .await;
+        run_idle_probe(&mut session, &handle).await;
+        assert!(wheel.lock().unwrap().status_error.is_none());
     }
 
-    assert_idle_ping(&handle).await;
+    assert_idle_ping(&mut session, &handle).await;
     session.stop().await;
 }
 
@@ -987,7 +982,7 @@ async fn unsupported_wheel_repair_stops_writes_but_keeps_pending_button_retries(
 
     run_idle_probe(&mut session, &handle).await;
     assert_eq!(state.lock().unwrap()[&MIDDLE_CID].0 & 1, 1);
-    assert_idle_ping(&handle).await;
+    assert_idle_ping(&mut session, &handle).await;
     session.stop().await;
     assert!(
         !handle.written_reports()[before..]
@@ -997,13 +992,9 @@ async fn unsupported_wheel_repair_stops_writes_but_keeps_pending_button_retries(
     );
 }
 
-async fn assert_idle_ping(handle: &ReplayChannelHandle) {
+async fn assert_idle_ping(session: &mut Session, handle: &ReplayChannelHandle) {
     let before = handle.written_reports().len();
-    advance_to_probe().await;
-    written_until(handle, "idle liveness probe", |reports| {
-        reports.len() > before
-    })
-    .await;
+    run_idle_probe(session, handle).await;
     let reports = handle.written_reports();
     let probe = &reports[before];
     assert_eq!((probe[2], probe[3] >> 4), (0, 1), "expected a root ping");
@@ -1026,24 +1017,19 @@ async fn idle_probe_retries_a_refused_wheel_write() {
 
 #[tokio::test]
 async fn suspension_during_the_probe_defers_repair_until_resume() {
-    let (session, handle, _, wheel) = create_test_context().await;
+    let (mut session, handle, _, wheel) = create_test_context().await;
     wheel.lock().unwrap().mode = 0;
     wheel.lock().unwrap().suspend_on_status = Some(session.signal.clone());
     let before = handle.written_reports().len();
 
-    advance_to_probe().await;
-    written_until(&handle, "status read", |_| {
-        wheel.lock().unwrap().suspend_on_status.is_none()
-    })
-    .await;
-    advance_to_probe().await;
+    run_idle_probe(&mut session, &handle).await;
+    assert!(wheel.lock().unwrap().suspend_on_status.is_none());
+    assert_eq!(wheel.lock().unwrap().mode, 0);
+    advance_to_probe(&mut session, &handle).await;
     assert!(session.signal.resume());
-    advance_to_probe().await;
+    run_idle_probe(&mut session, &handle).await;
 
-    written_until(&handle, "repair after resume", |_| {
-        wheel.lock().unwrap().mode == 1
-    })
-    .await;
+    assert_eq!(wheel.lock().unwrap().mode, 1);
     // The first request after the suspended read must be a fresh status
     // check. A repair based on the old response would precede that check.
     let reports = handle.written_reports();
@@ -1279,7 +1265,7 @@ async fn shutdown_cancels_the_receiver_identity_read_before_repair() {
 }
 
 async fn assert_shutdown_cancels_recovery_read(feature: u8, function: u8) {
-    let (session, handle, state, wheel) = create_test_context_on(bolt_route()).await;
+    let (mut session, handle, state, wheel) = create_test_context_on(bolt_route()).await;
     let armed = handle.written_reports();
     let request = armed
         .iter()
@@ -1293,7 +1279,7 @@ async fn assert_shutdown_cancels_recovery_read(feature: u8, function: u8) {
         .values_mut()
         .for_each(|(flags, _)| *flags = 0);
 
-    advance_to_probe().await;
+    advance_to_probe(&mut session, &handle).await;
     tokio::time::timeout(Duration::from_secs(2), held.request_written())
         .await
         .expect("idle recovery requested the setting");
@@ -1324,7 +1310,7 @@ async fn assert_shutdown_waits_for_repair(feature: u8) {
     let held = handle.hold_next_write_completion(openlogi_fixture::RequestMatch::Hidpp20, request);
     wheel.lock().unwrap().mode = 0;
     state.lock().unwrap().insert(GESTURE_CID, (0, [0, 0]));
-    advance_to_probe().await;
+    advance_to_probe(&mut session, &handle).await;
     tokio::time::timeout(Duration::from_secs(2), held.write_accepted())
         .await
         .expect("repair reached transport");
@@ -1495,40 +1481,47 @@ async fn wait_until_armed(handle: &ReplayChannelHandle) {
     .await;
 }
 
-async fn advance_to_probe() {
-    // Advance only the idle timer. The HID channel runs on a separate thread.
+/// Move the idle timer past its deadline. Real time runs on afterwards, because
+/// the HID channel has its own thread.
+async fn advance_to_probe(session: &mut Session, handle: &ReplayChannelHandle) {
+    receive_every_earlier_report(session, handle).await;
     tokio::time::pause();
-    // Let the monitor consume queued input before moving its idle deadline.
-    tokio::time::sleep(Duration::ZERO).await;
+    // Every report moves the idle deadline. Paused time moves only when no task
+    // can run, so the monitor has seen all the reports when this ends.
+    tokio::time::sleep(Duration::from_millis(1)).await;
     tokio::time::advance(Duration::from_secs(21)).await;
     tokio::time::resume();
 }
 
-/// Run one idle probe and every request that follows from it.
-///
-/// The channel delivers reports in order. Once a roll arrives here, the
-/// monitor has every earlier answer. The probe is over when the monitor wrote
-/// nothing in return.
-async fn run_idle_probe(session: &mut Session, handle: &ReplayChannelHandle) {
-    let mut written = handle.written_reports().len();
-    advance_to_probe().await;
-    written_until(handle, "the idle probe", |reports| reports.len() > written).await;
-    while handle.written_reports().len() > written {
-        written = handle.written_reports().len();
-        let mut roll = vec![0; 20];
-        roll[..6].copy_from_slice(&[0x11, handle.written_reports()[0][1], 3, 0, 0, 1]);
-        session.incoming.send(roll).unwrap();
-        loop {
-            let input = tokio::time::timeout(Duration::from_secs(2), session.inputs.recv())
-                .await
-                .expect("the channel still delivers input");
-            match input {
-                Some(CapturedInput::Scroll { .. }) => break,
-                Some(CapturedInput::ButtonDiverted(_)) => {}
-                other => panic!("unexpected input during an idle probe: {other:?}"),
-            }
+/// The channel hands over a reply before it records the reply as activity. It
+/// handles reports in order, so a roll arrives here only after both steps are
+/// done for every earlier report.
+async fn receive_every_earlier_report(session: &mut Session, handle: &ReplayChannelHandle) {
+    let mut roll = vec![0; 20];
+    roll[..6].copy_from_slice(&[0x11, handle.written_reports()[0][1], 3, 0, 0, 1]);
+    session.incoming.send(roll).unwrap();
+    loop {
+        let input = tokio::time::timeout(Duration::from_secs(2), session.inputs.recv())
+            .await
+            .expect("the channel still delivers input");
+        match input {
+            Some(CapturedInput::Scroll { .. }) => break,
+            Some(CapturedInput::ButtonDiverted(_)) => {}
+            other => panic!("unexpected input before an idle probe: {other:?}"),
         }
-        // The answer woke the monitor first. Let it write its next request.
-        tokio::task::yield_now().await;
     }
+}
+
+/// Run one idle probe and every request that follows from it.
+async fn run_idle_probe(session: &mut Session, handle: &ReplayChannelHandle) {
+    assert_eq!(
+        session.finished_idle_probes.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty),
+        "the session runs, and no earlier probe is left to mistake for this one"
+    );
+    advance_to_probe(session, handle).await;
+    tokio::time::timeout(Duration::from_secs(2), session.finished_idle_probes.recv())
+        .await
+        .expect("the monitor finishes the idle probe")
+        .expect("the session outlives the idle probe");
 }
