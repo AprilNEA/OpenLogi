@@ -64,7 +64,6 @@ pub enum InventoryEvent {
     SystemWake,
     /// A keyboard firmware event carrying the latest backlight level.
     BacklightChanged {
-        device_index: u8,
         current_level: u8,
         levels: u8,
         visible: bool,
@@ -393,7 +392,6 @@ async fn forward_backlights(
         }
         if events
             .send(InventoryEvent::BacklightChanged {
-                device_index: update.device_index,
                 current_level: update.current_level,
                 levels: update.levels,
                 visible: update.visible,
