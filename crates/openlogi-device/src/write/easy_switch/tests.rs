@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::DeviceRoute;
-use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
+use crate::channel::scripted::{
+    ScriptedFeature, ScriptedRawHidChannel, feature_error, feature_reply, scripted_channel,
+};
 
 const HOSTS_INDEX: u8 = 0x0c;
 const INVALID_FUNCTION: u8 = 0x07;
@@ -99,85 +101,79 @@ impl Keyboard {
     }
 
     fn respond(&mut self, request: &[u8]) -> Option<Vec<u8>> {
-        if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
-            return None;
-        }
-        let function = request[3] >> 4;
-        if request[2] == HOSTS_INDEX {
-            if self.declines.contains(&function) {
-                return Some(feature_error(request, INVALID_FUNCTION));
-            }
-            if self.busy == Some(function) {
-                return Some(feature_error(request, BUSY));
-            }
-        }
-        let mut payload = [0u8; 16];
-        match (request[2], function) {
-            (0x00, 0x01) => payload[0] = 4,
-            (0x00, 0x00) => {
-                if u16::from_be_bytes([request[4], request[5]]) == 0x1815 {
-                    payload[0] = HOSTS_INDEX;
+        let feature = Some(ScriptedFeature {
+            id: 0x1815,
+            index: HOSTS_INDEX,
+            version: 0,
+        });
+        feature_reply(request, feature, || {
+            let function = request[3] >> 4;
+            if request[2] == HOSTS_INDEX {
+                if self.declines.contains(&function) {
+                    return Some(feature_error(request, INVALID_FUNCTION));
+                }
+                if self.busy == Some(function) {
+                    return Some(feature_error(request, BUSY));
                 }
             }
-            (HOSTS_INDEX, 0x00) => {
-                payload[..4].copy_from_slice(&[
-                    self.capabilities,
-                    0b1000,
-                    u8::try_from(self.slots.len()).expect("a few slots"),
-                    self.current,
-                ]);
-            }
-            (HOSTS_INDEX, 0x01) => {
-                let slot = self.slots.get(usize::from(request[4]))?;
-                payload[..6].copy_from_slice(&[
-                    request[4],
-                    slot.status,
-                    slot.bus,
-                    1,
-                    slot.name_len,
-                    slot.max,
-                ]);
-            }
-            (HOSTS_INDEX, 0x03) => {
-                let (index, offset) = (request[4], request[5]);
-                self.name_reads.push((index, offset));
-                let slot = self.slots.get(usize::from(index))?;
-                payload[0] = index + u8::from(self.echoes_next_slot == Some(0x03));
-                payload[1] = offset + 14 * u8::from(self.echoes_next_offset);
-                for (to, from) in payload[2..]
-                    .iter_mut()
-                    .zip(slot.name.iter().skip(offset.into()))
-                {
-                    *to = *from;
+            let mut payload = [0u8; 16];
+            match (request[2], function) {
+                (HOSTS_INDEX, 0x00) => {
+                    payload[..4].copy_from_slice(&[
+                        self.capabilities,
+                        0b1000,
+                        u8::try_from(self.slots.len()).expect("a few slots"),
+                        self.current,
+                    ]);
                 }
-            }
-            (HOSTS_INDEX, 0x04) => {
-                let (index, offset) = (request[4], request[5]);
-                let bytes = request[6..20].to_vec();
-                self.writes.push((index, offset, bytes.clone()));
-                if self.takes_writes {
-                    let slot = self.slots.get_mut(usize::from(index))?;
-                    for (to, from) in slot.name.iter_mut().skip(offset.into()).zip(bytes) {
-                        *to = from;
+                (HOSTS_INDEX, 0x01) => {
+                    let slot = self.slots.get(usize::from(request[4]))?;
+                    payload[..6].copy_from_slice(&[
+                        request[4],
+                        slot.status,
+                        slot.bus,
+                        1,
+                        slot.name_len,
+                        slot.max,
+                    ]);
+                }
+                (HOSTS_INDEX, 0x03) => {
+                    let (index, offset) = (request[4], request[5]);
+                    self.name_reads.push((index, offset));
+                    let slot = self.slots.get(usize::from(index))?;
+                    payload[0] = index + u8::from(self.echoes_next_slot == Some(0x03));
+                    payload[1] = offset + 14 * u8::from(self.echoes_next_offset);
+                    for (to, from) in payload[2..]
+                        .iter_mut()
+                        .zip(slot.name.iter().skip(offset.into()))
+                    {
+                        *to = *from;
                     }
-                    // Report the whole buffer, so only the zero padding ends
-                    // the name.
-                    slot.name_len = slot.max;
                 }
+                (HOSTS_INDEX, 0x04) => {
+                    let (index, offset) = (request[4], request[5]);
+                    let bytes = request[6..20].to_vec();
+                    self.writes.push((index, offset, bytes.clone()));
+                    if self.takes_writes {
+                        let slot = self.slots.get_mut(usize::from(index))?;
+                        for (to, from) in slot.name.iter_mut().skip(offset.into()).zip(bytes) {
+                            *to = from;
+                        }
+                        // Report the whole buffer, so only the zero padding ends
+                        // the name.
+                        slot.name_len = slot.max;
+                    }
+                }
+                (HOSTS_INDEX, 0x07) => {
+                    self.os_reads.push(request[4]);
+                    let slot = self.slots.get(usize::from(request[4]))?;
+                    payload[0] = request[4] + u8::from(self.echoes_next_slot == Some(0x07));
+                    payload[1..7].copy_from_slice(&slot.os);
+                }
+                _ => return None,
             }
-            (HOSTS_INDEX, 0x07) => {
-                self.os_reads.push(request[4]);
-                let slot = self.slots.get(usize::from(request[4]))?;
-                payload[0] = request[4] + u8::from(self.echoes_next_slot == Some(0x07));
-                payload[1..7].copy_from_slice(&slot.os);
-            }
-            _ => return None,
-        }
-        let mut response = vec![0u8; 20];
-        response[0] = 0x11;
-        response[1..4].copy_from_slice(&request[1..4]);
-        response[4..].copy_from_slice(&payload);
-        Some(response)
+            Some(crate::channel::scripted::long_reply(request, payload))
+        })
     }
 }
 

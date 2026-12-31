@@ -9,8 +9,8 @@ use hidpp::protocol::v20::ErrorType;
 
 use crate::SharedChannel;
 use crate::channel::scripted::{
-    ScriptedControl, ScriptedRawHidChannel, feature_error, is_reporting_read_for, reporting_writes,
-    scripted_channel, scripted_mouse,
+    ScriptedControl, ScriptedRawHidChannel, feature_error, is_reporting_read_for, long_reply,
+    reporting_writes, scripted_channel, scripted_mouse, short_reply,
 };
 use crate::reprog_controls::CidFlags;
 use crate::write::diagnostics::{
@@ -76,11 +76,7 @@ fn disable_keys_response(request: &[u8], disabled: &AtomicU8, mismatch: bool) ->
         _ => return None,
     }
 
-    let mut response = vec![0u8; 7];
-    response[0] = 0x10;
-    response[1..4].copy_from_slice(&request[1..4]);
-    response[4..].copy_from_slice(&payload[..3]);
-    Some(response)
+    Some(short_reply(request, [payload[0], payload[1], payload[2]]))
 }
 
 async fn disable_keys_channel(
@@ -132,11 +128,7 @@ async fn hidden_disable_keys_channel(
             _ => return None,
         }
 
-        let mut response = vec![0u8; 7];
-        response[0] = 0x10;
-        response[1..4].copy_from_slice(&request[1..4]);
-        response[4..].copy_from_slice(&payload[..3]);
-        Some(response)
+        Some(short_reply(request, [payload[0], payload[1], payload[2]]))
     });
     let channel = scripted_channel(raw).await;
     (
@@ -877,12 +869,11 @@ fn scripted_response(request: &[u8]) -> Option<Vec<u8>> {
         _ => return None,
     };
 
-    let mut response = vec![0u8; if long { 20 } else { 7 }];
-    response[0] = if long { 0x11 } else { 0x10 };
-    response[1..4].copy_from_slice(&request[1..4]);
-    let payload_len = response.len() - 4;
-    response[4..].copy_from_slice(&payload[..payload_len]);
-    Some(response)
+    Some(if long {
+        long_reply(request, payload)
+    } else {
+        short_reply(request, [payload[0], payload[1], payload[2]])
+    })
 }
 
 /// `0x2202 ExtendedAdjustableDpi` and **no** `0x2201 AdjustableDpi` is the shape
@@ -944,12 +935,11 @@ fn extended_dpi_scripted_response(
         _ => return None,
     };
 
-    let mut response = vec![0u8; if long { 20 } else { 7 }];
-    response[0] = if long { 0x11 } else { 0x10 };
-    response[1..4].copy_from_slice(&request[1..4]);
-    let payload_len = response.len() - 4;
-    response[4..].copy_from_slice(&payload[..payload_len]);
-    Some(response)
+    Some(if long {
+        long_reply(request, payload)
+    } else {
+        short_reply(request, [payload[0], payload[1], payload[2]])
+    })
 }
 
 struct DrowsyDpiState {
@@ -1002,12 +992,11 @@ fn adjustable_dpi_drowsy_response(
         _ => return None,
     };
 
-    let mut response = vec![0u8; if long { 20 } else { 7 }];
-    response[0] = if long { 0x11 } else { 0x10 };
-    response[1..4].copy_from_slice(&request[1..4]);
-    let payload_len = response.len() - 4;
-    response[4..].copy_from_slice(&payload[..payload_len]);
-    Some(response)
+    Some(if long {
+        long_reply(request, payload)
+    } else {
+        short_reply(request, [payload[0], payload[1], payload[2]])
+    })
 }
 
 /// `0x8081 PerKeyLighting2` with neither `0x8070` nor `0x8080`.
@@ -1044,12 +1033,11 @@ fn per_key_v2_scripted_response(request: &[u8]) -> Option<Vec<u8>> {
         _ => return None,
     };
 
-    let mut response = vec![0u8; if long { 20 } else { 7 }];
-    response[0] = if long { 0x11 } else { 0x10 };
-    response[1..4].copy_from_slice(&request[1..4]);
-    let payload_len = response.len() - 4;
-    response[4..].copy_from_slice(&payload[..payload_len]);
-    Some(response)
+    Some(if long {
+        long_reply(request, payload)
+    } else {
+        short_reply(request, [payload[0], payload[1], payload[2]])
+    })
 }
 
 const DEVICE_INFO_INDEX: u8 = 0x03;
@@ -1111,12 +1099,11 @@ fn g502_plus_two_failing_entities(request: &[u8]) -> Option<Vec<u8>> {
         _ => return None,
     };
 
-    let mut response = vec![0u8; if long { 20 } else { 7 }];
-    response[0] = if long { 0x11 } else { 0x10 };
-    response[1..4].copy_from_slice(&request[1..4]);
-    let payload_len = response.len() - 4;
-    response[4..].copy_from_slice(&payload[..payload_len]);
-    Some(response)
+    Some(if long {
+        long_reply(request, payload)
+    } else {
+        short_reply(request, [payload[0], payload[1], payload[2]])
+    })
 }
 
 fn is_fw_info_for(request: &[u8], entity: u8) -> bool {
@@ -1254,12 +1241,11 @@ fn voltage_only_battery(request: &[u8], voltage: bool) -> Option<Vec<u8>> {
         _ => return None,
     };
 
-    let mut response = vec![0u8; if long { 20 } else { 7 }];
-    response[0] = if long { 0x11 } else { 0x10 };
-    response[1..4].copy_from_slice(&request[1..4]);
-    let payload_len = response.len() - 4;
-    response[4..].copy_from_slice(&payload[..payload_len]);
-    Some(response)
+    Some(if long {
+        long_reply(request, payload)
+    } else {
+        short_reply(request, [payload[0], payload[1], payload[2]])
+    })
 }
 
 #[tokio::test]
@@ -1330,11 +1316,7 @@ fn multi_host_keyboard_response(request: &[u8]) -> Option<Vec<u8>> {
     }
     // Long replies: `getFeatureInfo` and the inversion echoes carry four
     // payload bytes, one more than a short report holds.
-    let mut response = vec![0u8; 20];
-    response[0] = 0x11;
-    response[1..4].copy_from_slice(&request[1..4]);
-    response[4..].copy_from_slice(&payload);
-    Some(response)
+    Some(long_reply(request, payload))
 }
 
 #[tokio::test]
@@ -1475,11 +1457,7 @@ fn legacy_keyboard_response(request: &[u8]) -> Option<Vec<u8>> {
         (0x0c, 0x01) => {}
         _ => return None,
     }
-    let mut response = vec![0u8; 7];
-    response[0] = 0x10;
-    response[1..4].copy_from_slice(&request[1..4]);
-    response[4..].copy_from_slice(&payload);
-    Some(response)
+    Some(short_reply(request, payload))
 }
 
 #[tokio::test]
@@ -1567,11 +1545,7 @@ fn stubborn_single_host_keyboard_response(request: &[u8]) -> Option<Vec<u8>> {
         (0x0b, 0x00 | 0x01) => payload[..2].copy_from_slice(&[1, 1]),
         _ => return None,
     }
-    let mut response = vec![0u8; 7];
-    response[0] = 0x10;
-    response[1..4].copy_from_slice(&request[1..4]);
-    response[4..].copy_from_slice(&payload[..3]);
-    Some(response)
+    Some(short_reply(request, [payload[0], payload[1], payload[2]]))
 }
 
 #[tokio::test]
@@ -1657,12 +1631,11 @@ fn color_led_effects_device(
             (COLOR_LED_EFFECTS_INDEX, 0x03) => true,
             _ => return None,
         };
-        let mut response = vec![0u8; if long { 20 } else { 7 }];
-        response[0] = if long { 0x11 } else { 0x10 };
-        response[1..4].copy_from_slice(&request[1..4]);
-        let payload_len = response.len() - 4;
-        response[4..].copy_from_slice(&payload[..payload_len]);
-        Some(response)
+        Some(if long {
+            long_reply(request, payload)
+        } else {
+            short_reply(request, [payload[0], payload[1], payload[2]])
+        })
     }
 }
 
@@ -1999,12 +1972,11 @@ fn yeti_x_feature_table(request: &[u8], refused: u8) -> Option<Vec<u8>> {
     }
 
     let long = request[0] == 0x11;
-    let mut response = vec![0u8; if long { 20 } else { 7 }];
-    response[0] = request[0];
-    response[1..4].copy_from_slice(&request[1..4]);
-    let payload_len = response.len() - 4;
-    response[4..].copy_from_slice(&payload[..payload_len]);
-    Some(response)
+    Some(if long {
+        long_reply(request, payload)
+    } else {
+        short_reply(request, [payload[0], payload[1], payload[2]])
+    })
 }
 
 #[tokio::test]
@@ -2078,11 +2050,7 @@ fn raw_feature_device(request: &[u8], offered: bool) -> Option<Vec<u8>> {
         (RAW_FEATURE_INDEX, 0x01) => return Some(feature_error(request, 0x02)),
         _ => return None,
     }
-    let mut response = vec![0u8; 20];
-    response[0] = 0x11;
-    response[1..4].copy_from_slice(&request[1..4]);
-    response[4..].copy_from_slice(&payload);
-    Some(response)
+    Some(long_reply(request, payload))
 }
 
 fn raw_function_0_payload() -> [u8; RAW_FEATURE_PARAMS] {

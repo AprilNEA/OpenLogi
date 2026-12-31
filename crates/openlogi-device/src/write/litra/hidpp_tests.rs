@@ -18,7 +18,9 @@ use super::{
 };
 use crate::backend::{BackendError, HidBackend, HotplugStream, NodeId, NodeInfo, RawWriter};
 use crate::channel::route::DeviceRoute;
-use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
+use crate::channel::scripted::{
+    ScriptedFeature, ScriptedRawHidChannel, feature_error, feature_reply, scripted_channel,
+};
 use crate::write::{HidppFeatureErrorKind, HidppOperation, WriteError};
 use openlogi_core::device::{LightValueUnit, RawDeviceAddress};
 
@@ -114,70 +116,66 @@ impl Light {
             return None;
         }
         // A directly attached device answers at `0xff` only.
-        if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) || request[1] != 0xff {
+        if request.get(1) != Some(&0xff) {
             return None;
         }
-        let function = request[3] >> 4;
-        let argument = u16::from_be_bytes([request[4], request[5]]);
-        let mut payload = [0u8; 16];
-        match (request[2], function) {
-            (0x00, 0x01) => payload[0] = 4,
-            (0x00, 0x00) => {
-                if argument == 0x1990 && self.quirk != Quirk::NoIllumination {
-                    payload[0] = INDEX;
-                    payload[2] = self.version;
-                }
-            }
-            (INDEX, function) => {
-                self.requests.push((function, [request[4], request[5]]));
-                if function == 2 && self.quirk == Quirk::RejectsReads {
-                    // ERR_INVALID_FUNCTION_ID.
-                    return Some(feature_error(request, 0x07));
-                }
-                let setter = matches!(function, 1 | 4 | 9);
-                if setter && self.quirk == Quirk::RejectsWrites {
-                    // ERR_INVALID_ARGUMENT.
-                    return Some(feature_error(request, 0x02));
-                }
-                match function {
-                    _ if setter && self.quirk == Quirk::IgnoresWrites => {}
-                    0 => payload[0] = u8::from(self.on),
-                    1 => {
-                        self.on = request[4] & 1 != 0;
-                        self.echo(0, &[u8::from(self.on)]);
+        let feature = (self.quirk != Quirk::NoIllumination).then_some(ScriptedFeature {
+            id: 0x1990,
+            index: INDEX,
+            version: self.version,
+        });
+        feature_reply(request, feature, || {
+            let function = request[3] >> 4;
+            let argument = u16::from_be_bytes([request[4], request[5]]);
+            let mut payload = [0u8; 16];
+            match (request[2], function) {
+                (INDEX, function) => {
+                    self.requests.push((function, [request[4], request[5]]));
+                    if function == 2 && self.quirk == Quirk::RejectsReads {
+                        // ERR_INVALID_FUNCTION_ID.
+                        return Some(feature_error(request, 0x07));
                     }
-                    2 => info(&mut payload, self.brightness_flags, self.brightness),
-                    3 => payload[..2].copy_from_slice(&self.lumens.to_be_bytes()),
-                    4 => {
-                        self.lumens = match self.effective_max {
-                            0 => argument,
-                            limit => argument.min(limit),
-                        };
-                        self.echo(1, &self.lumens.to_be_bytes());
+                    let setter = matches!(function, 1 | 4 | 9);
+                    if setter && self.quirk == Quirk::RejectsWrites {
+                        // ERR_INVALID_ARGUMENT.
+                        return Some(feature_error(request, 0x02));
                     }
-                    7 => info(&mut payload, LINEAR, self.temperature),
-                    8 => {
-                        if !self.presses_during_reads.is_empty() {
-                            self.lumens = self.presses_during_reads.remove(0);
-                            self.announce(1, &self.lumens.to_be_bytes());
+                    match function {
+                        _ if setter && self.quirk == Quirk::IgnoresWrites => {}
+                        0 => payload[0] = u8::from(self.on),
+                        1 => {
+                            self.on = request[4] & 1 != 0;
+                            self.echo(0, &[u8::from(self.on)]);
                         }
-                        payload[..2].copy_from_slice(&self.kelvin.to_be_bytes());
+                        2 => info(&mut payload, self.brightness_flags, self.brightness),
+                        3 => payload[..2].copy_from_slice(&self.lumens.to_be_bytes()),
+                        4 => {
+                            self.lumens = match self.effective_max {
+                                0 => argument,
+                                limit => argument.min(limit),
+                            };
+                            self.echo(1, &self.lumens.to_be_bytes());
+                        }
+                        7 => info(&mut payload, LINEAR, self.temperature),
+                        8 => {
+                            if !self.presses_during_reads.is_empty() {
+                                self.lumens = self.presses_during_reads.remove(0);
+                                self.announce(1, &self.lumens.to_be_bytes());
+                            }
+                            payload[..2].copy_from_slice(&self.kelvin.to_be_bytes());
+                        }
+                        9 => {
+                            self.kelvin = argument;
+                            self.echo(2, &self.kelvin.to_be_bytes());
+                        }
+                        12 => payload[..2].copy_from_slice(&self.effective_max.to_be_bytes()),
+                        _ => return None,
                     }
-                    9 => {
-                        self.kelvin = argument;
-                        self.echo(2, &self.kelvin.to_be_bytes());
-                    }
-                    12 => payload[..2].copy_from_slice(&self.effective_max.to_be_bytes()),
-                    _ => return None,
                 }
+                _ => return None,
             }
-            _ => return None,
-        }
-        let mut response = vec![0u8; 20];
-        response[0] = 0x11;
-        response[1..4].copy_from_slice(&request[1..4]);
-        response[4..].copy_from_slice(&payload);
-        Some(response)
+            Some(crate::channel::scripted::long_reply(request, payload))
+        })
     }
 }
 
