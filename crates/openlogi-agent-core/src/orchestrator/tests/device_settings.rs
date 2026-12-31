@@ -1008,7 +1008,9 @@ fn host_switch_links_keep_sleeping_targets_but_require_online_keyboard() {
 
 #[test]
 fn dpi_cycle_drops_offline_device_and_restores_on_return() {
-    let mut orch = orchestrator(Config::default());
+    let mut config = Config::default();
+    config.set_dpi_presets("mouse", vec![Dpi::new(800), Dpi::new(1600)]);
+    let mut orch = orchestrator(config);
     orch.devices = vec![dev("mouse", 1, true)];
     orch.rebuild();
     {
@@ -1016,7 +1018,7 @@ fn dpi_cycle_drops_offline_device_and_restores_on_return() {
             panic!("DPI cycle lock should not be poisoned");
         };
         if let Some(state) = dpi.by_key.get_mut("mouse") {
-            state.index = 3;
+            assert_eq!(state.set(1).unwrap().0, Dpi::new(1600));
         }
     }
 
@@ -1034,9 +1036,14 @@ fn dpi_cycle_drops_offline_device_and_restores_on_return() {
     let Ok(dpi) = orch.shared.dpi_cycle.read() else {
         panic!("DPI cycle lock should not be poisoned");
     };
-    assert_eq!(dpi.by_key.get("mouse").map(|s| s.index), Some(0));
     assert_eq!(
-        dpi.by_key.get("mouse").and_then(|s| s.target.clone()),
+        dpi.by_key
+            .get("mouse")
+            .and_then(crate::DpiCycleState::index),
+        Some(0)
+    );
+    assert_eq!(
+        dpi.by_key.get("mouse").map(|s| s.target.clone()),
         orch.devices[0].route
     );
 }
@@ -1095,7 +1102,7 @@ async fn a_panel_dpi_write_is_where_a_dpi_shift_returns() {
         panic!("DPI cycle lock should not be poisoned");
     };
     assert_eq!(dpi.by_key["mouse"].current, Some(Dpi::new(1600)));
-    assert_eq!(dpi.by_key["mouse"].index, 1);
+    assert_eq!(dpi.by_key["mouse"].index(), Some(1));
 }
 
 /// The mouse may be anywhere after a rejected write, so the shift reads it.

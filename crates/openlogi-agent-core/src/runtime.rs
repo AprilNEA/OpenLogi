@@ -375,21 +375,15 @@ impl ActionExecutor {
         self.write_speed(write);
     }
 
-    fn step_dpi(
+    fn pick_preset(
         &self,
         device_key: Option<&str>,
-        action: &Action,
-    ) -> Option<(Dpi, Option<DeviceRoute>)> {
+        pick: impl FnOnce(&mut DpiCycleState) -> Option<(Dpi, DeviceRoute)>,
+    ) -> Option<(Dpi, DeviceRoute)> {
         match self.dpi_cycle.write() {
-            Ok(mut guard) => guard.state_for(device_key).and_then(|state| {
-                if matches!(action, Action::NextDpiPreset) {
-                    state.step_up()
-                } else {
-                    state.step_down()
-                }
-            }),
+            Ok(mut guard) => guard.state_for(device_key).and_then(pick),
             Err(e) => {
-                warn!(error = %e, "dpi_cycle lock poisoned — step skipped");
+                warn!(error = %e, "dpi_cycle lock poisoned — preset skipped");
                 None
             }
         }
@@ -399,20 +393,19 @@ impl ActionExecutor {
     /// where the mouse is, so the write reads the mouse first and steps from
     /// that. `false` when the DPI is known, or there is no preset or mouse to
     /// step, so the plain step runs.
-    fn step_dpi_from_reading(&self, device_key: Option<&str>, action: &Action) -> bool {
+    fn step_dpi_from_reading(
+        &self,
+        device_key: Option<&str>,
+        step: fn(&mut DpiCycleState, Dpi) -> Option<(Dpi, DeviceRoute)>,
+    ) -> bool {
         let unknown = self.dpi_cycle.read().ok().and_then(|cycles| {
             let key = device_key.or(cycles.selected.as_deref())?;
             let state = cycles.by_key.get(key)?;
-            let route = state.target.clone()?;
-            (state.current.is_none() && !state.presets.is_empty()).then(|| (key.to_owned(), route))
+            (state.current.is_none() && state.has_presets())
+                .then(|| (key.to_owned(), state.target.clone()))
         });
         let Some((key, route)) = unknown else {
             return false;
-        };
-        let step = if matches!(action, Action::NextDpiPreset) {
-            DpiCycleState::step_up_from
-        } else {
-            DpiCycleState::step_down_from
         };
         info!("DPI preset step on a DPI OpenLogi never set → reading the mouse first");
         let SpeedPlace {
@@ -472,29 +465,23 @@ impl ActionExecutor {
                 if self.toggle_precision_mode(device_key, PrecisionPress::DpiButton) {
                     return;
                 }
-                match self.dpi_cycle.write() {
-                    Ok(mut guard) => guard.state_for(device_key).and_then(DpiCycleState::cycle),
-                    Err(e) => {
-                        warn!(error = %e, "dpi_cycle lock poisoned — cycle skipped");
-                        None
-                    }
-                }
+                self.pick_preset(device_key, DpiCycleState::cycle)
             }
-            Action::NextDpiPreset | Action::PreviousDpiPreset => {
-                if self.step_dpi_from_reading(device_key, action) {
+            Action::NextDpiPreset => {
+                if self.step_dpi_from_reading(device_key, DpiCycleState::step_up_from) {
                     return;
                 }
-                self.step_dpi(device_key, action)
+                self.pick_preset(device_key, DpiCycleState::step_up)
             }
-            Action::SetDpiPreset(i) => match self.dpi_cycle.write() {
-                Ok(mut guard) => guard
-                    .state_for(device_key)
-                    .and_then(|state| state.set(usize::from(*i))),
-                Err(e) => {
-                    warn!(error = %e, "dpi_cycle lock poisoned — set skipped");
-                    None
+            Action::PreviousDpiPreset => {
+                if self.step_dpi_from_reading(device_key, DpiCycleState::step_down_from) {
+                    return;
                 }
-            },
+                self.pick_preset(device_key, DpiCycleState::step_down)
+            }
+            Action::SetDpiPreset(i) => {
+                self.pick_preset(device_key, |state| state.set(usize::from(*i)))
+            }
             Action::ToggleSmartShift => {
                 let target = self
                     .dpi_cycle
@@ -533,36 +520,25 @@ impl ActionExecutor {
                 } else {
                     info!(action = %action.label(), "browser nav debounced — duplicate dispatch path suppressed");
                 }
-                None
+                return;
             }
             other => {
                 openlogi_inject::execute(other);
-                None
+                return;
             }
         };
         self.write_dpi_action(action, next);
     }
 
     /// `next` is `None` when the action had no preset to pick.
-    fn write_dpi_action(&self, action: &Action, next: Option<(Dpi, Option<DeviceRoute>)>) {
+    fn write_dpi_action(&self, action: &Action, next: Option<(Dpi, DeviceRoute)>) {
         if let Some((dpi, target)) = next {
-            // No target: a dev environment without a real device.
-            if let Some(target) = target {
-                info!(%dpi, "DPI action → writing to device");
-                // Numbered with the pointer-speed writes: on a DPI mouse it
-                // ends precision mode, and an older precision write must not
-                // land after it.
-                self.write_preset(&target, dpi);
-            } else {
-                debug!(%dpi, "no target device — DPI write skipped");
-            }
-        } else if matches!(
-            action,
-            Action::CycleDpiPresets
-                | Action::SetDpiPreset(_)
-                | Action::NextDpiPreset
-                | Action::PreviousDpiPreset
-        ) {
+            info!(%dpi, "DPI action → writing to device");
+            // Numbered with the pointer-speed writes: on a DPI mouse it
+            // ends precision mode, and an older precision write must not
+            // land after it.
+            self.write_preset(&target, dpi);
+        } else {
             info!(
                 action = %action.label(),
                 "no DPI presets configured for active device — press ignored"
@@ -1148,16 +1124,13 @@ mod tests {
         let mut cycles = DpiCycles::default();
         cycles.by_key.insert(
             "ergo".to_string(),
-            DpiCycleState {
-                presets: vec![
+            DpiCycleState::new(
+                vec![
                     openlogi_core::hid::Dpi::new(800),
                     openlogi_core::hid::Dpi::new(1600),
                 ],
-                index: 0,
-                target: Some(route),
-                capabilities: None,
-                ..DpiCycleState::default()
-            },
+                route,
+            ),
         );
         executor.dpi_cycle = Arc::new(RwLock::new(cycles));
 
@@ -1165,7 +1138,11 @@ mod tests {
 
         assert!(pointer_speeds.precision("ergo"));
         let cycles = executor.dpi_cycle.read().expect("dpi_cycle lock");
-        assert_eq!(cycles.by_key["ergo"].index, 0, "the presets did not cycle");
+        assert_eq!(
+            cycles.by_key["ergo"].index(),
+            Some(0),
+            "the presets did not cycle"
+        );
     }
 
     /// A DPI mouse has DPI to cycle, so its DPI button keeps cycling the
@@ -1189,16 +1166,13 @@ mod tests {
         let mut cycles = DpiCycles::default();
         cycles.by_key.insert(
             "master".to_string(),
-            DpiCycleState {
-                presets: vec![
+            DpiCycleState::new(
+                vec![
                     openlogi_core::hid::Dpi::new(800),
                     openlogi_core::hid::Dpi::new(1600),
                 ],
-                index: 0,
-                target: Some(route),
-                capabilities: None,
-                ..DpiCycleState::default()
-            },
+                route,
+            ),
         );
         executor.dpi_cycle = Arc::new(RwLock::new(cycles));
 
@@ -1211,7 +1185,11 @@ mod tests {
         // and the restore stays owed.
         assert!(pointer_speeds.restore_pending("master"));
         let cycles = executor.dpi_cycle.read().expect("dpi_cycle lock");
-        assert_eq!(cycles.by_key["master"].index, 1, "the presets cycled");
+        assert_eq!(
+            cycles.by_key["master"].index(),
+            Some(1),
+            "the presets cycled"
+        );
     }
 
     #[test]
@@ -1439,18 +1417,15 @@ mod tests {
 
     fn dpi_shift_executor(current: Option<Dpi>) -> ActionExecutor {
         let mut cycles = DpiCycles::default();
-        cycles.by_key.insert(
-            "mouse".into(),
-            DpiCycleState {
-                presets: vec![Dpi::new(400), Dpi::new(1600)],
-                target: Some(DeviceRoute::Bolt {
-                    receiver_uid: "AA00".into(),
-                    slot: 1,
-                }),
-                current,
-                ..DpiCycleState::default()
+        let mut state = DpiCycleState::new(
+            vec![Dpi::new(400), Dpi::new(1600)],
+            DeviceRoute::Bolt {
+                receiver_uid: "AA00".into(),
+                slot: 1,
             },
         );
+        state.current = current;
+        cycles.by_key.insert("mouse".into(), state);
         let mut executor = executor_with(Arc::default());
         executor.dpi_cycle = Arc::new(RwLock::new(cycles));
         executor
@@ -1469,8 +1444,7 @@ mod tests {
         let mut executor = dpi_shift_executor(current);
         let route = executor.dpi_cycle.read().unwrap().by_key["mouse"]
             .target
-            .clone()
-            .unwrap();
+            .clone();
         crate::test_support::publish_dpi_mouse(&executor.access.registry, route.clone(), accept)
             .await;
         let (requests, received) = tokio::sync::mpsc::unbounded_channel();
@@ -1527,14 +1501,10 @@ mod tests {
             })
             .await;
             // The mouse lists only 800 and 1600, so the shift goes to 800.
-            executor
-                .dpi_cycle
-                .write()
-                .unwrap()
-                .by_key
-                .get_mut("mouse")
-                .unwrap()
-                .presets = vec![Dpi::new(800), Dpi::new(1600)];
+            executor.dpi_cycle.write().unwrap().by_key.insert(
+                "mouse".into(),
+                DpiCycleState::new(vec![Dpi::new(800), Dpi::new(1600)], route.clone()),
+            );
             let press = PressToken::hook_for_test(1, ButtonId::G6);
             let mut held = HeldDpiShifts::default();
 
@@ -1562,12 +1532,12 @@ mod tests {
     #[test]
     fn a_dpi_step_reads_the_mouse_only_while_its_dpi_is_unknown() {
         let unknown = dpi_shift_executor(None);
-        assert!(unknown.step_dpi_from_reading(Some("mouse"), &Action::NextDpiPreset));
-        assert!(unknown.step_dpi_from_reading(Some("mouse"), &Action::PreviousDpiPreset));
-        assert!(!unknown.step_dpi_from_reading(Some("missing"), &Action::NextDpiPreset));
+        assert!(unknown.step_dpi_from_reading(Some("mouse"), DpiCycleState::step_up_from));
+        assert!(unknown.step_dpi_from_reading(Some("mouse"), DpiCycleState::step_down_from));
+        assert!(!unknown.step_dpi_from_reading(Some("missing"), DpiCycleState::step_up_from));
 
         let known = dpi_shift_executor(Some(Dpi::new(1600)));
-        assert!(!known.step_dpi_from_reading(Some("mouse"), &Action::NextDpiPreset));
+        assert!(!known.step_dpi_from_reading(Some("mouse"), DpiCycleState::step_up_from));
     }
 
     /// A preset step caches its DPI when the write is requested. When the mouse
@@ -1579,7 +1549,7 @@ mod tests {
             receiver_uid: "AA00".into(),
             slot: 1,
         };
-        let stepped = executor.step_dpi(Some("mouse"), &Action::NextDpiPreset);
+        let stepped = executor.pick_preset(Some("mouse"), DpiCycleState::step_up);
         assert_eq!(stepped.map(|(dpi, _)| dpi), Some(Dpi::new(1600)));
         executor.preset_rejected(route)(Dpi::new(1600));
         assert_eq!(executor.dpi_cycle.read().unwrap().current("mouse"), None);
@@ -1601,8 +1571,8 @@ mod tests {
             receiver_uid: "AA00".into(),
             slot: 1,
         };
-        executor.step_dpi(Some("mouse"), &Action::NextDpiPreset);
-        executor.step_dpi(Some("mouse"), &Action::PreviousDpiPreset);
+        executor.pick_preset(Some("mouse"), DpiCycleState::step_up);
+        executor.pick_preset(Some("mouse"), DpiCycleState::step_down);
         executor.preset_rejected(route)(Dpi::new(1600));
         assert_eq!(
             executor.dpi_cycle.read().unwrap().current("mouse"),
@@ -1687,10 +1657,13 @@ mod tests {
         let mut cycles = DpiCycles::default();
         cycles.by_key.insert(
             "mouse".into(),
-            DpiCycleState {
-                presets: vec![Dpi::new(400), Dpi::new(1600)],
-                ..DpiCycleState::default()
-            },
+            DpiCycleState::new(
+                vec![Dpi::new(400), Dpi::new(1600)],
+                DeviceRoute::Bolt {
+                    receiver_uid: "AA00".into(),
+                    slot: 1,
+                },
+            ),
         );
         let held = HeldDpiShift {
             presses: 1,
