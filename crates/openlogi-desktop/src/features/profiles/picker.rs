@@ -16,7 +16,9 @@ use gpui_kit::component::{
 
 use super::catalog::{AppCatalogPicker, ApplicationIconState, ProfileIconCache};
 use super::shell::application_mark;
-use super::{AddAppChoices, CatalogPresentation, ProfileChoice, ProfileScopeActions};
+use super::{
+    AddAppChoices, CatalogPresentation, ProfileChoice, ProfileScopeActions, ProfileScopeModel,
+};
 use crate::features::binding_editor::{compact_panel, divider, title};
 use crate::ui::components::{MenuRow, control_button, control_input};
 use crate::ui::theme::{Palette, PressableStyle as _, SelectableStyle as _, Typography as _};
@@ -28,7 +30,7 @@ const ROW_ICON_EDGE: f32 = 32.;
 
 pub(super) fn add_app_popover(
     id_base: &'static str,
-    choices: AddAppChoices,
+    model: ProfileScopeModel,
     catalog: Entity<AppCatalogPicker>,
     icons: ProfileIconCache,
     actions: ProfileScopeActions,
@@ -59,6 +61,10 @@ pub(super) fn add_app_popover(
                 window,
                 cx,
             );
+            let choices =
+                model
+                    .coverage
+                    .choices(model.editing_app.as_deref(), catalog.read(cx), cx);
             add_app_content(id_base, &choices, &catalog, &icons, &actions, pal, cx)
         })
 }

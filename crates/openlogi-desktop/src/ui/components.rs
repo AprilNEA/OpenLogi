@@ -529,7 +529,7 @@ fn segment_style(base: BaseButton, selected: bool, pal: theme::Palette) -> BaseB
 pub(crate) struct ProfileTab {
     base: BaseButton,
     label: SharedString,
-    icon: Option<Icon>,
+    leading: Option<AnyElement>,
     selected: bool,
     children: Vec<AnyElement>,
     on_click: Option<ClickHandler>,
@@ -541,7 +541,7 @@ impl ProfileTab {
         Self {
             base: BaseButton::new(id).role(Role::Tab),
             label: label.into(),
-            icon: None,
+            leading: None,
             selected: false,
             children: Vec::new(),
             on_click: None,
@@ -549,11 +549,10 @@ impl ProfileTab {
         }
     }
 
-    /// For a tab that is an action rather than a profile (the one that creates a
-    /// new profile).
+    /// An application mark or an action glyph before the profile name.
     #[must_use]
-    pub(crate) fn icon(mut self, icon: impl Into<Icon>) -> Self {
-        self.icon = Some(icon.into());
+    pub(crate) fn leading(mut self, leading: impl IntoElement) -> Self {
+        self.leading = Some(leading.into_any_element());
         self
     }
 
@@ -616,7 +615,7 @@ impl RenderOnce for ProfileTab {
             .aria_selected(self.selected)
             .accessibility_label(label.clone())
             .when(has_delete, gpui::Styled::pr_1)
-            .when_some(self.icon, |tab, icon| tab.child(icon.size_3()))
+            .children(self.leading)
             .child(label.clone())
             .children(self.children)
             .when_some(self.on_click, |tab, handler| {

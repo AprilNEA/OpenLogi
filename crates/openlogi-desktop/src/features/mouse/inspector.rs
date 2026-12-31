@@ -158,22 +158,10 @@ pub(super) fn binding_inspector(
 }
 
 fn empty_inspector(app: Option<&str>, override_count: usize, pal: Palette) -> gpui::Div {
-    let summary = match (app, override_count) {
-        (Some(app), 0) => tr!(
-            "profiles.app_profile_no_overrides",
-            app => app.to_string()
-        ),
-        (Some(app), 1) => tr!(
-            "profiles.app_profile_single_override",
-            app => app.to_string()
-        ),
-        (Some(app), count) => tr!(
-            "profiles.app_profile_override_count",
-            app => app.to_string(),
-            count => count.to_string()
-        ),
-        (None, _) => tr!("profiles.select_device_button_description"),
-    };
+    let summary = app.map_or_else(
+        || tr!("profiles.select_device_button_description"),
+        |app| crate::features::profiles::app_profile_summary(app, override_count),
+    );
     v_flex()
         .gap_3()
         .child(inspector_heading(

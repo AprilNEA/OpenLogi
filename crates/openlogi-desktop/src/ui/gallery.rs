@@ -421,6 +421,7 @@ impl ComponentGallery {
                 )
                 .child(
                     ProfileTab::new("gallery-profile-custom", "Custom")
+                        .leading(Icon::new(IconName::File).size_3())
                         .selected(self.profile_selected == 1)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.profile_selected = 1;
