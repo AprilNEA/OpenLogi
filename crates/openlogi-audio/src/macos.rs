@@ -98,7 +98,7 @@ impl Group {
     }
 
     fn switch(&self, control: Control) -> Option<bool> {
-        self.locate(control)?.read_switch()
+        self.locate(control)?.read_switch(read)
     }
 
     /// The first device of the group that carries `control` as a settable
@@ -156,9 +156,12 @@ impl Located {
         })
     }
 
-    fn read_switch(&self) -> Option<bool> {
+    fn read_switch(
+        &self,
+        mut get: impl FnMut(AudioObjectID, AudioObjectPropertyAddress, u32) -> Result<u32, Status>,
+    ) -> Option<bool> {
         let (selector, _) = selectors(self.control);
-        let value = read(self.device, self.address(selector), 0_u32).ok()?;
+        let value = get(self.device, self.address(selector), 0_u32).ok()?;
         Some(value != 0)
     }
 
