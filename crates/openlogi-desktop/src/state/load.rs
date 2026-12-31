@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use openlogi_core::hid::{
     BacklightState, DisableKeysState, DpiInfo, EasySwitchHosts, FnLockState, ForceSensingInfo,
-    OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
+    OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 
 /// State projected from an swr-backed device query: unqueried, in flight,
@@ -20,9 +20,9 @@ pub enum Load<T> {
     /// Transient errors (read timeouts, busy device) exhausted the retry budget.
     /// Distinct from [`Self::Unsupported`] because the device may well support
     /// the feature — re-selecting it grants a fresh attempt.
-    Failed(String),
+    Failed(WriteError),
     /// Never retried.
-    Unsupported(String),
+    Unsupported(WriteError),
 }
 
 /// Per-device DPI capability load state. See [`Load`].

@@ -3,7 +3,7 @@ use std::time::Duration;
 use gpui::App;
 use openlogi_core::binding::{GamingButtons, GamingLayout};
 use openlogi_core::config::OnboardMemory;
-use openlogi_core::hid::{OnboardMode, OnboardState};
+use openlogi_core::hid::{DpiInfo, OnboardMode, OnboardState, ReportRateInfo};
 
 use super::events::StateEvents;
 use super::load::{Load, OnboardLoad};
@@ -36,10 +36,7 @@ impl AppState {
 
     #[must_use]
     pub fn current_onboard_load(&self) -> OnboardLoad {
-        self.current_record()
-            .and_then(|record| self.pointer.reads.onboard_load(&record.device_key()))
-            .cloned()
-            .unwrap_or_default()
+        self.current_load()
     }
 
     #[must_use]
@@ -93,7 +90,7 @@ impl AppState {
                 .current_record()
                 .filter(|_| state.current_onboard_supported())
                 .map(DeviceRecord::device_key)?;
-            state.pointer.reads.refresh_onboard(&key);
+            state.pointer.reads.refresh::<OnboardState>(&key);
             Some(())
         });
         if supported.is_some() {
@@ -113,33 +110,16 @@ impl AppState {
                     cx.background_executor().timer(wait).await;
                     state
                         .update(cx, |state, _| {
-                            state.pointer.reads.refresh_onboard(&key);
+                            state.pointer.reads.refresh::<OnboardState>(&key);
                             // A profile switch also changes the DPI and report rate.
-                            state.pointer.reads.retry_dpi(&key);
-                            state.pointer.reads.retry_report_rate(&key);
+                            state.pointer.reads.retry::<DpiInfo>(&key);
+                            state.pointer.reads.retry::<ReportRateInfo>(&key);
                         })
                         .ok();
                 }
             })
             .detach();
         });
-    }
-
-    pub(super) fn load_current_onboard(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some((key, route)) = self
-            .current_record()
-            .filter(|record| {
-                record
-                    .capabilities
-                    .is_some_and(|capabilities| capabilities.onboard_profiles)
-            })
-            .and_then(|record| Some((record.device_key(), record.route.clone()?)))
-        else {
-            return;
-        };
-        self.pointer
-            .reads
-            .ensure_onboard(key, route, self.ipc_sender(), cx);
     }
 }
 

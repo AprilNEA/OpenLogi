@@ -1,11 +1,10 @@
 use std::assert_matches;
 
 use super::{
-    FramePersistence, Rgb, RgbZone, RgbZoneRange, ZonePresencePage, consecutive_zones_args,
+    FramePersistence, Rgb, RgbZone, RgbZoneRange, ZoneId, ZonePresencePage, consecutive_zones_args,
     delta_args, frame_end_args, individual_zones_args, range_zones_args, single_value_args,
-    validate_individual_zones, validate_ranges, validate_single_value_zones, validate_zone_id,
 };
-use crate::protocol::v20::{ErrorType, Hidpp20Error};
+use crate::protocol::v20::Hidpp20Error;
 
 const RED: Rgb = Rgb {
     red: 0xff,
@@ -17,11 +16,11 @@ const RED: Rgb = Rgb {
 fn encodes_individual_zones() {
     let args = individual_zones_args(&[
         RgbZone {
-            zone_id: 5,
+            zone_id: ZoneId::new(5).unwrap(),
             color: RED,
         },
         RgbZone {
-            zone_id: 9,
+            zone_id: ZoneId::new(9).unwrap(),
             color: Rgb {
                 red: 1,
                 green: 2,
@@ -38,7 +37,7 @@ fn encodes_individual_zones() {
 #[test]
 fn individual_zones_caps_at_four() {
     let zones = [RgbZone {
-        zone_id: 1,
+        zone_id: ZoneId::new(1).unwrap(),
         color: RED,
     }; 6];
     let args = individual_zones_args(&zones);
@@ -47,32 +46,12 @@ fn individual_zones_caps_at_four() {
 
 #[test]
 fn rejects_reserved_zone_ids() {
-    for zone_id in [0, 0xff] {
-        assert_matches!(
-            validate_zone_id(zone_id),
-            Err(Hidpp20Error::Feature(ErrorType::InvalidArgument))
+    for value in 0..=u8::MAX {
+        assert_eq!(
+            ZoneId::new(value).map(ZoneId::get),
+            (1..=254).contains(&value).then_some(value)
         );
     }
-
-    assert_matches!(
-        validate_individual_zones(&[RgbZone {
-            zone_id: 0,
-            color: RED,
-        }]),
-        Err(Hidpp20Error::Feature(ErrorType::InvalidArgument))
-    );
-    assert_matches!(
-        validate_ranges(&[RgbZoneRange {
-            first_zone_id: 1,
-            last_zone_id: 0xff,
-            color: RED,
-        }]),
-        Err(Hidpp20Error::Feature(ErrorType::InvalidArgument))
-    );
-    assert_matches!(
-        validate_single_value_zones(&[1, 0xff]),
-        Err(Hidpp20Error::Feature(ErrorType::InvalidArgument))
-    );
 }
 
 #[test]
@@ -104,7 +83,7 @@ fn encodes_consecutive_zones() {
             blue: 15,
         },
     ];
-    let args = consecutive_zones_args(20, colors);
+    let args = consecutive_zones_args(ZoneId::new(20).unwrap(), colors);
     assert_eq!(args[0], 20);
     assert_eq!(args[1..4], [1, 2, 3]);
     assert_eq!(args[13..16], [13, 14, 15]);
@@ -114,13 +93,13 @@ fn encodes_consecutive_zones() {
 fn encodes_range_zones() {
     let args = range_zones_args(&[
         RgbZoneRange {
-            first_zone_id: 1,
-            last_zone_id: 5,
+            first_zone_id: ZoneId::new(1).unwrap(),
+            last_zone_id: ZoneId::new(5).unwrap(),
             color: RED,
         },
         RgbZoneRange {
-            first_zone_id: 10,
-            last_zone_id: 12,
+            first_zone_id: ZoneId::new(10).unwrap(),
+            last_zone_id: ZoneId::new(12).unwrap(),
             color: Rgb {
                 red: 0,
                 green: 0xff,
@@ -140,7 +119,7 @@ fn encodes_single_value_zones() {
             green: 0x20,
             blue: 0x30,
         },
-        &[1, 2, 3],
+        &[1, 2, 3].map(|value| ZoneId::new(value).unwrap()),
     );
     assert_eq!(args[0..3], [0x10, 0x20, 0x30]);
     assert_eq!(args[3..6], [1, 2, 3]);
@@ -158,7 +137,7 @@ fn encodes_frame_end_big_endian() {
 #[test]
 fn encodes_delta_payload_verbatim() {
     let packed = [0xaa; 15];
-    let args = delta_args(7, packed);
+    let args = delta_args(ZoneId::new(7).unwrap(), packed);
     assert_eq!(args[0], 7);
     assert_eq!(args[1..16], [0xaa; 15]);
 }
@@ -182,27 +161,7 @@ fn answered<F>(
 where
     F: Future<Output = Result<(), Hidpp20Error>>,
 {
-    use std::sync::Arc;
-
-    use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
-    use crate::feature::CreatableFeature;
-    use crate::nibble::U4;
-    use crate::protocol::v20::MessageHeader;
-
-    futures::executor::block_on(async {
-        let (raw, handle) = MockRawHidChannel::new();
-        let channel = Arc::new(channel_with_reader(raw).await);
-        let mut pending = Box::pin(call(super::PerKeyLightingFeature::new(channel, 3, 7)));
-        assert!(futures::poll!(pending.as_mut()).is_pending());
-        let header = MessageHeader {
-            device_index: 3,
-            feature_index: 7,
-            function_id: U4::from_lo(function),
-            software_id: U4::from_lo(1),
-        };
-        handle.send_incoming(reply(header).into()).await;
-        pending.await
-    })
+    crate::channel::mock::feature_call(7, function, call, reply).0
 }
 
 fn echo(
@@ -227,24 +186,24 @@ fn reply(
 
 const ZONES: [RgbZone; 2] = [
     RgbZone {
-        zone_id: 5,
+        zone_id: ZoneId::new(5).unwrap(),
         color: RED,
     },
     RgbZone {
-        zone_id: 9,
+        zone_id: ZoneId::new(9).unwrap(),
         color: RED,
     },
 ];
 
 const RANGES: [RgbZoneRange; 2] = [
     RgbZoneRange {
-        first_zone_id: 4,
-        last_zone_id: 8,
+        first_zone_id: ZoneId::new(4).unwrap(),
+        last_zone_id: ZoneId::new(8).unwrap(),
         color: RED,
     },
     RgbZoneRange {
-        first_zone_id: 20,
-        last_zone_id: 30,
+        first_zone_id: ZoneId::new(20).unwrap(),
+        last_zone_id: ZoneId::new(30).unwrap(),
         color: RED,
     },
 ];
@@ -261,9 +220,10 @@ fn zone_writes_succeed_only_on_an_echo_of_their_zones() {
     unsupported(answered(1, set_individual, reply(&[5, 10])));
     unsupported(answered(1, set_individual, reply(&[5])));
 
-    let consecutive = consecutive_zones_args(5, [RED; 5]);
+    let consecutive = consecutive_zones_args(ZoneId::new(5).unwrap(), [RED; 5]);
     let set_consecutive = |f: super::PerKeyLightingFeature| async move {
-        f.set_consecutive_rgb_zones(5, [RED; 5]).await
+        f.set_consecutive_rgb_zones(ZoneId::new(5).unwrap(), [RED; 5])
+            .await
     };
     answered(2, set_consecutive, echo(consecutive, |p| p[1] = 0)).unwrap();
     unsupported(answered(
@@ -273,12 +233,14 @@ fn zone_writes_succeed_only_on_an_echo_of_their_zones() {
     ));
 
     for function in [3, 4] {
-        let delta = delta_args(5, [0x5a; 15]);
+        let delta = delta_args(ZoneId::new(5).unwrap(), [0x5a; 15]);
         let set_delta = |f: super::PerKeyLightingFeature| async move {
             if function == 3 {
-                f.set_consecutive_rgb_zones_delta_5bit(5, [0x5a; 15]).await
+                f.set_consecutive_rgb_zones_delta_5bit(ZoneId::new(5).unwrap(), [0x5a; 15])
+                    .await
             } else {
-                f.set_consecutive_rgb_zones_delta_4bit(5, [0x5a; 15]).await
+                f.set_consecutive_rgb_zones_delta_4bit(ZoneId::new(5).unwrap(), [0x5a; 15])
+                    .await
             }
         };
         answered(function, set_delta, echo(delta, |_| {})).unwrap();
@@ -294,9 +256,10 @@ fn zone_writes_succeed_only_on_an_echo_of_their_zones() {
     unsupported(answered(5, set_ranges, reply(&[4])));
     unsupported(answered(5, set_ranges, reply(&[3, 20])));
 
-    let single = single_value_args(RED, &[5, 9]);
+    let single = single_value_args(RED, &[5, 9].map(|value| ZoneId::new(value).unwrap()));
     let set_single = |f: super::PerKeyLightingFeature| async move {
-        f.set_rgb_zones_single_value(RED, &[5, 9]).await
+        f.set_rgb_zones_single_value(RED, &[5, 9].map(|value| ZoneId::new(value).unwrap()))
+            .await
     };
     answered(6, set_single, echo(single, |_| {})).unwrap();
     unsupported(answered(6, set_single, echo(single, |p| p[3] = 6)));
@@ -308,13 +271,13 @@ fn zone_writes_succeed_only_on_an_echo_of_their_zones() {
 #[test]
 fn only_the_replies_of_a_g815_are_accepted() {
     let zones = [0x14, 0x28, 0x9c, 0xd2].map(|zone_id| RgbZone {
-        zone_id,
+        zone_id: ZoneId::new(zone_id).unwrap(),
         color: RED,
     });
     let ranges = [(0x04, 0x08), (0x14, 0x1e), (0x28, 0x2c)].map(|(first_zone_id, last_zone_id)| {
         RgbZoneRange {
-            first_zone_id,
-            last_zone_id,
+            first_zone_id: ZoneId::new(first_zone_id).unwrap(),
+            last_zone_id: ZoneId::new(last_zone_id).unwrap(),
             color: RED,
         }
     });
@@ -352,11 +315,13 @@ fn only_the_replies_of_a_g815_are_accepted() {
         }
     }
     let set_consecutive = |f: super::PerKeyLightingFeature| async move {
-        f.set_consecutive_rgb_zones(0x04, [RED; 5]).await
+        f.set_consecutive_rgb_zones(ZoneId::new(0x04).unwrap(), [RED; 5])
+            .await
     };
     answered(2, set_consecutive, reply(&[0x04])).unwrap();
     let set_single = |f: super::PerKeyLightingFeature| async move {
-        f.set_rgb_zones_single_value(RED, &[0x04, 0x05]).await
+        f.set_rgb_zones_single_value(RED, &[0x04, 0x05].map(|id| ZoneId::new(id).unwrap()))
+            .await
     };
     answered(6, set_single, reply(&[RED.red, RED.green, RED.blue, 0x04])).unwrap();
 }
@@ -371,7 +336,8 @@ fn a_short_reply_to_a_zone_write_is_refused() {
     let set_individual =
         |f: super::PerKeyLightingFeature| async move { f.set_individual_rgb_zones(&one).await };
     let set_consecutive = |f: super::PerKeyLightingFeature| async move {
-        f.set_consecutive_rgb_zones(5, [RED; 5]).await
+        f.set_consecutive_rgb_zones(ZoneId::new(5).unwrap(), [RED; 5])
+            .await
     };
     assert_matches!(
         answered(1, set_individual, |header| Message::Short(

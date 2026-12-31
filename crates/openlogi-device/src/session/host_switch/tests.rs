@@ -21,7 +21,7 @@ use crate::channel::scripted::{
 };
 use crate::replay::ReplayChannelHandle;
 use crate::reprog_controls::{
-    AnalyticsKeyEvent, CidReporting, ControlId, CtrlIdInfo, ReprogControlsEvent,
+    self, AnalyticsKeyEvent, CidInfo, CidReporting, ControlId, ReprogControlsEvent,
 };
 use crate::{ChannelRegistry, DeviceRoute, SharedChannel, device_io_channel};
 
@@ -346,7 +346,6 @@ async fn a_prepared_switch_writes_only_when_applied() {
         .await
         .expect("a paired slot must be switchable");
 
-    assert_eq!(prepared.host(), 1);
     assert!(prepared.is_required());
     assert!(!wrote_set_current_host(&handle, 1));
     assert!(prepared.apply().await.expect("the write is acknowledged"));
@@ -523,7 +522,7 @@ fn direct_route() -> DeviceRoute {
 
 fn armed_control() -> ArmedControl {
     ArmedControl {
-        cid: 0x00d3,
+        cid: ControlId(0x00d3),
         host: 0,
         mode: ReportingMode::Diverted,
         original: noisy_reporting(),
@@ -629,10 +628,13 @@ fn direct_devices_do_not_share_channels() {
 
 #[test]
 fn host_controls_are_recognized_by_task_when_cid_varies() {
-    let info = CtrlIdInfo {
-        cid: 0x1234,
-        task_id: 0x00af,
-        flags: 0,
+    let info = CidInfo {
+        cid: ControlId(0x1234),
+        task_id: reprog_controls::TaskId(0x00af),
+        flags: reprog_controls::CidFlags::empty(),
+        position: 0,
+        group: 0,
+        group_mask: reprog_controls::GroupMask(0),
     };
     assert_eq!(host_channel(info), Some(1));
 }
@@ -640,7 +642,7 @@ fn host_controls_are_recognized_by_task_when_cid_varies() {
 #[test]
 fn analytics_event_selects_the_matching_host() {
     let controls = [ArmedControl {
-        cid: 0x00d3,
+        cid: ControlId(0x00d3),
         host: 2,
         mode: ReportingMode::Analytics,
         original: noisy_reporting(),
@@ -659,7 +661,7 @@ fn analytics_event_selects_the_matching_host() {
 #[test]
 fn a_key_event_counts_only_for_the_mode_its_control_was_armed_in() {
     let control = |mode| ArmedControl {
-        cid: 0x00d3,
+        cid: ControlId(0x00d3),
         host: 2,
         mode,
         original: noisy_reporting(),
@@ -697,7 +699,7 @@ fn a_key_event_counts_only_for_the_mode_its_control_was_armed_in() {
 #[test]
 fn a_diverted_report_without_a_host_key_releases_it() {
     let control = |mode| ArmedControl {
-        cid: 0x00d3,
+        cid: ControlId(0x00d3),
         host: 2,
         mode,
         original: noisy_reporting(),
@@ -725,7 +727,6 @@ fn a_diverted_report_without_a_host_key_releases_it() {
 #[test]
 fn only_a_switch_away_from_this_host_is_a_departure() {
     let position = KeyboardPosition {
-        feature_index: CHANGE_HOST_INDEX,
         version: 2,
         host_count: 3,
         current_host: 1,
@@ -829,7 +830,7 @@ fn host_switch_errors_cross_ipc_as_the_easy_switch_vocabulary() {
 #[test]
 fn diverted_cleanup_lands_on_native_even_when_found_diverted() {
     let change = restoration_change(ArmedControl {
-        cid: 0x00d3,
+        cid: ControlId(0x00d3),
         host: 2,
         mode: ReportingMode::Diverted,
         original: CidReporting {
@@ -849,7 +850,7 @@ fn diverted_cleanup_lands_on_native_even_when_found_diverted() {
 #[test]
 fn analytics_cleanup_restores_the_original_analytics_bit() {
     let change = restoration_change(ArmedControl {
-        cid: 0x00d3,
+        cid: ControlId(0x00d3),
         host: 2,
         mode: ReportingMode::Analytics,
         original: CidReporting {
@@ -1650,7 +1651,6 @@ async fn a_graceful_stop_restores_a_held_host_key_without_waiting() {
 #[test]
 fn a_departure_queued_before_the_channel_changed_still_moves_the_linked_devices() {
     let position = KeyboardPosition {
-        feature_index: 3,
         version: 2,
         host_count: 3,
         current_host: 0,
@@ -1688,7 +1688,6 @@ async fn an_offline_receiver_slot_keeps_a_queued_departure_but_drops_a_press() {
     registry.replace_node(node.clone(), [route], Arc::clone(&channel));
     registry.replace_node(node, [], channel);
     let position = KeyboardPosition {
-        feature_index: 3,
         version: 2,
         host_count: 3,
         current_host: 0,
@@ -1783,7 +1782,6 @@ async fn an_offline_receiver_departure_restores_when_its_slot_returns_on_the_sam
 fn a_rename_queued_before_a_departure_drops_the_old_slot_names() {
     // The keyboard is leaving, so the session cannot read the names again.
     let position = KeyboardPosition {
-        feature_index: 3,
         version: 2,
         host_count: 3,
         current_host: 0,
@@ -1794,7 +1792,7 @@ fn a_rename_queued_before_a_departure_drops_the_old_slot_names() {
     triggers_tx
         .send(HostTrigger::Announced(HostChangeRequest { from: 0, to: 1 }))
         .unwrap();
-    let mut hosts = KeyboardHosts::with_table(HostTable(Vec::new()));
+    let mut hosts = KeyboardHosts::with_table(HostTable::default());
     assert_eq!(
         queued_departure(&mut triggers, position, &mut hosts),
         Some(HostSwitchStop::Departed(1))

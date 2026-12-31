@@ -1259,6 +1259,61 @@ fn a_native_press_after_a_lost_hold_passes_both_edges() {
     assert!(owner.shutdown());
 }
 
+#[test]
+fn an_unbound_swipe_only_falls_back_after_the_button_leaves_gestures() {
+    use super::super::button::ButtonRuntimeEvent;
+
+    for removed in [false, true] {
+        let (dispatcher, mut owner, events) = test_dispatcher();
+        let press = dispatcher
+            .buttons
+            .try_hook_down(ButtonId::Back, None)
+            .expect("gesture hold admitted");
+        let ButtonRuntimeEvent::Started(_) = events.recv().expect("started") else {
+            panic!("started");
+        };
+        PRESSES.with_borrow_mut(|presses| {
+            presses.press(ButtonId::Back, held_for_swipe(press));
+        });
+        let hooks = Arc::new(RwLock::new(HookMaps {
+            gestures: if removed {
+                BTreeMap::new()
+            } else {
+                BTreeMap::from([(
+                    ButtonId::Back,
+                    BTreeMap::from([(GestureDirection::Up, Action::NextTab)]),
+                )])
+            },
+            ..HookMaps::default()
+        }));
+        handle_moved(GESTURE_SWIPE_THRESHOLD + 10, 0, &hooks, &dispatcher);
+        PRESSES.with_borrow_mut(|presses| {
+            presses.release(ButtonId::Back);
+        });
+        dispatcher.try_hook_button_up(None, ButtonId::Back);
+        let mut actions = Vec::new();
+        loop {
+            match events
+                .recv_timeout(Duration::from_secs(1))
+                .expect("hold ends")
+            {
+                ButtonRuntimeEvent::Triggered { action, .. } => actions.push(action),
+                ButtonRuntimeEvent::Ended { .. } => break,
+                ButtonRuntimeEvent::Started(_) => panic!("hold already started"),
+            }
+        }
+        assert_eq!(
+            actions,
+            if removed {
+                vec![Action::MouseBack]
+            } else {
+                vec![]
+            }
+        );
+        assert!(owner.shutdown());
+    }
+}
+
 /// Left behind, the hold would turn the next press's motion into a phantom
 /// swipe and dispatch it on the still-live lifecycle.
 #[test]

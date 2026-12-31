@@ -53,6 +53,12 @@ impl SharedChannel {
         self.route.device_index()
     }
 
+    /// Whether the connection addresses the device directly rather than a receiver slot.
+    #[must_use]
+    pub fn is_direct(&self) -> bool {
+        matches!(self.route, DeviceRoute::Direct { .. })
+    }
+
     /// The physical route this channel addresses, used to serialize complete
     /// native lighting transactions rather than just individual HID reports.
     #[must_use]
@@ -79,6 +85,12 @@ pub struct WeakSharedChannel {
 }
 
 impl WeakSharedChannel {
+    /// Whether this handle names the live connection and route in `shared`.
+    #[must_use]
+    pub fn is(&self, shared: &SharedChannel) -> bool {
+        self.route == shared.route && self.channel.ptr_eq(&Arc::downgrade(&shared.channel))
+    }
+
     /// The channel, while its connection is still open.
     #[must_use]
     pub fn upgrade(&self) -> Option<SharedChannel> {

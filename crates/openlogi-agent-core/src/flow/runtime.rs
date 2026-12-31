@@ -4,8 +4,9 @@
 //! and the pointer thread, and hands every piece of mutable Flow state to one
 //! actor task. Nothing else holds Flow state, so there is no lock to wait on:
 //! peer tasks and the pointer thread send the actor events, and the actor only
-//! queues frames for the peer writers. A configuration change ends the
-//! generation and starts a new one.
+//! queues frames for the peer writers. A change to the connections ends the
+//! generation and starts a new one; [`FlowRuntime::reconfigure`] takes every
+//! other configuration change.
 
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -19,7 +20,7 @@ use openlogi_flow::discovery::{
 };
 use openlogi_flow::frame::Envelope;
 use openlogi_flow::generated as proto;
-use openlogi_flow::negotiation::{PROTOCOL_MAX, PROTOCOL_MIN};
+use openlogi_flow::negotiation::PROTOCOL_RANGE;
 use openlogi_flow::sas::PublicKey;
 use openlogi_flow::session::{
     LinkState, PeerConfig, SessionManager, SessionManagerError, SessionPolicy, TrustedInitialState,
@@ -29,22 +30,25 @@ use openlogi_flow::transport::{
     FlowEndpoint, IncomingRpc, MachineIdentity, PeerTrust, TransportError,
 };
 use thiserror::Error;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 use super::devices::InventoryDevice;
+use super::handoff::TransferId;
 use super::identity::{self, IdentityLoadError};
 use super::pointer::{PointerThread, PointerWaker};
 use crate::observable::ObservableState;
 
 mod actor;
+mod clipboard;
 mod link;
 mod sender;
 #[cfg(test)]
 mod tests;
 
 use actor::{Actor, ActorInputs, ActorPeer};
+use clipboard::{Clipboard, ClipboardSync};
 pub(crate) use sender::FlowHardware;
 use sender::SendReport;
 
@@ -75,7 +79,7 @@ enum Event {
         envelope: Envelope,
     },
     Sent {
-        transfer_id: u64,
+        transfer_id: TransferId,
         report: SendReport,
     },
 }
@@ -114,6 +118,7 @@ impl TrustedStateProvider for WholeState {
 /// Dropping it instead of calling [`Self::stop`] aborts the tasks without
 /// closing the endpoint cleanly.
 pub(crate) struct FlowRuntime {
+    config: watch::Sender<Arc<FlowConfig>>,
     stop: watch::Sender<bool>,
     actor: JoinHandle<()>,
     tasks: Vec<JoinHandle<()>>,
@@ -131,6 +136,7 @@ fn spawn_links(
     sessions: &SessionManager,
     writers: Vec<(PublicKey, mpsc::Receiver<Envelope>)>,
     events: &mpsc::Sender<Event>,
+    clipboard: &ClipboardSync,
     state: &watch::Receiver<TrustedInitialState>,
     stop: &watch::Receiver<bool>,
 ) -> Vec<JoinHandle<()>> {
@@ -147,6 +153,7 @@ fn spawn_links(
         tasks.push(tokio::spawn(link::read_peer(
             handle.clone(),
             events.clone(),
+            clipboard.clone(),
             stop.clone(),
         )));
         tasks.push(tokio::spawn(link::write_peer(
@@ -159,14 +166,16 @@ fn spawn_links(
     tasks
 }
 
-struct Binding {
-    identity: MachineIdentity,
-    address: SocketAddr,
+pub(super) struct Binding {
+    pub(super) identity: MachineIdentity,
+    pub(super) address: SocketAddr,
     /// Tests use manual addresses only.
-    mdns: bool,
+    pub(super) mdns: bool,
     /// Without the pointer probe, as on Wayland or with no display, the
     /// generation still receives handoffs.
-    probe: bool,
+    pub(super) probe: bool,
+    /// The clipboard to sync, unless this machine does not.
+    pub(super) clipboard: Option<Arc<dyn Clipboard>>,
 }
 
 impl FlowRuntime {
@@ -174,6 +183,7 @@ impl FlowRuntime {
         let identity = tokio::task::spawn_blocking(identity::load)
             .await
             .map_err(|_| FlowRuntimeError::IdentityTask)??;
+        let clipboard = start.config.clipboard.then(clipboard::system).flatten();
         Self::start_on(
             start,
             Binding {
@@ -181,11 +191,12 @@ impl FlowRuntime {
                 address: SocketAddr::from((Ipv6Addr::UNSPECIFIED, DEFAULT_PORT)),
                 mdns: true,
                 probe: true,
+                clipboard,
             },
         )
     }
 
-    fn start_on(start: FlowStart, binding: Binding) -> Result<Self, FlowRuntimeError> {
+    pub(super) fn start_on(start: FlowStart, binding: Binding) -> Result<Self, FlowRuntimeError> {
         let FlowStart {
             config,
             inventory,
@@ -197,6 +208,7 @@ impl FlowRuntime {
             address,
             mdns,
             probe,
+            clipboard,
         } = binding;
         let local_key = identity.public_key();
         let peer_keys: Vec<PublicKey> = config
@@ -204,11 +216,12 @@ impl FlowRuntime {
             .iter()
             .map(|peer| PublicKey::new(*peer.public_key.as_bytes()))
             .collect();
+        let clipboard = clipboard.map_or_default(ClipboardSync::new);
         let endpoint = Arc::new(bind(
             address,
             identity,
             PeerTrust::pinned(peer_keys.iter().copied()),
-            hello(local_key),
+            hello(local_key, clipboard.capabilities()),
         )?);
         let (advertiser, browser) = if mdns {
             (advertise(&endpoint)?, browse())
@@ -216,6 +229,7 @@ impl FlowRuntime {
             (None, None)
         };
 
+        let (config_tx, config_rx) = watch::channel(Arc::clone(&config));
         let (stop, stop_rx) = watch::channel(false);
         let (events_tx, events_rx) = mpsc::channel(EVENT_QUEUE);
         let (crossings_tx, crossings_rx) = mpsc::channel(CROSSING_QUEUE);
@@ -224,11 +238,9 @@ impl FlowRuntime {
         let crossings = crossings_tx.clone();
         // Through the actor, not straight to the observable: the thread of a
         // generation that fails to start can answer after the next one's.
-        let (found_tx, pointer_found) = oneshot::channel();
-        let pointer = PointerThread::start(probe, crossings_tx, move |found| {
-            let _ = found_tx.send(found);
-        })
-        .map_err(FlowRuntimeError::Pointer)?;
+        let (sees_edges_tx, sees_edges) = watch::channel(false);
+        let pointer = PointerThread::start(probe, crossings_tx, sees_edges_tx)
+            .map_err(FlowRuntimeError::Pointer)?;
         let waker = pointer.waker();
 
         let mut writers = Vec::with_capacity(peer_keys.len());
@@ -241,18 +253,19 @@ impl FlowRuntime {
         // The actor publishes the initial state before any session can
         // become trusted and read it.
         let mut actor = Actor::new(
-            Arc::clone(&config),
+            config_rx,
             peers,
             inventory,
             state_tx,
             pointer,
             observable,
             hardware,
+            clipboard.clone(),
             ActorInputs {
                 events: events_rx,
                 events_tx: events_tx.clone(),
                 crossings: crossings_rx,
-                pointer_found,
+                sees_edges,
                 stop: stop_rx.clone(),
             },
         );
@@ -269,9 +282,13 @@ impl FlowRuntime {
         )?;
 
         actor.attach(&sessions);
-        let tasks = spawn_links(&sessions, writers, &events_tx, &state_rx, &stop_rx);
+        let mut tasks = spawn_links(
+            &sessions, writers, &events_tx, &clipboard, &state_rx, &stop_rx,
+        );
+        tasks.extend(clipboard.spawn_worker());
         info!(peers = peer_keys.len(), "Flow runtime started");
         Ok(Self {
+            config: config_tx,
             stop,
             actor: tokio::spawn(actor.run()),
             tasks,
@@ -291,6 +308,11 @@ impl FlowRuntime {
         self.endpoint
             .local_addr()
             .expect("a bound endpoint has an address")
+    }
+
+    /// `config` must have the connections this generation started with.
+    pub(crate) fn reconfigure(&self, config: Arc<FlowConfig>) {
+        self.config.send_replace(config);
     }
 
     pub(crate) fn pointer_waker(&self) -> PointerWaker {
@@ -373,20 +395,24 @@ pub(super) fn bind(
     }
 }
 
-pub(super) fn hello(local_key: PublicKey) -> proto::Hello {
+pub(super) fn hello(local_key: PublicKey, capabilities: &[proto::Capability]) -> proto::Hello {
     proto::Hello {
-        proto_min: PROTOCOL_MIN,
-        proto_max: PROTOCOL_MAX,
+        proto_min: PROTOCOL_RANGE.min(),
+        proto_max: PROTOCOL_RANGE.max(),
         public_key: local_key.as_bytes().to_vec(),
         machine_name: machine_name(),
         platform: platform().into(),
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
+        capabilities: capabilities.iter().copied().map(Into::into).collect(),
         ..Default::default()
     }
 }
 
 fn advertise(endpoint: &FlowEndpoint) -> Result<Option<MdnsAdvertiser>, FlowRuntimeError> {
-    let record = MdnsRecord::new(endpoint.public_key(), PROTOCOL_MIN, PROTOCOL_MAX)?;
+    let record = MdnsRecord {
+        public_key: endpoint.public_key(),
+        protocols: PROTOCOL_RANGE,
+    };
     let port = endpoint.local_addr()?.port();
     match MdnsAdvertiser::start(record, port) {
         Ok(advertiser) => Ok(Some(advertiser)),
@@ -398,7 +424,7 @@ fn advertise(endpoint: &FlowEndpoint) -> Result<Option<MdnsAdvertiser>, FlowRunt
 }
 
 fn browse() -> Option<Arc<dyn CandidateSource>> {
-    match MdnsCandidateSource::browse(PROTOCOL_MIN, PROTOCOL_MAX) {
+    match MdnsCandidateSource::browse(PROTOCOL_RANGE) {
         Ok(browser) => Some(Arc::new(browser)),
         Err(error) => {
             warn!(%error, "Flow mDNS browsing is unavailable; only manual addresses work");

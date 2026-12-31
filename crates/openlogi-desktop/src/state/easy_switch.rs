@@ -39,10 +39,7 @@ impl AppState {
     /// What is known of the active device's Easy-Switch hosts.
     #[must_use]
     pub fn current_easy_switch_load(&self) -> EasySwitchLoad {
-        self.current_record()
-            .and_then(|record| self.pointer.reads.easy_switch_load(&record.device_key()))
-            .cloned()
-            .unwrap_or_default()
+        self.current_load()
     }
 
     #[must_use]
@@ -120,7 +117,7 @@ impl AppState {
         &mut self,
         key: &DeviceKey,
         route: &DeviceRoute,
-        write: u64,
+        write: super::WriteId,
         result: Result<EasySwitchHosts, WriteError>,
     ) -> StateEvents {
         if let Err(error) = &result {
@@ -131,32 +128,14 @@ impl AppState {
             .reads
             .finish_host_rename(key, route, write, result)
         {
-            debug!(key = %key, write, "host rename answer superseded, or for a connection no read is on — dropping it");
+            debug!(key = %key, ?write, "host rename answer superseded, or for a connection no read is on — dropping it");
             return StateEvents::none();
         }
         StateEvent::EasySwitchChanged(key.clone()).into()
     }
 
     pub(crate) fn retry_easy_switch_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry_easy_switch(key);
-        StateEvent::EasySwitchChanged(key.clone()).into()
-    }
-
-    pub(super) fn load_current_easy_switch(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some((key, route)) = self
-            .current_record()
-            .filter(|record| {
-                record
-                    .capabilities
-                    .is_some_and(|capabilities| capabilities.easy_switch)
-            })
-            .and_then(|record| Some((record.device_key(), record.route.clone()?)))
-        else {
-            return;
-        };
-        self.pointer
-            .reads
-            .ensure_easy_switch(key, route, self.ipc_sender(), cx);
+        self.retry_read::<EasySwitchHosts>(key)
     }
 }
 

@@ -737,7 +737,9 @@ fn wheel_output_preserves_the_configured_distance_per_notch() {
 fn in_ticks(frame: &ScrollFrame) -> f64 {
     match frame.unit {
         FrameUnit::Ticks => frame.delta.y,
-        FrameUnit::Pixels { per_tick } => frame.delta.y / per_tick,
+        FrameUnit::Pixels => {
+            frame.delta.y / f64::from(MomentumScrolling::default().pixels_per_notch)
+        }
     }
 }
 
@@ -924,7 +926,7 @@ fn windows_momentum_ignores_settling_and_accepts_the_next_push() {
     let settling = run_on(&mut engine, caught, Duration::from_millis(60), &mut frames);
     assert!(matches!(
         engine.wheels[&source].detector.phase(),
-        WheelPhase::Stopped(_)
+        WheelPhase::Stopped
     ));
     frames.clear();
     engine.wheel_impulse(source.clone(), wheel(0.0, 1.0), 1.0, settling, &mut |f| {
@@ -961,7 +963,7 @@ fn a_push_right_after_a_catch_scrolls_at_once() {
     let mut at = caught;
     while !matches!(
         engine.wheels.get(&source).map(|s| s.detector.phase()),
-        Some(WheelPhase::Stopped(_))
+        Some(WheelPhase::Stopped)
     ) {
         engine.advance_due(at, &mut |f| frames.push(f));
         at += Duration::from_millis(1);
@@ -1168,11 +1170,7 @@ fn only_the_smoothed_wheel_scrolls_in_pixels() {
         at += Duration::from_millis(1);
     }
     let per_tick = f64::from(MomentumScrolling::default().pixels_per_notch);
-    assert!(
-        main_wheel
-            .iter()
-            .all(|f| f.unit == FrameUnit::Pixels { per_tick })
-    );
+    assert!(main_wheel.iter().all(|f| f.unit == FrameUnit::Pixels));
     let main_px: f64 = main_wheel.iter().map(|f| f.delta.y).sum();
     assert!(
         (main_px - per_tick).abs() < 1e-9,
@@ -1408,7 +1406,7 @@ fn a_steady_wheel_continues_at_its_configured_speed() {
     .resolve()
     .expect("on");
     // `drive_wheel` scrolls at 2× sensitivity.
-    let launch = glide::launch_speed(120.0, 2.0, &params);
+    let launch = glide::launch_speed(WheelSpeed(120.0), 2.0, &params).0;
     let mut late = Vec::new();
     drive_wheel(
         &mut engine,
@@ -1553,7 +1551,7 @@ fn glide_speeds(
                     .wheels
                     .get(&source)
                     .and_then(WheelState::gliding)
-                    .map(|glide| (glide.speed(at), glide.launched)),
+                    .map(|glide| (glide.speed(at).0, glide.launched)),
             );
             next_frame += frame;
         }
@@ -1630,19 +1628,27 @@ fn a_glide_eases_up_into_its_target_instead_of_jumping() {
     .resolve()
     .expect("on");
     let start = Instant::now();
-    let mut glide = Glide::new(Direction::Up, 1.0, 1.0, (2000.0, 6000.0), &params, start);
-    assert!((glide.speed(start) - 2000.0).abs() < 1e-9);
-    assert!(glide.speed(start + FRAME_PERIOD) < 3600.0);
+    let mut glide = Glide::new(
+        GlideLaunch {
+            direction: Direction::Up,
+            sensitivity: 1.0,
+            boost: 1.0,
+            pace: PageSpeed(2000.0),
+            speed: PageSpeed(6000.0),
+        },
+        &params,
+        start,
+    );
+    assert!((glide.speed(start).0 - 2000.0).abs() < 1e-9);
+    assert!(glide.speed(start + FRAME_PERIOD).0 < 3600.0);
     let ready = start + Duration::from_millis(140);
-    assert!(glide.speed(ready) > 5600.0);
-    let initial = glide
-        .advance(ready, params.pixels_per_notch())
-        .expect("motion");
+    assert!(glide.speed(ready).0 > 5600.0);
+    let initial = glide.advance(ready).expect("motion");
     assert!((280.0..840.0).contains(&initial.delta.y));
-    let before = glide.speed(ready);
-    glide.retarget(12000.0, &params, ready);
-    assert!((glide.speed(ready) - before).abs() < 1e-9);
-    assert!(glide.speed(ready + FRAME_PERIOD) < before + (12000.0 - before) * 0.5);
+    let before = glide.speed(ready).0;
+    glide.retarget(PageSpeed(12000.0), &params, ready);
+    assert!((glide.speed(ready).0 - before).abs() < 1e-9);
+    assert!(glide.speed(ready + FRAME_PERIOD).0 < before + (12000.0 - before) * 0.5);
 }
 
 /// In notches/s. The finger never lets the wheel stop between flicks.
@@ -1817,11 +1823,8 @@ fn momentum_steps_stay_out_of_the_thumb_wheels_phased_gesture() {
     let main: Vec<&ScrollFrame> = frames.iter().filter(|f| f.delta.y != 0.0).collect();
     assert!(!main.is_empty());
     assert!(
-        main.iter().all(|f| f.kind == FrameKind::Eased
-            && f.unit
-                == FrameUnit::Pixels {
-                    per_tick: f64::from(MomentumScrolling::default().pixels_per_notch)
-                }),
+        main.iter()
+            .all(|f| f.kind == FrameKind::Eased && f.unit == FrameUnit::Pixels),
         "a main-wheel step joined the thumb's phased gesture: {main:?}"
     );
     let px: f64 = main.iter().map(|f| f.delta.y).sum();
@@ -2101,26 +2104,32 @@ fn a_slower_wheel_target_eases_down_without_a_jump_or_reversal() {
     .expect("on");
     for direction in [Direction::Up, Direction::Down] {
         let start = Instant::now();
-        let mut glide = Glide::new(direction, 1.0, 1.0, (6000.0, 6000.0), &momentum, start);
+        let mut glide = Glide::new(
+            GlideLaunch {
+                direction,
+                sensitivity: 1.0,
+                boost: 1.0,
+                pace: PageSpeed(6000.0),
+                speed: PageSpeed(6000.0),
+            },
+            &momentum,
+            start,
+        );
         let changed = start + Duration::from_millis(20);
-        glide
-            .advance(changed, momentum.pixels_per_notch())
-            .expect("initial motion");
-        let before = glide.speed(changed);
-        glide.retarget(2000.0, &momentum, changed);
+        glide.advance(changed).expect("initial motion");
+        let before = glide.speed(changed).0;
+        glide.retarget(PageSpeed(2000.0), &momentum, changed);
         assert!(
-            (glide.speed(changed) - before).abs() < 1e-9,
+            (glide.speed(changed).0 - before).abs() < 1e-9,
             "retargeting snapped the velocity"
         );
-        let next = glide.speed(changed + FRAME_PERIOD);
+        let next = glide.speed(changed + FRAME_PERIOD).0;
         assert!(
             next < before && next > before * 0.5,
             "the slowdown jumped in one frame"
         );
         for frame in 1..=30 {
-            if let Some(output) =
-                glide.advance(changed + FRAME_PERIOD * frame, momentum.pixels_per_notch())
-            {
+            if let Some(output) = glide.advance(changed + FRAME_PERIOD * frame) {
                 assert!(
                     output.delta.y * direction.sign() > 0.0,
                     "the slowdown scrolled backwards"
@@ -2144,13 +2153,23 @@ fn tracking_reaches_its_target_for_every_coast_setting_and_cadence() {
             .expect("on");
             for step_ms in [8, 16, 33] {
                 let start = Instant::now();
-                let mut glide = Glide::new(Direction::Up, 1.0, 1.0, (0.0, 10000.0), &params, start);
+                let mut glide = Glide::new(
+                    GlideLaunch {
+                        direction: Direction::Up,
+                        sensitivity: 1.0,
+                        boost: 1.0,
+                        pace: PageSpeed(0.0),
+                        speed: PageSpeed(10000.0),
+                    },
+                    &params,
+                    start,
+                );
                 for ms in (step_ms..=4000).step_by(step_ms) {
                     let at = start + Duration::from_millis(u64::try_from(ms).expect("ms"));
-                    glide.advance(at, params.pixels_per_notch());
-                    glide.retarget(10000.0, &params, at);
+                    glide.advance(at);
+                    glide.retarget(PageSpeed(10000.0), &params, at);
                 }
-                let speed = glide.speed(start + Duration::from_secs(4));
+                let speed = glide.speed(start + Duration::from_secs(4)).0;
                 assert!(
                     (speed - 10000.0).abs() < 0.01,
                     "{shape:?}, {glide_ms}ms, {step_ms}ms cadence: target 10000, got {speed}"
@@ -2171,17 +2190,27 @@ fn tracking_conserves_distance_across_target_changes_and_frame_cadences() {
     let mut distances = Vec::new();
     for step_ms in [8_u64, 16, 33] {
         let start = Instant::now();
-        let mut glide = Glide::new(Direction::Up, 1.0, 1.0, (1000.0, 8000.0), &params, start);
+        let mut glide = Glide::new(
+            GlideLaunch {
+                direction: Direction::Up,
+                sensitivity: 1.0,
+                boost: 1.0,
+                pace: PageSpeed(1000.0),
+                speed: PageSpeed(8000.0),
+            },
+            &params,
+            start,
+        );
         let commands = [(103, 12000.0), (307, 4000.0), (709, 10000.0), (911, 0.0)];
         let mut commands = commands.into_iter().peekable();
         let mut distance = 0.0;
         for ms in 1..=2000 {
             let at = start + Duration::from_millis(ms);
             if let Some((_, target)) = commands.next_if(|(when, _)| *when == ms) {
-                glide.retarget(target, &params, at);
+                glide.retarget(PageSpeed(target), &params, at);
             }
             if (ms % step_ms == 0 || ms == 2000)
-                && let Some(frame) = glide.advance(at, params.pixels_per_notch())
+                && let Some(frame) = glide.advance(at)
             {
                 assert!(frame.delta.y >= 0.0);
                 distance += frame.delta.y;
@@ -2236,12 +2265,12 @@ fn quiet_input_coasts_with_the_configured_shape_and_length() {
             .resolve()
             .expect("on");
             let start = Instant::now();
-            let mut velocity = Velocity::new(6000.0, 0.0, &params, start);
+            let mut velocity = Velocity::new(PageSpeed(6000.0), PageSpeed(0.0), &params, start);
             let mut distance = 0.0;
             for ms in (7..7000).step_by(7) {
                 let at = start + Duration::from_millis(ms);
                 // Repeated zero measurements must not restart the coast.
-                velocity.retarget(0.0, &params, at);
+                velocity.retarget(PageSpeed(0.0), &params, at);
                 distance += velocity.advance(at);
             }
             let end = start + Duration::from_secs(7);
@@ -2251,7 +2280,7 @@ fn quiet_input_coasts_with_the_configured_shape_and_length() {
                 (distance - expected).abs() < 1e-6,
                 "{shape:?}: {distance} != {expected}"
             );
-            assert!(velocity.speed(end).abs() < f64::EPSILON);
+            assert!(velocity.speed(end).0.abs() < f64::EPSILON);
             assert!(velocity.finished(end));
         }
     }
@@ -2266,7 +2295,7 @@ fn coast_completion_waits_for_its_final_distance_to_be_emitted() {
     .resolve()
     .expect("on");
     let start = Instant::now();
-    let mut velocity = Velocity::new(6000.0, 0.0, &params, start);
+    let mut velocity = Velocity::new(PageSpeed(6000.0), PageSpeed(0.0), &params, start);
     let end = start + Duration::from_secs(7);
     assert!(!velocity.finished(end));
     let distance = velocity.advance(end);

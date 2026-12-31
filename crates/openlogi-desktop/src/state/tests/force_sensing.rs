@@ -68,8 +68,8 @@ fn force_writes(commands: &[Command]) -> Vec<(DeviceRoute, u16)> {
         .collect()
 }
 
-fn the_write(commands: &[Command]) -> u64 {
-    let writes: Vec<u64> = commands
+fn the_write(commands: &[Command]) -> crate::state::WriteId {
+    let writes: Vec<_> = commands
         .iter()
         .filter_map(|command| match command {
             Command::SetForceSensing(SetForceSensing { write, .. }) => Some(*write),
@@ -86,7 +86,7 @@ fn release(
     cx: &mut gpui::TestAppContext,
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
     force: u16,
-) -> u64 {
+) -> crate::state::WriteId {
     let _ = with_state(cx, |state| state.commit_force_sensing(force));
     the_write(&drain(receiver))
 }

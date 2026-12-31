@@ -6,7 +6,7 @@
 //! marking.
 
 use openlogi_core::hid::{DeviceRoute, SidetoneLevel, WriteError};
-use tracing::{debug, warn};
+use tracing::warn;
 
 use super::device_key::DeviceKey;
 use super::devices::DeviceRecord;
@@ -38,10 +38,7 @@ impl AppState {
     /// What is known of the active headset's sidetone reading.
     #[must_use]
     pub fn current_sidetone_load(&self) -> SidetoneLoad {
-        self.current_record()
-            .and_then(|record| self.pointer.reads.sidetone_load(&record.device_key()))
-            .cloned()
-            .unwrap_or_default()
+        self.current_load()
     }
 
     /// Write `level` to the active headset through the agent. The slider
@@ -56,8 +53,14 @@ impl AppState {
         else {
             return events;
         };
-        self.pointer.reads.set_sidetone_ready(&key, level);
-        self.send_ipc(crate::services::ipc::SetSidetone { route, level, key });
+        self.pointer.reads.set_ready(&key, level);
+        let write = self.begin_device_write::<SidetoneLevel>(&key);
+        self.send_ipc(crate::services::ipc::SetSidetone {
+            route,
+            level,
+            key,
+            write,
+        });
         events
     }
 
@@ -68,40 +71,29 @@ impl AppState {
     pub fn apply_sidetone_written(
         &mut self,
         key: &DeviceKey,
+        write: super::WriteId,
         result: Result<SidetoneLevel, WriteError>,
     ) -> StateEvents {
+        if !self.finish_device_write::<SidetoneLevel>(key, write) {
+            return StateEvents::none();
+        }
         match result {
-            Ok(level) => self.pointer.reads.set_sidetone_ready(key, level),
+            Ok(level) => self.pointer.reads.set_ready(key, level),
             Err(error) => {
                 warn!(%error, key = %key, "sidetone write did not land — re-reading the headset");
-                self.pointer.reads.refresh_sidetone(key);
+                self.pointer.reads.refresh::<SidetoneLevel>(key);
             }
         }
         StateEvent::SidetoneChanged(key.clone()).into()
     }
 
     pub(crate) fn retry_sidetone_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry_sidetone(key);
-        StateEvent::SidetoneChanged(key.clone()).into()
+        self.retry_read::<SidetoneLevel>(key)
     }
 
     /// Read again in case another host changed its level.
     pub(super) fn sidetone_reconnected(&mut self, key: &DeviceKey) {
-        self.pointer.reads.refresh_sidetone(key);
-    }
-
-    pub(super) fn load_current_sidetone(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some((key, route)) = self
-            .current_record()
-            .filter(|record| has_sidetone(record))
-            .and_then(|record| Some((record.device_key(), record.route.clone()?)))
-        else {
-            return;
-        };
-        debug!(key = %key, "reading the headset's sidetone");
-        self.pointer
-            .reads
-            .ensure_sidetone(key, route, self.ipc_sender(), cx);
+        self.pointer.reads.refresh::<SidetoneLevel>(key);
     }
 }
 

@@ -1,16 +1,39 @@
 //! Per-device settings the orchestrator derives: wheel mode, host-switch links and the DPI cycle.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use openlogi_core::hid::{HidppOperation, WriteError};
-use openlogi_hid::reprog_controls::BACK_CIDS;
+use openlogi_hid::reprog_controls::{BACK_CIDS, ControlId};
 use openlogi_hid::session::gesture::MainWheelDivert;
+use openlogi_hook::ScrollInversion;
+
+use crate::orchestrator::devices::{WheelVote, reverse_source};
 
 use super::*;
 use crate::receiver_access::ExclusiveAccessReason;
 use crate::test_support::publish_dpi_mouse;
 
+/// The set the hook would get if it reversed exactly `dev`'s source.
+fn reversing(dev: &AgentDevice) -> ScrollInversion {
+    let mut inversion = ScrollInversion::default();
+    let (vendor, product) = dev.transport.expect("a test mouse has a source");
+    inversion.insert(vendor, product);
+    inversion
+}
+
+/// Whether `orch` last told the hook to reverse the wheel of `source`.
+fn publishes(orch: &Orchestrator, (vendor, product): (u16, u16)) -> bool {
+    orch.publications
+        .scroll_inversion
+        .lock()
+        .expect("published inversion")
+        .contains(vendor, product)
+}
+
+/// A wheel-hold button scrolls sideways the way its main wheel scrolls: with
+/// the native invert bit, as the link it is reached by is set; without it, as
+/// the hook reverses it from the same link setting.
 #[test]
 fn held_wheel_inversion_follows_the_main_wheel_on_its_link() {
     let mut config = Config::default();
@@ -42,9 +65,44 @@ fn held_wheel_inversion_follows_the_main_wheel_on_its_link() {
         ..Capabilities::default()
     });
     assert!(
-        wheel_inverted(&config, &device),
-        "the hook reverses from the device-level setting"
+        !wheel_inverted(&config, &device),
+        "the hook also follows the link override"
     );
+}
+
+#[test]
+fn disabling_a_reversed_mouse_never_writes_its_firmware() {
+    let mut config = Config::default();
+    config.set_invert_scroll("mouse", true);
+    let mut orch = orchestrator(config.clone());
+    let mut mouse = dev("mouse", 1, true);
+    mouse.capabilities = Some(Capabilities {
+        scroll_inversion: true,
+        ..Capabilities::default()
+    });
+    orch.devices.push(mouse);
+    orch.set_os_mouse_hook_available(true);
+    orch.rebuild();
+    orch.publications.wheel_writes.lock().unwrap().clear();
+
+    config.set_device_enabled("mouse", false);
+    orch.replace_config(config.clone());
+    assert!(wheel_writes_to(&orch, "mouse").is_empty());
+    config.set_device_enabled("mouse", true);
+    orch.replace_config(config);
+    assert!(!wheel_writes_to(&orch, "mouse").is_empty());
+}
+
+#[test]
+fn a_disabled_keyboard_defers_its_fn_lock_until_enabled() {
+    use crate::orchestrator::devices::configured_fn_lock;
+    let keyboard = keyboard("kbd", 1, true);
+    let mut config = Config::default();
+    config.set_fn_lock("kbd", true);
+    config.set_device_enabled("kbd", false);
+    assert_eq!(configured_fn_lock(&config, &keyboard), None);
+    config.set_device_enabled("kbd", true);
+    assert_eq!(configured_fn_lock(&config, &keyboard), Some(true));
 }
 
 #[test]
@@ -84,7 +142,7 @@ fn configured_wheel_mode_gates_resolution_and_inversion_independently() {
         ..Capabilities::default()
     });
     assert_eq!(
-        configured_wheel_mode(&config, &device, true, Some("a")),
+        configured_wheel_mode(&config, &device, true, &ScrollInversion::default()),
         Some(WheelModeChange::Resolution(ScrollResolution::Low))
     );
 
@@ -93,20 +151,22 @@ fn configured_wheel_mode_gates_resolution_and_inversion_independently() {
         scroll_inversion: true,
         ..Capabilities::default()
     });
-    // The selected device's invert bit is cleared when the hook can reverse the
-    // wheel in software, so a zooming wheel keeps its own direction.
-    let selected_inversion = if openlogi_hook::SOFTWARE_SCROLL_INVERSION {
-        WheelModeChange::Inversion(false)
-    } else {
-        WheelModeChange::Inversion(true)
-    };
+    // Firmware carries the inversion unless the hook reverses this wheel; then
+    // the invert bit is cleared, so a zooming wheel keeps its own direction.
     assert_eq!(
-        configured_wheel_mode(&config, &device, true, Some("a")),
-        Some(selected_inversion)
+        configured_wheel_mode(&config, &device, true, &ScrollInversion::default()),
+        Some(WheelModeChange::Inversion(true))
+    );
+    assert_eq!(
+        configured_wheel_mode(&config, &device, true, &reversing(&device)),
+        Some(WheelModeChange::Inversion(false))
     );
 
     device.capabilities = None;
-    assert_eq!(configured_wheel_mode(&config, &device, true, None), None);
+    assert_eq!(
+        configured_wheel_mode(&config, &device, true, &ScrollInversion::default()),
+        None
+    );
 }
 
 #[test]
@@ -155,7 +215,7 @@ fn the_main_wheel_is_diverted_only_with_every_gate_open() {
         })
     );
     assert_eq!(
-        configured_wheel_mode(&config, &device, true, Some("a")),
+        configured_wheel_mode(&config, &device, true, &ScrollInversion::default()),
         None,
         "the capture session writes the mode with its divert"
     );
@@ -163,7 +223,7 @@ fn the_main_wheel_is_diverted_only_with_every_gate_open() {
     assert_eq!(main_wheel_divert(&config, &device, false), None);
     // Without the hook, native inversion carries the saved direction.
     assert_eq!(
-        configured_wheel_mode(&config, &device, false, Some("a")),
+        configured_wheel_mode(&config, &device, false, &ScrollInversion::default()),
         Some(WheelModeChange::ResolutionAndInversion {
             resolution: ScrollResolution::High,
             inverted: true,
@@ -226,41 +286,34 @@ fn configured_wheel_mode_leaves_unset_resolution_unmanaged() {
     });
 
     assert_eq!(
-        configured_wheel_mode(&config, &device, true, Some("a")),
+        configured_wheel_mode(&config, &device, true, &ScrollInversion::default()),
         None
     );
 }
 
 #[test]
-fn native_wheel_inversion_stays_on_unselected_devices() {
+fn native_wheel_inversion_is_cleared_only_where_software_reverses() {
     let mut config = Config::default();
     config.set_invert_scroll("inverted", true);
-    config.set_invert_scroll("plain", false);
-    let wheel = Capabilities {
+    let mut mouse = dev("inverted", 1, true);
+    mouse.capabilities = Some(Capabilities {
         hires_wheel: false,
         scroll_inversion: true,
         ..Capabilities::default()
-    };
-    let inverted_mouse = || {
-        let mut device = dev("inverted", 1, true);
-        device.capabilities = Some(wheel);
-        device
-    };
-    assert_eq!(
-        configured_wheel_mode(&config, &inverted_mouse(), true, Some("plain")),
-        Some(WheelModeChange::Inversion(true)),
-        "firmware carries inversion when this mouse is not selected"
-    );
-    let selected_inverted = if openlogi_hook::SOFTWARE_SCROLL_INVERSION {
-        WheelModeChange::Inversion(false)
-    } else {
-        WheelModeChange::Inversion(true)
-    };
-    assert_eq!(
-        configured_wheel_mode(&config, &inverted_mouse(), true, Some("inverted")),
-        Some(selected_inverted),
-        "the selected mouse clears the bit for software reversal when the hook can replace it"
-    );
+    });
+    for selected in [None, Some("inverted"), Some("plain")] {
+        config.set_selected_device(selected.map(str::to_string));
+        assert_eq!(
+            configured_wheel_mode(&config, &mouse, true, &ScrollInversion::default()),
+            Some(WheelModeChange::Inversion(true)),
+            "firmware carries inversion the hook does not apply (selected {selected:?})"
+        );
+        assert_eq!(
+            configured_wheel_mode(&config, &mouse, true, &reversing(&mouse)),
+            Some(WheelModeChange::Inversion(false)),
+            "the hook's reversal clears the bit (selected {selected:?})"
+        );
+    }
 }
 
 /// Toggling Accessibility must swap firmware and software inversion without
@@ -281,8 +334,9 @@ fn native_wheel_hook_handoff() {
 
     orch.set_os_mouse_hook_available(true);
     let hook_on = orch.wheel_mode_change(&orch.devices[0]);
+    let source = orch.devices[0].transport.expect("source");
     assert_eq!(
-        orch.published_scroll_inversion.load(Ordering::Relaxed),
+        publishes(&orch, source),
         openlogi_hook::SOFTWARE_SCROLL_INVERSION,
         "software inversion follows the hook only where it can replace firmware"
     );
@@ -294,7 +348,7 @@ fn native_wheel_hook_handoff() {
         "firmware carries inversion when the hook is gone"
     );
     assert!(
-        !orch.published_scroll_inversion.load(Ordering::Relaxed),
+        !publishes(&orch, source),
         "software inversion stands down without the hook"
     );
 
@@ -340,10 +394,183 @@ fn publish_scroll_inversion_uses_the_link_override() {
     orch.current = 0;
     orch.rebuild();
     assert_eq!(
-        orch.published_scroll_inversion.load(Ordering::Relaxed),
+        publishes(&orch, orch.devices[0].transport.expect("source")),
         openlogi_hook::SOFTWARE_SCROLL_INVERSION,
         "the link override turns software inversion on where it can replace firmware"
     );
+}
+
+/// A Bluetooth mouse reached directly, as `link` names it.
+fn direct_mouse(key: &str, product_id: u16, online: bool) -> AgentDevice {
+    AgentDevice {
+        route: Some(DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id,
+        }),
+        slot: DIRECT_DEVICE_INDEX,
+        capabilities: Some(Capabilities {
+            scroll_inversion: true,
+            ..Capabilities::default()
+        }),
+        transport: Some((0x046d, product_id)),
+        ..dev(key, DIRECT_DEVICE_INDEX, online)
+    }
+}
+
+/// Which device is selected — and the selection moves on its own when the
+/// selected keyboard sleeps or wakes — changes neither the mouse's software
+/// reversal nor its firmware bit, so its direction never flips mid-use.
+#[test]
+fn scroll_inversion_does_not_follow_the_selected_device() {
+    if !openlogi_hook::SOFTWARE_SCROLL_INVERSION {
+        return;
+    }
+    let mut config = Config::default();
+    config.set_invert_scroll("mouse", true);
+    config.set_selected_device(Some("keyboard".into()));
+    let mut keyboard = dev("keyboard", 2, true);
+    keyboard.kind = DeviceKind::Keyboard;
+    keyboard.transport = Some((0x046d, 0xb35b));
+    let mut orch = orchestrator(config);
+    orch.set_os_mouse_hook_available(true);
+    orch.devices = vec![direct_mouse("mouse", 0xb023, true), keyboard];
+    for keyboard_online in [true, false, true] {
+        orch.devices[1].online = keyboard_online;
+        orch.current = pick_current(&orch.devices, orch.config.selected_device());
+        orch.rebuild();
+        assert!(
+            publishes(&orch, (0x046d, 0xb023)),
+            "keyboard online: {keyboard_online}"
+        );
+        assert_eq!(
+            orch.wheel_mode_change(&orch.devices[0]),
+            Some(WheelModeChange::Inversion(false)),
+            "keyboard online: {keyboard_online}"
+        );
+    }
+}
+
+/// A direct mouse that dropped out of the inventory — asleep, reconnecting, or
+/// failing its re-probe while the OS already delivers its wheel — stays
+/// reversed, from the route its saved entry records.
+#[test]
+fn a_direct_mouse_missing_from_the_inventory_stays_reversed() {
+    if !openlogi_hook::SOFTWARE_SCROLL_INVERSION {
+        return;
+    }
+    let mut config = Config::default();
+    config.set_invert_scroll("mouse", true);
+    let link = stable_id(&direct_mouse("mouse", 0xb023, true)).route_key();
+    config
+        .devices
+        .get_mut("mouse")
+        .expect("device")
+        .links
+        .insert(link, LinkConfig::default());
+    let mut orch = orchestrator(config);
+    orch.set_os_mouse_hook_available(true);
+    assert!(publishes(&orch, (0x046d, 0xb023)), "before any inventory");
+
+    orch.config.set_device_enabled("mouse", false);
+    orch.rebuild();
+    assert!(
+        !publishes(&orch, (0x046d, 0xb023)),
+        "a disabled mouse is native"
+    );
+}
+
+/// A receiver is one source for every mouse paired to it. It is reversed in
+/// software for its mice with the fewest firmware bits set, and each mouse's
+/// bit makes up the rest, so every mouse scrolls its own way. A keyboard on the
+/// same receiver has no wheel and takes no part.
+#[test]
+fn a_receiver_serves_each_mouse_with_the_fewest_firmware_bits() {
+    if !openlogi_hook::SOFTWARE_SCROLL_INVERSION {
+        return;
+    }
+    let receiver = (0x046d, 0xc548);
+    let wheel = Some(Capabilities {
+        scroll_inversion: true,
+        ..Capabilities::default()
+    });
+    let mouse = |key: &str, slot| {
+        let mut mouse = dev(key, slot, true);
+        mouse.capabilities = wheel;
+        mouse
+    };
+    let mut config = Config::default();
+    config.set_invert_scroll("a", true);
+    config.set_invert_scroll("b", true);
+    let mut keyboard = dev("keyboard", 4, true);
+    keyboard.kind = DeviceKind::Keyboard;
+    let mut orch = orchestrator(config);
+    orch.set_os_mouse_hook_available(true);
+    orch.devices = vec![mouse("a", 1), keyboard];
+    orch.rebuild();
+    assert!(publishes(&orch, receiver), "the keyboard does not veto");
+
+    // One mouse each way: a tie keeps the wheel native, and firmware inverts
+    // the one mouse that wants it.
+    orch.devices.push(mouse("plain", 3));
+    orch.rebuild();
+    assert!(!publishes(&orch, receiver), "a tie stays native");
+    let mode = |orch: &Orchestrator, index: usize| orch.wheel_mode_change(&orch.devices[index]);
+    assert_eq!(mode(&orch, 0), Some(WheelModeChange::Inversion(true)));
+    assert_eq!(mode(&orch, 2), Some(WheelModeChange::Inversion(false)));
+
+    // Two want it, one does not: the receiver is reversed, and the one that
+    // does not want it gets its bit set to scroll the native way again.
+    orch.devices.push(mouse("b", 2));
+    orch.rebuild();
+    assert!(
+        publishes(&orch, receiver),
+        "the majority is reversed in software"
+    );
+    assert_eq!(mode(&orch, 0), Some(WheelModeChange::Inversion(false)));
+    assert_eq!(mode(&orch, 3), Some(WheelModeChange::Inversion(false)));
+    assert_eq!(
+        mode(&orch, 2),
+        Some(WheelModeChange::Inversion(true)),
+        "the bit cancels the receiver's reversal for this mouse"
+    );
+
+    // A mouse that does not want inversion and has no bit to cancel it with
+    // keeps the receiver native, whatever the others want.
+    orch.devices[2].capabilities = Some(Capabilities::default());
+    orch.rebuild();
+    assert!(
+        !publishes(&orch, receiver),
+        "nothing could undo the reversal"
+    );
+    assert_eq!(mode(&orch, 0), Some(WheelModeChange::Inversion(true)));
+}
+
+/// Every combination of wish and firmware bit for one source's mice.
+#[test]
+fn reverse_source_sets_the_fewest_bits_it_can() {
+    let vote = |wants, invert_bit| WheelVote { wants, invert_bit };
+    let cases: [(&[WheelVote], bool); 8] = [
+        (&[], false),
+        (&[vote(true, false)], true),
+        (&[vote(false, false)], false),
+        (&[vote(true, true), vote(false, true)], false),
+        (
+            &[vote(true, true), vote(true, true), vote(false, true)],
+            true,
+        ),
+        (
+            &[vote(true, true), vote(true, true), vote(false, false)],
+            false,
+        ),
+        (&[vote(true, false), vote(false, true)], true),
+        (
+            &[vote(true, false), vote(false, false), vote(true, false)],
+            true,
+        ),
+    ];
+    for (votes, reversed) in cases {
+        assert_eq!(reverse_source(votes), reversed, "{votes:?}");
+    }
 }
 
 #[test]
@@ -417,6 +644,13 @@ fn a_reload_writes_a_changed_force_only_to_an_online_enabled_device() {
         changed_force_sensing(&previous, &config, &devices),
         vec![(bolt(2), 6000)],
         "a disabled device is left native, and a removed force writes nothing"
+    );
+    let disabled = config.clone();
+    config.set_device_enabled("disabled", true);
+    assert_eq!(
+        changed_force_sensing(&disabled, &config, &devices),
+        vec![(bolt(3), 6000)],
+        "enabling writes the force saved while disabled"
     );
 }
 
@@ -774,7 +1008,9 @@ fn host_switch_links_keep_sleeping_targets_but_require_online_keyboard() {
 
 #[test]
 fn dpi_cycle_drops_offline_device_and_restores_on_return() {
-    let mut orch = orchestrator(Config::default());
+    let mut config = Config::default();
+    config.set_dpi_presets("mouse", vec![Dpi::new(800), Dpi::new(1600)]);
+    let mut orch = orchestrator(config);
     orch.devices = vec![dev("mouse", 1, true)];
     orch.rebuild();
     {
@@ -782,7 +1018,7 @@ fn dpi_cycle_drops_offline_device_and_restores_on_return() {
             panic!("DPI cycle lock should not be poisoned");
         };
         if let Some(state) = dpi.by_key.get_mut("mouse") {
-            state.index = 3;
+            assert_eq!(state.set(1).unwrap().0, Dpi::new(1600));
         }
     }
 
@@ -800,9 +1036,14 @@ fn dpi_cycle_drops_offline_device_and_restores_on_return() {
     let Ok(dpi) = orch.shared.dpi_cycle.read() else {
         panic!("DPI cycle lock should not be poisoned");
     };
-    assert_eq!(dpi.by_key.get("mouse").map(|s| s.index), Some(0));
     assert_eq!(
-        dpi.by_key.get("mouse").and_then(|s| s.target.clone()),
+        dpi.by_key
+            .get("mouse")
+            .and_then(crate::DpiCycleState::index),
+        Some(0)
+    );
+    assert_eq!(
+        dpi.by_key.get("mouse").map(|s| s.target.clone()),
         orch.devices[0].route
     );
 }
@@ -861,7 +1102,7 @@ async fn a_panel_dpi_write_is_where_a_dpi_shift_returns() {
         panic!("DPI cycle lock should not be poisoned");
     };
     assert_eq!(dpi.by_key["mouse"].current, Some(Dpi::new(1600)));
-    assert_eq!(dpi.by_key["mouse"].index, 1);
+    assert_eq!(dpi.by_key["mouse"].index(), Some(1));
 }
 
 /// The mouse may be anywhere after a rejected write, so the shift reads it.
@@ -1062,11 +1303,11 @@ fn keyboard_spec_diverts_exactly_the_bound_controls() {
     let spec = sole_keyboard_spec(&orch).expect("bound keys publish a spec");
     assert_eq!(
         spec.wanted,
-        BTreeMap::from([
-            (multiplatform_back, ButtonId::control(multiplatform_back)),
-            (0x010a, ButtonId::control(0x010a)),
-            (0x01f3, ButtonId::control(0x01f3)),
-            (0x00e5, ButtonId::control(0x00e5)),
+        BTreeSet::from([
+            ControlId(multiplatform_back),
+            ControlId(0x010a),
+            ControlId(0x01f3),
+            ControlId(0x00e5),
         ])
     );
     assert_eq!(spec.config_key, "kbd");
@@ -1091,11 +1332,7 @@ fn grid_only_bindings_publish_their_index_set() {
     orch.devices = vec![keypad];
 
     let spec = sole_keyboard_spec(&orch).expect("the bound grid key publishes a spec");
-    assert_eq!(
-        spec.grid,
-        // `Middle` is the vendor report's index 5.
-        BTreeMap::from([(5, ButtonId::grid(GridKey::Middle))])
-    );
+    assert_eq!(spec.grid, BTreeSet::from([GridKey::Middle]));
     assert!(spec.wanted.is_empty(), "grid keys divert nothing");
 }
 
@@ -1197,8 +1434,8 @@ fn every_bound_keyboard_publishes_its_own_spec() {
         .map(|spec| {
             (
                 spec.config_key.as_str(),
-                spec.wanted.keys().copied().collect::<Vec<_>>(),
-                spec.grid.keys().copied().collect::<Vec<_>>(),
+                spec.wanted.iter().map(|cid| cid.0).collect::<Vec<_>>(),
+                spec.grid.iter().map(|key| key.index()).collect::<Vec<_>>(),
             )
         })
         .collect();
@@ -1324,7 +1561,7 @@ fn keyboard_spec_never_diverts_reserved_controls() {
     orch.devices = vec![keyboard("kbd", 1, true)];
     assert_eq!(
         sole_keyboard_spec(&orch).expect("spec").wanted,
-        BTreeMap::from([(0x010a, ButtonId::control(0x010a))])
+        BTreeSet::from([ControlId(0x010a)])
     );
 }
 
@@ -1427,20 +1664,55 @@ fn panel_generation(orch: &Orchestrator) -> u64 {
 fn every_keypad_reconnect_moves_its_panel_generation() {
     let mut orch = orchestrator(Config::default());
     let online = [keypad_inventory(true)];
-    orch.refresh_inventory(&online, &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: online.to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     let first = panel_generation(&orch);
 
-    orch.refresh_inventory(&online, &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: online.to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert_eq!(panel_generation(&orch), first, "a steady snapshot");
 
     orch.reapply_reconnected_on_next_refresh();
-    orch.refresh_inventory(&online, &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: online.to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     let announced = panel_generation(&orch);
     assert_ne!(announced, first, "an announced reconnect repaints");
 
-    orch.refresh_inventory(&[keypad_inventory(false)], &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![keypad_inventory(false)],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert!(orch.key_display_specs_for().is_empty(), "nothing to paint");
-    orch.refresh_inventory(&online, &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: online.to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert_ne!(
         panel_generation(&orch),
         announced,
@@ -1453,11 +1725,25 @@ fn another_device_reconnecting_leaves_the_keypad_painted() {
     let mut orch = orchestrator(Config::default());
     let mut mouse = direct_inventory(Some("mouse"), [9, 9, 9, 9]);
     mouse.paired[0].online = false;
-    orch.refresh_inventory(&[keypad_inventory(true), mouse.clone()], &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![keypad_inventory(true), mouse.clone()],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     let before = panel_generation(&orch);
 
     mouse.paired[0].online = true;
-    orch.refresh_inventory(&[keypad_inventory(true), mouse], &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![keypad_inventory(true), mouse],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
 
     assert_eq!(panel_generation(&orch), before);
 }
@@ -1474,8 +1760,8 @@ fn a_paged_keypad_with_nothing_bound_captures_its_paging_keys() {
     let spec = sole_keyboard_spec(&orch).expect("the paging keys hold a session");
     let [left, right] = openlogi_core::binding::Cid::PAGING;
     assert_eq!(
-        spec.wanted.keys().copied().collect::<Vec<_>>(),
-        [left.raw(), right.raw()]
+        spec.wanted.iter().copied().collect::<Vec<_>>(),
+        [ControlId(left.raw()), ControlId(right.raw())]
     );
     assert_eq!(
         spec.bindings[&ButtonId::Control(right)],
@@ -1531,10 +1817,7 @@ fn a_page_turn_swaps_dispatch_without_changing_the_observed_keys() {
     let first = sole_keyboard_spec(&orch).expect("bound keys publish a spec");
     assert_eq!(
         first.grid,
-        BTreeMap::from([
-            (1, ButtonId::grid(GridKey::TopLeft)),
-            (5, ButtonId::grid(GridKey::Middle)),
-        ])
+        BTreeSet::from([GridKey::TopLeft, GridKey::Middle])
     );
     assert_eq!(
         first.bindings.get(&ButtonId::grid(GridKey::Middle)),
@@ -1611,4 +1894,114 @@ fn page_turns_need_pages_and_a_removed_page_falls_back_to_the_first() {
     assert_eq!(orch.keypad_page("keypad"), page(2));
     orch.config.set_keypad_pages("keypad", page(1));
     assert_eq!(orch.keypad_page("keypad"), page(1));
+}
+
+/// A Bolt receiver inventory with an online mouse per `(slot, unit id)`,
+/// each with the `0x2121` invert bit.
+fn receiver_mice(mice: &[(u8, [u8; 4])]) -> DeviceInventory {
+    let mut inventory = direct_inventory(None, [0; 4]);
+    inventory.receiver.product_id = 0xc548;
+    inventory.receiver.unique_id = Some("AA00".into());
+    let template = inventory.paired.remove(0);
+    for &(slot, unit_id) in mice {
+        let mut mouse = template.clone();
+        mouse.slot = slot;
+        if let Some(model) = mouse.model_info.as_mut() {
+            model.unit_id = unit_id;
+        }
+        mouse.capabilities = Some(Capabilities {
+            scroll_inversion: true,
+            ..Capabilities::presumed_from_kind(DeviceKind::Mouse)
+        });
+        inventory.paired.push(mouse);
+    }
+    inventory
+}
+
+/// The wheel modes `orch` wrote to the mouse under `key`, in order.
+fn wheel_writes_to(orch: &Orchestrator, key: &str) -> Vec<WheelModeChange> {
+    orch.publications
+        .wheel_writes
+        .lock()
+        .expect("wheel writes")
+        .iter()
+        .filter(|(written, _)| written == key)
+        .map(|(_, change)| *change)
+        .collect()
+}
+
+/// A mouse first seen on a receiver gets the firmware bit its receiver's new
+/// vote calls for, never one computed from the inventory it replaces; and
+/// when more mice turn that receiver's vote, the mouse already online is
+/// rewritten too, though it did not reconnect.
+#[test]
+fn inventory_vote_change_updates_existing_wheel_bits() {
+    use crate::orchestrator::devices::PairedInput;
+
+    // Only a receiver whose node carries its mice's input has a vote: on
+    // Linux each mouse has a node, and so a source, of its own.
+    if !openlogi_hook::SOFTWARE_SCROLL_INVERSION || PairedInput::HOST != PairedInput::Receiver {
+        return;
+    }
+    let receiver = (0x046d, 0xc548);
+    let (a, b, c) = ((1, [1; 4]), (2, [2; 4]), (3, [3; 4]));
+    let key_of = |slot: u8| {
+        let mut probe = orchestrator(Config::default());
+        probe.refresh_inventory(
+            InventorySnapshot {
+                inventories: vec![receiver_mice(&[a, b, c])],
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::Observed,
+        );
+        probe
+            .devices
+            .iter()
+            .find(|dev| dev.slot == slot)
+            .expect("mouse in the probe inventory")
+            .config_key
+            .clone()
+    };
+    let inverted = key_of(1);
+    let mut config = Config::default();
+    config.set_invert_scroll(&inverted, true);
+    let mut orch = orchestrator(config);
+    orch.set_os_mouse_hook_available(true);
+
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![receiver_mice(&[a])],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
+    assert!(
+        publishes(&orch, receiver),
+        "the one mouse wants it reversed"
+    );
+    let first = wheel_writes_to(&orch, &inverted);
+    assert!(!first.is_empty(), "the first sighting writes the wheel");
+    assert!(
+        first
+            .iter()
+            .all(|change| *change == WheelModeChange::Inversion(false)),
+        "never the bit the old inventory called for: {first:?}"
+    );
+
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![receiver_mice(&[a, b, c])],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
+    assert!(!publishes(&orch, receiver), "two mice now decline it");
+    assert_eq!(
+        wheel_writes_to(&orch, &inverted).last(),
+        Some(&WheelModeChange::Inversion(true)),
+        "the mouse already online takes over its own inversion"
+    );
 }

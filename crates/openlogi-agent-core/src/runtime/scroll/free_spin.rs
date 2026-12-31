@@ -46,12 +46,17 @@ const LONG_WINDOW: Duration = Duration::from_millis(150);
 const SILENCE_NOTCHES: f64 = 5.0;
 /// ...but never shorter than this, so one dropped radio report is not.
 const SILENCE_FLOOR: Duration = Duration::from_millis(35);
-/// Below [`STOP_MIN_SPEED`], down to this speed, a finger stop shows only as
-/// silence: the wheel is reporting so sparsely that the notch-count rules
-/// cannot see it in time. There a silence of [`SLOW_SILENCE_GAPS`] times the
-/// wheel's own recent report gaps is a stop. Friction lengthens a coasting
-/// wheel's gaps by under 10% a report above this speed, so a natural
-/// spin-down never trips it.
+/// Below [`STOP_MIN_SPEED`], a finger stop shows only as silence: the wheel is
+/// reporting so sparsely that the notch-count rules cannot see it in time.
+/// There a silence of [`SLOW_SILENCE_GAPS`] times the wheel's own recent report
+/// gaps is a stop.
+///
+/// Constant friction lengthens a gap to at most 1 + √2 times the one before, so
+/// only the silence after a spin-down's last report looks like a stop. The
+/// recorded spin-downs end below 17 notches/s, which this speed keeps clear of.
+/// It is for whole-notch reports: friction ends the reports at a speed
+/// proportional to the square root of their size, so finer reports lower it by
+/// that much.
 const SLOW_STOP_MIN_SPEED: f64 = 20.0;
 const SLOW_SILENCE_GAPS: f64 = 2.5;
 const SLOW_SILENCE_SAMPLES: usize = 4;
@@ -100,17 +105,6 @@ const SPEED_WINDOW: Duration = Duration::from_millis(120);
 /// Enough for every window above.
 const HISTORY: Duration = Duration::from_millis(400);
 
-/// Why a free spin was judged stopped by hand.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StopReason {
-    /// No report for longer than the current speed allows.
-    Silence,
-    /// The short-window speed collapsed.
-    Brake,
-    /// The speed fell faster than friction can slow the wheel.
-    Decel,
-}
-
 /// What changed on this update.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WheelPhase {
@@ -120,7 +114,7 @@ pub enum WheelPhase {
     FreeSpin,
     /// Reports until the gesture ends are the wheel settling and must not
     /// scroll.
-    Stopped(StopReason),
+    Stopped,
 }
 
 #[derive(Clone, Copy)]
@@ -200,8 +194,8 @@ impl FreeSpinDetector {
     /// silence, so output driven by it slows during the few milliseconds before
     /// a stop is confirmed rather than running on at full pace.
     #[must_use]
-    pub fn speed(&self, at: Instant) -> f64 {
-        self.rate(at, SPEED_WINDOW)
+    pub fn speed(&self, at: Instant) -> super::WheelSpeed {
+        super::WheelSpeed(self.rate(at, SPEED_WINDOW))
     }
 
     /// `notches` is signed.
@@ -294,60 +288,77 @@ impl FreeSpinDetector {
                     self.gesture_start = Some(at);
                     self.peak = 0.0;
                     self.peak_at = None;
-                } else if let Some(reason) = self.stop_reason(at) {
-                    self.phase = WheelPhase::Stopped(reason);
+                } else if self.stopped(at) {
+                    self.phase = WheelPhase::Stopped;
                     self.settle = Some(Settle::new(at));
                 }
             }
-            WheelPhase::Stopped(_) => {}
+            WheelPhase::Stopped => {}
         }
         self.phase
     }
 
-    fn stop_reason(&self, at: Instant) -> Option<StopReason> {
-        let last = self.reports.back()?.at;
+    fn stopped(&self, at: Instant) -> bool {
+        let Some(last) = self.reports.back().map(|report| report.at) else {
+            return false;
+        };
         // The reference speed ends at the last report: measured up to `at`,
         // the silence being judged would drag it down and hide the stop.
         let speed = self.rate(last, LONG_WINDOW);
         if speed >= STOP_MIN_SPEED {
             let silence = at.saturating_duration_since(last);
             if silence > silence_limit(speed) {
-                return Some(StopReason::Silence);
+                return true;
             }
             if self.rate(at, BRAKE_WINDOW) < BRAKE_RATIO * speed {
-                return Some(StopReason::Brake);
+                return true;
             }
-        } else if speed >= SLOW_STOP_MIN_SPEED
-            && let Some(limit) = self.slow_silence_limit()
+        } else if let Some(limit) = self.slow_silence_limit()
             && at.saturating_duration_since(last) > limit
         {
-            return Some(StopReason::Silence);
+            return true;
         }
         let since = self
             .free_spin_since
             .map_or(Duration::ZERO, |start| at.saturating_duration_since(start));
         if since > DECEL_RECENT + LONG_WINDOW {
-            let recent_from = at.checked_sub(DECEL_RECENT)?;
-            let before = self.rate_between(recent_from.checked_sub(LONG_WINDOW)?, recent_from);
+            let Some(recent_from) = at.checked_sub(DECEL_RECENT) else {
+                return false;
+            };
+            let Some(before_from) = recent_from.checked_sub(LONG_WINDOW) else {
+                return false;
+            };
+            let before = self.rate_between(before_from, recent_from);
             let recent = self.rate_between(recent_from, at);
             if before >= DECEL_MIN_SPEED && recent < before * (1.0 - DECEL_FRACTION) {
-                return Some(StopReason::Decel);
+                return true;
             }
         }
-        None
+        false
     }
 
-    /// `None` until there are gaps to go by.
+    /// `None` until there are gaps to go by, and once the wheel may be about to
+    /// stop by itself.
     fn slow_silence_limit(&self) -> Option<Duration> {
-        let longest = self
+        let gaps = self
             .reports
             .iter()
             .rev()
             .zip(self.reports.iter().rev().skip(1))
             .take(SLOW_SILENCE_SAMPLES)
-            .map(|(later, earlier)| later.at.saturating_duration_since(earlier.at))
-            .max()?;
-        Some(longest.mul_f64(SLOW_SILENCE_GAPS).max(SILENCE_FLOOR))
+            .map(|(later, earlier)| {
+                let gap = later.at.saturating_duration_since(earlier.at);
+                (gap, later.notches)
+            });
+        let longest = gaps.clone().map(|(gap, _)| gap).max()?;
+        let finest = gaps.clone().map(|(_, notches)| notches).reduce(f64::min)?;
+        // Over these gaps alone: a longer window still holds the faster spin
+        // before them.
+        let (span, notches) = gaps.fold((Duration::ZERO, 0.0), |(span, sum), (gap, notches)| {
+            (span + gap, sum + notches)
+        });
+        (notches >= SLOW_STOP_MIN_SPEED * finest.sqrt() * span.as_secs_f64())
+            .then(|| longest.mul_f64(SLOW_SILENCE_GAPS).max(SILENCE_FLOOR))
     }
 
     fn driven(&self, at: Instant) -> bool {
@@ -427,8 +438,21 @@ mod tests {
 
     const POLL: Duration = Duration::from_micros(7_500);
 
-    /// `speed` is in notches/s.
+    /// The MX Master 4's high-resolution report, in notches.
+    const FINE: f64 = 1.0 / 15.0;
+
+    /// `speed` is in notches/s, reported in whole notches.
     fn spin(
+        detector: &mut FreeSpinDetector,
+        start: Instant,
+        speed: impl Fn(f64) -> f64,
+        duration: Duration,
+    ) -> (Instant, Vec<WheelPhase>) {
+        spin_in_steps(1.0, detector, start, speed, duration)
+    }
+
+    fn spin_in_steps(
+        step: f64,
         detector: &mut FreeSpinDetector,
         start: Instant,
         speed: impl Fn(f64) -> f64,
@@ -441,10 +465,10 @@ mod tests {
         while at < end {
             let elapsed = at.duration_since(start).as_secs_f64();
             carried += speed(elapsed) * POLL.as_secs_f64();
-            let whole = carried.floor();
-            if whole >= 1.0 {
-                carried -= whole;
-                phases.push(detector.report(at, whole));
+            let moved = (carried / step).floor() * step;
+            if moved > 0.0 {
+                carried -= moved;
+                phases.push(detector.report(at, moved));
             } else {
                 phases.push(detector.tick(at));
             }
@@ -475,7 +499,7 @@ mod tests {
         let (next_poll, _) = spin(&mut detector, start, |_| 70.0, Duration::from_millis(800));
         assert_eq!(detector.phase(), WheelPhase::FreeSpin);
         let mut at = next_poll;
-        while !matches!(detector.tick(at), WheelPhase::Stopped(_)) {
+        while !matches!(detector.tick(at), WheelPhase::Stopped) {
             at += Duration::from_millis(1);
             assert!(
                 at - next_poll < Duration::from_millis(100),
@@ -496,10 +520,10 @@ mod tests {
             |t| 200.0 - 33.0 * t,
             Duration::from_secs(5),
         );
-        assert!(!phases.iter().any(|p| matches!(p, WheelPhase::Stopped(_))));
+        assert!(!phases.iter().any(|p| matches!(p, WheelPhase::Stopped)));
         assert_eq!(detector.phase(), WheelPhase::FreeSpin);
         let mut at = next_poll;
-        while !matches!(detector.tick(at), WheelPhase::Stopped(_)) {
+        while !matches!(detector.tick(at), WheelPhase::Stopped) {
             at += Duration::from_millis(1);
             assert!(
                 at - next_poll < Duration::from_millis(120),
@@ -508,26 +532,29 @@ mod tests {
         }
     }
 
-    /// High-resolution reports arrive every poll with a fraction of a notch, so
+    /// High-resolution reports arrive every few polls however slow the wheel, so
     /// the stop shows within a few missed polls.
     #[test]
     fn a_high_resolution_stop_at_the_end_of_a_spin_down_is_caught_fast() {
-        let mut detector = FreeSpinDetector::default();
-        let start = Instant::now();
-        let mut at = start;
-        while at - start < Duration::from_secs(5) {
-            let speed = 200.0 - 33.0 * (at - start).as_secs_f64();
-            detector.report(at, speed * POLL.as_secs_f64());
-            at += POLL;
-        }
-        assert_eq!(detector.phase(), WheelPhase::FreeSpin);
-        let stopped = at;
-        while !matches!(detector.tick(at), WheelPhase::Stopped(_)) {
-            at += Duration::from_millis(1);
-            assert!(
-                at - stopped < Duration::from_millis(45),
-                "high-resolution stop not detected"
+        for stopped_at in [35.0, 15.0, 6.0] {
+            let mut detector = FreeSpinDetector::default();
+            let (stopped, phases) = spin_in_steps(
+                FINE,
+                &mut detector,
+                Instant::now(),
+                |t| 200.0 - 33.0 * t,
+                Duration::from_secs_f64((200.0 - stopped_at) / 33.0),
             );
+            assert!(phases.iter().all(|p| !matches!(p, WheelPhase::Stopped)));
+            assert_eq!(detector.phase(), WheelPhase::FreeSpin);
+            let mut at = stopped;
+            while !matches!(detector.tick(at), WheelPhase::Stopped) {
+                at += Duration::from_millis(1);
+                assert!(
+                    at - stopped < Duration::from_millis(45),
+                    "high-resolution stop at {stopped_at} notches/s not detected"
+                );
+            }
         }
     }
 
@@ -537,12 +564,12 @@ mod tests {
         let start = Instant::now();
         let (next_poll, _) = spin(&mut detector, start, |_| 200.0, Duration::from_millis(600));
         let mut at = next_poll;
-        while !matches!(detector.tick(at), WheelPhase::Stopped(_)) {
+        while !matches!(detector.tick(at), WheelPhase::Stopped) {
             at += Duration::from_millis(1);
         }
         assert!(matches!(
             detector.report(at + Duration::from_millis(5), 1.0),
-            WheelPhase::Stopped(_)
+            WheelPhase::Stopped
         ));
         assert_eq!(
             detector.report(at + Duration::from_millis(10), -1.0),
@@ -562,7 +589,7 @@ mod tests {
                 Duration::from_millis(600),
             );
             let mut at = next_poll;
-            while !matches!(detector.tick(at), WheelPhase::Stopped(_)) {
+            while !matches!(detector.tick(at), WheelPhase::Stopped) {
                 at += Duration::from_millis(1);
             }
             at
@@ -573,7 +600,7 @@ mod tests {
         let at = stopped(&mut detector);
         assert!(matches!(
             detector.report(ms(at, 8), 1.0),
-            WheelPhase::Stopped(_)
+            WheelPhase::Stopped
         ));
         assert_eq!(detector.report(ms(at, 15), 1.0), WheelPhase::Ratchet);
 
@@ -582,7 +609,7 @@ mod tests {
         for t in [5, 10, 15] {
             assert!(matches!(
                 detector.report(ms(at, t), 0.3),
-                WheelPhase::Stopped(_)
+                WheelPhase::Stopped
             ));
         }
         assert_eq!(detector.report(ms(at, 20), 0.3), WheelPhase::Ratchet);
@@ -606,12 +633,12 @@ mod tests {
         let mut from = 0;
         while let Some(offset) = phases[from..]
             .iter()
-            .position(|p| matches!(p, WheelPhase::Stopped(_)))
+            .position(|p| matches!(p, WheelPhase::Stopped))
         {
             let start = from + offset;
             let lasted = phases[start..]
                 .iter()
-                .position(|p| !matches!(p, WheelPhase::Stopped(_)))
+                .position(|p| !matches!(p, WheelPhase::Stopped))
                 .unwrap_or(phases.len() - start);
             let kept_turning = report_ms
                 .iter()
@@ -673,7 +700,7 @@ mod tests {
         let (next_poll, _) = spin(&mut detector, start, |_| 200.0, Duration::from_millis(400));
         assert_eq!(detector.phase(), WheelPhase::FreeSpin);
         assert_eq!(detector.report(next_poll, -2.0), WheelPhase::Ratchet);
-        let speed = detector.speed(next_poll);
+        let speed = detector.speed(next_poll).0;
         assert!(
             speed <= 2.0 / SPEED_WINDOW.as_secs_f64() + 1e-9,
             "the reversal kept the old spin's speed: {speed}"
@@ -690,19 +717,30 @@ mod tests {
 
     #[test]
     fn a_natural_spin_down_is_never_a_stop() {
-        let mut detector = FreeSpinDetector::default();
-        // Linear friction: 200 notches/s down to 0 over 6 s.
-        let (end, phases) = spin(
-            &mut detector,
-            Instant::now(),
-            |t| (200.0 - 33.0 * t).max(0.0),
-            Duration::from_secs(6),
-        );
-        assert!(
-            !phases.iter().any(|p| matches!(p, WheelPhase::Stopped(_))),
-            "natural decay judged a stop"
-        );
-        assert_eq!(detector.tick(end + GESTURE_END + POLL), WheelPhase::Ratchet);
+        for step in [1.0, FINE] {
+            // Over the last five gaps of the recorded spin-downs friction is
+            // about 40 notches/s², and 53 at most.
+            for last_friction in [33.0, 55.0] {
+                let mut detector = FreeSpinDetector::default();
+                let (_, phases) = spin_in_steps(
+                    step,
+                    &mut detector,
+                    Instant::now(),
+                    |t| {
+                        let speed = 200.0 - 33.0 * t;
+                        let slow = (15.0 - speed).max(0.0);
+                        (speed - slow * (last_friction / 33.0 - 1.0)).max(0.0)
+                    },
+                    Duration::from_secs(8),
+                );
+                assert!(phases.contains(&WheelPhase::FreeSpin));
+                assert!(
+                    !phases.iter().any(|p| matches!(p, WheelPhase::Stopped)),
+                    "natural decay ending at {last_friction} notches/s² judged a stop"
+                );
+                assert_eq!(phases.last(), Some(&WheelPhase::Ratchet));
+            }
+        }
     }
 
     #[test]
@@ -712,7 +750,7 @@ mod tests {
         let (stopped_at, _) = spin(&mut detector, start, |_| 200.0, Duration::from_millis(800));
         assert_eq!(detector.phase(), WheelPhase::FreeSpin);
         let mut at = stopped_at;
-        while !matches!(detector.tick(at), WheelPhase::Stopped(_)) {
+        while !matches!(detector.tick(at), WheelPhase::Stopped) {
             at += Duration::from_millis(1);
             assert!(
                 at - stopped_at < Duration::from_millis(50),
@@ -752,7 +790,7 @@ mod tests {
             |t| (150.0 - 730.0 * t).max(40.0),
             Duration::from_millis(250),
         );
-        assert!(phases.iter().any(|p| matches!(p, WheelPhase::Stopped(_))));
+        assert!(phases.iter().any(|p| matches!(p, WheelPhase::Stopped)));
     }
 
     /// Answers the gesture's label, the instant of its last report, and the
@@ -784,7 +822,7 @@ mod tests {
                 WheelPhase::FreeSpin => {
                     free_spin.get_or_insert(at);
                 }
-                WheelPhase::Stopped(_) => {
+                WheelPhase::Stopped => {
                     stopped.get_or_insert(at);
                 }
                 WheelPhase::Ratchet => {}

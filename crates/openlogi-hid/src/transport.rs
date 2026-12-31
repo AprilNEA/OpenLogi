@@ -753,8 +753,13 @@ impl RawHidChannel for AsyncHidChannel {
         self.connected.load(Ordering::Acquire)
     }
 
-    fn supports_short_long_hidpp(&self) -> Option<(bool, bool)> {
-        Some((!self.long_only, true))
+    fn supports_short_long_hidpp(&self) -> Option<hidpp::channel::HidppReportSupport> {
+        use hidpp::channel::HidppReportSupport;
+        Some(if self.long_only {
+            HidppReportSupport::Long
+        } else {
+            HidppReportSupport::ShortAndLong
+        })
     }
 
     async fn get_report_descriptor(

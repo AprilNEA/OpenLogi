@@ -70,6 +70,7 @@ fn a_release_writes_the_headset_and_saves_nothing() {
             route: written_route,
             level: written,
             key: written_key,
+            ..
         }),
     ] = commands.as_slice()
     else {
@@ -128,7 +129,8 @@ fn the_reading_lands_and_a_refusal_reads_the_headset_again(cx: &mut gpui::TestAp
 
     let events = cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            state.apply_sidetone_written(&key, Ok(level(25)))
+            let write = state.begin_device_write::<SidetoneLevel>(&key);
+            state.apply_sidetone_written(&key, write, Ok(level(25)))
         })
     });
     assert_eq!(events, [StateEvent::SidetoneChanged(key.clone())]);
@@ -136,7 +138,8 @@ fn the_reading_lands_and_a_refusal_reads_the_headset_again(cx: &mut gpui::TestAp
 
     let events = cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            state.apply_sidetone_written(&key, Err(WriteError::AgentUnavailable))
+            let write = state.begin_device_write::<SidetoneLevel>(&key);
+            state.apply_sidetone_written(&key, write, Err(WriteError::AgentUnavailable))
         })
     });
     assert_eq!(events, [StateEvent::SidetoneChanged(key)]);

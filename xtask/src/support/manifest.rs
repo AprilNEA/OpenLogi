@@ -8,7 +8,7 @@ use serde::Deserialize;
 /// checked-out release branch, where the version is the bumped one.
 #[derive(Deserialize)]
 pub(crate) struct WorkspacePackage {
-    pub(crate) version: String,
+    pub(crate) version: semver::Version,
     /// The `msrv` CI job pins `RUSTUP_TOOLCHAIN` to it.
     #[serde(rename = "rust-version")]
     pub(crate) rust_version: String,

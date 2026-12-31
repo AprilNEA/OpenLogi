@@ -4,7 +4,7 @@ use openlogi_core::hid::{DeviceRoute, Dpi, PointerSpeed};
 use openlogi_hid::DpiTarget;
 
 use super::{
-    AppWrite, PointerSpeeds, PrecisionPress, ReloadChange, SavedSpeed, SpeedMouse, SpeedTarget,
+    PointerSpeeds, PrecisionPress, ReloadChange, SavedSpeed, SpeedMouse, SpeedPlace, SpeedTarget,
     SpeedWrite,
 };
 
@@ -247,7 +247,13 @@ fn an_offline_mouse_with_no_saved_speed_reconnects_at_one_times() {
         .expect("the mouse may still move at the precision speed");
     assert_eq!(write.target, SpeedTarget::Scaled(PointerSpeed::DEFAULT));
     assert_eq!(write.route, route(2));
-    speeds.restored(&write.restore.expect("the write settles the restore"));
+    speeds.restored(
+        &write
+            .precision
+            .restore()
+            .cloned()
+            .expect("the write settles the restore"),
+    );
 
     assert!(!speeds.restore_pending("a"));
     assert!(
@@ -268,7 +274,7 @@ fn a_restore_stays_pending_until_its_write_lands() {
         .reapply("a", &route(2), SavedSpeed::Scaled(None))
         .expect("still pending");
     assert_eq!(second.target, SpeedTarget::Scaled(PointerSpeed::DEFAULT));
-    assert_eq!(first.restore, second.restore);
+    assert_eq!(first.precision, second.precision);
     assert!(speeds.restore_pending("a"));
 }
 
@@ -277,7 +283,7 @@ fn a_late_restore_write_keeps_a_newer_pending_restore() {
     let speeds = offline_mouse_whose_precision_a_reload_ended();
     let stale = speeds
         .reapply("a", &route(2), SavedSpeed::Scaled(None))
-        .and_then(|write| write.restore)
+        .and_then(|write| write.precision.restore().cloned())
         .expect("a restore");
 
     speeds.publish(None, [mouse("a", 2, None)]);
@@ -305,7 +311,12 @@ fn a_press_drops_the_pending_restore_and_an_app_write_takes_it_over() {
     let app = speeds.app_write(&route(2), SavedSpeed::Scaled(Some(speed(0x0180))));
     assert!(speeds.restore_pending("a"), "until the app write lands");
 
-    speeds.restored(&app.restore.expect("the app write ends the slow speed"));
+    speeds.restored(
+        &app.precision
+            .restore()
+            .cloned()
+            .expect("the app write ends the slow speed"),
+    );
     assert!(!speeds.restore_pending("a"));
 }
 
@@ -318,7 +329,11 @@ fn a_press_that_ends_precision_owes_the_speed_until_its_write_lands() {
         .toggle_precision(Some("a"), PrecisionPress::Assigned)
         .expect("an online mouse");
     assert!(!on);
-    let restore = off.restore.expect("the press owes a restore");
+    let restore = off
+        .precision
+        .restore()
+        .cloned()
+        .expect("the press owes a restore");
 
     let write = speeds
         .reapply("a", &route(1), SavedSpeed::Scaled(None))
@@ -345,7 +360,13 @@ fn an_online_reload_that_ends_precision_owes_the_speed_until_its_write_lands() {
     let mut writes = speeds.reload(every_key(assignments), [mouse("a", 1, None)]);
     let write = writes.pop().expect("a write to 1×");
     assert!(speeds.restore_pending("a"));
-    speeds.restored(&write.restore.expect("the reload owes a restore"));
+    speeds.restored(
+        &write
+            .precision
+            .restore()
+            .cloned()
+            .expect("the reload owes a restore"),
+    );
     assert!(!speeds.restore_pending("a"));
 }
 
@@ -363,7 +384,7 @@ fn a_reload_that_removes_the_speed_writes_one_times_while_a_restore_is_pending()
         written(&writes),
         [SpeedTarget::Scaled(PointerSpeed::DEFAULT)]
     );
-    assert!(writes[0].restore.is_some());
+    assert!(writes[0].precision.restore().is_some());
 }
 
 #[test]
@@ -433,7 +454,7 @@ fn a_dpi_mouse_moves_at_its_lowest_dpi_in_precision_mode_and_returns_to_its_save
         .expect("an online DPI mouse");
     assert!(!on);
     assert_eq!(write.target, dpi(DpiTarget::Value(Dpi::new(1600))));
-    assert!(write.restore.is_some());
+    assert!(write.precision.restore().is_some());
 }
 
 #[test]
@@ -474,7 +495,7 @@ fn a_dpi_mouse_reconnects_at_its_lowest_dpi_in_precision_mode_and_at_its_saved_d
     let saved = SavedSpeed::Dpi(Some(Dpi::new(1600)));
     let write = speeds.reapply("m", &route(2), saved).expect("a saved DPI");
     assert_eq!(write.target, dpi(DpiTarget::Value(Dpi::new(1600))));
-    assert!(write.restore.is_none());
+    assert!(write.precision.restore().is_none());
 
     speeds.toggle_precision(Some("m"), PrecisionPress::Assigned);
     let write = speeds.reapply("m", &route(2), saved).expect("precision on");
@@ -485,11 +506,15 @@ fn a_dpi_mouse_reconnects_at_its_lowest_dpi_in_precision_mode_and_at_its_saved_d
         .reapply("m", &route(2), saved)
         .expect("a restore owed");
     assert_eq!(write.target, dpi(DpiTarget::Value(Dpi::new(1600))));
-    let restore = write.restore.expect("the restore rides on the write");
+    let restore = write
+        .precision
+        .restore()
+        .cloned()
+        .expect("the restore rides on the write");
     speeds.restored(&restore);
     let write = speeds.reapply("m", &route(2), saved).expect("a saved DPI");
     assert_eq!(write.target, dpi(DpiTarget::Value(Dpi::new(1600))));
-    assert!(write.restore.is_none());
+    assert!(write.precision.restore().is_none());
 }
 
 #[test]
@@ -566,7 +591,11 @@ fn a_preset_ends_precision_mode_and_carries_the_restore_it_owes() {
     let write = speeds.preset_write(&route(2), Dpi::new(800));
     assert!(!speeds.precision("m"));
     assert_eq!(write.target, dpi(DpiTarget::Value(Dpi::new(800))));
-    let restore = write.restore.expect("the preset settles the restore");
+    let restore = write
+        .precision
+        .restore()
+        .cloned()
+        .expect("the preset settles the restore");
     assert!(speeds.restore_pending("m"));
     speeds.restored(&restore);
     assert!(!speeds.restore_pending("m"));
@@ -574,7 +603,8 @@ fn a_preset_ends_precision_mode_and_carries_the_restore_it_owes() {
     assert!(
         speeds
             .preset_write(&route(5), Dpi::new(800))
-            .restore
+            .precision
+            .restore()
             .is_none()
     );
 }
@@ -602,7 +632,7 @@ fn a_reload_with_a_new_dpi_writes_only_a_dpi_mouse_that_is_owed_a_restore() {
 }
 
 fn leds(writes: &[SpeedWrite]) -> Vec<Option<bool>> {
-    writes.iter().map(|write| write.led).collect()
+    writes.iter().map(|write| write.precision.led()).collect()
 }
 
 #[test]
@@ -626,13 +656,17 @@ fn a_reconnect_shows_the_mode_on_the_led_and_leaves_it_otherwise() {
     let plain = speeds
         .reapply("a", &route(1), saved)
         .expect("a saved speed");
-    assert_eq!(plain.led, None, "a mouse that never used precision mode");
+    assert_eq!(
+        plain.precision.led(),
+        None,
+        "a mouse that never used precision mode"
+    );
 
     speeds.toggle_precision(Some("a"), PrecisionPress::Assigned);
     let on = speeds
         .reapply("a", &route(1), saved)
         .expect("precision mode");
-    assert_eq!(on.led, Some(true));
+    assert_eq!(on.precision.led(), Some(true));
 
     // The restore write of this press has not landed yet.
     let _off = speeds.toggle_precision(Some("a"), PrecisionPress::Assigned);
@@ -640,7 +674,7 @@ fn a_reconnect_shows_the_mode_on_the_led_and_leaves_it_otherwise() {
         .reapply("a", &route(1), saved)
         .expect("a restore is owed");
     assert_eq!(
-        owed.led,
+        owed.precision.led(),
         Some(false),
         "the write that ends the precision speed"
     );
@@ -653,17 +687,17 @@ fn app_writes_end_the_precision_speed_until_one_lands() {
 
     let first = speeds.app_write(&route(1), SavedSpeed::Scaled(Some(speed(0x0200))));
     let second = speeds.app_write(&route(1), SavedSpeed::Scaled(Some(speed(0x0220))));
-    assert!(first.restore.is_some());
+    assert!(first.precision.restore().is_some());
     assert!(
-        second.restore.is_some(),
+        second.precision.restore().is_some(),
         "the first write has not landed: the mouse may still be slow"
     );
     assert!(speeds.restore_pending("a"));
 
-    speeds.restored(&second.restore.expect("a restore"));
+    speeds.restored(&second.precision.restore().cloned().expect("a restore"));
     assert!(!speeds.restore_pending("a"));
     let third = speeds.app_write(&route(1), SavedSpeed::Scaled(Some(speed(0x0240))));
-    assert!(third.restore.is_none());
+    assert!(third.precision.restore().is_none());
 }
 
 #[test]
@@ -673,7 +707,7 @@ fn a_late_restore_of_an_older_app_write_leaves_the_newer_one_owed() {
     let first = speeds.app_write(&route(1), SavedSpeed::Scaled(Some(speed(0x0200))));
     let _second = speeds.app_write(&route(1), SavedSpeed::Scaled(Some(speed(0x0220))));
 
-    speeds.restored(&first.restore.expect("a restore"));
+    speeds.restored(&first.precision.restore().cloned().expect("a restore"));
 
     assert!(speeds.restore_pending("a"));
 }
@@ -684,13 +718,16 @@ fn a_preset_that_supersedes_an_app_write_darkens_the_led_in_its_place() {
     speeds.publish(None, [dpi_mouse("a", 1, Some(Dpi::new(1600)))]);
     speeds.toggle_precision(Some("a"), PrecisionPress::Assigned);
     let app = speeds.app_write(&route(1), SavedSpeed::Dpi(Some(Dpi::new(1200))));
-    assert!(app.restore.is_some());
+    assert!(app.precision.restore().is_some());
 
     let preset = speeds.preset_write(&route(1), Dpi::new(800));
 
     assert!(!takes_its_turn_app(&app), "the preset is newer");
-    assert_eq!(preset.led, Some(false));
-    assert!(preset.restore.is_some(), "the preset settles the restore");
+    assert_eq!(preset.precision.led(), Some(false));
+    assert!(
+        preset.precision.restore().is_some(),
+        "the preset settles the restore"
+    );
 }
 
 #[test]
@@ -704,11 +741,11 @@ fn a_reconnect_after_an_app_write_that_never_landed_darkens_the_led() {
         .expect("a restore is owed");
 
     assert_eq!(write.target, SpeedTarget::Scaled(speed(0x0200)));
-    assert_eq!(write.led, Some(false));
-    assert!(write.restore.is_some());
+    assert_eq!(write.precision.led(), Some(false));
+    assert!(write.precision.restore().is_some());
 }
 
-fn takes_its_turn_app(write: &AppWrite) -> bool {
+fn takes_its_turn_app(write: &SpeedPlace) -> bool {
     futures_lite::future::block_on(write.ticket.write_or(
         std::future::ready(()),
         || async { true },
@@ -725,7 +762,7 @@ fn an_app_write_after_a_press_that_ended_the_mode_still_darkens_the_led() {
 
     let write = speeds.app_write(&route(1), SavedSpeed::Scaled(Some(speed(0x0200))));
 
-    assert!(write.restore.is_some());
+    assert!(write.precision.restore().is_some());
 }
 
 #[test]
@@ -733,11 +770,11 @@ fn a_preset_darkens_the_led_only_when_it_ends_the_precision_speed() {
     let speeds = PointerSpeeds::default();
     speeds.publish(None, [dpi_mouse("a", 1, Some(Dpi::new(1600)))]);
     let plain = speeds.preset_write(&route(1), Dpi::new(800));
-    assert_eq!(plain.led, None);
+    assert_eq!(plain.precision.led(), None);
 
     speeds.toggle_precision(Some("a"), PrecisionPress::Assigned);
     let ending = speeds.preset_write(&route(1), Dpi::new(800));
-    assert_eq!(ending.led, Some(false));
+    assert_eq!(ending.precision.led(), Some(false));
 }
 
 #[test]
@@ -773,7 +810,7 @@ fn a_dpi_shift_restore_takes_no_place_from_precision_mode() {
     let restore = speeds
         .shift_restore("a", &route(1), None)
         .expect("nothing owed");
-    assert_eq!(restore.restore, None);
+    assert_eq!(restore.precision.restore(), None);
 
     speeds
         .toggle_precision(Some("a"), PrecisionPress::Assigned)
@@ -785,7 +822,13 @@ fn a_dpi_shift_restore_takes_no_place_from_precision_mode() {
         .expect("precision off");
     assert!(!on);
     assert!(speeds.shift_restore("a", &route(1), None).is_none());
-    speeds.restored(off.restore.as_ref().expect("the end owes a restore"));
+    speeds.restored(
+        off.precision
+            .restore()
+            .cloned()
+            .as_ref()
+            .expect("the end owes a restore"),
+    );
     assert!(speeds.shift_restore("a", &route(1), None).is_some());
 }
 
@@ -800,14 +843,16 @@ fn a_dpi_shift_restore_takes_over_its_own_end_of_precision_mode() {
         .expect("precision on");
     let shift = speeds.preset_write(&route(1), Dpi::new(400));
     let own = shift
-        .restore
+        .precision
+        .restore()
+        .cloned()
         .clone()
         .expect("the shift ends precision mode");
 
     let restore = speeds
         .shift_restore("a", &route(1), Some(&own))
         .expect("the release restores");
-    assert_eq!(restore.restore, Some(own.clone()));
+    assert_eq!(restore.precision.restore(), Some(&own));
 
     speeds
         .toggle_precision(Some("a"), PrecisionPress::Assigned)
@@ -815,7 +860,7 @@ fn a_dpi_shift_restore_takes_over_its_own_end_of_precision_mode() {
     let (_, off) = speeds
         .toggle_precision(Some("a"), PrecisionPress::Assigned)
         .expect("precision off again");
-    assert_ne!(off.restore.as_ref(), Some(&own));
+    assert_ne!(off.precision.restore(), Some(&own));
     assert!(speeds.shift_restore("a", &route(1), Some(&own)).is_none());
 }
 

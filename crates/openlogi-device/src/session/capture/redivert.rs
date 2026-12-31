@@ -16,7 +16,7 @@ use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
 use super::{ArmedCapture, ReportingChangeStream};
-use crate::reprog_controls::CidReportingChangeEcho;
+use crate::reprog_controls::{CidReportingChangeEcho, ControlId};
 
 const WINDOW: Duration = Duration::from_mins(1);
 
@@ -36,7 +36,7 @@ pub(super) enum Redivert {
 /// passes.
 #[derive(Debug, Default)]
 pub(super) struct RedivertBudget {
-    windows: BTreeMap<u16, Window>,
+    windows: BTreeMap<ControlId, Window>,
 }
 
 #[derive(Debug)]
@@ -57,7 +57,7 @@ impl Window {
 }
 
 impl RedivertBudget {
-    pub(super) fn take(&mut self, cid: u16, now: Instant) -> Redivert {
+    pub(super) fn take(&mut self, cid: ControlId, now: Instant) -> Redivert {
         let window = self.windows.entry(cid).or_insert_with(|| Window::open(now));
         if now.duration_since(window.opened) >= WINDOW {
             *window = Window::open(now);
@@ -122,10 +122,11 @@ async fn redivert_after<A: ArmedCapture>(
     let Some((controls, reporting)) = armed.armed_reporting() else {
         return;
     };
-    let cid = echo.cid.0;
+    let cid = echo.cid;
+    let raw_cid = cid.0;
     let Some(owned) = reporting.iter().find(|owned| owned.cid == cid).copied() else {
         debug!(
-            cid = format_args!("{cid:#06x}"),
+            cid = format_args!("{raw_cid:#06x}"),
             capture = A::NAME,
             ?echo,
             "another client changed a control that capture does not divert"
@@ -137,13 +138,13 @@ async fn redivert_after<A: ArmedCapture>(
     let current = match controls.get_cid_reporting(cid).await {
         Ok(current) => current,
         Err(error) => {
-            warn!(cid = format_args!("{cid:#06x}"), capture = A::NAME, %error, "cannot read a control that another client changed — leaving it until the next re-arm");
+            warn!(cid = format_args!("{raw_cid:#06x}"), capture = A::NAME, %error, "cannot read a control that another client changed — leaving it until the next re-arm");
             return;
         }
     };
     let Some(change) = owned.redivert_change(current) else {
         debug!(
-            cid = format_args!("{cid:#06x}"),
+            cid = format_args!("{raw_cid:#06x}"),
             capture = A::NAME,
             ?echo,
             "another client changed a captured control; its diversion still holds"
@@ -154,7 +155,7 @@ async fn redivert_after<A: ArmedCapture>(
         Redivert::Allowed => {}
         Redivert::Exhausted => {
             warn!(
-                cid = format_args!("{cid:#06x}"),
+                cid = format_args!("{raw_cid:#06x}"),
                 capture = A::NAME,
                 "another client keeps undoing a captured control's diversion — leaving it native for now"
             );
@@ -163,13 +164,13 @@ async fn redivert_after<A: ArmedCapture>(
         Redivert::StillExhausted => return,
     }
     info!(
-        cid = format_args!("{cid:#06x}"),
+        cid = format_args!("{raw_cid:#06x}"),
         capture = A::NAME,
         ?echo,
         "another client undid a captured control's diversion — diverting it again"
     );
-    if let Err(error) = controls.set_cid_reporting_full(cid, change).await {
-        warn!(cid = format_args!("{cid:#06x}"), capture = A::NAME, %error, "re-divert after another client's change failed — control stays native until the next re-arm");
+    if let Err(error) = controls.set_cid_reporting(cid, change).await {
+        warn!(cid = format_args!("{raw_cid:#06x}"), capture = A::NAME, %error, "re-divert after another client's change failed — control stays native until the next re-arm");
     }
 }
 
@@ -179,11 +180,11 @@ mod tests {
     use crate::reprog_controls::{CidReporting, CidReportingChange, ControlId};
     use crate::session::capture_restore::{ArmedReporting, PointerDivert};
 
-    const CID: u16 = 0x00c3;
+    const CID: ControlId = ControlId(0x00c3);
 
     fn reporting(diverted: bool, raw_xy: bool, remap: Option<ControlId>) -> CidReporting {
         CidReporting {
-            cid: ControlId(CID),
+            cid: CID,
             diverted,
             persistently_diverted: false,
             force_raw_xy: false,
@@ -206,7 +207,7 @@ mod tests {
             budget.take(CID, start + WINDOW / 2),
             Redivert::StillExhausted
         );
-        assert_eq!(budget.take(CID + 1, start), Redivert::Allowed);
+        assert_eq!(budget.take(ControlId(CID.0 + 1), start), Redivert::Allowed);
         assert_eq!(budget.take(CID, start + WINDOW), Redivert::Allowed);
     }
 

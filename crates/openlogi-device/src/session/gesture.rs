@@ -66,6 +66,21 @@ pub enum CapturedInput {
     Gesture(ButtonId, GestureDirection),
     /// A diverted button's physical down edge.
     ButtonDown(ButtonId),
+    /// Raw-XY motion made while a diverted gesture source is held, one
+    /// report at a time, for a binding that follows the hand (a drag hold)
+    /// rather than waiting for a committed swipe. Emitted alongside the
+    /// swipe accumulation; a binding without a drag ignores it.
+    Motion {
+        /// The held source the motion belongs to.
+        button: ButtonId,
+        /// Sensor counts, positive right.
+        dx: i16,
+        /// Sensor counts, positive down.
+        dy: i16,
+        /// When the report arrived, read as it was decoded: a queued batch
+        /// keeps its pauses however late it is handled.
+        at: std::time::Instant,
+    },
     /// Thumb-wheel rotation to re-synthesise on the configured scroll axis.
     Scroll {
         /// Rotation in the wheel's diverted increments. Positive is always
@@ -286,7 +301,10 @@ impl ArmedCapture for GestureCapture {
         let armed = &self.armed;
         let accum = Arc::clone(&self.accum);
         let thumb_status = Arc::clone(&self.thumb_status);
-        let reprog_index = armed.reprog.as_ref().map(ReprogControlsV4::feature_index);
+        let reprog_index = armed
+            .reprog
+            .as_ref()
+            .map(|controls| controls.feature().feature_index());
         let gesture_cids = armed.gesture_cids.clone();
         let gesture_button_set = armed.gesture_button_cids.clone();
         let thumbwheel = armed.thumb.as_ref().and_then(ArmedThumb::as_thumbwheel);
@@ -402,7 +420,7 @@ impl ArmedCapture for GestureCapture {
             .interrupt();
     }
 
-    async fn rearm(&self) -> bool {
+    async fn rearm(&self) -> Result<(), CaptureError> {
         self.armed.rearm().await
     }
 

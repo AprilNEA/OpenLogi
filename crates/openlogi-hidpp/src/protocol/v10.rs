@@ -116,7 +116,7 @@ impl From<Message> for HidppMessage {
 /// no data byte and are matched on the header alone.
 fn is_rap_response(
     device: u8,
-    msg_type: MessageType,
+    msg_type: u8,
     address: u8,
     echo: Option<u8>,
     msg: &HidppMessage,
@@ -127,12 +127,8 @@ fn is_rap_response(
     };
 
     raw[0] == device
-        && ((raw[1] == msg_type.into()
-            && raw[2] == address
-            && echo.is_none_or(|echo| raw[3] == echo))
-            || (raw[1] == MessageType::Error.into()
-                && raw[2] == msg_type.into()
-                && raw[3] == address))
+        && ((raw[1] == msg_type && raw[2] == address && echo.is_none_or(|echo| raw[3] == echo))
+            || (raw[1] == MessageType::Error.into() && raw[2] == msg_type && raw[3] == address))
 }
 
 impl HidppChannel {
@@ -143,34 +139,20 @@ impl HidppChannel {
         address: u8,
         parameters: [u8; 3],
     ) -> Result<[u8; 3], Hidpp10Error> {
-        let mut data = [address, 0x00, 0x00, 0x00];
-        data[1..].copy_from_slice(&parameters);
-
-        let response = Message::from(
-            self.send(
+        let payload = self
+            .access_register(
                 Message::Short(
                     MessageHeader {
                         device_index: device,
                         sub_id: MessageType::GetRegister.into(),
                     },
-                    data,
-                )
-                .into(),
-                move |raw| is_rap_response(device, MessageType::GetRegister, address, None, raw),
+                    [address, parameters[0], parameters[1], parameters[2]],
+                ),
+                None,
+                SEND_RESPONSE_TIMEOUT,
             )
-            .await?,
-        );
-
-        let payload = response.extend_payload();
-
-        if response.header().sub_id == MessageType::Error.into() {
-            let err =
-                ErrorType::try_from(payload[2]).map_err(|_| Hidpp10Error::UnsupportedResponse)?;
-
-            return Err(Hidpp10Error::RegisterAccess(err));
-        }
-
-        let [_, p1, p2, p3, ..] = payload;
+            .await?;
+        let [p1, p2, p3, ..] = payload;
         Ok([p1, p2, p3])
     }
 
@@ -181,31 +163,18 @@ impl HidppChannel {
         address: u8,
         payload: [u8; 3],
     ) -> Result<(), Hidpp10Error> {
-        let mut data = [address, 0x00, 0x00, 0x00];
-        data[1..].copy_from_slice(&payload);
-
-        let response = Message::from(
-            self.send(
-                Message::Short(
-                    MessageHeader {
-                        device_index: device,
-                        sub_id: MessageType::SetRegister.into(),
-                    },
-                    data,
-                )
-                .into(),
-                move |raw| is_rap_response(device, MessageType::SetRegister, address, None, raw),
-            )
-            .await?,
-        );
-
-        if response.header().sub_id == MessageType::Error.into() {
-            let err = ErrorType::try_from(response.extend_payload()[2])
-                .map_err(|_| Hidpp10Error::UnsupportedResponse)?;
-
-            return Err(Hidpp10Error::RegisterAccess(err));
-        }
-
+        self.access_register(
+            Message::Short(
+                MessageHeader {
+                    device_index: device,
+                    sub_id: MessageType::SetRegister.into(),
+                },
+                [address, payload[0], payload[1], payload[2]],
+            ),
+            None,
+            SEND_RESPONSE_TIMEOUT,
+        )
+        .await?;
         Ok(())
     }
 
@@ -272,38 +241,18 @@ impl HidppChannel {
         echo: Option<u8>,
         timeout: Duration,
     ) -> Result<[u8; 16], Hidpp10Error> {
-        let mut data = [address, 0x00, 0x00, 0x00];
-        data[1..].copy_from_slice(&parameters);
-
-        let response = Message::from(
-            self.send_with_timeout(
-                Message::Short(
-                    MessageHeader {
-                        device_index: device,
-                        sub_id: MessageType::GetLongRegister.into(),
-                    },
-                    data,
-                )
-                .into(),
-                move |raw| {
-                    is_rap_response(device, MessageType::GetLongRegister, address, echo, raw)
+        self.access_register(
+            Message::Short(
+                MessageHeader {
+                    device_index: device,
+                    sub_id: MessageType::GetLongRegister.into(),
                 },
-                timeout,
-            )
-            .await?,
-        );
-
-        let payload = response.extend_payload();
-
-        if response.header().sub_id == MessageType::Error.into() {
-            let err =
-                ErrorType::try_from(payload[2]).map_err(|_| Hidpp10Error::UnsupportedResponse)?;
-
-            return Err(Hidpp10Error::RegisterAccess(err));
-        }
-
-        let [_, rest @ ..] = payload;
-        Ok(rest)
+                [address, parameters[0], parameters[1], parameters[2]],
+            ),
+            echo,
+            timeout,
+        )
+        .await
     }
 
     /// Writes data to a long 16-byte register using HID++1.0/RAP.
@@ -317,31 +266,45 @@ impl HidppChannel {
         data[0] = address;
         data[1..].copy_from_slice(&payload);
 
-        let response = Message::from(
-            self.send(
-                Message::Long(
-                    MessageHeader {
-                        device_index: device,
-                        sub_id: MessageType::SetLongRegister.into(),
-                    },
-                    data,
-                )
-                .into(),
-                move |raw| {
-                    is_rap_response(device, MessageType::SetLongRegister, address, None, raw)
+        self.access_register(
+            Message::Long(
+                MessageHeader {
+                    device_index: device,
+                    sub_id: MessageType::SetLongRegister.into(),
                 },
+                data,
+            ),
+            None,
+            SEND_RESPONSE_TIMEOUT,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn access_register(
+        &self,
+        request: Message,
+        echo: Option<u8>,
+        timeout: Duration,
+    ) -> Result<[u8; 16], Hidpp10Error> {
+        let header = request.header();
+        let address = request.extend_payload()[0];
+        let response = Message::from(
+            self.send_with_timeout(
+                request.into(),
+                move |raw| is_rap_response(header.device_index, header.sub_id, address, echo, raw),
+                timeout,
             )
             .await?,
         );
-
+        let payload = response.extend_payload();
         if response.header().sub_id == MessageType::Error.into() {
-            let err = ErrorType::try_from(response.extend_payload()[2])
-                .map_err(|_| Hidpp10Error::UnsupportedResponse)?;
-
+            let err =
+                ErrorType::try_from(payload[2]).map_err(|_| Hidpp10Error::UnsupportedResponse)?;
             return Err(Hidpp10Error::RegisterAccess(err));
         }
-
-        Ok(())
+        let [_, data @ ..] = payload;
+        Ok(data)
     }
 }
 

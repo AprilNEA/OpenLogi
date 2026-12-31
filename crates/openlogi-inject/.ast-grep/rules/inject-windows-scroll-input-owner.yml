@@ -1,0 +1,17 @@
+id: inject-windows-scroll-input-owner
+language: rust
+severity: error
+message: Build Windows wheel input in send_scroll so discrete actions and continuous deltas share the encoder without sharing fractional state.
+files:
+  - crates/openlogi-inject/src/inject/windows.rs
+rule:
+  any:
+    - pattern: mouse_input(MOUSEEVENTF_WHEEL, $DELTA)
+    - pattern: mouse_input(MOUSEEVENTF_HWHEEL, $DELTA)
+  not:
+    inside:
+      kind: function_item
+      has:
+        field: name
+        regex: ^send_scroll$
+      stopBy: end

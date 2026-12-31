@@ -1,0 +1,12 @@
+id: agent-light-write-owner
+language: rust
+severity: error
+message: Use HardwareContext::light_order and hardware::submit_background_write for light writes.
+files:
+  - crates/openlogi-agent-core/src/hardware/light.rs
+rule:
+  any:
+    - pattern: thread::Builder::new()
+    - pattern: std::thread::Builder::new()
+    - pattern: $GENERATION.fetch_add($$$ARGS)
+    - pattern: LazyLock::new($$$ARGS)

@@ -20,6 +20,8 @@ appcatalog = "0.1.1"
 openlogi-core = { path = "../openlogi-core", features = ["logging", "worker"] }
 openlogi-ui = { path = "../openlogi-ui" }
 openlogi-camera = { path = "../openlogi-camera" }
+# Only whether this OS has a clipboard Flow can sync; the agent uses it.
+openlogi-clipboard = { path = "../openlogi-clipboard" }
 openlogi-hook = { path = "../openlogi-hook" }
 openlogi-assets = { path = "../openlogi-assets" }
 openlogi-ipc = { path = "../openlogi-ipc" }
@@ -79,7 +81,6 @@ workspace = true
 [dev-dependencies]
 openlogi-ipc = { path = "../openlogi-ipc", features = ["test-support"] }
 gpui-kit = { workspace = true, features = ["test-support"] }
-openlogi-device = { path = "../openlogi-device" }
 openlogi-fixture = { workspace = true, features = ["fs"] }
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }

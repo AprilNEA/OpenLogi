@@ -21,12 +21,28 @@ const BETA_PREFIX: &str = "beta.";
 
 pub(crate) const BUILD_VERSION_ENV: &str = "OPENLOGI_BUILD_VERSION";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ReleaseTag {
     version: Version,
 }
 
 impl ReleaseTag {
+    pub(crate) fn from_version(version: &Version) -> Result<Self> {
+        Self::parse(&format!("v{version}"))
+    }
+
+    /// Git and GitHub lists may include unrelated tags. Keep only release tags,
+    /// sorted oldest first with duplicates removed.
+    pub(crate) fn list(names: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<Self> {
+        let mut tags: Vec<_> = names
+            .into_iter()
+            .filter_map(|name| Self::parse(name.as_ref()).ok())
+            .collect();
+        tags.sort_unstable();
+        tags.dedup();
+        tags
+    }
+
     /// Build metadata and any pre-release identifier but `beta.N` are errors.
     pub(crate) fn parse(tag: &str) -> Result<Self> {
         let Some(version) = tag.strip_prefix('v') else {
@@ -76,40 +92,35 @@ impl ReleaseTag {
     }
 
     /// `merged_tags` are the tags reachable from the beta. `None` for a stable tag.
-    pub(crate) fn beta_base(&self, merged_tags: &[String]) -> Result<Option<BetaBase>> {
+    pub(crate) fn beta_base(&self, merged_tags: &[Self]) -> Result<Option<BetaBase>> {
         if self.beta_number().is_none() {
             return Ok(None);
         }
-        let (version, tag) = merged_tags
+        let tag = merged_tags
             .iter()
-            .filter_map(|merged| Some((Self::stable_version(merged)?, merged)))
+            .filter(|merged| merged.channel() == UpdateChannel::Stable)
             .max()
             .with_context(|| {
                 format!("no stable release tag is reachable from {self}; a beta follows one")
             })?;
         ensure!(
-            version < self.version,
+            tag.version < self.version,
             "{self} does not lead past {tag}, the stable release before it"
         );
-        Ok(Some(BetaBase {
-            tag: tag.clone(),
-            version,
-        }))
+        Ok(Some(BetaBase { tag: tag.clone() }))
     }
 
     /// `merged_tags` are the tags reachable from this one. A stable release skips
     /// betas, so its notes cover every change since the stable release before it; a
     /// beta compares with the release just before it, beta or stable.
-    pub(crate) fn notes_base<'a>(&self, merged_tags: &'a [String]) -> Option<&'a str> {
+    pub(crate) fn notes_base<'a>(&self, merged_tags: &'a [Self]) -> Option<&'a Self> {
         merged_tags
             .iter()
-            .filter_map(|merged| Some((Self::parse(merged).ok()?, merged.as_str())))
-            .filter(|(merged, _)| merged.version < self.version)
-            .filter(|(merged, _)| {
+            .filter(|merged| merged.version < self.version)
+            .filter(|merged| {
                 self.channel() == UpdateChannel::Beta || merged.channel() == UpdateChannel::Stable
             })
-            .max_by(|(left, _), (right, _)| left.version.cmp(&right.version))
-            .map(|(_, tag)| tag)
+            .max()
     }
 
     /// A stable tag is on release-plz's version bump, so this is the tag's own
@@ -119,7 +130,7 @@ impl ReleaseTag {
         &'a self,
         base: Option<&'a BetaBase>,
     ) -> &'a Version {
-        base.map_or(&self.version, |base| &base.version)
+        base.map_or(&self.version, |base| base.tag.version())
     }
 
     /// `None` when the tagged commit already carries the tag's own version. A
@@ -142,8 +153,7 @@ impl ReleaseTag {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BetaBase {
-    pub(crate) tag: String,
-    version: Version,
+    pub(crate) tag: ReleaseTag,
 }
 
 impl fmt::Display for ReleaseTag {
@@ -193,7 +203,7 @@ impl BuildVersion {
                     base.tag
                 );
                 Self {
-                    base: numeric_fields(&base.version),
+                    base: numeric_fields(base.tag.version()),
                     beta: Some(number),
                 }
             }

@@ -274,24 +274,7 @@ input hooks, or the macOS build.
 
 ## Project layout
 
-```
-crates/
-  openlogi/         the `openlogi` binary — a thin wrapper over openlogi-cli
-  openlogi-core/    types, config (TOML), paths, button + action catalog — no HID, no async
-  openlogi-inject/  OS input synthesis: CGEvent, uinput/MPRIS, and SendInput
-  openlogi-hidpp/   vendored HID++ protocol crate (lib name `hidpp`)
-  openlogi-hid/     device discovery, HID++ reads/writes, and control capture over async-hid
-  openlogi-assets/  device-render registry schema + cached HTTP fetch from OpenLogi asset mirrors
-  openlogi-cli/     CLI implementation: command tree + `run()`, called by the `openlogi` binary
-  openlogi-flow/    Flow protobuf protocol, framing, pairing, identity, and QUIC transport
-  openlogi-agent-core/  shared orchestration + the agent/GUI IPC contract
-  openlogi-agent/   the `openlogi-agent` binary — background agent owning device I/O and the hook
-  openlogi-hook/    OS mouse hook: macOS CGEventTap, Linux evdev/uinput, Windows WH_MOUSE_LL
-  openlogi-ui/      presentation shared by the two GPUI processes: ring geometry/icons,
-                    the GPUI asset source, locale negotiation — gpui, no gpui-component
-  openlogi-desktop/     the `openlogi-desktop` binary — GPUI + gpui-component IPC client
-  openlogi-overlay/ the `openlogi-overlay` binary — the cursor-centred Actions Ring
-```
+The [architecture map](../AGENTS.md#architecture) lists every workspace crate and its owner. [proofs/README.md](../proofs/README.md) describes the Lean 4 models and proofs of selected algorithms.
 
 ## Agent guidance
 
@@ -447,8 +430,7 @@ positioned at `(212, 250)` for `OpenLogi.app` and `(548, 250)` for
 
 ## Packaging Linux `.deb` / `.rpm` / `.pkg.tar.zst`
 
-Requires [nfpm](https://nfpm.goreleaser.com/) on `PATH`; the package arch is
-derived from the host (override with `PKG_ARCH`):
+Requires [nfpm](https://nfpm.goreleaser.com/) on `PATH`. The package architecture comes from the host; xtask sets `PKG_ARCH` for nfpm internally, overriding any inherited value.
 
 ```sh
 cargo run -p xtask -- linux package
@@ -507,10 +489,11 @@ does not install an update on quit (see
 [Windows: the MSI installs on quit](#windows-the-msi-installs-on-quit)).
 
 - **Homebrew:** matches the installed receipt and Caskroom app back-link to
-  the running bundle, distinguishing `openlogi` from `openlogi@latest`. It
-  checks both standard prefixes, `HOMEBREW_PREFIX`, and prefixes discoverable
-  from `PATH`, without executing brew. An undiscoverable custom prefix cannot
-  be recognized. Other macOS bundles report `MacAppBundle`, not "DMG".
+  the running bundle, distinguishing `openlogi`, `openlogi@latest` and
+  `openlogi@beta`. It checks both standard prefixes, `HOMEBREW_PREFIX`, and
+  prefixes discoverable from `PATH`, without executing brew. An undiscoverable
+  custom prefix cannot be recognized. Other macOS bundles report
+  `MacAppBundle`, not "DMG".
 - **Linux:** recognizes a resolved `/nix/store/` executable, or queries dpkg,
   rpm, and pacman for ownership of the exact executable by `openlogi`.
   Package queries are read-only, with a two-second timeout per command.

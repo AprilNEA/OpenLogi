@@ -374,26 +374,35 @@ impl Runtime {
                     });
                 });
             }
-            ipc::GuiUpdate::FnLockWritten { key, result } => {
+            ipc::GuiUpdate::FnLockWritten { key, write, result } => {
                 cx.update(|cx| {
-                    AppState::apply(cx, |state| state.apply_fn_lock_written(&key, result));
+                    AppState::apply(cx, |state| state.apply_fn_lock_written(&key, write, result));
                 });
             }
-            ipc::GuiUpdate::ReportRateWritten { key, route, result } => {
+            ipc::GuiUpdate::ReportRateWritten {
+                key,
+                route,
+                write,
+                result,
+            } => {
                 cx.update(|cx| {
                     AppState::apply(cx, |state| {
-                        state.apply_report_rate_written(&key, &route, result)
+                        state.apply_report_rate_written(&key, &route, write, result)
                     });
                 });
             }
-            ipc::GuiUpdate::PointerSpeedWritten { key, result } => {
+            ipc::GuiUpdate::PointerSpeedWritten { key, write, result } => {
                 cx.update(|cx| {
-                    AppState::apply(cx, |state| state.apply_pointer_speed_written(&key, result));
+                    AppState::apply(cx, |state| {
+                        state.apply_pointer_speed_written(&key, write, result)
+                    });
                 });
             }
-            ipc::GuiUpdate::SidetoneWritten { key, result } => {
+            ipc::GuiUpdate::SidetoneWritten { key, write, result } => {
                 cx.update(|cx| {
-                    AppState::apply(cx, |state| state.apply_sidetone_written(&key, result));
+                    AppState::apply(cx, |state| {
+                        state.apply_sidetone_written(&key, write, result)
+                    });
                 });
             }
             ipc::GuiUpdate::ForceSensingWritten {

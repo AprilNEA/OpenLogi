@@ -230,10 +230,12 @@ pub async fn list_pairing_receivers(
 ) -> Result<Vec<PairingReceiver>, PairingError> {
     let mut out = Vec::new();
     for node in backend.enumerate_hidpp().await? {
-        let Some(channel) = backend.open_hidpp(&node).await? else {
+        let Some(family) = crate::find_receiver(node.vendor_id, node.product_id)
+            .and_then(|_| family_for(node.product_id))
+        else {
             continue;
         };
-        let Some(family) = family_for(channel.product_id) else {
+        let Some(channel) = backend.open_hidpp(&node).await? else {
             continue;
         };
         out.push(PairingReceiver {
@@ -303,6 +305,9 @@ async fn open_receiver_with_inventory(
     identities: Option<&ReceiverIdentityCache>,
 ) -> Result<OpenReceiver, PairingError> {
     for node in backend.enumerate_hidpp().await? {
+        if crate::find_receiver(node.vendor_id, node.product_id).is_none() {
+            continue;
+        }
         // Do not open unrelated devices before reaching an explicitly chosen
         // receiver: a failed open on one must not prevent pairing on another.
         if let ReceiverTarget::Selector(ReceiverSelector::ReceiverUid { product_id, .. }) = target

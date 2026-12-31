@@ -68,13 +68,24 @@ pub(crate) struct Row {
 }
 
 pub(crate) fn merge(reports: &[LaneReport]) -> Vec<Row> {
-    type Key = (String, usize, usize, String);
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    struct Key {
+        file: String,
+        line: usize,
+        column: usize,
+        lint: String,
+    }
     let mut table: BTreeMap<Key, Vec<Option<Verdict>>> = BTreeMap::new();
     for (index, report) in reports.iter().enumerate() {
         for site in &report.sites {
             for lint in &site.lints {
                 let verdicts = table
-                    .entry((site.file.clone(), site.line, site.column, lint.lint.clone()))
+                    .entry(Key {
+                        file: site.file.clone(),
+                        line: site.line,
+                        column: site.column,
+                        lint: lint.lint.clone(),
+                    })
                     .or_insert_with(|| vec![None; reports.len()]);
                 verdicts[index] = Some(lint.verdict);
             }
@@ -82,14 +93,24 @@ pub(crate) fn merge(reports: &[LaneReport]) -> Vec<Row> {
     }
     table
         .into_iter()
-        .map(|((file, line, column, lint), verdicts)| Row {
-            outcome: outcome(&verdicts),
-            file,
-            line,
-            column,
-            lint,
-            verdicts,
-        })
+        .map(
+            |(
+                Key {
+                    file,
+                    line,
+                    column,
+                    lint,
+                },
+                verdicts,
+            )| Row {
+                outcome: outcome(&verdicts),
+                file,
+                line,
+                column,
+                lint,
+                verdicts,
+            },
+        )
         .collect()
 }
 

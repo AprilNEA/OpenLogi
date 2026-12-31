@@ -11,12 +11,11 @@
 
 use std::borrow::Cow;
 
-use num_enum::TryFromPrimitive;
 use serde::{Deserialize, Serialize};
 
 /// The discriminant is the printed number, and bit `number - 1` of the `0x8010`
 /// state event.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, TryFromPrimitive)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum GKey {
     /// G1, the top of the column.
@@ -40,12 +39,6 @@ impl GKey {
     #[must_use]
     pub const fn number(self) -> u8 {
         self as u8
-    }
-
-    /// The key printed `G{number}`, or `None` past the modelled column.
-    #[must_use]
-    pub fn from_number(number: u8) -> Option<Self> {
-        Self::try_from(number).ok()
     }
 
     /// The persisted name on profile M1, `KeyG1`.
@@ -279,14 +272,6 @@ mod tests {
         assert_eq!(GKeySlot::from_config_name("M4:KeyG1"), None);
         assert_eq!(GKeySlot::from_config_name("M2:KeyG6"), None);
         assert_eq!(GKeySlot::from_config_name("KeyM1"), None);
-    }
-
-    #[test]
-    fn g_key_numbers_are_the_state_bits() {
-        assert_eq!(GKey::from_number(1), Some(GKey::G1));
-        assert_eq!(GKey::from_number(5), Some(GKey::G5));
-        assert_eq!(GKey::from_number(0), None);
-        assert_eq!(GKey::from_number(6), None);
     }
 
     #[test]

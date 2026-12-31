@@ -2,22 +2,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui::{Context, Subscription};
 use openlogi_core::hid::{DeviceRoute, DisableKeysState, WriteError};
-use swr_core::{QueryOptions, QueryState, Retry, RetryPolicy, Runtime, SwrClient};
+use swr_core::{QueryOptions, Retry, Runtime, SwrClient};
 use swr_gpui::Query;
 use tokio::sync::mpsc;
 
+use super::device_reads::{
+    READ_RETRY_POLICY, feature_unsupported, project_load, read_ipc, read_through,
+};
 use super::ipc::{Command, ConfigReloadContext, ReadDisableKeys};
 use crate::state::{AppState, DeviceKey, DisableKeysError, DisableKeysLoad, Load};
 
 const ROOT: &str = "disable-keys-read";
-const READ_RETRY_POLICY: RetryPolicy = RetryPolicy {
-    interval: Duration::ZERO,
-    max_retries: Some(2),
-};
 
 type Cached = Option<Arc<DisableKeysState>>;
 
@@ -85,28 +83,22 @@ impl DisableKeysReads {
         let fetcher = Retry::new(
             runtime,
             move |_| {
-                let commands = commands.clone();
                 let route = fetch_route.clone();
-                async move {
-                    let (reply, result) = tokio::sync::oneshot::channel();
-                    commands
-                        .send(ReadDisableKeys { route, reply }.into())
-                        .map_err(|_| WriteError::AgentUnavailable)?;
-                    result
-                        .await
-                        .map_err(|_| WriteError::AgentUnavailable)?
-                        .map(|state| Some(Arc::new(state)))
-                }
+                read_ipc(
+                    move |reply| ReadDisableKeys { route, reply }.into(),
+                    commands.clone(),
+                )
             },
             READ_RETRY_POLICY,
         )
-        .retry_if(|error| !matches!(error, WriteError::FeatureUnsupported { .. }));
+        .retry_if(|error| !feature_unsupported(error));
         let handle = client.subscribe(query_key(&key), fetcher, QueryOptions::immutable());
+        read_through(&client, query_key(&key), &handle);
         let query = Query::from_handle(handle, cx);
-        let load = project_load(query.read(cx));
+        let load = project_load(query.read(cx), feature_unsupported);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
-            let load = project_load(query_state.read(cx));
+            let load = project_load(query_state.read(cx), feature_unsupported);
             state
                 .apply_disable_keys_read(&observed_key, route_generation, load)
                 .emit(cx);
@@ -242,8 +234,11 @@ impl DisableKeysReads {
         if let Some(read) = self.reads.remove(key) {
             drop(read);
             if let Some(client) = &self.client {
+                // Only clear and fence the old flight: a dropped Query unsubscribes
+                // when its watcher next runs, so invalidating here would read
+                // through the old route's fetcher. [`read_through`] reads once the
+                // next subscription has replaced it.
                 client.set::<_, Cached, WriteError>(query_key(key), None);
-                client.invalidate(query_key(key));
             }
         }
     }
@@ -346,23 +341,6 @@ impl DisableKeysReads {
 
 fn query_key(key: &DeviceKey) -> (&'static str, String) {
     (ROOT, key.to_string())
-}
-
-fn project_load(state: &QueryState<Cached, WriteError>) -> DisableKeysLoad {
-    let data = state.data.as_deref().and_then(Option::as_ref);
-    if state.is_validating && data.is_none() {
-        return Load::Loading;
-    }
-    if !state.is_validating
-        && let Some(error) = state.error.as_deref()
-    {
-        return if matches!(error, WriteError::FeatureUnsupported { .. }) {
-            Load::Unsupported(error.to_string())
-        } else {
-            Load::Failed(error.to_string())
-        };
-    }
-    data.cloned().map_or(Load::Unknown, Load::Ready)
 }
 
 #[cfg(test)]

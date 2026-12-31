@@ -99,7 +99,11 @@ fn gesture_state_roundtrips_through_shapes_without_the_owner_field() {
         parsed.is_gesture_mode("2b042", ButtonId::GestureButton),
         "the dedicated button's default gesture mode is untouched by Back's promotion"
     );
-    assert!(parsed.gesture_mode_buttons("4082d").is_empty());
+    assert!(
+        ButtonId::ALL
+            .iter()
+            .all(|button| !parsed.is_gesture_mode("4082d", *button))
+    );
 
     let body = toml::to_string_pretty(&cfg).expect("serialize");
     assert!(!body.contains("gesture_owner"), "got: {body}");
@@ -138,12 +142,6 @@ fn gesture_mode_is_per_button_and_not_exclusive() {
 
     assert!(cfg.is_gesture_mode("2b042", ButtonId::GestureButton));
     assert!(cfg.is_gesture_mode("2b042", ButtonId::MiddleClick));
-    let buttons = cfg.gesture_mode_buttons("2b042");
-    assert!(
-        buttons.contains(&ButtonId::GestureButton),
-        "got: {buttons:?}"
-    );
-    assert!(buttons.contains(&ButtonId::MiddleClick), "got: {buttons:?}");
 }
 
 #[test]

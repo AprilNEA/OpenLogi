@@ -15,6 +15,24 @@ fn transient_identity_is_not_persisted_or_retained_after_resolution() {
     assert!(state.config.device_identity(transient_key).is_none());
     let _ = state.commit_dpi(Dpi::new(2400));
     assert!(state.config.dpi(transient_key).is_none());
+    let record_key = state.current_record().unwrap().record_identity();
+    let settings_key = state.current_record().unwrap().settings_key();
+    assert!(
+        settings_key.is_none(),
+        "transient devices cannot issue a persistence key"
+    );
+    if let Some(key) = settings_key {
+        let _ = state.commit_device_enabled(&key, false);
+        let _ = state.commit_device_thumbwheel_sensitivity(
+            &key,
+            openlogi_core::config::ThumbwheelSensitivity::MAX,
+        );
+        let _ = state.commit_device_custom_name(&record_key, &key, "Unidentified mouse");
+    }
+    assert!(
+        !state.config.devices.contains_key(transient_key),
+        "transient controls must not create persistent configuration"
+    );
 
     let stable_list = build_device_list(
         &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
@@ -30,6 +48,26 @@ fn transient_identity_is_not_persisted_or_retained_after_resolution() {
     // identity key wins over the direct-route runtime key.
     assert_eq!(merged[0].config_key, "unit:a393cae0");
     assert!(merged[0].is_persistent());
+    let key = merged[0]
+        .settings_key()
+        .expect("resolved identity can persist");
+    let record_key = merged[0].record_identity();
+    state.devices.replace(merged, 0);
+    let _ = state.commit_device_enabled(&key, false);
+    let _ = state.commit_device_thumbwheel_sensitivity(
+        &key,
+        openlogi_core::config::ThumbwheelSensitivity::MAX,
+    );
+    let _ = state.commit_device_custom_name(&record_key, &key, "Resolved mouse");
+    assert!(!state.device_enabled(key.as_str()));
+    assert_eq!(
+        state.device_thumbwheel_sensitivity(key.as_str()),
+        openlogi_core::config::ThumbwheelSensitivity::MAX
+    );
+    assert_eq!(
+        state.config.device_custom_name(key.as_str()),
+        Some("Resolved mouse")
+    );
 }
 
 #[test]
@@ -191,14 +229,16 @@ fn a_route_shared_by_two_online_twins_is_never_adopted() {
 }
 
 #[test]
-fn historical_transient_lighting_is_not_exposed_without_a_live_record() {
+fn historical_transient_lighting_is_not_exposed_for_a_transient_record() {
     let transient_key = "direct:046d:b023:unit:00000000";
     let mut config = Config::ephemeral();
     config.set_lighting(transient_key, Lighting::default());
     assert!(config.lighting(transient_key).is_some());
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources::in_memory(config, &AssetResolver::new(), commands));
+    let state = AppState::new(Sources {
+        inventories: &[direct_inventory([0; 4])],
+        ..Sources::in_memory(config, &AssetResolver::new(), commands)
+    });
 
-    assert!(state.devices().is_empty());
-    assert!(state.lighting_for(transient_key, transient_key).is_none());
+    assert!(state.lighting_for(&state.devices()[0]).is_none());
 }

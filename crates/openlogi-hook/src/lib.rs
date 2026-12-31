@@ -26,8 +26,9 @@
 //! ```
 
 use std::cfg_select;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use thiserror::Error;
 
@@ -46,23 +47,38 @@ pub use pointer::{
 };
 
 mod probe;
-pub use probe::{DesktopPoint, DisplayBounds, PointerProbe, PointerState, WarpError};
+pub use probe::{
+    DesktopPoint, DisplayBounds, PointerProbe, PointerState, Sighting, WarpError,
+    connect_pointer_probe,
+};
+
+mod edge;
+pub use edge::{EdgeSegment, ExposedEdges};
 
 /// Widened from [`openlogi_core::hid::LOGITECH_VENDOR_ID`] because the hook's
 /// identity sources (IOKit, evdev) hand it back as a `u32`.
 pub const LOGITECH_VENDOR_ID: u32 = openlogi_core::hid::LOGITECH_VENDOR_ID as u32;
 
-/// The Windows backend divides physical `GetCursorPos` pixels by the cursor's
-/// monitor DPI scale to line up with GPUI's logical (DIP) display bounds, and
-/// macOS `CGEvent` points already do. Linux root-window coordinates are
-/// physical pixels: GPUI's X11 bounds are those divided by its scale factor,
-/// which `x11_root_size` lets a caller recover.
+/// A cursor sample labelled with the coordinate space its backend reports.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CursorPosition {
-    /// Horizontal screen coordinate.
-    pub x: f64,
-    /// Vertical screen coordinate.
-    pub y: f64,
+pub enum CursorPosition {
+    /// macOS display points or Windows monitor-DPI-normalized pixels.
+    Logical {
+        /// Horizontal screen coordinate.
+        x: f64,
+        /// Vertical screen coordinate.
+        y: f64,
+    },
+    /// Physical X11 root-window pixels. GPUI's root-display width supplies
+    /// the logical scale; the native width comes from this sample's connection.
+    X11Root {
+        /// Horizontal root-window coordinate.
+        x: f64,
+        /// Vertical root-window coordinate.
+        y: f64,
+        /// Physical root width, absent when its geometry query failed.
+        root_width: Option<u16>,
+    },
 }
 
 /// Consumers use this to apply host-side settings per device rather than
@@ -100,13 +116,49 @@ impl EventDevice {
     }
 }
 
-/// Software scroll inversion for devices whose firmware has no native
-/// `0x2121` invert bit (#694, #776). The flag is process-global and applies to
-/// every pointer this hook captures — the hook attributes events to a device,
-/// but nothing maps an OS event source back to the config key the setting is
-/// stored under, so a second Logitech mouse would follow the first. Documented
-/// rather than silently per-device.
-static INVERT_SCROLL: AtomicBool = AtomicBool::new(false);
+/// The pointer sources whose vertical wheel the capture layer reverses.
+///
+/// Software scroll inversion stands in for the firmware `0x2121` invert bit
+/// (#694, #776). Each source is the vendor and product id the OS reports for
+/// an event's sender: a directly attached mouse's own ids, or its receiver's
+/// for a mouse paired to one. Keying the reversal on the event's own source
+/// makes it follow the device that scrolled, not the device the UI selected,
+/// and keeps it in force while that device's HID++ link is still re-probing
+/// after a reconnect (the OS delivers its wheel first).
+///
+/// A receiver is one source for every device paired to it, so whoever builds
+/// the set decides what a receiver whose devices disagree should do.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScrollInversion(BTreeSet<(u32, u32)>);
+
+impl ScrollInversion {
+    /// Reverse the wheel of events whose sender reports these ids.
+    pub fn insert(&mut self, vendor_id: u16, product_id: u16) {
+        self.0.insert((u32::from(vendor_id), u32::from(product_id)));
+    }
+
+    /// Whether events from a sender reporting these ids are reversed.
+    #[must_use]
+    pub fn contains(&self, vendor_id: u16, product_id: u16) -> bool {
+        self.0
+            .contains(&(u32::from(vendor_id), u32::from(product_id)))
+    }
+
+    /// Whether `device`'s events are reversed.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn covers(&self, device: &EventDevice) -> bool {
+        matches!(
+            (device.vendor_id, device.product_id),
+            (Some(vendor), Some(product)) if self.0.contains(&(vendor, product))
+        )
+    }
+}
+
+/// The published [`ScrollInversion`]. Written only by [`set_scroll_inversion`];
+/// [`SCROLL_INVERSION_GENERATION`] moves after every write, so the capture
+/// thread re-reads the set only when it changed.
+static SCROLL_INVERSION: RwLock<ScrollInversion> = RwLock::new(ScrollInversion(BTreeSet::new()));
+static SCROLL_INVERSION_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Linux and macOS transform the event in place, inside the capture layer,
 /// where it still carries its native units: the fields the reader used are the
@@ -128,14 +180,51 @@ static INVERT_SCROLL: AtomicBool = AtomicBool::new(false);
 pub const SOFTWARE_SCROLL_INVERSION: bool = !cfg!(target_os = "windows");
 
 /// Takes effect on the next scroll event; no restart of the hook is needed.
-pub fn set_scroll_inversion(inverted: bool) {
-    INVERT_SCROLL.store(inverted, Ordering::Relaxed);
+pub fn set_scroll_inversion(inversion: ScrollInversion) {
+    let mut published = SCROLL_INVERSION
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    if *published == inversion {
+        return;
+    }
+    *published = inversion;
+    drop(published);
+    SCROLL_INVERSION_GENERATION.fetch_add(1, Ordering::Release);
 }
 
-/// Whether [`set_scroll_inversion`] is currently on.
-#[must_use]
-pub fn scroll_inversion() -> bool {
-    INVERT_SCROLL.load(Ordering::Relaxed)
+/// Whether the wheel of events from `device` is reversed.
+///
+/// Called on the capture thread, which must never block: the thread keeps its
+/// own copy of the set and refreshes it only when the generation moved. A
+/// refresh that would wait for a writer keeps the previous copy for this one
+/// event, so a publish can never leave a wheel event unreversed for lack of a
+/// lock.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn inverts_scroll_from(device: Option<&EventDevice>) -> bool {
+    use std::cell::RefCell;
+    use std::sync::TryLockError;
+
+    thread_local! {
+        static SEEN: RefCell<(u64, ScrollInversion)> = RefCell::new((0, ScrollInversion::default()));
+    }
+    let Some(device) = device else {
+        return false;
+    };
+    SEEN.with_borrow_mut(|(generation, inversion)| {
+        let current = SCROLL_INVERSION_GENERATION.load(Ordering::Acquire);
+        if *generation != current {
+            let published = match SCROLL_INVERSION.try_read() {
+                Ok(published) => Some(published),
+                Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+                Err(TryLockError::WouldBlock) => None,
+            };
+            if let Some(published) = published {
+                inversion.clone_from(&published);
+                *generation = current;
+            }
+        }
+        inversion.covers(device)
+    })
 }
 
 /// The callback must see the same inverted delta that a pass-through event gets
@@ -258,13 +347,14 @@ pub enum MouseEvent {
     Scroll {
         /// Signed two-axis distance with its native unit preserved.
         delta: ScrollDelta,
-        /// `true` when the OS attributes this scroll to a trackpad / Magic Mouse
-        /// gesture rather than a mouse wheel, so a consumer can transform the
-        /// wheel while leaving native trackpad scrolling alone (issue #126).
+        /// `true` when this scroll comes from a trackpad rather than a mouse
+        /// wheel, so a consumer can transform the wheel while leaving native
+        /// trackpad scrolling alone (issue #126).
         ///
-        /// On macOS this is resolved from the `IOHIDEvent` sender's IOKit device
-        /// identity, because Logitech free-spin wheels can carry the same phase
-        /// flags as a trackpad. Sender-less events fall back to the phase fields.
+        /// On macOS this is resolved from the product name of the `IOHIDEvent`
+        /// sender, because Logitech free-spin wheels can carry the same phase
+        /// flags as a trackpad. Sender-less events fall back to the phase fields,
+        /// so a Magic Mouse, which is no trackpad by name, is `true` only then.
         /// Always `false` on Linux/Windows, where the wheel and trackpad arrive
         /// as distinct event types rather than one flagged stream.
         from_trackpad: bool,
@@ -680,19 +770,19 @@ pub fn watch_frontmost_application_changes(
     #[cfg(target_os = "macos")]
     {
         let native_callback = Arc::clone(&on_change);
-        let platform = macos::watch_frontmost_application_activations(move |_| native_callback());
+        let platform = macos::watch_frontmost_application_activations(move || native_callback());
         on_change();
         Ok(ForegroundApplicationObserver { platform })
     }
     #[cfg(target_os = "linux")]
     {
-        let platform = linux::watch_frontmost_application_activations(move |_| on_change())
+        let platform = linux::watch_frontmost_application_activations(move || on_change())
             .map_err(|error| ForegroundApplicationObserverError::Platform(error.to_string()))?;
         Ok(ForegroundApplicationObserver { platform })
     }
     #[cfg(target_os = "windows")]
     {
-        let platform = windows::foreground::watch_frontmost_application_activations(move |_| {
+        let platform = windows::foreground::watch_frontmost_application_activations(move || {
             on_change();
         })
         .map_err(|error| ForegroundApplicationObserverError::Platform(error.to_string()))?;
@@ -705,32 +795,11 @@ pub fn watch_frontmost_application_changes(
     }
 }
 
-/// The callback may run on any thread and must return quickly.
-#[cfg(target_os = "macos")]
-pub fn watch_frontmost_application_activations(
-    on_activation: impl Fn(Option<ForegroundApp>) + Send + Sync + 'static,
-) -> ForegroundApplicationObserver {
-    ForegroundApplicationObserver {
-        platform: macos::watch_frontmost_application_activations(on_activation),
-    }
-}
-
 /// Returns `None` on unsupported platforms and on native Wayland, where the
 /// compositor deliberately does not expose global pointer coordinates.
 #[must_use]
 pub fn cursor_position() -> Option<CursorPosition> {
     Backend::cursor_position()
-}
-
-/// In physical pixels. `None` without a reachable X server.
-///
-/// GPUI reports the X screen as this size divided by its scale factor, so the
-/// ratio converts [`cursor_position`]'s physical root coordinates to GPUI's
-/// logical pixels.
-#[cfg(target_os = "linux")]
-#[must_use]
-pub fn x11_root_size() -> Option<(f64, f64)> {
-    linux::x11_root_size()
 }
 
 #[cfg(target_os = "macos")]

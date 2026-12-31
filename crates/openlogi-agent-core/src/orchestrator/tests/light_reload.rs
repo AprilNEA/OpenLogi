@@ -1,7 +1,7 @@
 //! An unrelated save must never undo a change made on the light itself.
 
 use super::*;
-use crate::orchestrator::LightWrite;
+use crate::orchestrator::lights::LightWrite;
 use openlogi_core::device::{LightValueRange, LightValueUnit};
 
 const KEY: &str = "raw:046d:c900:ff43:0202:serial:glow";
@@ -79,6 +79,60 @@ fn a_changed_light_setting_is_written() {
             capabilities: full_light(),
         }]
     );
+}
+
+#[test]
+fn a_disabled_light_is_written_only_after_enabling() {
+    let initial = settings(true, 65, 4600);
+    let mut orch = with_light(config_with(Some(initial)), full_light());
+    let changed = settings(false, 80, 6500);
+    let mut config = config_with(Some(changed));
+    config.set_device_enabled(KEY, false);
+    assert!(orch.replace_config(config.clone()).is_empty());
+    config.set_device_enabled(KEY, true);
+    assert_eq!(
+        orch.replace_config(config),
+        vec![LightWrite {
+            route: route(),
+            light: changed,
+            capabilities: full_light(),
+        }]
+    );
+}
+
+#[test]
+fn camera_transitions_preserve_controls_changed_on_the_light() {
+    let linked = LightSettings {
+        auto_camera: true,
+        ..settings(false, 65, 4600)
+    };
+    let mut orch = with_light(config_with(Some(linked)), full_light());
+    orch.lights.changed_on_light.insert(
+        KEY.into(),
+        openlogi_core::device::ChangedOnLight {
+            brightness_percent: Some(37),
+            temperature_kelvin: Some(3200),
+            ..Default::default()
+        },
+    );
+    for active in [true, false] {
+        assert_eq!(
+            orch.camera_transition(active),
+            vec![LightWrite {
+                route: route(),
+                light: LightSettings {
+                    enabled: active,
+                    brightness_percent: 37,
+                    temperature_kelvin: Some(3200),
+                    ..linked
+                },
+                capabilities: full_light(),
+            }]
+        );
+        assert!(orch.camera_transition(active).is_empty());
+    }
+    orch.config.set_device_enabled(KEY, false);
+    assert!(orch.camera_transition(true).is_empty());
 }
 
 #[test]

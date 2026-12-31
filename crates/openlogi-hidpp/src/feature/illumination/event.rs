@@ -1,7 +1,7 @@
 //! Events emitted by the `Illumination` feature (`0x1990`).
 
-use super::types::{BrightnessClampedSource, IlluminationState, be16, illumination_state};
-use crate::feature::DecodeEvent;
+use super::types::{BrightnessClampedSource, IlluminationState, illumination_state};
+use crate::{feature::DecodeEvent, protocol::v20::be16};
 
 /// An event emitted by [`IlluminationFeature`](super::IlluminationFeature).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

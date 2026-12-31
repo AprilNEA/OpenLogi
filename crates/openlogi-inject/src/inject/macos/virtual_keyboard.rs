@@ -37,7 +37,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use core_graphics::event::CGEventFlags;
 
-use super::KeyPhase;
+use super::super::KeyPhase;
+use super::keyboard::post_cg_key_phase;
 use super::keycode::{hid_usage_to_macos, macos_to_hid_usage};
 use device::Device;
 
@@ -128,17 +129,29 @@ const REPORT_LEN: usize = 2 + KEY_SLOTS;
 /// Left Control through Right GUI.
 const MODIFIER_USAGES: std::ops::RangeInclusive<u8> = 0xe0..=0xe7;
 
-/// Modifier bitmap bits, as the usages `0xe0..=0xe3` number them.
-const LEFT_CONTROL: u8 = 1 << 0;
-const LEFT_SHIFT: u8 = 1 << 1;
-const LEFT_OPTION: u8 = 1 << 2;
-const LEFT_COMMAND: u8 = 1 << 3;
+bitflags::bitflags! {
+    /// The boot-keyboard report's eight modifier bits, in usage order.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct HidModifiers: u8 {
+        const LEFT_CONTROL = 1 << 0;
+        const LEFT_SHIFT = 1 << 1;
+        const LEFT_OPTION = 1 << 2;
+        const LEFT_COMMAND = 1 << 3;
+        const RIGHT_CONTROL = 1 << 4;
+        const RIGHT_SHIFT = 1 << 5;
+        const RIGHT_OPTION = 1 << 6;
+        const RIGHT_COMMAND = 1 << 7;
+    }
+}
 
-const MODIFIER_FLAGS: [(CGEventFlags, u8); 4] = [
-    (CGEventFlags::CGEventFlagControl, LEFT_CONTROL),
-    (CGEventFlags::CGEventFlagShift, LEFT_SHIFT),
-    (CGEventFlags::CGEventFlagAlternate, LEFT_OPTION),
-    (CGEventFlags::CGEventFlagCommand, LEFT_COMMAND),
+const MODIFIER_FLAGS: [(CGEventFlags, HidModifiers); 4] = [
+    (CGEventFlags::CGEventFlagControl, HidModifiers::LEFT_CONTROL),
+    (CGEventFlags::CGEventFlagShift, HidModifiers::LEFT_SHIFT),
+    (
+        CGEventFlags::CGEventFlagAlternate,
+        HidModifiers::LEFT_OPTION,
+    ),
+    (CGEventFlags::CGEventFlagCommand, HidModifiers::LEFT_COMMAND),
 ];
 
 /// The virtual keyboard's keys are OpenLogi's own output, which the hook must
@@ -235,7 +248,7 @@ pub(super) fn tap(vk: u16, flags: CGEventFlags) -> bool {
 /// follow.
 fn settle(offered: Offer, slot: MutexGuard<'_, Option<Installed<SlotSink>>>) -> bool {
     for (vk, flags) in repress_edges(offered.stranded) {
-        super::post_cg_key_phase(vk, flags, KeyPhase::Down);
+        post_cg_key_phase(vk, flags, KeyPhase::Down);
     }
     drop(slot);
     offered.carried
@@ -331,17 +344,17 @@ fn offer<S: Sink>(
     }
 }
 
-fn modifier_bits(flags: CGEventFlags) -> u8 {
+fn modifier_bits(flags: CGEventFlags) -> HidModifiers {
     MODIFIER_FLAGS
         .into_iter()
         .filter(|&(flag, _)| flags.contains(flag))
-        .fold(0, |bits, (_, bit)| bits | bit)
+        .fold(HidModifiers::empty(), |bits, (_, bit)| bits | bit)
 }
 
-fn modifier_flags(bits: u8) -> CGEventFlags {
+fn modifier_flags(bits: HidModifiers) -> CGEventFlags {
     MODIFIER_FLAGS
         .into_iter()
-        .filter(|&(_, bit)| bits & bit != 0)
+        .filter(|&(_, bit)| bits.contains(bit))
         .fold(CGEventFlags::CGEventFlagNull, |flags, (flag, _)| {
             flags | flag
         })
@@ -358,7 +371,7 @@ impl Report {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pressed {
-    modifiers: u8,
+    modifiers: HidModifiers,
     /// Key usages in press order; `0` marks a free slot, and free slots
     /// follow the used ones.
     keys: [u8; KEY_SLOTS],
@@ -366,13 +379,13 @@ struct Pressed {
 
 impl Pressed {
     const EMPTY: Self = Self {
-        modifiers: 0,
+        modifiers: HidModifiers::empty(),
         keys: [0; KEY_SLOTS],
     };
 
     fn holds(self, usage: u8) -> bool {
         match modifier_bit(usage) {
-            Some(bit) => self.modifiers & bit != 0,
+            Some(bit) => self.modifiers.contains(bit),
             None => self.keys.contains(&usage),
         }
     }
@@ -424,16 +437,16 @@ impl Pressed {
 
     fn report(self) -> Report {
         let mut bytes = [0; REPORT_LEN];
-        bytes[0] = self.modifiers;
+        bytes[0] = self.modifiers.bits();
         bytes[2..].copy_from_slice(&self.keys);
         Report(bytes)
     }
 }
 
-fn modifier_bit(usage: u8) -> Option<u8> {
+fn modifier_bit(usage: u8) -> Option<HidModifiers> {
     MODIFIER_USAGES
         .contains(&usage)
-        .then(|| 1 << (usage - MODIFIER_USAGES.start()))
+        .then(|| HidModifiers::from_bits_retain(1 << (usage - MODIFIER_USAGES.start())))
 }
 
 trait Sink {
@@ -509,7 +522,7 @@ impl<S: Sink> Keyboard<S> {
     /// are pressed before the key and released after it, as a keyboard
     /// reports them. A key the device already holds is declined, because
     /// tapping it would release it under the chord that holds it.
-    fn tap(&mut self, usage: u8, modifiers: u8) -> Routed {
+    fn tap(&mut self, usage: u8, modifiers: HidModifiers) -> Routed {
         if self.pressed.holds(usage) {
             return Routed::Declined;
         }

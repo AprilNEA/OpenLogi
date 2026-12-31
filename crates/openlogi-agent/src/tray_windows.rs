@@ -1,6 +1,6 @@
 //! The agent's Windows notification-area (tray) icon.
 //!
-//! Mirrors the macOS menu-bar item ([`crate::tray`]): the always-on agent
+//! Mirrors the macOS menu-bar item (`crate::tray`): the always-on agent
 //! hosts the tray, the GUI is on-demand. Without it the app has no visible
 //! presence at all once the GUI window is closed — the agent keeps working
 //! but the user has no way to tell, or to get the window back (#347).
@@ -371,7 +371,10 @@ unsafe fn show_menu(hwnd: HWND) {
 /// A second launch would just exit on the `openlogi.lock` singleton, so
 /// spawning blindly does nothing visible.
 fn open_or_focus_gui() {
-    let pids = gui_pids();
+    use sysinfo::{ProcessesToUpdate, System};
+    let mut system = System::new();
+    system.refresh_processes(ProcessesToUpdate::All, true);
+    let pids = gui_pids(&system);
     if pids.is_empty() {
         spawn_gui();
         return;
@@ -392,10 +395,8 @@ fn open_or_focus_gui() {
 /// same-user filter keeps other sessions (fast user switching) out of
 /// Show/Quit — their windows are invisible to `EnumWindows` and their
 /// processes unkillable anyway, but don't even consider them.
-fn gui_pids() -> Vec<u32> {
-    use sysinfo::{Pid, Process, ProcessesToUpdate, System};
-    let mut system = System::new();
-    system.refresh_processes(ProcessesToUpdate::All, true);
+fn gui_pids(system: &sysinfo::System) -> Vec<u32> {
+    use sysinfo::{Pid, Process};
     let own_user = system
         .process(Pid::from_u32(std::process::id()))
         .and_then(Process::user_id);
@@ -486,7 +487,7 @@ pub(crate) fn quit_gui() {
     use sysinfo::{Pid, ProcessesToUpdate, System};
     let mut system = System::new();
     system.refresh_processes(ProcessesToUpdate::All, true);
-    for pid in gui_pids() {
+    for pid in gui_pids(&system) {
         if let Some(process) = system.process(Pid::from_u32(pid)) {
             if process.kill() {
                 info!(pid, "terminated the GUI");

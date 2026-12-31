@@ -47,15 +47,19 @@ pub struct Metadata {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ImageEntry {
     pub key: String,
-    pub origin: Origin,
+    /// The canvas the markers were authored on. The K400 Plus and other
+    /// touchpad devices leave it out of their gesture views.
+    pub origin: Option<Origin>,
     #[serde(default)]
     pub assignments: Vec<Assignment>,
 }
 
-#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
+/// In pixels, and fractional where Logi scaled the canvas: the G915 TKL's is
+/// 2226.25 × 901.5.
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq)]
 pub struct Origin {
-    pub width: u32,
-    pub height: u32,
+    pub width: f32,
+    pub height: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -123,7 +127,7 @@ impl Metadata {
     /// Both image entries always share the same origin in practice.
     #[must_use]
     pub fn origin(&self) -> Option<Origin> {
-        self.images.first().map(|i| i.origin)
+        self.images.first().and_then(|i| i.origin)
     }
 
     /// The image entry for `key`.
@@ -236,7 +240,7 @@ mod tests {
         }"#;
         let meta: Metadata = serde_json::from_str(json).expect("old schema must parse");
         let origin = meta.origin().expect("origin survives");
-        assert_eq!((origin.width, origin.height), (3598, 1315));
+        assert_eq!((origin.width, origin.height), (3598., 1315.));
         assert_eq!(meta.images[0].assignments[0].slot_name, "");
     }
 
@@ -264,6 +268,57 @@ mod tests {
         assert_eq!(slot.marker, super::Point { x: 374.0, y: 816.5 });
     }
 
+    /// The G915 TKL's canvas is fractional.
+    #[test]
+    fn a_fractional_origin_parses() {
+        let json = r#"{
+          "images": [
+            {
+              "key": "device_image",
+              "origin": { "width": 2226.25, "height": 901.5 },
+              "assignments": [
+                { "slotId": "g915tkl_g1_m1", "marker": { "x": 292, "y": 218 } }
+              ]
+            }
+          ]
+        }"#;
+        let meta: Metadata = serde_json::from_str(json).expect("fractional canvas must parse");
+        let origin = meta.origin().expect("origin survives");
+        assert_eq!((origin.width, origin.height), (2226.25, 901.5));
+        assert_eq!(meta.images[0].assignments.len(), 1);
+    }
+
+    /// The K400 Plus depot: the gesture view has no `origin`, and must not
+    /// take the key markers down with it.
+    #[test]
+    fn a_view_without_an_origin_keeps_the_other_views_markers() {
+        let json = r#"{
+          "images": [
+            { "key": "device_image", "origin": { "width": 1872, "height": 728 } },
+            {
+              "key": "device_keys_image",
+              "origin": { "width": 1872, "height": 728 },
+              "assignments": [
+                { "slotId": "k400-4404d_c84", "marker": { "x": 6.8, "y": 22 } }
+              ]
+            },
+            {
+              "key": "device_gesture_image",
+              "assignments": [
+                { "slotId": "k400-4404d_touchpad_settings", "marker": { "x": 79, "y": 48 } }
+              ]
+            }
+          ]
+        }"#;
+        let meta: Metadata = serde_json::from_str(json).expect("a view without origin must parse");
+        let keys = meta.image("device_keys_image").expect("keys view");
+        assert_eq!(keys.assignments[0].control_id(), Some(84));
+        assert_eq!(
+            meta.image("device_gesture_image").expect("view").origin,
+            None
+        );
+    }
+
     /// Camera depots (StreamCam) list settings-slot assignments with no
     /// `marker` under their `device_camera_image` entry.
     #[test]
@@ -284,7 +339,7 @@ mod tests {
         }"#;
         let meta: Metadata = serde_json::from_str(json).expect("camera schema must parse");
         let origin = meta.origin().expect("origin survives");
-        assert_eq!((origin.width, origin.height), (1280, 800));
+        assert_eq!((origin.width, origin.height), (1280., 800.));
         assert_eq!(meta.assignments().count(), 0);
     }
 }

@@ -20,8 +20,6 @@ use openlogi_agent_core::runtime::{ActionDispatcher, ActionRequest, ActionRuntim
 use openlogi_agent_core::watchers::shutdown::{StopOutcome, WatcherHandle};
 use openlogi_agent_core::watchers::{self, gesture::GestureOutputs};
 use openlogi_core::config::Config;
-#[cfg(target_os = "macos")]
-use openlogi_hook::Hook;
 use tokio::sync::Mutex;
 use tracing::warn;
 
@@ -36,6 +34,7 @@ pub(crate) struct Core {
     pub(crate) inputs: InputServices,
     pub(crate) backlight_overlay: BacklightOverlayManager,
     pub(crate) ring_haptics: server::RingHapticPlayer,
+    pub(crate) pairing: Arc<pairing::PairingManager>,
     #[cfg(target_os = "macos")]
     pub(crate) server: AgentServer,
     /// The dormancy gate's demand channel. It buffers, so a declaration that lands
@@ -52,8 +51,6 @@ pub(crate) async fn bootstrap(config: Config) -> Option<Core> {
     // select loop, so it lives behind an async mutex; locks are brief. The
     // hook facts are published by the select loop, which owns the hook.
     let observable = Arc::new(ObservableState::new(env!("CARGO_PKG_VERSION").to_string()));
-    #[cfg(target_os = "macos")]
-    seed_permission_facts(&observable);
     let orchestrator = Arc::new(Mutex::new(Orchestrator::new(
         config,
         Arc::clone(&observable),
@@ -87,6 +84,7 @@ pub(crate) async fn bootstrap(config: Config) -> Option<Core> {
         inputs,
         backlight_overlay,
         ring_haptics: server.ring_haptics.clone(),
+        pairing,
         #[cfg(target_os = "macos")]
         server,
         demand,
@@ -180,7 +178,7 @@ pub(crate) struct HidppWatcherHandles {
 
 impl HidppWatcherHandles {
     /// The lifecycle retains this future and owns the terminal-exit deadline.
-    pub(crate) async fn stop_and_wait(self) -> bool {
+    pub(crate) async fn stop_and_wait(self) -> StopOutcome {
         let (gesture, host_switch, keyboard, key_display) = tokio::join!(
             self.gesture.stop_and_wait("gesture"),
             self.host_switch.stop_and_wait("host-switch"),
@@ -189,7 +187,8 @@ impl HidppWatcherHandles {
         );
         [gesture, host_switch, keyboard, key_display]
             .into_iter()
-            .all(StopOutcome::is_stopped)
+            .find(|outcome| !outcome.is_stopped())
+            .unwrap_or(StopOutcome::Stopped)
     }
 }
 
@@ -353,11 +352,66 @@ pub(crate) fn spawn_state_watchers(
     (streams, inventory.refresh)
 }
 
-/// Non-prompting reads, so a client that connects before the watchers' first
-/// tick doesn't see a default. No hook is installed this early — arming is what
-/// may install one.
-#[cfg(target_os = "macos")]
-fn seed_permission_facts(observable: &ObservableState) {
-    observable.set_accessibility_and_hook(Hook::has_accessibility(), false);
-    observable.set_input_monitoring_granted(openlogi_hid::permissions::has_access());
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openlogi_core::config::ConfigRevision;
+    use openlogi_ipc::{Agent, MicrophoneIndicatorObservation};
+    use std::time::Duration;
+
+    #[tokio::test(start_paused = true)]
+    async fn indicator_observation_wakes_when_config_changes() {
+        let observable = Arc::new(ObservableState::new("test".into()));
+        let config = Config::default();
+        let orchestrator = Arc::new(Mutex::new(Orchestrator::new(
+            config.clone(),
+            Arc::clone(&observable),
+        )));
+        let shared = orchestrator.lock().await.shared();
+        let mut inputs = InputServices::start(&shared).expect("input services start");
+        let pairing = Arc::new(pairing::PairingManager::new(
+            shared.clone(),
+            Arc::clone(&observable),
+        ));
+        let (server, _demand) = AgentServer::new(
+            Arc::clone(&orchestrator),
+            shared,
+            Arc::clone(&observable),
+            pairing,
+            Arc::new(EventMonitor::default()),
+            Arc::clone(&inputs.ring),
+            inputs.dispatcher.clone(),
+            BacklightOverlayManager::default(),
+        );
+        let pending = server.clone().microphone_indicator(
+            tarpc::context::current(),
+            MicrophoneIndicatorObservation::default(),
+        );
+        tokio::pin!(pending);
+        assert!(
+            futures::poll!(pending.as_mut()).is_pending(),
+            "unchanged settings wait"
+        );
+        let mut changed = config;
+        changed.app_settings.microphone_indicator_show_text = false;
+        orchestrator.lock().await.reload_config(changed.clone());
+        observable.set_config_revision(ConfigRevision::of("indicator settings changed"));
+        let observed = tokio::time::timeout(Duration::from_millis(10), pending)
+            .await
+            .expect("config notification wakes the real server without the audio timeout");
+        assert!(!observed.appearance.show_text);
+
+        // A second save that lands before the next request must not wait either.
+        changed.app_settings.microphone_indicator_show_text = true;
+        orchestrator.lock().await.reload_config(changed);
+        observable.set_config_revision(ConfigRevision::of("indicator settings changed again"));
+        let latest = tokio::time::timeout(
+            Duration::from_millis(10),
+            server.microphone_indicator(tarpc::context::current(), observed),
+        )
+        .await
+        .expect("an already-applied presentation change returns immediately");
+        assert!(latest.appearance.show_text);
+        inputs.shutdown();
+    }
 }

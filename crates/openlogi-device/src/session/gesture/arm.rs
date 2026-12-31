@@ -18,13 +18,12 @@ use tracing::{debug, info, warn};
 use super::CaptureSpec;
 use super::main_wheel::{self, ArmedMainWheel, MainWheelDivert};
 use super::spy::{self, ArmedOnboard};
-use crate::reprog_controls::{self, ReprogControlsV4};
-use crate::session::capture::{
-    ReportingChangeStream, open_device, read_until_stopped, subscribe_reporting_changes,
-};
+use crate::reprog_controls::{self, CidInfo, ControlId, ReprogControlsV4};
+use crate::session::capture::{ReportingChangeStream, open_device, read_until_stopped};
 use crate::session::capture_restore::{
-    ArmedReporting, CaptureError, CaptureSessionFailure, CaptureSessionStop, HiResWheelRestore,
-    PendingCaptureRestore, PointerDivert, ReprogRestore, ThumbwheelRestore, release_change,
+    ArmedReporting, CaptureError, CaptureRestorePlan, CaptureSessionFailure, CaptureSessionStop,
+    DivertedControls, HiResWheelRestore, PendingCaptureRestore, PointerDivert, ThumbwheelRestore,
+    release_change,
 };
 use crate::session::host_switch::host_channel;
 use crate::session::restore::rollback_start;
@@ -35,16 +34,13 @@ use crate::{ChannelRegistry, DeviceRoute, SharedChannel};
 
 #[derive(Default)]
 pub(super) struct ArmedControls {
-    pub(super) reprog: Option<ReprogControlsV4>,
+    pub(super) reprog: Option<DivertedControls>,
     pub(super) gesture_cids: Vec<u16>,
     pub(super) gesture_button_cids: Vec<(u16, ButtonId)>,
     pub(super) dpi_cids: Vec<u16>,
     pub(super) button_cids: Vec<(u16, ButtonId)>,
     pub(super) wheel_button_cids: Vec<(u16, ButtonId)>,
     pub(super) hires_per_notch: Option<NonZeroU8>,
-    reporting: Vec<ArmedReporting>,
-    /// Subscribed before the first diversion write.
-    reporting_changes: Option<ReportingChangeStream>,
     pub(super) thumb: Option<ArmedThumb>,
     pub(super) main_wheel: Option<ArmedMainWheel>,
     pub(super) onboard: Option<ArmedOnboard>,
@@ -132,71 +128,52 @@ impl ArmedControls {
     }
 
     pub(super) fn armed_reporting(&self) -> Option<(&ReprogControlsV4, &[ArmedReporting])> {
-        let reprog = self.reprog.as_ref()?;
-        (!self.reporting.is_empty()).then_some((reprog, self.reporting.as_slice()))
+        self.reprog.as_ref()?.armed_reporting()
     }
 
     pub(super) fn take_reporting_changes(&mut self) -> Option<ReportingChangeStream> {
-        let changes = self.reporting_changes.take()?;
-        (!self.reporting.is_empty()).then_some(changes)
+        let reprog = self.reprog.as_mut()?;
+        let changes = reprog.take_changes()?;
+        reprog.armed_reporting().map(|_| changes)
     }
 
     pub(super) fn into_pending(self, retired: &SharedChannel) -> Option<PendingCaptureRestore> {
         let Self {
             reprog,
-            reporting,
             thumb,
             main_wheel,
             onboard,
             ..
         } = self;
-        let reprog =
-            reprog.and_then(|controls| ReprogRestore::new(controls.feature_index(), reporting));
         PendingCaptureRestore::new(
             retired,
-            reprog,
-            thumb.as_ref().map(ArmedThumb::restore),
-            main_wheel
-                .as_ref()
-                .map(|wheel| HiResWheelRestore::new(wheel.feature_index, wheel.restore_resolution)),
-            onboard.as_ref().and_then(ArmedOnboard::restore),
-            None,
+            CaptureRestorePlan {
+                reprog: reprog.and_then(DivertedControls::into_restore),
+                thumb: thumb.as_ref().map(ArmedThumb::restore),
+                main_wheel: main_wheel.as_ref().map(|wheel| {
+                    HiResWheelRestore::new(wheel.feature_index, wheel.restore_resolution)
+                }),
+                host: onboard.as_ref().and_then(ArmedOnboard::restore),
+                ..Default::default()
+            },
         )
     }
 
-    pub(super) async fn rearm(&self) -> bool {
+    pub(super) async fn rearm(&self) -> Result<(), CaptureError> {
         if let Some(rc) = self.reprog.as_ref() {
-            for &reporting in &self.reporting {
-                if let Err(error) = rc
-                    .set_cid_reporting_full(reporting.cid, reporting.divert_change())
-                    .await
-                {
-                    warn!(
-                        cid = format_args!("{:#06x}", reporting.cid),
-                        ?error,
-                        "re-divert after wake failed"
-                    );
-                    return false;
-                }
-            }
+            rc.rearm().await?;
         }
-        if let Some(thumb) = self.thumb.as_ref()
-            && let Err(error) = thumb.divert().await
-        {
-            warn!(?error, "thumb-wheel re-divert after wake failed");
-            return false;
+        if let Some(thumb) = self.thumb.as_ref() {
+            thumb.divert().await?;
         }
-        if let Some(wheel) = self.main_wheel.as_ref()
-            && let Err(error) = wheel.divert().await
-        {
-            warn!(?error, "main-wheel re-divert after wake failed");
-            return false;
+        if let Some(wheel) = self.main_wheel.as_ref() {
+            wheel.divert().await?;
         }
         // A half-applied host mode mutes buttons with no spy to replace them.
-        match self.onboard.as_ref() {
-            Some(onboard) => onboard.rearm().await,
-            None => true,
+        if let Some(onboard) = self.onboard.as_ref() {
+            onboard.rearm().await?;
         }
+        Ok(())
     }
 }
 
@@ -221,11 +198,11 @@ pub(super) async fn arm_controls(
     if spec.release_leaks
         && let Some(rc) = &armed.reprog
     {
-        release_unarmed_controls(shared.route(), rc, &plan, shutdown).await?;
+        release_unarmed_controls(shared.route(), rc.feature(), &plan, shutdown).await?;
         // A stop that came during the last release has no later read to end.
         read_until_stopped(shutdown, async { Ok(()) }).await?;
     }
-    if let Err(error) = divert_controls(&device, chan, slot, spec, plan, &mut armed).await {
+    if let Err(error) = divert_controls(&device, shared, spec, plan, &mut armed).await {
         let pending = armed.into_pending(shared);
         return Err(rollback_start(error, pending, registry).await);
     }
@@ -245,7 +222,7 @@ pub(super) async fn arm_controls(
 
 #[derive(Default)]
 pub(super) struct DivertPlan {
-    controls: Vec<reprog_controls::CtrlIdInfo>,
+    controls: Vec<CidInfo>,
     /// In the order they are written.
     diverts: Vec<PlannedDivert>,
 }
@@ -275,13 +252,15 @@ pub(super) async fn plan_diverts(
         } = &mut plan;
         // Register an accessor before the first divert, so a failure on any
         // divert (including the first) can become a restore capability.
-        armed.reprog = Some(rc.clone());
-        armed.reporting_changes = Some(subscribe_reporting_changes(&rc));
+        armed.reprog = Some(DivertedControls::new(rc.clone()));
 
         // A source not listed stays native (an idle HID++ control must not be
         // captured-and-dropped).
         for &cid in &spec.divert_gesture_sources {
-            let Some(control) = controls.iter().find(|c| c.cid == cid && c.is_divertable()) else {
+            let Some(control) = controls
+                .iter()
+                .find(|c| c.cid == ControlId(cid) && c.flags.is_divertable())
+            else {
                 continue;
             };
             // A source without raw XY (the first-generation MX Master's
@@ -289,7 +268,7 @@ pub(super) async fn plan_diverts(
             // firmware runs its own action in place of the configured click,
             // so divert it plainly: its press and release still reach the
             // accumulator as a hold, which ends as the map's `Click`.
-            let divert = if control.supports_raw_xy() {
+            let divert = if control.flags.supports_raw_xy() {
                 PointerDivert::RawXy
             } else {
                 info!(
@@ -302,9 +281,9 @@ pub(super) async fn plan_diverts(
             armed.gesture_cids.push(cid);
         }
         for &(cid, button) in &spec.divert_gesture_buttons {
-            if let Some(control) = controls.iter().find(|c| c.cid == cid)
-                && control.is_divertable()
-                && control.supports_raw_xy()
+            if let Some(control) = controls.iter().find(|c| c.cid == ControlId(cid))
+                && control.flags.is_divertable()
+                && control.flags.supports_raw_xy()
             {
                 plan_divert(&rc, *control, PointerDivert::RawXy, planned).await?;
                 armed.gesture_button_cids.push((cid, button));
@@ -322,7 +301,10 @@ pub(super) async fn plan_diverts(
                 // the configured click and the firmware action.
                 continue;
             }
-            if let Some(&control) = controls.iter().find(|c| c.cid == cid && c.is_divertable()) {
+            if let Some(&control) = controls
+                .iter()
+                .find(|c| c.cid == ControlId(cid) && c.flags.is_divertable())
+            {
                 plan_divert(&rc, control, PointerDivert::Plain, planned).await?;
                 armed.dpi_cids.push(cid);
             }
@@ -339,7 +321,10 @@ pub(super) async fn plan_diverts(
             {
                 continue;
             }
-            if let Some(&control) = controls.iter().find(|c| c.cid == cid && c.is_divertable()) {
+            if let Some(&control) = controls
+                .iter()
+                .find(|c| c.cid == ControlId(cid) && c.flags.is_divertable())
+            {
                 plan_divert(&rc, control, PointerDivert::Plain, planned).await?;
                 armed.button_cids.push((cid, button));
             }
@@ -357,16 +342,16 @@ pub(super) async fn plan_diverts(
 /// uncertain current control.
 pub(super) async fn divert_controls(
     device: &Device,
-    chan: &Arc<HidppChannel>,
-    slot: u8,
+    shared: &SharedChannel,
     spec: &CaptureSpec,
     plan: DivertPlan,
     armed: &mut ArmedControls,
 ) -> Result<(), CaptureError> {
-    if let Some(rc) = armed.reprog.clone() {
+    let chan = shared.channel();
+    let slot = shared.device_index();
+    if let Some(rc) = armed.reprog.as_mut() {
         for PlannedDivert { reporting, change } in plan.diverts {
-            armed.reporting.push(reporting);
-            rc.set_cid_reporting_full(reporting.cid, change).await?;
+            rc.divert(reporting, change).await?;
         }
     }
 
@@ -384,7 +369,7 @@ pub(super) async fn divert_controls(
         arm_main_wheel(chan, slot, info.index, requested, armed).await?;
     }
     if let Some(target) = &spec.onboard {
-        spy::arm_onboard(device, chan, slot, target, &mut armed.onboard).await?;
+        spy::arm_onboard(device, shared, target, &mut armed.onboard).await?;
     }
     Ok(())
 }
@@ -514,7 +499,7 @@ struct PlannedDivert {
 
 async fn plan_divert(
     rc: &ReprogControlsV4,
-    control: reprog_controls::CtrlIdInfo,
+    control: CidInfo,
     divert: PointerDivert,
     planned: &mut Vec<PlannedDivert>,
 ) -> Result<(), CaptureError> {
@@ -524,7 +509,7 @@ async fn plan_divert(
         // Left over from a session that never tore down (agent killed, or
         // another Logitech app). Worth a line: replaying this state on restore
         // would leave the button dead.
-        debug!(cid, "control was already diverted before arming");
+        debug!(cid = cid.0, "control was already diverted before arming");
     }
     let reporting = ArmedReporting::pointer(cid, original, divert);
     let change = reprog_controls::CidReportingChange {
@@ -532,7 +517,8 @@ async fn plan_divert(
         // pointer with the diversion: a set bit is another process's leak,
         // cleared here where the control advertises the capability. Firmware
         // without it must never see the valid bit.
-        force_raw_xy: (original.force_raw_xy && control.supports_force_raw_xy()).then_some(false),
+        force_raw_xy: (original.force_raw_xy && control.flags.supports_force_raw_xy())
+            .then_some(false),
         ..reporting.divert_change()
     };
     planned.push(PlannedDivert { reporting, change });
@@ -567,21 +553,21 @@ async fn release_unarmed_controls(
             .iter()
             .any(|divert| divert.reporting.cid == cid)
             || host_channel(control).is_some();
-        if !control.is_divertable() || owned {
+        if !control.flags.is_divertable() || owned {
             continue;
         }
         let found = read_until_stopped(shutdown, async { Ok(rc.get_cid_reporting(cid).await) });
         let released = match found.await? {
-            Ok(current) => match release_change(route, control, current) {
+            Ok(current) => match release_change(route, control.cid, control.flags, current) {
                 Some(change) => {
                     info!(
-                        cid = format_args!("{cid:#06x}"),
+                        cid = format_args!("{:#06x}", cid.0),
                         diverted = current.diverted,
                         raw_xy = current.raw_xy,
                         force_raw_xy = current.force_raw_xy,
                         "releasing a diversion no session owns"
                     );
-                    rc.set_cid_reporting_full(cid, change).await.map(drop)
+                    rc.set_cid_reporting(cid, change).await.map(drop)
                 }
                 None => Ok(()),
             },
@@ -591,7 +577,7 @@ async fn release_unarmed_controls(
         // failed, or only the reply to an applied write.
         if let Err(error) = released {
             warn!(
-                cid = format_args!("{cid:#06x}"),
+                cid = format_args!("{:#06x}", cid.0),
                 ?error,
                 "release not confirmed — the control may still be diverted"
             );
@@ -605,7 +591,7 @@ async fn release_unarmed_controls(
 
 async fn plan_wheel_hold_diverts(
     rc: &ReprogControlsV4,
-    controls: &[reprog_controls::CtrlIdInfo],
+    controls: &[CidInfo],
     spec: &CaptureSpec,
     armed: &mut ArmedControls,
     planned: &mut Vec<PlannedDivert>,
@@ -613,13 +599,19 @@ async fn plan_wheel_hold_diverts(
     for &(cid, button) in &spec.divert_wheel_buttons {
         // A control planned earlier already has an owner; diverting it twice
         // would record a second restore for the same CID.
-        if planned.iter().any(|divert| divert.reporting.cid == cid) {
+        if planned
+            .iter()
+            .any(|divert| divert.reporting.cid == ControlId(cid))
+        {
             continue;
         }
-        let Some(control) = controls.iter().find(|c| c.cid == cid && c.is_divertable()) else {
+        let Some(control) = controls
+            .iter()
+            .find(|c| c.cid == ControlId(cid) && c.flags.is_divertable())
+        else {
             continue;
         };
-        if control.supports_raw_wheel() {
+        if control.flags.supports_raw_wheel() {
             plan_divert(rc, *control, PointerDivert::RawWheel, planned).await?;
             armed.wheel_button_cids.push((cid, button));
         } else {
@@ -656,11 +648,11 @@ async fn read_hires_per_notch(
 /// control.
 pub(crate) async fn enumerate_controls(
     rc: &ReprogControlsV4,
-) -> Result<Vec<reprog_controls::CtrlIdInfo>, CaptureError> {
+) -> Result<Vec<CidInfo>, CaptureError> {
     let count = rc.get_count().await?;
     let mut controls = Vec::with_capacity(usize::from(count));
     for index in 0..count {
-        controls.push(rc.get_ctrl_id_info(index).await?);
+        controls.push(rc.get_cid_info(index).await?);
     }
     Ok(controls)
 }

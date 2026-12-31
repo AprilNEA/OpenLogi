@@ -1,15 +1,18 @@
 //! Orchestrator tests: the shared fixtures, and one module per area.
 
-use super::{
-    AgentDevice, FollowerCookieState, FollowerCookieWrite, InventoryHealth, Orchestrator,
-    RECONNECT_REAPPLY_CONFIRM_RETRIES, VOLATILE_REAPPLY_CONFIRM_RETRIES, build_devices,
-    changed_follower_cookies, changed_force_sensing, configured_disabled_keys,
-    configured_force_sensing, configured_report_rate, configured_wheel_mode, desktop_switch,
+use super::devices::{
+    FollowerCookieState, FollowerCookieWrite, RECONNECT_REAPPLY_CONFIRM_RETRIES,
+    VOLATILE_REAPPLY_CONFIRM_RETRIES, build_devices, changed_follower_cookies,
+    changed_force_sensing, configured_force_sensing, configured_report_rate, configured_wheel_mode,
     host_switch_links, keeps_os_layout, main_wheel_divert, newly_kept_os_layouts,
     os_layout_appeared, pick_current, plan_reapply, reapply_targets, reconnect_follower_cookies,
     settings_moved, stable_id, wheel_inverted,
 };
+use super::reapply::configured_disabled_keys;
+use super::reload::desktop_switch;
+use super::{AgentDevice, Orchestrator};
 use crate::hardware::WheelModeChange;
+use crate::watchers::inventory::{InventoryRefreshKind, InventorySnapshot};
 use crate::watchers::keyboard::KeyboardSpec;
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{Action, Binding, ButtonId, GridKey};
@@ -24,6 +27,7 @@ use openlogi_core::device::{
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
 use openlogi_core::hid::{Dpi, ReportRate};
 use openlogi_hid::{DIRECT_DEVICE_INDEX, DeviceRoute};
+use openlogi_ipc::InventoryHealth;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -70,6 +74,7 @@ fn dev(key: &str, slot: u8, online: bool) -> AgentDevice {
         settings_revision: 0,
         codename: None,
         battery: None,
+        transport: Some((0x046d, 0xc548)),
     }
 }
 

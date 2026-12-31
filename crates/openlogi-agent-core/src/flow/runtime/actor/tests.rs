@@ -14,6 +14,7 @@ use super::{Actor, ActorInputs, ActorPeer, Outgoing};
 use crate::flow::devices::{InventoryDevice, LocalDevice};
 use crate::flow::pointer::PointerThread;
 use crate::flow::runtime::Event;
+use crate::flow::runtime::clipboard::ClipboardSync;
 use crate::flow::runtime::sender::SendReport;
 use crate::flow::test_support::{
     KEYBOARD, config_with_key, configured, no_hardware, peer, record, unit_identity,
@@ -45,27 +46,29 @@ fn actor(online: bool) -> Actor {
     let listed: Arc<[InventoryDevice]> =
         Arc::from([record(KEYBOARD, DeviceKind::Keyboard, 0x0b, online)]);
     let (_inventory, inventory) = watch::channel(listed);
+    let (_configs, configs) = watch::channel(config);
     let (state, _state) = watch::channel(TrustedInitialState::default());
     let (crossings_tx, crossings) = mpsc::channel(1);
+    let (sees_edges_tx, sees_edges) = watch::channel(false);
     let pointer =
-        PointerThread::start(false, crossings_tx, |_| {}).expect("start the pointer thread");
+        PointerThread::start(false, crossings_tx, sees_edges_tx).expect("start the pointer thread");
     let (_device_io, hardware) = no_hardware();
     let (events_tx, events) = mpsc::channel(8);
     let (_stop, stop) = watch::channel(false);
-    let (_found, pointer_found) = oneshot::channel();
     Actor::new(
-        config,
+        configs,
         peers,
         inventory,
         state,
         pointer,
         Arc::new(ObservableState::new("test".to_owned())),
         hardware,
+        ClipboardSync::default(),
         ActorInputs {
             events,
             events_tx,
             crossings,
-            pointer_found,
+            sees_edges,
             stop,
         },
     )
@@ -117,7 +120,7 @@ async fn the_end_of_a_transfer_does_not_undo_a_later_release() {
     let (result_tx, _result) = oneshot::channel();
     actor.outgoing = Some(Outgoing {
         peer: PEER,
-        transfer_id: 9,
+        transfer_id: crate::flow::handoff::TransferId::new(9).unwrap(),
         result: Some(result_tx),
         task: tokio::spawn(std::future::pending()),
         _departures: tokio::task::JoinSet::new(),
@@ -146,7 +149,7 @@ async fn the_end_of_a_transfer_does_not_undo_a_later_release() {
     );
     actor.handle(peer_state(3, &[]));
     actor.handle(Event::Sent {
-        transfer_id: 9,
+        transfer_id: crate::flow::handoff::TransferId::new(9).unwrap(),
         report: SendReport::Finished(result),
     });
 

@@ -23,7 +23,7 @@ use gpui_kit::component::{
 use openlogi_core::hid::ForceSensingInfo;
 
 use crate::state::{AppState, DeviceKey, ForceSensingLoad};
-use crate::ui::commit_slider::{CommitSlider, SliderRange};
+use crate::ui::commit_slider::{DeviceSlider, SliderRange};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{Palette, Typography as _};
@@ -71,13 +71,7 @@ fn row_shows(reading: Option<&ForceSensingInfo>, load: &ForceSensingLoad) -> boo
         }
 }
 
-pub(super) struct ForceSensingSlider {
-    key: DeviceKey,
-    /// The device-reported `(min, max)`. A slider's range is fixed when it
-    /// is built, so a new range builds a new slider.
-    bounds: (u16, u16),
-    slider: CommitSlider<u16>,
-}
+pub(super) type ForceSensingSlider = DeviceSlider<u16>;
 
 impl ForceSensingSlider {
     pub(super) fn sync<V: 'static>(
@@ -86,33 +80,20 @@ impl ForceSensingSlider {
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
-        let Some((key, info)) = facts.and_then(|facts| Some((&facts.key, facts.reading?))) else {
-            *current = None;
-            return;
-        };
-        let force = info.current;
-        let bounds = (info.min, info.max);
-        if let Some(existing) = current
-            .as_ref()
-            .filter(|existing| existing.key == *key && existing.bounds == bounds)
-        {
-            existing.slider.sync(force, window, cx);
-            return;
-        }
-        let slider = CommitSlider::new(
-            SliderRange::new(info.min, info.max),
-            force,
+        Self::sync_for_device(
+            current,
+            facts.and_then(|facts| {
+                let info = facts.reading?;
+                Some((
+                    &facts.key,
+                    SliderRange::new(info.min, info.max),
+                    info.current,
+                ))
+            }),
+            window,
             cx,
-            // `commit_force_sensing` resolves the device when the thumb is
-            // released, so a device switch mid-drag writes the device now on
-            // screen.
             |_, force, cx| AppState::apply(cx, |state| state.commit_force_sensing(force)),
         );
-        *current = Some(Self {
-            key: key.clone(),
-            bounds,
-            slider,
-        });
     }
 }
 
@@ -467,14 +448,16 @@ mod tests {
             (ForceSensingLoad::Unknown, None, true),
             (ForceSensingLoad::Loading, None, true),
             (
-                ForceSensingLoad::Failed("unreachable".to_string()),
+                ForceSensingLoad::Failed(openlogi_core::hid::WriteError::AgentUnavailable),
                 None,
                 true,
             ),
             (ForceSensingLoad::Ready(Arc::new(PANEL)), Some(PANEL), true),
             (ForceSensingLoad::Ready(Arc::new(unchangeable)), None, false),
             (
-                ForceSensingLoad::Unsupported("no 0x19c0".to_string()),
+                ForceSensingLoad::Unsupported(openlogi_core::hid::WriteError::FeatureUnsupported {
+                    feature_hex: 0x19c0,
+                }),
                 None,
                 false,
             ),

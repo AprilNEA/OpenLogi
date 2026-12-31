@@ -728,8 +728,8 @@ impl RawHidChannel for EchoRawHidChannel {
         Ok(len)
     }
 
-    fn supports_short_long_hidpp(&self) -> Option<(bool, bool)> {
-        Some((true, true))
+    fn supports_short_long_hidpp(&self) -> Option<hidpp::channel::HidppReportSupport> {
+        Some(hidpp::channel::HidppReportSupport::ShortAndLong)
     }
 
     async fn get_report_descriptor(

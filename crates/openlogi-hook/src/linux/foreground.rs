@@ -18,6 +18,7 @@ use std::time::Duration;
 use thiserror::Error;
 use tracing::{debug, error};
 
+use super::{PollResult, poll_source_or_stop};
 use crate::ForegroundApp;
 
 mod gnome_shell;
@@ -27,8 +28,8 @@ mod stop;
 mod wlr_foreign_toplevel;
 pub(super) mod x11;
 
-use lifecycle::{ActiveSnapshot, Feed, ObserverLifecycle, Published, Start};
-use stop::{PollResult, StopControl, StopToken, poll_source_or_stop, stop_pair};
+use lifecycle::{ActiveSnapshot, Feed, ObserverLifecycle, Start};
+use stop::{StopControl, StopToken, stop_pair};
 pub(super) use x11::X11Source;
 
 /// The string returned by `frontmost_app_id` is compared against per-app
@@ -172,41 +173,31 @@ fn detect_frontmost_source() -> Box<dyn FrontmostSource> {
     Box::new(NullSource)
 }
 
-struct DeliveryState {
-    active: bool,
-    version: Option<u64>,
-}
-
 struct Subscriber {
-    callback: Box<dyn Fn(Option<ForegroundApp>) + Send + Sync>,
-    delivery: Mutex<DeliveryState>,
+    callback: Box<dyn Fn() + Send + Sync>,
+    active: Mutex<bool>,
 }
 
 impl Subscriber {
-    fn new(callback: impl Fn(Option<ForegroundApp>) + Send + Sync + 'static) -> Self {
+    fn new(callback: impl Fn() + Send + Sync + 'static) -> Self {
         Self {
             callback: Box::new(callback),
-            delivery: Mutex::new(DeliveryState {
-                active: true,
-                version: None,
-            }),
+            active: Mutex::new(true),
         }
     }
 
-    fn deliver(&self, version: u64, app: Option<ForegroundApp>) {
-        let mut delivery = lock_unpoisoned(&self.delivery);
-        if !delivery.active || delivery.version.is_some_and(|seen| seen >= version) {
+    fn deliver(&self) {
+        let active = lock_unpoisoned(&self.active);
+        if !*active {
             return;
         }
-        delivery.version = Some(version);
-        if catch_unwind(AssertUnwindSafe(|| (self.callback)(app))).is_err() {
+        if catch_unwind(AssertUnwindSafe(|| (self.callback)())).is_err() {
             error!("foreground-application callback panicked");
         }
     }
 
     fn deactivate(&self) {
-        let mut delivery = lock_unpoisoned(&self.delivery);
-        delivery.active = false;
+        *lock_unpoisoned(&self.active) = false;
     }
 }
 
@@ -237,11 +228,11 @@ impl Publication {
         lock_unpoisoned(&self.state).feed.finish();
     }
 
-    /// Returns the change the subscriber must replay.
-    fn subscribe(&self, id: u64, subscriber: &Arc<Subscriber>) -> Option<Published> {
+    /// Whether the subscriber must replay an initial invalidation.
+    fn subscribe(&self, id: u64, subscriber: &Arc<Subscriber>) -> bool {
         let mut state = lock_unpoisoned(&self.state);
         state.subscribers.insert(id, Arc::clone(subscriber));
-        state.feed.latest().cloned()
+        state.feed.latest().is_some()
     }
 
     fn unsubscribe(&self, id: u64) {
@@ -258,22 +249,19 @@ impl Publication {
     }
 
     fn publish(&self, app_id: Option<String>) {
-        let (published, subscribers) = {
+        let subscribers = {
             let mut state = lock_unpoisoned(&self.state);
-            let Some(published) = state
+            if state
                 .feed
                 .publish(app_id.map(ForegroundApp::unnamed))
-                .cloned()
-            else {
+                .is_none()
+            {
                 return;
-            };
-            (
-                published,
-                state.subscribers.values().cloned().collect::<Vec<_>>(),
-            )
+            }
+            state.subscribers.values().cloned().collect::<Vec<_>>()
         };
         for subscriber in subscribers {
-            subscriber.deliver(published.version, published.app.clone());
+            subscriber.deliver();
         }
     }
 
@@ -416,7 +404,7 @@ impl FrontmostController {
 
     fn watch(
         self: &Arc<Self>,
-        callback: impl Fn(Option<ForegroundApp>) + Send + Sync + 'static,
+        callback: impl Fn() + Send + Sync + 'static,
     ) -> Result<ForegroundApplicationObserver, ForegroundApplicationObserverError> {
         let subscriber = Arc::new(Subscriber::new(callback));
         let mut runtime = self.settled_runtime();
@@ -435,11 +423,10 @@ impl FrontmostController {
         }
         drop(runtime);
 
-        // Do not call user code while holding the controller lock. If the
-        // worker published a newer version first, Subscriber::deliver ignores
-        // this older snapshot rather than reversing callback order.
-        if let Some(Published { version, app }) = initial {
-            subscriber.deliver(version, app);
+        // The callback reads the current snapshot, so concurrent invalidations
+        // need no payload ordering. Never call it under the controller lock.
+        if initial {
+            subscriber.deliver();
         }
 
         Ok(ForegroundApplicationObserver {
@@ -532,7 +519,7 @@ impl Drop for ForegroundApplicationObserver {
 }
 
 pub(crate) fn watch_frontmost_application_activations(
-    callback: impl Fn(Option<ForegroundApp>) + Send + Sync + 'static,
+    callback: impl Fn() + Send + Sync + 'static,
 ) -> Result<ForegroundApplicationObserver, ForegroundApplicationObserverError> {
     FRONTMOST.watch(callback)
 }
@@ -575,30 +562,28 @@ mod tests {
         publication.begin();
         let panic_once = Arc::new(AtomicBool::new(true));
         let callback_panic_once = Arc::clone(&panic_once);
-        let panicking = Arc::new(Subscriber::new(move |_| {
+        let panicking = Arc::new(Subscriber::new(move || {
             assert!(
                 !callback_panic_once.swap(false, Ordering::AcqRel),
                 "contained callback panic"
             );
         }));
-        assert!(publication.subscribe(1, &panicking).is_none());
+        assert!(!publication.subscribe(1, &panicking));
 
         let received = Arc::new(Mutex::new(Vec::new()));
         let callback_received = Arc::clone(&received);
-        let recording_subscriber = Arc::new(Subscriber::new(move |app| {
-            lock_unpoisoned(&callback_received).push(app.map(|app| app.id));
+        let recording_subscriber = Arc::new(Subscriber::new(move || {
+            lock_unpoisoned(&callback_received).push(());
         }));
-        assert!(publication.subscribe(2, &recording_subscriber).is_none());
+        assert!(!publication.subscribe(2, &recording_subscriber));
 
         publication.publish(Some("one".into()));
         publication.publish(Some("one".into()));
         publication.publish(Some("two".into()));
         publication.publish(None);
 
-        assert_eq!(
-            *lock_unpoisoned(&received),
-            vec![Some("one".into()), Some("two".into()), None]
-        );
+        assert_eq!(lock_unpoisoned(&received).len(), 3);
+        assert_eq!(publication.active_snapshot(), ActiveSnapshot::Active(None));
         assert!(!panic_once.load(Ordering::Acquire));
     }
 
@@ -610,16 +595,15 @@ mod tests {
         }));
         let (tx, rx) = mpsc::channel();
         let observer = controller
-            .watch(move |app| {
-                tx.send(app).expect("test receiver remains alive");
+            .watch(move || {
+                tx.send(()).expect("test receiver remains alive");
             })
             .expect("observer starts");
 
-        let initial = rx
-            .recv_timeout(Duration::from_secs(1))
+        rx.recv_timeout(Duration::from_secs(1))
             .expect("observer publishes its initial snapshot");
         assert_eq!(
-            initial.map(|app| app.id).as_deref(),
+            controller.frontmost_app().map(|app| app.id).as_deref(),
             Some("org.example.App")
         );
 
@@ -639,8 +623,8 @@ mod tests {
         }));
         let (first_tx, first_rx) = mpsc::channel();
         let first = controller
-            .watch(move |app| {
-                first_tx.send(app).expect("test receiver remains alive");
+            .watch(move || {
+                first_tx.send(()).expect("test receiver remains alive");
             })
             .expect("first observer starts the worker");
         first_rx
@@ -649,18 +633,17 @@ mod tests {
 
         let (second_tx, second_rx) = mpsc::channel();
         let second = controller
-            .watch(move |app| {
-                second_tx.send(app).expect("test receiver remains alive");
+            .watch(move || {
+                second_tx.send(()).expect("test receiver remains alive");
             })
             .expect("second observer joins the worker");
         // The fake publishes once, so only the replay can have delivered it,
         // and `watch` replays before it returns.
+        second_rx
+            .try_recv()
+            .expect("the second observer replays the latest change");
         assert_eq!(
-            second_rx
-                .try_recv()
-                .expect("the second observer replays the latest change")
-                .map(|app| app.id)
-                .as_deref(),
+            controller.frontmost_app().map(|app| app.id).as_deref(),
             Some("org.example.App")
         );
 
@@ -677,16 +660,14 @@ mod tests {
         let controller = FrontmostController::new(Box::new(NullSource));
         let (tx, rx) = mpsc::channel();
         let observer = controller
-            .watch(move |app| {
-                tx.send(app).expect("test receiver remains alive");
+            .watch(move || {
+                tx.send(()).expect("test receiver remains alive");
             })
             .expect("observer starts");
 
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(1))
-                .expect("null source publishes an initial snapshot"),
-            None
-        );
+        rx.recv_timeout(Duration::from_secs(1))
+            .expect("null source publishes an initial snapshot");
+        assert_eq!(controller.frontmost_app(), None);
         drop(observer);
         assert_eq!(controller.frontmost_app(), None);
     }
@@ -698,7 +679,7 @@ mod tests {
         let release = Arc::new((Mutex::new(false), Condvar::new()));
         let callback_release = Arc::clone(&release);
         let (entered_tx, entered_rx) = mpsc::channel();
-        let subscriber = Arc::new(Subscriber::new(move |_| {
+        let subscriber = Arc::new(Subscriber::new(move || {
             entered_tx.send(()).expect("test receiver remains alive");
             let (lock, changed) = &*callback_release;
             let guard = lock_unpoisoned(lock);
@@ -708,7 +689,7 @@ mod tests {
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
             );
         }));
-        assert!(publication.subscribe(1, &subscriber).is_none());
+        assert!(!publication.subscribe(1, &subscriber));
 
         let publisher = Arc::clone(&publication);
         let publish_thread = thread::spawn(move || publisher.publish(Some("one".into())));

@@ -99,7 +99,7 @@ pub(crate) fn run(args: &Args) -> Result<()> {
             .iter()
             .map(|name| {
                 Job::resolve(name).ok_or_else(|| {
-                    anyhow::anyhow!("unknown job: {name}\n\n{}", list::JOB_NAMES_HELP)
+                    anyhow::anyhow!("unknown job: {name}\n\n{}", list::job_names_help())
                 })
             })
             .collect::<Result<Vec<_>>>()?
@@ -118,6 +118,8 @@ pub(crate) struct Step {
     program: OsString,
     args: Vec<OsString>,
     env: Vec<(&'static str, String)>,
+    /// Relative to the repository root, where a step runs by default.
+    dir: Option<&'static str>,
 }
 
 impl Step {
@@ -126,6 +128,7 @@ impl Step {
             program: program.into(),
             args: Vec::new(),
             env: Vec::new(),
+            dir: None,
         }
     }
 
@@ -144,8 +147,13 @@ impl Step {
         self
     }
 
-    /// Without the environment prefix [`Display`] adds — the shape a workflow's
-    /// `run:` line holds.
+    pub(crate) fn dir(mut self, dir: &'static str) -> Self {
+        self.dir = Some(dir);
+        self
+    }
+
+    /// Without the environment and directory [`Display`] adds — the shape a
+    /// workflow's `run:` line holds.
     #[cfg(test)]
     pub(crate) fn argv_line(&self) -> String {
         std::iter::once(self.program.to_string_lossy())
@@ -155,6 +163,7 @@ impl Step {
     }
 
     fn run(&self, sh: &Shell) -> Result<()> {
+        let _dir = self.dir.map(|dir| sh.push_dir(dir));
         let program = &self.program;
         let args = &self.args;
         // `quiet`: the plan is printed before the run, so xshell echoing it
@@ -172,12 +181,18 @@ impl fmt::Display for Step {
     /// Printed in full, including the `shell` job's file list, so a failing job can
     /// be rerun by copying the line.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(dir) = self.dir {
+            write!(f, "(cd {dir} && ")?;
+        }
         for (key, value) in &self.env {
             write!(f, "{key}=\"{value}\" ")?;
         }
         write!(f, "{}", self.program.to_string_lossy())?;
         for arg in &self.args {
             write!(f, " {}", arg.to_string_lossy())?;
+        }
+        if self.dir.is_some() {
+            write!(f, ")")?;
         }
         Ok(())
     }

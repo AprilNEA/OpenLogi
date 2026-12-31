@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use openlogi_core::config::{ConfigError, DeviceEdit, DeviceEditError, DeviceSetting};
-use openlogi_core::device_order::DeviceIdentity;
 use openlogi_hid::{DeviceRoute, DisableKeysMask, Dpi, LightCommand, SmartShiftStatus, WriteError};
 use openlogi_ipc::ConfigReloadError;
 use thiserror::Error;
@@ -235,11 +234,7 @@ impl<R: ConfigReload> DeviceSettings<R> {
             {
                 return Err(unknown());
             }
-            (
-                stable_id(known),
-                DeviceIdentity::from_parts(known.serial.as_deref(), known.unit_id),
-                known.online,
-            )
+            (stable_id(known), known.identity(), known.online)
         };
         let path = self.path.clone();
         let edit = on_disk(move || {

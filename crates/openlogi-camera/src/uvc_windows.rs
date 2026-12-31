@@ -63,8 +63,17 @@ const CC_FOCUS: i32 = 6;
 /// `KSPROPERTY_CAMERACONTROL_AUTO_EXPOSURE_PRIORITY`, past the end of the enum.
 const CC_AE_PRIORITY: i32 = 19;
 /// `*_Flags_Auto` / `*_Flags_Manual` share values across both interfaces.
-const FLAG_AUTO: i32 = 0x1;
-const FLAG_MANUAL: i32 = 0x2;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+enum Mode {
+    Auto = 0x1,
+    Manual = 0x2,
+}
+
+struct Reading {
+    value: i32,
+    mode: Mode,
+}
 
 #[derive(Clone, Copy)]
 enum Prop {
@@ -120,24 +129,6 @@ pub fn enumerate() -> Vec<Camera> {
 }
 
 /// # Errors
-/// [`ControlError::NotFound`] when no camera matches `unique_id`,
-/// [`ControlError::Unsupported`] when the camera lacks the control.
-pub fn control_range(
-    unique_id: &str,
-    control: CameraControl,
-) -> Result<ControlRange, ControlError> {
-    let com = ComApartment::enter();
-    let dev = Device::open(&com, unique_id)?;
-    dev.range(control.prop()).map(|(range, _)| range)
-}
-
-/// # Errors
-/// [`ControlError::NotFound`] when no camera matches `unique_id`.
-pub fn control_ranges(unique_id: &str) -> Result<Vec<(CameraControl, ControlRange)>, ControlError> {
-    Ok(read_camera_state(unique_id)?.controls)
-}
-
-/// # Errors
 /// [`ControlError::NotFound`] when no camera matches `unique_id`.
 pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
     let com = ComApartment::enter();
@@ -149,8 +140,7 @@ pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
         }
     }
     for toggle in AutoToggle::ALL {
-        if let Ok((_, caps)) = dev.range(toggle.prop())
-            && caps & FLAG_AUTO != 0
+        if let Ok((_, true)) = dev.range(toggle.prop())
             && let Ok(current) = dev.auto_engaged(toggle.prop())
         {
             // DirectShow reports which modes exist but not a factory default;
@@ -171,7 +161,8 @@ pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
 /// Also switches the property to manual.
 ///
 /// # Errors
-/// As [`control_range`].
+/// [`ControlError::NotFound`] when no camera matches `unique_id`,
+/// [`ControlError::Unsupported`] when the camera lacks the control.
 pub fn set_control(
     unique_id: &str,
     control: CameraControl,
@@ -179,11 +170,11 @@ pub fn set_control(
 ) -> Result<(), ControlError> {
     let com = ComApartment::enter();
     let dev = Device::open(&com, unique_id)?;
-    dev.set(control.prop(), value, FLAG_MANUAL)
+    dev.set(control.prop(), value, Mode::Manual)
 }
 
 /// # Errors
-/// As [`control_range`].
+/// As [`set_control`].
 pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), ControlError> {
     let com = ComApartment::enter();
     let dev = Device::open(&com, unique_id)?;
@@ -213,13 +204,13 @@ pub fn apply_settings(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BatchWrite {
     Auto(AutoToggle, bool),
-    Value(CameraControl, i32, i32),
+    Value(CameraControl, i32, Mode),
 }
 
 fn run_batch(
     autos: &[(AutoToggle, bool)],
     values: &[(CameraControl, i32)],
-    mut write: impl FnMut(BatchWrite) -> Result<(), ControlError>,
+    write: impl FnMut(BatchWrite) -> Result<(), ControlError>,
 ) -> Option<ControlError> {
     let autos_planned = autos
         .iter()
@@ -227,22 +218,16 @@ fn run_batch(
     let values_planned = values
         .iter()
         .map(|&(control, value)| BatchWrite::Value(control, value, value_flags(control, autos)));
-    let mut first_err = None;
-    for planned in autos_planned.chain(values_planned) {
-        if let Err(e) = write(planned) {
-            first_err.get_or_insert(e);
-        }
-    }
-    first_err
+    crate::controls::run_batch(autos_planned.chain(values_planned).map(write))
 }
 
 /// DirectShow carries auto/manual on every write, so a manual flag here would
 /// undo the auto mode the same batch just engaged.
-fn value_flags(control: CameraControl, autos: &[(AutoToggle, bool)]) -> i32 {
+fn value_flags(control: CameraControl, autos: &[(AutoToggle, bool)]) -> Mode {
     if control.handed_to_auto(autos) {
-        FLAG_AUTO
+        Mode::Auto
     } else {
-        FLAG_MANUAL
+        Mode::Manual
     }
 }
 
@@ -279,14 +264,14 @@ impl<'a> Device<'a> {
         Err(ControlError::NotFound)
     }
 
-    /// The `i32` is the property's capability flags.
+    /// The boolean reports whether the property supports automatic mode.
     ///
     /// Boolean AE priority needs synthetic bounds because UVC cameras commonly
     /// implement only GET_CUR (the C922 reports 0..=0 while holding 1); with no
     /// default either, the live value is the only safe reset target.
-    fn range(&self, prop: Prop) -> Result<(ControlRange, i32), ControlError> {
+    fn range(&self, prop: Prop) -> Result<(ControlRange, bool), ControlError> {
         if matches!(prop, Prop::CameraControl(CC_AE_PRIORITY)) {
-            let current = self.get(prop)?.0;
+            let current = self.get(prop)?.value;
             let range = ControlRange {
                 min: 0,
                 max: 1,
@@ -294,7 +279,7 @@ impl<'a> Device<'a> {
                 current,
                 value_mask: None,
             };
-            return Ok((range, 0));
+            return Ok((range, false));
         }
         let (mut min, mut max, mut step, mut default, mut caps) = (0, 0, 0, 0, 0);
         // SAFETY: documented COM calls writing the five out-params.
@@ -327,7 +312,7 @@ impl<'a> Device<'a> {
             }
         }
         .map_err(|_| ControlError::Unsupported)?;
-        let current = self.get(prop).map_or(default, |(value, _)| value);
+        let current = self.get(prop).map_or(default, |reading| reading.value);
         Ok((
             ControlRange {
                 min,
@@ -336,12 +321,12 @@ impl<'a> Device<'a> {
                 current,
                 value_mask: None,
             },
-            caps,
+            caps & Mode::Auto as i32 != 0,
         ))
     }
 
     /// The current value and its auto/manual flags.
-    fn get(&self, prop: Prop) -> Result<(i32, i32), ControlError> {
+    fn get(&self, prop: Prop) -> Result<Reading, ControlError> {
         let (mut value, mut flags) = (0, 0);
         // SAFETY: documented COM calls writing the two out-params.
         unsafe {
@@ -359,14 +344,21 @@ impl<'a> Device<'a> {
             }
         }
         .map_err(|_| ControlError::Unsupported)?;
-        Ok((value, flags))
+        Ok(Reading {
+            value,
+            mode: if flags & Mode::Auto as i32 != 0 {
+                Mode::Auto
+            } else {
+                Mode::Manual
+            },
+        })
     }
 
     fn auto_engaged(&self, prop: Prop) -> Result<bool, ControlError> {
-        Ok(self.get(prop)?.1 & FLAG_AUTO != 0)
+        Ok(self.get(prop)?.mode == Mode::Auto)
     }
 
-    fn set(&self, prop: Prop, value: i32, flags: i32) -> Result<(), ControlError> {
+    fn set(&self, prop: Prop, value: i32, mode: Mode) -> Result<(), ControlError> {
         // SAFETY: documented COM calls; the device validates the value.
         unsafe {
             match prop {
@@ -374,20 +366,20 @@ impl<'a> Device<'a> {
                     .proc_amp
                     .as_ref()
                     .ok_or(ControlError::Unsupported)?
-                    .Set(id, value, flags),
+                    .Set(id, value, mode as i32),
                 Prop::CameraControl(id) => self
                     .camera_control
                     .as_ref()
                     .ok_or(ControlError::Unsupported)?
-                    .Set(id, value, flags),
+                    .Set(id, value, mode as i32),
             }
         }
         .map_err(|_| ControlError::Unsupported)
     }
 
     fn set_auto(&self, prop: Prop, on: bool) -> Result<(), ControlError> {
-        let value = self.get(prop).map_or(0, |(v, _)| v);
-        self.set(prop, value, if on { FLAG_AUTO } else { FLAG_MANUAL })
+        let value = self.get(prop).map_or(0, |reading| reading.value);
+        self.set(prop, value, if on { Mode::Auto } else { Mode::Manual })
     }
 }
 
@@ -480,8 +472,8 @@ fn parse_device_path_ids(path: &str) -> Option<(u16, u16)> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BatchWrite, CC_AE_PRIORITY, FLAG_AUTO, FLAG_MANUAL, Prop, VPA_POWER_LINE_FREQUENCY,
-        run_batch, usb_serial_from_device_path, value_flags,
+        BatchWrite, CC_AE_PRIORITY, Mode, Prop, VPA_POWER_LINE_FREQUENCY, run_batch,
+        usb_serial_from_device_path, value_flags,
     };
     use crate::controls::{AutoToggle, CameraControl, ControlError};
 
@@ -508,11 +500,11 @@ mod tests {
             [
                 BatchWrite::Auto(AutoToggle::Focus, true),
                 BatchWrite::Auto(AutoToggle::Exposure, false),
-                BatchWrite::Value(CameraControl::Focus, 42, FLAG_AUTO),
-                BatchWrite::Value(CameraControl::Exposure, -5, FLAG_MANUAL),
-                BatchWrite::Value(CameraControl::Brightness, 128, FLAG_MANUAL),
-                BatchWrite::Value(CameraControl::PowerLineFrequency, 2, FLAG_MANUAL),
-                BatchWrite::Value(CameraControl::LowLightCompensation, 1, FLAG_MANUAL),
+                BatchWrite::Value(CameraControl::Focus, 42, Mode::Auto),
+                BatchWrite::Value(CameraControl::Exposure, -5, Mode::Manual),
+                BatchWrite::Value(CameraControl::Brightness, 128, Mode::Manual),
+                BatchWrite::Value(CameraControl::PowerLineFrequency, 2, Mode::Manual),
+                BatchWrite::Value(CameraControl::LowLightCompensation, 1, Mode::Manual),
             ]
         );
     }
@@ -536,13 +528,13 @@ mod tests {
     #[test]
     fn a_batched_value_keeps_the_auto_mode_its_batch_engaged() {
         let autos = [(AutoToggle::Focus, true), (AutoToggle::Exposure, false)];
-        assert_eq!(value_flags(CameraControl::Focus, &autos), FLAG_AUTO);
-        assert_eq!(value_flags(CameraControl::Exposure, &autos), FLAG_MANUAL);
+        assert_eq!(value_flags(CameraControl::Focus, &autos), Mode::Auto);
+        assert_eq!(value_flags(CameraControl::Exposure, &autos), Mode::Manual);
         assert_eq!(
             value_flags(CameraControl::WhiteBalance, &autos),
-            FLAG_MANUAL
+            Mode::Manual
         );
-        assert_eq!(value_flags(CameraControl::Brightness, &autos), FLAG_MANUAL);
+        assert_eq!(value_flags(CameraControl::Brightness, &autos), Mode::Manual);
     }
 
     /// Neither id is in the DirectShow enums, so nothing but this pins them.

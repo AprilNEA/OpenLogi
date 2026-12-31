@@ -1,0 +1,9 @@
+id: inject-microphone-toggle-owner
+language: rust
+severity: error
+message: Use MicrophoneEndpoint::toggle_mute for the read-invert-write rule.
+files:
+  - crates/openlogi-inject/src/inject/macos/microphone.rs
+  - crates/openlogi-inject/src/inject/windows/microphone.rs
+rule:
+  pattern: $BACKEND.write_mute($ENDPOINT, !$MUTED)

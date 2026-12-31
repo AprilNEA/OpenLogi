@@ -1,0 +1,14 @@
+id: agent-observe-change-owner
+language: rust
+severity: error
+message: Use observable::observe_change for generation long polls; notices owns its additional expiration deadline.
+files:
+  - crates/openlogi-agent-core/src/**/*.rs
+ignores:
+  - crates/openlogi-agent-core/src/observable.rs
+  - crates/openlogi-agent-core/src/notices.rs
+  - crates/openlogi-agent-core/src/**/tests.rs
+rule:
+  any:
+    - pattern: OBSERVE_HOLD
+    - pattern: openlogi_ipc::OBSERVE_HOLD

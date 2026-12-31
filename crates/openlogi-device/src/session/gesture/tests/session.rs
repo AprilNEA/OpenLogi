@@ -391,18 +391,20 @@ async fn pending_restore_waits_for_a_replacement_then_undiverts_through_it() {
     registry.replace_node(node.clone(), [route.clone()], retired_channel);
     let pending = PendingCaptureRestore::new(
         &retired,
-        ReprogRestore::new(
-            0x22,
-            vec![ArmedReporting::pointer(
-                reprog_controls::GESTURE_BUTTON_CID,
-                reporting(false, None),
-                PointerDivert::RawXy,
-            )],
-        ),
-        None,
-        None,
-        None,
-        None,
+        crate::session::capture_restore::CaptureRestorePlan {
+            reprog: ReprogRestore::new(
+                0x22,
+                vec![ArmedReporting::pointer(
+                    reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
+                    reporting(false, None),
+                    PointerDivert::RawXy,
+                )],
+            ),
+            thumb: None,
+            main_wheel: None,
+            host: None,
+            g_keys: None,
+        },
     )
     .expect("one diverted control should require restoration");
 
@@ -476,18 +478,20 @@ fn diverted_gesture(
     let retired = SharedChannel::new(std::sync::Arc::clone(channel), route.clone());
     PendingCaptureRestore::new(
         &retired,
-        ReprogRestore::new(
-            0x22,
-            vec![ArmedReporting::pointer(
-                reprog_controls::GESTURE_BUTTON_CID,
-                reporting(false, None),
-                PointerDivert::RawXy,
-            )],
-        ),
-        None,
-        None,
-        None,
-        None,
+        crate::session::capture_restore::CaptureRestorePlan {
+            reprog: ReprogRestore::new(
+                0x22,
+                vec![ArmedReporting::pointer(
+                    reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
+                    reporting(false, None),
+                    PointerDivert::RawXy,
+                )],
+            ),
+            thumb: None,
+            main_wheel: None,
+            host: None,
+            g_keys: None,
+        },
     )
     .expect("one diverted control should require restoration")
 }
@@ -688,18 +692,20 @@ async fn replace_mid_restore(replies: bool) {
     let retired = SharedChannel::new(retired_channel, route.clone());
     let pending = PendingCaptureRestore::new(
         &retired,
-        ReprogRestore::new(
-            0x22,
-            vec![ArmedReporting::pointer(
-                reprog_controls::GESTURE_BUTTON_CID,
-                reporting(false, None),
-                PointerDivert::RawXy,
-            )],
-        ),
-        None,
-        None,
-        None,
-        None,
+        crate::session::capture_restore::CaptureRestorePlan {
+            reprog: ReprogRestore::new(
+                0x22,
+                vec![ArmedReporting::pointer(
+                    reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
+                    reporting(false, None),
+                    PointerDivert::RawXy,
+                )],
+            ),
+            thumb: None,
+            main_wheel: None,
+            host: None,
+            g_keys: None,
+        },
     )
     .expect("one diverted control should require restoration");
 
@@ -757,18 +763,20 @@ async fn failed_setup_rollback_returns_its_restore_capability() {
     let shared = SharedChannel::new(channel, route.clone());
     let pending = PendingCaptureRestore::new(
         &shared,
-        ReprogRestore::new(
-            0x22,
-            vec![ArmedReporting::pointer(
-                reprog_controls::GESTURE_BUTTON_CID,
-                reporting(false, None),
-                PointerDivert::RawXy,
-            )],
-        ),
-        None,
-        None,
-        None,
-        None,
+        crate::session::capture_restore::CaptureRestorePlan {
+            reprog: ReprogRestore::new(
+                0x22,
+                vec![ArmedReporting::pointer(
+                    reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
+                    reporting(false, None),
+                    PointerDivert::RawXy,
+                )],
+            ),
+            thumb: None,
+            main_wheel: None,
+            host: None,
+            g_keys: None,
+        },
     );
 
     let failure = rollback_start(
@@ -812,18 +820,20 @@ async fn an_offline_receiver_slot_restores_on_return_to_the_same_usb_channel() {
     let shared = SharedChannel::new(channel.clone(), route.clone());
     let pending = PendingCaptureRestore::new(
         &shared,
-        ReprogRestore::new(
-            0x22,
-            vec![ArmedReporting::pointer(
-                reprog_controls::GESTURE_BUTTON_CID,
-                reporting(false, None),
-                PointerDivert::RawXy,
-            )],
-        ),
-        None,
-        None,
-        None,
-        None,
+        crate::session::capture_restore::CaptureRestorePlan {
+            reprog: ReprogRestore::new(
+                0x22,
+                vec![ArmedReporting::pointer(
+                    reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
+                    reporting(false, None),
+                    PointerDivert::RawXy,
+                )],
+            ),
+            thumb: None,
+            main_wheel: None,
+            host: None,
+            g_keys: None,
+        },
     );
     registry.replace_node(node.clone(), [sibling.clone()], channel.clone());
     let before = handle.written_reports().len();
@@ -1066,7 +1076,7 @@ async fn a_failed_thumbwheel_wake_write_ends_capture() {
         arm_controls_into(&device, &channel, 0xff, &thumbwheel_spec(), &mut armed)
             .await
             .unwrap();
-        assert!(!armed.rearm().await);
+        std::assert_matches!(armed.rearm().await, Err(_));
         assert_eq!(reporting_writes(&handle).len(), 2);
     })
     .await
@@ -1216,9 +1226,9 @@ async fn host_rearm_reports_a_spy_that_did_not_start() {
         .await
         .unwrap();
 
-    assert!(armed.rearm().await);
+    armed.rearm().await.expect("rearm succeeds");
     spy_fails.store(true, std::sync::atomic::Ordering::Relaxed);
-    assert!(!armed.rearm().await);
+    std::assert_matches!(armed.rearm().await, Err(_));
 }
 
 /// The agent then writes the saved DPI that leaving onboard mode may have
@@ -1491,7 +1501,7 @@ async fn rearm_in_host_mode_keeps_the_original_baseline() {
     let armed = arm(&channel, &three_slot_host_spec()).await;
     mouse.lock().unwrap().take_seen();
 
-    assert!(armed.rearm().await);
+    armed.rearm().await.expect("rearm succeeds");
     assert!(
         mouse
             .lock()
@@ -1518,7 +1528,7 @@ async fn rearm_after_a_power_cycle_takes_the_fresh_mapping() {
         mouse.mapping = vec![1, 2, 0, 0, 7];
     }
 
-    assert!(armed.rearm().await);
+    armed.rearm().await.expect("rearm succeeds");
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
     assert!(restore.restore_on(&channel, 0xff).await);
@@ -1534,7 +1544,7 @@ async fn rearm_finding_our_own_table_onboard_keeps_the_original_baseline() {
     let armed = arm(&channel, &three_slot_host_spec()).await;
     mouse.lock().unwrap().mode = MODE_ONBOARD;
 
-    assert!(armed.rearm().await);
+    armed.rearm().await.expect("rearm succeeds");
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
     assert!(restore.restore_on(&channel, 0xff).await);
@@ -1569,7 +1579,7 @@ async fn a_failed_reread_after_a_power_cycle_keeps_the_held_baseline() {
         mouse.fault = Fault::GetMapping;
     }
 
-    assert!(armed.rearm().await);
+    armed.rearm().await.expect("rearm succeeds");
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
     assert!(restore.restore_on(&channel, 0xff).await);

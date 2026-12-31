@@ -11,6 +11,8 @@ use crate::ring::{Placement, ring_window_options};
 
 #[cfg(target_os = "windows")]
 mod native;
+#[cfg(target_os = "windows")]
+pub(crate) use native::configure_indicator;
 
 pub(crate) struct RingPlacement {
     display_id: DisplayId,

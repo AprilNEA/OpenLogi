@@ -552,6 +552,16 @@ fn resolves_depot_with_named_manifest_and_non_standard_render() {
         kda_asset.image_path.file_name().expect("filename"),
         "front_kda.png"
     );
+
+    // The registry knows ext 9, the manifest does not, and the depot ships no
+    // `front.png` to fall back to.
+    let unlisted = resolver
+        .load_files(depot, &entry, 9)
+        .expect("a variant the manifest leaves out should draw the base model");
+    assert_eq!(
+        unlisted.image_path.file_name().expect("filename"),
+        "front_mx.png"
+    );
 }
 
 #[test]
@@ -755,7 +765,8 @@ fn g512_in_the_shared_g513_depot_shows_its_own_name() {
         assert_eq!(asset.image_path, depot.join("front_ext6.png"));
         assert_eq!(asset.hero_image_path, Some(depot.join("front_ext6.png")));
         assert_eq!((asset.png_width, asset.png_height), (300, 100));
-        assert_eq!(asset.metadata.origin().expect("G512 metadata").width, 300);
+        let canvas = asset.metadata.origin().expect("G512 metadata");
+        assert_eq!((canvas.width, canvas.height), (300., 100.));
     }
     assert_eq!(resolver.resolved.borrow().len(), 1, "artwork stays shared");
 }
@@ -1312,6 +1323,15 @@ fn a_drawable_colour_variant_keeps_its_renders_and_metadata() {
         dir.join("58ee56b0-5ca6-4e7b-b764-2d1746094b78")
     );
     assert_eq!(first_front_marker_x(&asset), Some(535.0));
+    assert_eq!(
+        asset
+            .side_view
+            .as_ref()
+            .expect("the variant side view")
+            .image_path,
+        dir.join("642c5810-f750-48db-99b1-9dc46f750908"),
+        "a drawable depot-keyed variant must not use the base side view"
+    );
 }
 
 const G502X_PLUS_EXT2_FRONT: &str = "3253a30b-28e6-4704-85ea-a14a2e5b5df6";

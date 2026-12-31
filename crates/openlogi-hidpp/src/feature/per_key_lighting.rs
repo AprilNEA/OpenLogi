@@ -14,8 +14,8 @@ use num_enum::{IntoPrimitive, TryFromPrimitive};
 use openlogi_hidpp_derive::Feature;
 
 use crate::{
-    feature::FeatureEndpoint,
-    protocol::v20::{self, ErrorType, Hidpp20Error},
+    feature::{FeatureEndpoint, Rgb},
+    protocol::v20::{self, Hidpp20Error},
 };
 
 /// Length of the zone-presence bitfield page returned by `getInfo`.
@@ -31,16 +31,27 @@ const MAX_RANGES: usize = 3;
 /// to chunk them itself, and cannot do that without knowing the chunk size.
 pub const MAX_SINGLE_VALUE_ZONES: usize = 13;
 
-/// An 8-bit-per-channel RGB color.
+/// A zone identifier excluding the end-of-list sentinels `0` and `255`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
-pub struct Rgb {
-    /// Red channel.
-    pub red: u8,
-    /// Green channel.
-    pub green: u8,
-    /// Blue channel.
-    pub blue: u8,
+pub struct ZoneId(u8);
+
+impl ZoneId {
+    /// Rejects reserved end-of-list sentinels.
+    #[must_use]
+    pub const fn new(value: u8) -> Option<Self> {
+        if matches!(value, 0 | 0xff) {
+            None
+        } else {
+            Some(Self(value))
+        }
+    }
+
+    /// Returns the wire identifier.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
 }
 
 /// A single zone and the color to apply to it.
@@ -48,7 +59,7 @@ pub struct Rgb {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct RgbZone {
     /// Zone identifier (`0` and `255` are reserved end-of-list sentinels).
-    pub zone_id: u8,
+    pub zone_id: ZoneId,
     /// Color to apply.
     pub color: Rgb,
 }
@@ -58,9 +69,9 @@ pub struct RgbZone {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct RgbZoneRange {
     /// First zone identifier in the range (inclusive).
-    pub first_zone_id: u8,
+    pub first_zone_id: ZoneId,
     /// Last zone identifier in the range (inclusive).
-    pub last_zone_id: u8,
+    pub last_zone_id: ZoneId,
     /// Color to apply across the range.
     pub color: Rgb,
 }
@@ -117,7 +128,6 @@ impl PerKeyLightingFeature {
 
     /// At most four zones are sent; extra entries are ignored.
     pub async fn set_individual_rgb_zones(&self, zones: &[RgbZone]) -> Result<(), Hidpp20Error> {
-        validate_individual_zones(zones)?;
         let sent = zones.len().min(MAX_INDIVIDUAL_ZONES);
         self.write_echoed(1, individual_zones_args(zones), &INDIVIDUAL_ECHO[..sent])
             .await
@@ -126,10 +136,9 @@ impl PerKeyLightingFeature {
     /// Sets five consecutive zones starting at `first_zone_id`.
     pub async fn set_consecutive_rgb_zones(
         &self,
-        first_zone_id: u8,
+        first_zone_id: ZoneId,
         colors: [Rgb; CONSECUTIVE_ZONES],
     ) -> Result<(), Hidpp20Error> {
-        validate_zone_id(first_zone_id)?;
         self.write_echoed(
             2,
             consecutive_zones_args(first_zone_id, colors),
@@ -142,7 +151,7 @@ impl PerKeyLightingFeature {
     /// then channel-by-channel, as defined by the feature spec.
     pub async fn set_consecutive_rgb_zones_delta_5bit(
         &self,
-        first_zone_id: u8,
+        first_zone_id: ZoneId,
         packed: [u8; DELTA_PACKED_LEN],
     ) -> Result<(), Hidpp20Error> {
         self.send_delta(3, first_zone_id, packed).await
@@ -152,7 +161,7 @@ impl PerKeyLightingFeature {
     /// first), as defined by the feature spec.
     pub async fn set_consecutive_rgb_zones_delta_4bit(
         &self,
-        first_zone_id: u8,
+        first_zone_id: ZoneId,
         packed: [u8; DELTA_PACKED_LEN],
     ) -> Result<(), Hidpp20Error> {
         self.send_delta(4, first_zone_id, packed).await
@@ -160,7 +169,6 @@ impl PerKeyLightingFeature {
 
     /// At most three ranges are sent; extra entries are ignored.
     pub async fn set_range_rgb_zones(&self, ranges: &[RgbZoneRange]) -> Result<(), Hidpp20Error> {
-        validate_ranges(ranges)?;
         let sent = ranges.len().min(MAX_RANGES);
         self.write_echoed(5, range_zones_args(ranges), &RANGE_ECHO[..sent])
             .await
@@ -170,9 +178,8 @@ impl PerKeyLightingFeature {
     pub async fn set_rgb_zones_single_value(
         &self,
         color: Rgb,
-        zone_ids: &[u8],
+        zone_ids: &[ZoneId],
     ) -> Result<(), Hidpp20Error> {
-        validate_single_value_zones(zone_ids)?;
         let sent = zone_ids.len().min(SINGLE_VALUE_ECHO.len());
         let echoed = &SINGLE_VALUE_ECHO[..sent];
         self.write_echoed(6, single_value_args(color, zone_ids), echoed)
@@ -195,10 +202,9 @@ impl PerKeyLightingFeature {
     async fn send_delta(
         &self,
         function: u8,
-        first_zone_id: u8,
+        first_zone_id: ZoneId,
         packed: [u8; DELTA_PACKED_LEN],
     ) -> Result<(), Hidpp20Error> {
-        validate_zone_id(first_zone_id)?;
         self.write_echoed(function, delta_args(first_zone_id, packed), &FIRST_ECHO)
             .await
     }
@@ -263,40 +269,11 @@ fn check_echo(reply: &v20::Message, args: &[u8; 16], echoed: &[Echo]) -> Result<
     }
 }
 
-fn validate_zone_id(zone_id: u8) -> Result<(), Hidpp20Error> {
-    if matches!(zone_id, 0 | 0xff) {
-        return Err(Hidpp20Error::Feature(ErrorType::InvalidArgument));
-    }
-    Ok(())
-}
-
-fn validate_individual_zones(zones: &[RgbZone]) -> Result<(), Hidpp20Error> {
-    for zone in zones.iter().take(MAX_INDIVIDUAL_ZONES) {
-        validate_zone_id(zone.zone_id)?;
-    }
-    Ok(())
-}
-
-fn validate_ranges(ranges: &[RgbZoneRange]) -> Result<(), Hidpp20Error> {
-    for range in ranges.iter().take(MAX_RANGES) {
-        validate_zone_id(range.first_zone_id)?;
-        validate_zone_id(range.last_zone_id)?;
-    }
-    Ok(())
-}
-
-fn validate_single_value_zones(zone_ids: &[u8]) -> Result<(), Hidpp20Error> {
-    for &zone_id in zone_ids.iter().take(MAX_SINGLE_VALUE_ZONES) {
-        validate_zone_id(zone_id)?;
-    }
-    Ok(())
-}
-
 fn individual_zones_args(zones: &[RgbZone]) -> [u8; 16] {
     let mut args = [0; 16];
     for (slot, zone) in zones.iter().take(MAX_INDIVIDUAL_ZONES).enumerate() {
         let base = slot * 4;
-        args[base] = zone.zone_id;
+        args[base] = zone.zone_id.get();
         args[base + 1] = zone.color.red;
         args[base + 2] = zone.color.green;
         args[base + 3] = zone.color.blue;
@@ -304,9 +281,9 @@ fn individual_zones_args(zones: &[RgbZone]) -> [u8; 16] {
     args
 }
 
-fn consecutive_zones_args(first_zone_id: u8, colors: [Rgb; CONSECUTIVE_ZONES]) -> [u8; 16] {
+fn consecutive_zones_args(first_zone_id: ZoneId, colors: [Rgb; CONSECUTIVE_ZONES]) -> [u8; 16] {
     let mut args = [0; 16];
-    args[0] = first_zone_id;
+    args[0] = first_zone_id.get();
     for (i, color) in colors.iter().enumerate() {
         let base = 1 + i * 3;
         args[base] = color.red;
@@ -320,8 +297,8 @@ fn range_zones_args(ranges: &[RgbZoneRange]) -> [u8; 16] {
     let mut args = [0; 16];
     for (slot, range) in ranges.iter().take(MAX_RANGES).enumerate() {
         let base = slot * 5;
-        args[base] = range.first_zone_id;
-        args[base + 1] = range.last_zone_id;
+        args[base] = range.first_zone_id.get();
+        args[base + 1] = range.last_zone_id.get();
         args[base + 2] = range.color.red;
         args[base + 3] = range.color.green;
         args[base + 4] = range.color.blue;
@@ -329,13 +306,13 @@ fn range_zones_args(ranges: &[RgbZoneRange]) -> [u8; 16] {
     args
 }
 
-fn single_value_args(color: Rgb, zone_ids: &[u8]) -> [u8; 16] {
+fn single_value_args(color: Rgb, zone_ids: &[ZoneId]) -> [u8; 16] {
     let mut args = [0; 16];
     args[0] = color.red;
     args[1] = color.green;
     args[2] = color.blue;
     for (i, &zone_id) in zone_ids.iter().take(MAX_SINGLE_VALUE_ZONES).enumerate() {
-        args[3 + i] = zone_id;
+        args[3 + i] = zone_id.get();
     }
     args
 }
@@ -352,9 +329,9 @@ fn frame_end_args(
     args
 }
 
-fn delta_args(first_zone_id: u8, packed: [u8; DELTA_PACKED_LEN]) -> [u8; 16] {
+fn delta_args(first_zone_id: ZoneId, packed: [u8; DELTA_PACKED_LEN]) -> [u8; 16] {
     let mut args = [0; 16];
-    args[0] = first_zone_id;
+    args[0] = first_zone_id.get();
     args[1..=DELTA_PACKED_LEN].copy_from_slice(&packed);
     args
 }
