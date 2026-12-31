@@ -3,7 +3,7 @@
 
 use gpui::{
     App, AsyncApp, Context, FontWeight, Hsla, IntoElement, ParentElement, Render, Size, Styled,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, px, svg,
+    Window, WindowBounds, WindowOptions, div, px, svg,
 };
 use openlogi_core::device::LockKey;
 use openlogi_ipc::LockKeyChange;
@@ -90,17 +90,8 @@ pub(crate) async fn present(cx: &mut AsyncApp, shown: Option<LockKeyChange>) {
 pub(crate) fn window_options(cx: &mut App) -> WindowOptions {
     let bounds = crate::notice::indicator_bounds(cx, Size::new(px(WIDTH), px(HEIGHT)));
     WindowOptions {
-        titlebar: None,
-        focus: false,
-        show: true,
-        kind: WindowKind::PopUp,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Transparent,
-        app_id: Some("openlogi-lock-key-osd".to_string()),
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        ..WindowOptions::default()
+        ..crate::platform::window_options("openlogi-lock-key-osd")
     }
 }
 

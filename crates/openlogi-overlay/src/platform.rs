@@ -17,6 +17,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tracing::{debug, warn};
 
+pub(crate) fn window_options(app_id: &str) -> gpui::WindowOptions {
+    gpui::WindowOptions {
+        titlebar: None,
+        focus: false,
+        show: true,
+        kind: gpui::WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: gpui::WindowBackgroundAppearance::Transparent,
+        app_id: Some(app_id.to_owned()),
+        ..gpui::WindowOptions::default()
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum IndicatorBackend {
     /// The compositor places the surface, so it needs the margin itself.
@@ -100,6 +115,10 @@ pub(crate) async fn present_indicator<V: gpui::Render + Clone + 'static>(
                 let title = title.clone();
                 cx.open_window(options, move |window, cx| {
                     window.set_window_title(&title);
+                    #[cfg(target_os = "windows")]
+                    if let Err(error) = windows::configure_indicator(window) {
+                        warn!(%error, "could not configure the indicator window");
+                    }
                     cx.new(|_| shown)
                 })
                 .await
