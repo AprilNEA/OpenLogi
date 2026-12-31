@@ -139,8 +139,8 @@ pub(crate) async fn find_raw_route_node(
     for node in backend.enumerate().await? {
         let addressed = node.usb.vendor == *vendor_id
             && node.usb.product == *product_id
-            && node.usage_page == *usage_page
-            && node.usage_id == *usage_id
+            && node.usage.page == *usage_page
+            && node.usage.id == *usage_id
             && node.identity() == *identity;
         if !addressed {
             continue;

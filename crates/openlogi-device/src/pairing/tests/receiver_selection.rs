@@ -1,4 +1,4 @@
-use openlogi_device_registry::UsbId;
+use openlogi_device_registry::{HidUsage, UsbId};
 use openlogi_fixture::{
     CassetteExchange, FIXTURE_SCHEMA_VERSION, HidCassette, ReportSupport, RequestMatch,
 };
@@ -39,8 +39,10 @@ fn backend_with(tag: &str, receivers: &[(&str, u16, &str)]) -> ReplayBackend {
         info: NodeInfo {
             id: node_id(tag, "denied-keyboard"),
             usb: UsbId::logitech(0xb35b),
-            usage_page: 0xff00,
-            usage_id: 2,
+            usage: HidUsage {
+                page: 0xff00,
+                id: 2,
+            },
             name: "Unrelated keyboard".into(),
             manufacturer: None,
             serial_number: None,
@@ -58,8 +60,10 @@ fn backend_with(tag: &str, receivers: &[(&str, u16, &str)]) -> ReplayBackend {
             info: NodeInfo {
                 id: node_id(tag, name),
                 usb: UsbId::logitech(product_id),
-                usage_page: 0xff00,
-                usage_id: 2,
+                usage: HidUsage {
+                    page: 0xff00,
+                    id: 2,
+                },
                 name: name.into(),
                 manufacturer: None,
                 serial_number: None,

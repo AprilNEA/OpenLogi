@@ -40,3 +40,12 @@ impl UsbId {
         }
     }
 }
+
+/// A HID collection's usage, with its ID scoped to its usage page.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct HidUsage {
+    /// HID usage page.
+    pub page: u16,
+    /// HID usage ID within the page.
+    pub id: u16,
+}

@@ -26,7 +26,7 @@ use std::time::Duration;
 use openlogi_core::color::Rgb;
 use openlogi_core::config::Lighting;
 use openlogi_core::device::{ReceiverUid, UnitId};
-use openlogi_device_registry::UsbId;
+use openlogi_device_registry::{HidUsage, UsbId};
 use openlogi_hid::{
     CaptureChannelSlot, ChannelRegistry, DeviceIoGate, DeviceRoute, Dpi, FollowerLink,
     FollowerRelease, HidppOperation, HostOs, HostSwitchError, LeadCookie, OsLayoutOutcome,
@@ -63,7 +63,7 @@ enum TransportKey {
     Bolt(ReceiverUid),
     Unifying(ReceiverUid),
     Direct(UsbId),
-    RawHid(UsbId, u16, u16, String),
+    RawHid(UsbId, HidUsage, String),
 }
 
 impl From<&DeviceRoute> for TransportKey {
@@ -89,8 +89,10 @@ impl From<&DeviceRoute> for TransportKey {
                     vendor: *vendor_id,
                     product: *product_id,
                 },
-                *usage_page,
-                *usage_id,
+                HidUsage {
+                    page: *usage_page,
+                    id: *usage_id,
+                },
                 identity.clone(),
             ),
         }
@@ -2448,8 +2450,10 @@ mod tests {
             info: NodeInfo {
                 id,
                 usb: UsbId::logitech(0xb35b),
-                usage_page: 0xff00,
-                usage_id: 0x0002,
+                usage: HidUsage {
+                    page: 0xff00,
+                    id: 0x0002,
+                },
                 name: "Replay Mouse".to_string(),
                 manufacturer: Some("Logitech".to_string()),
                 serial_number: None,

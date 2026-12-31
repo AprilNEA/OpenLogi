@@ -4,7 +4,7 @@ use super::{
     ReplayTopology,
 };
 use crate::{DeviceRoute, NodeId, NodeInfo};
-use openlogi_device_registry::UsbId;
+use openlogi_device_registry::{HidUsage, UsbId};
 use openlogi_fixture::{DeviceProfile, HidCassette};
 
 const NODE: &str = "openlogi-sanitized-replay-node";
@@ -27,8 +27,10 @@ impl ReplayTopology {
                 info: NodeInfo {
                     id: NodeId::from(NODE.to_string()),
                     usb,
-                    usage_page: 0xff00,
-                    usage_id: 0x0001,
+                    usage: HidUsage {
+                        page: 0xff00,
+                        id: 0x0001,
+                    },
                     name: "OpenLogi sanitized replay node".to_string(),
                     manufacturer: Some("OpenLogi synthetic fixture".to_string()),
                     serial_number: None,

@@ -70,20 +70,19 @@ fn hid_only_products(all: &[NodeInfo], hidpp: &[NodeInfo]) -> Vec<HidOnlyProduct
 
 #[cfg(test)]
 mod tests {
-    use openlogi_device_registry::UsbId;
+    use openlogi_device_registry::{HidUsage, UsbId};
 
     use super::{HidOnlyProduct, hid_only_products};
     use crate::backend::{NodeId, NodeInfo};
 
-    fn node(usb: UsbId, usage: (u16, u16), name: &str) -> NodeInfo {
+    fn node(usb: UsbId, usage: HidUsage, name: &str) -> NodeInfo {
         NodeInfo {
             id: NodeId::from(format!(
                 "{:04x}:{:04x}:{:04x}",
-                usb.vendor, usb.product, usage.0
+                usb.vendor, usb.product, usage.page
             )),
             usb,
-            usage_page: usage.0,
-            usage_id: usage.1,
+            usage,
             name: name.into(),
             manufacturer: Some("Logitech".into()),
             serial_number: None,
@@ -95,10 +94,22 @@ mod tests {
     /// collections disabled (`CM_PROB_DISABLED`) and therefore absent.
     fn g502_without_vendor_collections() -> Vec<NodeInfo> {
         [
-            (0x000c, 0x0001),
-            (0x0001, 0x0080),
-            (0x0001, 0x0006),
-            (0x0001, 0x0002),
+            HidUsage {
+                page: 0x000c,
+                id: 0x0001,
+            },
+            HidUsage {
+                page: 0x0001,
+                id: 0x0080,
+            },
+            HidUsage {
+                page: 0x0001,
+                id: 0x0006,
+            },
+            HidUsage {
+                page: 0x0001,
+                id: 0x0002,
+            },
         ]
         .into_iter()
         .map(|usage| node(UsbId::logitech(0xc08b), usage, "G502 HERO Gaming Mouse"))
@@ -119,8 +130,22 @@ mod tests {
 
     #[test]
     fn any_hidpp_node_on_the_host_lists_nothing() {
-        let receiver = node(UsbId::logitech(0xc52b), (0xff00, 0x0002), "USB Receiver");
-        let paired_child = node(UsbId::logitech(0x4082), (0x0001, 0x0002), "MX Master 3S");
+        let receiver = node(
+            UsbId::logitech(0xc52b),
+            HidUsage {
+                page: 0xff00,
+                id: 0x0002,
+            },
+            "USB Receiver",
+        );
+        let paired_child = node(
+            UsbId::logitech(0x4082),
+            HidUsage {
+                page: 0x0001,
+                id: 0x0002,
+            },
+            "MX Master 3S",
+        );
         let all = vec![receiver.clone(), paired_child];
         assert_eq!(hid_only_products(&all, &[receiver]), Vec::new());
     }
@@ -135,7 +160,10 @@ mod tests {
                     vendor: 0x3434,
                     product: 0x02a1,
                 },
-                (0x0001, 0x0002),
+                HidUsage {
+                    page: 0x0001,
+                    id: 0x0002,
+                },
                 "Keychron mouse",
             ),
         );
@@ -149,12 +177,18 @@ mod tests {
         let all = vec![
             node(
                 UsbId::logitech(0xc24a),
-                (0x0001, 0x0002),
+                HidUsage {
+                    page: 0x0001,
+                    id: 0x0002,
+                },
                 "Logitech Gaming Mouse G600",
             ),
             node(
                 UsbId::logitech(0xc24a),
-                (0xff80, 0x0080),
+                HidUsage {
+                    page: 0xff80,
+                    id: 0x0080,
+                },
                 "Logitech Gaming Mouse G600",
             ),
         ];
@@ -166,12 +200,18 @@ mod tests {
         let all = vec![
             node(
                 UsbId::logitech(0xc24a),
-                (0x0001, 0x0002),
+                HidUsage {
+                    page: 0x0001,
+                    id: 0x0002,
+                },
                 "Logitech Gaming Mouse G600",
             ),
             node(
                 UsbId::logitech(0xc24a),
-                (0x0001, 0x0006),
+                HidUsage {
+                    page: 0x0001,
+                    id: 0x0006,
+                },
                 "Logitech Gaming Mouse G600",
             ),
         ];
@@ -186,13 +226,19 @@ mod tests {
     fn products_keep_the_order_the_host_lists_them() {
         let mut all = vec![node(
             UsbId::logitech(0xc24d),
-            (0x0001, 0x0006),
+            HidUsage {
+                page: 0x0001,
+                id: 0x0006,
+            },
             "Gaming Keyboard",
         )];
         all.extend(g502_without_vendor_collections());
         all.push(node(
             UsbId::logitech(0xc24d),
-            (0x000c, 0x0001),
+            HidUsage {
+                page: 0x000c,
+                id: 0x0001,
+            },
             "Gaming Keyboard",
         ));
         let ids: Vec<u16> = hid_only_products(&all, &[])

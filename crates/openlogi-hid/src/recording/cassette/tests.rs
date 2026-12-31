@@ -10,7 +10,7 @@ use hidpp::channel::{
 use hidpp::nibble::U4;
 use openlogi_device::backend::{NodeId, NodeInfo};
 use openlogi_device::replay::ReplayRawHidChannel;
-use openlogi_device_registry::UsbId;
+use openlogi_device_registry::{HidUsage, UsbId};
 use openlogi_fixture::{HidCassette, ReportSupport, RequestMatch};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
@@ -812,8 +812,10 @@ fn test_node() -> NodeInfo {
     NodeInfo {
         id: NodeId::from("/private/native/path".to_owned()),
         usb: UsbId::logitech(0xc548),
-        usage_page: 0xff00,
-        usage_id: 0x0002,
+        usage: HidUsage {
+            page: 0xff00,
+            id: 0x0002,
+        },
         name: "Private Host Node".to_owned(),
         manufacturer: Some("Logitech".to_owned()),
         serial_number: Some("HOST-SERIAL-PRIVATE".to_owned()),

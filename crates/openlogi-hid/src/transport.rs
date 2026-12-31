@@ -23,7 +23,7 @@ use futures_lite::{Stream, StreamExt as _};
 use hidpp::async_trait;
 use hidpp::channel::{ChannelObserver, HidppChannel, RawHidChannel, RequestSwId, SwIdPolicy};
 use hidpp::nibble::U4;
-use openlogi_device_registry::UsbId;
+use openlogi_device_registry::{HidUsage, UsbId};
 #[cfg(not(target_os = "windows"))]
 use tokio::sync::Mutex;
 use tracing::{debug, warn};
@@ -121,8 +121,7 @@ fn node_info(info: &DeviceInfo) -> NodeInfo {
     NodeInfo {
         id: node_id(info),
         usb: usb_id(info),
-        usage_page: info.usage_page,
-        usage_id: info.usage_id,
+        usage: hid_usage(info),
         name: info.name.clone(),
         manufacturer: info.manufacturer.clone(),
         serial_number: info.serial_number.clone(),
@@ -133,6 +132,13 @@ fn usb_id(info: &DeviceInfo) -> UsbId {
     UsbId {
         vendor: info.vendor_id,
         product: info.product_id,
+    }
+}
+
+fn hid_usage(info: &DeviceInfo) -> HidUsage {
+    HidUsage {
+        page: info.usage_page,
+        id: info.usage_id,
     }
 }
 
@@ -225,7 +231,12 @@ use windows::WindowsHidppChannel;
 #[cfg(test)]
 use windows::normalize_collection_path;
 
-/// HID++ long-report vendor collections, as `(usage_page, usage_id, long_only)`.
+struct HidppCollection {
+    usage: HidUsage,
+    long_only: bool,
+}
+
+/// HID++ long-report vendor collections and their report-width policy.
 ///
 /// Logitech exposes its HID++ long-report (report id `0x11`) under a
 /// vendor-defined HID collection, but the page differs by transport:
@@ -249,10 +260,28 @@ use windows::normalize_collection_path;
 /// Filtering on these pairs gives us one HID node per physical HID++ device on
 /// every supported OS, without reading report descriptors (which `async-hid`
 /// does not expose).
-const HIDPP_LONG_COLLECTIONS: [(u16, u16, bool); 4] = [
-    (0xff00, 0x0002, false),
-    (0xff43, 0x0202, true),
-    (0xff43, 0x0602, false),
+const HIDPP_LONG_COLLECTIONS: [HidppCollection; 4] = [
+    HidppCollection {
+        usage: HidUsage {
+            page: 0xff00,
+            id: 0x0002,
+        },
+        long_only: false,
+    },
+    HidppCollection {
+        usage: HidUsage {
+            page: 0xff43,
+            id: 0x0202,
+        },
+        long_only: true,
+    },
+    HidppCollection {
+        usage: HidUsage {
+            page: 0xff43,
+            id: 0x0602,
+        },
+        long_only: false,
+    },
     // Wired MX Creative Keypad. Only this vendor pair is listed so the device
     // enumerates as one HID++ node. On macOS its five collections share one
     // registry entry and accept standard short/long framing on any handle
@@ -260,19 +289,25 @@ const HIDPP_LONG_COLLECTIONS: [(u16, u16, bool); 4] = [
     // image output 0x14 — ride this node too. Windows gives them the sibling
     // collections 0x1a08 and 0x1a10, which `windows::WindowsHidppChannel`
     // pairs by usage (#2281).
-    (0xff43, 0x1a02, false),
+    HidppCollection {
+        usage: HidUsage {
+            page: 0xff43,
+            id: 0x1a02,
+        },
+        long_only: false,
+    },
 ];
 
-fn is_hidpp_long_collection(usage_page: u16, usage_id: u16) -> bool {
+fn is_hidpp_long_collection(usage: HidUsage) -> bool {
     HIDPP_LONG_COLLECTIONS
         .iter()
-        .any(|&(page, usage, _)| (page, usage) == (usage_page, usage_id))
+        .any(|collection| collection.usage == usage)
 }
 
-fn is_long_only_collection(usage_page: u16, usage_id: u16) -> bool {
+fn is_long_only_collection(usage: HidUsage) -> bool {
     HIDPP_LONG_COLLECTIONS
         .iter()
-        .any(|&(page, usage, long_only)| long_only && (page, usage) == (usage_page, usage_id))
+        .any(|collection| collection.long_only && collection.usage == usage)
 }
 
 /// async-hid's macOS backend wraps an `IOHIDManager`; `HidBackend::default()`
@@ -336,7 +371,7 @@ pub(crate) async fn enumerate_devices() -> Result<Vec<async_hid::Device>, Backen
             pid = format_args!("{:04x}", d.product_id),
             usage_page = format_args!("{:#06x}", d.usage_page),
             usage_id = format_args!("{:#06x}", d.usage_id),
-            matched = is_hidpp_long_collection(d.usage_page, d.usage_id),
+            matched = is_hidpp_long_collection(hid_usage(d)),
             "logitech HID node"
         );
     }
@@ -349,8 +384,7 @@ pub(crate) async fn enumerate_devices() -> Result<Vec<async_hid::Device>, Backen
 pub(crate) fn is_hidpp_node(device: &async_hid::Device) -> bool {
     is_hidpp_candidate(
         usb_id(device),
-        device.usage_page,
-        device.usage_id,
+        hid_usage(device),
         is_receiver_child_node(&device.id),
     )
 }
@@ -359,10 +393,10 @@ pub(crate) fn is_hidpp_node(device: &async_hid::Device) -> bool {
 /// Litra Glow intentionally uses the same BLE usage collection as Logitech
 /// HID++ peripherals, so the full product/usage tuple must be excluded here;
 /// the collection itself remains a valid HID++ candidate for other products.
-fn is_hidpp_candidate(usb: UsbId, usage_page: u16, usage_id: u16, receiver_child: bool) -> bool {
+fn is_hidpp_candidate(usb: UsbId, usage: HidUsage, receiver_child: bool) -> bool {
     usb.vendor == LOGITECH_VENDOR_ID
-        && is_hidpp_long_collection(usage_page, usage_id)
-        && !matches_litra(usb, usage_page, usage_id)
+        && is_hidpp_long_collection(usage)
+        && !matches_litra(usb, usage)
         && !receiver_child
 }
 
@@ -497,7 +531,7 @@ pub(crate) async fn open_hidpp_channel(
     let raw = {
         let (reader, writer) = dev.open().await.map_err(open_error)?;
         device_io.ensure_allowed()?;
-        let long_only = is_long_only_collection(info.usage_page, info.usage_id);
+        let long_only = is_long_only_collection(hid_usage(&info));
         AsyncHidChannel::new(reader, writer, info.clone(), long_only, device_io)
     };
     let mut channel = match hidpp_channel_from_raw(raw, observer).await {

@@ -11,7 +11,7 @@ use hidpp::channel::{
     RequestOutcome,
 };
 use openlogi_device::backend::{BackendError, NodeId, NodeInfo, RawWriter};
-use openlogi_device_registry::UsbId;
+use openlogi_device_registry::{HidUsage, UsbId};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use super::*;
@@ -386,8 +386,10 @@ fn test_node() -> NodeInfo {
     NodeInfo {
         id: NodeId::from("native-test-node".to_owned()),
         usb: UsbId::logitech(0xc548),
-        usage_page: 0xff00,
-        usage_id: 0x0002,
+        usage: HidUsage {
+            page: 0xff00,
+            id: 0x0002,
+        },
         name: "Test Receiver".to_owned(),
         manufacturer: Some("Logitech".to_owned()),
         serial_number: Some("unsanitized-test-serial".to_owned()),

@@ -88,7 +88,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    use openlogi_device_registry::UsbId;
+    use openlogi_device_registry::{HidUsage, UsbId};
     use openlogi_hid::replay::{
         ChannelConnection, NodePresence, OpenOutcome, RawWriterAvailability, ReplayBackend,
         ReplayNode, ReplayTopology,
@@ -208,8 +208,10 @@ mod tests {
                 info: NodeInfo {
                     id: node_id,
                     usb: UsbId::logitech(PRODUCT_ID),
-                    usage_page: USAGE_PAGE,
-                    usage_id: USAGE_ID,
+                    usage: HidUsage {
+                        page: USAGE_PAGE,
+                        id: USAGE_ID,
+                    },
                     name: "Agent Replay Litra Glow".to_string(),
                     manufacturer: Some("Logitech".to_string()),
                     serial_number: Some("AGENT-LITRA".to_string()),

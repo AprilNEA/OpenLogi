@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use hidpp::channel::HidppChannel;
-use openlogi_device_registry::UsbId;
+use openlogi_device_registry::{HidUsage, UsbId};
 
 use super::illumination::{RESOLVE_TIMEOUT, control_range};
 use super::{
@@ -220,8 +220,8 @@ impl LitraBackend {
         DeviceRoute::from(&RawDeviceAddress {
             vendor_id: node.usb.vendor,
             product_id: node.usb.product,
-            usage_page: node.usage_page,
-            usage_id: node.usage_id,
+            usage_page: node.usage.page,
+            usage_id: node.usage.id,
             identity: node.identity(),
         })
     }
@@ -261,8 +261,10 @@ fn litra_node(tag: &str) -> NodeInfo {
     NodeInfo {
         id: NodeId::from(format!("litra-hidpp-test-{tag}")),
         usb: UsbId::logitech(super::LITRA_GLOW_PRODUCT_ID),
-        usage_page: 0xff43,
-        usage_id: 0x0202,
+        usage: HidUsage {
+            page: 0xff43,
+            id: 0x0202,
+        },
         name: "Litra Glow".into(),
         manufacturer: Some("Logitech".into()),
         serial_number: Some(format!("LITRA-{tag}")),
