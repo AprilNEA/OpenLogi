@@ -6428,9 +6428,9 @@ dependencies = [
 
 [[package]]
 name = "openlogi-async-hid"
-version = "0.5.3-openlogi.1"
+version = "0.5.3-openlogi.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "883f2f413df036fd1b943bcd99d83cb0cfd76d0dc2586a16773f6d9aee1f5887"
+checksum = "aedb607d535f9c142e2cf714c1bb3957205aef31be44f76c53a64cc90d279cc0"
 dependencies = [
  "async-io",
  "atomic-waker",
@@ -6440,6 +6440,7 @@ dependencies = [
  "futures-lite",
  "log",
  "nix 0.29.0",
+ "objc2 0.6.4",
  "objc2-core-foundation",
  "objc2-io-kit",
  "static_assertions",
