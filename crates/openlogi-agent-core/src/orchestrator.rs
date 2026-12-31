@@ -10,12 +10,13 @@
 //! the hardware writer resolves each requested DPI against the sensor.
 
 use std::collections::BTreeMap;
+
 use std::sync::{Arc, Mutex};
 
 use openlogi_core::app::{AppId, ForegroundApp};
 use openlogi_core::binding::KeypadPage;
 use openlogi_core::config::{Config, MouseProfileTarget, canonical_device_key};
-use openlogi_core::device::{BatteryInfo, Capabilities, DeviceKind, LightCapabilities};
+use openlogi_core::device::{BatteryInfo, Capabilities, DeviceKind, LightCapabilities, UnitId};
 use openlogi_core::device_order::{DeviceIdentity, PhysicalDeviceKey};
 use openlogi_hid::DeviceRoute;
 use openlogi_ipc::LockKeyChange;
@@ -58,7 +59,7 @@ struct AgentDevice {
     route: Option<DeviceRoute>,
     slot: u8,
     serial: Option<String>,
-    unit_id: [u8; 4],
+    unit_id: UnitId,
     capabilities: Option<Capabilities>,
     /// Identity only: capability decisions come from the feature table.
     kind: DeviceKind,

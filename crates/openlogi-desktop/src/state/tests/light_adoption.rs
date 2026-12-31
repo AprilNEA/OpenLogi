@@ -1,7 +1,8 @@
 //! Changes made on a light itself: the agent reports them, and the desktop
 //! keeps them as the light's settings, as Options+ does.
 
-use openlogi_core::device::{ChangedOnLight, LightState};
+use openlogi_core::device::{ChangedOnLight, LightState, UnitId};
+
 use openlogi_ipc::{ChosenLight, ObservedLight};
 
 use super::fn_lock::drain;
@@ -36,7 +37,7 @@ fn glow(identity: &str, serial: Option<&str>, online: bool) -> StandaloneDevice 
         display_name: "Litra Glow".into(),
         manufacturer: Some("Logi".into()),
         serial_number: serial.map(str::to_string),
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         kind: DeviceKind::Light,
         online,
         capabilities: None,

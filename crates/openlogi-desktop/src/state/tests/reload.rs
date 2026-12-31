@@ -473,7 +473,7 @@ fn file_backed_mouse(
     let (config, file) = ConfigFile::load_from_path(path).unwrap();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
-        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
         persistence: ConfigPersistence::UserFile(file),
         ..Sources::in_memory(config, resolver, commands)
     });

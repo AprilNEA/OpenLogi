@@ -2,6 +2,7 @@
 //! Slot `n` is spy bit `n` and asset slot `g{n + 1}`.
 
 use super::action::Action;
+
 use super::button::ButtonId;
 use crate::device::Capabilities;
 
@@ -211,6 +212,7 @@ impl GamingLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device::UnitId;
 
     #[test]
     fn gaming_buttons_name_the_dumped_layout_or_the_standard_buttons() {
@@ -261,7 +263,7 @@ mod tests {
             let model = DeviceModelInfo {
                 entity_count: 3,
                 serial_number: None,
-                unit_id: [0; 4],
+                unit_id: UnitId::UNKNOWN,
                 transports: DeviceTransports {
                     usb: true,
                     equad: true,

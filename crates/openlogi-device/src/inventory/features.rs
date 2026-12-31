@@ -534,7 +534,7 @@ async fn probe_hidpp20(
                 Some(DeviceModelInfo {
                     entity_count: info.entity_count,
                     serial_number,
-                    unit_id: info.unit_id,
+                    unit_id: info.unit_id.into(),
                     transports: DeviceTransports {
                         usb: info.transport.contains(DeviceTransport::USB),
                         equad: info.transport.contains(DeviceTransport::E_QUAD),

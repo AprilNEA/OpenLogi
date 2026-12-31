@@ -8,6 +8,7 @@
 //! and legacy or voltage battery features have no broadcast API.
 
 use std::collections::{BTreeMap, HashSet};
+
 use std::future::pending;
 use std::time::{Instant, SystemTime};
 
@@ -685,7 +686,7 @@ impl InventoryWorker {
 mod tests {
     use std::assert_matches;
 
-    use openlogi_core::device::{DeviceKind, RawDeviceAddress, StandaloneDevice};
+    use openlogi_core::device::{DeviceKind, RawDeviceAddress, StandaloneDevice, UnitId};
     use openlogi_hid::{BackendError, InventoryError};
 
     use super::{INITIAL_FAILURE_LIMIT, InventoryEvent, InventoryRefreshKind, WatchState};
@@ -769,7 +770,7 @@ mod tests {
             display_name: "Litra Glow".into(),
             manufacturer: Some("Logi".into()),
             serial_number: None,
-            unit_id: [0; 4],
+            unit_id: UnitId::UNKNOWN,
             kind: DeviceKind::Light,
             online: true,
             capabilities: None,

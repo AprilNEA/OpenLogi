@@ -80,7 +80,7 @@ fn a_device_side_setting_change_is_seen_on_the_same_route_only() {
 
 #[test]
 fn build_devices_carries_the_settings_revision() {
-    let mut inventory = direct_inventory(Some("SERIAL"), [1, 2, 3, 4]);
+    let mut inventory = direct_inventory(Some("SERIAL"), [1, 2, 3, 4].into());
     inventory.paired[0].settings_revision = 5;
     let devices = build_devices(&Config::default(), &[inventory], &[]);
     assert_eq!(devices[0].settings_revision, 5);
@@ -93,7 +93,7 @@ fn identity_enrichment_keeps_setting_and_layout_transitions() {
         vendor_id: 0x046d,
         product_id: 0xb023,
     });
-    previous.unit_id = [1, 2, 3, 4];
+    previous.unit_id = [1, 2, 3, 4].into();
     previous.capabilities = None;
     let mut next = kbd(1, true, 1);
     next.route = previous.route.clone();
@@ -109,7 +109,7 @@ fn identity_enrichment_keeps_setting_and_layout_transitions() {
         [0]
     );
 
-    next.unit_id = [5, 6, 7, 8];
+    next.unit_id = [5, 6, 7, 8].into();
     assert!(
         settings_moved(std::slice::from_ref(&previous), std::slice::from_ref(&next)).is_empty()
     );
@@ -176,7 +176,7 @@ fn a_reload_withdraws_queued_layout_writes_the_user_opted_out_of() {
 fn a_refresh_checks_a_keyboard_whose_layout_support_shows_up_late() {
     let mut orch = orchestrator(Config::default());
     // A walk that failed: online, capabilities unknown.
-    let mut inventory = direct_inventory(Some("serial-1"), [1, 2, 3, 4]);
+    let mut inventory = direct_inventory(Some("serial-1"), [1, 2, 3, 4].into());
     inventory.paired[0].kind = DeviceKind::Keyboard;
     inventory.paired[0].capabilities = None;
     orch.refresh_inventory(

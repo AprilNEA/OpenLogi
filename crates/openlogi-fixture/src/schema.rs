@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
-use openlogi_core::device::{Capabilities, DeviceInventory, LightCapabilities, StandaloneDevice};
+use openlogi_core::device::{
+    Capabilities, DeviceInventory, LightCapabilities, StandaloneDevice, UnitId,
+};
 use openlogi_core::hid::{
     BacklightState, BacklightStatus, DIRECT_DEVICE_INDEX, DeviceRoute, DisableKeysState, DpiInfo,
     EasySwitchHosts, FnLockState, ForceSensingInfo, PointerSpeed, ReportRateInfo, ScrollWheelMode,
@@ -221,7 +223,7 @@ struct ProfileValidation {
     receiver_identities: HashSet<String>,
     direct_identities: HashSet<(u16, u16)>,
     standalone_identities: HashSet<String>,
-    unit_ids: HashSet<[u8; 4]>,
+    unit_ids: HashSet<UnitId>,
     routes: Vec<ProfileRouteFacts>,
 }
 
@@ -436,14 +438,14 @@ fn validate_setting_routes(
 }
 
 fn validate_unit_id(
-    unit_ids: &mut HashSet<[u8; 4]>,
-    unit_id: [u8; 4],
+    unit_ids: &mut HashSet<UnitId>,
+    unit_id: UnitId,
     owner: &str,
 ) -> Result<(), FixtureError> {
-    if unit_id != [0; 4] && !unit_ids.insert(unit_id) {
+    if unit_id.is_known() && !unit_ids.insert(unit_id) {
         Err(FixtureError::invalid(
             "device profile",
-            format!("{owner} repeats unit identity {unit_id:02x?}"),
+            format!("{owner} repeats unit identity {unit_id}"),
         ))
     } else {
         Ok(())

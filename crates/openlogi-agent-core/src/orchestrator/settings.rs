@@ -4,6 +4,9 @@
 //! are only saved: the agent writes them when it reconnects.
 
 use std::future::Future;
+
+use openlogi_core::device::UnitId;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -15,7 +18,6 @@ use tokio::sync::Mutex;
 
 use super::devices::stable_id;
 use super::{Orchestrator, SharedHandles, write_light, write_manual_light_power};
-use crate::hardware::known_unit;
 
 /// The agent binary owns the reload, since it also restyles its menu-bar item
 /// and reconciles its launch at login.
@@ -56,7 +58,7 @@ pub struct RoutedDevice {
     /// Where the agent reads and writes the device.
     pub route: DeviceRoute,
     /// Its `0x0003` unit ID.
-    pub unit: [u8; 4],
+    pub unit: UnitId,
 }
 
 /// Changes, saves and reloads the settings of the devices the agent knows.
@@ -228,8 +230,10 @@ impl<R: ConfigReload> DeviceSettings<R> {
                 .iter()
                 .find(|known| known.route.as_ref() == Some(route))
                 .ok_or_else(unknown)?;
-            if known_unit(device.unit)
-                .zip(known_unit(known.unit_id))
+            if device
+                .unit
+                .known()
+                .zip(known.unit_id.known())
                 .is_some_and(|(asked, found)| asked != found)
             {
                 return Err(unknown());

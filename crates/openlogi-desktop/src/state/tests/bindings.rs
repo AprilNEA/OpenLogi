@@ -27,7 +27,7 @@ fn picking_a_short_action_preserves_the_long_press_binding() {
         let resolver = AssetResolver::new();
         let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let mut state = AppState::new(Sources {
-            inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+            inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
             persistence: ConfigPersistence::UserFile(file),
             ..Sources::in_memory(config, &resolver, commands)
         });
@@ -76,7 +76,7 @@ fn per_app_action_edits_leave_the_global_long_press_intact() {
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
-        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
         ..Sources::in_memory(config, &resolver, commands)
     });
     let _ = state.set_editing_app(Some("com.apple.Safari".into()));
@@ -116,7 +116,7 @@ fn failed_short_action_save_restores_both_long_press_actions() {
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
-        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
         persistence: ConfigPersistence::ReadOnly("read-only".into()),
         ..Sources::in_memory(config, &resolver, commands)
     });
@@ -483,7 +483,7 @@ fn middle_click_gesture_can_be_edited_disabled_and_reenabled() {
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
-        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
         ..Sources::in_memory(config, &resolver, commands)
     });
 

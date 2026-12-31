@@ -1,11 +1,12 @@
 use std::collections::btree_map::Entry;
+
 use std::collections::{BTreeMap, HashSet};
 
 use openlogi_camera::{Camera, CameraId, PanTilt};
 use openlogi_core::config::{Config, DeviceConfig, DeviceIdentity, canonical_device_key};
 use openlogi_core::device::{
     BatteryInfo, Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports,
-    LightCapabilities, PairedDevice, StandaloneDevice, prettify_codename,
+    LightCapabilities, PairedDevice, StandaloneDevice, UnitId, prettify_codename,
 };
 use openlogi_core::device_order::{
     DeviceIdentity as RouteIdentity, DeviceStableId, PhysicalDeviceKey,
@@ -100,7 +101,7 @@ pub struct DeviceRecord {
     /// [`PairedDevice::wpid`]: openlogi_core::device::PairedDevice::wpid
     pub wpid: Option<u16>,
     pub serial_number: Option<String>,
-    pub unit_id: [u8; 4],
+    pub unit_id: UnitId,
     /// `None` for a HID++ record.
     pub driver_id: Option<String>,
     /// Model-level asset registry identity for standalone devices.
@@ -326,7 +327,14 @@ fn paired_record(
                 || format!("slot{}", paired.slot),
                 |w| format!("wpid{w:04x}"),
             );
-            (key, None, None, paired.codename.clone(), None, [0u8; 4])
+            (
+                key,
+                None,
+                None,
+                paired.codename.clone(),
+                None,
+                UnitId::UNKNOWN,
+            )
         };
     let stable_id = DeviceStableId::from_parts(
         route.as_ref(),
@@ -536,7 +544,7 @@ fn camera_record(camera: &Camera, resolver: &AssetResolver) -> DeviceRecord {
         codename: None,
         wpid: None,
         serial_number: camera.serial_number.clone(),
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         driver_id: None,
         registry_model_id: None,
         route: None,
@@ -563,7 +571,7 @@ pub(crate) fn camera_model_info(camera: &Camera) -> DeviceModelInfo {
     DeviceModelInfo {
         entity_count: 0,
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         transports: DeviceTransports::default(),
         model_ids: [camera.product_id, 0, 0],
         extended_model_id: 0,
@@ -804,7 +812,7 @@ fn offline_record(
         codename: identity.codename.clone(),
         wpid: None,
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         driver_id: identity.driver_id.clone(),
         registry_model_id: identity.registry_model_id.clone(),
         route: None,
@@ -831,7 +839,7 @@ fn model_info_from_legacy_model_key(key: &str) -> Option<DeviceModelInfo> {
     Some(DeviceModelInfo {
         entity_count: 0,
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         transports: DeviceTransports::default(),
         model_ids: [u16::from_str_radix(pid, 16).ok()?, 0, 0],
         extended_model_id: u8::from_str_radix(ext, 16).ok()?,
@@ -966,7 +974,7 @@ fn demo_keyboard() -> DeviceRecord {
         codename: None,
         wpid: None,
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         driver_id: None,
         registry_model_id: None,
         route: None,

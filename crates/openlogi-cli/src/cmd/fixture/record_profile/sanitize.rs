@@ -1,5 +1,5 @@
 use anyhow::{Result, anyhow};
-use openlogi_core::device::{DeviceInventory, StandaloneDevice};
+use openlogi_core::device::{DeviceInventory, StandaloneDevice, UnitId};
 use openlogi_core::hid::EasySwitchHosts;
 use openlogi_fixture::{
     SyntheticIdentityKind, SyntheticIdentityOrdinal, SyntheticIdentityValue,
@@ -26,7 +26,7 @@ pub(super) fn inventory(inventory: &mut DeviceInventory) -> Result<()> {
                 ordinal,
             )?);
         }
-        if model.unit_id != [0; 4] {
+        if model.unit_id.is_known() {
             model.unit_id = unit_id(ordinal)?;
         }
     }
@@ -43,7 +43,7 @@ pub(super) fn standalone(device: &mut StandaloneDevice) -> Result<()> {
             ordinal,
         )?);
     }
-    if device.unit_id != [0; 4] {
+    if device.unit_id.is_known() {
         device.unit_id = unit_id(ordinal)?;
     }
     Ok(())
@@ -78,7 +78,7 @@ fn profile_identity(
         .ok_or_else(|| anyhow!("fixture identity policy returned the wrong representation"))
 }
 
-fn unit_id(ordinal: SyntheticIdentityOrdinal) -> Result<[u8; 4]> {
+fn unit_id(ordinal: SyntheticIdentityOrdinal) -> Result<UnitId> {
     match generate_synthetic_identity(SyntheticIdentityKind::DeviceUnitId, ordinal) {
         SyntheticIdentityValue::DeviceUnitId(value) => Ok(value),
         _ => Err(anyhow!(

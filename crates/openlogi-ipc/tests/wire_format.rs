@@ -29,6 +29,7 @@
 )]
 
 use std::collections::BTreeMap;
+
 use std::fmt::Write;
 
 use bincode::Options;
@@ -44,6 +45,7 @@ use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, ChangedOnLight, DeviceInventory,
     DeviceKind, DeviceModelInfo, DeviceTransports, LightCapabilities, LightState, LightValueRange,
     LightValueUnit, LockKey, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice,
+    UnitId,
 };
 use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
@@ -929,6 +931,8 @@ fn pairing_phases() {
 
 #[test]
 fn device_inventory() {
+    assert_wire(&UnitId::UNKNOWN, "00000000");
+    assert_wire(&UnitId::new([0, 0x80, 1, 0xff]), "008001ff");
     // `Light` was appended after `Unknown`; preserve every existing kind's
     // bincode discriminant.
     assert_wire(&DeviceKind::Light, "0d");
@@ -962,7 +966,7 @@ fn device_inventory() {
             model_info: Some(DeviceModelInfo {
                 entity_count: 3,
                 serial_number: Some("2140LZ".into()),
-                unit_id: [0x01, 0x02, 0x03, 0x04],
+                unit_id: [0x01, 0x02, 0x03, 0x04].into(),
                 transports: DeviceTransports {
                     usb: false,
                     equad: true,
@@ -1288,7 +1292,7 @@ fn standalone_light_dtos_commands_and_errors() {
         display_name: "Litra Glow".into(),
         manufacturer: Some("Logi".into()),
         serial_number: Some("glow-1".into()),
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         kind: DeviceKind::Light,
         online: true,
         capabilities: None,

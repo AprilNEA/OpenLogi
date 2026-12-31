@@ -86,7 +86,7 @@ fn keyboard_state(
 ) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut inventory = crate::state::tests::direct_inventory([0x4f, 0x4c, 0x44, 0x02]);
+    let mut inventory = crate::state::tests::direct_inventory([0x4f, 0x4c, 0x44, 0x02].into());
     inventory.paired[0].kind = DeviceKind::Keyboard;
     inventory.paired[0].codename = Some("Test keyboard".into());
     let state = AppState::new(Sources {

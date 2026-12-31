@@ -309,7 +309,7 @@ fn g915_state(path: &std::path::Path) -> AppState {
     let (config, file) = ConfigFile::load_from_path(path).unwrap();
     let resolver = AssetResolver::new();
     let (commands, _) = tokio::sync::mpsc::unbounded_channel();
-    let mut inventory = crate::state::tests::direct_inventory([0x4f, 0x4c, 0x44, 0x07]);
+    let mut inventory = crate::state::tests::direct_inventory([0x4f, 0x4c, 0x44, 0x07].into());
     inventory.paired[0].kind = DeviceKind::Keyboard;
     inventory.paired[0].capabilities = Some(openlogi_core::device::Capabilities {
         g_keys: true,

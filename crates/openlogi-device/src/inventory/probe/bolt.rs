@@ -12,7 +12,7 @@ use hidpp::{
         bolt::{DeviceConnection as BoltDeviceConnection, Receiver as BoltReceiver},
     },
 };
-use openlogi_core::device::{DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo};
+use openlogi_core::device::{DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo, UnitId};
 use tokio::time::timeout;
 use tracing::{debug, warn};
 
@@ -187,9 +187,9 @@ async fn read_bolt_slot_identity(
         "paired slot"
     );
 
-    let id = (pairing.unit_id != [0u8; 4]).then_some(CacheKey::Bolt {
-        unit_id: pairing.unit_id,
-    });
+    let id = UnitId::new(pairing.unit_id)
+        .known()
+        .map(|unit_id| CacheKey::Bolt { unit_id });
     Some(BoltSlotIdentity {
         slot,
         codename,

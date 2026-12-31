@@ -1,6 +1,7 @@
 //! The Bolt receiver probe: slot completeness, and the register-phase wait against the I/O budget.
 
 use super::*;
+use openlogi_core::device::UnitId;
 
 fn paired_slots(probe: &NodeProbe) -> Vec<u8> {
     let Some(inventory) = probe.result.inventory() else {
@@ -28,7 +29,7 @@ fn bolt_probe_is_complete_when_count_matches_readable_slots() {
 
 #[test]
 fn bolt_probe_publishes_offline_duplicate_pairing_slot() {
-    let unit_id = [0x4e, 0x51, 0x01, 0xc4];
+    let unit_id = UnitId::new([0x4e, 0x51, 0x01, 0xc4]);
     let probe = assemble_bolt_probe(
         bolt_receiver_info(),
         2,
@@ -56,7 +57,7 @@ fn bolt_probe_publishes_offline_duplicate_pairing_slot() {
 
 #[test]
 fn bolt_probe_keeps_earlier_offline_duplicate_before_online_slot() {
-    let unit_id = [0x4e, 0x51, 0x01, 0xc4];
+    let unit_id = UnitId::new([0x4e, 0x51, 0x01, 0xc4]);
     let probe = assemble_bolt_probe(
         bolt_receiver_info(),
         2,
@@ -79,8 +80,8 @@ fn bolt_probe_keeps_distinct_units_of_the_same_model() {
         bolt_receiver_info(),
         2,
         vec![
-            bolt_slot_with_identity(2, [1, 2, 3, 4], true),
-            bolt_slot_with_identity(3, [1, 2, 3, 5], false),
+            bolt_slot_with_identity(2, [1, 2, 3, 4].into(), true),
+            bolt_slot_with_identity(3, [1, 2, 3, 5].into(), false),
         ],
     );
 
@@ -94,7 +95,7 @@ fn bolt_probe_keeps_distinct_units_of_the_same_model() {
 #[test]
 fn bolt_probe_keeps_unkeyed_slots_separate() {
     let unkeyed = |slot| {
-        let (device, _) = bolt_slot_with_identity(slot, [0; 4], false);
+        let (device, _) = bolt_slot_with_identity(slot, UnitId::UNKNOWN, false);
         (device, CacheOutcome::Unkeyed)
     };
     let probe = assemble_bolt_probe(bolt_receiver_info(), 2, vec![unkeyed(2), unkeyed(3)]);
@@ -125,7 +126,7 @@ fn bolt_probe_is_incomplete_when_a_counted_slot_is_unreadable() {
 
 const BOLT_RECEIVER_PID: u16 = 0xc548;
 
-const SILENT_SLOT_UNIT_ID: [u8; 4] = [0xde, 0xad, 0xbe, 0xef];
+const SILENT_SLOT_UNIT_ID: UnitId = UnitId::new([0xde, 0xad, 0xbe, 0xef]);
 
 /// The receiver answers every register read at once — no arrival events, so the
 /// drain runs to its deadline and the slot is read from the pairing register —

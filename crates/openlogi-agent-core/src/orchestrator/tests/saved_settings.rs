@@ -3,6 +3,9 @@
 //! is not overwritten, and an offline device's settings are only saved.
 
 use std::collections::BTreeSet;
+
+use openlogi_core::device::UnitId;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -277,7 +280,7 @@ async fn a_replaced_receiver_slot_refuses_an_old_menu_action() {
         )
         .await;
         let before = std::fs::read_to_string(&path).unwrap();
-        let other = [0x87, 0x65, 0x43, 0x21];
+        let other = UnitId::new([0x87, 0x65, 0x43, 0x21]);
 
         *unit.lock().unwrap() = other;
         let error = agent

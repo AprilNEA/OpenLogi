@@ -1,4 +1,7 @@
 use std::sync::{Arc, Mutex};
+
+use openlogi_core::device::UnitId;
+
 use std::time::Duration;
 
 use hidpp::{
@@ -182,7 +185,7 @@ fn clear_cached_location() {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HapticRestore {
     /// The `0x0003` unit ID, or `None` for a device without that feature.
-    unit: Option<[u8; 4]>,
+    unit: Option<UnitId>,
     armed: HapticConfiguration,
 }
 
@@ -394,7 +397,7 @@ mod tests {
     const DEVICE_INFO_INDEX: u8 = 0x02;
 
     /// Holding `None`, `getDeviceInfo` answers with an error.
-    type Unit = Arc<StdMutex<Option<[u8; 4]>>>;
+    type Unit = Arc<StdMutex<Option<UnitId>>>;
 
     /// The device has `0x0003` only when `unit` is given.
     fn haptics_identified(
@@ -426,7 +429,7 @@ mod tests {
                     // getDeviceInfo: a long reply, the unit ID in payload
                     // bytes 1..5.
                     let mut response = vec![0x11, request[1], request[2], request[3], 1];
-                    response.extend_from_slice(&id);
+                    response.extend_from_slice(id.as_bytes());
                     response.resize(20, 0);
                     return Some(response);
                 }
@@ -691,7 +694,7 @@ mod tests {
         let _slot = CACHE_SLOT.lock().await;
         // Another mouse took the receiver slot after the session, with the
         // same configuration.
-        let armed_unit = Some([0x12, 0x34, 0x56, 0x78]);
+        let armed_unit = Some([0x12, 0x34, 0x56, 0x78].into());
         let unit: Unit = Arc::new(StdMutex::new(armed_unit));
         let (raw, handle) = haptics_identified(
             [0x82, 60, 0x34],
@@ -705,7 +708,7 @@ mod tests {
             .await
             .expect("arming succeeds")
             .expect("arming turned the engine on");
-        *unit.lock().expect("unit") = Some([0x9a, 0xbc, 0xde, 0xf0]);
+        *unit.lock().expect("unit") = Some([0x9a, 0xbc, 0xde, 0xf0].into());
         assert_matches!(
             restore_haptics_on(&shared, restore).await,
             Ok(HapticRestoreOutcome::OtherDevice)

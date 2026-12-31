@@ -538,7 +538,7 @@ mod tests {
         cx.update(|cx| {
             let resolver = AssetResolver::new();
             let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-            let inventories = [direct_inventory([1, 2, 3, 4])];
+            let inventories = [direct_inventory([1, 2, 3, 4].into())];
             let state = cx.new(|_| {
                 AppState::new(Sources {
                     inventories: &inventories,

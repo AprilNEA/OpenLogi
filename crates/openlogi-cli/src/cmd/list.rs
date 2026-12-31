@@ -360,14 +360,11 @@ impl fmt::Display for DeviceModelDisplay<'_> {
         }
         write!(
             f,
-            "] ext={:02x} serial={} unit_id=",
+            "] ext={:02x} serial={} unit_id={} transports=",
             model.extended_model_id,
-            model.serial_number.as_deref().unwrap_or("—")
+            model.serial_number.as_deref().unwrap_or("—"),
+            model.unit_id,
         )?;
-        for byte in model.unit_id {
-            write!(f, "{byte:02x}")?;
-        }
-        write!(f, " transports=")?;
 
         separator = "";
         for (enabled, name) in [
@@ -414,7 +411,7 @@ impl fmt::Write for LowercaseWriter<'_, '_> {
 mod format_tests {
     use openlogi_core::device::{
         BatteryLevel, BatteryStatus, DeviceKind, DeviceTransports, RawDeviceAddress,
-        StandaloneDevice,
+        StandaloneDevice, UnitId,
     };
 
     use super::{
@@ -447,7 +444,7 @@ mod format_tests {
             display_name: "G600 Gaming Mouse".into(),
             manufacturer: None,
             serial_number: None,
-            unit_id: [0; 4],
+            unit_id: UnitId::UNKNOWN,
             kind: DeviceKind::Mouse,
             online: true,
             capabilities: None,
@@ -571,7 +568,7 @@ mod format_tests {
         DeviceModelInfo {
             entity_count: 1,
             serial_number: None,
-            unit_id: [0x00, 0x01, 0x02, 0x03],
+            unit_id: [0x00, 0x01, 0x02, 0x03].into(),
             transports: DeviceTransports::default(),
             model_ids: [0xb042, 0, 0],
             extended_model_id: 0x02,

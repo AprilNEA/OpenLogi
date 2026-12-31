@@ -1,11 +1,12 @@
 use super::*;
+use openlogi_core::device::UnitId;
 
 #[test]
 fn known_offline_device_is_an_asset_sync_target() {
     let model = DeviceModelInfo {
         entity_count: 0,
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         transports: DeviceTransports::default(),
         model_ids: [0xb034, 0, 0],
         extended_model_id: 2,

@@ -66,7 +66,7 @@ pub(super) fn record(device: &str, kind: DeviceKind, unit: u8, online: bool) -> 
             slot: unit,
         }),
         serial: None,
-        unit_id: [0, 0, 0, unit],
+        unit_id: [0, 0, 0, unit].into(),
         kind,
         online,
     }

@@ -1,4 +1,4 @@
-use openlogi_core::device::DeviceKind;
+use openlogi_core::device::{DeviceKind, UnitId};
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_flow::generated as proto;
 use openlogi_flow::identity::CanonicalDeviceIdentifier;
@@ -38,7 +38,7 @@ fn join_drops_unlisted_and_unidentifiable_devices() {
         configured(KEYBOARD, Some(1)),
     ]);
     let mut keyboard = record(KEYBOARD, DeviceKind::Keyboard, 0x0b, true);
-    keyboard.unit_id = [0; 4];
+    keyboard.unit_id = UnitId::UNKNOWN;
     // The mouse is configured but absent; the presenter is present but not
     // configured; the keyboard has no serial and no unit id.
     let inventory = [

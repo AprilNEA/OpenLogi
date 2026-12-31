@@ -1,4 +1,6 @@
 use super::*;
+use openlogi_core::device::UnitId;
+
 use openlogi_core::hid::Percent;
 
 fn next_light_command(
@@ -28,7 +30,7 @@ fn light_write_failure_reaches_the_gui_state() {
         display_name: "Litra Glow".into(),
         manufacturer: Some("Logi".into()),
         serial_number: Some("glow-1".into()),
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         kind: DeviceKind::Light,
         online: true,
         capabilities: None,
@@ -248,7 +250,7 @@ fn transient_light_state_is_kept_in_memory_and_only_supported_commands_are_sent(
         display_name: "Brightness-only light".into(),
         manufacturer: Some("Test".into()),
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         kind: DeviceKind::Light,
         online: true,
         capabilities: None,

@@ -1,3 +1,4 @@
+use openlogi_core::device::UnitId;
 use openlogi_core::hid::DeviceRoute;
 
 use super::*;
@@ -121,7 +122,7 @@ fn verifier_rejects_missing_and_extra_occurrence_counts() {
         .model_info
         .as_mut()
         .expect("canonical mouse has model info")
-        .unit_id = [0; 4];
+        .unit_id = UnitId::UNKNOWN;
     let error = canonical_manifest()
         .verify(&missing, &[])
         .expect_err("missing profile occurrence must fail");

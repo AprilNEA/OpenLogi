@@ -12,7 +12,7 @@ use hidpp::channel::HidppChannel;
 use tokio::sync::{Notify, watch};
 
 use crate::{DeviceRoute, SharedChannel};
-use openlogi_core::device::DeviceInventory;
+use openlogi_core::device::{DeviceInventory, UnitId};
 use std::time::{Duration, Instant};
 
 struct Publication<Node, Channel> {
@@ -279,7 +279,7 @@ async fn pairing_confirms(
     node: &NodeId,
     slot: u8,
     wpid: u16,
-    unit: [u8; 4],
+    unit: UnitId,
 ) -> bool {
     let Some(phase) =
         crate::host_lock::lock_receiver_registers(node, Duration::from_millis(25)).await
@@ -295,7 +295,7 @@ async fn pairing_confirms(
         receiver
             .get_device_pairing_information(slot)
             .await
-            .is_ok_and(|p| p.online && p.wpid == wpid && p.unit_id == unit)
+            .is_ok_and(|p| p.online && p.wpid == wpid && p.unit_id == unit.into_inner())
     });
     matches!(
         tokio::time::timeout(Duration::from_millis(80), read).await,
@@ -309,7 +309,7 @@ async fn probe_bolt_unit(
     shared: &SharedChannel,
     gate: &crate::DeviceIoGate,
     announced: &Notify,
-) -> Option<[u8; 4]> {
+) -> Option<UnitId> {
     use crate::{HidppFeatureErrorKind, HidppOperation, WriteError};
 
     let normal_budget = Duration::from_millis(1500);
@@ -396,7 +396,7 @@ impl ChannelRegistry {
     pub fn watch_bolt_link(
         &self,
         route: &DeviceRoute,
-        expected: [u8; 4],
+        expected: UnitId,
         online: bool,
         gate: crate::DeviceIoGate,
     ) -> Option<impl Future<Output = bool> + Send + 'static> {
@@ -404,7 +404,7 @@ impl ChannelRegistry {
         let DeviceRoute::Bolt { slot, .. } = route else {
             return None;
         };
-        if expected == [0; 4] {
+        if !expected.is_known() {
             return None;
         }
         let slot = *slot;
@@ -448,7 +448,7 @@ impl ChannelRegistry {
         })
     }
 
-    fn record_link(&self, shared: &SharedChannel, unit: [u8; 4], online: bool) -> bool {
+    fn record_link(&self, shared: &SharedChannel, unit: UnitId, online: bool) -> bool {
         let mut links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = self
             .inner
@@ -499,7 +499,7 @@ impl ChannelRegistry {
     pub fn reconcile_links(
         &self,
         inventories: &mut [DeviceInventory],
-    ) -> Vec<(DeviceRoute, [u8; 4])> {
+    ) -> Vec<(DeviceRoute, UnitId)> {
         let mut links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
         let mut returned = Vec::new();
         links.retain_mut(|link| {

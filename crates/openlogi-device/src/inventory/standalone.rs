@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use openlogi_core::device::{Capabilities, DeviceKind, RawDeviceAddress, StandaloneDevice};
+use openlogi_core::device::{Capabilities, DeviceKind, RawDeviceAddress, StandaloneDevice, UnitId};
 use openlogi_device_registry::g600::{G600_DRIVER_ID, G600_NAME, matches_g600};
 use openlogi_device_registry::headset::{GAMING_HEADSET_DRIVER_ID, find_gaming_headset};
 use openlogi_device_registry::litra::find_litra;
@@ -46,7 +46,7 @@ pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<Sta
             display_name: device.name.clone(),
             manufacturer: device.manufacturer.clone(),
             serial_number: device.serial_number.clone(),
-            unit_id: [0; 4],
+            unit_id: UnitId::UNKNOWN,
             kind: DeviceKind::Light,
             online: true,
             capabilities: None,
@@ -73,7 +73,7 @@ pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<Sta
             display_name: descriptor.name.to_owned(),
             manufacturer: device.manufacturer.clone(),
             serial_number: device.serial_number.clone(),
-            unit_id: [0; 4],
+            unit_id: UnitId::UNKNOWN,
             kind: DeviceKind::Headset,
             online: true,
             capabilities: None,
@@ -100,7 +100,7 @@ pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<Sta
             display_name: G600_NAME.to_owned(),
             manufacturer: device.manufacturer.clone(),
             serial_number: device.serial_number.clone(),
-            unit_id: [0; 4],
+            unit_id: UnitId::UNKNOWN,
             kind: DeviceKind::Mouse,
             online: true,
             // Measured, not unknown: `None` would make clients presume a
