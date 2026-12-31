@@ -153,7 +153,7 @@ pub(super) async fn probe_unifying_receiver(
         .await;
     drop(registers);
 
-    let (paired, outcomes): (Vec<_>, Vec<_>) = slot_results.into_iter().flatten().unzip();
+    let (paired, outcomes): (Vec<_>, Vec<_>) = slot_results.into_iter().unzip();
 
     if paired.len() != usize::from(pairing_count) {
         debug!(
@@ -331,7 +331,7 @@ pub(in crate::inventory) async fn probe_unifying_slot(
     receiver_uid: &str,
     registers: &ReceiverRegisterPhase,
     pass: PassContext<'_>,
-) -> Option<(PairedDevice, CacheOutcome)> {
+) -> (PairedDevice, CacheOutcome) {
     let slot = event.index;
     let id = CacheKey::UnifyingSlot {
         receiver_uid: receiver_uid.to_string(),
@@ -357,10 +357,8 @@ pub(in crate::inventory) async fn probe_unifying_slot(
                 registers: Some(registers),
             },
             Some(id.clone()),
-            cached,
             event.online,
-            pass.now,
-            pass.subscriptions,
+            pass,
         ),
     )
     .await;
@@ -409,7 +407,7 @@ pub(in crate::inventory) async fn probe_unifying_slot(
         event.online,
         pass.settings_revision(slot),
     );
-    Some((device, outcome))
+    (device, outcome)
 }
 
 /// A fresh cache hit needs only an optional battery refresh; first-sight and

@@ -13,11 +13,7 @@ fn paired_slots(probe: &NodeProbe) -> Vec<u8> {
 fn bolt_probe_is_complete_when_count_matches_readable_slots() {
     // `join` yields the occupied slots in slot order, so the devices must come
     // out ordered without an explicit sort.
-    let probe = assemble_bolt_probe(
-        bolt_receiver_info(),
-        Some(2),
-        vec![bolt_slot(1), bolt_slot(2)],
-    );
+    let probe = assemble_bolt_probe(bolt_receiver_info(), 2, vec![bolt_slot(1), bolt_slot(2)]);
     assert_eq!(
         probe.verdict,
         ProbeVerdict::Healthy { complete: true },
@@ -36,7 +32,7 @@ fn bolt_probe_publishes_offline_duplicate_pairing_slot() {
     let unit_id = [0x4e, 0x51, 0x01, 0xc4];
     let probe = assemble_bolt_probe(
         bolt_receiver_info(),
-        Some(2),
+        2,
         vec![
             bolt_slot_with_identity(2, unit_id, true),
             bolt_slot_with_identity(3, unit_id, false),
@@ -65,7 +61,7 @@ fn bolt_probe_keeps_earlier_offline_duplicate_before_online_slot() {
     let unit_id = [0x4e, 0x51, 0x01, 0xc4];
     let probe = assemble_bolt_probe(
         bolt_receiver_info(),
-        Some(2),
+        2,
         vec![
             bolt_slot_with_identity(2, unit_id, false),
             bolt_slot_with_identity(3, unit_id, true),
@@ -83,7 +79,7 @@ fn bolt_probe_keeps_earlier_offline_duplicate_before_online_slot() {
 fn bolt_probe_keeps_distinct_units_of_the_same_model() {
     let probe = assemble_bolt_probe(
         bolt_receiver_info(),
-        Some(2),
+        2,
         vec![
             bolt_slot_with_identity(2, [1, 2, 3, 4], true),
             bolt_slot_with_identity(3, [1, 2, 3, 5], false),
@@ -103,7 +99,7 @@ fn bolt_probe_keeps_unkeyed_slots_separate() {
         let (device, _) = bolt_slot_with_identity(slot, [0; 4], false);
         (device, CacheOutcome::Unkeyed)
     };
-    let probe = assemble_bolt_probe(bolt_receiver_info(), Some(2), vec![unkeyed(2), unkeyed(3)]);
+    let probe = assemble_bolt_probe(bolt_receiver_info(), 2, vec![unkeyed(2), unkeyed(3)]);
 
     assert_eq!(
         paired_slots(&probe),
@@ -117,7 +113,7 @@ fn bolt_probe_is_incomplete_when_a_counted_slot_is_unreadable() {
     // Presenting a partial walk as the new truth is the #218 regression: it must
     // stay incomplete so the ledger replays the last good snapshot instead of
     // dropping the missing device.
-    let probe = assemble_bolt_probe(bolt_receiver_info(), Some(2), vec![bolt_slot(1)]);
+    let probe = assemble_bolt_probe(bolt_receiver_info(), 2, vec![bolt_slot(1)]);
     assert_eq!(
         paired_slots(&probe),
         vec![1],
@@ -127,20 +123,6 @@ fn bolt_probe_is_incomplete_when_a_counted_slot_is_unreadable() {
         probe.verdict,
         ProbeVerdict::Partial,
         "an incomplete Bolt walk is not authoritative, but the receiver answered"
-    );
-}
-
-#[test]
-fn bolt_probe_is_incomplete_when_the_count_register_is_unanswered() {
-    // A parked/unresponsive receiver channel returns no pairing count. Even with
-    // slots surfaced from arrival events, the walk can't be trusted as the whole
-    // truth.
-    let probe = assemble_bolt_probe(bolt_receiver_info(), None, vec![bolt_slot(1), bolt_slot(2)]);
-    assert_eq!(paired_slots(&probe), vec![1, 2]);
-    assert_eq!(
-        probe.verdict,
-        ProbeVerdict::Failed,
-        "no count register means we couldn't fully check"
     );
 }
 

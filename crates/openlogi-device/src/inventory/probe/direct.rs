@@ -81,7 +81,6 @@ pub(super) async fn probe_direct(
         return failed_probe(info);
     }
     let id = CacheKey::Direct(info.id.clone());
-    let cached = pass.cache.get(&id);
     // A direct device's HID node is present (it is the candidate), so probe it
     // as online. Whether the device behind it is linked is the probe's answer,
     // not this call's.
@@ -92,10 +91,8 @@ pub(super) async fn probe_direct(
             registers: None,
         },
         Some(id),
-        cached,
         true,
-        pass.now,
-        pass.subscriptions,
+        pass,
     )
     .await;
     // A HID++ 1.0 answer settles the node as surely as a completed walk: the

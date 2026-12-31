@@ -245,7 +245,7 @@ fn partial_first_probe_does_not_abandon_unread_slots_during_deferral() {
 
     // The partial walk's identifying outcome is not a complete cache-ownership
     // inventory.
-    let partial = assemble_bolt_probe(bolt_receiver_info(), Some(2), vec![bolt_slot(1)]);
+    let partial = assemble_bolt_probe(bolt_receiver_info(), 2, vec![bolt_slot(1)]);
     assert_eq!(partial.verdict, ProbeVerdict::Partial);
     pass(&mut e, partial);
     assert_eq!(e.misses.get(&unread), Some(&1));
@@ -264,7 +264,7 @@ fn partial_first_probe_does_not_abandon_unread_slots_during_deferral() {
     // can now protect only that slot, so the removed slot ages out normally.
     pass(
         &mut e,
-        assemble_bolt_probe(bolt_receiver_info(), Some(1), vec![bolt_slot(1)]),
+        assemble_bolt_probe(bolt_receiver_info(), 1, vec![bolt_slot(1)]),
     );
     for _ in 1..CACHE_MISS_GRACE {
         pass(&mut e, NodeProbe::deferred());
