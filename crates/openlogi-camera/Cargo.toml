@@ -12,7 +12,6 @@ categories = ["hardware-support"]
 
 [dependencies]
 openlogi-device-registry = { workspace = true }
-serde = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 

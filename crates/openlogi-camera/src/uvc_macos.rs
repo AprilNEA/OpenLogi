@@ -203,28 +203,6 @@ fn quiesce() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// # Errors
-/// [`ControlError::NotFound`] when no USB device matches, [`ControlError::Io`]
-/// on an IOKit failure, or [`ControlError::Unsupported`] if the camera NAKs the
-/// request.
-pub fn control_range(
-    unique_id: &str,
-    control: CameraControl,
-) -> Result<ControlRange, ControlError> {
-    let _quiesce = quiesce();
-    let dev = UsbDevice::open_for(unique_id)?;
-    dev.range(control)
-}
-
-/// Batching keeps the device-seize count down — important while the camera is
-/// streaming.
-///
-/// # Errors
-/// [`ControlError::NotFound`] when no USB device matches.
-pub fn control_ranges(unique_id: &str) -> Result<Vec<(CameraControl, ControlRange)>, ControlError> {
-    Ok(read_camera_state(unique_id)?.controls)
-}
-
-/// # Errors
 /// [`ControlError::NotFound`] when no USB device matches.
 pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
     let _quiesce = quiesce();
@@ -247,7 +225,8 @@ pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
 }
 
 /// # Errors
-/// As [`control_range`].
+/// [`ControlError::NotFound`] when no USB device matches, [`ControlError::Io`]
+/// on an IOKit failure, or [`ControlError::Unsupported`] if the camera NAKs the request.
 pub fn set_control(
     unique_id: &str,
     control: CameraControl,
@@ -259,7 +238,7 @@ pub fn set_control(
 }
 
 /// # Errors
-/// As [`control_range`].
+/// As [`set_control`].
 pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), ControlError> {
     let _quiesce = quiesce();
     let dev = UsbDevice::open_for(unique_id)?;

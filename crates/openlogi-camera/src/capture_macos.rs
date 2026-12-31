@@ -606,17 +606,6 @@ pub struct CameraStream {
 }
 
 impl CameraStream {
-    /// Shared, so polling at preview rate never copies the pixel buffer.
-    #[must_use]
-    pub fn latest_frame(&self) -> Option<Arc<Frame>> {
-        self.session
-            .sink
-            .latest
-            .lock()
-            .ok()
-            .and_then(|slot| slot.clone())
-    }
-
     /// A sole consumer that unwraps the [`Arc`] gets the pixel buffer without
     /// copying it.
     #[must_use]

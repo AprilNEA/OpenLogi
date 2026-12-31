@@ -120,24 +120,6 @@ pub fn enumerate() -> Vec<Camera> {
 }
 
 /// # Errors
-/// [`ControlError::NotFound`] when no camera matches `unique_id`,
-/// [`ControlError::Unsupported`] when the camera lacks the control.
-pub fn control_range(
-    unique_id: &str,
-    control: CameraControl,
-) -> Result<ControlRange, ControlError> {
-    let com = ComApartment::enter();
-    let dev = Device::open(&com, unique_id)?;
-    dev.range(control.prop()).map(|(range, _)| range)
-}
-
-/// # Errors
-/// [`ControlError::NotFound`] when no camera matches `unique_id`.
-pub fn control_ranges(unique_id: &str) -> Result<Vec<(CameraControl, ControlRange)>, ControlError> {
-    Ok(read_camera_state(unique_id)?.controls)
-}
-
-/// # Errors
 /// [`ControlError::NotFound`] when no camera matches `unique_id`.
 pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
     let com = ComApartment::enter();
@@ -171,7 +153,8 @@ pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
 /// Also switches the property to manual.
 ///
 /// # Errors
-/// As [`control_range`].
+/// [`ControlError::NotFound`] when no camera matches `unique_id`,
+/// [`ControlError::Unsupported`] when the camera lacks the control.
 pub fn set_control(
     unique_id: &str,
     control: CameraControl,
@@ -183,7 +166,7 @@ pub fn set_control(
 }
 
 /// # Errors
-/// As [`control_range`].
+/// As [`set_control`].
 pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), ControlError> {
     let com = ComApartment::enter();
     let dev = Device::open(&com, unique_id)?;

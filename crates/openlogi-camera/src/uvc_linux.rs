@@ -86,33 +86,6 @@ fn open(unique_id: &str) -> Result<Device, ControlError> {
 }
 
 /// # Errors
-/// [`ControlError::Unsupported`] when the camera doesn't expose the control.
-pub fn control_range(
-    unique_id: &str,
-    control: CameraControl,
-) -> Result<ControlRange, ControlError> {
-    let device = open(unique_id)?;
-    let description = describe(&device, control_id(control)).ok_or(ControlError::Unsupported)?;
-    range_of(&device, &description).ok_or(ControlError::Unsupported)
-}
-
-/// # Errors
-/// [`ControlError::NotFound`] when no node matches `unique_id`.
-pub fn control_ranges(unique_id: &str) -> Result<Vec<(CameraControl, ControlRange)>, ControlError> {
-    let device = open(unique_id)?;
-    let descriptions = query(&device)?;
-
-    Ok(CameraControl::ALL
-        .into_iter()
-        .filter_map(|control| {
-            let id = control_id(control);
-            let description = descriptions.iter().find(|d| d.id == id)?;
-            Some((control, range_of(&device, description)?))
-        })
-        .collect())
-}
-
-/// # Errors
 /// [`ControlError::NotFound`] when no node matches `unique_id`.
 pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
     let device = open(unique_id)?;

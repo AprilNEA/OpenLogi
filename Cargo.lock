@@ -6462,7 +6462,6 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-io-kit",
  "openlogi-device-registry",
- "serde",
  "thiserror 2.0.18",
  "tracing",
  "v4l",
