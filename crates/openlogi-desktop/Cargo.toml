@@ -38,11 +38,11 @@ rust-i18n = "4"
 # The raw, un-negotiated system locale for the diagnostics report; locale
 # *negotiation* lives in openlogi-ui.
 sys-locale = "0.3.2"
-gpui-updater = "0.5.3"
+gpui-updater = "0.5.4"
 # Drives updates through the Sparkle.framework `xtask macos package` embeds in
 # the release bundle. Sparkle is loaded at run time, so this builds — and is
 # inert — on every platform and in an unbundled `cargo run`.
-gpui-updater-sparkle = "0.5.3"
+gpui-updater-sparkle = "0.5.4"
 # Spawns the agent under its own macOS TCC identity (see ipc_client::spawn_agent).
 disclaim = "0.1"
 url = "2.5.8"
