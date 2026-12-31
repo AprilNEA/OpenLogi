@@ -196,9 +196,38 @@ pub enum ControlError {
     Io(String),
 }
 
+/// Attempt every planned write, retaining the first failure.
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+pub(crate) fn run_batch(
+    writes: impl IntoIterator<Item = Result<(), ControlError>>,
+) -> Option<ControlError> {
+    let mut first_error = None;
+    for result in writes {
+        if let Err(error) = result {
+            first_error.get_or_insert(error);
+        }
+    }
+    first_error
+}
+
 #[cfg(test)]
 mod tests {
     use super::{AutoToggle, CameraControl, ControlRange};
+
+    #[test]
+    fn a_batch_attempts_every_write_and_reports_the_first_failure() {
+        let mut attempted = Vec::new();
+        let error = super::run_batch((0..3).map(|index| {
+            attempted.push(index);
+            match index {
+                0 => Err(super::ControlError::Unsupported),
+                1 => Ok(()),
+                _ => Err(super::ControlError::NotFound),
+            }
+        }));
+        assert_eq!(attempted, [0, 1, 2]);
+        assert!(matches!(error, Some(super::ControlError::Unsupported)));
+    }
 
     #[test]
     fn discrete_range_rejects_missing_values() {
