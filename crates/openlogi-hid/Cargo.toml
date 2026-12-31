@@ -18,10 +18,8 @@ hidpp = { workspace = true }
 async-hid = { workspace = true }
 tokio = { workspace = true }
 futures-lite = { workspace = true }
-serde = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-futures-concurrency = "7"
 serde_json.workspace = true
 atomic-write-file = { workspace = true }
 openlogi-device = { version = "0.9.1", path = "../openlogi-device" }
@@ -29,6 +27,7 @@ openlogi-device = { version = "0.9.1", path = "../openlogi-device" }
 # A fallback for async-hid's write path on Windows, plus the composite
 # short/long endpoint handling in `transport/windows.rs`.
 [target.'cfg(target_os = "windows")'.dependencies]
+futures-concurrency = { workspace = true }
 windows-sys = { workspace = true, features = [
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Foundation",
@@ -43,6 +42,10 @@ windows-sys = { workspace = true, features = [
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-io-kit = { workspace = true, features = ["std", "hidsystem"] }
+
+[target.'cfg(not(target_os = "windows"))'.dev-dependencies]
+# The platform-independent Windows endpoint tests run on every host.
+futures-concurrency = { workspace = true }
 
 [lints]
 workspace = true

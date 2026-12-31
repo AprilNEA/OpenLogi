@@ -58,6 +58,7 @@ windows = "0.62.2"
 tokio = { version = "1", default-features = false, features = ["rt", "macros", "sync", "time"] }
 tokio-util = { version = "0.7", default-features = false }
 futures-lite = "2"
+futures-concurrency = "7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
