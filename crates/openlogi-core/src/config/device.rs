@@ -10,7 +10,7 @@ use super::button_map::{deserialize_button_map, deserialize_button_maps_by_app};
 use super::settings::{
     CameraControls, CameraStreamMode, GKeyOwner, GamingKeyMode, GestureOwner, LightSettings,
     Lighting, MomentumScrolling, OnboardMemory, ScrollResolution, SmartShift,
-    ThumbwheelSensitivity, deserialize_gesture_owner,
+    ThumbwheelSensitivity, WheelMode, deserialize_gesture_owner,
 };
 use crate::binding::{
     Action, ActionRingConfig, Binding, ButtonId, GKeyProfile, GestureDirection, KeypadPage,
@@ -258,6 +258,20 @@ pub struct DeviceConfig {
     /// action, never a per-direction gesture overlay.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_app_bindings: BTreeMap<String, BTreeMap<ButtonId, Action>>,
+    /// Per-application SmartShift wheel mode, keyed like
+    /// [`Self::per_app_bindings`] (exact id, `exe:<file>`, or `app:<alias>`).
+    /// Entering an application listed here switches the wheel to its mode;
+    /// leaving it for an unlisted application restores the device's own
+    /// [`Self::smartshift`] mode. Switching between two unlisted applications
+    /// writes nothing, so a manual toggle survives.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_wheel: BTreeMap<String, WheelMode>,
+    /// Per-application sensor DPI, keyed and switched like
+    /// [`Self::per_app_wheel`]; leaving a listed application restores the
+    /// device's own [`Self::dpi`]. The sensor does the scaling, so a per-app
+    /// speed adds no host-side processing to pointer movement.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_dpi: BTreeMap<String, Dpi>,
     /// Host-rendered Actions Ring settings and complete per-application layouts.
     #[serde(default, skip_serializing_if = "ActionRingConfig::is_default")]
     pub action_ring: ActionRingConfig,
@@ -499,6 +513,8 @@ impl Default for DeviceConfig {
             bindings: BTreeMap::new(),
             disabled_gestures: BTreeMap::new(),
             per_app_bindings: BTreeMap::new(),
+            per_app_wheel: BTreeMap::new(),
+            per_app_dpi: BTreeMap::new(),
             action_ring: ActionRingConfig::default(),
             dpi_presets: Vec::new(),
             dpi: None,
@@ -650,6 +666,10 @@ struct RawDeviceConfig {
     #[serde(default, deserialize_with = "deserialize_button_maps_by_app")]
     per_app_bindings: BTreeMap<String, BTreeMap<ButtonId, Action>>,
     #[serde(default)]
+    per_app_wheel: BTreeMap<String, WheelMode>,
+    #[serde(default)]
+    per_app_dpi: BTreeMap<String, Dpi>,
+    #[serde(default)]
     action_ring: ActionRingConfig,
     #[serde(default, deserialize_with = "deserialize_dpi_presets")]
     dpi_presets: Vec<Dpi>,
@@ -749,6 +769,8 @@ impl From<RawDeviceConfig> for DeviceConfig {
             bindings,
             disabled_gestures: raw.disabled_gestures,
             per_app_bindings: raw.per_app_bindings,
+            per_app_wheel: raw.per_app_wheel,
+            per_app_dpi: raw.per_app_dpi,
             action_ring: raw.action_ring,
             dpi_presets: raw.dpi_presets,
             dpi: raw.dpi,
