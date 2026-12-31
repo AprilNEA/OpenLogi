@@ -19,31 +19,34 @@ use super::{HIDPP_OPERATION_TIMEOUT, timed_hidpp};
 use crate::write::{host_slot_is_paired, read_host_friendly_name};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct HostSlot {
-    /// Some devices report `Empty` for every slot, also for paired slots that
-    /// store a real name (an MX Vertical, #1709). A stored name is therefore
-    /// evidence of a pairing, as in [`super::host_slot_is_empty`].
-    pub(super) empty: bool,
-    pub(super) name: Option<String>,
+enum HostSlot {
+    Empty,
+    /// A paired slot may have no friendly name.
+    Paired(Option<String>),
 }
 
 /// Indexed by zero-based host.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct HostTable(pub(super) Vec<HostSlot>);
+pub(super) struct HostTable(Vec<HostSlot>);
 
 impl HostTable {
     pub(super) fn is_empty_slot(&self, host: u8) -> bool {
-        self.slot(host).is_some_and(|slot| slot.empty)
+        matches!(self.slot(host), Some(HostSlot::Empty))
     }
 
     pub(super) fn name(&self, host: u8) -> Option<&str> {
-        self.slot(host).and_then(|slot| slot.name.as_deref())
+        match self.slot(host) {
+            Some(HostSlot::Paired(name)) => name.as_deref(),
+            Some(HostSlot::Empty) | None => None,
+        }
     }
 
     fn hosts_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = u8> + 'a {
         (0..=u8::MAX)
             .zip(&self.0)
-            .filter(move |(_, slot)| !slot.empty && slot.name.as_deref() == Some(name))
+            .filter(
+                move |(_, slot)| matches!(slot, HostSlot::Paired(Some(stored)) if stored == name),
+            )
             .map(|(host, _)| host)
     }
 
@@ -157,9 +160,10 @@ async fn read_slots(feature: &HostsInfoFeature) -> Result<HostTable, Hidpp20Erro
         } else {
             None
         };
-        slots.push(HostSlot {
-            empty: !host_slot_is_paired(slot),
-            name,
+        slots.push(if host_slot_is_paired(slot) {
+            HostSlot::Paired(name)
+        } else {
+            HostSlot::Empty
         });
     }
     Ok(HostTable(slots))
@@ -200,9 +204,9 @@ mod tests {
         HostTable(
             slots
                 .iter()
-                .map(|name| HostSlot {
-                    empty: name.is_none(),
-                    name: name.map(str::to_owned),
+                .map(|name| match name {
+                    Some(name) => HostSlot::Paired(Some((*name).to_owned())),
+                    None => HostSlot::Empty,
                 })
                 .collect(),
         )
@@ -258,20 +262,15 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_slot_never_matches_a_name() {
-        let keyboard = table(&[Some("Desk"), None, None]);
-        let mut follower = table(&[None, Some("Desk"), None]);
-        follower.0[1].empty = true;
-        assert_eq!(follower_host(Some(&keyboard), Some(&follower), 0), 0);
-    }
-
-    #[test]
     fn only_an_explicitly_empty_slot_is_empty() {
-        let keyboard = table(&[Some("Desk"), None]);
+        let mut keyboard = table(&[Some("Desk"), None]);
+        keyboard.0.push(HostSlot::Paired(None));
         assert!(!keyboard.is_empty_slot(0));
         assert!(keyboard.is_empty_slot(1));
+        assert!(!keyboard.is_empty_slot(2));
+        assert_eq!(keyboard.name(2), None);
         assert!(
-            !keyboard.is_empty_slot(2),
+            !keyboard.is_empty_slot(3),
             "a slot outside the table is not known to be empty"
         );
     }

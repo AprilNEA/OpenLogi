@@ -346,7 +346,6 @@ async fn a_prepared_switch_writes_only_when_applied() {
         .await
         .expect("a paired slot must be switchable");
 
-    assert_eq!(prepared.host(), 1);
     assert!(prepared.is_required());
     assert!(!wrote_set_current_host(&handle, 1));
     assert!(prepared.apply().await.expect("the write is acknowledged"));
@@ -725,7 +724,6 @@ fn a_diverted_report_without_a_host_key_releases_it() {
 #[test]
 fn only_a_switch_away_from_this_host_is_a_departure() {
     let position = KeyboardPosition {
-        feature_index: CHANGE_HOST_INDEX,
         version: 2,
         host_count: 3,
         current_host: 1,
@@ -1650,7 +1648,6 @@ async fn a_graceful_stop_restores_a_held_host_key_without_waiting() {
 #[test]
 fn a_departure_queued_before_the_channel_changed_still_moves_the_linked_devices() {
     let position = KeyboardPosition {
-        feature_index: 3,
         version: 2,
         host_count: 3,
         current_host: 0,
@@ -1688,7 +1685,6 @@ async fn an_offline_receiver_slot_keeps_a_queued_departure_but_drops_a_press() {
     registry.replace_node(node.clone(), [route], Arc::clone(&channel));
     registry.replace_node(node, [], channel);
     let position = KeyboardPosition {
-        feature_index: 3,
         version: 2,
         host_count: 3,
         current_host: 0,
@@ -1783,7 +1779,6 @@ async fn an_offline_receiver_departure_restores_when_its_slot_returns_on_the_sam
 fn a_rename_queued_before_a_departure_drops_the_old_slot_names() {
     // The keyboard is leaving, so the session cannot read the names again.
     let position = KeyboardPosition {
-        feature_index: 3,
         version: 2,
         host_count: 3,
         current_host: 0,
@@ -1794,7 +1789,7 @@ fn a_rename_queued_before_a_departure_drops_the_old_slot_names() {
     triggers_tx
         .send(HostTrigger::Announced(HostChangeRequest { from: 0, to: 1 }))
         .unwrap();
-    let mut hosts = KeyboardHosts::with_table(HostTable(Vec::new()));
+    let mut hosts = KeyboardHosts::with_table(HostTable::default());
     assert_eq!(
         queued_departure(&mut triggers, position, &mut hosts),
         Some(HostSwitchStop::Departed(1))

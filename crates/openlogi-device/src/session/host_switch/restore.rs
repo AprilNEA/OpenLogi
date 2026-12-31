@@ -164,7 +164,6 @@ mod tests {
     use crate::{ChannelPool, DeviceRoute};
 
     const POSITION: KeyboardPosition = KeyboardPosition {
-        feature_index: 0x04,
         version: 0,
         host_count: 3,
         current_host: 0,

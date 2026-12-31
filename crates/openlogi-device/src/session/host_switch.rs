@@ -546,7 +546,6 @@ enum HostTrigger {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct KeyboardPosition {
-    feature_index: u8,
     version: u8,
     host_count: u8,
     current_host: u8,
@@ -595,7 +594,6 @@ impl KeyboardPosition {
                 }
             };
         Ok(Self {
-            feature_index: change_host.index,
             version: change_host.version,
             host_count: state.host_count,
             current_host: state.current_host,
@@ -1090,12 +1088,6 @@ async fn ensure_unit_id(device: &mut Device, expected: [u8; 4]) -> Result<(), Ho
 pub struct PreparedHostSwitch(PreparedHostChange);
 
 impl PreparedHostSwitch {
-    /// The zero-based destination host slot.
-    #[must_use]
-    pub const fn host(&self) -> u8 {
-        self.0.host
-    }
-
     /// Whether the device still has to move.
     #[must_use]
     pub const fn is_required(&self) -> bool {
