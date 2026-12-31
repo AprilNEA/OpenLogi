@@ -1,0 +1,14 @@
+# Owner: inject::macos::event::SyntheticEvent — tags every event OpenLogi creates and drains what CGEventPost autoreleases.
+id: inject-event-post-owner
+language: rust
+severity: error
+message: Build and post through inject::macos::event::SyntheticEvent so the event carries the synthetic tag and its autoreleased data is drained on this thread.
+files:
+  - crates/openlogi-inject/src/inject/macos.rs
+  - crates/openlogi-inject/src/inject/macos/**/*.rs
+ignores:
+  - crates/openlogi-inject/src/inject/macos/event.rs
+rule:
+  any:
+    - pattern: $EVENT.post($LOCATION)
+    - pattern: CGEventSource::new($STATE)

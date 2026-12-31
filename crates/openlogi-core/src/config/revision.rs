@@ -1,10 +1,7 @@
-//! The revision of `config.toml`, which tells a reader of a save from a
-//! reader of a later edit.
-
 use serde::{Deserialize, Serialize};
 
-/// A digest of the exact text of a config file. Two readers of the same text
-/// agree on it, and any edit of the text changes it.
+/// Two readers of the same text agree on it, and any edit of the text changes
+/// it.
 ///
 /// The default revision is the revision of no file: it matches no file that
 /// is read.

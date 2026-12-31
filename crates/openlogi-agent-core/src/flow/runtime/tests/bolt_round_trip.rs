@@ -33,8 +33,7 @@ const NOWHERE: u8 = u8::MAX;
 const CHANGE_HOST: u8 = 4;
 const DEVICE_INFORMATION: u8 = 5;
 
-/// One `ChangeHost` write: the device's unit, the host that wrote it, and the
-/// host it names.
+/// The device's unit, the host that wrote it, and the host it names.
 type SwitchWrite = (u8, u8, u8);
 
 /// Both receivers can address the same pairings. A simulated device answers
@@ -90,7 +89,6 @@ impl Radio {
     }
 }
 
-/// What a host's inventory lists: the mouse always online, and the keyboard.
 fn listed(keyboard: bool) -> Arc<[InventoryDevice]> {
     Arc::from([
         record(MOUSE, DeviceKind::Mouse, MOUSE_UNIT, true),
@@ -163,8 +161,7 @@ async fn bolt_host(
     }
 }
 
-/// Two connected hosts and the radio between them. The mouse starts on the
-/// left host although both inventories list it online.
+/// The mouse starts on the left host although both inventories list it online.
 struct Pair {
     left: Host,
     left_key: PublicKey,
@@ -175,7 +172,6 @@ struct Pair {
 }
 
 impl Pair {
-    /// Start both hosts with the keyboard on the left one.
     async fn start() -> Self {
         let (writes, switches) = mpsc::unbounded_channel();
         let radio = Radio {
@@ -246,7 +242,6 @@ async fn cross_at(host: &Host, side: EdgeSide) {
         .expect("the actor is running");
 }
 
-/// Wait until `host` tells peers that it holds the device, or that it does not.
 async fn wait_for_local_hold(host: &Host, unit: u8, held: bool) {
     let mut state = host.runtime.published_state.clone();
     tokio::time::timeout(

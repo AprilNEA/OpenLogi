@@ -12,8 +12,6 @@ use xshell::Shell;
 
 use super::{Host, Step};
 
-/// A job in `ci.yml`, plus the focused suites that are not jobs of their own.
-///
 /// Declaration order is workflow order — it is what a default run follows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, EnumIter)]
 pub(crate) enum Job {
@@ -32,34 +30,27 @@ pub(crate) enum Job {
     ClippyWindows,
     ClippyMacos,
     Wasm,
-    /// Portable locale parity plus the desktop end-to-end key-resolution tests.
     I18n,
-    /// The bincode/tarpc golden wire format. Part of the test jobs.
     Wire,
 }
 
-/// Everything about a job that is a fact rather than behaviour.
-///
 /// One row per job, returned from one match, so the compiler is what proves
 /// every job has a full set of facts — and adding a job is one row rather than
 /// an edit to four parallel matches.
 #[derive(Clone, Copy)]
 struct Spec {
-    /// The CI `name:`, with any matrix leg left out. Also the summary's label,
-    /// unless the plan fills that leg in.
+    /// The CI `name:`, with any matrix leg left out.
     name: &'static str,
-    /// The other names it answers to: the workflow job id, short forms.
+    /// The workflow job id and short forms.
     aliases: &'static [&'static str],
     /// CI renders the matrix leg into the name (`tests (macos, arm64)`), so a
     /// name copied out of a run can only match on a prefix.
     prefix: Option<&'static str>,
-    /// The hosts that can run this job at all. Anywhere else it is skipped and
-    /// the summary names it as not run.
+    /// Anywhere else the job is skipped and the summary names it as not run.
     hosts: &'static [Host],
-    /// Part of a bare `cargo xtask ci`. The focused suites are not.
     in_default_run: bool,
-    /// What `--list` says about it: the trap, or how a local run differs from
-    /// CI's. Empty when the command speaks for itself.
+    /// The trap, or how a local run differs from CI's. Empty when the command
+    /// speaks for itself.
     caveat: &'static str,
 }
 
@@ -90,7 +81,6 @@ fn default_spec(
     }
 }
 
-/// A CI job that only the named hosts can run, with no matrix leg in its name.
 fn host_spec(
     name: &'static str,
     aliases: &'static [&'static str],
@@ -223,25 +213,20 @@ impl Job {
         }
     }
 
-    /// The jobs a bare `cargo xtask ci` runs — every job in `ci.yml`, in
-    /// workflow order. Every test job is in it: on a host that cannot run one
-    /// of them, a named skip is the honest report, and silence is not.
+    /// Every test job is in it: on a host that cannot run one of them, a named skip
+    /// is the honest report, and silence is not.
     pub(crate) fn default_run() -> impl Iterator<Item = Self> {
         Self::iter().filter(|job| job.spec().in_default_run)
     }
 
-    /// The suites that are not jobs of their own — the other half of
-    /// [`Job::default_run`].
     pub(crate) fn focused() -> impl Iterator<Item = Self> {
         Self::iter().filter(|job| !job.spec().in_default_run)
     }
 
-    /// The CI `name:`, before a plan fills in the matrix leg this host covers.
     pub(crate) fn name(self) -> &'static str {
         self.spec().name
     }
 
-    /// The hosts CI gives this job, as `--list` names them.
     pub(crate) fn runs_on(self) -> String {
         let hosts = self.spec().hosts;
         if hosts == Host::ANY {
@@ -254,13 +239,11 @@ impl Job {
             .join(", ")
     }
 
-    /// The trap worth knowing, or how a local run differs from CI's.
     pub(crate) fn caveat(self) -> &'static str {
         self.spec().caveat
     }
 
-    /// Every name this job answers to, the matrix-leg prefix included. Only the
-    /// drift tests enumerate them; resolution goes through
+    /// Only the drift tests enumerate them; resolution goes through
     /// [`Job::answers_to`].
     #[cfg(test)]
     pub(crate) fn names(self) -> impl Iterator<Item = &'static str> {
@@ -270,7 +253,6 @@ impl Job {
             .chain(spec.prefix)
     }
 
-    /// The jobs a name on the command line selects.
     pub(crate) fn resolve(name: &str) -> Option<Vec<Self>> {
         if let Some((_, jobs)) = GROUPS
             .iter()
@@ -309,19 +291,15 @@ impl Job {
     }
 }
 
-/// What a job will do on this host.
 pub(crate) struct Plan {
-    /// What the summary calls this job: the CI `name:`, with the matrix leg
-    /// this host covers filled in.
+    /// The CI `name:`, with the matrix leg this host covers filled in.
     pub(crate) label: String,
-    /// How this host's run differs from CI's.
     pub(crate) notes: Vec<String>,
     pub(crate) action: Action,
 }
 
 pub(crate) enum Action {
     Run(Vec<Step>),
-    /// Why this host cannot reproduce the job.
     Skip(String),
 }
 
@@ -342,8 +320,8 @@ impl Plan {
         }
     }
 
-    /// Fill in the matrix leg this host covers, or say that the command is a
-    /// proxy for the CI job rather than the job itself.
+    /// For the matrix leg this host covers, or for a command that is a proxy for
+    /// the CI job rather than the job itself.
     fn label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self

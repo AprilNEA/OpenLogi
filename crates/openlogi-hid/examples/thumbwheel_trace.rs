@@ -1,13 +1,11 @@
-//! Dump one thumb wheel's raw `0x2150` `thumbwheelEvent` reports.
-//!
 //! The wheel reports rotation, a capacitive `single_tap`, and where the report
 //! sits in the life cycle of a roll (`rotation_status`, byte 4) — and firmware
 //! does not always populate all three. This prints the wire bytes next to
 //! their decoded form so a device's actual behavior can be checked against the
 //! spec before trusting a field.
 //!
-//! Quit OpenLogi first: one HID node cannot serve two channels, and the agent
-//! holds one whenever it captures.
+//! Quit OpenLogi first: the agent holds a channel on the node whenever it
+//! captures.
 //!
 //! ```sh
 //! cargo run -p openlogi-hid --example thumbwheel_trace -- <receiver-uid> <slot>
@@ -20,7 +18,6 @@ use std::time::Duration;
 use openlogi_hid::thumbwheel::{self, Thumbwheel, WheelDirection};
 use openlogi_hid::{ChannelPool, DeviceRoute, host};
 
-/// Seconds the wheel stays diverted while reports are printed.
 const WATCH: Duration = Duration::from_secs(30);
 
 #[tokio::main(flavor = "current_thread")]

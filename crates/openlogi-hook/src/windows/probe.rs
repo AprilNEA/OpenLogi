@@ -1,5 +1,3 @@
-//! Flow's pointer and display queries on Windows.
-//!
 //! The desktop space is the virtual-screen coordinates that `GetCursorPos`,
 //! `GetMonitorInfoW` and `SetCursorPos` use for this thread. The three calls
 //! agree with each other in every DPI-awareness mode, so no per-monitor scale
@@ -22,7 +20,7 @@ use windows_sys::core::BOOL;
 use super::hook::key_held;
 use crate::{DesktopPoint, DisplayBounds, KeyModifiers, PointerState, WarpError};
 
-/// The Windows probe. Win32 needs no connection, so it holds nothing.
+/// Win32 needs no connection, so it holds nothing.
 pub(crate) struct Probe;
 
 impl Probe {
@@ -93,9 +91,7 @@ impl Probe {
     }
 }
 
-/// `EnumDisplayMonitors` callback: append one monitor's bounds to the
-/// `Vec<DisplayBounds>` that `data` points to. A monitor that disappears
-/// during the enumeration is skipped.
+/// A monitor that disappears during the enumeration is skipped.
 unsafe extern "system" fn collect_monitor(
     monitor: HMONITOR,
     _dc: HDC,
@@ -128,7 +124,6 @@ fn bounds(rect: RECT) -> DisplayBounds {
     }
 }
 
-/// The nearest virtual-screen pixel, which Win32 carries as an `i32`.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the rounded value is clamped to the i32 range before conversion"

@@ -1,11 +1,7 @@
-//! Inventory readiness and what every mutator republishes.
-
 use super::*;
 
-/// An *empty* snapshot still flips the health to `Ready`: the watcher only
-/// forwards completed enumerations, so "checked and found nothing" must not
-/// be reported as "still scanning" — that's the whole distinction the
-/// health exists to carry.
+/// The watcher only forwards completed enumerations, so "checked and found
+/// nothing" must not be reported as "still scanning".
 #[test]
 fn empty_refresh_marks_inventory_ready() {
     let mut orch = orchestrator(Config::default());
@@ -14,10 +10,6 @@ fn empty_refresh_marks_inventory_ready() {
     assert_eq!(orch.inventory_health(), InventoryHealth::Ready);
 }
 
-/// `Unavailable` is a startup-only downgrade: it reports "enumeration has
-/// never worked", recovers when a snapshot finally lands, and never
-/// clobbers a live device set on a mid-session failure (mirroring the
-/// watcher's keep-last-snapshot policy).
 #[test]
 fn unavailable_only_downgrades_a_pending_inventory() {
     let mut orch = orchestrator(Config::default());
@@ -56,8 +48,8 @@ fn every_inventory_mutator_republishes_what_the_ipc_server_answers() {
     assert_eq!(published.standalone, orch.standalone());
     assert_eq!(published.inventory.len(), 1);
 
-    // A camera sample and a config reload are the other two facts the cell
-    // carries; both must reach it from inside the mutator.
+    // A camera sample and a config reload must also reach the cell from inside
+    // the mutator.
     orch.set_camera_active(true);
     assert!(observable.snapshot().camera_active);
 

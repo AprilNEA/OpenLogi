@@ -81,8 +81,6 @@ pub enum FlowConfigError {
     },
 }
 
-/// Pinned Ed25519 identity of a Flow peer.
-///
 /// The persisted form is canonical: `ed25519:` and 64 lowercase hex digits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -155,8 +153,6 @@ impl fmt::Display for FlowPublicKey {
     }
 }
 
-/// User-visible name of a Flow peer.
-///
 /// Non-empty, without surrounding whitespace or control characters, and never
 /// `self`, which `peer_channels` reserves for this machine.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -252,25 +248,19 @@ impl From<FlowHostSlot> for u8 {
     }
 }
 
-/// Cross-machine Flow settings.
-///
-/// This is persisted configuration only. Discovery, transport, and device
-/// handoff live outside `openlogi-core`. Every value upholds:
+/// Every value upholds:
 ///
 /// - peer names and public keys are unique;
 /// - each layout entry names a configured peer, and each edge appears once;
 /// - device keys are unique physical-device keys;
 /// - each device has a `self` slot, maps only configured peers, and uses each
 ///   slot at most once.
-///
-/// Edit a value through [`Self::into_parts`] and `FlowConfig::try_from`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "FlowConfigParts", into = "FlowConfigParts")]
 pub struct FlowConfig {
     /// Whether Flow handoff is enabled. Carries no invariant.
     pub enabled: bool,
-    /// Whether the Control modifier must be held while crossing a configured
-    /// screen edge. Carries no invariant.
+    /// Whether Control must be held to cross an edge. Carries no invariant.
     pub require_modifier: bool,
     peers: Vec<FlowPeer>,
     layout: Vec<FlowLayout>,
@@ -278,8 +268,7 @@ pub struct FlowConfig {
 }
 
 impl FlowConfig {
-    /// Whether this value is exactly the implicit default and can be omitted
-    /// from `config.toml`.
+    /// Whether this is the implicit default, which `config.toml` omits.
     #[must_use]
     pub fn is_default(&self) -> bool {
         self == &Self::default()
@@ -393,16 +382,13 @@ fn validate(parts: &FlowConfigParts) -> Result<(), FlowConfigError> {
 }
 
 /// Unvalidated `[flow]` contents: the persisted shape and the editing form.
-///
-/// Convert with `FlowConfig::try_from` to check every invariant.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FlowConfigParts {
     /// Whether Flow handoff is enabled.
     #[serde(default)]
     pub enabled: bool,
-    /// Whether the Control modifier must be held while crossing a configured
-    /// screen edge.
+    /// Whether Control must be held to cross a configured screen edge.
     #[serde(default)]
     pub require_modifier: bool,
     /// Trusted peer machines.
@@ -424,8 +410,8 @@ pub struct FlowPeer {
     pub name: FlowPeerName,
     /// Peer's pinned Ed25519 public key.
     pub public_key: FlowPublicKey,
-    /// Manual hostnames or IP addresses used when mDNS cannot reach this peer.
-    /// Hostnames are kept intact for resolution by the networking layer.
+    /// Used when mDNS cannot reach this peer. Hostnames are kept intact for
+    /// resolution by the networking layer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub addresses: Vec<String>,
 }
@@ -454,13 +440,10 @@ pub enum FlowEdge {
     Bottom,
 }
 
-/// One device participating in Flow.
-///
-/// Persisted as `key` plus `peer_channels`, a map from `self` and peer names
-/// to slots. Every value has a `self` slot and uses each slot at most once.
-/// The key is the device's identity key, `serial:` or `unit:`: peers name a
-/// device by its identity, and a route key such as `receiver:<uid>:slot:<n>`
-/// cannot be matched against one.
+/// Persisted as `key` plus `peer_channels`, a map from `self` and peer names to
+/// slots. The key is the device's identity key, `serial:` or `unit:`: peers
+/// name a device by its identity, and a route key such as
+/// `receiver:<uid>:slot:<n>` cannot be matched against one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "FlowDeviceWire", into = "FlowDeviceWire")]
 pub struct FlowDevice {
@@ -470,9 +453,8 @@ pub struct FlowDevice {
 }
 
 impl FlowDevice {
-    /// Validates that `key` is an identity key and that this machine and each
-    /// peer use distinct slots. The key is stored in the inventory's
-    /// lowercase form, so it matches the device in any case it was written.
+    /// The key is stored in the inventory's lowercase form, so it matches the
+    /// device in any case it was written.
     pub fn new(
         key: PhysicalDeviceKey,
         self_slot: FlowHostSlot,

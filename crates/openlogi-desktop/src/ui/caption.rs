@@ -1,9 +1,6 @@
-//! The window controls of a window without a native caption
-//! ([`crate::windows::CAPTION_IN_HEADER`]).
-//!
 //! The platform's own glyphs, because every other window on the desktop has the
-//! same three, on chips of the height and radius of the actions beside them.
-//! Clicks need no handlers: the control areas are hit-tested by the OS.
+//! same three. Clicks need no handlers: the control areas are hit-tested by the
+//! OS.
 
 use gpui::{
     Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rgba, Styled as _,
@@ -25,7 +22,6 @@ const GLYPH_CLOSE: &str = "\u{E8BB}";
 const CELL_W: Pixels = px(40.);
 const CORNER_CELL_W: Pixels = px(52.);
 const CHIP_W: Pixels = px(36.);
-/// Room the top bar leaves for the controls.
 pub(crate) const CONTROLS_W: Pixels = px(132.);
 
 /// The red Windows uses for a hovered close button.
@@ -75,8 +71,7 @@ fn button(
         )
 }
 
-/// Minimize, maximize and close, pinned to the window's top-right corner so no
-/// page layout can push them out of it.
+/// Pinned to the window's corner so no page layout can push them out of it.
 pub(crate) fn window_controls(window: &Window, pal: Palette) -> impl IntoElement {
     let neutral = || Hover {
         fill: pal.control_hover,
@@ -119,8 +114,6 @@ pub(crate) fn window_controls(window: &Window, pal: Palette) -> impl IntoElement
         ))
 }
 
-/// The drag strip for a frame with no top bar: loading, error and permission
-/// screens. Titled like the taskbar entry.
 pub(crate) fn caption_row(pal: Palette) -> impl IntoElement {
     h_flex()
         .id("caption-row")

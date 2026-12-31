@@ -1,5 +1,3 @@
-//! Per-device RGB keyboard lighting settings.
-
 use openlogi_core::config::Lighting;
 use openlogi_core::device_order::PhysicalDeviceKey;
 use tracing::debug;
@@ -19,8 +17,7 @@ impl AppState {
             })
             .unwrap_or_default()
     }
-    /// The stored lighting config for `key` on `route_key`, or `None` when
-    /// unset (or overridden to unset on that link).
+    /// `None` also when overridden to unset on that link.
     #[must_use]
     pub fn lighting_for(&self, key: &str, route_key: &str) -> Option<Lighting> {
         if PhysicalDeviceKey::is_transient(key)

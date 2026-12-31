@@ -41,13 +41,11 @@ pub struct ReceiverDescriptor {
 /// probe, so this bounds its slot walk as well as what the GUI lists.
 pub const BOLT_PAIRING_SLOTS: u8 = 6;
 
-/// Pairing slots on a Logitech Unifying receiver, which pairs up to six
-/// devices.
 const UNIFYING_PAIRING_SLOTS: u8 = 6;
 
 impl ReceiverDescriptor {
-    /// How many devices this receiver can pair, or `None` where the count is
-    /// not recorded: Nano and Lightspeed receivers differ by model.
+    /// `None` where the count is not recorded: Nano and Lightspeed receivers
+    /// differ by model.
     #[must_use]
     pub const fn pairing_slots(&self) -> Option<u8> {
         match self.brand {
@@ -67,12 +65,8 @@ impl ReceiverDescriptor {
     }
 }
 
-/// All receiver identities supported by OpenLogi.
-///
 /// Each entry is a protocol claim and must be backed by hardware verification
-/// or an established reference implementation. Marketing families and protocol
-/// families are recorded separately: Nano and Lightspeed currently use
-/// [`ReceiverProtocol::Unifying`].
+/// or an established reference implementation.
 pub const RECEIVERS: &[ReceiverDescriptor] = &[
     ReceiverDescriptor::logitech(0xc52b, ReceiverBrand::Unifying, ReceiverProtocol::Unifying),
     ReceiverDescriptor::logitech(0xc532, ReceiverBrand::Unifying, ReceiverProtocol::Unifying),

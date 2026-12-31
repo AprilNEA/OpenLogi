@@ -3,7 +3,6 @@ use openlogi_core::paths::CONFIG_FILE;
 
 use super::*;
 
-/// Two channels: "Desk" on channel 1, the current one, and nothing on 2.
 fn hosts(name: &str) -> EasySwitchHosts {
     EasySwitchHosts {
         current: Some(0),
@@ -52,7 +51,6 @@ fn read(name: &'static str) -> Step {
     })
 }
 
-/// A rename of channel 1 (slot 0) to " Studio " answered with `response`.
 fn rename(response: Result<EasySwitchHosts, WriteError>) -> Step {
     Box::new(move |request| {
         let AgentRequest::RenameEasySwitchHost {

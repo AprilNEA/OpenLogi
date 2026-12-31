@@ -17,8 +17,8 @@ use crate::receiver_access::{ExclusiveAccessReason, ReceiverAccess, ReceiverRequ
 
 const DEPARTURE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// One resolved link. Config keys are converted to live routes by the
-/// orchestrator so the transport watcher never needs to understand inventory.
+/// Config keys are converted to live routes by the orchestrator so the transport
+/// watcher never needs to understand inventory.
 ///
 /// The keyboard's session moves the targets itself when the keyboard
 /// switches by itself. A diverted host key instead becomes a transition that
@@ -32,7 +32,7 @@ pub struct HostSwitchLink {
 }
 
 impl HostSwitchLink {
-    /// Every device of the link: its session and its transition talk to all.
+    /// The link's session and its transition talk to all of these.
     fn routes(&self) -> Vec<DeviceRoute> {
         std::iter::once(&self.keyboard)
             .chain(&self.targets)
@@ -44,7 +44,6 @@ impl HostSwitchLink {
 /// Read-only, lossless, coalescing view of resolved links.
 pub type HostSwitchLinks = watch::Receiver<std::sync::Arc<Vec<HostSwitchLink>>>;
 
-/// A request to move a whole link to another host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LinkedSwitchRequest {
     /// The keyboard or one of its targets: the device whose action asked.
@@ -54,9 +53,8 @@ struct LinkedSwitchRequest {
     host: u8,
 }
 
-/// Moves a keyboard and the pointing devices linked to it together, the way
-/// pressing one of the keyboard's host keys does: the manager restores the
-/// keyboard's host keys, moves the targets, and moves the keyboard last.
+/// The manager restores the keyboard's host keys, moves the targets, and moves
+/// the keyboard last.
 ///
 /// Only the latest request is kept, and a request no published link
 /// answers for is refused, so the caller can move the one device instead.
@@ -76,10 +74,9 @@ impl LinkedHostSwitch {
         }
     }
 
-    /// Ask to move the link `route` belongs to, as its keyboard or one of
-    /// its targets, to the keyboard's slot `host`. Returns `false`, and
-    /// sends nothing, when no published link has `route`: its keyboard is
-    /// offline, or nothing links it.
+    /// `host` is the keyboard's slot. Returns `false`, and sends nothing, when
+    /// no published link has `route`: its keyboard is offline, or nothing links
+    /// it.
     #[must_use = "a refused request moves nothing, so the caller must move the device itself"]
     pub fn request(&self, route: &DeviceRoute, host: u8) -> bool {
         if link_for(&self.links.borrow(), route).is_none() {
@@ -98,13 +95,11 @@ impl LinkedHostSwitch {
 }
 
 impl Default for LinkedHostSwitch {
-    /// A handle with no links, which refuses every request.
     fn default() -> Self {
         Self::new(&watch::channel(std::sync::Arc::new(Vec::new())).1)
     }
 }
 
-/// The published link that `route` belongs to, as its keyboard or a target.
 fn link_for<'a>(
     published: &'a [HostSwitchLink],
     route: &DeviceRoute,
@@ -153,8 +148,8 @@ pub fn spawn(
     })
 }
 
-/// Identity of one spawned host-switch session. A completion settles only the
-/// slot carrying its epoch, so a stale task cannot settle its successor.
+/// A completion settles only the slot carrying its epoch, so a stale task cannot
+/// settle its successor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SessionEpoch(u64);
 
@@ -275,9 +270,9 @@ struct HostSwitchManagerState {
     task_failed: bool,
 }
 
-/// Why the sessions are stopped. Only a queued linked switch waits for a held
-/// host key before the keys are handed back: an exit, whose deadline has no
-/// room for the wait, and a receiver wanted elsewhere hand them back at once.
+/// Only a queued linked switch waits for a held host key before the keys are
+/// handed back: an exit, whose deadline has no room for the wait, and a receiver
+/// wanted elsewhere hand them back at once.
 fn stop_reason(
     terminal: bool,
     receiver_wanted_elsewhere: bool,
@@ -325,9 +320,9 @@ impl HostSwitchManagerState {
         }
     }
 
-    /// Whether a linked switch for `keyboard` is queued. It was asked for
-    /// after the session or restore that ends now began, so the host that one
-    /// asked for (a key press) loses to it: the newest request wins.
+    /// A queued switch was asked for after the session or restore that ends now
+    /// began, so the host that one asked for (a key press) loses to it: the
+    /// newest request wins.
     fn switch_queued_for(&self, keyboard: &DeviceRoute) -> bool {
         matches!(
             &self.transition,
@@ -335,10 +330,8 @@ impl HostSwitchManagerState {
         )
     }
 
-    /// Queue `request` as a transition of its link, as a diverted host key
-    /// queues one: every session then stops and restores its keyboard
-    /// before the link moves. A request no published link answers for, or
-    /// one that arrives while a transition is already switching, is dropped.
+    /// As for a diverted host key, every session then stops and restores its
+    /// keyboard before the link moves.
     fn request_switch(&mut self, published: &[HostSwitchLink], request: &LinkedSwitchRequest) {
         let Some(link) = link_for(published, &request.route) else {
             debug!(route = %request.route, "linked host switch for an unlinked device — dropped");
@@ -402,7 +395,6 @@ impl HostSwitchManagerState {
             .min()
     }
 
-    /// Stop the sessions that `wanted` does not list, or all when `terminal`.
     fn stop_sessions(
         &mut self,
         wanted: &[HostSwitchLink],

@@ -7,8 +7,6 @@ use tokio::sync::mpsc;
 
 use super::poll::{self, Poll};
 
-/// Watch macOS Accessibility permission changes.
-///
 /// Read for as long as a hook is installed: an active event tap that outlives
 /// its grant wedges system input until reboot, so the agent has to learn about
 /// a revocation on its own (see `crates/openlogi-hook/AGENTS.md`). The hook's

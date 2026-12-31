@@ -7,7 +7,7 @@ use crate::device_order::PhysicalDeviceKey;
 const KEY: &str = "ed25519:0f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a6978";
 const OTHER_KEY: &str = "ed25519:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
-/// A valid `[flow]` section. Each rejection case changes one part of it.
+/// Each rejection case changes one part of it.
 const VALID: &str = r#"
 [flow]
 enabled = true
@@ -31,7 +31,6 @@ fn parse(flow: &str) -> Result<Config, toml::de::Error> {
     toml::from_str(&format!("schema_version = {SCHEMA_VERSION}\n{flow}"))
 }
 
-/// Inserts `block` right before the first line that starts with `anchor`.
 fn insert_before(anchor: &str, block: &str) -> String {
     VALID.replacen(anchor, &format!("{block}\n{anchor}"), 1)
 }
@@ -73,8 +72,7 @@ fn full_flow_section_roundtrips() {
     assert_eq!(&reparsed.flow, flow);
 }
 
-/// The inventory keys a device in lowercase, so a device key in another case
-/// is stored the way the inventory writes it.
+/// The inventory keys a device in lowercase.
 #[test]
 fn device_keys_are_stored_in_lowercase() {
     for (written, stored) in [
@@ -197,8 +195,8 @@ fn value_constructors_reject_invalid_input() {
     }
 }
 
-/// Parses each `(case, flow, expected)` and checks the error names the
-/// expected failure, so a case cannot pass by failing for another reason.
+/// Checks the error names the expected failure, so a case cannot pass by
+/// failing for another reason.
 fn assert_rejected(cases: Vec<(&str, String, &str)>) {
     for (case, flow, expected) in cases {
         let error = parse(&flow).expect_err(case).to_string();
@@ -209,7 +207,6 @@ fn assert_rejected(cases: Vec<(&str, String, &str)>) {
     }
 }
 
-/// Shape and type errors from serde itself.
 #[test]
 fn malformed_flow_entries_are_rejected() {
     assert_rejected(vec![
@@ -245,7 +242,6 @@ fn malformed_flow_entries_are_rejected() {
     ]);
 }
 
-/// Keys, names, slots, and device keys outside their domain.
 #[test]
 fn invalid_flow_values_are_rejected() {
     assert_rejected(vec![
@@ -301,7 +297,6 @@ fn invalid_flow_values_are_rejected() {
     ]);
 }
 
-/// Duplicates and references to things that are not configured.
 #[test]
 fn inconsistent_flow_references_are_rejected() {
     let duplicate_peer = |name: &str, key: &str| {

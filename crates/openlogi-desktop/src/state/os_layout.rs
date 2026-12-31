@@ -1,10 +1,6 @@
-//! Keeping a multi-platform keyboard on the host OS's key layout (HID++
-//! `0x4531`), the "keep keyboard in OS layout" setting of Logi Options+.
-//!
-//! A per-device setting the agent acts on: it sets the host's layout when the
-//! keyboard connects, when a reload turns the setting on, and after the
-//! keyboard reports that a layout shortcut switched it. The app only persists
-//! the choice and reloads the agent; there is no keyboard reading to show.
+//! HID++ `0x4531`, the "keep keyboard in OS layout" setting of Logi Options+.
+//! The app only persists the choice and reloads the agent; there is no keyboard
+//! reading to show.
 
 use tracing::debug;
 
@@ -21,8 +17,7 @@ impl AppState {
             .is_some_and(|capabilities| capabilities.os_layout)
     }
 
-    /// Whether the agent keeps the active keyboard on the host OS's layout:
-    /// on unless the user turned it off, as in Logi Options+.
+    /// On unless the user turned it off, as in Logi Options+.
     #[must_use]
     pub fn current_keep_os_layout(&self) -> bool {
         self.current_record()

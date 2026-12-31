@@ -1,7 +1,3 @@
-//! Keypad binding pages: the page count is a per-device config fact the
-//! Keys view grows and shrinks, and shrinking takes the removed page's grid
-//! bindings with it.
-
 use super::*;
 use crate::services::ipc::Command;
 use openlogi_core::binding::{Cid, GridKey, GridSlot, KeypadPage};
@@ -20,8 +16,6 @@ pub(crate) fn keypad_state() -> (AppState, tokio::sync::mpsc::UnboundedReceiver<
     )
 }
 
-/// A state whose one device is a number pad reached through `receiver` at
-/// `slot` — the MX Creative Keypad's own direct node, or any other.
 fn numpad_state(
     receiver: ReceiverInfo,
     slot: u8,
@@ -68,8 +62,8 @@ fn slot(number: u8, key: GridKey) -> ButtonId {
     })
 }
 
-/// The keypad's grid and paging keys are its identity, not every number
-/// pad's: one paired to a receiver reports the same kind but is not it.
+/// A number pad paired to a receiver reports the same kind but is not the
+/// keypad.
 #[test]
 fn only_the_known_keypad_is_a_keypad() {
     let (keypad, _commands) = keypad_state();
@@ -92,8 +86,6 @@ fn only_the_known_keypad_is_a_keypad() {
     assert_eq!(numpad.current_keypad(), None);
 }
 
-/// A state whose one device is an unplugged number pad, saved under its
-/// serial with the route it was last reached on.
 fn offline_numpad_state(route_key: &str) -> AppState {
     let mut config = Config::ephemeral();
     config.set_device_identity(
@@ -115,9 +107,8 @@ fn offline_numpad_state(route_key: &str) -> AppState {
     AppState::new(Sources::in_memory(config, &AssetResolver::new(), commands))
 }
 
-/// Unplugged, the keypad has no live route, but its saved entry still says
-/// it was reached as that keypad: it keeps its keys and app profiles rather
-/// than falling back to a keyboard's F-row.
+/// It keeps its keys and app profiles rather than falling back to a keyboard's
+/// F-row.
 #[test]
 fn an_unplugged_keypad_is_still_the_keypad() {
     let state = offline_numpad_state("direct:046d:c354");
@@ -145,7 +136,6 @@ fn adding_pages_persists_and_seeds_the_paging_buttons() {
     let key = state.current_record().unwrap().device_key();
     assert_eq!(events, [StateEvent::BindingsChanged(key)]);
     assert_eq!(state.current_keypad_pages(), page(3));
-    // More than one page: the paging buttons now page, visibly.
     assert_eq!(
         state.button_bindings().get(&right),
         Some(&Action::NextKeypadPage)

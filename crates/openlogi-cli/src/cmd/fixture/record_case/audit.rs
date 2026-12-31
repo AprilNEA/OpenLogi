@@ -1,5 +1,3 @@
-//! Privacy-safe rendering and cassette construction from native evidence.
-
 use anyhow::{Result, bail};
 use openlogi_hid::recording::{
     CassetteRejectionReason, HidCassetteBuildReport, HidCassetteIdentityPlan, HidCassetteMetadata,

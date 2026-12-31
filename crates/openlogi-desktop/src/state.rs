@@ -29,7 +29,6 @@ pub use config::ConfigPersistence;
 pub(crate) use device_key::DeviceKey;
 pub(crate) use device_session::ObservedConnection;
 pub use devices::DeviceRecord;
-/// For test fixtures that build a record by hand.
 #[cfg(test)]
 pub(crate) use devices::{Link, Presence};
 pub(crate) use easy_switch::HostRenameRefusal;
@@ -41,8 +40,8 @@ pub(crate) use gaming_keys::GamingKeys;
 pub use light::LightCommandStatus;
 pub(crate) use load::Load;
 pub use load::{
-    BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
-    OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
+    BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, ForceSensingLoad, PointerSpeedLoad,
+    ReportRateLoad, SidetoneLoad, SmartShiftLoad,
 };
 pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
 
@@ -53,7 +52,7 @@ pub enum SmartShiftWriteStatus {
     Applying {
         /// Value written optimistically.
         expected: SmartShiftStatus,
-        /// Identity used to reject replies from older writes.
+        /// Used to reject replies from older writes.
         write_id: u64,
     },
     /// The device returned the value that was written.
@@ -116,8 +115,8 @@ mod smartshift;
 #[cfg(test)]
 pub(crate) mod tests;
 
-/// Default DPI value applied to a fresh AppState. Matches a common Logitech
-/// mid-range mouse and keeps the dot-preview visually obvious from frame one.
+/// Matches a common Logitech mid-range mouse and keeps the dot-preview visually
+/// obvious from frame one.
 pub const DEFAULT_DPI: Dpi = Dpi::new(1600);
 
 /// Everything a fresh [`AppState`] is built from.
@@ -130,7 +129,7 @@ pub struct Sources<'a> {
     pub standalone: &'a [StandaloneDevice],
     /// Resolves each device's art.
     pub resolver: &'a AssetResolver,
-    /// The webcams this process enumerated itself; they never come over IPC.
+    /// This process enumerated them itself; they never come over IPC.
     pub cameras: &'a [openlogi_camera::Camera],
     /// Where changes to `config` may be written.
     pub persistence: ConfigPersistence,
@@ -140,7 +139,6 @@ pub struct Sources<'a> {
 
 #[cfg(test)]
 impl<'a> Sources<'a> {
-    /// No devices and nothing written to disk: where most state tests start.
     pub(crate) fn in_memory(
         config: Config,
         resolver: &'a AssetResolver,
@@ -162,26 +160,22 @@ struct GlobalAppState(Entity<AppState>);
 
 impl Global for GlobalAppState {}
 
-/// The GUI's view of the agent connection: the latest status snapshot, or the
-/// reason there isn't one. One value instead of per-fact mirror fields
-/// (granted / scanning / …) so a future writer can't update half of them.
+/// One value instead of per-fact mirror fields (granted / scanning / …) so a
+/// future writer can't update half of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentLink {
-    /// No snapshot yet — the window just opened, or the agent is still
-    /// starting. Render a neutral connecting frame: claiming "denied" or "no
-    /// devices" before the first snapshot flashed both at every
-    /// already-set-up user (the original startup bug).
+    /// Render a neutral connecting frame: claiming "denied" or "no devices" before
+    /// the first snapshot flashed both at every already-set-up user (the original
+    /// startup bug).
     Connecting,
-    /// The connection to a running agent dropped and the IPC client is
-    /// reconnecting — an update's self-exec or a supervised restart is back
-    /// within seconds. Carries the agent's last status, so the window keeps
-    /// its screens but says the state is not live.
+    /// An update's self-exec or a supervised restart is back within seconds.
+    /// Carries the agent's last status, so the window keeps its screens but says
+    /// the state is not live.
     Reconnecting(openlogi_ipc::AgentStatus),
     /// Still no snapshot well past startup or a loss: the agent is genuinely
-    /// unreachable (binary missing, repeated spawn failures). Rendered as a
-    /// static notice under the Home header; polling continues and a snapshot
-    /// upgrades this back to [`Self::Ready`]. `retrying` while an attempt the
-    /// user asked for is under way.
+    /// unreachable (binary missing, repeated spawn failures). Polling continues and
+    /// a snapshot upgrades this back to [`Self::Ready`]. `retrying` while an
+    /// attempt the user asked for is under way.
     Unreachable { retrying: bool },
     /// The agent answered the handshake with a *newer* protocol than this
     /// process speaks — the app was updated on disk while this GUI stayed
@@ -193,59 +187,41 @@ pub enum AgentLink {
 }
 
 pub struct AppState {
-    /// Live configuration and its last persisted rollback point.
     config: ConfigState,
-    /// Agent-owned observations accepted by this GUI session.
     agent: AgentSession,
-    /// Merged device catalog, valid active selection, and per-device sessions.
     devices: DeviceStore,
-    /// Every slot of each connected receiver, derived alongside `devices`.
     receivers: Vec<ReceiverSlots>,
-    /// Binding-editor scope and projections derived from config.
     bindings: BindingState,
-    /// Per-device Actions Ring profile open in this window's editor.
     action_ring_editing_apps: BTreeMap<String, String>,
-    /// DPI/SmartShift reads and the active pointer editor value.
     pointer: PointerState,
-    /// Dedicated generation-fenced Disable Keys read owner.
     disable_keys_reads: DisableKeysReads,
-    /// Monotonic identity for Disable Keys write/reload transactions.
     next_disable_keys_request_id: u64,
-    /// Standalone-light sequencing and aggregate camera activity.
     lights: LightSession,
-    /// Which timer steps the backlight card is showing. A disclosure, not a
-    /// keyboard setting: the keyboard keeps whatever duration was last
-    /// written, and switching this writes nothing.
     duration_steps: DurationSteps,
-    /// Sender to the IPC client thread. The agent owns the hook and device I/O.
     ipc_commands: mpsc::UnboundedSender<crate::services::ipc::Command>,
-    /// Camera-consent poll started by an in-app macOS prompt. The app-state
-    /// entity owns it because permission can resolve after the initiating view
-    /// or window closes; dropping the entity at process shutdown cancels it.
+    /// The app-state entity owns the poll because permission can resolve after the
+    /// initiating view or window closes; dropping the entity at process shutdown
+    /// cancels it.
     #[cfg(target_os = "macos")]
     camera_permission_poll: Option<gpui::Task<()>>,
 }
 
 impl AppState {
-    /// Return the shared state entity when runtime initialization has installed it.
     pub(crate) fn try_global(cx: &App) -> Option<Entity<Self>> {
         cx.try_global::<GlobalAppState>()
             .map(|state| state.0.clone())
     }
 
-    /// Return the shared state entity.
     #[track_caller]
     pub(crate) fn global(cx: &App) -> Entity<Self> {
         cx.global::<GlobalAppState>().0.clone()
     }
 
-    /// Borrow the shared state when runtime initialization has installed it.
     pub(crate) fn try_read(cx: &App) -> Option<&Self> {
         cx.try_global::<GlobalAppState>()
             .map(|state| state.0.read(cx))
     }
 
-    /// Update the shared state with its entity context.
     pub(crate) fn update<R>(
         cx: &mut App,
         update: impl FnOnce(&mut Self, &mut Context<Self>) -> R,
@@ -253,8 +229,8 @@ impl AppState {
         Self::global(cx).update(cx, update)
     }
 
-    /// Start any pending device-setting read for the selected device. Called
-    /// after inventory or selection changes; render paths only consume caches.
+    /// Called after inventory or selection changes; render paths only consume
+    /// caches.
     pub(crate) fn load_current_device_reads(cx: &mut App) {
         Self::update(cx, |state, cx| {
             state.load_current_dpi(cx);
@@ -272,7 +248,6 @@ impl AppState {
         });
     }
 
-    /// Install the shared state entity behind its private global handle.
     pub(crate) fn set_global(state: Entity<Self>, cx: &mut App) {
         cx.set_global(GlobalAppState(state));
     }
@@ -294,12 +269,10 @@ impl AppState {
         } = sources;
         let mut config = ConfigState::new(config, persistence);
         let device_list = build_device_list(inventories, standalone, resolver, &config, cameras);
-        // Fold each online device's route into its canonical entry before
-        // anything writes to the config — the first frame after a schema-5
-        // upgrade is the earliest moment this can happen, and the ordering
-        // against `persist_identities` matters for the same reason it does in
-        // `refresh_inventories`: identities keyed off a legacy `config_key`
-        // would leave a bare canonical entry beside the un-folded legacy one.
+        // Before anything writes to the config — the first frame after a schema-5
+        // upgrade is the earliest moment this can happen — because identities keyed off
+        // a legacy `config_key` would leave a bare canonical entry beside the un-folded
+        // legacy one.
         let adopted = config.edit(|config| inventory::adopt_routes(config, &device_list));
         // Adoption re-keyed entries, so rebuild before reading the list again.
         let device_list = if adopted {
@@ -334,12 +307,10 @@ impl AppState {
             #[cfg(target_os = "macos")]
             camera_permission_poll: None,
         };
-        // Plain `persist_config`, not `persist_and_reload` as
-        // `refresh_inventories` uses for the same fold: there is no agent
-        // connection to reload yet this early in startup, and the
-        // unconditional `LoadConfig` send at the end of this constructor
-        // (below) already covers both branches once `state` is fully built —
-        // sending it here too would just queue a second, redundant reload.
+        // Plain `persist_config`, not `persist_and_reload`: there is no agent
+        // connection to reload yet this early in startup, and the `LoadConfig` send
+        // below already covers both branches, so sending it here too would just queue a
+        // second, redundant reload.
         if adopted {
             state.persist_config("adopt device route");
         } else if identities_changed {
@@ -350,8 +321,6 @@ impl AppState {
         }
         state
     }
-    /// Send a device command to the agent over IPC, logging a dropped channel
-    /// (the client thread is gone) rather than surfacing it.
     fn send_ipc(&self, command: impl Into<crate::services::ipc::Command>) -> bool {
         if self.ipc_commands.send(command.into()).is_err() {
             warn!("IPC client thread is gone — device command dropped");
@@ -359,24 +328,18 @@ impl AppState {
         }
         true
     }
-    /// Persist the in-memory config and — only if the write actually landed —
-    /// have the agent reload it. `what` names the setting for the failure log.
-    ///
-    /// The order matters: on a failed write the on-disk file still holds the
-    /// *previous* config, so a reload would hand the agent stale values and
-    /// (for volatile settings) silently re-apply the old DPI/SmartShift on the
-    /// next reconnect or wake. A failed write restores the last persisted
-    /// config and surfaces the persistence error in the GUI.
+    /// On a failed write the on-disk file still holds the *previous* config, so a
+    /// reload would hand the agent stale values and (for volatile settings)
+    /// silently re-apply the old DPI/SmartShift on the next reconnect or wake.
     fn persist_and_reload(&mut self, what: &str) -> bool {
         self.persist_and_reload_choosing(what, Vec::new())
     }
 
-    /// [`Self::persist_and_reload`] for a save in which the user set controls
-    /// of lights without a write to the light. `chosen` names them, so the
-    /// agent drops the changes made on the lights for those controls
+    /// `chosen` names the controls the user set without a write to the light, so
+    /// the agent drops the changes made on the lights for those controls
     /// ([`openlogi_ipc::Agent::reload_saved_config`]). The reload carries the
-    /// revision of the file this save wrote, so the agent can tell an edit
-    /// made after the save.
+    /// revision of the file this save wrote, so the agent can tell an edit made
+    /// after the save.
     fn persist_and_reload_choosing(
         &mut self,
         what: &str,
@@ -396,6 +359,8 @@ impl AppState {
             false
         }
     }
+    /// A failed write restores the last persisted config and surfaces the
+    /// persistence error in the GUI.
     fn persist_config(&mut self, what: &str) -> bool {
         if self.config.persist(what) {
             true
@@ -428,11 +393,11 @@ impl AppState {
         }
     }
 
-    /// Replace local projections after another writer replaced a GUI save,
-    /// without persisting the GUI's older choice. A recovery retry must still
-    /// confirm the refreshed revision with the agent and then re-read hardware.
-    /// Both outcomes carry invalidation events; only `Ok` confirms that the
-    /// local projections adopted the external file.
+    /// Another writer replaced a GUI save, so the GUI's older choice is not
+    /// persisted. A recovery retry must still confirm the refreshed revision with
+    /// the agent and then re-read hardware. Both outcomes carry invalidation
+    /// events; only `Ok` confirms that the local projections adopted the external
+    /// file.
     fn reconcile_external_config(&mut self) -> Result<StateEvents, StateEvents> {
         let mut events = StateEvents::none();
         for key in self.disable_keys_reads.reconcile_external_config() {
@@ -514,7 +479,6 @@ impl AppState {
         &self.devices.records
     }
 
-    /// Every slot of each connected receiver, in inventory order.
     #[must_use]
     pub(crate) fn receivers(&self) -> &[ReceiverSlots] {
         &self.receivers
@@ -532,16 +496,15 @@ impl AppState {
         self.devices.current()
     }
 
-    /// Whether the active device can carry saved configuration at all. A
-    /// transient probe — one with no stable unit id — cannot, so nothing that
-    /// would write to `config.toml` for it should be offered.
+    /// A transient probe — one with no stable unit id — cannot carry saved
+    /// configuration, so nothing that would write to `config.toml` for it should be
+    /// offered.
     #[must_use]
     pub fn current_device_is_persistent(&self) -> bool {
         self.current_record()
             .is_some_and(DeviceRecord::is_persistent)
     }
 
-    /// Every application profile the active device has, as
     /// `(identifier, override count)` in identifier order.
     pub fn app_profiles(&self) -> impl Iterator<Item = (&str, usize)> {
         self.current_record()
@@ -558,9 +521,8 @@ impl AppState {
             })
     }
 
-    /// Applications the agent recently saw in front, newest first, as
-    /// `(identifier, display name)`. The only identifiers a picker may offer —
-    /// see [`openlogi_ipc::ForegroundApps`].
+    /// `(identifier, display name)`, newest first. The only identifiers a picker
+    /// may offer — see [`openlogi_ipc::ForegroundApps`].
     pub fn recent_apps(&self) -> impl Iterator<Item = (&str, &str)> {
         self.foreground()
             .recent
@@ -568,11 +530,8 @@ impl AppState {
             .map(|app| (app.id.as_str(), app.display_name.as_str()))
     }
 
-    /// The name the agent last reported for an application the profile keyed
-    /// `key` applies to — the application itself, one whose executable an
-    /// `exe:` key names, or one an `app:` alias lists — or `None` when it has
-    /// seen none this session: a hand-written profile, or one carried in from
-    /// another machine.
+    /// `None` when the agent has seen no such application this session: a
+    /// hand-written profile, or one carried in from another machine.
     #[must_use]
     pub fn recent_app_name(&self, key: &str) -> Option<&str> {
         self.foreground()
@@ -589,8 +548,6 @@ impl AppState {
         &self.config.apps
     }
 
-    /// The application whose profile the user is asking about.
-    ///
     /// Not [`openlogi_ipc::ForegroundApps::current`]: while this window has
     /// focus *OpenLogi* is the frontmost application, so the app the user means
     /// is the one they came from. The recent list is exactly that — it excludes
@@ -601,10 +558,8 @@ impl AppState {
         self.foreground().recent.first()
     }
 
-    /// The name of the per-app profile the active device runs under, or `None`
-    /// when it falls back to the device's global bindings — which is also what
-    /// a device with no saved config, or a host with no readable foreground
-    /// app, reports.
+    /// `None` also for a device with no saved config, or a host with no readable
+    /// foreground app.
     #[must_use]
     pub fn active_profile_name(&self) -> Option<&str> {
         let key = self

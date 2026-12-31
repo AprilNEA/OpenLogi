@@ -1,0 +1,22 @@
+# Owner: openlogi-desktop's device_reads::read_through — when a new
+# subscription to a device query starts its own read, so that the read goes over
+# the subscription's route rather than the one the device left.
+id: gui-read-through-owner
+language: rust
+severity: error
+message: Start a new subscription's read with device_reads::read_through(); do not repeat its is_validating check here.
+note: |
+  Disable Keys kept its own query without this step, and went on asking a
+  keyboard over the connection it had left. See "Single source of truth" in
+  AGENTS.md.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+ignores:
+  - crates/openlogi-desktop/src/services/device_reads.rs
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  kind: if_expression
+  has:
+    field: condition
+    pattern: "!$HANDLE.snapshot().is_validating"

@@ -1,6 +1,7 @@
 ---
 paths:
   - ".github/workflows/**"
+  - ".github/actions/**"
   - "xtask/src/commands/ci.rs"
   - "xtask/src/commands/ci/**"
   - ".cargo/deny.toml"
@@ -166,13 +167,14 @@ warning that host clippy `-D warnings` does not surface still fails CI.
 CI always sets `CARGO_TERM_COLOR=always`, `CARGO_INCREMENTAL=0`, and
 `RUSTFLAGS=-D warnings`. Compilation jobs also set `RUSTC_WRAPPER=sccache`;
 `cargo-deny` clears it because metadata probes rustc without compiling and the
-job deliberately skips sccache setup. The Linux `clippy`, `MSRV`, `rustdoc`, and
-`tests (linux)` jobs keep Cargo's registry, git sources, and `target/` on a
-per-job Namespace cache volume that only a push to master commits; each empties
-`target/` once it passes `CACHED_TARGET_LIMIT_MB`, because Cargo never prunes it.
-In the other jobs `rust-cache` stores only Cargo registry/git inputs
-(`cache-targets: false`). sccache owns compiler outputs everywhere. PRs read the
-default branch's sccache objects but do not write their isolated merge-ref cache.
+job deliberately skips sccache setup. The Linux and macOS `clippy`, `MSRV`, and
+`tests` jobs and Linux `rustdoc` keep Cargo's registry, git sources, and
+`target/` on a per-job Namespace cache volume that only a push to master commits;
+`.github/actions/cargo-volume` sets it up and empties `target/` once it passes a size
+limit, because Cargo never prunes it. In the other jobs `rust-cache` stores only Cargo registry/git inputs
+(`cache-targets: false`). sccache owns compiler outputs in every `ci.yml` compilation
+job. PRs read the default branch's sccache objects but do not write their isolated
+merge-ref cache.
 
 The `fmt` job selects all workspace test jobs with the path filter in `ci.yml`. Source, fixture, test-resource, dependency, toolchain, and CI changes run those jobs; pure Markdown and unrelated design assets skip them. The workflow still reports each skipped job, so required checks do not remain pending. PRs use the full PR diff; pushes use the full pushed range. Local test commands always run, regardless of changed paths.
 
@@ -243,6 +245,10 @@ Not part of `ci.yml`, not in the default run:
 - **devenv CI** (path-filtered): format `devenv.nix` and `devenv --no-tui shell -- true`.
 - **Build**: unsigned installers on every PR. Run the matching `cargo xtask`
   package command only when the diff touches packaging.
+  An unsigned build keeps Cargo's state on a Namespace cache volume per leg. Only an
+  unstamped dispatch on master writes those volumes, so dispatch Build there to
+  refresh them. A signed build must never read one: any PR can edit its `runs-on`
+  label and commit any volume.
 - **Build / Linux Flatpak**: gated behind the `needs: build` label like the rest
   of that matrix, so a PR touching `packaging/linux/flatpak/**` gets no feedback
   until someone labels it. Reproduce locally with

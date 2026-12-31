@@ -7,21 +7,16 @@
     reason = "the free integration-test parser helper must reject entries outside a domain table"
 )]
 
-//! Key parity for the shared locale catalogs in `locales/`.
-//!
 //! The negotiation over these catalogs' codes lives in
 //! [`openlogi_core::locale`] (where the GUI-less agent can reach it); the
-//! `.toml` files stay here, and this test is what keeps the two in lockstep:
-//! every catalog carries exactly `en.toml`'s keys, and every code in
-//! [`openlogi_core::locale::SUPPORTED`] has a parity-checked catalog.
+//! `.toml` files stay here, and this test is what keeps the two in lockstep.
 
 use std::collections::BTreeSet;
 
 use openlogi_core::locale::SUPPORTED;
 
-/// Every shipped locale must carry the same keys as `en.toml`. New UI copy
-/// is added to all catalogs in the same change; Crowdin later improves the
-/// non-English values (never English fill-in).
+/// New UI copy is added to all catalogs in the same change; Crowdin later
+/// improves the non-English values (never English fill-in).
 #[test]
 fn locale_files_have_the_same_keys() {
     let source = locale_entries(include_str!("../locales/en.toml"));

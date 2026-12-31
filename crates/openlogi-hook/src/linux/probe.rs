@@ -1,5 +1,4 @@
-//! Flow's pointer and display queries on an X11 session. Root-window pixels
-//! are the desktop space here.
+//! Root-window pixels are the desktop space here.
 //!
 //! A native Wayland session is refused: XWayland reports the cursor only over
 //! X11 windows, and `WarpPointer` there does not move the compositor's cursor.
@@ -15,7 +14,6 @@ use x11rb::rust_connection::RustConnection;
 use super::foreground::{SessionKind, detect_session_kind};
 use crate::{DesktopPoint, DisplayBounds, KeyModifiers, PointerState, WarpError};
 
-/// The X11 probe: one connection to the display, owned by the probe thread.
 pub(crate) struct Probe {
     conn: RustConnection,
     root: Window,
@@ -58,9 +56,8 @@ impl Probe {
         }
     }
 
-    /// The whole root window as it is now, for a server whose RandR lists no
-    /// monitors. The connection setup's size is a snapshot from connecting,
-    /// and a resolution change resizes the root after it.
+    /// For a server whose RandR lists no monitors. The connection setup's size is a
+    /// snapshot from connecting, and a resolution change resizes the root after it.
     fn root_bounds(&self) -> Option<DisplayBounds> {
         let geometry = self
             .conn
@@ -77,8 +74,7 @@ impl Probe {
         })
     }
 
-    /// The active monitors from RandR 1.5. `None` when the server lacks the
-    /// request.
+    /// `None` when the server lacks the request.
     fn monitors(&self) -> Option<Vec<DisplayBounds>> {
         let reply = self
             .conn
@@ -110,8 +106,8 @@ impl Probe {
     }
 }
 
-/// Map the X11 modifier state. Mod1 is Alt and Mod4 is Super in the default
-/// keymaps; a session that remaps them reports those keys elsewhere.
+/// Mod1 is Alt and Mod4 is Super in the default keymaps; a session that remaps
+/// them reports those keys elsewhere.
 fn modifiers(mask: KeyButMask) -> KeyModifiers {
     KeyModifiers {
         shift: mask.contains(KeyButMask::SHIFT),
@@ -121,7 +117,6 @@ fn modifiers(mask: KeyButMask) -> KeyModifiers {
     }
 }
 
-/// The nearest root-window pixel, which X11 carries as an `i16`.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the rounded value is clamped to the i16 range before conversion"

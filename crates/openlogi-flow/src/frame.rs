@@ -7,17 +7,17 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::proto::openlogi::flow::v1 as proto;
 
-/// Number of bytes in the frozen frame header.
+/// The frame header is frozen.
 pub const HEADER_LEN: usize = 8;
 /// Maximum payload size for ordinary frames.
 pub const MAX_PAYLOAD_LEN: usize = 1024 * 1024;
 /// Maximum payload size for [`FrameKind::Chunk`].
 pub const MAX_CHUNK_LEN: usize = 64 * 1024;
 
-/// A frame discriminator, preserving values introduced by newer peers.
+/// Preserves values introduced by newer peers.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum FrameKind {
-    /// The invalid zero discriminator.
+    /// Invalid on the wire.
     Unspecified,
     /// Link negotiation.
     Hello,
@@ -78,7 +78,7 @@ pub enum FrameKind {
 }
 
 impl FrameKind {
-    /// Returns the frozen wire value.
+    /// The wire value is frozen.
     #[must_use]
     pub const fn wire_value(self) -> u16 {
         match self {
@@ -187,7 +187,7 @@ impl TryFrom<FrameKind> for proto::FrameKind {
 pub struct Envelope {
     /// Frame discriminator.
     pub kind: FrameKind,
-    /// Reserved envelope flags; senders must use zero.
+    /// Reserved; senders must use zero.
     pub flags: u16,
     /// Protobuf payload bytes.
     pub payload: Vec<u8>,
@@ -198,7 +198,7 @@ pub struct Envelope {
 pub struct Frame<M> {
     /// Frame discriminator.
     pub kind: FrameKind,
-    /// Reserved envelope flags.
+    /// Reserved.
     pub flags: u16,
     /// Decoded protobuf payload.
     pub message: M,
@@ -251,12 +251,12 @@ pub enum InvalidDecision {
 pub enum InboundRole {
     /// A one-way notification.
     Notification,
-    /// A request on a bidirectional stream.
+    /// On a bidirectional stream.
     Request,
 }
 
 impl InboundRole {
-    /// Chooses the spec-mandated action for an error code.
+    /// The action is spec-mandated.
     #[must_use]
     pub const fn invalid(self, code: proto::ErrorCode) -> InvalidDecision {
         match self {
@@ -334,7 +334,7 @@ impl Envelope {
         Ok(())
     }
 
-    /// Applies unknown-kind and unknown-flags policy before payload decoding.
+    /// Applied before payload decoding.
     #[must_use]
     pub const fn policy(&self, role: InboundRole) -> Option<InvalidDecision> {
         if !self.kind.is_supported() {

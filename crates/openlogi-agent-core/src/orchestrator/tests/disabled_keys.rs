@@ -25,9 +25,8 @@ impl Keyboard {
         Self::publish_on(shared, route).await
     }
 
-    /// A keyboard at `route` that supports Caps Lock, Insert and a key this
-    /// version does not know (`0xa1`), and starts with Caps Lock and that
-    /// unknown key disabled (`0x81`).
+    /// Supports Caps Lock, Insert and a key this version does not know (`0xa1`),
+    /// and starts with Caps Lock and that unknown key disabled (`0x81`).
     pub(super) async fn publish_on(shared: &SharedHandles, route: DeviceRoute) -> Self {
         let disabled = Arc::new(AtomicU8::new(0x81));
         let device_disabled = Arc::clone(&disabled);
@@ -84,7 +83,8 @@ impl Keyboard {
 
     fn configure(&self, shared: &SharedHandles) {
         shared
-            .disabled_keys_order
+            .write_orders
+            .disabled_keys
             .sync_policy(&self.route, Some(DisableKeysMask::CAPS_LOCK));
     }
 
@@ -126,8 +126,7 @@ async fn finish(worker: Option<std::thread::JoinHandle<()>>) {
         .expect("join task");
 }
 
-/// Start after the boot ladder has drained with `config` already published to
-/// the Disable Keys policy owner.
+/// Starts after the boot ladder has drained.
 async fn keyboard_after_boot(config: Config) -> (Orchestrator, Keyboard, DeviceInventory) {
     let mut orchestrator = orchestrator(config);
     let mut inventory = direct_inventory(None, [1, 2, 3, 4]);
@@ -161,7 +160,8 @@ async fn direct_identity_enrichment_preserves_pending_write_and_recovery() {
     let route = orchestrator.devices[0].route.clone().expect("direct route");
     drop(
         shared
-            .disabled_keys_order
+            .write_orders
+            .disabled_keys
             .begin(&route, Some(DisableKeysMask::EMPTY)),
     );
     orchestrator.refresh_inventory_for_settings_confirmation(
@@ -172,11 +172,11 @@ async fn direct_identity_enrichment_preserves_pending_write_and_recovery() {
     let old_id = stable_id(&orchestrator.devices[0]);
     let spent_budget = VOLATILE_REAPPLY_CONFIRM_RETRIES - 1;
     assert_eq!(
-        orchestrator.disabled_keys_recovery.get(&old_id),
+        orchestrator.reapply.disabled_keys_recovery.get(&old_id),
         Some(&spent_budget)
     );
     assert_eq!(
-        orchestrator.reapply_followup.get(&old_id),
+        orchestrator.reapply.followup.get(&old_id),
         Some(&spent_budget)
     );
 
@@ -196,8 +196,8 @@ async fn direct_identity_enrichment_preserves_pending_write_and_recovery() {
     let next_id = stable_id(&orchestrator.devices[0]);
     assert_ne!(old_id, next_id);
     let expected = BTreeMap::from([(next_id, spent_budget)]);
-    assert_eq!(orchestrator.disabled_keys_recovery, expected);
-    assert_eq!(orchestrator.reapply_followup, expected);
+    assert_eq!(orchestrator.reapply.disabled_keys_recovery, expected);
+    assert_eq!(orchestrator.reapply.followup, expected);
     keyboard.assert_writes(&[]);
     drop(lease);
     let state = tokio::time::timeout(Duration::from_secs(2), manual)
@@ -208,7 +208,6 @@ async fn direct_identity_enrichment_preserves_pending_write_and_recovery() {
     keyboard.assert_writes(&[0x80]);
 }
 
-/// Start after the boot ladder has drained, then install real policy via reload.
 async fn settled_keyboard() -> (Orchestrator, Keyboard, DeviceInventory) {
     let (mut orchestrator, keyboard, inventory) = keyboard_after_boot(Config::default()).await;
     let shared = orchestrator.shared();
@@ -222,7 +221,8 @@ async fn settled_keyboard() -> (Orchestrator, Keyboard, DeviceInventory) {
     .await
     .expect("reload applies saved policy");
     let (_, ticket) = shared
-        .disabled_keys_order
+        .write_orders
+        .disabled_keys
         .policy(&keyboard.route)
         .expect("saved policy");
     assert!(ticket.turn().await.is_some());
@@ -514,9 +514,8 @@ async fn retired_policy_cannot_be_recovered_by_late_manual_cancellation() {
     }
 }
 
-/// A manual write bound to one keyboard writes nothing to another one that
-/// answers on its route, such as a keyboard paired into the same receiver
-/// slot, and reaches the keyboard it names.
+/// Another keyboard may answer on the route, such as one paired into the same
+/// receiver slot.
 #[tokio::test]
 async fn a_manual_write_for_another_keyboard_writes_nothing() {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -543,9 +542,7 @@ async fn a_manual_write_for_another_keyboard_writes_nothing() {
 }
 
 /// Confirming which keyboard a bound write reaches is device I/O inside the
-/// requester's deadline: a keyboard that does not answer the identity read
-/// costs the requester no more than the write budget, and the write gives
-/// the receiver back with the requester, writing nothing.
+/// requester's deadline.
 #[tokio::test]
 async fn identity_preflight_counts_against_disable_keys_deadline() {
     use std::time::Duration;
@@ -569,7 +566,6 @@ async fn identity_preflight_counts_against_disable_keys_deadline() {
     .await
     .expect("the identity read reached the keyboard");
 
-    // The requester's deadline already runs while the keyboard is silent.
     tokio::time::pause();
     assert!(futures_lite::future::poll_once(&mut write).await.is_none());
     tokio::time::advance(crate::hardware::WRITE_TIMEOUT + Duration::from_millis(1)).await;
@@ -962,7 +958,8 @@ async fn adopting_a_route_applies_changed_policy_without_another_inventory_pass(
     let canonical = PhysicalDeviceKey::parse("unit:01020304").expect("key");
     assert!(config.adopt_route(&canonical, legacy, None));
     let (_, before_adoption) = shared
-        .disabled_keys_order
+        .write_orders
+        .disabled_keys
         .policy(&route)
         .expect("old policy");
     orchestrator.reload_config(config.clone());
@@ -972,7 +969,11 @@ async fn adopting_a_route_applies_changed_policy_without_another_inventory_pass(
     );
     config.set_disabled_keys(canonical.as_str(), BTreeSet::new());
     orchestrator.reload_config(config.clone());
-    let (policy, ticket) = shared.disabled_keys_order.policy(&route).expect("policy");
+    let (policy, ticket) = shared
+        .write_orders
+        .disabled_keys
+        .policy(&route)
+        .expect("policy");
     assert_eq!(policy, Some(DisableKeysMask::EMPTY));
     tokio::time::timeout(Duration::from_secs(2), async {
         keyboard.write_notice.notified().await;

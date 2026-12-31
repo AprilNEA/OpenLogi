@@ -1,5 +1,3 @@
-//! General settings page.
-
 use super::{
     App, AppState, Entity, FluentBuilder, IconName, InteractiveElement, ParentElement,
     SettingField, SettingGroup, SettingItem, SettingPage, SharedString, Slider, SliderState,
@@ -18,8 +16,8 @@ use openlogi_core::config::MouseProfileTarget;
 use crate::features::pointer::momentum::MomentumPanel;
 use crate::platform::registration::ServiceStatus;
 
-/// The page's two sensitivity sliders, named so a call site cannot swap two
-/// same-typed `Entity<SliderState>`s without the compiler noticing.
+/// Named so a call site cannot swap two same-typed `Entity<SliderState>`s
+/// without the compiler noticing.
 pub(super) struct SensitivitySliders {
     pub(super) vertical_scroll: Entity<SliderState>,
     pub(super) thumbwheel: Entity<SliderState>,
@@ -98,8 +96,6 @@ pub(super) fn general_page(
         .item(low_battery_notifications_item())
         .item(lock_key_notifications_item());
 
-    // Momentum scrolling's app-wide default. A mouse can set its own on its
-    // Pointer tab; the card counts those.
     let momentum_group = SettingGroup::new()
         .title(tr!("pointer.momentum_title"))
         .description(tr!("pointer.momentum_general_description"))
@@ -149,7 +145,6 @@ fn mouse_profile_target_item() -> SettingItem {
     .description(tr!("pointer.mouse_profile_target_description"))
 }
 
-/// The smooth-scrolling switch.
 fn smooth_scrolling_item() -> SettingItem {
     SettingItem::new(
         tr!("pointer.smooth_scrolling"),
@@ -163,7 +158,6 @@ fn smooth_scrolling_item() -> SettingItem {
     .description(tr!("pointer.smooth_scrolling_description"))
 }
 
-/// The switch for the Previous/Next Desktop slide.
 fn animate_desktop_switch_item() -> SettingItem {
     SettingItem::new(
         tr!("app.animate_desktop_switch"),
@@ -177,7 +171,6 @@ fn animate_desktop_switch_item() -> SettingItem {
     .description(tr!("app.animate_desktop_switch_description"))
 }
 
-/// The switch for the overlay's low-battery notices.
 fn low_battery_notifications_item() -> SettingItem {
     SettingItem::new(
         tr!("app.low_battery_notifications"),
@@ -191,7 +184,6 @@ fn low_battery_notifications_item() -> SettingItem {
     .description(tr!("app.low_battery_notifications_description"))
 }
 
-/// The switch for the overlay's lock-key indicator.
 fn lock_key_notifications_item() -> SettingItem {
     SettingItem::new(
         tr!("app.lock_key_notifications"),
@@ -211,11 +203,9 @@ fn lock_key_notifications_item() -> SettingItem {
     })
 }
 
-/// A sensitivity slider laid out as the device pages lay theirs out — label
-/// and value on one line, the slider across the row — with "Default" beside
-/// the value while it rests there, in the kit items' type step so it matches
-/// the switches above and below it. A custom item has no title of its own, so
-/// its title and description are its search keywords.
+/// In the kit items' type step so it matches the switches above and below it. A
+/// custom item has no title of its own, so its title and description are its
+/// search keywords.
 fn sensitivity_item<T: SliderUnit + std::fmt::Display>(
     title: SharedString,
     description: SharedString,
@@ -237,8 +227,7 @@ fn sensitivity_item<T: SliderUnit + std::fmt::Display>(
     .keywords([title, description])
 }
 
-/// The launch-at-login switch — a persisted config value the agent reads
-/// (the sunk switch); the setter never unregisters.
+/// A persisted config value the agent reads; the setter never unregisters.
 fn launch_at_login_item() -> SettingItem {
     SettingItem::new(
         tr!("app.launch_at_login"),
@@ -256,8 +245,8 @@ fn launch_at_login_item() -> SettingItem {
     })
 }
 
-/// The `RequiresApproval` notice: with the direct-launch fallback gone, the
-/// switched-off login item stops the agent entirely, whatever the preference.
+/// The switched-off login item stops the agent entirely, whatever the
+/// preference.
 fn login_item_approval_notice() -> SettingItem {
     SettingItem::new(
         tr!("app.login_item_disabled_in_system_settings"),
@@ -266,8 +255,8 @@ fn login_item_approval_notice() -> SettingItem {
     .description(tr!("app.login_item_disabled_description"))
 }
 
-/// Deep link to System Settings › Login Items — the only place that can
-/// re-enable a service switched off there.
+/// System Settings › Login Items is the only place that can re-enable a service
+/// switched off there.
 fn open_login_items_button(cx: &App) -> BaseButton {
     let pal = theme::palette(cx);
     BaseButton::new("open-login-items")

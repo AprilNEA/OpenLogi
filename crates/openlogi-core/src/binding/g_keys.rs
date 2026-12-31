@@ -14,9 +14,8 @@ use std::borrow::Cow;
 use num_enum::TryFromPrimitive;
 use serde::{Deserialize, Serialize};
 
-/// One key of a G-series keyboard's G-key column, by its printed number. The
-/// discriminant is the number, and bit `number - 1` of the `0x8010` state
-/// event.
+/// The discriminant is the printed number, and bit `number - 1` of the `0x8010`
+/// state event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, TryFromPrimitive)]
 #[repr(u8)]
 pub enum GKey {
@@ -33,9 +32,8 @@ pub enum GKey {
 }
 
 impl GKey {
-    /// Every G-key OpenLogi models, top to bottom. A keyboard reporting a
-    /// longer column keeps it on its onboard actions: taking the row would
-    /// silence keys nothing can bind.
+    /// A keyboard reporting a longer column keeps it on its onboard actions:
+    /// taking the row would silence keys nothing can bind.
     pub const ALL: [Self; 5] = [Self::G1, Self::G2, Self::G3, Self::G4, Self::G5];
 
     /// The printed number.
@@ -93,8 +91,6 @@ impl GKey {
     }
 }
 
-/// One of the three binding sets M1–M3 select for the G-key column.
-///
 /// Persisted by its variant name, which is also how it keys the per-device
 /// profile names in `config.toml`.
 #[derive(
@@ -131,7 +127,6 @@ impl GKeyProfile {
     }
 }
 
-/// Separates a later profile from the key in a persisted name: `M2:KeyG1`.
 const PROFILE_SEPARATOR: char = ':';
 
 /// A G-key on one profile — what a G-key binding is keyed by.
@@ -144,8 +139,7 @@ pub struct GKeySlot {
 }
 
 impl GKeySlot {
-    /// The persisted name: the key's name on M1, and `M2:` or `M3:` + it on
-    /// a later profile.
+    /// The key's name on M1, and `M2:` or `M3:` + it on a later profile.
     #[must_use]
     pub fn config_name(self) -> Cow<'static, str> {
         if self.profile == GKeyProfile::M1 {
@@ -159,9 +153,8 @@ impl GKeySlot {
         }
     }
 
-    /// The inverse of [`Self::config_name`]. An M1 slot has exactly one
-    /// spelling: `M1:KeyG1` is not accepted, so a config cannot bind one slot
-    /// twice under two names.
+    /// An M1 slot has exactly one spelling: `M1:KeyG1` is not accepted, so a
+    /// config cannot bind one slot twice under two names.
     #[must_use]
     pub fn from_config_name(name: &str) -> Option<Self> {
         let Some((profile, key)) = name.split_once(PROFILE_SEPARATOR) else {
@@ -194,8 +187,7 @@ impl GKeySlot {
     }
 }
 
-/// A key of the row above a G-series keyboard's G-key column: the M1–M3
-/// bank keys and MR.
+/// A key of the row above a G-series keyboard's G-key column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ModeKey {
     /// M1.

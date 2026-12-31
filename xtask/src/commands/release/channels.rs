@@ -78,55 +78,42 @@ pub(crate) struct Args {
     base_url: String,
 }
 
-/// A release's feed record.
 #[derive(Debug)]
 struct Record {
     tag: ReleaseTag,
     build: BuildVersion,
     manifest: Manifest,
-    /// The manifest file as the host serves it.
+    /// As the host serves it.
     manifest_text: String,
-    /// Each architecture's item as its appcast spells it, in [`MacArch`]
-    /// order.
+    /// As each architecture's appcast spells it, in [`MacArch`] order.
     items: Vec<String>,
 }
 
-/// What the channels offer.
 #[derive(Debug)]
 struct Selection<'a> {
-    /// The newest stable release.
     stable: &'a Record,
-    /// The newest beta, when it is newer than [`Self::stable`].
+    /// `None` unless it is newer than [`Self::stable`].
     beta: Option<&'a Record>,
-    /// What an operator should know about the choice.
     warnings: Vec<String>,
 }
 
 impl Selection<'_> {
-    /// The release the beta channel offers.
     fn beta_channel(&self) -> &Record {
         self.beta.unwrap_or(self.stable)
     }
 }
 
-/// What [`write_channels`] wrote.
 #[derive(Debug, PartialEq, Eq)]
 struct Outcome {
     stable_tag: String,
     beta_tag: String,
-    /// The version the beta channel offers.
     beta_version: String,
-    /// Whether the beta channel offered another version before.
     beta_changed: bool,
-    /// From [`select`].
     warnings: Vec<String>,
 }
 
-/// Compose and write the channel files, then report what each channel
-/// offers in the step's outputs. The outputs come last: when writing them
-/// fails, the files are written but the step fails, and the publish job
-/// uploads no channel files. Each warning from [`select`] is also a GitHub
-/// Actions warning annotation when the command runs in a workflow.
+/// The outputs come last: when writing them fails, the files are written but
+/// the step fails, and the publish job uploads no channel files.
 pub(crate) fn run(args: &Args) -> Result<()> {
     let outcome = write_channels(args)?;
     let in_workflow = std::env::var_os("GITHUB_ACTIONS").is_some();
@@ -192,10 +179,9 @@ fn write_channels(args: &Args) -> Result<Outcome> {
     })
 }
 
-/// Every release record in `mirror`, oldest first. A release without a
-/// record directory predates records and is skipped, and so is one whose
-/// record has no manifest yet: its upload stopped before the manifest, which
-/// goes last. A record with its manifest but missing a file is an error.
+/// Oldest first. A release without a record directory predates records and is
+/// skipped, and so is one whose record has no manifest yet: its upload stopped
+/// before the manifest, which goes last.
 fn read_records(mirror: &Path) -> Result<Vec<Record>> {
     let releases = mirror.join(update_feed::RELEASES_DIR);
     if !releases.is_dir() {
@@ -235,8 +221,6 @@ fn read_records(mirror: &Path) -> Result<Vec<Record>> {
     Ok(records)
 }
 
-/// The record of `tag` in `dir`: its manifest, and one appcast per
-/// architecture holding the one item.
 fn read_record(dir: &Path, tag: ReleaseTag) -> Result<Record> {
     let manifest_path = dir.join(MANIFEST_FILE_NAME);
     let (manifest, manifest_text) = read_manifest(&manifest_path)?;
@@ -269,10 +253,8 @@ fn read_record(dir: &Path, tag: ReleaseTag) -> Result<Record> {
     })
 }
 
-/// The newest stable release's record while no stable release has one: the
-/// stable channel's current files. `None` when the stable channel has no
-/// manifest. A beta item composed into the stable feed beside the release's
-/// is not part of it.
+/// For while no stable release has a record. A beta item composed into the
+/// stable feed beside the release's is not part of it.
 fn stable_stand_in(mirror: &Path) -> Result<Option<Record>> {
     let dir = mirror.join(UpdateChannel::Stable.dir());
     let manifest_path = dir.join(MANIFEST_FILE_NAME);
@@ -322,8 +304,6 @@ fn stable_stand_in(mirror: &Path) -> Result<Option<Record>> {
     }))
 }
 
-/// Record that the file at `path` offers `build`, which must be the build the
-/// other architectures' files offer.
 fn same_build(seen: &mut Option<BuildVersion>, build: BuildVersion, path: &Path) -> Result<()> {
     if let Some(previous) = seen.as_ref() {
         ensure!(
@@ -336,10 +316,9 @@ fn same_build(seen: &mut Option<BuildVersion>, build: BuildVersion, path: &Path)
     Ok(())
 }
 
-/// The newest stable release, and the newest beta when it is newer, both in
-/// Sparkle's order of build versions. When it is, its version is newer too:
-/// a beta's build version starts with the stable release it follows, which
-/// is older than the beta.
+/// When the beta's build version is newer, its version is newer too: a beta's
+/// build version starts with the stable release it follows, which is older than
+/// the beta.
 fn select(records: &[Record]) -> Result<Selection<'_>> {
     let newest = |channel: UpdateChannel| {
         records
@@ -374,8 +353,7 @@ fn select(records: &[Record]) -> Result<Selection<'_>> {
     })
 }
 
-/// A channel file: its path relative to the root of the update host, and
-/// its contents.
+/// `path` is relative to the root of the update host.
 #[derive(Debug)]
 struct ChannelFile {
     path: String,
@@ -419,7 +397,6 @@ fn compose(selection: &Selection<'_>, base_url: &str) -> Result<Vec<ChannelFile>
     Ok(files)
 }
 
-/// The Sparkle feed `arch`'s bundles read, offering `items`.
 fn feed(base_url: &str, arch: MacArch, items: &[&str]) -> Result<String> {
     let envelope = Appcast::new("OpenLogi", update_feed::appcast_url(base_url, arch))
         .description(format!(
@@ -440,8 +417,6 @@ fn feed(base_url: &str, arch: MacArch, items: &[&str]) -> Result<String> {
     Ok(feed)
 }
 
-/// Check that the composed `feed` parses into the items of `offered`, in
-/// order.
 fn check_feed(feed: &str, offered: &[&Record]) -> Result<()> {
     let items = feed_items(feed)?;
     ensure!(
@@ -462,11 +437,9 @@ fn check_feed(feed: &str, offered: &[&Record]) -> Result<()> {
     Ok(())
 }
 
-/// Write `files` under `output_dir`, all or none: they go into a scratch
-/// directory beside it, which becomes `output_dir` once every file is
-/// written. A failure removes the scratch directory and leaves `output_dir`
-/// as it was. `output_dir` is replaced, so it cannot be the current
-/// directory.
+/// All or none: the files go into a scratch directory beside `output_dir`,
+/// which becomes it once every file is written. `output_dir` is replaced, so it
+/// cannot be the current directory.
 fn write_files(output_dir: &Path, files: &[ChannelFile]) -> Result<()> {
     let output_dir = &destination(output_dir, &std::env::current_dir()?)?;
     if output_dir.exists() {
@@ -507,10 +480,9 @@ fn write_files(output_dir: &Path, files: &[ChannelFile]) -> Result<()> {
     Ok(())
 }
 
-/// `output_dir` as an absolute path without `.` or `..`, so that its parent
-/// is the directory it sits in; relative paths start at `cwd`. Its parent is
-/// created when missing. `cwd` itself, which [`write_files`] would have to
-/// remove, is an error.
+/// Absolute and without `.` or `..`, so that its parent is the directory it
+/// sits in. `cwd` itself, which [`write_files`] would have to remove, is an
+/// error.
 fn destination(output_dir: &Path, cwd: &Path) -> Result<PathBuf> {
     let path = cwd.join(output_dir);
     let resolved = if path.exists() {
@@ -536,8 +508,7 @@ fn destination(output_dir: &Path, cwd: &Path) -> Result<PathBuf> {
     Ok(resolved)
 }
 
-/// The version `channel` offers now, from its manifest in `mirror`. `None`
-/// when it has none, or the manifest does not say.
+/// `None` also when the manifest does not say.
 fn served_version(mirror: &Path, channel: UpdateChannel) -> Option<String> {
     let path = mirror.join(channel.dir()).join(MANIFEST_FILE_NAME);
     let text = fs_err::read_to_string(path).ok()?;
@@ -552,7 +523,6 @@ fn read_manifest(path: &Path) -> Result<(Manifest, String)> {
     Ok((manifest, text))
 }
 
-/// Check that the manifest at `path` is `tag`'s, labelled with its channel.
 fn check_manifest(manifest: &Manifest, tag: &ReleaseTag, path: &Path) -> Result<()> {
     ensure!(
         manifest.tag == tag.to_string() && manifest.version == tag.version().to_string(),
@@ -571,22 +541,19 @@ fn check_manifest(manifest: &Manifest, tag: &ReleaseTag, path: &Path) -> Result<
     Ok(())
 }
 
-/// An item of a Sparkle feed.
 #[derive(Debug)]
 struct FeedItem {
     /// `sparkle:version`: the bundle version Sparkle compares.
     bundle_version: String,
     /// `sparkle:shortVersionString`: the version people read.
     short_version: Option<String>,
-    /// `sparkle:channel`; none for an item every channel is offered.
+    /// `None` for an item every channel is offered.
     channel: Option<String>,
-    /// The element as the feed spells it, from `<item>` to `</item>`.
+    /// As the feed spells it, from `<item>` to `</item>`.
     text: String,
 }
 
 impl FeedItem {
-    /// Check that this is `tag`'s item as `release appcast` writes it, and
-    /// return its build version.
     fn check(&self, tag: &ReleaseTag) -> Result<BuildVersion> {
         let version = tag.version().to_string();
         ensure!(
@@ -606,7 +573,6 @@ impl FeedItem {
     }
 }
 
-/// The items of the Sparkle feed `xml`, in order.
 fn feed_items(xml: &str) -> Result<Vec<FeedItem>> {
     let doc = roxmltree::Document::parse(xml).context("the feed is not XML")?;
     let channel = doc
