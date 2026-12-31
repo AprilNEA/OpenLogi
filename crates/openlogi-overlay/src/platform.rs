@@ -53,6 +53,67 @@ impl IndicatorBackend {
             Self::Plain => vec![plain],
         }
     }
+
+    pub(crate) async fn open<H>(
+        self,
+        options: gpui::WindowOptions,
+        open: impl AsyncFnMut(gpui::WindowOptions) -> anyhow::Result<H>,
+    ) -> Option<H> {
+        let alternatives = self
+            .windows(options)
+            .into_iter()
+            .map(|options| vec![options])
+            .collect();
+        open_first(alternatives, open).await
+    }
+}
+
+/// Await each presentation so the next observation can find every window opened here.
+pub(crate) async fn present_indicator<V: gpui::Render + Clone + 'static>(
+    cx: &mut gpui::AsyncApp,
+    shown: Option<V>,
+    options: fn(&mut gpui::App) -> gpui::WindowOptions,
+    title: String,
+) {
+    use gpui::{AnyWindowHandle, AppContext as _, WindowHandle};
+
+    let open: Vec<WindowHandle<V>> = cx.update(|cx| {
+        cx.windows()
+            .iter()
+            .filter_map(AnyWindowHandle::downcast)
+            .collect()
+    });
+    let Some(shown) = shown else {
+        for view in open {
+            let _ = view.update(cx, |_, window, _| window.remove_window());
+        }
+        return;
+    };
+    if open.is_empty() {
+        let (options, backend) = cx.update(|cx| {
+            let backend = IndicatorBackend::current(crate::notice::indicator_margin(cx));
+            (options(cx), backend)
+        });
+        backend
+            .open(options, async |options| {
+                let shown = shown.clone();
+                let title = title.clone();
+                cx.open_window(options, move |window, cx| {
+                    window.set_window_title(&title);
+                    cx.new(|_| shown)
+                })
+                .await
+            })
+            .await;
+        return;
+    }
+    for view in open {
+        let _ = view.update(cx, |view, window, cx| {
+            window.set_window_title(&title);
+            *view = shown.clone();
+            cx.notify();
+        });
+    }
 }
 
 /// Each alternative is a whole set of windows, best first. Within a set, one
