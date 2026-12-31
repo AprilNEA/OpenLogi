@@ -2,7 +2,10 @@
 
 use super::*;
 use crate::channel::registry::PublicationState;
-use crate::channel::scripted::feature_error;
+use crate::channel::scripted::{
+    ScriptedControl, feature_error, reporting_writes as control_writes,
+    scripted_mouse as control_mouse,
+};
 use hidpp::channel::HidppChannel;
 use openlogi_core::hid::ProfileIndex;
 use std::sync::Mutex;
@@ -12,26 +15,15 @@ async fn alternate_gesture_control_arming_respects_mode_and_capabilities() {
     for cid in [0x00d0u16, 0x00c3, 0x00d7] {
         for flags in [0x0120u16, 0x0020, 0x0100, 0] {
             for gestures in [false, true] {
-                let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
-                    let mut response = vec![0; 20];
-                    response[..4].copy_from_slice(&request[..4]);
-                    response[0] = 0x11;
-                    match (request[2], request[3] >> 4) {
-                        (0, 1) => response[4] = 4,
-                        (0, 0) => response[4] = 2,
-                        (2, 0) => response[4] = 1,
-                        (2, 1) => {
-                            response[4..6].copy_from_slice(&cid.to_be_bytes());
-                            let [low, high] = flags.to_le_bytes();
-                            response[8] = low;
-                            response[12] = high;
-                        }
-                        (2, 2) => response[4..6].copy_from_slice(&cid.to_be_bytes()),
-                        (2, 3) => return Some(request.to_vec()),
-                        _ => panic!("unexpected capture request: {request:02x?}"),
-                    }
-                    Some(response)
-                });
+                let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(control_mouse(
+                    vec![ScriptedControl {
+                        cid,
+                        task_id: 0,
+                        flags,
+                        reporting: 0,
+                    }],
+                    None,
+                ));
                 let channel = scripted_channel(raw).await;
                 let device = Device::new(channel.clone(), 0xff).await.unwrap();
                 let sources: Vec<_> = GESTURE_SOURCE_BUTTONS
@@ -55,17 +47,10 @@ async fn alternate_gesture_control_arming_respects_mode_and_capabilities() {
                     .unwrap();
                 let expected = cid != 0x00d7 && flags & 0x0020 != 0;
                 let raw_xy = gestures && flags & 0x0100 != 0;
-                let writes: Vec<_> = handle
-                    .written_reports()
-                    .into_iter()
-                    .filter(|report| report[2] == 2 && report[3] >> 4 == 3)
-                    .map(|report| report[4..7].to_vec())
-                    .collect();
-                let [hi, lo] = cid.to_be_bytes();
                 assert_eq!(
-                    writes,
+                    control_writes(&handle),
                     if expected {
-                        vec![vec![hi, lo, if raw_xy { 0x33 } else { 0x23 }]]
+                        vec![(cid, if raw_xy { 0x33 } else { 0x23 })]
                     } else {
                         vec![]
                     },
@@ -101,25 +86,15 @@ async fn dpi_gesture_arming_never_overwrites_raw_xy_with_plain_diversion() {
             (false, true, vec![0x23]),
             (false, false, vec![0x23]),
         ] {
-            let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
-                let mut response = vec![0; 20];
-                response[..4].copy_from_slice(&request[..4]);
-                response[0] = 0x11;
-                match (request[2], request[3] >> 4) {
-                    (0, 1) => response[4] = 4,
-                    (0, 0) => response[4] = 2,
-                    (2, 0) => response[4] = 1,
-                    (2, 1) => {
-                        response[4..6].copy_from_slice(&cid.to_be_bytes());
-                        response[8] = 0x20;
-                        response[12] = u8::from(raw_xy);
-                    }
-                    (2, 2) => response[4..6].copy_from_slice(&cid.to_be_bytes()),
-                    (2, 3) => return Some(request.to_vec()),
-                    _ => panic!("unexpected capture request: {request:02x?}"),
-                }
-                Some(response)
-            });
+            let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(control_mouse(
+                vec![ScriptedControl {
+                    cid,
+                    task_id: 0,
+                    flags: 0x20 | (u16::from(raw_xy) << 8),
+                    reporting: 0,
+                }],
+                None,
+            ));
             let channel = scripted_channel(raw).await;
             let device = Device::new(channel.clone(), 0xff).await.unwrap();
             let spec = CaptureSpec {
@@ -134,11 +109,12 @@ async fn dpi_gesture_arming_never_overwrites_raw_xy_with_plain_diversion() {
             arm_controls_into(&device, &channel, 0xff, &spec, &mut armed)
                 .await
                 .unwrap();
-            let writes: Vec<_> = handle
-                .written_reports()
+            let writes: Vec<_> = control_writes(&handle)
                 .into_iter()
-                .filter(|report| report[2] == 2 && report[3] >> 4 == 3)
-                .map(|report| report[6])
+                .map(|(written_cid, flags)| {
+                    assert_eq!(written_cid, cid);
+                    flags
+                })
                 .collect();
             assert_eq!(
                 writes, expected_flags,
@@ -169,27 +145,16 @@ async fn m720_gesture_button_arms_from_its_reported_control_table() {
         (false, true, vec![0x23]),
         (false, false, vec![0x23]),
     ] {
-        let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
-            let mut response = vec![0; 20];
-            response[..4].copy_from_slice(&request[..4]);
-            response[0] = 0x11;
-            match (request[2], request[3] >> 4) {
-                (0, 1) => response[4] = 4,
-                (0, 0) => response[4] = 2,
-                (2, 0) => response[4] = 1,
-                (2, 1) => {
-                    response[4..6].copy_from_slice(&cid.to_be_bytes());
-                    // The M720's `getCidInfo` task for this control.
-                    response[6..8].copy_from_slice(&0x00adu16.to_be_bytes());
-                    response[8] = 0x20;
-                    response[12] = u8::from(raw_xy);
-                }
-                (2, 2) => response[4..6].copy_from_slice(&cid.to_be_bytes()),
-                (2, 3) => return Some(request.to_vec()),
-                _ => panic!("unexpected capture request: {request:02x?}"),
-            }
-            Some(response)
-        });
+        let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(control_mouse(
+            vec![ScriptedControl {
+                cid,
+                // The M720's `getCidInfo` task for this control.
+                task_id: 0x00ad,
+                flags: 0x20 | (u16::from(raw_xy) << 8),
+                reporting: 0,
+            }],
+            None,
+        ));
         let channel = scripted_channel(raw).await;
         let device = Device::new(channel.clone(), 0xff).await.unwrap();
         let spec = if gestures {
@@ -207,13 +172,11 @@ async fn m720_gesture_button_arms_from_its_reported_control_table() {
         arm_controls_into(&device, &channel, 0xff, &spec, &mut armed)
             .await
             .unwrap();
-        let writes: Vec<_> = handle
-            .written_reports()
+        let writes: Vec<_> = control_writes(&handle)
             .into_iter()
-            .filter(|report| report[2] == 2 && report[3] >> 4 == 3)
-            .map(|report| {
-                assert_eq!(u16::from_be_bytes([report[4], report[5]]), cid);
-                report[6]
+            .map(|(written_cid, flags)| {
+                assert_eq!(written_cid, cid);
+                flags
             })
             .collect();
         assert_eq!(
@@ -242,26 +205,16 @@ async fn m720_gesture_button_arms_from_its_reported_control_table() {
 #[tokio::test]
 async fn a_gesture_source_without_raw_xy_still_delivers_its_click() {
     let cid = reprog_controls::GESTURE_BUTTON_CID;
-    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
-        let mut response = vec![0; 20];
-        response[..4].copy_from_slice(&request[..4]);
-        response[0] = 0x11;
-        match (request[2], request[3] >> 4) {
-            (0, 1) => response[4] = 4,
-            (0, 0) => response[4] = 2,
-            (2, 0) => response[4] = 1,
-            (2, 1) => {
-                response[4..6].copy_from_slice(&cid.to_be_bytes());
-                // mse | reprogrammable | divertable; no raw-XY bit.
-                response[8] = 0x31;
-                response[12] = 0;
-            }
-            (2, 2) => response[4..6].copy_from_slice(&cid.to_be_bytes()),
-            (2, 3) => return Some(request.to_vec()),
-            _ => panic!("unexpected capture request: {request:02x?}"),
-        }
-        Some(response)
-    });
+    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(control_mouse(
+        vec![ScriptedControl {
+            cid,
+            task_id: 0,
+            // mse | reprogrammable | divertable; no raw-XY bit.
+            flags: 0x31,
+            reporting: 0,
+        }],
+        None,
+    ));
     let channel = scripted_channel(raw).await;
     let device = Device::new(channel.clone(), 0xff).await.unwrap();
     let spec = CaptureSpec {
@@ -272,14 +225,11 @@ async fn a_gesture_source_without_raw_xy_still_delivers_its_click() {
     arm_controls_into(&device, &channel, 0xff, &spec, &mut armed)
         .await
         .unwrap();
-    let writes: Vec<_> = handle
-        .written_reports()
-        .into_iter()
-        .filter(|report| report[2] == 2 && report[3] >> 4 == 3)
-        .map(|report| report[4..7].to_vec())
-        .collect();
-    let [hi, lo] = cid.to_be_bytes();
-    assert_eq!(writes, vec![vec![hi, lo, 0x23]], "plain divert, raw XY off");
+    assert_eq!(
+        control_writes(&handle),
+        vec![(cid, 0x23)],
+        "plain divert, raw XY off"
+    );
     assert_eq!(armed.gesture_cids, vec![cid]);
     assert!(armed.button_cids.is_empty());
 
@@ -322,30 +272,23 @@ async fn a_gesture_source_without_raw_xy_still_delivers_its_click() {
 async fn diverted_buttons_are_what_arming_wrote_not_what_was_requested() {
     const BACK_CID: u16 = 0x0053;
     const FORWARD_CID: u16 = 0x0056;
-    let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder(|request| {
-        let mut response = vec![0; 20];
-        response[..4].copy_from_slice(&request[..4]);
-        response[0] = 0x11;
-        match (request[2], request[3] >> 4) {
-            (0, 1) => response[4] = 4,
-            // Every feature sits at index 2, and `0x1b04` lists two controls.
-            (0 | 2, 0) => response[4] = 2,
-            (2, 1) => {
-                // Index 0 is a divertable Back, index 1 a Forward that is not.
-                let (cid, flags) = if request[4] == 0 {
-                    (BACK_CID, 0x20)
-                } else {
-                    (FORWARD_CID, 0x00)
-                };
-                response[4..6].copy_from_slice(&cid.to_be_bytes());
-                response[8] = flags;
-            }
-            (2, 2) => response[4..6].copy_from_slice(&request[4..6]),
-            (2, 3) => return Some(request.to_vec()),
-            _ => panic!("unexpected capture request: {request:02x?}"),
-        }
-        Some(response)
-    });
+    let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder(control_mouse(
+        vec![
+            ScriptedControl {
+                cid: BACK_CID,
+                task_id: 0,
+                flags: 0x20,
+                reporting: 0,
+            },
+            ScriptedControl {
+                cid: FORWARD_CID,
+                task_id: 0,
+                flags: 0,
+                reporting: 0,
+            },
+        ],
+        None,
+    ));
     let channel = scripted_channel(raw).await;
     let device = Device::new(channel.clone(), 0xff).await.unwrap();
     let spec = CaptureSpec {
