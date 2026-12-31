@@ -1,8 +1,5 @@
-//! `openlogi camera` — read and write device-level UVC image controls.
-//!
-//! Exercises the `openlogi-camera` UVC path (the same primitive the GUI controls
-//! panel uses). Changes land in the camera's own registers, so other apps
-//! (Google Meet, Zoom, OBS) see them too.
+//! Changes land in the camera's own registers, so other apps (Google Meet,
+//! Zoom, OBS) see them too.
 
 use anyhow::{Result, anyhow};
 use clap::{Args, Subcommand};

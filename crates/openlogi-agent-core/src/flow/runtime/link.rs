@@ -1,12 +1,6 @@
-//! The tasks that carry one peer's frames between its connection and the
-//! Flow actor.
-//!
-//! Each peer has three tasks. One reports link-state changes. One accepts the
-//! peer's streams and reads each in its own task, under the transport's read
-//! deadline, so a slow stream never blocks the next one. One writes: it drains
-//! a bounded queue of transfer frames and resends the whole device state when
-//! it changes, each send under [`NOTIFY_TIMEOUT`]. The actor never waits on
-//! the network; it only queues.
+//! Each of a peer's streams is read in its own task, under the transport's read
+//! deadline, so a slow stream never blocks the next one. The actor never waits
+//! on the network; it only queues.
 
 use std::time::Duration;
 
@@ -21,13 +15,9 @@ use tracing::debug;
 
 use super::Event;
 
-/// Longest wait for one outbound notification.
 pub(super) const NOTIFY_TIMEOUT: Duration = Duration::from_secs(5);
-/// Inbound streams one connection may have in flight before the next accept
-/// waits.
 const MAX_STREAM_READS: usize = 8;
 
-/// Forward the peer's link state to the actor until the runtime stops.
 pub(super) async fn watch_link(
     handle: PeerSessionHandle,
     events: mpsc::Sender<Event>,
@@ -54,8 +44,6 @@ pub(super) async fn watch_link(
     }
 }
 
-/// Read every stream the peer opens, following connection replacements,
-/// until the runtime stops.
 pub(super) async fn read_peer(
     handle: PeerSessionHandle,
     events: mpsc::Sender<Event>,
@@ -85,8 +73,7 @@ pub(super) async fn read_peer(
     }
 }
 
-/// Accept streams on one connection until it closes. Dropping the future
-/// aborts the reads still in flight.
+/// Dropping the future aborts the reads still in flight.
 async fn serve(connection: &FlowConnection, events: &mpsc::Sender<Event>) {
     let peer = connection.peer_key();
     let mut reads = JoinSet::new();
@@ -128,8 +115,6 @@ async fn serve(connection: &FlowConnection, events: &mpsc::Sender<Event>) {
     }
 }
 
-/// Send the actor's frames and state changes to the peer until the runtime
-/// stops.
 pub(super) async fn write_peer(
     handle: PeerSessionHandle,
     mut frames: mpsc::Receiver<Envelope>,
@@ -165,9 +150,8 @@ pub(super) async fn write_peer(
     }
 }
 
-/// Send one notification on the peer's current connection. A peer without a
-/// connection misses it; whole-state frames heal on reconnect, and a lost
-/// transfer frame ends in the other side's deadline.
+/// A peer without a connection misses the notification; whole-state frames heal
+/// on reconnect, and a lost transfer frame ends in the other side's deadline.
 async fn deliver(handle: &PeerSessionHandle, envelope: Envelope) {
     let kind = envelope.kind;
     let Some(connection) = handle.connection() else {

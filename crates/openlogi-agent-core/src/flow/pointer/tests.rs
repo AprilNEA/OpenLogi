@@ -23,7 +23,6 @@ struct FakeState {
     warps: Vec<(f64, f64)>,
 }
 
-/// A pointer whose state the test sets, shared with the thread under test.
 #[derive(Clone, Default)]
 struct Fake(Arc<Mutex<FakeState>>);
 

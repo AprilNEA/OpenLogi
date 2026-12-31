@@ -19,8 +19,6 @@ mod aliases;
 pub(crate) use self::aliases::AppPlatform;
 pub use self::aliases::{AppAlias, AppAliasError, AppAliasName, AppAliasNameError, AppAliases};
 
-/// One application, named the way a per-app profile names it.
-///
 /// [`Self::id`] is the whole of the matching contract; [`Self::display_name`]
 /// exists only so a UI never has to show a reverse-DNS string to a human.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,19 +33,16 @@ pub struct ForegroundApp {
     /// Those namespaces do not map onto one another by any simple string rule,
     /// which is why a profile keyed by one of them will not match under
     /// another; an [`AppAlias`] lists one application's identifier on each
-    /// platform for a profile that must. See
-    /// [`Config::effective_bindings`](crate::config::Config::effective_bindings)
-    /// for the matcher this feeds.
+    /// platform for a profile that must.
     pub id: String,
-    /// Human-readable name for the UI. Equal to [`Self::id`] on the platforms
-    /// that report no name of their own.
+    /// Equal to [`Self::id`] on the platforms that report no name of their own.
     pub display_name: String,
 }
 
 impl ForegroundApp {
-    /// An application the platform identified but did not name — the display
-    /// name falls back to the identifier, which on those platforms (X11's
-    /// `WM_CLASS`, a Wayland `app_id`) is already close to readable.
+    /// The display name falls back to the identifier, which on the platforms that
+    /// report no name (X11's `WM_CLASS`, a Wayland `app_id`) is already close to
+    /// readable.
     #[must_use]
     pub fn unnamed(id: String) -> Self {
         Self {
@@ -57,23 +52,19 @@ impl ForegroundApp {
     }
 }
 
-/// Resolve the most specific per-app entry for a foreground identifier — the
-/// one matcher every per-app map uses, so a selector cannot mean one thing for
-/// button overrides and another for Actions Ring layouts.
+/// The one matcher every per-app map uses, so a selector cannot mean one thing
+/// for button overrides and another for Actions Ring layouts.
 ///
-/// The exact key wins. On Windows the identifier is a lower-cased executable
-/// path, so `exe:<filename>` is the stable fallback for Store and self-updating
+/// On Windows the identifier is a lower-cased executable path, so
+/// `exe:<filename>` is the stable fallback for Store and self-updating
 /// applications whose install directory changes between versions; both path
 /// separators are recognized so hand-authored Windows config stays inspectable
 /// on every platform. An identifier with no path separator is a macOS bundle
 /// identifier or a Linux application class, never an executable, so a name
 /// that merely ends in `.exe` is not reinterpreted as one.
 ///
-/// Only then does an alias apply: the `app:<alias>` entry of the alias in
-/// `aliases` that lists the identifier — or, failing that, its
-/// `exe:<filename>` — for the platform OpenLogi runs on. A key in the
-/// platform's own namespace names this installation more precisely than an
-/// alias shared across platforms, so it wins.
+/// A key in the platform's own namespace names this installation more precisely
+/// than an alias shared across platforms, so it wins.
 #[must_use]
 pub fn overlay_for<'a, T>(
     overlays: &'a BTreeMap<String, T>,
@@ -83,8 +74,7 @@ pub fn overlay_for<'a, T>(
     entry_for(|key| overlays.get(key), aliases, AppPlatform::CURRENT, app)
 }
 
-/// The key of the entry [`overlay_for`] resolves `app` to, for an editor that
-/// must show which profile an application already runs under.
+/// For an editor that must show which profile an application already runs under.
 #[must_use]
 pub fn profile_key_for<'a, T>(
     overlays: &'a BTreeMap<String, T>,
@@ -99,10 +89,7 @@ pub fn profile_key_for<'a, T>(
     )
 }
 
-/// Whether a profile keyed `key` applies to the foreground application `app`
-/// when no other profile does: `key` is `app` itself, its `exe:<filename>`, or
-/// the `app:<alias>` of the alias that lists either. Matched as
-/// [`overlay_for`] matches, for a caller that holds one key rather than a map.
+/// [`overlay_for`] for a caller that holds one key rather than a map.
 #[must_use]
 pub fn profile_applies_to(key: &str, aliases: &AppAliases, app: &str) -> bool {
     entry_for(
@@ -114,9 +101,6 @@ pub fn profile_applies_to(key: &str, aliases: &AppAliases, app: &str) -> bool {
     .is_some()
 }
 
-/// The first entry `lookup` finds, trying the selectors for `app` from the
-/// most specific: `app`, its `exe:<filename>`, then the `app:<alias>` of the
-/// alias that lists `app`, then of the alias that lists its `exe:<filename>`.
 fn entry_for<V>(
     lookup: impl Fn(&str) -> Option<V>,
     aliases: &AppAliases,
@@ -133,8 +117,6 @@ fn entry_for<V>(
     })
 }
 
-/// The `exe:<filename>` selector of a Windows executable path, or `None` for
-/// an identifier that names no executable.
 fn executable_selector(app: &str) -> Option<String> {
     let (_, executable_name) = app.rsplit_once(['\\', '/'])?;
     Path::new(executable_name)
@@ -204,8 +186,6 @@ mod tests {
     #[test]
     fn a_versioned_path_falls_back_to_the_executable_name() {
         let map = overlays(&["exe:sharex.exe"]);
-        // The install directory carries the version, so only the basename is
-        // stable across updates.
         for path in [
             r"c:\program files\windowsapps\sharex_16.0_x64\sharex.exe",
             r"c:\program files\windowsapps\sharex_17.1_x64\sharex.exe",
@@ -283,8 +263,7 @@ mod tests {
     fn a_platform_key_wins_over_an_alias() {
         let table = aliases("[apps.sharex]\nwindows = 'c:\\program files\\sharex\\sharex.exe'\n");
         let path = r"c:\program files\sharex\sharex.exe";
-        // Most specific first: the exact key, the executable fallback, then
-        // the alias. Dropping each winner in turn exposes the next one.
+        // Dropping each winner in turn exposes the next one.
         let ladder = [
             (path, "exact"),
             ("exe:sharex.exe", "fallback"),

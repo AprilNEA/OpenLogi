@@ -1,5 +1,3 @@
-//! Saving a supported wheel resolution and ignoring an unsupported one.
-
 use super::*;
 
 #[test]

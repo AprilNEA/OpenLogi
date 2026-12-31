@@ -1,13 +1,8 @@
-//! Wire-format types for the Bolt/Unifying pairing flow — pure data, no I/O.
-//!
-//! The pairing session itself (discovery, notification decoding, the
-//! register writes) lives in `openlogi_hid::pairing`.
+//! Wire-format types for the Bolt/Unifying pairing flow.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Selects which receiver a pairing operation targets.
-///
 /// Crosses the agent↔GUI IPC (`start_pairing`), so variant order is wire
 /// format — changes require a `PROTOCOL_VERSION` bump (guarded by
 /// `openlogi-ipc/tests/wire_format.rs`).
@@ -17,8 +12,8 @@ pub enum ReceiverSelector {
     First,
     /// A specific Bolt receiver by its unique ID.
     BoltUid(String),
-    /// A specific Bolt or Unifying receiver, matched by product and hardware ID.
-    /// A missing receiver is an error; never fall back to another receiver.
+    /// A specific Bolt or Unifying receiver. A missing receiver is an error;
+    /// never fall back to another receiver.
     ReceiverUid {
         /// USB product ID of the selected receiver.
         product_id: u16,
@@ -36,8 +31,6 @@ pub enum Click {
     Right,
 }
 
-/// How the user authenticates the device during Bolt pairing.
-///
 /// Crosses the agent↔GUI IPC (inside `PairingUpdate::Passkey`, [`Click`]
 /// included), so variant and field order are wire format — changes require a
 /// `PROTOCOL_VERSION` bump (guarded by
@@ -56,12 +49,8 @@ pub enum PasskeyMethod {
     },
 }
 
-/// Errors raised by pairing operations.
-///
-/// Pure data — no `hidpp` or HID-backend types — but not itself a wire type:
-/// the agent maps it to `openlogi_ipc::PairingFailure`, which crosses
-/// the IPC boundary. The conversion from `openlogi_hid::BackendError` lives in
-/// `openlogi_hid::pairing`, which this crate must never depend on.
+/// Not itself a wire type: the agent maps it to `openlogi_ipc::PairingFailure`,
+/// which crosses the IPC boundary.
 #[derive(Clone, Debug, Error)]
 pub enum PairingError {
     /// HID transport failure.

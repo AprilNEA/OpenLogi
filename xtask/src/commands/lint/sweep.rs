@@ -32,8 +32,8 @@ use super::allow_sites;
 use super::report::{self, LaneReport, LintReport, SiteReport, Verdict};
 use crate::support::fs::repo_root;
 
-/// Lint groups. Clippy reports each member lint under its own name, so a
-/// group's count never moves, and the sweep cannot judge an `allow` of one.
+/// Clippy reports each member lint under its own name, so a group's count never
+/// moves, and the sweep cannot judge an `allow` of one.
 const LINT_GROUPS: &[&str] = &[
     "warnings",
     "unused",
@@ -159,9 +159,8 @@ fn verdict(lint: &str, baseline: &Counts, run: &Counts) -> Verdict {
     }
 }
 
-/// One verdict per distinct lint of a site. A lint the attribute names more
-/// than once is inconclusive: the edit removes every `allow` in the
-/// attribute, so a needed one would hide a redundant one.
+/// A lint the attribute names more than once is inconclusive: the edit removes
+/// every `allow` in the attribute, so a needed one would hide a redundant one.
 fn judge(lints: &[String], baseline: &Counts, run: &Counts) -> Vec<LintReport> {
     let mut reports: Vec<LintReport> = Vec::new();
     for lint in lints {
@@ -177,7 +176,6 @@ fn judge(lints: &[String], baseline: &Counts, run: &Counts) -> Vec<LintReport> {
     reports
 }
 
-/// Diagnostic counts from one clippy run.
 #[derive(Debug, Default)]
 struct Counts {
     by_code: HashMap<String, usize>,
@@ -187,8 +185,7 @@ struct Counts {
     /// Lints raised as errors, by `-D warnings` or a `deny` level. They are
     /// what a failed build is allowed to fail on.
     lint_errors: usize,
-    /// `success` from Cargo's `build-finished` message; `None` when Cargo
-    /// stopped before printing one.
+    /// `None` when Cargo stopped before printing `build-finished`.
     finished: Option<bool>,
 }
 
@@ -266,8 +263,8 @@ struct DiagnosticCode {
     code: String,
 }
 
-/// Writes an edited copy of a file and puts the original back on drop, so a
-/// failed clippy run or an early `?` cannot leave the tree edited.
+/// Restores on drop, so a failed clippy run or an early `?` cannot leave the
+/// tree edited.
 struct Restore<'a> {
     path: &'a Path,
     original: &'a str,

@@ -1,5 +1,3 @@
-//! Camera-triggered light automation and the manual override.
-
 use super::*;
 
 #[test]

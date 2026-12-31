@@ -39,8 +39,8 @@ fn number(info: &Dictionary, key: &CFString) -> Option<CFRetained<CFNumber>> {
 /// Dock and WindowManager draw Mission Control, App Exposé and Stage Manager.
 const SYSTEM_OVERLAY_OWNERS: [&str; 2] = ["com.apple.dock", "com.apple.WindowManager"];
 
-/// The previous lookup's window, keyed with its layer and owning PID so a
-/// recycled window number or layer change cannot inherit stale metadata.
+/// Keyed with its layer and owning PID so a recycled window number or layer
+/// change cannot inherit stale metadata.
 struct Resolved {
     window_id: u32,
     layer: i32,

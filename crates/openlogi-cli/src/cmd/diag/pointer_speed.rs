@@ -107,7 +107,7 @@ where
     Ok(())
 }
 
-/// Half the current speed, far enough from it to be unmistakable. At the
+/// Half the current speed is far enough from it to be unmistakable. At the
 /// smallest non-zero value, where halving would reach zero, it doubles instead
 /// so the test never jumps to an unrelated speed.
 fn default_target(current: PointerScaling) -> PointerScaling {

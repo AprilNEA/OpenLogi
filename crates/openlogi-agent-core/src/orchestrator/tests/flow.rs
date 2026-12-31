@@ -1,5 +1,3 @@
-//! What the orchestrator hands to Flow.
-
 use super::*;
 
 #[test]

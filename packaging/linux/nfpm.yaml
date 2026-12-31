@@ -20,7 +20,6 @@ homepage: https://github.com/AprilNEA/OpenLogi
 license: Apache-2.0 OR MIT
 
 contents:
-  # ── binaries ────────────────────────────────────────────────────────────────
   - src: target/release/openlogi
     dst: /usr/bin/openlogi
     file_info:
@@ -41,25 +40,21 @@ contents:
     file_info:
       mode: 0755
 
-  # ── udev rules ──────────────────────────────────────────────────────────────
   - src: packaging/linux/udev/70-openlogi.rules
     dst: /etc/udev/rules.d/70-openlogi.rules
     file_info:
       mode: 0644
 
-  # ── systemd user unit ───────────────────────────────────────────────────────
   - src: packaging/linux/systemd/openlogi-agent.service
     dst: /usr/lib/systemd/user/openlogi-agent.service
     file_info:
       mode: 0644
 
-  # ── XDG desktop entry ───────────────────────────────────────────────────────
   - src: packaging/linux/desktop/openlogi.desktop
     dst: /usr/share/applications/openlogi.desktop
     file_info:
       mode: 0644
 
-  # ── icon ────────────────────────────────────────────────────────────────────
   # Every standard indexed hicolor size, not just the 1024 master: a stock
   # `hicolor/index.theme` stops at 512x512, so a launcher that resolves icons
   # by theme index (KDE's kbuildsycoca, most GTK launchers) finds nothing at

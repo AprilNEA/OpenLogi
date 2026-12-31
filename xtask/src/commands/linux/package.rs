@@ -22,8 +22,6 @@ pub(crate) struct Args {
 /// package's file name.
 const PACKAGE_NAME: &str = "openlogi";
 
-/// The binaries `packaging/linux/nfpm.yaml` installs into `/usr/bin`.
-///
 /// One list drives both the build and the existence check below. A binary the
 /// build skipped could otherwise pass the check on a copy an earlier run left
 /// in `target/release`.
@@ -112,8 +110,6 @@ pub(crate) fn run(args: &Args) -> Result<()> {
     Ok(())
 }
 
-/// The version to hand nfpm for `packager`.
-///
 /// nfpm splits a semver pre-release off the version. Debian and RPM keep it
 /// (`0.8.18~beta.1`), and so does the Arch file name, but nfpm 2.46.3 writes
 /// it into the Arch `.PKGINFO` only when the package has an epoch. Without
@@ -128,8 +124,6 @@ fn nfpm_version(packager: &str, version: &str) -> String {
     }
 }
 
-/// Fail unless the Arch package in `output` declares `version`.
-///
 /// pacman compares `pkgver` in `.PKGINFO`, not the file name, and nfpm has
 /// written the two differently (see [`nfpm_version`]).
 fn check_arch_pkgver(sh: &Shell, output: &Path, version: &str) -> Result<()> {
@@ -164,7 +158,6 @@ fn check_arch_pkgver(sh: &Shell, output: &Path, version: &str) -> Result<()> {
     Ok(())
 }
 
-/// The `pkgver` line of a `.PKGINFO`.
 fn pkgver(pkginfo: &str) -> Option<&str> {
     pkginfo
         .lines()

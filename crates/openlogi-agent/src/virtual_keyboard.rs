@@ -1,44 +1,37 @@
-//! The virtual HID keyboard synthesized keys type on, as the agent holds and
-//! reports it.
-//!
-//! Only macOS has one ([`openlogi_inject::VirtualKeyboard`]). Elsewhere the
-//! device type is uninhabited, the status is
-//! [`VirtualKeyboardStatus::Unsupported`] and [`VirtualKeyboard::lost`]
-//! never resolves, so the run loop needs no platform branches.
+//! Only macOS has a virtual HID keyboard
+//! (`openlogi_inject::VirtualKeyboard`). Elsewhere the device type is
+//! uninhabited, the status is [`VirtualKeyboardStatus::Unsupported`] and
+//! [`VirtualKeyboard::lost`] never resolves, so the run loop needs no platform
+//! branches.
 
 use std::time::Duration;
 
 use openlogi_ipc::VirtualKeyboardStatus;
 
-/// How often [`VirtualKeyboard::lost`] checks the device. The device goes
-/// away only when it rejects a report, which the input worker that typed
-/// finds out and nobody else hears of; this notices it within the Secure
-/// Input watcher's period.
+/// The device goes away only when it rejects a report, which the input worker
+/// that typed finds out and nobody else hears of; this notices it within the
+/// Secure Input watcher's period.
 const CHECK_PERIOD: Duration = Duration::from_secs(2);
 
 #[cfg(target_os = "macos")]
 type Device = openlogi_inject::VirtualKeyboard;
 
-/// No virtual keyboard off macOS.
 #[cfg(not(target_os = "macos"))]
 #[derive(Debug)]
 enum Device {}
 
-/// The process's virtual keyboard, if it has one. Dropping it removes the
-/// device; keep it until every worker that can press a key has stopped, then
-/// [`release`](Self::release) it.
+/// Dropping it removes the device; keep it until every worker that can press a
+/// key has stopped, then [`release`](Self::release) it.
 #[derive(Debug, Default)]
 pub(crate) struct VirtualKeyboard {
     device: Option<Device>,
 }
 
 impl VirtualKeyboard {
-    /// Create the device, where the platform has one and this build may.
     pub(crate) fn install() -> Self {
         Self { device: create() }
     }
 
-    /// Whether synthesized keys type on the device now.
     pub(crate) fn status(&self) -> VirtualKeyboardStatus {
         if self.device.as_ref().is_some_and(is_active) {
             VirtualKeyboardStatus::Active
@@ -49,10 +42,10 @@ impl VirtualKeyboard {
         }
     }
 
-    /// Resolve once the device has stopped carrying keys; never while there
-    /// is none to lose. The run loop polls a fresh future on every turn, so
-    /// each one checks at once and then once per [`CHECK_PERIOD`]. Replace a
-    /// lost keyboard with [`Self::default`] so this stays pending.
+    /// Never resolves while there is no device to lose. The run loop polls a fresh
+    /// future on every turn, so each one checks at once and then once per
+    /// [`CHECK_PERIOD`]. Replace a lost keyboard with [`Self::default`] so this
+    /// stays pending.
     pub(crate) async fn lost(&self) {
         let Some(device) = &self.device else {
             return std::future::pending().await;
@@ -62,8 +55,7 @@ impl VirtualKeyboard {
         }
     }
 
-    /// Report every key the device holds released, then remove it. The exit
-    /// path calls this, as `process::exit` runs no destructors.
+    /// The exit path calls this, as `process::exit` runs no destructors.
     pub(crate) fn release(mut self) {
         // An assignment, not `drop`: off macOS there is nothing to drop.
         self.device = None;

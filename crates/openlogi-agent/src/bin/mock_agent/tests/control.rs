@@ -25,7 +25,6 @@ fn muted() -> AppSettings {
     }
 }
 
-/// The number, from 0, that the console gives the device `route` names.
 async fn position_of(agent: &MockAgent, route: &DeviceRoute) -> usize {
     agent
         .state
@@ -37,7 +36,6 @@ async fn position_of(agent: &MockAgent, route: &DeviceRoute) -> usize {
         .expect("the device is listed")
 }
 
-/// The paired device `route` names, as a client's snapshot shows it.
 async fn observed(agent: &MockAgent, route: &DeviceRoute) -> PairedDevice {
     agent
         .current()
@@ -573,8 +571,6 @@ async fn advance_moves_test_time_and_refuses_demo_time() {
     assert!(error.contains("--fixture"), "{error}");
 }
 
-/// Open an in-memory client connection to `agent`, held as the socket loop
-/// holds one.
 fn connect(agent: &MockAgent) -> (AgentClient, tokio::task::JoinHandle<()>) {
     let (client_transport, server_transport) = tarpc::transport::channel::unbounded();
     let held = agent.clone();

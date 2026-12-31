@@ -301,8 +301,8 @@ fn key_label(key: DisableKey) -> gpui::SharedString {
     }
 }
 
-/// Screen-reader name of a key's switch. The switch is on when the key is
-/// disabled, so the name states the action instead of only the key.
+/// The switch is on when the key is disabled, so the name states the action
+/// instead of only the key.
 fn switch_label(key: DisableKey) -> gpui::SharedString {
     tr!("keyboard.disable_key_switch", name => key_label(key).to_string())
 }

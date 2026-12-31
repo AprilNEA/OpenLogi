@@ -96,7 +96,6 @@ pub(crate) fn workflow_editor_seed(action: Option<&Action>) -> Vec<WorkflowStep>
     }
 }
 
-/// Render the editor card for `editor`, replacing the panel's action list.
 pub(super) fn editor_card(
     target: KeyTarget,
     editor: &EditorState,
@@ -140,9 +139,6 @@ pub(super) fn editor_card(
     }
 }
 
-/// The Custom Shortcut / TypeText / RunAppleScript / RunShellCommand editors
-/// share a single text field; only the commit wrapping differs. Save rejects a
-/// shortcut that does not parse, and `invalid` then shows the field's error.
 fn text_editor_card(
     target: KeyTarget,
     kind: PowerUserKind,
@@ -183,8 +179,6 @@ fn text_editor_card(
         )
 }
 
-/// The mouse inspector's "Open Application or Folder" editor, committing to
-/// the key on Add, with a Cancel back to the list.
 fn application_editor_card(
     target: KeyTarget,
     text_state: Entity<InputState>,
@@ -267,7 +261,6 @@ fn keep_application_name(bound: Option<Action>, picked: Action) -> Action {
     }
 }
 
-/// Cancel (back to list) + Save (commit the drafted text).
 fn editor_action_row(target: KeyTarget, view: &Entity<FunctionRowView>) -> impl IntoElement {
     let view_save = view.clone();
     let view_cancel = view.clone();
@@ -314,7 +307,6 @@ fn editor_action_row(target: KeyTarget, view: &Entity<FunctionRowView>) -> impl 
         )
 }
 
-/// The Workflow editor: a list of steps with add/remove.
 fn workflow_editor_card(
     target: KeyTarget,
     steps: Vec<WorkflowStep>,
@@ -392,7 +384,6 @@ fn workflow_editor_card(
         )
 }
 
-/// One Workflow step row: type chip + payload preview + remove button.
 #[derive(IntoElement)]
 struct WorkflowStepRow {
     idx: usize,
@@ -462,10 +453,8 @@ impl RenderOnce for WorkflowStepRow {
     }
 }
 
-/// The step's visible/announced payload preview — a text step's content, a
-/// key combo's rendered label, or a delay's duration. Shared by
-/// [`step_preview`] (sighted) and [`WorkflowStepRow`]'s accessible name
-/// (screen readers), so both stay in sync.
+/// Shared by [`step_preview`] (sighted) and [`WorkflowStepRow`]'s accessible
+/// name (screen readers), so both stay in sync.
 fn step_preview_text(step: &WorkflowStep) -> String {
     match step {
         WorkflowStep::TypeText(s) => {
@@ -522,8 +511,6 @@ mod tests {
         );
     }
 
-    /// The Custom Shortcut editor reopens on the bound chord, written so Save
-    /// parses it back to the same chord.
     #[test]
     fn custom_shortcut_seed_parses_back_to_the_bound_chord() {
         let combo: KeyCombo = "Win+Shift+S".parse().expect("a valid chord");

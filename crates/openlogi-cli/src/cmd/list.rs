@@ -16,23 +16,14 @@ use openlogi_ipc::{AgentSnapshot, AgentStatus};
 #[derive(Debug, Args)]
 pub struct ListArgs {}
 
-/// Exit status for "the scan succeeded, but nothing is connected" — distinct
-/// from the failure status a real enumeration error produces.
+/// "The scan succeeded, but nothing is connected" — distinct from the failure
+/// status a real enumeration error produces, so scripts can tell them apart.
 const NOTHING_FOUND: u8 = 2;
 
-/// Print every connected receiver, paired device, standalone raw-HID device
-/// and Logitech webcam.
-///
-/// Reads the running agent's inventory when one is reachable — the agent is
-/// the process that actually holds device permissions, so its answer is the
-/// GUI's answer and no second identity opens the same HID nodes. Falls back
-/// to direct enumeration (this process's own permission identity) when no
-/// agent responds; the provenance goes to stderr so scripts keep parsing
-/// stdout.
-///
-/// Returns the `NOTHING_FOUND` status when no HID++ device, standalone device
-/// or webcam is present, so scripts can tell "no hardware" apart from a failed
-/// enumeration.
+/// Prefers the running agent's inventory: the agent is the process that
+/// actually holds device permissions, so its answer is the GUI's answer and no
+/// second identity opens the same HID nodes. The provenance goes to stderr so
+/// scripts keep parsing stdout.
 pub async fn run(_args: ListArgs) -> Result<ExitCode> {
     let mut standalone_error = None;
     let (inventories, standalone, agent_status) = if let Some(snapshot) = agent_snapshot().await {
@@ -100,9 +91,6 @@ pub async fn run(_args: ListArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// One agent snapshot, or `None` when the CLI should read hardware itself:
-/// no agent listening, a hung handshake, a protocol mismatch, or a stalled
-/// snapshot call.
 async fn agent_snapshot() -> Option<AgentSnapshot> {
     let client = match crate::agent::connect().await {
         Ok(client) => client,
@@ -115,11 +103,9 @@ async fn agent_snapshot() -> Option<AgentSnapshot> {
     crate::agent::snapshot(&client).await.ok()
 }
 
-/// The Logitech products this host lists without any HID++ node.
-///
-/// Read by this process even when the agent answered: it is a plain HID
-/// listing that opens no device. A failed scan loses only this hint, so it
-/// goes to stderr instead of failing the command.
+/// Read by this process even when the agent answered: it is a plain HID listing
+/// that opens no device. A failed scan loses only this hint, so it goes to
+/// stderr instead of failing the command.
 async fn hid_only_products() -> Vec<HidOnlyProduct> {
     openlogi_hid::enumerate_hid_only()
         .await
@@ -129,9 +115,8 @@ async fn hid_only_products() -> Vec<HidOnlyProduct> {
         })
 }
 
-/// Why the list is empty. With an agent status in hand the reason is known;
-/// without one, fall back to the generic checklist. A listed HID-only product
-/// is a fact about the host, so its note comes first in every case.
+/// A listed HID-only product is a fact about the host, so its note comes first
+/// in every case.
 fn print_empty_notes(status: Option<&AgentStatus>, hid_only: &[HidOnlyProduct]) {
     println!("Notes:");
     if !hid_only.is_empty() {
@@ -177,9 +162,8 @@ fn print_empty_notes(status: Option<&AgentStatus>, hid_only: &[HidOnlyProduct]) 
     }
 }
 
-/// The provenance note for a listing read without the agent. Only macOS gates
-/// device opens on a per-process grant, so only there does reading directly
-/// change whose permission is judged.
+/// Only macOS gates device opens on a per-process grant, so only there does
+/// reading directly change whose permission is judged.
 fn direct_read_note() -> &'static str {
     if cfg!(target_os = "macos") {
         "no agent reachable — reading hardware directly; macOS judges this process's \
@@ -189,8 +173,6 @@ fn direct_read_note() -> &'static str {
     }
 }
 
-/// What a listed HID-only product means on this host.
-///
 /// On Windows the cause seen in #2188 is a disabled vendor-defined
 /// collection (`CM_PROB_DISABLED`): the device still works as a plain mouse
 /// or keyboard, and Device Manager shows the collection with an error. A

@@ -43,8 +43,8 @@ pub enum SlotRoute {
 /// Host-mode capture.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostMode {
-    /// Every slot, and where its presses go. Empty for a model whose layout
-    /// nobody has dumped: host mode then captures no buttons.
+    /// Empty for a model whose layout nobody has dumped: host mode then
+    /// captures no buttons.
     pub slots: Vec<(ButtonId, SlotRoute)>,
     /// Report rate to set.
     pub report_rate: Option<ReportRate>,
@@ -103,9 +103,8 @@ enum ArmedMode {
 struct ArmedSpy {
     index: u8,
     captured: Vec<(u8, ButtonId)>,
-    /// The mapping read on the way into host mode, written back on the way
-    /// out. Behind a `Mutex` because a rearm, which takes `&self`, replaces
-    /// it when a power cycle put the mouse back onboard.
+    /// Behind a `Mutex` because a rearm, which takes `&self`, replaces it when a
+    /// power cycle put the mouse back onboard.
     baseline: Mutex<Option<Vec<u8>>>,
 }
 
@@ -253,30 +252,27 @@ async fn read_baseline(
     }
 }
 
-/// Whether `found` is what writing `ours` left on the mouse: the write pads
-/// with zeros. A mouse whose real table happens to match loses nothing, since
-/// its table then needs no restoring.
+/// The write pads with zeros. A mouse whose real table happens to match loses
+/// nothing, since its table then needs no restoring.
 fn is_ours(found: &[u8], ours: &[u8]) -> bool {
     let mut written = ours.to_vec();
     written.resize(found.len(), 0);
     found == written
 }
 
-/// How leaving host mode went: the two writes are independent, because a
-/// failed mapping write must not strand the mouse in host mode.
+/// The two writes are independent, because a failed mapping write must not
+/// strand the mouse in host mode.
 struct HostExit {
     /// The mapping write succeeded, or had nothing to write. A session
     /// without a spy wrote no mapping, so it owes none.
     mapped: bool,
-    /// The mode write.
     left: Result<(), Hidpp20Error>,
 }
 
-/// Write `baseline` back, then leave host mode. The mapping goes first, while
-/// the mouse is still in host mode (observed on a G502 X: outside host mode
-/// the write errors). Without a baseline no mapping is written: inventing one
-/// could switch on slots the mouse had off. An empty baseline is a mouse with
-/// no slots, which has nothing to restore.
+/// The mapping goes first, while the mouse is still in host mode (observed on a
+/// G502 X: outside host mode the write errors). Without a baseline no mapping
+/// is written: inventing one could switch on slots the mouse had off. An empty
+/// baseline is a mouse with no slots, which has nothing to restore.
 async fn leave_host_mode(
     onboard: &OnboardProfilesFeature,
     spy: Option<(&MouseButtonSpyFeature, Option<&[u8]>)>,
@@ -302,7 +298,6 @@ async fn leave_host_mode(
     HostExit { mapped, left }
 }
 
-/// Select onboard profile `index`, leaving host mode if the mouse is in it.
 /// A session restores its own mapping before a successor arms, so host mode
 /// here is another program's, or that of a session that died or a previous
 /// run: there is no baseline, and the mapping stays as it is until a power
@@ -387,13 +382,10 @@ pub(crate) struct HostRestore {
 #[derive(Debug)]
 struct SpyRestore {
     index: u8,
-    /// The mapping to write back, if one was read.
     baseline: Option<Vec<u8>>,
 }
 
 impl HostRestore {
-    /// Stop the spy, write the baseline back and leave host mode.
-    ///
     /// `false` keeps the restore owed. A mouse found onboard completes it
     /// without a write, so a mapping-only failure, which still left host mode,
     /// stays stale until a power cycle: the retry has nothing it can do.
@@ -446,14 +438,13 @@ pub(super) struct SpyEdges {
 }
 
 impl SpyEdges {
-    /// Where [`Self::interrupt`] reports.
     pub(super) fn attach(&mut self, sink: mpsc::UnboundedSender<CapturedInput>) {
         self.sink = Some(sink);
     }
 
-    /// Forget the held buttons. A mouse that power-cycled reports them up
-    /// only as an unchanged mask, which is no edge, so say their presses
-    /// ended. That is not a release: a waiting click must not run.
+    /// A mouse that power-cycled reports the held buttons up only as an
+    /// unchanged mask, which is no edge, so say their presses ended. That is
+    /// not a release: a waiting click must not run.
     pub(super) fn interrupt(&mut self) {
         if self.held != 0
             && let Some(sink) = &self.sink

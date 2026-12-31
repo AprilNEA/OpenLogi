@@ -120,8 +120,7 @@ fn main() -> Result<()> {
             #[cfg(target_os = "macos")]
             warm_up::warm_up(cx).await;
             while let Some(observed) = invocations.recv().await {
-                // No ring is what a dismissal looks like: close whatever is
-                // showing and open nothing. The agent has already forgotten the
+                // No ring is what a dismissal looks like. The agent has already forgotten the
                 // session, so there is nothing to acknowledge either.
                 let Some(invocation) = observed else {
                     cx.update(close_all_ring_windows);
@@ -162,9 +161,8 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Present one Actions Ring invocation on macOS by reusing the parked `NSPanel`
-/// (repositioning, redrawing off screen, and ordering front outside `App::update`
-/// so GPUI's native callbacks can borrow `App` cleanly).
+/// Repositions, redraws off screen, and orders front outside `App::update` so
+/// GPUI's native callbacks can borrow `App` cleanly.
 #[cfg(target_os = "macos")]
 async fn present_ring_invocation(
     cx: &mut gpui::AsyncApp,
@@ -218,8 +216,6 @@ async fn present_ring_invocation(
     .detach();
 }
 
-/// Present one Actions Ring invocation on Linux or Windows by opening fresh
-/// window(s) for the session and closing any previous ring windows.
 #[cfg(not(target_os = "macos"))]
 async fn present_ring_invocation(
     cx: &mut gpui::AsyncApp,

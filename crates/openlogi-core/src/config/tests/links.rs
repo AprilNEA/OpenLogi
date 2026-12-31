@@ -1,5 +1,3 @@
-//! The link table: measured capabilities, overrides, and an empty table.
-
 use super::*;
 
 #[test]
@@ -81,10 +79,8 @@ fn an_empty_link_table_survives_a_save_and_reload() {
     );
 }
 
-/// A receiver device saved while online and then while asleep keeps both
-/// changes in one entry, even when the settings app never indexed its route:
-/// the identity entry wins once it reconnects, so a save made while asleep
-/// that went to the route's own key would be ignored.
+/// The identity entry wins once the device reconnects, so a save made while
+/// asleep that went to the route's own key would be ignored.
 #[test]
 fn a_save_while_the_device_sleeps_reaches_its_online_settings() {
     use crate::device_order::{DeviceIdentity, DeviceStableId};

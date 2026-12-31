@@ -43,7 +43,6 @@ fn device(device: &str, this: u8, peers: &[(&str, u8)]) -> FlowDevice {
     .unwrap()
 }
 
-/// Peers `work`, `lab` and `den`; `work` on the right and `lab` on top.
 fn config(devices: Vec<FlowDevice>) -> FlowConfig {
     FlowConfig::try_from(FlowConfigParts {
         enabled: true,
@@ -72,7 +71,6 @@ fn config(devices: Vec<FlowDevice>) -> FlowConfig {
     .unwrap()
 }
 
-/// How the window sees one device, for [`readiness`].
 fn row(device: &str, name: &str, online: bool, switchable: bool) -> FlowDeviceRow {
     FlowDeviceRow {
         key: key(device),
@@ -181,7 +179,6 @@ fn clearing_a_peer_keeps_the_device_and_clearing_this_computer_drops_it() {
     let left = with_channel(&both, &mouse, &FlowHost::This, None, None).unwrap();
     assert!(left.devices().is_empty());
 
-    // A channel another computer holds is refused, and nothing changes.
     assert!(
         with_channel(
             &both,
@@ -248,7 +245,6 @@ fn readiness_names_what_keeps_each_peer_from_working() {
         ]
     );
 
-    // With `work` lost, nothing is reachable: Flow is blocked, not ready.
     let blocked = readiness(
         &flow,
         None,
@@ -258,7 +254,6 @@ fn readiness_names_what_keeps_each_peer_from_working() {
     assert_eq!(blocked.health, FlowHealth::Blocked);
     assert!(blocked.routes.is_empty());
 
-    // A placed peer no device follows is named before its link.
     assert_eq!(
         readiness(&config(Vec::new()), None, link, &devices).issues,
         [
@@ -277,8 +272,6 @@ fn readiness_names_what_keeps_each_peer_from_working() {
     );
 }
 
-/// When the agent says no edge can switch from this computer, a connected
-/// peer is no route, and the reason comes first.
 #[test]
 fn an_edge_that_cannot_switch_blocks_every_route() {
     let flow = config(vec![device("unit:a393cae0", 0, &[("work", 1)])]);
@@ -310,9 +303,6 @@ fn an_edge_that_cannot_switch_blocks_every_route() {
     );
 }
 
-/// A crossing hands over only online devices, all or none: a peer whose
-/// devices are all away does nothing, and an online device that cannot
-/// switch keeps every device here.
 #[test]
 fn a_route_needs_an_online_device_and_none_that_cannot_switch() {
     let flow = config(vec![
@@ -333,7 +323,6 @@ fn a_route_needs_an_online_device_and_none_that_cannot_switch() {
         peer: name("work"),
     }];
 
-    // One device asleep is enough to leave the other to hand over.
     let one_awake = [
         row("unit:a393cae0", "MX Master 3S", true, true),
         row("unit:0000beef", "MX Keys", false, true),
@@ -363,7 +352,6 @@ fn a_route_needs_an_online_device_and_none_that_cannot_switch() {
         }]
     );
 
-    // Asleep, it is left out of the handover, but still named.
     let asleep_cannot_switch = [
         row("unit:a393cae0", "MX Master 3S", true, true),
         row("unit:0000beef", "MX Keys", false, false),
@@ -378,9 +366,7 @@ fn a_route_needs_an_online_device_and_none_that_cannot_switch() {
     );
 }
 
-/// The fixture mouse on its cable, answering as HID++ 1.0 or not, with or
-/// without a serial, and `flow`. Like the MX Master 3, it has no hosts list
-/// (`0x1815`).
+/// Like the MX Master 3, the mouse has no hosts list (`0x1815`).
 fn mouse_state(hidpp10: bool, serial: Option<&str>, flow: FlowConfig) -> AppState {
     let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
     let mouse = &mut inventory.paired[0];
@@ -438,8 +424,7 @@ fn a_device_that_cannot_switch_is_offered_only_to_be_turned_off() {
     );
 }
 
-/// The inventory keys a device that reports a serial by that serial, but
-/// `[flow.devices]` may name it by its unit id, as the agent accepts.
+/// The inventory keys a device that reports a serial by that serial.
 #[test]
 fn a_device_named_by_its_unit_id_is_found_when_listed_by_its_serial() {
     let state = mouse_state(
@@ -463,9 +448,6 @@ fn a_device_named_by_its_unit_id_is_found_when_listed_by_its_serial() {
     );
 }
 
-/// The agent saves a paired computer into `config.toml` itself. Once its
-/// snapshot says so, the window adopts that file: the computer shows, and the
-/// next save from here does not find the file changed under it.
 #[test]
 fn a_computer_the_agent_paired_is_adopted_before_the_next_save() {
     let dir = tempfile::tempdir().unwrap();

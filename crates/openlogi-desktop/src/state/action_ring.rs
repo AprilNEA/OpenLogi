@@ -1,5 +1,3 @@
-//! Actions Ring settings and editor scope for the selected device.
-
 use openlogi_core::binding::{
     ActionRingConfig, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot, RingAction,
 };
@@ -27,8 +25,7 @@ impl AppState {
         self.action_ring_editing_apps.get(key).map(String::as_str)
     }
 
-    /// Open an application-specific Actions Ring layout, or the default
-    /// layout with `None`. This window-local choice is not persisted.
+    /// This window-local choice is not persisted.
     pub fn set_editing_action_ring_app(&mut self, app: Option<String>) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
         let Some(key) = self
@@ -46,10 +43,9 @@ impl AppState {
         events
     }
 
-    /// Complete layout shown by the Actions Ring editor: the layout saved under
-    /// the profile key it edits. A key with no saved layout shows the default,
-    /// which its first edit copies — never another key's layout that an alias
-    /// or `exe:` key would apply to the same application.
+    /// A key with no saved layout shows the default, which its first edit copies —
+    /// never another key's layout that an alias or `exe:` key would apply to the
+    /// same application.
     #[must_use]
     pub fn current_action_ring_layout(&self) -> ActionRingLayout {
         self.current_action_ring()
@@ -67,7 +63,7 @@ impl AppState {
         })
     }
 
-    /// Set or restore the action-derived icon for one slot in the open layout.
+    /// `None` restores the action-derived icon.
     pub fn commit_action_ring_icon(
         &mut self,
         slot: ActionRingSlot,
@@ -107,14 +103,14 @@ impl AppState {
         events
     }
 
-    /// Restore live default inheritance while keeping the application's editor open.
+    /// Restores live default inheritance while keeping the application's editor
+    /// open.
     pub fn reset_action_ring_profile(&mut self, key: &DeviceKey, app: &str) -> StateEvents {
         self.clear_action_ring_profile(key.as_str(), app);
         StateEvent::BindingsChanged(key.clone()).into()
     }
 
-    /// Remove the named ring profile without touching button bindings or a
-    /// different editor selection. Failed saves preserve the open editor.
+    /// Failed saves preserve the open editor.
     pub fn remove_action_ring_profile(&mut self, key: &DeviceKey, app: &str) -> StateEvents {
         if self.clear_action_ring_profile(key.as_str(), app)
             && self

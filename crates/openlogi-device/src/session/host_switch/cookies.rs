@@ -1,7 +1,3 @@
-//! The link that Logi Options+ stores between a keyboard and the pointing
-//! devices that follow it, in the `ChangeHost` (`0x1814`) cookies of each
-//! pointing device.
-//!
 //! REVERSE-ENGINEERED from Logi Options+ 2.8 (`feature_1814_change_host`):
 //!
 //! - Options+ links a pointing device to a keyboard: it writes the
@@ -44,10 +40,8 @@ use crate::SharedChannel;
 pub struct LeadCookie(NonZeroU8);
 
 impl LeadCookie {
-    /// The byte for the keyboard whose `0x0003` unit ID is `unit_id`.
-    ///
-    /// Returns `None` for a zero unit ID, which names no keyboard, and for a
-    /// unit ID whose hash is 0: Options+ reads a zero cookie as "not linked".
+    /// `None` for a zero unit ID, which names no keyboard, and for a unit ID
+    /// whose hash is 0: Options+ reads a zero cookie as "not linked".
     #[must_use]
     pub fn for_unit_id(unit_id: [u8; 4]) -> Option<Self> {
         let serial = u32::from_be_bytes(unit_id);
@@ -78,8 +72,7 @@ pub enum FollowerLink {
         /// The number of cookies written.
         slots: usize,
     },
-    /// A cookie holds the byte of another keyboard, so OpenLogi wrote
-    /// nothing.
+    /// A cookie holds the byte of another keyboard, so nothing was written.
     LinkedToAnotherKeyboard {
         /// The byte that the device holds.
         cookie: u8,
@@ -106,10 +99,6 @@ pub enum FollowerRelease {
 
 /// Link the pointing device on `shared` to the keyboard of `lead`.
 ///
-/// The keyboard's byte goes into each cookie that holds 0, and only when no
-/// cookie holds the byte of another keyboard. A cookie that already holds the
-/// byte is not written again.
-///
 /// # Errors
 ///
 /// Returns [`HostSwitchError`] when the device does not answer, a HID++
@@ -133,9 +122,7 @@ pub async fn link_follower_cookies_on(
     Ok(FollowerLink::Linked { slots: slots.len() })
 }
 
-/// Clear the link between the pointing device on `shared` and the keyboard
-/// of `lead`: each cookie that holds the keyboard's byte gets 0. Cookies of
-/// other keyboards stay.
+/// Unlink the pointing device on `shared` from the keyboard of `lead`.
 ///
 /// # Errors
 ///
@@ -155,14 +142,12 @@ pub async fn release_follower_cookies_on(
     Ok(FollowerRelease::Released { slots: slots.len() })
 }
 
-/// The cookies of one pointing device, read once.
 struct FollowerCookies {
     feature: Arc<ChangeHostFeature>,
     values: Vec<u8>,
 }
 
 impl FollowerCookies {
-    /// `None` when the device has no `ChangeHost` of version 2 or later.
     async fn open(shared: &SharedChannel) -> Result<Option<Self>, HostSwitchError> {
         let mut device = timed_hidpp(
             "opening linked device",

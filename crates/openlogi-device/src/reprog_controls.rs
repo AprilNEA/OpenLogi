@@ -66,23 +66,17 @@ pub const MULTIPLATFORM_GESTURE_BUTTON_CID: u16 = control_ids::MULTIPLATFORM_GES
 /// first raw-XY sample after contact is a large position jump; like every
 /// gesture source's first sample, it is discarded before feeding a swipe
 /// accumulator.
-///
-/// The typed source of truth is [`control_ids::HAPTIC_PANEL`].
 pub const HAPTIC_PANEL_CID: u16 = control_ids::HAPTIC_PANEL.0;
 
-/// Control IDs of the "DPI / ModeShift" button family. Whichever a device
-/// exposes (and can divert) is captured and mapped to
-/// [`ButtonId::DpiToggle`](openlogi_core::binding::ButtonId::DpiToggle): the MX
-/// wheel-mode "Smart Shift" button, plus the dedicated "DPI Change" / "DPI
-/// Switch" buttons on other models. Values from the `0x1b04` control-ID list,
+/// Control IDs of the "DPI / ModeShift" button family: the MX wheel-mode
+/// "Smart Shift" button, plus the dedicated "DPI Change" / "DPI Switch"
+/// buttons on other models. Values from the `0x1b04` control-ID list,
 /// cross-checked against Solaar `special_keys.py`.
 pub const DPI_MODE_SHIFT_CIDS: [u16; 3] = [0x00c4, 0x00ed, 0x00fd];
 
 /// Control IDs of the Back button family. MX Vertical and similar devices
 /// report Back via HID++ `0x1b04` rather than a standard OS mouse button,
-/// so macOS never translates them into `OtherMouseDown` events. Whichever a
-/// device exposes (and can divert) is captured and mapped to
-/// [`ButtonId::Back`](openlogi_core::binding::ButtonId::Back).
+/// so macOS never translates them into `OtherMouseDown` events.
 ///
 /// Known CIDs (from the `0x1b04` control-ID list / Solaar `special_keys.py`):
 /// - `0x0053` — Back (classic mouse CID, used by MX Vertical)
@@ -91,17 +85,14 @@ pub const DPI_MODE_SHIFT_CIDS: [u16; 3] = [0x00c4, 0x00ed, 0x00fd];
 /// - `0x00DB` — Back (generic)
 pub const BACK_CIDS: [u16; 4] = [0x0053, 0x00BD, 0x00CE, 0x00DB];
 
-/// Control IDs of the Forward button family. Counterpart to [`BACK_CIDS`]:
-/// captured and mapped to
-/// [`ButtonId::Forward`](openlogi_core::binding::ButtonId::Forward).
+/// Control IDs of the Forward button family. Counterpart to [`BACK_CIDS`].
 ///
 /// Known CIDs:
 /// - `0x0056` — Forward (classic mouse CID, used by MX Vertical)
 /// - `0x00CF` — Multiplatform Forward
 pub const FORWARD_CIDS: [u16; 2] = [0x0056, 0x00CF];
 
-/// Identity and capabilities of one reprogrammable control, as returned by
-/// `getCtrlIdInfo`.
+/// One reprogrammable control, as returned by `getCtrlIdInfo`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CtrlIdInfo {
     /// Control ID — stable across firmware (e.g. [`GESTURE_BUTTON_CID`]).
@@ -165,10 +156,6 @@ impl From<CidInfo> for CtrlIdInfo {
 }
 
 /// `ReprogControlsV4` accessor bound to one device + resolved feature index.
-///
-/// Construct with the feature index obtained from the device's root feature
-/// (`get_feature(`[`FEATURE_ID`]`)`), then call the functions below. Cheap to
-/// clone (an `Arc` plus the feature index).
 #[derive(Clone)]
 pub struct ReprogControlsV4 {
     inner: Arc<hidpp_reprog::ReprogControlsFeature>,
@@ -189,8 +176,7 @@ impl ReprogControlsV4 {
         }
     }
 
-    /// The feature index this accessor talks to — used to match unsolicited
-    /// events in [`decode_event`].
+    /// The feature index this accessor talks to.
     #[must_use]
     pub fn feature_index(&self) -> u8 {
         self.feature_index
@@ -225,9 +211,8 @@ impl ReprogControlsV4 {
         self.inner.set_cid_reporting(ControlId(cid), change).await
     }
 
-    /// Divert `cid`'s reports to software. Raw XY stays off and remapping is
-    /// left untouched; the device then emits [`RawControlEvent`]s on this
-    /// feature index.
+    /// Divert `cid`'s reports to software, with raw XY off and the remap
+    /// untouched.
     pub async fn divert_cid(&self, cid: u16) -> Result<(), Hidpp20Error> {
         self.set_cid_reporting_full(
             cid,
@@ -241,9 +226,7 @@ impl ReprogControlsV4 {
         Ok(())
     }
 
-    /// The reporting changes that other clients make on this feature, from
-    /// the feature's event stream: one [`CidReportingChangeEcho`] for every
-    /// `setCidReporting` that another client sent to the device. Another
+    /// The reporting changes that other clients make on this feature. Another
     /// client is another application (Logi Options+, for example) or another
     /// OpenLogi channel to the same HID node. This channel's own writes never
     /// appear, and only the changes made after this call arrive.

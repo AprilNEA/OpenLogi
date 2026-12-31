@@ -9,8 +9,6 @@ use super::{
 
 const LINK_UP: [u8; 7] = [0x10, 1, 0x41, 0, 2, 0x34, 0x12];
 
-/// A receiver that can immediately confirm the announced product and unit on
-/// slot one, even when the peripheral's own radio does not answer.
 async fn arrival_watch(
     node: &str,
     radio: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static,

@@ -4,8 +4,7 @@ use openlogi_ipc::{Notice, NoticeKind};
 
 use super::*;
 
-/// The drawn bounds of the card, the device name, and the charge of a
-/// low-battery notice for a device called `name`, in a window sized for it.
+/// The bounds of the card, the device name, and the charge.
 fn drawn_card(cx: &mut TestAppContext, name: &str) -> [Bounds<Pixels>; 3] {
     let view = NoticeView {
         cards: vec![low_battery(1, Some(name), Some(15))],
@@ -130,7 +129,6 @@ fn a_dismissed_card_makes_room_for_one_that_was_waiting() {
     assert_eq!(ids(&shelf.dismiss(4)), vec![1, 2]);
 }
 
-/// The cards each open notice window shows.
 #[cfg(not(target_os = "windows"))]
 fn on_screen(cx: &mut TestAppContext) -> Vec<Vec<u64>> {
     cx.update(|cx| {
@@ -220,8 +218,6 @@ fn a_low_battery_card_names_the_device_and_its_charge() {
     );
 }
 
-/// A name wider than the card gives way; the charge keeps its size and its
-/// place inside the card.
 #[gpui::test]
 fn a_name_wider_than_the_card_gives_way_to_the_charge(cx: &mut TestAppContext) {
     let _locale = crate::tests::LOCALE_LOCK

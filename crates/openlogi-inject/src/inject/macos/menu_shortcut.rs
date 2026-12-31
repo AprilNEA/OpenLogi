@@ -1,5 +1,3 @@
-//! Menu shortcuts pressed as the frontmost app's menu item.
-//!
 //! Since macOS 12, AppKit remaps a menu shortcut the current keyboard layout
 //! cannot reach: Finder's Back, ⌘[, is ⌘{ on Latin American, ⌘Ñ on Spanish,
 //! ⌘Ö on German, and ⌘^ on French (#1479). Neither the shortcut's character
@@ -36,14 +34,12 @@ const AX_CONTROL: i64 = 1 << 2;
 const AX_NO_COMMAND: i64 = 1 << 3;
 
 thread_local! {
-    /// The probe items, by the chord each carries. Only the main thread
-    /// touches AppKit's menus.
+    /// Only the main thread touches AppKit's menus.
     static PROBES: RefCell<Vec<(KeyCombo, Retained<NSMenuItem>)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// A menu item's shortcut: its key's character, lowercased because a menu
-/// shows letters in capitals whether or not Shift is part of the shortcut,
-/// and its modifiers.
+/// `key` is lowercased because a menu shows letters in capitals whether or not
+/// Shift is part of the shortcut.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct MenuShortcut {
     pub(super) key: String,
@@ -63,8 +59,7 @@ pub(super) struct Modifiers {
 }
 
 impl MenuShortcut {
-    /// `combo` as a menu would show it without remapping; `None` for a key
-    /// that types no character.
+    /// As a menu would show `combo` without remapping.
     pub(super) fn written(combo: &KeyCombo) -> Option<Self> {
         Some(Self {
             key: combo.key().ascii_char()?.to_string(),
@@ -91,8 +86,7 @@ impl MenuShortcut {
         }
     }
 
-    /// The shortcut an Accessibility menu item reports, from its
-    /// `AXMenuItemCmdChar` and `AXMenuItemCmdModifiers`.
+    /// Takes an item's `AXMenuItemCmdChar` and `AXMenuItemCmdModifiers`.
     fn of_ax(key: &str, ax_modifiers: i64) -> Self {
         Self {
             key: key.to_lowercase(),
@@ -123,10 +117,9 @@ impl Modifiers {
     }
 }
 
-/// Put a hidden probe for each of `combos` in the main menu, where AppKit
-/// keeps its remapped form current as the layout changes. AppKit remaps an
-/// item only once the run loop has turned with it in the main menu, so this
-/// runs before the loop starts rather than on the first press.
+/// AppKit keeps a main-menu item's remapped form current as the layout changes.
+/// It remaps an item only once the run loop has turned with it in the main
+/// menu, so this runs before the loop starts rather than on the first press.
 pub(super) fn prepare(mtm: MainThreadMarker, combos: impl IntoIterator<Item = KeyCombo>) {
     let app = NSApplication::sharedApplication(mtm);
     let main = app.mainMenu().unwrap_or_else(|| {
@@ -153,8 +146,8 @@ pub(super) fn prepare(mtm: MainThreadMarker, combos: impl IntoIterator<Item = Ke
     main.addItem(&holder);
 }
 
-/// How AppKit shows `combo` under the current layout, from its probe; `None`
-/// without one (outside the agent) or when the main thread does not answer.
+/// `None` without a probe (outside the agent) or when the main thread does not
+/// answer.
 pub(super) fn localized(combo: &KeyCombo) -> Option<MenuShortcut> {
     let combo = combo.clone();
     on_main("menu shortcut", move |_| {
@@ -168,7 +161,6 @@ pub(super) fn localized(combo: &KeyCombo) -> Option<MenuShortcut> {
     .flatten()
 }
 
-/// How pressing a shortcut's menu item went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MenuPress {
     Pressed,
@@ -180,8 +172,6 @@ pub(super) enum MenuPress {
     TargetChanged,
 }
 
-/// Press the frontmost app's enabled menu item that shows `combo` as
-/// `localized` or, for an app that opted out of remapping, as written.
 pub(super) fn press_menu_item(combo: &KeyCombo, localized: Option<&MenuShortcut>) -> MenuPress {
     let written = MenuShortcut::written(combo);
     let mut wanted: Vec<&MenuShortcut> = localized.into_iter().collect();
@@ -224,7 +214,7 @@ pub(super) fn press_menu_item(combo: &KeyCombo, localized: Option<&MenuShortcut>
     })
 }
 
-/// The attribute names [`find_item`] reads, built once per search.
+/// Built once per search.
 struct MenuAttrs {
     role: CFRetained<CFString>,
     enabled: CFRetained<CFString>,

@@ -1,6 +1,4 @@
-//! Implements the `SolarKeyboardDashboard` feature (ID `0x4301`) for Logitech's
-//! solar keyboards (e.g. the K750): scheduling light-measure reports, overriding
-//! the CheckLight LED, and receiving battery / light broadcast events.
+//! Implements `SolarKeyboardDashboard` (ID `0x4301`), found on e.g. the K750.
 
 pub mod event;
 
@@ -37,18 +35,14 @@ pub enum LedId {
 #[derive(Feature)]
 #[creatable(id = 0x4301, version = 0)]
 pub struct SolarDashboardFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 
-    /// Publishes decoded events to listeners.
     events: EventSource<SolarEvent>,
 }
 
 impl SolarDashboardFeature {
-    /// Schedules [`SolarEvent::LightMeasure`] reports.
-    ///
-    /// `max_reports` is the number of reports to send and `report_period` their
-    /// spacing in seconds. Passing `0` for either cancels reporting.
+    /// `report_period` is in seconds. Passing `0` for either argument cancels
+    /// reporting.
     pub async fn set_light_measure(
         &self,
         max_reports: u8,
@@ -60,8 +54,7 @@ impl SolarDashboardFeature {
         Ok(())
     }
 
-    /// Lights the CheckLight LED in the given color for a firmware-defined
-    /// duration.
+    /// The LED stays lit for a firmware-defined duration.
     ///
     /// Intended to override the firmware's own CheckLight display in response to a
     /// [`SolarEvent::CheckLightButton`]; the firmware waits 250 ms before showing

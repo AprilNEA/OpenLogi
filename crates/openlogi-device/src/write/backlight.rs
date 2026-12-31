@@ -25,23 +25,18 @@ use super::{
     HidppOperation, WriteError, classify_hidpp_error, open_feature_with_version, with_route,
 };
 
-/// The first `0x1982` version on which software picks the level.
-///
 /// Solaar's `Backlight2Level` setting requires it. Logi Options+ 2.8 does not
 /// check the version in `_set_backlight_level`, so this is the conservative
 /// choice: an older keyboard is refused a level rather than sent one it may
 /// not apply.
 const LEVEL_VERSION: u8 = 3;
 
-/// The first `0x1982` version whose fade-out durations software may write.
-///
 /// Solaar's `Backlight2Duration` requires it. The durations are in the config
 /// this write already round-trips, but an older keyboard is refused a timer
 /// rather than sent one it may not apply.
 const DURATION_VERSION: u8 = 3;
 
-/// Map the fork's `0x1982` mode onto OpenLogi's [`BacklightMode`]. The source
-/// enum is `#[non_exhaustive]`; an unmodelled future variant maps to
+/// The source enum is `#[non_exhaustive]`; an unmodelled future variant maps to
 /// [`BacklightMode::None`], which callers treat as "firmware picks".
 fn mode_from_firmware(mode: FirmwareMode) -> BacklightMode {
     match mode {
@@ -52,8 +47,6 @@ fn mode_from_firmware(mode: FirmwareMode) -> BacklightMode {
     }
 }
 
-/// The inverse of [`mode_from_firmware`], used when writing a config back.
-///
 /// [`BacklightMode::TemporaryManual`] is the mode the *keyboard* enters when
 /// the user presses its backlight keys; `setBacklightConfig` cannot write it,
 /// so it is sent as [`FirmwareMode::Automatic`] — the firmware's own fallback
@@ -66,8 +59,7 @@ fn mode_to_firmware(mode: BacklightMode) -> FirmwareMode {
     }
 }
 
-/// Map the fork's `0x1982` status onto OpenLogi's [`BacklightStatus`]. The
-/// source enum is `#[non_exhaustive]`; an unmodelled future variant maps to
+/// The source enum is `#[non_exhaustive]`; an unmodelled future variant maps to
 /// [`BacklightStatus::AlsAutomatic`], the firmware's out-of-box behaviour.
 fn status_from_firmware(status: FirmwareStatus) -> BacklightStatus {
     match status {
@@ -80,8 +72,6 @@ fn status_from_firmware(status: FirmwareStatus) -> BacklightStatus {
     }
 }
 
-/// What software may change, from the `getBacklightConfig` capability bits,
-/// the runtime feature version and the level count.
 fn controls_from(options: BacklightOptions, version: u8, nb_levels: u8) -> BacklightControls {
     let manual = options.contains(BacklightOptions::PERM_MANUAL_SUPPORTED);
     let mut controls = BacklightControls::empty();
@@ -101,7 +91,6 @@ fn controls_from(options: BacklightOptions, version: u8, nb_levels: u8) -> Backl
     controls
 }
 
-/// Read `getBacklightConfig` + `getBacklightInfo`.
 async fn read_raw(
     feature: &BacklightFeature,
 ) -> Result<(BacklightConfig, BacklightInfo), WriteError> {
@@ -114,7 +103,6 @@ async fn read_raw(
     Ok((config, info))
 }
 
-/// Merge the two replies into a [`BacklightState`].
 fn state_from(config: &BacklightConfig, info: &BacklightInfo, version: u8) -> BacklightState {
     BacklightState {
         enabled: config.enabled,
@@ -135,13 +123,11 @@ fn state_from(config: &BacklightConfig, info: &BacklightInfo, version: u8) -> Ba
     }
 }
 
-/// The level `change` makes the keyboard hold, when software chooses it.
-///
-/// [`BacklightChange::Level`] names its own. [`BacklightChange::Automatic`]
-/// `(false)` freezes the level the keyboard shows now, so turning the sensor
-/// off changes nothing visible and never guesses at the stored level, which
-/// may be a deliberate `0`. Below feature version 3 software does not choose
-/// the level, so the stored one is written back as read and not checked.
+/// [`BacklightChange::Automatic`] `(false)` freezes the level the keyboard shows
+/// now, so turning the sensor off changes nothing visible and never guesses at
+/// the stored level, which may be a deliberate `0`. Below feature version 3
+/// software does not choose the level, so the stored one is written back as read
+/// and not checked.
 fn held_level(
     change: BacklightChange,
     info: &BacklightInfo,
@@ -156,17 +142,9 @@ fn held_level(
     }
 }
 
-/// The `setBacklightConfig` request that applies `change` to `config`,
-/// holding `held` (see [`held_level`]).
-///
-/// Everything `change` does not touch is written back as read: the effect
-/// (sent as "do not change"), the level, the fade-out durations and the
-/// other options. A [`BacklightChange::Duration`] is the exception for the
-/// two inactivity fades: both become that timer, in 5-second units. The
-/// plugged-in timeout and the fourth duration are still written back as
-/// read. The mode survives too, except from
-/// [`BacklightMode::TemporaryManual`], which `setBacklightConfig` cannot
-/// write; see [`update_backlight`].
+/// Everything `change` does not touch is written back as read, except a mode of
+/// [`BacklightMode::TemporaryManual`], which `setBacklightConfig` cannot write;
+/// see [`update_backlight`].
 fn request_for(
     config: &BacklightConfig,
     change: BacklightChange,
@@ -207,8 +185,6 @@ fn request_for(
     request
 }
 
-/// Whether the configuration read back after a write carries `change`,
-/// holding `held`.
 fn carries(config: &BacklightConfig, change: BacklightChange, held: Option<u8>) -> bool {
     let mode = mode_from_firmware(config.mode);
     match change {
@@ -231,8 +207,6 @@ fn carries(config: &BacklightConfig, change: BacklightChange, held: Option<u8>) 
     }
 }
 
-/// Read the current backlight state of the keyboard on `route`.
-///
 /// `FeatureUnsupported` when the device does not expose HID++ `0x1982` — RGB
 /// keyboards (`0x8070` / `0x8080`) and every mouse fall in that group.
 pub async fn get_backlight(
@@ -263,19 +237,13 @@ async fn get_backlight_on_channel(
     Ok(state_from(&config, &info, version))
 }
 
-/// Apply one [`BacklightChange`] to the keyboard on `route`, and return the
-/// read-back state.
-///
 /// A read-modify-write of the whole `setBacklightConfig` into non-volatile
 /// memory, as Logi Options+ does: the change survives reconnects, host
 /// switches and power cycles, so nothing needs to re-apply it. Whatever
-/// `change` does not touch is written back as read — the effect, the level,
-/// the fade-out durations and the other options — so turning the backlight
-/// off and on again returns it as it was. A duration is the exception for the
-/// two inactivity fades: both become that timer, while the plugged-in timeout
-/// stays as read. Disabling sets the firmware's own
-/// master switch: the LEDs stay dark whatever the sensors see, and the
-/// keyboard reports [`BacklightStatus::DisabledBySoftware`].
+/// `change` does not touch is written back as read, so turning the backlight
+/// off and on again returns it as it was. A duration sets both inactivity
+/// fades, while the plugged-in timeout stays as read. Disabling sets the
+/// firmware's own master switch: the LEDs stay dark whatever the sensors see.
 ///
 /// The mode survives too, except from [`BacklightMode::TemporaryManual`] —
 /// the state the keyboard enters on its own when the user presses its
@@ -351,28 +319,21 @@ mod tests {
     use crate::channel::scripted::{ScriptedRawHidChannel, scripted_channel};
 
     const BACKLIGHT_INDEX: u8 = 0x08;
-    /// `getBacklightInfo`: eight levels, the sensor currently showing 4.
     const NB_LEVELS: u8 = 8;
     const SHOWN_LEVEL: u8 = 4;
 
-    /// A scripted `0x1982` keyboard.
     #[derive(Clone, Copy)]
     struct Keyboard {
-        /// The `getBacklightConfig` payload; `setBacklightConfig` stores into
-        /// it as firmware does.
+        /// The `getBacklightConfig` payload.
         config: [u8; 16],
-        /// The feature version the root `getFeature` reports.
         version: u8,
-        /// Answer `getBacklightConfig` with a short report.
         short_config_reply: bool,
         /// Acknowledge `setBacklightConfig` but keep the old level.
         ignores_level: bool,
     }
 
     impl Keyboard {
-        /// Enabled, automatic mode, level 4, durations 0x0001 / 0x0002 /
-        /// 0x0003 and a non-zero fourth duration 0x0405; version 3 with the
-        /// sensor, a held level and battery saving supported, saving off.
+        /// Durations 0x0001 / 0x0002 / 0x0003 and a non-zero fourth duration 0x0405.
         fn v3() -> Self {
             let mut config = [0u8; 16];
             config[0] = 1;
@@ -484,7 +445,6 @@ mod tests {
             .collect()
     }
 
-    /// Apply `change` to `keyboard`; the result and every config written.
     async fn update(
         keyboard: Keyboard,
         change: BacklightChange,
@@ -495,8 +455,7 @@ mod tests {
         (result, config_writes(&handle))
     }
 
-    /// The `setBacklightConfig` arguments for `keyboard`'s durations with
-    /// these leading bytes; the effect is always "do not change".
+    /// The effect (`0xff`) is always "do not change".
     fn written(enabled: u8, options_byte: u8, level: u8) -> Vec<u8> {
         vec![
             enabled,
@@ -643,7 +602,6 @@ mod tests {
         Ok(())
     }
 
-    /// A test duration; the type guarantees every constructed value is legal.
     fn duration(seconds: u16) -> BacklightDuration {
         BacklightDuration::try_from(seconds).expect("a listed step is a valid duration")
     }
@@ -742,8 +700,6 @@ mod tests {
                 .contains(BacklightControls::AUTOMATIC)
         );
         assert!(!controls_from(manual, 3, 8).contains(BacklightControls::AUTOMATIC));
-        // A version-3 keyboard offers the timer even with no other options.
-        // Before that version it offers nothing.
         assert_eq!(
             controls_from(BacklightOptions::empty(), 3, 8),
             BacklightControls::DURATION

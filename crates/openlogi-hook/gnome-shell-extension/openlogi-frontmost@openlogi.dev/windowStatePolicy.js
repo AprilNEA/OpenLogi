@@ -21,8 +21,6 @@ export const TRANSIENT_APP_IDS = new Set([
     RING_WM_CLASS,
 ]);
 
-/// Whether GNOME's "window is ready" attention notification should be
-/// suppressed for `wmClass` (transient OSD/notice/ring surfaces).
 export function shouldSuppressAttention(wmClass) {
     return TRANSIENT_APP_IDS.has(wmClass);
 }
@@ -49,7 +47,6 @@ export function attachAttentionFilter(display, handler, token) {
     return true;
 }
 
-/// Restore `Main.windowAttentionHandler`'s stock display listeners.
 export function detachAttentionFilter(display, handler, token) {
     if (!display || !handler || !token)
         return;
@@ -65,19 +62,17 @@ export function detachAttentionFilter(display, handler, token) {
     }
 }
 
-/// True only for OpenLogi's main settings window. Checks `get_wm_class()` first
-/// so unrelated windows never have `get_title()` read, and matches the main
-/// window's fixed `'OpenLogi'` title so auxiliary dialogs sharing `MAIN_APP_ID`
-/// (e.g. Settings, Add Device) are left untouched.
+/// Checks `get_wm_class()` first so unrelated windows never have `get_title()`
+/// read, and matches the main window's fixed `'OpenLogi'` title so auxiliary
+/// dialogs sharing `MAIN_APP_ID` (e.g. Settings, Add Device) are left untouched.
 export function isMainWindow(window) {
     if (window?.get_wm_class?.() !== MAIN_APP_ID)
         return false;
     return window?.get_title?.() === MAIN_WINDOW_TITLE;
 }
 
-/// Whether `window` might still resolve to the main window once its Wayland
-/// properties finish arriving. Never reads `get_title()` for non-OpenLogi
-/// windows.
+/// A window's Wayland properties can arrive after the window does. Never reads
+/// `get_title()` for non-OpenLogi windows.
 export function mayBecomeMainWindow(window) {
     const wmClass = window?.get_wm_class?.();
     if (!wmClass)

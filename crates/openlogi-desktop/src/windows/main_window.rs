@@ -3,8 +3,8 @@
 //! Kept a singleton through the same [`WindowRegistry`] slot the auxiliary
 //! windows use, so the dock-icon reopen handler, the tray's "Show Main Window"
 //! and any repeat call all land on the live window instead of stacking a
-//! duplicate — and a window closed while the app kept running in the menu bar
-//! can be brought back.
+//! duplicate — and a window closed while another window kept the app running can
+//! be brought back.
 
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -27,23 +27,20 @@ use crate::windows::{
 
 const SLOT: SlotOf = |registry| &mut registry.main;
 
-/// The client size a fresh main window opens at when the work area holds it.
 pub(super) const PREFERRED_SIZE: Size<Pixels> = Size {
     width: px(1280.),
     height: px(820.),
 };
 
-/// How far the user may shrink the main window. The height keeps the buttons
-/// tab's mouse model above its scale floor (`MODEL_MIN_H` + the chrome/padding
-/// reserve) so its side labels never overlap; below this the model can't
-/// shrink further without crowding. [`WindowFit`] lowers it only on a work
-/// area too small to hold it.
+/// The height keeps the buttons tab's mouse model above its scale floor
+/// (`MODEL_MIN_H` + the chrome/padding reserve) so its side labels never
+/// overlap; below this the model can't shrink further without crowding.
+/// [`WindowFit`] lowers it only on a work area too small to hold it.
 pub(super) const MIN_SIZE: Size<Pixels> = Size {
     width: px(720.),
     height: px(680.),
 };
 
-/// The main window's last frame, beside the config file.
 const STATE_FILE: &str = "window-state.json";
 
 static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -179,9 +176,8 @@ pub(super) fn target_display_area(
         .or(primary)
 }
 
-/// The saved frame fitted into the display that held its center (or the
-/// primary display if that monitor went away), preserving native frame margins
-/// and deriving the display's `window_min_size`.
+/// Fitted into the display that held the frame's center, or the primary display
+/// if that monitor went away.
 fn saved_fit(cx: &App) -> Option<(WindowState, WindowFit)> {
     let state = load_state()?;
     let displays: Vec<_> = cx
@@ -240,9 +236,6 @@ pub fn persist_bounds(cx: &mut App) {
 }
 
 fn window_options(cx: &App) -> (WindowOptions, Option<WindowState>) {
-    // A fresh window opens at the authored size fitted to this display; a
-    // remembered frame takes precedence, fitted into the selected display's
-    // work area with native frame margins and its matching minimum size.
     let (fit, seeded) = match persistence_supported().then(|| saved_fit(cx)).flatten() {
         Some((loaded, fit)) => {
             let seeded = (WindowState::from_bounds(fit.bounds()) == Some(loaded)).then_some(loaded);
@@ -311,8 +304,6 @@ pub fn open(cx: &mut App) {
     when_open(SLOT, |cx| cx.activate(true), cx);
 }
 
-/// Open the main window as the session anchor when no window is currently open.
-///
 /// The auxiliary windows are standalone, so opening one with no main window up
 /// would leave the app quitting the moment that window closes.
 pub fn ensure(cx: &mut App) {
@@ -321,8 +312,6 @@ pub fn ensure(cx: &mut App) {
     }
 }
 
-/// Focus or create the main window, then let its root view move to another
-/// page.
 pub(crate) fn navigate(
     cx: &mut App,
     to: impl FnOnce(&mut AppView, &mut Context<AppView>) + 'static,

@@ -1,8 +1,6 @@
 //! Manual smoke-test for `openlogi_inject::execute`.
 //!
-//! Parses action names from arguments, waits for the configured delay, then
-//! fires each one in order. The delay lets you focus the target window before
-//! injection begins.
+//! The delay lets you focus the target window before injection begins.
 //!
 //! # Usage
 //!
@@ -23,17 +21,6 @@
 //! # Inject a scroll sequence:
 //! sudo ./target/debug/examples/inject_action ScrollDown ScrollDown ScrollDown ScrollUp
 //! ```
-//!
-//! # Available actions
-//!
-//! LeftClick RightClick MiddleClick MouseBack MouseForward
-//! Copy Paste Cut Undo Redo SelectAll Find Save
-//! BrowserBack BrowserForward NewTab CloseTab ReopenTab NextTab PrevTab ReloadPage
-//! MissionControl AppExpose PreviousDesktop NextDesktop ShowDesktop LaunchpadShow
-//! LockScreen Screenshot EmojiPicker QuickSettings
-//! PlayPause NextTrack PrevTrack VolumeUp VolumeDown MuteVolume
-//! CycleDpiPresets ToggleSmartShift
-//! ScrollUp ScrollDown HorizontalScrollLeft HorizontalScrollRight
 
 use std::time::Duration;
 

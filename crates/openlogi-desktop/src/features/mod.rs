@@ -1,5 +1,3 @@
-//! Device-feature settings and visuals.
-
 pub mod action_ring;
 pub mod audio;
 pub(crate) mod binding_editor;

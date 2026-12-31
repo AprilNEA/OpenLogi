@@ -1,5 +1,3 @@
-//! Exact-revision confirmation after adopting an externally changed file.
-
 use openlogi_core::config::ConfigRevision;
 
 use crate::services::ipc::{ConfigReloadContext, ReloadConfig};
@@ -7,11 +5,10 @@ use crate::services::ipc::{ConfigReloadContext, ReloadConfig};
 use super::{AppState, ConfigReconciliation, DisableKeysError, StateEvent, StateEvents};
 
 impl AppState {
-    /// Adopt `config.toml` when the agent reports it loaded a save another
-    /// writer made — the menu-bar item, `openlogi api --save`, Flow pairing
-    /// — so the next save here builds on it instead of conflicting with it.
-    /// A DPI write still waiting for its device keeps showing, and saves on
-    /// top of the adopted file once the device takes it.
+    /// Another writer is the menu-bar item, `openlogi api --save`, or Flow pairing.
+    /// The file is adopted so the next save here builds on it instead of
+    /// conflicting with it. A DPI write still waiting for its device keeps showing,
+    /// and saves on top of the adopted file once the device takes it.
     pub(super) fn adopt_saved_elsewhere(&mut self, reported: ConfigRevision) -> StateEvents {
         if self.config.saved_elsewhere(reported) {
             self.reconcile_saved_config()
@@ -20,7 +17,6 @@ impl AppState {
         }
     }
 
-    /// Adopt the external file and request acknowledgement of that exact revision.
     pub(super) fn reconcile_saved_config(&mut self) -> StateEvents {
         let events = match self.reconcile_external_config() {
             Ok(events) => events,
@@ -56,7 +52,6 @@ impl AppState {
         }
     }
 
-    /// Deliver only the latest route-independent revision acknowledgement.
     pub(crate) fn apply_reconciled_config_reload_result(
         &mut self,
         request_id: u64,
@@ -109,7 +104,6 @@ impl AppState {
             })
     }
 
-    /// Read the shared fence for the write gate and existing recovery controls.
     pub(crate) fn disable_keys_config_reconciliation(&self) -> &ConfigReconciliation {
         self.disable_keys_reads.reconciliation()
     }

@@ -29,12 +29,9 @@ pub fn os_version() -> Option<String> {
     }
 }
 
-/// Sync the **whole app's** native chrome (system titlebar, traffic lights) to
-/// the appearance preference, so a forced light/dark theme isn't betrayed by a
-/// titlebar that still tracks the OS. `System` clears the override (the chrome
-/// follows the OS, matching the resolved theme); `Light` / `Dark` pin the
-/// matching `NSAppearance`. No-op off macOS, where window chrome isn't ours to
-/// paint this way.
+/// A forced light/dark theme must not be betrayed by a titlebar that still
+/// tracks the OS. No-op off macOS, where window chrome isn't ours to paint this
+/// way.
 #[cfg(target_os = "macos")]
 #[expect(
     unsafe_code,

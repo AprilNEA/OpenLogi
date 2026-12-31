@@ -1,6 +1,3 @@
-//! The lock-key indicator: which lock-key changes the agent shows, and in
-//! which language.
-
 use std::sync::Arc;
 
 use openlogi_core::config::Config;
