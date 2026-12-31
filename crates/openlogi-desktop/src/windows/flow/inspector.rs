@@ -3,9 +3,8 @@ use gpui::{
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
-    Icon, IconName, Selectable as _, Sizable as _, WindowExt as _,
-    button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _},
-    dialog::DialogButtonProps,
+    Icon, IconName, Selectable as _, Sizable as _,
+    button::{Button, ButtonGroup, ButtonVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
     v_flex,
@@ -18,7 +17,7 @@ use super::{
     link_label,
 };
 use crate::state::{AppState, FlowDeviceRow, FlowHost};
-use crate::ui::components::{Toggle, toggle_row};
+use crate::ui::components::{Confirmation, Toggle, toggle_row};
 use crate::ui::theme::{Palette, SelectableStyle as _, Typography as _};
 
 pub(super) fn panel(
@@ -221,23 +220,15 @@ fn remove_button(peer: &FlowPeerName) -> impl IntoElement {
 /// The peer's key goes, so using it again means pairing again.
 fn open_remove_confirmation(window: &mut Window, cx: &mut App, peer: FlowPeerName) {
     let name = peer.to_string();
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        alert
-            .title(tr!("flow.remove_title", name => name.clone()))
-            .description(tr!("flow.remove_body"))
-            .button_props(
-                DialogButtonProps::default()
-                    .ok_text(tr!("flow.remove_confirm"))
-                    .ok_variant(ButtonVariant::Danger)
-                    .cancel_text(tr!("common.cancel"))
-                    .show_cancel(true),
-            )
-            .on_ok({
-                let peer = peer.clone();
-                move |_, _, cx| {
-                    AppState::apply(cx, |state| state.commit_flow_forget(&peer));
-                    true
-                }
-            })
+    Confirmation::new(move || {
+        (
+            tr!("flow.remove_title", name => name.clone()),
+            tr!("flow.remove_body"),
+            tr!("flow.remove_confirm"),
+        )
+    })
+    .danger()
+    .open(window, cx, move |_, cx| {
+        AppState::apply(cx, |state| state.commit_flow_forget(&peer));
     });
 }

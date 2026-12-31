@@ -11,9 +11,9 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Disableable, Icon, IconName, Selectable, Sizable,
-    button::ButtonVariants as _,
-    dialog::{Cancel, Confirm, DialogFooter},
+    Disableable, Icon, IconName, Selectable, Sizable, WindowExt as _,
+    button::{ButtonVariant, ButtonVariants as _},
+    dialog::{Cancel, Confirm, DialogButtonProps, DialogFooter},
     h_flex,
     input::{Input, InputState},
     searchable_list::SearchableListDelegate,
@@ -65,6 +65,56 @@ pub(crate) fn save_cancel_footer() -> DialogFooter {
                     window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
                 }),
         )
+}
+
+/// A confirmation always offers Cancel and closes after the requested action.
+pub(crate) struct Confirmation<F> {
+    content: F,
+    danger: bool,
+}
+
+impl<F: Fn() -> (SharedString, SharedString, SharedString) + 'static> Confirmation<F> {
+    /// Resolve title, description and action label on each repaint so an open
+    /// dialog follows language changes.
+    pub(crate) fn new(content: F) -> Self {
+        Self {
+            content,
+            danger: false,
+        }
+    }
+
+    pub(crate) fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+
+    pub(crate) fn open(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+        on_confirm: impl Fn(&mut Window, &mut App) + 'static,
+    ) {
+        let on_confirm = std::rc::Rc::new(on_confirm);
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (title, description, label) = (self.content)();
+            let mut buttons = DialogButtonProps::default()
+                .ok_text(label)
+                .cancel_text(tr!("common.cancel"))
+                .show_cancel(true);
+            if self.danger {
+                buttons = buttons.ok_variant(ButtonVariant::Danger);
+            }
+            let on_confirm = on_confirm.clone();
+            alert
+                .title(title)
+                .description(description)
+                .button_props(buttons)
+                .on_ok(move |_, window, cx| {
+                    on_confirm(window, cx);
+                    true
+                })
+        });
+    }
 }
 
 /// Placeholders are stored inside [`InputState`] at construction, so a live
