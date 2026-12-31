@@ -1428,6 +1428,32 @@ fn find_entry(name: &str) -> Option<PathBuf> {
     find_entry_in(&application_dirs(), name)
 }
 
+/// The spawn runs on the calling thread so its result decides what the caller
+/// tries next; only the wait is detached, because a child nobody waits for
+/// stays a zombie for the agent's whole lifetime.
+fn spawn_and_reap(command: &mut Command) -> io::Result<()> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// `opener` starts the same `xdg-open` but never waits for it (#2973). `false`
+/// when it cannot be started, so the caller falls back to `opener`, which
+/// carries its own copy of the script.
+pub(super) fn xdg_open(target: &str) -> bool {
+    xdg_open_with(Path::new("xdg-open"), target)
+}
+
+fn xdg_open_with(program: &Path, target: &str) -> bool {
+    spawn_and_reap(Command::new(program).arg(target)).is_ok()
+}
+
 /// KDE's `kioclient` is `kioclient5` on Plasma 5. `false` when no launcher is
 /// installed, so the caller falls back to the opener.
 fn launch_entry(entry: &Path) -> bool {
@@ -1445,20 +1471,8 @@ fn launch_entry_with(entry: &Path, find: impl Fn(&str) -> Option<PathBuf>) -> bo
         let Some(program) = find(launcher) else {
             continue;
         };
-        match std::process::Command::new(&program)
-            .arg(verb)
-            .arg(entry)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(mut child) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                return true;
-            }
+        match spawn_and_reap(Command::new(&program).arg(verb).arg(entry)) {
+            Ok(()) => return true,
             Err(error) => tracing::warn!(
                 %error,
                 launcher = %program.display(),
@@ -1511,18 +1525,8 @@ enum Spawn {
 fn spawn_first(candidates: impl IntoIterator<Item = PathBuf>) -> Spawn {
     let mut outcome = Spawn::PermissionDenied;
     for program in candidates {
-        match std::process::Command::new(&program)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(mut child) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                return Spawn::Started(program);
-            }
+        match spawn_and_reap(&mut Command::new(&program)) {
+            Ok(()) => return Spawn::Started(program),
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                 tracing::warn!(
                     %error,
@@ -1554,10 +1558,6 @@ fn spawn_first(candidates: impl IntoIterator<Item = PathBuf>) -> Spawn {
 /// instead. A `.desktop` file, or an application name such as `Dolphin` that
 /// matches one, is activated through a desktop-entry launcher: KDE's `xdg-open`
 /// opens the file as text and sends a bare name to the browser (#2525).
-///
-/// The spawn runs on the calling thread so its result decides the return
-/// value; only the wait is detached, because a long-lived GUI app would
-/// otherwise linger as a zombie for the agent's whole lifetime.
 ///
 /// `Command::spawn` reports a failed `exec` — the target is not a valid binary,
 /// or vanished between the check and the call — rather than succeeding and
@@ -1603,7 +1603,7 @@ mod tests {
         is_executable, key_ev, key_phase_events, launch_entry_with, launch_program,
         modifiers_to_keycodes, mouse_edge_events, on_path, pick_player, rel_ev,
         resolve_allowlisted_under, scroll_events, spawn_first, syn, try_mpris_command,
-        unheld_modifiers, wait_with_retry,
+        unheld_modifiers, wait_with_retry, xdg_open_with,
     };
     use crate::inject::{HeldChordKind, HeldOutput, KeyPhase};
 
@@ -2185,6 +2185,44 @@ printf '%s %s %s' "${0##*/}" "$1" "$2" > "${0%/*}/ran"
                 "no launcher sends the entry to the opener ({tag})"
             );
         }
+    }
+
+    /// #2973: every URL, folder or document opened left a zombie in the agent.
+    #[test]
+    fn a_finished_xdg_open_is_reaped() {
+        let dir = TempDir::new("xdg-open");
+        let log = dir.0.join("ran");
+        // `sh` runs the target as a script, which stands in for `xdg-open`
+        // without executing a file this process has just written.
+        let script = dir.0.join("target");
+        std::fs::write(&script, "echo $$ > \"${0%/*}/ran\"\n").expect("write script");
+        let poll = |done: &dyn Fn() -> bool| {
+            (0..100).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                done()
+            })
+        };
+
+        assert!(xdg_open_with(
+            Path::new("/bin/sh"),
+            script.to_str().expect("utf-8 temp path")
+        ));
+        let pid = || std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(poll(&|| pid().ends_with('\n')), "the target never ran");
+        let process = Path::new("/proc").join(pid().trim());
+        assert!(
+            poll(&|| !process.exists()),
+            "{} is still in the process table",
+            process.display()
+        );
+    }
+
+    #[test]
+    fn a_missing_xdg_open_is_reported_as_unhandled() {
+        assert!(!xdg_open_with(
+            Path::new("/nonexistent/xdg-open"),
+            "https://example.com"
+        ));
     }
 
     #[test]

@@ -405,7 +405,7 @@ pub fn execute(action: &Action) {
         // On Linux an executable path or a bare command name has to be spawned;
         // `xdg-open` would only try to *open* it.
         #[cfg(target_os = "linux")]
-        if linux::launch_program(expanded.as_ref()) {
+        if linux::launch_program(expanded.as_ref()) || linux::xdg_open(expanded.as_ref()) {
             return;
         }
         if let Err(error) = opener::open(expanded.as_ref()) {
