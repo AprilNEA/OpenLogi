@@ -20,7 +20,8 @@ use evdev::{AttributeSet, EventType, InputEvent, KeyCode, RelativeAxisCode};
 use zbus::blocking::Connection as DbusConn;
 
 use openlogi_core::binding::{
-    Action, Effect, HeldKeys, KeyCombo, MediaKey, MouseButton, NativeAction, Shortcut,
+    Action, Effect, HeldKeys, KeyCombo, MediaKey, MouseButton, NativeAction, ScrollDirection,
+    Shortcut,
 };
 use openlogi_core::scroll::ScrollDelta;
 
@@ -52,7 +53,7 @@ pub(super) fn execute(action: &Action) {
         Effect::Click(button) => super::click_mouse(button),
         Effect::Shortcut(shortcut) => press_combo(&combo(shortcut)),
         Effect::Key(combo) | Effect::HeldKey(combo) => press_combo(combo),
-        Effect::Scroll { dx, dy } => dispatch_scroll(dx, dy),
+        Effect::Scroll(direction) => dispatch_scroll(direction),
         Effect::Media(key) => dispatch_media(key),
         Effect::Native(native) => dispatch_native(action, native),
         Effect::Script(script) => super::dispatch_script(script),
@@ -478,13 +479,13 @@ fn desktop_is_gnome(current_desktop: impl AsRef<str>) -> bool {
     current_desktop.as_ref().to_lowercase().contains("gnome")
 }
 
-/// `dx` and `dy` are unit directions (-1/0/1).
-fn dispatch_scroll(dx: i8, dy: i8) {
-    post_scroll(action_scroll(dx, dy));
+fn dispatch_scroll(direction: ScrollDirection) {
+    post_scroll(action_scroll(direction));
 }
 
-fn action_scroll(dx: i8, dy: i8) -> ScrollDelta {
-    ScrollDelta::wheel_ticks(f64::from(dx) * 3.0, f64::from(dy) * 3.0)
+fn action_scroll(direction: ScrollDirection) -> ScrollDelta {
+    let (x, y) = direction.components(3);
+    ScrollDelta::wheel_ticks(f64::from(x), f64::from(y))
 }
 
 /// Not implemented yet: unicode text has no uinput encoding without a keymap.
@@ -1676,7 +1677,7 @@ mod tests {
 
     use evdev::{KeyCode, RelativeAxisCode};
     use openlogi_core::binding::{
-        HeldKeys, KeyCombo, KeyboardUsage, MouseButton, NativeAction, Shortcut,
+        HeldKeys, KeyCombo, KeyboardUsage, MouseButton, NativeAction, ScrollDirection, Shortcut,
     };
 
     use std::path::PathBuf;
@@ -2211,16 +2212,16 @@ mod tests {
             RelativeAxisCode::REL_HWHEEL,
             RelativeAxisCode::REL_HWHEEL_HI_RES,
         );
-        for (dx, dy, hi_res, legacy, sign) in [
-            (0, 1, wheel_hi, wheel, 1),
-            (0, -1, wheel_hi, wheel, -1),
-            (1, 0, hwheel_hi, hwheel, 1),
-            (-1, 0, hwheel_hi, hwheel, -1),
+        for (direction, hi_res, legacy, sign) in [
+            (ScrollDirection::Up, wheel_hi, wheel, 1),
+            (ScrollDirection::Down, wheel_hi, wheel, -1),
+            (ScrollDirection::Right, hwheel_hi, hwheel, 1),
+            (ScrollDirection::Left, hwheel_hi, hwheel, -1),
         ] {
             assert_eq!(
-                scroll_events(&mut ScrollOutput::default(), action_scroll(dx, dy)),
+                scroll_events(&mut ScrollOutput::default(), action_scroll(direction)),
                 vec![rel_ev(hi_res, sign * 360), rel_ev(legacy, sign * 3), syn()],
-                "scroll ({dx}, {dy})"
+                "scroll {direction:?}"
             );
         }
     }

@@ -6,6 +6,7 @@ use objc2::AnyThread;
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::{NSEvent, NSEventModifierFlags};
 use objc2_foundation::{NSUserDefaults, ns_string};
+use openlogi_core::binding::ScrollDirection;
 use openlogi_core::scroll::ScrollDelta;
 use std::sync::{LazyLock, Mutex};
 
@@ -150,10 +151,8 @@ fn post_wheel_event(event: &SyntheticEvent, phase: Option<SmoothScrollPhase>) {
     event.post();
 }
 
-/// `dx` and `dy` are unit directions (-1/0/1).
-pub(super) fn dispatch_scroll(dx: i8, dy: i8) {
-    let vertical = i32::from(dy) * 3;
-    let horizontal = i32::from(dx) * 3;
+pub(super) fn dispatch_scroll(direction: ScrollDirection) {
+    let (horizontal, vertical) = direction.components(3);
     if let Some(event) = SyntheticEvent::scroll(ScrollEventUnit::PIXEL, vertical, horizontal) {
         post_wheel_event(&event, None);
     }

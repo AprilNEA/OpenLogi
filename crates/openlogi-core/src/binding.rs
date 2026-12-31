@@ -42,7 +42,7 @@ pub(crate) use defaults::default_gesture_map;
 pub use defaults::{
     default_binding, default_binding_for, default_binding_on, default_gesture_binding,
 };
-pub use effect::{Effect, MediaKey, MouseButton, NativeAction, Script, Shortcut};
+pub use effect::{Effect, MediaKey, MouseButton, NativeAction, Script, ScrollDirection, Shortcut};
 pub use g_keys::{GKey, GKeyProfile, GKeySlot, ModeKey};
 pub use gaming::{
     G502_LIGHTSPEED, G903_LIGHTSPEED, GamingButtons, GamingLayout, STANDARD_BUTTONS, Slot,

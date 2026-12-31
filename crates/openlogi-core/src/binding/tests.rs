@@ -810,18 +810,21 @@ fn power_user_and_device_side_actions_lower_to_the_expected_bucket() {
 
 #[test]
 fn scroll_actions_lower_to_unit_direction() {
-    assert_eq!(Action::ScrollUp.effect(), Effect::Scroll { dx: 0, dy: 1 });
+    assert_eq!(
+        Action::ScrollUp.effect(),
+        Effect::Scroll(ScrollDirection::Up)
+    );
     assert_eq!(
         Action::ScrollDown.effect(),
-        Effect::Scroll { dx: 0, dy: -1 }
+        Effect::Scroll(ScrollDirection::Down)
     );
     assert_eq!(
         Action::HorizontalScrollLeft.effect(),
-        Effect::Scroll { dx: -1, dy: 0 }
+        Effect::Scroll(ScrollDirection::Left)
     );
     assert_eq!(
         Action::HorizontalScrollRight.effect(),
-        Effect::Scroll { dx: 1, dy: 0 }
+        Effect::Scroll(ScrollDirection::Right)
     );
 }
 

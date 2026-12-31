@@ -25,11 +25,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{XBUTTON1, XBUTTON2};
 
 use openlogi_core::binding::{
-    Action, Effect, KeyCombo, KeyboardUsage, MediaKey, MouseButton, NativeAction, Shortcut,
+    Action, Effect, KeyCombo, KeyboardUsage, MediaKey, MouseButton, NativeAction, ScrollDirection,
+    Shortcut,
 };
 use openlogi_core::scroll::ScrollDelta;
 
-use super::{HeldKey, HeldOutput, KeyPhase, ScrollQuantizer};
+use super::{HeldKey, HeldOutput, KeyPhase, QuantizedScroll, ScrollQuantizer};
 
 mod keyboard_layout;
 
@@ -158,7 +159,7 @@ pub(super) fn execute(action: &Action) {
         Effect::Click(button) => super::click_mouse(button),
         Effect::Shortcut(shortcut) => press_shortcut(shortcut),
         Effect::Key(combo) | Effect::HeldKey(combo) => press_combo(combo),
-        Effect::Scroll { dx, dy } => dispatch_scroll(dx, dy),
+        Effect::Scroll(direction) => dispatch_scroll(direction),
         Effect::Media(key) => dispatch_media(key),
         Effect::Native(native) => dispatch_native(native),
         Effect::Script(script) => super::dispatch_script(script),
@@ -430,18 +431,9 @@ fn async_key_down(vk: u16) -> bool {
     (unsafe { GetAsyncKeyState(i32::from(vk)) }) < 0
 }
 
-/// `dx` and `dy` are unit directions (-1/0/1).
-fn dispatch_scroll(dx: i8, dy: i8) {
-    let mut inputs = Vec::with_capacity(2);
-    if dy != 0 {
-        inputs.push(mouse_input(MOUSEEVENTF_WHEEL, i32::from(dy) * WHEEL_DELTA));
-    }
-    if dx != 0 {
-        inputs.push(mouse_input(MOUSEEVENTF_HWHEEL, i32::from(dx) * WHEEL_DELTA));
-    }
-    if !inputs.is_empty() {
-        send_inputs(&inputs);
-    }
+fn dispatch_scroll(direction: ScrollDirection) {
+    let (x, y) = direction.components(WHEEL_DELTA);
+    send_scroll(QuantizedScroll { x, y });
 }
 
 pub(super) fn post_scroll(delta: ScrollDelta) {
@@ -456,6 +448,10 @@ pub(super) fn post_scroll(delta: ScrollDelta) {
     let delta = quantizer.quantize(delta, WHEEL_DELTA_F64);
     drop(quantizer);
 
+    send_scroll(delta);
+}
+
+fn send_scroll(delta: QuantizedScroll) {
     let mut inputs = Vec::with_capacity(2);
     if delta.y != 0 {
         inputs.push(mouse_input(MOUSEEVENTF_WHEEL, delta.y));
