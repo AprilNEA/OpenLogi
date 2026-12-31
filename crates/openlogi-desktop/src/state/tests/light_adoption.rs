@@ -85,7 +85,7 @@ fn observed(
 
 fn brightness_changed_to(percent: u8) -> ChangedOnLight {
     ChangedOnLight {
-        brightness_percent: Some(percent),
+        brightness_percent: Some(openlogi_core::hid::Percent::clamped(percent)),
         ..ChangedOnLight::default()
     }
 }
@@ -236,7 +236,11 @@ fn a_write_the_ipc_client_can_no_longer_answer_stops_holding_back_changes_on_the
             WriteError::AgentUnavailable.to_string()
         ))
     );
-    let accepted = LightSettings::new(false, LightSettings::default().brightness_percent, None);
+    let accepted = LightSettings::new(
+        false,
+        LightSettings::default().brightness_percent.into_inner(),
+        None,
+    );
     assert_eq!(state.config.light(key.as_str()), Some(accepted));
     drain(&mut receiver);
     assert_eq!(

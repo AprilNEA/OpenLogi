@@ -118,9 +118,7 @@ fn slider_range(range: LightValueRange) -> SliderRange<u16> {
 }
 
 fn brightness_native(range: LightValueRange, settings: LightSettings) -> u16 {
-    range
-        .native_for_percent(settings.brightness_percent)
-        .unwrap_or_else(|| range.min())
+    range.native_for_percent(settings.brightness_percent)
 }
 
 fn temperature_native(range: LightValueRange, settings: LightSettings) -> u16 {

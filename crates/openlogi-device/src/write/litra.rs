@@ -119,12 +119,7 @@ impl NativeCommand {
                 let range = capabilities
                     .brightness
                     .ok_or_else(|| unsupported("brightness"))?;
-                let value = range.native_for_percent(percent).ok_or_else(|| {
-                    WriteError::InvalidLightValue {
-                        control: "brightness_percent".into(),
-                        value: percent.into(),
-                    }
-                })?;
+                let value = range.native_for_percent(percent);
                 Ok(Self::Brightness(value))
             }
             LightCommand::BrightnessNative(value) => {
@@ -391,17 +386,26 @@ mod tests {
 
     #[test]
     fn glow_brightness_uses_big_endian_native_lumens() {
-        let report =
-            encode_command(LitraModel::Glow, LightCommand::BrightnessPercent(50)).expect("valid");
+        let report = encode_command(
+            LitraModel::Glow,
+            LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(50)),
+        )
+        .expect("valid");
         assert_eq!(&report[3..6], &[COMMAND_BRIGHTNESS, 0, 0x87]);
     }
 
     #[test]
     fn glow_brightness_maps_normalized_boundaries_to_native_range() {
-        let minimum =
-            encode_command(LitraModel::Glow, LightCommand::BrightnessPercent(0)).expect("valid");
-        let maximum =
-            encode_command(LitraModel::Glow, LightCommand::BrightnessPercent(100)).expect("valid");
+        let minimum = encode_command(
+            LitraModel::Glow,
+            LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(0)),
+        )
+        .expect("valid");
+        let maximum = encode_command(
+            LitraModel::Glow,
+            LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(100)),
+        )
+        .expect("valid");
         assert_eq!(&minimum[3..6], &[COMMAND_BRIGHTNESS, 0, 20]);
         assert_eq!(&maximum[3..6], &[COMMAND_BRIGHTNESS, 0, 250]);
     }
@@ -433,10 +437,16 @@ mod tests {
             .expect("Beam advertises brightness");
         assert_eq!((range.min(), range.max()), (30, 400));
 
-        let minimum =
-            encode_command(LitraModel::Beam, LightCommand::BrightnessPercent(0)).expect("valid");
-        let maximum =
-            encode_command(LitraModel::Beam, LightCommand::BrightnessPercent(100)).expect("valid");
+        let minimum = encode_command(
+            LitraModel::Beam,
+            LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(0)),
+        )
+        .expect("valid");
+        let maximum = encode_command(
+            LitraModel::Beam,
+            LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(100)),
+        )
+        .expect("valid");
         assert_eq!(&minimum[3..6], &[COMMAND_BRIGHTNESS, 0, 30]);
         assert_eq!(&maximum[3..6], &[COMMAND_BRIGHTNESS, 0x01, 0x90]);
 
@@ -475,18 +485,6 @@ mod tests {
                 Err(WriteError::InvalidLightValue { .. })
             );
         }
-    }
-
-    #[test]
-    fn invalid_values_are_rejected() {
-        assert_matches!(
-            encode_command(LitraModel::Glow, LightCommand::BrightnessPercent(101)),
-            Err(WriteError::InvalidLightValue { .. })
-        );
-        assert_matches!(
-            encode_command(LitraModel::Glow, LightCommand::TemperatureKelvin(2750)),
-            Err(WriteError::InvalidLightValue { .. })
-        );
     }
 
     #[test]

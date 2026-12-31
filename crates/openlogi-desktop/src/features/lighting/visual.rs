@@ -93,7 +93,7 @@ fn generated_visual(
     let LightView { online, enabled } = view;
     let powered = online && enabled;
     let glow = light_color(settings.temperature_kelvin.unwrap_or(4600));
-    let brightness = f32::from(settings.brightness_percent.min(100)) / 100.;
+    let brightness = f32::from(settings.brightness_percent.into_inner()) / 100.;
     let halo_size = width.min(height) * 0.56;
     let face_size = halo_size * 0.58;
 

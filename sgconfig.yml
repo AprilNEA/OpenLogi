@@ -12,6 +12,7 @@ ruleDirs:
   - crates/openlogi-device-registry/.ast-grep/rules
   - crates/openlogi-fixture/.ast-grep/rules
   - crates/openlogi-flow/.ast-grep/rules
+  - crates/openlogi-hid/.ast-grep/rules
   - crates/openlogi-hidpp/.ast-grep/rules
   - crates/openlogi-hook/.ast-grep/rules
   - crates/openlogi-inject/.ast-grep/rules

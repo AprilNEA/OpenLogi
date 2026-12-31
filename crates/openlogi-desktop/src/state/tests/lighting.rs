@@ -1,4 +1,5 @@
 use super::*;
+use openlogi_core::hid::Percent;
 
 fn next_light_command(
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<crate::services::ipc::Command>,
@@ -58,13 +59,14 @@ fn light_write_failure_reaches_the_gui_state() {
         panic!("expected the power command");
     };
     let Ok(crate::services::ipc::Command::SetLight(SetLight {
-        command: openlogi_core::hid::LightCommand::BrightnessPercent(50),
+        command: openlogi_core::hid::LightCommand::BrightnessPercent(percent),
         request_id: brightness_request_id,
         ..
     })) = receiver.try_recv()
     else {
         panic!("expected the brightness command");
     };
+    assert_eq!(percent.into_inner(), 50);
     assert_eq!(brightness_request_id, request_id);
     assert_eq!(state.light(), requested);
     assert_eq!(state.config.light(key.as_str()), None);
@@ -86,7 +88,7 @@ fn light_write_failure_reaches_the_gui_state() {
         state.apply_light_command_result(
             key.clone(),
             request_id,
-            openlogi_core::hid::LightCommand::BrightnessPercent(50),
+            openlogi_core::hid::LightCommand::BrightnessPercent(Percent::clamped(50)),
             Err(WriteError::AmbiguousRawDevice),
         ),
         [lighting_changed(&key)]
@@ -97,7 +99,11 @@ fn light_write_failure_reaches_the_gui_state() {
     ));
     assert_eq!(
         state.light(),
-        LightSettings::new(false, LightSettings::default().brightness_percent, None)
+        LightSettings::new(
+            false,
+            LightSettings::default().brightness_percent.into_inner(),
+            None
+        )
     );
     assert_eq!(state.config.light(key.as_str()), Some(state.light()));
 }
@@ -118,7 +124,7 @@ fn superseded_light_write_keeps_prior_successes_for_reconciliation() {
     assert_eq!(first_power, openlogi_core::hid::LightCommand::Power(false));
     assert_eq!(
         first_brightness,
-        openlogi_core::hid::LightCommand::BrightnessPercent(40)
+        openlogi_core::hid::LightCommand::BrightnessPercent(Percent::clamped(40))
     );
     assert_eq!(first_brightness_request_id, first_request_id);
 
@@ -128,7 +134,7 @@ fn superseded_light_write_keeps_prior_successes_for_reconciliation() {
     assert_eq!(second_power, openlogi_core::hid::LightCommand::Power(true));
     assert_eq!(
         second_brightness,
-        openlogi_core::hid::LightCommand::BrightnessPercent(60)
+        openlogi_core::hid::LightCommand::BrightnessPercent(Percent::clamped(60))
     );
     assert_ne!(second_request_id, first_request_id);
     assert_eq!(second_brightness_request_id, second_request_id);
@@ -146,7 +152,7 @@ fn superseded_light_write_keeps_prior_successes_for_reconciliation() {
         state.apply_light_command_result(
             key.clone(),
             second_request_id,
-            openlogi_core::hid::LightCommand::BrightnessPercent(60),
+            openlogi_core::hid::LightCommand::BrightnessPercent(Percent::clamped(60)),
             Err(WriteError::AmbiguousRawDevice),
         ),
         [lighting_changed(&key)]
@@ -170,7 +176,7 @@ fn superseded_light_write_keeps_prior_successes_for_reconciliation() {
         state.apply_light_command_result(
             key.clone(),
             first_request_id,
-            openlogi_core::hid::LightCommand::BrightnessPercent(40),
+            openlogi_core::hid::LightCommand::BrightnessPercent(Percent::clamped(40)),
             Ok(()),
         ),
         [lighting_changed(&key)]
@@ -270,9 +276,9 @@ fn transient_light_state_is_kept_in_memory_and_only_supported_commands_are_sent(
     assert!(matches!(
         receiver.try_recv(),
         Ok(crate::services::ipc::Command::SetLight(SetLight {
-            command: openlogi_core::hid::LightCommand::BrightnessPercent(37),
+            command: openlogi_core::hid::LightCommand::BrightnessPercent(percent),
             ..
-        }))
+        })) if percent.into_inner() == 37
     ));
     assert!(receiver.try_recv().is_err());
 }

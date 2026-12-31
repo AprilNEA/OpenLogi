@@ -194,7 +194,7 @@ pub struct LightReading {
     /// Whether it is on.
     pub on: bool,
     /// In percent of its range.
-    pub brightness_percent: Option<u8>,
+    pub brightness_percent: Option<openlogi_core::hid::Percent>,
     /// Its colour temperature in Kelvin.
     pub temperature_kelvin: Option<u16>,
 }

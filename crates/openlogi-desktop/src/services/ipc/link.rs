@@ -590,7 +590,7 @@ mod tests {
                             vendor_id: 0x046d,
                             product_id: 0xc900,
                         },
-                        command: LightCommand::BrightnessPercent(80),
+                        command: LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(80)),
                         key: DeviceKey::from("litra"),
                         request_id: 7,
                     }
@@ -617,9 +617,9 @@ mod tests {
                     Ok(GuiUpdate::LightCommandResult {
                         key,
                         request_id: 7,
-                        command: LightCommand::BrightnessPercent(80),
+                        command: LightCommand::BrightnessPercent(percent),
                         result: Err(WriteError::AgentUnavailable),
-                    }) if key == DeviceKey::from("litra")
+                    }) if key == DeviceKey::from("litra") && percent.into_inner() == 80
                 ),
                 "already-finished job drained during lose must settle as unavailable without publishing stale Ok"
             );
@@ -647,7 +647,9 @@ mod tests {
                         vendor_id: 0x046d,
                         product_id: 0xc900,
                     },
-                    command: LightCommand::BrightnessPercent(55),
+                    command: LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(
+                        55,
+                    )),
                     key: DeviceKey::from("litra"),
                     request_id: 8,
                 }
@@ -670,9 +672,9 @@ mod tests {
                 Ok(GuiUpdate::LightCommandResult {
                     key,
                     request_id: 8,
-                    command: LightCommand::BrightnessPercent(55),
+                    command: LightCommand::BrightnessPercent(percent),
                     result: Err(WriteError::AgentUnavailable),
-                }) if key == DeviceKey::from("litra")
+                }) if key == DeviceKey::from("litra") && percent.into_inner() == 55
             ),
             "unpolled SetLight must settle as unavailable on disconnect"
         );
@@ -689,7 +691,9 @@ mod tests {
                         vendor_id: 0x046d,
                         product_id: 0xc900,
                     },
-                    command: LightCommand::BrightnessPercent(40),
+                    command: LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(
+                        40,
+                    )),
                     key: DeviceKey::from("litra"),
                     request_id: 9,
                 }
@@ -715,9 +719,9 @@ mod tests {
                 Ok(GuiUpdate::LightCommandResult {
                     key,
                     request_id: 9,
-                    command: LightCommand::BrightnessPercent(40),
+                    command: LightCommand::BrightnessPercent(percent),
                     result: Err(WriteError::AgentUnavailable),
-                }) if key == DeviceKey::from("litra")
+                }) if key == DeviceKey::from("litra") && percent.into_inner() == 40
             ),
             "stalled SetLight must settle as unavailable on disconnect"
         );

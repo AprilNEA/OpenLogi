@@ -23,13 +23,7 @@ fn full_light() -> LightCapabilities {
 }
 
 fn settings(enabled: bool, brightness_percent: u8, temperature_kelvin: u16) -> LightSettings {
-    LightSettings {
-        enabled,
-        auto_camera: false,
-        brightness_percent,
-        temperature_kelvin: Some(temperature_kelvin),
-        color: None,
-    }
+    LightSettings::new(enabled, brightness_percent, Some(temperature_kelvin))
 }
 
 fn config_with(light: Option<LightSettings>) -> Config {
@@ -110,7 +104,7 @@ fn camera_transitions_preserve_controls_changed_on_the_light() {
     orch.lights.changed_on_light.insert(
         KEY.into(),
         openlogi_core::device::ChangedOnLight {
-            brightness_percent: Some(37),
+            brightness_percent: Some(openlogi_core::hid::Percent::clamped(37)),
             temperature_kelvin: Some(3200),
             ..Default::default()
         },
@@ -122,7 +116,7 @@ fn camera_transitions_preserve_controls_changed_on_the_light() {
                 route: route(),
                 light: LightSettings {
                     enabled: active,
-                    brightness_percent: 37,
+                    brightness_percent: openlogi_core::hid::Percent::clamped(37),
                     temperature_kelvin: Some(3200),
                     ..linked
                 },

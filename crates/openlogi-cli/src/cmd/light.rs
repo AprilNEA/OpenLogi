@@ -7,6 +7,7 @@
 use anyhow::{Context, Result, anyhow};
 use clap::{Args, Subcommand};
 use openlogi_core::device::{LightState, StandaloneDevice};
+use openlogi_core::hid::Percent;
 use openlogi_device::write::litra_model_for_route;
 use openlogi_hid::LightCommand;
 
@@ -38,8 +39,8 @@ pub struct BrightnessArgs {
     #[command(flatten)]
     device: DeviceArgs,
     /// Normalized brightness from 0 to 100 percent.
-    #[arg(long, conflicts_with = "lumens", value_parser = clap::value_parser!(u8).range(0..=100))]
-    percent: Option<u8>,
+    #[arg(long, conflicts_with = "lumens")]
+    percent: Option<Percent>,
     /// Native brightness in lumens.
     #[arg(long, conflicts_with = "percent")]
     lumens: Option<u16>,
@@ -186,7 +187,7 @@ async fn set_brightness(args: BrightnessArgs) -> Result<()> {
 /// Lumens are not checked here: the driver checks them against the range the
 /// light reports over HID++, or the model's static range when only the raw
 /// report reaches it, and a light can report a wider range than the static one.
-fn brightness_command(percent: Option<u8>, lumens: Option<u16>) -> Result<LightCommand> {
+fn brightness_command(percent: Option<Percent>, lumens: Option<u16>) -> Result<LightCommand> {
     match (percent, lumens) {
         (Some(percent), None) => Ok(LightCommand::BrightnessPercent(percent)),
         (None, Some(lumens)) => Ok(LightCommand::BrightnessNative(lumens)),
@@ -246,7 +247,7 @@ fn select<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{LightCommand, brightness_command, describe_state, select};
+    use super::{LightCommand, Percent, brightness_command, describe_state, select};
     use openlogi_core::device::{
         DeviceKind, LightCapabilities, LightState, LightValueRange, LightValueUnit,
         RawDeviceAddress, StandaloneDevice,
@@ -303,8 +304,8 @@ mod tests {
             LightCommand::BrightnessNative(280)
         );
         assert_eq!(
-            brightness_command(Some(40), None).expect("a percent command"),
-            LightCommand::BrightnessPercent(40)
+            brightness_command(Some(Percent::clamped(40)), None).expect("a percent command"),
+            LightCommand::BrightnessPercent(Percent::clamped(40))
         );
         brightness_command(None, None).expect_err("one of the two is required");
     }

@@ -28,7 +28,12 @@ use super::{DeviceRow, DeviceState};
 /// In percent.
 const SIDETONE_LEVELS: [u8; 5] = [0, 25, 50, 75, 100];
 /// In percent of the light's range.
-const LIGHT_BRIGHTNESS_LEVELS: [u8; 4] = [25, 50, 75, 100];
+const LIGHT_BRIGHTNESS_LEVELS: [openlogi_core::hid::Percent; 4] = [
+    openlogi_core::hid::Percent::clamped(25),
+    openlogi_core::hid::Percent::clamped(50),
+    openlogi_core::hid::Percent::clamped(75),
+    openlogi_core::hid::Percent::MAX,
+];
 
 /// The settings app sets values the submenu does not offer; showing one in its
 /// place keeps the checkmark on what the device holds. The second value is the

@@ -270,7 +270,7 @@ async fn walk_bolt_slot(
         wpid: Some(wpid),
         kind: resolve_device_kind(probe.kind, register_kind),
         online,
-        battery: probe.battery,
+        battery: probe.battery.into(),
         model_info: probe.model_info,
         capabilities,
         settings_revision: pass.settings_revision(slot),

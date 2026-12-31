@@ -82,9 +82,9 @@ impl ProfileCoverage {
             .map(|(app, name)| ProfileChoice::application(app.into(), name.to_string()))
             .collect();
         let catalog = catalog.available_profiles(&observed_ids, |app| {
-            observed_ids.contains(app)
-                || editing_app.map(AppProfileKey::as_str) == Some(app)
-                || self.covers(AppContext::Profile(&app.into()))
+            observed_ids.contains(app.as_str())
+                || editing_app.map(AppProfileKey::as_str) == Some(app.as_str())
+                || self.covers(AppContext::Foreground(app))
         });
         AddAppChoices { recent, catalog }
     }
