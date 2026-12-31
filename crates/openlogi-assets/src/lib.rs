@@ -24,5 +24,5 @@ pub use index::{
     METADATA_FILES,
 };
 pub use manifest::{DepotManifest, ManifestDevice, ManifestResource, variant_model_id};
-pub use metadata::{Assignment, ImageEntry, Metadata, Origin, Point};
+pub use metadata::{Assignment, ImageEntry, Metadata, Origin, Point, Rect, Zone, ZoneComponent};
 pub use source::{AssetRegistry, AssetSource};

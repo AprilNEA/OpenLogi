@@ -966,6 +966,7 @@ mod tests {
                             height: origin.1,
                         },
                         assignments: Vec::new(),
+                        zones: Vec::new(),
                     },
                     ImageEntry {
                         key: "device_buttons_image".to_string(),
@@ -974,6 +975,7 @@ mod tests {
                             height: origin.1,
                         },
                         assignments,
+                        zones: Vec::new(),
                     },
                 ],
             },

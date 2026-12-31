@@ -6,13 +6,14 @@
 //! keys are shown as [`KeyTarget::Control`] at their marked position and bind
 //! through the device's own HID++ diversion — the only path that reaches a
 //! media or shortcut key, which the OS hook never sees. A keyboard depot
-//! without such markers (the G513 family's pixel-marker files, or no depot
-//! at all) falls back to the OS-hook F-row: Esc and F1–F19 as
-//! [`KeyTarget::FunctionKey`], placed by the legacy pixel markers or by even
-//! spacing. A keypad is never that keyboard — it carries no F-row at all.
-//! Where its depot marks the grid keys — by the `_g<index>` suffix, since
-//! the vendor report that carries their presses names no control ID — the
-//! keys sit on the device render. Logi's own keypad depot marks none of
+//! without such markers falls back to the OS-hook F-row as
+//! [`KeyTarget::FunctionKey`]: Esc and F1–F12 placed by the G513 family's
+//! legacy pixel markers, else the Esc and F keys a G HUB depot's per-key
+//! lighting map outlines ([`drawn_function_keys`]), else — no depot, or
+//! neither — Esc and F1–F19 by even spacing. A keypad is never that
+//! keyboard — it carries no F-row at all. Where its depot marks the grid
+//! keys — by the `_g<index>` suffix, since the vendor report that carries
+//! their presses names no control ID — the keys sit on the device render. Logi's own keypad depot marks none of
 //! them, so for the stock MX Creative Keypad render OpenLogi carries the key
 //! centres measured off that very render ([`stock_keypad_slots`]) and maps
 //! the keys onto it the same way. Otherwise the known keypad shows its own
@@ -29,7 +30,7 @@
 //! show once the user lets OpenLogi run them ([`GamingKeys`]): until then the
 //! keyboard's onboard actions own them and there is nothing here to bind.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use openlogi_core::binding::{
     ButtonId, Cid, GKey, GKeyProfile, GKeySlot, GridKey, GridSlot, KeypadPage, ModeKey,
@@ -235,12 +236,17 @@ pub(super) fn key_surface(
                 .map_or_else(|| KeySurface::Keypad(keypad_slots()), KeySurface::Photo);
         }
         if let Some(points) = legacy_pixel_key_points(asset) {
-            return KeySurface::Photo(function_key_slots(points));
+            return KeySurface::Photo(function_key_slots(FunctionKey::ALL.into_iter().zip(points)));
+        }
+        if let Some(keys) = drawn_function_keys(asset) {
+            return KeySurface::Photo(function_key_slots(keys));
         }
     } else if keypad.is_some() {
         return KeySurface::Keypad(keypad_slots());
     }
-    KeySurface::Photo(function_key_slots(fallback_key_points()))
+    KeySurface::Photo(function_key_slots(
+        FunctionKey::ALL.into_iter().zip(fallback_key_points()),
+    ))
 }
 
 /// The slots `key_surface` drew — a test convenience; render consumes the
@@ -292,15 +298,11 @@ fn g913_slots(gaming: Option<GamingKeys>) -> Vec<KeySlotLayout> {
     const G_KEY_Y: [f32; 5] = [483., 637., 791., 945., 1099.];
 
     let (w, h) = G913_RENDER;
-    let mut slots = function_key_slots(
-        F_ROW_X
-            .into_iter()
-            .map(|x| KeyPoint {
-                x_frac: x / w,
-                y_frac: F_ROW_Y / h,
-            })
-            .collect(),
-    );
+    let mut slots =
+        function_key_slots(FunctionKey::ALL.into_iter().zip(F_ROW_X.map(|x| KeyPoint {
+            x_frac: x / w,
+            y_frac: F_ROW_Y / h,
+        })));
     let Some(gaming) = gaming.filter(|gaming| gaming.software_control) else {
         return slots;
     };
@@ -609,11 +611,11 @@ fn marker_slots(asset: &ResolvedAsset, keypad: Option<&KeypadDescriptor>) -> Vec
     slots
 }
 
-/// Esc and F1–Fn over `points`, one per point.
-fn function_key_slots(points: Vec<KeyPoint>) -> Vec<KeySlotLayout> {
-    FunctionKey::ALL
-        .into_iter()
-        .zip(points)
+/// One slot per F-row key, at its point.
+fn function_key_slots(
+    keys: impl IntoIterator<Item = (FunctionKey, KeyPoint)>,
+) -> Vec<KeySlotLayout> {
+    keys.into_iter()
         .map(|(key, point)| KeySlotLayout {
             target: KeyTarget::FunctionKey(KeyTrigger {
                 keycode: key.keycode(),
@@ -689,6 +691,52 @@ fn legacy_pixel_key_points(asset: &ResolvedAsset) -> Option<Vec<KeyPoint>> {
     out.push(esc);
     out.extend(markers);
     Some(out)
+}
+
+/// The Esc and F keys a G HUB depot's per-key lighting map outlines, in row
+/// order, each at the centre of its outline — or `None` when the depot has
+/// no such map for the cached render, or the map draws fewer than two F
+/// keys.
+///
+/// The `PERKEY_KEYBOARD` zone of `device_image` names every key by its HID
+/// keyboard usage and outlines it in pixels of the authored canvas, so it
+/// says both which of the row's keys the keyboard has (a 75 % board stops
+/// at F12) and where they sit. Like [`legacy_pixel_key_points`], it applies
+/// only when that canvas is the render we cached. A map with no F row (a
+/// 60 % board draws Esc alone) keeps the generic row: the OS hook still
+/// sees the F keys its Fn layer sends.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "depot image dimensions are a few thousand pixels at most"
+)]
+fn drawn_function_keys(asset: &ResolvedAsset) -> Option<Vec<(FunctionKey, KeyPoint)>> {
+    const PER_KEY_ZONE: &str = "PERKEY_KEYBOARD";
+    let img = asset.metadata.images.iter().find(|img| {
+        img.key == "device_image"
+            && img.origin.width == asset.png_width
+            && img.origin.height == asset.png_height
+            && img.zones.iter().any(|zone| zone.id == PER_KEY_ZONE)
+    })?;
+    let (w, h) = (img.origin.width as f32, img.origin.height as f32);
+    let keys: BTreeMap<FunctionKey, KeyPoint> = img
+        .zones
+        .iter()
+        .filter(|zone| zone.id == PER_KEY_ZONE)
+        .flat_map(|zone| zone.components.iter())
+        .filter_map(|component| {
+            let key = FunctionKey::from_hid_usage(component.id)?;
+            let center = component.rect.center();
+            Some((
+                key,
+                KeyPoint {
+                    x_frac: (center.x / w).clamp(0.0, 1.0),
+                    y_frac: (center.y / h).clamp(0.0, 1.0),
+                },
+            ))
+        })
+        .collect();
+    let f_keys = keys.keys().filter(|key| **key != FunctionKey::Esc).count();
+    (f_keys >= 2).then(|| keys.into_iter().collect())
 }
 
 /// Median gap between adjacent marker x positions — the F-row's key pitch.

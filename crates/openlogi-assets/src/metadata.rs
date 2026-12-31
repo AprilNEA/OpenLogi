@@ -55,6 +55,102 @@ pub struct ImageEntry {
     pub origin: Origin,
     #[serde(default)]
     pub assignments: Vec<Assignment>,
+    /// G HUB depots' lighting zones, each component outlined in pixels of
+    /// [`Self::origin`]. Read leniently: see [`Zone`].
+    #[serde(default, deserialize_with = "lenient_zones")]
+    pub zones: Vec<Zone>,
+}
+
+/// One lighting zone of a G HUB depot `device_image`, such as
+/// `PERKEY_KEYBOARD`: the per-key map whose component IDs are the keys'
+/// HID keyboard usages (`0x29` Esc, `0x3A` F1 …), each with the key's
+/// outline on the render.
+///
+/// The zone tables are written by hand and vary between depots: some
+/// components carry no ID, some outline a circle or a path, and some spell
+/// their coordinates as strings. A component that is not an ID with a
+/// numeric rectangle is dropped rather than failing the file, which would
+/// lose every marker of the device with it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Zone {
+    pub id: String,
+    pub components: Vec<ZoneComponent>,
+}
+
+/// A zone component with a rectangular outline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ZoneComponent {
+    pub id: u16,
+    pub rect: Rect,
+}
+
+/// An axis-aligned rectangle in pixels of its image's origin canvas.
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Rect {
+    /// The rectangle's centre.
+    #[must_use]
+    pub fn center(&self) -> Point {
+        Point {
+            x: self.x + self.width / 2.,
+            y: self.y + self.height / 2.,
+        }
+    }
+}
+
+impl Zone {
+    /// The zone `value` describes, keeping only the components that parse;
+    /// `None` when it has no string ID.
+    fn from_json(value: &serde_json::Value) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct RawComponent {
+            id: u16,
+            #[serde(default)]
+            renderings: Vec<serde_json::Value>,
+        }
+        #[derive(Deserialize)]
+        struct RawRendering {
+            rect: Rect,
+        }
+        let id = value.get("id")?.as_str()?.to_owned();
+        let components = value
+            .get("components")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|component| {
+                let raw = RawComponent::deserialize(component).ok()?;
+                let rect = raw
+                    .renderings
+                    .iter()
+                    .find_map(|r| RawRendering::deserialize(r).ok())?
+                    .rect;
+                Some(ZoneComponent { id: raw.id, rect })
+            })
+            .collect();
+        Some(Self { id, components })
+    }
+}
+
+/// `zones` as [`Zone::from_json`] reads them; anything but an array is no
+/// zones at all.
+fn lenient_zones<'de, D>(deserializer: D) -> Result<Vec<Zone>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Zone::from_json)
+        .collect())
 }
 
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -273,6 +369,53 @@ mod tests {
         let slot = &meta.images[0].assignments[0];
         assert_eq!(slot.g_number(), Some(1));
         assert_eq!(slot.marker, super::Point { x: 374.0, y: 816.5 });
+    }
+
+    /// G HUB depots outline each key of their per-key lighting map in
+    /// pixels of the origin canvas (here the G512 X 75's Esc and F1). Their
+    /// hand-written zone tables also hold components with no ID, circles,
+    /// and coordinates spelled as strings; those components are dropped,
+    /// never the file, and a `zones` that is not an array is no zones.
+    #[test]
+    fn per_key_zones_parse_leniently() {
+        let json = r#"{
+          "images": [
+            {
+              "key": "device_image",
+              "origin": { "width": 2400, "height": 1314 },
+              "assignments": [],
+              "zones": [
+                { "id": "PERKEY_KEYBOARD", "onboardCluster": "CLUSTER_ONE",
+                  "components": [
+                    { "id": 41, "renderings": [{ "type": "rect",
+                      "rect": { "x": 59.2, "y": 325, "width": 133, "height": 133 } }] },
+                    { "id": 58, "renderings": [{ "type": "rect",
+                      "rect": { "x": 230, "y": 325, "width": 133, "height": 133 } }] },
+                    { "renderings": [{ "type": "rect",
+                      "rect": { "x": 1, "y": 1, "width": 1, "height": 1 } }] },
+                    { "id": 59, "renderings": [{ "type": "circle",
+                      "circle": { "cx": 2080, "cy": 391, "r": 64 } }] },
+                    { "id": 60, "renderings": [{ "type": "rect",
+                      "rect": { "x": "380", "y": "1780", "width": "300", "height": "300" } }] }
+                  ] },
+                { "components": [] }
+              ]
+            },
+            { "key": "device_buttons_image", "origin": { "width": 1, "height": 1 },
+              "zones": {} }
+          ]
+        }"#;
+        let meta: Metadata = serde_json::from_str(json).expect("zones parse leniently");
+        let zones = &meta.images[0].zones;
+        assert_eq!(zones.len(), 1, "a zone without an ID is dropped");
+        assert_eq!(zones[0].id, "PERKEY_KEYBOARD");
+        let ids: Vec<u16> = zones[0].components.iter().map(|c| c.id).collect();
+        assert_eq!(ids, vec![41, 58]);
+        assert_eq!(
+            zones[0].components[1].rect.center(),
+            super::Point { x: 296.5, y: 391.5 }
+        );
+        assert!(meta.images[1].zones.is_empty());
     }
 
     /// Camera depots (StreamCam) list settings-slot assignments with no

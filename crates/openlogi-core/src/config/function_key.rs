@@ -174,6 +174,19 @@ impl FunctionKey {
         }
     }
 
+    /// The key a HID keyboard usage (page `0x07`) names, if it is on this
+    /// row: `0x29` Esc, `0x3A`–`0x45` F1–F12, `0x68`–`0x6E` F13–F19. G HUB
+    /// depots identify each key of their per-key lighting map this way.
+    #[must_use]
+    pub fn from_hid_usage(usage: u16) -> Option<Self> {
+        match usage {
+            0x29 => Some(Self::Esc),
+            0x3A..=0x45 => Self::nth_f(usage - 0x39),
+            0x68..=0x6E => Self::nth_f(usage - 0x68 + 13),
+            _ => None,
+        }
+    }
+
     /// The `n`th F key, counting from 1 — how a platform whose own keycodes
     /// number the F keys consecutively finds the key it saw. `None` past F19.
     #[must_use]
@@ -190,6 +203,17 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::FunctionKey;
+
+    #[test]
+    fn hid_usages_name_the_row_in_order() {
+        let usages = [0x29_u16].into_iter().chain(0x3A..=0x45).chain(0x68..=0x6E);
+        let keys: Vec<FunctionKey> = usages.filter_map(FunctionKey::from_hid_usage).collect();
+        assert_eq!(keys, FunctionKey::ALL);
+        // Letters, F20 and beyond are not on the row.
+        assert_eq!(FunctionKey::from_hid_usage(0x04), None);
+        assert_eq!(FunctionKey::from_hid_usage(0x6F), None);
+        assert_eq!(FunctionKey::from_hid_usage(0x39), None);
+    }
 
     #[test]
     fn every_key_round_trips_through_each_vocabulary() {
