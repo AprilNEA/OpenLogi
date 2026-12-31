@@ -5,10 +5,11 @@ The implementation recognizes only the measured `046d:0b1c`, usage
 continues to use the system USB Audio driver; OpenLogi changes no audio routes.
 
 Standalone enumeration sends separate 64-byte battery, ChatMix, hardware
-volume and Bluetooth requests. The agent uses one vendor channel for volume
-and Bluetooth and keeps it open for spontaneous battery, volume and
-Bluetooth updates. The A50 reads
-in one scan share a 600 ms budget, with limits of 50 ms for an open,
+volume and Bluetooth requests on one vendor channel. During each request,
+the agent processes spontaneous battery, volume and Bluetooth updates
+without restarting the reply timeout. It keeps the same channel open
+between scans. All A50 reads in a scan share a 600 ms budget with limits
+of 50 ms for an open,
 25 ms for a write, and 80 ms for a reply. The agent refreshes the readings during
 normal inventory reconciliation, including the recovery scan (approximately 29
 seconds without another event). Malformed or unrelated reports are ignored

@@ -12,7 +12,7 @@ use tokio::time::Instant;
 
 use super::InventoryError;
 pub use crate::astro_a50::HeadsetWatch;
-use crate::astro_a50::{REFRESH_BUDGET, open_headset_watch, query_battery, query_chat_mix};
+use crate::astro_a50::{REFRESH_BUDGET, open_headset_watch};
 use crate::backend::HidBackend;
 use crate::write::litra_capabilities;
 
@@ -63,14 +63,6 @@ pub async fn enumerate_standalone_with_watches(
             node.usage_page,
             node.usage_id,
         ) {
-            match query_battery(backend, node, deadline).await {
-                Ok(battery) => device.battery = Some(battery),
-                Err(error) => tracing::debug!(%error, "A50 battery unavailable"),
-            }
-            match query_chat_mix(backend, node, deadline).await {
-                Ok(step) => device.chat_mix = Some(step),
-                Err(error) => tracing::debug!(%error, "A50 ChatMix unavailable"),
-            }
             device.headset_bluetooth = Some(HeadsetBluetooth::Unknown);
             let watch = open_headset_watch(backend, node, deadline, |reading| {
                 device.apply_headset_reading(reading);

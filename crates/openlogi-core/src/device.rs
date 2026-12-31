@@ -723,6 +723,8 @@ pub enum HeadsetReading {
     Bluetooth(HeadsetBluetooth),
     /// Charge status and percentage from one battery report.
     Battery(BatteryInfo),
+    /// Hardware Game/Voice balance from the initial query.
+    ChatMix(u8),
 }
 
 /// ChatMix step at the Game endpoint. The Voice endpoint is zero.
@@ -742,6 +744,7 @@ impl StandaloneDevice {
                 self.battery = Some(battery);
                 true
             }
+            HeadsetReading::ChatMix(step) => self.chat_mix.replace(step) != Some(step),
             HeadsetReading::Volume(step) => self.headset_volume.replace(step) != Some(step),
             HeadsetReading::Bluetooth(status) => {
                 self.headset_bluetooth.replace(status) != Some(status)

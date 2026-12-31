@@ -1,5 +1,5 @@
 //! Tests at the backend seam: the measured exchange, deadlines and discovery.
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use hidpp::async_trait;
@@ -21,6 +21,7 @@ type Writes = Arc<Mutex<Vec<Vec<u8>>>>;
 
 struct Channel {
     reports: VecDeque<Vec<u8>>,
+    replies: HashMap<u8, Vec<Vec<u8>>>,
     writes: Writes,
     fail_write: bool,
 }
@@ -31,6 +32,9 @@ impl RawWriter for Channel {
         self.writes.lock().unwrap().push(report.to_vec());
         if self.fail_write {
             return Err(BackendError::Disconnected);
+        }
+        if let Some(replies) = self.replies.remove(&report[4]) {
+            self.reports.extend(replies);
         }
         Ok(())
     }
@@ -50,8 +54,14 @@ impl RawChannel for Channel {
 struct Backend {
     nodes: Vec<NodeInfo>,
     channel: Mutex<Option<Channel>>,
-    chat_mix_channel: Mutex<Option<Channel>>,
-    volume_channel: Mutex<Option<Channel>>,
+}
+
+impl Backend {
+    /// Queue reports only after the corresponding GET reaches the channel.
+    fn on_request(&mut self, command: u8, replies: Vec<Vec<u8>>) {
+        let channel = self.channel.get_mut().unwrap().as_mut().unwrap();
+        channel.replies.insert(command, replies);
+    }
 }
 
 #[async_trait]
@@ -74,8 +84,6 @@ impl HidBackend for Backend {
             .lock()
             .unwrap()
             .take()
-            .or_else(|| self.chat_mix_channel.lock().unwrap().take())
-            .or_else(|| self.volume_channel.lock().unwrap().take())
             .ok_or(BackendError::Disconnected)?;
         Ok(Box::new(channel))
     }
@@ -121,10 +129,9 @@ fn backend(reports: Vec<Vec<u8>>) -> (Backend, Writes) {
     (
         Backend {
             nodes: vec![node()],
-            chat_mix_channel: Mutex::new(None),
-            volume_channel: Mutex::new(None),
             channel: Mutex::new(Some(Channel {
                 reports: reports.into(),
+                replies: HashMap::new(),
                 writes: writes.clone(),
                 fail_write: false,
             })),
@@ -202,7 +209,8 @@ async fn headset_stream_publishes_measured_reports_without_more_output_requests(
     ];
     queued.extend(wheel_reports);
     queued.push(connected);
-    let (backend, writes) = backend(queued);
+    let (mut backend, writes) = backend(Vec::new());
+    backend.on_request(0x08, queued);
     let mut initial = Vec::new();
     let mut watch = open_headset_watch(
         &backend,
@@ -241,11 +249,24 @@ async fn headset_stream_publishes_measured_reports_without_more_output_requests(
         assert_eq!(reading, expected);
     }
 
-    let mut volume_get = vec![0; 64];
-    volume_get[..6].copy_from_slice(&[0x02, 0x0c, 0x03, 0, 0x08, 0x0c]);
-    let mut bluetooth_get = vec![0; 64];
-    bluetooth_get[..6].copy_from_slice(&[0x02, 0x0c, 0x03, 0, 0x0e, 0x0d]);
-    assert_eq!(*writes.lock().unwrap(), vec![volume_get, bluetooth_get]);
+    assert_initial_requests(&writes);
+}
+
+fn assert_initial_requests(writes: &Writes) {
+    let get = |command, handle| {
+        let mut request = vec![0; 64];
+        request[..6].copy_from_slice(&[0x02, 0x0c, 0x03, 0, command, handle]);
+        request
+    };
+    assert_eq!(
+        *writes.lock().unwrap(),
+        [
+            capture_report("output_report"),
+            get(0x0a, 0x0c),
+            get(0x08, 0x0c),
+            get(0x0e, 0x0d),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -270,7 +291,7 @@ async fn charge_status_is_independent_of_percentage_and_requires_a_complete_repl
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn measured_undocked_exchange_populates_discovery() {
     let response = capture_report("input_reports");
     let mut unrelated = response.clone();
@@ -290,68 +311,85 @@ async fn measured_undocked_exchange_populates_discovery() {
     assert_eq!(battery.percentage, Some(93));
     assert_eq!(battery.status, BatteryStatus::Discharging);
     assert_eq!(battery.level, openlogi_core::device::BatteryLevel::Unknown);
+    assert_initial_requests(&writes);
+}
+
+#[tokio::test(start_paused = true)]
+async fn battery_event_during_chat_mix_reaches_inventory() {
+    let baseline = capture_report("input_reports");
+    let mut docked = baseline.clone();
+    docked[5] = 0;
+    docked[8] = 1;
+    let (mut backend, writes) = backend(vec![baseline]);
+    backend.on_request(0x0a, vec![docked, center_chat_mix()]);
+    let devices = crate::inventory::standalone::enumerate_standalone(&backend)
+        .await
+        .unwrap();
+    assert_eq!(devices[0].chat_mix, Some(6));
     assert_eq!(
-        *writes.lock().unwrap(),
-        vec![capture_report("output_report")]
+        devices[0].battery.as_ref().unwrap().status,
+        BatteryStatus::Charging
     );
+    assert_initial_requests(&writes);
+}
+
+#[tokio::test(start_paused = true)]
+async fn battery_event_survives_chat_mix_timeout_and_late_get_reply() {
+    let mut baseline = capture_report("input_reports");
+    baseline[5] = 0x31;
+    let mut docked = baseline.clone();
+    docked[5] = 0;
+    docked[8] = 1;
+    let (mut backend, writes) = backend(vec![baseline.clone()]);
+    backend.on_request(0x0a, vec![docked, baseline]);
+    let start = Instant::now();
+    let devices = crate::inventory::standalone::enumerate_standalone(&backend)
+        .await
+        .unwrap();
+    assert_eq!(start.elapsed(), 3 * REPLY_TIMEOUT);
+    assert_eq!(devices[0].chat_mix, None);
+    assert_eq!(
+        devices[0].battery.as_ref().unwrap().status,
+        BatteryStatus::Charging
+    );
+    assert_initial_requests(&writes);
+}
+
+fn center_chat_mix() -> Vec<u8> {
+    let mut report = vec![0; 64];
+    report[..7].copy_from_slice(&[0x02, 0x0c, 0x04, 0, 0x0a, 0x0c, 6]);
+    report
 }
 
 #[tokio::test(start_paused = true)]
 async fn chat_mix_is_reported_when_battery_times_out() {
-    let (backend, writes) = backend(Vec::new());
-    let mut report = vec![0; 64];
-    report[..7].copy_from_slice(&[0x02, 0x0c, 0x04, 0, 0x0a, 0x0c, 6]);
-    let _ = backend.chat_mix_channel.lock().unwrap().replace(Channel {
-        reports: [report].into(),
-        writes: writes.clone(),
-        fail_write: false,
-    });
+    let (mut backend, writes) = backend(Vec::new());
+    backend.on_request(0x0a, vec![center_chat_mix()]);
     let devices = crate::inventory::standalone::enumerate_standalone(&backend)
         .await
         .unwrap();
     assert!(devices[0].battery.is_none());
     assert_eq!(devices[0].chat_mix, Some(6));
-    let mut request = vec![0; 64];
-    request[..6].copy_from_slice(&[0x02, 0x0c, 0x03, 0, 0x0a, 0x0c]);
-    assert_eq!(
-        *writes.lock().unwrap(),
-        vec![capture_report("output_report"), request]
-    );
+    assert_initial_requests(&writes);
 }
 
 #[tokio::test(start_paused = true)]
 async fn measured_volume_reaches_inventory_when_other_queries_time_out() {
-    let (backend, writes) = backend(Vec::new());
-    let _ = backend.chat_mix_channel.lock().unwrap().replace(Channel {
-        reports: VecDeque::new(),
-        writes: writes.clone(),
-        fail_write: false,
-    });
+    let (mut backend, writes) = backend(Vec::new());
     let mut reply = vec![0; 64];
     reply[..9].copy_from_slice(&[0x02, 0x0c, 0x06, 0, 0x08, 0x0c, 0x19, 0, 0x11]);
-    let _ = backend.volume_channel.lock().unwrap().replace(Channel {
-        reports: [reply].into(),
-        writes: writes.clone(),
-        fail_write: false,
-    });
-
+    backend.on_request(0x08, vec![reply]);
     let devices = crate::inventory::standalone::enumerate_standalone(&backend)
         .await
         .unwrap();
     assert_eq!(devices[0].headset_volume, Some(17));
     assert_eq!(devices[0].chat_mix, None);
     assert!(devices[0].battery.is_none());
-    let mut request = vec![0; 64];
-    request[..6].copy_from_slice(&[0x02, 0x0c, 0x03, 0, 0x08, 0x0c]);
-    let writes = writes.lock().unwrap();
     assert_eq!(
         devices[0].headset_bluetooth,
         Some(HeadsetBluetooth::Unknown)
     );
-    let mut bluetooth_get = vec![0; 64];
-    bluetooth_get[..6].copy_from_slice(&[0x02, 0x0c, 0x03, 0, 0x0e, 0x0d]);
-    assert_eq!(writes.len(), 4);
-    assert_eq!(writes[2..], [request, bluetooth_get]);
+    assert_initial_requests(&writes);
 }
 
 #[tokio::test(start_paused = true)]
@@ -365,13 +403,6 @@ async fn silent_headset_does_not_delay_other_inventory() {
         name: "Litra Glow".into(),
         ..node()
     });
-    for channel in [&backend.chat_mix_channel, &backend.volume_channel] {
-        *channel.lock().unwrap() = Some(Channel {
-            reports: VecDeque::new(),
-            writes: writes.clone(),
-            fail_write: false,
-        });
-    }
     let start = Instant::now();
     let devices = tokio::time::timeout(
         std::time::Duration::from_millis(600),
@@ -388,8 +419,7 @@ async fn silent_headset_does_not_delay_other_inventory() {
         .collect();
     assert_eq!(commands, [0x06, 0x0a, 0x08, 0x0e]);
     let requests = u32::try_from(commands.len()).unwrap();
-    // Battery and ChatMix each open a channel. Volume and Bluetooth share one.
-    let max_round = 3 * OPEN_TIMEOUT + requests * (WRITE_TIMEOUT + REPLY_TIMEOUT);
+    let max_round = OPEN_TIMEOUT + requests * (WRITE_TIMEOUT + REPLY_TIMEOUT);
     assert!(max_round <= REFRESH_BUDGET);
     assert_eq!(start.elapsed(), requests * REPLY_TIMEOUT);
     assert_eq!(devices.len(), 2);

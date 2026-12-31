@@ -54,10 +54,18 @@ pub async fn query_chat_mix(
     node: &NodeInfo,
     deadline: Instant,
 ) -> Result<u8, BackendError> {
-    query(backend, node, deadline, 0x0a, decode_chat_mix_report).await
+    query(
+        backend,
+        node,
+        deadline,
+        CHAT_MIX_COMMAND,
+        decode_chat_mix_report,
+    )
+    .await
 }
 
 const BATTERY_COMMAND: u8 = 0x06;
+const CHAT_MIX_COMMAND: u8 = 0x0a;
 const VOLUME_COMMAND: u8 = 0x08;
 const BLUETOOTH_COMMAND: u8 = 0x0e;
 const GET_HANDLE: u8 = 0x0c;
@@ -81,7 +89,7 @@ impl HeadsetWatch {
 
 /// Open one channel and publish initial readings and any events received during the GETs.
 ///
-/// The caller can keep reading from that channel after either query times out.
+/// The caller can keep reading from that channel after an individual query times out.
 pub async fn open_headset_watch(
     backend: &dyn HidBackend,
     node: &NodeInfo,
@@ -90,17 +98,19 @@ pub async fn open_headset_watch(
 ) -> Result<HeadsetWatch, BackendError> {
     let mut channel = open_channel(backend, node, deadline).await?;
     for (command, handle) in [
+        (BATTERY_COMMAND, GET_HANDLE),
+        (CHAT_MIX_COMMAND, GET_HANDLE),
         (VOLUME_COMMAND, GET_HANDLE),
         (BLUETOOTH_COMMAND, BLUETOOTH_GET_HANDLE),
     ] {
         let result = exchange(&mut *channel, deadline, command, handle, |report| {
-            if let Some(reading) = decode_reading(report, command, handle) {
-                return Ok(reading);
-            }
+            // An event can arrive during any GET, even one for the same reading.
+            // Publish it without ending the pending request or resetting its timeout.
             if let Some(reading) = spontaneous_reading(report) {
                 publish(reading);
+                return Err(());
             }
-            Err(())
+            decode_reading(report, command, handle).ok_or(())
         })
         .await;
         match result {
@@ -118,10 +128,17 @@ fn spontaneous_reading(report: &[u8]) -> Option<HeadsetReading> {
 }
 
 fn decode_reading(report: &[u8], command: u8, handle: u8) -> Option<HeadsetReading> {
-    if report.get(5).copied() != Some(handle) {
+    // Battery and ChatMix replies need not echo the GET handle. Events,
+    // volume and Bluetooth must match their respective handles exactly.
+    let flexible_reply =
+        handle == GET_HANDLE && matches!(command, BATTERY_COMMAND | CHAT_MIX_COMMAND);
+    if !flexible_reply && report.get(5).copied() != Some(handle) {
         return None;
     }
     match command {
+        CHAT_MIX_COMMAND if handle == GET_HANDLE => decode_chat_mix_report(report)
+            .ok()
+            .map(HeadsetReading::ChatMix),
         BATTERY_COMMAND => decode_battery_info(report)
             .ok()
             .map(HeadsetReading::Battery),
@@ -317,12 +334,14 @@ pub fn decode_chat_mix_report(report: &[u8]) -> Result<u8, ChatMixReportError> {
             0x0c,
             0x04,
             0x00,
-            0x0a,
+            CHAT_MIX_COMMAND,
             _,
             step @ 0..=CHAT_MIX_GAME_END,
             ..,
         ] => Ok(*step),
-        [0x02, 0x0c, 0x04, 0x00, 0x0a, _, step, ..] => Err(ChatMixReportError::Step(*step)),
+        [0x02, 0x0c, 0x04, 0x00, CHAT_MIX_COMMAND, _, step, ..] => {
+            Err(ChatMixReportError::Step(*step))
+        }
         _ => Err(ChatMixReportError::Frame),
     }
 }
