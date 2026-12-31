@@ -102,7 +102,7 @@ fn build_bundle(
     if env::var("OPENLOGI_BUNDLE_ASSETS").as_deref() == Ok("1") {
         println!("==> device assets: bundling (offline build)");
         cmd!(sh, "cargo run -p openlogi --release -- assets sync")
-            .envs(xcode_env.iter().map(|(key, value)| (key, value)))
+            .envs(&xcode_env)
             .run()?;
     } else {
         println!("==> device assets: on-demand (not bundled; fetched at first launch)");
@@ -119,7 +119,7 @@ fn build_bundle(
     if !command_exists("cargo-bundle") {
         cmd!(sh, "cargo install cargo-bundle --locked")
             .env("CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER", "/usr/bin/cc")
-            .envs(xcode_env.iter().map(|(key, value)| (key, value)))
+            .envs(&xcode_env)
             .run()?;
     }
     embed::build_release_binaries(&root, &xcode_env, target_triple)?;
@@ -132,7 +132,7 @@ fn build_bundle(
         let _gui = sh.push_dir(gui_dir);
         cmd!(sh, "cargo bundle --release --format osx {target_args...}")
             .env("CARGO_BUNDLE_SKIP_BUILD", "1")
-            .envs(xcode_env.iter().map(|(key, value)| (key, value)))
+            .envs(&xcode_env)
             .run()?;
     }
 

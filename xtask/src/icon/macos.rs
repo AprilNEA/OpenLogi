@@ -235,7 +235,7 @@ fn compile_document(root: &Path, output_dir: &Path, icon: AppIcon) -> Result<()>
          --app-icon {stem}
          --output-partial-info-plist {partial_plist}"
     )
-    .envs(xcode::env()?.iter().map(|(key, value)| (key, value)))
+    .envs(xcode::env()?)
     .ignore_status()
     .output()
     .context("could not run actool (it ships with Xcode, not the command line tools)")?;
