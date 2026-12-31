@@ -310,11 +310,13 @@ mod tests {
     use std::sync::Arc;
 
     use openlogi_core::hid::{DeviceRoute, FnLockState, LightCommand, PointerSpeed, WriteError};
+    use openlogi_core::microphone::MicrophoneChange;
     use openlogi_ipc::testing::in_memory_agent;
     use openlogi_ipc::{AgentRequest, AgentResponse};
 
-    use super::super::request::{LinkLost, SetFnLock, SetLight};
+    use super::super::request::{LinkLost, SetFnLock, SetLight, SetMicrophone};
     use super::*;
+    use crate::state::tests::host_microphone::{BLUE_YETI_ID, yeti};
     use crate::state::{ConfigKey, WriteId};
 
     fn newer_agent() -> ConnectError {
@@ -627,6 +629,57 @@ mod tests {
             assert!(updates.try_recv().is_err());
         })
         .await;
+    }
+
+    /// The agent wrote the microphone, then went away before it reported the
+    /// result. The write must not leave its control waiting.
+    #[tokio::test(start_paused = true)]
+    async fn losing_connection_settles_a_microphone_answer_without_its_snapshot() {
+        let (update_tx, mut updates) = mpsc::unbounded_channel();
+        let client = in_memory_agent(
+            |request| {
+                Box::pin(async move {
+                    match request {
+                        AgentRequest::SetMicrophone { .. } => {
+                            Ok(AgentResponse::SetMicrophone(Ok(yeti(true))))
+                        }
+                        _ => std::future::pending().await,
+                    }
+                })
+            },
+            std::future::pending(),
+        );
+        let now = Instant::now();
+        let mut owner = ConnectionOwner::cold(now);
+        owner.connect_client(client);
+        let sent = WriteId::next();
+        let mute = SetMicrophone {
+            id: BLUE_YETI_ID.to_owned(),
+            change: MicrophoneChange::Muted(true),
+            write: sent,
+        };
+        assert!(owner.spawn_command(mute.into(), &update_tx).is_ok());
+        let answered = bounded("the microphone's answer", owner.next_event()).await;
+        let ConnectionEvent::CommandFinished(Ok((generation, delivery))) = answered else {
+            panic!("no snapshot was sent");
+        };
+
+        let _ = owner
+            .accept_reply(generation, delivery, &update_tx, now)
+            .await;
+        let before_the_loss = updates.try_recv().is_ok();
+        owner.lose(now, &update_tx).await;
+
+        assert!(!before_the_loss, "no snapshot reported the write yet");
+        assert!(matches!(
+            updates.try_recv(),
+            Ok(GuiUpdate::MicrophoneWritten {
+                write,
+                result: None,
+                ..
+            }) if write == sent
+        ));
+        assert!(updates.try_recv().is_err(), "a write is answered once");
     }
 
     #[tokio::test(start_paused = true)]

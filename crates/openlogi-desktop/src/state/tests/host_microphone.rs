@@ -9,7 +9,7 @@ use super::*;
 use crate::services::ipc::Command;
 use crate::state::WriteId;
 
-fn yeti(muted: bool) -> Microphone {
+pub(crate) fn yeti(muted: bool) -> Microphone {
     Microphone {
         id: "yeti-1".into(),
         vendor_id: 0x046d,
