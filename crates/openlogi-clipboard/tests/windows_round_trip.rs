@@ -1,7 +1,8 @@
-//! The Windows backend against a real clipboard: the one of the logon
-//! session's non-interactive window station, so the signed-in user's clipboard
-//! (`WinSta0`'s) is never touched. Entering refuses `WinSta0` outright, and
-//! the station's clipboard is emptied before and after each test.
+//! The Windows backend against a real clipboard: the one of a non-interactive
+//! window station, so the signed-in user's clipboard (`WinSta0`'s) is never
+//! touched. A process that is on such a station already, as a service is, stays
+//! there. Entering refuses `WinSta0` outright, and the station's clipboard is
+//! emptied before and after each test.
 #![cfg(target_os = "windows")]
 #![expect(
     clippy::tests_outside_test_module,
@@ -38,19 +39,25 @@ const INTERACTIVE_STATION: &str = "WinSta0";
 /// Held by the test that has moved the process to the other window station.
 static STATION: Mutex<()> = Mutex::new(());
 
-/// The process's window station while a non-interactive one replaces it.
+/// A non-interactive window station the process is on.
 struct PrivateStation {
-    previous: HWINSTA,
+    /// The user's station to go back to, when the process came from there.
+    previous: Option<HWINSTA>,
 }
 
 impl PrivateStation {
-    /// Moves the process to the logon session's non-interactive window station
-    /// and the calling thread to a desktop in it, then empties that station's
-    /// clipboard. The thread must not have created windows or hooks.
+    /// Moves the process from the user's window station to the logon session's
+    /// non-interactive one and the calling thread to a desktop in it, then
+    /// empties the station's clipboard. The thread must not have created windows
+    /// or hooks.
     fn enter() -> io::Result<Self> {
         let desktop_name = wide(&format!("OpenLogiClipboardTest{}", std::process::id()));
         // SAFETY: plain query of this process's window station.
         let previous = unsafe { GetProcessWindowStation() };
+        if !is_interactive(previous)? {
+            empty_clipboard()?;
+            return Ok(Self { previous: None });
+        }
         // SAFETY: a null name asks for the logon session's own station, which a
         // standard user may create (a named one needs more rights); a null
         // security descriptor means the default one.
@@ -58,14 +65,16 @@ impl PrivateStation {
         if station.is_null() {
             return Err(failed("CreateWindowStationW"));
         }
-        if station_name(station)?.eq_ignore_ascii_case(INTERACTIVE_STATION) {
+        if is_interactive(station)? {
             return Err(io::Error::other("refusing the interactive window station"));
         }
         // SAFETY: `station` is the live handle created above.
         if unsafe { SetProcessWindowStation(station) } == 0 {
             return Err(failed("SetProcessWindowStation"));
         }
-        let restore = Self { previous };
+        let restore = Self {
+            previous: Some(previous),
+        };
         // SAFETY: `desktop_name` is NUL-terminated UTF-16 that outlives the
         // call; no device, no mode, default security.
         let desktop = unsafe {
@@ -94,9 +103,11 @@ impl PrivateStation {
 impl Drop for PrivateStation {
     fn drop(&mut self) {
         let _ = empty_clipboard();
-        // SAFETY: `previous` is the process's original, still-open station.
-        // The other station and the desktop close with the process.
-        unsafe { SetProcessWindowStation(self.previous) };
+        if let Some(previous) = self.previous {
+            // SAFETY: `previous` is the process's original, still-open station.
+            // The other station and the desktop close with the process.
+            unsafe { SetProcessWindowStation(previous) };
+        }
     }
 }
 
@@ -123,6 +134,10 @@ impl ThreadDesktop {
         }
         Ok(())
     }
+}
+
+fn is_interactive(station: HWINSTA) -> io::Result<bool> {
+    Ok(station_name(station)?.eq_ignore_ascii_case(INTERACTIVE_STATION))
 }
 
 fn station_name(station: HWINSTA) -> io::Result<String> {
