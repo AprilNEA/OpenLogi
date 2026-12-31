@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Disableable, Icon, IconName, Selectable, Sizable, Size,
+    Disableable, Icon, IconName, Selectable, Sizable,
     button::ButtonVariants as _,
     dialog::{Cancel, Confirm, DialogFooter},
     h_flex,
@@ -98,7 +98,6 @@ pub(crate) struct Toggle {
     id: ElementId,
     selected: bool,
     disabled: bool,
-    size: Size,
     label: Option<SharedString>,
     accessibility_label: Option<SharedString>,
     icon: Option<IconName>,
@@ -113,7 +112,6 @@ impl Toggle {
             id: id.into(),
             selected: false,
             disabled: false,
-            size: Size::Small,
             label: None,
             accessibility_label: None,
             icon: None,
@@ -171,13 +169,6 @@ impl Disableable for Toggle {
     }
 }
 
-impl Sizable for Toggle {
-    fn with_size(mut self, size: impl Into<Size>) -> Self {
-        self.size = size.into();
-        self
-    }
-}
-
 impl RenderOnce for Toggle {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         // The checked fill is the theme's `primary`, the same one the Settings
@@ -185,7 +176,7 @@ impl RenderOnce for Toggle {
         let mut toggle = Switch::new(self.id)
             .checked(self.selected)
             .disabled(self.disabled)
-            .with_size(self.size);
+            .small();
         if let Some(label) = self.label {
             toggle = toggle.label(label);
         }
@@ -297,7 +288,6 @@ pub(crate) struct PanelCard {
     icon: Icon,
     content: AnyElement,
     fill: bool,
-    title_suffix: Option<AnyElement>,
 }
 
 impl PanelCard {
@@ -311,15 +301,7 @@ impl PanelCard {
             icon,
             content: content.into_any_element(),
             fill: false,
-            title_suffix: None,
         }
-    }
-
-    #[cfg(debug_assertions)]
-    #[must_use]
-    pub(crate) fn title_suffix(mut self, suffix: impl IntoElement) -> Self {
-        self.title_suffix = Some(suffix.into_any_element());
-        self
     }
 
     #[must_use]
@@ -352,8 +334,7 @@ impl RenderOnce for PanelCard {
                                 .gap_2()
                                 .text_color(pal.text_primary)
                                 .child(self.icon.size_4().text_color(pal.text_muted))
-                                .child(div().text_card_title().child(self.title))
-                                .children(self.title_suffix),
+                                .child(div().text_card_title().child(self.title)),
                         )
                     })
                     .child(self.content),
