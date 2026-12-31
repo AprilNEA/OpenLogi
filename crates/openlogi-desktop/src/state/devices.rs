@@ -610,7 +610,8 @@ pub(super) fn microphone_records(
 /// `capabilities: None` keep it out of every HID++ path; its image resolves
 /// through the asset registry's model ID, like a standalone device's.
 fn microphone_record(microphone: &Microphone, resolver: &AssetResolver) -> DeviceRecord {
-    let config_key = microphone_record_key(&microphone.id);
+    let route_key = microphone_record_key(&microphone.id);
+    let config_key = ConfigKey::legacy_model(route_key.clone());
     let asset = microphone
         .registry_model_id
         .as_deref()
@@ -624,7 +625,7 @@ fn microphone_record(microphone: &Microphone, resolver: &AssetResolver) -> Devic
         );
     DeviceRecord {
         model_key: format!("mic:{:04x}", microphone.product_id),
-        route_key: config_key.clone(),
+        route_key,
         config_key,
         // Not a HID++ identity, so nothing for `Config::resolve_device_key`
         // to fold it into.

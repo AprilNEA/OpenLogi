@@ -15,7 +15,7 @@ use openlogi_core::microphone::{
     GainStage, Microphone, MicrophoneChange, MicrophoneError, MilliDecibels,
 };
 
-use crate::state::{AppState, DeviceKey, StateEvent};
+use crate::state::{AppState, ConfigKey, StateEvent};
 use crate::ui::commit_slider::{DeviceSlider, SliderRange};
 use crate::ui::components::{Toggle, toggle_row};
 use crate::ui::slider_row::SliderRow;
@@ -87,7 +87,7 @@ impl MicrophonePanel {
     fn sync_slider(
         &mut self,
         level: Level,
-        key: &DeviceKey,
+        key: &ConfigKey,
         microphone: &Microphone,
         window: &mut Window,
         cx: &mut Context<Self>,

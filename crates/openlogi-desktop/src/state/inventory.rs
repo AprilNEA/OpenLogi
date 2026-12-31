@@ -800,10 +800,7 @@ pub(super) fn reconnected(old: &[DeviceRecord], new: &[DeviceRecord]) -> Vec<Con
 
 /// Log the size and config keys of a refreshed device list.
 fn log_refreshed(records: &[DeviceRecord]) {
-    let connected_keys = records
-        .iter()
-        .map(|r| &r.config_key)
-        .collect::<Vec<_>>();
+    let connected_keys = records.iter().map(|r| &r.config_key).collect::<Vec<_>>();
     debug!(
         count = records.len(),
         ?connected_keys,

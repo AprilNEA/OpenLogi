@@ -6,7 +6,7 @@ use super::*;
 
 /// A microphone on screen, and what was sent to it.
 struct TestContext {
-    key: DeviceKey,
+    key: ConfigKey,
     commands: tokio::sync::mpsc::UnboundedReceiver<Command>,
 }
 

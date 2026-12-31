@@ -116,7 +116,7 @@ fn a_reported_microphone_gets_a_record_and_its_controls() {
     let record = microphone_record(&state)
         .expect("microphone record")
         .clone();
-    assert_eq!(record.config_key, "microphone:yeti-1");
+    assert_eq!(record.config_key.as_str(), "microphone:yeti-1");
     assert_eq!(record.display_name, "Yeti");
     assert!(
         record.route.is_none(),

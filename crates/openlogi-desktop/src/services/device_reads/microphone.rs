@@ -17,7 +17,7 @@ use crate::services::ipc::{
     Command, ReadHeadphoneVolume, ReadMicBlend, ReadMicGain, ReadMicMute, ReadMicPattern,
     SetHeadphoneVolume, SetMicBlend, SetMicGain, SetMicMute, SetMicPattern,
 };
-use crate::state::{DeviceKey, DeviceRecord, Load, StateEvent, WriteId};
+use crate::state::{ConfigKey, DeviceRecord, Load, StateEvent, WriteId};
 
 /// Whether a microphone is muted, the one setting a device answers with a bare
 /// `bool`.
@@ -26,7 +26,7 @@ pub(crate) type MicMute = bool;
 pub(crate) trait MicSetting:
     DeviceSetting<Writes = Option<Choice<Self>>> + Copy + Debug
 {
-    fn write(self, route: DeviceRoute, key: DeviceKey, write: WriteId) -> Command;
+    fn write(self, route: DeviceRoute, key: ConfigKey, write: WriteId) -> Command;
 }
 
 /// A choice the microphone has not answered yet.
@@ -73,7 +73,7 @@ macro_rules! mic_settings {
                     $read { route, reply }.into()
                 }
 
-                fn changed(key: DeviceKey) -> StateEvent {
+                fn changed(key: ConfigKey) -> StateEvent {
                     StateEvent::MicrophoneChanged(key)
                 }
 
@@ -93,21 +93,21 @@ macro_rules! mic_settings {
             }
 
             impl MicSetting for $setting {
-                fn write(self, route: DeviceRoute, key: DeviceKey, write: WriteId) -> Command {
+                fn write(self, route: DeviceRoute, key: ConfigKey, write: WriteId) -> Command {
                     $write { route, $field: self, key, write }.into()
                 }
             }
         )*
 
         impl DeviceReads {
-            fn reread_microphone(&mut self, key: &DeviceKey, cause: Reread) {
+            fn reread_microphone(&mut self, key: &ConfigKey, cause: Reread) {
                 $(self.reread::<$setting>(key, cause);)*
             }
 
             /// Stop reading an offline microphone: nothing answers until it is
             /// back, and then it is read afresh. A choice it has not answered
             /// goes too, because it is not known to hold.
-            pub(crate) fn retire_microphone(&mut self, key: &DeviceKey) {
+            pub(crate) fn retire_microphone(&mut self, key: &ConfigKey) {
                 $(self.forget::<$setting>(key);)*
             }
         }
@@ -169,7 +169,7 @@ impl DeviceReads {
     /// choice, whose answer no longer counts.
     pub(crate) fn choose_microphone<T: MicSetting>(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         value: T,
     ) -> WriteId {
         let write = WriteId::next();
@@ -196,7 +196,7 @@ impl DeviceReads {
     #[must_use]
     pub(crate) fn answer_microphone<T: MicSetting>(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         write: WriteId,
         value: Option<T>,
     ) -> bool {
@@ -221,20 +221,20 @@ impl DeviceReads {
 
     /// Read again those of `key`'s settings that have a value on screen. One
     /// with an unanswered choice is left out: its answer brings the value.
-    pub(crate) fn follow_microphone(&mut self, key: &DeviceKey) {
+    pub(crate) fn follow_microphone(&mut self, key: &ConfigKey) {
         self.reread_microphone(key, Reread::Followed);
     }
 
     /// As [`Self::follow_microphone`], and those whose read gave up too.
-    pub(crate) fn refresh_microphone(&mut self, key: &DeviceKey) {
+    pub(crate) fn refresh_microphone(&mut self, key: &ConfigKey) {
         self.reread_microphone(key, Reread::Refreshed);
     }
 
-    pub(super) fn microphone_announced(&mut self, key: &DeviceKey) {
+    pub(super) fn microphone_announced(&mut self, key: &ConfigKey) {
         self.reread_microphone(key, Reread::Announced);
     }
 
-    fn reread<T: MicSetting>(&mut self, key: &DeviceKey, cause: Reread) {
+    fn reread<T: MicSetting>(&mut self, key: &ConfigKey, cause: Reread) {
         let Some(read) = T::reads_mut(self).get_mut(key) else {
             return;
         };
@@ -250,7 +250,7 @@ impl DeviceReads {
     }
 
     /// Drops the answer to any read begun before.
-    fn read_afresh<T: MicSetting>(&self, key: &DeviceKey) {
+    fn read_afresh<T: MicSetting>(&self, key: &ConfigKey) {
         if let Some(client) = &self.client {
             client.invalidate(query_key::<T>(key));
         }

@@ -222,7 +222,7 @@ pub enum GuiUpdate {
     /// gain it took, or the typed refusal. Answers [`SetMicGain`].
     MicGainWritten {
         /// The microphone that was written.
-        key: DeviceKey,
+        key: ConfigKey,
         /// Which write this answers: [`SetMicGain::write`].
         write: crate::state::WriteId,
         /// The confirmed gain, or why the write did not land.
@@ -232,7 +232,7 @@ pub enum GuiUpdate {
     /// whether it is muted now, or the typed refusal. Answers [`SetMicMute`].
     MicMuteWritten {
         /// The microphone that was written.
-        key: DeviceKey,
+        key: ConfigKey,
         /// Which write this answers: [`SetMicMute::write`].
         write: crate::state::WriteId,
         /// The confirmed mute state, or why the write did not land.
@@ -243,7 +243,7 @@ pub enum GuiUpdate {
     /// [`SetHeadphoneVolume`].
     HeadphoneVolumeWritten {
         /// The microphone that was written.
-        key: DeviceKey,
+        key: ConfigKey,
         /// Which write this answers: [`SetHeadphoneVolume::write`].
         write: crate::state::WriteId,
         /// The confirmed volume, or why the write did not land.
@@ -253,7 +253,7 @@ pub enum GuiUpdate {
     /// blend it took, or the typed refusal. Answers [`SetMicBlend`].
     MicBlendWritten {
         /// The microphone that was written.
-        key: DeviceKey,
+        key: ConfigKey,
         /// Which write this answers: [`SetMicBlend::write`].
         write: crate::state::WriteId,
         /// The confirmed blend, or why the write did not land.
@@ -264,7 +264,7 @@ pub enum GuiUpdate {
     /// [`SetMicPattern`].
     MicPatternWritten {
         /// The microphone that was written.
-        key: DeviceKey,
+        key: ConfigKey,
         /// Which write this answers: [`SetMicPattern::write`].
         write: crate::state::WriteId,
         /// The confirmed pattern, or why the write did not land.

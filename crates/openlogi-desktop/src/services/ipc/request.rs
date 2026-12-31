@@ -402,7 +402,7 @@ impl Request for SetSidetone {
 pub struct SetMicGain {
     pub route: DeviceRoute,
     pub gain: MicGain,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     /// Which write this is, echoed in the answer so an older answer can be
     /// told from the newest.
     pub write: WriteId,
@@ -437,7 +437,7 @@ pub struct SetMicMute {
     pub route: DeviceRoute,
     /// `true` mutes the microphone.
     pub mute: bool,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     /// Which write this is, echoed in the answer so an older answer can be
     /// told from the newest.
     pub write: WriteId,
@@ -472,7 +472,7 @@ impl Request for SetMicMute {
 pub struct SetHeadphoneVolume {
     pub route: DeviceRoute,
     pub volume: HeadphoneVolume,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     /// Which write this is, echoed in the answer so an older answer can be
     /// told from the newest.
     pub write: WriteId,
@@ -507,7 +507,7 @@ impl Request for SetHeadphoneVolume {
 pub struct SetMicBlend {
     pub route: DeviceRoute,
     pub blend: MicBlend,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     /// Which write this is, echoed in the answer so an older answer can be
     /// told from the newest.
     pub write: WriteId,
@@ -541,7 +541,7 @@ impl Request for SetMicBlend {
 pub struct SetMicPattern {
     pub route: DeviceRoute,
     pub pattern: MicPattern,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     /// Which write this is, echoed in the answer so an older answer can be
     /// told from the newest.
     pub write: WriteId,
@@ -1391,7 +1391,7 @@ pub(super) mod tests {
             vendor_id: 0x046d,
             product_id: 0x0aaf,
         };
-        let key = || DeviceKey::from("yeti-x");
+        let key = || ConfigKey::legacy_model("yeti-x");
         let sent: [WriteId; 6] = std::array::from_fn(|_| WriteId::next());
         let log = logged(|| {
             SetMicGain {

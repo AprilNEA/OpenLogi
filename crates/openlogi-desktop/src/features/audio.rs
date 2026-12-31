@@ -393,7 +393,7 @@ fn level_section<V: SliderUnit>(
     slider: Option<&DeviceSlider<V>>,
     copy: &LevelCopy,
     percent: fn(V) -> u8,
-    retry: fn(&mut AppState, &DeviceKey) -> StateEvents,
+    retry: fn(&mut AppState, &ConfigKey) -> StateEvents,
     pal: Palette,
 ) -> AnyElement {
     let shown = facts

@@ -189,7 +189,7 @@ impl AppState {
             .microphones
             .connected
             .iter()
-            .find(|c| microphone_record_key(&c.confirmed.id) == record.config_key)?;
+            .find(|c| microphone_record_key(&c.confirmed.id) == record.config_key.as_str())?;
         let mut microphone = connection.confirmed.clone();
         for pending in connection
             .controls

@@ -15,10 +15,10 @@
 //!
 //! [`DeviceReads`]: crate::services::device_reads::DeviceReads
 
+use openlogi_core::config::ConfigKey;
 use openlogi_core::hid::{DeviceRoute, HeadphoneVolume, MicBlend, MicGain, MicPattern, WriteError};
 use tracing::{debug, warn};
 
-use super::device_key::DeviceKey;
 use super::devices::DeviceRecord;
 use super::events::StateEvents;
 use super::{
@@ -173,7 +173,7 @@ impl AppState {
     /// `write`.
     pub fn apply_mic_gain_written(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         write: WriteId,
         result: Result<MicGain, WriteError>,
     ) -> StateEvents {
@@ -184,7 +184,7 @@ impl AppState {
     /// `write`.
     pub fn apply_mic_mute_written(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         write: WriteId,
         result: Result<bool, WriteError>,
     ) -> StateEvents {
@@ -195,7 +195,7 @@ impl AppState {
     /// numbered `write`.
     pub fn apply_headphone_volume_written(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         write: WriteId,
         result: Result<HeadphoneVolume, WriteError>,
     ) -> StateEvents {
@@ -206,7 +206,7 @@ impl AppState {
     /// `write`.
     pub fn apply_mic_blend_written(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         write: WriteId,
         result: Result<MicBlend, WriteError>,
     ) -> StateEvents {
@@ -217,7 +217,7 @@ impl AppState {
     /// numbered `write`.
     pub fn apply_mic_pattern_written(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         write: WriteId,
         result: Result<MicPattern, WriteError>,
     ) -> StateEvents {
@@ -225,29 +225,29 @@ impl AppState {
     }
 
     /// Re-run `key`'s exhausted gain read, as its "click to retry" line asks.
-    pub(crate) fn retry_mic_gain_read(&mut self, key: &DeviceKey) -> StateEvents {
+    pub(crate) fn retry_mic_gain_read(&mut self, key: &ConfigKey) -> StateEvents {
         self.retry_read::<MicGain>(key)
     }
 
     /// Re-run `key`'s exhausted mute read, as its "click to retry" line asks.
-    pub(crate) fn retry_mic_mute_read(&mut self, key: &DeviceKey) -> StateEvents {
+    pub(crate) fn retry_mic_mute_read(&mut self, key: &ConfigKey) -> StateEvents {
         self.retry_read::<MicMute>(key)
     }
 
     /// Re-run `key`'s exhausted headphone volume read, as its "click to retry"
     /// line asks.
-    pub(crate) fn retry_headphone_volume_read(&mut self, key: &DeviceKey) -> StateEvents {
+    pub(crate) fn retry_headphone_volume_read(&mut self, key: &ConfigKey) -> StateEvents {
         self.retry_read::<HeadphoneVolume>(key)
     }
 
     /// Re-run `key`'s exhausted blend read, as its "click to retry" line asks.
-    pub(crate) fn retry_mic_blend_read(&mut self, key: &DeviceKey) -> StateEvents {
+    pub(crate) fn retry_mic_blend_read(&mut self, key: &ConfigKey) -> StateEvents {
         self.retry_read::<MicBlend>(key)
     }
 
     /// Re-run `key`'s exhausted polar pattern read, as its "click to retry"
     /// line asks.
-    pub(crate) fn retry_mic_pattern_read(&mut self, key: &DeviceKey) -> StateEvents {
+    pub(crate) fn retry_mic_pattern_read(&mut self, key: &ConfigKey) -> StateEvents {
         self.retry_read::<MicPattern>(key)
     }
 
@@ -280,7 +280,7 @@ impl AppState {
     /// returns to the microphone's last value while it is read again.
     fn apply_mic_setting_written<T: MicSetting>(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         write: WriteId,
         result: Result<T, WriteError>,
     ) -> StateEvents {
