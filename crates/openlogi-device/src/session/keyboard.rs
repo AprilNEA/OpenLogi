@@ -48,15 +48,15 @@ use tracing::{debug, info, warn};
 
 use crate::keypad_vendor::{VendorFunction, input_payload};
 
-use hidpp::channel::HidppChannel;
 use hidpp::feature::root::RootFeature;
 
 use super::capture::{
     ArmedCapture, CaptureHost, Liveness, ReportingChangeStream, open_device, read_until_stopped,
-    run_capture, subscribe_reporting_changes,
+    run_capture,
 };
 use super::capture_restore::{
-    ArmedReporting, CaptureSessionStop, GKeysRestore, ReprogRestore, divert_keyboard_key,
+    ArmedReporting, CaptureRestorePlan, CaptureSessionStop, DivertedControls, GKeysRestore,
+    divert_keyboard_key,
 };
 use super::gesture::{
     CaptureError, CaptureSessionFailure, CaptureSessionOutcome, CapturedInput,
@@ -188,20 +188,14 @@ async fn read_keyboard(
         Some(rc) => enumerate_controls(rc).await?,
         None => Vec::new(),
     };
-    // Subscribed before the first diversion write (see
-    // `subscribe_reporting_changes`).
-    let reporting_changes = controls.as_ref().map(subscribe_reporting_changes);
     Ok(ArmedKeys {
-        controls,
+        controls: controls.map(DivertedControls::new),
         table,
-        reporting: Vec::new(),
         keys: Arc::default(),
         grid: Arc::default(),
         root,
-        channel: Arc::clone(shared.channel()),
-        device_index: shared.device_index(),
+        shared: shared.clone(),
         gaming: Arc::default(),
-        reporting_changes,
         wanted,
     })
 }
@@ -607,20 +601,16 @@ fn edge(was: bool, now: bool, button: ButtonId, sink: &mpsc::UnboundedSender<Cap
 }
 
 struct ArmedKeys {
-    controls: Option<ReprogControlsV4>,
+    controls: Option<DivertedControls>,
     /// Read once at arming, so a divert-set change writes only the keys that
     /// change.
     table: Vec<CtrlIdInfo>,
-    /// Every key whose diversion may have been written.
-    reporting: Vec<ArmedReporting>,
     keys: Arc<Mutex<DivertedKeys>>,
     grid: Arc<Mutex<GridKeys>>,
     /// For looking up the gaming cluster the first time the owner asks for it.
     root: Arc<RootFeature>,
-    channel: Arc<HidppChannel>,
-    device_index: u8,
+    shared: SharedChannel,
     gaming: Arc<Mutex<GamingKeys>>,
-    reporting_changes: Option<ReportingChangeStream>,
     /// [`ArmedCapture::retarget`] marks a value seen when it applies it.
     wanted: watch::Receiver<KeyboardWanted>,
 }
@@ -694,37 +684,40 @@ impl ArmedKeys {
     }
 
     fn g_key_feature(&self, index: u8) -> GamingGKeysFeature {
-        GamingGKeysFeature::new(Arc::clone(&self.channel), self.device_index, index)
+        GamingGKeysFeature::new(
+            Arc::clone(self.shared.channel()),
+            self.shared.device_index(),
+            index,
+        )
     }
 
     async fn apply(&mut self, change: DivertChange) -> Result<(), CaptureError> {
         // An empty `0x1b04` table never yields a change, so a change always
         // has the feature it writes through.
-        let Some(controls) = self.controls.as_ref() else {
+        let Some(controls) = self.controls.as_mut() else {
             return Ok(());
         };
         for cid in change.hand_back {
-            if let Some(position) = self.reporting.iter().position(|r| r.cid == cid) {
-                let reporting = self.reporting[position];
-                controls
-                    .set_cid_reporting_full(cid, reporting.undivert_change())
-                    .await?;
-                // Forgotten only once the firmware has it back: after a
-                // failure, teardown hands it back again.
-                self.reporting.remove(position);
-            }
-            self.keys().remove(cid);
+            controls.hand_back(cid, self.shared.route()).await?;
+            self.keys
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(cid);
         }
         for (cid, button) in change.divert {
-            let original = controls.get_cid_reporting(cid).await?;
-            // A transport failure does not prove the firmware rejected the
-            // command, so include this CID in rollback before writing.
-            self.reporting.push(ArmedReporting::keyboard(cid, original));
+            let original = controls.feature().get_cid_reporting(cid).await?;
             // Dispatched before the write lands, so the key's first diverted
             // report is not dropped.
-            self.keys().buttons.insert(cid, button);
+            self.keys
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .buttons
+                .insert(cid, button);
             controls
-                .set_cid_reporting_full(cid, divert_keyboard_key(original))
+                .divert(
+                    ArmedReporting::keyboard(cid, original),
+                    divert_keyboard_key(original),
+                )
                 .await?;
         }
         let mut keys = self.keys();
@@ -755,7 +748,10 @@ impl ArmedCapture for ArmedKeys {
         device_index: u8,
         sink: mpsc::UnboundedSender<CapturedInput>,
     ) -> impl Fn(&v20::Message) + Send + Sync + 'static {
-        let feature_index = self.controls.as_ref().map(ReprogControlsV4::feature_index);
+        let feature_index = self
+            .controls
+            .as_ref()
+            .map(|controls| controls.feature().feature_index());
         let keys = Arc::clone(&self.keys);
         let gaming = Arc::clone(&self.gaming);
         self.gaming().sink = Some(sink.clone());
@@ -794,23 +790,18 @@ impl ArmedCapture for ArmedKeys {
         self.gaming().interrupt();
     }
 
-    async fn rearm(&self) -> bool {
-        if let Some(controls) = &self.controls
-            && !super::capture::rearm_reporting(controls, &self.reporting).await
-        {
-            return false;
+    async fn rearm(&self) -> Result<(), CaptureError> {
+        if let Some(controls) = &self.controls {
+            controls.rearm().await?;
         }
         // The keyboard forgets a taken row when it power-cycles. Left onboard,
         // every G-key would run its onboard action instead of its binding, so
         // a failed retake ends the session and capture arms again.
         let retake = self.gaming().row.claimed();
-        if let Some(index) = retake
-            && let Err(error) = self.g_key_feature(index).take_row().await
-        {
-            warn!(%error, "retaking the G-key row after wake failed");
-            return false;
+        if let Some(index) = retake {
+            self.g_key_feature(index).take_row().await?;
         }
-        true
+        Ok(())
     }
 
     async fn retarget_requested(&self) {
@@ -839,23 +830,25 @@ impl ArmedCapture for ArmedKeys {
     }
 
     fn armed_reporting(&self) -> Option<(&ReprogControlsV4, &[ArmedReporting])> {
-        let controls = self.controls.as_ref()?;
-        (!self.reporting.is_empty()).then_some((controls, self.reporting.as_slice()))
+        self.controls.as_ref()?.armed_reporting()
     }
 
     fn take_reporting_changes(&mut self) -> Option<ReportingChangeStream> {
         // Kept while no key is diverted too: a later divert-set change may
         // divert one.
-        self.reporting_changes.take()
+        self.controls.as_mut()?.take_changes()
     }
 
     fn into_pending(self, retired: &SharedChannel) -> Option<PendingCaptureRestore> {
         let g_keys = self.gaming().row.owed().map(GKeysRestore::new);
-        let reprog = self
-            .controls
-            .as_ref()
-            .and_then(|controls| ReprogRestore::new(controls.feature_index(), self.reporting));
-        PendingCaptureRestore::new(retired, reprog, None, None, None, g_keys)
+        PendingCaptureRestore::new(
+            retired,
+            CaptureRestorePlan {
+                reprog: self.controls.and_then(DivertedControls::into_restore),
+                g_keys,
+                ..Default::default()
+            },
+        )
     }
 }
 
@@ -1326,39 +1319,52 @@ mod tests {
         let device = hidpp::device::Device::new(Arc::clone(&channel), 0xff)
             .await
             .expect("the scripted keyboard answers");
-        let controls = ReprogControlsV4::new(Arc::clone(&channel), 0xff, G);
+        let mut controls =
+            DivertedControls::new(ReprogControlsV4::new(Arc::clone(&channel), 0xff, G));
+        let reporting = ArmedReporting::keyboard(
+            0x00c7,
+            crate::reprog_controls::CidReporting {
+                cid: crate::reprog_controls::ControlId(0x00c7),
+                diverted: false,
+                persistently_diverted: false,
+                force_raw_xy: false,
+                raw_xy: false,
+                remap: None,
+                analytics_key_events: false,
+                raw_wheel: false,
+            },
+        );
+        controls
+            .divert(reporting, reporting.divert_change())
+            .await
+            .expect("initial diversion succeeds");
         let armed = ArmedKeys {
             controls: Some(controls),
             table: Vec::new(),
-            reporting: vec![ArmedReporting::keyboard(
-                0x00c7,
-                crate::reprog_controls::CidReporting {
-                    cid: crate::reprog_controls::ControlId(0x00c7),
-                    diverted: false,
-                    persistently_diverted: false,
-                    force_raw_xy: false,
-                    raw_xy: false,
-                    remap: None,
-                    analytics_key_events: false,
-                    raw_wheel: false,
-                },
-            )],
             keys: Arc::default(),
             grid: Arc::default(),
             root: device.root(),
-            channel,
-            device_index: 0xff,
+            shared: SharedChannel::new(
+                channel,
+                DeviceRoute::Direct {
+                    vendor_id: 0x046d,
+                    product_id: 0xb369,
+                },
+            ),
             gaming: Arc::default(),
-            reporting_changes: None,
             wanted: watch::channel(KeyboardWanted::default()).1,
         };
 
-        assert!(
-            armed.rearm().await,
-            "successful diversion keeps capture active"
-        );
+        armed
+            .rearm()
+            .await
+            .expect("successful diversion keeps capture active");
         divert_fails.store(true, Ordering::Relaxed);
-        assert!(!armed.rearm().await, "a native key must restart capture");
+        std::assert_matches!(
+            armed.rearm().await,
+            Err(_),
+            "a native key must restart capture"
+        );
     }
 
     #[tokio::test]
@@ -1394,22 +1400,32 @@ mod tests {
         let armed = ArmedKeys {
             controls: None,
             table: Vec::new(),
-            reporting: Vec::new(),
             keys: Arc::default(),
             grid: Arc::default(),
             root: device.root(),
-            channel,
-            device_index: 0xff,
+            shared: SharedChannel::new(
+                channel,
+                DeviceRoute::Direct {
+                    vendor_id: 0x046d,
+                    product_id: 0xb369,
+                },
+            ),
             gaming: Arc::default(),
-            reporting_changes: None,
             wanted: watch::channel(KeyboardWanted::default()).1,
         };
         armed.gaming().set_row(GRow::Taken { index: G });
 
-        assert!(armed.rearm().await, "a retaken row keeps the session");
+        armed
+            .rearm()
+            .await
+            .expect("a retaken row keeps the session");
         take_fails.store(true, Ordering::Relaxed);
-        assert!(!armed.rearm().await, "a row left onboard ends the session");
+        std::assert_matches!(
+            armed.rearm().await,
+            Err(_),
+            "a row left onboard ends the session"
+        );
         armed.gaming().set_row(GRow::ReleaseOwed { index: G });
-        assert!(armed.rearm().await, "a row owed back is not retaken");
+        armed.rearm().await.expect("a row owed back is not retaken");
     }
 }

@@ -19,12 +19,11 @@ use super::CaptureSpec;
 use super::main_wheel::{self, ArmedMainWheel, MainWheelDivert};
 use super::spy::{self, ArmedOnboard};
 use crate::reprog_controls::{self, ReprogControlsV4};
-use crate::session::capture::{
-    ReportingChangeStream, open_device, read_until_stopped, subscribe_reporting_changes,
-};
+use crate::session::capture::{ReportingChangeStream, open_device, read_until_stopped};
 use crate::session::capture_restore::{
-    ArmedReporting, CaptureError, CaptureSessionFailure, CaptureSessionStop, HiResWheelRestore,
-    PendingCaptureRestore, PointerDivert, ReprogRestore, ThumbwheelRestore, release_change,
+    ArmedReporting, CaptureError, CaptureRestorePlan, CaptureSessionFailure, CaptureSessionStop,
+    DivertedControls, HiResWheelRestore, PendingCaptureRestore, PointerDivert, ThumbwheelRestore,
+    release_change,
 };
 use crate::session::host_switch::host_channel;
 use crate::session::restore::rollback_start;
@@ -35,16 +34,13 @@ use crate::{ChannelRegistry, DeviceRoute, SharedChannel};
 
 #[derive(Default)]
 pub(super) struct ArmedControls {
-    pub(super) reprog: Option<ReprogControlsV4>,
+    pub(super) reprog: Option<DivertedControls>,
     pub(super) gesture_cids: Vec<u16>,
     pub(super) gesture_button_cids: Vec<(u16, ButtonId)>,
     pub(super) dpi_cids: Vec<u16>,
     pub(super) button_cids: Vec<(u16, ButtonId)>,
     pub(super) wheel_button_cids: Vec<(u16, ButtonId)>,
     pub(super) hires_per_notch: Option<NonZeroU8>,
-    reporting: Vec<ArmedReporting>,
-    /// Subscribed before the first diversion write.
-    reporting_changes: Option<ReportingChangeStream>,
     pub(super) thumb: Option<ArmedThumb>,
     pub(super) main_wheel: Option<ArmedMainWheel>,
     pub(super) onboard: Option<ArmedOnboard>,
@@ -132,61 +128,52 @@ impl ArmedControls {
     }
 
     pub(super) fn armed_reporting(&self) -> Option<(&ReprogControlsV4, &[ArmedReporting])> {
-        let reprog = self.reprog.as_ref()?;
-        (!self.reporting.is_empty()).then_some((reprog, self.reporting.as_slice()))
+        self.reprog.as_ref()?.armed_reporting()
     }
 
     pub(super) fn take_reporting_changes(&mut self) -> Option<ReportingChangeStream> {
-        let changes = self.reporting_changes.take()?;
-        (!self.reporting.is_empty()).then_some(changes)
+        let reprog = self.reprog.as_mut()?;
+        let changes = reprog.take_changes()?;
+        reprog.armed_reporting().map(|_| changes)
     }
 
     pub(super) fn into_pending(self, retired: &SharedChannel) -> Option<PendingCaptureRestore> {
         let Self {
             reprog,
-            reporting,
             thumb,
             main_wheel,
             onboard,
             ..
         } = self;
-        let reprog =
-            reprog.and_then(|controls| ReprogRestore::new(controls.feature_index(), reporting));
         PendingCaptureRestore::new(
             retired,
-            reprog,
-            thumb.as_ref().map(ArmedThumb::restore),
-            main_wheel
-                .as_ref()
-                .map(|wheel| HiResWheelRestore::new(wheel.feature_index, wheel.restore_resolution)),
-            onboard.as_ref().and_then(ArmedOnboard::restore),
-            None,
+            CaptureRestorePlan {
+                reprog: reprog.and_then(DivertedControls::into_restore),
+                thumb: thumb.as_ref().map(ArmedThumb::restore),
+                main_wheel: main_wheel.as_ref().map(|wheel| {
+                    HiResWheelRestore::new(wheel.feature_index, wheel.restore_resolution)
+                }),
+                host: onboard.as_ref().and_then(ArmedOnboard::restore),
+                ..Default::default()
+            },
         )
     }
 
-    pub(super) async fn rearm(&self) -> bool {
-        if let Some(rc) = self.reprog.as_ref()
-            && !super::super::capture::rearm_reporting(rc, &self.reporting).await
-        {
-            return false;
+    pub(super) async fn rearm(&self) -> Result<(), CaptureError> {
+        if let Some(rc) = self.reprog.as_ref() {
+            rc.rearm().await?;
         }
-        if let Some(thumb) = self.thumb.as_ref()
-            && let Err(error) = thumb.divert().await
-        {
-            warn!(?error, "thumb-wheel re-divert after wake failed");
-            return false;
+        if let Some(thumb) = self.thumb.as_ref() {
+            thumb.divert().await?;
         }
-        if let Some(wheel) = self.main_wheel.as_ref()
-            && let Err(error) = wheel.divert().await
-        {
-            warn!(?error, "main-wheel re-divert after wake failed");
-            return false;
+        if let Some(wheel) = self.main_wheel.as_ref() {
+            wheel.divert().await?;
         }
         // A half-applied host mode mutes buttons with no spy to replace them.
-        match self.onboard.as_ref() {
-            Some(onboard) => onboard.rearm().await,
-            None => true,
+        if let Some(onboard) = self.onboard.as_ref() {
+            onboard.rearm().await?;
         }
+        Ok(())
     }
 }
 
@@ -211,7 +198,7 @@ pub(super) async fn arm_controls(
     if spec.release_leaks
         && let Some(rc) = &armed.reprog
     {
-        release_unarmed_controls(shared.route(), rc, &plan, shutdown).await?;
+        release_unarmed_controls(shared.route(), rc.feature(), &plan, shutdown).await?;
         // A stop that came during the last release has no later read to end.
         read_until_stopped(shutdown, async { Ok(()) }).await?;
     }
@@ -265,8 +252,7 @@ pub(super) async fn plan_diverts(
         } = &mut plan;
         // Register an accessor before the first divert, so a failure on any
         // divert (including the first) can become a restore capability.
-        armed.reprog = Some(rc.clone());
-        armed.reporting_changes = Some(subscribe_reporting_changes(&rc));
+        armed.reprog = Some(DivertedControls::new(rc.clone()));
 
         // A source not listed stays native (an idle HID++ control must not be
         // captured-and-dropped).
@@ -354,10 +340,9 @@ pub(super) async fn divert_controls(
 ) -> Result<(), CaptureError> {
     let chan = shared.channel();
     let slot = shared.device_index();
-    if let Some(rc) = armed.reprog.clone() {
+    if let Some(rc) = armed.reprog.as_mut() {
         for PlannedDivert { reporting, change } in plan.diverts {
-            armed.reporting.push(reporting);
-            rc.set_cid_reporting_full(reporting.cid, change).await?;
+            rc.divert(reporting, change).await?;
         }
     }
 

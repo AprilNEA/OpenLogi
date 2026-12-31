@@ -91,7 +91,11 @@ fn plain_and_raw_xy_diversion_leave_raw_wheel_unset() {
             None
         );
         let armed = ArmedReporting::pointer(0x0053, reporting(true, None), divert);
-        assert_eq!(armed.undivert_change().raw_wheel, None, "{divert:?}");
+        assert_eq!(
+            armed.undivert_change(&TEST_ROUTE).raw_wheel,
+            None,
+            "{divert:?}"
+        );
     }
 }
 
@@ -105,7 +109,7 @@ fn a_raw_wheel_control_hands_the_wheel_back_on_restore() {
         reporting(true, Some(remap)),
         PointerDivert::RawWheel,
     );
-    let restore = armed.undivert_change();
+    let restore = armed.undivert_change(&TEST_ROUTE);
     assert_eq!(restore.diverted, Some(false));
     assert_eq!(restore.raw_xy, Some(false));
     assert_eq!(restore.raw_wheel, Some(false));
@@ -127,8 +131,7 @@ fn restore_keeps_the_kernels_m650_side_button_diversion() {
     };
     let restore = |cid, diverted, route: &DeviceRoute| {
         ArmedReporting::pointer(cid, reporting(diverted, None), PointerDivert::Plain)
-            .kernel_diversion_on(route)
-            .undivert_change()
+            .undivert_change(route)
     };
 
     for cid in [0x0053, 0x0056] {
