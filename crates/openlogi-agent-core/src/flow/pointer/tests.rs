@@ -1,19 +1,26 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use openlogi_core::config::KeyModifiers;
+use openlogi_core::config::{FlowEdge, KeyModifiers};
 use openlogi_flow::generated as proto;
-use openlogi_hook::{DesktopPoint as HookPoint, DisplayBounds, PointerState, WarpError};
-use tokio::sync::mpsc;
+use openlogi_hook::{
+    DesktopPoint, DisplayBounds, EdgeSegment, ExposedEdges, PointerProbe, PointerState, Sighting,
+    WarpError,
+};
+use tokio::sync::{mpsc, watch};
 
 use super::{
-    GEOMETRY_REFRESH, Pointer, PointerLoop, PointerSettings, PointerThread, entry_position,
-    exposed_edges,
+    GEOMETRY_REFRESH, PointerLoop, PointerSettings, PointerThread, PointerWaker, entry_position,
 };
-use crate::flow::edge::{ArmedSides, DesktopPoint, EdgeSide};
+use crate::flow::edge::{ArmedSides, EdgeCrossing};
 
 #[derive(Default)]
 struct FakeState {
+    /// What a compositor that does not show the cursor everywhere reports next.
+    sighting: Option<Sighting>,
+    /// The session does not answer.
+    silent: bool,
+    armed: Vec<EdgeSegment>,
     position: (f64, f64),
     /// A position the desktop shows only after the next read, as when the
     /// hook reports motion before the desktop applies it.
@@ -67,23 +74,33 @@ impl Fake {
     }
 }
 
-impl Pointer for Fake {
-    fn state(&mut self) -> Option<PointerState> {
+impl PointerProbe for Fake {
+    fn arm(&mut self, edges: &[EdgeSegment]) {
+        self.update(|state| state.armed = edges.to_vec());
+    }
+
+    fn observe(&mut self) -> Option<Sighting> {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.silent {
+            return None;
+        }
+        if let Some(sighting) = state.sighting.take() {
+            return Some(sighting);
+        }
         let position = state.position;
         if let Some(caught_up) = state.catch_up.take() {
             state.position = caught_up;
         }
-        Some(PointerState {
-            position: HookPoint {
+        Some(Sighting::At(PointerState {
+            position: DesktopPoint {
                 x: position.0,
                 y: position.1,
             },
-            modifiers: KeyModifiers {
+            modifiers: Some(KeyModifiers {
                 control: state.control,
                 ..KeyModifiers::default()
-            },
-        })
+            }),
+        }))
     }
 
     fn displays(&mut self) -> Vec<DisplayBounds> {
@@ -94,7 +111,7 @@ impl Pointer for Fake {
             .clone()
     }
 
-    fn warp(&mut self, to: HookPoint) -> Result<(), WarpError> {
+    fn warp(&mut self, to: DesktopPoint) -> Result<(), WarpError> {
         self.update(|state| state.warps.push((to.x, to.y)));
         Ok(())
     }
@@ -104,6 +121,23 @@ const ONE_DISPLAY: &[(f64, f64, f64, f64)] = &[(0.0, 0.0, 100.0, 100.0)];
 
 fn ms(value: u64) -> Duration {
     Duration::from_millis(value)
+}
+
+fn pointer_loop(fake: &Fake) -> PointerLoop {
+    PointerLoop::new(Box::new(fake.clone()), Duration::ZERO)
+}
+
+/// The receiver tells whether the session sees the edges.
+fn spawn(
+    fake: &Fake,
+    crossings: mpsc::Sender<EdgeCrossing>,
+) -> (PointerThread, watch::Receiver<bool>) {
+    let fake = fake.clone();
+    let (sees_edges, seen) = watch::channel(false);
+    let connect = move |_: PointerWaker| Some(Box::new(fake) as Box<dyn PointerProbe>);
+    let thread = PointerThread::spawn_with(connect, crossings, sees_edges)
+        .expect("spawn the pointer thread");
+    (thread, seen)
 }
 
 fn entry(side: proto::Side, t: f64) -> proto::EntryPoint {
@@ -116,7 +150,7 @@ fn entry(side: proto::Side, t: f64) -> proto::EntryPoint {
 
 fn right_edge(require_modifier: bool) -> PointerSettings {
     PointerSettings {
-        sides: ArmedSides::from_sides([EdgeSide::Right]),
+        sides: ArmedSides::from_sides([FlowEdge::Right]),
         require_modifier,
     }
 }
@@ -134,7 +168,7 @@ fn assert_point(point: Option<DesktopPoint>, x: f64, y: f64) {
 #[test]
 fn entry_lands_inside_the_display_at_the_cumulative_position() {
     // B sits right of A and covers part of A's right edge.
-    let edges = exposed_edges(&[
+    let edges = ExposedEdges::from_displays(&[
         DisplayBounds {
             x: 0.0,
             y: 0.0,
@@ -183,13 +217,13 @@ fn entry_lands_inside_the_display_at_the_cumulative_position() {
 
     assert!(entry_position(&edges, &entry(proto::Side::Unspecified, 0.5)).is_none());
     assert!(entry_position(&edges, &entry(proto::Side::Left, f64::NAN)).is_none());
-    assert!(entry_position(&exposed_edges(&[]), &entry(proto::Side::Left, 0.5)).is_none());
+    assert!(entry_position(&ExposedEdges::default(), &entry(proto::Side::Left, 0.5)).is_none());
 }
 
 #[test]
 fn a_required_modifier_gates_crossings_and_releasing_it_forgets_the_approach() {
     let fake = Fake::with_displays(ONE_DISPLAY);
-    let mut state = PointerLoop::new(fake.clone(), Duration::ZERO);
+    let mut state = pointer_loop(&fake);
     assert!(state.sample(ms(1)).is_none(), "nothing is armed yet");
     state.configure(right_edge(true));
 
@@ -209,14 +243,14 @@ fn a_required_modifier_gates_crossings_and_releasing_it_forgets_the_approach() {
     let crossing = state
         .sample(ms(40))
         .expect("a fast approach with Control held");
-    assert_eq!(crossing.side, EdgeSide::Right);
+    assert_eq!(crossing.side, FlowEdge::Right);
     assert!((crossing.t - 0.5).abs() < 1e-9);
 }
 
 #[test]
 fn refresh_replaces_the_edges_only_when_the_layout_changed() {
     let fake = Fake::with_displays(ONE_DISPLAY);
-    let mut state = PointerLoop::new(fake.clone(), Duration::ZERO);
+    let mut state = pointer_loop(&fake);
     let original = state.edges.clone();
 
     fake.set_displays(&[(0.0, 0.0, 200.0, 100.0)]);
@@ -239,13 +273,13 @@ fn refresh_replaces_the_edges_only_when_the_layout_changed() {
     let crossing = state
         .sample(GEOMETRY_REFRESH * 2 + ms(10))
         .expect("the new right edge is armed");
-    assert_eq!(crossing.side, EdgeSide::Right);
+    assert_eq!(crossing.side, FlowEdge::Right);
 }
 
 #[test]
 fn place_moves_the_cursor_to_the_entry_point() {
     let fake = Fake::with_displays(ONE_DISPLAY);
-    let mut state = PointerLoop::new(fake.clone(), Duration::ZERO);
+    let mut state = pointer_loop(&fake);
     state.place(&entry(proto::Side::Left, 0.5));
     state.place(&entry(proto::Side::Unspecified, 0.5));
     assert_eq!(fake.warps(), [(2.0, 50.0)]);
@@ -256,9 +290,9 @@ fn place_moves_the_cursor_to_the_entry_point() {
 #[test]
 fn a_corner_arrival_does_not_touch_the_neighboring_edge() {
     let fake = Fake::with_displays(ONE_DISPLAY);
-    let mut state = PointerLoop::new(fake.clone(), Duration::ZERO);
+    let mut state = pointer_loop(&fake);
     state.configure(PointerSettings {
-        sides: ArmedSides::from_sides([EdgeSide::Top, EdgeSide::Bottom]),
+        sides: ArmedSides::from_sides([FlowEdge::Top, FlowEdge::Bottom]),
         require_modifier: false,
     });
 
@@ -281,16 +315,7 @@ fn the_thread_reports_a_dwell_crossing_and_stops_on_request() {
     let fake = Fake::with_displays(ONE_DISPLAY);
     fake.at(99.5, 50.0, false);
     let (sender, mut crossings) = mpsc::channel(1);
-    let connect = {
-        let fake = fake.clone();
-        move || Some(fake)
-    };
-    let (found_tx, found) = std::sync::mpsc::channel();
-    let thread = PointerThread::spawn_with(connect, sender, move |found| {
-        let _ = found_tx.send(found);
-    })
-    .expect("spawn the pointer thread");
-    assert_eq!(found.recv_timeout(Duration::from_secs(5)), Ok(true));
+    let (thread, _) = spawn(&fake, sender);
     thread.configure(right_edge(false));
     let waker = thread.waker();
 
@@ -306,7 +331,7 @@ fn the_thread_reports_a_dwell_crossing_and_stops_on_request() {
         );
         std::thread::sleep(ms(20));
     };
-    assert_eq!(crossing.side, EdgeSide::Right);
+    assert_eq!(crossing.side, FlowEdge::Right);
 
     thread.place(entry(proto::Side::Left, 0.5));
     thread.stop();
@@ -324,12 +349,7 @@ fn a_cursor_resting_on_the_edge_crosses_after_one_wake() {
     let fake = Fake::with_displays(ONE_DISPLAY);
     fake.at(99.5, 50.0, false);
     let (sender, mut crossings) = mpsc::channel(1);
-    let connect = {
-        let fake = fake.clone();
-        move || Some(fake)
-    };
-    let thread =
-        PointerThread::spawn_with(connect, sender, |_| {}).expect("spawn the pointer thread");
+    let (thread, _) = spawn(&fake, sender);
     thread.configure(right_edge(false));
     // Let the thread take the settings before the one motion it sees.
     std::thread::sleep(ms(100));
@@ -346,7 +366,7 @@ fn a_cursor_resting_on_the_edge_crosses_after_one_wake() {
         );
         std::thread::sleep(ms(10));
     };
-    assert_eq!(crossing.side, EdgeSide::Right);
+    assert_eq!(crossing.side, FlowEdge::Right);
     thread.stop();
 }
 
@@ -358,12 +378,7 @@ fn the_thread_reads_again_after_motion_stops() {
     let fake = Fake::with_displays(ONE_DISPLAY);
     fake.at(50.0, 50.0, false);
     let (sender, mut crossings) = mpsc::channel(1);
-    let connect = {
-        let fake = fake.clone();
-        move || Some(fake)
-    };
-    let thread =
-        PointerThread::spawn_with(connect, sender, |_| {}).expect("spawn the pointer thread");
+    let (thread, _) = spawn(&fake, sender);
     thread.configure(right_edge(false));
     // Let the thread take the settings before the one motion it sees.
     std::thread::sleep(ms(100));
@@ -381,24 +396,154 @@ fn the_thread_reads_again_after_motion_stops() {
         );
         std::thread::sleep(ms(10));
     };
-    assert_eq!(crossing.side, EdgeSide::Right);
+    assert_eq!(crossing.side, FlowEdge::Right);
     thread.stop();
 }
 
-#[test]
-fn a_thread_without_a_pointer_exits_and_ignores_commands() {
+/// A locked screen or a missing companion can end, so the thread keeps asking.
+#[tokio::test]
+async fn the_thread_tells_when_the_session_starts_and_stops_showing_its_edges() {
+    let fake = Fake::default();
     let (sender, _crossings) = mpsc::channel(1);
-    let (found_tx, found) = std::sync::mpsc::channel();
-    let thread = PointerThread::spawn_with(
-        || None::<Fake>,
-        sender,
-        move |found| {
-            let _ = found_tx.send(found);
-        },
-    )
-    .expect("spawn the pointer thread");
-    assert_eq!(found.recv_timeout(Duration::from_secs(5)), Ok(false));
+    let (thread, mut seen) = spawn(&fake, sender);
+    for displays in [&[][..], ONE_DISPLAY, &[]] {
+        fake.set_displays(displays);
+        tokio::time::timeout(GEOMETRY_REFRESH * 3, seen.changed())
+            .await
+            .expect("the thread tells in time")
+            .expect("the thread runs");
+        assert_eq!(*seen.borrow_and_update(), !displays.is_empty());
+    }
+    thread.stop();
+}
+
+#[tokio::test]
+async fn a_thread_without_a_pointer_exits_and_ignores_commands() {
+    let (sender, mut crossings) = mpsc::channel(1);
+    let (sees_edges, mut seen) = watch::channel(false);
+    let thread =
+        PointerThread::spawn_with(|_| None, sender, sees_edges).expect("spawn the pointer thread");
+    tokio::time::timeout(Duration::from_secs(5), seen.changed())
+        .await
+        .expect("the thread answers in time")
+        .expect("the answer comes before the thread ends");
+    assert!(!*seen.borrow_and_update());
+    let ended = tokio::time::timeout(Duration::from_secs(5), crossings.recv())
+        .await
+        .expect("the thread ends in time");
+    assert!(ended.is_none());
     thread.configure(right_edge(false));
     thread.waker().moved();
     thread.stop();
+}
+
+fn segments(state: &PointerLoop, side: FlowEdge) -> Vec<EdgeSegment> {
+    state.edges.for_side(side).copied().collect()
+}
+
+#[test]
+fn the_session_is_told_which_edges_to_watch() {
+    let fake = Fake::with_displays(ONE_DISPLAY);
+    let mut state = pointer_loop(&fake);
+    let armed = || fake.0.lock().unwrap().armed.clone();
+    assert!(armed().is_empty(), "no peer is connected yet");
+
+    state.configure(right_edge(false));
+    assert_eq!(armed(), segments(&state, FlowEdge::Right));
+    assert_eq!(armed().len(), 1);
+
+    fake.set_displays(&[(0.0, 0.0, 200.0, 50.0)]);
+    state.refresh(GEOMETRY_REFRESH);
+    assert!((armed()[0].coordinate() - 200.0).abs() < 1e-9);
+
+    state.configure(PointerSettings::default());
+    assert!(armed().is_empty(), "the peer is gone");
+}
+
+/// Where a compositor shows the cursor only on the armed edges, a cursor that
+/// stays there must not cross again, and one that left and came back must.
+#[test]
+fn a_cursor_seen_only_on_the_edges_crosses_again_after_it_left_them() {
+    let fake = Fake::with_displays(ONE_DISPLAY);
+    let mut state = pointer_loop(&fake);
+    state.configure(right_edge(false));
+    fake.at(99.5, 50.0, false);
+
+    assert!(state.sample(ms(0)).is_none());
+    assert!(state.sample(ms(250)).is_some(), "it dwelt on the edge");
+    assert!(state.sample(ms(1_000)).is_none(), "it never left the edge");
+    fake.update(|state| state.sighting = Some(Sighting::OffEdges));
+    assert!(state.sample(ms(1_100)).is_none());
+    assert!(state.sample(ms(1_200)).is_none(), "it has to dwell again");
+    assert!(state.sample(ms(1_450)).is_some());
+}
+
+/// A session that did not answer says nothing about where the cursor was.
+#[test]
+fn a_silent_session_ends_the_dwell_but_does_not_allow_another_crossing() {
+    let fake = Fake::with_displays(ONE_DISPLAY);
+    let mut state = pointer_loop(&fake);
+    state.configure(right_edge(false));
+    fake.at(99.5, 50.0, false);
+
+    assert!(state.sample(ms(0)).is_none());
+    fake.update(|state| state.silent = true);
+    assert!(state.sample(ms(250)).is_none());
+    assert_eq!(state.dwell_deadline(), None);
+    fake.update(|state| state.silent = false);
+    assert!(state.sample(ms(300)).is_none(), "the dwell starts over");
+    assert!(state.sample(ms(550)).is_some());
+
+    fake.update(|state| state.silent = true);
+    assert!(state.sample(ms(1_200)).is_none());
+    fake.update(|state| state.silent = false);
+    assert!(state.sample(ms(1_300)).is_none());
+    assert!(state.sample(ms(1_700)).is_none(), "it never left the edge");
+}
+
+#[test]
+fn a_crossing_the_window_system_decided_on_needs_no_dwell() {
+    // B sits right of A and covers part of A's right edge, so the right side is
+    // A 0..20, B 20..70, A 70..100.
+    let fake = Fake::with_displays(&[(0.0, 0.0, 100.0, 100.0), (100.0, 20.0, 100.0, 50.0)]);
+    let mut state = pointer_loop(&fake);
+    state.configure(right_edge(false));
+    let crossed = |x, y| {
+        let state = PointerState {
+            position: DesktopPoint { x, y },
+            modifiers: None,
+        };
+        let side = FlowEdge::Right;
+        fake.update(|fake| fake.sighting = Some(Sighting::Crossed { side, state }));
+    };
+
+    crossed(199.0, 45.0);
+    let crossing = state.sample(ms(0)).expect("it left through B");
+    assert_eq!(crossing.side, FlowEdge::Right);
+    assert!((crossing.t - 0.45).abs() < 1e-9, "{crossing:?}");
+    crossed(99.0, 85.0);
+    let crossing = state.sample(ms(1)).expect("it left through A");
+    assert!((crossing.t - 0.85).abs() < 1e-9, "{crossing:?}");
+
+    state.configure(right_edge(true));
+    crossed(199.0, 45.0);
+    assert!(
+        state.sample(ms(2)).is_none(),
+        "nobody knows whether Control is held"
+    );
+}
+
+/// The layout can be older than the arrival, as right after an unlock.
+#[test]
+fn an_arrival_is_placed_on_the_layout_of_that_moment() {
+    let fake = Fake::default();
+    let mut state = pointer_loop(&fake);
+    state.place(&entry(proto::Side::Left, 0.5));
+    assert!(fake.warps().is_empty(), "no display is known");
+
+    fake.set_displays(&[(0.0, 0.0, 100.0, 40.0)]);
+    state.place(&entry(proto::Side::Left, 0.5));
+    fake.set_displays(&[]);
+    state.place(&entry(proto::Side::Left, 0.5));
+    assert_eq!(fake.warps(), [(2.0, 20.0)]);
 }
