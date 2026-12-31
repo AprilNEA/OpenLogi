@@ -2,7 +2,6 @@ use hidpp::channel::HidppChannel;
 use hidpp::device::Device;
 use tokio::sync::{mpsc, oneshot};
 
-use super::accum::handle_reprog;
 use super::arm::{divert_controls, plan_diverts};
 use super::*;
 use crate::backend::NodeId;
@@ -32,6 +31,14 @@ const TEST_ROUTE: DeviceRoute = DeviceRoute::Direct {
     vendor_id: 0x046d,
     product_id: 0xb35b,
 };
+
+const fn captured(cid: u16, button: ButtonId, role: CaptureRole) -> CapturedControl {
+    CapturedControl {
+        cid: ControlId(cid),
+        button,
+        role,
+    }
+}
 
 /// Without the release of leaked diversions.
 async fn arm_controls_into(

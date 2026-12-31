@@ -55,7 +55,7 @@ pub use super::capture_restore::{
     CaptureChannelSlot, CaptureError, CaptureSessionFailure, CaptureSessionOutcome,
     CaptureSessionStop, PendingCaptureRestore,
 };
-use crate::reprog_controls::{self, ReprogControlsV4};
+use crate::reprog_controls::{self, ControlId, ReprogControlsV4};
 use crate::thumbwheel::{self, RotationStatus, WheelResolution};
 
 /// One input captured from the active device.
@@ -179,23 +179,40 @@ pub const GESTURE_SOURCE_BUTTONS: [(u16, ButtonId); 3] = [
     (reprog_controls::HAPTIC_PANEL_CID, ButtonId::HapticPanel),
 ];
 
+/// How a diverted control contributes input to the capture session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureRole {
+    /// A dedicated gesture source. Without raw XY, its hold still ends as a click.
+    Source,
+    /// A standard button used for gestures. Without raw XY, it stays native.
+    Gesture,
+    /// An implicit DPI/ModeShift control. Its aliases share one physical lifecycle.
+    Dpi,
+    /// Independent button press and release edges.
+    Press,
+    /// Button edges plus raw wheel while held. Without raw wheel, it becomes a press.
+    WheelHold,
+}
+
+/// One control's firmware identity, dispatch identity, and capture behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CapturedControl {
+    /// Firmware control identity.
+    pub cid: ControlId,
+    /// The button delivered to the agent.
+    pub button: ButtonId,
+    /// Requested or armed behavior, after capability fallback when armed.
+    pub role: CaptureRole,
+}
+
 /// Which of one device's controls a capture session should divert.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CaptureSpec {
     /// Divert the thumb wheel (`0x2150`, or Gestures2 gesture 46 without it).
     pub capture_thumbwheel: bool,
-    /// Gesture-source CIDs to divert with raw-XY. A control without raw XY is
-    /// diverted plainly and delivers only its click.
-    pub divert_gesture_sources: Vec<u16>,
-    /// Standard-button CIDs requested as raw-XY gesture sources. A control is
-    /// armed only when its HID++ capability flags advertise raw-XY support.
-    pub divert_gesture_buttons: Vec<(u16, ButtonId)>,
-    /// Buttons to divert as plain presses (no raw-XY).
-    pub divert_buttons: Vec<(u16, ButtonId)>,
-    /// Standard-button CIDs bound to wheel-hold. A divertable control without
-    /// raw-wheel support is diverted as a plain press, so its click still
-    /// works.
-    pub divert_wheel_buttons: Vec<(u16, ButtonId)>,
+    /// Controls to divert, ordered within each role. Arming writes sources,
+    /// gestures, implicit DPI controls, presses, then wheel holds.
+    pub controls: Vec<CapturedControl>,
     /// The mode to write along with the main wheel's `0x2121` divert; `None`
     /// leaves the wheel native. Inert on a device without the feature.
     pub divert_main_wheel: Option<MainWheelDivert>,
@@ -276,11 +293,7 @@ impl ArmedCapture for GestureCapture {
         let armed = &self.armed;
         info!(
             index = device_index,
-            gesture_sources = armed.gesture_cids.len(),
-            gesture_buttons = armed.gesture_button_cids.len(),
-            dpi_buttons = armed.dpi_cids.len(),
-            buttons = armed.button_cids.len(),
-            wheel_buttons = armed.wheel_button_cids.len(),
+            controls = ?armed.controls,
             thumbwheel = armed.thumb.is_some(),
             gesture_thumbwheel = matches!(armed.thumb, Some(ArmedThumb::Gesture46(_))),
             main_wheel = armed.main_wheel.is_some(),
@@ -305,23 +318,12 @@ impl ArmedCapture for GestureCapture {
             .reprog
             .as_ref()
             .map(|controls| controls.feature().feature_index());
-        let gesture_cids = armed.gesture_cids.clone();
-        let gesture_button_set = armed.gesture_button_cids.clone();
+        let controls = armed.controls.clone();
         let thumbwheel = armed.thumb.as_ref().and_then(ArmedThumb::as_thumbwheel);
         let thumb_index = thumbwheel.map(|thumb| thumb.wheel.feature_index());
         let thumb_resolution =
             thumbwheel.map_or(WheelResolution::UNKNOWN, ArmedThumbwheel::resolution);
         let gesture_thumb_index = armed.thumb.as_ref().and_then(ArmedThumb::gesture46_index);
-        let dpi_set = armed.dpi_cids.clone();
-        // A wheel-hold button's press and release are ordinary button edges;
-        // only the raw wheel it unlocks needs its own attribution.
-        let button_set: Vec<(u16, ButtonId)> = armed
-            .button_cids
-            .iter()
-            .chain(&armed.wheel_button_cids)
-            .copied()
-            .collect();
-        let wheel_set = armed.wheel_button_cids.clone();
         let hires_per_notch = armed.hires_per_notch;
         let main_wheel = armed
             .main_wheel
@@ -349,14 +351,7 @@ impl ArmedCapture for GestureCapture {
                 // Recover the guard even if a prior holder panicked — the
                 // critical section is panic-free, so the data is consistent.
                 let mut acc = accum.lock().unwrap_or_else(PoisonError::into_inner);
-                acc.on_event(
-                    event,
-                    &gesture_cids,
-                    &dpi_set,
-                    &gesture_button_set,
-                    &button_set,
-                    &sink,
-                );
+                acc.on_event(event, &controls, &sink);
                 return;
             }
             if let Some(idx) = reprog_index
@@ -365,7 +360,7 @@ impl ArmedCapture for GestureCapture {
                 accum
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .on_raw_wheel(event, &wheel_set, hires_per_notch, &sink);
+                    .on_raw_wheel(event, &controls, hires_per_notch, &sink);
                 return;
             }
             if let Some(idx) = thumb_index

@@ -11,6 +11,46 @@ use openlogi_core::hid::ProfileIndex;
 use std::sync::Mutex;
 
 #[tokio::test]
+async fn capture_roles_keep_the_firmware_write_order() {
+    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(control_mouse(
+        [0x0052, 0x0056, 0x00c4, 0x0053, 0x00c3]
+            .map(|cid| ScriptedControl {
+                cid,
+                task_id: 0,
+                flags: 0x0920,
+                reporting: 0,
+            })
+            .to_vec(),
+        None,
+    ));
+    let channel = scripted_channel(raw).await;
+    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let spec = CaptureSpec {
+        controls: vec![
+            captured(0x0052, ButtonId::MiddleClick, CaptureRole::WheelHold),
+            captured(0x0056, ButtonId::Forward, CaptureRole::Press),
+            captured(0x0053, ButtonId::Back, CaptureRole::Gesture),
+            captured(0x00c3, ButtonId::GestureButton, CaptureRole::Source),
+        ],
+        ..CaptureSpec::default()
+    };
+    let mut armed = ArmedControls::default();
+    arm_controls_into(&device, &channel, 0xff, &spec, &mut armed)
+        .await
+        .unwrap();
+    assert_eq!(
+        control_writes(&handle),
+        [
+            (0x00c3, 0x33),
+            (0x0053, 0x33),
+            (0x00c4, 0x23),
+            (0x0056, 0x23),
+            (0x0052, 0x23)
+        ]
+    );
+}
+
+#[tokio::test]
 async fn alternate_gesture_control_arming_respects_mode_and_capabilities() {
     for cid in [0x00d0u16, 0x00c3, 0x00d7] {
         for flags in [0x0120u16, 0x0020, 0x0100, 0] {
@@ -32,12 +72,18 @@ async fn alternate_gesture_control_arming_respects_mode_and_capabilities() {
                     .collect();
                 let spec = if gestures {
                     CaptureSpec {
-                        divert_gesture_sources: sources.iter().map(|&(cid, _)| cid).collect(),
+                        controls: sources
+                            .iter()
+                            .map(|&(cid, button)| captured(cid, button, CaptureRole::Source))
+                            .collect(),
                         ..CaptureSpec::default()
                     }
                 } else {
                     CaptureSpec {
-                        divert_buttons: sources,
+                        controls: sources
+                            .into_iter()
+                            .map(|(cid, button)| captured(cid, button, CaptureRole::Press))
+                            .collect(),
                         ..CaptureSpec::default()
                     }
                 };
@@ -57,17 +103,17 @@ async fn alternate_gesture_control_arming_respects_mode_and_capabilities() {
                     "CID {cid:04x}, flags {flags:04x}, gestures {gestures}"
                 );
                 assert_eq!(
-                    armed.gesture_cids,
-                    if expected && gestures {
-                        vec![cid]
-                    } else {
-                        vec![]
-                    }
-                );
-                assert_eq!(
-                    armed.button_cids,
-                    if expected && !gestures {
-                        vec![(cid, ButtonId::GestureButton)]
+                    armed.controls,
+                    if expected {
+                        vec![captured(
+                            cid,
+                            ButtonId::GestureButton,
+                            if gestures {
+                                CaptureRole::Source
+                            } else {
+                                CaptureRole::Press
+                            },
+                        )]
                     } else {
                         vec![]
                     }
@@ -98,8 +144,8 @@ async fn dpi_gesture_arming_never_overwrites_raw_xy_with_plain_diversion() {
             let channel = scripted_channel(raw).await;
             let device = Device::new(channel.clone(), 0xff).await.unwrap();
             let spec = CaptureSpec {
-                divert_gesture_buttons: if gestures {
-                    vec![(cid, ButtonId::DpiToggle)]
+                controls: if gestures {
+                    vec![captured(cid, ButtonId::DpiToggle, CaptureRole::Gesture)]
                 } else {
                     vec![]
                 },
@@ -121,14 +167,21 @@ async fn dpi_gesture_arming_never_overwrites_raw_xy_with_plain_diversion() {
                 "CID {cid:04x}, gestures {gestures}, raw XY {raw_xy}"
             );
             assert_eq!(
-                armed.gesture_button_cids,
-                if gestures && raw_xy {
-                    vec![(cid, ButtonId::DpiToggle)]
+                armed.controls,
+                if !gestures || raw_xy {
+                    vec![captured(
+                        cid,
+                        ButtonId::DpiToggle,
+                        if gestures {
+                            CaptureRole::Gesture
+                        } else {
+                            CaptureRole::Dpi
+                        },
+                    )]
                 } else {
                     vec![]
                 }
             );
-            assert_eq!(armed.dpi_cids, if gestures { vec![] } else { vec![cid] });
         }
     }
 }
@@ -159,12 +212,12 @@ async fn m720_gesture_button_arms_from_its_reported_control_table() {
         let device = Device::new(channel.clone(), 0xff).await.unwrap();
         let spec = if gestures {
             CaptureSpec {
-                divert_gesture_sources: vec![cid],
+                controls: vec![captured(cid, ButtonId::GestureButton, CaptureRole::Source)],
                 ..CaptureSpec::default()
             }
         } else {
             CaptureSpec {
-                divert_buttons: vec![(cid, ButtonId::GestureButton)],
+                controls: vec![captured(cid, ButtonId::GestureButton, CaptureRole::Press)],
                 ..CaptureSpec::default()
             }
         };
@@ -184,16 +237,16 @@ async fn m720_gesture_button_arms_from_its_reported_control_table() {
             "gestures {gestures}, raw XY {raw_xy}"
         );
         assert_eq!(
-            armed.gesture_cids,
-            if gestures { vec![cid] } else { vec![] }
-        );
-        assert_eq!(
-            armed.button_cids,
-            if gestures {
-                vec![]
-            } else {
-                vec![(cid, ButtonId::GestureButton)]
-            }
+            armed.controls,
+            vec![captured(
+                cid,
+                ButtonId::GestureButton,
+                if gestures {
+                    CaptureRole::Source
+                } else {
+                    CaptureRole::Press
+                }
+            )]
         );
     }
 }
@@ -218,7 +271,7 @@ async fn a_gesture_source_without_raw_xy_still_delivers_its_click() {
     let channel = scripted_channel(raw).await;
     let device = Device::new(channel.clone(), 0xff).await.unwrap();
     let spec = CaptureSpec {
-        divert_gesture_sources: vec![cid],
+        controls: vec![captured(cid, ButtonId::GestureButton, CaptureRole::Source)],
         ..CaptureSpec::default()
     };
     let mut armed = ArmedControls::default();
@@ -230,8 +283,10 @@ async fn a_gesture_source_without_raw_xy_still_delivers_its_click() {
         vec![(cid, 0x23)],
         "plain divert, raw XY off"
     );
-    assert_eq!(armed.gesture_cids, vec![cid]);
-    assert!(armed.button_cids.is_empty());
+    assert_eq!(
+        armed.controls,
+        vec![captured(cid, ButtonId::GestureButton, CaptureRole::Source)]
+    );
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
@@ -239,14 +294,7 @@ async fn a_gesture_source_without_raw_xy_still_delivers_its_click() {
         RawControlEvent::DivertedButtons([cid, 0, 0, 0].map(reprog_controls::ControlId)),
         RawControlEvent::DivertedButtons([reprog_controls::ControlId(0); 4]),
     ] {
-        handle_reprog(
-            &mut acc,
-            event,
-            &armed.gesture_cids,
-            &armed.dpi_cids,
-            &armed.button_cids,
-            &tx,
-        );
+        acc.on_event(event, &armed.controls, &tx);
     }
     assert_eq!(
         rx.try_recv(),
@@ -292,7 +340,10 @@ async fn diverted_buttons_are_what_arming_wrote_not_what_was_requested() {
     let channel = scripted_channel(raw).await;
     let device = Device::new(channel.clone(), 0xff).await.unwrap();
     let spec = CaptureSpec {
-        divert_buttons: vec![(BACK_CID, ButtonId::Back), (FORWARD_CID, ButtonId::Forward)],
+        controls: vec![
+            captured(BACK_CID, ButtonId::Back, CaptureRole::Press),
+            captured(FORWARD_CID, ButtonId::Forward, CaptureRole::Press),
+        ],
         ..CaptureSpec::default()
     };
     let mut armed = ArmedControls::default();
@@ -308,12 +359,20 @@ async fn diverted_buttons_are_what_arming_wrote_not_what_was_requested() {
 #[test]
 fn diverted_buttons_cover_every_button_diversion_once() {
     let mut armed = ArmedControls::default();
-    armed.button_cids.push((0x0053, ButtonId::Back));
-    armed.wheel_button_cids.push((0x0056, ButtonId::Forward));
+    armed
+        .controls
+        .push(captured(0x0053, ButtonId::Back, CaptureRole::Press));
+    armed
+        .controls
+        .push(captured(0x0056, ButtonId::Forward, CaptureRole::WheelHold));
     // A second Back CID on the same mouse is still one button.
-    armed.gesture_button_cids.push((0x00ba, ButtonId::Back));
+    armed
+        .controls
+        .push(captured(0x00ba, ButtonId::Back, CaptureRole::Gesture));
     // DPI/ModeShift plain diversion is not a button the OS ever sees.
-    armed.dpi_cids.push(0x00c4);
+    armed
+        .controls
+        .push(captured(0x00c4, ButtonId::DpiToggle, CaptureRole::Dpi));
     assert_eq!(
         armed.diverted_buttons(),
         std::collections::BTreeSet::from([ButtonId::Back, ButtonId::Forward])

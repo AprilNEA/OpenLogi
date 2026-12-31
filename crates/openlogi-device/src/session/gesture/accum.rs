@@ -4,7 +4,7 @@ use openlogi_core::binding::{ButtonId, GestureDirection, SwipeAccumulator};
 use tokio::sync::mpsc;
 use tracing::{debug, trace};
 
-use super::{CapturedInput, GESTURE_SOURCE_BUTTONS};
+use super::{CaptureRole, CapturedControl, CapturedInput};
 use crate::reprog_controls::{ControlId, RawControlEvent, RawWheelEvent, RawWheelResolution};
 
 /// Raw-XY reports carry no source attribution, so the first held source owns
@@ -17,7 +17,7 @@ enum HoldState {
     #[default]
     Idle,
     Holding {
-        cid: u16,
+        cid: ControlId,
         button: ButtonId,
         swipe: SwipeAccumulator,
         /// Overlap motion could belong to either control — dropped until the
@@ -33,7 +33,12 @@ enum HoldState {
     },
 }
 
-fn begin_hold(cid: u16, button: ButtonId, overlap: bool, skip_first_raw_xy: bool) -> HoldState {
+fn begin_hold(
+    cid: ControlId,
+    button: ButtonId,
+    overlap: bool,
+    skip_first_raw_xy: bool,
+) -> HoldState {
     let mut swipe = SwipeAccumulator::default();
     swipe.begin();
     HoldState::Holding {
@@ -48,10 +53,10 @@ fn begin_hold(cid: u16, button: ButtonId, overlap: bool, skip_first_raw_xy: bool
 #[derive(Default)]
 pub(super) struct CaptureAccum {
     hold: HoldState,
-    gestures_down: Vec<u16>,
+    gestures_down: Vec<ControlId>,
     dpi_down: bool,
     /// In press order.
-    buttons_down: Vec<u16>,
+    buttons_down: Vec<ControlId>,
 }
 
 #[cfg(test)]
@@ -63,34 +68,13 @@ impl CaptureAccum {
     }
 }
 
-/// A spec listing an unknown CID never begins a hold — the press is dropped
-/// rather than misattributed.
-fn gesture_source_button(cid: u16) -> Option<ButtonId> {
-    GESTURE_SOURCE_BUTTONS
-        .into_iter()
-        .find(|&(c, _)| c == cid)
-        .map(|(_, button)| button)
-}
-
-fn captured_gesture_button(cid: u16, gesture_button_cids: &[(u16, ButtonId)]) -> Option<ButtonId> {
-    gesture_source_button(cid).or_else(|| {
-        gesture_button_cids
-            .iter()
-            .find(|&&(candidate, _)| candidate == cid)
-            .map(|&(_, button)| button)
-    })
-}
-
 impl CaptureAccum {
     /// Commits a gesture swipe the instant it crosses the threshold (mid-swipe,
     /// like Options+) rather than on release.
     pub(super) fn on_event(
         &mut self,
         event: RawControlEvent,
-        gesture_cids: &[u16],
-        dpi_cids: &[u16],
-        gesture_button_cids: &[(u16, ButtonId)],
-        button_cids: &[(u16, ButtonId)],
+        controls: &[CapturedControl],
         sink: &mpsc::UnboundedSender<CapturedInput>,
     ) {
         match event {
@@ -98,19 +82,14 @@ impl CaptureAccum {
                 // The swipe accumulator belongs to the gesture-mode diverts:
                 // raw-XY, or plain for a source without raw XY, whose holds
                 // never move and so always end as a click.
-                // When a gesture-source control is instead diverted as a plain
-                // button (a single binding, not gesture mode), its press must flow
-                // through the `button_cids` loop only — not also emit a click.
-                let held: Vec<(u16, ButtonId)> = gesture_cids
+                // Plain presses do not enter this hold or also emit a click.
+                let held: Vec<(ControlId, ButtonId)> = controls
                     .iter()
-                    .filter(|&&cid| cids.contains(&ControlId(cid)))
-                    .filter_map(|&cid| gesture_source_button(cid).map(|b| (cid, b)))
-                    .chain(
-                        gesture_button_cids
-                            .iter()
-                            .copied()
-                            .filter(|&(cid, _)| cids.contains(&ControlId(cid))),
-                    )
+                    .filter(|control| {
+                        matches!(control.role, CaptureRole::Source | CaptureRole::Gesture)
+                            && cids.contains(&control.cid)
+                    })
+                    .map(|control| (control.cid, control.button))
                     .collect();
                 self.hold = match std::mem::take(&mut self.hold) {
                     HoldState::Holding {
@@ -119,7 +98,7 @@ impl CaptureAccum {
                         swipe,
                         skip_first_raw_xy,
                         ..
-                    } if cids.contains(&ControlId(cid)) => HoldState::Holding {
+                    } if cids.contains(&cid) => HoldState::Holding {
                         cid,
                         button,
                         swipe,
@@ -156,9 +135,9 @@ impl CaptureAccum {
                 // shared button runtime.
                 for &cid in &self.gestures_down {
                     if !held.iter().any(|(held_cid, _)| *held_cid == cid)
-                        && let Some(button) = captured_gesture_button(cid, gesture_button_cids)
+                        && let Some(control) = controls.iter().find(|control| control.cid == cid)
                     {
-                        let _ = sink.send(CapturedInput::ButtonUp(button));
+                        let _ = sink.send(CapturedInput::ButtonUp(control.button));
                     }
                 }
                 for &(cid, button) in &held {
@@ -168,7 +147,9 @@ impl CaptureAccum {
                 }
                 self.gestures_down = held.into_iter().map(|(cid, _)| cid).collect();
 
-                let dpi_down = dpi_cids.iter().any(|&cid| cids.contains(&ControlId(cid)));
+                let dpi_down = controls
+                    .iter()
+                    .any(|control| control.role == CaptureRole::Dpi && cids.contains(&control.cid));
                 if dpi_down && !self.dpi_down {
                     let _ = sink.send(CapturedInput::ButtonDown(ButtonId::DpiToggle));
                 } else if !dpi_down && self.dpi_down {
@@ -176,8 +157,14 @@ impl CaptureAccum {
                 }
                 self.dpi_down = dpi_down;
 
-                for &(cid, button) in button_cids {
-                    let down = cids.contains(&ControlId(cid));
+                // A wheel fallback belongs with presses, before supported
+                // wheel holds, even when the requests were interleaved.
+                for control in [CaptureRole::Press, CaptureRole::WheelHold]
+                    .into_iter()
+                    .flat_map(|role| controls.iter().filter(move |control| control.role == role))
+                {
+                    let CapturedControl { cid, button, .. } = *control;
+                    let down = cids.contains(&cid);
                     let was_down = self.buttons_down.contains(&cid);
                     if down && !was_down {
                         let _ = sink.send(CapturedInput::ButtonDown(button));
@@ -236,7 +223,7 @@ impl CaptureAccum {
     pub(super) fn on_raw_wheel(
         &self,
         event: RawWheelEvent,
-        wheel_button_cids: &[(u16, ButtonId)],
+        controls: &[CapturedControl],
         hires_per_notch: Option<NonZeroU8>,
         sink: &mpsc::UnboundedSender<CapturedInput>,
     ) {
@@ -244,10 +231,10 @@ impl CaptureAccum {
             return;
         }
         let Some(button) = self.buttons_down.iter().find_map(|&down| {
-            wheel_button_cids
+            controls
                 .iter()
-                .find(|&&(cid, _)| cid == down)
-                .map(|&(_, button)| button)
+                .find(|control| control.cid == down && control.role == CaptureRole::WheelHold)
+                .map(|control| control.button)
         }) else {
             trace!(
                 delta = event.delta,
@@ -271,18 +258,4 @@ impl CaptureAccum {
             per_notch,
         });
     }
-}
-
-/// None of the raw-XY/plain-button cases carries a standard-button gesture
-/// hold.
-#[cfg(test)]
-pub(super) fn handle_reprog(
-    acc: &mut CaptureAccum,
-    event: RawControlEvent,
-    gesture_cids: &[u16],
-    dpi_cids: &[u16],
-    button_cids: &[(u16, ButtonId)],
-    sink: &mpsc::UnboundedSender<CapturedInput>,
-) {
-    acc.on_event(event, gesture_cids, dpi_cids, &[], button_cids, sink);
 }

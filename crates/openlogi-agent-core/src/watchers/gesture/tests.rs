@@ -4,6 +4,8 @@ use super::*;
 use crate::watchers::retry::wait_for_deadline;
 use openlogi_core::binding::{Action, Binding, ButtonId, GestureDirection};
 use openlogi_core::config::{ThumbwheelSensitivity, VerticalScrollSensitivity};
+use openlogi_hid::reprog_controls::ControlId;
+use openlogi_hid::session::gesture::{CaptureRole, CapturedControl};
 use openlogi_hid::{CaptureChannelSlot, DeviceRoute};
 
 fn route() -> DeviceRoute {
@@ -466,11 +468,11 @@ fn an_active_session_refreshes_bindings_without_rearming_hardware() {
         ButtonId::Forward,
         [(GestureDirection::Click, Action::MissionControl)].into(),
     );
-    old_plan
-        .target
-        .spec
-        .divert_gesture_buttons
-        .push((0x0056, ButtonId::Forward));
+    old_plan.target.spec.controls.push(CapturedControl {
+        cid: ControlId(0x0056),
+        button: ButtonId::Forward,
+        role: CaptureRole::Gesture,
+    });
     let mut session = live_session_from_plan(7, old_plan.clone());
 
     let mut new_plan = old_plan;
@@ -504,11 +506,11 @@ fn side_gesture_transition_keeps_the_retiring_plan_until_native_restore() {
         ButtonId::Forward,
         [(GestureDirection::Click, Action::MissionControl)].into(),
     );
-    old_plan
-        .target
-        .spec
-        .divert_gesture_buttons
-        .push((0x0056, ButtonId::Forward));
+    old_plan.target.spec.controls.push(CapturedControl {
+        cid: ControlId(0x0056),
+        button: ButtonId::Forward,
+        role: CaptureRole::Gesture,
+    });
     let mut session = live_session_from_plan(7, old_plan.clone());
 
     let mut published_without_hook = old_plan;
@@ -519,8 +521,8 @@ fn side_gesture_transition_keeps_the_retiring_plan_until_native_restore() {
     published_without_hook
         .target
         .spec
-        .divert_gesture_buttons
-        .clear();
+        .controls
+        .retain(|control| control.role != CaptureRole::Gesture);
     assert_ne!(session.target(), &published_without_hook.target);
     assert_eq!(
         session.reconcile_with(
@@ -545,9 +547,10 @@ fn side_gesture_transition_keeps_the_retiring_plan_until_native_restore() {
         session
             .target()
             .spec
-            .divert_gesture_buttons
+            .controls
             .iter()
-            .any(|&(_, button)| button == ButtonId::Forward),
+            .any(|control| control.role == CaptureRole::Gesture
+                && control.button == ButtonId::Forward),
         "the retiring target must stay frozen while firmware diversion remains active"
     );
 }
@@ -1107,7 +1110,11 @@ async fn a_crossing_waits_for_the_restore_on_the_receiver_the_mouse_moved_to() {
         hook_maps: SharedHookMaps::default(),
     };
     let mut plan = plan();
-    plan.target.spec.divert_buttons = vec![(MIDDLE_BUTTON, ButtonId::MiddleClick)];
+    plan.target.spec.controls = vec![CapturedControl {
+        cid: ControlId(MIDDLE_BUTTON),
+        button: ButtonId::MiddleClick,
+        role: CaptureRole::Press,
+    }];
     let mut moved = plan.clone();
     moved.target.route.clone_from(&next);
     let lease = access
