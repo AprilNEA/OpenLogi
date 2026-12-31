@@ -7,9 +7,9 @@ use openlogi_assets::ImageEntry;
 use openlogi_core::binding::{ButtonId, GamingLayout};
 
 use super::hotspots::{Hotspot, MOUSE_MODEL_SIZE, MouseControlId};
-use super::leader_lines::{self, Label, Side};
+use super::leader_lines::{Label, Side};
 use crate::services::assets::{ResolvedAsset, SIDE_VIEW_KEY};
-use crate::ui::callouts::{self, spread_in_order};
+use crate::ui::callouts::{Callout, leaders_cross, spread_in_order, uncross};
 
 const FRONT_VIEW_KEY: &str = "device_image";
 
@@ -235,7 +235,8 @@ fn main_view_hotspots(asset: &ResolvedAsset, mouse_w: f32, mouse_h: f32) -> Vec<
 /// Forward stay adjacent when both are on the same side: they form one
 /// navigation pair, even when another marker sits between them. A side keeps
 /// that order only while every leader can reach its card without crossing
-/// another; otherwise [`uncrossed`] deals out its cards.
+/// another; otherwise the cards take plain height order, and [`uncross`] deals
+/// them out again where that crosses too.
 ///
 /// `room_h` is the height the cards may use, centred on the model and at least
 /// `mouse_h`: a model shrunk to fit a narrow window leaves height beside it
@@ -278,17 +279,25 @@ pub fn labels_from_hotspots(
             .enumerate()
             .filter_map(|(index, label)| (label.side == side).then_some(index))
             .collect();
-        let place = |order: &[usize]| -> Vec<(usize, f32)> {
+        let place = |order: &[usize]| -> Vec<Callout> {
             let ys = card_heights(hotspots, order, mouse_h, room_h, card_h);
-            order.iter().copied().zip(ys).collect()
+            order
+                .iter()
+                .zip(ys)
+                .map(|(&index, card)| Callout {
+                    index,
+                    spot: side.spot(hotspots[index].center(), mouse_w),
+                    card,
+                })
+                .collect()
         };
         let by_height = height_order(hotspots, &on_side);
         let mut placed = place(&with_navigation_pair(by_height.clone(), &labels));
-        if side_leaders_cross(hotspots, side, &placed, mouse_w) {
-            placed = uncrossed(hotspots, side, &place(&by_height), mouse_w);
+        if leaders_cross(&placed) {
+            placed = uncross(place(&by_height));
         }
-        for (index, y) in placed {
-            labels[index].y = y;
+        for callout in placed {
+            labels[callout.index].y = callout.card;
         }
     }
 
@@ -367,84 +376,6 @@ fn card_heights(
     spread_in_order(&ideal, spacing, lo, hi)
 }
 
-/// Deals the cards of `placed`, top to bottom, out to its controls again, so
-/// that no two leaders cross. `proofs/OpenLogi/LabelLeaders` proves that it
-/// works for any controls on the model; change the model there with this
-/// function.
-///
-/// The lowest card goes first, to a control whose leader leaves every other
-/// control on one side:
-///
-/// - While controls sit below the card, their leaders all have to pass its
-///   height. The one that passes nearest the cards takes it.
-/// - A lowest control that is level with or below the next card takes it: every
-///   other leader stays above that control.
-/// - Otherwise the control whose leader lies furthest inward takes it.
-fn uncrossed(
-    hotspots: &[Hotspot],
-    side: Side,
-    placed: &[(usize, f32)],
-    mouse_w: f32,
-) -> Vec<(usize, f32)> {
-    let spot = |index: usize| {
-        let (x, y) = hotspots[index].center();
-        (side.mirror(x, mouse_w), y)
-    };
-    let mut left: Vec<usize> = placed.iter().map(|&(index, _)| index).collect();
-    let mut dealt = Vec::with_capacity(placed.len());
-    for (card, &(_, y)) in placed.iter().enumerate().rev() {
-        let by_run = |a: &usize, b: &usize| {
-            leader_lines::Run::new(spot(*a), y).total_cmp(leader_lines::Run::new(spot(*b), y))
-        };
-        let next_y = card.checked_sub(1).map(|next| placed[next].1);
-        let pick = left
-            .iter()
-            .copied()
-            .filter(|&index| spot(index).1 > y)
-            .min_by(by_run)
-            .or_else(|| {
-                left.iter()
-                    .copied()
-                    .max_by(|&a, &b| spot(a).1.total_cmp(&spot(b).1))
-                    .filter(|&lowest| next_y.is_none_or(|next_y| spot(lowest).1 >= next_y))
-            })
-            .or_else(|| left.iter().copied().max_by(by_run));
-        if let Some(pick) = pick {
-            left.retain(|&index| index != pick);
-            dealt.push((pick, y));
-        }
-    }
-    dealt
-}
-
-/// Only the part over the model and the first [`leader_lines::STUB`] of the
-/// gutter can cross; past that every leader runs straight at its own card's
-/// height.
-fn side_leaders_cross(
-    hotspots: &[Hotspot],
-    side: Side,
-    placed: &[(usize, f32)],
-    mouse_w: f32,
-) -> bool {
-    let routes: Vec<Vec<(f32, f32)>> = placed
-        .iter()
-        .map(|&(index, y)| {
-            leader_lines::route(
-                hotspots[index].center(),
-                side,
-                y,
-                mouse_w,
-                leader_lines::STUB,
-            )
-        })
-        .collect();
-    routes.iter().enumerate().any(|(a, route)| {
-        routes[a + 1..]
-            .iter()
-            .any(|other| callouts::routes_cross(route, other))
-    })
-}
-
 /// A G-series mouse keeps only the buttons its layout has: the generic DPI and
 /// gesture buttons are `0x1b04` controls it cannot capture. The layout's other
 /// buttons get placed hotspots, so each one can still be opened.
@@ -515,6 +446,8 @@ mod tests {
 
     use super::*;
     use crate::features::mouse::hotspots::default_hotspots;
+    use crate::features::mouse::leader_lines;
+    use crate::ui::callouts::routes_cross;
 
     fn default_labels(
         layout: Option<&GamingLayout>,
@@ -792,7 +725,7 @@ mod tests {
             for (a, route) in routes.iter().enumerate() {
                 for other in &routes[a + 1..] {
                     assert!(
-                        !callouts::routes_cross(route, other),
+                        !routes_cross(route, other),
                         "leaders cross on {side:?}: {route:?} / {other:?}"
                     );
                 }
