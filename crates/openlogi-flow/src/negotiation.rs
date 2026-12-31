@@ -6,10 +6,61 @@ use buffa::EnumValue;
 
 use crate::{frame::FrameKind, proto::openlogi::flow::v1 as proto, sas::PublicKey};
 
-/// Oldest protocol version this implementation speaks.
-pub const PROTOCOL_MIN: u32 = 1;
-/// Newest protocol version this implementation speaks.
-pub const PROTOCOL_MAX: u32 = 1;
+/// Protocol versions this implementation speaks.
+pub const PROTOCOL_RANGE: ProtocolRange = ProtocolRange { min: 1, max: 1 };
+
+/// A nonempty inclusive range of nonzero protocol versions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProtocolRange {
+    min: u32,
+    max: u32,
+}
+
+/// A zero lower bound or reversed protocol range.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("invalid protocol range {min}..={max}")]
+pub struct InvalidProtocolRange {
+    min: u32,
+    max: u32,
+}
+
+impl ProtocolRange {
+    /// Validates an inclusive version range at a wire or configuration boundary.
+    pub const fn new(min: u32, max: u32) -> Result<Self, InvalidProtocolRange> {
+        if min == 0 || min > max {
+            Err(InvalidProtocolRange { min, max })
+        } else {
+            Ok(Self { min, max })
+        }
+    }
+
+    /// Lowest supported version.
+    #[must_use]
+    pub const fn min(self) -> u32 {
+        self.min
+    }
+
+    /// Highest supported version.
+    #[must_use]
+    pub const fn max(self) -> u32 {
+        self.max
+    }
+
+    /// Highest mutually supported version, when the ranges overlap.
+    #[must_use]
+    pub fn highest_common(self, other: Self) -> Option<u32> {
+        let version = self.max.min(other.max);
+        (version >= self.min.max(other.min)).then_some(version)
+    }
+}
+
+impl TryFrom<&proto::Hello> for ProtocolRange {
+    type Error = InvalidProtocolRange;
+
+    fn try_from(hello: &proto::Hello) -> Result<Self, Self::Error> {
+        Self::new(hello.proto_min, hello.proto_max)
+    }
+}
 
 /// A capability understood by this implementation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -68,20 +119,15 @@ pub fn negotiate(
     if &hello_key != peer_tls_identity {
         return Err(HelloRejection::KeyMismatch);
     }
-    if peer.proto_min == 0
-        || peer.proto_min > peer.proto_max
-        || peer.session_nonce.len() != 16
-        || local.proto_min == 0
-        || local.proto_min > local.proto_max
-        || local.session_nonce.len() != 16
-    {
+    let peer_range = ProtocolRange::try_from(peer).map_err(|_| HelloRejection::Malformed)?;
+    let local_range = ProtocolRange::try_from(local).map_err(|_| HelloRejection::Malformed)?;
+    if peer.session_nonce.len() != 16 || local.session_nonce.len() != 16 {
         return Err(HelloRejection::Malformed);
     }
 
-    let version = local.proto_max.min(peer.proto_max);
-    if version < local.proto_min.max(peer.proto_min) {
-        return Err(HelloRejection::VersionDisjoint);
-    }
+    let version = local_range
+        .highest_common(peer_range)
+        .ok_or(HelloRejection::VersionDisjoint)?;
 
     let local_caps = known_capabilities(&local.capabilities);
     let peer_caps = known_capabilities(&peer.capabilities);
@@ -135,9 +181,9 @@ impl SendGate {
 fn known_capabilities(values: &[EnumValue<proto::Capability>]) -> BTreeSet<Capability> {
     values
         .iter()
-        .filter_map(|value| match value.to_i32() {
-            1 => Some(Capability::ClipboardText),
-            2 => Some(Capability::ClipboardFiles),
+        .filter_map(|value| match value.as_known() {
+            Some(proto::Capability::ClipboardText) => Some(Capability::ClipboardText),
+            Some(proto::Capability::ClipboardFiles) => Some(Capability::ClipboardFiles),
             _ => None,
         })
         .collect()

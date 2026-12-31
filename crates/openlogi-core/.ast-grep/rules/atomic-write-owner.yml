@@ -1,0 +1,21 @@
+id: core-atomic-write-owner
+language: rust
+severity: error
+message: Use openlogi_core::fs::write_atomic instead of writing and renaming a staged file by hand.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-permissions/src/udev.rs
+rule:
+  all:
+    - kind: function_item
+    - has:
+        any:
+          - pattern: std::fs::write($STAGED, $$$)
+          - pattern: fs::write($STAGED, $$$)
+        stopBy: end
+    - has:
+        any:
+          - pattern: std::fs::rename($STAGED, $$$)
+          - pattern: fs::rename($STAGED, $$$)
+        stopBy: end

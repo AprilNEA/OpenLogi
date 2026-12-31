@@ -107,7 +107,7 @@ impl SmartShiftPanel {
                 AppState::apply(cx, |state| {
                     state
                         .current_record()
-                        .map(DeviceRecord::device_key)
+                        .and_then(DeviceRecord::settings_key)
                         .map_or_else(StateEvents::none, |key| {
                             state.commit_device_thumbwheel_sensitivity(&key, sensitivity)
                         })

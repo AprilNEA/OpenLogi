@@ -2,11 +2,10 @@
 
 HID++ device discovery and control helpers for OpenLogi.
 
-This crate is the OpenLogi-oriented HID layer built on top of
-[`async-hid`](https://crates.io/crates/async-hid) and the workspace's vendored
-[`openlogi-hidpp`](https://crates.io/crates/openlogi-hidpp) protocol crate. It
-owns device enumeration, receiver routing, shared-channel transport setup, and a
-small set of typed operations used by the CLI, agent, and GUI.
+This crate connects [`openlogi-device`](https://crates.io/crates/openlogi-device)
+to the host through [`async-hid`](https://crates.io/crates/async-hid). It owns
+native transport, permissions, the on-disk probe cache, and complete lighting
+transactions. Protocol and device policy live in `openlogi-device`.
 
 Use this crate when OpenLogi needs to talk to Logitech HID++ devices through the
 host HID stack. Use `openlogi-hidpp` directly when implementing protocol-level
@@ -19,10 +18,11 @@ Public entry points include:
 - `list_pairing_receivers`, `run_pairing`, and `unpair` for receiver pairing.
 - `get_dpi`, `set_dpi`, SmartShift, high-resolution wheel, thumbwheel, and
   reprogrammable-control helpers for supported HID++ features.
-- `set_keyboard_color` / `set_keyboard_color_with` for solid keyboard RGB —
-  preferring the typed `ColorLedEffects` (`0x8070`) wrapper and falling back to
-  the `PerKeyLighting` (`0x8080`) stream.
-- `dump_features` and `dump_reprog_controls` for diagnostics.
+- `set_keyboard_color_with` for solid keyboard RGB over a selected feature,
+  with the lighting worker retaining ownership through cleanup.
+- `dump_features` and `dump_reprog_reporting` for diagnostics.
+- The re-exported `_on` operations for callers that already own a shared channel.
 
-Protocol-level feature support lives in `openlogi-hidpp`; this crate adds the
-discovery, routing, fallback, and error-classification policy on top.
+For scripted or non-native backends, call `openlogi_device::write` with an
+explicit backend. The CLI uses that layer directly for `get_backlight` and
+`dump_reprog_controls`.

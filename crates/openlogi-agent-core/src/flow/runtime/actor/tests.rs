@@ -49,12 +49,12 @@ fn actor(online: bool) -> Actor {
     let (_configs, configs) = watch::channel(config);
     let (state, _state) = watch::channel(TrustedInitialState::default());
     let (crossings_tx, crossings) = mpsc::channel(1);
+    let (sees_edges_tx, sees_edges) = watch::channel(false);
     let pointer =
-        PointerThread::start(false, crossings_tx, |_| {}).expect("start the pointer thread");
+        PointerThread::start(false, crossings_tx, sees_edges_tx).expect("start the pointer thread");
     let (_device_io, hardware) = no_hardware();
     let (events_tx, events) = mpsc::channel(8);
     let (_stop, stop) = watch::channel(false);
-    let (_found, pointer_found) = oneshot::channel();
     Actor::new(
         configs,
         peers,
@@ -68,7 +68,7 @@ fn actor(online: bool) -> Actor {
             events,
             events_tx,
             crossings,
-            pointer_found,
+            sees_edges,
             stop,
         },
     )
@@ -120,7 +120,7 @@ async fn the_end_of_a_transfer_does_not_undo_a_later_release() {
     let (result_tx, _result) = oneshot::channel();
     actor.outgoing = Some(Outgoing {
         peer: PEER,
-        transfer_id: 9,
+        transfer_id: crate::flow::handoff::TransferId::new(9).unwrap(),
         result: Some(result_tx),
         task: tokio::spawn(std::future::pending()),
         _departures: tokio::task::JoinSet::new(),
@@ -149,7 +149,7 @@ async fn the_end_of_a_transfer_does_not_undo_a_later_release() {
     );
     actor.handle(peer_state(3, &[]));
     actor.handle(Event::Sent {
-        transfer_id: 9,
+        transfer_id: crate::flow::handoff::TransferId::new(9).unwrap(),
         report: SendReport::Finished(result),
     });
 

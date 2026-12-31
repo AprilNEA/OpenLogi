@@ -86,19 +86,6 @@ impl SmartShiftDeviceState {
 }
 
 impl AppState {
-    pub(super) fn load_current_smartshift(&mut self, cx: &mut Context<Self>) {
-        let Some((key, route)) = self
-            .current_record()
-            .and_then(|record| Some((record.device_key(), record.route.clone()?)))
-        else {
-            return;
-        };
-        self.pointer
-            .reads
-            .ensure::<SmartShiftStatus>(key.clone(), route, self.ipc_sender(), cx);
-        self.apply_smartshift_read(&key, None);
-    }
-
     pub(super) fn confirm_current_smartshift(&mut self, cx: &mut Context<Self>) {
         let Some((key, route, write_id)) = self.take_active_smartshift_confirm() else {
             return;

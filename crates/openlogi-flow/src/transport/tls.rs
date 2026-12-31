@@ -64,12 +64,6 @@ impl MachineIdentity {
         self.public_key
     }
 
-    /// Returns the current self-signed certificate in DER form.
-    #[must_use]
-    pub fn certificate_der(&self) -> &[u8] {
-        self.certificate.as_ref()
-    }
-
     /// Callers must protect these bytes as machine-local secret state and must
     /// never place them in OpenLogi's syncable configuration.
     #[must_use]
@@ -223,14 +217,6 @@ pub struct CandidateLease {
     trust: PeerTrust,
     key: PublicKey,
     id: u64,
-}
-
-impl CandidateLease {
-    /// Returns the unknown key holding the slot.
-    #[must_use]
-    pub const fn key(&self) -> PublicKey {
-        self.key
-    }
 }
 
 impl Drop for CandidateLease {
@@ -428,7 +414,7 @@ mod tests {
         let reloaded = MachineIdentity::from_pkcs8(identity.private_key_pkcs8().to_vec()).unwrap();
         assert_eq!(identity.public_key(), reloaded.public_key());
         assert_eq!(
-            public_key_from_certificate(reloaded.certificate_der()).unwrap(),
+            public_key_from_certificate(&reloaded.certificate()).unwrap(),
             identity.public_key()
         );
     }
@@ -448,7 +434,6 @@ mod tests {
         let (first, second) = (PublicKey::new([1; 32]), PublicKey::new([2; 32]));
 
         let lease = policy.lease_candidate(first).unwrap();
-        assert_eq!(lease.key(), first);
         assert_eq!(policy.pairing_candidate(), Some(first));
         policy.classify(second).unwrap_err();
         assert!(policy.lease_candidate(second).is_none());

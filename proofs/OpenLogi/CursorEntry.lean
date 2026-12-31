@@ -9,11 +9,14 @@ public import Mathlib.Tactic.Linarith
 /-!
 # Flow cursor entry point
 
-Rust sources, in `crates/openlogi-agent-core/src/flow/`:
+Rust sources, in `crates/`:
 
-* `edge/geometry.rs`: `ExposedEdges`, the display edges that lead off the computer.
-* `edge/detector.rs`: `contains_with_tolerance`, when a cursor touches an edge.
-* `pointer.rs`: `entry_position`, where an arriving cursor lands.
+* `openlogi-hook/src/edge.rs`: `ExposedEdges`, the display edges that lead off the computer.
+* `openlogi-agent-core/src/flow/edge/detector.rs`: `contains_with_tolerance`, when a cursor touches
+  an edge.
+* `openlogi-agent-core/src/flow/edge.rs`: `EntrySpot`, which validates the entry side and a finite
+  fraction in `0..=1` before placement.
+* `openlogi-agent-core/src/flow/pointer.rs`: `entry_position`, where an arriving cursor lands.
 
 The model uses rational numbers instead of `f64`, and one definition for both axes where the Rust
 code matches on the four sides.
@@ -44,7 +47,7 @@ def Axis.other : Axis → Axis
   | x => y
   | y => x
 
-/-- A side of a display: `EdgeSide`. -/
+/-- A side of a display: `FlowEdge`. -/
 structure Side where
   /-- The axis across the edge. -/
   axis : Axis
@@ -63,10 +66,10 @@ def top : Side := ⟨.y, false⟩
 /-- The maximum-y side. -/
 def bottom : Side := ⟨.y, true⟩
 
-/-- `EdgeSide::ALL`. -/
+/-- `SIDES`. -/
 def all : List Side := [left, right, top, bottom]
 
-/-- `EdgeSide::index`. -/
+/-- The order of `FlowEdge`. -/
 def index : Side → ℕ
   | ⟨.x, false⟩ => 0
   | ⟨.x, true⟩ => 1

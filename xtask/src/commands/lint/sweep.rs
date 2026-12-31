@@ -185,8 +185,15 @@ struct Counts {
     /// Lints raised as errors, by `-D warnings` or a `deny` level. They are
     /// what a failed build is allowed to fail on.
     lint_errors: usize,
-    /// `None` when Cargo stopped before printing `build-finished`.
-    finished: Option<bool>,
+    completion: Completion,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Completion {
+    #[default]
+    Interrupted,
+    Succeeded,
+    Failed,
 }
 
 impl Counts {
@@ -197,7 +204,11 @@ impl Counts {
                 continue;
             };
             if message.reason == "build-finished" {
-                counts.finished = message.success;
+                counts.completion = match message.success {
+                    Some(true) => Completion::Succeeded,
+                    Some(false) => Completion::Failed,
+                    None => Completion::Interrupted,
+                };
                 continue;
             }
             let (true, Some(diagnostic)) = (message.reason == "compiler-message", message.message)
@@ -230,7 +241,7 @@ impl Counts {
     /// The run cannot be trusted: a compile error, or a failed build that no
     /// lint raised as an error explains (a build script, a download, a lock).
     fn broken(&self) -> bool {
-        self.hard_errors > 0 || (self.finished != Some(true) && self.lint_errors == 0)
+        self.hard_errors > 0 || (self.completion != Completion::Succeeded && self.lint_errors == 0)
     }
 
     fn of(&self, lint: &str) -> usize {

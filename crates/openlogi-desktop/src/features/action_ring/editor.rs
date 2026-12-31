@@ -1,5 +1,7 @@
 //! Categorized action, shortcut, path, and icon editor for one ring slot.
 
+use std::rc::Rc;
+
 use gpui::{
     Entity, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle,
     StatefulInteractiveElement as _, Styled, div, linear_color_stop, linear_gradient,
@@ -11,21 +13,24 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _, v_flex,
 };
 use openlogi_core::binding::{
-    Action, ActionRingEntry, ActionRingIcon, ActionRingSlot, ApplicationTarget, Category, KeyCombo,
-    RingAction,
+    Action, ActionRingEntry, ActionRingIcon, ActionRingSlot, Category, KeyCombo, RingAction,
 };
 
 use super::action_icons::action_icon_path;
-use crate::features::binding_editor::editor_section;
-use crate::features::keyboard::editors::PowerUserKind;
+use crate::features::binding_editor::{
+    PickFn, add_field_editor, application_editor, editor_section,
+};
+use crate::features::keyboard::editors::{PowerUserKind, TextEditorKind};
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
-use crate::ui::components::{MenuRow, control_input};
+use crate::ui::components::MenuRow;
 use crate::ui::theme::{self, Palette, Typography as _};
 
 /// The library ends with as much padding, so its last row can scroll clear of
 /// the fade.
 const LIBRARY_FADE_H: f32 = 24.;
+
+type ValidationFn = Rc<dyn Fn(Option<PowerUserKind>, &mut gpui::App)>;
 
 /// [`PowerUserKind::Workflow`] needs a multi-step list editor this panel
 /// doesn't have yet, so it stays keyboard-only for now.
@@ -33,6 +38,23 @@ pub(super) struct PowerUserInputs {
     pub(super) type_text: Entity<InputState>,
     pub(super) applescript: Entity<InputState>,
     pub(super) shell_command: Entity<InputState>,
+    pub(super) invalid: Option<PowerUserKind>,
+    pub(super) on_validation: ValidationFn,
+}
+
+impl PowerUserInputs {
+    fn on_invalid(&self, kind: PowerUserKind) -> Rc<dyn Fn(&mut gpui::App)> {
+        let on_validation = self.on_validation.clone();
+        Rc::new(move |cx| on_validation(Some(kind), cx))
+    }
+
+    fn on_pick(&self, slot: ActionRingSlot) -> PickFn {
+        let on_validation = self.on_validation.clone();
+        Rc::new(move |action, _, cx| {
+            on_validation(None, cx);
+            commit_action(slot, action, cx);
+        })
+    }
 }
 
 pub(super) fn action_library(
@@ -98,29 +120,35 @@ pub(super) fn action_library(
                         pal,
                     ))
                 })
-                .child(path_editor(slot, application_input, pal))
-                .child(text_action_editor(
-                    slot,
-                    PowerUserKind::TypeText,
-                    &power_user.type_text,
+                .child(application_editor(
+                    "ring",
+                    application_input,
+                    power_user.invalid == Some(PowerUserKind::OpenApplication),
+                    power_user.on_invalid(PowerUserKind::OpenApplication),
+                    &power_user.on_pick(slot),
                     pal,
                 ))
-                // RunAppleScript has no execution path outside macOS
-                // (`openlogi-inject`'s Linux/Windows backends only log a
-                // warning and do nothing) — hide the editor there instead of
-                // letting a binding be saved that silently never fires.
-                .when(cfg!(target_os = "macos"), |library| {
+                .child(text_action_editor(
+                    slot,
+                    TextEditorKind::TypeText,
+                    &power_user.type_text,
+                    power_user,
+                    pal,
+                ))
+                .when(PowerUserKind::RunAppleScript.is_available(), |library| {
                     library.child(text_action_editor(
                         slot,
-                        PowerUserKind::RunAppleScript,
+                        TextEditorKind::RunAppleScript,
                         &power_user.applescript,
+                        power_user,
                         pal,
                     ))
                 })
                 .child(text_action_editor(
                     slot,
-                    PowerUserKind::RunShellCommand,
+                    TextEditorKind::RunShellCommand,
                     &power_user.shell_command,
+                    power_user,
                     pal,
                 ))
                 .children(action_sections(slot, current_action.as_ref(), pal)),
@@ -136,7 +164,7 @@ pub(super) fn action_library(
                 .border_color(pal.border)
                 .px_1p5()
                 .pb_2()
-                .child(shortcut_editor(slot, shortcut_input, pal)),
+                .child(shortcut_editor(slot, shortcut_input, power_user, pal)),
         )
 }
 
@@ -249,116 +277,53 @@ fn icon_button(
 fn shortcut_editor(
     slot: ActionRingSlot,
     input: &Entity<InputState>,
+    inputs: &PowerUserInputs,
     pal: Palette,
 ) -> impl IntoElement {
-    let submit_input = input.clone();
-    v_flex()
+    let on_pick = inputs.on_pick(slot);
+    let on_invalid = inputs.on_invalid(PowerUserKind::CustomShortcut);
+    div()
         .debug_selector(|| "ring-custom-shortcut".into())
-        .gap_1()
-        .child(editor_section(tr!("action_ring.custom_shortcut"), pal))
-        .child(
-            h_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(control_input(input).cleanable(true)),
-                )
-                .child(
-                    Button::new("ring-add-shortcut")
-                        .compact()
-                        .label(tr!("common.add"))
-                        .on_click(move |_, _, cx| {
-                            let shortcut = submit_input.read(cx).value().to_string();
-                            if let Ok(combo) = shortcut.parse::<KeyCombo>() {
-                                commit_action(slot, Action::CustomShortcut(combo), cx);
-                            }
-                        }),
-                ),
-        )
-}
-
-fn path_editor(slot: ActionRingSlot, input: &Entity<InputState>, pal: Palette) -> impl IntoElement {
-    let submit_input = input.clone();
-    v_flex()
-        .gap_1()
-        .child(editor_section(
-            tr!("action_ring.open_application_or_folder"),
+        .child(add_field_editor(
+            "ring",
+            "shortcut",
+            tr!("action_ring.custom_shortcut"),
+            input,
+            inputs.invalid == Some(PowerUserKind::CustomShortcut),
+            move |text, window, cx| match text.parse::<KeyCombo>() {
+                Ok(combo) => on_pick(Action::CustomShortcut(combo), window, cx),
+                Err(_) => on_invalid(cx),
+            },
             pal,
         ))
-        .child(
-            h_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(control_input(input).cleanable(true)),
-                )
-                .child(
-                    Button::new("ring-add-path")
-                        .compact()
-                        .label(tr!("common.add"))
-                        .on_click(move |_, _, cx| {
-                            let path = submit_input.read(cx).value().to_string();
-                            if let Ok(target) = ApplicationTarget::new(path, "") {
-                                commit_action(slot, Action::OpenApplication(target), cx);
-                            }
-                        }),
-                ),
-        )
 }
 
 fn text_action_editor(
     slot: ActionRingSlot,
-    kind: PowerUserKind,
+    kind: TextEditorKind,
     input: &Entity<InputState>,
+    inputs: &PowerUserInputs,
     pal: Palette,
 ) -> impl IntoElement {
-    let submit_input = input.clone();
-    v_flex()
-        .gap_1()
-        .child(editor_section(tr!(kind.heading_key()), pal))
-        .child(
-            h_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(control_input(input).cleanable(true)),
-                )
-                .child(
-                    Button::new(("ring-add-power-user", kind as usize))
-                        .compact()
-                        .label(tr!("common.add"))
-                        .on_click(move |_, _, cx| {
-                            let text = submit_input.read(cx).value().to_string();
-                            if let Some(action) = power_user_action(kind, text) {
-                                commit_action(slot, action, cx);
-                            }
-                        }),
-                ),
-        )
-}
-
-/// `None` also for [`PowerUserKind::Workflow`] (no single-field editor here)
-/// and for [`PowerUserKind::OpenApplication`] and
-/// [`PowerUserKind::CustomShortcut`] (the ring has its own path and shortcut
-/// editors).
-fn power_user_action(kind: PowerUserKind, text: String) -> Option<Action> {
-    if text.is_empty() {
-        return None;
-    }
-    match kind {
-        PowerUserKind::TypeText => Some(Action::TypeText(text)),
-        PowerUserKind::RunAppleScript => Some(Action::RunAppleScript(text)),
-        PowerUserKind::RunShellCommand => Some(Action::RunShellCommand(text)),
-        PowerUserKind::CustomShortcut
-        | PowerUserKind::OpenApplication
-        | PowerUserKind::Workflow => None,
-    }
+    let on_pick = inputs.on_pick(slot);
+    let on_invalid = inputs.on_invalid(kind.power_user_kind());
+    let field = match kind {
+        TextEditorKind::TypeText => "text",
+        TextEditorKind::RunAppleScript => "applescript",
+        TextEditorKind::RunShellCommand => "command",
+    };
+    add_field_editor(
+        "ring",
+        field,
+        tr!(kind.power_user_kind().heading_key()),
+        input,
+        inputs.invalid == Some(kind.power_user_kind()),
+        move |text, window, cx| match kind.parse(text) {
+            Some(action) => on_pick(action, window, cx),
+            None => on_invalid(cx),
+        },
+        pal,
+    )
 }
 
 fn action_sections(
@@ -649,6 +614,8 @@ mod tests {
                         type_text: input(),
                         applescript: input(),
                         shell_command: input(),
+                        invalid: None,
+                        on_validation: Rc::new(|_, _| {}),
                     },
                     library_scroll,
                 }
@@ -697,36 +664,29 @@ mod tests {
     #[test]
     fn power_user_action_builds_the_matching_variant() {
         assert_eq!(
-            power_user_action(PowerUserKind::TypeText, "hello".to_string()),
+            TextEditorKind::TypeText.parse("hello".to_string()),
             Some(Action::TypeText("hello".to_string()))
         );
         assert_eq!(
-            power_user_action(PowerUserKind::RunAppleScript, "beep".to_string()),
+            TextEditorKind::RunAppleScript.parse("beep".to_string()),
             Some(Action::RunAppleScript("beep".to_string()))
         );
         assert_eq!(
-            power_user_action(PowerUserKind::RunShellCommand, "echo hi".to_string()),
+            TextEditorKind::RunShellCommand.parse("echo hi".to_string()),
             Some(Action::RunShellCommand("echo hi".to_string()))
         );
     }
 
     #[test]
-    fn power_user_action_rejects_empty_text_and_workflow() {
+    fn text_action_rejects_empty_text_and_blank_commands() {
         assert_eq!(
-            power_user_action(PowerUserKind::TypeText, String::new()),
+            TextEditorKind::RunShellCommand.parse(" \t ".to_string()),
             None
         );
+        assert_eq!(TextEditorKind::TypeText.parse(String::new()), None);
         assert_eq!(
-            power_user_action(PowerUserKind::Workflow, "irrelevant".to_string()),
-            None
-        );
-    }
-
-    #[test]
-    fn power_user_action_leaves_custom_shortcuts_to_the_shortcut_editor() {
-        assert_eq!(
-            power_user_action(PowerUserKind::CustomShortcut, "Ctrl+Alt+T".to_string()),
-            None
+            TextEditorKind::TypeText.parse("  ".to_string()),
+            Some(Action::TypeText("  ".to_string()))
         );
     }
 }

@@ -19,8 +19,9 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use super::CapturedInput;
+use crate::SharedChannel;
 use crate::session::capture_restore::CaptureError;
-use crate::write::set_report_rate_on_channel;
+use crate::write::set_report_rate_on;
 
 /// Onboard state a capture session sets up.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,8 +85,7 @@ fn native_hid_button(button: ButtonId) -> u8 {
 }
 
 pub(super) struct ArmedOnboard {
-    chan: Arc<HidppChannel>,
-    device_index: u8,
+    shared: SharedChannel,
     onboard_index: u8,
     mode: ArmedMode,
 }
@@ -163,8 +163,8 @@ impl ArmedOnboard {
 
     fn onboard(&self) -> OnboardProfilesFeature {
         OnboardProfilesFeature::new(
-            Arc::clone(&self.chan),
-            self.device_index,
+            Arc::clone(self.shared.channel()),
+            self.shared.device_index(),
             self.onboard_index,
         )
     }
@@ -175,7 +175,7 @@ impl ArmedOnboard {
         spy: Option<&ArmedSpy>,
         host: &HostMode,
     ) -> Result<(), CaptureError> {
-        let feature = spy.map(|spy| spy.feature(&self.chan, self.device_index));
+        let feature = spy.map(|spy| spy.feature(self.shared.channel(), self.shared.device_index()));
         if let (Some(spy), Some(feature)) = (spy, &feature)
             && let Some(found) = read_baseline(onboard, feature, &host.mapping()).await
         {
@@ -188,7 +188,7 @@ impl ArmedOnboard {
         }
         if let Some(rate) = host.report_rate {
             // The mouse takes a rate write only in host mode, so it goes here.
-            match set_report_rate_on_channel(&self.chan, self.device_index, rate).await {
+            match set_report_rate_on(&self.shared, rate).await {
                 Ok(_) => {}
                 Err(WriteError::FeatureUnsupported { .. }) => {
                     debug!("report rate on a mouse without one — ignored");
@@ -319,8 +319,7 @@ async fn apply_profile(
 // Ownership is recorded before the first write so a failure can roll back.
 pub(super) async fn arm_onboard(
     device: &Device,
-    chan: &Arc<HidppChannel>,
-    device_index: u8,
+    shared: &SharedChannel,
     target: &OnboardTarget,
     armed: &mut Option<ArmedOnboard>,
 ) -> Result<(), CaptureError> {
@@ -353,8 +352,7 @@ pub(super) async fn arm_onboard(
         }
     };
     let state = armed.insert(ArmedOnboard {
-        chan: Arc::clone(chan),
-        device_index,
+        shared: shared.clone(),
         onboard_index: onboard_info.index,
         mode,
     });

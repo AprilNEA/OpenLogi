@@ -1,0 +1,8 @@
+id: device-route-inventory-owner
+language: rust
+severity: error
+message: Use openlogi_core::hid::DeviceRoute::find_in to find a paired device by route.
+files:
+  - crates/openlogi-cli/**/*.rs
+rule:
+  pattern: $TYPE::for_slot($INVENTORY, $SLOT).as_ref() == Some($ROUTE)

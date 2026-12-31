@@ -369,51 +369,37 @@ pub(super) fn is_drawable_image(path: &Path) -> bool {
         .is_ok_and(|_| image::guess_format(&header).is_ok())
 }
 
-/// `device_camera_image` is the hero-render key webcam depots use instead.
-pub(super) fn variant_image_for(
-    manifest: &DepotManifest,
-    base_model_id: &str,
-    ext: u8,
-) -> Option<String> {
-    manifest
-        .resource_for_variant(base_model_id, ext, "device_image")
-        .or_else(|| manifest.resource_for_variant(base_model_id, ext, "device_camera_image"))
-        .map(str::to_string)
-}
-
-pub(super) fn find_variant_in_manifest<'a, F>(
-    manifest: &DepotManifest,
-    entry: &'a openlogi_assets::DeviceEntry,
-    depot: &'a str,
-    ext: u8,
-    lookup: F,
-) -> Option<String>
-where
-    F: Fn(&DepotManifest, &str, u8) -> Option<String>,
-{
-    let candidates = candidate_manifest_bases(entry, depot);
-    for base in candidates {
-        if let Some(res) = lookup(manifest, &base, ext) {
-            return Some(res);
-        }
-    }
-    None
-}
-
-/// The variant's front render, or the base model's when the manifest leaves the
-/// variant out and the depot ships no `front*.png` to draw instead. Logi's
-/// registry knows such variants: ext 9 of the PRO keyboard is one.
-pub(super) fn find_front_in_manifest(
+/// Resolve every resource through the same model and depot candidates.
+pub(super) fn find_variant_in_manifest(
     manifest: &DepotManifest,
     entry: &openlogi_assets::DeviceEntry,
     depot: &str,
     ext: u8,
+    resource: openlogi_assets::manifest::DepotResource,
 ) -> Option<String> {
-    let front = |ext| find_variant_in_manifest(manifest, entry, depot, ext, variant_image_for);
-    match front(ext) {
-        None if entry.preferred_file(&FRONT_RENDER_FILES).is_none() => front(0),
+    use openlogi_assets::manifest::DepotResource;
+
+    let candidates = candidate_manifest_bases(entry, depot);
+    let lookup = |ext| {
+        candidates.iter().find_map(|base| {
+            manifest
+                .resource_for_variant(base, ext, resource)
+                .or_else(|| {
+                    (resource == DepotResource::Front)
+                        .then(|| manifest.resource_for_variant(base, ext, DepotResource::Camera))
+                        .flatten()
+                })
+        })
+    };
+    match lookup(ext) {
+        None if resource == DepotResource::Front
+            && entry.preferred_file(&FRONT_RENDER_FILES).is_none() =>
+        {
+            lookup(0)
+        }
         found => found,
     }
+    .map(str::to_string)
 }
 
 /// The stripped `_ext\d+` stem serves depots like `pro_keyboard_ext1`.
@@ -455,38 +441,6 @@ pub(super) fn candidate_manifest_bases(
         }
     }
     candidates
-}
-
-/// Logi calibrates the assignment markers against this view (typically
-/// `side_*.png`), so the mouse-model render uses it.
-pub(super) fn buttons_image_for(
-    manifest: &DepotManifest,
-    base_model_id: &str,
-    ext: u8,
-) -> Option<String> {
-    manifest
-        .resource_for_variant(base_model_id, ext, "device_buttons_image")
-        .map(str::to_string)
-}
-
-pub(super) fn side_image_for(
-    manifest: &DepotManifest,
-    base_model_id: &str,
-    ext: u8,
-) -> Option<String> {
-    manifest
-        .resource_for_variant(base_model_id, ext, super::SIDE_VIEW_KEY)
-        .map(str::to_string)
-}
-
-pub(super) fn metadata_for(
-    manifest: &DepotManifest,
-    base_model_id: &str,
-    ext: u8,
-) -> Option<String> {
-    manifest
-        .resource_for_variant(base_model_id, ext, "image_metadata")
-        .map(str::to_string)
 }
 
 /// Read once per [`load_files`](super::AssetResolver::load_files) so the

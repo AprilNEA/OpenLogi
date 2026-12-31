@@ -7,12 +7,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
-use openlogi_core::color::Rgb;
-use openlogi_device::write::LightingWrite;
 use tokio::sync::oneshot;
 use tracing::{debug, warn};
 
-use crate::{DeviceRoute, HidppOperation, LightingMethod, SharedChannel, WriteError};
+use crate::{DeviceRoute, HidppOperation, WriteError};
 
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 type RouteLock = Arc<tokio::sync::Mutex<()>>;
@@ -45,7 +43,7 @@ impl LightingJob {
     /// `operation` runs under the route's lighting lock; acquire receiver access
     /// and resolve the current publication inside it, not in the requester. The
     /// future must observe cancellation and drain native writes/rollback itself, as
-    /// [`LightingWrite::apply_on`] does.
+    /// [`openlogi_device::write::LightingWrite::apply_on`] does.
     pub fn spawn<F, Fut>(route: &DeviceRoute, operation: F) -> Result<Self, WriteError>
     where
         F: FnOnce(LightingCancellation) -> Fut + Send + 'static,
@@ -137,38 +135,4 @@ fn timed_out() -> WriteError {
     WriteError::RequestTimedOut {
         operation: HidppOperation::Lighting,
     }
-}
-
-/// Set a solid colour on an existing standalone channel with owned cleanup.
-pub async fn set_keyboard_color_on(
-    shared: &SharedChannel,
-    r: u8,
-    g: u8,
-    b: u8,
-) -> Result<(), WriteError> {
-    set_keyboard_color_with_on(shared, LightingMethod::Auto, r, g, b).await
-}
-
-/// Agent callers use [`LightingJob::spawn`] so the worker also owns the
-/// receiver lease and validates the inventory publication between requests.
-pub async fn set_keyboard_color_with_on(
-    shared: &SharedChannel,
-    method: LightingMethod,
-    r: u8,
-    g: u8,
-    b: u8,
-) -> Result<(), WriteError> {
-    let channel = shared.clone();
-    let gate = crate::host::device_io_gate();
-    LightingJob::spawn(shared.route(), move |cancel| async move {
-        LightingWrite {
-            method,
-            color: Rgb::new(r, g, b),
-        }
-        .apply_on(&channel, || cancel.is_cancelled(), || gate.allows_io())
-        .await
-        .map(drop)
-    })?
-    .finish()
-    .await
 }

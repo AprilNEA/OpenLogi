@@ -16,13 +16,12 @@ use crate::support::manifest::workspace_package;
 /// cross-compile.
 ///
 /// `clippy --target` is check-only (no linker needed), but a C-compiling build
-/// dependency does need a cross C toolchain: `openlogi-{assets,cli}` and the
-/// root `openlogi` pull ureq → ring, whose `curve25519.c` cannot cross-compile
-/// from macOS without mingw. They have no Windows-specific code, so this is the
-/// ring-free agent/leaf subset; CI covers the rest natively.
+/// dependency does need a cross C toolchain: assets/CLI pull ureq → ring, and
+/// agent/agent-core pull Flow → quinn → ring. This subset excludes both paths;
+/// CI covers the full workspace natively.
 ///
 /// A crate missing here is a crate whose Windows paths nothing checks until CI.
-const WINDOWS_LINT_CRATES: [&str; 9] = [
+const WINDOWS_LINT_CRATES: [&str; 8] = [
     "openlogi-core",
     "openlogi-hidpp",
     "openlogi-hid",
@@ -30,8 +29,7 @@ const WINDOWS_LINT_CRATES: [&str; 9] = [
     "openlogi-inject",
     "openlogi-clipboard",
     "openlogi-camera",
-    "openlogi-agent",
-    "openlogi-agent-core",
+    "openlogi-ipc",
 ];
 
 /// Listed rather than excluded, unlike [`RUSTDOC_EXCLUDES`]: portability is a
@@ -51,7 +49,12 @@ const WASM_PORTABLE_CRATES: [&str; 3] = [
 const WASM_PORTABLE_NO_DEFAULT_CRATES: [&str; 1] = ["openlogi-core"];
 
 /// What CI runs in `proofs/` once Lean and Mathlib are there.
-pub(super) const LAKE_CHECKS: [&[&str]; 3] = [&["build", "--wfail"], &["lint"], &["check"]];
+pub(super) const LAKE_CHECKS: [&[&str]; 4] = [
+    &["exe", "mk_all", "--check"],
+    &["build", "--wfail"],
+    &["lint"],
+    &["check"],
+];
 
 #[cfg(test)]
 pub(super) fn wasm_portable_crates() -> impl Iterator<Item = &'static str> {
@@ -213,6 +216,7 @@ fn shell(job: Job, sh: &Shell) -> Result<Plan> {
             // No printer flags: passing one would make shfmt ignore
             // `.editorconfig`, where this repo's formatting options live.
             Step::new("shfmt").args(["-d"]).args(&scripts),
+            Step::new("sh").args(["packaging/linux/tests/install-smoke.sh"]),
         ],
     )
     .note(format!("{} tracked shell scripts", scripts.len())))

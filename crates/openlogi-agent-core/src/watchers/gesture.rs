@@ -585,7 +585,7 @@ impl GestureManagerState {
                     self.input_dispatcher.cancel_session(&event.session);
                     debug!(
                         key = key.as_str(),
-                        epoch = event.session.epoch(),
+                        epoch = %event.session.epoch(),
                         "input from a stale capture session — ignored"
                     );
                 }

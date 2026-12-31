@@ -77,7 +77,9 @@ fn custom_device_name_updates_the_ui_and_can_restore_the_model_name() {
         .model_name
         .clone();
 
-    let _ = state.commit_device_custom_name(KNOWN_MOUSE_KEY, "  Office mouse  ");
+    let key = state.current_record().unwrap().settings_key().unwrap();
+    let record_key = state.current_record().unwrap().record_identity();
+    let _ = state.commit_device_custom_name(&record_key, &key, "  Office mouse  ");
 
     assert_eq!(
         state
@@ -90,7 +92,7 @@ fn custom_device_name_updates_the_ui_and_can_restore_the_model_name() {
         Some("Office mouse")
     );
 
-    let _ = state.commit_device_custom_name(KNOWN_MOUSE_KEY, "   ");
+    let _ = state.commit_device_custom_name(&record_key, &key, "   ");
 
     assert_eq!(
         state
@@ -104,9 +106,10 @@ fn custom_device_name_updates_the_ui_and_can_restore_the_model_name() {
 #[test]
 fn same_model_serial_less_cameras_keep_independent_names() {
     let mut state = state_with_same_model_cameras(Config::ephemeral());
-    let second_key = camera_record(&state, CAMERA_B_ID).record_key();
+    let second_key = camera_record(&state, CAMERA_B_ID).settings_key().unwrap();
+    let record_key = camera_record(&state, CAMERA_B_ID).record_identity();
 
-    let _ = state.commit_device_custom_name(&second_key, "Desk camera");
+    let _ = state.commit_device_custom_name(&record_key, &second_key, "Desk camera");
 
     assert_eq!(
         camera_record(&state, CAMERA_A_ID).display_name,

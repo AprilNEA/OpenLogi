@@ -32,7 +32,6 @@
 use std::time::Duration;
 
 use openlogi_device_registry::camera::{camera_pan_tilt, find_unnamed_camera};
-use serde::Serialize;
 
 mod controls;
 pub use controls::{AutoState, AutoToggle, CameraControl, CameraState, ControlError, ControlRange};
@@ -80,16 +79,12 @@ pub use capture_windows::{
 #[cfg(target_os = "macos")]
 mod uvc_macos;
 #[cfg(target_os = "macos")]
-pub use uvc_macos::{
-    apply_settings, control_range, control_ranges, read_camera_state, set_auto, set_control,
-};
+pub use uvc_macos::{apply_settings, read_camera_state, set_auto, set_control};
 
 #[cfg(target_os = "windows")]
 mod uvc_windows;
 #[cfg(target_os = "windows")]
-pub use uvc_windows::{
-    apply_settings, control_range, control_ranges, read_camera_state, set_auto, set_control,
-};
+pub use uvc_windows::{apply_settings, read_camera_state, set_auto, set_control};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -105,9 +100,7 @@ pub use capture_linux::{
 #[cfg(target_os = "linux")]
 mod uvc_linux;
 #[cfg(target_os = "linux")]
-pub use uvc_linux::{
-    apply_settings, control_range, control_ranges, read_camera_state, set_auto, set_control,
-};
+pub use uvc_linux::{apply_settings, read_camera_state, set_auto, set_control};
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod capture {
@@ -126,11 +119,6 @@ mod capture {
     pub struct CameraStream;
 
     impl CameraStream {
-        #[must_use]
-        pub fn latest_frame(&self) -> Option<Arc<Frame>> {
-            None
-        }
-
         #[must_use]
         pub fn take_frame(&self) -> Option<Arc<Frame>> {
             None
@@ -173,17 +161,7 @@ pub use capture::{
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod uvc {
-    use crate::controls::{AutoToggle, CameraControl, CameraState, ControlError, ControlRange};
-
-    /// Stub: no UVC backend on this platform.
-    pub fn control_range(_id: &str, _c: CameraControl) -> Result<ControlRange, ControlError> {
-        Err(ControlError::Unsupported)
-    }
-
-    /// Stub: no UVC backend on this platform.
-    pub fn control_ranges(_id: &str) -> Result<Vec<(CameraControl, ControlRange)>, ControlError> {
-        Ok(Vec::new())
-    }
+    use crate::controls::{AutoToggle, CameraControl, CameraState, ControlError};
 
     /// Stub: no UVC backend on this platform.
     pub fn read_camera_state(_id: &str) -> Result<CameraState, ControlError> {
@@ -210,9 +188,7 @@ mod uvc {
     }
 }
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-pub use uvc::{
-    apply_settings, control_range, control_ranges, read_camera_state, set_auto, set_control,
-};
+pub use uvc::{apply_settings, read_camera_state, set_auto, set_control};
 
 /// Always empty here, which callers read as "nothing to choose" and hide mode
 /// selection. The stream itself runs at the backend's fixed preset, whatever
@@ -258,7 +234,7 @@ pub enum CameraAuthorization {
 }
 
 /// A connected USB Video Class camera.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Camera {
     /// Human-readable name, e.g. `"Logitech StreamCam"`.
     pub name: String,

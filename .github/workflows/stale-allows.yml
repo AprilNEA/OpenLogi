@@ -17,6 +17,7 @@ on:
       - "xtask/src/commands/lint.rs"
       - "xtask/src/commands/lint/**"
       - ".github/workflows/stale-allows.yml"
+      - ".github/actions/linux-build-deps/**"
 permissions:
   contents: read
 concurrency:
@@ -71,13 +72,7 @@ jobs:
           cache-targets: false
           save-if: false
       - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libudev-dev \
-            gcc g++ clang libfontconfig-dev libwayland-dev \
-            libxkbcommon-x11-dev libx11-xcb-dev \
-            libssl-dev libzstd-dev pkg-config
+        uses: ./.github/actions/linux-build-deps
       - run: cargo xtask lint sweep-allows --out stale-allows.json
       # Re-run a failed lane with "Enable debug logging" to hold it open for
       # SSH as whoever started the re-run; an ordinary failure fails at once.

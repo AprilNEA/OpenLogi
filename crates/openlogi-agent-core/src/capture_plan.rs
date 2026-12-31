@@ -244,6 +244,12 @@ pub(crate) fn hidpp_side_gesture_maps_for(
                 ButtonId::MiddleClick | ButtonId::Back | ButtonId::Forward
             )
         })
+        .map(|(button, mut directions)| {
+            directions
+                .entry(GestureDirection::Click)
+                .or_insert_with(|| default_binding(button));
+            (button, directions)
+        })
         .collect()
 }
 
@@ -1226,6 +1232,26 @@ mod tests {
                 .any(|&(cid, _)| cid == GESTURE_BUTTON_CID),
             "an explicitly unbound gesture button must not be captured"
         );
+    }
+
+    #[test]
+    fn sparse_side_gestures_keep_the_native_click() {
+        let mut cfg = Config::default();
+        cfg.set_binding(
+            "2b042",
+            ButtonId::Back,
+            Binding::Gesture(BTreeMap::from([(GestureDirection::Up, Action::NextTab)])),
+        );
+        let maps = hidpp_side_gesture_maps_for(&cfg, "2b042", None);
+        assert_eq!(
+            maps[&ButtonId::Back][&GestureDirection::Click],
+            Action::MouseBack
+        );
+        assert_eq!(
+            maps[&ButtonId::Back][&GestureDirection::Up],
+            Action::NextTab
+        );
+        assert!(!maps[&ButtonId::Back].contains_key(&GestureDirection::Down));
     }
 
     #[test]

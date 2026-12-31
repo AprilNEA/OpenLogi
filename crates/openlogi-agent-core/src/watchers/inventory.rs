@@ -190,34 +190,25 @@ impl WatchState {
         }
     }
 
-    /// An empty `Ok` is a genuine disconnect. A transient per-node probe miss
-    /// never reaches here as one: `openlogi_hid`'s `NodeLedger` replays the
-    /// node's last inventory (#218/#222).
-    ///
-    /// An `Err` is an OS-level HID enumerate error. It emits nothing, so the
+    /// An OS-level HID enumerate error emits nothing, so the
     /// agent keeps its last good device set and live bindings instead of wiping
     /// them. Before the *first* success there is no good set to keep, so
     /// persistent initial failure is reported once as
     /// [`InventoryEvent::Unavailable`]; the loop keeps retrying and a later
     /// success recovers.
-    fn classify(
+    fn enumeration_failed(
         &mut self,
-        result: Result<(Vec<DeviceInventory>, Vec<StandaloneDevice>), openlogi_hid::InventoryError>,
+        error: &openlogi_hid::InventoryError,
     ) -> Option<InventoryEvent> {
-        match result {
-            Ok((inventories, standalone)) => {
-                Some(self.classify_parts(inventories, Ok(standalone), false, false))
-            }
-            Err(e) => {
-                warn!(error = ?e, "enumerate failed during reconciliation — keeping last snapshot");
-                if self.succeeded {
-                    return None;
-                }
-                self.initial_failures = self.initial_failures.saturating_add(1);
-                (self.initial_failures == INITIAL_FAILURE_LIMIT)
-                    .then_some(InventoryEvent::Unavailable)
-            }
+        warn!(
+            ?error,
+            "enumerate failed during reconciliation — keeping last snapshot"
+        );
+        if self.succeeded {
+            return None;
         }
+        self.initial_failures = self.initial_failures.saturating_add(1);
+        (self.initial_failures == INITIAL_FAILURE_LIMIT).then_some(InventoryEvent::Unavailable)
     }
 }
 
@@ -270,22 +261,12 @@ enum RefreshRequest {
     SettingsConfirmation,
 }
 
-/// Spawn a watcher without publishing channels into a registry.
-#[must_use]
-pub fn spawn() -> InventoryWatcher {
-    spawn_inner(None, HardwareContext::production())
-}
-
 /// Stops active reconciliation while the hardware's device-I/O gate is closed.
 #[must_use]
 pub fn spawn_with_hardware(
     hardware: HardwareContext,
     registry: ChannelRegistry,
 ) -> InventoryWatcher {
-    spawn_inner(Some(registry), hardware)
-}
-
-fn spawn_inner(registry: Option<ChannelRegistry>, hardware: HardwareContext) -> InventoryWatcher {
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let worker_tx = event_tx.clone();
     let (refresh_tx, refresh_rx) = mpsc::channel(1);
@@ -316,7 +297,7 @@ async fn run_watcher(
     events: mpsc::UnboundedSender<InventoryEvent>,
     refresh_requests: mpsc::Receiver<RefreshRequest>,
     rescans: mpsc::Receiver<()>,
-    registry: Option<ChannelRegistry>,
+    registry: ChannelRegistry,
     hardware: HardwareContext,
 ) {
     // The listener is attached to each inventory-owned channel before its
@@ -325,10 +306,10 @@ async fn run_watcher(
     let (event_notifier, mut hid_events) = openlogi_hid::inventory::events::event_channel();
     let backlight_events = hid_events.backlights();
     let lock_key_events = hid_events.take_lock_keys();
-    let mut enumerator = hardware.enumerator().with_event_notifier(event_notifier);
-    if let Some(registry) = registry {
-        enumerator = enumerator.with_registry(registry);
-    }
+    let enumerator = hardware
+        .enumerator()
+        .with_event_notifier(event_notifier)
+        .with_registry(registry);
     let hotplug = match hardware.watch_hotplug() {
         Ok(stream) => Some(stream),
         Err(error) => {
@@ -551,7 +532,11 @@ impl InventoryWorker {
                     replaced,
                 )
             }
-            Err(error) => (self.state.classify(Err(error)), ScanOutcome::Failed, false),
+            Err(error) => (
+                self.state.enumeration_failed(&error),
+                ScanOutcome::Failed,
+                false,
+            ),
         };
         if !self.device_io.allows_io() {
             debug!(
@@ -699,8 +684,8 @@ mod tests {
         let mut state = WatchState::default();
         // The resilience must not swallow a real empty.
         assert_matches!(
-            state.classify(Ok((vec![], vec![]))),
-            Some(InventoryEvent::Snapshot { inventories, standalone, .. }) if inventories.is_empty() && standalone.is_empty()
+            state.classify_parts(vec![], Ok(vec![]), false, false),
+            InventoryEvent::Snapshot { inventories, standalone, .. } if inventories.is_empty() && standalone.is_empty()
         );
         assert!(state.succeeded);
     }
@@ -710,19 +695,19 @@ mod tests {
         let mut state = WatchState::default();
         // A good tick first, so there is a last-known-good set to preserve.
         assert_matches!(
-            state.classify(Ok((vec![], vec![]))),
-            Some(InventoryEvent::Snapshot { .. })
+            state.classify_parts(vec![], Ok(vec![]), false, false),
+            InventoryEvent::Snapshot { .. }
         );
         // The agent keeps the last snapshot instead of flapping to "No devices"
         // (#218).
-        assert!(state.classify(Err(enumerate_failed())).is_none());
-        assert!(state.classify(Err(enumerate_failed())).is_none());
+        assert!(state.enumeration_failed(&enumerate_failed()).is_none());
+        assert!(state.enumeration_failed(&enumerate_failed()).is_none());
     }
 
     #[test]
     fn standalone_failure_keeps_raw_nodes_without_suppressing_the_snapshot() {
         let mut state = WatchState::default();
-        let _ = state.classify(Ok((vec![], vec![raw_light("serial:glow-1")])));
+        let _ = state.classify_parts(vec![], Ok(vec![raw_light("serial:glow-1")]), false, false);
 
         assert_matches!(
             state.classify_parts(vec![], Err(enumerate_failed()), false, false),
@@ -739,16 +724,16 @@ mod tests {
         // No snapshot has ever landed, so repeated failure must eventually stop
         // looking like "still scanning".
         for _ in 0..INITIAL_FAILURE_LIMIT - 1 {
-            assert!(state.classify(Err(enumerate_failed())).is_none());
+            assert!(state.enumeration_failed(&enumerate_failed()).is_none());
         }
         assert_matches!(
-            state.classify(Err(enumerate_failed())),
+            state.enumeration_failed(&enumerate_failed()),
             Some(InventoryEvent::Unavailable)
         );
-        assert!(state.classify(Err(enumerate_failed())).is_none());
+        assert!(state.enumeration_failed(&enumerate_failed()).is_none());
         assert_matches!(
-            state.classify(Ok((vec![], vec![]))),
-            Some(InventoryEvent::Snapshot { .. })
+            state.classify_parts(vec![], Ok(vec![]), false, false),
+            InventoryEvent::Snapshot { .. }
         );
     }
 
@@ -778,28 +763,28 @@ mod tests {
     fn raw_node_omission_is_graced_and_recovers() {
         let mut state = WatchState::default();
         assert_matches!(
-            state.classify(Ok((vec![], vec![raw_light("id:node")]))) ,
-            Some(InventoryEvent::Snapshot { standalone, .. }) if standalone.len() == 1 && standalone[0].online
+            state.classify_parts(vec![], Ok(vec![raw_light("id:node")]), false, false),
+            InventoryEvent::Snapshot { standalone, .. } if standalone.len() == 1 && standalone[0].online
         );
         assert_matches!(
-            state.classify(Ok((vec![], vec![]))),
-            Some(InventoryEvent::Snapshot { standalone, .. }) if standalone.len() == 1 && !standalone[0].online
+            state.classify_parts(vec![], Ok(vec![]), false, false),
+            InventoryEvent::Snapshot { standalone, .. } if standalone.len() == 1 && !standalone[0].online
         );
         assert_matches!(
-            state.classify(Ok((vec![], vec![raw_light("id:node")]))) ,
-            Some(InventoryEvent::Snapshot { standalone, .. }) if standalone.len() == 1 && standalone[0].online
+            state.classify_parts(vec![], Ok(vec![raw_light("id:node")]), false, false),
+            InventoryEvent::Snapshot { standalone, .. } if standalone.len() == 1 && standalone[0].online
         );
     }
 
     #[test]
     fn raw_node_is_removed_after_grace_is_exhausted() {
         let mut state = WatchState::default();
-        let _ = state.classify(Ok((vec![], vec![raw_light("id:node")])));
-        let _ = state.classify(Ok((vec![], vec![])));
-        let _ = state.classify(Ok((vec![], vec![])));
+        let _ = state.classify_parts(vec![], Ok(vec![raw_light("id:node")]), false, false);
+        let _ = state.classify_parts(vec![], Ok(vec![]), false, false);
+        let _ = state.classify_parts(vec![], Ok(vec![]), false, false);
         assert_matches!(
-            state.classify(Ok((vec![], vec![]))),
-            Some(InventoryEvent::Snapshot { standalone, .. }) if standalone.is_empty()
+            state.classify_parts(vec![], Ok(vec![]), false, false),
+            InventoryEvent::Snapshot { standalone, .. } if standalone.is_empty()
         );
     }
 

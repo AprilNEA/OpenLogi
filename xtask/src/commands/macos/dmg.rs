@@ -14,6 +14,13 @@ pub(crate) struct Args {
     /// App bundle to package.
     #[arg(long, default_value = "target/release/bundle/osx/OpenLogi.app")]
     pub(crate) app: PathBuf,
+    #[command(flatten)]
+    pub(crate) options: Options,
+}
+
+/// DMG settings shared by an existing-app DMG and a fresh distribution build.
+#[derive(Parser)]
+pub(crate) struct Options {
     /// Output DMG path.
     #[arg(long, default_value = "target/release/OpenLogi.dmg")]
     pub(crate) output: PathBuf,
@@ -34,13 +41,14 @@ pub(crate) fn run(args: &Args) -> Result<()> {
     let sh = Shell::new()?;
     let _repo = sh.push_dir(&root);
     let app = absolutize(&root, &args.app);
-    let output = absolutize(&root, &args.output);
+    let options = &args.options;
+    let output = absolutize(&root, &options.output);
     ensure_dir(&app)?;
     // Signing makes this DMG a distribution artifact, so the bundle inside it
     // must wear the shipped identity no matter which command built it. A dev
     // bundle that reached users would void their permission grants and move
     // them to a different config directory.
-    if args.sign_identity.is_some() {
+    if options.sign_identity.is_some() {
         identity::verify(&app, Channel::Production, Component::VARIANTS)
             .context("a signed DMG must contain a production-identity app bundle")?;
     }
@@ -52,13 +60,13 @@ pub(crate) fn run(args: &Args) -> Result<()> {
         fs_err::create_dir_all(parent)
             .with_context(|| format!("could not create {}", parent.display()))?;
     }
-    let background_url = &args.background_url;
+    let background_url = &options.background_url;
     cmd!(sh, "curl -fsSL {background_url} -o {background}")
         .run()
         .with_context(|| {
             format!(
                 "failed to fetch DMG background from {}",
-                args.background_url
+                options.background_url
             )
         })?;
 
@@ -79,7 +87,7 @@ pub(crate) fn run(args: &Args) -> Result<()> {
     )
     .run()?;
 
-    if let Some(identity) = &args.sign_identity {
+    if let Some(identity) = &options.sign_identity {
         sign_dmg(identity, &output)?;
     }
 

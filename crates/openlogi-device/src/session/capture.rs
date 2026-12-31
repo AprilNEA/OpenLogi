@@ -133,6 +133,26 @@ pub(super) fn subscribe_reporting_changes(controls: &ReprogControlsV4) -> Report
     Box::pin(controls.reporting_changes())
 }
 
+pub(super) async fn rearm_reporting(
+    controls: &ReprogControlsV4,
+    reporting: &[ArmedReporting],
+) -> bool {
+    for &reporting in reporting {
+        if let Err(error) = controls
+            .set_cid_reporting_full(reporting.cid, reporting.divert_change())
+            .await
+        {
+            warn!(
+                cid = format_args!("{:#06x}", reporting.cid),
+                ?error,
+                "re-divert after wake failed"
+            );
+            return false;
+        }
+    }
+    true
+}
+
 pub(super) trait ArmedCapture {
     const NAME: &'static str;
     const LIVENESS: Liveness;
@@ -161,9 +181,8 @@ pub(super) trait ArmedCapture {
     /// Forget input state that a device power-cycle invalidated.
     fn reset_input_state(&self) {}
 
-    /// A failure the next reconnection broadcast can retry is logged. `false`
-    /// ends the session: its controls are restored and capture arms again from
-    /// scratch.
+    /// Return `false` when any control cannot be rearmed. The session restores
+    /// its controls and capture arms again from scratch.
     async fn rearm(&self) -> bool;
 
     /// Waiting does not consume the request: it stays pending until

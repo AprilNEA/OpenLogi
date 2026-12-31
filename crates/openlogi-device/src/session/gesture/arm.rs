@@ -165,20 +165,10 @@ impl ArmedControls {
     }
 
     pub(super) async fn rearm(&self) -> bool {
-        if let Some(rc) = self.reprog.as_ref() {
-            for &reporting in &self.reporting {
-                if let Err(error) = rc
-                    .set_cid_reporting_full(reporting.cid, reporting.divert_change())
-                    .await
-                {
-                    warn!(
-                        cid = format_args!("{:#06x}", reporting.cid),
-                        ?error,
-                        "re-divert after wake failed"
-                    );
-                    return false;
-                }
-            }
+        if let Some(rc) = self.reprog.as_ref()
+            && !super::super::capture::rearm_reporting(rc, &self.reporting).await
+        {
+            return false;
         }
         if let Some(thumb) = self.thumb.as_ref()
             && let Err(error) = thumb.divert().await
@@ -225,7 +215,7 @@ pub(super) async fn arm_controls(
         // A stop that came during the last release has no later read to end.
         read_until_stopped(shutdown, async { Ok(()) }).await?;
     }
-    if let Err(error) = divert_controls(&device, chan, slot, spec, plan, &mut armed).await {
+    if let Err(error) = divert_controls(&device, shared, spec, plan, &mut armed).await {
         let pending = armed.into_pending(shared);
         return Err(rollback_start(error, pending, registry).await);
     }
@@ -357,12 +347,13 @@ pub(super) async fn plan_diverts(
 /// uncertain current control.
 pub(super) async fn divert_controls(
     device: &Device,
-    chan: &Arc<HidppChannel>,
-    slot: u8,
+    shared: &SharedChannel,
     spec: &CaptureSpec,
     plan: DivertPlan,
     armed: &mut ArmedControls,
 ) -> Result<(), CaptureError> {
+    let chan = shared.channel();
+    let slot = shared.device_index();
     if let Some(rc) = armed.reprog.clone() {
         for PlannedDivert { reporting, change } in plan.diverts {
             armed.reporting.push(reporting);
@@ -384,7 +375,7 @@ pub(super) async fn divert_controls(
         arm_main_wheel(chan, slot, info.index, requested, armed).await?;
     }
     if let Some(target) = &spec.onboard {
-        spy::arm_onboard(device, chan, slot, target, &mut armed.onboard).await?;
+        spy::arm_onboard(device, shared, target, &mut armed.onboard).await?;
     }
     Ok(())
 }

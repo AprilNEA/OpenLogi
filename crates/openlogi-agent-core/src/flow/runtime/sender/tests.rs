@@ -117,7 +117,7 @@ fn start_following(
     entry.velocity.get_or_insert_default().x = -1.0;
     let negotiation = Negotiation {
         connection: Arc::clone(&pair.sender),
-        transfer_id,
+        transfer_id: crate::flow::handoff::TransferId::new(transfer_id).unwrap(),
         entry,
         switches: vec![
             (unit_identity(0x0a), switch()),
@@ -526,7 +526,7 @@ async fn a_claimed_device_goes_along_only_when_it_answers() {
 
 #[test]
 fn transfer_ids_are_distinct_and_never_zero() {
-    let ids: std::collections::HashSet<u64> = (0..1_000).map(|_| new_transfer_id()).collect();
+    let ids: std::collections::HashSet<u64> = (0..1_000).map(|_| new_transfer_id().get()).collect();
     assert_eq!(ids.len(), 1_000);
     assert!(!ids.contains(&0));
 }

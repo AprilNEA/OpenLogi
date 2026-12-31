@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use clap::Args;
 
 #[derive(Debug, Args)]
@@ -17,18 +17,10 @@ pub struct SnapshotArgs {
 }
 
 pub fn run(args: SnapshotArgs) -> Result<()> {
-    let unique_id = match args.camera {
-        Some(id) => id,
-        None => openlogi_camera::enumerate_cameras()
-            .into_iter()
-            .next()
-            .map(|camera| camera.unique_id)
-            .ok_or_else(|| anyhow!("no Logitech camera found"))?,
-    };
+    let unique_id = super::camera::camera_or_first(args.camera)?;
 
     println!("capturing one frame from {unique_id} …");
-    let frame = openlogi_camera::capture_frame(&unique_id, Duration::from_secs(5))
-        .map_err(|e| anyhow!("{e}"))?;
+    let frame = openlogi_camera::capture_frame(&unique_id, Duration::from_secs(5))?;
     // Frames are stored BGRA (gpui's order); PNG wants RGBA, so swap R/B once.
     let mut rgba = frame.bgra;
     for px in rgba.as_chunks_mut::<4>().0 {

@@ -61,7 +61,7 @@ pub(crate) fn enumerate() -> Vec<RawCamera> {
             .iter()
             .flat_map(|devices| devices.iter())
             .filter_map(|device| {
-                let (max_width, max_height, max_fps) = best_format(&device);
+                let (max_width, max_height, max_fps) = summarize(&device_formats(&device));
                 // The typed `modelID` panics on nil, and this one comes from
                 // the camera's driver or a third-party virtual camera.
                 // SAFETY: `modelID` takes no arguments and returns an
@@ -96,9 +96,9 @@ pub(crate) fn in_use() -> Vec<String> {
 }
 
 /// `(width, height, max_fps)`, or `(0, 0, 0)` when no formats are reported.
-fn best_format(device: &AVCaptureDevice) -> (u32, u32, u32) {
+fn summarize(formats: &[DeviceFormat]) -> (u32, u32, u32) {
     let mut best = (0u32, 0u32, 0u32);
-    for format in device_formats(device) {
+    for format in formats {
         let fps = format
             .rates
             .iter()
@@ -108,9 +108,11 @@ fn best_format(device: &AVCaptureDevice) -> (u32, u32, u32) {
         let (w, h) = (format.width, format.height);
         let area = u64::from(w) * u64::from(h);
         let best_area = u64::from(best.0) * u64::from(best.1);
-        if area > best_area || (w == best.0 && h == best.1 && fps > best.2) {
-            best = (w, h, fps);
+        if area > best_area {
+            best.0 = w;
+            best.1 = h;
         }
+        best.2 = best.2.max(fps);
     }
     best
 }
@@ -146,5 +148,34 @@ fn read_format(format: &AVCaptureDeviceFormat) -> DeviceFormat {
                 max: unsafe { range.maxFrameRate() },
             })
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enumeration_reports_the_fastest_rate_independently_of_size() {
+        let formats = [
+            DeviceFormat {
+                width: 1920,
+                height: 1080,
+                rates: vec![RateRange {
+                    min: 15.0,
+                    max: 30.0,
+                }],
+            },
+            DeviceFormat {
+                width: 1280,
+                height: 720,
+                rates: vec![RateRange {
+                    min: 30.0,
+                    max: 60.0,
+                }],
+            },
+        ];
+        assert_eq!(summarize(&formats), (1920, 1080, 60));
+        assert_eq!(summarize(&[]), (0, 0, 0));
     }
 }

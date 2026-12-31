@@ -10,7 +10,9 @@ use openlogi_fixture::{
     DeviceProfile, FixtureCaseBinding, FixtureManifest, HidCassette, SyntheticIdentityKind,
     classify_synthetic_profile_identity, generate_synthetic_identity,
 };
-use openlogi_hid::recording::{HidCassetteIdentityPlan, SanitizedIdentityKind};
+use openlogi_hid::recording::{
+    HidCassetteIdentityPlan, HidCassetteMetadata, SanitizedIdentityKind,
+};
 use serde::{Deserialize, Serialize};
 
 use super::record_case::{self, FixtureOperation};
@@ -27,10 +29,10 @@ const CASE_CHANNEL: &str = "target";
 #[derive(Debug, Args)]
 pub struct ContributeArgs {
     /// Synthetic specimen ID; must equal the output directory name.
-    #[arg(long)]
+    #[arg(long, value_parser = super::nonblank)]
     pub id: String,
     /// Human-readable synthetic device name.
-    #[arg(long)]
+    #[arg(long, value_parser = super::nonblank)]
     pub name: String,
     /// Final fixture directory, named exactly after --id.
     #[arg(long)]
@@ -82,8 +84,10 @@ async fn start(args: ContributeArgs, state_path: &Path) -> Result<()> {
     let profile_id = format!("{}-profile", args.id);
     println!("Step 1/2: reading semantic state through the running OpenLogi Agent…");
     let captured = record_profile::capture_for_contribution(
-        profile_id.clone(),
-        args.name.clone(),
+        super::ProfileMetadata {
+            id: profile_id.clone(),
+            name: args.name.clone(),
+        },
         args.device.as_deref(),
     )
     .await?;
@@ -173,8 +177,10 @@ async fn finish(args: ContributeArgs, state_path: &Path) -> Result<()> {
             record_case::capture_for_contribution(
                 operation,
                 &target,
-                operation.slug(),
-                CASE_CHANNEL,
+                HidCassetteMetadata {
+                    name: operation.slug().to_string(),
+                    channel: CASE_CHANNEL.to_string(),
+                },
                 record_case::DEFAULT_RECORDING_CAPACITY,
                 &identity_plan,
             )
@@ -321,14 +327,14 @@ fn identity_plan(
 ) -> Result<HidCassetteIdentityPlan> {
     let mut plan = HidCassetteIdentityPlan::default();
     let model = match selected_route {
-        DeviceRoute::Bolt { receiver_uid, slot } => {
+        DeviceRoute::Bolt { receiver_uid, .. } => {
             plan.insert(
                 SanitizedIdentityKind::ReceiverUniqueId,
                 receiver_uid.as_bytes().to_vec(),
             )?;
-            selected_model(profile, selected_route, *slot)?
+            selected_model(profile, selected_route)?
         }
-        DeviceRoute::Unifying { receiver_uid, slot } => {
+        DeviceRoute::Unifying { receiver_uid, .. } => {
             let ordinal = classify_synthetic_profile_identity(
                 SyntheticIdentityKind::UnifyingReceiverRoute,
                 receiver_uid,
@@ -339,13 +345,9 @@ fn identity_plan(
                     .ok_or_else(|| anyhow!("could not derive synthetic Unifying serial"))?
                     .to_vec();
             plan.insert(SanitizedIdentityKind::ReceiverSerialNumber, serial)?;
-            selected_model(profile, selected_route, *slot)?
+            selected_model(profile, selected_route)?
         }
-        DeviceRoute::Direct { .. } => selected_model(
-            profile,
-            selected_route,
-            openlogi_core::hid::DIRECT_DEVICE_INDEX,
-        )?,
+        DeviceRoute::Direct { .. } => selected_model(profile, selected_route)?,
         DeviceRoute::RawHid { .. } => {
             bail!("raw-HID devices support profile-only contributions")
         }
@@ -357,18 +359,9 @@ fn identity_plan(
 fn selected_model<'a>(
     profile: &'a DeviceProfile,
     route: &DeviceRoute,
-    slot: u8,
 ) -> Result<&'a DeviceModelInfo> {
-    profile
-        .inventories
-        .iter()
-        .find(|inventory| {
-            inventory
-                .paired
-                .iter()
-                .any(|device| DeviceRoute::for_slot(inventory, device.slot).as_ref() == Some(route))
-        })
-        .and_then(|inventory| inventory.paired.iter().find(|device| device.slot == slot))
+    route
+        .find_in(&profile.inventories)
         .and_then(|device| device.model_info.as_ref())
         .ok_or_else(|| anyhow!("selected profile route has no identity-bearing device model"))
 }
@@ -442,17 +435,14 @@ fn require_same_structural_route(expected: &DeviceRoute, actual: &DeviceRoute) -
 }
 
 fn validate_args(args: &ContributeArgs) -> Result<()> {
-    if args.id.trim().is_empty() || matches!(args.id.as_str(), "." | "..") {
-        bail!("--id must be a nonempty synthetic path component");
+    if matches!(args.id.as_str(), "." | "..") {
+        bail!("--id must be a synthetic path component other than . or ..");
     }
     if Path::new(&args.id).file_name() != Some(OsStr::new(&args.id))
         || args.id.contains('/')
         || args.id.contains('\\')
     {
         bail!("--id must be one synthetic path component without separators");
-    }
-    if args.name.trim().is_empty() {
-        bail!("--name must be a nonempty synthetic device name");
     }
     if args.output.file_name() != Some(OsStr::new(&args.id)) {
         bail!("--output directory name must exactly equal --id");

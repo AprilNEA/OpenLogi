@@ -4,10 +4,7 @@
 
 use std::sync::Arc;
 
-use hidpp::{
-    channel::HidppChannel,
-    receiver::{self, Receiver},
-};
+use hidpp::{channel::HidppChannel, receiver};
 
 pub use openlogi_core::hid::route::{
     DIRECT_DEVICE_INDEX, DeviceRoute, LOGITECH_VENDOR_ID, RECEIVERS, ReceiverBrand,
@@ -40,25 +37,26 @@ pub(crate) async fn open_route_channel(
         return Ok(None);
     }
     for node in backend.enumerate_hidpp().await? {
-        // A direct route's vendor/product id is on the unopened node, so skip
-        // non-matching ones before paying the ~100ms channel-open cost —
-        // otherwise every direct write on a host that also has a Bolt receiver
-        // opens the receiver's channel first. The Bolt branch still needs an
-        // open channel for `detect`.
-        if let DeviceRoute::Direct {
-            vendor_id,
-            product_id,
-        } = route
-            && (node.vendor_id != *vendor_id || node.product_id != *product_id)
-        {
+        let addressed = match route {
+            DeviceRoute::Direct {
+                vendor_id,
+                product_id,
+            } => node.vendor_id == *vendor_id && node.product_id == *product_id,
+            DeviceRoute::Bolt { .. } => find_receiver(node.vendor_id, node.product_id)
+                .is_some_and(|receiver| receiver.protocol == ReceiverProtocol::Bolt),
+            DeviceRoute::Unifying { .. } => find_receiver(node.vendor_id, node.product_id)
+                .is_some_and(|receiver| receiver.protocol == ReceiverProtocol::Unifying),
+            DeviceRoute::RawHid { .. } => false,
+        };
+        if !addressed {
             continue;
         }
         let Some(channel) = backend.open_hidpp(&node).await? else {
             continue;
         };
         match route {
-            DeviceRoute::Bolt { receiver_uid, .. } => {
-                let Some(Receiver::Bolt(bolt)) = receiver::detect(Arc::clone(&channel)) else {
+            DeviceRoute::Bolt { receiver_uid, .. } | DeviceRoute::Unifying { receiver_uid, .. } => {
+                let Some(receiver) = receiver::detect(Arc::clone(&channel)) else {
                     continue;
                 };
                 let Some(_registers) =
@@ -67,24 +65,7 @@ pub(crate) async fn open_route_channel(
                     debug!(node = %node.id, "receiver register phase held elsewhere — passing the node over");
                     continue;
                 };
-                if let Ok(uid) = bolt.get_unique_id().await
-                    && uid.eq_ignore_ascii_case(receiver_uid)
-                {
-                    return Ok(Some(channel));
-                }
-            }
-            DeviceRoute::Unifying { receiver_uid, .. } => {
-                let Some(Receiver::Unifying(unifying)) = receiver::detect(Arc::clone(&channel))
-                else {
-                    continue;
-                };
-                let Some(_registers) =
-                    lock_receiver_registers(&node.id, RECEIVER_REGISTER_TIMEOUT).await
-                else {
-                    debug!(node = %node.id, "receiver register phase held elsewhere — passing the node over");
-                    continue;
-                };
-                if let Ok(uid) = unifying.get_unique_id().await
+                if let Ok(uid) = receiver.get_unique_id().await
                     && uid.eq_ignore_ascii_case(receiver_uid)
                 {
                     return Ok(Some(channel));

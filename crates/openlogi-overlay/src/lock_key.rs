@@ -2,18 +2,13 @@
 //! ([`openlogi_ipc::LockKeyObservation`]); this module only draws it.
 
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, AsyncApp, Context, FontWeight, Hsla, IntoElement,
-    ParentElement, Render, Size, Styled, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions, div, px, svg,
+    App, AsyncApp, Context, FontWeight, Hsla, IntoElement, ParentElement, Render, Size, Styled,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, px, svg,
 };
 use openlogi_core::device::LockKey;
 use openlogi_ipc::LockKeyChange;
 use openlogi_ui::action_icons::LOCK_KEY_ICON;
 use openlogi_ui::color::{self, neutral};
-
-use crate::backlight::open_window;
-use crate::notice::{indicator_bounds, indicator_margin};
-use crate::platform::IndicatorBackend;
 
 /// Wide enough for the longest translated title on one line.
 const WIDTH: f32 = 360.0;
@@ -38,6 +33,7 @@ fn glyph_colour(engaged: bool) -> Hsla {
     if engaged { color::accent() } else { RELEASED }
 }
 
+#[derive(Clone)]
 pub(crate) struct LockKeyView {
     change: LockKeyChange,
 }
@@ -82,46 +78,17 @@ pub(crate) fn window_title() -> String {
 /// before presenting the next change, which could not find a window that is
 /// still opening.
 pub(crate) async fn present(cx: &mut AsyncApp, shown: Option<LockKeyChange>) {
-    let open: Vec<WindowHandle<LockKeyView>> = cx.update(|cx| {
-        cx.windows()
-            .iter()
-            .filter_map(AnyWindowHandle::downcast)
-            .collect()
-    });
-    let Some(change) = shown else {
-        for view in open {
-            let _ = view.update(cx, |_, window, _| window.remove_window());
-        }
-        return;
-    };
-    let title = window_title();
-    if open.is_empty() {
-        let (options, backend) = cx.update(|cx| {
-            let backend = IndicatorBackend::current(indicator_margin(cx));
-            (window_options(cx), backend)
-        });
-        open_window(options, backend, async |options| {
-            let title = title.clone();
-            cx.open_window(options, move |window, cx| {
-                window.set_window_title(&title);
-                cx.new(|_| LockKeyView { change })
-            })
-            .await
-        })
-        .await;
-        return;
-    }
-    for view in open {
-        let _ = view.update(cx, |view, window, cx| {
-            window.set_window_title(&title);
-            view.change = change;
-            cx.notify();
-        });
-    }
+    crate::platform::present_indicator(
+        cx,
+        shown.map(|change| LockKeyView { change }),
+        window_options,
+        window_title(),
+    )
+    .await;
 }
 
 pub(crate) fn window_options(cx: &mut App) -> WindowOptions {
-    let bounds = indicator_bounds(cx, Size::new(px(WIDTH), px(HEIGHT)));
+    let bounds = crate::notice::indicator_bounds(cx, Size::new(px(WIDTH), px(HEIGHT)));
     WindowOptions {
         titlebar: None,
         focus: false,
@@ -139,6 +106,8 @@ pub(crate) fn window_options(cx: &mut App) -> WindowOptions {
 
 #[cfg(test)]
 mod tests {
+    use gpui::AnyWindowHandle;
+
     use super::*;
 
     const fn change(key: LockKey, engaged: bool) -> LockKeyChange {

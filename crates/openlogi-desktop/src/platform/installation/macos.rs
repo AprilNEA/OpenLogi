@@ -27,10 +27,12 @@ fn detect_in(executable: &Path, prefixes: &[PathBuf]) -> InstallationSource {
     };
     let mut found = None;
     for prefix in prefixes.iter().filter(|prefix| prefix.is_absolute()) {
-        for (token, cask) in [
-            ("openlogi", HomebrewCask::Official),
-            ("openlogi@latest", HomebrewCask::Latest),
+        for cask in [
+            HomebrewCask::Official,
+            HomebrewCask::Latest,
+            HomebrewCask::Beta,
         ] {
+            let token = cask.token();
             if owns_bundle(&prefix.join("Caskroom").join(token), token, bundle) {
                 if found.is_some_and(|previous| previous != cask) {
                     return InstallationSource::Unknown;

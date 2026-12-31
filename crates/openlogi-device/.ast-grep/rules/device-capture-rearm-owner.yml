@@ -1,0 +1,15 @@
+id: device-capture-rearm-owner
+language: rust
+severity: error
+message: Use session::capture::rearm_reporting so a failed wake diversion always restarts capture.
+files:
+  - crates/openlogi-device/src/session/**/*.rs
+rule:
+  all:
+    - pattern: $CONTROLS.set_cid_reporting_full($$$ARGS)
+    - inside:
+        kind: function_item
+        stopBy: end
+        has:
+          field: name
+          regex: '^rearm$'
