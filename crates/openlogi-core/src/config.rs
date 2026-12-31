@@ -67,6 +67,19 @@ use crate::app::AppAliases;
 use crate::binding::Action;
 #[cfg(all(test, feature = "fs"))]
 use crate::binding::{Binding, ButtonId, GestureDirection};
+
+pub(crate) const fn default_true() -> bool {
+    true
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if requires a fn(&T) -> bool signature"
+)]
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// The schema version the current build produces. Bumped whenever the
 /// persisted shape or enum vocabulary changes; readers inspect this value
 /// before consuming the rest of the file. An added field needs the bump too: an

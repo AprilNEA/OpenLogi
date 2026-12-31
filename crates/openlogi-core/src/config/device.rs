@@ -12,6 +12,7 @@ use super::settings::{
     Lighting, MomentumScrolling, OnboardMemory, ScrollResolution, SmartShift,
     ThumbwheelSensitivity, deserialize_gesture_owner,
 };
+use super::{default_true, is_false};
 use crate::binding::{
     Action, ActionRingConfig, Binding, ButtonId, GKeyProfile, GestureDirection, KeypadPage,
 };
@@ -467,24 +468,12 @@ fn is_default_g_key_owner(owner: &GKeyOwner) -> bool {
     *owner == GKeyOwner::default()
 }
 
-pub(super) const fn default_true() -> bool {
-    true
-}
-
 #[expect(
     clippy::trivially_copy_pass_by_ref,
     reason = "serde's skip_serializing_if requires a fn(&T) -> bool signature"
 )]
 pub(super) const fn is_true(b: &bool) -> bool {
     *b
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde's skip_serializing_if requires a fn(&T) -> bool signature"
-)]
-fn is_false(b: &bool) -> bool {
-    !*b
 }
 
 fn deserialize_dpi_presets<'de, D>(deserializer: D) -> Result<Vec<Dpi>, D::Error>
