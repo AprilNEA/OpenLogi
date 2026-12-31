@@ -11,15 +11,13 @@ use gpui::{
     div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::base::Button as BaseButton;
-use gpui_kit::component::{
-    Icon, Sizable as _,
-    button::{Button, ButtonVariants as _},
-    h_flex, v_flex,
-};
+use gpui_kit::component::{Icon, button::ButtonVariants as _, h_flex, v_flex};
 use openlogi_core::config::{FlowEdge, FlowPeerName};
 
 use super::{FlowModel, FlowView, PeerModel, link_dot, link_label};
 use crate::state::{AppState, FlowHost};
+use crate::ui::components::control_button;
+use crate::ui::stage::stage;
 use crate::ui::theme::{self, Palette, PressableStyle as _, Typography as _};
 
 const TILE_W: f32 = 136.;
@@ -118,12 +116,15 @@ pub(super) fn canvas(
     v_flex()
         .id("flow-arrangement")
         .debug_selector(|| "flow-arrangement".into())
+        .relative()
+        .overflow_hidden()
         .flex_1()
         .min_h_0()
         .items_center()
         .justify_center()
         .gap_4()
         .p_4()
+        .child(stage(pal))
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
             let edge = match event.keystroke.key.as_str() {
                 "left" => FlowEdge::Left,
@@ -180,9 +181,8 @@ fn empty_state(pal: Palette, cx: &Context<FlowView>) -> impl IntoElement {
         )
         .child(
             div().pt_2().child(
-                Button::new("flow-add-empty")
+                control_button("flow-add-empty")
                     .primary()
-                    .small()
                     .label(tr!("flow.add"))
                     .debug_selector(|| "flow-add-empty".into())
                     .on_click(cx.listener(|this, _, window, cx| this.open_pairing(window, cx))),
