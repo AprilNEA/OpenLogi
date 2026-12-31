@@ -9,12 +9,7 @@ fn mouse_state(hires_wheel: bool) -> (AppState, tokio::sync::mpsc::UnboundedRece
         .as_mut()
         .expect("the fixture mouse has capabilities")
         .hires_wheel = hires_wheel;
-    let resolver = AssetResolver::new();
-    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[inventory],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
-    });
+    let (state, mut receiver) = state_with_inventory(Config::ephemeral(), &[inventory]);
     drain(&mut receiver);
     (state, receiver)
 }

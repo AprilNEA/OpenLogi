@@ -1,5 +1,4 @@
 use super::fn_lock::drain;
-use super::pointer_speed::install;
 use super::*;
 use crate::services::ipc::{Command, ReadSidetone, SetSidetone};
 use crate::state::SidetoneLoad;
@@ -21,13 +20,7 @@ fn headset_inventory(sidetone: bool) -> DeviceInventory {
 }
 
 fn headset_state(sidetone: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let resolver = AssetResolver::new();
-    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[headset_inventory(sidetone)],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
-    });
-    (state, receiver)
+    state_with_inventory(Config::ephemeral(), &[headset_inventory(sidetone)])
 }
 
 fn answer_read(

@@ -3,7 +3,6 @@
 //! for.
 
 use super::fn_lock::drain;
-pub(crate) use super::pointer_speed::install;
 use super::*;
 use crate::services::ipc::{Command, ReadForceSensing, SetForceSensing};
 use crate::state::ForceSensingLoad;
@@ -32,13 +31,7 @@ pub(crate) fn mouse_state(
     force_sensing: bool,
     config: Config,
 ) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let resolver = AssetResolver::new();
-    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[mouse_inventory(force_sensing)],
-        ..Sources::in_memory(config, &resolver, commands)
-    });
-    (state, receiver)
+    state_with_inventory(config, &[mouse_inventory(force_sensing)])
 }
 
 pub(crate) fn answer_force_read(

@@ -168,21 +168,6 @@ fn answer_smartshift_read(
     route
 }
 
-fn install(state: AppState, cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        let runtime: Arc<dyn swr_core::Runtime> = Arc::new(swr_gpui::GpuiRuntime::new(cx));
-        let client = swr_core::SwrClient::builder().build(runtime.clone());
-        let state = cx.new(|_| {
-            let mut state = state;
-            state.connect_device_reads(client, runtime);
-            state
-        });
-        AppState::set_global(state, cx);
-        AppState::load_current_device_reads(cx);
-    });
-    cx.run_until_parked();
-}
-
 fn smartshift_load(cx: &gpui::TestAppContext, key: &DeviceKey) -> SmartShiftLoad {
     cx.read(|cx| {
         AppState::try_read(cx)

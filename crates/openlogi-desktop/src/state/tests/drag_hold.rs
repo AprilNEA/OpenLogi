@@ -21,12 +21,7 @@ fn mouse_state(raw_xy: Option<bool>, config: Config) -> AppState {
         }
         None => record.capabilities = None,
     }
-    let resolver = AssetResolver::new();
-    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[inventory],
-        ..Sources::in_memory(config, &resolver, commands)
-    });
+    let (state, mut receiver) = state_with_inventory(config, &[inventory]);
     drain(&mut receiver);
     state
 }

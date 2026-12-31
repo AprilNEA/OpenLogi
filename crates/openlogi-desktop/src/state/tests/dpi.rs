@@ -4,7 +4,7 @@
 //! only after the mouse took it. Only a device with adjustable DPI is read.
 
 use super::fn_lock::{drain, keyboard_inventory};
-use super::pointer_speed::install as install_reads;
+use super::install as install_reads;
 use super::*;
 use crate::services::ipc::{Command, ReadDpi, SetDpi};
 use crate::state::{DEFAULT_DPI, DpiLoad};
@@ -78,14 +78,10 @@ fn the_hardcoded_default_is_shown_with_neither_a_live_read_nor_a_configured_valu
 const SAVED: Dpi = Dpi::new(800);
 
 fn mouse_with_a_saved_dpi() -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let resolver = AssetResolver::new();
-    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut config = Config::ephemeral();
     config.set_dpi(KNOWN_MOUSE_KEY, SAVED);
-    let state = AppState::new(Sources {
-        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
-        ..Sources::in_memory(config, &resolver, commands)
-    });
+    let (state, mut receiver) =
+        state_with_inventory(config, &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])]);
     drain(&mut receiver);
     (state, receiver)
 }

@@ -26,13 +26,7 @@ fn mouse_state(
     pointer_scaling: bool,
     config: Config,
 ) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let resolver = AssetResolver::new();
-    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[mouse_inventory(pointer_scaling)],
-        ..Sources::in_memory(config, &resolver, commands)
-    });
-    (state, receiver)
+    state_with_inventory(config, &[mouse_inventory(pointer_scaling)])
 }
 
 #[test]
@@ -93,21 +87,6 @@ fn answer_speed_read(
         }
     }
     answered.expect("the state asked the mouse for its pointer speed")
-}
-
-pub(crate) fn install(state: AppState, cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        let runtime: Arc<dyn swr_core::Runtime> = Arc::new(swr_gpui::GpuiRuntime::new(cx));
-        let client = swr_core::SwrClient::builder().build(runtime.clone());
-        let state = cx.new(|_| {
-            let mut state = state;
-            state.connect_device_reads(client, runtime);
-            state
-        });
-        AppState::set_global(state, cx);
-        AppState::load_current_device_reads(cx);
-    });
-    cx.run_until_parked();
 }
 
 fn shown(cx: &gpui::TestAppContext) -> Option<PointerSpeed> {

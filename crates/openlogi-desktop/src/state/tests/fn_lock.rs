@@ -37,13 +37,7 @@ pub(super) fn keyboard_inventory(fn_lock: bool) -> DeviceInventory {
 }
 
 fn keyboard_state(fn_lock: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let resolver = AssetResolver::new();
-    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[keyboard_inventory(fn_lock)],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
-    });
-    (state, receiver)
+    state_with_inventory(Config::ephemeral(), &[keyboard_inventory(fn_lock)])
 }
 
 pub(super) fn drain(receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>) -> Vec<Command> {
@@ -224,7 +218,7 @@ pub(crate) fn keyboard_with_an_unread_fn_lock(
     cx: &mut gpui::TestAppContext,
 ) -> tokio::sync::mpsc::UnboundedReceiver<Command> {
     let (state, mut receiver) = keyboard_state(true);
-    super::pointer_speed::install(state, cx);
+    install(state, cx);
     fail_fn_lock_reads(&mut receiver, cx);
     receiver
 }
@@ -293,7 +287,7 @@ fn sleeping_keyboards_are_not_read_and_waking_retries_a_failed_read(cx: &mut gpu
     });
     inventory.paired[0].online = false;
     let _ = state.refresh_inventories(&[inventory.clone()], &[], &resolver, &[]);
-    super::pointer_speed::install(state, cx);
+    install(state, cx);
     assert!(
         take_read(&mut receiver).is_none(),
         "sleep keeps the route but cannot answer"
@@ -348,7 +342,7 @@ fn reselecting_a_keyboard_reads_again_a_fn_lock_it_failed_to_read(cx: &mut gpui:
     };
     let (keyboard, other) = (index(&state, true), index(&state, false));
     let _ = state.select_device(keyboard);
-    super::pointer_speed::install(state, cx);
+    install(state, cx);
     fail_fn_lock_reads(&mut receiver, cx);
 
     for selected in [other, keyboard] {

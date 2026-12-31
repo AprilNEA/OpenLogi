@@ -144,3 +144,39 @@ rule:
           has:
             field: name
             regex: '^try_persist$'
+---
+id: gui-test-read-install-owner
+language: rust
+severity: error
+message: state/tests.rs install owns GPUI device-read setup; reuse the shared fixture instead of another runtime and client.
+files:
+  - crates/openlogi-desktop/src/state/tests/**/*.rs
+rule:
+  pattern: swr_core::SwrClient::builder()
+---
+id: gui-test-receiver-owner
+language: rust
+severity: error
+message: state/tests.rs on_receiver owns the Bolt fixture route change; reuse that helper.
+files:
+  - crates/openlogi-desktop/src/state/tests/**/*.rs
+rule:
+  pattern: fn on_receiver($$$PARAMS) -> DeviceInventory { $$$BODY }
+---
+id: gui-test-state-builder-owner
+language: rust
+severity: error
+message: state/tests.rs state_with_inventory owns default inventory construction; reuse that helper for ordinary fixtures.
+files:
+  - crates/openlogi-desktop/src/state/tests/**/*.rs
+rule:
+  pattern: |
+    {
+      let resolver = AssetResolver::new();
+      let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
+      let state = AppState::new(Sources {
+        inventories: $INVENTORIES,
+        ..Sources::in_memory($CONFIG, &resolver, commands)
+      });
+      (state, receiver)
+    }
