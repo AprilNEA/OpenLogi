@@ -180,3 +180,16 @@ rule:
       });
       (state, receiver)
     }
+---
+id: gui-app-setting-commit-owner
+language: rust
+severity: error
+message: AppState::commit_app_setting in state/settings.rs owns unchanged-value checks and persistence for ordinary app settings.
+files:
+  - crates/openlogi-desktop/src/state/settings.rs
+rule:
+  pattern: if self.config.app_settings.$FIELD == $VALUE { $$$BODY }
+constraints:
+  FIELD:
+    not:
+      regex: '^(launch_at_login|app_icon|language)$'
