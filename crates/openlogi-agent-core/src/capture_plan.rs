@@ -516,7 +516,7 @@ mod tests {
             glide_ms: 800,
             ..MomentumScrolling::default()
         };
-        config.set_device_momentum_scrolling("mouse", Some(own));
+        config.set_device_momentum_scrolling("mouse", own);
         let momentum = |key| {
             plan_for_device(&config, key, route(), None, 0, true)
                 .dispatch

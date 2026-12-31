@@ -1380,10 +1380,10 @@ mod tests {
         config.set_smooth_wheel(KNOWN_MOUSE_KEY, true);
         config.set_device_momentum_scrolling(
             KNOWN_MOUSE_KEY,
-            Some(MomentumScrolling {
+            MomentumScrolling {
                 enabled: true,
                 ..MomentumScrolling::default()
-            }),
+            },
         );
         let cx = smooth_wheel_row_view(cx, HiresWheel::Here, true, config);
         let gliding = |cx: &mut VisualTestContext| {

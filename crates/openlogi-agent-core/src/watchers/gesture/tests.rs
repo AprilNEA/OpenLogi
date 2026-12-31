@@ -873,7 +873,7 @@ fn wheel_configuration_changes_refresh_without_rearming_hardware() {
     );
     assert!(session.is_active());
 
-    config.set_device_thumbwheel_sensitivity("mouse-a", Some(ThumbwheelSensitivity::MIN));
+    config.set_device_thumbwheel_sensitivity("mouse-a", ThumbwheelSensitivity::MIN);
     let rescaled = crate::capture_plan::plan_for_device(
         &config,
         crate::capture_plan::PlanDevice {

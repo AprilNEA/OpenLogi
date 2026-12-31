@@ -241,19 +241,12 @@ impl AppState {
     ) -> StateEvents {
         let events = StateEvent::DeviceConfigChanged(key.device_key().clone()).into();
         let key = key.as_str();
-        let override_value =
-            (sensitivity != self.config.app_settings.thumbwheel_sensitivity).then_some(sensitivity);
-        let stored = self
+        if !self
             .config
-            .devices
-            .get(key)
-            .and_then(|d| d.thumbwheel_sensitivity);
-        if stored == override_value {
+            .edit(|config| config.set_device_thumbwheel_sensitivity(key, sensitivity))
+        {
             return events;
         }
-        self.config.edit(|config| {
-            config.set_device_thumbwheel_sensitivity(key, override_value);
-        });
         self.persist_and_reload("device thumbwheel sensitivity");
         events
     }
@@ -341,19 +334,12 @@ impl AppState {
     ) -> StateEvents {
         let events = StateEvent::DeviceConfigChanged(key.clone()).into();
         let key = key.as_str();
-        let override_value =
-            (momentum != self.config.app_settings.momentum_scrolling).then_some(momentum);
-        let stored = self
+        if !self
             .config
-            .devices
-            .get(key)
-            .and_then(|device| device.momentum_scrolling);
-        if stored == override_value {
+            .edit(|config| config.set_device_momentum_scrolling(key, momentum))
+        {
             return events;
         }
-        self.config.edit(|config| {
-            config.set_device_momentum_scrolling(key, override_value);
-        });
         self.persist_and_reload("device momentum scrolling");
         events
     }

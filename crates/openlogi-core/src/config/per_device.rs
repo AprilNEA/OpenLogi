@@ -528,13 +528,25 @@ impl Config {
             .unwrap_or(self.app_settings.thumbwheel_sensitivity)
     }
 
-    /// Set or clear `device_key`'s thumb-wheel sensitivity override.
+    /// Set the device value, clearing the override when it matches the app-wide value.
+    /// Returns whether the stored override changed.
     pub fn set_device_thumbwheel_sensitivity(
         &mut self,
         device_key: &str,
-        sensitivity: Option<ThumbwheelSensitivity>,
-    ) {
+        sensitivity: ThumbwheelSensitivity,
+    ) -> bool {
+        let sensitivity =
+            (sensitivity != self.app_settings.thumbwheel_sensitivity).then_some(sensitivity);
+        if self
+            .devices
+            .get(device_key)
+            .and_then(|d| d.thumbwheel_sensitivity)
+            == sensitivity
+        {
+            return false;
+        }
         self.device_mut(device_key).thumbwheel_sensitivity = sensitivity;
+        true
     }
 
     /// The device's override when set, else the app-wide default.
@@ -546,13 +558,24 @@ impl Config {
             .unwrap_or(self.app_settings.momentum_scrolling)
     }
 
-    /// Set or clear `device_key`'s momentum-scrolling override.
+    /// Set the device value, clearing the override when it matches the app-wide value.
+    /// Returns whether the stored override changed.
     pub fn set_device_momentum_scrolling(
         &mut self,
         device_key: &str,
-        momentum: Option<MomentumScrolling>,
-    ) {
+        momentum: MomentumScrolling,
+    ) -> bool {
+        let momentum = (momentum != self.app_settings.momentum_scrolling).then_some(momentum);
+        if self
+            .devices
+            .get(device_key)
+            .and_then(|d| d.momentum_scrolling)
+            == momentum
+        {
+            return false;
+        }
         self.device_mut(device_key).momentum_scrolling = momentum;
+        true
     }
 
     /// Whether `device_key`'s wheel is smoothed through its diverted HID++ reports.

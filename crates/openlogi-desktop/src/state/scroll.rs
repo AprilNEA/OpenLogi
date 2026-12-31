@@ -233,11 +233,9 @@ impl AppState {
         {
             return events;
         }
-        let override_value =
-            (momentum != self.config.app_settings.momentum_scrolling).then_some(momentum);
         self.config.edit(|config| {
             config.set_smooth_wheel(&key, enabled);
-            config.set_device_momentum_scrolling(&key, override_value);
+            config.set_device_momentum_scrolling(&key, momentum);
         });
         self.persist_and_reload("glide and smooth wheel");
         events
