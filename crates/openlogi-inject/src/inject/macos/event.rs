@@ -26,20 +26,21 @@ impl SyntheticEvent {
         Some(event)
     }
 
-    /// Both edges or neither, so no press goes out without its release.
     pub(super) fn tap(vk: u16, flags: CGEventFlags) -> Option<[Self; 2]> {
-        let [down, up] = [KeyPhase::Down, KeyPhase::Up].map(|phase| Self::key(vk, flags, phase));
-        Some([down?, up?])
+        Self::pair([KeyPhase::Down, KeyPhase::Up].map(|phase| Self::key(vk, flags, phase)))
     }
 
-    /// Both edges or neither, at one point: a release elsewhere can cancel the
-    /// click. `number` counts from 0: 3 = back / "button 4", 4 = forward /
-    /// "button 5".
+    /// Both edges share one point: a release elsewhere can cancel the click.
+    /// `number` counts from 0: 3 = back / "button 4", 4 = forward / "button 5".
     pub(super) fn click(edges: [CGEventType; 2], number: i64) -> Option<[Self; 2]> {
         // A fresh event reports the current pointer location; mouse events
         // need an explicit position or they land at (0, 0).
         let location = Self::build("pointer", CGEvent::new)?.location();
-        let [down, up] = edges.map(|edge| Self::mouse(edge, number, location));
+        Self::pair(edges.map(|edge| Self::mouse(edge, number, location)))
+    }
+
+    /// Both edges or neither, so no press goes out without its release.
+    fn pair([down, up]: [Option<Self>; 2]) -> Option<[Self; 2]> {
         Some([down?, up?])
     }
 
@@ -134,7 +135,7 @@ pub(super) mod posted {
 
 #[cfg(test)]
 mod tests {
-    use super::{CGEventType, SyntheticEvent};
+    use super::{CGEventFlags, CGEventType, KeyPhase, SyntheticEvent};
 
     /// Core Graphics makes no mouse event of a key's type, which stands in for
     /// a release it cannot create.
@@ -143,5 +144,15 @@ mod tests {
         use CGEventType::{KeyDown, LeftMouseDown, LeftMouseUp};
         assert!(SyntheticEvent::click([LeftMouseDown, LeftMouseUp], 0).is_some());
         assert!(SyntheticEvent::click([LeftMouseDown, KeyDown], 0).is_none());
+    }
+
+    /// No input makes Core Graphics refuse a key event, so the missing release
+    /// of a tap is given here.
+    #[test]
+    fn a_tap_without_its_release_is_no_tap() {
+        let edge = |phase| SyntheticEvent::key(0x14, CGEventFlags::empty(), phase);
+        assert!(SyntheticEvent::pair([edge(KeyPhase::Down), edge(KeyPhase::Up)]).is_some());
+        assert!(SyntheticEvent::pair([edge(KeyPhase::Down), None]).is_none());
+        assert!(SyntheticEvent::pair([None, edge(KeyPhase::Up)]).is_none());
     }
 }
