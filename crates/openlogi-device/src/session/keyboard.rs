@@ -35,6 +35,7 @@
 //! interface and never reach `0x1b04`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU8;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -70,6 +71,7 @@ use super::gesture::{
     PendingCaptureRestore, enumerate_controls,
 };
 use crate::channel::route::DeviceRoute;
+use crate::inventory::went_unanswered;
 use crate::{ChannelRegistry, SharedChannel};
 
 use crate::reprog_controls::{self, CtrlIdInfo, RawControlEvent, ReprogControlsV4};
@@ -233,7 +235,9 @@ async fn read_keyboard(
 
 /// Resolve a dialpad's `0x4610` rollers to its rotary controls. Writes
 /// nothing: a roller is diverted only once a binding wants it. `None` when
-/// the device is no known dialpad or lacks the feature.
+/// the device is no known dialpad or lacks the feature. A roller the device
+/// gives no resolution for is left out, so it stays native: its increments
+/// cannot be told from whole steps.
 async fn arm_rollers(
     shared: &SharedChannel,
     device: &hidpp::device::Device,
@@ -272,22 +276,28 @@ async fn arm_rollers(
         (Rotary::Roller, dialpad.roller_roller),
     ] {
         let id = RollerId(id);
-        // The resolution only scales continuous scrolling; an unreadable one
-        // degrades to unscaled increments rather than failing the session.
-        let per_revolution = match feature.get_roller_capabilities(id).await {
-            Ok(caps) => u16::from(caps.increments_per_revolution),
+        let reported = match feature.get_roller_capabilities(id).await {
+            Ok(caps) => NonZeroU8::new(caps.increments_per_revolution),
+            // Nothing is known of the roller yet: arming again asks again.
+            Err(error) if went_unanswered(&error) => return Err(error.into()),
             Err(error) => {
-                debug!(?rotary, %error, "roller resolution unreadable");
-                0
+                debug!(?rotary, ?error, "roller refused its capabilities");
+                None
             }
         };
-        rollers.insert(rotary, (id, per_revolution));
+        if let Some(per_revolution) = reported {
+            rollers.insert(rotary, (id, per_revolution));
+        } else {
+            warn!(
+                ?rotary,
+                "dialpad gives no resolution for it — it stays native"
+            );
+        }
     }
     Ok(Some(ArmedRollers {
         feature,
         feature_index: info.index,
         rollers,
-        diverted: BTreeSet::new(),
         dispatch: Arc::default(),
     }))
 }
@@ -323,43 +333,42 @@ struct ArmedRollers {
     feature: MultiRollerFeature,
     feature_index: u8,
     /// Each rotary control's roller and its increments per revolution.
-    rollers: BTreeMap<Rotary, (RollerId, u16)>,
-    /// Every rotary control whose diversion may have been written.
-    diverted: BTreeSet<Rotary>,
-    /// What the report handler dispatches, by the roller id events carry.
-    dispatch: Arc<Mutex<BTreeMap<RollerId, (Rotary, u16)>>>,
+    rollers: BTreeMap<Rotary, (RollerId, NonZeroU8)>,
+    /// Every roller whose diversion may have been written, and what the report
+    /// handler dispatches its turns as.
+    dispatch: Arc<Mutex<BTreeMap<RollerId, (Rotary, NonZeroU8)>>>,
 }
 
 impl ArmedRollers {
-    fn dispatch(&self) -> MutexGuard<'_, BTreeMap<RollerId, (Rotary, u16)>> {
+    fn dispatch(&self) -> MutexGuard<'_, BTreeMap<RollerId, (Rotary, NonZeroU8)>> {
         self.dispatch.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Hand back the rotary controls `wanted` drops, then divert the ones it
     /// adds. A control in both is not written.
     async fn follow(&mut self, wanted: &BTreeSet<Rotary>) -> Result<(), CaptureError> {
-        let hand_back: Vec<Rotary> = self.diverted.difference(wanted).copied().collect();
-        for rotary in hand_back {
-            if let Some(&(id, _)) = self.rollers.get(&rotary) {
-                self.feature
-                    .set_mode(id, RollerReportingMode::Native)
-                    .await
-                    .map_err(CaptureError::from)?;
-                self.dispatch().remove(&id);
-            }
+        let hand_back: Vec<RollerId> = self
+            .dispatch()
+            .iter()
+            .filter(|(_, (rotary, _))| !wanted.contains(rotary))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in hand_back {
+            self.feature
+                .set_mode(id, RollerReportingMode::Native)
+                .await
+                .map_err(CaptureError::from)?;
             // Forgotten only once the firmware has it back.
-            self.diverted.remove(&rotary);
+            self.dispatch().remove(&id);
         }
-        let adds: Vec<Rotary> = wanted.difference(&self.diverted).copied().collect();
-        for rotary in adds {
-            let Some(&(id, per_revolution)) = self.rollers.get(&rotary) else {
+        for (&rotary, &(id, per_revolution)) in &self.rollers {
+            if !wanted.contains(&rotary) || self.dispatch().contains_key(&id) {
                 continue;
-            };
+            }
             // Recorded before the write, so a transport failure still hands
-            // it back; dispatched before it, so a turn reported before the
-            // reply reaches the session's listener, which is already
-            // installed (see `arm_keyboard`).
-            self.diverted.insert(rotary);
+            // it back, and a turn reported before the reply reaches the
+            // session's listener, which is already installed (see
+            // `arm_keyboard`).
             self.dispatch().insert(id, (rotary, per_revolution));
             self.feature
                 .set_mode(id, RollerReportingMode::Diverted)
@@ -370,10 +379,7 @@ impl ArmedRollers {
     }
 
     fn diverted_ids(&self) -> Vec<RollerId> {
-        self.diverted
-            .iter()
-            .filter_map(|rotary| self.rollers.get(rotary).map(|&(id, _)| id))
-            .collect()
+        self.dispatch().keys().copied().collect()
     }
 }
 
@@ -934,7 +940,7 @@ impl ArmedCapture for ArmedKeys {
             keys = self.keys().buttons.len(),
             grid_keys = self.grid().buttons.len(),
             g_row = self.gaming().row.owed().is_some(),
-            rotary = self.rollers.as_ref().map_or(0, |r| r.diverted.len()),
+            rotary = self.rollers.as_ref().map_or(0, |r| r.dispatch().len()),
             wake_rearm,
             "keyboard key capture active"
         );
@@ -1110,7 +1116,9 @@ impl ArmedCapture for ArmedKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::channel::scripted::{ScriptedRawHidChannel, ping_reply, scripted_channel};
+    use crate::channel::scripted::{
+        ScriptedRawHidChannel, feature_error, ping_reply, scripted_channel,
+    };
     use openlogi_core::binding::{GridKey, KNOWN_CONTROLS};
 
     /// The `0x4610` rollers a session resolves for a device in pairing slot 3
@@ -1120,7 +1128,28 @@ mod tests {
     async fn rollers_behind_a_receiver(
         model_id: u16,
         has_rollers: bool,
-    ) -> (Option<BTreeMap<Rotary, (RollerId, u16)>>, usize) {
+    ) -> (Option<BTreeMap<Rotary, (RollerId, NonZeroU8)>>, usize) {
+        let (resolved, info_requests) =
+            rollers_answering(model_id, has_rollers, |request, mut reply| {
+                reply[4] = if request[4] == 1 { 0xb4 } else { 0x28 };
+                reply
+            })
+            .await;
+        let resolved = resolved.expect("every lookup is answered");
+        (resolved, info_requests)
+    }
+
+    /// [`rollers_behind_a_receiver`] on a device that answers a roller's
+    /// capability read with what `capabilities` makes of the request and an
+    /// empty reply to it.
+    async fn rollers_answering(
+        model_id: u16,
+        has_rollers: bool,
+        capabilities: impl Fn(&[u8], Vec<u8>) -> Vec<u8> + Send + Sync + 'static,
+    ) -> (
+        Result<Option<BTreeMap<Rotary, (RollerId, NonZeroU8)>>, CaptureError>,
+        usize,
+    ) {
         use std::sync::atomic::{AtomicUsize, Ordering};
         const INFO_INDEX: u8 = 0x02;
         const ROLLER_INDEX: u8 = 0x0d;
@@ -1149,7 +1178,7 @@ mod tests {
                         info_requests.fetch_add(1, Ordering::Relaxed);
                         reply[11..13].copy_from_slice(&model_id.to_be_bytes());
                     }
-                    (ROLLER_INDEX, 1) => reply[4] = if request[4] == 1 { 0xb4 } else { 0x28 },
+                    (ROLLER_INDEX, 1) => return Some(capabilities(request, reply)),
                     _ => return None,
                 }
                 Some(reply)
@@ -1166,8 +1195,7 @@ mod tests {
             let device = open_device(&shared).await.expect("the device answers");
             arm_rollers(&shared, &device)
                 .await
-                .expect("every lookup is answered")
-                .map(|armed| armed.rollers)
+                .map(|armed| armed.map(|armed| armed.rollers))
         })
         .await
         .expect("the rollers resolve before the test deadline");
@@ -1181,10 +1209,35 @@ mod tests {
         assert_eq!(
             rollers_behind_a_receiver(0xbc00, true).await.0,
             Some(BTreeMap::from([
-                (Rotary::Dial, (RollerId(1), 180)),
-                (Rotary::Roller, (RollerId(0), 40)),
+                (Rotary::Dial, (RollerId(1), NonZeroU8::new(180).unwrap())),
+                (Rotary::Roller, (RollerId(0), NonZeroU8::new(40).unwrap())),
             ]))
         );
+    }
+
+    /// The device's answer that it does not describe a roller, or describes it
+    /// as having no increments, leaves that roller out; a busy device has not
+    /// answered, so arming fails and asks again.
+    #[tokio::test]
+    async fn a_roller_without_a_resolution_is_left_out_unless_the_device_was_busy() {
+        let dial_gets = |answer: fn(&[u8], Vec<u8>) -> Vec<u8>| {
+            rollers_answering(0xbc00, true, move |request, mut reply| {
+                if request[4] == 1 {
+                    return answer(request, reply);
+                }
+                reply[4] = 0x28;
+                reply
+            })
+        };
+        let roller_only =
+            BTreeMap::from([(Rotary::Roller, (RollerId(0), NonZeroU8::new(40).unwrap()))]);
+
+        let (refused, _) = dial_gets(|request, _| feature_error(request, 0x02)).await;
+        assert_eq!(refused.unwrap().as_ref(), Some(&roller_only));
+        let (zero, _) = dial_gets(|_, reply| reply).await;
+        assert_eq!(zero.unwrap().as_ref(), Some(&roller_only));
+        let (busy, _) = dial_gets(|request, _| feature_error(request, 0x08)).await;
+        assert!(busy.is_err(), "a busy device was taken for a refusal");
     }
 
     /// Rollers alone don't make a dialpad: an unknown product's stay native.

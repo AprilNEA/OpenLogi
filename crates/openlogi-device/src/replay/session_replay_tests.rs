@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU8;
 use std::sync::{Arc, RwLock};
 
 use openlogi_core::binding::{ButtonId, Rotary};
@@ -12,6 +13,7 @@ use super::{
     ChannelConnection, NodePresence, OpenOutcome, RawWriterAvailability, ReplayBackend,
     ReplayChannel, ReplayNode, ReplayResponseBarrier, ReplayTopology,
 };
+use crate::channel::scripted::feature_error;
 use crate::session::gesture::CaptureSpec;
 use crate::{
     CaptureChannelSlot, CaptureHost, CaptureSessionFailure, CaptureSessionOutcome,
@@ -123,6 +125,9 @@ fn roller_report(function: u8, payload: [u8; 3]) -> Vec<u8> {
     hidpp20_short(0xff, MULTI_ROLLER_FEATURE_INDEX, function, payload)
 }
 
+/// The increments per revolution the dialpad replay's dial reports.
+const DIAL_RESOLUTION: NonZeroU8 = NonZeroU8::new(0xb4).unwrap();
+
 /// The dialpad replay's request diverting the dial (roller 1).
 fn divert_dial_request() -> Vec<u8> {
     roller_report(3, [1, 1, 0])
@@ -141,7 +146,7 @@ async fn dialpad_dial_replay(name: &str, restore_reply: [u8; 3]) -> ArmedReplay 
                 // Resolution of the dial (roller 1), then the roller (0).
                 hidpp20_exchange(
                     roller_report(1, [1, 0, 0]),
-                    roller_report(1, [0xb4, 0, 0x1f]),
+                    roller_report(1, [DIAL_RESOLUTION.get(), 0, 0x1f]),
                 ),
                 hidpp20_exchange(
                     roller_report(1, [0, 0, 0]),
@@ -228,7 +233,7 @@ async fn keyboard_capture_replay_diverts_and_hands_back_a_dialpad_roller() {
                 Some(CapturedInput::Rotation {
                     rotary: Rotary::Dial,
                     increments: -2,
-                    per_revolution: 180,
+                    per_revolution: DIAL_RESOLUTION,
                     ..
                 })
             ),
@@ -257,6 +262,64 @@ async fn keyboard_capture_replay_diverts_and_hands_back_a_dialpad_roller() {
         .backend
         .require_complete()
         .expect("the dialpad cassette is strictly consumed");
+}
+
+/// A dial whose firmware refuses to describe it is never diverted, though a
+/// binding wants it: its increments could not be told from whole steps. The
+/// small roller beside it, which answers, is diverted and handed back. The
+/// strict cassette fails on any write to the dial.
+#[tokio::test]
+async fn rejected_roller_caps_do_not_divert() {
+    // InvalidArgument, LogitechInternal, Unsupported.
+    for refusal in [0x02, 0x05, 0x09] {
+        let dial_capabilities = roller_report(1, [1, 0, 0]);
+        let refused = feature_error(&dial_capabilities, refusal);
+        let replay = ArmedReplay::enumerate_product(
+            keyboard_cassette(
+                "dialpad whose dial refuses its capabilities",
+                &[KEYBOARD_CID],
+                vec![
+                    root_feature_lookup_exchange(0x4610, MULTI_ROLLER_FEATURE_INDEX, 0),
+                    hidpp20_exchange(dial_capabilities, refused),
+                    hidpp20_exchange(
+                        roller_report(1, [0, 0, 0]),
+                        roller_report(1, [0x28, 0, 0x1f]),
+                    ),
+                    // Divert the small roller only, then hand it back.
+                    hidpp20_exchange(roller_report(3, [0, 1, 0]), roller_report(3, [0, 1, 0])),
+                    root_feature_lookup_exchange(0x1d4b, 0, 0),
+                    hidpp20_exchange(roller_report(3, [0, 0, 0]), roller_report(3, [0, 0, 0])),
+                ],
+            ),
+            DIALPAD_PRODUCT_ID,
+        )
+        .await;
+        let wanted = KeyboardWanted {
+            rotary: BTreeSet::from([Rotary::Dial, Rotary::Roller]),
+            ..KeyboardWanted::default()
+        };
+        let (sink, _captured) = mpsc::unbounded_channel();
+        let (shutdown, host) = replay.host(sink);
+        let capture = std::pin::pin!(run_keyboard_capture_session(
+            replay.route.clone(),
+            watch::channel(wanted).1,
+            host,
+        ));
+        let (outcome, ()) = tokio::time::timeout(DIALPAD_DEADLINE, async {
+            tokio::join!(capture, replay.stop_after_arm(shutdown))
+        })
+        .await
+        .expect("the session arms without the refused dial and shuts down");
+
+        assert!(matches!(
+            outcome.expect("a refused dial does not fail the session"),
+            CaptureSessionOutcome::Restored
+        ));
+        replay
+            .backend
+            .require_complete()
+            .expect("only the small roller was diverted");
+    }
 }
 
 #[tokio::test]
@@ -320,7 +383,7 @@ async fn roller_release_keeps_forwarding_until_written() {
                 Some(CapturedInput::Rotation {
                     rotary: Rotary::Dial,
                     increments: 2,
-                    per_revolution: 180,
+                    per_revolution: DIAL_RESOLUTION,
                     ..
                 })
             ),

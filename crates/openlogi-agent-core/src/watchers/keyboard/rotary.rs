@@ -7,6 +7,7 @@
 //! throttled the way the thumb wheel's flick guard throttles it.
 
 use std::collections::{BTreeMap, HashMap};
+use std::num::NonZeroU8;
 use std::time::{Duration, Instant};
 
 use openlogi_core::binding::{Action, Binding, ButtonId, Rotary};
@@ -57,12 +58,12 @@ pub(super) struct RotaryTurn {
     /// The direction's binding key.
     pub(super) button: ButtonId,
     magnitude: u32,
-    per_revolution: u16,
+    per_revolution: NonZeroU8,
 }
 
 impl RotaryTurn {
     /// Split a signed increment count into its direction; zero is no turn.
-    pub(super) fn new(rotary: Rotary, increments: i16, per_revolution: u16) -> Option<Self> {
+    pub(super) fn new(rotary: Rotary, increments: i16, per_revolution: NonZeroU8) -> Option<Self> {
         let button = match increments.signum() {
             1 => rotary.positive(),
             -1 => rotary.negative(),
@@ -75,14 +76,9 @@ impl RotaryTurn {
         })
     }
 
-    /// Increments per revolution, treating an unknown resolution as one
-    /// step per increment.
+    /// Increments per revolution.
     fn resolution(self) -> f64 {
-        if self.per_revolution == 0 {
-            STEPS_PER_REVOLUTION
-        } else {
-            f64::from(self.per_revolution)
-        }
+        f64::from(self.per_revolution.get())
     }
 }
 
@@ -170,11 +166,11 @@ impl RotaryAccumulators {
 fn increments_per_step(turn: RotaryTurn, multiplier: f64) -> u32 {
     let step = (turn.resolution() / (STEPS_PER_REVOLUTION * multiplier)).round();
     if step.is_finite() && step >= 1.0 {
-        // Bounded by the u16 resolution, so the cast cannot truncate.
+        // Bounded by the u8 resolution, so the cast cannot truncate.
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
-            reason = "step is finite, >= 1 and at most a u16 resolution"
+            reason = "step is finite, >= 1 and at most a u8 resolution"
         )]
         let step = step as u32;
         step
@@ -201,10 +197,10 @@ fn scroll(action: &Action, turn: RotaryTurn, multiplier: f64) -> Option<ScrollDe
 mod tests {
     use super::*;
 
-    const DIAL: u16 = 180;
-    const ROLLER: u16 = 40;
+    const DIAL: NonZeroU8 = NonZeroU8::new(180).unwrap();
+    const ROLLER: NonZeroU8 = NonZeroU8::new(40).unwrap();
 
-    fn turn(rotary: Rotary, increments: i16, per_revolution: u16) -> RotaryTurn {
+    fn turn(rotary: Rotary, increments: i16, per_revolution: NonZeroU8) -> RotaryTurn {
         RotaryTurn::new(rotary, increments, per_revolution).unwrap()
     }
 
@@ -258,7 +254,7 @@ mod tests {
         let button = Rotary::Roller.positive();
         let bindings = BTreeMap::from([(button, Binding::Single(Action::Paste))]);
         let sens = ThumbwheelSensitivity::DEFAULT;
-        let per_revolution = 240;
+        let per_revolution = NonZeroU8::new(240).unwrap();
         let step = increments_per_step(
             turn(Rotary::Roller, 1, per_revolution),
             sens.scroll_multiplier(),

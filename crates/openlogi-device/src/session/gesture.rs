@@ -133,8 +133,8 @@ pub enum CapturedInput {
         rotary: Rotary,
         /// Increments turned; positive is clockwise (dial) or up (roller).
         increments: i16,
-        /// The control's increments per full revolution, `0` when unknown.
-        per_revolution: u16,
+        /// The control's increments per full revolution.
+        per_revolution: NonZeroU8,
         /// When the report arrived on the channel's read thread. Turns are
         /// judged by it, not by when the agent got to them, so a queued
         /// batch keeps the pauses between its turns.
