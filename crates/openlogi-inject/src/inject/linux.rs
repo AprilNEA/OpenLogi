@@ -162,6 +162,11 @@ fn dispatch_native(action: &Action, native: NativeAction) {
     dispatch_generic_linux_native(action, native);
 }
 
+/// Plasma's default emoji selector keybinding.
+const EMOJI_PICKER_CHORD: &str = "Super+.";
+/// GNOME's default "Open the quick settings menu" keybinding.
+const QUICK_SETTINGS_CHORD: &str = "Super+S";
+
 fn dispatch_generic_linux_native(action: &Action, native: NativeAction) {
     match native {
         // GNOME's overlay key toggles the Activities overview on a bare tap;
@@ -230,17 +235,18 @@ fn dispatch_generic_linux_native(action: &Action, native: NativeAction) {
             );
         }
         NativeAction::Sleep => sleep_system(),
-        // Plasma's emoji selector. GNOME has no global shortcut for one.
+        // GNOME has no global shortcut for an emoji picker.
         NativeAction::EmojiPicker => {
             if is_kde() {
-                press_key(&[KeyCode::KEY_LEFTMETA], KeyCode::KEY_DOT);
+                press_combo(&super::parse_shortcut(EMOJI_PICKER_CHORD));
             } else {
                 skip_unsupported_native(action);
             }
         }
-        // GNOME's default "Open the quick settings menu" keybinding.
         NativeAction::QuickSettings => {
-            gnome_key_or_skip(action, &[KeyCode::KEY_LEFTMETA], KeyCode::KEY_S);
+            gnome_or_skip(action, || {
+                press_combo(&super::parse_shortcut(QUICK_SETTINGS_CHORD));
+            });
         }
     }
 }
@@ -1690,15 +1696,16 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::{
-        HELPER_PREFIXES, InjectorLayout, KEY_CAPABILITIES, Launch, LayoutKey, LayoutLookup,
-        LayoutUnknown, MediaQueue, MprisBus, MprisCommand, PhysicalChord, PlaybackStatus,
-        ScrollOutput, Spawn, action_scroll, capture_region_mods, classify, combo,
-        desktop_switch_mods, find_entry_in, generic_linux_lock_fallback_chord, held_chord,
-        held_key, hid_usage_to_linux, hyprland_helper, hyprland_lock_fallback_chord,
-        hyprland_lock_helper, hyprland_session_from_signature, is_executable, key_ev,
-        key_phase_events, keycode, launch_entry_with, launch_program, mouse_edge_events, on_path,
-        pick_player, rel_ev, resolve_allowlisted_under, scroll_events, spawn_first, syn,
-        try_mpris_command, unheld_press, wait_with_retry,
+        EMOJI_PICKER_CHORD, HELPER_PREFIXES, InjectorLayout, KEY_CAPABILITIES, Launch, LayoutKey,
+        LayoutLookup, LayoutUnknown, MediaQueue, MprisBus, MprisCommand, PhysicalChord,
+        PlaybackStatus, QUICK_SETTINGS_CHORD, ScrollOutput, Spawn, action_scroll,
+        capture_region_mods, classify, combo, desktop_switch_mods, find_entry_in,
+        generic_linux_lock_fallback_chord, held_chord, held_key, hid_usage_to_linux,
+        hyprland_helper, hyprland_lock_fallback_chord, hyprland_lock_helper,
+        hyprland_session_from_signature, is_executable, key_ev, key_phase_events, keycode,
+        launch_entry_with, launch_program, mouse_edge_events, on_path, pick_player, rel_ev,
+        resolve_allowlisted_under, scroll_events, spawn_first, syn, try_mpris_command,
+        unheld_press, wait_with_retry,
     };
     use crate::inject::tests::NoLayout;
     use crate::inject::{HeldKey, HeldOutput, HoldTransition, KeyPhase};
@@ -1992,6 +1999,17 @@ mod tests {
         }
     }
 
+    struct French;
+
+    impl LayoutLookup for French {
+        fn layout_key(&self, ch: char) -> Result<Option<LayoutKey>, LayoutUnknown> {
+            Ok((ch == '.').then(|| LayoutKey {
+                code: KeyCode::KEY_COMMA,
+                modifiers: vec![KeyCode::KEY_LEFTSHIFT],
+            }))
+        }
+    }
+
     fn own_modifiers(combo: &KeyCombo) -> Vec<KeyCode> {
         PhysicalChord::resolve(combo, &NoLayout)
             .expect("no layout to wait for")
@@ -2033,6 +2051,27 @@ mod tests {
         assert_eq!(
             PhysicalChord::resolve(&test_combo("Ctrl+/"), &NoLayout),
             Some(physical(&[KeyCode::KEY_LEFTCTRL], KeyCode::KEY_SLASH))
+        );
+    }
+
+    #[test]
+    fn system_panel_chords_follow_the_layout() {
+        for (label, key) in [
+            (EMOJI_PICKER_CHORD, KeyCode::KEY_DOT),
+            (QUICK_SETTINGS_CHORD, KeyCode::KEY_S),
+        ] {
+            assert_eq!(
+                PhysicalChord::resolve(&crate::inject::parse_shortcut(label), &NoLayout),
+                Some(physical(&[KeyCode::KEY_LEFTMETA], key)),
+                "{label}"
+            );
+        }
+        assert_eq!(
+            PhysicalChord::resolve(&crate::inject::parse_shortcut(EMOJI_PICKER_CHORD), &French),
+            Some(physical(
+                &[KeyCode::KEY_LEFTMETA, KeyCode::KEY_LEFTSHIFT],
+                KeyCode::KEY_COMMA
+            ))
         );
     }
 
