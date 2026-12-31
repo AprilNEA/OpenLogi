@@ -145,7 +145,6 @@ make_temp_dir() {
   need_command mktemp
   temp_base=${TMPDIR:-/tmp}
   [ -d "$temp_base" ] || die "temporary directory does not exist: $temp_base"
-  umask 077
   TEMP_DIR=$(mktemp -d "${temp_base%/}/openlogi-install.XXXXXXXXXX") ||
     die "could not create a temporary directory"
 }
