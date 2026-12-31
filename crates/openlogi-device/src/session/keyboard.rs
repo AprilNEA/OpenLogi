@@ -1012,7 +1012,8 @@ impl ArmedCapture for ArmedKeys {
                     .set_mode(id, RollerReportingMode::Diverted)
                     .await
                 {
-                    warn!(roller = id.0, %error, "re-divert after wake failed — roller stays native until next wake");
+                    warn!(roller = id.0, %error, "re-divert after wake failed");
+                    return false;
                 }
             }
         }
@@ -1722,6 +1723,59 @@ mod tests {
         );
         divert_fails.store(true, Ordering::Relaxed);
         assert!(!armed.rearm().await, "a native key must restart capture");
+    }
+
+    #[tokio::test]
+    async fn a_roller_that_cannot_be_rediverted_after_wake_ends_the_session() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let divert_fails = Arc::new(AtomicBool::new(false));
+        let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder({
+            let divert_fails = Arc::clone(&divert_fails);
+            move |request| {
+                if request[2] == G && divert_fails.load(Ordering::Relaxed) {
+                    return Some(feature_error(request, 2));
+                }
+                let mut response = vec![0; 20];
+                response[..7].copy_from_slice(&request[..7]);
+                response[0] = 0x11;
+                if request[2] == 0 {
+                    response[4] = 4;
+                }
+                Some(response)
+            }
+        });
+        let channel = scripted_channel(raw).await;
+        let device = hidpp::device::Device::new(Arc::clone(&channel), 0xff)
+            .await
+            .expect("the scripted dialpad answers");
+        let dial = (RollerId(1), NonZeroU8::new(180).unwrap());
+        let armed = ArmedKeys {
+            controls: None,
+            table: Vec::new(),
+            reporting: Vec::new(),
+            keys: Arc::default(),
+            grid: Arc::default(),
+            root: device.root(),
+            channel: Arc::clone(&channel),
+            device_index: 0xff,
+            gaming: Arc::default(),
+            rollers: Some(ArmedRollers {
+                feature: MultiRollerFeature::new(channel, 0xff, G),
+                feature_index: G,
+                rollers: BTreeMap::from([(Rotary::Dial, dial)]),
+                dispatch: Arc::new(Mutex::new(BTreeMap::from([(
+                    dial.0,
+                    (Rotary::Dial, dial.1),
+                )]))),
+            }),
+            reporting_changes: None,
+            wanted: watch::channel(KeyboardWanted::default()).1,
+        };
+
+        assert!(armed.rearm().await, "a diverted dial keeps the session");
+        divert_fails.store(true, Ordering::Relaxed);
+        assert!(!armed.rearm().await, "a native dial must restart capture");
     }
 
     #[tokio::test]
