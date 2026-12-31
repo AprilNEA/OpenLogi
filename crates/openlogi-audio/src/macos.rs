@@ -447,7 +447,12 @@ mod tests {
     use std::io::Read as _;
     use std::sync::Mutex;
 
-    use super::{AudioObjectPropertyElement, Control, Located};
+    use objc2_core_audio::{kAudioHardwareNotReadyError, kAudioHardwareUnknownPropertyError};
+
+    use super::{
+        AudioObjectID, AudioObjectPropertyElement, AudioObjectPropertySelector, Control, Located,
+        Status, kAudioDevicePropertyDeviceUID, kAudioDevicePropertyModelUID, scan,
+    };
 
     #[test]
     fn only_a_complete_microphone_write_is_logged_at_info() {
@@ -545,6 +550,120 @@ mod tests {
                 assert_eq!(read, expected, "{control:?} of {channels:?}");
             }
         }
+    }
+
+    /// A scan that leaves out a microphone, or one of its two devices, reads as
+    /// an unplug or a lost control.
+    #[test]
+    fn a_failed_identity_read_fails_the_scan_until_it_works_again() {
+        for device in [YETI_INPUT, YETI_OUTPUT] {
+            for property in [kAudioDevicePropertyModelUID, kAudioDevicePropertyDeviceUID] {
+                let mut host = HostDevices::with_a_yeti();
+                let identity = host.strings.insert((device, property), Err(NOT_READY));
+
+                let failed = host.scan();
+                host.strings.insert((device, property), identity.unwrap());
+                let recovered = host.scan();
+
+                assert_eq!(failed, Err(NOT_READY), "{property:#x} of {device}");
+                assert_eq!(recovered, Ok(vec![yeti()]), "{property:#x} of {device}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_recognized_microphone_without_a_uid_fails_the_scan() {
+        for (uid, status) in [(Ok(None), -1), (Err(NO_SUCH_PROPERTY), NO_SUCH_PROPERTY)] {
+            let mut host = HostDevices::with_a_yeti();
+            host.strings
+                .insert((YETI_OUTPUT, kAudioDevicePropertyDeviceUID), uid);
+
+            assert_eq!(host.scan(), Err(status));
+        }
+    }
+
+    #[test]
+    fn an_unrecognized_device_does_not_fail_the_scan() {
+        for model in [
+            Err(NO_SUCH_PROPERTY),
+            Ok(None),
+            Ok(Some("Digital Mic")),
+            Ok(Some("Webcam:046D:085E")),
+        ] {
+            let mut host = HostDevices::with_a_yeti();
+            host.devices.insert(0, OTHER);
+            host.strings
+                .insert((OTHER, kAudioDevicePropertyModelUID), model);
+            host.strings
+                .insert((OTHER, kAudioDevicePropertyDeviceUID), Err(NOT_READY));
+
+            assert_eq!(host.scan(), Ok(vec![yeti()]), "{model:?}");
+        }
+    }
+
+    #[test]
+    fn an_unplugged_microphone_leaves_the_scan() {
+        let mut host = HostDevices::with_a_yeti();
+        host.devices.clear();
+
+        assert_eq!(host.scan(), Ok(vec![]));
+    }
+
+    const YETI_INPUT: AudioObjectID = 41;
+    const YETI_OUTPUT: AudioObjectID = 42;
+    const OTHER: AudioObjectID = 43;
+    const NOT_READY: Status = kAudioHardwareNotReadyError;
+    const NO_SUCH_PROPERTY: Status = kAudioHardwareUnknownPropertyError;
+
+    /// The audio devices of a host and what their identity strings read as.
+    struct HostDevices {
+        devices: Vec<AudioObjectID>,
+        strings: BTreeMap<
+            (AudioObjectID, AudioObjectPropertySelector),
+            Result<Option<&'static str>, Status>,
+        >,
+    }
+
+    impl HostDevices {
+        fn with_a_yeti() -> Self {
+            let model = Ok(Some("Yeti Stereo Microphone:046D:0AB7"));
+            Self {
+                devices: vec![YETI_INPUT, YETI_OUTPUT],
+                strings: BTreeMap::from([
+                    ((YETI_INPUT, kAudioDevicePropertyModelUID), model),
+                    ((YETI_OUTPUT, kAudioDevicePropertyModelUID), model),
+                    (
+                        (YETI_INPUT, kAudioDevicePropertyDeviceUID),
+                        Ok(Some("AppleUSBAudioEngine:Yeti:SN1:1")),
+                    ),
+                    (
+                        (YETI_OUTPUT, kAudioDevicePropertyDeviceUID),
+                        Ok(Some("AppleUSBAudioEngine:Yeti:SN1:2")),
+                    ),
+                ]),
+            }
+        }
+
+        /// The identity and the devices of each microphone a scan finds.
+        fn scan(&self) -> Result<Vec<(String, Vec<AudioObjectID>)>, Status> {
+            let groups = scan(
+                || Ok(self.devices.clone()),
+                |device, property| {
+                    self.strings[&(device, property)].map(|string| string.map(str::to_owned))
+                },
+            )?;
+            Ok(groups
+                .into_iter()
+                .map(|group| (group.id, group.devices))
+                .collect())
+        }
+    }
+
+    fn yeti() -> (String, Vec<AudioObjectID>) {
+        (
+            "AppleUSBAudioEngine:Yeti:SN1".to_owned(),
+            vec![YETI_INPUT, YETI_OUTPUT],
+        )
     }
 
     fn switch(control: Control, elements: &[AudioObjectPropertyElement]) -> Located {
