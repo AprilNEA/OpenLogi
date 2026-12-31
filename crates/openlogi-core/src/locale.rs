@@ -48,7 +48,8 @@ pub const SUPPORTED: &[(&str, &str)] = &[
 
 /// An unrecognized stored code is treated as "follow system" rather than
 /// failing.
-fn resolve(setting: Option<&str>) -> &'static str {
+#[must_use]
+pub fn resolve(setting: Option<&str>) -> &'static str {
     setting
         .and_then(match_supported)
         .or_else(|| {
