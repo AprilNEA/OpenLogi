@@ -554,7 +554,7 @@ fn easy_switch_channel_icons() {
 }
 
 /// A live keypad key's activation crosses the wire as its appended variant
-/// index (after the microphone action) and the key's persisted name.
+/// index (after the extra mouse buttons) and the key's persisted name.
 #[test]
 fn activate_live_key() {
     use openlogi_core::binding::Action;
@@ -563,7 +563,7 @@ fn activate_live_key() {
             page: KeypadPage::new(2).expect("page 2 exists"),
             key: GridKey::Middle,
         })),
-        "421070616765323a677269644d6964646c65",
+        "461070616765323a677269644d6964646c65",
     );
 }
 
@@ -1492,6 +1492,15 @@ fn pointer_speed_and_precision_mode() {
     );
     // Appended at the end of `Action`, so every earlier index is unchanged.
     assert_wire(&Action::TogglePrecisionMode, "36");
+}
+
+#[test]
+fn extra_mouse_button_actions() {
+    use openlogi_core::binding::Action;
+    assert_wire(&Action::MouseButton6, "42");
+    assert_wire(&Action::MouseButton7, "43");
+    assert_wire(&Action::MouseButton8, "44");
+    assert_wire(&Action::MouseButton9, "45");
 }
 
 /// Raw device values as varints, all of them past one byte.

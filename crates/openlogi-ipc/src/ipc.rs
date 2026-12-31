@@ -41,7 +41,9 @@ pub use succession::Identity;
 ///
 /// v48: `Action::MuteMicrophone` and `Agent::microphone_indicator` appended for
 ///      the default input mute action and indicator, including its display
-///      options.
+///      options. `Action::{MouseButton6, MouseButton7, MouseButton8,
+///      MouseButton9}` appended after them — extra mouse buttons 6-9 as
+///      bindable output.
 ///      `DeviceKind::Dialpad` appended, and `ButtonId` gains the
 ///      `DialLeft`/`DialRight`/`RollerUp`/`RollerDown` names — the MX
 ///      Creative Dialpad's dial and roller. `HidppOperation::WriteKeyBrightness`

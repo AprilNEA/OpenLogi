@@ -173,6 +173,7 @@ Feature coverage depends on what each device reports; the app shows only the con
 | Feature | macOS | Windows | Linux |
 | --- | --- | --- | --- |
 | Mouse button remapping and gestures | ✓ | ✓ | ✓ |
+| Mouse buttons 6–9 as actions, for apps that bind them | ✓ | — | ✓ |
 | Dedicated keyboard keys (media, emoji, screenshot, …) | ✓ | ✓ | ✓ |
 | Keyboard F-key (F1–F12) remapping | ✓ | ✓ | Keys on a grabbed Logitech node ([details](docs/CONFIGURATION.md)) |
 | MX Creative Console (keypad LCD keys, dialpad dial and roller) | ✓ | ✓ (no live volume value) | ✓ |
