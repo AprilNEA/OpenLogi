@@ -39,6 +39,11 @@ static KEYBOARD_BUS: LazyLock<Option<DbusConn>> = LazyLock::new(|| {
 
 /// `None` as well when the session has no Wayland compositor.
 pub(super) fn active_keymap() -> Result<Option<ActiveKeymap>, TimedOut> {
+    Ok(text_keymap()?.map(|(keymap, _)| keymap))
+}
+
+/// Text cannot use the shortcut reader's first-group fallback as an observation.
+pub(super) fn text_keymap() -> Result<Option<(ActiveKeymap, bool)>, TimedOut> {
     let connection = match Connection::connect_to_env() {
         Ok(connection) => connection,
         Err(e) => {
@@ -55,11 +60,17 @@ pub(super) fn active_keymap() -> Result<Option<ActiveKeymap>, TimedOut> {
             return Ok(None);
         }
     };
-    let layout = match keymap.num_layouts() {
-        0 | 1 => 0,
-        count => active_layout()?.filter(|&index| index < count).unwrap_or(0),
+    let observed = match keymap.num_layouts() {
+        0 | 1 => Some(0),
+        count => active_layout()?.filter(|&index| index < count),
     };
-    Ok(Some(ActiveKeymap { keymap, layout }))
+    Ok(Some((
+        ActiveKeymap {
+            keymap,
+            layout: observed.unwrap_or(0),
+        },
+        observed.is_some(),
+    )))
 }
 
 /// KDE's active layout as an index into the keymap; `None` elsewhere.
@@ -111,12 +122,15 @@ fn compositor_keymap(
 }
 
 /// [`EventQueue::roundtrip`] with a deadline.
-fn roundtrip(
+pub(in crate::inject::linux) fn roundtrip<State>(
     connection: &Connection,
-    queue: &mut EventQueue<KeymapFetch>,
-    fetch: &mut KeymapFetch,
+    queue: &mut EventQueue<State>,
+    fetch: &mut State,
     deadline: Instant,
-) -> io::Result<()> {
+) -> io::Result<()>
+where
+    State: Dispatch<WlCallback, Arc<AtomicBool>> + 'static,
+{
     let done = Arc::new(AtomicBool::new(false));
     connection
         .display()
