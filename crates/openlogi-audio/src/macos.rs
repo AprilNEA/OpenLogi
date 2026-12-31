@@ -8,7 +8,9 @@
 //!
 //! A control is a property on its scope's main element, or — under Apple's own
 //! driver, which publishes a feature unit's per-channel volume as it is — one
-//! property per channel. Reads use the first element, writes go to them all.
+//! property per channel. Writes go to every element. A level reads from the
+//! first one, and a switch from them all: a write that fails partway leaves the
+//! channels different, and a mute must not hide the one that is still live.
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -156,13 +158,24 @@ impl Located {
         })
     }
 
+    /// One channel that lets sound through decides the switch: a mute then reads
+    /// as off, and monitoring as on. The silent state needs every channel to
+    /// report it, so a failed read can leave the switch unknown.
     fn read_switch(
         &self,
         mut get: impl FnMut(AudioObjectID, AudioObjectPropertyAddress, u32) -> Result<u32, Status>,
     ) -> Option<bool> {
-        let (selector, _) = selectors(self.control);
-        let value = get(self.device, self.address(selector), 0_u32).ok()?;
-        Some(value != 0)
+        let (selector, scope) = selectors(self.control);
+        let audible = self.control == Control::Monitoring;
+        let mut all_read = true;
+        for &element in &self.elements {
+            match get(self.device, address(selector, scope, element), 0) {
+                Ok(value) if (value != 0) == audible => return Some(audible),
+                Ok(_) => {}
+                Err(_) => all_read = false,
+            }
+        }
+        all_read.then_some(!audible)
     }
 
     fn write(&self, value: ControlValue) -> Result<(), Status> {
