@@ -43,7 +43,6 @@ use hidpp::feature::fn_inversion::{
 };
 use hidpp::feature::hires_wheel::{self, HiResWheelEvent};
 use hidpp::feature::lock_key_state::{LockKeyStateFeature, LockKeys};
-use hidpp::feature::multi_platform::PlatformChange;
 use hidpp::feature::unified_battery::BatteryEvent;
 use hidpp::feature::wireless_device_status::WirelessDeviceStatusEvent;
 use hidpp::protocol::{v10, v20};
@@ -432,9 +431,7 @@ impl EventFeatureIndices {
         }
         // Logi Options+ takes every unsolicited `0x4531` report for a platform
         // change, whatever its function.
-        if self.multi_platform == Some(header.feature_index)
-            && PlatformChange::decode(&payload).is_some()
-        {
+        if self.multi_platform == Some(header.feature_index) {
             return Some(HidppEventSource::MultiPlatform);
         }
         // Only the report's function is trusted. Options+ reads byte 0 as the
