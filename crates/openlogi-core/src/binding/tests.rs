@@ -287,7 +287,6 @@ fn wheel_hold_clicks_with_its_click_action_and_has_no_directions() {
     assert!(binding.is_wheel_hold());
     assert!(!binding.is_gesture());
     assert_eq!(binding.click_action(), Action::Copy);
-    assert_eq!(binding.direction_action(GestureDirection::Click), None);
     assert!(!Binding::Single(Action::Copy).is_wheel_hold());
 
     binding.upgrade_to_gesture();

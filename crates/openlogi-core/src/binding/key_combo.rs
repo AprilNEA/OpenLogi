@@ -145,15 +145,6 @@ impl TryFrom<KeyComboWire> for KeyCombo {
     }
 }
 
-impl From<KeyCombo> for KeyComboWire {
-    fn from(value: KeyCombo) -> Self {
-        Self {
-            modifiers: value.modifiers.bits(),
-            key: value.key,
-        }
-    }
-}
-
 impl Serialize for KeyCombo {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where

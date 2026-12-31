@@ -58,17 +58,6 @@ impl Config {
             )
     }
 
-    /// Purely config-derived: callers cross it with the device's actual controls (a
-    /// model without the dedicated gesture button simply never captures it).
-    #[must_use]
-    pub fn gesture_mode_buttons(&self, device_key: &str) -> Vec<ButtonId> {
-        ButtonId::ALL
-            .iter()
-            .copied()
-            .filter(|b| self.is_gesture_mode(device_key, *b))
-            .collect()
-    }
-
     /// Turning it off stashes the live map in [`DeviceConfig::disabled_gestures`],
     /// so an off/on round trip hands back the user's customized arms exactly.
     ///

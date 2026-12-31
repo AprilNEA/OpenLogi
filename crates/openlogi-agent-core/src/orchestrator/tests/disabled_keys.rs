@@ -812,7 +812,7 @@ async fn offline_reload_invalidates_queued_policy_without_replacement() {
         if opt_out {
             config.devices.get_mut(&key).expect("config").enabled = false;
         } else {
-            config.clear_disabled_keys(&key);
+            config.devices.get_mut(&key).expect("config").disabled_keys = None;
         }
         orchestrator.reload_config(config);
         drop(lease);

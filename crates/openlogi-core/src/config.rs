@@ -99,14 +99,6 @@ pub struct Config {
     /// Cross-machine Flow handoff configuration.
     #[serde(default, skip_serializing_if = "FlowConfig::is_default")]
     pub flow: FlowConfig,
-    #[serde(skip)]
-    // The field stays in every build: `Config::ephemeral()` is public API, and a
-    // field that exists conditionally is a struct whose shape depends on a feature.
-    #[cfg_attr(
-        not(feature = "fs"),
-        expect(dead_code, reason = "only the `fs` half suppresses a save")
-    )]
-    ephemeral: bool,
     /// Normally keyed by the device's own identity such as `"unit:6be9d300"` — or,
     /// for a device that reports none, by the route it was reached on, such as
     /// `"receiver:abc123:slot:2"`. A serial-less camera's custom name instead uses
@@ -132,7 +124,6 @@ impl Default for Config {
             selected_device: None,
             flow: FlowConfig::default(),
             devices: BTreeMap::new(),
-            ephemeral: false,
             keyboard: KeyboardConfig::default(),
             apps: AppAliases::default(),
         }
@@ -140,15 +131,11 @@ impl Default for Config {
 }
 
 impl Config {
-    /// [`Self::save_atomic`] is a no-op. For tests that drive the state layer's
-    /// persistence paths — with a default config those would overwrite the
-    /// developer's real `config.toml` with test fixtures.
+    /// A default configuration for in-memory callers. Persistence belongs to
+    /// the caller's `ConfigFile`, not to this document.
     #[must_use]
     pub fn ephemeral() -> Self {
-        Self {
-            ephemeral: true,
-            ..Self::default()
-        }
+        Self::default()
     }
 
     /// Keyboard bindings are device-agnostic: one map applies across all keyboards.

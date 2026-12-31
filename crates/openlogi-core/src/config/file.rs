@@ -281,15 +281,6 @@ impl Config {
         ConfigFile::load_from_path(path).map(|(config, _)| config)
     }
 
-    /// Long-lived writers should retain and use [`ConfigFile`] so concurrent edits
-    /// can be detected.
-    pub fn save_atomic(&self) -> Result<(), ConfigError> {
-        if self.ephemeral {
-            return Ok(());
-        }
-        self.save_to_path(&paths::config_path()?)
-    }
-
     /// Preserves comments in the current content of `path`. Long-lived writers
     /// should use [`ConfigFile::save`].
     pub fn save_to_path(&self, path: &Path) -> Result<(), ConfigError> {

@@ -14,8 +14,8 @@ use super::{
     ThumbwheelSensitivity,
 };
 use crate::binding::{
-    Action, ActionRingConfig, ActionRingIcon, ActionRingSize, ActionRingSlot, Binding, ButtonId,
-    GKeyProfile, GamingLayout, KeypadPage, RingAction, default_binding_on,
+    Action, ActionRingConfig, ActionRingSize, Binding, ButtonId, GKeyProfile, GamingLayout,
+    KeypadPage, default_binding_on,
 };
 use crate::hid::{Dpi, PointerSpeed, ReportRate};
 
@@ -71,36 +71,6 @@ impl Config {
             .or_default()
             .action_ring
             .size = size;
-    }
-
-    /// Replace or clear one slot in the default Actions Ring layout.
-    pub fn set_action_ring_slot(
-        &mut self,
-        device_key: &str,
-        slot: ActionRingSlot,
-        action: Option<RingAction>,
-    ) {
-        self.devices
-            .entry(device_key.to_string())
-            .or_default()
-            .action_ring
-            .default
-            .set_action(slot, action);
-    }
-
-    /// Set or restore the action-derived icon for one default ring slot.
-    pub fn set_action_ring_icon(
-        &mut self,
-        device_key: &str,
-        slot: ActionRingSlot,
-        icon: Option<ActionRingIcon>,
-    ) {
-        self.devices
-            .entry(device_key.to_string())
-            .or_default()
-            .action_ring
-            .default
-            .set_icon(slot, icon);
     }
 
     /// The ordered DPI preset list for `device_key`.
@@ -323,13 +293,6 @@ impl Config {
             device
                 .host_switch_targets
                 .retain(|target| target != target_key);
-        }
-    }
-
-    /// Return `device_key` to unmanaged Disable Keys state.
-    pub fn clear_disabled_keys(&mut self, device_key: &str) {
-        if let Some(device) = self.devices.get_mut(device_key) {
-            device.disabled_keys = None;
         }
     }
 

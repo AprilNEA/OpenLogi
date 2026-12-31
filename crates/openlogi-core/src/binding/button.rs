@@ -168,29 +168,11 @@ impl ButtonId {
         })
     }
 
-    /// The profile and key this button addresses, for a G-key.
-    #[must_use]
-    pub const fn g_key_slot(self) -> Option<GKeySlot> {
-        match self {
-            Self::GKey(slot) => Some(slot),
-            _ => None,
-        }
-    }
-
     /// The primary L/R clicks always pass through (suppressing them would brick
     /// the mouse), and the DPI / thumb / dedicated gesture controls aren't
     /// visible to the OS hook at all (they're captured over HID++).
     #[must_use]
     pub fn is_os_hook_button(self) -> bool {
-        matches!(
-            self,
-            ButtonId::MiddleClick | ButtonId::Back | ButtonId::Forward
-        )
-    }
-
-    /// Whether this button may use the OS hook's hold-and-swipe gesture path.
-    #[must_use]
-    pub fn is_os_hook_gesture_source(self) -> bool {
         matches!(
             self,
             ButtonId::MiddleClick | ButtonId::Back | ButtonId::Forward
@@ -229,7 +211,7 @@ impl ButtonId {
     /// may further narrow this set at capture time.
     #[must_use]
     pub fn supports_gesture_mode(self) -> bool {
-        self.is_os_hook_gesture_source() || self.is_hidpp_gesture_source()
+        self.is_os_hook_button() || self.is_hidpp_gesture_source()
     }
 
     /// Both directions of the string form read this one table; `unit_name` is a

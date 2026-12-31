@@ -110,12 +110,6 @@ impl SwipeAccumulator {
         self.moved_at = None;
     }
 
-    /// Lets callers detect rising and falling edges without a second flag.
-    #[must_use]
-    pub fn is_holding(&self) -> bool {
-        self.held_since.is_some()
-    }
-
     /// Returns a direction the instant travel commits, then restarts travel so
     /// the same hold can commit again.
     pub fn accumulate(&mut self, dx: i32, dy: i32) -> Option<GestureDirection> {
@@ -608,7 +602,6 @@ mod tests {
     #[test]
     fn accumulator_ignores_motion_when_not_holding() {
         let mut acc = SwipeAccumulator::default();
-        assert!(!acc.is_holding());
         assert_eq!(acc.accumulate(GESTURE_SWIPE_THRESHOLD + 100, 0), None);
     }
 

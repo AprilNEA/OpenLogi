@@ -196,18 +196,6 @@ impl Binding {
         }
     }
 
-    /// The action bound to `direction`, if this is a gesture binding.
-    #[must_use]
-    pub fn direction_action(&self, direction: GestureDirection) -> Option<&Action> {
-        match self {
-            Binding::Single(_)
-            | Binding::LongPress(_)
-            | Binding::WheelHold(_)
-            | Binding::DragHold(_) => None,
-            Binding::Gesture(map) => map.get(&direction),
-        }
-    }
-
     /// Whether this binding drives raw-XY swipe capture.
     #[must_use]
     pub fn is_gesture(&self) -> bool {
