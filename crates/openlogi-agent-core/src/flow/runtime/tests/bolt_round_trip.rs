@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, watch};
 
 use super::{Binding, FlowRuntime, FlowStart, Host, WAIT, loopback, wait_for_link};
 use crate::flow::devices::InventoryDevice;
-use crate::flow::edge::{EdgeCrossing, EdgeSide, Velocity};
+use crate::flow::edge::{EdgeCrossing, Velocity};
 use crate::flow::handoff::ARM_TIMEOUT;
 use crate::flow::runtime::clipboard::Clipboard;
 use crate::flow::test_support::{
@@ -247,10 +247,10 @@ impl Pair {
 }
 
 pub(super) async fn cross(host: &Host) {
-    cross_at(host, EdgeSide::Right).await;
+    cross_at(host, FlowEdge::Right).await;
 }
 
-async fn cross_at(host: &Host, side: EdgeSide) {
+async fn cross_at(host: &Host, side: FlowEdge) {
     let crossing = EdgeCrossing {
         side,
         t: 0.5,
@@ -331,7 +331,7 @@ async fn an_edited_layout_and_device_list_apply_without_reconnecting() {
 
     cross(&pair.left).await;
     pair.assert_no_switch().await;
-    cross_at(&pair.left, EdgeSide::Left).await;
+    cross_at(&pair.left, FlowEdge::Left).await;
     assert_eq!(pair.next_switch().await, (MOUSE_UNIT, LEFT, RIGHT));
     pair.radio.place(MOUSE_UNIT, RIGHT);
     wait_for_local_hold(&pair.right, MOUSE_UNIT, true).await;

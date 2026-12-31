@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use openlogi_core::config::{FlowConfig, FlowEdge, FlowPeer, FlowPeerName, FlowPublicKey};
+use openlogi_core::config::{FlowConfig, FlowPeer, FlowPeerName, FlowPublicKey};
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_flow::frame::{Envelope, FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
@@ -23,7 +23,7 @@ use super::link::NOTIFY_TIMEOUT;
 use super::sender::{self, FlowHardware, Negotiation, SendReport};
 use super::{Event, unix_millis};
 use crate::flow::devices::{InventoryDevice, OutgoingDevice, Presence};
-use crate::flow::edge::{ArmedSides, EdgeCrossing, EdgeSide};
+use crate::flow::edge::{ArmedSides, EdgeCrossing};
 use crate::flow::follow_up::{FollowUp, Validity};
 use crate::flow::handoff::{
     ArmDecision, CancelOutcome, CompletedTransfer, IncomingLedger, entry_point,
@@ -67,7 +67,7 @@ pub(super) struct ActorInputs {
     pub(super) events: mpsc::Receiver<Event>,
     pub(super) events_tx: mpsc::Sender<Event>,
     pub(super) crossings: mpsc::Receiver<EdgeCrossing>,
-    pub(super) pointer_found: oneshot::Receiver<bool>,
+    pub(super) sees_edges: watch::Receiver<bool>,
     pub(super) stop: watch::Receiver<bool>,
 }
 
@@ -105,7 +105,7 @@ pub(super) struct Actor {
     /// this session has no pointer probe (Wayland, or no display). Incoming
     /// handoffs still work; only outgoing ones need a crossing.
     crossings_open: bool,
-    pointer_found: Option<oneshot::Receiver<bool>>,
+    sees_edges: watch::Receiver<bool>,
     stop: watch::Receiver<bool>,
 }
 
@@ -129,7 +129,7 @@ impl Actor {
             events,
             events_tx,
             crossings,
-            pointer_found,
+            sees_edges,
             stop,
         } = inputs;
         let config = Arc::clone(&configs.borrow_and_update());
@@ -154,7 +154,7 @@ impl Actor {
             events_tx,
             crossings,
             crossings_open: true,
-            pointer_found: Some(pointer_found),
+            sees_edges,
             stop,
         };
         actor.publish_state();
@@ -200,10 +200,9 @@ impl Actor {
                     self.inventory_changed();
                 }
                 () = sleep_until(deadline) => self.expire(),
-                found = pointer_answer(&mut self.pointer_found) => {
-                    if let Some(found) = found {
-                        self.observable.set_flow_pointer(found);
-                    }
+                // No longer polled once the pointer thread is gone.
+                Ok(()) = self.sees_edges.changed() => {
+                    self.observable.set_flow_pointer(*self.sees_edges.borrow_and_update());
                 }
                 proof = self.arrivals.join_next(), if !self.arrivals.is_empty() => {
                     if let Some(Ok(Some(device))) = proof {
@@ -279,7 +278,7 @@ impl Actor {
                     .iter()
                     .any(|peer| peer.name == layout.peer && peer.link == LinkState::Connected)
             })
-            .map(|layout| edge_side(layout.edge));
+            .map(|layout| layout.edge);
         self.pointer.configure(PointerSettings {
             sides: ArmedSides::from_sides(sides),
             require_modifier: self.config.require_modifier,
@@ -297,7 +296,7 @@ impl Actor {
             .config
             .layout()
             .iter()
-            .find(|layout| edge_side(layout.edge) == crossing.side)
+            .find(|layout| layout.edge == crossing.side)
             .and_then(|layout| self.peers.iter().find(|peer| peer.name == layout.peer))
         else {
             return;
@@ -687,25 +686,6 @@ impl Actor {
 /// older than what they hold, so counting from zero again would be ignored.
 fn initial_revision() -> u64 {
     unix_millis()
-}
-
-const fn edge_side(edge: FlowEdge) -> EdgeSide {
-    match edge {
-        FlowEdge::Left => EdgeSide::Left,
-        FlowEdge::Right => EdgeSide::Right,
-        FlowEdge::Top => EdgeSide::Top,
-        FlowEdge::Bottom => EdgeSide::Bottom,
-    }
-}
-
-/// `None` when the thread ended without an answer. Waits forever after that.
-async fn pointer_answer(found: &mut Option<oneshot::Receiver<bool>>) -> Option<bool> {
-    let Some(answer) = found else {
-        return std::future::pending().await;
-    };
-    let answer = answer.await.ok();
-    *found = None;
-    answer
 }
 
 async fn sleep_until(deadline: Option<Instant>) {

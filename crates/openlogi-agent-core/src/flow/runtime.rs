@@ -30,7 +30,7 @@ use openlogi_flow::transport::{
     FlowEndpoint, IncomingRpc, MachineIdentity, PeerTrust, TransportError,
 };
 use thiserror::Error;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
@@ -237,11 +237,9 @@ impl FlowRuntime {
         let crossings = crossings_tx.clone();
         // Through the actor, not straight to the observable: the thread of a
         // generation that fails to start can answer after the next one's.
-        let (found_tx, pointer_found) = oneshot::channel();
-        let pointer = PointerThread::start(probe, crossings_tx, move |found| {
-            let _ = found_tx.send(found);
-        })
-        .map_err(FlowRuntimeError::Pointer)?;
+        let (sees_edges_tx, sees_edges) = watch::channel(false);
+        let pointer = PointerThread::start(probe, crossings_tx, sees_edges_tx)
+            .map_err(FlowRuntimeError::Pointer)?;
         let waker = pointer.waker();
 
         let mut writers = Vec::with_capacity(peer_keys.len());
@@ -266,7 +264,7 @@ impl FlowRuntime {
                 events: events_rx,
                 events_tx: events_tx.clone(),
                 crossings: crossings_rx,
-                pointer_found,
+                sees_edges,
                 stop: stop_rx.clone(),
             },
         );
