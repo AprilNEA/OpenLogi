@@ -2,15 +2,18 @@
 //! ([`openlogi_ipc::LockKeyObservation`]); this module only draws it.
 
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, FontWeight, Hsla,
-    IntoElement, ParentElement, Render, Size, Styled, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, div, px, svg,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Context, FontWeight, Hsla, IntoElement,
+    ParentElement, Render, Size, Styled, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, div, px, svg,
 };
 use openlogi_core::device::LockKey;
 use openlogi_ipc::LockKeyChange;
 use openlogi_ui::action_icons::LOCK_KEY_ICON;
 use openlogi_ui::color::{self, neutral};
-use tracing::warn;
+
+use crate::backlight::open_window;
+use crate::notice::indicator_bounds;
+use crate::platform::IndicatorBackend;
 
 /// Wide enough for the longest translated title on one line.
 const WIDTH: f32 = 360.0;
@@ -93,14 +96,16 @@ pub(crate) async fn present(cx: &mut AsyncApp, shown: Option<LockKeyChange>) {
     };
     let title = window_title();
     if open.is_empty() {
-        let options = cx.update(window_options);
-        let opened = cx.open_window(options, move |window, cx| {
-            window.set_window_title(&title);
-            cx.new(|_| LockKeyView { change })
-        });
-        if let Err(error) = opened.await {
-            warn!(%error, "could not open the lock-key indicator window");
-        }
+        let options = cx.update(|cx| window_options(cx));
+        open_window(options, IndicatorBackend::current(), async |options| {
+            let title = title.clone();
+            cx.open_window(options, move |window, cx| {
+                window.set_window_title(&title);
+                cx.new(|_| LockKeyView { change })
+            })
+            .await
+        })
+        .await;
         return;
     }
     for view in open {
@@ -112,8 +117,8 @@ pub(crate) async fn present(cx: &mut AsyncApp, shown: Option<LockKeyChange>) {
     }
 }
 
-fn window_options(cx: &mut App) -> WindowOptions {
-    let bounds = Bounds::centered(None, Size::new(px(WIDTH), px(HEIGHT)), cx);
+fn window_options(cx: &App) -> WindowOptions {
+    let bounds = indicator_bounds(cx, Size::new(px(WIDTH), px(HEIGHT)));
     WindowOptions {
         titlebar: None,
         focus: false,

@@ -114,9 +114,19 @@ pub(crate) fn stack_size(count: usize) -> Size<Pixels> {
     )
 }
 
+/// Where the lock-key and backlight indicators open: level with the notices, on
+/// the primary display.
+pub(crate) fn indicator_bounds(cx: &App, size: Size<Pixels>) -> gpui::Bounds<Pixels> {
+    let origin = cx
+        .primary_display()
+        .map_or_else(gpui::Point::default, |display| {
+            bottom_centre(display.visible_bounds(), size)
+        });
+    gpui::Bounds::new(origin, size)
+}
+
 /// Windows places the notice in physical pixels instead (see
-/// `platform/windows.rs`), so only the other platforms and the tests use this.
-#[cfg(any(not(windows), test))]
+/// `platform/windows.rs`).
 pub(crate) fn bottom_centre(
     area: gpui::Bounds<Pixels>,
     window: Size<Pixels>,

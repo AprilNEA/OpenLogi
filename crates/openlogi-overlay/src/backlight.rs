@@ -1,13 +1,14 @@
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, IntoElement, ParentElement,
-    Render, Size, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, div, px,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Context, IntoElement, ParentElement, Render,
+    Size, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions, div, px,
 };
 use openlogi_core::hid::backlight::max_backlight_level;
 use openlogi_ipc::BacklightObservation;
 use openlogi_ui::color::{self, neutral};
 use tracing::debug;
 
+use crate::notice::indicator_bounds;
 use crate::platform::{self, IndicatorBackend};
 
 pub(crate) struct BacklightView {
@@ -72,8 +73,8 @@ fn relative_level(level: u8, max_level: u8) -> f32 {
     }
 }
 
-pub(crate) fn window_options(cx: &mut App) -> WindowOptions {
-    let bounds = Bounds::centered(None, Size::new(px(280.0), px(88.0)), cx);
+pub(crate) fn window_options(cx: &App) -> WindowOptions {
+    let bounds = indicator_bounds(cx, Size::new(px(280.0), px(88.0)));
     WindowOptions {
         titlebar: None,
         focus: false,
@@ -124,7 +125,7 @@ pub(crate) async fn present(cx: &mut AsyncApp, observation: &BacklightObservatio
         return;
     }
     if open.is_empty() {
-        let options = cx.update(window_options);
+        let options = cx.update(|cx| window_options(cx));
         let opened = open_window(options, IndicatorBackend::current(), async |options| {
             let title = title.clone();
             let observation = observation.clone();
@@ -167,7 +168,7 @@ mod tests {
         ]);
 
         for (backend, reject_layer, expected) in cases {
-            let options = cx.update(window_options);
+            let options = cx.update(|cx| window_options(cx));
             let bounds = options.window_bounds;
             let mut attempted = Vec::new();
             let opened = block_on(open_window(options, backend, async |options| {
