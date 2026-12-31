@@ -1,6 +1,6 @@
 module
 
-public import OpenLogi.LabelLeaders.Model
+public import OpenLogi.Leaders.Model
 public import Mathlib.Algebra.Order.Field.Basic
 public import Mathlib.Tactic.FieldSimp
 public import Mathlib.Tactic.Linarith
@@ -9,22 +9,23 @@ public import Mathlib.Tactic.Positivity
 public import Mathlib.Tactic.Ring
 
 /-!
-# Mouse label leaders: no crossing
+# Callout leaders: dealing out the cards of one edge
 
-For any number of controls anywhere on the model, `uncrossed_placeSide` shows that no two leaders on
-one side cross, and `perm_placeSide` that every control gets one card.
+For any number of controls anywhere on the model, `uncrossed_uncross` shows that no two leaders of
+one edge cross once `uncross` has dealt out the cards, and `perm_uncross` that every control gets
+one card.
 
-`deal` gives the lowest card to a control whose leader has every other leader on one side of a
+`deal` gives the last card to a control whose leader has every other leader on one side of a
 straight line. Two segments on opposite sides of a line do not cross (`not_cross_of_separated`), so
-each case of the proof names its line: the height of the card, the height of the lowest control, or
-the slanted run of the leader, extended.
+each case of the proof names its line: the position of the card, the position of the last control,
+or the slanted run of the leader, extended.
 -/
 
 @[expose] public section
 
-namespace OpenLogi.LabelLeaders
+namespace OpenLogi.Leaders
 
-/-! ### Card heights rise -/
+/-! ### Card positions -/
 
 private theorem pushGroup_pairwise {groups : List Group} (g : Group)
     (h : groups.Pairwise fun a b ↦ b.mean ≤ a.mean) :
@@ -81,37 +82,85 @@ private theorem starts_spec (groups : List Group) (first last : ℚ)
     exact max_le_max le_rfl (min_le_min hab le_rfl)
   · simp [List.length_flatMap, List.map_reverse, List.sum_reverse]
 
-theorem length_spread (ideal : List ℚ) (spacing lo hi : ℚ) :
-    (spread ideal spacing lo hi).length = ideal.length := by
-  have hfold := foldl_pushGroup (groups := []) (gs := List.zipWith
-    (fun target offset ↦ (⟨target - offset, 1⟩ : Group)) ideal
-    ((List.range ideal.length).map fun i : ℕ ↦ spacing * i))
+private theorem spreadAt_groups (ideal offsets : List ℚ) :
+    let groups := (List.zipWith (fun target offset ↦ (⟨target - offset, 1⟩ : Group)) ideal
+      offsets).foldl pushGroup []
+    groups.Pairwise (fun a b ↦ b.mean ≤ a.mean) ∧
+      (groups.map Group.count).sum = min ideal.length offsets.length := by
+  have := foldl_pushGroup (groups := []) (gs := List.zipWith
+    (fun target offset ↦ (⟨target - offset, 1⟩ : Group)) ideal offsets)
     (fun g hg ↦ by
       obtain ⟨i, _, rfl⟩ := List.mem_iff_getElem.1 hg
       simp) List.Pairwise.nil
-  simp only [spread, List.length_zipWith, (starts_spec _ _ _ hfold.1).2, hfold.2]
-  simp
+  simpa using this
 
-/-- Every card sits below the one before it. -/
+theorem length_spreadAt (ideal offsets : List ℚ) (lo hi : ℚ) :
+    (spreadAt ideal offsets lo hi).length = min ideal.length offsets.length := by
+  have h := spreadAt_groups ideal offsets
+  simp only [spreadAt, List.length_zipWith, (starts_spec _ _ _ h.1).2, h.2]
+  omega
+
+/-- Neighbouring cards keep at least the distance between their offsets. -/
+theorem spreadAt_gap (ideal offsets : List ℚ) (lo hi : ℚ) {i j : ℕ} (hij : i < j)
+    (hj : j < (spreadAt ideal offsets lo hi).length) :
+    offsets[j]'(by rw [length_spreadAt] at hj; omega) -
+        offsets[i]'(by rw [length_spreadAt] at hj; omega) ≤
+      (spreadAt ideal offsets lo hi)[j] - (spreadAt ideal offsets lo hi)[i] := by
+  have h := spreadAt_groups ideal offsets
+  have hstarts := fun first last ↦ List.pairwise_iff_getElem.1 (starts_spec _ first last h.1).1
+  simp only [spreadAt, List.length_zipWith, lt_min_iff] at hj
+  simp only [spreadAt, List.getElem_zipWith]
+  linarith [hstarts _ _ i j (hij.trans hj.1) hj.1 hij]
+
+theorem pairwise_spreadAt (ideal : List ℚ) {offsets : List ℚ} (lo hi : ℚ)
+    (h : offsets.Pairwise (· < ·)) : (spreadAt ideal offsets lo hi).Pairwise (· < ·) := by
+  rw [List.pairwise_iff_getElem] at h ⊢
+  intro i j hi' hj' hij
+  have := spreadAt_gap ideal offsets lo hi hij hj'
+  rw [length_spreadAt] at hi' hj'
+  linarith [h i j (by omega) (by omega) hij]
+
+/-- Cards that fit between `lo` and `hi` stay there. -/
+theorem spreadAt_mem (ideal : List ℚ) {offsets : List ℚ} {lo hi : ℚ}
+    (h : ∀ o ∈ offsets, 0 ≤ o ∧ o ≤ offsets.getLastD 0) (hfit : lo + offsets.getLastD 0 ≤ hi)
+    {c : ℚ} (hc : c ∈ spreadAt ideal offsets lo hi) : lo ≤ c ∧ c ≤ hi := by
+  have hlast : lo ≤ hi - offsets.getLastD 0 := by linarith
+  simp only [spreadAt, ite_eq_left hlast] at hc
+  obtain ⟨start, hstart, offset, hoffset, rfl⟩ :
+      ∃ start ∈ _, ∃ offset ∈ offsets, start + offset = c := by
+    obtain ⟨i, hi', rfl⟩ := List.mem_iff_getElem.1 hc
+    exact ⟨_, List.getElem_mem _, _, List.getElem_mem _, List.getElem_zipWith.symm⟩
+  obtain ⟨g, -, hg⟩ := List.mem_flatMap.1 hstart
+  obtain rfl := List.eq_of_mem_replicate hg
+  obtain ⟨h₀, h₁⟩ := h offset hoffset
+  constructor
+  · linarith [le_max_left lo (min g.mean (hi - offsets.getLastD 0))]
+  · linarith [max_le hlast (min_le_right g.mean (hi - offsets.getLastD 0))]
+
+/-- Every card of a side sits past the one before it. -/
 theorem pairwise_spread (ideal : List ℚ) {spacing : ℚ} (lo hi : ℚ) (h : 0 < spacing) :
     (spread ideal spacing lo hi).Pairwise (· < ·) := by
-  have hfold := foldl_pushGroup (groups := []) (gs := List.zipWith
-    (fun target offset ↦ (⟨target - offset, 1⟩ : Group)) ideal
-    ((List.range ideal.length).map fun i : ℕ ↦ spacing * i))
-    (fun g hg ↦ by
-      obtain ⟨i, _, rfl⟩ := List.mem_iff_getElem.1 hg
-      simp) List.Pairwise.nil
-  have hstarts := fun first last ↦ (starts_spec _ first last hfold.1).1
-  simp only [spread]
-  generalize (if lo ≤ hi - spacing * ((ideal.length : ℚ) - 1) then lo else _) = first
-  generalize (if lo ≤ hi - spacing * ((ideal.length : ℚ) - 1) then _ else _) = last
-  have hs := List.pairwise_iff_getElem.1 (hstarts first last)
-  rw [List.pairwise_iff_getElem]
-  intro i j hi' hj' hij
-  simp only [List.length_zipWith, lt_min_iff] at hi' hj'
-  simp only [List.getElem_zipWith, List.getElem_map, List.getElem_range]
-  have hcast : (i : ℚ) < j := by exact_mod_cast hij
-  exact add_lt_add_of_le_of_lt (hs i j hi'.1 hj'.1 hij) (mul_lt_mul_of_pos_left hcast h)
+  refine pairwise_spreadAt _ _ _ (List.pairwise_map.2 (List.pairwise_lt_range.imp fun hij ↦ ?_))
+  exact mul_lt_mul_of_pos_left (by exact_mod_cast hij) h
+
+theorem length_spread (ideal : List ℚ) (spacing lo hi : ℚ) :
+    (spread ideal spacing lo hi).length = ideal.length := by
+  simp [spread, length_spreadAt]
+
+/-- Cards of a side that fit between `lo` and `hi` stay there. -/
+theorem spread_mem (ideal : List ℚ) {spacing lo hi : ℚ} (h : 0 ≤ spacing)
+    (hfit : lo + ((ideal.length - 1 : ℕ) : ℚ) * spacing ≤ hi) {c : ℚ}
+    (hc : c ∈ spread ideal spacing lo hi) : lo ≤ c ∧ c ≤ hi := by
+  have hlast : ((List.range ideal.length).map fun i : ℕ ↦ spacing * i).getLastD 0 =
+      ((ideal.length - 1 : ℕ) : ℚ) * spacing := by
+    cases ideal with
+    | nil => simp
+    | cons a ideal => simp [List.range_succ, mul_comm]
+  refine spreadAt_mem _ (fun o ho ↦ ?_) (by rwa [hlast]) hc
+  obtain ⟨i, hi', rfl⟩ := List.mem_map.1 ho
+  rw [hlast, mul_comm]
+  refine ⟨by positivity, mul_le_mul_of_nonneg_right ?_ h⟩
+  exact_mod_cast Nat.le_sub_one_of_lt (List.mem_range.1 hi')
 
 /-! ### Segments on opposite sides of a line -/
 
@@ -483,7 +532,7 @@ private theorem segmentsCross_stub {inset t L T L' : ℚ} {p : Point} (hinset : 
 
 /-- Leaders that do not cross up to `stub` outside the silhouette do not cross further out: there,
 every leader runs straight at the height of its own card. -/
-private theorem not_routesCross_of_stub {inset L L' : ℚ} {p q : Point} (hinset : stub ≤ inset)
+theorem not_routesCross_of_stub {inset L L' : ℚ} {p q : Point} (hinset : stub ≤ inset)
     (hp : 0 ≤ p.1) (hq : 0 ≤ q.1) (h : ¬ RoutesCross (route stub L p) (route stub L' q)) :
     ¬ RoutesCross (route inset L p) (route inset L' q) := by
   have hstub : (0 : ℚ) < stub := by norm_num [stub]
@@ -502,30 +551,31 @@ private theorem not_routesCross_of_stub {inset L L' : ℚ} {p q : Point} (hinset
     simp only [orient] at this
     nlinarith [mul_self_nonneg ((-inset - turn L p) * (L' - L))]
 
-/-- No two leaders on a side cross, wherever the controls are on the model and however many there
-are, up to cards at any distance of at least `stub` from the silhouette. -/
-theorem uncrossed_placeSide {inset : ℚ} (hinset : stub ≤ inset) {grouped byHeight : List Point}
-    (hgrouped : ∀ s ∈ grouped, 0 ≤ s.1) (hbyHeight : ∀ s ∈ byHeight, 0 ≤ s.1) {spacing : ℚ}
-    (hspacing : 0 < spacing) (lo hi : ℚ) :
-    Uncrossed inset (placeSide grouped byHeight spacing lo hi) := by
-  simp only [placeSide]
+/-- No two leaders of an edge cross, wherever the controls are on the model and however many there
+are, up to cards at any distance of at least `stub` from the edge. -/
+theorem uncrossed_uncross {inset : ℚ} (hinset : stub ≤ inset) {placed : List (Point × ℚ)}
+    (hspots : ∀ a ∈ placed, 0 ≤ a.1.1) (hcards : (placed.map Prod.snd).Pairwise (· < ·)) :
+    Uncrossed inset (uncross placed) := by
+  simp only [uncross]
   split_ifs with h
-  · refine h.imp_of_mem fun ha hb hab ↦ ?_
-    exact not_routesCross_of_stub hinset (hgrouped _ (List.of_mem_zip ha).1)
-      (hgrouped _ (List.of_mem_zip hb).1) hab
-  · refine uncrossed_deal hinset (fun s hs ↦ ?_) ?_
-    · have : (0 : ℚ) ≤ stub := by norm_num [stub]
-      linarith [hbyHeight s hs]
-    · exact List.pairwise_reverse.2 (pairwise_spread _ _ _ hspacing)
+  · exact h.imp_of_mem fun ha hb hab ↦
+      not_routesCross_of_stub hinset (hspots _ ha) (hspots _ hb) hab
+  · refine uncrossed_deal hinset (fun s hs ↦ ?_) (List.pairwise_reverse.2 hcards)
+    obtain ⟨a, ha, rfl⟩ := List.mem_map.1 hs
+    have : (0 : ℚ) ≤ stub := by norm_num [stub]
+    linarith [hspots a ha]
 
 /-- Every control gets one card. -/
-theorem perm_placeSide {grouped byHeight : List Point} (h : grouped.Perm byHeight)
-    (spacing lo hi : ℚ) :
-    ((placeSide grouped byHeight spacing lo hi).map Prod.fst).Perm byHeight := by
-  simp only [placeSide]
+theorem perm_uncross (placed : List (Point × ℚ)) :
+    ((uncross placed).map Prod.fst).Perm (placed.map Prod.fst) ∧
+      ((uncross placed).map Prod.snd).Perm (placed.map Prod.snd) := by
+  simp only [uncross]
   split_ifs
-  · rw [List.map_fst_zip (by simp [length_spread])]
-    exact h
-  · exact (perm_deal (by simp [length_spread])).1
+  · exact ⟨.refl _, .refl _⟩
+  · obtain ⟨h₁, h₂⟩ := perm_deal (cards := (placed.map Prod.snd).reverse)
+      (spots := placed.map Prod.fst) (by simp)
+    refine ⟨h₁, ?_⟩
+    rw [h₂]
+    exact List.reverse_perm _
 
-end OpenLogi.LabelLeaders
+end OpenLogi.Leaders
