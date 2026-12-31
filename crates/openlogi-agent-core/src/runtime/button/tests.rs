@@ -343,7 +343,8 @@ fn hook_actions_retain_the_press_time_target_across_focus_changes() {
     })
     .expect("button worker should start");
     let input = owner.input();
-    let target = ActionDispatchTarget::SafariProcess(417);
+    let target =
+        ActionDispatchTarget::SafariProcess(openlogi_core::app::ProcessId::new(417).unwrap());
     let token = input
         .try_hook_down_with_target(None, ButtonId::Back, None, target)
         .expect("Safari down should be queued");
@@ -393,7 +394,8 @@ fn hidpp_edges_and_pulses_retain_their_press_time_targets() {
         .expect("button worker should start");
         let input = owner.input();
         let session = HidppSessionId::with_epoch("mouse-a", 7);
-        let safari = ActionDispatchTarget::for_pointer(pointer, || Some(417));
+        let safari =
+            ActionDispatchTarget::for_pointer(pointer, || openlogi_core::app::ProcessId::new(417));
         let keyboard = ActionDispatchTarget::for_pointer(pointer, || None);
 
         input
@@ -430,7 +432,7 @@ fn pointer_change_cancels_old_target_but_preserves_keyboard_and_new_target() {
     let bound = Binding::Single(Action::Copy);
     for old in [
         PointerTarget::Window {
-            process_id: 41,
+            process_id: openlogi_core::app::ProcessId::new(41).unwrap(),
             window_id: 7,
         },
         PointerTarget::Unavailable,
@@ -445,7 +447,9 @@ fn pointer_change_cancels_old_target_but_preserves_keyboard_and_new_target() {
                 None,
                 ButtonId::Back,
                 Some(&bound),
-                ActionDispatchTarget::for_pointer(Some(PointerPress::distinct(old)), || Some(417)),
+                ActionDispatchTarget::for_pointer(Some(PointerPress::distinct(old)), || {
+                    openlogi_core::app::ProcessId::new(417)
+                }),
             )
             .expect("old down");
         let new_press = input
@@ -499,7 +503,7 @@ fn pointer_change_retargets_a_gesture_hold_instead_of_canceling_it() {
         .expect("worker");
     let input = owner.input();
     let old = PointerTarget::Window {
-        process_id: 41,
+        process_id: openlogi_core::app::ProcessId::new(41).unwrap(),
         window_id: 7,
     };
     let current = PointerTarget::Desktop;
@@ -529,7 +533,7 @@ fn pointer_change_retargets_a_gesture_hold_instead_of_canceling_it() {
 fn pointer_change_keeps_a_used_hold_and_cancels_one_still_owing_its_click() {
     use openlogi_hook::PointerTarget;
     let old = PointerTarget::Window {
-        process_id: 41,
+        process_id: openlogi_core::app::ProcessId::new(41).unwrap(),
         window_id: 7,
     };
     let current = PointerTarget::Desktop;

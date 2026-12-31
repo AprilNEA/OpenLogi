@@ -10,6 +10,8 @@
 //! platforms; [`overlay_for`] is the matcher that consults it.
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::num::{NonZeroU32, TryFromIntError};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -18,6 +20,43 @@ mod aliases;
 
 pub(crate) use self::aliases::AppPlatform;
 pub use self::aliases::{AppAlias, AppAliasError, AppAliasName, AppAliasNameError, AppAliases};
+
+/// Native user-process identity shared by window capture and action dispatch.
+/// Zero denotes no application in the queried window APIs; negative Unix values
+/// are sentinels rather than process identities. Windows IDs retain all 32 bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessId(NonZeroU32);
+
+impl ProcessId {
+    /// Validate an unsigned native process identifier.
+    #[must_use]
+    pub const fn new(value: u32) -> Option<Self> {
+        match NonZeroU32::new(value) {
+            Some(value) => Some(Self(value)),
+            None => None,
+        }
+    }
+
+    /// Read the identifier at a native API or atomic-storage boundary.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0.get()
+    }
+}
+
+impl TryFrom<i32> for ProcessId {
+    type Error = TryFromIntError;
+
+    fn try_from(value: i32) -> Result<Self, Self::Error> {
+        NonZeroU32::try_from(u32::try_from(value)?).map(Self)
+    }
+}
+
+impl fmt::Display for ProcessId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 /// [`Self::id`] is the whole of the matching contract; [`Self::display_name`]
 /// exists only so a UI never has to show a reverse-DNS string to a human.
@@ -128,6 +167,23 @@ fn executable_selector(app: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_ids_reject_sentinels_and_preserve_unsigned_native_ids() {
+        for raw in [i32::MIN, -1, 0] {
+            assert!(
+                ProcessId::try_from(raw).is_err(),
+                "{raw} is not an application PID"
+            );
+        }
+        assert_eq!(ProcessId::new(0), None);
+        for raw in [1, 417, i32::MAX] {
+            let pid = ProcessId::try_from(raw).unwrap();
+            assert_eq!(pid.get(), u32::try_from(raw).unwrap());
+            assert_eq!(pid.to_string(), raw.to_string());
+        }
+        assert_eq!(ProcessId::new(u32::MAX).unwrap().get(), u32::MAX);
+    }
 
     fn overlays(keys: &[&str]) -> BTreeMap<String, &'static str> {
         keys.iter()

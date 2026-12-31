@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use openlogi_core::app::ProcessId;
 use openlogi_core::binding::{Action, ButtonId, Effect, NativeAction};
 use openlogi_hook::PointerTarget;
 use tracing::debug;
@@ -103,7 +104,7 @@ impl ActionDispatchTarget {
         action: &Action,
         current: impl FnOnce() -> PointerTarget,
         is_focused: impl FnOnce(PointerTarget) -> bool,
-        frontmost_safari_pid: impl FnOnce() -> Option<i32>,
+        frontmost_safari_pid: impl FnOnce() -> Option<ProcessId>,
     ) -> Option<Self> {
         let Self::Pointer {
             target,
@@ -188,11 +189,11 @@ mod tests {
     use super::*;
 
     const BROWSER: PointerTarget = PointerTarget::Window {
-        process_id: 41,
+        process_id: openlogi_core::app::ProcessId::new(41).unwrap(),
         window_id: 7,
     };
     const OTHER_WINDOW: PointerTarget = PointerTarget::Window {
-        process_id: 41,
+        process_id: openlogi_core::app::ProcessId::new(41).unwrap(),
         window_id: 9,
     };
     const BOTH: [FocusBinding; 2] = [FocusBinding::Shared, FocusBinding::Distinct];
@@ -366,13 +367,15 @@ mod tests {
                 &Action::BrowserBack,
                 || target,
                 |_| panic!("a shared binding needs no focus check"),
-                || Some(999),
+                || ProcessId::new(999),
             )
         };
         for target in [PointerTarget::Desktop, BROWSER] {
             assert_eq!(
-                resolve(target, Some(417)),
-                Some(ActionDispatchTarget::SafariProcess(417))
+                resolve(target, ProcessId::new(417)),
+                Some(ActionDispatchTarget::SafariProcess(
+                    ProcessId::new(417).unwrap()
+                ))
             );
             assert_eq!(resolve(target, None), Some(ActionDispatchTarget::Keyboard));
         }
@@ -388,7 +391,7 @@ mod tests {
             &Action::BrowserBack,
             || PointerTarget::Desktop,
             |_| true,
-            || Some(417),
+            || ProcessId::new(417),
         );
         assert_eq!(resolved, None);
     }

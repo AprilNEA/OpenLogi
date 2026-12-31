@@ -426,11 +426,11 @@ pub struct EventTapInfo {
     /// Whether the tap is currently enabled (servicing events).
     pub enabled: bool,
     /// PID of the process that installed the tap.
-    pub owner_pid: i32,
+    pub owner_pid: openlogi_core::app::ProcessId,
     /// `None` if the process has exited or its path is unreadable.
     pub owner_name: Option<String>,
     /// `None` for a global tap (one that sees every process's events).
-    pub target_pid: Option<i32>,
+    pub target_pid: Option<openlogi_core::app::ProcessId>,
 }
 
 impl EventTapInfo {
@@ -665,7 +665,7 @@ pub fn frontmost_application() -> Option<ForegroundApp> {
 /// A nonblocking atomic snapshot for input callbacks: it does not query AppKit
 /// on the caller's thread.
 #[must_use]
-pub fn frontmost_safari_pid() -> Option<i32> {
+pub fn frontmost_safari_pid() -> Option<openlogi_core::app::ProcessId> {
     #[cfg(target_os = "macos")]
     {
         macos::frontmost_safari_pid()

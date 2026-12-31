@@ -428,7 +428,7 @@ fn handle_button(
     invalidated_sources: &[EventDevice],
     hooks: &SharedHookMaps,
     dispatcher: &ActionDispatcher,
-    capture_safari_pid: impl FnOnce() -> Option<i32>,
+    capture_safari_pid: impl FnOnce() -> Option<openlogi_core::app::ProcessId>,
 ) -> EventDisposition {
     // Suppressing primary L/R would brick the mouse.
     if !id.is_os_hook_button() {

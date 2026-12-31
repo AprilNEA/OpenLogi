@@ -2,6 +2,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
+use openlogi_core::app::ProcessId;
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GetAncestor, GetClassNameW, GetCursorPos, GetDesktopWindow, GetForegroundWindow,
@@ -15,7 +16,7 @@ use crate::{PointerContext, PointerTarget};
 /// process's identity.
 struct Resolved {
     window: usize,
-    process_id: Option<i32>,
+    process_id: Option<ProcessId>,
     context: PointerContext,
 }
 
@@ -40,7 +41,7 @@ impl PointerContext {
     }
 }
 
-fn process_id(window: HWND) -> Option<i32> {
+fn process_id(window: HWND) -> Option<ProcessId> {
     if window.is_null() {
         return None;
     }
@@ -49,7 +50,7 @@ fn process_id(window: HWND) -> Option<i32> {
     if unsafe { GetWindowThreadProcessId(window, &raw mut pid) } == 0 {
         return None;
     }
-    i32::try_from(pid).ok().filter(|pid| *pid > 0)
+    ProcessId::new(pid)
 }
 
 fn window_target(window: HWND) -> Option<PointerTarget> {
@@ -128,7 +129,7 @@ pub(crate) fn pointer_context() -> Option<PointerContext> {
     Some(context)
 }
 
-fn resolve(window: HWND, process_id: Option<i32>) -> Option<PointerContext> {
+fn resolve(window: HWND, process_id: Option<ProcessId>) -> Option<PointerContext> {
     if is_desktop(window) {
         return Some(PointerContext {
             app: None,
@@ -137,7 +138,7 @@ fn resolve(window: HWND, process_id: Option<i32>) -> Option<PointerContext> {
     }
     let process_id = process_id?;
     Some(PointerContext {
-        app: Some(application_for_process(process_id.cast_unsigned())?),
+        app: Some(application_for_process(process_id.get())?),
         target: PointerTarget::Window {
             process_id,
             window_id: window as usize as u64,

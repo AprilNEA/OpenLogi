@@ -7,6 +7,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
+use openlogi_core::app::ProcessId;
 use x11rb::connection::Connection as _;
 use x11rb::errors::ReplyError;
 use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, Window};
@@ -102,7 +103,7 @@ fn reply_or_connection_error<T>(result: Result<T, ReplyError>) -> Result<Option<
 
 fn target_from_pid(window: Window, pid_values: Option<Vec<u32>>) -> Option<PointerTarget> {
     let pid = *pid_values?.first()?;
-    let process_id = i32::try_from(pid).ok().filter(|pid| *pid > 0)?;
+    let process_id = ProcessId::new(pid)?;
     Some(PointerTarget::Window {
         process_id,
         window_id: u64::from(window),
@@ -458,7 +459,7 @@ mod tests {
             .check()
             .unwrap();
         let expected = PointerTarget::Window {
-            process_id: 731,
+            process_id: openlogi_core::app::ProcessId::new(731).unwrap(),
             window_id: u64::from(client),
         };
         // Pointer is on the frame titlebar, outside the client content.
@@ -529,7 +530,7 @@ mod tests {
         assert_eq!(
             focused_target(conn, root),
             Some(PointerTarget::Window {
-                process_id: 731,
+                process_id: ProcessId::new(731).unwrap(),
                 window_id: u64::from(other)
             })
         );

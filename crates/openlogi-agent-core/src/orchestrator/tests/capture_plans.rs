@@ -314,7 +314,7 @@ fn pointer_profiles_switch_to_desktop_without_changing_keyboard_focus() {
     orch.devices = vec![dev("a", 1, true), keyboard];
     orch.set_current_app(Some(ForegroundApp::unnamed("browser".into())));
     let window = PointerTarget::Window {
-        process_id: 41,
+        process_id: openlogi_core::app::ProcessId::new(41).unwrap(),
         window_id: 7,
     };
     assert!(orch.set_pointer_context(PointerContext {
@@ -409,7 +409,7 @@ fn pointer_selection_names_the_buttons_bound_unlike_the_focused_app() {
     orch.set_pointer_context(PointerContext {
         app: Some(ForegroundApp::unnamed("browser".into())),
         target: PointerTarget::Window {
-            process_id: 41,
+            process_id: openlogi_core::app::ProcessId::new(41).unwrap(),
             window_id: 7,
         },
     });

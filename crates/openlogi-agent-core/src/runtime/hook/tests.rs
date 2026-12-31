@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::runtime::FocusBinding;
+use openlogi_core::app::ProcessId;
 use openlogi_core::binding::{GESTURE_SWIPE_THRESHOLD, LongPressBinding};
 use openlogi_core::config::KeyModifiers;
 
@@ -390,7 +391,8 @@ fn queued_key_action_retains_its_press_time_target() {
         Action::BrowserBack,
     )])));
     let (actions, queued) = mpsc::sync_channel(1);
-    let target = ActionDispatchTarget::SafariProcess(417);
+    let target =
+        ActionDispatchTarget::SafariProcess(openlogi_core::app::ProcessId::new(417).unwrap());
 
     assert_eq!(
         handle_key(
@@ -639,10 +641,14 @@ fn queued_unidentified_pointer_action_retains_its_press_time_target() {
     };
     let mut routes = Vec::new();
     for (pressed_safari, later_safari, current_pointer) in [
-        (Some(417), None, PointerTarget::Unavailable),
-        (None, Some(518), PointerTarget::Unavailable),
-        (Some(417), Some(518), PointerTarget::Unavailable),
-        (Some(417), None, PointerTarget::Desktop),
+        (ProcessId::new(417), None, PointerTarget::Unavailable),
+        (None, ProcessId::new(518), PointerTarget::Unavailable),
+        (
+            ProcessId::new(417),
+            ProcessId::new(518),
+            PointerTarget::Unavailable,
+        ),
+        (ProcessId::new(417), None, PointerTarget::Desktop),
     ] {
         let (dispatcher, mut owner, events) = test_dispatcher();
         let hooks = Arc::new(RwLock::new(HookMaps {
@@ -711,9 +717,9 @@ fn queued_unidentified_pointer_action_retains_its_press_time_target() {
     assert_eq!(
         routes,
         [
-            (Some(417), false),
+            (ProcessId::new(417), false),
             (None, true),
-            (Some(417), false),
+            (ProcessId::new(417), false),
             (None, false)
         ]
     );
@@ -756,7 +762,7 @@ fn safari_target_never_relaxes_device_isolation() {
                         &[],
                         &hooks,
                         &dispatcher,
-                        || { Some(417) }
+                        || { ProcessId::new(417) }
                     ),
                     EventDisposition::PassThrough
                 );
