@@ -1,10 +1,12 @@
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
+use semver::Version;
 use xshell::{Shell, cmd};
 
 use crate::support::github_output;
 use crate::support::manifest::{parse_workspace_package, workspace_package};
+use crate::support::release_tag::ReleaseTag;
 
 const RELEASE_BRANCH: &str = "master";
 const RELEASE_UPSTREAM: &str = "origin/master";
@@ -22,7 +24,7 @@ pub(crate) fn run() -> Result<()> {
     sh.change_dir(&root);
 
     let version = workspace_package(&root)?.version;
-    let tag = format!("v{version}");
+    let tag = ReleaseTag::from_version(&version)?.to_string();
     match resolve(&sh, &version)? {
         Resolution::AlreadyTagged => {
             eprintln!("tag {tag} already exists — nothing to release");
@@ -41,8 +43,8 @@ pub(crate) fn run() -> Result<()> {
     }
 }
 
-fn resolve(sh: &Shell, version: &str) -> Result<Resolution> {
-    let tag = format!("v{version}");
+fn resolve(sh: &Shell, version: &Version) -> Result<Resolution> {
+    let tag = ReleaseTag::from_version(version)?.to_string();
     let tags = cmd!(sh, "git tag --list {tag}").quiet().read()?;
     if tags.lines().any(|candidate| candidate == tag) {
         return Ok(Resolution::AlreadyTagged);
@@ -57,8 +59,9 @@ fn resolve(sh: &Shell, version: &str) -> Result<Resolution> {
     bail!("could not locate the version-bump commit for {tag}")
 }
 
-fn release_subject_commit(sh: &Shell, version: &str) -> Result<Option<String>> {
-    let expected = format!("chore: release v{version}");
+fn release_subject_commit(sh: &Shell, version: &Version) -> Result<Option<String>> {
+    let tag = ReleaseTag::from_version(version)?;
+    let expected = format!("chore: release {tag}");
     let expected_with_pr = format!("{expected} (");
     let log = cmd!(sh, "git log --format=%H%x09%s").quiet().read()?;
     Ok(log.lines().find_map(|line| {
@@ -67,7 +70,7 @@ fn release_subject_commit(sh: &Shell, version: &str) -> Result<Option<String>> {
     }))
 }
 
-fn manifest_version_commit(sh: &Shell, version: &str) -> Result<Option<String>> {
+fn manifest_version_commit(sh: &Shell, version: &Version) -> Result<Option<String>> {
     let version_line = r#"^version = ""#;
     let commits = cmd!(sh, "git log -G {version_line} --format=%H -- Cargo.toml")
         .quiet()
@@ -80,7 +83,7 @@ fn manifest_version_commit(sh: &Shell, version: &str) -> Result<Option<String>> 
         let Ok(package) = parse_workspace_package(&manifest) else {
             continue;
         };
-        if package.version == version {
+        if package.version == *version {
             return Ok(Some(sha.to_owned()));
         }
     }
