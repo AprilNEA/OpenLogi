@@ -146,8 +146,11 @@ impl Presence {
     }
 
     /// Use `config` from the next inventory on. What is known about a device
-    /// stays.
+    /// stays, unless the device is not part of Flow any more: its next move
+    /// would go unseen.
     pub(crate) fn set_config(&mut self, config: Arc<FlowConfig>) {
+        self.sightings
+            .retain(|key, _| config.devices().iter().any(|device| device.key() == key));
         self.config = config;
     }
 

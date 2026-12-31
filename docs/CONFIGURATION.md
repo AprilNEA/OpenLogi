@@ -593,9 +593,9 @@ the computer it wakes on.
   where you put it. So does one that wakes after the two computers lost their
   connection.
 - A second mouse or a trackball does not follow. Move its pointer off the edge.
-- After the background agent restarts, or after you turn Flow off and on or change
-  a computer in `[[flow.peers]]`, a sleeping keyboard has to connect to that
-  computer once before it can follow.
+- After the background agent restarts, or after you turn Flow off and on, change
+  a computer in `[[flow.peers]]`, or add the keyboard to `[[flow.devices]]`, a
+  sleeping keyboard has to connect to that computer once before it can follow.
 
 Over Bluetooth a mouse can take several seconds to connect to the other
 computer. The pointer then moves to the edge you entered through when the mouse
