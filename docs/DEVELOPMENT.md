@@ -42,7 +42,8 @@ and keep working.
 
 `devenv.nix` provisions sccache, the stable Rust toolchain, platform libraries,
 nfpm on Linux, and the macOS packaging/env helpers GPUI needs
-(`create-dmg`, `DEVELOPER_DIR`, and `SDKROOT`). Tasks:
+(`create-dmg`, `DEVELOPER_DIR`, and `SDKROOT`). It does not run on Intel Macs,
+which nixpkgs no longer supports; build without Nix on those. Tasks:
 
 ```sh
 devenv tasks run openlogi:gui      # run the desktop app
