@@ -371,7 +371,7 @@ fn deliver_buttons(
     pending: &mut Vec<InputEvent>,
 ) {
     for change in changes {
-        pending.extend(dispatch(change.into(), false, false, source, cb));
+        pending.extend(dispatch(change.into(), false, source, cb));
     }
 }
 
@@ -385,7 +385,7 @@ fn scroll(delta_x: f64, delta_y: f64) -> MouseEvent {
     }
 }
 
-fn translate(event: &evdev::InputEvent, hires_scroll: bool) -> Option<MouseEvent> {
+fn translate(event: &evdev::InputEvent) -> Option<MouseEvent> {
     match event.destructure() {
         EventSummary::Key(_, key, value) => {
             let id = key_to_button(key)?;
@@ -412,23 +412,16 @@ fn translate(event: &evdev::InputEvent, hires_scroll: bool) -> Option<MouseEvent
             }),
             _ => {
                 let v = f64::from(value);
-                if hires_scroll {
-                    match axis {
-                        RelativeAxisCode::REL_WHEEL_HI_RES => {
-                            Some(scroll(0.0, v / f64::from(HIRES_UNITS_PER_TICK)))
-                        }
-                        RelativeAxisCode::REL_HWHEEL_HI_RES => {
-                            Some(scroll(v / f64::from(HIRES_UNITS_PER_TICK), 0.0))
-                        }
-                        // Low-res ticks are redundant when hi-res is active.
-                        _ => None,
+                match axis {
+                    RelativeAxisCode::REL_WHEEL_HI_RES => {
+                        Some(scroll(0.0, v / f64::from(HIRES_UNITS_PER_TICK)))
                     }
-                } else {
-                    match axis {
-                        RelativeAxisCode::REL_WHEEL => Some(scroll(0.0, v)),
-                        RelativeAxisCode::REL_HWHEEL => Some(scroll(v, 0.0)),
-                        _ => None,
+                    RelativeAxisCode::REL_HWHEEL_HI_RES => {
+                        Some(scroll(v / f64::from(HIRES_UNITS_PER_TICK), 0.0))
                     }
+                    RelativeAxisCode::REL_WHEEL => Some(scroll(0.0, v)),
+                    RelativeAxisCode::REL_HWHEEL => Some(scroll(v, 0.0)),
+                    _ => None,
                 }
             }
         },
@@ -496,12 +489,11 @@ fn key_to_button(key: KeyCode) -> Option<ButtonId> {
 /// tell it from the same button reported over HID++ (#2158).
 fn dispatch(
     event: InputEvent,
-    hires_scroll: bool,
     invert: bool,
     source: &EventDevice,
     cb: &dyn Fn(HookEvent) -> EventDisposition,
 ) -> Option<InputEvent> {
-    let delivery = translate(&event, hires_scroll)
+    let delivery = translate(&event)
         .map(|mut mouse| {
             if let MouseEvent::Button { device, .. } = &mut mouse {
                 *device = Some(source.clone());
@@ -657,7 +649,7 @@ fn device_thread(
                 let invert = is_vertical_wheel
                     && *report_inverted
                         .get_or_insert_with(|| crate::inverts_scroll_from(Some(&source)));
-                if let Some(forwarded) = dispatch(event, hires_scroll, invert, &source, &*cb) {
+                if let Some(forwarded) = dispatch(event, invert, &source, &*cb) {
                     if let Some(axis) = released {
                         wheel.forwarded(axis);
                     }
@@ -766,7 +758,7 @@ mod tests {
     fn translate_btn_left_down_returns_button_pressed() {
         let event = InputEvent::new(EventType::KEY.0, KeyCode::BTN_LEFT.0, 1);
         assert_matches!(
-            translate(&event, false),
+            translate(&event),
             Some(MouseEvent::Button {
                 id: ButtonId::LeftClick,
                 pressed: true,
@@ -780,7 +772,7 @@ mod tests {
     fn translate_btn_left_up_returns_button_released() {
         let event = InputEvent::new(EventType::KEY.0, KeyCode::BTN_LEFT.0, 0);
         assert_matches!(
-            translate(&event, false),
+            translate(&event),
             Some(MouseEvent::Button {
                 id: ButtonId::LeftClick,
                 pressed: false,
@@ -794,7 +786,7 @@ mod tests {
     fn translate_btn_back_returns_back() {
         let event = InputEvent::new(EventType::KEY.0, KeyCode::BTN_BACK.0, 1);
         assert_matches!(
-            translate(&event, false),
+            translate(&event),
             Some(MouseEvent::Button {
                 id: ButtonId::Back,
                 pressed: true,
@@ -808,7 +800,7 @@ mod tests {
     fn translate_btn_side_returns_back() {
         let event = InputEvent::new(EventType::KEY.0, KeyCode::BTN_SIDE.0, 1);
         assert_matches!(
-            translate(&event, false),
+            translate(&event),
             Some(MouseEvent::Button {
                 id: ButtonId::Back,
                 pressed: true,
@@ -822,7 +814,7 @@ mod tests {
     fn translate_btn_forward_returns_forward() {
         let event = InputEvent::new(EventType::KEY.0, KeyCode::BTN_FORWARD.0, 1);
         assert_matches!(
-            translate(&event, false),
+            translate(&event),
             Some(MouseEvent::Button {
                 id: ButtonId::Forward,
                 pressed: true,
@@ -836,7 +828,7 @@ mod tests {
     fn translate_rel_x_returns_horizontal_move() {
         let event = InputEvent::new(EventType::RELATIVE.0, RelativeAxisCode::REL_X.0, 7);
         assert_matches!(
-            translate(&event, false),
+            translate(&event),
             Some(MouseEvent::Moved {
                 delta_x: 7,
                 delta_y: 0
@@ -848,7 +840,7 @@ mod tests {
     fn translate_rel_y_returns_vertical_move() {
         let event = InputEvent::new(EventType::RELATIVE.0, RelativeAxisCode::REL_Y.0, -4);
         assert_matches!(
-            translate(&event, false),
+            translate(&event),
             Some(MouseEvent::Moved {
                 delta_x: 0,
                 delta_y: -4
@@ -859,7 +851,7 @@ mod tests {
     #[test]
     fn translate_rel_wheel_returns_scroll_y() {
         let event = InputEvent::new(EventType::RELATIVE.0, RelativeAxisCode::REL_WHEEL.0, 3);
-        let result = translate(&event, false);
+        let result = translate(&event);
         assert!(
             matches!(result, Some(MouseEvent::Scroll { delta, .. })
                 if delta == crate::ScrollDelta::wheel_ticks(0.0, 3.0)),
@@ -870,7 +862,7 @@ mod tests {
     #[test]
     fn translate_rel_hwheel_returns_scroll_x() {
         let event = InputEvent::new(EventType::RELATIVE.0, RelativeAxisCode::REL_HWHEEL.0, -2);
-        let result = translate(&event, false);
+        let result = translate(&event);
         assert!(
             matches!(result, Some(MouseEvent::Scroll { delta, .. })
                 if delta == crate::ScrollDelta::wheel_ticks(-2.0, 0.0)),
@@ -886,7 +878,7 @@ mod tests {
             RelativeAxisCode::REL_WHEEL_HI_RES.0,
             60,
         );
-        let result = translate(&event, true);
+        let result = translate(&event);
         assert!(
             matches!(result, Some(MouseEvent::Scroll { delta, .. })
                 if delta == crate::ScrollDelta::wheel_ticks(0.0, 0.5)),
@@ -901,24 +893,12 @@ mod tests {
             RelativeAxisCode::REL_HWHEEL_HI_RES.0,
             -120,
         );
-        let result = translate(&event, true);
+        let result = translate(&event);
         assert!(
             matches!(result, Some(MouseEvent::Scroll { delta, .. })
                 if delta == crate::ScrollDelta::wheel_ticks(-1.0, 0.0)),
             "expected a negative one-tick horizontal scroll, got {result:?}"
         );
-    }
-
-    #[test]
-    fn translate_low_res_wheel_skipped_when_hires_active() {
-        let event = InputEvent::new(EventType::RELATIVE.0, RelativeAxisCode::REL_WHEEL.0, 1);
-        assert!(translate(&event, true).is_none());
-    }
-
-    #[test]
-    fn translate_low_res_hwheel_skipped_when_hires_active() {
-        let event = InputEvent::new(EventType::RELATIVE.0, RelativeAxisCode::REL_HWHEEL.0, 1);
-        assert!(translate(&event, true).is_none());
     }
 
     #[test]
@@ -1016,13 +996,13 @@ mod tests {
     #[test]
     fn translate_non_mouse_key_returns_none() {
         let event = InputEvent::new(EventType::KEY.0, KeyCode::KEY_A.0, 1);
-        assert!(translate(&event, false).is_none());
+        assert!(translate(&event).is_none());
     }
 
     #[test]
     fn translate_sync_event_returns_none() {
         let event = InputEvent::new(EventType::SYNCHRONIZATION.0, 0, 0);
-        assert!(translate(&event, false).is_none());
+        assert!(translate(&event).is_none());
     }
 
     use evdev::{AbsoluteAxisCode, AttributeSet, PropType};
@@ -1224,7 +1204,7 @@ mod tests {
         };
         let seen = std::cell::RefCell::new(None);
         let event = InputEvent::new(EventType::KEY.0, KeyCode::BTN_BACK.0, 1);
-        let forwarded = dispatch(event, false, false, &source, &|hook_event| {
+        let forwarded = dispatch(event, false, &source, &|hook_event| {
             if let HookEvent::Mouse(MouseEvent::Button { device, .. }) = hook_event {
                 *seen.borrow_mut() = device;
             }
@@ -1298,37 +1278,28 @@ mod scroll_inversion_tests {
         );
     }
 
-    /// A detented notch and a hi-res one, each with the `hires_scroll` mode
-    /// its device runs in.
-    const NOTCHES: [(RelativeAxisCode, bool, i32); 2] = [
-        (RelativeAxisCode::REL_WHEEL, false, 1),
-        (RelativeAxisCode::REL_WHEEL_HI_RES, true, 120),
+    const NOTCHES: [(RelativeAxisCode, i32); 2] = [
+        (RelativeAxisCode::REL_WHEEL, 1),
+        (RelativeAxisCode::REL_WHEEL_HI_RES, 120),
     ];
 
     fn dispatch_wheel(
         event: InputEvent,
-        hires_scroll: bool,
         invert: bool,
         disposition: EventDisposition,
     ) -> (Option<ScrollDelta>, Option<i32>) {
         let seen = Cell::new(None);
-        let forwarded = dispatch(
-            event,
-            hires_scroll,
-            invert,
-            &EventDevice::default(),
-            &|hook_event| {
-                if let HookEvent::Mouse(MouseEvent::Scroll { delta, .. }) = hook_event {
-                    seen.set(Some(delta));
-                }
-                disposition
-            },
-        );
+        let forwarded = dispatch(event, invert, &EventDevice::default(), &|hook_event| {
+            if let HookEvent::Mouse(MouseEvent::Scroll { delta, .. }) = hook_event {
+                seen.set(Some(delta));
+            }
+            disposition
+        });
         (seen.get(), forwarded.map(value_of))
     }
 
-    fn wheel_delta(event: InputEvent, hires_scroll: bool) -> ScrollDelta {
-        match translate(&event, hires_scroll) {
+    fn wheel_delta(event: InputEvent) -> ScrollDelta {
+        match translate(&event) {
             Some(MouseEvent::Scroll { delta, .. }) => delta,
             other => panic!("a wheel event translates to a scroll, got {other:?}"),
         }
@@ -1337,16 +1308,16 @@ mod scroll_inversion_tests {
     /// An impulse the agent suppresses and replays is reversed too (#1737).
     #[test]
     fn inverted_wheel_reaches_the_callback_reversed_and_the_desktop_reversed_once() {
-        for (axis, hires_scroll, value) in NOTCHES {
+        for (axis, value) in NOTCHES {
             let event = rel(axis, value);
-            let reversed = wheel_delta(event, hires_scroll).negate_y();
+            let reversed = wheel_delta(event).negate_y();
             assert_eq!(
-                dispatch_wheel(event, hires_scroll, true, EventDisposition::PassThrough),
+                dispatch_wheel(event, true, EventDisposition::PassThrough),
                 (Some(reversed), Some(-value)),
                 "{axis:?} passed through"
             );
             assert_eq!(
-                dispatch_wheel(event, hires_scroll, true, EventDisposition::Suppress),
+                dispatch_wheel(event, true, EventDisposition::Suppress),
                 (Some(reversed), None),
                 "{axis:?} suppressed"
             );
@@ -1355,16 +1326,16 @@ mod scroll_inversion_tests {
 
     #[test]
     fn wheel_is_left_alone_when_inversion_is_off() {
-        for (axis, hires_scroll, value) in NOTCHES {
+        for (axis, value) in NOTCHES {
             let event = rel(axis, value);
-            let delta = wheel_delta(event, hires_scroll);
+            let delta = wheel_delta(event);
             assert_eq!(
-                dispatch_wheel(event, hires_scroll, false, EventDisposition::PassThrough),
+                dispatch_wheel(event, false, EventDisposition::PassThrough),
                 (Some(delta), Some(value)),
                 "{axis:?} passed through"
             );
             assert_eq!(
-                dispatch_wheel(event, hires_scroll, false, EventDisposition::Suppress),
+                dispatch_wheel(event, false, EventDisposition::Suppress),
                 (Some(delta), None),
                 "{axis:?} suppressed"
             );
