@@ -25,7 +25,7 @@ use super::ipc::{
     Command, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
     ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
 };
-use crate::state::{AppState, DeviceKey, HostRenameRefusal, Load, StateEvent};
+use crate::state::{AppState, DeviceKey, DeviceRecord, HostRenameRefusal, Load, StateEvent};
 
 const ROOT: &str = "device-read";
 
@@ -46,6 +46,8 @@ pub(crate) trait DeviceSetting: PartialEq + MaybeSend + MaybeSync + Sized + 'sta
     const KIND: &'static str;
 
     const REPORTS_UNCHANGED: bool = false;
+
+    fn supported(record: &DeviceRecord) -> bool;
 
     /// Local writes the device has not answered yet, shown over its readings.
     /// `()` for a setting that shows a reading as it is.
@@ -82,6 +84,10 @@ pub(crate) trait DeviceSetting: PartialEq + MaybeSend + MaybeSync + Sized + 'sta
 impl DeviceSetting for DpiInfo {
     const KIND: &'static str = "dpi";
     type Writes = ();
+
+    fn supported(record: &DeviceRecord) -> bool {
+        record.capabilities_or_presumed().pointer
+    }
 
     fn reads(reads: &DeviceReads) -> &Reads<Self> {
         &reads.dpi
@@ -124,6 +130,10 @@ impl DeviceSetting for SmartShiftStatus {
     const REPORTS_UNCHANGED: bool = true;
     type Writes = ();
 
+    fn supported(_record: &DeviceRecord) -> bool {
+        true
+    }
+
     fn reads(reads: &DeviceReads) -> &Reads<Self> {
         &reads.smartshift
     }
@@ -156,6 +166,10 @@ impl DeviceSetting for FnLockState {
     const KIND: &'static str = "fn-lock";
     type Writes = ();
 
+    fn supported(record: &DeviceRecord) -> bool {
+        record.capabilities.is_some_and(|caps| caps.fn_lock)
+    }
+
     fn reads(reads: &DeviceReads) -> &Reads<Self> {
         &reads.fn_lock
     }
@@ -176,6 +190,10 @@ impl DeviceSetting for FnLockState {
 impl DeviceSetting for ReportRateInfo {
     const KIND: &'static str = "report-rate";
     type Writes = ();
+
+    fn supported(record: &DeviceRecord) -> bool {
+        record.capabilities.is_some_and(|caps| caps.report_rate)
+    }
 
     fn reads(reads: &DeviceReads) -> &Reads<Self> {
         &reads.report_rate
@@ -198,6 +216,10 @@ impl DeviceSetting for PointerSpeed {
     const KIND: &'static str = "pointer-speed";
     type Writes = ();
 
+    fn supported(record: &DeviceRecord) -> bool {
+        record.capabilities.is_some_and(|caps| caps.pointer_scaling)
+    }
+
     fn reads(reads: &DeviceReads) -> &Reads<Self> {
         &reads.pointer_speed
     }
@@ -218,6 +240,10 @@ impl DeviceSetting for PointerSpeed {
 impl DeviceSetting for SidetoneLevel {
     const KIND: &'static str = "sidetone";
     type Writes = ();
+
+    fn supported(record: &DeviceRecord) -> bool {
+        record.capabilities.is_some_and(|caps| caps.sidetone)
+    }
 
     fn reads(reads: &DeviceReads) -> &Reads<Self> {
         &reads.sidetone
@@ -240,6 +266,10 @@ impl DeviceSetting for ForceSensingInfo {
     const KIND: &'static str = "force-sensing";
     type Writes = ();
 
+    fn supported(record: &DeviceRecord) -> bool {
+        record.capabilities.is_some_and(|caps| caps.force_sensing)
+    }
+
     fn reads(reads: &DeviceReads) -> &Reads<Self> {
         &reads.force_sensing
     }
@@ -260,6 +290,10 @@ impl DeviceSetting for ForceSensingInfo {
 impl DeviceSetting for BacklightState {
     const KIND: &'static str = "backlight";
     type Writes = BacklightWrites;
+
+    fn supported(record: &DeviceRecord) -> bool {
+        record.capabilities.is_some_and(|caps| caps.backlight)
+    }
 
     fn reads(reads: &DeviceReads) -> &Reads<Self> {
         &reads.backlight
@@ -287,6 +321,10 @@ impl DeviceSetting for EasySwitchHosts {
     /// `None` until a rename is sent or answered on the read. Before that, a
     /// refusal has no earlier reading to show again.
     type Writes = Option<HostRenames>;
+
+    fn supported(record: &DeviceRecord) -> bool {
+        record.capabilities.is_some_and(|caps| caps.easy_switch)
+    }
 
     fn reads(reads: &DeviceReads) -> &Reads<Self> {
         &reads.easy_switch
@@ -316,6 +354,12 @@ impl DeviceSetting for EasySwitchHosts {
 impl DeviceSetting for OnboardState {
     const KIND: &'static str = "onboard";
     type Writes = ();
+
+    fn supported(record: &DeviceRecord) -> bool {
+        record
+            .capabilities
+            .is_some_and(|caps| caps.onboard_profiles)
+    }
 
     fn reads(reads: &DeviceReads) -> &Reads<Self> {
         &reads.onboard

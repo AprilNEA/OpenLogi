@@ -172,6 +172,7 @@ impl AppState {
             self.disable_keys_reads.revalidate_device_settings(key);
         }
         for key in &reconnected {
+            self.retry_failed_reads(key);
             self.pointer_speed_reconnected(key);
             self.sidetone_reconnected(key);
             self.force_sensing_reconnected(key);
@@ -370,16 +371,7 @@ impl AppState {
         // A device left in `Failed` (transient read errors exhausted its retry
         // budget) gets one fresh attempt each time it is re-selected.
         if let Some(key) = self.current_record().map(DeviceRecord::device_key) {
-            if matches!(
-                self.pointer.reads.load::<SmartShiftStatus>(&key),
-                Some(Load::Failed(_))
-            ) {
-                self.retry_smartshift(&key);
-            }
-            self.pointer.reads.retry_failed(&key);
-            if matches!(self.disable_keys_reads.load(&key), Load::Failed(_)) {
-                self.disable_keys_reads.retry(&key);
-            }
+            self.retry_failed_reads(&key);
         }
         // Adopt the newly selected device's known DPI so the panel doesn't keep showing
         // the previous device's number until a fresh read lands.
@@ -398,6 +390,19 @@ impl AppState {
         // The agent owns the hook + device I/O; have it switch devices too.
         self.persist_and_reload("selected device");
         selected
+    }
+
+    fn retry_failed_reads(&mut self, key: &DeviceKey) {
+        if matches!(
+            self.pointer.reads.load::<SmartShiftStatus>(key),
+            Some(Load::Failed(_))
+        ) {
+            self.retry_smartshift(key);
+        }
+        self.pointer.reads.retry_failed(key);
+        if matches!(self.disable_keys_reads.load(key), Load::Failed(_)) {
+            self.disable_keys_reads.retry(key);
+        }
     }
 }
 

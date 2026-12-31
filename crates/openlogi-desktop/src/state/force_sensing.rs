@@ -20,10 +20,7 @@ impl AppState {
     /// What is known of the active device's press-force reading.
     #[must_use]
     pub fn current_force_sensing_load(&self) -> ForceSensingLoad {
-        self.current_record()
-            .and_then(|record| self.pointer.reads.load(&record.device_key()))
-            .cloned()
-            .unwrap_or_default()
+        self.current_load()
     }
 
     /// The active device's press-force reading when software may change the
@@ -157,8 +154,7 @@ impl AppState {
     }
 
     pub(crate) fn retry_force_sensing_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry::<ForceSensingInfo>(key);
-        StateEvent::ForceSensingChanged(key.clone()).into()
+        self.retry_read::<ForceSensingInfo>(key)
     }
 
     /// The agent writes the saved force again when a device connects, so a refused
@@ -167,20 +163,6 @@ impl AppState {
     pub(super) fn force_sensing_reconnected(&mut self, key: &DeviceKey) {
         self.pointer.refused_force_sensing.remove(key);
         self.pointer.reads.refresh::<ForceSensingInfo>(key);
-    }
-
-    pub(super) fn load_current_force_sensing(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some((key, route)) = self
-            .current_record()
-            .filter(|record| senses_force(record))
-            .and_then(|record| Some((record.device_key(), record.route.clone()?)))
-        else {
-            return;
-        };
-        debug!(key = %key, "reading the device's press force");
-        self.pointer
-            .reads
-            .ensure::<ForceSensingInfo>(key, route, self.ipc_sender(), cx);
     }
 
     fn save_force_sensing(&mut self, key: &DeviceKey, force: u16) {
