@@ -15,10 +15,9 @@ use crate::pointer_speed::{SavedSpeed, SpeedWrite};
 
 use super::devices::{
     FollowerCookieState, FollowerCookieWrite, RECONNECT_REAPPLY_CONFIRM_RETRIES,
-    VOLATILE_REAPPLY_CONFIRM_RETRIES, bump_settings_epoch, carry_lifecycle_budgets,
-    configured_force_sensing, configured_report_rate, configured_wheel_mode, keeps_os_layout,
-    plan_disabled_keys_recovery, plan_reapply, reapply_targets, reconnect_follower_cookies,
-    saved_speed, stable_id,
+    VOLATILE_REAPPLY_CONFIRM_RETRIES, carry_lifecycle_budgets, configured_force_sensing,
+    configured_report_rate, configured_wheel_mode, keeps_os_layout, plan_disabled_keys_recovery,
+    plan_reapply, reapply_targets, reconnect_follower_cookies, saved_speed, stable_id,
 };
 use super::{AgentDevice, Orchestrator};
 
@@ -186,7 +185,7 @@ impl Orchestrator {
             if !targets.volatile.contains(&idx) {
                 let _ = self.shared.reapply_disabled_keys(route);
             }
-            bump_settings_epoch(&mut self.settings_epochs, route);
+            self.inventory.bump_settings_epoch(route);
             recovery_started = true;
         }
         // Each recovery write above already holds its place in the keyboard's

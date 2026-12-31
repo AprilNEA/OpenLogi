@@ -1,17 +1,37 @@
 //! Applying an inventory snapshot, and publishing the devices it holds.
 
+use std::borrow::Cow;
+
 use openlogi_core::device::{DeviceInventory, StandaloneDevice, prettify_codename};
 use openlogi_hid::DeviceRoute;
 use openlogi_ipc::{InventoryHealth, NoticeKind};
 use tracing::info;
 
 use super::devices::{
-    build_devices, bump_settings_epoch, os_layout_appeared, pick_current, published_inventories,
-    same_device_lifecycle, settings_moved,
+    build_devices, os_layout_appeared, pick_current, same_device_lifecycle, settings_moved,
 };
 use super::{AgentDevice, Orchestrator};
 
-pub(super) enum InventoryState {
+/// What the last enumeration found, and what clients must read again.
+///
+/// Kept so the IPC server can answer the GUI's `inventory()` polls without
+/// re-enumerating (the agent owns all device I/O).
+#[derive(Default)]
+pub(super) struct Inventory {
+    state: InventoryState,
+    /// Added to the published
+    /// [`PairedDevice::settings_revision`](openlogi_core::device::PairedDevice::settings_revision).
+    /// Disable Keys recovery and backlight writes can change the keyboard, and a
+    /// DPI action the mouse, without a firmware broadcast, so clients need this
+    /// move to read again.
+    settings_epochs: Vec<(DeviceRoute, u64)>,
+}
+
+/// Keeps "nothing checked yet" and "enumeration broken" distinct from "checked
+/// and empty" so the GUI can tell them apart.
+#[derive(Default)]
+enum InventoryState {
+    #[default]
     Pending,
     /// Empty means "checked, no devices".
     Ready {
@@ -25,6 +45,49 @@ pub(super) enum InventoryState {
     Unavailable,
 }
 
+impl Inventory {
+    pub(super) fn bump_settings_epoch(&mut self, route: &DeviceRoute) {
+        match self
+            .settings_epochs
+            .iter_mut()
+            .find(|(known, _)| known == route)
+        {
+            Some((_, epoch)) => *epoch = epoch.wrapping_add(1),
+            None => self.settings_epochs.push((route.clone(), 1)),
+        }
+    }
+
+    /// Agent decisions keep the raw snapshot, whose revision only a device report
+    /// moves.
+    fn published<'a>(&self, inventories: &'a [DeviceInventory]) -> Cow<'a, [DeviceInventory]> {
+        let epochs = &self.settings_epochs;
+        if epochs.is_empty() {
+            return Cow::Borrowed(inventories);
+        }
+        Cow::Owned(
+            inventories
+                .iter()
+                .map(|inventory| {
+                    let mut published = inventory.clone();
+                    for paired in &mut published.paired {
+                        let epoch =
+                            DeviceRoute::for_slot(inventory, paired.slot).and_then(|route| {
+                                epochs
+                                    .iter()
+                                    .find(|(known, _)| *known == route)
+                                    .map(|(_, epoch)| *epoch)
+                            });
+                        if let Some(epoch) = epoch {
+                            paired.settings_revision = paired.settings_revision.wrapping_add(epoch);
+                        }
+                    }
+                    published
+                })
+                .collect(),
+        )
+    }
+}
+
 impl Orchestrator {
     /// Goes through the normal inventory lifecycle without waiting for other slot
     /// probes.
@@ -33,7 +96,7 @@ impl Orchestrator {
             inventories,
             standalone,
             hid_open_failures,
-        } = &self.inventory
+        } = &self.inventory.state
         else {
             return;
         };
@@ -96,7 +159,7 @@ impl Orchestrator {
         // Even an empty snapshot is a *completed* enumeration — the watcher
         // skips failed ticks — so the device set is now known either way (and
         // a recovered backend upgrades `Unavailable` back to live data).
-        self.inventory = InventoryState::Ready {
+        self.inventory.state = InventoryState::Ready {
             inventories: merged,
             standalone: standalone.to_vec(),
             hid_open_failures,
@@ -229,7 +292,7 @@ impl Orchestrator {
     /// [`Self::inventory_health`] to tell "unknown" from "none".
     #[must_use]
     pub fn inventory(&self) -> Vec<DeviceInventory> {
-        match &self.inventory {
+        match &self.inventory.state {
             InventoryState::Ready { inventories, .. } => inventories.clone(),
             InventoryState::Pending | InventoryState::Unavailable => Vec::new(),
         }
@@ -238,7 +301,7 @@ impl Orchestrator {
     /// The latest standalone raw-HID inventory snapshot.
     #[must_use]
     pub fn standalone(&self) -> Vec<StandaloneDevice> {
-        match &self.inventory {
+        match &self.inventory.state {
             InventoryState::Ready { standalone, .. } => standalone.clone(),
             InventoryState::Pending | InventoryState::Unavailable => Vec::new(),
         }
@@ -247,7 +310,7 @@ impl Orchestrator {
     /// Where enumeration stands, as the IPC `AgentStatus` reports it.
     #[must_use]
     pub fn inventory_health(&self) -> InventoryHealth {
-        match self.inventory {
+        match self.inventory.state {
             InventoryState::Pending => InventoryHealth::Scanning,
             InventoryState::Ready { .. } => InventoryHealth::Ready,
             InventoryState::Unavailable => InventoryHealth::Unavailable,
@@ -259,7 +322,7 @@ impl Orchestrator {
     /// stays absent; a replacement route can only publish its own fresh read.
     /// This does not rescan inventory or re-apply persisted settings.
     pub fn announce_settings_changed(&mut self, route: &DeviceRoute) {
-        let InventoryState::Ready { inventories, .. } = &self.inventory else {
+        let InventoryState::Ready { inventories, .. } = &self.inventory.state else {
             return;
         };
         if inventories.iter().any(|inventory| {
@@ -268,7 +331,7 @@ impl Orchestrator {
                     && DeviceRoute::for_slot(inventory, device.slot).as_ref() == Some(route)
             })
         }) {
-            bump_settings_epoch(&mut self.settings_epochs, route);
+            self.inventory.bump_settings_epoch(route);
             self.publish_inventory();
         }
     }
@@ -277,13 +340,13 @@ impl Orchestrator {
     /// the `inventory` / `standalone` / `inventory_health` accessors.
     pub(super) fn publish_inventory(&self) {
         let health = self.inventory_health();
-        match &self.inventory {
+        match &self.inventory.state {
             InventoryState::Ready {
                 inventories,
                 standalone,
                 hid_open_failures,
             } => {
-                let inventories = published_inventories(inventories, &self.settings_epochs);
+                let inventories = self.inventory.published(inventories);
                 self.observable
                     .set_inventory(health, &inventories, standalone, *hid_open_failures);
             }
@@ -297,8 +360,8 @@ impl Orchestrator {
     /// device set stays authoritative — the same policy as the watcher skipping
     /// failed mid-session ticks.
     pub fn mark_inventory_unavailable(&mut self) {
-        if matches!(self.inventory, InventoryState::Pending) {
-            self.inventory = InventoryState::Unavailable;
+        if matches!(self.inventory.state, InventoryState::Pending) {
+            self.inventory.state = InventoryState::Unavailable;
             self.publish_inventory();
         }
     }
