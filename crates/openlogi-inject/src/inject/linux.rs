@@ -1455,15 +1455,8 @@ fn classify(
 
 /// Most preferred first.
 fn application_dirs() -> Vec<PathBuf> {
-    let home = std::env::var_os("XDG_DATA_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/share")));
-    let data_dirs = std::env::var_os("XDG_DATA_DIRS")
-        .filter(|dirs| !dirs.is_empty())
-        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    home.into_iter()
-        .chain(std::env::split_paths(&data_dirs))
+    openlogi_core::paths::xdg_data_dirs()
+        .into_iter()
         .map(|dir| dir.join("applications"))
         .collect()
 }

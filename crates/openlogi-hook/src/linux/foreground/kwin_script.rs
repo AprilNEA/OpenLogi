@@ -39,8 +39,6 @@
 //! `resourceClass` is the same string X11 reports as `WM_CLASS`, so per-app
 //! profile keys stay consistent across X11, XWayland and Plasma Wayland.
 
-use std::env;
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -325,24 +323,6 @@ impl FrontmostSource for KWinScriptSource {
     }
 }
 
-/// Most specific first, so a per-user install shadows a system-wide one,
-/// matching KWin.
-fn data_dirs() -> Vec<PathBuf> {
-    let home = env::var_os("XDG_DATA_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
-
-    let shared = env::var_os("XDG_DATA_DIRS")
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| OsString::from("/usr/local/share:/usr/share"));
-
-    home.into_iter()
-        .chain(env::split_paths(&shared))
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .collect()
-}
-
 /// `exists` is injected so the search order can be tested without touching the
 /// filesystem.
 fn find_script(dirs: &[PathBuf], exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
@@ -483,7 +463,7 @@ fn await_first_push(cached: &Cached, pace: &impl Pace) -> Result<(), ReloadError
 }
 
 pub(super) fn candidate() -> Option<Box<dyn FrontmostSource>> {
-    let path = find_script(&data_dirs(), Path::exists).or_else(|| {
+    let path = find_script(&openlogi_core::paths::xdg_data_dirs(), Path::exists).or_else(|| {
         debug!("kwin-script: no companion script installed under any XDG data directory");
         None
     })?;
