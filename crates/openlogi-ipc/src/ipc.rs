@@ -38,8 +38,11 @@ pub use succession::Identity;
 /// The note below covers the current version only; git history has the earlier
 /// ones.
 ///
-/// v49: `Action::EmojiPicker` and `Action::QuickSettings` appended.
-pub const PROTOCOL_VERSION: u32 = 49;
+/// v48: `Action::MuteMicrophone` and `Agent::microphone_indicator` appended for
+///      the default input mute action and indicator, including its display
+///      options.
+///      `Action::EmojiPicker` and `Action::QuickSettings` appended.
+pub const PROTOCOL_VERSION: u32 = 48;
 
 /// The agent hands a supervised helper the run token it will serve, so the
 /// helper knows which agent it belongs to before it has spoken to one. Absent
