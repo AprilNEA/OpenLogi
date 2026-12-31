@@ -69,7 +69,7 @@ pub struct RatchetControlMode {
 
     /// Quarter-turns per second it takes for the wheel to automatically disengage.
     /// If this value is `0xff`, the wheel will not disengage automatically.
-    pub auto_disengage: u8,
+    pub auto_disengage: NonZeroU8,
 
     /// The default value of [`Self::auto_disengage`].
     pub auto_disengage_default: u8,
@@ -80,7 +80,7 @@ impl RatchetControlMode {
         Ok(Self {
             wheel_mode: WheelMode::try_from(payload[0])
                 .map_err(|_| Hidpp20Error::UnsupportedResponse)?,
-            auto_disengage: payload[1],
+            auto_disengage: NonZeroU8::new(payload[1]).ok_or(Hidpp20Error::UnsupportedResponse)?,
             auto_disengage_default: payload[2],
         })
     }
@@ -143,11 +143,15 @@ mod tests {
         let applied = set_with_reply([2, 0x20, 0x0a]).unwrap();
         assert_eq!(applied.wheel_mode, WheelMode::Ratchet);
         assert_eq!(
-            (applied.auto_disengage, applied.auto_disengage_default),
+            (applied.auto_disengage.get(), applied.auto_disengage_default),
             (0x20, 0x0a)
         );
         assert!(matches!(
             set_with_reply([0, 10, 0]),
+            Err(Hidpp20Error::UnsupportedResponse)
+        ));
+        assert!(matches!(
+            set_with_reply([2, 0, 10]),
             Err(Hidpp20Error::UnsupportedResponse)
         ));
     }
