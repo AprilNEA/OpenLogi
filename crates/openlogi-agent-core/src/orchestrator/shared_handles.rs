@@ -431,13 +431,14 @@ impl SharedHandles {
                 },
             )
             .await;
-        // A rejected write leaves the mouse where it was, and a superseded
-        // one where the newer write puts it, which only a reading of it can
-        // tell.
-        if result.is_err()
-            && let Ok(mut cycles) = self.dpi_cycle.write()
-        {
-            cycles.rejected_at(route, dpi);
+        if let Ok(mut cycles) = self.dpi_cycle.write() {
+            match result {
+                Ok(()) => cycles.landed_at(route, dpi),
+                // A rejected write leaves the mouse where it was, and a
+                // superseded one where the newer write puts it, which only a
+                // reading of it can tell.
+                Err(_) => cycles.rejected_at(route, dpi),
+            }
         }
         result
     }

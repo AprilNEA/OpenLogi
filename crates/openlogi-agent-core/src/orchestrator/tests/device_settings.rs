@@ -1191,6 +1191,7 @@ async fn a_panel_dpi_write_is_where_a_dpi_shift_returns() {
     publish_dpi_mouse(&orch.shared.channel_registry, route.clone(), || true).await;
     if let Ok(mut cycles) = orch.shared.dpi_cycle.write() {
         cycles.by_key.get_mut("mouse").unwrap().set(0);
+        cycles.landed_at(&route, Dpi::new(800));
     }
 
     orch.shared.set_dpi(&route, Dpi::new(1600)).await.unwrap();
@@ -1202,6 +1203,10 @@ async fn a_panel_dpi_write_is_where_a_dpi_shift_returns() {
     };
     assert_eq!(dpi.by_key["mouse"].current, Some(Dpi::new(1600)));
     assert_eq!(dpi.by_key["mouse"].index(), Some(1));
+    assert_eq!(
+        dpi.sensor(&ConfigKey::legacy_model("mouse")),
+        Some(Dpi::new(1600))
+    );
 }
 
 /// The mouse may be anywhere after a rejected write, so the shift reads it.
@@ -1304,9 +1309,9 @@ async fn a_superseded_dpi_write_answers_superseded_without_writing() {
 }
 
 /// A mouse that reconnects is back at its onboard DPI. A reload keeps the
-/// reading, since the mouse did not change.
+/// reading and the DPI written last, since the mouse did not change.
 #[test]
-fn a_reconnect_forgets_the_dpi_read_before_a_shift() {
+fn a_reconnect_forgets_the_dpi_read_or_written_before() {
     let mouse = || dev("mouse", 1, true);
     let mut orch = orchestrator(Config::default());
     orch.devices = vec![mouse()];
@@ -1319,11 +1324,25 @@ fn a_reconnect_forgets_the_dpi_read_before_a_shift() {
     orch.shared.dpi_cycle.read().unwrap().by_key["mouse"]
         .before_shift
         .set(Dpi::new(1200));
+    let sensor = |orch: &Orchestrator| {
+        orch.shared
+            .dpi_cycle
+            .read()
+            .unwrap()
+            .sensor(&ConfigKey::legacy_model("mouse"))
+    };
+    orch.shared
+        .dpi_cycle
+        .write()
+        .unwrap()
+        .landed_at(&mouse().route.unwrap(), Dpi::new(800));
 
     orch.rebuild();
     assert_eq!(reading(&orch), Some(Dpi::new(1200)));
+    assert_eq!(sensor(&orch), Some(Dpi::new(800)));
     orch.reapply_volatile_settings(&mouse(), &[mouse()]);
     assert_eq!(reading(&orch), None);
+    assert_eq!(sensor(&orch), None);
 }
 
 #[test]

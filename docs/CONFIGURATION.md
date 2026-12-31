@@ -964,9 +964,10 @@ on after a flick, and swipes between pages where the app supports it.
 App Exposé downward, following the hand; on release the Dock finishes or
 springs back as it does on a trackpad. Releasing the button before the mouse
 has moved about 0.3 mm fires `click`; a press that dragged fires nothing else.
-OpenLogi works that distance out from the DPI it last set, or from 1000 DPI when
-it never set one. While a drag-hold button is held, the thumb wheel beside it is
-ignored, so a thumb brushing it does not scroll sideways mid-swipe.
+OpenLogi works that distance out from the DPI it last set, including the one
+precision mode or a held DPI shift sets, or from 1000 DPI when it never set one.
+While a drag-hold button is held, the thumb wheel beside it is ignored, so a
+thumb brushing it does not scroll sideways mid-swipe.
 
 The swipe needs macOS, raw-XY reporting on that button (the device reports
 it as the `drag_hold` capability), and the mouse hook, so OpenLogi can post

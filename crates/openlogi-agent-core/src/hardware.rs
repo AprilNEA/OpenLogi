@@ -846,16 +846,17 @@ pub(crate) fn write_force_sensing_in_background(op: DeviceOp, ticket: WriteTicke
     );
 }
 
-/// `on_applied` runs only when the mouse took the write, or when it reports no
-/// default DPI to write. `on_failed` means the mouse may not have the target;
-/// it does not run when a newer write superseded this one.
+/// `on_applied` runs only when the mouse took the write, with the DPI it took if
+/// the write set one, or when it reports no default DPI to write. `on_failed`
+/// means the mouse may not have the target; it does not run when a newer write
+/// superseded this one.
 pub(crate) fn write_pointer_speed_in_background(
     op: DeviceOp,
     ticket: WriteTicket,
     target: SpeedTarget,
     led: Option<bool>,
     before: Option<DpiBeforeShift>,
-    on_applied: impl FnOnce() + Send + 'static,
+    on_applied: impl FnOnce(Option<Dpi>) + Send + 'static,
     on_failed: impl FnOnce() + Send + 'static,
 ) {
     let index = op.route.device_index();
@@ -894,11 +895,11 @@ pub(crate) fn write_pointer_speed_in_background(
             log_outcome(index, "pointer-speed write", result, |landed| match landed {
                 Some(Landed::Speed(applied)) => {
                     debug!(index, ?target, %applied, "pointer speed written");
-                    on_applied();
+                    on_applied(None);
                 }
                 Some(Landed::Dpi(dpi)) => {
                     debug!(index, ?target, %dpi, "pointer-speed DPI written");
-                    on_applied();
+                    on_applied(Some(dpi));
                 }
                 Some(Landed::NoDefaultDpi) => {
                     // Nothing to write, so nothing to retry at a reconnect:
@@ -907,7 +908,7 @@ pub(crate) fn write_pointer_speed_in_background(
                         index,
                         "mouse reports no default DPI — DPI left as it is; set a DPI to leave the lowest one"
                     );
-                    on_applied();
+                    on_applied(None);
                 }
                 None => debug!(index, ?target, "pointer-speed write superseded by a newer one"),
             });
@@ -1360,7 +1361,7 @@ pub(crate) fn restore_dpi_in_background(
     before: DpiBeforeShift,
     led: Option<bool>,
     restore: impl FnOnce() -> Option<Dpi> + Send + 'static,
-    on_restored: impl FnOnce() + Send + 'static,
+    on_restored: impl FnOnce(Dpi) + Send + 'static,
     on_failed: impl FnOnce() + Send + 'static,
 ) {
     let index = op.route.device_index();
@@ -1393,7 +1394,7 @@ pub(crate) fn restore_dpi_in_background(
             log_outcome(index, "DPI restore", result, |restored| match restored {
                 Some(Some(dpi)) => {
                     debug!(index, %dpi, "DPI restored");
-                    on_restored();
+                    on_restored(dpi);
                 }
                 Some(None) => debug!(index, "no DPI to restore"),
                 None => debug!(index, "DPI restore superseded by a newer write"),
@@ -1412,7 +1413,7 @@ pub(crate) fn step_dpi_in_background(
     ticket: WriteTicket,
     led: Option<bool>,
     step: impl FnOnce(Dpi) -> Option<Dpi> + Send + 'static,
-    on_applied: impl FnOnce() + Send + 'static,
+    on_applied: impl FnOnce(Dpi) + Send + 'static,
     on_failed: impl FnOnce(Dpi) + Send + 'static,
 ) {
     let index = op.route.device_index();
@@ -1454,7 +1455,7 @@ pub(crate) fn step_dpi_in_background(
             log_outcome(index, "DPI step", result, |stepped| match stepped {
                 Some(Some((reading, dpi))) => {
                     debug!(index, %reading, %dpi, "DPI stepped from the mouse's reading");
-                    on_applied();
+                    on_applied(dpi);
                 }
                 Some(None) => debug!(index, "no DPI preset to step to"),
                 None => debug!(index, "DPI step superseded by a newer write"),
