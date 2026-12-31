@@ -27,7 +27,6 @@ async fn start(left: &Arc<FakeClipboard>, right: &Arc<FakeClipboard>) -> Pair {
     pair
 }
 
-/// The pointer crosses from one host to the other, and the mouse follows.
 async fn cross_with_the_mouse(pair: &mut Pair, from: u8) {
     let to = LEFT + RIGHT - from;
     let host = |side| {

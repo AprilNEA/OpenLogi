@@ -1,13 +1,9 @@
-//! Which node connect/disconnect events concern a Logitech node.
-
 use std::collections::HashSet;
 use std::hash::Hash;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::LOGITECH_VENDOR_ID;
 
-/// The Logitech nodes whose removal has not been seen yet.
-///
 /// A removed node can no longer be queried, so this is what tells its removal
 /// apart from another vendor's. It is not the handle cache: an enumeration
 /// replaces that cache, and a removal can still be queued behind a later
@@ -31,8 +27,7 @@ impl<Id: Eq + Hash> LogitechNodes<Id> {
         self.nodes.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Record the Logitech nodes of an enumeration, given as `(id, vendor_id)`
-    /// pairs. A node it no longer lists stays until its removal is read.
+    /// A node an enumeration no longer lists stays until its removal is read.
     pub(super) fn enumerated(&self, nodes: impl IntoIterator<Item = (Id, u16)>) {
         self.nodes().extend(
             nodes
@@ -42,10 +37,9 @@ impl<Id: Eq + Hash> LogitechNodes<Id> {
         );
     }
 
-    /// Whether a node's arrival concerns Logitech, given the vendor ids of the
-    /// devices behind it, or `None` when the node could not be queried. An
-    /// unqueried node counts, since hiding a Logitech arrival costs more than
-    /// one extra rescan, and the rescan it causes records the node if it is one.
+    /// `vendor_ids` is `None` when the node could not be queried. An unqueried node
+    /// counts, since hiding a Logitech arrival costs more than one extra rescan,
+    /// and the rescan it causes records the node if it is one.
     pub(super) fn arrived(
         &self,
         id: Id,
@@ -63,7 +57,6 @@ impl<Id: Eq + Hash> LogitechNodes<Id> {
         logitech
     }
 
-    /// Whether a node's removal concerns Logitech.
     pub(super) fn departed(&self, id: &Id) -> bool {
         self.nodes().remove(id)
     }

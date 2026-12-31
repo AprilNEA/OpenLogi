@@ -1,5 +1,3 @@
-//! Revisions delivered by the agent after another client changes the keyboard.
-
 use super::*;
 
 fn dark() -> BacklightState {

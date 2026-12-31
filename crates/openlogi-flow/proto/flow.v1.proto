@@ -19,10 +19,6 @@ syntax = "proto3";
 
 package openlogi.flow.v1;
 
-// ---------------------------------------------------------------------------
-// Frame kinds
-// ---------------------------------------------------------------------------
-
 // Discriminator carried in the frame envelope (see FLOW-PROTOCOL.md §Framing).
 // Values are the wire u16. Ranges are partitioned by family; allocate new
 // kinds at the end of their family range.
@@ -67,10 +63,6 @@ enum FrameKind {
   FRAME_KIND_CHUNK_END = 0x0044;
   FRAME_KIND_FILE_FETCH = 0x0045;
 }
-
-// ---------------------------------------------------------------------------
-// Link family (frozen)
-// ---------------------------------------------------------------------------
 
 // First frame on the control stream, both directions. Its encoding is frozen:
 // existing fields never change meaning or number; new fields may be appended
@@ -167,10 +159,6 @@ message Pong {
   uint64 seq = 1;
 }
 
-// ---------------------------------------------------------------------------
-// Pairing family (allowed pre-trust)
-// ---------------------------------------------------------------------------
-//
 // Commit-then-reveal: the initiator commits to its pairing nonce, the
 // responder answers with its own nonce in the clear, and only then does the
 // initiator reveal. Neither side can choose its nonce after seeing the other
@@ -236,10 +224,6 @@ enum PairAbortReason {
   PAIR_ABORT_REASON_CODE_MISMATCH = 2;
   PAIR_ABORT_REASON_TIMEOUT = 3;
 }
-
-// ---------------------------------------------------------------------------
-// Peer info / state family
-// ---------------------------------------------------------------------------
 
 // Request the peer's descriptive state (for the GUI's layout editor and peer
 // list). Also delivered unsolicited-fresh via PeerState revisions.
@@ -364,10 +348,6 @@ message PeerState {
   uint64 revision = 3;
 }
 
-// ---------------------------------------------------------------------------
-// Handoff family
-// ---------------------------------------------------------------------------
-//
 // Sequence (FLOW-PROTOCOL.md §Handoff has the full state machine):
 //   sender  --HandoffRequest-->  receiver          (bi-stream)
 //   sender  <--HandoffAccept--   receiver          (same stream)
@@ -473,10 +453,6 @@ enum HandoffCancelReason {
   HANDOFF_CANCEL_REASON_SHUTDOWN = 3;
 }
 
-// ---------------------------------------------------------------------------
-// Clipboard family (capability-gated)
-// ---------------------------------------------------------------------------
-//
 // Pull model: an announce names what is available, and bytes move only when
 // the peer fetches them. When to announce and when to fetch is each side's own
 // policy. CLIPBOARD_TEXT gates text mimes; CLIPBOARD_FILES additionally gates

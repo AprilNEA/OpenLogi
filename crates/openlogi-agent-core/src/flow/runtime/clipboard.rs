@@ -49,9 +49,7 @@ const ACCESS_TIMEOUT: Duration = Duration::from_secs(3);
 /// Offers and fetches waiting for the worker.
 const JOB_QUEUE: usize = 8;
 
-/// The clipboard as clipboard sync uses it. Tests use one of their own.
 pub(in crate::flow) trait Clipboard: Send + Sync {
-    /// The clipboard's text, copied out only within `max_bytes`.
     fn read_text(&self, max_bytes: usize) -> Result<ClipboardText, ClipboardError>;
     /// Put `text` in place of the contents and return the change count with it,
     /// or `None` when they changed since `unchanged_since`. Contents that are
@@ -83,7 +81,6 @@ impl Clipboard for SystemClipboard {
     }
 }
 
-/// This machine's clipboard, when its OS has a backend.
 pub(super) fn system() -> Option<Arc<dyn Clipboard>> {
     openlogi_clipboard::available().then(|| Arc::new(SystemClipboard) as _)
 }
@@ -101,9 +98,7 @@ struct Running {
 }
 
 enum Job {
-    /// Announce this clipboard's text to the peer the pointer crosses to.
     Offer(Arc<FlowConnection>),
-    /// Fetch the text a peer announced and put it on this clipboard.
     Fetch {
         connection: Arc<FlowConnection>,
         announced: AnnouncedText,
@@ -112,7 +107,6 @@ enum Job {
 }
 
 impl ClipboardSync {
-    /// Sync `clipboard`, and the worker that does it.
     pub(super) fn start(clipboard: Arc<dyn Clipboard>) -> (Self, JoinHandle<()>) {
         let shared = Arc::new(Shared {
             clipboard,
@@ -124,7 +118,6 @@ impl ClipboardSync {
         (Self { running }, worker)
     }
 
-    /// What this machine lists in its `Hello` for clipboard sync.
     pub(super) const fn capabilities(&self) -> &'static [proto::Capability] {
         if self.running.is_some() {
             &[proto::Capability::ClipboardText]
@@ -133,8 +126,7 @@ impl ClipboardSync {
         }
     }
 
-    /// Offer this clipboard's text to the peer that just accepted a crossing.
-    /// Queues the offer and returns, so the crossing never waits for it.
+    /// Only queues the offer, so the crossing never waits for the clipboard.
     pub(super) fn offer(&self, connection: &Arc<FlowConnection>) {
         let Some(running) = &self.running else {
             return;
@@ -151,8 +143,7 @@ impl ClipboardSync {
         }
     }
 
-    /// Follow a new connection with `peer`. Call it before anything the
-    /// connection carries.
+    /// Call it before handling anything the connection carries.
     pub(super) fn connection_started(&self, peer: PublicKey) {
         if let Some(running) = &self.running {
             running.shared.ledger().connection_started(peer);
@@ -201,7 +192,6 @@ impl ClipboardSync {
         }
     }
 
-    /// Answer a `ClipboardFetch` of `peer` from the text offered to it now.
     pub(super) async fn serve(&self, peer: PublicKey, rpc: IncomingRpc) {
         // The transport refuses a fetch while sync is off.
         let Some(running) = &self.running else {
@@ -244,7 +234,6 @@ impl Shared {
         self.ledger.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Announce this clipboard's text to the peer on `connection`.
     async fn offer(&self, connection: &FlowConnection) {
         let Some((text, change)) = self.read().await else {
             return;
@@ -320,7 +309,6 @@ impl Shared {
         }
     }
 
-    /// This clipboard's text, and the change count that belongs to it.
     async fn read(&self) -> Option<(ClipboardText, u32)> {
         self.access(|clipboard| {
             let text = clipboard.read_text(MAX_TEXT_BYTES)?;

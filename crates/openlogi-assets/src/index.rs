@@ -25,7 +25,7 @@
 //! files generated before `modelIds` existed simply omit it, so it defaults
 //! to empty and lookups fall back to `modelId`.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -40,17 +40,16 @@ pub const INDEX_NAME: &str = "index.json";
 #[derive(Debug, Deserialize)]
 pub struct Index {
     pub schema_version: u32,
-    pub devices: HashMap<String, DeviceEntry>,
+    /// Every depot by name. Ordered, so a lookup that several depots match
+    /// gives the same answer each time the index is loaded.
+    pub devices: BTreeMap<String, DeviceEntry>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct DeviceEntry {
     #[serde(rename = "modelId")]
     pub model_id: String,
-    /// Every model id Logi lists for this depot — different transports or
-    /// hardware revisions of the same product. Empty on index files that
-    /// predate the field; [`model_id_candidates`](Self::model_id_candidates)
-    /// then falls back to [`model_id`](Self::model_id).
+    /// Empty on index files that predate the field.
     #[serde(rename = "modelIds", default)]
     pub model_ids: Vec<String>,
     #[serde(rename = "displayName")]
@@ -68,12 +67,10 @@ pub struct FileEntry {
     pub bytes: u64,
 }
 
-/// Filename schemas Logi ships, most-preferred first. Newer depots use the
-/// `*_core` names; older ones — most keyboards, the MX Vertical, older mice —
-/// ship the bare names. Render schemas never mix within a depot, so resolving
-/// each slot to the first name the registry actually lists picks the right
-/// one. The manifest then maps `device_image` / `device_buttons_image` to the
-/// concrete render for colour variants.
+/// Most-preferred first. Newer depots use the `*_core` names; older ones — most
+/// keyboards, the MX Vertical, older mice — ship the bare names. Render schemas
+/// never mix within a depot, so resolving each slot to the first name the
+/// registry actually lists picks the right one.
 ///
 /// Metadata is the one slot where legacy keyboard depots *do* ship two files:
 /// the G513 family's `metadata.json` is authored against the G512 banner
@@ -86,11 +83,7 @@ pub const FRONT_RENDER_FILES: [&str; 2] = ["front_core.png", "front.png"];
 pub const BUTTONS_RENDER_FILES: [&str; 2] = ["side_core.png", "side.png"];
 
 impl DeviceEntry {
-    /// Every model id this depot answers to, primary first. Yields the
-    /// canonical [`model_id`](Self::model_id) followed by any additional
-    /// [`model_ids`](Self::model_ids) (deduplicated against the primary).
-    /// On a legacy index without `modelIds` this is just the primary, so
-    /// matching behaves exactly as it did before the field existed.
+    /// Primary first; only the primary on a legacy index without `modelIds`.
     pub fn model_id_candidates(&self) -> impl Iterator<Item = &str> + '_ {
         std::iter::once(self.model_id.as_str()).chain(
             self.model_ids
@@ -111,10 +104,8 @@ impl DeviceEntry {
             .find(|name| self.files.iter().any(|f| f.name == *name))
     }
 
-    /// Baseline files both syncs fetch per depot: hotspot metadata (either
-    /// schema), the manifest, and the hero render (either schema). A slot
-    /// the depot doesn't ship is skipped — a camera/receiver depot with no
-    /// metadata or render contributes just the manifest, if even that.
+    /// A slot the depot doesn't ship is skipped — a camera/receiver depot with
+    /// no metadata or render contributes just the manifest, if even that.
     #[must_use]
     pub fn baseline_files(&self) -> Vec<&'static str> {
         let mut files = Vec::with_capacity(3);
@@ -146,36 +137,40 @@ impl Index {
             .map(|(depot, entry)| (depot.as_str(), entry))
     }
 
-    /// Find the depot one of whose model ids ends with `suffix`
-    /// (case-insensitive).
+    /// A fallback for when the strict `ext + bolt_pid` formatting doesn't line
+    /// up — Logi's registry stores e.g. `"2b042"` for the MX Master 4 even
+    /// though HID++ DeviceInformation reports `ext=01` on the same device.
     ///
-    /// Used as a fallback when the strict `ext + bolt_pid` formatting
-    /// doesn't line up — Logi's registry stores e.g. `"2b042"` for the
-    /// MX Master 4 even though HID++ DeviceInformation reports `ext=01`
-    /// on the same device. Scanning every listed model id also catches a
-    /// transport whose bolt pid differs from the depot's primary — the
-    /// MX Master 3S reports `b034` over BTLE, listed alongside `b043`.
-    /// Matching on the trailing bolt PID is still unambiguous in practice
-    /// because Logitech reserves PID ranges per product family.
+    /// Regional models can share every pid: `g913` (European key layouts) and
+    /// `g915` (US) do, and their renders differ. Among such depots, the one
+    /// named after the first word of `codename`, the firmware's own name for
+    /// the device, wins; when none is, the first by depot name does.
     #[must_use]
-    pub fn find_by_model_id_suffix(&self, suffix: &str) -> Option<(&str, &DeviceEntry)> {
+    pub fn find_by_model_id_suffix(
+        &self,
+        suffix: &str,
+        codename: Option<&str>,
+    ) -> Option<(&str, &DeviceEntry)> {
         let suffix_lower = suffix.to_ascii_lowercase();
+        let model = codename
+            .and_then(|name| name.split_whitespace().next())
+            .map(str::to_ascii_lowercase);
         self.devices
             .iter()
-            .find(|(_, entry)| {
+            .filter(|(_, entry)| {
                 entry
                     .model_id_candidates()
                     .any(|id| id.to_ascii_lowercase().ends_with(&suffix_lower))
             })
+            .min_by_key(|(depot, _)| depot.split('_').next() != model.as_deref())
             .map(|(depot, entry)| (depot.as_str(), entry))
     }
 
-    /// Find the depot whose `displayName` equals `name` (case-insensitive,
-    /// exact). Last-resort bridge for a device whose live HID++ model id
-    /// matches none of the depot's listed `modelIds` — now mainly a legacy
-    /// index that predates `modelIds` and so lists only one transport's pid
-    /// (e.g. only `2b043` for an MX Master 3S that reports `b034` over BTLE).
-    /// The firmware codename ("MX Master 3S") still matches the `displayName`.
+    /// Last-resort bridge for a device whose live HID++ model id matches none of
+    /// the depot's listed `modelIds` — now mainly a legacy index that predates
+    /// `modelIds` and so lists only one transport's pid (e.g. only `2b043` for an
+    /// MX Master 3S that reports `b034` over BTLE). The firmware codename
+    /// ("MX Master 3S") still matches the `displayName`.
     #[must_use]
     pub fn find_by_display_name(&self, name: &str) -> Option<(&str, &DeviceEntry)> {
         self.devices
@@ -188,7 +183,7 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
+    use std::collections::BTreeMap;
 
     fn entry(model_id: &str, display_name: &str) -> DeviceEntry {
         DeviceEntry {
@@ -206,7 +201,7 @@ mod tests {
     }
 
     fn index_of(depot: &str, entry: DeviceEntry) -> Index {
-        let mut devices = HashMap::new();
+        let mut devices = BTreeMap::new();
         devices.insert(depot.to_string(), entry);
         Index {
             schema_version: 1,
@@ -216,7 +211,6 @@ mod tests {
 
     #[test]
     fn model_id_candidates_falls_back_to_primary_for_legacy_entry() {
-        // No `modelIds` (old index) → matching runs off the lone `modelId`.
         let e = entry("2b043", "MX Master 3S");
         assert_eq!(e.model_id_candidates().collect::<Vec<_>>(), ["2b043"]);
     }
@@ -236,7 +230,6 @@ mod tests {
         let mut e = entry("2b043", "MX Master 3S");
         e.model_ids = vec!["2b043".into(), "2b034".into()];
         let index = index_of("mx_master_3s", e);
-        // Both the primary and the secondary id resolve to the depot.
         assert_eq!(
             index.find_by_model_id("2b034").map(|(d, _)| d),
             Some("mx_master_3s")
@@ -276,22 +269,19 @@ mod tests {
 
     #[test]
     fn find_by_model_id_suffix_matches_secondary_id() {
-        // The BTLE MX Master 3S reports bolt pid `b034`; listing it next to
-        // `b043` lets the suffix match resolve the depot by pid alone.
         let mut e = entry("2b043", "MX Master 3S");
         e.model_ids = vec!["2b043".into(), "2b034".into()];
         let index = index_of("mx_master_3s", e);
         assert_eq!(
-            index.find_by_model_id_suffix("b034").map(|(d, _)| d),
+            index.find_by_model_id_suffix("b034", None).map(|(d, _)| d),
             Some("mx_master_3s")
         );
     }
 
     #[test]
     fn deserializes_modelids_schema_emitted_by_stage_assets() {
-        // The exact entry shape `stage_assets.py` writes — `modelIds` plus
-        // fields the client doesn't model (`extendedDisplayName`). Parsing
-        // must keep the list and resolve the BTLE pid; unknown fields ignored.
+        // The exact entry shape `stage_assets.py` writes — `modelIds` plus fields
+        // the client doesn't model (`extendedDisplayName`).
         let json = r#"{
             "schema_version": 1,
             "devices": {
@@ -308,7 +298,7 @@ mod tests {
         }"#;
         let index: Index = serde_json::from_str(json).expect("parse modelIds index");
         assert_eq!(
-            index.find_by_model_id_suffix("b034").map(|(d, _)| d),
+            index.find_by_model_id_suffix("b034", None).map(|(d, _)| d),
             Some("mx_master_3s")
         );
         assert_eq!(index.devices["mx_master_3s"].model_ids, ["2b034", "2b043"]);
@@ -316,8 +306,7 @@ mod tests {
 
     #[test]
     fn deserializes_legacy_schema_without_modelids() {
-        // An index published before `modelIds`: the field is absent, defaults
-        // to empty, and matching still works off the lone `modelId`.
+        // An index published before `modelIds`.
         let json = r#"{
             "schema_version": 1,
             "devices": {
@@ -345,8 +334,6 @@ mod tests {
 
     #[test]
     fn find_by_display_name_is_exact_not_substring() {
-        // "MX Master 3" must not resolve to the "MX Master 3S" depot —
-        // the bridge is an exact (case-insensitive) name match.
         let index = index_with("mx_master_3s", "2b043", "MX Master 3S");
         assert!(index.find_by_display_name("MX Master 3").is_none());
     }
@@ -375,8 +362,7 @@ mod tests {
 
     #[test]
     fn baseline_files_resolves_old_schema() {
-        // MX Vertical / most keyboards ship the bare names — the same slots
-        // resolve to `metadata.json` + `front.png`.
+        // MX Vertical / most keyboards ship the bare names.
         let e = entry_with_files(&["metadata.json", "manifest.json", "front.png", "side.png"]);
         assert_eq!(
             e.baseline_files(),
@@ -387,8 +373,7 @@ mod tests {
 
     #[test]
     fn baseline_files_skips_missing_slots() {
-        // A depot with no hotspot metadata or render (camera/receiver)
-        // contributes only the manifest.
+        // A depot with no hotspot metadata or render (camera/receiver).
         let e = entry_with_files(&["manifest.json"]);
         assert_eq!(e.baseline_files(), ["manifest.json"]);
         assert_eq!(e.preferred_file(&METADATA_FILES), None);

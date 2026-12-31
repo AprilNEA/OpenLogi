@@ -20,7 +20,6 @@ fn ms(value: u64) -> Duration {
     Duration::from_millis(value)
 }
 
-/// The mouse and keyboard as this host sees them.
 fn devices(mouse_online: bool, keyboard_online: bool) -> LocalDevices {
     let config = config(vec![
         configured(MOUSE, Some(1)),
@@ -464,8 +463,7 @@ fn entry_point_enters_the_receiver_through_the_opposite_side() {
 
 /// After an agent restart a Unifying device away on the sender has no cached
 /// probe, and a Bluetooth device connected to the sender is not enumerated
-/// here at all: the inventory lists neither until it connects. A request
-/// for such a configured device still arms, and its arrival completes it.
+/// here at all: the inventory lists neither until it connects.
 #[test]
 fn a_configured_device_the_inventory_does_not_list_yet_can_arrive() {
     let config = config(vec![configured(MOUSE, Some(1))]);

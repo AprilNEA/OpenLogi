@@ -190,9 +190,8 @@ fn menu_row_is_tab_focusable_and_keyboard_activatable(cx: &mut TestAppContext) {
     assert_eq!(activations.get(), 2);
 }
 
-/// The guard is the point: `set_placeholder` notifies unconditionally, so
-/// an unguarded per-render restamp would re-render forever. Same text must
-/// not notify; a changed text must land.
+/// `set_placeholder` notifies unconditionally, so an unguarded per-render
+/// restamp would re-render forever.
 #[gpui::test]
 fn localize_placeholder_restamps_only_on_change(cx: &mut TestAppContext) {
     struct Blank;
@@ -284,8 +283,7 @@ fn preset_chip_children_are_separate_keyboard_targets(cx: &mut TestAppContext) {
 }
 
 /// #2046: a stock selected `Button` differs from its neighbours only by the
-/// theme's pressed fill, about 1.07:1 on the light theme. A pill carries the
-/// accent mark instead, and only while there is something to choose.
+/// theme's pressed fill, about 1.07:1 on the light theme.
 #[gpui::test]
 fn only_an_enabled_selected_pill_carries_the_accent_mark(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);

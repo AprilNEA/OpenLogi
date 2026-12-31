@@ -1,16 +1,8 @@
-//! Keyboard Fn-lock: the persisted preference and the keyboard's own reading.
+//! The keyboard's own reading can differ from the persisted setting after the
+//! user flips it from the keyboard with Fn+Esc.
 //!
-//! Two facts, one authority each. The *setting* is `config.toml`'s per-device
-//! `fn_lock`, which the agent re-applies when the keyboard reconnects. The
-//! *reading* is the swr-backed device query the device-read service owns,
-//! showing what the keyboard holds right now — which can differ from the
-//! setting after the user flips it from the keyboard with Fn+Esc.
-//!
-//! A toggle flip persists the setting and writes the keyboard in one request
-//! whose answer is the state the keyboard echoed, so the reading is never a
-//! guess about a write still in flight: the toggle shows the asked-for value
-//! at once, then the echo replaces it, or a refusal sends the query back to
-//! the keyboard for the truth.
+//! The answer to a write is the state the keyboard echoed, so the reading is
+//! never a guess about a write still in flight.
 
 use openlogi_core::hid::{FnLockState, WriteError};
 use tracing::warn;
@@ -31,8 +23,7 @@ impl AppState {
             .is_some_and(|capabilities| capabilities.fn_lock)
     }
 
-    /// The persisted Fn-lock preference for the active device, or `None` when
-    /// the user never set one (the keyboard keeps its own state).
+    /// `None` when the user never set one (the keyboard keeps its own state).
     #[must_use]
     pub fn current_fn_lock_setting(&self) -> Option<bool> {
         self.current_record()
@@ -44,7 +35,7 @@ impl AppState {
     #[must_use]
     pub fn current_fn_lock_load(&self) -> FnLockLoad {
         self.current_record()
-            .and_then(|record| self.pointer.reads.fn_lock_load(&record.device_key()))
+            .and_then(|record| self.pointer.reads.load(&record.device_key()))
             .cloned()
             .unwrap_or_default()
     }
@@ -94,7 +85,7 @@ impl AppState {
             | FnLockLoad::Failed(_)
             | FnLockLoad::Unsupported(_) => None,
         };
-        self.pointer.reads.set_fn_lock_ready(
+        self.pointer.reads.set_ready(
             &device_key,
             FnLockState {
                 fn_lock,
@@ -109,19 +100,18 @@ impl AppState {
         events
     }
 
-    /// The keyboard's answer to a [`Self::commit_fn_lock`] write: show the
-    /// echoed state, or — when the keyboard refused or could not be reached —
-    /// ask it again so the optimistic value does not stand in for its own.
+    /// When the keyboard refused or could not be reached, it is asked again so the
+    /// optimistic value does not stand in for its own.
     pub fn apply_fn_lock_written(
         &mut self,
         key: &DeviceKey,
         result: Result<FnLockState, WriteError>,
     ) -> StateEvents {
         match result {
-            Ok(state) => self.pointer.reads.set_fn_lock_ready(key, state),
+            Ok(state) => self.pointer.reads.set_ready(key, state),
             Err(error) => {
                 warn!(%error, key = %key, "Fn-lock write did not land — re-reading the keyboard");
-                self.pointer.reads.refresh_fn_lock(key);
+                self.pointer.reads.refresh::<FnLockState>(key);
             }
         }
         StateEvent::FnLockChanged(key.clone()).into()
@@ -141,6 +131,6 @@ impl AppState {
         };
         self.pointer
             .reads
-            .ensure_fn_lock(key, route, self.ipc_sender(), cx);
+            .ensure::<FnLockState>(key, route, self.ipc_sender(), cx);
     }
 }

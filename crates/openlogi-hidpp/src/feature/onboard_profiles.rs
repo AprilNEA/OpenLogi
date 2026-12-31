@@ -29,7 +29,6 @@ const UNNAMED_PLACEHOLDER: &str = "PROFILE_NAME_DEFAULT";
 #[derive(Clone, Feature)]
 #[creatable(id = 0x8100, version = 0)]
 pub struct OnboardProfilesFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 

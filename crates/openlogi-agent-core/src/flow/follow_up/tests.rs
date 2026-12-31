@@ -16,7 +16,6 @@ const LAPTOP: PublicKey = PublicKey::new([2; 32]);
 const TRACKBALL: &str = "unit:0000000d";
 const MOUSE_UNIT: u8 = 0x0a;
 const KEYBOARD_UNIT: u8 = 0x0b;
-/// No device is due, but one can still follow.
 const NOTHING_YET: Option<Vec<String>> = Some(Vec::new());
 
 fn mouse(online: bool) -> InventoryDevice {
@@ -46,7 +45,6 @@ fn presence(inventories: &[&[InventoryDevice]]) -> Presence {
     presence
 }
 
-/// Cross toward the desk with the devices that are online.
 fn cross(presence: &Presence, now: Instant) -> FollowUp {
     FollowUp::new(
         DESK,
@@ -57,7 +55,7 @@ fn cross(presence: &Presence, now: Instant) -> FollowUp {
     )
 }
 
-/// The names of the devices to send now, or `None` once nothing can follow.
+/// `None` once nothing can follow.
 fn due(follow_up: &mut FollowUp, presence: &Presence, now: Instant) -> Option<Vec<String>> {
     follow_up.observe(presence, now).then(|| {
         follow_up
@@ -178,8 +176,6 @@ fn a_pointing_device_does_not_follow() {
     assert_eq!(due(&mut follow_up, &presence, now), None);
 }
 
-/// Nothing follows a mouse that is not at the desk: one that came back, went on
-/// to another computer, or never arrived.
 #[test]
 fn nothing_follows_a_mouse_that_is_not_at_the_peer() {
     let now = Instant::now();

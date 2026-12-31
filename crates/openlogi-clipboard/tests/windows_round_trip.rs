@@ -189,7 +189,6 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(iter::once(0)).collect()
 }
 
-/// Runs `test` against the other station's empty clipboard.
 fn on_a_separate_clipboard(test: impl FnOnce() + Send + 'static) -> io::Result<()> {
     let _turn = STATION.lock().unwrap_or_else(PoisonError::into_inner);
     // A fresh thread has no windows or hooks, as SetThreadDesktop requires.
@@ -202,7 +201,6 @@ fn on_a_separate_clipboard(test: impl FnOnce() + Send + 'static) -> io::Result<(
     .unwrap_or_else(|panic| panic::resume_unwind(panic))
 }
 
-/// Replaces whatever is on the clipboard.
 fn write_text(text: &str) -> Result<(), ClipboardError> {
     replace_text(text, change_count()).map(|_| ())
 }

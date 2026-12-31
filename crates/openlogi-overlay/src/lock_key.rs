@@ -1,10 +1,5 @@
-//! Compact transient lock-key indicator: "Caps Lock On" and the like, shown
-//! when a keyboard reports one of its lock keys turning on or off.
-//!
 //! The agent decides what shows and for how long
-//! ([`openlogi_ipc::LockKeyObservation`]); this module only draws it. The window
-//! opens with the first change, shows each later change in place, and closes
-//! when the agent reports nothing showing.
+//! ([`openlogi_ipc::LockKeyObservation`]); this module only draws it.
 
 use gpui::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, FontWeight, Hsla,
@@ -21,10 +16,8 @@ use tracing::warn;
 const WIDTH: f32 = 360.0;
 const HEIGHT: f32 = 72.0;
 
-/// The glyph of a key that is now off.
 const RELEASED: Hsla = neutral(0.60, 1.0);
 
-/// The catalog key for the text that announces `change`.
 pub(crate) const fn title_key(change: LockKeyChange) -> &'static str {
     match (change.key, change.engaged) {
         (LockKey::CapsLock, true) => "keyboard.caps_lock_on",
@@ -36,14 +29,12 @@ pub(crate) const fn title_key(change: LockKeyChange) -> &'static str {
     }
 }
 
-/// The colour of the glyph for a key that is now `engaged` or not. A key that
-/// is on takes the brand accent, the same blue the backlight indicator's bar
-/// and the settings app paint with.
+/// An engaged key takes the brand accent, the same blue the backlight
+/// indicator's bar and the settings app paint with.
 fn glyph_colour(engaged: bool) -> Hsla {
     if engaged { color::accent() } else { RELEASED }
 }
 
-/// The indicator window's view: the latest change the agent is showing.
 pub(crate) struct LockKeyView {
     change: LockKeyChange,
 }
@@ -79,13 +70,10 @@ impl Render for LockKeyView {
     }
 }
 
-/// Localized OS window title for the lock-key indicator window.
 pub(crate) fn window_title() -> String {
     rust_i18n::t!("overlay.lock_keys_window_title").into_owned()
 }
 
-/// Show `shown`, or close the indicator when it is `None`.
-///
 /// A change while the window is open replaces its text in place, so presses
 /// in quick succession do not flash the window closed and open again. Await it
 /// before presenting the next change, which could not find a window that is
@@ -191,7 +179,6 @@ mod tests {
         assert_ne!(glyph_colour(true), glyph_colour(false));
     }
 
-    /// The change each open indicator window shows.
     fn shown(cx: &mut gpui::TestAppContext) -> Vec<LockKeyChange> {
         cx.update(|cx| {
             cx.windows()

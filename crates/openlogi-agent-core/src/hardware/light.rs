@@ -1,5 +1,3 @@
-//! Serialized standalone-light writes and reconnect re-application.
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
@@ -28,22 +26,20 @@ struct LightWorkerHandle {
     generation: Arc<AtomicU64>,
 }
 
-/// One coalescing worker per physical light. Reconnect and config transitions
-/// can overlap. Keeping one worker per route gives us ordered writes for that
-/// light, coalesces a burst to the latest desired state, and avoids creating a
-/// Tokio runtime and OS thread for every transition.
+/// Reconnect and config transitions can overlap. Keeping one worker per route
+/// gives us ordered writes for that light, coalesces a burst to the latest
+/// desired state, and avoids creating a Tokio runtime and OS thread for every
+/// transition.
 static LIGHT_WORKERS: LazyLock<Mutex<HashMap<String, LightWorkerHandle>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 type LightWriteLock = Arc<tokio::sync::Mutex<()>>;
 
-/// Serialize complete light-setting sequences with individual user commands.
 /// The HID layer already serializes each packet, while reconnect/config
 /// re-application writes power, brightness, and temperature as one operation.
 static LIGHT_WRITE_LOCKS: LazyLock<Mutex<HashMap<String, LightWriteLock>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Apply standalone-light settings during reconnect or config re-application.
 /// Failures are logged because this path is best-effort; an explicit IPC
 /// command returns the typed error to the caller instead.
 pub(super) fn set_light_in_background(
@@ -76,9 +72,9 @@ pub(super) fn set_light_in_background(
     }
 }
 
-/// Invalidate pending best-effort writes before an explicit user command.
-/// Already-running writes are serialized by the HID driver's device lock; a
-/// newer explicit command therefore remains the final state.
+/// Invalidate pending best-effort writes before an explicit user command. An
+/// already-running re-apply holds the route's write lock; a newer explicit
+/// command therefore waits for it and remains the final state.
 pub(super) fn cancel_light_reapply(target: &DeviceRoute) {
     let key = target.to_string();
     let Ok(workers) = LIGHT_WORKERS.lock() else {
@@ -205,7 +201,6 @@ async fn apply_light_settings(
     Ok(true)
 }
 
-/// Apply a semantic command to a supported standalone light.
 pub(super) async fn apply_light(
     hardware: &HardwareContext,
     route: &DeviceRoute,

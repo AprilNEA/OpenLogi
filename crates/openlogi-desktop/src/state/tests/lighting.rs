@@ -1,5 +1,3 @@
-//! Standalone light writes: failures, superseded writes and transient state.
-
 use super::*;
 
 fn next_light_command(
@@ -210,9 +208,8 @@ fn a_change_made_while_the_light_is_offline_replaces_a_write_still_in_flight() {
         Some(LightCommandStatus::Offline)
     );
 
-    // The older write's answers arrive after all. They belong to no live
-    // request, so neither its rejection nor its rollback replaces the newer
-    // change.
+    // The older write's answers arrive after all, but they belong to no live
+    // request.
     for (command, request_id) in in_flight {
         assert_eq!(
             state.apply_light_command_result(

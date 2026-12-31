@@ -131,7 +131,6 @@ fn decode_units(units: &[u16], max_bytes: usize) -> ClipboardText {
     }
 }
 
-/// `text` as a NUL-terminated `CF_UNICODETEXT` buffer.
 fn encode_units(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -263,12 +262,10 @@ impl Drop for OwnerWindow {
     }
 }
 
-/// A global memory object, locked for access until dropped.
 struct Locked<'owner> {
     handle: HGLOBAL,
     data: *mut u16,
     units: usize,
-    /// What keeps the object alive.
     owner: PhantomData<&'owner ()>,
 }
 

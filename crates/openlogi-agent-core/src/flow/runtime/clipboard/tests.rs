@@ -18,12 +18,10 @@ const QUIET: Duration = Duration::from_millis(200);
 
 struct Link {
     _endpoints: [FlowEndpoint; 2],
-    /// The side the clipboard sync under test is on.
     ours: Arc<FlowConnection>,
     peer: FlowConnection,
 }
 
-/// Connect to a peer that lists `peer_capabilities`.
 async fn connect(peer_capabilities: &[proto::Capability]) -> Link {
     let bind = |identity: MachineIdentity, peer: PublicKey, capabilities: &[proto::Capability]| {
         let key = identity.public_key();
@@ -52,7 +50,6 @@ async fn connect(peer_capabilities: &[proto::Capability]) -> Link {
     }
 }
 
-/// A sync of `clipboard`, connected to a peer that syncs too.
 async fn synced(clipboard: &Arc<FakeClipboard>) -> (ClipboardSync, Link) {
     let link = connect(&[proto::Capability::ClipboardText]).await;
     let (sync, _worker) = ClipboardSync::start(Arc::clone(clipboard) as _);
@@ -61,7 +58,6 @@ async fn synced(clipboard: &Arc<FakeClipboard>) -> (ClipboardSync, Link) {
 }
 
 impl Link {
-    /// The next text announced to the peer.
     async fn next_announce(&self) -> AnnouncedText {
         let event = tokio::time::timeout(WAIT, self.peer.accept_notification())
             .await
@@ -79,7 +75,6 @@ impl Link {
         }
     }
 
-    /// The next fetch by our side.
     async fn next_fetch(&self) -> IncomingRpc {
         let event = tokio::time::timeout(WAIT, self.peer.accept_rpc())
             .await
@@ -91,14 +86,12 @@ impl Link {
         rpc
     }
 
-    /// The peer announces `offer` to `sync`.
     fn announce(&self, sync: &ClipboardSync, offer: &TextOffer) {
         let envelope = message_envelope(FrameKind::ClipboardAnnounce, &offer.announce()).unwrap();
         sync.announced(Arc::clone(&self.ours), &envelope);
     }
 }
 
-/// The peer answers `fetch` with `offered`.
 async fn answer(fetch: IncomingRpc, offered: &TextOffer) {
     tokio::time::timeout(WAIT, serve_fetch(fetch, Some(offered)))
         .await

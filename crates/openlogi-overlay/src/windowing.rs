@@ -1,5 +1,3 @@
-//! When the overlay holds its connection to the display.
-//!
 //! A windowed GPUI process on Windows runs a vsync thread that calls
 //! `DwmFlush` in a loop, whether or not a window is open. With the display
 //! off, the call stops waiting for a frame, so the loop keeps `dwm.exe` busy
@@ -23,33 +21,29 @@ use anyhow::Result;
 use gpui::{App, Global, GraphicalEnvironment, Task, WindowingRequest};
 use tracing::{debug, warn};
 
-/// How long the overlay stays connected with nothing showing, so a ring
-/// opened again soon after does not wait for a new connection.
+/// A ring opened again soon after the last one closed does not wait for a new
+/// connection.
 const IDLE_RELEASE: Duration = Duration::from_secs(30);
 
-/// The release wait on this platform, or `None` to stay connected.
+/// `None` stays connected.
 const PLATFORM_RELEASE: Option<Duration> = if cfg!(target_os = "windows") {
     Some(IDLE_RELEASE)
 } else {
     None
 };
 
-/// The mode the overlay starts in, for [`gpui::Application::with_windowing`],
-/// or `None` for GPUI's default.
+/// `None` is GPUI's default.
 pub(crate) fn initial() -> Option<WindowingRequest> {
     PLATFORM_RELEASE.map(|_| WindowingRequest::Headless)
 }
 
-/// Let go of the display whenever the overlay has shown nothing for a while,
-/// on the platforms that need it.
 pub(crate) fn install(cx: &mut App) {
     if let Some(after) = PLATFORM_RELEASE {
         install_with(cx, after);
     }
 }
 
-/// Connect to the display, if the overlay let go of it, before opening a
-/// window. The returned task resolves once windows can open.
+/// The returned task resolves once windows can open.
 ///
 /// Every connection starts the release wait again, so one that ends up
 /// opening nothing is still let go.
@@ -65,8 +59,7 @@ pub(crate) fn connect(cx: &mut App) -> Task<Result<()>> {
     cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect()))
 }
 
-/// The pending release, present only where the overlay lets go of the
-/// display.
+/// Present only where the overlay lets go of the display.
 struct IdleRelease {
     after: Duration,
     /// Dropping the task cancels the release it is waiting to make.
@@ -88,7 +81,6 @@ fn install_with(cx: &mut App, after: Duration) {
     .detach();
 }
 
-/// Start the release wait again, replacing the one already pending.
 fn schedule_release(cx: &mut App) {
     let after = cx.global::<IdleRelease>().after;
     let release = cx.spawn(async move |cx| {
@@ -104,7 +96,6 @@ fn schedule_release(cx: &mut App) {
     cx.global_mut::<IdleRelease>().pending = Some(release);
 }
 
-/// Ask GPUI to go headless, unless a window is open or it already is.
 fn begin_release(cx: &mut App) -> Option<Task<Result<()>>> {
     (cx.windows().is_empty() && cx.graphical_environment().is_some())
         .then(|| cx.request_windowing(WindowingRequest::Headless))

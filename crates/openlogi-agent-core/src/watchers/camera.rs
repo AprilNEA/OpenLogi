@@ -1,5 +1,3 @@
-//! Camera-use watcher used by standalone-light automation.
-//!
 //! CoreMediaIO exposes whether each camera device is running in any client.
 //! Polling that read-only property covers physical webcams, virtual cameras,
 //! capture cards, and SLR devices without coupling the policy to a particular
@@ -58,9 +56,9 @@ impl CameraDebouncer {
     }
 }
 
-/// Start the macOS camera-use watcher. The first successful sample is emitted
-/// immediately; later samples are emitted only after a debounced state change.
-/// Dropping the receiver stops the worker on its next attempted send.
+/// The first successful sample is emitted immediately; later samples are
+/// emitted only after a debounced state change. Dropping the receiver stops the
+/// worker on its next attempted send.
 #[cfg(target_os = "macos")]
 #[must_use]
 pub fn spawn(period: Duration) -> mpsc::UnboundedReceiver<bool> {
@@ -94,8 +92,8 @@ pub fn spawn(period: Duration) -> mpsc::UnboundedReceiver<bool> {
     rx
 }
 
-/// Return an inert watcher on platforms that do not yet expose a supported
-/// aggregate camera-use provider. Camera-linked settings retain manual power.
+/// No supported aggregate camera-use provider here yet. Camera-linked settings
+/// retain manual power.
 #[cfg(not(target_os = "macos"))]
 #[must_use]
 pub fn spawn(_period: Duration) -> mpsc::UnboundedReceiver<bool> {

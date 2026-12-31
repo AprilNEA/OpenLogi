@@ -53,22 +53,16 @@ use openlogi_core::update_feed::UpdateChannel;
 use crate::platform::installation::Installation;
 use crate::state::AppState;
 
-/// The update host, embedded at build time by the release workflow. A build
-/// without one reads the official host. So does a build with an empty one,
-/// which is what an unsigned CI build gets.
+/// An empty host is what an unsigned CI build gets.
 const UPDATE_BASE_URL: &str = match option_env!("OPENLOGI_UPDATE_BASE_URL") {
     Some(url) if !url.is_empty() => url,
     _ => "https://updates.openlogi.org",
 };
 
-/// The channel the shared updater follows this launch, as [`install`]
-/// decided it.
 struct ChannelInUse(UpdateChannel);
 
 impl Global for ChannelInUse {}
 
-/// The channel the shared updater follows this launch. Before [`install`]
-/// runs, the channel the current settings name.
 pub(crate) fn channel_in_use(cx: &App) -> UpdateChannel {
     cx.try_global::<ChannelInUse>().map_or_else(
         || followed_channel(AppState::try_read(cx).map(AppState::app_settings)),
@@ -76,8 +70,6 @@ pub(crate) fn channel_in_use(cx: &App) -> UpdateChannel {
     )
 }
 
-/// The channel `settings` make this build follow; without settings, the
-/// running version's channel.
 pub(crate) fn followed_channel(settings: Option<&AppSettings>) -> UpdateChannel {
     UpdateChannel::followed(
         settings.and_then(|settings| settings.update_channel),
@@ -85,8 +77,6 @@ pub(crate) fn followed_channel(settings: Option<&AppSettings>) -> UpdateChannel 
     )
 }
 
-/// Host of the compiled update host URL, without credentials or path data.
-///
 /// Every channel's manifest, and the release bundle's Sparkle feed
 /// (`SUFeedURL`), live on this host: the app and `xtask macos package` both
 /// read it from `OPENLOGI_UPDATE_BASE_URL`.
@@ -101,8 +91,9 @@ fn manifest_host_from_url(manifest_url: &str) -> Result<String, url::ParseError>
         .ok_or(url::ParseError::EmptyHost)
 }
 
-/// Base64 minisign public key, embedded at build time by the release workflow.
-/// Absent in local/dev builds, which then fail closed (see [`new_entity`]).
+/// Embedded by the release workflow. Absent in local/dev builds, which then
+/// fail closed: `check` returns an error rather than installing an unverified
+/// artifact.
 const MINISIGN_PUBLIC_KEY: Option<&str> = option_env!("OPENLOGI_UPDATE_MINISIGN_PUBLIC_KEY");
 
 /// App-global handle to the shared updater entity.
@@ -111,26 +102,16 @@ pub struct SharedUpdater(pub Entity<Updater>);
 
 impl Global for SharedUpdater {}
 
-/// Holds the shared updater's observer alive for the app's lifetime. Dropping
-/// the [`Subscription`] would stop both the engine's background download of a
-/// found update and the adoption of Sparkle's auto-install checkbox, so it
-/// lives in a global rather than a local.
+/// Dropping the [`Subscription`] would stop both the engine's background
+/// download of a found update and the adoption of Sparkle's auto-install
+/// checkbox, so it lives in a global rather than a local.
 struct UpdaterObserver(
     #[expect(dead_code, reason = "held to keep the observer alive")] Subscription,
 );
 
 impl Global for UpdaterObserver {}
 
-/// Build an updater entity on the built-in engine, for this app's static
-/// update manifest and running version. The shared entity [`install`]
-/// publishes prefers Sparkle; this one is for a view opened without it.
-///
-/// The asset is matched by platform metadata and, under
-/// [`Verification::Strict`], verified against both the manifest's SHA-256 and
-/// a minisign signature made with [`MINISIGN_PUBLIC_KEY`]. Release builds
-/// embed that key and update normally. A build without it (local/dev) fails
-/// closed: `check` returns an error rather than installing an unverified
-/// artifact.
+/// For a view opened without [`install`], whose shared entity prefers Sparkle.
 pub fn new_entity(cx: &mut App) -> Entity<Updater> {
     let channel = channel_in_use(cx);
     cx.new(|cx| engine_updater(channel, cx))
@@ -153,8 +134,6 @@ fn engine_updater(channel: UpdateChannel, cx: &mut Context<Updater>) -> Updater 
     Updater::new(source, config, cx)
 }
 
-/// The embedded minisign public key, trimmed, or `None` when the build did not
-/// bake one in.
 fn minisign_public_key() -> Option<&'static str> {
     MINISIGN_PUBLIC_KEY
         .map(str::trim)
@@ -178,11 +157,7 @@ fn release_format() -> &'static str {
     }
 }
 
-/// The Sparkle.framework the running bundle embeds, or `None` — and the engine
-/// takes over — when it embeds none or Sparkle cannot run.
-///
 /// Sparkle always offers the appcast's untagged items, the stable releases.
-/// Off the stable channel it also offers the items tagged with `channel`.
 fn load_sparkle(channel: UpdateChannel) -> Option<SparkleDriver> {
     // Settings → Updates offers "Restart to Update" itself, so Sparkle prompts
     // for nothing once an update is staged; it still installs on quit.
@@ -196,9 +171,8 @@ fn load_sparkle(channel: UpdateChannel) -> Option<SparkleDriver> {
     })
 }
 
-/// Publish the shared updater as a global and, when the user has opted in, run
-/// exactly one check on launch. Call once from the GPUI `run` closure, on the
-/// main thread (Sparkle requires it).
+/// Call once from the GPUI `run` closure, on the main thread (Sparkle requires
+/// it).
 pub fn install(cx: &mut App, settings: &AppSettings) {
     let channel = followed_channel(Some(settings));
     tracing::info!(channel = channel.as_str(), "update channel");
@@ -208,15 +182,14 @@ pub fn install(cx: &mut App, settings: &AppSettings) {
         None => engine_updater(channel, cx),
     });
     with_sparkle(&updater, cx, |sparkle| {
-        // OpenLogi never polls — see the module docs.
         if sparkle.automatically_checks_for_updates() == Some(true) {
             sparkle.set_automatically_checks_for_updates(false);
         }
         mirror_auto_install(sparkle, settings.auto_install_updates);
     });
 
-    // Reads the setting live, so toggling it at runtime — or a later manual
-    // check — is honoured. Inert until the app state is up.
+    // Reads the setting live, so toggling it at runtime — or a later manual check —
+    // is honoured.
     let observer = cx.observe(&updater, |updater, cx| {
         let Some(auto_install) =
             AppState::try_read(cx).map(|state| state.app_settings().auto_install_updates)
@@ -226,9 +199,7 @@ pub fn install(cx: &mut App, settings: &AppSettings) {
         if updater.read(cx).is_driver_backed() {
             adopt_sparkle_auto_install(&updater, auto_install, cx);
         } else if auto_install && matches!(updater.read(cx).status(), UpdateStatus::Available(_)) {
-            // The engine found a newer version and the user opted into
-            // automatic install: download it now and install it on quit,
-            // never mid-session. Sparkle does this on its own.
+            // Install on quit, never mid-session. Sparkle does this on its own.
             download_update(&updater, cx);
         }
     });
@@ -245,8 +216,6 @@ pub fn shared(cx: &App) -> Option<Entity<Updater>> {
     cx.try_global::<SharedUpdater>().map(|g| g.0.clone())
 }
 
-/// Download the available update, to install it when the app quits.
-///
 /// A portable Windows copy waits for "Restart to Update" instead. Its update is
 /// the MSI, which installs a second copy (#2298), and closing the window must
 /// not do that. Until the startup probe has found the installation source, any
@@ -262,9 +231,6 @@ pub(crate) fn download_update(updater: &Entity<Updater>, cx: &mut App) {
     });
 }
 
-/// Run the check OpenLogi starts on its own — at launch, or right after the
-/// user opts in — as opposed to one the user asks for. It opens no window, and
-/// a found update downloads only when the user opted into automatic install.
 pub(crate) fn check_in_background(cx: &mut App) {
     let Some(updater) = shared(cx) else {
         return;
@@ -277,11 +243,10 @@ pub(crate) fn check_in_background(cx: &mut App) {
 fn start_background_check(updater: &Entity<Updater>, auto_install: bool, cx: &mut App) {
     let checked_by_sparkle = with_sparkle(updater, cx, |sparkle| {
         if auto_install {
-            // Sparkle's unattended check: with automatic downloads mirrored
-            // on, a found update downloads and stages without any window.
+            // With automatic downloads mirrored on, a found update downloads and stages
+            // without any window.
             sparkle.check_in_background();
         } else {
-            // Ask the feed only; the answer lands in Settings → Updates.
             sparkle.check_for_update_information();
         }
     });
@@ -292,9 +257,6 @@ fn start_background_check(updater: &Entity<Updater>, auto_install: bool, cx: &mu
     }
 }
 
-/// Commit the user's automatic-install choice from Settings → Updates and
-/// mirror it into Sparkle.
-///
 /// Sparkle is written first: were it still holding the old value when an
 /// updater notification arrives, the observer would adopt that value back. The
 /// value the config retains is mirrored once more after the commit, so a
@@ -312,8 +274,7 @@ pub(crate) fn set_auto_install_updates(enabled: bool, cx: &mut App) {
     }
 }
 
-/// Run `f` on the Sparkle driver when Sparkle runs `updater`; `None` when the
-/// engine does.
+/// `None` when the engine runs `updater`.
 fn with_sparkle<R>(
     updater: &Entity<Updater>,
     cx: &mut App,
@@ -324,18 +285,16 @@ fn with_sparkle<R>(
     })
 }
 
-/// Write `enabled` to Sparkle's automatic downloads unless it already holds
-/// it — Sparkle persists every write in the user defaults.
+/// Sparkle persists every write in the user defaults.
 fn mirror_auto_install(sparkle: &SparkleDriver, enabled: bool) {
     if sparkle.automatically_downloads_updates() != Some(enabled) {
         sparkle.set_automatically_downloads_updates(enabled);
     }
 }
 
-/// Mirror the automatic-install value the config retained into Sparkle. A save
-/// the config refuses — `config.toml` changed on disk, or it cannot be
-/// written — restores the previous value, and Sparkle must not keep
-/// downloading on its own while the config says it does not.
+/// A save the config refuses — `config.toml` changed on disk, or it cannot be
+/// written — restores the previous value, and Sparkle must not keep downloading
+/// on its own while the config says it does not.
 fn mirror_retained_auto_install(updater: &Entity<Updater>, cx: &mut App) {
     let Some(retained) =
         AppState::try_read(cx).map(|state| state.app_settings().auto_install_updates)
@@ -347,10 +306,9 @@ fn mirror_retained_auto_install(updater: &Entity<Updater>, cx: &mut App) {
     });
 }
 
-/// Adopt a change made with the "Automatically download and install updates"
-/// checkbox in Sparkle's update window. OpenLogi writes Sparkle's value only
-/// alongside the config ([`install`], [`set_auto_install_updates`]), so a
-/// difference can only have come from that checkbox.
+/// OpenLogi writes Sparkle's value only alongside the config ([`install`],
+/// [`set_auto_install_updates`]), so a difference can only have come from the
+/// checkbox in Sparkle's update window.
 fn adopt_sparkle_auto_install(updater: &Entity<Updater>, configured: bool, cx: &mut App) {
     let chosen =
         with_sparkle(updater, cx, SparkleDriver::automatically_downloads_updates).flatten();
@@ -415,8 +373,7 @@ mod tests {
     }
 
     /// A test binary is no `.app` bundle, so it exercises the path every
-    /// non-release build takes: no Sparkle, the engine, and settings that
-    /// still reach the config.
+    /// non-release build takes.
     #[gpui::test]
     fn without_an_embedded_sparkle_the_engine_runs_and_settings_still_commit(
         cx: &mut TestAppContext,
@@ -452,8 +409,6 @@ mod tests {
         });
     }
 
-    /// A channel picked after launch is committed, but this launch's updater
-    /// keeps the channel it started on.
     #[gpui::test]
     fn a_picked_channel_commits_and_applies_at_the_next_launch(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -490,8 +445,8 @@ mod tests {
         });
     }
 
-    /// A save the config refuses keeps the configured value; that retained
-    /// value is what `set_auto_install_updates` mirrors into Sparkle afterwards.
+    /// The retained value is what `set_auto_install_updates` mirrors into Sparkle
+    /// afterwards.
     #[gpui::test]
     fn a_refused_save_keeps_the_configured_auto_install(cx: &mut TestAppContext) {
         cx.update(|cx| {

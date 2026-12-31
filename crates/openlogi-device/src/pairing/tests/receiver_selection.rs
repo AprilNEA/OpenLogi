@@ -31,8 +31,8 @@ fn backend(tag: &str) -> ReplayBackend {
     )
 }
 
-/// Replays `receivers` — `(name, product ID, unique ID)` — in enumeration
-/// order. Each receiver answers only its unique-ID read.
+/// `receivers` are `(name, product ID, unique ID)`. Each answers only its
+/// unique-ID read.
 fn backend_with(tag: &str, receivers: &[(&str, u16, &str)]) -> ReplayBackend {
     let mut nodes = Vec::new();
     let mut channels = Vec::new();
@@ -409,8 +409,7 @@ fn unifying_serial(uid: &str) -> [u8; 4] {
         .to_be_bytes()
 }
 
-/// Two Unifying receivers share one product ID; only the unique ID tells
-/// them apart.
+/// They share one product ID; only the unique ID tells them apart.
 fn two_unifying(tag: &str) -> ReplayBackend {
     backend_with(
         tag,

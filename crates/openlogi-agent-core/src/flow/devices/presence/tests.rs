@@ -24,7 +24,6 @@ fn inventory(mouse: bool, keyboard: bool) -> [InventoryDevice; 2] {
     ]
 }
 
-/// The mouse and keyboard, as an inventory with these online flags lists them.
 fn presence(mouse: bool, keyboard: bool) -> Presence {
     let config = config(vec![
         configured(MOUSE, Some(1)),
@@ -42,7 +41,6 @@ fn state(revision: u64, held: &[u8]) -> proto::PeerState {
     }
 }
 
-/// The devices held here.
 fn here(presence: &Presence) -> Vec<&str> {
     presence
         .devices()
@@ -52,8 +50,8 @@ fn here(presence: &Presence) -> Vec<&str> {
         .collect()
 }
 
-/// The devices a crossing toward the peer would send, split into the ones it
-/// must send and the ones it only tries because a peer claims them.
+/// The devices it must send, then the ones it only tries because a peer claims
+/// them.
 fn sent(presence: &Presence) -> (Vec<String>, Vec<String>) {
     let (claimed, certain): (Vec<_>, Vec<_>) = presence
         .devices()

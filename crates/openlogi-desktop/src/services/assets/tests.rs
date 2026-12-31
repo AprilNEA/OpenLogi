@@ -2,10 +2,9 @@ use super::images::{contain_fit_bounds, scaled_render_image};
 use super::*;
 use openlogi_assets::DeviceEntry;
 use openlogi_core::device::DeviceTransports;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
-/// A resolver over `roots` — the bundle first when there are two, as in
-/// production — with `index` already in memory instead of read from them.
+/// The bundle comes first when there are two roots, as in production.
 fn resolver_over(roots: &[&Path], index: Option<Index>) -> AssetResolver {
     AssetResolver {
         read_roots: roots.iter().map(|root| root.to_path_buf()).collect(),
@@ -28,7 +27,7 @@ fn mx_master_3s_entry(model_ids: Vec<String>) -> DeviceEntry {
 }
 
 fn index_of(depot: &str, entry: DeviceEntry) -> Index {
-    let mut devices = HashMap::new();
+    let mut devices = BTreeMap::new();
     devices.insert(depot.to_string(), entry);
     Index {
         schema_version: 1,
@@ -36,8 +35,8 @@ fn index_of(depot: &str, entry: DeviceEntry) -> Index {
     }
 }
 
-/// The current registry: the 3S depot lists both bolt pids Logi ships for
-/// it (`b043` via a Bolt receiver, `b034` over BTLE).
+/// The 3S depot lists both bolt pids Logi ships for it (`b043` via a Bolt
+/// receiver, `b034` over BTLE).
 fn mx_master_3s_index() -> Index {
     index_of(
         "mx_master_3s",
@@ -45,16 +44,14 @@ fn mx_master_3s_index() -> Index {
     )
 }
 
-/// A legacy index generated before `modelIds` existed: only the primary
-/// pid `2b043` is listed, so the BTLE pid `b034` matches nothing.
+/// Generated before `modelIds` existed: only the primary pid `2b043` is listed,
+/// so the BTLE pid `b034` matches nothing.
 fn legacy_mx_master_3s_index() -> Index {
     index_of("mx_master_3s", mx_master_3s_entry(Vec::new()))
 }
 
-/// An MX Master 3S connected over BTLE reports bolt pid `b034` / ext 1.
-/// The strict `{ext}{pid}` key (`1b034`) matches no registry entry — the
-/// depot lists `2b034`/`2b043` (ext 2) — so the suffix `b034` is what
-/// bridges it.
+/// The strict `{ext}{pid}` key (`1b034`) matches no registry entry — the depot
+/// lists `2b034`/`2b043` (ext 2) — so the suffix `b034` is what bridges it.
 fn btle_3s_model() -> DeviceModelInfo {
     DeviceModelInfo {
         entity_count: 0,
@@ -71,8 +68,6 @@ fn btle_3s_model() -> DeviceModelInfo {
 
 #[test]
 fn secondary_pid_resolves_btle_3s_without_codename() {
-    // The fix: the depot lists `2b034` alongside `2b043`, so the suffix
-    // match on `b034` resolves the BTLE 3S by pid — no codename needed.
     let index = mx_master_3s_index();
     let hit = resolve_in_index(&index, &btle_3s_model(), None);
     assert_eq!(hit.map(|(depot, _)| depot), Some("mx_master_3s"));
@@ -80,16 +75,12 @@ fn secondary_pid_resolves_btle_3s_without_codename() {
 
 #[test]
 fn legacy_index_misses_btle_3s_by_pid() {
-    // Before `modelIds`: only `2b043` is listed, so neither strict nor
-    // suffix pid matching finds the BTLE 3S (`b034`).
     let index = legacy_mx_master_3s_index();
     assert!(resolve_in_index(&index, &btle_3s_model(), None).is_none());
 }
 
 #[test]
 fn codename_bridges_btle_3s_on_legacy_index() {
-    // Back-compat: on a legacy index the firmware codename still bridges
-    // to the depot via displayName.
     let index = legacy_mx_master_3s_index();
     let hit = resolve_in_index(&index, &btle_3s_model(), Some("MX Master 3S"));
     assert_eq!(hit.map(|(depot, _)| depot), Some("mx_master_3s"));
@@ -116,8 +107,8 @@ fn catalog_index<const N: usize>(entries: [(&str, DeviceEntry); N]) -> Index {
     }
 }
 
-/// Both G203 depots as the live catalog lists them: the LIGHTSYNC under
-/// `aafd`, the older Prodigy under `c084` with the G102's name.
+/// As the live catalog lists them: the LIGHTSYNC under `aafd`, the older
+/// Prodigy under `c084` with the G102's name.
 fn g203_index() -> Index {
     catalog_index([
         (
@@ -128,7 +119,7 @@ fn g203_index() -> Index {
     ])
 }
 
-/// A wired G203 LIGHTSYNC as its live inventory reports it:
+/// As its live inventory reports it:
 /// `model_ids=[c092,0000,0000] ext=00 transports=usb`.
 fn g203_lightsync_model() -> DeviceModelInfo {
     DeviceModelInfo {
@@ -183,6 +174,35 @@ fn a_display_name_several_depots_share_matches_none_by_model_words() {
     assert!(hit.is_none(), "an ambiguous name must not pick a depot");
 }
 
+#[test]
+fn depots_that_share_every_model_id_are_told_apart_by_firmware_name() {
+    // The live catalog lists the European `g913` and the US `g915` under the
+    // same ids and `displayName`, and their renders show different layouts.
+    let entry = || DeviceEntry {
+        model_ids: vec!["407c".into(), "aae3".into(), "b354".into(), "c33e".into()],
+        ..catalog_entry("c33e", "G915", "KEYBOARD")
+    };
+    let index = catalog_index([("g913", entry()), ("g915", entry())]);
+    let model = DeviceModelInfo {
+        model_ids: [0xb354, 0x407c, 0xc33e],
+        extended_model_id: 2,
+        ..bare_model()
+    };
+    for (codename, expected) in [
+        (Some("G915 WIRELESS RGB MECHANICAL GAMING KEYBOARD"), "g915"),
+        (Some("G913 WIRELESS RGB MECHANICAL GAMING KEYBOARD"), "g913"),
+        (Some("Wireless Keyboard"), "g913"),
+        (None, "g913"),
+    ] {
+        let hit = resolve_in_index(&index, &model, codename);
+        assert_eq!(
+            hit.map(|(depot, _)| depot),
+            Some(expected),
+            "codename={codename:?}"
+        );
+    }
+}
+
 fn bare_model() -> DeviceModelInfo {
     DeviceModelInfo {
         entity_count: 0,
@@ -194,8 +214,8 @@ fn bare_model() -> DeviceModelInfo {
     }
 }
 
-/// Registry `files` entries for `names`; the hashes and sizes are irrelevant to
-/// resolution, which only asks which names the depot publishes.
+/// The hashes and sizes are irrelevant to resolution, which only asks which
+/// names the depot publishes.
 fn registry_files(names: &[&str]) -> Vec<openlogi_assets::FileEntry> {
     names
         .iter()
@@ -207,8 +227,8 @@ fn registry_files(names: &[&str]) -> Vec<openlogi_assets::FileEntry> {
         .collect()
 }
 
-/// A 24-byte PNG: signature + an `IHDR` chunk header carrying only the
-/// width/height — all `read_image_dimensions` reads of a PNG.
+/// Only the signature and the `IHDR` width/height — all `read_image_dimensions`
+/// reads of a PNG.
 fn png_header(width: u32, height: u32) -> Vec<u8> {
     let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
     bytes.extend_from_slice(&13u32.to_be_bytes());
@@ -218,9 +238,8 @@ fn png_header(width: u32, height: u32) -> Vec<u8> {
     bytes
 }
 
-/// An old-schema depot (`metadata.json` + `front.png`, no `*_core`
-/// names, no manifest) must still resolve — this is what makes the
-/// MX Vertical and the older mice render.
+/// `metadata.json` + `front.png`, no `*_core` names, no manifest: this is what
+/// makes the MX Vertical and the older mice render.
 #[test]
 fn resolves_old_schema_depot_on_disk() {
     let root = tempfile::tempdir().expect("create temp dir");
@@ -260,11 +279,10 @@ fn resolves_old_schema_depot_on_disk() {
     assert_eq!(asset.metadata.assignments().count(), 1);
 }
 
-/// A depot whose variants are handed rather than coloured ships none of
-/// [`METADATA_FILES`] — the Lift keys its metadata `core_metadata_left`
-/// / `core_metadata_right` and names the right one in the manifest's
-/// `image_metadata`. Resolving by well-known name alone skipped the
-/// depot outright and rendered the generic silhouette.
+/// The Lift keys its metadata `core_metadata_left` / `core_metadata_right` and
+/// names the right one in the manifest's `image_metadata`. Resolving by
+/// well-known name alone skipped the depot outright and rendered the generic
+/// silhouette.
 #[test]
 fn resolves_depot_whose_metadata_is_only_named_by_the_manifest() {
     let root = tempfile::tempdir().expect("create temp dir");
@@ -440,7 +458,7 @@ fn standalone_registry_lookup_does_not_cross_model_depots() {
     std::fs::write(depot.join("front.png"), png_header(120, 240)).expect("write front");
     let index = Index {
         schema_version: 1,
-        devices: HashMap::from([
+        devices: BTreeMap::from([
             (
                 "litra_glow".into(),
                 DeviceEntry {
@@ -515,7 +533,7 @@ fn resolves_depot_with_named_manifest_and_non_standard_render() {
         files: Vec::new(),
     };
 
-    // Base model (ext == 0) resolves front_mx.png via pro_keyboard_ext1
+    // Resolves via pro_keyboard_ext1.
     let asset = resolver
         .load_files(depot, &entry, bare_model().extended_model_id)
         .expect("pro keyboard base variant should resolve");
@@ -524,7 +542,7 @@ fn resolves_depot_with_named_manifest_and_non_standard_render() {
         "front_mx.png"
     );
 
-    // KDA variant (ext == 7) resolves front_kda.png via pro_keyboard stem + _ext7
+    // Resolves via the pro_keyboard stem + _ext7.
     let mut kda_model = bare_model();
     kda_model.extended_model_id = 7;
     let kda_asset = resolver
@@ -533,6 +551,16 @@ fn resolves_depot_with_named_manifest_and_non_standard_render() {
     assert_eq!(
         kda_asset.image_path.file_name().expect("filename"),
         "front_kda.png"
+    );
+
+    // The registry knows ext 9, the manifest does not, and the depot ships no
+    // `front.png` to fall back to.
+    let unlisted = resolver
+        .load_files(depot, &entry, 9)
+        .expect("a variant the manifest leaves out should draw the base model");
+    assert_eq!(
+        unlisted.image_path.file_name().expect("filename"),
+        "front_mx.png"
     );
 }
 
@@ -612,8 +640,8 @@ fn standalone_resolution_prefers_the_first_read_root() {
     );
 }
 
-/// A Signature M650 (plain) model, matching the config.toml quoted in
-/// issue #1332: `model_ids = [0xb02a, 0, 0]`, `extended_model_id = 8`.
+/// Matches the config.toml quoted in issue #1332: `model_ids = [0xb02a, 0, 0]`,
+/// `extended_model_id = 8`.
 fn m650_plain_model() -> DeviceModelInfo {
     DeviceModelInfo {
         entity_count: 0,
@@ -628,8 +656,8 @@ fn m650_plain_model() -> DeviceModelInfo {
     }
 }
 
-/// The catalog's single entry for `2b02a`: the Signature M650 *L* depot,
-/// whose one `displayName` covers every extended-model-id variant.
+/// The catalog's single entry for `2b02a`: its one `displayName` covers every
+/// extended-model-id variant.
 fn m650_l_depot_entry() -> DeviceEntry {
     DeviceEntry {
         model_id: "2b02a".to_string(),
@@ -659,9 +687,8 @@ fn cached_m650_assets_keep_each_devices_firmware_name() {
     let resolver = resolver_over(&[root.path()], Some(m650_index()));
     let model = m650_plain_model();
 
-    // Resolve without a firmware name first, then reuse the same cached
-    // artwork for both names. Neither a cache hit nor a previous device may
-    // decide the next device's display name.
+    // Neither a cache hit nor a previous device may decide the next device's
+    // display name.
     for (codename, expected) in [
         (None, "Signature M650 L"),
         (Some("Signature M650 Mouse"), "Signature M650"),
@@ -675,7 +702,7 @@ fn cached_m650_assets_keep_each_devices_firmware_name() {
     assert_eq!(resolver.resolved.borrow().len(), 1, "artwork stays shared");
 }
 
-/// A wired G512 as issue #2402's live inventory reports it:
+/// As issue #2402's live inventory reports it:
 /// `model_ids=[c33c,0000,0000] ext=06 transports=usb`.
 fn g512_model() -> DeviceModelInfo {
     DeviceModelInfo {
@@ -738,7 +765,8 @@ fn g512_in_the_shared_g513_depot_shows_its_own_name() {
         assert_eq!(asset.image_path, depot.join("front_ext6.png"));
         assert_eq!(asset.hero_image_path, Some(depot.join("front_ext6.png")));
         assert_eq!((asset.png_width, asset.png_height), (300, 100));
-        assert_eq!(asset.metadata.origin().expect("G512 metadata").width, 300);
+        let canvas = asset.metadata.origin().expect("G512 metadata");
+        assert_eq!((canvas.width, canvas.height), (300., 100.));
     }
     assert_eq!(resolver.resolved.borrow().len(), 1, "artwork stays shared");
 }
@@ -833,8 +861,7 @@ fn cleanup_removes_only_legacy_glow_pngs() {
     );
 }
 
-/// The depot [`mx_master_3s_index`] maps the MX Master 3S to, with one render
-/// of its own width per colour variant. Returns the depot directory.
+/// One render of its own width per `(ext, width)` colour variant.
 fn write_variant_depot(root: &Path, variants: &[(u8, u32)]) -> PathBuf {
     let depot = "mx_master_3s";
     let dir = root.join(depot);
@@ -872,11 +899,8 @@ fn mx_master_3s(extended_model_id: u8) -> DeviceModelInfo {
     }
 }
 
-/// The device list is rebuilt on every agent snapshot, so a resolver must not
-/// go back to disk for an asset it has already found. Deleting the depot
-/// between two resolves is the proof: the second answer can only come from
-/// memory. A new resolver is the one way to see the change, which is what the
-/// runtime builds when a download lands or the cache is cleared.
+/// Deleting the depot between two resolves is the proof: the second answer can
+/// only come from memory.
 #[test]
 fn a_found_asset_is_answered_from_memory_until_the_resolver_is_replaced() {
     let root = tempfile::tempdir().expect("create temp dir");
@@ -927,9 +951,9 @@ fn a_found_standalone_asset_is_answered_from_memory_too() {
     assert_eq!(resolver.resolve_registry_model("8c900"), Some(found));
 }
 
-/// Only finds are remembered. A depot that is not on disk yet is downloaded in
-/// the background, and partial writes can land before the download that
-/// replaces the resolver settles; the next resolve has to see them.
+/// A depot that is not on disk yet is downloaded in the background, and partial
+/// writes can land before the download that replaces the resolver settles; the
+/// next resolve has to see them.
 #[test]
 fn a_depot_that_lands_after_a_miss_is_found_by_the_same_resolver() {
     let root = tempfile::tempdir().expect("create temp dir");
@@ -941,8 +965,6 @@ fn a_depot_that_lands_after_a_miss_is_found_by_the_same_resolver() {
     assert!(resolver.resolve(&mx_master_3s(2), None).is_some());
 }
 
-/// Two colours of one model share a depot and nothing else: the second must
-/// not be handed the render remembered for the first.
 #[test]
 fn colour_variants_of_one_depot_are_remembered_apart() {
     let root = tempfile::tempdir().expect("create temp dir");
@@ -961,10 +983,10 @@ fn colour_variants_of_one_depot_are_remembered_apart() {
     assert_eq!((graphite.png_width, pale_grey.png_width), (100, 200));
 }
 
-/// A camera depot (the C922 / StreamCam family) ships `front.png` and a
-/// manifest but none of the hotspot metadata files — its `image_metadata` is a
-/// per-PID `metadata_<pid>.json` nobody reads. The render alone must resolve,
-/// or every webcam falls back to the gallery glyph.
+/// The C922 / StreamCam family ships `front.png` and a manifest but none of the
+/// hotspot metadata files — its `image_metadata` is a per-PID
+/// `metadata_<pid>.json` nobody reads. The render alone must resolve, or every
+/// webcam falls back to the gallery glyph.
 #[test]
 fn resolves_camera_depot_without_hotspot_metadata() {
     let root = tempfile::tempdir().expect("create temp dir");
@@ -1015,10 +1037,7 @@ fn resolves_camera_depot_without_hotspot_metadata() {
     assert_eq!(asset.metadata.assignments().count(), 0);
 }
 
-/// A depot that *publishes* hotspot metadata (every mouse and keyboard) but has
-/// none in this root is a stale or half-synced cache, not a metadata-free
-/// device. It must keep missing so the next root or the synthetic fallback
-/// serves the device instead of a render with no hotspots.
+/// This root is a stale or half-synced cache, not a metadata-free device.
 #[test]
 fn metadata_publishing_depot_without_cached_metadata_still_misses() {
     let root = tempfile::tempdir().expect("create temp dir");
@@ -1055,8 +1074,8 @@ fn metadata_publishing_depot_without_cached_metadata_still_misses() {
     );
 }
 
-/// An unsynced depot directory — no render at all — must still miss, so the
-/// metadata relaxation above doesn't turn an empty cache into a broken image.
+/// The metadata relaxation above must not turn an empty cache into a broken
+/// image.
 #[test]
 fn depot_without_any_render_still_misses() {
     let root = tempfile::tempdir().expect("create temp dir");
@@ -1117,9 +1136,7 @@ fn renders_are_recognised_by_their_bytes() {
     assert!(!images::is_drawable_image(&root.path().join("missing.png")));
 }
 
-/// The head of a WebP file: the `RIFF` header, then the first chunk's `tag`
-/// and the start of its `data`. The reader skips both lengths, so they stay
-/// zero.
+/// The reader skips both lengths, so they stay zero.
 fn webp_header(tag: [u8; 4], data: &[u8]) -> Vec<u8> {
     let mut bytes = b"RIFF\0\0\0\0WEBP".to_vec();
     bytes.extend_from_slice(&tag);
@@ -1128,9 +1145,7 @@ fn webp_header(tag: [u8; 4], data: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// An extended-format WebP head, the shape of the catalog's WebP renders: the
-/// alpha flag and reserved bits, then the canvas width and height minus one,
-/// each 24-bit little-endian.
+/// The shape of the catalog's WebP renders, with the alpha flag set.
 fn webp_vp8x_header(width: u32, height: u32) -> Vec<u8> {
     let mut data = vec![0x10, 0, 0, 0];
     data.extend_from_slice(&(width - 1).to_le_bytes()[..3]);
@@ -1138,8 +1153,7 @@ fn webp_vp8x_header(width: u32, height: u32) -> Vec<u8> {
     webp_header(*b"VP8X", &data)
 }
 
-/// #2460: the size behind each render's hotspots, read from the header of
-/// either format the catalog ships.
+/// #2460: the size behind each render's hotspots.
 #[test]
 fn render_sizes_are_read_from_png_and_webp_headers() {
     let root = tempfile::tempdir().expect("create temp dir");
@@ -1197,9 +1211,9 @@ fn a_render_without_a_readable_size_has_none() {
     );
 }
 
-/// The `g502_wireless` depot as the catalog serves it: the black base model
-/// in PNG, the purple `ext2` variant as `variant_render` with metadata
-/// calibrated for it, everything keyed on the depot name.
+/// As the catalog serves it: the black base model in PNG, the purple `ext2`
+/// variant as `variant_render` with metadata calibrated for it, everything
+/// keyed on the depot name.
 fn write_g502_lightspeed_depot(root: &Path, variant_render: &[u8]) -> PathBuf {
     let dir = root.join("g502_wireless");
     std::fs::create_dir_all(&dir).expect("create depot dir");
@@ -1314,11 +1328,10 @@ fn a_drawable_colour_variant_keeps_its_renders_and_metadata() {
 const G502X_PLUS_EXT2_FRONT: &str = "3253a30b-28e6-4704-85ea-a14a2e5b5df6";
 const G502X_PLUS_EXT2_SIDE: &str = "1b909bb1-911c-42b7-bf07-b60be1655de5";
 
-/// A depot whose colour variant ships its renders as WebP and no `side.png`,
-/// sized like the G502 X PLUS `ext2` (#2460). Its metadata origins are smaller
+/// Sized like the G502 X PLUS `ext2` (#2460). Its metadata origins are smaller
 /// than the renders, as in the catalog. The catalog keys the variant on the
-/// depot name under `images/device/`; this one keys it on the registry model
-/// id with flat names, so only the size check decides the side view.
+/// depot name under `images/device/`; this one keys it on the registry model id
+/// with flat names, so only the size check decides the side view.
 fn write_webp_variant_depot(root: &Path) -> PathBuf {
     let dir = root.join("g502x_plus");
     std::fs::create_dir_all(&dir).expect("create depot dir");
@@ -1394,17 +1407,14 @@ fn scaled_render_image_preserves_aspect_ratio_and_never_poisons_missing_files() 
     let dir = tempfile::tempdir().expect("tempdir");
     let png_path = dir.path().join("late_arrival.png");
 
-    // 1. Before the file exists on disk, scaled_render_image returns None without
-    // poisoning the cache.
     assert!(scaled_render_image(&png_path, 240, 136).is_none());
 
-    // 2. Build a 400x200 RGBA PNG with:
-    // - A transparent border (x < 40) carrying poison green RGB [0, 255, 0, 0] so any
-    //   non-premultiplied resize bleeds bright green into the silhouette edge.
-    // - An opaque red-orange body [240, 20, 40, 255] so BGRA byte-order swapping is
-    //   verifiable on every opaque pixel (B=40, G=20, R=240, A=255).
-    // - A fine 2px interior legend stroke at x in 200..202 ([180, 20, 40, 255]) so
-    //   Lanczos-3 resampling + interior micro-contrast sharpening are verified.
+    // - A transparent border carrying poison green RGB, so any non-premultiplied
+    //   resize bleeds bright green into the silhouette edge.
+    // - An opaque red-orange body, so BGRA byte-order swapping is verifiable on
+    //   every opaque pixel.
+    // - A fine 2px interior legend stroke, so Lanczos-3 resampling + interior
+    //   micro-contrast sharpening are verified.
     let mut img = image::RgbaImage::from_pixel(400, 200, image::Rgba([240, 20, 40, 255]));
     for y in 0..200 {
         for x in 0..40 {
@@ -1416,7 +1426,7 @@ fn scaled_render_image_preserves_aspect_ratio_and_never_poisons_missing_files() 
     }
     img.save(&png_path).expect("save test png");
 
-    // Fits 400x200 (2:1) inside 240x136 -> 240x120 (>= 200x120 so interior sharpening runs).
+    // 240x120 is >= 200x120, so interior sharpening runs.
     let (first_arc, dst_w, dst_h) =
         scaled_render_image(&png_path, 240, 136).expect("scaled image built");
     assert_eq!((dst_w, dst_h), (240, 120));
@@ -1427,14 +1437,12 @@ fn scaled_render_image_preserves_aspect_ratio_and_never_poisons_missing_files() 
         [bgra[idx], bgra[idx + 1], bgra[idx + 2], bgra[idx + 3]]
     };
 
-    // Counter-proof A (BGRA swap): Opaque body pixel at (100, 60) must be [B=40, G=20, R=240, A=255].
-    // Reverting `p.0.swap(0, 2)` yields [240, 20, 40, 255] and fails this assertion.
+    // Reverting `p.0.swap(0, 2)` yields [240, 20, 40, 255] and fails this
+    // assertion.
     assert_eq!(px_at(100, 60), [40, 20, 240, 255]);
 
-    // Counter-proof B (Premultiplied-alpha Lanczos-3): Across the transparent/opaque
-    // silhouette transition (x = 20..28, y = 60), no pixel with alpha > 0 may bleed
-    // the poison green channel (G=255) from the transparent exterior.
-    // Reverting the premultiply pass before `imageops::resize` bleeds G > 80 into x = 23..25.
+    // Reverting the premultiply pass before `imageops::resize` bleeds G > 80 into
+    // x = 23..25.
     for x in 0..dst_w {
         let [_b, g, _r, a] = px_at(x, 60);
         if a > 0 {
@@ -1445,9 +1453,6 @@ fn scaled_render_image_preserves_aspect_ratio_and_never_poisons_missing_files() 
         }
     }
 
-    // Counter-proof C (Lanczos-3 + sharpen_opaque_interior on fine key legends):
-    // At the downscaled legend stroke (x = 120, y = 60), Lanczos-3 + interior micro-contrast
-    // lowers R below 205 while boosting adjacent shoulder contrast above 240.
     // Replacing FilterType::Lanczos3 with FilterType::Triangle or removing
     // `sharpen_opaque_interior` fails these bounds.
     let [_, _, legend_r, _] = px_at(120, 60);
@@ -1461,7 +1466,6 @@ fn scaled_render_image_preserves_aspect_ratio_and_never_poisons_missing_files() 
         "expected micro-contrast shoulder R >= 241, got {shoulder_r}"
     );
 
-    // 3. Subsequent call on an isolated cache returns the cached Arc<RenderImage> pointer.
     let isolated_cache = super::images::ScaledImageCache::new();
     let (cached_first, _, _) = isolated_cache
         .get_or_build(&png_path, 240, 136)
@@ -1472,7 +1476,6 @@ fn scaled_render_image_preserves_aspect_ratio_and_never_poisons_missing_files() 
     assert_eq!((cached_w, cached_h), (240, 120));
     assert!(Arc::ptr_eq(&cached_first, &cached_second));
 
-    // 4. Clearing the isolated cache evicts the entry so the next lookup rebuilds a fresh Arc.
     isolated_cache.clear();
     let (cached_third, _, _) = isolated_cache
         .get_or_build(&png_path, 240, 136)
@@ -1487,8 +1490,6 @@ fn scaled_image_cache_survives_resolver_creation_and_reuses_decoded_source_acros
     let img = image::RgbaImage::from_pixel(400, 200, image::Rgba([200, 100, 50, 255]));
     img.save(&png_path).expect("save resize test png");
 
-    // 1. Creating a new AssetResolver between lookups must not evict cached entries
-    // in the process-wide cache.
     let (first_global, _, _) =
         scaled_render_image(&png_path, 240, 136).expect("first global lookup");
     let _concurrent_resolver = AssetResolver::new();
@@ -1499,9 +1500,7 @@ fn scaled_image_cache_survives_resolver_creation_and_reuses_decoded_source_acros
         "AssetResolver::new() must not evict process-wide scaled image cache entries"
     );
 
-    // 2. Resizing the same image to multiple target dimensions (e.g. dragging the
-    // Keys view window height) must decode the source image file only once and reuse
-    // the cached premultiplied RGBA source for every subsequent size.
+    // Dragging the Keys view window height resizes one image to many target sizes.
     let cache = super::images::ScaledImageCache::new();
     let (_, w1, h1) = cache.get_or_build(&png_path, 200, 120).expect("size 1");
     let (_, w2, h2) = cache.get_or_build(&png_path, 300, 180).expect("size 2");
@@ -1525,7 +1524,6 @@ fn clear_rejects_old_worker() {
 
     let cache = super::images::ScaledImageCache::new();
 
-    // 1. Start old worker before cache clear and hold its ticket paused.
     let super::images::RequestStep::Spawn {
         ticket: old_ticket,
         display: initial_display,
@@ -1536,7 +1534,6 @@ fn clear_rejects_old_worker() {
     assert!(initial_display.is_none());
     assert!(cache.is_building_with_ticket(&png_path, 100, 50, old_ticket));
 
-    // 2. Clear the cache (Settings -> Assets -> Clear) and start a replacement request.
     cache.clear();
     let super::images::RequestStep::Spawn {
         ticket: replacement_ticket,
@@ -1547,8 +1544,6 @@ fn clear_rejects_old_worker() {
     };
     assert_ne!(old_ticket, replacement_ticket);
 
-    // 3. The paused old worker now finishes: it must be rejected, neither publishing
-    // its image nor finishing/removing the replacement's Building state.
     assert!(
         cache.run_ticket(&png_path, 100, 50, old_ticket).is_none(),
         "old worker from previous cache generation must be rejected"
@@ -1562,7 +1557,6 @@ fn clear_rejects_old_worker() {
         super::images::RequestStep::InFlight { .. }
     ));
 
-    // 4. The replacement worker completes and publishes cleanly.
     let (published_arc, w, h) = cache
         .run_ticket(&png_path, 100, 50, replacement_ticket)
         .expect("replacement worker publishes");
@@ -1580,7 +1574,6 @@ fn refresh_replaces_same_path_artwork() {
     let dir = tempfile::tempdir().expect("tempdir");
     let png_path = dir.path().join("same_path_refresh.png");
 
-    // 1. Write red artwork [R=240, G=20, B=40, A=255] -> BGRA [40, 20, 240, 255].
     let red_img = image::RgbaImage::from_pixel(200, 100, image::Rgba([240, 20, 40, 255]));
     red_img.save(&png_path).expect("save red png");
 
@@ -1596,20 +1589,16 @@ fn refresh_replaces_same_path_artwork() {
     let red_bgra = red_arc.as_bytes(0).expect("red bytes");
     assert_eq!(&red_bgra[0..4], &[40, 20, 240, 255]);
 
-    // Confirm request path returns Ready while file is unchanged.
     assert!(matches!(
         cache.begin_request(&png_path, 100, 50),
         super::images::RequestStep::Ready(_)
     ));
 
-    // 2. Settings -> Assets -> Refresh downloads new blue artwork [R=40, G=20, B=240, A=255]
-    // to the exact same path -> BGRA [240, 20, 40, 255] and notifies the cache on sync completion.
+    // Settings -> Assets -> Refresh downloads new artwork to the exact same path.
     let blue_img = image::RgbaImage::from_pixel(200, 100, image::Rgba([40, 20, 240, 255]));
     blue_img.save(&png_path).expect("overwrite with blue png");
     cache.mark_for_refresh();
 
-    // 3. Requesting the already-cached (100, 50) size through the request path returns
-    // the old texture as non-blocking fallback and spawns a background refresh ticket.
     let super::images::RequestStep::Spawn {
         ticket: t2,
         display: fallback,
@@ -1674,9 +1663,7 @@ fn fallback_cache_respects_capacity() {
 )]
 fn wide_card_stage_fits_keyboard_image_and_glow_to_identical_bounds() {
     // At GALLERY_CARD_MAX_W (25.3125 rem = 405 px) minus 32 px horizontal padding,
-    // the card photo stage is 373 x 196 px. A wide keyboard (1376x613) must fill the
-    // full 373 px stage width so `ScaledImage::fill_stage` and `glow_canvas` share
-    // identical bounds instead of clamping the image at 240 px.
+    // the card photo stage is 373 x 196 px.
     let stage = gpui::Bounds {
         origin: gpui::point(gpui::px(16.0), gpui::px(16.0)),
         size: gpui::size(gpui::px(373.0), gpui::px(crate::ui::theme::GALLERY_PHOTO_H)),
@@ -1714,8 +1701,6 @@ fn ready_image_requests_do_not_read_source() {
     let cache = super::images::ScaledImageCache::new();
     assert_eq!(cache.source_read_count(), 0);
 
-    // 1. Cold `begin_request` on the UI thread must not read the source file;
-    // only the background `run_ticket` worker reads and hashes the file.
     let super::images::RequestStep::Spawn { ticket, .. } = cache.begin_request(&png_path, 100, 50)
     else {
         panic!("expected Spawn on cold cache");
@@ -1732,8 +1717,6 @@ fn ready_image_requests_do_not_read_source() {
     assert_eq!(cache.source_read_count(), 1);
     assert_eq!(cache.decode_count(&png_path), 1);
 
-    // 2. Even if the source file is removed on disk, repeated `Ready` cache hits
-    // serve the cached texture directly from memory with zero file reads.
     std::fs::remove_file(&png_path).expect("remove source file after texture is cached");
     for _ in 0..8 {
         let super::images::RequestStep::Ready((hit_arc, w, h)) =

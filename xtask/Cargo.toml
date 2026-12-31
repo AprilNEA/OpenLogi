@@ -25,7 +25,7 @@ flate2 = "1.1.9"
 fs-err = "3.3.0"
 # The release side of gpui-updater: the Sparkle appcast (with its deltas),
 # EdDSA signing, and verified Sparkle deltas made with Sparkle's BinaryDelta.
-gpui-updater-release = { version = "0.5.3", default-features = false }
+gpui-updater-release = { version = "0.5.4", default-features = false }
 # Writing the `.deb` data member as xz. `static` builds the bundled xz, so the
 # lockfile pins the encoder; without `bindgen` the build needs no libclang.
 liblzma = { version = "0.4.9", default-features = false, features = ["static"] }

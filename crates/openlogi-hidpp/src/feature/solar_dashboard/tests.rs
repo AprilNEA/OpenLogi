@@ -1,5 +1,4 @@
-//! Unit tests for `SolarKeyboardDashboard` event decoding, using the spec's
-//! worked examples (battery 96%, light 0 / 319 lux).
+//! Payloads are the spec's worked examples (battery 96%, light 0 / 319 lux).
 
 use super::LedId;
 use super::event::{SolarEvent, SolarStatus, decode_event};

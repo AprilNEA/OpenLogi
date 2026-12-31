@@ -36,7 +36,6 @@ impl FakeClipboard {
         self.0.lock().unwrap()
     }
 
-    /// The user copies `content`.
     pub(in crate::flow::runtime) fn copy(&self, content: ClipboardText) {
         let mut state = self.state();
         state.content = content;
@@ -48,12 +47,10 @@ impl FakeClipboard {
         self.state().content.clone()
     }
 
-    /// How often Flow replaced its contents.
     pub(in crate::flow::runtime) fn writes(&self) -> usize {
         self.state().writes
     }
 
-    /// Wait until it holds `text`.
     pub(in crate::flow::runtime) async fn wait_for(&self, text: &str) {
         let expected = ClipboardText::Text(text.to_owned());
         tokio::time::timeout(Duration::from_secs(5), async {

@@ -64,7 +64,6 @@ fn cargo(root: &Path, args: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
-/// A two-crate workspace at `0.8.17` with its lock file, and its members.
 fn workspace(root: &Path, app: &str) -> Vec<Member> {
     write(&root.join("Cargo.toml"), ROOT);
     write(&root.join("app/Cargo.toml"), app);
@@ -185,8 +184,6 @@ fn a_lock_file_missing_a_workspace_crate_stops_the_stamp() {
 }
 
 /// A registry crate can share a workspace crate's name and even its version.
-/// It is a dependency by name only, so neither its requirement nor its lock
-/// entry moves.
 #[test]
 fn a_registry_crate_with_a_workspace_crates_name_keeps_its_version() {
     let root = tempfile::tempdir().unwrap();
@@ -234,8 +231,8 @@ fn a_registry_crate_with_a_workspace_crates_name_keeps_its_version() {
     assert!(lock.contains("\"core 0.8.18-beta.3\""), "{lock}");
 }
 
-/// A `[patch]` that points at a workspace crate names its version, which
-/// must follow; a patch from elsewhere keeps its own.
+/// A `[patch]` that points at a workspace crate names its version, which must
+/// follow.
 #[test]
 fn a_patch_on_a_workspace_crate_moves_with_it() {
     let root = tempfile::tempdir().unwrap();
@@ -294,8 +291,7 @@ fn a_checked_stamp_resolves_as_a_locked_build_would() {
     assert!(read(&root.path().join("Cargo.lock")).contains("0.8.18-beta.3"));
 }
 
-/// The check runs after every file is written. When the tree does not
-/// resolve, each file goes back to its bytes from before.
+/// The check runs after every file is written.
 #[test]
 fn a_stamp_that_does_not_resolve_puts_every_file_back() {
     let root = tempfile::tempdir().unwrap();
@@ -343,9 +339,7 @@ fn a_stamp_that_does_not_resolve_puts_every_file_back() {
     }
 }
 
-/// A root that is also a package is one manifest, whatever its path's
-/// spelling. Both the workspace version and the root's own dependency on a
-/// member move, and neither write undoes the other.
+/// A root that is also a package is one manifest, whatever its path's spelling.
 #[test]
 fn a_root_manifest_spelled_two_ways_gets_both_edits() {
     let root = tempfile::tempdir().unwrap();
@@ -405,7 +399,6 @@ core = { path = "core", version = "0.8.17" }
     );
 }
 
-/// Restoring goes on past a file it cannot write, and names that file.
 #[test]
 fn a_file_that_cannot_be_restored_does_not_stop_the_others() {
     let root = tempfile::tempdir().unwrap();

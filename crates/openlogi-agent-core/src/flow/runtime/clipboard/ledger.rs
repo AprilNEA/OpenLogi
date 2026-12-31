@@ -22,9 +22,8 @@ struct Copied {
     change: u32,
 }
 
-/// The last text this machine announced.
 struct Offered {
-    /// The peer it was announced to. No other peer may fetch it.
+    /// No other peer may fetch it.
     to: PublicKey,
     text: Arc<TextOffer>,
     copied: Copied,
@@ -74,7 +73,6 @@ impl Ledger {
         Some(text)
     }
 
-    /// The text `peer` may fetch.
     pub(super) fn offered_to(&self, peer: PublicKey) -> Option<Arc<TextOffer>> {
         self.offered
             .as_ref()
@@ -82,7 +80,6 @@ impl Ledger {
             .map(|offered| Arc::clone(&offered.text))
     }
 
-    /// `peer` fetched all of generation `sequence`.
     pub(super) fn served(&mut self, peer: PublicKey, sequence: u64) {
         if let Some(offered) = &self.offered
             && offered.to == peer

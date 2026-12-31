@@ -18,10 +18,7 @@ pub struct MessageHeader {
     /// The index of the device involved in the communication.
     pub device_index: u8,
 
-    /// The index of the feature the message belongs to.
-    ///
-    /// This is not the same as the feature ID, but the index returned from a
-    /// feature enumeration request.
+    /// The index returned from a feature enumeration request, not the feature ID.
     pub feature_index: u8,
 
     /// The ID of the function involved in the communication.
@@ -51,9 +48,7 @@ impl Message {
         }
     }
 
-    /// Extracts the payload of the message and fits it into an array capable of
-    /// containing the longest possible payload, filling the rest up with
-    /// zeroes.
+    /// The payload, filled up with zeroes to the longest possible payload.
     #[must_use]
     pub fn extend_payload(&self) -> [u8; LONG_REPORT_LENGTH - 4] {
         match *self {
@@ -66,9 +61,8 @@ impl Message {
         }
     }
 
-    /// How many payload bytes the message carried on the wire: 3 in a short
-    /// report, 16 in a long one. [`Self::extend_payload`] fills the rest
-    /// with zeroes the device never sent.
+    /// 3 in a short report, 16 in a long one. [`Self::extend_payload`] fills
+    /// the rest with zeroes the device never sent.
     #[must_use]
     pub const fn payload_len(&self) -> usize {
         match self {
@@ -77,9 +71,6 @@ impl Message {
         }
     }
 
-    /// The feature error this message reports against a request sent with
-    /// `request`, or [`None`] when it is not an error for that request.
-    ///
     /// A HID++2.0 error response sets the feature index to `0xFF` and shifts
     /// the request's feature index and function byte one byte to the right,
     /// so an error can be attributed to its request from the header alone —
@@ -164,17 +155,12 @@ impl From<Message> for HidppMessage {
 }
 
 impl HidppChannel {
-    /// Sends a HID++2.0 message across the channel and waits for a response
-    /// that matches the message header.
-    ///
-    /// This method simply calls [`Self::send`] with a pre-built response
-    /// predicate comparing the headers of the outgoing and incoming message.
+    /// Sends a message and waits for a response with a matching header.
     pub async fn send_v20(&self, msg: Message) -> Result<Message, Hidpp20Error> {
         self.send_v20_with(msg, AbandonedReply::Quarantine).await
     }
 
-    /// [`Self::send_v20`], choosing what to do about a reply still owed to an
-    /// abandoned request with the same header (see [`AbandonedReply`]).
+    /// [`Self::send_v20`] with a choice of [`AbandonedReply`] policy.
     pub async fn send_v20_with(
         &self,
         msg: Message,
@@ -192,8 +178,8 @@ impl HidppChannel {
         decode_v20_response(response)
     }
 
-    /// Sends a HID++2.0 message without timing out its native write, then waits
-    /// up to [`SEND_RESPONSE_TIMEOUT`] for the matching response.
+    /// Does not time out the native write, then waits up to
+    /// [`SEND_RESPONSE_TIMEOUT`] for the matching response.
     ///
     /// `matches_payload` further filters successful responses where the feature
     /// defines echoed fields. Header-matched errors bypass this filter.
@@ -243,8 +229,7 @@ fn decode_v20_response(response: HidppMessage) -> Result<Message, Hidpp20Error> 
     Ok(response)
 }
 
-/// Represents the type of an error a HID++2.0 device returns if a feature
-/// function fails.
+/// The type of an error a HID++2.0 feature function returned.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, IntoPrimitive, TryFromPrimitive)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -276,13 +261,11 @@ pub enum ErrorType {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Hidpp20Error {
-    /// Indicates that an error occurred while communicating across the HID++
-    /// channel.
+    /// Indicates an error communicating across the HID++ channel.
     #[error("the HID++ channel returned an error")]
     Channel(#[from] ChannelError),
 
-    /// Indicates that a call to a HID++2.0 feature function resulted in an
-    /// error.
+    /// Indicates that a HID++2.0 feature function returned an error.
     #[error("a HID++2.0 feature returned an error")]
     Feature(ErrorType),
 
@@ -295,8 +278,6 @@ pub enum Hidpp20Error {
 mod tests {
     use super::*;
 
-    /// A request to function 3 of the feature at index `0x07`, software id
-    /// `0xa`, on device `0x01`.
     fn request() -> MessageHeader {
         MessageHeader {
             device_index: 0x01,

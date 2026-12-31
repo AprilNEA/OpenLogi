@@ -1,7 +1,4 @@
-//! DPI read-back snapshot and capability math — pure data, no I/O.
-//!
-//! The HID++ reads/writes that produce a [`DpiInfo`] live in
-//! `openlogi_hid::write::dpi`.
+//! DPI read-back snapshot and capability math.
 
 use std::num::TryFromIntError;
 
@@ -66,8 +63,7 @@ pub struct DpiCapabilities {
 }
 
 impl DpiCapabilities {
-    /// Build capabilities from a device-reported DPI list. Values are sorted
-    /// and deduplicated so callers can rely on stable ordering.
+    /// Values are sorted and deduplicated so callers can rely on stable ordering.
     pub fn new(values: Vec<u16>) -> Result<Self, WriteError> {
         let mut values: Vec<Dpi> = values.into_iter().map(Dpi::from).collect();
         values.sort_unstable();
@@ -118,8 +114,7 @@ impl DpiCapabilities {
         nearest
     }
 
-    /// Best-effort step size for UI widgets that need a single increment.
-    /// Returns the smallest positive gap between adjacent reported values.
+    /// Best-effort step size: the smallest gap between adjacent reported values.
     #[must_use]
     pub fn step_hint(&self) -> Dpi {
         self.values
@@ -151,8 +146,6 @@ impl DpiCapabilities {
     }
 }
 
-/// Current DPI plus the supported values reported by the device.
-///
 /// Crosses the agent↔GUI IPC (`read_dpi`, [`DpiCapabilities`] included), so
 /// field order is wire format — changes require a `PROTOCOL_VERSION` bump
 /// (guarded by `openlogi-ipc/tests/wire_format.rs`).

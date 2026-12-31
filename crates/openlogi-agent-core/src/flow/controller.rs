@@ -29,8 +29,6 @@ use crate::receiver_access::ReceiverAccess;
 #[cfg(test)]
 mod tests;
 
-/// How long a generation that failed to start waits before trying again,
-/// unless the configuration changes first.
 const RETRY_DELAY: Duration = Duration::from_secs(30);
 
 /// The OS hook's entry into Flow: wakes the current generation's pointer
@@ -41,9 +39,9 @@ pub struct FlowInput {
 }
 
 impl FlowInput {
-    /// Record that the cursor moved. Never blocks, so the hook callback may
-    /// call it: while a generation is being swapped the motion is dropped,
-    /// and the next motion wakes the new pointer thread.
+    /// Never blocks, so the hook callback may call it: while a generation is being
+    /// swapped the motion is dropped, and the next motion wakes the new pointer
+    /// thread.
     pub fn moved(&self) {
         if let Ok(waker) = self.waker.try_read()
             && let Some(waker) = waker.as_ref()
@@ -75,9 +73,8 @@ struct Inner {
 }
 
 impl FlowController {
-    /// A dormant controller for `config`. Nothing runs until [`Self::arm`].
-    /// `receiver_access` must be the agent's shared instance, so a Flow
-    /// transfer excludes the other receiver users.
+    /// `receiver_access` must be the agent's shared instance, so a Flow transfer
+    /// excludes the other receiver users.
     pub(crate) fn new(
         config: &FlowConfig,
         observable: Arc<ObservableState>,
@@ -120,8 +117,8 @@ impl FlowController {
         &self.inner.pairing
     }
 
-    /// Use `config` from now on. A change to the connections restarts the
-    /// running generation; an equal configuration changes nothing.
+    /// A change to the connections restarts the running generation; an equal
+    /// configuration changes nothing.
     pub(crate) fn update_config(&self, config: &FlowConfig) {
         self.inner.config.send_if_modified(|current| {
             if **current == *config {
@@ -132,7 +129,6 @@ impl FlowController {
         });
     }
 
-    /// Replace the device inventory the running generation sees.
     pub(crate) fn update_devices(&self, devices: Vec<InventoryDevice>) {
         self.inner.inventory.send_if_modified(|current| {
             if **current == *devices {
@@ -143,8 +139,7 @@ impl FlowController {
         });
     }
 
-    /// Start supervising Flow. The agent calls this once it arms; later calls
-    /// and calls after [`Self::shutdown`] do nothing.
+    /// Later calls and calls after [`Self::shutdown`] do nothing.
     pub fn arm(&self) {
         let mut supervisor = self
             .inner
@@ -178,19 +173,17 @@ impl FlowController {
 
 #[cfg(test)]
 impl FlowController {
-    /// The configuration the supervisor sees.
     pub(crate) fn current_config(&self) -> Arc<FlowConfig> {
         Arc::clone(&self.inner.config.borrow())
     }
 
-    /// The inventory the running generation sees.
     pub(crate) fn current_devices(&self) -> Arc<[InventoryDevice]> {
         Arc::clone(&self.inner.inventory.borrow())
     }
 }
 
-/// Run one generation per set of connections until told to stop. `start` starts
-/// one, or logs why it cannot.
+/// `start` is a parameter so that tests run without the identity file and the
+/// Flow port.
 async fn supervise<S, F>(inner: Arc<Inner>, start: S)
 where
     S: Fn(Arc<Inner>, Arc<FlowConfig>) -> F,
@@ -261,7 +254,6 @@ async fn start(inner: Arc<Inner>, config: Arc<FlowConfig>) -> Option<FlowRuntime
     }
 }
 
-/// Report the configured peers as unreachable while no generation runs.
 fn publish_dormant(observable: &ObservableState, config: &FlowConfig) {
     observable.set_flow_peers(
         config.enabled,

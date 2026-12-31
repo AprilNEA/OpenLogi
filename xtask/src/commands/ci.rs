@@ -18,9 +18,6 @@ use xshell::{Shell, cmd};
 use crate::support::fs::repo_root;
 use jobs::{Action, Job};
 
-/// The operating systems `ci.yml` names in its `runs-on:`, plus whatever else
-/// someone might be sitting at.
-///
 /// A runtime value rather than `cfg!(target_os = …)` so that which host a job
 /// needs is data a test can read, instead of a branch that only exists in a
 /// build for that host.
@@ -29,7 +26,7 @@ pub(crate) enum Host {
     Linux,
     Macos,
     Windows,
-    /// Something CI has no runner for. Jobs that name their hosts skip here.
+    /// Something CI has no runner for.
     Other,
 }
 
@@ -60,7 +57,7 @@ impl fmt::Display for Host {
     }
 }
 
-/// The env CI sets for every job. A caller that already set one keeps theirs.
+/// A caller that already set one keeps theirs.
 const CI_ENV: [(&str, &str); 3] = [
     ("CARGO_TERM_COLOR", "always"),
     ("CARGO_INCREMENTAL", "0"),
@@ -117,7 +114,6 @@ pub(crate) fn run(args: &Args) -> Result<()> {
     summary.finish()
 }
 
-/// One external command a job runs, with the env CI gives it.
 pub(crate) struct Step {
     program: OsString,
     args: Vec<OsString>,
@@ -148,8 +144,8 @@ impl Step {
         self
     }
 
-    /// The program and its arguments, without the environment prefix
-    /// [`Display`] adds — the shape a workflow's `run:` line holds.
+    /// Without the environment prefix [`Display`] adds — the shape a workflow's
+    /// `run:` line holds.
     #[cfg(test)]
     pub(crate) fn argv_line(&self) -> String {
         std::iter::once(self.program.to_string_lossy())
@@ -173,9 +169,8 @@ impl Step {
 }
 
 impl fmt::Display for Step {
-    /// The command as a reader would type it — printed in full, including the
-    /// `shell` job's file list, so a failing job can be rerun by copying the
-    /// line.
+    /// Printed in full, including the `shell` job's file list, so a failing job can
+    /// be rerun by copying the line.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (key, value) in &self.env {
             write!(f, "{key}=\"{value}\" ")?;
@@ -188,7 +183,6 @@ impl fmt::Display for Step {
     }
 }
 
-/// What every job did, in the order they ran.
 #[derive(Default)]
 struct Summary {
     passed: usize,

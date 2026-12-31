@@ -28,7 +28,6 @@ pub enum IlluminationEvent {
     },
 }
 
-/// Decodes an unsolicited `0x1990` event payload by its sub-id.
 pub(super) fn decode_event(sub_id: u8, payload: &[u8; 16]) -> Option<IlluminationEvent> {
     match sub_id {
         0 => Some(IlluminationEvent::IlluminationChanged(

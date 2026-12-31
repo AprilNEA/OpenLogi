@@ -3505,9 +3505,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-updater"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "240e149178a4072158aad8311a95dd8010b3e84134b41bd031d3d30499befda0"
+checksum = "f3e2a54d03126e88f5bf42b6854e7f5a392c58b279f5ad35c6c0a91389e551c9"
 dependencies = [
  "futures",
  "gpui",
@@ -3517,9 +3517,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-updater-core"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "abfaf0d260426858088a6c3f42fb2e80bd919cbfd4b4f889ce444d79f6247788"
+checksum = "96adb7f6391e02ec87093ffa05d3ea52afd0c462b704289d9305421854f9adfa"
 dependencies = [
  "base64 0.22.1",
  "ed25519-compact",
@@ -3538,9 +3538,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-updater-release"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec4898a392cfc31ffe118c0b3741edad75d13e66ed43e658ffa67360e2497099"
+checksum = "cbd40464ef1ab7886f72d45d4bc73da1822bf9f74e1a09d0a32388f40f3ea4ef"
 dependencies = [
  "base64 0.22.1",
  "ed25519-compact",
@@ -3558,9 +3558,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-updater-sparkle"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a8637233006031b34c1adde900c3d90719cae5fcf9d1db9f3c670e6f9cd9de6"
+checksum = "42e2ed01cbb998e7d9446f7131de9314a9c2196b57404cb315b157ff397b3203"
 dependencies = [
  "block2 0.6.2",
  "gpui-updater-core",
@@ -6429,9 +6429,9 @@ dependencies = [
 
 [[package]]
 name = "openlogi-async-hid"
-version = "0.5.3-openlogi.1"
+version = "0.5.3-openlogi.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "883f2f413df036fd1b943bcd99d83cb0cfd76d0dc2586a16773f6d9aee1f5887"
+checksum = "aedb607d535f9c142e2cf714c1bb3957205aef31be44f76c53a64cc90d279cc0"
 dependencies = [
  "async-io",
  "atomic-waker",
@@ -6441,6 +6441,7 @@ dependencies = [
  "futures-lite",
  "log",
  "nix 0.29.0",
+ "objc2 0.6.4",
  "objc2-core-foundation",
  "objc2-io-kit",
  "static_assertions",
@@ -6701,6 +6702,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "objc2-io-kit",
  "openlogi-core",
  "openlogi-inject",
  "thiserror 2.0.18",

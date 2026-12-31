@@ -74,10 +74,8 @@ fn activation_takes_priority_over_queued_hover_updates() {
     ));
 }
 
-/// Rings open back to back — dismiss one, open the next — and the view
-/// only emits a hover when the hovered slot *changes*. Swallowing the new
-/// ring's first hover therefore loses it entirely for as long as the
-/// pointer stays put: no hover buzz, and the agent believing nothing is
+/// Swallowing the new ring's first hover would lose it entirely for as long as
+/// the pointer stays put: no hover buzz, and the agent believing nothing is
 /// hovered.
 #[test]
 fn a_new_sessions_hover_survives_the_previous_sessions_dismissal() {
@@ -237,7 +235,6 @@ fn losing_the_agent_hides_the_backlight_indicator() {
     assert!(!lost().visible);
 }
 
-/// A notice the agent is showing.
 fn low_battery_notice() -> NoticeObservation {
     NoticeObservation {
         generation: 1,
@@ -300,7 +297,6 @@ async fn losing_the_agent_clears_the_notices_it_was_showing() {
             }),
             observe(link, NOTICES, |observed: NoticeObservation| {
                 shown.push(observed.notices.len());
-                // The agent goes away once its notice is on screen.
                 if let Some(hang_up) = hang_up.take() {
                     let _ = hang_up.send(());
                 }
@@ -317,8 +313,6 @@ async fn losing_the_agent_clears_the_notices_it_was_showing() {
 
 #[tokio::test(start_paused = true)]
 async fn losing_the_agent_hides_the_lock_key_indicator() {
-    // The agent hides the indicator on its own timer, so once it is gone
-    // nothing else would ever take "Caps Lock On" off the screen.
     let caps_lock_on = LockKeyChange {
         key: LockKey::CapsLock,
         engaged: true,
@@ -331,7 +325,6 @@ async fn losing_the_agent_hides_the_lock_key_indicator() {
                     panic!("the lock-key loop sent an unexpected request: {request:?}");
                 };
                 if since != 0 {
-                    // Hold the poll open, as a quiet agent does.
                     return std::future::pending().await;
                 }
                 Ok(AgentResponse::ObserveLockKeys(LockKeyObservation {
@@ -345,7 +338,6 @@ async fn losing_the_agent_hides_the_lock_key_indicator() {
             let _ = agent_gone.await;
         },
     );
-    // The first attempt reaches the agent; no replacement ever answers.
     let mut agents = Some(agent);
     let connect = move || {
         let agent = agents.take();
@@ -366,7 +358,6 @@ async fn losing_the_agent_hides_the_lock_key_indicator() {
             }),
             observe(link, LOCK_KEYS, |observed: LockKeyObservation| {
                 shown.push(observed.shown);
-                // The agent goes away once its indicator is on screen.
                 if let Some(hang_up) = hang_up.take() {
                     let _ = hang_up.send(());
                 }
@@ -556,7 +547,6 @@ async fn all_observers_and_commands_share_a_single_agent_connection() {
         }
     });
 
-    // All four cells receive initial observations over ONE shared connection.
     assert_all_observers_delivered(
         &mut ring_rx,
         &mut backlight_rx,
@@ -566,7 +556,6 @@ async fn all_observers_and_commands_share_a_single_agent_connection() {
     )
     .await;
 
-    // Sending a command reuses that already-connected channel with zero extra connect.
     cmd_tx
         .send(OverlayCommand::Activate {
             session_id: 1,
@@ -580,11 +569,9 @@ async fn all_observers_and_commands_share_a_single_agent_connection() {
         "all 4 observers and the command sender must share 1 connection"
     );
 
-    // Disconnecting the first agent clears timed overlays and reconnects ONCE.
     let _ = hang_up_first.send(());
     assert_timed_overlays_cleared(&mut backlight_rx, &mut notice_rx, &mut lock_rx).await;
 
-    // Second connection delivers fresh observations to all observers and handles commands.
     assert_all_observers_delivered(
         &mut ring_rx,
         &mut backlight_rx,

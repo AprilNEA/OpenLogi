@@ -1,0 +1,31 @@
+# Owner: openlogi-desktop's DeviceReads::subscribe — how a device setting is
+# queried: the retry budget, which errors are permanent, the first read over
+# the device's own route, and the flight check that drops a stale answer. A new
+# setting implements DeviceSetting. services/disable_keys_reads.rs keeps its
+# own query on purpose: it retains snapshots of offline keyboards and fences
+# writes by route generation.
+id: gui-device-read-owner
+language: rust
+severity: error
+message: DeviceReads::subscribe owns the device-setting query. Implement DeviceSetting for the value the device answers with and call DeviceReads::ensure instead of subscribing here.
+note: |
+  Ten settings once each had their own copy of the subscription, the stale
+  check and the retry. See "Single source of truth" in AGENTS.md.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+ignores:
+  - crates/openlogi-desktop/src/services/disable_keys_reads.rs
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  all:
+    - any:
+        - pattern: Query::from_handle($$$ARGS)
+        - pattern: $PATH::Query::from_handle($$$ARGS)
+    - not:
+        inside:
+          kind: function_item
+          stopBy: end
+          has:
+            field: name
+            regex: '^subscribe$'

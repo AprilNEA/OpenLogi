@@ -1,11 +1,11 @@
 //! Agent IPC client.
 //!
-//! The agent owns all device I/O, so the GUI never opens a device — it connects
+//! The agent owns all HID I/O, so the GUI never opens a HID device — it connects
 //! to the agent's local socket and (a) keeps one
-//! [`Agent::observe`](openlogi_ipc::Agent::observe) request open
-//! for the agent's state, and (b) forwards "apply now" / "read" device commands.
-//! Both run on one dedicated OS thread with a tokio runtime (the GPUI thread owns
-//! no async runtime): results cross back over `mpsc` to the GPUI loop.
+//! [`Agent::observe`](openlogi_ipc::Agent::observe) request open for the agent's
+//! state, and (b) forwards "apply now" / "read" device commands. Both run on one
+//! dedicated OS thread with a tokio runtime (the GPUI thread owns no async
+//! runtime): results cross back over `mpsc` to the GPUI loop.
 //!
 //! There is no poll cadence to tune. `observe` carries a generation, and the
 //! agent answers the moment its state differs from the one this client last saw,
@@ -32,14 +32,14 @@
 //!
 //! Device commands are transient: one that finds no connection is answered as
 //! unavailable by the request itself ([`request::Request::deliver`]) and the
-//! next snapshot repairs the panel. A config reload is not — `config.toml` has already changed on disk and the
-//! agent must re-read it — but neither is it urgent while no agent is running:
-//! an agent that starts reads the file anyway. So a reload ([`ReloadConfig`],
-//! [`LoadConfig`]) is held as state rather than dispatched: the loop delivers
-//! it over the next live
-//! connection and reports the agent's verdict then. That is what keeps an app
-//! relaunch that outruns its agent (every self-update does) from latching a
-//! "not applied" notice the agent's arrival could never clear.
+//! next snapshot repairs the panel. A config reload is not — `config.toml` has
+//! already changed on disk and the agent must re-read it — but neither is it
+//! urgent while no agent is running: an agent that starts reads the file anyway.
+//! So a reload ([`ReloadConfig`], [`LoadConfig`]) is held as state rather than
+//! dispatched: the loop delivers it over the next live connection and reports
+//! the agent's verdict then. That is what keeps an app relaunch that outruns its
+//! agent (every self-update does) from latching a "not applied" notice the
+//! agent's arrival could never clear.
 
 use std::time::{Duration, Instant};
 
@@ -79,7 +79,6 @@ pub use request::{
     StopFlowPairing, UnpairDevice,
 };
 
-/// Complete identity of one Disable Keys write/reload transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DisableKeysRequestContext {
     pub(crate) key: DeviceKey,
@@ -88,46 +87,41 @@ pub(crate) struct DisableKeysRequestContext {
     pub(crate) request_id: u64,
 }
 
-/// Correlation scope for a config reload result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ConfigReloadContext {
-    /// Existing application-wide reload behavior.
     General,
-    /// Reload following one confirmed Disable Keys transaction.
     DisableKeys(DisableKeysRequestContext),
-    /// Confirmation of an externally adopted file, independent of device routes.
+    /// An externally adopted file, independent of device routes.
     Reconciled(u64),
 }
 
-/// How long to wait before retrying a connect that failed. This is a retry
-/// cadence, not a poll: once connected, nothing here runs on a timer. Short
-/// enough that a just-started agent is picked up immediately.
+/// This is a retry cadence, not a poll: once connected, nothing here runs on a
+/// timer. Short enough that a just-started agent is picked up immediately.
 const RECONNECT_DELAY: Duration = Duration::from_millis(250);
 
 /// What the client thread tells the GPUI loop.
 pub enum GuiUpdate {
-    /// The agent's state, as of a generation this client had not seen.
+    /// As of a generation this client had not seen.
     Snapshot(Box<AgentSnapshot>),
-    /// An established connection dropped. The agent may only be restarting —
-    /// an update's self-exec, a supervised respawn — so the window keeps its
-    /// last snapshot but stops presenting it as live. Sent once per lost
-    /// connection; a snapshot or [`Self::Unreachable`] supersedes it.
+    /// The agent may only be restarting — an update's self-exec, a supervised
+    /// respawn — so the window keeps its last snapshot but stops presenting it as
+    /// live. Sent once per lost connection; a snapshot or [`Self::Unreachable`]
+    /// supersedes it.
     Reconnecting,
-    /// No usable connection for `link::UNREACHABLE_AFTER`: the agent is
-    /// genuinely unreachable (not just starting up). Never sent while a newer
+    /// No usable connection for `link::UNREACHABLE_AFTER`, so not just starting up;
+    /// the window can say so instead of waiting forever. Never sent while a newer
     /// agent is the reason; a snapshot or [`Self::OutdatedGui`] supersedes it.
     Unreachable,
-    /// The agent answered the handshake with a *newer* protocol — the app was
-    /// updated on disk while this GUI kept running, and only a relaunch
-    /// helps. Sent when an attempt finds one and not repeated until
-    /// [`Self::Unreachable`] has superseded it.
+    /// The agent speaks a *newer* protocol — the app was updated on disk while this
+    /// GUI kept running, and only a relaunch helps. Sent when an attempt finds one
+    /// and not repeated until [`Self::Unreachable`] has superseded it.
     OutdatedGui,
-    /// Result of an agent-owned standalone-light command. The typed failure
-    /// reaches the GPUI state model instead of being reduced to a log line.
+    /// The typed failure reaches the GPUI state model instead of being reduced to a
+    /// log line.
     LightCommandResult {
         /// The light that issued the command.
         key: DeviceKey,
-        /// Monotonic request id used to ignore stale results.
+        /// Monotonic; used to ignore stale results.
         request_id: u64,
         /// The control whose write produced this result.
         command: LightCommand,
@@ -173,8 +167,8 @@ pub enum GuiUpdate {
     ReportRateWritten {
         /// The mouse that was written.
         key: DeviceKey,
-        /// The connection the write went out on. The rate list belongs to
-        /// that connection, so an answer is stale once the mouse moves.
+        /// The rate list belongs to the connection the write went out on, so an answer
+        /// is stale once the mouse moves.
         route: DeviceRoute,
         /// The read-back, or why the write did not land.
         result: Result<ReportRateInfo, WriteError>,
@@ -205,8 +199,7 @@ pub enum GuiUpdate {
         write: u64,
         /// The force that was written: [`SetForceSensing::force`].
         force: u16,
-        /// The read-back, or why the write did not land. A write the agent
-        /// superseded before its turn answers with a plain read.
+        /// A write the agent superseded before its turn answers with a plain read.
         result: Result<ForceSensingInfo, WriteError>,
     },
     /// What a keyboard reports after a backlight change the GUI asked for:
@@ -215,8 +208,8 @@ pub enum GuiUpdate {
     BacklightWritten {
         /// The keyboard that was written.
         key: DeviceKey,
-        /// The connection the write went out on; an answer is stale once the
-        /// keyboard moves, like [`Self::ReportRateWritten`]'s.
+        /// An answer is stale once the keyboard moves, like
+        /// [`Self::ReportRateWritten`]'s.
         route: DeviceRoute,
         /// Which change this answers: [`SetBacklight::write`].
         write: u64,
@@ -229,19 +222,18 @@ pub enum GuiUpdate {
     EasySwitchHostRenamed {
         /// The device that was written.
         key: DeviceKey,
-        /// The connection the write went out on; an answer is stale once the
-        /// device moves, like [`Self::ReportRateWritten`]'s.
+        /// An answer is stale once the device moves, like
+        /// [`Self::ReportRateWritten`]'s.
         route: DeviceRoute,
         /// Which rename this answers: [`RenameEasySwitchHost::write`].
         write: u64,
         /// The read-back, or why the rename did not land.
         result: Result<EasySwitchHosts, WriteError>,
     },
-    /// A pairing command could not be delivered, so no session will ever appear
-    /// in the observed state to explain the silence. Reported locally rather
-    /// than faked as a session the agent never had.
+    /// No session will ever appear in the observed state to explain the silence.
+    /// Reported locally rather than faked as a session the agent never had.
     PairingUndeliverable(PairingFailure),
-    /// Cancellation completed and the receiver is available for a new choice.
+    /// The receiver is available for a new choice.
     PairingCancelled,
     /// The agent did not take a Flow pairing command, or could not be
     /// reached for it.
@@ -260,8 +252,7 @@ pub enum GuiUpdate {
 /// answer changes locally.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UnpairIntent {
-    /// The user forgot the device: its card and settings go once the
-    /// receiver lets it go.
+    /// The device's card and settings go once the receiver lets it go.
     Forget {
         /// The record the user asked to forget.
         record_key: String,
@@ -271,12 +262,12 @@ pub enum UnpairIntent {
         /// the last of them is gone.
         pending: Vec<DeviceRoute>,
     },
-    /// A leftover slot of a device that stays: nothing local changes, the
-    /// next inventory simply no longer lists the slot.
+    /// A leftover slot of a device that stays: nothing local changes, the next
+    /// inventory simply no longer lists the slot.
     StalePairing {
-        /// The device's display name, for a failure message.
+        /// For a failure message.
         name: String,
-        /// The window that asked, so only it opens the failure dialog.
+        /// So only the window that asked opens the failure dialog.
         origin: RemovalOrigin,
     },
 }
@@ -315,16 +306,13 @@ pub fn spawn() -> Handle {
     Handle { updates, commands }
 }
 
-/// Where the agent is reached and how it is brought up — the loop's only two
-/// effects on the world, behind one seam so the tests can script them.
+/// The loop's only two effects on the world, behind one seam so the tests can
+/// script them.
 trait Effects {
-    /// Connect to the agent and complete the handshake as the GUI.
     async fn connect(&mut self) -> Result<AgentClient, ConnectError>;
-    /// Start the agent when the socket stays down; see `launch::spawn_agent`.
     fn spawn_agent(&mut self);
 }
 
-/// The real thing: the agent's local socket and its supervised launch paths.
 struct System;
 
 impl Effects for System {
@@ -337,15 +325,10 @@ impl Effects for System {
     }
 }
 
-/// The state/command loop.
-///
-/// One `observe` request is kept in flight whenever there is a connection,
-/// carrying the last generation this client saw; the agent answers when its
-/// state differs from that, or after its hold window with the same state as a
-/// heartbeat. Commands share the connection — tarpc multiplexes requests, and
-/// non-pairing commands run concurrently in `in_flight` so a slow or sleeping
-/// device read never head-of-line blocks `observe` snapshots, config reloads,
-/// or controls for other devices.
+/// Commands share the connection with `observe` — tarpc multiplexes requests,
+/// and non-pairing commands run concurrently in `in_flight` so a slow or
+/// sleeping device read never head-of-line blocks `observe` snapshots, config
+/// reloads, or controls for other devices.
 async fn observe_loop(
     effects: &mut impl Effects,
     update_tx: &mpsc::UnboundedSender<GuiUpdate>,
@@ -365,11 +348,10 @@ async fn observe_loop(
             Woken::Connection(ConnectionEvent::Observed(Ok(Some(snapshot)))) => {
                 let _ = update_tx.send(GuiUpdate::Snapshot(snapshot));
             }
-            // The agent's heartbeat or a stale observe reply: nothing further
-            // for the loop to do.
+            // The agent's heartbeat or a stale observe reply.
             Woken::Connection(ConnectionEvent::Observed(Ok(None))) => {}
-            // The connection dropped (agent self-exec on update, or a crash).
-            // Reconnecting re-reads the whole state, so nothing is lost.
+            // Agent self-exec on update, or a crash. Reconnecting re-reads the whole state,
+            // so nothing is lost.
             Woken::Connection(ConnectionEvent::Observed(Err(error))) => {
                 debug!(%error, "observe failed — reconnecting");
                 connection.lose(Instant::now(), update_tx).await;
@@ -385,14 +367,11 @@ async fn observe_loop(
                 }
             }
             Woken::Command(None) => break, // GUI dropped the sender → shut down
-            // Not dispatched like the device commands below: held, and
-            // delivered at the end of this turn if a connection exists.
             Woken::Command(Some(Command::ReloadConfig(reload))) => owed.save(reload),
             Woken::Command(Some(Command::LoadConfig(_))) => owed.load = true,
-            // The user asked to try again. A live link has nothing to retry;
-            // a down one starts over as if cold — nobody else is coming — so
-            // the reflex fires this turn if the connect fails, and the window
-            // is owed a fresh verdict on a fresh outage clock.
+            // A live link has nothing to retry; a down one starts over as if cold — nobody
+            // else is coming — so the reflex fires this turn if the connect fails, and the
+            // window is owed a fresh verdict on a fresh outage clock.
             Woken::Command(Some(Command::RetryConnection(_))) => {
                 if connection.is_down() {
                     connection.reset_cold(Instant::now());
@@ -420,9 +399,8 @@ async fn observe_loop(
                 connection.ensure(effects, update_tx).await;
             }
         }
-        // Whatever this turn did to the link, a held reload goes out the
-        // moment there is one to carry it. A transport failure here is the
-        // same as anywhere: drop the link, keep the reload for the next one.
+        // Whatever this turn did to the link, a held reload goes out the moment there
+        // is one to carry it.
         if owed.deliver(&connection, update_tx).await.is_err() {
             connection.lose(Instant::now(), update_tx).await;
         }
@@ -437,24 +415,19 @@ async fn observe_loop(
     }
 }
 
-/// The reloads the agent has not answered yet — requested with no
-/// connection, or lost with one. Each re-reads the file, so one owed reload
-/// stands for any number of requests and is delivered again over the next
-/// live connection.
+/// Each reload re-reads the file, so one owed reload stands for any number of
+/// requests and is delivered again over the next live connection.
 #[derive(Debug, Default)]
 struct OwedReloads {
-    /// A [`LoadConfig`] is owed.
     load: bool,
-    /// A [`ReloadConfig`] is owed, at the revision of the latest save it
-    /// stands for and with the chosen controls of every one of them.
     save: Option<ReloadConfig>,
 }
 
 impl OwedReloads {
-    /// Owe `reload`, merged into the one already owed: the file is now at
-    /// the revision of this save, and its chosen controls join the others.
-    /// Each transaction still expects its own revision; a retry replaces only
-    /// that transaction's expectation, not another device's pending receipt.
+    /// The file is now at the revision of this save, and its chosen controls join
+    /// the others. Each transaction still expects its own revision; a retry
+    /// replaces only that transaction's expectation, not another device's pending
+    /// receipt.
     fn save(&mut self, reload: ReloadConfig) {
         let ReloadConfig {
             chosen,
@@ -492,11 +465,10 @@ impl OwedReloads {
         }
     }
 
-    /// Deliver what is owed if `link` is up. The saved reload goes first: it
-    /// takes the light values of the file as copies of what the lights
-    /// reported, so a load of the same file after it replaces no change made
-    /// on a light since. A transport failure returns `Err(LinkLost)` so the
-    /// caller drops the link and keeps the reload for the next one.
+    /// The saved reload goes first: it takes the light values of the file as copies
+    /// of what the lights reported, so a load of the same file after it replaces no
+    /// change made on a light since. On `Err(LinkLost)` the caller drops the link
+    /// and keeps the reload for the next one.
     async fn deliver(
         &mut self,
         connection: &ConnectionOwner,
@@ -517,19 +489,16 @@ impl OwedReloads {
     }
 }
 
-/// Why [`observe_loop`] woke up.
 enum Woken {
-    /// The active connection produced a snapshot or completed a command.
     Connection(ConnectionEvent),
-    /// A device command, or `None` once the GUI drops the sender.
+    /// `None` once the GUI drops the sender.
     Command(Option<Command>),
-    /// Time to try connecting again.
     Reconnect,
 }
 
-/// A tokio interval that *delays* missed ticks instead of bursting them: while
-/// a connection is live this arm is disabled for hours, and a fresh burst of
-/// backdated ticks on reconnect would buy nothing.
+/// *Delays* missed ticks instead of bursting them: while a connection is live
+/// this arm is disabled for hours, and a fresh burst of backdated ticks on
+/// reconnect would buy nothing.
 fn ticker(period: Duration) -> tokio::time::Interval {
     let mut interval = tokio::time::interval(period);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -555,21 +524,14 @@ mod tests {
 
     use super::*;
 
-    /// How a scripted agent answers a reload.
     #[derive(Clone, Copy)]
     enum OnReload {
-        /// Adopt the config.
         Accept,
-        /// Reload an externally changed file instead of the GUI's saved text.
         FileChangedAfterSave,
         /// Close the connection without answering, as a dying agent does.
         Vanish,
     }
 
-    /// An in-memory agent past the handshake: reloads as told, refuses every
-    /// DPI read with a device error, holds `observe` open forever (a quiet
-    /// agent), and counts the reloads it saw. Anything else is out of these
-    /// tests' scope.
     fn scripted_agent(on_reload: OnReload) -> (AgentClient, Arc<AtomicUsize>) {
         let reloads = Arc::new(AtomicUsize::new(0));
         let vanish = Arc::new(tokio::sync::Notify::new());
@@ -616,8 +578,6 @@ mod tests {
         (client, reloads)
     }
 
-    /// Count a reload and answer it as `on_reload` says: `accepted`, or
-    /// never, with the connection closed.
     async fn reload_answer(
         on_reload: OnReload,
         counted: &AtomicUsize,
@@ -634,8 +594,6 @@ mod tests {
         }
     }
 
-    /// Scripted effects: connect attempts pop the script front to back and
-    /// find the socket down once it runs out; launches are only counted.
     struct ScriptedEffects {
         attempts: VecDeque<Result<AgentClient, ConnectError>>,
         launches: usize,
@@ -677,8 +635,6 @@ mod tests {
         }
     }
 
-    /// The first startup-load result the loop reports; the other updates do
-    /// not matter to these tests.
     async fn config_load_result(
         updates: &mut mpsc::UnboundedReceiver<GuiUpdate>,
     ) -> Result<(), ConfigReloadError> {
@@ -691,7 +647,6 @@ mod tests {
         }
     }
 
-    /// The first saved-reload verdict the loop reports for the general context.
     async fn saved_reload_verdict(
         updates: &mut mpsc::UnboundedReceiver<GuiUpdate>,
     ) -> Result<SavedConfigVerdict, ConfigReloadError> {
@@ -707,7 +662,6 @@ mod tests {
         }
     }
 
-    /// The saved-reload verdict for one exact transaction context.
     async fn saved_reload_verdict_for(
         updates: &mut mpsc::UnboundedReceiver<GuiUpdate>,
         expected: ConfigReloadContext,
@@ -725,10 +679,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_reload_requested_before_the_agent_is_up_waits_for_it() {
-        // The relaunch after a self-update outruns its agent, and the state
-        // constructor asks for a reload right away. That reload has to wait
-        // for the agent — not be reported as a failure that the agent's
-        // arrival could never clear.
+        // The relaunch after a self-update outruns its agent, and the state constructor
+        // asks for a reload right away.
         let (agent, reloads) = scripted_agent(OnReload::Accept);
         let mut effects = ScriptedEffects::answering([down(), down(), Ok(agent)]);
         let (update_tx, mut updates) = mpsc::unbounded_channel();
@@ -756,8 +708,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_reload_the_agent_took_down_with_it_reaches_its_successor() {
-        // An agent that dies mid-reload has applied nothing. The reload stays
-        // owed and reaches the replacement with its owning transaction context.
+        // An agent that dies mid-reload has applied nothing.
         let (dying, dying_reloads) = scripted_agent(OnReload::Vanish);
         let (successor, successor_reloads) = scripted_agent(OnReload::Accept);
         let mut effects = ScriptedEffects::answering([Ok(dying), Ok(successor)]);
@@ -791,8 +742,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn file_changed_after_save_reaches_the_general_context_over_ipc() {
-        // This exercises tarpc's generated request and response enums through
-        // the same in-memory transport that the production client loop uses.
+        // This exercises tarpc's generated request and response enums, but over an
+        // in-memory channel rather than the production `interprocess` local socket.
         let (agent, reloads) = scripted_agent(OnReload::FileChangedAfterSave);
         let mut effects = ScriptedEffects::answering([Ok(agent)]);
         let (update_tx, mut updates) = mpsc::unbounded_channel();
@@ -820,11 +771,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn saves_made_while_the_agent_is_down_reach_it_merged_and_before_the_load() {
-        // Each reload re-reads the file, so the saves made while no agent
-        // answers become one saved reload with the chosen controls of all of
-        // them, at the revision of the last. It goes before the load: the
-        // saved reload takes the light values of the file as copies of
-        // reports, which the load of the same file then finds in place.
         let seen = Arc::new(Mutex::new(Vec::new()));
         let recorded = seen.clone();
         let agent = in_memory_agent(
@@ -892,8 +838,7 @@ mod tests {
                     saved_reload_verdict(&mut updates).await,
                     config_load_result(&mut updates).await,
                 );
-                // A delivered reload is no longer owed: the next save goes
-                // out alone, and nothing follows it once the loop is idle.
+                // A delivered reload is no longer owed, so the next save goes out alone.
                 commands.send(ReloadConfig::default().into()).unwrap();
                 let next = saved_reload_verdict(&mut updates).await;
                 (owed, next)
@@ -948,8 +893,6 @@ mod tests {
                 ..Default::default()
             })
         );
-        // A control any merged save chose stays chosen, and the file is at
-        // the revision of the last save.
         owed.save(save("second", vec![chosen("glow", true, true, true)]));
         owed.save(save(
             "third",
@@ -1229,9 +1172,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_read_while_the_agent_is_down_is_answered_unavailable() {
-        // A read cannot wait for an agent the way a reload does: the panel is
-        // showing a spinner for it. Transient, so the panel keeps retrying
-        // instead of latching "unsupported".
+        // A read cannot wait for an agent the way a reload does: the panel is showing a
+        // spinner for it.
         let mut effects = ScriptedEffects::answering([]);
         let (update_tx, _updates) = mpsc::unbounded_channel();
         let (commands, mut cmd_rx) = mpsc::unbounded_channel();
@@ -1258,9 +1200,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_command_brings_the_link_up_and_carries_the_agents_answer() {
-        // A command does not wait for the reconnect tick: it connects on the
-        // spot, and the agent's own verdict — not a local one — is what the
-        // caller hears.
         let (agent, _) = scripted_agent(OnReload::Accept);
         let mut effects = ScriptedEffects::answering([Ok(agent)]);
         let (update_tx, _updates) = mpsc::unbounded_channel();
@@ -1313,7 +1252,7 @@ mod tests {
         );
     }
 
-    /// A snapshot the tests can tell apart by its camera flag.
+    /// The tests tell snapshots apart by the camera flag.
     fn snapshot(camera_active: bool) -> AgentSnapshot {
         AgentSnapshot {
             status: AgentStatus {
@@ -1509,8 +1448,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn slow_command_does_not_head_of_line_block_other_commands_or_snapshots() {
-        // Opening a device page fires several reads at once. A slow or sleeping
-        // device read must not stall other reads or incoming `observe` updates.
+        // Opening a device page fires several reads at once.
         let slow_started = Arc::new(tokio::sync::Notify::new());
         let release_slow = Arc::new(tokio::sync::Notify::new());
         let release_snapshot = Arc::new(tokio::sync::Notify::new());
@@ -1545,8 +1483,6 @@ mod tests {
                 assert!(matches!(initial, Some(GuiUpdate::Snapshot(_))));
                 bounded("slow ReadDpi start", slow_started.notified()).await;
 
-                // While ReadDpi is still blocked inside the agent, both ReadFnLock
-                // and a new Observe snapshot must complete without waiting for it.
                 commands
                     .send(
                         ReadFnLock {
@@ -1656,9 +1592,8 @@ mod tests {
                 bounded("first ReadDpi start", first_read_started.notified()).await;
                 let _ = drop_first.send(());
 
-                // The stalled command resolves as unavailable (either delivered
-                // directly or via task abort when observe drops the link first)
-                // and the loop reconnects to the second agent cleanly.
+                // Either delivered directly or via task abort when observe drops the link
+                // first.
                 let reply = bounded("stalled ReadDpi reply", reply_rx)
                     .await
                     .unwrap_or(Err(WriteError::AgentUnavailable));
@@ -1674,7 +1609,6 @@ mod tests {
                 };
                 assert!(s.camera_active);
 
-                // Advance past another reconnect tick to prove the replacement stays up.
                 tokio::time::sleep(RECONNECT_DELAY * 2).await;
                 assert!(
                     updates.try_recv().is_err(),
@@ -1758,8 +1692,6 @@ mod tests {
                 bounded("SetFnLock start", write_started.notified()).await;
                 let _ = drop_first.send(());
 
-                // Wait until the loop settles the retired write as unavailable,
-                // reports the disconnect, and delivers the replacement snapshot.
                 let mut saw_reconnecting = false;
                 let mut saw_unavailable = false;
                 loop {
@@ -1784,8 +1716,6 @@ mod tests {
                     "retired SetFnLock must settle as AgentUnavailable when connection drops"
                 );
 
-                // Releasing the retired server handler after reconnect must not
-                // publish any late FnLockWritten onto the replacement link.
                 release_write.notify_waiters();
                 tokio::time::sleep(RECONNECT_DELAY * 2).await;
                 assert!(
@@ -1937,7 +1867,6 @@ mod tests {
                 tokio::time::sleep(RECONNECT_DELAY * 2).await;
                 assert!(updates.try_recv().is_err());
 
-                // A new edit on the replacement link completes cleanly.
                 send_light(3, LightCommand::BrightnessPercent(90));
                 assert!(matches!(
                     bounded("post-reconnect SetLight", updates.recv()).await,

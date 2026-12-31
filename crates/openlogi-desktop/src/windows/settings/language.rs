@@ -1,5 +1,3 @@
-//! Interface-language picker, shared by the Appearance page and the view.
-
 use crate::ui::components::control_select;
 
 use super::{
@@ -60,8 +58,6 @@ pub(super) fn selected_language_index(
     IndexPath::default().row(row)
 }
 
-/// The language picker field. "Follow system" clears the stored preference
-/// (`None`); explicit locale entries come from [`openlogi_core::locale::SUPPORTED`].
 #[expect(
     clippy::needless_pass_by_value,
     reason = "built inside an `Fn` render closure, so a `&Entity` parameter would make \
