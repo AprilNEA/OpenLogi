@@ -31,7 +31,18 @@
 
 use std::time::Duration;
 
+use openlogi_device_registry::UsbId;
 use openlogi_device_registry::camera::{camera_pan_tilt, find_unnamed_camera};
+
+/// Nonempty OS capture identifier. The exact OS text is retained, including
+/// case and whitespace, because capture and legacy settings keys use that text.
+#[nutype::nutype(
+    validate(not_empty),
+    derive(
+        Clone, Debug, Display, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, FromStr
+    )
+)]
+pub struct CameraId(String);
 
 mod controls;
 pub use controls::{AutoState, AutoToggle, CameraControl, CameraState, ControlError, ControlRange};
@@ -41,7 +52,7 @@ mod capture_types;
 pub use capture_types::{CaptureError, Frame};
 
 mod stream_mode;
-pub use stream_mode::{StreamMode, StreamModes};
+pub use stream_mode::{StreamMode, StreamModes, VideoSize};
 
 mod usb_link;
 pub use usb_link::{UsbLink, UsbSpeed, usb_link};
@@ -111,7 +122,10 @@ mod capture {
     use crate::capture_types::{CaptureError, Frame};
 
     /// Stub: returns [`CaptureError::Unsupported`] on this platform.
-    pub fn capture_frame(_unique_id: &str, _timeout: Duration) -> Result<Frame, CaptureError> {
+    pub fn capture_frame(
+        _unique_id: &crate::CameraId,
+        _timeout: Duration,
+    ) -> Result<Frame, CaptureError> {
         Err(CaptureError::Unsupported)
     }
 
@@ -132,7 +146,7 @@ mod capture {
 
     /// Stub: returns [`CaptureError::Unsupported`] on this platform.
     pub fn start_stream(
-        _unique_id: &str,
+        _unique_id: &crate::CameraId,
         _mode: Option<StreamMode>,
     ) -> Result<CameraStream, CaptureError> {
         Err(CaptureError::Unsupported)
@@ -164,23 +178,27 @@ mod uvc {
     use crate::controls::{AutoToggle, CameraControl, CameraState, ControlError};
 
     /// Stub: no UVC backend on this platform.
-    pub fn read_camera_state(_id: &str) -> Result<CameraState, ControlError> {
+    pub fn read_camera_state(_id: &crate::CameraId) -> Result<CameraState, ControlError> {
         Ok(CameraState::default())
     }
 
     /// Stub: no UVC backend on this platform.
-    pub fn set_control(_id: &str, _c: CameraControl, _value: i32) -> Result<(), ControlError> {
+    pub fn set_control(
+        _id: &crate::CameraId,
+        _c: CameraControl,
+        _value: i32,
+    ) -> Result<(), ControlError> {
         Err(ControlError::Unsupported)
     }
 
     /// Stub: no UVC backend on this platform.
-    pub fn set_auto(_id: &str, _t: AutoToggle, _on: bool) -> Result<(), ControlError> {
+    pub fn set_auto(_id: &crate::CameraId, _t: AutoToggle, _on: bool) -> Result<(), ControlError> {
         Err(ControlError::Unsupported)
     }
 
     /// Stub: no UVC backend on this platform.
     pub fn apply_settings(
-        _id: &str,
+        _id: &crate::CameraId,
         _autos: &[(AutoToggle, bool)],
         _values: &[(CameraControl, i32)],
     ) -> Result<(), ControlError> {
@@ -197,7 +215,7 @@ pub use uvc::{apply_settings, read_camera_state, set_auto, set_control};
 /// # Errors
 /// Never fails on this platform. (Elsewhere: see that platform's `stream_modes`.)
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-pub fn stream_modes(_unique_id: &str) -> Result<StreamModes, CaptureError> {
+pub fn stream_modes(_unique_id: &CameraId) -> Result<StreamModes, CaptureError> {
     Ok(StreamModes::default())
 }
 
@@ -241,7 +259,7 @@ pub struct Camera {
     /// OS capture-layer identifier (AVFoundation `uniqueID`, DirectShow device
     /// path). May embed a USB location and so change when the camera is moved to
     /// another port.
-    pub unique_id: String,
+    pub unique_id: CameraId,
     /// Port-stable, so preferred for persisted config keys via
     /// [`Self::config_key`].
     pub serial_number: Option<String>,
@@ -250,7 +268,7 @@ pub struct Camera {
     /// USB product id (e.g. `0x0893` for the StreamCam).
     pub product_id: u16,
     /// Read from metadata only — no capture, no permission.
-    pub max_resolution: Option<(u32, u32)>,
+    pub max_resolution: Option<VideoSize>,
     /// Highest supported frame rate (fps) across all formats, when known.
     pub max_fps: Option<u32>,
 }
@@ -283,13 +301,22 @@ impl Camera {
     /// How this camera's pan and tilt controls move its picture.
     #[must_use]
     pub fn pan_tilt(&self) -> PanTilt {
-        camera_pan_tilt(self.vendor_id, self.product_id)
+        camera_pan_tilt(self.usb_id())
+    }
+
+    /// The camera's USB vendor and product identity.
+    #[must_use]
+    pub const fn usb_id(&self) -> UsbId {
+        UsbId {
+            vendor: self.vendor_id,
+            product: self.product_id,
+        }
     }
 
     /// A camera whose firmware reports no USB product string comes with a
     /// placeholder name the OS built from the raw ids.
     fn with_registry_name(mut self) -> Self {
-        if let Some(known) = find_unnamed_camera(self.vendor_id, self.product_id) {
+        if let Some(known) = find_unnamed_camera(self.usb_id()) {
             known.name.clone_into(&mut self.name);
         }
         self
@@ -332,7 +359,7 @@ pub fn enumerate_cameras() -> Vec<Camera> {
 /// Holds [`Camera::unique_id`]s. Metadata only: opens no camera and needs no
 /// Camera permission. Empty where the platform cannot tell.
 #[must_use]
-pub fn cameras_in_use() -> std::collections::HashSet<String> {
+pub fn cameras_in_use() -> std::collections::HashSet<CameraId> {
     #[cfg(target_os = "macos")]
     {
         macos::in_use().into_iter().collect()
@@ -354,10 +381,8 @@ fn enumerate_all() -> Vec<Camera> {
     let cameras: Vec<Camera> = macos::enumerate()
         .iter()
         .filter_map(|raw| {
-            let mut camera = Camera::from_raw(&raw.name, &raw.unique_id, &raw.model_id)?;
-            if raw.max_width > 0 && raw.max_height > 0 {
-                camera.max_resolution = Some((raw.max_width, raw.max_height));
-            }
+            let mut camera = Camera::from_raw(&raw.name, raw.unique_id.clone(), &raw.model_id)?;
+            camera.max_resolution = raw.max_resolution;
             if raw.max_fps > 0 {
                 camera.max_fps = Some(raw.max_fps);
             }
@@ -393,14 +418,14 @@ impl Camera {
     /// `None` when `model_id` carries no USB vendor/product id — i.e. it isn't a
     /// real USB camera (the macOS FaceTime camera's modelID is just `"FaceTime HD
     /// Camera"`), so it can't be attributed to a vendor.
-    fn from_raw(name: &str, unique_id: &str, model_id: &str) -> Option<Self> {
-        let (vendor_id, product_id) = parse_vid_pid(model_id)?;
+    fn from_raw(name: &str, unique_id: CameraId, model_id: &str) -> Option<Self> {
+        let usb = parse_vid_pid(model_id)?;
         Some(Self {
             name: name.to_string(),
-            unique_id: unique_id.to_string(),
+            unique_id,
             serial_number: None,
-            vendor_id,
-            product_id,
+            vendor_id: usb.vendor,
+            product_id: usb.product,
             max_resolution: None,
             max_fps: None,
         })
@@ -411,10 +436,11 @@ impl Camera {
 /// VendorID_1133 ProductID_2195"`. Both ids are **decimal** in that string
 /// (1133 == 0x046d, 2195 == 0x0893).
 #[cfg(any(test, target_os = "macos"))]
-fn parse_vid_pid(model_id: &str) -> Option<(u16, u16)> {
-    let vendor_id = parse_marker(model_id, "VendorID_")?;
-    let product_id = parse_marker(model_id, "ProductID_")?;
-    Some((vendor_id, product_id))
+fn parse_vid_pid(model_id: &str) -> Option<UsbId> {
+    Some(UsbId {
+        vendor: parse_marker(model_id, "VendorID_")?,
+        product: parse_marker(model_id, "ProductID_")?,
+    })
 }
 
 #[cfg(any(test, target_os = "macos"))]
@@ -429,10 +455,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn camera_id_rejects_empty_and_preserves_exact_os_text() {
+        assert!(
+            "".parse::<CameraId>().is_err(),
+            "empty capture IDs are invalid"
+        );
+        let raw = " USB#VID_046D\\Camera ";
+        let id: CameraId = raw.parse().unwrap();
+        assert_eq!(id.as_ref(), raw);
+        assert_eq!(id.to_string(), raw);
+    }
+
+    #[test]
     fn parses_logitech_streamcam_model_id() {
         assert_eq!(
             parse_vid_pid("UVC Camera VendorID_1133 ProductID_2195"),
-            Some((0x046d, 0x0893))
+            Some(UsbId::logitech(0x0893))
         );
     }
 
@@ -447,12 +485,12 @@ mod tests {
         assert_eq!(
             Camera::from_raw(
                 "Logitech StreamCam",
-                "0x1123000046d0893",
+                "0x1123000046d0893".parse().unwrap(),
                 "UVC Camera VendorID_1133 ProductID_2195",
             ),
             Some(Camera {
                 name: "Logitech StreamCam".to_string(),
-                unique_id: "0x1123000046d0893".to_string(),
+                unique_id: "0x1123000046d0893".parse().unwrap(),
                 serial_number: None,
                 vendor_id: LOGITECH_VID,
                 product_id: 0x0893,
@@ -461,7 +499,11 @@ mod tests {
             })
         );
         assert_eq!(
-            Camera::from_raw("FaceTime HD Camera", "uuid", "FaceTime HD Camera"),
+            Camera::from_raw(
+                "FaceTime HD Camera",
+                "uuid".parse().unwrap(),
+                "FaceTime HD Camera"
+            ),
             None
         );
     }
@@ -471,7 +513,7 @@ mod tests {
         // What macOS reports for a C510, whose descriptor has no product string.
         let c510 = Camera::from_raw(
             "USB Camera VID:1133 PID:2077",
-            "0x2141000046d081d",
+            "0x2141000046d081d".parse().unwrap(),
             "UVC Camera VendorID_1133 ProductID_2077",
         )
         .expect("USB camera")
@@ -479,7 +521,7 @@ mod tests {
         assert_eq!(c510.name, "Logitech HD Webcam C510");
         assert_eq!(c510.product_id, 0x081d);
         // Naming must not disturb the ids the preview and settings key on.
-        assert_eq!(c510.unique_id, "0x2141000046d081d");
+        assert_eq!(c510.unique_id.as_ref(), "0x2141000046d081d");
         assert_eq!(c510.config_key(), "camera:046d:081d");
     }
 
@@ -487,7 +529,7 @@ mod tests {
     fn camera_that_names_itself_keeps_the_os_name() {
         let streamcam = Camera::from_raw(
             "Logitech StreamCam",
-            "0x1123000046d0893",
+            "0x1123000046d0893".parse().unwrap(),
             "UVC Camera VendorID_1133 ProductID_2195",
         )
         .expect("USB camera")
@@ -499,7 +541,7 @@ mod tests {
     fn config_key_prefers_usb_serial_over_capture_id() {
         let with_serial = Camera {
             name: "Logitech StreamCam".into(),
-            unique_id: "0x1123000046d0893".into(),
+            unique_id: "0x1123000046d0893".parse().unwrap(),
             serial_number: Some("ABC123".into()),
             vendor_id: LOGITECH_VID,
             product_id: 0x0893,
@@ -509,19 +551,19 @@ mod tests {
         assert_eq!(with_serial.config_key(), "camera:046d:0893:serial:abc123");
         // Same physical camera on another USB port → same config key.
         let moved = Camera {
-            unique_id: "0x14110000046d0893".into(),
+            unique_id: "0x14110000046d0893".parse().unwrap(),
             ..with_serial.clone()
         };
         assert_eq!(moved.config_key(), with_serial.config_key());
 
         let no_serial = Camera {
             serial_number: None,
-            unique_id: "0x1123000046d0893".into(),
+            unique_id: "0x1123000046d0893".parse().unwrap(),
             ..with_serial.clone()
         };
         assert_eq!(no_serial.config_key(), "camera:046d:0893");
         let moved_no_serial = Camera {
-            unique_id: "0x14110000046d0893".into(),
+            unique_id: "0x14110000046d0893".parse().unwrap(),
             ..no_serial
         };
         assert_eq!(moved_no_serial.config_key(), "camera:046d:0893");

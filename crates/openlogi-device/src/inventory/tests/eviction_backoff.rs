@@ -53,8 +53,8 @@ fn a_bolt_receiver_that_answers_partially_clears_the_backoff() {
     let mut ledger = seeded_ledger();
     back_off(&mut ledger, 2);
 
-    let partial = assemble_bolt_probe(bolt_receiver_info(), Some(2), vec![bolt_slot(1)]);
-    settle_probe(&mut ledger, &NODE, partial.verdict, partial.inventory);
+    let partial = assemble_bolt_probe(bolt_receiver_info(), 2, vec![bolt_slot(1)]);
+    settle_probe(&mut ledger, &NODE, partial.result);
 
     ledger.reset_channel_failures_after_open(&NODE);
     assert_eq!(failures_until_eviction(&mut ledger), 2);
@@ -66,15 +66,15 @@ fn a_bolt_receiver_that_answers_partially_clears_the_backoff() {
 fn incomplete_walks_still_retire_at_the_base_threshold() {
     let mut ledger = seeded_ledger();
     let known = inventory(&[1]).remove(0);
-    let walk = || assemble_bolt_probe(bolt_receiver_info(), Some(2), vec![bolt_slot(1)]);
+    let walk = || assemble_bolt_probe(bolt_receiver_info(), 2, vec![bolt_slot(1)]);
 
     let first = walk();
-    let first = settle_probe(&mut ledger, &NODE, first.verdict, first.inventory);
+    let first = settle_probe(&mut ledger, &NODE, first.result);
     assert_eq!(first.inventory, Some(known));
     assert!(!first.channel.retires());
 
     let second = walk();
-    let second = settle_probe(&mut ledger, &NODE, second.verdict, second.inventory);
+    let second = settle_probe(&mut ledger, &NODE, second.result);
     assert!(second.channel.retires());
 
     ledger.reset_channel_failures_after_open(&NODE);

@@ -105,7 +105,7 @@ Things OpenLogi does that Options+ won't:
 <table>
     <tr>
         <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/buttons.png" width="400" alt="Button mapping for an MX Master 4, with the gesture button inspector open"></td>
-        <td width="50%"><b>Remap any button</b><ul><li>A built-in action catalog, custom shortcuts, typed text, or multi-step workflows</li><li>Separate tap and hold actions, and hold-to-talk chords that release with the button</li><li>Gestures on Middle Click, Back/Forward, DPI/ModeShift, the gesture button, and the haptic panel</li><li>Hold Back or Forward and drag for a two- or three-finger trackpad swipe that follows your hand (macOS)</li></ul></td>
+        <td width="50%"><b>Remap any button</b><ul><li>A built-in action catalog, custom shortcuts, <a href="docs/CONFIGURATION.md#type-text">typed text</a>, or multi-step workflows</li><li>Separate tap and hold actions, and hold-to-talk chords that release with the button</li><li>Gestures on Middle Click, Back/Forward, DPI/ModeShift, the gesture button, and the haptic panel</li><li>Hold Back or Forward and drag for a two- or three-finger trackpad swipe that follows your hand (macOS)</li></ul></td>
     </tr>
     <tr>
         <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/actions-ring.png" width="400" alt="Actions Ring editor with eight slots around the cursor"></td>
@@ -116,6 +116,8 @@ Things OpenLogi does that Options+ won't:
         <td width="50%"><b>Keyboard keys</b><ul><li>Bind media, emoji, screenshot, and other dedicated keys like mouse buttons, including custom shortcuts from the Power User list</li><li>Restore one key to its device default, or reset the whole row</li></ul></td>
     </tr>
 </table>
+
+Build and edit [workflows](docs/CONFIGURATION.md#workflows) from a keyboard key, mouse button, or Actions Ring slot. Add text, shortcuts, delays, and script steps, then reorder them before saving.
 
 Per-application profiles switch with the focused app. An `[apps]` alias lets one profile follow an application across platforms.
 

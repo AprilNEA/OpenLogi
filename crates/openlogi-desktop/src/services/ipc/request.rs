@@ -18,8 +18,9 @@ use std::pin::Pin;
 use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, OnboardState, PointerSpeed,
-    ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, HostSlot, LightCommand, OnboardState,
+    PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
+    WriteError,
 };
 use openlogi_ipc::{
     AgentClient, ChosenLight, ConfigReloadError, FlowPairTarget, FlowPairingCommandError,
@@ -33,7 +34,7 @@ use tracing::{debug, warn};
 use super::{
     ConfigReloadContext, DisableKeysRequestContext, GuiUpdate, UnpairFailure, UnpairIntent,
 };
-use crate::state::{DeviceKey, FlowPairingRefusal, WriteId};
+use crate::state::{ConfigKey, FlowPairingRefusal, WriteId};
 
 pub(super) type UpdateSender = mpsc::UnboundedSender<GuiUpdate>;
 
@@ -191,7 +192,7 @@ fn log_rejection(what: &str, outcome: Result<Result<(), WriteError>, Unavailable
 pub struct SetDpi {
     pub route: DeviceRoute,
     pub dpi: Dpi,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     /// Returned with the answer so it is matched to the write it answers.
     pub write: WriteId,
 }
@@ -244,7 +245,7 @@ impl Request for SetLighting {
 pub struct SetFnLock {
     pub route: DeviceRoute,
     pub fn_lock: bool,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     pub write: WriteId,
 }
 
@@ -271,7 +272,7 @@ impl Request for SetFnLock {
 pub struct SetReportRate {
     pub route: DeviceRoute,
     pub rate: ReportRate,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     pub write: WriteId,
 }
 
@@ -299,7 +300,7 @@ impl Request for SetReportRate {
 pub struct SetPointerSpeed {
     pub route: DeviceRoute,
     pub speed: PointerSpeed,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     pub write: WriteId,
 }
 
@@ -326,7 +327,7 @@ impl Request for SetPointerSpeed {
 pub struct SetSidetone {
     pub route: DeviceRoute,
     pub level: SidetoneLevel,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     pub write: WriteId,
 }
 
@@ -353,7 +354,7 @@ impl Request for SetSidetone {
 pub struct SetForceSensing {
     pub route: DeviceRoute,
     pub force: u16,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     /// Returned with the answer so it is matched to the write it answers.
     pub write: WriteId,
 }
@@ -382,7 +383,7 @@ impl Request for SetForceSensing {
 pub struct SetBacklight {
     pub route: DeviceRoute,
     pub change: BacklightChange,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     /// Returned with the answer so it is matched to the change it answers.
     pub write: WriteId,
 }
@@ -411,9 +412,9 @@ impl Request for SetBacklight {
 pub struct RenameEasySwitchHost {
     pub route: DeviceRoute,
     /// Zero-based.
-    pub slot: u8,
+    pub slot: HostSlot,
     pub name: String,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     /// Returned with the answer so it is matched to the rename it answers.
     pub write: WriteId,
 }
@@ -466,8 +467,8 @@ impl Request for SetSmartShift {
 /// the status of a newer slider release.
 fn report_light_result(
     updates: &UpdateSender,
-    key: DeviceKey,
-    request_id: u64,
+    key: ConfigKey,
+    request_id: WriteId,
     command: LightCommand,
     outcome: Result<Result<(), WriteError>, Unavailable>,
 ) {
@@ -484,8 +485,8 @@ fn report_light_result(
 pub struct SetLight {
     pub route: DeviceRoute,
     pub command: LightCommand,
-    pub key: DeviceKey,
-    pub request_id: u64,
+    pub key: ConfigKey,
+    pub request_id: WriteId,
 }
 
 impl Request for SetLight {
@@ -507,8 +508,8 @@ impl Request for SetLight {
 pub struct SetLightManualPower {
     pub route: DeviceRoute,
     pub enabled: bool,
-    pub key: DeviceKey,
-    pub request_id: u64,
+    pub key: ConfigKey,
+    pub request_id: WriteId,
 }
 
 impl Request for SetLightManualPower {
@@ -579,7 +580,7 @@ pub(crate) enum SavedReloadContext {
     },
     /// External adoption must confirm its own revision, not a later batch member.
     Reconciled {
-        request_id: u64,
+        request_id: WriteId,
         revision: ConfigRevision,
     },
 }
@@ -621,7 +622,7 @@ impl Default for ReloadConfig {
 
 impl ReloadConfig {
     /// Leaves general-save error presentation unchanged.
-    pub(crate) fn reconciled(request_id: u64, revision: ConfigRevision) -> Self {
+    pub(crate) fn reconciled(request_id: WriteId, revision: ConfigRevision) -> Self {
         Self {
             contexts: vec![SavedReloadContext::Reconciled {
                 request_id,
@@ -633,7 +634,7 @@ impl ReloadConfig {
     }
 
     /// Also confirm a later general save while external-file reconciliation is pending.
-    pub(crate) fn track_reconciliation(&mut self, request_id: u64) {
+    pub(crate) fn track_reconciliation(&mut self, request_id: WriteId) {
         self.contexts.push(SavedReloadContext::Reconciled {
             request_id,
             revision: self.revision,

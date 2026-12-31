@@ -8,9 +8,9 @@ use openlogi_core::hid::SidetoneLevel;
 use tracing::debug;
 
 use super::{HidppOperation, WriteError, classify_hidpp_error, with_route};
-use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
+use crate::{DeviceIndex, SharedChannel};
 
 /// Read the sidetone level of the headset `route` reaches.
 pub async fn get_sidetone(
@@ -64,7 +64,7 @@ async fn read(feature: &SidetoneFeature) -> Result<SidetoneLevel, WriteError> {
 /// back the previous level for about 200 ms after a write.
 async fn write(
     feature: &SidetoneFeature,
-    index: u8,
+    index: DeviceIndex,
     level: SidetoneLevel,
 ) -> Result<SidetoneLevel, WriteError> {
     let raw = feature
@@ -72,7 +72,7 @@ async fn write(
         .await
         .map_err(|error| classify(error, HidppOperation::WriteSidetone))?;
     let applied = parse(raw, HidppOperation::WriteSidetone)?;
-    debug!(index, %level, %applied, "sidetone written");
+    debug!(index = index.get(), %level, %applied, "sidetone written");
     Ok(applied)
 }
 

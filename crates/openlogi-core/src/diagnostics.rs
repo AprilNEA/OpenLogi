@@ -828,14 +828,14 @@ mod tests {
 #[cfg(test)]
 mod connection_kind_tests {
     use super::{ConnectionKind, DeviceModelInfo, DeviceRoute, ReceiverBrand};
-    use crate::device::DeviceTransports;
+    use crate::device::{DeviceTransports, UnitId};
 
     /// G915 X LS from issue #1218: reports all three transports (USB, eQuad, BTLE).
     fn g915_x_ls_model() -> DeviceModelInfo {
         DeviceModelInfo {
             entity_count: 3,
             serial_number: None,
-            unit_id: [0, 0, 0, 0],
+            unit_id: UnitId::UNKNOWN,
             transports: DeviceTransports {
                 usb: true,
                 equad: true,
@@ -909,7 +909,7 @@ mod connection_kind_tests {
         assert_eq!(
             ConnectionKind::of(
                 Some(&DeviceRoute::Bolt {
-                    receiver_uid: "r1".to_string(),
+                    receiver_uid: "r1".into(),
                     slot: 1,
                 }),
                 None,
@@ -920,7 +920,7 @@ mod connection_kind_tests {
         assert_eq!(
             ConnectionKind::of(
                 Some(&DeviceRoute::Unifying {
-                    receiver_uid: "r1".to_string(),
+                    receiver_uid: "r1".into(),
                     slot: 1,
                 }),
                 None,
@@ -933,7 +933,7 @@ mod connection_kind_tests {
     #[test]
     fn receiver_product_families_use_the_registered_brand() {
         let route = DeviceRoute::Unifying {
-            receiver_uid: "r1".to_string(),
+            receiver_uid: "r1".into(),
             slot: 1,
         };
         for (brand, expected) in [

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::Action;
-use crate::app::{AppAliases, overlay_for, profile_key_for};
+use crate::app::{AppAliases, AppContext, AppId, AppProfileKey, overlay_for, profile_key_for};
 use crate::config::default_true;
 
 mod icon;
@@ -338,9 +338,9 @@ pub struct ActionRingConfig {
     /// Layout used when the foreground application has no override.
     #[serde(default)]
     pub default: ActionRingLayout,
-    /// Complete layout overrides keyed by foreground application identifier.
+    /// Complete layout overrides keyed by application profile selector.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub per_app: BTreeMap<String, ActionRingLayout>,
+    pub per_app: BTreeMap<AppProfileKey, ActionRingLayout>,
 }
 
 impl Default for ActionRingConfig {
@@ -365,16 +365,24 @@ impl ActionRingConfig {
     /// `per_app` takes the same selectors as `per_app_bindings` and is matched
     /// the same way ([`overlay_for`]).
     #[must_use]
-    pub fn effective_layout(&self, aliases: &AppAliases, app_id: Option<&str>) -> ActionRingLayout {
+    pub fn effective_layout(
+        &self,
+        aliases: &AppAliases,
+        app_id: Option<&AppId>,
+    ) -> ActionRingLayout {
         app_id
-            .and_then(|app| overlay_for(&self.per_app, aliases, app))
+            .and_then(|app| overlay_for(&self.per_app, aliases, AppContext::Foreground(app)))
             .cloned()
             .unwrap_or_else(|| self.default.clone())
     }
 
     /// The `per_app` key [`Self::effective_layout`] resolves `app` to.
     #[must_use]
-    pub fn profile_for<'a>(&'a self, aliases: &AppAliases, app: &str) -> Option<&'a str> {
+    pub fn profile_for<'a>(
+        &'a self,
+        aliases: &AppAliases,
+        app: &AppId,
+    ) -> Option<&'a AppProfileKey> {
         profile_key_for(&self.per_app, aliases, app)
     }
 
@@ -383,7 +391,7 @@ impl ActionRingConfig {
     /// first edit creates `key`'s layout from the default, and the editor must
     /// show the layout that edit changes.
     #[must_use]
-    pub fn profile_layout(&self, key: Option<&str>) -> ActionRingLayout {
+    pub fn profile_layout(&self, key: Option<&AppProfileKey>) -> ActionRingLayout {
         key.and_then(|key| self.per_app.get(key))
             .cloned()
             .unwrap_or_else(|| self.default.clone())
@@ -571,22 +579,22 @@ Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
         };
         config
             .per_app
-            .insert("com.apple.Safari".to_string(), safari.clone());
+            .insert("com.apple.Safari".into(), safari.clone());
 
         let aliases = AppAliases::default();
         assert_eq!(
-            config.effective_layout(&aliases, Some("com.apple.Safari")),
+            config.effective_layout(&aliases, Some(&"com.apple.Safari".into())),
             safari
         );
         assert_eq!(
-            config.effective_layout(&aliases, Some("other")),
+            config.effective_layout(&aliases, Some(&"other".into())),
             config.default
         );
         assert_eq!(
-            config.profile_for(&aliases, "com.apple.Safari"),
-            Some("com.apple.Safari")
+            config.profile_for(&aliases, &"com.apple.Safari".into()),
+            Some(&"com.apple.Safari".into())
         );
-        assert_eq!(config.profile_for(&aliases, "other"), None);
+        assert_eq!(config.profile_for(&aliases, &"other".into()), None);
     }
 
     #[test]
@@ -602,7 +610,7 @@ Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
         };
         config
             .per_app
-            .insert("exe:sharex.exe".to_string(), sharex.clone());
+            .insert("exe:sharex.exe".into(), sharex.clone());
 
         // The same selector `per_app_bindings` honours: a Store app's path
         // changes with every update, its executable name does not.
@@ -610,12 +618,12 @@ Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
         assert_eq!(
             config.effective_layout(
                 &aliases,
-                Some(r"c:\program files\windowsapps\sharex_17.1_x64\sharex.exe")
+                Some(&r"c:\program files\windowsapps\sharex_17.1_x64\sharex.exe".into())
             ),
             sharex
         );
         assert_eq!(
-            config.effective_layout(&aliases, Some("com.getsharex.exe")),
+            config.effective_layout(&aliases, Some(&"com.getsharex.exe".into())),
             config.default,
             "a bundle id is never reinterpreted as an executable"
         );
@@ -640,23 +648,25 @@ Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
         };
         let (copy, paste) = (top(Action::Copy), top(Action::Paste));
         let mut config = ActionRingConfig::default();
-        config
-            .per_app
-            .insert("exe:sharex.exe".to_string(), copy.clone());
-        config
-            .per_app
-            .insert("app:sharex".to_string(), paste.clone());
+        config.per_app.insert("exe:sharex.exe".into(), copy.clone());
+        config.per_app.insert("app:sharex".into(), paste.clone());
         let path = r"c:\tools\sharex.exe";
 
         // The application in front takes another key's layout when its own
         // key has none ...
-        assert_eq!(config.effective_layout(&apps, Some(path)), copy);
-        assert_eq!(config.effective_layout(&apps, Some("sharex-id")), paste);
+        assert_eq!(config.effective_layout(&apps, Some(&path.into())), copy);
+        assert_eq!(
+            config.effective_layout(&apps, Some(&"sharex-id".into())),
+            paste
+        );
         // ... but an editor shows what its first edit would start from.
-        assert_eq!(config.profile_layout(Some(path)), config.default);
-        assert_eq!(config.profile_layout(Some("sharex-id")), config.default);
-        assert_eq!(config.profile_layout(Some("exe:sharex.exe")), copy);
-        assert_eq!(config.profile_layout(Some("app:sharex")), paste);
+        assert_eq!(config.profile_layout(Some(&path.into())), config.default);
+        assert_eq!(
+            config.profile_layout(Some(&"sharex-id".into())),
+            config.default
+        );
+        assert_eq!(config.profile_layout(Some(&"exe:sharex.exe".into())), copy);
+        assert_eq!(config.profile_layout(Some(&"app:sharex".into())), paste);
         assert_eq!(config.profile_layout(None), config.default);
     }
 }

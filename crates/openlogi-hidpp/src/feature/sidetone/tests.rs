@@ -7,19 +7,25 @@ use crate::{
     channel::mock::{MockRawHidChannel, MockRawHidHandle, channel_with_reader},
     feature::{CreatableFeature, registry},
     nibble::U4,
-    protocol::v20::{Hidpp20Error, Message, MessageHeader},
+    protocol::{
+        DeviceIndex,
+        v20::{FeatureIndex, Hidpp20Error, Message, MessageHeader},
+    },
 };
 
 async fn device() -> (SidetoneFeature, MockRawHidHandle) {
     let (raw, handle) = MockRawHidChannel::new();
     let channel = Arc::new(channel_with_reader(raw).await);
-    (SidetoneFeature::new(channel, 0xff, 4), handle)
+    (
+        SidetoneFeature::new(channel, DeviceIndex::DIRECT, FeatureIndex::new(4)),
+        handle,
+    )
 }
 
 fn reply(function: u8, level: u8) -> Message {
     let header = MessageHeader {
-        device_index: 0xff,
-        feature_index: 4,
+        device_index: DeviceIndex::DIRECT,
+        feature_index: FeatureIndex::new(4),
         function_id: U4::from_lo(function),
         software_id: U4::from_lo(1),
     };

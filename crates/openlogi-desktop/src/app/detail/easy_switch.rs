@@ -27,7 +27,7 @@ use gpui_kit::component::{
 use openlogi_core::hid::{EasySwitchHosts, EasySwitchSlot, HostConnection, WriteError};
 
 use super::TabColumns;
-use crate::state::{AppState, DeviceKey, EasySwitchLoad, HostRenameRefusal};
+use crate::state::{AppState, ConfigKey, EasySwitchLoad, HostRenameRefusal};
 use crate::ui::components::{PanelCard, control_input, save_cancel_footer};
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{self, SelectableStyle as _, Typography as _};
@@ -35,7 +35,7 @@ use crate::ui::theme::{self, SelectableStyle as _, Typography as _};
 const TILES_ACROSS: usize = 3;
 
 pub(super) struct EasySwitchFacts {
-    key: DeviceKey,
+    key: ConfigKey,
     load: EasySwitchLoad,
     reachable: bool,
     refusal: Option<HostRenameRefusal>,
@@ -98,7 +98,7 @@ pub(super) fn easy_switch_card(
 }
 
 fn host_tiles(
-    key: &DeviceKey,
+    key: &ConfigKey,
     hosts: &Arc<EasySwitchHosts>,
     reachable: bool,
     refusal: Option<&HostRenameRefusal>,
@@ -136,15 +136,15 @@ fn host_tiles(
 /// The text column shrinks and wraps, so a long name or translation cannot push
 /// the rename out of the tile.
 fn host_tile(
-    key: &DeviceKey,
+    key: &ConfigKey,
     hosts: &EasySwitchHosts,
     slot: &EasySwitchSlot,
     reachable: bool,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let pal = theme::palette(cx);
-    let index = usize::from(slot.index);
-    let channel = slot.index + 1;
+    let index = usize::from(slot.index.get());
+    let channel = slot.index.display_number();
     let current = hosts.current == Some(slot.index);
     let renamable = hosts.can_rename && slot.paired;
     let (badge, badge_text) = if current {
@@ -260,7 +260,7 @@ fn connection_label(connection: HostConnection) -> Option<SharedString> {
 }
 
 fn refusal_text(refusal: &HostRenameRefusal) -> SharedString {
-    let channel = refusal.slot + 1;
+    let channel = refusal.slot.display_number();
     match refusal.error {
         WriteError::HostNameNotApplied { .. } => {
             tr!("device.host_rename_not_kept", channel => channel)
@@ -296,8 +296,8 @@ fn name_caption(check: NameCheck, max: usize, tried: bool) -> SharedString {
     }
 }
 
-fn open_rename_dialog(window: &mut Window, cx: &mut App, key: DeviceKey, slot: &EasySwitchSlot) {
-    let channel = slot.index + 1;
+fn open_rename_dialog(window: &mut Window, cx: &mut App, key: ConfigKey, slot: &EasySwitchSlot) {
+    let channel = slot.index.display_number();
     let index = slot.index;
     let max = usize::from(slot.name_max_len);
     let input = cx.new(|cx| {
@@ -368,7 +368,8 @@ mod tests {
     };
     use openlogi_core::config::Config;
     use openlogi_core::hid::{
-        EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind, WriteError,
+        EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind, HostSlot,
+        WriteError,
     };
 
     use super::{
@@ -377,7 +378,7 @@ mod tests {
     };
     use crate::services::assets::AssetResolver;
     use crate::services::i18n::LOCALE_LOCK;
-    use crate::state::{AppState, DeviceKey, HostRenameRefusal, Load, Sources};
+    use crate::state::{AppState, ConfigKey, HostRenameRefusal, Load, Sources};
 
     const ROWS: [&str; 3] = [
         "easy-switch-slot-0",
@@ -392,7 +393,7 @@ mod tests {
 
     fn slot(index: u8, name: Option<&str>) -> EasySwitchSlot {
         EasySwitchSlot {
-            index,
+            index: HostSlot::new(index).unwrap(),
             paired: name.is_some(),
             connection: if name.is_some() {
                 HostConnection::Bluetooth
@@ -412,7 +413,7 @@ mod tests {
 
     fn hosts(can_rename: bool) -> EasySwitchHosts {
         EasySwitchHosts {
-            current: Some(0),
+            current: HostSlot::new(0),
             slots: vec![
                 slot(0, Some("A rather long workstation name")),
                 slot(1, Some("Studio")),
@@ -428,7 +429,7 @@ mod tests {
     impl Render for CardHost {
         fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let facts = EasySwitchFacts {
-                key: DeviceKey::from("direct:046d:b35b:unit:a393cae0"),
+                key: ConfigKey::legacy_model("direct:046d:b35b:unit:a393cae0"),
                 load: Load::Ready(Arc::new(self.0.clone())),
                 reachable: true,
                 refusal: self.1.clone(),
@@ -500,7 +501,7 @@ mod tests {
         let _locale = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
         let refusal = HostRenameRefusal {
-            slot: 1,
+            slot: HostSlot::new(1).unwrap(),
             error: WriteError::AgentUnavailable,
         };
         let cx = draw(cx, hosts(true), Some(refusal));
@@ -524,7 +525,7 @@ mod tests {
     impl Render for RootedCard {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let facts = EasySwitchFacts {
-                key: DeviceKey::from("direct:046d:b35b:unit:a393cae0"),
+                key: ConfigKey::legacy_model("direct:046d:b35b:unit:a393cae0"),
                 load: Load::Ready(Arc::new(hosts(true))),
                 reachable: self.reachable,
                 refusal: None,
@@ -551,9 +552,8 @@ mod tests {
             cx.set_reduce_motion(true);
             let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
             let resolver = AssetResolver::new();
-            let state = cx.new(|_| {
-                AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands))
-            });
+            let state = cx
+                .new(|_| AppState::new(Sources::in_memory(Config::default(), &resolver, commands)));
             AppState::set_global(state, cx);
         });
         let (_, cx) = cx.add_window_view(|window, cx| {
@@ -582,7 +582,7 @@ mod tests {
         let _locale = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
         let cx = dialog_window(cx);
-        let key = DeviceKey::from("direct:046d:b35b:unit:a393cae0");
+        let key = ConfigKey::legacy_model("direct:046d:b35b:unit:a393cae0");
         let unnamed = EasySwitchSlot {
             name: None,
             ..slot(1, Some("Studio"))
@@ -646,7 +646,7 @@ mod tests {
             let card = |load, reachable| {
                 easy_switch_card(
                     Some(EasySwitchFacts {
-                        key: DeviceKey::from("direct:046d:b35b:unit:a393cae0"),
+                        key: ConfigKey::legacy_model("direct:046d:b35b:unit:a393cae0"),
                         load,
                         reachable,
                         refusal: None,
@@ -741,7 +741,7 @@ mod tests {
         let _locale = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
         let not_kept = HostRenameRefusal {
-            slot: 1,
+            slot: HostSlot::new(1).unwrap(),
             error: WriteError::HostNameNotApplied {
                 requested: "Studio".to_owned(),
                 actual: Some("Old".to_owned()),
@@ -752,7 +752,7 @@ mod tests {
             "The device didn't keep the new name for channel 2."
         );
         let failed = HostRenameRefusal {
-            slot: 0,
+            slot: HostSlot::new(0).unwrap(),
             error: WriteError::AgentUnavailable,
         };
         assert_eq!(

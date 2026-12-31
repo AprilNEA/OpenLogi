@@ -12,7 +12,7 @@ fn speed(raw: u16) -> PointerSpeed {
 }
 
 fn mouse_inventory(pointer_scaling: bool) -> DeviceInventory {
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     let capabilities = inventory.paired[0]
         .capabilities
         .as_mut()
@@ -26,18 +26,12 @@ fn mouse_state(
     pointer_scaling: bool,
     config: Config,
 ) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let resolver = AssetResolver::new();
-    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[mouse_inventory(pointer_scaling)],
-        ..Sources::in_memory(config, &resolver, commands)
-    });
-    (state, receiver)
+    state_with_inventory(config, &[mouse_inventory(pointer_scaling)])
 }
 
 #[test]
 fn a_release_persists_the_speed_and_writes_the_mouse() {
-    let (mut state, mut receiver) = mouse_state(true, Config::ephemeral());
+    let (mut state, mut receiver) = mouse_state(true, Config::default());
     drain(&mut receiver);
     let record = state.current_record().expect("the mouse is selected");
     let key = record.device_key();
@@ -47,7 +41,10 @@ fn a_release_persists_the_speed_and_writes_the_mouse() {
 
     assert_eq!(events, [StateEvent::PointerSpeedChanged(key.clone())]);
     assert_eq!(
-        state.config.pointer_speed(KNOWN_MOUSE_KEY),
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .pointer_speed,
         Some(speed(0x0180))
     );
     let commands = drain(&mut receiver);
@@ -70,13 +67,19 @@ fn a_release_persists_the_speed_and_writes_the_mouse() {
 
 #[test]
 fn a_release_is_inert_on_a_mouse_without_pointer_scaling() {
-    let (mut state, mut receiver) = mouse_state(false, Config::ephemeral());
+    let (mut state, mut receiver) = mouse_state(false, Config::default());
     drain(&mut receiver);
     assert!(!state.current_pointer_speed_supported());
 
     let _ = state.commit_pointer_speed(speed(0x0180));
 
-    assert_eq!(state.config.pointer_speed(KNOWN_MOUSE_KEY), None);
+    assert_eq!(
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .pointer_speed,
+        None
+    );
     assert!(drain(&mut receiver).is_empty());
 }
 
@@ -93,21 +96,6 @@ fn answer_speed_read(
         }
     }
     answered.expect("the state asked the mouse for its pointer speed")
-}
-
-pub(crate) fn install(state: AppState, cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        let runtime: Arc<dyn swr_core::Runtime> = Arc::new(swr_gpui::GpuiRuntime::new(cx));
-        let client = swr_core::SwrClient::builder().build(runtime.clone());
-        let state = cx.new(|_| {
-            let mut state = state;
-            state.connect_device_reads(client, runtime);
-            state
-        });
-        AppState::set_global(state, cx);
-        AppState::load_current_device_reads(cx);
-    });
-    cx.run_until_parked();
 }
 
 fn shown(cx: &gpui::TestAppContext) -> Option<PointerSpeed> {
@@ -136,7 +124,7 @@ fn refused(cx: &gpui::TestAppContext) -> bool {
 
 fn answer_write(
     cx: &mut gpui::TestAppContext,
-    key: &DeviceKey,
+    key: &ConfigKey,
     result: Result<PointerSpeed, WriteError>,
 ) {
     let events = cx.update(|cx| {
@@ -151,7 +139,7 @@ fn answer_write(
 
 #[gpui::test]
 fn a_mouse_with_no_saved_speed_shows_its_reading(cx: &mut gpui::TestAppContext) {
-    let (state, mut receiver) = mouse_state(true, Config::ephemeral());
+    let (state, mut receiver) = mouse_state(true, Config::default());
     install(state, cx);
     assert_eq!(shown(cx), None, "nothing to show before the read lands");
 
@@ -165,8 +153,10 @@ fn a_mouse_with_no_saved_speed_shows_its_reading(cx: &mut gpui::TestAppContext) 
 /// back.
 #[gpui::test]
 fn the_saved_speed_shows_over_a_precision_mode_reading(cx: &mut gpui::TestAppContext) {
-    let mut config = Config::ephemeral();
-    config.set_pointer_speed(KNOWN_MOUSE_KEY, speed(0x0180));
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY), |device| {
+        device.pointer_speed = Some(speed(0x0180));
+    });
     let (state, mut receiver) = mouse_state(true, config);
     install(state, cx);
 
@@ -179,7 +169,7 @@ fn the_saved_speed_shows_over_a_precision_mode_reading(cx: &mut gpui::TestAppCon
 
 #[gpui::test]
 fn the_mouses_answer_lands_and_a_refusal_reads_it_again(cx: &mut gpui::TestAppContext) {
-    let (state, mut receiver) = mouse_state(true, Config::ephemeral());
+    let (state, mut receiver) = mouse_state(true, Config::default());
     let key = state.current_record().expect("mouse").device_key();
     install(state, cx);
     let route = answer_speed_read(&mut receiver, PointerSpeed::DEFAULT);
@@ -212,8 +202,10 @@ fn the_mouses_answer_lands_and_a_refusal_reads_it_again(cx: &mut gpui::TestAppCo
 /// Until the re-read lands, the last reading stands, as for every swr read.
 #[gpui::test]
 fn a_refused_write_is_marked_while_the_mouse_reads_another_speed(cx: &mut gpui::TestAppContext) {
-    let mut config = Config::ephemeral();
-    config.set_pointer_speed(KNOWN_MOUSE_KEY, speed(0x0180));
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY), |device| {
+        device.pointer_speed = Some(speed(0x0180));
+    });
     let (state, mut receiver) = mouse_state(true, config);
     let key = state.current_record().expect("mouse").device_key();
     install(state, cx);
@@ -242,7 +234,7 @@ fn a_refused_write_is_marked_while_the_mouse_reads_another_speed(cx: &mut gpui::
 
 #[gpui::test]
 fn a_refusal_is_not_marked_when_nothing_is_saved(cx: &mut gpui::TestAppContext) {
-    let (state, mut receiver) = mouse_state(true, Config::ephemeral());
+    let (state, mut receiver) = mouse_state(true, Config::default());
     let key = state.current_record().expect("mouse").device_key();
     install(state, cx);
     answer_speed_read(&mut receiver, PointerSpeed::DEFAULT);
@@ -259,7 +251,7 @@ fn mouse_on_receiver(online: bool) -> DeviceInventory {
         name: "Bolt Receiver".to_string(),
         vendor_id: 0x046d,
         product_id: 0xc548,
-        unique_id: Some("82839805".to_string()),
+        unique_id: Some("82839805".into()),
     };
     inventory.paired[0].slot = 1;
     inventory.paired[0].online = online;
@@ -278,8 +270,10 @@ fn refresh(cx: &mut gpui::TestAppContext, inventory: DeviceInventory) {
 
 #[gpui::test]
 fn a_reconnect_clears_a_refusal_and_reads_the_mouse_again(cx: &mut gpui::TestAppContext) {
-    let mut config = Config::ephemeral();
-    config.set_pointer_speed(KNOWN_MOUSE_KEY, speed(0x0180));
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY), |device| {
+        device.pointer_speed = Some(speed(0x0180));
+    });
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {

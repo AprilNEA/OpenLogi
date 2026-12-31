@@ -2,6 +2,7 @@
 //! [`RawDeviceConfig`] migration shim that folds pre-v2 files into the
 //! unified `bindings` map.
 
+use crate::device::UnitId;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -12,7 +13,8 @@ use super::settings::{
     Lighting, MomentumScrolling, OnboardMemory, ScrollResolution, SmartShift,
     ThumbwheelSensitivity, deserialize_gesture_owner,
 };
-use super::{default_true, is_false};
+use super::{ConfigKey, default_true, is_false};
+use crate::app::AppProfileKey;
 use crate::binding::{
     Action, ActionRingConfig, Binding, ButtonId, GKeyProfile, GestureDirection, KeypadPage,
 };
@@ -124,7 +126,7 @@ impl DeviceIdentity {
     pub fn without_unit_identifiers(mut self) -> Self {
         if let Some(model) = &mut self.model_info {
             model.serial_number = None;
-            model.unit_id = [0; 4];
+            model.unit_id = UnitId::UNKNOWN;
         }
         self
     }
@@ -223,7 +225,7 @@ pub struct DeviceConfig {
     /// `Action`-valued (not `Binding`): a per-app override replaces the whole
     /// button with one action, never a per-direction gesture overlay.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub per_app_bindings: BTreeMap<String, BTreeMap<ButtonId, Action>>,
+    pub per_app_bindings: BTreeMap<AppProfileKey, BTreeMap<ButtonId, Action>>,
     /// Host-rendered Actions Ring settings and complete per-application layouts.
     #[serde(skip_serializing_if = "ActionRingConfig::is_default")]
     pub action_ring: ActionRingConfig,
@@ -285,7 +287,7 @@ pub struct DeviceConfig {
     /// Physical config keys. Pressing one of this keyboard's host keys switches
     /// every listed target first, then lets the keyboard leave the current host.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub host_switch_targets: Vec<String>,
+    pub host_switch_targets: Vec<ConfigKey>,
     /// HID++ fn inversion, `0x40a2`/`0x40a3`: `true` means the F-row sends F1–F12
     /// without holding Fn. Multi-host keyboards store it per Easy-Switch slot and
     /// the user can flip it from the keyboard (Fn+Esc), so the agent writes it on
@@ -534,7 +536,7 @@ struct RawDeviceConfig {
     #[serde(default)]
     gesture_bindings: BTreeMap<GestureDirection, Action>,
     #[serde(default, deserialize_with = "deserialize_button_maps_by_app")]
-    per_app_bindings: BTreeMap<String, BTreeMap<ButtonId, Action>>,
+    per_app_bindings: BTreeMap<AppProfileKey, BTreeMap<ButtonId, Action>>,
     #[serde(default)]
     action_ring: ActionRingConfig,
     #[serde(default, deserialize_with = "deserialize_dpi_presets")]
@@ -566,7 +568,7 @@ struct RawDeviceConfig {
     #[serde(default)]
     momentum_scrolling: Option<MomentumScrolling>,
     #[serde(default)]
-    host_switch_targets: Vec<String>,
+    host_switch_targets: Vec<ConfigKey>,
     #[serde(default)]
     fn_lock: Option<bool>,
     #[serde(default)]
@@ -671,7 +673,7 @@ impl From<RawDeviceConfig> for DeviceConfig {
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{DeviceConfig, DisableKey, KeypadPage};
+    use super::{ConfigKey, DeviceConfig, DisableKey, KeypadPage};
 
     #[test]
     fn host_switch_targets_round_trip_as_physical_keys() -> Result<(), Box<dyn std::error::Error>> {
@@ -683,7 +685,11 @@ mod tests {
         )?;
 
         assert_eq!(
-            config.host_switch_targets,
+            config
+                .host_switch_targets
+                .iter()
+                .map(ConfigKey::as_str)
+                .collect::<Vec<_>>(),
             ["receiver:keyboard:slot:1", "receiver:mouse:slot:2"]
         );
         let serialized = toml::to_string(&config)?;

@@ -22,6 +22,7 @@ use openlogi_agent_core::runtime::ActionDispatcher;
 use openlogi_core::binding::ActionRingSlot;
 use openlogi_core::config::{ConfigFile, ConfigRevision, Lighting};
 use openlogi_core::device::DeviceInventory;
+use openlogi_core::hid::HostSlot;
 use openlogi_hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
     ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform, HidppOperation,
@@ -30,8 +31,8 @@ use openlogi_hid::{
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
-    ActionRingCommandError, ActionRingInvocation, Agent, AgentSnapshot, AgentStatus,
-    BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
+    ActionRingCommandError, ActionRingInvocation, ActionRingSessionId, Agent, AgentSnapshot,
+    AgentStatus, BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
     FlowPairingCommandError, Generation, Identity, LockKeyObservation, MicrophoneMuteState,
     MonitorEvent, NoticeObservation, Observation, PROTOCOL_VERSION, PairingCommandError,
     PairingFailure, PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
@@ -460,7 +461,7 @@ impl Agent for AgentServer {
         self,
         _: Context,
         route: DeviceRoute,
-        slot: u8,
+        slot: HostSlot,
         name: String,
     ) -> Result<EasySwitchHosts, WriteError> {
         self.shared
@@ -468,12 +469,17 @@ impl Agent for AgentServer {
             .await
     }
 
-    async fn switch_host(self, _: Context, route: DeviceRoute, host: u8) -> Result<(), WriteError> {
+    async fn switch_host(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        host: HostSlot,
+    ) -> Result<(), WriteError> {
         self.shared
             .device(&route)
             .run(HidppOperation::ChangeHost, |c| async move {
                 let changed = openlogi_hid::switch_host_on(&c, host).await?;
-                info!(%route, host, changed, "switch_host");
+                info!(%route, %host, changed, "switch_host");
                 Ok(())
             })
             .await
@@ -586,7 +592,7 @@ impl Agent for AgentServer {
     async fn action_ring_hover(
         self,
         _: Context,
-        session_id: u64,
+        session_id: ActionRingSessionId,
         slot: ActionRingSlot,
     ) -> Result<(), ActionRingCommandError> {
         if let Some(hover) = self.action_ring.hover(session_id, slot)? {
@@ -599,7 +605,7 @@ impl Agent for AgentServer {
     async fn action_ring_activate(
         self,
         _: Context,
-        session_id: u64,
+        session_id: ActionRingSessionId,
         slot: ActionRingSlot,
     ) -> Result<(), ActionRingCommandError> {
         let activation = self.action_ring.activate(session_id, slot)?;
@@ -607,7 +613,7 @@ impl Agent for AgentServer {
         Ok(())
     }
 
-    async fn action_ring_cancel(self, _: Context, session_id: u64) {
+    async fn action_ring_cancel(self, _: Context, session_id: ActionRingSessionId) {
         self.action_ring.cancel(session_id);
         self.ring_haptics.end_session(session_id);
     }
@@ -643,7 +649,7 @@ impl Agent for AgentServer {
     async fn action_ring_unhover(
         self,
         _: Context,
-        session_id: u64,
+        session_id: ActionRingSessionId,
     ) -> Result<(), ActionRingCommandError> {
         self.action_ring.unhover(session_id)
     }
@@ -652,7 +658,7 @@ impl Agent for AgentServer {
 pub(crate) fn run_ring_activation(
     dispatcher: &ActionDispatcher,
     haptics: &RingHapticPlayer,
-    session_id: u64,
+    session_id: ActionRingSessionId,
     activation: ActionRingActivation,
 ) {
     dispatcher.dispatch(&activation.action, Some(&activation.device_key));
@@ -711,8 +717,8 @@ struct Sessions {
 /// open at a time.
 #[derive(Debug, Default)]
 struct SessionNews {
-    opened: Option<(u64, DeviceRoute)>,
-    closed: Option<u64>,
+    opened: Option<(ActionRingSessionId, DeviceRoute)>,
+    closed: Option<ActionRingSessionId>,
     /// Answered once every engine is handed back.
     hand_back: Option<tokio::sync::oneshot::Sender<()>>,
 }
@@ -1069,7 +1075,7 @@ impl RingHapticPlayer {
 
     /// The wake-up send also clears any stale not-yet-played waveform from a
     /// previous session so it cannot replay.
-    pub fn begin_session(&self, session: u64, route: Option<DeviceRoute>) {
+    pub fn begin_session(&self, session: ActionRingSessionId, route: Option<DeviceRoute>) {
         let Some(route) = route else {
             return;
         };
@@ -1078,7 +1084,7 @@ impl RingHapticPlayer {
     }
 
     /// Call after queueing any buzz the session still plays.
-    pub fn end_session(&self, session: u64) {
+    pub fn end_session(&self, session: ActionRingSessionId) {
         {
             let mut sessions = self.sessions();
             sessions.news.closed = sessions.news.closed.max(Some(session));
@@ -1329,13 +1335,13 @@ mod tests {
         .shared();
         let player = super::RingHapticPlayer::spawn(shared);
         player.begin_session(
-            1,
+            openlogi_ipc::ActionRingSessionId::new(1),
             Some(openlogi_hid::DeviceRoute::Direct {
                 vendor_id: 0x046d,
                 product_id: 0xb042,
             }),
         );
-        player.end_session(1);
+        player.end_session(openlogi_ipc::ActionRingSessionId::new(1));
         tokio::time::timeout(Duration::from_secs(1), player.finish())
             .await
             .expect("the worker answers the exit itself");

@@ -20,8 +20,9 @@ use hidpp::{
         unified_battery::UnifiedBatteryFeature,
     },
     protocol::{
+        DeviceIndex,
         v10::Hidpp10Error,
-        v20::{ErrorType, Hidpp20Error},
+        v20::{ErrorType, FeatureIndex, Hidpp20Error},
     },
     register::battery::{self as register_battery, BatteryRegister},
 };
@@ -44,11 +45,10 @@ use super::mappings::{
     voltage_battery_percentage,
 };
 
-/// A field is `None` when the device doesn't expose that feature or the read
-/// failed.
+/// Optional identity fields stay empty when unsupported or unanswered.
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct ProbedFeatures {
-    pub(super) battery: Option<BatteryInfo>,
+    pub(super) battery: BatteryRead,
     pub(super) model_info: Option<DeviceModelInfo>,
     /// Marketing type from HID++ `0x0005` — an identity hint only.
     pub(super) kind: Option<DeviceKind>,
@@ -68,11 +68,6 @@ pub(super) struct ProbedFeatures {
     /// persisted: the walk of a restored entry is repeated regardless.
     #[serde(skip)]
     pub(super) marketing_incomplete: bool,
-    /// The battery feature answered that the battery-powered end is not
-    /// linked: a headset dongle whose headset is switched off. Volatile like
-    /// `battery`, so never persisted. `true` implies `battery` is `None`.
-    #[serde(skip)]
-    pub(super) unlinked: bool,
     /// Only the cache marks a stand-in, so this is never persisted.
     #[serde(skip)]
     pub(super) refresh: Refresh,
@@ -137,13 +132,31 @@ pub(super) enum ProbedProtocol {
     Hidpp10,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+// Keep the persisted Option<BatteryInfo> shape. Link state is volatile.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "Option<BatteryInfo>", into = "Option<BatteryInfo>")]
 pub(super) enum BatteryRead {
     Reading(BatteryInfo),
-    /// The battery-powered end is not linked (see [`ProbedFeatures::unlinked`]).
+    /// The battery-powered end is not linked: a dongle whose headset is off.
     Unlinked,
     /// Asleep, mid-host-switch, or a timeout. Says nothing about presence.
+    #[default]
     Unavailable,
+}
+
+impl From<Option<BatteryInfo>> for BatteryRead {
+    fn from(reading: Option<BatteryInfo>) -> Self {
+        reading.map_or(Self::Unavailable, Self::Reading)
+    }
+}
+
+impl From<BatteryRead> for Option<BatteryInfo> {
+    fn from(reading: BatteryRead) -> Self {
+        match reading {
+            BatteryRead::Reading(info) => Some(info),
+            BatteryRead::Unlinked | BatteryRead::Unavailable => None,
+        }
+    }
 }
 
 /// Newer devices answer the unified `0x1004`; MX2S-era ones only the legacy
@@ -158,7 +171,7 @@ pub(super) enum BatteryProbe {
     /// for a percentage: without it the status reply's percentage byte is not a
     /// reading (always zero) and the device reports only a coarse level.
     Unified {
-        index: u8,
+        index: FeatureIndex,
         state_of_charge: bool,
     },
     /// `0x1000` at `index`. `mileage` is the device's capability for a gauge
@@ -166,11 +179,11 @@ pub(super) enum BatteryProbe {
     /// levels, which take the Linux driver's ranges instead of the display
     /// buckets.
     Legacy {
-        index: u8,
+        index: FeatureIndex,
         mileage: bool,
     },
-    Voltage(u8),
-    Adc(u8),
+    Voltage(FeatureIndex),
+    Adc(FeatureIndex),
     /// HID++ 1.0 register `0x07`: a coarse level, no percentage.
     StatusRegister,
     /// HID++ 1.0 register `0x0D`: a percentage.
@@ -181,7 +194,7 @@ pub(super) enum BatteryProbe {
 /// the reason `probe_hidpp10` gives; without `registers` it is unavailable.
 pub(super) async fn read_battery(
     channel: &Arc<HidppChannel>,
-    slot: u8,
+    slot: DeviceIndex,
     probe: BatteryProbe,
     registers: Option<&ReceiverRegisterPhase>,
 ) -> BatteryRead {
@@ -271,6 +284,7 @@ pub(super) fn battery_feature_index(ids: impl IntoIterator<Item = u16>) -> Optio
         let Ok(index) = u8::try_from(pos + 1) else {
             break;
         };
+        let index = FeatureIndex::new(index);
         if id == UnifiedBatteryFeature::ID {
             return Some(BatteryProbe::Unified {
                 index,
@@ -302,7 +316,7 @@ struct MarketingIdentity {
     incomplete: bool,
 }
 
-async fn read_marketing_identity(device: &Device, slot: u8) -> MarketingIdentity {
+async fn read_marketing_identity(device: &Device, slot: DeviceIndex) -> MarketingIdentity {
     let Some(feature) = device.get_feature::<DeviceTypeAndNameFeature>() else {
         return MarketingIdentity::default();
     };
@@ -311,7 +325,7 @@ async fn read_marketing_identity(device: &Device, slot: u8) -> MarketingIdentity
     let kind = match feature.get_device_type().await {
         Ok(ty) => Some(map_device_type(ty)),
         Err(e) => {
-            debug!(slot, error = ?e, "DeviceType read failed");
+            debug!(slot = slot.get(), error = ?e, "DeviceType read failed");
             incomplete |= went_unanswered(&e);
             None
         }
@@ -320,7 +334,7 @@ async fn read_marketing_identity(device: &Device, slot: u8) -> MarketingIdentity
         Ok(name) if !name.trim().is_empty() => Some(name),
         Ok(_) => None,
         Err(e) => {
-            debug!(slot, error = ?e, "DeviceName read failed");
+            debug!(slot = slot.get(), error = ?e, "DeviceName read failed");
             incomplete |= went_unanswered(&e);
             None
         }
@@ -348,7 +362,7 @@ fn derive_capabilities(
 /// online devices reach here.
 pub(super) async fn probe_features(
     channel: &Arc<HidppChannel>,
-    slot: u8,
+    slot: DeviceIndex,
     subscriptions: Option<&EventSubscriptionHandle>,
     registers: Option<&ReceiverRegisterPhase>,
 ) -> FeatureProbe {
@@ -358,7 +372,7 @@ pub(super) async fn probe_features(
             probe_hidpp10_held(channel, slot, registers).await
         }
         Err(e) => {
-            debug!(slot, error = ?e, "Device::new failed");
+            debug!(slot = slot.get(), error = ?e, "Device::new failed");
             unanswered()
         }
     }
@@ -390,7 +404,7 @@ pub(super) enum Refreshed {
 /// learns that the device answered.
 pub(super) async fn refresh_features(
     channel: &Arc<HidppChannel>,
-    slot: u8,
+    slot: DeviceIndex,
     subscriptions: Option<&EventSubscriptionHandle>,
     registers: Option<&ReceiverRegisterPhase>,
     walk_budget: Option<Duration>,
@@ -399,7 +413,7 @@ pub(super) async fn refresh_features(
         Ok(device) => Some(device),
         Err(DeviceError::UnsupportedProtocolVersion) => None,
         Err(e) => {
-            debug!(slot, error = ?e, "Device::new failed");
+            debug!(slot = slot.get(), error = ?e, "Device::new failed");
             return Refreshed::Unreachable;
         }
     };
@@ -418,7 +432,7 @@ pub(super) async fn refresh_features(
     };
     if walk.is_err() {
         debug!(
-            slot,
+            slot = slot.get(),
             ?walk_budget,
             "refresh walk ran past its budget after the device answered its ping"
         );
@@ -432,14 +446,14 @@ pub(super) async fn refresh_features(
 /// battery source stays unknown.
 async fn probe_hidpp10_held(
     channel: &HidppChannel,
-    slot: u8,
+    slot: DeviceIndex,
     registers: Option<&ReceiverRegisterPhase>,
 ) -> FeatureProbe {
     if let Some(registers) = registers {
         probe_hidpp10(channel, slot, registers).await
     } else {
         debug!(
-            slot,
+            slot = slot.get(),
             "HID++ 1.0 device outside a register phase, registers not read"
         );
         (
@@ -464,7 +478,7 @@ fn unanswered() -> FeatureProbe {
 async fn probe_hidpp20(
     mut device: Device,
     channel: &Arc<HidppChannel>,
-    slot: u8,
+    slot: DeviceIndex,
     subscriptions: Option<&EventSubscriptionHandle>,
 ) -> (ProbedFeatures, Option<BatteryProbe>, EventFeatureIndices) {
     let mut battery_probe = None;
@@ -485,7 +499,7 @@ async fn probe_hidpp20(
         }
         Ok(None) => None,
         Err(e) => {
-            debug!(slot, error = ?e, "enumerate_features failed");
+            debug!(slot = slot.get(), error = ?e, "enumerate_features failed");
             return (
                 ProbedFeatures::default(),
                 None,
@@ -511,7 +525,7 @@ async fn probe_hidpp20(
                     match feature.get_serial_number().await {
                         Ok(serial) => normalize_serial_number(&serial),
                         Err(e) => {
-                            debug!(slot, error = ?e, "DeviceInformation serial read failed");
+                            debug!(slot = slot.get(), error = ?e, "DeviceInformation serial read failed");
                             identity_incomplete |= went_unanswered(&e);
                             None
                         }
@@ -522,7 +536,7 @@ async fn probe_hidpp20(
                 Some(DeviceModelInfo {
                     entity_count: info.entity_count,
                     serial_number,
-                    unit_id: info.unit_id,
+                    unit_id: info.unit_id.into(),
                     transports: DeviceTransports {
                         usb: info.transport.contains(DeviceTransport::USB),
                         equad: info.transport.contains(DeviceTransport::E_QUAD),
@@ -534,7 +548,7 @@ async fn probe_hidpp20(
                 })
             }
             Err(e) => {
-                debug!(slot, error = ?e, "DeviceInformation read failed");
+                debug!(slot = slot.get(), error = ?e, "DeviceInformation read failed");
                 identity_incomplete |= went_unanswered(&e);
                 None
             }
@@ -549,7 +563,7 @@ async fn probe_hidpp20(
 
     (
         ProbedFeatures {
-            battery: None,
+            battery: BatteryRead::Unavailable,
             model_info,
             kind: marketing.kind,
             marketing_name: marketing.name,
@@ -561,7 +575,6 @@ async fn probe_hidpp20(
             }),
             identity_incomplete,
             marketing_incomplete: marketing.incomplete,
-            unlinked: false,
             refresh: Refresh::Answered,
         },
         battery_probe,
@@ -574,7 +587,7 @@ async fn probe_hidpp20(
 /// register phase, which `_registers` proves the caller holds.
 async fn probe_hidpp10(
     channel: &HidppChannel,
-    slot: u8,
+    slot: DeviceIndex,
     _registers: &ReceiverRegisterPhase,
 ) -> (ProbedFeatures, Option<BatteryProbe>, EventFeatureIndices) {
     match find_battery_register(channel, slot).await {
@@ -587,7 +600,7 @@ async fn probe_hidpp10(
             EventFeatureIndices::default(),
         ),
         Err(e) => {
-            debug!(slot, error = ?e, "HID++ 1.0 battery-register probe failed");
+            debug!(slot = slot.get(), error = ?e, "HID++ 1.0 battery-register probe failed");
             (
                 ProbedFeatures::default(),
                 None,
@@ -602,7 +615,7 @@ async fn probe_hidpp10(
 /// memoizing a device without a battery.
 async fn find_battery_register(
     channel: &HidppChannel,
-    slot: u8,
+    slot: DeviceIndex,
 ) -> Result<Option<BatteryProbe>, Hidpp10Error> {
     for (register, probe) in [
         (BatteryRegister::Charge, BatteryProbe::ChargeRegister),
@@ -618,7 +631,7 @@ async fn find_battery_register(
 /// The flag is `true` when the read failed.
 async fn resolve_battery_capability(
     channel: &Arc<HidppChannel>,
-    slot: u8,
+    slot: DeviceIndex,
     probe: Option<BatteryProbe>,
 ) -> (Option<BatteryProbe>, bool) {
     let (probe, state_of_charge_unknown) = resolve_state_of_charge(channel, slot, probe).await;
@@ -633,7 +646,7 @@ async fn resolve_battery_capability(
 /// not memoized and the next reconciliation re-probes.
 async fn resolve_state_of_charge(
     channel: &Arc<HidppChannel>,
-    slot: u8,
+    slot: DeviceIndex,
     probe: Option<BatteryProbe>,
 ) -> (Option<BatteryProbe>, bool) {
     let Some(BatteryProbe::Unified { index, .. }) = probe else {
@@ -651,7 +664,7 @@ async fn resolve_state_of_charge(
             false,
         ),
         Err(e) => {
-            debug!(slot, error = ?e, "UnifiedBattery capability read failed");
+            debug!(slot = slot.get(), error = ?e, "UnifiedBattery capability read failed");
             (probe, true)
         }
     }
@@ -662,7 +675,7 @@ async fn resolve_state_of_charge(
 /// for this read.
 async fn resolve_legacy_mileage(
     channel: &Arc<HidppChannel>,
-    slot: u8,
+    slot: DeviceIndex,
     probe: Option<BatteryProbe>,
 ) -> (Option<BatteryProbe>, bool) {
     let Some(BatteryProbe::Legacy { index, .. }) = probe else {
@@ -680,7 +693,7 @@ async fn resolve_legacy_mileage(
             false,
         ),
         Err(e) => {
-            debug!(slot, error = ?e, "BatteryStatus capability read failed");
+            debug!(slot = slot.get(), error = ?e, "BatteryStatus capability read failed");
             (probe, true)
         }
     }
@@ -806,6 +819,7 @@ mod tests {
         battery_status::BatteryStatusFeature, battery_voltage::BatteryVoltageFeature,
         disable_keys::DisableKeysFeature, unified_battery::UnifiedBatteryFeature,
     };
+    use hidpp::protocol::{DeviceIndex, v20::FeatureIndex};
 
     use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
 
@@ -824,8 +838,14 @@ mod tests {
         // is, so the walk can only end at its budget.
         let (raw, _) = ScriptedRawHidChannel::with_responder(ping_reply);
         let channel = scripted_channel(raw).await;
-        let refreshed =
-            refresh_features(&channel, 0xff, None, None, Some(Duration::from_millis(50))).await;
+        let refreshed = refresh_features(
+            &channel,
+            DeviceIndex::DIRECT,
+            None,
+            None,
+            Some(Duration::from_millis(50)),
+        )
+        .await;
         assert!(
             matches!(refreshed, Refreshed::Answered(None)),
             "the ping was answered, and the walk did not finish"
@@ -836,8 +856,14 @@ mod tests {
     async fn a_refresh_whose_ping_goes_unanswered_is_unreachable() {
         let (raw, _) = ScriptedRawHidChannel::with_failing_writes(|_| None, |_| true);
         let channel = scripted_channel(raw).await;
-        let refreshed =
-            refresh_features(&channel, 0xff, None, None, Some(Duration::from_secs(8))).await;
+        let refreshed = refresh_features(
+            &channel,
+            DeviceIndex::DIRECT,
+            None,
+            None,
+            Some(Duration::from_secs(8)),
+        )
+        .await;
         assert!(matches!(refreshed, Refreshed::Unreachable));
     }
 
@@ -856,7 +882,7 @@ mod tests {
         let channel = scripted_channel(raw).await;
         let (probe, battery, _) = probe_features(
             &channel,
-            1,
+            DeviceIndex::new(1),
             None,
             Some(&ReceiverRegisterPhase::uncontended()),
         )
@@ -906,7 +932,7 @@ mod tests {
             }
         });
         let channel = scripted_channel(raw).await;
-        let (probe, battery, _) = probe_features(&channel, 0xff, None, None).await;
+        let (probe, battery, _) = probe_features(&channel, DeviceIndex::DIRECT, None, None).await;
         assert!(
             probe.is_hidpp10(),
             "the device answered as HID++ 1.0, which is not a missing answer (#2432)"
@@ -930,7 +956,7 @@ mod tests {
         let writes_before = handle.written_reports().len();
         for probe in [BatteryProbe::StatusRegister, BatteryProbe::ChargeRegister] {
             assert_eq!(
-                read_battery(&channel, 1, probe, None).await,
+                read_battery(&channel, DeviceIndex::new(1), probe, None).await,
                 BatteryRead::Unavailable
             );
         }
@@ -947,7 +973,7 @@ mod tests {
 
         let BatteryRead::Reading(battery) = read_battery(
             &channel,
-            1,
+            DeviceIndex::new(1),
             BatteryProbe::StatusRegister,
             Some(&ReceiverRegisterPhase::uncontended()),
         )
@@ -970,7 +996,7 @@ mod tests {
 
         let BatteryRead::Reading(battery) = read_battery(
             &channel,
-            1,
+            DeviceIndex::new(1),
             BatteryProbe::ChargeRegister,
             Some(&ReceiverRegisterPhase::uncontended()),
         )
@@ -1014,7 +1040,9 @@ mod tests {
             Some(response)
         });
         let channel = scripted_channel(raw).await;
-        probe_features(&channel, 0xff, None, None).await.0
+        probe_features(&channel, DeviceIndex::DIRECT, None, None)
+            .await
+            .0
     }
 
     async fn disable_keys_probe(typ: FeatureType) -> ProbedFeatures {
@@ -1040,7 +1068,9 @@ mod tests {
             Some(response)
         });
         let channel = scripted_channel(raw).await;
-        probe_features(&channel, 0xff, None, None).await.0
+        probe_features(&channel, DeviceIndex::DIRECT, None, None)
+            .await
+            .0
     }
 
     #[tokio::test]
@@ -1147,7 +1177,9 @@ mod tests {
             Some(response)
         });
         let channel = scripted_channel(raw).await;
-        probe_features(&channel, 0xff, None, None).await.0
+        probe_features(&channel, DeviceIndex::DIRECT, None, None)
+            .await
+            .0
     }
 
     #[tokio::test]
@@ -1195,7 +1227,9 @@ mod tests {
             Some(response)
         });
         let channel = scripted_channel(raw).await;
-        probe_features(&channel, 0xff, None, None).await.0
+        probe_features(&channel, DeviceIndex::DIRECT, None, None)
+            .await
+            .0
     }
 
     #[tokio::test]
@@ -1273,7 +1307,9 @@ mod tests {
             CountRead::FeatureError(_) => ScriptedRawHidChannel::with_dynamic_responder(responder),
         };
         let channel = scripted_channel(raw).await;
-        probe_features(&channel, 0xff, None, None).await.0
+        probe_features(&channel, DeviceIndex::DIRECT, None, None)
+            .await
+            .0
     }
 
     #[tokio::test]
@@ -1302,7 +1338,7 @@ mod tests {
     /// capability.
     const fn unified(index: u8) -> BatteryProbe {
         BatteryProbe::Unified {
-            index,
+            index: FeatureIndex::new(index),
             state_of_charge: true,
         }
     }
@@ -1341,12 +1377,15 @@ mod tests {
             Some(response)
         });
         let channel = scripted_channel(raw).await;
-        let (probe, battery_probe, _) = probe_features(&channel, 0xff, None, None).await;
+        let (probe, battery_probe, _) =
+            probe_features(&channel, DeviceIndex::DIRECT, None, None).await;
         let battery = match battery_probe {
-            Some(battery_probe) => match read_battery(&channel, 0xff, battery_probe, None).await {
-                BatteryRead::Reading(info) => Some(info),
-                _ => None,
-            },
+            Some(battery_probe) => {
+                match read_battery(&channel, DeviceIndex::DIRECT, battery_probe, None).await {
+                    BatteryRead::Reading(info) => Some(info),
+                    _ => None,
+                }
+            }
             None => None,
         };
         (probe, battery_probe, battery)
@@ -1360,7 +1399,7 @@ mod tests {
         assert_eq!(
             battery_probe,
             Some(BatteryProbe::Unified {
-                index: 2,
+                index: FeatureIndex::new(2),
                 state_of_charge: false,
             })
         );
@@ -1395,7 +1434,7 @@ mod tests {
     /// capability.
     const fn legacy(index: u8) -> BatteryProbe {
         BatteryProbe::Legacy {
-            index,
+            index: FeatureIndex::new(index),
             mileage: true,
         }
     }
@@ -1433,12 +1472,15 @@ mod tests {
             Some(response)
         });
         let channel = scripted_channel(raw).await;
-        let (probe, battery_probe, _) = probe_features(&channel, 0xff, None, None).await;
+        let (probe, battery_probe, _) =
+            probe_features(&channel, DeviceIndex::DIRECT, None, None).await;
         let battery = match battery_probe {
-            Some(battery_probe) => match read_battery(&channel, 0xff, battery_probe, None).await {
-                BatteryRead::Reading(info) => Some(info),
-                _ => None,
-            },
+            Some(battery_probe) => {
+                match read_battery(&channel, DeviceIndex::DIRECT, battery_probe, None).await {
+                    BatteryRead::Reading(info) => Some(info),
+                    _ => None,
+                }
+            }
             None => None,
         };
         (probe, battery_probe, battery)
@@ -1453,7 +1495,7 @@ mod tests {
         assert_eq!(
             battery_probe,
             Some(BatteryProbe::Legacy {
-                index: 2,
+                index: FeatureIndex::new(2),
                 mileage: false,
             })
         );
@@ -1470,7 +1512,7 @@ mod tests {
         assert_eq!(
             battery_probe,
             Some(BatteryProbe::Legacy {
-                index: 2,
+                index: FeatureIndex::new(2),
                 mileage: false,
             })
         );
@@ -1528,7 +1570,10 @@ mod tests {
     fn voltage_battery_is_found_when_it_is_the_only_source() {
         // The G915 / G903 LS case: 0x1001 with neither 0x1000 nor 0x1004.
         let table = [0x0001, BatteryVoltageFeature::ID, 0x2201];
-        assert_eq!(battery_feature_index(table), Some(BatteryProbe::Voltage(2)));
+        assert_eq!(
+            battery_feature_index(table),
+            Some(BatteryProbe::Voltage(FeatureIndex::new(2)))
+        );
     }
 
     #[test]
@@ -1546,7 +1591,10 @@ mod tests {
             0x0001, 0x0003, 0x0005, 0x8070, 0x8010, 0x8310, 0x8300, 0x1f20,
         ];
         assert_eq!(AdcMeasurementFeature::ID, 0x1f20);
-        assert_eq!(battery_feature_index(table), Some(BatteryProbe::Adc(8)));
+        assert_eq!(
+            battery_feature_index(table),
+            Some(BatteryProbe::Adc(FeatureIndex::new(8)))
+        );
     }
 
     /// `0x1F20` sits at index 8. `wire` is the `getAdcMeasurement` reply, or
@@ -1568,7 +1616,13 @@ mod tests {
             Some(response)
         });
         let channel = scripted_channel(raw).await;
-        read_battery(&channel, 0xff, BatteryProbe::Adc(8), None).await
+        read_battery(
+            &channel,
+            DeviceIndex::DIRECT,
+            BatteryProbe::Adc(FeatureIndex::new(8)),
+            None,
+        )
+        .await
     }
 
     #[tokio::test]
@@ -1625,7 +1679,8 @@ mod tests {
             Some(response)
         });
         let channel = scripted_channel(raw).await;
-        let BatteryRead::Reading(battery) = read_battery(&channel, 0xff, legacy(2), None).await
+        let BatteryRead::Reading(battery) =
+            read_battery(&channel, DeviceIndex::DIRECT, legacy(2), None).await
         else {
             panic!("expected a reading");
         };
@@ -1663,7 +1718,10 @@ mod tests {
         for (other, expected) in [
             (UnifiedBatteryFeature::ID, unified(2)),
             (BatteryStatusFeature::ID, legacy(2)),
-            (BatteryVoltageFeature::ID, BatteryProbe::Voltage(2)),
+            (
+                BatteryVoltageFeature::ID,
+                BatteryProbe::Voltage(FeatureIndex::new(2)),
+            ),
         ] {
             let table = [AdcMeasurementFeature::ID, other];
             assert_eq!(battery_feature_index(table), Some(expected), "{other:#06x}");

@@ -14,7 +14,7 @@ fn contributed_corpus_projects_identity_battery_capabilities_and_detail_tabs() {
     for fixture in corpus {
         let resolver = AssetResolver::isolated(assets.path());
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-        let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+        let mut state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
         let mut snapshot = snapshot_candidate(fixture.profile());
         let changes = state.apply_agent_snapshot(&snapshot, &resolver, &[]);
         assert!(changes.inventory_ready);

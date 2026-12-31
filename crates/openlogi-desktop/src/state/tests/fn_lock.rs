@@ -9,7 +9,7 @@ pub(super) fn keyboard_inventory(fn_lock: bool) -> DeviceInventory {
             name: "Bolt Receiver".to_string(),
             vendor_id: 0x046d,
             product_id: 0xc548,
-            unique_id: Some("OL-BOLT-0001".to_string()),
+            unique_id: Some("OL-BOLT-0001".into()),
         },
         paired: vec![PairedDevice {
             slot: 3,
@@ -23,7 +23,7 @@ pub(super) fn keyboard_inventory(fn_lock: bool) -> DeviceInventory {
             model_info: Some(DeviceModelInfo {
                 entity_count: 1,
                 serial_number: None,
-                unit_id: [0x4f, 0x4c, 0x44, 0x02],
+                unit_id: [0x4f, 0x4c, 0x44, 0x02].into(),
                 transports: DeviceTransports::default(),
                 model_ids: [0xb369, 0, 0],
                 extended_model_id: 0,
@@ -37,13 +37,7 @@ pub(super) fn keyboard_inventory(fn_lock: bool) -> DeviceInventory {
 }
 
 fn keyboard_state(fn_lock: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let resolver = AssetResolver::new();
-    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[keyboard_inventory(fn_lock)],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
-    });
-    (state, receiver)
+    state_with_inventory(Config::default(), &[keyboard_inventory(fn_lock)])
 }
 
 pub(super) fn drain(receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>) -> Vec<Command> {
@@ -65,7 +59,13 @@ fn fn_lock_toggle_persists_the_setting_and_writes_the_keyboard_directly() {
     let events = state.commit_fn_lock(true);
 
     assert_eq!(events, [StateEvent::FnLockChanged(key.clone())]);
-    assert_eq!(state.config.fn_lock(&config_key), Some(true));
+    assert_eq!(
+        state
+            .config
+            .device(&ConfigKey::legacy_model(&config_key))
+            .fn_lock,
+        Some(true)
+    );
     // Nothing has been read from the keyboard yet, so the toggle shows the
     // setting it just wrote rather than the pre-write default.
     assert!(state.current_fn_lock_shown());
@@ -99,7 +99,13 @@ fn fn_lock_toggle_is_inert_on_a_keyboard_without_the_control() {
 
     let _ = state.commit_fn_lock(true);
 
-    assert_eq!(state.config.fn_lock(&config_key), None);
+    assert_eq!(
+        state
+            .config
+            .device(&ConfigKey::legacy_model(&config_key))
+            .fn_lock,
+        None
+    );
     assert!(drain(&mut receiver).is_empty());
 }
 
@@ -191,7 +197,8 @@ fn only_a_device_still_on_its_route_is_re_read_for_a_moved_revision() {
     assert!(
         moved(|record| {
             record.settings_revision += 1;
-            record.config_key.push_str("-other");
+            record.config_key =
+                ConfigKey::transient_runtime(format!("{}-other", record.config_key));
         })
         .is_empty()
     );
@@ -224,7 +231,7 @@ pub(crate) fn keyboard_with_an_unread_fn_lock(
     cx: &mut gpui::TestAppContext,
 ) -> tokio::sync::mpsc::UnboundedReceiver<Command> {
     let (state, mut receiver) = keyboard_state(true);
-    super::pointer_speed::install(state, cx);
+    install(state, cx);
     fail_fn_lock_reads(&mut receiver, cx);
     receiver
 }
@@ -289,11 +296,11 @@ fn sleeping_keyboards_are_not_read_and_waking_retries_a_failed_read(cx: &mut gpu
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         inventories: &[inventory.clone()],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     inventory.paired[0].online = false;
     let _ = state.refresh_inventories(&[inventory.clone()], &[], &resolver, &[]);
-    super::pointer_speed::install(state, cx);
+    install(state, cx);
     assert!(
         take_read(&mut receiver).is_none(),
         "sleep keeps the route but cannot answer"
@@ -329,15 +336,15 @@ fn reselecting_a_keyboard_reads_again_a_fn_lock_it_failed_to_read(cx: &mut gpui:
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut other = keyboard_inventory(false);
-    other.receiver.unique_id = Some("OL-BOLT-0002".to_string());
+    other.receiver.unique_id = Some("OL-BOLT-0002".into());
     other.paired[0]
         .model_info
         .as_mut()
         .expect("the fixture keyboard has a model")
-        .unit_id = [1, 2, 3, 4];
+        .unit_id = [1, 2, 3, 4].into();
     let mut state = AppState::new(Sources {
         inventories: &[keyboard_inventory(true), other],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     let index = |state: &AppState, fn_lock: bool| {
         state
@@ -348,7 +355,7 @@ fn reselecting_a_keyboard_reads_again_a_fn_lock_it_failed_to_read(cx: &mut gpui:
     };
     let (keyboard, other) = (index(&state, true), index(&state, false));
     let _ = state.select_device(keyboard);
-    super::pointer_speed::install(state, cx);
+    install(state, cx);
     fail_fn_lock_reads(&mut receiver, cx);
 
     for selected in [other, keyboard] {

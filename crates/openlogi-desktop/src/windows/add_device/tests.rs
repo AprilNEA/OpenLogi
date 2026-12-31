@@ -15,8 +15,7 @@ use crate::state::Sources;
 fn install_state(cx: &mut App) -> mpsc::UnboundedReceiver<Command> {
     let (sender, receiver) = mpsc::unbounded_channel();
     let resolver = AssetResolver::new();
-    let state =
-        cx.new(|_| AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, sender)));
+    let state = cx.new(|_| AppState::new(Sources::in_memory(Config::default(), &resolver, sender)));
     AppState::set_global(state, cx);
     receiver
 }
@@ -57,7 +56,7 @@ fn receiver(name: &str, product_id: u16, uid: Option<&str>) -> ReceiverInfo {
         name: name.into(),
         vendor_id: 0x046d,
         product_id,
-        unique_id: uid.map(str::to_string),
+        unique_id: uid.map(Into::into),
     }
 }
 
@@ -342,6 +341,10 @@ fn empty_receiver_hotplug_updates_the_picker(cx: &mut TestAppContext) {
         cx.debug_bounds("pairing-receiver-c548-00000000AAAABBBB")
             .is_none()
     );
+    assert!(
+        cx.debug_bounds("pairing-bluetooth-help").is_some(),
+        "without a receiver, the picker must say where Bluetooth devices pair"
+    );
     cx.update(|_, cx| {
         AppState::update(cx, |state, cx| {
             let snapshot = snapshot(vec![bolt.clone()]);
@@ -361,6 +364,7 @@ fn empty_receiver_hotplug_updates_the_picker(cx: &mut TestAppContext) {
         cx.debug_bounds("pairing-receiver-c548-00000000AAAABBBB")
             .is_some()
     );
+    assert!(cx.debug_bounds("pairing-bluetooth-help").is_none());
     assert!(
         commands.try_recv().is_err(),
         "hotplug must not begin pairing without a choice"

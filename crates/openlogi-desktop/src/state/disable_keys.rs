@@ -12,15 +12,15 @@ use crate::services::ipc::{
 };
 
 use super::{
-    AppState, ConfigReconciliation, DeviceKey, DeviceRecord, DisableKeysLoad, Load, StateEvent,
-    StateEvents,
+    AppState, ConfigKey, ConfigReconciliation, DeviceRecord, DisableKeysLoad, Load, StateEvent,
+    StateEvents, WriteId,
 };
 
 /// Route-independent identity retained across disconnects during recovery.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DisableKeysRecoveryToken {
-    pub(crate) key: DeviceKey,
-    pub(crate) transaction_id: u64,
+    pub(crate) key: ConfigKey,
+    pub(crate) transaction_id: WriteId,
 }
 
 impl From<DisableKeysRequestContext> for DisableKeysRecoveryToken {
@@ -274,7 +274,7 @@ pub(super) struct DisableKeysDeviceState {
 impl AppState {
     pub(crate) fn apply_disable_keys_read(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         generation: u64,
         load: DisableKeysLoad,
     ) -> StateEvents {
@@ -299,7 +299,7 @@ impl AppState {
             .ensure(key, route, self.ipc_sender(), cx);
     }
 
-    pub(crate) fn retry_disable_keys_read(cx: &mut App, key: DeviceKey) {
+    pub(crate) fn retry_disable_keys_read(cx: &mut App, key: ConfigKey) {
         Self::update(cx, |state, cx| {
             state.disable_keys_reads.retry(&key);
             cx.emit(StateEvent::DisableKeysChanged(key));
@@ -315,15 +315,15 @@ impl AppState {
         });
     }
 
-    pub(crate) fn retry_disable_keys_save(cx: &mut App, key: &DeviceKey) {
+    pub(crate) fn retry_disable_keys_save(cx: &mut App, key: &ConfigKey) {
         Self::apply(cx, |state| state.retry_disable_keys_save_inner(key));
     }
 
-    pub(crate) fn retry_disable_keys_reload(cx: &mut App, key: &DeviceKey) {
+    pub(crate) fn retry_disable_keys_reload(cx: &mut App, key: &ConfigKey) {
         Self::apply(cx, |state| state.retry_disable_keys_reload_inner(key));
     }
 
-    fn begin_disable_keys_write(&mut self, desired: DisableKeysMask) -> Option<DeviceKey> {
+    fn begin_disable_keys_write(&mut self, desired: DisableKeysMask) -> Option<ConfigKey> {
         let key = self.current_record()?.device_key();
         if !self.disable_keys_controls_enabled(&key) {
             return None;
@@ -368,9 +368,10 @@ impl AppState {
 
         self.disable_keys_reads.set_confirmed(&key, confirmed);
         let known = confirmed_known_set(confirmed);
-        self.config
-            .edit(|config| config.set_disabled_keys(key.as_str(), known));
-        if let Err(error) = self.config.persist_feature("disabled keys") {
+        self.config.edit(|config| {
+            config.edit_device(key.as_ref(), |device| device.disabled_keys = Some(known));
+        });
+        if let Err(error) = self.config.try_persist("disabled keys") {
             warn!(%error, %key, "could not save disabled keys");
             self.disable_keys_phase(&key).save_failed(
                 context.into(),
@@ -459,7 +460,7 @@ impl AppState {
         events
     }
 
-    fn retry_disable_keys_save_inner(&mut self, key: &DeviceKey) -> StateEvents {
+    fn retry_disable_keys_save_inner(&mut self, key: &ConfigKey) -> StateEvents {
         let Some(DisableKeysPersistenceStatus::AppliedNotSaved {
             recovery,
             confirmed,
@@ -482,9 +483,12 @@ impl AppState {
         };
         let events = events.and(config_events);
         let known = confirmed_known_set(confirmed);
-        self.config
-            .edit(|config| config.set_disabled_keys(recovery.key.as_str(), known));
-        if let Err(error) = self.config.persist_feature("disabled keys recovery") {
+        self.config.edit(|config| {
+            config.edit_device(recovery.key.as_ref(), |device| {
+                device.disabled_keys = Some(known);
+            });
+        });
+        if let Err(error) = self.config.try_persist("disabled keys recovery") {
             warn!(%error, %key, "could not save disabled keys recovery");
             self.disable_keys_phase(key).save_failed(
                 recovery,
@@ -501,7 +505,7 @@ impl AppState {
         events
     }
 
-    fn retry_disable_keys_reload_inner(&mut self, key: &DeviceKey) -> StateEvents {
+    fn retry_disable_keys_reload_inner(&mut self, key: &ConfigKey) -> StateEvents {
         let (recovery, error) = match self.disable_keys_status(key) {
             Some(DisableKeysPersistenceStatus::SavedNotReloaded { context, error }) => {
                 (context.clone().into(), Some(*error))
@@ -564,34 +568,32 @@ impl AppState {
 
     fn allocate_disable_keys_context(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
     ) -> Option<DisableKeysRequestContext> {
         let route = self.devices.record(key)?.addressable_route()?.clone();
         let route_generation = self.disable_keys_reads.generation(key)?;
-        let request_id = self.next_disable_keys_request_id;
-        self.next_disable_keys_request_id = self.next_disable_keys_request_id.saturating_add(1);
         Some(DisableKeysRequestContext {
             key: key.clone(),
             route,
             route_generation,
-            request_id,
+            request_id: WriteId::next(),
         })
     }
 
-    fn record_route(&self, key: &DeviceKey) -> Option<&DeviceRoute> {
+    fn record_route(&self, key: &ConfigKey) -> Option<&DeviceRoute> {
         self.devices
             .record(key)
             .and_then(|record| record.route.as_ref())
     }
 
-    fn disable_keys_fence(&self, key: &DeviceKey) -> RouteFence<'_> {
+    fn disable_keys_fence(&self, key: &ConfigKey) -> RouteFence<'_> {
         RouteFence {
             route: self.record_route(key),
             route_generation: self.disable_keys_reads.generation(key),
         }
     }
 
-    fn disable_keys_phase(&mut self, key: &DeviceKey) -> &mut DisableKeysPersistenceStatus {
+    fn disable_keys_phase(&mut self, key: &ConfigKey) -> &mut DisableKeysPersistenceStatus {
         &mut self
             .devices
             .sessions
@@ -601,20 +603,20 @@ impl AppState {
             .persistence
     }
 
-    pub(crate) fn invalidate_disable_keys(&mut self, key: &DeviceKey) {
+    pub(crate) fn invalidate_disable_keys(&mut self, key: &ConfigKey) {
         self.disable_keys_reads.remove(key);
         if let Some(session) = self.devices.sessions.get_mut(key) {
             session.disable_keys.persistence.connection_changed();
         }
     }
 
-    pub(crate) fn disable_keys_load_for(&self, key: &DeviceKey) -> DisableKeysLoad {
+    pub(crate) fn disable_keys_load_for(&self, key: &ConfigKey) -> DisableKeysLoad {
         self.disable_keys_reads.load(key)
     }
 
     pub(crate) fn disable_keys_status(
         &self,
-        key: &DeviceKey,
+        key: &ConfigKey,
     ) -> Option<&DisableKeysPersistenceStatus> {
         self.devices
             .sessions
@@ -622,12 +624,12 @@ impl AppState {
             .map(|session| &session.disable_keys.persistence)
     }
 
-    pub(crate) fn disable_keys_error(&self, key: &DeviceKey) -> Option<DisableKeysError> {
+    pub(crate) fn disable_keys_error(&self, key: &ConfigKey) -> Option<DisableKeysError> {
         self.disable_keys_status(key)
             .and_then(DisableKeysPersistenceStatus::error)
     }
 
-    pub(crate) fn disable_keys_controls_enabled(&self, key: &DeviceKey) -> bool {
+    pub(crate) fn disable_keys_controls_enabled(&self, key: &ConfigKey) -> bool {
         let record = self.devices.record(key);
         WriteGate {
             reconciliation: self.disable_keys_config_reconciliation(),
@@ -652,7 +654,7 @@ mod tests {
     use openlogi_core::config::{Config, ConfigFile};
     use openlogi_core::device::{
         Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports, PairedDevice,
-        ReceiverInfo,
+        ReceiverInfo, UnitId,
     };
     use openlogi_core::hid::DIRECT_DEVICE_INDEX;
 
@@ -660,7 +662,7 @@ mod tests {
     use crate::services::ipc::Command;
     use crate::state::ConfigPersistence;
 
-    fn keyboard_inventory(product_id: u16, unit_id: [u8; 4]) -> DeviceInventory {
+    fn keyboard_inventory(product_id: u16, unit_id: UnitId) -> DeviceInventory {
         DeviceInventory {
             receiver: ReceiverInfo {
                 name: "MX Keys".into(),
@@ -699,11 +701,11 @@ mod tests {
     ) -> (
         AppState,
         tokio::sync::mpsc::UnboundedReceiver<crate::services::ipc::Command>,
-        DeviceKey,
+        ConfigKey,
     ) {
         let config = match &persistence {
             ConfigPersistence::UserFile(file) => file.reload().expect("tracked config").0,
-            ConfigPersistence::ReadOnly(_) | ConfigPersistence::MemoryOnly => Config::ephemeral(),
+            ConfigPersistence::ReadOnly(_) | ConfigPersistence::MemoryOnly => Config::default(),
         };
         let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let mut state = AppState::new(super::super::Sources {
@@ -732,14 +734,19 @@ mod tests {
 
     #[test]
     fn catalog_lookup_is_independent_of_selection_and_handles_missing_keys() {
-        let first = keyboard_inventory(0xb35b, [1, 2, 3, 4]);
-        let second = keyboard_inventory(0xb35c, [5, 6, 7, 8]);
+        let first = keyboard_inventory(0xb35b, [1, 2, 3, 4].into());
+        let second = keyboard_inventory(0xb35c, [5, 6, 7, 8].into());
         let (mut state, _, key) = test_state(ConfigPersistence::MemoryOnly, &[first, second]);
         let route = state.record_route(&key).cloned();
         assert!(route.is_some());
         assert!(state.devices.select(1));
         assert_eq!(state.record_route(&key), route.as_ref());
-        assert!(state.devices.record(&DeviceKey::from("missing")).is_none());
+        assert!(
+            state
+                .devices
+                .record(&ConfigKey::legacy_model("missing"))
+                .is_none()
+        );
     }
 
     fn begin(
@@ -841,7 +848,7 @@ mod tests {
 
     #[gpui::test]
     fn a_settings_revision_discards_an_older_disable_keys_read(cx: &mut gpui::TestAppContext) {
-        let mut inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4]);
+        let mut inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4].into());
         let (state, mut receiver, key) = test_state(
             ConfigPersistence::MemoryOnly,
             std::slice::from_ref(&inventory),
@@ -870,7 +877,12 @@ mod tests {
                 Load::Ready(std::sync::Arc::new(confirmed))
             );
             assert!(
-                state.config.disabled_keys(key.as_str()).is_none(),
+                state
+                    .config
+                    .device(key.as_ref())
+                    .disabled_keys
+                    .as_ref()
+                    .is_none(),
                 "a report never persists a policy"
             );
         });
@@ -885,7 +897,7 @@ mod tests {
     fn a_settings_revision_does_not_retire_a_pending_disable_keys_write(
         cx: &mut gpui::TestAppContext,
     ) {
-        let mut inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4]);
+        let mut inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4].into());
         let (state, mut receiver, key) = test_state(
             ConfigPersistence::MemoryOnly,
             std::slice::from_ref(&inventory),
@@ -942,10 +954,10 @@ mod tests {
             product_id: 0xb35b,
         };
         let context = DisableKeysRequestContext {
-            key: DeviceKey::from("keyboard"),
+            key: ConfigKey::legacy_model("keyboard"),
             route: route.clone(),
             route_generation: 7,
-            request_id: 9,
+            request_id: WriteId::next(),
         };
         let fence = |route, route_generation| RouteFence {
             route,
@@ -961,7 +973,7 @@ mod tests {
         assert!(!fence(Some(&route), Some(8)).admits(&context, &context));
         assert!(!fence(Some(&route), None).admits(&context, &context));
         let newer = DisableKeysRequestContext {
-            request_id: 10,
+            request_id: WriteId::next(),
             ..context.clone()
         };
         assert!(!fence(Some(&route), Some(7)).admits(&newer, &context));
@@ -969,7 +981,7 @@ mod tests {
 
     #[test]
     fn hardware_failure_retires_snapshot_without_changing_config() {
-        let inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4]);
+        let inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4].into());
         let (mut state, mut receiver, key) =
             test_state(ConfigPersistence::MemoryOnly, &[inventory]);
         let context = begin(&mut state, &mut receiver);
@@ -986,13 +998,16 @@ mod tests {
                 .begin_disable_keys_write(DisableKeysMask::EMPTY)
                 .is_none()
         );
-        assert_eq!(state.config.disabled_keys(key.as_str()), None);
+        assert_eq!(
+            state.config.device(key.as_ref()).disabled_keys.as_ref(),
+            None
+        );
         assert!(receiver.try_recv().is_err());
     }
 
     #[gpui::test]
     fn settings_revision_invalidation_closes_the_ready_write_gate(cx: &mut gpui::TestAppContext) {
-        let mut inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4]);
+        let mut inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4].into());
         let (state, mut receiver, key) = test_state(
             ConfigPersistence::MemoryOnly,
             std::slice::from_ref(&inventory),
@@ -1049,7 +1064,7 @@ mod tests {
             .save_to_path(&path)
             .expect("seed config file");
         let (_, file) = ConfigFile::load_from_path(&path).expect("tracked config");
-        let inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4]);
+        let inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4].into());
         let (state, mut receiver, key) =
             test_state(ConfigPersistence::UserFile(file), &[inventory]);
         install_reads(state, cx);
@@ -1082,11 +1097,15 @@ mod tests {
             "f1".parse().expect("F-key trigger"),
             openlogi_core::binding::Action::Paste,
         );
-        external.set_disabled_keys(key.as_str(), BTreeSet::from([DisableKey::WindowsCommand]));
+        external.edit_device(key.as_ref(), |device| {
+            device.disabled_keys = Some(BTreeSet::from([DisableKey::WindowsCommand]));
+        });
         external
             .save_to_path(&path)
             .expect("external revision B seen by the agent");
-        external.set_disabled_keys(key.as_str(), BTreeSet::new());
+        external.edit_device(key.as_ref(), |device| {
+            device.disabled_keys = Some(BTreeSet::new());
+        });
         external
             .save_to_path(&path)
             .expect("external revision C before GUI refresh");
@@ -1112,7 +1131,7 @@ mod tests {
             let state = AppState::try_read(cx).expect("state");
             assert_eq!(state.keyboard_bindings(), &external.keyboard.bindings);
             assert_eq!(
-                state.config.disabled_keys(key.as_str()),
+                state.config.device(key.as_ref()).disabled_keys.as_ref(),
                 Some(&BTreeSet::new())
             );
             assert!(
@@ -1155,7 +1174,9 @@ mod tests {
 
         // Another edit overtakes the confirmation of C. Refreshing D must
         // likewise retain the gate until its own receipt and subsequent read.
-        external.set_disabled_keys(key.as_str(), BTreeSet::from([DisableKey::WindowsCommand]));
+        external.edit_device(key.as_ref(), |device| {
+            device.disabled_keys = Some(BTreeSet::from([DisableKey::WindowsCommand]));
+        });
         external.save_to_path(&path).expect("external revision D");
         let final_text = std::fs::read_to_string(&path).unwrap();
         cx.update(|cx| {
@@ -1230,7 +1251,9 @@ mod tests {
         assert_eq!(
             Config::load_from_path(&path)
                 .expect("external config remains on disk")
-                .disabled_keys(key.as_str()),
+                .device(key.as_ref())
+                .disabled_keys
+                .as_ref(),
             Some(&BTreeSet::from([DisableKey::WindowsCommand])),
             "the stale Caps Lock choice must not be saved again"
         );
@@ -1252,7 +1275,7 @@ mod tests {
         let path = directory.path().join(openlogi_core::paths::CONFIG_FILE);
         Config::default().save_to_path(&path).expect("seed config");
         let (_, file) = ConfigFile::load_from_path(&path).expect("tracked config");
-        let inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4]);
+        let inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4].into());
         let (state, mut receiver, key) =
             test_state(ConfigPersistence::UserFile(file), &[inventory]);
         install_reads(state, cx);
@@ -1323,7 +1346,9 @@ mod tests {
         });
 
         let mut external = Config::default();
-        external.set_disabled_keys(key.as_str(), BTreeSet::from([DisableKey::WindowsCommand]));
+        external.edit_device(key.as_ref(), |device| {
+            device.disabled_keys = Some(BTreeSet::from([DisableKey::WindowsCommand]));
+        });
         external
             .keyboard
             .bindings
@@ -1395,7 +1420,7 @@ mod tests {
             assert!(state.disable_keys_controls_enabled(&key));
             assert_eq!(state.disable_keys_error(&key), None);
             assert_eq!(
-                state.config.disabled_keys(key.as_str()),
+                state.config.device(key.as_ref()).disabled_keys.as_ref(),
                 Some(&BTreeSet::from([DisableKey::WindowsCommand]))
             );
         });
@@ -1414,7 +1439,7 @@ mod tests {
     fn unconfirmed_disable_keys_write_requires_fresh_read_before_another_toggle(
         cx: &mut gpui::TestAppContext,
     ) {
-        let inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4]);
+        let inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4].into());
         let (state, mut receiver, key) = test_state(ConfigPersistence::MemoryOnly, &[inventory]);
         install_reads(state, cx);
         let original = DisableKeysState {
@@ -1455,7 +1480,10 @@ mod tests {
                         .begin_disable_keys_write(DisableKeysMask::EMPTY)
                         .is_none()
                 );
-                assert_eq!(state.config.disabled_keys(key.as_str()), None);
+                assert_eq!(
+                    state.config.device(key.as_ref()).disabled_keys.as_ref(),
+                    None
+                );
             });
         });
         cx.run_until_parked();
@@ -1479,7 +1507,7 @@ mod tests {
                 );
                 assert!(state.disable_keys_controls_enabled(&key));
                 assert_eq!(
-                    state.config.disabled_keys(key.as_str()),
+                    state.config.device(key.as_ref()).disabled_keys.as_ref(),
                     None,
                     "rereading never saves the request"
                 );
@@ -1503,7 +1531,7 @@ mod tests {
     fn same_route_reconnect_fences_an_outstanding_disable_keys_reconciliation(
         cx: &mut gpui::TestAppContext,
     ) {
-        let mut inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4]);
+        let mut inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4].into());
         let (state, mut receiver, key) = test_state(
             ConfigPersistence::MemoryOnly,
             std::slice::from_ref(&inventory),
@@ -1561,7 +1589,10 @@ mod tests {
                         .begin_disable_keys_write(DisableKeysMask::EMPTY)
                         .is_none()
                 );
-                assert_eq!(state.config.disabled_keys(key.as_str()), None);
+                assert_eq!(
+                    state.config.device(key.as_ref()).disabled_keys.as_ref(),
+                    None
+                );
             });
         });
         let current = DisableKeysState {
@@ -1580,7 +1611,10 @@ mod tests {
                 Load::Ready(std::sync::Arc::new(current))
             );
             assert!(state.disable_keys_controls_enabled(&key));
-            assert_eq!(state.config.disabled_keys(key.as_str()), None);
+            assert_eq!(
+                state.config.device(key.as_ref()).disabled_keys.as_ref(),
+                None
+            );
         });
         assert!(
             receiver.try_recv().is_err(),
@@ -1592,7 +1626,7 @@ mod tests {
     fn failed_disable_keys_reconciliation_stays_blocked_until_retry_succeeds(
         cx: &mut gpui::TestAppContext,
     ) {
-        let inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4]);
+        let inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4].into());
         let (state, mut receiver, key) = test_state(ConfigPersistence::MemoryOnly, &[inventory]);
         install_reads(state, cx);
         let hardware = DisableKeysState {
@@ -1624,7 +1658,10 @@ mod tests {
             let state = AppState::try_read(cx).unwrap();
             assert!(matches!(state.disable_keys_load_for(&key), Load::Failed(_)));
             assert!(!state.disable_keys_controls_enabled(&key));
-            assert_eq!(state.config.disabled_keys(key.as_str()), None);
+            assert_eq!(
+                state.config.device(key.as_ref()).disabled_keys.as_ref(),
+                None
+            );
         });
         cx.update(|cx| AppState::retry_disable_keys_read(cx, key.clone()));
         cx.run_until_parked();
@@ -1649,7 +1686,7 @@ mod tests {
         let path = temp.path().join(openlogi_core::paths::CONFIG_FILE);
         Config::default().save_to_path(&path).expect("seed config");
         let (_, file) = ConfigFile::load_from_path(&path).expect("tracked config");
-        let inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4]);
+        let inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4].into());
         let (mut state, mut receiver, key) =
             test_state(ConfigPersistence::UserFile(file), &[inventory]);
         let context = begin(&mut state, &mut receiver);
@@ -1674,7 +1711,10 @@ mod tests {
             ),
             [StateEvent::DisableKeysChanged(key.clone())]
         );
-        assert_eq!(state.config.disabled_keys(key.as_str()), None);
+        assert_eq!(
+            state.config.device(key.as_ref()).disabled_keys.as_ref(),
+            None
+        );
         assert_eq!(state.config_issue(), None);
         assert!(matches!(
             state.disable_keys_status(&key),
@@ -1710,7 +1750,7 @@ mod tests {
                 .contains("# external edit retained")
         );
         assert_eq!(
-            state.config.disabled_keys(key.as_str()),
+            state.config.device(key.as_ref()).disabled_keys.as_ref(),
             Some(&BTreeSet::from([DisableKey::CapsLock]))
         );
     }
@@ -1719,7 +1759,7 @@ mod tests {
         directory: tempfile::TempDir,
         state: AppState,
         receiver: tokio::sync::mpsc::UnboundedReceiver<Command>,
-        key: DeviceKey,
+        key: ConfigKey,
         external: Config,
     }
 
@@ -1745,7 +1785,9 @@ mod tests {
                 .current_record()
                 .expect("selected device")
                 .device_key();
-            external.set_dpi(current.as_str(), super::super::Dpi::new(2400));
+            external.edit_device(current.as_ref(), |device| {
+                device.dpi = Some(super::super::Dpi::new(2400));
+            });
             external.save_to_path(&path).expect("external save");
             let _ = state.apply_disable_keys_write_result(
                 context,
@@ -1777,7 +1819,7 @@ mod tests {
 
     #[test]
     fn save_retry_failed_refresh_keeps_projections_and_recovery() {
-        let mut fixture = SaveRetryFixture::new(&[keyboard_inventory(0xb35b, [1, 2, 3, 4])]);
+        let mut fixture = SaveRetryFixture::new(&[keyboard_inventory(0xb35b, [1, 2, 3, 4].into())]);
         let previous = fixture.state.keyboard_bindings().clone();
         std::fs::write(fixture.path(), "[invalid TOML").expect("external invalid edit");
         assert_eq!(
@@ -1799,7 +1841,7 @@ mod tests {
 
     #[test]
     fn save_retry_locked_writer_keeps_refreshed_projections_and_can_retry() {
-        let mut fixture = SaveRetryFixture::new(&[keyboard_inventory(0xb35b, [1, 2, 3, 4])]);
+        let mut fixture = SaveRetryFixture::new(&[keyboard_inventory(0xb35b, [1, 2, 3, 4].into())]);
         let lock = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -1823,7 +1865,12 @@ mod tests {
         assert!(fixture.state.app_settings().smooth_scroll);
         assert_eq!(fixture.state.dpi(), super::super::Dpi::new(2400));
         assert_eq!(
-            fixture.state.config.disabled_keys(fixture.key.as_str()),
+            fixture
+                .state
+                .config
+                .device(fixture.key.as_ref())
+                .disabled_keys
+                .as_ref(),
             None
         );
         assert!(fixture.state.disable_keys_error(&fixture.key).is_some());
@@ -1842,7 +1889,9 @@ mod tests {
         assert_eq!(
             Config::load_from_path(&fixture.path())
                 .expect("saved config")
-                .disabled_keys(fixture.key.as_str()),
+                .device(fixture.key.as_ref())
+                .disabled_keys
+                .as_ref(),
             Some(&BTreeSet::from([DisableKey::CapsLock]))
         );
     }
@@ -1852,18 +1901,18 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let mut fixture = SaveRetryFixture::new(&[
-            keyboard_inventory(0xb35b, [1, 2, 3, 4]),
-            keyboard_inventory(0xb35c, [5, 6, 7, 8]),
+            keyboard_inventory(0xb35b, [1, 2, 3, 4].into()),
+            keyboard_inventory(0xb35c, [5, 6, 7, 8].into()),
         ]);
         let other = fixture.state.current_record().unwrap().device_key();
-        let offline = DeviceKey::from("offline-keyboard");
+        let offline = ConfigKey::legacy_model("offline-keyboard");
         fixture
             .state
             .disable_keys_reads
             .set_confirmed(&offline, DisableKeysState::default());
-        fixture
-            .external
-            .set_disabled_keys(other.as_str(), BTreeSet::from([DisableKey::CapsLock]));
+        fixture.external.edit_device(other.as_ref(), |device| {
+            device.disabled_keys = Some(BTreeSet::from([DisableKey::CapsLock]));
+        });
         fixture.external.save_to_path(&fixture.path()).unwrap();
         let SaveRetryFixture {
             directory: _directory,
@@ -1933,7 +1982,7 @@ mod tests {
             let state = AppState::try_read(cx).unwrap();
             assert!(state.disable_keys_controls_enabled(&other));
             assert_eq!(
-                state.config.disabled_keys(other.as_str()),
+                state.config.device(other.as_ref()).disabled_keys.as_ref(),
                 Some(&BTreeSet::from([DisableKey::CapsLock]))
             );
             let Load::Ready(snapshot) = state.disable_keys_load_for(&other) else {
@@ -1967,7 +2016,7 @@ mod tests {
         let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
         let _restore = RestoreLocale(rust_i18n::locale().to_string());
         rust_i18n::set_locale("en");
-        let mut fixture = SaveRetryFixture::new(&[keyboard_inventory(0xb35b, [1, 2, 3, 4])]);
+        let mut fixture = SaveRetryFixture::new(&[keyboard_inventory(0xb35b, [1, 2, 3, 4].into())]);
         fixture.external.app_settings.language = Some("ru".into());
         fixture.external.save_to_path(&fixture.path()).unwrap();
         let SaveRetryFixture {
@@ -2009,7 +2058,7 @@ mod tests {
         let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
         let _restore = RestoreLocale(rust_i18n::locale().to_string());
         rust_i18n::set_locale("en");
-        let mut fixture = SaveRetryFixture::new(&[keyboard_inventory(0xb35b, [1, 2, 3, 4])]);
+        let mut fixture = SaveRetryFixture::new(&[keyboard_inventory(0xb35b, [1, 2, 3, 4].into())]);
         fixture.external.app_settings.language = Some("ru".into());
         fixture.external.save_to_path(&fixture.path()).unwrap();
         let lock = std::fs::OpenOptions::new()
@@ -2038,7 +2087,7 @@ mod tests {
     fn save_retry_without_recovery_is_a_noop() {
         let (mut state, mut receiver, key) = test_state(
             ConfigPersistence::MemoryOnly,
-            &[keyboard_inventory(0xb35b, [1, 2, 3, 4])],
+            &[keyboard_inventory(0xb35b, [1, 2, 3, 4].into())],
         );
         assert!(state.retry_disable_keys_save_inner(&key).is_empty());
         assert!(receiver.try_recv().is_err());
@@ -2049,8 +2098,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let fixture = SaveRetryFixture::new(&[
-            keyboard_inventory(0xb35b, [1, 2, 3, 4]),
-            keyboard_inventory(0xb35c, [5, 6, 7, 8]),
+            keyboard_inventory(0xb35b, [1, 2, 3, 4].into()),
+            keyboard_inventory(0xb35c, [5, 6, 7, 8].into()),
         ]);
         let SaveRetryFixture {
             directory: _directory,
@@ -2111,7 +2160,7 @@ mod tests {
 
     #[test]
     fn reload_failure_retry_never_reissues_hid_write() {
-        let inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4]);
+        let inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4].into());
         let (mut state, mut receiver, key) =
             test_state(ConfigPersistence::MemoryOnly, &[inventory]);
         let context = begin(&mut state, &mut receiver);
@@ -2147,8 +2196,8 @@ mod tests {
 
     #[test]
     fn selection_change_does_not_invalidate_original_devices_result() {
-        let first = keyboard_inventory(0xb35b, [1, 2, 3, 4]);
-        let second = keyboard_inventory(0xb35c, [5, 6, 7, 8]);
+        let first = keyboard_inventory(0xb35b, [1, 2, 3, 4].into());
+        let second = keyboard_inventory(0xb35c, [5, 6, 7, 8].into());
         let (mut state, mut receiver, key) =
             test_state(ConfigPersistence::MemoryOnly, &[first, second]);
         let context = begin(&mut state, &mut receiver);
@@ -2172,7 +2221,7 @@ mod tests {
 
     #[test]
     fn reconciliation_reload_survives_disconnect_and_closed_ipc() {
-        let inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4]);
+        let inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4].into());
         let (mut state, mut receiver, key) =
             test_state(ConfigPersistence::MemoryOnly, &[inventory]);
         let context = state.allocate_disable_keys_context(&key).unwrap();
@@ -2229,7 +2278,7 @@ mod tests {
 
     #[test]
     fn disable_keys_reload_retry_with_closed_ipc_retains_recovery() {
-        let inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4]);
+        let inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4].into());
         let (mut state, mut receiver, key) =
             test_state(ConfigPersistence::MemoryOnly, &[inventory]);
         let context = begin(&mut state, &mut receiver);
@@ -2266,7 +2315,7 @@ mod tests {
         let path = temp.path().join(openlogi_core::paths::CONFIG_FILE);
         Config::default().save_to_path(&path).expect("seed config");
         let (_, file) = ConfigFile::load_from_path(&path).expect("tracked config");
-        let inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4]);
+        let inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4].into());
         let (mut state, mut receiver, key) =
             test_state(ConfigPersistence::UserFile(file), &[inventory]);
         let context = begin(&mut state, &mut receiver);
@@ -2309,14 +2358,16 @@ mod tests {
             ConfigFile::load_from_path(&path)
                 .expect("saved config")
                 .0
-                .disabled_keys(key.as_str()),
+                .device(key.as_ref())
+                .disabled_keys
+                .as_ref(),
             Some(&BTreeSet::from([DisableKey::CapsLock]))
         );
     }
 
     fn take_config_reconciliation(
         receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
-    ) -> (u64, openlogi_core::config::ConfigRevision) {
+    ) -> (WriteId, openlogi_core::config::ConfigRevision) {
         let Ok(Command::ReloadConfig(reload)) = receiver.try_recv() else {
             panic!("expected config confirmation, never a hardware write");
         };
@@ -2339,13 +2390,15 @@ mod tests {
         let (_, file) = ConfigFile::load_from_path(&path).unwrap();
         let (mut state, mut receiver, key) = test_state(
             ConfigPersistence::UserFile(file),
-            &[keyboard_inventory(0xb35b, [1, 2, 3, 4])],
+            &[keyboard_inventory(0xb35b, [1, 2, 3, 4].into())],
         );
         let mismatch = Ok(openlogi_ipc::SavedConfigVerdict::FileChangedAfterSave);
         let _ = state.apply_saved_config_reload_result(mismatch.clone());
         let (first, _) = take_config_reconciliation(&mut receiver);
         let mut external = Config::load_from_path(&path).unwrap();
-        external.set_disabled_keys(key.as_str(), BTreeSet::from([DisableKey::CapsLock]));
+        external.edit_device(key.as_ref(), |device| {
+            device.disabled_keys = Some(BTreeSet::from([DisableKey::CapsLock]));
+        });
         external.save_to_path(&path).unwrap();
         let _ = state.apply_reconciled_config_reload_result(first, mismatch);
         let (second, revision) = take_config_reconciliation(&mut receiver);
@@ -2384,7 +2437,7 @@ mod tests {
         let (_, file) = ConfigFile::load_from_path(&path).unwrap();
         let (mut state, mut receiver, key) = test_state(
             ConfigPersistence::UserFile(file),
-            &[keyboard_inventory(0xb35b, [1, 2, 3, 4])],
+            &[keyboard_inventory(0xb35b, [1, 2, 3, 4].into())],
         );
         let valid = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, "[malformed").unwrap();
@@ -2447,7 +2500,7 @@ mod tests {
     fn later_general_save_supersedes_pending_confirmation_and_closed_ipc_keeps_retry() {
         let (mut state, mut receiver, key) = test_state(
             ConfigPersistence::MemoryOnly,
-            &[keyboard_inventory(0xb35b, [1, 2, 3, 4])],
+            &[keyboard_inventory(0xb35b, [1, 2, 3, 4].into())],
         );
         let _ = state.apply_saved_config_reload_result(Ok(
             openlogi_ipc::SavedConfigVerdict::FileChangedAfterSave,
@@ -2482,7 +2535,7 @@ mod tests {
 
     #[test]
     fn invalidation_never_leaves_applying_or_awaiting_stuck() {
-        let inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4]);
+        let inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4].into());
         let (mut state, mut receiver, key) =
             test_state(ConfigPersistence::MemoryOnly, &[inventory]);
         let context = begin(&mut state, &mut receiver);
@@ -2541,13 +2594,13 @@ mod tests {
 
     fn gate_context() -> DisableKeysRequestContext {
         DisableKeysRequestContext {
-            key: DeviceKey::from("keyboard"),
+            key: ConfigKey::legacy_model("keyboard"),
             route: DeviceRoute::Direct {
                 vendor_id: 0x046d,
                 product_id: 0xb35b,
             },
             route_generation: 7,
-            request_id: 9,
+            request_id: WriteId::next(),
         }
     }
 
@@ -2572,7 +2625,7 @@ mod tests {
     fn write_gate_needs_a_confirmed_config_reconciliation() {
         for reconciliation in [
             ConfigReconciliation::Required(DisableKeysError::ReloadFailed),
-            ConfigReconciliation::Awaiting(ConfigReloadContext::Reconciled(1)),
+            ConfigReconciliation::Awaiting(ConfigReloadContext::Reconciled(WriteId::next())),
             ConfigReconciliation::Awaiting(ConfigReloadContext::DisableKeys(gate_context())),
         ] {
             let facts = GateFacts {
@@ -2667,7 +2720,7 @@ mod tests {
     /// confirmation therefore waits for that answer instead of failing.
     #[test]
     fn agent_restart_leaves_a_pending_reconciliation_to_the_successors_receipt() {
-        let mut inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4]);
+        let mut inventory = keyboard_inventory(0xb35b, [1, 2, 3, 4].into());
         let (mut state, mut receiver, key) = test_state(
             ConfigPersistence::MemoryOnly,
             std::slice::from_ref(&inventory),

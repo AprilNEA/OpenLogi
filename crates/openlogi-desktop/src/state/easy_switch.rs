@@ -2,19 +2,19 @@
 //! name and OS in its own memory — the computer on the channel writes them — so
 //! the swr-backed device query the device-read service owns is the only record.
 
-use openlogi_core::hid::{DeviceRoute, EasySwitchHosts, WriteError};
+use openlogi_core::hid::{DeviceRoute, EasySwitchHosts, HostSlot, WriteError};
 use tracing::{debug, warn};
 
-use super::device_key::DeviceKey;
 use super::events::StateEvents;
 use super::load::EasySwitchLoad;
 use super::{AppState, StateEvent};
+use openlogi_core::config::ConfigKey;
 
 /// Kept until another rename is sent or one lands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HostRenameRefusal {
     /// Zero-based.
-    pub(crate) slot: u8,
+    pub(crate) slot: HostSlot,
     pub(crate) error: WriteError,
 }
 
@@ -53,8 +53,8 @@ impl AppState {
     /// last reading does not accept is a rename from before the reading moved on.
     pub fn rename_easy_switch_host(
         &mut self,
-        key: &DeviceKey,
-        slot: u8,
+        key: &ConfigKey,
+        slot: HostSlot,
         name: &str,
     ) -> StateEvents {
         let events = self.for_current_device(StateEvent::EasySwitchChanged);
@@ -80,7 +80,7 @@ impl AppState {
         };
         let Some(name) = rename_target(&hosts, slot, name) else {
             debug!(
-                slot,
+                %slot,
                 "the device's last reading does not take this name — ignoring it"
             );
             return events;
@@ -91,7 +91,7 @@ impl AppState {
             .begin_host_rename(key, &route, slot, name)
         else {
             debug!(
-                slot,
+                %slot,
                 "the Easy-Switch reading is not on the device's connection yet — ignoring the rename"
             );
             return events;
@@ -115,7 +115,7 @@ impl AppState {
     /// answer is dropped too.
     pub fn apply_easy_switch_host_renamed(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         route: &DeviceRoute,
         write: super::WriteId,
         result: Result<EasySwitchHosts, WriteError>,
@@ -134,14 +134,14 @@ impl AppState {
         StateEvent::EasySwitchChanged(key.clone()).into()
     }
 
-    pub(crate) fn retry_easy_switch_read(&mut self, key: &DeviceKey) -> StateEvents {
+    pub(crate) fn retry_easy_switch_read(&mut self, key: &ConfigKey) -> StateEvents {
         self.retry_read::<EasySwitchHosts>(key)
     }
 }
 
 pub(crate) fn rename_target<'a>(
     hosts: &EasySwitchHosts,
-    slot: u8,
+    slot: HostSlot,
     name: &'a str,
 ) -> Option<&'a str> {
     let name = hosts.name_for(slot, name).ok()?;

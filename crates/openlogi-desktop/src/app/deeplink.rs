@@ -31,7 +31,7 @@ pub(crate) struct Deeplinks {
 enum Page {
     Device(DeviceLink),
     /// Holds a [`ForegroundApp::id`](openlogi_core::app::ForegroundApp::id).
-    AppProfile(String),
+    AppProfile(openlogi_core::app::AppId),
     /// `key` is the camera's settings key.
     Camera {
         key: String,
@@ -156,7 +156,9 @@ impl Page {
                 let Some(record_key) = state
                     .devices()
                     .iter()
-                    .find(|record| record.kind == DeviceKind::Camera && record.config_key == *key)
+                    .find(|record| {
+                        record.kind == DeviceKind::Camera && record.config_key.as_str() == key
+                    })
                     .map(DeviceRecord::record_key)
                 else {
                     return false;
@@ -176,7 +178,8 @@ impl Page {
 /// Settings move to the identity key once the GUI adopts the route they were
 /// saved under.
 fn names(record: &DeviceRecord, link: &DeviceLink) -> bool {
-    record.config_key == link.as_str() || record.canonical_key.as_deref() == Some(link.as_str())
+    record.config_key.as_str() == link.as_str()
+        || record.canonical_key.as_deref() == Some(link.as_str())
 }
 
 fn profile_page(state: &AppState) -> Option<(String, DetailTab)> {

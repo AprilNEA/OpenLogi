@@ -7,34 +7,24 @@
 
 #[cfg(test)]
 use crate::binding::{Action, ButtonId};
-use crate::config::{Config, DeviceConfig, GKeyOwner, GamingKeyMode};
+use crate::config::{Config, ConfigKey, DeviceConfig, GKeyOwner, GamingKeyMode};
 #[cfg(test)]
 use crate::config::{LightSettings, Lighting, LinkConfig};
-use crate::device::Capabilities;
+use crate::device::{Capabilities, UnitId};
 use crate::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
 #[cfg(test)]
 use crate::hid::Dpi;
-
-impl DeviceIdentity {
-    /// `None` when the device reported no identity worth keying on.
-    #[must_use]
-    pub fn config_key(&self) -> Option<String> {
-        self.is_physical().then(|| self.key())
-    }
-}
 
 impl PhysicalDeviceKey {
     /// A device that reports both is named by both, so a hand-edited `unit:` key
     /// still finds a device the inventory keys by its serial.
     #[must_use]
-    pub fn names_identity(&self, serial: Option<&str>, unit_id: [u8; 4]) -> bool {
-        let serial =
-            serial.and_then(|serial| DeviceIdentity::from_parts(Some(serial), [0; 4]).config_key());
-        let unit = DeviceIdentity::from_parts(None, unit_id).config_key();
-        [serial, unit]
-            .into_iter()
-            .flatten()
-            .any(|key| key == self.as_str())
+    pub fn names_identity(&self, serial: Option<&str>, unit_id: UnitId) -> bool {
+        let serial = serial.and_then(|serial| {
+            DeviceIdentity::from_parts(Some(serial), UnitId::UNKNOWN).physical_key()
+        });
+        let unit = DeviceIdentity::from_parts(None, unit_id).physical_key();
+        [serial, unit].into_iter().flatten().any(|key| key == *self)
     }
 }
 
@@ -51,8 +41,7 @@ pub fn canonical_device_key(
     identity: Option<&DeviceIdentity>,
 ) -> Option<PhysicalDeviceKey> {
     identity
-        .and_then(DeviceIdentity::config_key)
-        .and_then(|key| PhysicalDeviceKey::parse(&key))
+        .and_then(DeviceIdentity::physical_key)
         .or_else(|| stable.physical_key())
 }
 
@@ -69,7 +58,7 @@ impl Config {
     /// configuration entries.
     #[cfg(feature = "fs")]
     pub(super) fn repair_duplicate_routes(&mut self) {
-        let mut owners = std::collections::BTreeMap::<String, String>::new();
+        let mut owners = std::collections::BTreeMap::<String, ConfigKey>::new();
         for (device_key, device) in &mut self.devices {
             device.links.retain(|route_key, _| {
                 let Some(owner) = owners.get(route_key) else {
@@ -108,10 +97,7 @@ impl Config {
         stable: &DeviceStableId,
         identity: Option<&DeviceIdentity>,
     ) -> Option<PhysicalDeviceKey> {
-        if let Some(key) = identity
-            .and_then(DeviceIdentity::config_key)
-            .and_then(|key| PhysicalDeviceKey::parse(&key))
-        {
+        if let Some(key) = identity.and_then(DeviceIdentity::physical_key) {
             let holds_settings = |key: &str| {
                 self.devices
                     .get(key)
@@ -169,41 +155,44 @@ impl Config {
         // A route names one device at a time. Re-pairing a different unit into
         // a slot must move the index, not leave the slot pointing at both.
         for (key, device) in &mut self.devices {
-            if key != canonical.as_str() && device.links.remove(route_key).is_some() {
+            if key != canonical.as_ref() && device.links.remove(route_key).is_some() {
                 changed = true;
             }
         }
         let legacy = (route_key != canonical.as_str())
             .then(|| self.devices.remove(route_key))
             .flatten();
-        let device = self.device_mut(canonical.as_str());
-        if !device.links.contains_key(route_key) {
-            changed = true;
+        let folded = legacy.is_some();
+        self.edit_device(canonical.as_ref(), |device| {
+            if !device.links.contains_key(route_key) {
+                changed = true;
+            }
+            let link = device.links.entry(route_key.to_string()).or_default();
+            // Only a probe that actually answered may overwrite the record, and
+            // only when it says something new — rewriting an identical value on
+            // every poll would persist the config on every tick.
+            if capabilities.is_some() && link.capabilities != capabilities {
+                link.capabilities = capabilities;
+                changed = true;
+            }
+            if let Some(legacy) = legacy {
+                fold(device, legacy, route_key);
+            }
+        });
+        if folded {
+            self.repoint_references(route_key, canonical.as_ref());
         }
-        let link = device.links.entry(route_key.to_string()).or_default();
-        // Only a probe that actually answered may overwrite the record, and
-        // only when it says something new — rewriting an identical value on
-        // every poll would persist the config on every tick.
-        if capabilities.is_some() && link.capabilities != capabilities {
-            link.capabilities = capabilities;
-            changed = true;
-        }
-        let Some(legacy) = legacy else {
-            return changed;
-        };
-        fold(device, legacy, route_key);
-        self.repoint_references(route_key, canonical.as_str());
-        true
+        changed || folded
     }
 
-    fn repoint_references(&mut self, old: &str, new: &str) {
+    fn repoint_references(&mut self, old: &str, new: &ConfigKey) {
         if self.selected_device.as_deref() == Some(old) {
-            self.selected_device = Some(new.to_string());
+            self.selected_device = Some(new.clone());
         }
         for device in self.devices.values_mut() {
             for target in &mut device.host_switch_targets {
-                if target == old {
-                    *target = new.to_string();
+                if target.as_str() == old {
+                    target.clone_from(new);
                 }
             }
         }
@@ -426,13 +415,13 @@ mod tests {
         DeviceStableId::Direct {
             vendor_id: 0x046d,
             product_id: 0xc08d,
-            identity: DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00]),
+            identity: DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00].into()),
         }
     }
 
     fn on_receiver() -> DeviceStableId {
         DeviceStableId::Bolt {
-            receiver_uid: "82839805".to_string(),
+            receiver_uid: "82839805".into(),
             slot: 1,
         }
     }
@@ -440,7 +429,7 @@ mod tests {
     #[test]
     fn a_known_unit_keys_the_entry_directly() {
         let config = Config::default();
-        let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00]);
+        let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00].into());
         let key = config
             .resolve_device_key(&cabled(), Some(&unit))
             .expect("a non-zero unit is a physical identity");
@@ -450,7 +439,7 @@ mod tests {
     #[test]
     fn the_same_unit_resolves_alike_on_either_route() {
         let config = Config::default();
-        let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00]);
+        let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00].into());
         assert_eq!(
             config.resolve_device_key(&cabled(), Some(&unit)),
             config.resolve_device_key(&on_receiver(), Some(&unit)),
@@ -476,14 +465,14 @@ mod tests {
         // to default bindings and DPI until the user next opened the GUI.
         let mut config = Config::default();
         config.devices.insert(
-            "receiver:82839805:slot:1".to_string(),
+            ConfigKey::legacy_model("receiver:82839805:slot:1"),
             DeviceConfig {
                 dpi: Some(Dpi::new(3200)),
                 ..DeviceConfig::default()
             },
         );
 
-        let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00]);
+        let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00].into());
         let key = config
             .resolve_device_key(&on_receiver(), Some(&unit))
             .expect("resolves");
@@ -502,7 +491,7 @@ mod tests {
         // won, orphaning the light settings the user configured.
         let mut config = Config::default();
         config.devices.insert(
-            "raw:046d:c901:ff43:0202:serial:beam-1".to_string(),
+            ConfigKey::legacy_model("raw:046d:c901:ff43:0202:serial:beam-1"),
             DeviceConfig {
                 light: Some(LightSettings::default()),
                 ..DeviceConfig::default()
@@ -523,7 +512,7 @@ mod tests {
         // that actually holds the bindings.
         let mut config = Config::default();
         config.devices.insert(
-            "receiver:82839805:slot:1".to_string(),
+            ConfigKey::legacy_model("receiver:82839805:slot:1"),
             DeviceConfig {
                 dpi: Some(Dpi::new(3200)),
                 ..DeviceConfig::default()
@@ -534,9 +523,11 @@ mod tests {
             "receiver:82839805:slot:1".to_string(),
             LinkConfig::default(),
         );
-        config.devices.insert("unit:6be9d300".to_string(), bare);
+        config
+            .devices
+            .insert(ConfigKey::legacy_model("unit:6be9d300"), bare);
 
-        let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00]);
+        let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00].into());
         let key = config
             .resolve_device_key(&on_receiver(), Some(&unit))
             .expect("resolves");
@@ -548,21 +539,21 @@ mod tests {
         // The legacy entry is a leftover the next fold will consume.
         let mut config = Config::default();
         config.devices.insert(
-            "receiver:82839805:slot:1".to_string(),
+            ConfigKey::legacy_model("receiver:82839805:slot:1"),
             DeviceConfig {
                 dpi: Some(Dpi::new(3200)),
                 ..DeviceConfig::default()
             },
         );
         config.devices.insert(
-            "unit:6be9d300".to_string(),
+            ConfigKey::legacy_model("unit:6be9d300"),
             DeviceConfig {
                 dpi: Some(Dpi::new(800)),
                 ..DeviceConfig::default()
             },
         );
 
-        let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00]);
+        let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00].into());
         let key = config
             .resolve_device_key(&on_receiver(), Some(&unit))
             .expect("resolves");
@@ -586,7 +577,7 @@ mod tests {
         }
         let unknown = DeviceStableId::Unknown {
             slot: 2,
-            identity: DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00]),
+            identity: DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00].into()),
         };
         assert_eq!(
             unknown.route_key(),
@@ -608,27 +599,31 @@ mod tests {
         // device; a stale host-switch target silently drops out of the group.
         let mut config = Config::default();
         config.devices.insert(
-            "receiver:82839805:slot:1".to_string(),
+            ConfigKey::legacy_model("receiver:82839805:slot:1"),
             DeviceConfig {
                 dpi: Some(Dpi::new(800)),
                 ..DeviceConfig::default()
             },
         );
         config.devices.insert(
-            "receiver:82839805:slot:2".to_string(),
+            ConfigKey::legacy_model("receiver:82839805:slot:2"),
             DeviceConfig {
-                host_switch_targets: vec!["receiver:82839805:slot:1".to_string()],
+                host_switch_targets: vec![ConfigKey::legacy_model("receiver:82839805:slot:1")],
                 ..DeviceConfig::default()
             },
         );
-        config.selected_device = Some("receiver:82839805:slot:1".to_string());
+        config.selected_device = Some(ConfigKey::legacy_model("receiver:82839805:slot:1"));
 
         let canonical = PhysicalDeviceKey::parse("unit:6be9d300").expect("valid");
         assert!(config.adopt_route(&canonical, "receiver:82839805:slot:1", None));
 
         assert_eq!(config.selected_device.as_deref(), Some("unit:6be9d300"));
         assert_eq!(
-            config.devices["receiver:82839805:slot:2"].host_switch_targets,
+            config.devices["receiver:82839805:slot:2"]
+                .host_switch_targets
+                .iter()
+                .map(ConfigKey::as_str)
+                .collect::<Vec<_>>(),
             vec!["unit:6be9d300".to_string()],
             "the keyboard still switches the mouse it was linked to"
         );
@@ -644,7 +639,9 @@ mod tests {
             "receiver:82839805:slot:1".to_string(),
             LinkConfig::default(),
         );
-        config.devices.insert("unit:6be9d300".to_string(), device);
+        config
+            .devices
+            .insert(ConfigKey::legacy_model("unit:6be9d300"), device);
 
         let key = config
             .resolve_device_key(&on_receiver(), None)
@@ -666,7 +663,7 @@ mod tests {
         // Such a device simply never correlates across transports rather than colliding
         // on `unit:00000000`.
         let config = Config::default();
-        let zero = DeviceIdentity::Unit([0; 4]);
+        let zero = DeviceIdentity::Unit(UnitId::UNKNOWN);
         let key = config
             .resolve_device_key(&on_receiver(), Some(&zero))
             .expect("falls back rather than failing");
@@ -679,7 +676,7 @@ mod tests {
         let anonymous = DeviceStableId::Direct {
             vendor_id: 0x046d,
             product_id: 0xc08d,
-            identity: DeviceIdentity::Unit([0; 4]),
+            identity: DeviceIdentity::Unit(UnitId::UNKNOWN),
         };
         assert_eq!(config.resolve_device_key(&anonymous, None), None);
     }
@@ -693,10 +690,11 @@ mod tests {
         };
         config
             .devices
-            .insert("receiver:82839805:slot:1".to_string(), legacy);
-        config
-            .devices
-            .insert("unit:6be9d300".to_string(), DeviceConfig::default());
+            .insert(ConfigKey::legacy_model("receiver:82839805:slot:1"), legacy);
+        config.devices.insert(
+            ConfigKey::legacy_model("unit:6be9d300"),
+            DeviceConfig::default(),
+        );
 
         let canonical = PhysicalDeviceKey::parse("unit:6be9d300").expect("valid");
         assert!(config.adopt_route(&canonical, "receiver:82839805:slot:1", None));
@@ -723,10 +721,10 @@ mod tests {
         };
         config
             .devices
-            .insert("receiver:82839805:slot:1".to_string(), legacy);
+            .insert(ConfigKey::legacy_model("receiver:82839805:slot:1"), legacy);
         config
             .devices
-            .insert("unit:6be9d300".to_string(), canonical_entry);
+            .insert(ConfigKey::legacy_model("unit:6be9d300"), canonical_entry);
 
         let canonical = PhysicalDeviceKey::parse("unit:6be9d300").expect("valid");
         assert!(config.adopt_route(&canonical, "receiver:82839805:slot:1", None));
@@ -749,10 +747,11 @@ mod tests {
         };
         config
             .devices
-            .insert("receiver:82839805:slot:1".to_string(), legacy);
-        config
-            .devices
-            .insert("unit:6be9d300".to_string(), DeviceConfig::default());
+            .insert(ConfigKey::legacy_model("receiver:82839805:slot:1"), legacy);
+        config.devices.insert(
+            ConfigKey::legacy_model("unit:6be9d300"),
+            DeviceConfig::default(),
+        );
 
         let canonical = PhysicalDeviceKey::parse("unit:6be9d300").expect("valid");
         assert!(config.adopt_route(&canonical, "receiver:82839805:slot:1", None));
@@ -775,15 +774,16 @@ mod tests {
                 let mut config = Config::default();
                 let route = "receiver:82839805:slot:1";
                 let canonical = PhysicalDeviceKey::parse("unit:6be9d300").unwrap();
-                config.set_keypad_pages(route, KeypadPage::new(legacy_pages).unwrap());
-                config.set_keypad_pages(
-                    canonical.as_str(),
-                    KeypadPage::new(canonical_pages).unwrap(),
-                );
+                config.edit_device(&ConfigKey::legacy_model(route), |device| {
+                    device.set_keypad_pages(KeypadPage::new(legacy_pages).unwrap());
+                });
+                config.edit_device(canonical.as_ref(), |device| {
+                    device.set_keypad_pages(KeypadPage::new(canonical_pages).unwrap());
+                });
 
                 assert!(config.adopt_route(&canonical, route, None));
                 assert_eq!(
-                    config.keypad_pages(canonical.as_str()).number(),
+                    config.device(canonical.as_ref()).keypad_pages.number(),
                     canonical_pages.max(legacy_pages),
                 );
             }
@@ -838,14 +838,14 @@ mod tests {
         };
         config
             .devices
-            .insert("receiver:82839805:slot:1".to_string(), legacy);
+            .insert(ConfigKey::legacy_model("receiver:82839805:slot:1"), legacy);
         let canonical_entry = DeviceConfig {
             dpi: Some(Dpi::new(1600)),
             ..DeviceConfig::default()
         };
         config
             .devices
-            .insert("unit:6be9d300".to_string(), canonical_entry);
+            .insert(ConfigKey::legacy_model("unit:6be9d300"), canonical_entry);
 
         let canonical = PhysicalDeviceKey::parse("unit:6be9d300").expect("valid");
         config.adopt_route(&canonical, "receiver:82839805:slot:1", None);
@@ -864,9 +864,10 @@ mod tests {
         // A new route in the links index is itself a change worth persisting — the
         // return value means "did anything change", not "was a legacy entry folded".
         let mut config = Config::default();
-        config
-            .devices
-            .insert("unit:6be9d300".to_string(), DeviceConfig::default());
+        config.devices.insert(
+            ConfigKey::legacy_model("unit:6be9d300"),
+            DeviceConfig::default(),
+        );
         let canonical = PhysicalDeviceKey::parse("unit:6be9d300").expect("valid");
 
         assert!(config.adopt_route(&canonical, "direct:046d:c08d", None));
@@ -886,7 +887,9 @@ mod tests {
         device
             .links
             .insert("direct:046d:c08d".to_string(), LinkConfig::default());
-        config.devices.insert("unit:6be9d300".to_string(), device);
+        config
+            .devices
+            .insert(ConfigKey::legacy_model("unit:6be9d300"), device);
         let canonical = PhysicalDeviceKey::parse("unit:6be9d300").expect("valid");
 
         assert!(!config.adopt_route(&canonical, "direct:046d:c08d", None));
@@ -902,10 +905,13 @@ mod tests {
             "receiver:82839805:slot:1".to_string(),
             LinkConfig::default(),
         );
-        config.devices.insert("unit:aaaaaaaa".to_string(), first);
         config
             .devices
-            .insert("unit:bbbbbbbb".to_string(), DeviceConfig::default());
+            .insert(ConfigKey::legacy_model("unit:aaaaaaaa"), first);
+        config.devices.insert(
+            ConfigKey::legacy_model("unit:bbbbbbbb"),
+            DeviceConfig::default(),
+        );
 
         let second = PhysicalDeviceKey::parse("unit:bbbbbbbb").expect("valid");
         config.adopt_route(&second, "receiver:82839805:slot:1", None);
@@ -928,17 +934,18 @@ mod tests {
         let mut config = Config::default();
         let legacy = DeviceConfig {
             per_app_bindings: std::collections::BTreeMap::from([(
-                "com.example.App".to_string(),
+                "com.example.App".into(),
                 std::collections::BTreeMap::from([(ButtonId::MiddleClick, Action::Copy)]),
             )]),
             ..DeviceConfig::default()
         };
         config
             .devices
-            .insert("receiver:82839805:slot:1".to_string(), legacy);
-        config
-            .devices
-            .insert("unit:6be9d300".to_string(), DeviceConfig::default());
+            .insert(ConfigKey::legacy_model("receiver:82839805:slot:1"), legacy);
+        config.devices.insert(
+            ConfigKey::legacy_model("unit:6be9d300"),
+            DeviceConfig::default(),
+        );
 
         let canonical = PhysicalDeviceKey::parse("unit:6be9d300").expect("valid");
         config.adopt_route(&canonical, "receiver:82839805:slot:1", None);
@@ -964,10 +971,11 @@ mod tests {
         };
         config
             .devices
-            .insert("receiver:82839805:slot:1".to_string(), legacy);
-        config
-            .devices
-            .insert("unit:6be9d300".to_string(), DeviceConfig::default());
+            .insert(ConfigKey::legacy_model("receiver:82839805:slot:1"), legacy);
+        config.devices.insert(
+            ConfigKey::legacy_model("unit:6be9d300"),
+            DeviceConfig::default(),
+        );
 
         let canonical = PhysicalDeviceKey::parse("unit:6be9d300").expect("valid");
         config.adopt_route(&canonical, "receiver:82839805:slot:1", None);
@@ -996,14 +1004,14 @@ mod tests {
                 let route = "receiver:82839805:slot:1";
                 let canonical = PhysicalDeviceKey::parse("unit:6be9d300").expect("valid");
                 config.devices.insert(
-                    route.into(),
+                    ConfigKey::legacy_model(route),
                     DeviceConfig {
                         disabled_keys: legacy_policy.clone(),
                         ..DeviceConfig::default()
                     },
                 );
                 config.devices.insert(
-                    canonical.as_str().into(),
+                    ConfigKey::from(canonical.clone()),
                     DeviceConfig {
                         disabled_keys: canonical_policy.clone(),
                         ..DeviceConfig::default()
@@ -1013,7 +1021,7 @@ mod tests {
                 assert!(config.adopt_route(&canonical, route, None));
                 let expected = canonical_policy.as_ref().or(legacy_policy.as_ref());
                 assert_eq!(
-                    config.disabled_keys(canonical.as_str()),
+                    config.device(canonical.as_ref()).disabled_keys.as_ref(),
                     expected,
                     "canonical={canonical_policy:?}, legacy={legacy_policy:?}"
                 );
@@ -1021,7 +1029,10 @@ mod tests {
                 assert!(!config.adopt_route(&canonical, route, None));
                 let restored: Config =
                     toml::from_str(&toml::to_string(&config).expect("serialize")).expect("reload");
-                assert_eq!(restored.disabled_keys(canonical.as_str()), expected);
+                assert_eq!(
+                    restored.device(canonical.as_ref()).disabled_keys.as_ref(),
+                    expected
+                );
             }
         }
     }
@@ -1037,10 +1048,11 @@ mod tests {
         };
         config
             .devices
-            .insert("receiver:82839805:slot:1".to_string(), legacy);
-        config
-            .devices
-            .insert("unit:6be9d300".to_string(), DeviceConfig::default());
+            .insert(ConfigKey::legacy_model("receiver:82839805:slot:1"), legacy);
+        config.devices.insert(
+            ConfigKey::legacy_model("unit:6be9d300"),
+            DeviceConfig::default(),
+        );
 
         let canonical = PhysicalDeviceKey::parse("unit:6be9d300").expect("valid");
         config.adopt_route(&canonical, "receiver:82839805:slot:1", None);

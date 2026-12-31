@@ -1,6 +1,8 @@
 //! Which devices re-apply their volatile settings, and how many confirming passes they get.
 
 use super::*;
+use openlogi_core::device::UnitId;
+
 use crate::orchestrator::reapply::ForcedReapply;
 use std::collections::BTreeMap;
 
@@ -12,7 +14,7 @@ fn direct_identity_enrichment_carries_the_spent_followup_budget() {
             product_id: 0xb35b,
         }),
         serial: serial.map(str::to_string),
-        unit_id: [1, 2, 3, 4],
+        unit_id: [1, 2, 3, 4].into(),
         ..dev("keyboard", DIRECT_DEVICE_INDEX, true)
     });
     for pair in snapshots.windows(2) {
@@ -64,11 +66,11 @@ fn direct_and_routeless_enrichment_requires_matching_nonzero_units() {
         None,
     ] {
         for (before_unit, after_unit, expected) in [
-            ([1, 2, 3, 4], [1, 2, 3, 4], true),
-            ([1, 2, 3, 4], [5, 6, 7, 8], false),
-            ([0; 4], [1, 2, 3, 4], false),
-            ([1, 2, 3, 4], [0; 4], false),
-            ([0; 4], [0; 4], false),
+            ([1, 2, 3, 4].into(), [1, 2, 3, 4].into(), true),
+            ([1, 2, 3, 4].into(), [5, 6, 7, 8].into(), false),
+            (UnitId::UNKNOWN, [1, 2, 3, 4].into(), false),
+            ([1, 2, 3, 4].into(), UnitId::UNKNOWN, false),
+            (UnitId::UNKNOWN, UnitId::UNKNOWN, false),
         ] {
             let previous = AgentDevice {
                 route: route.clone(),
@@ -95,11 +97,11 @@ fn direct_and_routeless_enrichment_requires_matching_nonzero_units() {
 #[test]
 fn regression_reapply_budget_does_not_transfer_to_replacement_in_same_slot() {
     let previous = [AgentDevice {
-        unit_id: [1, 2, 3, 4],
+        unit_id: [1, 2, 3, 4].into(),
         ..dev("legacy-slot", 1, true)
     }];
     let replacement = [AgentDevice {
-        unit_id: [5, 6, 7, 8],
+        unit_id: [5, 6, 7, 8].into(),
         ..dev("legacy-slot", 1, true)
     }];
     let (_, mut followup) = plan_reapply(
@@ -139,17 +141,17 @@ fn regression_reapply_budget_does_not_transfer_to_replacement_in_same_slot() {
 fn reapply_budget_survives_receiver_identity_enrichment() {
     let unknown = dev("legacy-slot", 1, true);
     let unit = AgentDevice {
-        unit_id: [1, 2, 3, 4],
+        unit_id: [1, 2, 3, 4].into(),
         ..dev("legacy-slot", 1, true)
     };
     let serial = AgentDevice {
         serial: Some("KEYBOARD".into()),
-        unit_id: [1, 2, 3, 4],
+        unit_id: [1, 2, 3, 4].into(),
         ..dev("legacy-slot", 1, true)
     };
     let normalized_serial = AgentDevice {
         serial: Some("keyboard".into()),
-        unit_id: [1, 2, 3, 4],
+        unit_id: [1, 2, 3, 4].into(),
         ..dev("serial:keyboard", 1, true)
     };
     for pair in [unknown, unit, serial, normalized_serial].windows(2) {
@@ -208,7 +210,7 @@ fn reapply_budget_restarts_when_a_serial_only_receiver_device_is_replaced() {
     );
 }
 
-fn receiver_inventory(unit_id: [u8; 4]) -> DeviceInventory {
+fn receiver_inventory(unit_id: UnitId) -> DeviceInventory {
     let mut inventory = direct_inventory(None, unit_id);
     inventory.receiver.product_id = 0xc548;
     inventory.receiver.unique_id = Some("AA00".into());
@@ -221,9 +223,9 @@ fn receiver_inventory(unit_id: [u8; 4]) -> DeviceInventory {
 fn receiver_replacement_and_removal_retire_scoped_recovery_and_late_requests() {
     use openlogi_hid::DisableKeysMask;
 
-    for replacement in [None, Some(receiver_inventory([5, 6, 7, 8]))] {
+    for replacement in [None, Some(receiver_inventory([5, 6, 7, 8].into()))] {
         let mut orchestrator = orchestrator(Config::default());
-        let previous = [receiver_inventory([1, 2, 3, 4])];
+        let previous = [receiver_inventory([1, 2, 3, 4].into())];
         orchestrator.refresh_inventory(
             InventorySnapshot {
                 inventories: previous.to_vec(),
@@ -310,7 +312,7 @@ fn receiver_identity_enrichment_preserves_requests_and_scoped_recovery() {
     use openlogi_hid::DisableKeysMask;
 
     let mut orchestrator = orchestrator(Config::default());
-    let mut inventory = receiver_inventory([0; 4]);
+    let mut inventory = receiver_inventory(UnitId::UNKNOWN);
     orchestrator.refresh_inventory(
         InventorySnapshot {
             inventories: (std::slice::from_ref(&inventory)).to_vec(),
@@ -333,7 +335,7 @@ fn receiver_identity_enrichment_preserves_requests_and_scoped_recovery() {
         .model_info
         .as_mut()
         .expect("model")
-        .unit_id = [1, 2, 3, 4];
+        .unit_id = [1, 2, 3, 4].into();
     orchestrator.refresh_inventory(
         InventorySnapshot {
             inventories: (std::slice::from_ref(&inventory)).to_vec(),
@@ -655,8 +657,10 @@ fn confirmation_budget_survives_config_key_adoption() {
 
     let legacy = "receiver:aa00:slot:1";
     let mut config = Config::default();
-    config.set_disabled_keys(legacy, BTreeSet::from([DisableKey::CapsLock]));
-    let mut inventory = direct_inventory(None, [1, 2, 3, 4]);
+    config.edit_device(&ConfigKey::legacy_model(legacy), |device| {
+        device.disabled_keys = Some(BTreeSet::from([DisableKey::CapsLock]));
+    });
+    let mut inventory = direct_inventory(None, [1, 2, 3, 4].into());
     inventory.receiver.product_id = 0xc548;
     inventory.receiver.unique_id = Some("AA00".into());
     inventory.paired[0].slot = 1;
@@ -670,7 +674,10 @@ fn confirmation_budget_survives_config_key_adoption() {
         },
         InventoryRefreshKind::Observed,
     );
-    assert_eq!(orchestrator.devices[0].config_key, legacy);
+    assert_eq!(
+        orchestrator.devices[0].config_key,
+        ConfigKey::legacy_model(legacy)
+    );
     assert!(orchestrator.needs_reapply_confirmation());
 
     let canonical = PhysicalDeviceKey::parse("unit:01020304").expect("key");
@@ -685,7 +692,10 @@ fn confirmation_budget_survives_config_key_adoption() {
         InventoryRefreshKind::SettingsConfirmation,
     );
 
-    assert_eq!(orchestrator.devices[0].config_key, canonical.as_str());
+    assert_eq!(
+        orchestrator.devices[0].config_key,
+        ConfigKey::from(canonical.clone())
+    );
     assert_eq!(
         orchestrator
             .reapply
@@ -699,7 +709,7 @@ fn confirmation_budget_survives_config_key_adoption() {
 #[test]
 fn orchestrator_exposes_only_the_bounded_confirmation_run() {
     let mut orchestrator = orchestrator(Config::default());
-    let inventory = direct_inventory(Some("serial-1"), [1, 2, 3, 4]);
+    let inventory = direct_inventory(Some("serial-1"), [1, 2, 3, 4].into());
 
     orchestrator.refresh_inventory(
         InventorySnapshot {
@@ -745,7 +755,7 @@ fn orchestrator_exposes_only_the_bounded_confirmation_run() {
 #[test]
 fn reconnect_broadcast_forces_one_confirming_reapply() {
     let mut orchestrator = orchestrator(Config::default());
-    let inventory = direct_inventory(Some("serial-1"), [1, 2, 3, 4]);
+    let inventory = direct_inventory(Some("serial-1"), [1, 2, 3, 4].into());
     orchestrator.refresh_inventory(
         InventorySnapshot {
             inventories: (std::slice::from_ref(&inventory)).to_vec(),
@@ -789,7 +799,7 @@ fn reconnect_broadcast_forces_one_confirming_reapply() {
 #[test]
 fn forced_reapply_requests_coalesce_to_the_larger_budget() {
     let mut orchestrator = orchestrator(Config::default());
-    let inventory = direct_inventory(Some("serial-1"), [1, 2, 3, 4]);
+    let inventory = direct_inventory(Some("serial-1"), [1, 2, 3, 4].into());
     orchestrator.refresh_inventory(
         InventorySnapshot {
             inventories: (std::slice::from_ref(&inventory)).to_vec(),

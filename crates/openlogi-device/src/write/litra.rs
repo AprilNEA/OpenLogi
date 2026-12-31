@@ -25,6 +25,7 @@ use std::sync::{Arc, LazyLock, PoisonError};
 use std::time::Duration;
 
 use openlogi_core::device::{LightCapabilities, LightState, LightValueRange, LightValueUnit};
+use openlogi_device_registry::{HidUsage, UsbId};
 use tracing::{debug, info};
 
 use crate::backend::{HidBackend, NodeInfo};
@@ -87,7 +88,17 @@ pub fn litra_model_for_route(route: &DeviceRoute) -> Option<LitraModel> {
     else {
         return None;
     };
-    find_litra(*vendor_id, *product_id, *usage_page, *usage_id).map(|device| device.model)
+    find_litra(
+        UsbId {
+            vendor: *vendor_id,
+            product: *product_id,
+        },
+        HidUsage {
+            page: *usage_page,
+            id: *usage_id,
+        },
+    )
+    .map(|device| device.model)
 }
 
 pub(crate) const fn litra_capabilities(model: LitraModel) -> LightCapabilities {
@@ -119,12 +130,7 @@ impl NativeCommand {
                 let range = capabilities
                     .brightness
                     .ok_or_else(|| unsupported("brightness"))?;
-                let value = range.native_for_percent(percent).ok_or_else(|| {
-                    WriteError::InvalidLightValue {
-                        control: "brightness_percent".into(),
-                        value: percent.into(),
-                    }
-                })?;
+                let value = range.native_for_percent(percent);
                 Ok(Self::Brightness(value))
             }
             LightCommand::BrightnessNative(value) => {
@@ -291,25 +297,14 @@ fn remember_raw_only(key: LinkKey, route: &DeviceRoute, reason: &dyn std::fmt::D
         .insert(key);
 }
 
-fn check_route(route: &DeviceRoute, model: LitraModel) -> Result<(), WriteError> {
-    let Some(route_model) = litra_model_for_route(route) else {
-        return Err(unsupported("raw_hid_route"));
-    };
-    if route_model != model {
-        return Err(unsupported("litra_model"));
-    }
-    Ok(())
-}
-
 /// Returns the state the light reports afterwards, or `None` when it is reached
 /// only through the raw report, which reads nothing back.
 pub async fn apply(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
-    model: LitraModel,
     command: LightCommand,
 ) -> Result<Option<LightState>, WriteError> {
-    check_route(route, model)?;
+    let model = litra_model_for_route(route).ok_or_else(|| unsupported("raw_hid_route"))?;
     let _guard = DEVICE_LOCKS.lock(route).await;
     let node = match connect(backend, route).await? {
         Link::Illumination { link, state } => {
@@ -338,9 +333,8 @@ pub async fn apply(
 pub async fn read_state(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
-    model: LitraModel,
 ) -> Result<Option<LightState>, WriteError> {
-    check_route(route, model)?;
+    litra_model_for_route(route).ok_or_else(|| unsupported("raw_hid_route"))?;
     let _guard = DEVICE_LOCKS.lock(route).await;
     match connect(backend, route).await? {
         Link::Illumination { state, .. } => Ok(Some(state)),
@@ -354,9 +348,8 @@ pub async fn read_state(
 pub async fn watch(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
-    model: LitraModel,
 ) -> Result<Option<LightWatch>, WriteError> {
-    check_route(route, model)?;
+    litra_model_for_route(route).ok_or_else(|| unsupported("raw_hid_route"))?;
     let _guard = DEVICE_LOCKS.lock(route).await;
     match connect(backend, route).await? {
         Link::Illumination { link, state } => Ok(Some(LightWatch::new(route.clone(), link, state))),
@@ -391,17 +384,26 @@ mod tests {
 
     #[test]
     fn glow_brightness_uses_big_endian_native_lumens() {
-        let report =
-            encode_command(LitraModel::Glow, LightCommand::BrightnessPercent(50)).expect("valid");
+        let report = encode_command(
+            LitraModel::Glow,
+            LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(50)),
+        )
+        .expect("valid");
         assert_eq!(&report[3..6], &[COMMAND_BRIGHTNESS, 0, 0x87]);
     }
 
     #[test]
     fn glow_brightness_maps_normalized_boundaries_to_native_range() {
-        let minimum =
-            encode_command(LitraModel::Glow, LightCommand::BrightnessPercent(0)).expect("valid");
-        let maximum =
-            encode_command(LitraModel::Glow, LightCommand::BrightnessPercent(100)).expect("valid");
+        let minimum = encode_command(
+            LitraModel::Glow,
+            LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(0)),
+        )
+        .expect("valid");
+        let maximum = encode_command(
+            LitraModel::Glow,
+            LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(100)),
+        )
+        .expect("valid");
         assert_eq!(&minimum[3..6], &[COMMAND_BRIGHTNESS, 0, 20]);
         assert_eq!(&maximum[3..6], &[COMMAND_BRIGHTNESS, 0, 250]);
     }
@@ -433,10 +435,16 @@ mod tests {
             .expect("Beam advertises brightness");
         assert_eq!((range.min(), range.max()), (30, 400));
 
-        let minimum =
-            encode_command(LitraModel::Beam, LightCommand::BrightnessPercent(0)).expect("valid");
-        let maximum =
-            encode_command(LitraModel::Beam, LightCommand::BrightnessPercent(100)).expect("valid");
+        let minimum = encode_command(
+            LitraModel::Beam,
+            LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(0)),
+        )
+        .expect("valid");
+        let maximum = encode_command(
+            LitraModel::Beam,
+            LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(100)),
+        )
+        .expect("valid");
         assert_eq!(&minimum[3..6], &[COMMAND_BRIGHTNESS, 0, 30]);
         assert_eq!(&maximum[3..6], &[COMMAND_BRIGHTNESS, 0x01, 0x90]);
 
@@ -475,18 +483,6 @@ mod tests {
                 Err(WriteError::InvalidLightValue { .. })
             );
         }
-    }
-
-    #[test]
-    fn invalid_values_are_rejected() {
-        assert_matches!(
-            encode_command(LitraModel::Glow, LightCommand::BrightnessPercent(101)),
-            Err(WriteError::InvalidLightValue { .. })
-        );
-        assert_matches!(
-            encode_command(LitraModel::Glow, LightCommand::TemperatureKelvin(2750)),
-            Err(WriteError::InvalidLightValue { .. })
-        );
     }
 
     #[test]

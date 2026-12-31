@@ -350,7 +350,7 @@ mod tests {
             let (commands, _) = tokio::sync::mpsc::unbounded_channel();
             let state = cx.new(|_| {
                 AppState::new(Sources::in_memory(
-                    Config::ephemeral(),
+                    Config::default(),
                     &AssetResolver::new(),
                     commands,
                 ))
@@ -447,7 +447,7 @@ mod tests {
             let (commands, _) = tokio::sync::mpsc::unbounded_channel();
             let state = cx.new(|_| {
                 AppState::new(Sources::in_memory(
-                    Config::ephemeral(),
+                    Config::default(),
                     &AssetResolver::new(),
                     commands,
                 ))

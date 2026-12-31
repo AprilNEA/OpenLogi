@@ -59,7 +59,7 @@ fn draw_narrow_panel(cx: &mut TestAppContext) -> &mut VisualTestContext {
         let (commands, _) = tokio::sync::mpsc::unbounded_channel();
         let resolver = AssetResolver::new();
         let state =
-            cx.new(|_| AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands)));
+            cx.new(|_| AppState::new(Sources::in_memory(Config::default(), &resolver, commands)));
         AppState::set_global(state, cx);
     });
     let (_, cx) = cx.add_window_view(|_, cx| NarrowHost {
@@ -94,10 +94,10 @@ fn blank_ring_commands_show_an_error_and_valid_commands_clear_it(cx: &mut TestAp
     cx.update(|cx| {
         let state = cx.new(|_| {
             crate::state::tests::state_with_inventory(
-                Config::ephemeral(),
-                &[crate::state::tests::direct_inventory([
-                    0xa3, 0x93, 0xca, 0xe0,
-                ])],
+                Config::default(),
+                &[crate::state::tests::direct_inventory(
+                    [0xa3, 0x93, 0xca, 0xe0].into(),
+                )],
             )
             .0
         });

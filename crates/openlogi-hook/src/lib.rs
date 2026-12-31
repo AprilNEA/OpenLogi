@@ -30,10 +30,12 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
+use openlogi_device_registry::UsbId;
 use thiserror::Error;
 
 pub use openlogi_core::app::ForegroundApp;
 pub use openlogi_core::binding::ButtonId;
+use openlogi_core::config::FunctionKey;
 /// The same type a [`KeyTrigger`](openlogi_core::config::KeyTrigger) is written
 /// with, so an event's modifiers compare against a binding's without a
 /// conversion.
@@ -129,28 +131,30 @@ impl EventDevice {
 /// A receiver is one source for every device paired to it, so whoever builds
 /// the set decides what a receiver whose devices disagree should do.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ScrollInversion(BTreeSet<(u32, u32)>);
+pub struct ScrollInversion(BTreeSet<UsbId>);
 
 impl ScrollInversion {
     /// Reverse the wheel of events whose sender reports these ids.
-    pub fn insert(&mut self, vendor_id: u16, product_id: u16) {
-        self.0.insert((u32::from(vendor_id), u32::from(product_id)));
+    pub fn insert(&mut self, usb: UsbId) {
+        self.0.insert(usb);
     }
 
     /// Whether events from a sender reporting these ids are reversed.
     #[must_use]
-    pub fn contains(&self, vendor_id: u16, product_id: u16) -> bool {
-        self.0
-            .contains(&(u32::from(vendor_id), u32::from(product_id)))
+    pub fn contains(&self, usb: UsbId) -> bool {
+        self.0.contains(&usb)
     }
 
     /// Whether `device`'s events are reversed.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn covers(&self, device: &EventDevice) -> bool {
-        matches!(
-            (device.vendor_id, device.product_id),
-            (Some(vendor), Some(product)) if self.0.contains(&(vendor, product))
-        )
+        let Some((vendor, product)) = device.vendor_id.zip(device.product_id) else {
+            return false;
+        };
+        match (u16::try_from(vendor), u16::try_from(product)) {
+            (Ok(vendor), Ok(product)) => self.contains(UsbId { vendor, product }),
+            _ => false,
+        }
     }
 }
 
@@ -305,8 +309,8 @@ pub fn source_is_remappable(device: Option<&EventDevice>) -> bool {
 /// A keyboard event observed by the hook.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyEvent {
-    /// macOS `kVK_*` on every platform, e.g. 122 = F1, 53 = Escape.
-    pub keycode: u16,
+    /// The programmable function-row key, independent of platform keycodes.
+    pub key: FunctionKey,
     /// `true` = key down; `false` = key up.
     pub pressed: bool,
     /// Which modifiers were held.
@@ -425,11 +429,11 @@ pub struct EventTapInfo {
     /// Whether the tap is currently enabled (servicing events).
     pub enabled: bool,
     /// PID of the process that installed the tap.
-    pub owner_pid: i32,
+    pub owner_pid: openlogi_core::app::ProcessId,
     /// `None` if the process has exited or its path is unreadable.
     pub owner_name: Option<String>,
     /// `None` for a global tap (one that sees every process's events).
-    pub target_pid: Option<i32>,
+    pub target_pid: Option<openlogi_core::app::ProcessId>,
 }
 
 impl EventTapInfo {
@@ -664,7 +668,7 @@ pub fn frontmost_application() -> Option<ForegroundApp> {
 /// A nonblocking atomic snapshot for input callbacks: it does not query AppKit
 /// on the caller's thread.
 #[must_use]
-pub fn frontmost_safari_pid() -> Option<i32> {
+pub fn frontmost_safari_pid() -> Option<openlogi_core::app::ProcessId> {
     #[cfg(target_os = "macos")]
     {
         macos::frontmost_safari_pid()

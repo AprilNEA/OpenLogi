@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, MutexGuard, PoisonError};
 
-use openlogi_core::config::Config;
+use openlogi_core::config::{Config, ConfigKey};
 use openlogi_core::device_order::DeviceStableId;
 use openlogi_hid::{DeviceRoute, DisableKeysMask, HostOs};
 use tracing::debug;
@@ -255,7 +255,7 @@ impl Orchestrator {
     /// came online with it would still look offline.
     pub(super) fn reapply_volatile_settings(&self, dev: &AgentDevice, devices: &[AgentDevice]) {
         // A disabled device is left fully native — no writes of any kind.
-        if !self.config.device_enabled(&dev.config_key) {
+        if !self.config.device(&dev.config_key).enabled {
             return;
         }
         let Some(route) = dev.route.clone() else {
@@ -452,7 +452,7 @@ impl Orchestrator {
         self.shared.write_orders.disabled_keys.sync_policy(
             route,
             dev.resolve_config_key(&self.config)
-                .and_then(|key| configured_disabled_keys(&self.config, key.as_str())),
+                .and_then(|key| configured_disabled_keys(&self.config, key.as_ref())),
         )
     }
 
@@ -478,13 +478,17 @@ impl Orchestrator {
 
 pub(super) fn configured_disabled_keys(
     config: &Config,
-    device_key: &str,
+    device_key: &ConfigKey,
 ) -> Option<DisableKeysMask> {
-    if !config.device_enabled(device_key) {
+    if !config.device(device_key).enabled {
         return None;
     }
-    config.disabled_keys(device_key).map(|keys| {
-        keys.iter()
-            .fold(DisableKeysMask::EMPTY, |mask, key| mask | key.mask())
-    })
+    config
+        .device(device_key)
+        .disabled_keys
+        .as_ref()
+        .map(|keys| {
+            keys.iter()
+                .fold(DisableKeysMask::EMPTY, |mask, key| mask | key.mask())
+        })
 }

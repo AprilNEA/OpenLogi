@@ -2,12 +2,13 @@ use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{Action, ButtonId};
 use openlogi_core::brand::DeeplinkCommand;
 use openlogi_core::config::{
-    Config, ConfigRevision, FlowPeerName, FlowPublicKey, KeyModifiers, KeyTrigger,
+    Config, ConfigKey, ConfigRevision, FlowPeerName, FlowPublicKey, FunctionKey, KeyModifiers,
+    KeyTrigger,
 };
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, ChangedOnLight, DeviceInventory, DeviceKind,
     DeviceModelInfo, DeviceTransports, LightCapabilities, LightState, LightValueRange,
-    LightValueUnit, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice,
+    LightValueUnit, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice, UnitId,
 };
 use openlogi_core::diagnostics::ConnectionKind;
 use openlogi_core::hid::DIRECT_DEVICE_INDEX;
@@ -54,7 +55,7 @@ fn discharging(percentage: u8) -> BatteryInfo {
     }
 }
 
-fn paired(slot: u8, codename: &str, unit: [u8; 4], online: bool) -> PairedDevice {
+fn paired(slot: u8, codename: &str, unit: UnitId, online: bool) -> PairedDevice {
     PairedDevice {
         slot,
         codename: Some(codename.to_owned()),
@@ -82,7 +83,7 @@ fn receiver(product_id: u16, uid: &str, paired: Vec<PairedDevice>) -> DeviceInve
             name: "Receiver".to_owned(),
             vendor_id: 0x046d,
             product_id,
-            unique_id: Some(uid.to_owned()),
+            unique_id: Some(uid.into()),
         },
         paired,
     }
@@ -93,7 +94,7 @@ const LIGHTSPEED: u16 = 0xc539;
 
 fn app(id: &str, name: &str) -> ForegroundApp {
     ForegroundApp {
-        id: id.to_owned(),
+        id: id.into(),
         display_name: name.to_owned(),
     }
 }
@@ -107,7 +108,7 @@ fn the_icon_is_marked_only_for_what_the_user_must_fix_or_a_critical_battery() {
     };
     let with_battery = |battery: BatteryInfo, online: bool| {
         move |snapshot: &mut AgentSnapshot| {
-            let mut device = paired(1, "MX Master 3S", [1, 2, 3, 4], online);
+            let mut device = paired(1, "MX Master 3S", [1, 2, 3, 4].into(), online);
             device.battery = Some(battery.clone());
             snapshot.inventory = vec![receiver(BOLT, "AA", vec![device])];
         }
@@ -172,7 +173,7 @@ fn secure_input_is_an_issue_only_while_it_pauses_a_key_binding() {
 
     config.set_keyboard_binding(
         KeyTrigger {
-            keycode: 122,
+            key: FunctionKey::F1,
             modifiers: KeyModifiers::default(),
         },
         Some(Action::Copy),
@@ -198,7 +199,7 @@ fn secure_input_is_an_issue_only_while_it_pauses_a_key_binding() {
 
 #[test]
 fn a_device_row_takes_the_users_name_and_links_the_device_itself() {
-    let mut mouse = paired(1, "MX MASTER 3S", [0x4f, 0x4c, 0x44, 0x01], true);
+    let mut mouse = paired(1, "MX MASTER 3S", [0x4f, 0x4c, 0x44, 0x01].into(), true);
     mouse.battery = Some(discharging(62));
     let mut snapshot = snapshot();
     snapshot.inventory = vec![receiver(BOLT, "AA", vec![mouse])];
@@ -214,7 +215,9 @@ fn a_device_row_takes_the_users_name_and_links_the_device_itself() {
     );
 
     let mut config = Config::default();
-    config.set_device_custom_name("unit:4f4c4401", Some("Work mouse".to_owned()));
+    config.edit_device(&ConfigKey::legacy_model("unit:4f4c4401"), |device| {
+        device.custom_name = Some("Work mouse".to_owned());
+    });
     let menu = TrayMenu::new(&snapshot, &config);
     assert_eq!(menu.devices[0].name, "Work mouse");
 }
@@ -223,7 +226,7 @@ fn a_device_row_takes_the_users_name_and_links_the_device_itself() {
 fn a_device_known_only_by_its_receiver_slot_opens_the_main_window() {
     // Asleep since the agent started: no identity, and no config entry
     // linking the route to one.
-    let mut asleep = paired(2, "MX Keys S", [0; 4], false);
+    let mut asleep = paired(2, "MX Keys S", UnitId::UNKNOWN, false);
     asleep.model_info = None;
     let mut snapshot = snapshot();
     snapshot.inventory = vec![receiver(BOLT, "AA", vec![asleep])];
@@ -244,20 +247,20 @@ fn a_device_paired_into_another_s_slot_is_remembered_apart_from_it() {
             .routed()
             .expect("a receiver slot is a route")
     };
-    let mouse = routed(paired(1, "MX Master 3S", [1, 2, 3, 4], true));
-    let keyboard = routed(paired(1, "MX Keys S", [5, 6, 7, 8], true));
+    let mouse = routed(paired(1, "MX Master 3S", [1, 2, 3, 4].into(), true));
+    let keyboard = routed(paired(1, "MX Keys S", [5, 6, 7, 8].into(), true));
 
     assert_eq!(mouse.route, keyboard.route);
     assert_ne!(mouse, keyboard);
     assert_eq!(
-        routed(paired(1, "MX Master 3S", [1, 2, 3, 4], false)),
+        routed(paired(1, "MX Master 3S", [1, 2, 3, 4].into(), false)),
         mouse
     );
 }
 
 #[test]
 fn an_offline_device_keeps_its_last_battery_for_the_submenu_only() {
-    let mut mouse = paired(1, "MX Master 3S", [1, 2, 3, 4], false);
+    let mut mouse = paired(1, "MX Master 3S", [1, 2, 3, 4].into(), false);
     mouse.battery = Some(discharging(40));
     let mut snapshot = snapshot();
     snapshot.inventory = vec![receiver(BOLT, "AA", vec![mouse])];
@@ -286,12 +289,12 @@ fn the_link_names_the_receiver_family_and_slot() {
         receiver(
             BOLT,
             "AA",
-            vec![paired(3, "MX Master 3S", [1, 0, 0, 0], true)],
+            vec![paired(3, "MX Master 3S", [1, 0, 0, 0].into(), true)],
         ),
         receiver(
             LIGHTSPEED,
             "BB",
-            vec![paired(1, "G502 X", [2, 0, 0, 0], true)],
+            vec![paired(1, "G502 X", [2, 0, 0, 0].into(), true)],
         ),
     ];
     let menu = TrayMenu::new(&snapshot, &Config::default());
@@ -331,7 +334,7 @@ fn devices_follow_the_canonical_order_whatever_order_they_were_enumerated_in() {
         paired: vec![paired(
             DIRECT_DEVICE_INDEX,
             "MX Anywhere 3S",
-            [9, 9, 9, 9],
+            [9, 9, 9, 9].into(),
             true,
         )],
     };
@@ -339,8 +342,8 @@ fn devices_follow_the_canonical_order_whatever_order_they_were_enumerated_in() {
         BOLT,
         "AA",
         vec![
-            paired(2, "MX Keys S", [2, 0, 0, 0], true),
-            paired(1, "MX Master 3S", [1, 0, 0, 0], true),
+            paired(2, "MX Keys S", [2, 0, 0, 0].into(), true),
+            paired(1, "MX Master 3S", [1, 0, 0, 0].into(), true),
         ],
     );
     for inventory in [vec![direct.clone(), bolt.clone()], vec![bolt, direct]] {
@@ -369,7 +372,7 @@ fn a_light_row_reports_what_the_light_read_back() {
         display_name: "Litra Glow".to_owned(),
         manufacturer: None,
         serial_number: Some("LITRA01".to_owned()),
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         kind: DeviceKind::Light,
         online: true,
         capabilities: None,
@@ -414,7 +417,7 @@ fn a_light_row_reports_what_the_light_read_back() {
         DeviceState::Light(LightReading {
             on: true,
             // 193 lm on a 20–250 lm range, not 193 %.
-            brightness_percent: Some(75),
+            brightness_percent: Some(openlogi_core::hid::Percent::clamped(75)),
             temperature_kelvin: Some(4800),
         })
     );
@@ -453,7 +456,9 @@ fn the_app_row_counts_the_buttons_its_profile_overrides() {
         ("unit:01020304", ButtonId::Forward),
         ("unit:05060708", ButtonId::Back),
     ] {
-        config.set_per_app_binding(device, "com.apple.Safari", button, Some(Action::Undo));
+        config.edit_device(&ConfigKey::legacy_model(device), |device| {
+            device.set_per_app_binding(&"com.apple.Safari".into(), button, Some(Action::Undo));
+        });
     }
     let row = TrayMenu::new(&snapshot, &config)
         .app
@@ -468,7 +473,7 @@ fn the_app_row_counts_the_buttons_its_profile_overrides() {
     assert_eq!(row.summary(), "Buttons of its own: 3");
     assert_eq!(
         row.current.profile,
-        DeeplinkCommand::OpenAppProfile("com.apple.Safari".to_owned())
+        DeeplinkCommand::OpenAppProfile("com.apple.Safari".into())
     );
     assert_eq!(
         row.recent
@@ -558,12 +563,12 @@ mod controls {
 
     use openlogi_agent_core::orchestrator::SettingError;
     use openlogi_core::config::{
-        Config, ConfigError, DeviceEditError, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift,
-        WheelMode,
+        Config, ConfigError, ConfigKey, DeviceEditError, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT,
+        SmartShift, WheelMode,
     };
     use openlogi_core::device::{
         Capabilities, ChangedOnLight, DeviceKind, LightCapabilities, LightState, LightValueRange,
-        LightValueUnit, PairedDevice, RawDeviceAddress, StandaloneDevice,
+        LightValueUnit, PairedDevice, RawDeviceAddress, StandaloneDevice, UnitId,
     };
     use openlogi_core::device_order::{DeviceStableId, PhysicalDeviceKey};
     use openlogi_core::hid::{
@@ -581,7 +586,7 @@ mod controls {
     use super::{BOLT, paired, receiver, snapshot};
 
     const MOUSE_KEY: &str = "unit:4f4c4401";
-    const UNIT: [u8; 4] = [0x4f, 0x4c, 0x44, 0x01];
+    const UNIT: UnitId = UnitId::new([0x4f, 0x4c, 0x44, 0x01]);
 
     fn bolt_device(kind: DeviceKind, capabilities: Capabilities, online: bool) -> PairedDevice {
         let mut device = paired(1, "MX Master 3S", UNIT, online);
@@ -668,8 +673,12 @@ mod controls {
     #[test]
     fn an_online_mouse_checks_the_dpi_it_reads_back_and_the_saved_one_until_then() {
         let mut config = Config::default();
-        config.set_dpi_presets(MOUSE_KEY, vec![dpi(800), dpi(1600), dpi(3200)]);
-        config.set_dpi(MOUSE_KEY, dpi(1600));
+        config.edit_device(&ConfigKey::legacy_model(MOUSE_KEY), |device| {
+            device.dpi_presets = vec![dpi(800), dpi(1600), dpi(3200)];
+        });
+        config.edit_device(&ConfigKey::legacy_model(MOUSE_KEY), |device| {
+            device.dpi = Some(dpi(1600));
+        });
         let row = row(mouse(true), &config);
         assert!(row.reads().contains(Reads::DPI | Reads::WHEEL));
 
@@ -740,16 +749,19 @@ mod controls {
         let key = PhysicalDeviceKey::parse(MOUSE_KEY).expect("a key");
         // Asleep, the mouse reads no identity: its route finds its settings.
         config.adopt_route(&key, &route_key(&device), None);
-        config.set_dpi_presets(MOUSE_KEY, vec![dpi(800), dpi(1600)]);
-        config.set_dpi(MOUSE_KEY, dpi(1600));
-        config.set_smartshift(
-            MOUSE_KEY,
-            SmartShift {
+        config.edit_device(&ConfigKey::legacy_model(MOUSE_KEY), |device| {
+            device.dpi_presets = vec![dpi(800), dpi(1600)];
+        });
+        config.edit_device(&ConfigKey::legacy_model(MOUSE_KEY), |device| {
+            device.dpi = Some(dpi(1600));
+        });
+        config.edit_device(&ConfigKey::legacy_model(MOUSE_KEY), |device| {
+            device.smartshift = Some(SmartShift {
                 mode: WheelMode::Ratchet,
                 auto_disengage: SmartShiftAutoDisengage::Threshold(threshold(20)),
                 tunable_torque: None,
-            },
-        );
+            });
+        });
         let row = row(device, &config);
         assert!(row.reads().is_empty(), "an offline device answers no read");
 
@@ -860,7 +872,7 @@ mod controls {
             enabled,
             mode,
             status: BacklightStatus::PermanentManual,
-            current_level: 3,
+            current_level: 3.into(),
             nb_levels: 8,
             power_save: false,
             controls: BacklightControls::AUTOMATIC | BacklightControls::LEVEL,
@@ -871,7 +883,9 @@ mod controls {
     #[test]
     fn a_keyboard_greys_out_what_it_has_not_read_and_toggles_what_it_has() {
         let mut config = Config::default();
-        config.set_fn_lock(MOUSE_KEY, true);
+        config.edit_device(&ConfigKey::legacy_model(MOUSE_KEY), |device| {
+            device.fn_lock = Some(true);
+        });
         let row = row(keyboard(true), &config);
         let reads = row.reads();
         assert_eq!(
@@ -1126,7 +1140,7 @@ mod controls {
             display_name: "Litra Glow".to_owned(),
             manufacturer: None,
             serial_number: Some("LITRA01".to_owned()),
-            unit_id: [0; 4],
+            unit_id: UnitId::UNKNOWN,
             kind: DeviceKind::Light,
             online: true,
             capabilities: None,
@@ -1178,10 +1192,26 @@ mod controls {
             choices(&lit),
             [
                 item("Light On", true, LightCommand::Power(false)),
-                item("25%", false, LightCommand::BrightnessPercent(25)),
-                item("50%", false, LightCommand::BrightnessPercent(50)),
-                item("75%", true, LightCommand::BrightnessPercent(75)),
-                item("100%", false, LightCommand::BrightnessPercent(100)),
+                item(
+                    "25%",
+                    false,
+                    LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(25))
+                ),
+                item(
+                    "50%",
+                    false,
+                    LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(50))
+                ),
+                item(
+                    "75%",
+                    true,
+                    LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(75))
+                ),
+                item(
+                    "100%",
+                    false,
+                    LightCommand::BrightnessPercent(openlogi_core::hid::Percent::MAX)
+                ),
                 item("Cool 6500 K", false, LightCommand::TemperatureKelvin(6500)),
                 item(
                     "Neutral 5000 K",
@@ -1259,16 +1289,18 @@ mod controls {
     #[test]
     fn cameras_list_by_name_and_open_their_preview_or_their_settings() {
         let mut config = Config::default();
-        config.set_device_custom_name("camera:046d:0893", Some("Desk cam".to_owned()));
+        config.edit_device(&ConfigKey::legacy_model("camera:046d:0893"), |device| {
+            device.custom_name = Some("Desk cam".to_owned());
+        });
         let cameras = [
             SeenCamera {
                 name: "StreamCam".to_owned(),
-                key: "camera:046d:0893".to_owned(),
+                key: ConfigKey::legacy_model("camera:046d:0893"),
                 in_use: true,
             },
             SeenCamera {
                 name: "C920".to_owned(),
-                key: "camera:046d:082d:serial:ab12".to_owned(),
+                key: ConfigKey::legacy_model("camera:046d:082d:serial:ab12"),
                 in_use: false,
             },
         ];

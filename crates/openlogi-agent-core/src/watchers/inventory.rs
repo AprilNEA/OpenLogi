@@ -8,11 +8,13 @@
 //! and legacy or voltage battery features have no broadcast API.
 
 use std::collections::{BTreeMap, HashSet};
+
 use std::future::pending;
 use std::time::{Instant, SystemTime};
 
 use futures_lite::StreamExt as _;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
+use openlogi_core::hid::BacklightLevel;
 use openlogi_hid::inventory::events::{BacklightUpdate, HidppEventSource, LockKeyUpdate};
 use openlogi_hid::{ChannelRegistry, DeviceIoGate};
 use openlogi_ipc::LockKeyChange;
@@ -78,7 +80,7 @@ pub enum InventoryEvent {
     SystemWake,
     /// A keyboard firmware event carrying the latest backlight level.
     BacklightChanged {
-        current_level: u8,
+        current_level: BacklightLevel,
         levels: u8,
         visible: bool,
     },
@@ -386,7 +388,7 @@ async fn forward_lock_keys(
             return;
         }
         debug!(
-            device_index = update.device_index,
+            device_index = update.device_index.get(),
             key = ?update.key,
             engaged = update.engaged,
             "lock key event forwarded"
@@ -417,8 +419,8 @@ async fn forward_backlights(
             return;
         }
         debug!(
-            device_index = update.device_index,
-            current_level = update.current_level,
+            device_index = update.device_index.get(),
+            current_level = %update.current_level,
             "backlight event forwarded"
         );
     }
@@ -684,7 +686,7 @@ impl InventoryWorker {
 mod tests {
     use std::assert_matches;
 
-    use openlogi_core::device::{DeviceKind, RawDeviceAddress, StandaloneDevice};
+    use openlogi_core::device::{DeviceKind, RawDeviceAddress, StandaloneDevice, UnitId};
     use openlogi_hid::{BackendError, InventoryError};
 
     use super::{INITIAL_FAILURE_LIMIT, InventoryEvent, InventoryRefreshKind, WatchState};
@@ -768,7 +770,7 @@ mod tests {
             display_name: "Litra Glow".into(),
             manufacturer: Some("Logi".into()),
             serial_number: None,
-            unit_id: [0; 4],
+            unit_id: UnitId::UNKNOWN,
             kind: DeviceKind::Light,
             online: true,
             capabilities: None,
@@ -816,8 +818,8 @@ mod tests {
         use std::time::Duration;
 
         use openlogi_core::device::LockKey;
-        use openlogi_hid::device_io_channel;
         use openlogi_hid::inventory::events::LockKeyUpdate;
+        use openlogi_hid::{DeviceIndex, device_io_channel};
         use openlogi_ipc::LockKeyChange;
         use tokio::sync::mpsc;
 
@@ -827,7 +829,7 @@ mod tests {
 
         fn update(key: LockKey, engaged: bool) -> LockKeyUpdate {
             LockKeyUpdate {
-                device_index: 1,
+                device_index: DeviceIndex::new(1),
                 key,
                 engaged,
             }

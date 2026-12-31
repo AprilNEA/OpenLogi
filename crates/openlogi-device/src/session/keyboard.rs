@@ -41,7 +41,10 @@ use hidpp::feature::CreatableFeature as _;
 use hidpp::feature::gaming_g_keys::{GKeys, GamingGKeysEvent, GamingGKeysFeature};
 use hidpp::feature::gaming_m_keys::{self, GamingMKeysEvent, MKeys};
 use hidpp::feature::macro_record::{self, MacroRecordEvent};
-use hidpp::protocol::v20;
+use hidpp::protocol::{
+    DeviceIndex,
+    v20::{self, FeatureIndex},
+};
 use openlogi_core::binding::{ButtonId, GKey, GridKey, ModeKey};
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
@@ -210,10 +213,10 @@ struct DivertedKeys {
 
 impl DivertedKeys {
     /// Unchanged snapshots are deliberately silent.
-    fn report(&mut self, cids: &[u16], sink: &mpsc::UnboundedSender<CapturedInput>) {
+    fn report(&mut self, cids: &[ControlId], sink: &mpsc::UnboundedSender<CapturedInput>) {
         for &cid in &self.controls {
             let button = ButtonId::control(cid.0);
-            let now = cids.contains(&cid.0);
+            let now = cids.contains(&cid);
             let was = self.held.contains(&cid);
             if now && !was {
                 let _ = sink.send(CapturedInput::ButtonDown(button));
@@ -352,8 +355,8 @@ impl GridKeys {
 /// `None` for a feature the keyboard lacks.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct GamingFeatures {
-    m_keys: Option<u8>,
-    macro_record: Option<u8>,
+    m_keys: Option<FeatureIndex>,
+    macro_record: Option<FeatureIndex>,
 }
 
 /// A write passes through an owed state while it is in flight and stays there
@@ -366,22 +369,22 @@ enum GRow {
     NotLookedUp,
     NoGKeys,
     Free {
-        index: u8,
+        index: FeatureIndex,
     },
     TakeOwed {
-        index: u8,
+        index: FeatureIndex,
     },
     /// The firmware reports the row instead of running its onboard actions.
     Taken {
-        index: u8,
+        index: FeatureIndex,
     },
     ReleaseOwed {
-        index: u8,
+        index: FeatureIndex,
     },
 }
 
 impl GRow {
-    fn index(self) -> Option<u8> {
+    fn index(self) -> Option<FeatureIndex> {
         match self {
             Self::NotLookedUp | Self::NoGKeys => None,
             Self::Free { index }
@@ -396,7 +399,7 @@ impl GRow {
     /// takes it again. A row being handed back does neither: the owner no
     /// longer wants it, and a press it dispatched would lose its release once
     /// the firmware has the row back.
-    fn claimed(self) -> Option<u8> {
+    fn claimed(self) -> Option<FeatureIndex> {
         match self {
             Self::TakeOwed { index } | Self::Taken { index } => Some(index),
             Self::NotLookedUp | Self::NoGKeys | Self::Free { .. } | Self::ReleaseOwed { .. } => {
@@ -407,7 +410,7 @@ impl GRow {
 
     /// The firmware may hold the row in these states, so teardown hands it
     /// back.
-    fn owed(self) -> Option<u8> {
+    fn owed(self) -> Option<FeatureIndex> {
         self.release().map(RowWrite::index)
     }
 
@@ -432,12 +435,12 @@ impl GRow {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RowWrite {
-    Take { index: u8 },
-    Release { index: u8 },
+    Take { index: FeatureIndex },
+    Release { index: FeatureIndex },
 }
 
 impl RowWrite {
-    fn index(self) -> u8 {
+    fn index(self) -> FeatureIndex {
         match self {
             Self::Take { index } | Self::Release { index } => index,
         }
@@ -477,7 +480,7 @@ impl GamingKeys {
     fn report(
         &mut self,
         msg: &v20::Message,
-        device_index: u8,
+        device_index: DeviceIndex,
         sink: &mpsc::UnboundedSender<CapturedInput>,
     ) {
         let header = msg.header();
@@ -679,7 +682,7 @@ impl ArmedKeys {
         Ok(())
     }
 
-    fn g_key_feature(&self, index: u8) -> GamingGKeysFeature {
+    fn g_key_feature(&self, index: FeatureIndex) -> GamingGKeysFeature {
         GamingGKeysFeature::new(
             Arc::clone(self.shared.channel()),
             self.shared.device_index(),
@@ -724,9 +727,9 @@ impl ArmedCapture for ArmedKeys {
     const NAME: &'static str = "keyboard key";
     const LIVENESS: Liveness = Liveness::Unwatched;
 
-    fn log_active(&self, device_index: u8, wake_rearm: bool) {
+    fn log_active(&self, device_index: DeviceIndex, wake_rearm: bool) {
         info!(
-            index = device_index,
+            index = device_index.get(),
             keys = self.keys().controls.len(),
             grid_keys = self.grid().buttons.len(),
             g_row = self.gaming().row.owed().is_some(),
@@ -737,7 +740,7 @@ impl ArmedCapture for ArmedKeys {
 
     fn report_handler(
         &self,
-        device_index: u8,
+        device_index: DeviceIndex,
         sink: mpsc::UnboundedSender<CapturedInput>,
     ) -> impl Fn(&v20::Message) + Send + Sync + 'static {
         let feature_index = self
@@ -767,7 +770,7 @@ impl ArmedCapture for ArmedKeys {
 
     fn raw_report_handler(
         &self,
-        _device_index: u8,
+        _device_index: DeviceIndex,
         sink: mpsc::UnboundedSender<CapturedInput>,
     ) -> impl Fn(&[u8]) + Send + Sync + 'static {
         let grid = Arc::clone(&self.grid);
@@ -873,12 +876,12 @@ mod tests {
         assert!(claimed.is_empty(), "{claimed:?}");
     }
 
-    fn gaming_report(index: u8, held: &[u8]) -> v20::Message {
+    fn gaming_report(index: FeatureIndex, held: &[u8]) -> v20::Message {
         let mut payload = [0u8; 16];
         payload[..held.len()].copy_from_slice(held);
         v20::Message::Long(
             v20::MessageHeader {
-                device_index: 0xff,
+                device_index: DeviceIndex::DIRECT,
                 feature_index: index,
                 function_id: hidpp::nibble::U4::from_lo(0),
                 software_id: hidpp::nibble::U4::from_lo(0),
@@ -887,9 +890,9 @@ mod tests {
         )
     }
 
-    const G: u8 = 3;
-    const M: u8 = 4;
-    const MR: u8 = 5;
+    const G: FeatureIndex = FeatureIndex::new(3);
+    const M: FeatureIndex = FeatureIndex::new(4);
+    const MR: FeatureIndex = FeatureIndex::new(5);
 
     fn cluster(
         row: GRow,
@@ -909,9 +912,9 @@ mod tests {
         (keys, inputs)
     }
 
-    fn report(keys: &mut GamingKeys, index: u8, held: &[u8]) {
+    fn report(keys: &mut GamingKeys, index: FeatureIndex, held: &[u8]) {
         let sink = keys.sink.clone().expect("cluster has a sink");
-        keys.report(&gaming_report(index, held), 0xff, &sink);
+        keys.report(&gaming_report(index, held), DeviceIndex::DIRECT, &sink);
     }
 
     /// A session torn down while the write waits, or after it failed, still
@@ -1008,7 +1011,7 @@ mod tests {
         report(&mut keys, M, &[0b111]);
         report(&mut keys, M, &[0]);
         // Another feature's report never decodes as a gaming key.
-        report(&mut keys, 9, &[0b1]);
+        report(&mut keys, FeatureIndex::new(9), &[0b1]);
         assert_eq!(
             drain(&mut inputs),
             vec![
@@ -1057,10 +1060,10 @@ mod tests {
         };
         let (sink, mut inputs) = mpsc::unbounded_channel();
 
-        keys.report(&[0x00d4], &sink);
-        keys.report(&[0x00d4], &sink);
-        keys.report(&[0x00d4, 0x0103], &sink);
-        keys.report(&[0x0103], &sink);
+        keys.report(&[ControlId(0x00d4)], &sink);
+        keys.report(&[ControlId(0x00d4)], &sink);
+        keys.report(&[ControlId(0x00d4), ControlId(0x0103)], &sink);
+        keys.report(&[ControlId(0x0103)], &sink);
         keys.report(&[], &sink);
 
         assert_eq!(
@@ -1081,11 +1084,11 @@ mod tests {
             held: BTreeSet::new(),
         };
         let (sink, mut inputs) = mpsc::unbounded_channel();
-        keys.report(&[0x00d4], &sink);
+        keys.report(&[ControlId(0x00d4)], &sink);
         keys.remove(ControlId(0x00d4));
         keys.report(&[], &sink);
         keys.controls.insert(ControlId(0x00d4));
-        keys.report(&[0x00d4], &sink);
+        keys.report(&[ControlId(0x00d4)], &sink);
 
         assert_eq!(
             std::iter::from_fn(|| inputs.try_recv().ok()).collect::<Vec<_>>(),
@@ -1283,7 +1286,7 @@ mod tests {
         let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder({
             let divert_fails = Arc::clone(&divert_fails);
             move |request| {
-                if request[2] == G && divert_fails.load(Ordering::Relaxed) {
+                if request[2] == G.get() && divert_fails.load(Ordering::Relaxed) {
                     return Some(feature_error(request, 2));
                 }
                 let mut response = vec![0; 20];
@@ -1296,11 +1299,14 @@ mod tests {
             }
         });
         let channel = scripted_channel(raw).await;
-        let device = hidpp::device::Device::new(Arc::clone(&channel), 0xff)
+        let device = hidpp::device::Device::new(Arc::clone(&channel), DeviceIndex::DIRECT)
             .await
             .expect("the scripted keyboard answers");
-        let mut controls =
-            DivertedControls::new(ReprogControlsV4::new(Arc::clone(&channel), 0xff, G));
+        let mut controls = DivertedControls::new(ReprogControlsV4::new(
+            Arc::clone(&channel),
+            DeviceIndex::DIRECT,
+            G,
+        ));
         let reporting = ArmedReporting::keyboard(
             ControlId(0x00c7),
             crate::reprog_controls::CidReporting {
@@ -1361,20 +1367,20 @@ mod tests {
                 response[0] = 0x11;
                 match (request[2], request[3] >> 4) {
                     (0, 1) => response[4] = 4,
-                    (G, TAKE_ROW) if take_fails.load(Ordering::Relaxed) => {
+                    (index, TAKE_ROW) if index == G.get() && take_fails.load(Ordering::Relaxed) => {
                         response[2] = 0xff;
-                        response[3] = G;
+                        response[3] = G.get();
                         response[4] = request[3];
                         response[5] = 2;
                     }
-                    (G, TAKE_ROW) => {}
+                    (index, TAKE_ROW) if index == G.get() => {}
                     _ => panic!("unexpected rearm request: {request:02x?}"),
                 }
                 Some(response)
             }
         });
         let channel = scripted_channel(raw).await;
-        let device = hidpp::device::Device::new(Arc::clone(&channel), 0xff)
+        let device = hidpp::device::Device::new(Arc::clone(&channel), DeviceIndex::DIRECT)
             .await
             .expect("the scripted keyboard answers");
         let armed = ArmedKeys {

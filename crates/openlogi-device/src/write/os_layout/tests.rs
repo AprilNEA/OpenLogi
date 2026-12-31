@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::channel::route::DeviceRoute;
-use crate::channel::scripted::{ScriptedRawHidChannel, scripted_channel};
+use crate::channel::scripted::{
+    ScriptedFeature, ScriptedRawHidChannel, feature_reply, scripted_channel,
+};
 
 const MACOS: HostOs = HostOs {
     os: OsMask::MACOS,
@@ -137,49 +139,44 @@ impl Keyboard {
 
     fn respond(&mut self, request: &[u8]) -> Option<Vec<u8>> {
         self.requests += 1;
-        if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
-            return None;
-        }
-        let function = request[3] >> 4;
-        let mut payload = [0u8; 16];
-        match (request[2], function) {
-            (0x00, 0x01) => payload[0] = 4,
-            (0x00, 0x00) => {
-                let feature_id = u16::from_be_bytes([request[4], request[5]]);
-                payload[0] = u8::from(feature_id == 0x4531) * FEATURE_INDEX;
-            }
-            (FEATURE_INDEX, 0x00) => {
-                payload[..2].copy_from_slice(&self.capabilities.to_be_bytes());
-                payload[2] = self.platform_count;
-                payload[3] = u8::try_from(self.descriptors.len()).ok()?;
-                payload[4] = self.host_count;
-                payload[5] = self.current_host;
-                payload[6] = *self.platforms.get(usize::from(self.current_host))?;
-            }
-            (FEATURE_INDEX, 0x01) => {
-                payload[..8].copy_from_slice(self.descriptors.get(usize::from(request[4]))?);
-            }
-            (FEATURE_INDEX, 0x02) => {
-                let host = request[4];
-                payload[0] = host;
-                payload[2] = *self.platforms.get(usize::from(host))?;
-                payload[4] = 0xff;
-                payload[5] = 0xff;
-            }
-            (FEATURE_INDEX, 0x03) => {
-                let (host, platform) = (request[4], request[5]);
-                self.writes.push([host, platform, request[6]]);
-                if self.takes_writes {
-                    *self.platforms.get_mut(usize::from(host))? = platform;
+        let feature = Some(ScriptedFeature {
+            id: 0x4531,
+            index: FEATURE_INDEX,
+            version: 0,
+        });
+        feature_reply(request, feature, || {
+            let function = request[3] >> 4;
+            let mut payload = [0u8; 16];
+            match (request[2], function) {
+                (FEATURE_INDEX, 0x00) => {
+                    payload[..2].copy_from_slice(&self.capabilities.to_be_bytes());
+                    payload[2] = self.platform_count;
+                    payload[3] = u8::try_from(self.descriptors.len()).ok()?;
+                    payload[4] = self.host_count;
+                    payload[5] = self.current_host;
+                    payload[6] = *self.platforms.get(usize::from(self.current_host))?;
                 }
+                (FEATURE_INDEX, 0x01) => {
+                    payload[..8].copy_from_slice(self.descriptors.get(usize::from(request[4]))?);
+                }
+                (FEATURE_INDEX, 0x02) => {
+                    let host = request[4];
+                    payload[0] = host;
+                    payload[2] = *self.platforms.get(usize::from(host))?;
+                    payload[4] = 0xff;
+                    payload[5] = 0xff;
+                }
+                (FEATURE_INDEX, 0x03) => {
+                    let (host, platform) = (request[4], request[5]);
+                    self.writes.push([host, platform, request[6]]);
+                    if self.takes_writes {
+                        *self.platforms.get_mut(usize::from(host))? = platform;
+                    }
+                }
+                _ => return None,
             }
-            _ => return None,
-        }
-        let mut response = vec![0u8; 20];
-        response[0] = 0x11;
-        response[1..4].copy_from_slice(&request[1..4]);
-        response[4..].copy_from_slice(&payload);
-        Some(response)
+            Some(crate::channel::scripted::long_reply(request, payload))
+        })
     }
 }
 

@@ -15,6 +15,7 @@ use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
 use openlogi_core::binding::{Action, Binding, ButtonId, LONG_PRESS_THRESHOLD};
+use openlogi_core::config::{ConfigKey, FunctionKey};
 use openlogi_hook::EventDevice;
 use tracing::warn;
 
@@ -41,7 +42,7 @@ use worker::{emit_canceled, emit_selected_long_presses, process_input, settle_du
 /// input identity.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct HidppSessionId {
-    device_key: Arc<str>,
+    device_key: Arc<ConfigKey>,
     epoch: CaptureEpoch,
 }
 
@@ -52,23 +53,23 @@ impl HidppSessionId {
     /// uniqueness holds by construction: the gesture and keyboard managers both
     /// run a session for an online bound keyboard, and manager-local counters
     /// would deterministically collide on its first sessions.
-    pub(crate) fn new(device_key: &str) -> Self {
+    pub(crate) fn new(device_key: &ConfigKey) -> Self {
         Self {
-            device_key: Arc::from(device_key),
+            device_key: Arc::new(device_key.clone()),
             epoch: CaptureEpoch(NEXT_SESSION_EPOCH.fetch_add(1, Ordering::Relaxed)),
         }
     }
 
     /// Makes stale-vs-current cases constructible regardless of minting order.
     #[cfg(test)]
-    pub(crate) fn with_epoch(device_key: &str, epoch: u64) -> Self {
+    pub(crate) fn with_epoch(device_key: &ConfigKey, epoch: u64) -> Self {
         Self {
-            device_key: Arc::from(device_key),
+            device_key: Arc::new(device_key.clone()),
             epoch: CaptureEpoch(epoch),
         }
     }
 
-    pub(crate) fn device_key(&self) -> &str {
+    pub(crate) fn device_key(&self) -> &ConfigKey {
         &self.device_key
     }
 
@@ -81,8 +82,8 @@ impl HidppSessionId {
     }
 
     /// Managers cancel the old action lifecycle before calling this.
-    pub(crate) fn rekey(&mut self, device_key: &str) {
-        self.device_key = Arc::from(device_key);
+    pub(crate) fn rekey(&mut self, device_key: &ConfigKey) {
+        self.device_key = Arc::new(device_key.clone());
     }
 }
 
@@ -104,7 +105,7 @@ impl ButtonSource {
         Self::OsHook(thread::current().id(), device.cloned())
     }
 
-    fn device_key(&self) -> Option<&str> {
+    fn device_key(&self) -> Option<&ConfigKey> {
         match self {
             Self::OsHook(..) => None,
             Self::Hidpp(session) => Some(session.device_key()),
@@ -115,8 +116,7 @@ impl ButtonSource {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PressControl {
     Button(ButtonId),
-    /// Platform-neutral macOS keycode.
-    Key(u16),
+    Key(FunctionKey),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -133,10 +133,10 @@ impl PressKey {
         }
     }
 
-    fn for_key(source: ButtonSource, keycode: u16) -> Self {
+    fn for_key(source: ButtonSource, key: FunctionKey) -> Self {
         Self {
             source,
-            control: PressControl::Key(keycode),
+            control: PressControl::Key(key),
         }
     }
 }
@@ -274,7 +274,7 @@ impl ActivePress {
         &self.token.key.control
     }
 
-    pub(crate) fn device_key(&self) -> Option<&str> {
+    pub(crate) fn device_key(&self) -> Option<&ConfigKey> {
         self.token.key.source.device_key()
     }
 
@@ -525,20 +525,20 @@ impl ButtonInputHandle {
 
     pub(crate) fn try_hook_key_down(
         &self,
-        keycode: u16,
+        key: FunctionKey,
         action: &Action,
         target: ActionDispatchTarget,
     ) -> Option<PressToken> {
         self.try_press(
-            PressKey::for_key(ButtonSource::current_hook(), keycode),
+            PressKey::for_key(ButtonSource::current_hook(), key),
             PressBehavior::Immediate(action.clone()),
             target,
             ButtonInput::Down,
         )
     }
 
-    pub(crate) fn try_hook_key_up(&self, keycode: u16) -> bool {
-        self.try_up(PressKey::for_key(ButtonSource::current_hook(), keycode))
+    pub(crate) fn try_hook_key_up(&self, key: FunctionKey) -> bool {
+        self.try_up(PressKey::for_key(ButtonSource::current_hook(), key))
     }
 
     pub(crate) fn cancel_hook_thread(&self) {

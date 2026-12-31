@@ -8,12 +8,14 @@ use hidpp::feature::rgb_effects::{
     CLUSTER_EFFECT_PARAM_COUNT, EventsNotificationFlags, PowerModeTarget, RgbEffectsFeature,
     RgbPersistence, SwControlFlags,
 };
-use hidpp::protocol::v20::Hidpp20Error;
+use hidpp::protocol::{DeviceIndex, v20::Hidpp20Error};
 use openlogi_core::color::Rgb;
+use openlogi_core::device::UnitId;
 use tracing::{debug, warn};
 
 use super::{
-    FRAME_GAP, HidppOperation, WriteError, WriteScope, classify_hidpp_error, open_feature,
+    EffectTarget, FRAME_GAP, HidppOperation, WriteError, WriteScope, classify_hidpp_error,
+    open_feature,
 };
 use crate::SharedChannel;
 use crate::write::unit_id::unit_id;
@@ -39,7 +41,7 @@ mod tests;
 pub struct RgbControlLease {
     control: SwControlFlags,
     events: EventsNotificationFlags,
-    device: Option<[u8; 4]>,
+    device: Option<UnitId>,
 }
 
 impl RgbControlLease {
@@ -55,8 +57,8 @@ impl RgbControlLease {
 
 pub(super) struct RgbEngine {
     feature: Arc<RgbEffectsFeature>,
-    unit: Option<[u8; 4]>,
-    statics: Vec<(u8, u8)>,
+    unit: Option<UnitId>,
+    statics: Vec<EffectTarget>,
     complete: bool,
 }
 
@@ -102,7 +104,7 @@ impl RgbEngine {
     /// the device by itself and must fall back before claiming.
     pub(super) async fn apply(
         &self,
-        index: u8,
+        index: DeviceIndex,
         color: Rgb,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
     ) -> Result<RgbControlLease, WriteError> {
@@ -120,7 +122,7 @@ impl RgbEngine {
     /// replayed once. Solaar's per-key setting follows the same order.
     pub(super) async fn apply_per_key(
         &self,
-        index: u8,
+        index: DeviceIndex,
         color: Rgb,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
         paint: impl AsyncFn() -> Result<(), WriteError>,
@@ -141,7 +143,7 @@ impl RgbEngine {
     /// caller's to hand back with [`release`].
     pub(super) async fn under_per_key_control(
         &self,
-        index: u8,
+        index: DeviceIndex,
         base: Rgb,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
         body: impl AsyncFnOnce() -> Result<(), WriteError>,
@@ -161,12 +163,12 @@ impl RgbEngine {
         let (r, g, b) = color.components();
         let mut params = [0; CLUSTER_EFFECT_PARAM_COUNT];
         params[..3].copy_from_slice(&[r, g, b]);
-        for &(cluster, effect) in &self.statics {
+        for target in &self.statics {
             scope.check()?;
             self.feature
                 .set_rgb_cluster_effect(
-                    cluster,
-                    effect,
+                    target.area,
+                    target.effect,
                     params,
                     RgbPersistence::VOLATILE,
                     PowerModeTarget::FullPower,
@@ -182,7 +184,7 @@ impl RgbEngine {
     /// than finding it already held.
     async fn under_control(
         &self,
-        index: u8,
+        index: DeviceIndex,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
         body: impl AsyncFnOnce(bool) -> Result<(), WriteError>,
     ) -> Result<RgbControlLease, WriteError> {
@@ -222,7 +224,7 @@ impl RgbEngine {
             .await;
             if let Err(restore_error) = restored {
                 warn!(
-                    index,
+                    index = index.get(),
                     ?error,
                     ?restore_error,
                     "RGB control restoration incomplete"
@@ -263,7 +265,7 @@ pub(super) async fn release(
         != lease.device
     {
         debug!(
-            index,
+            index = index.get(),
             "another device answers on the route; leaving its RGB control"
         );
         return Err(WriteError::DeviceNotFound);
@@ -280,16 +282,19 @@ pub(super) async fn release(
         )
         .await
         .map_err(classify)?;
-    debug!(index, "returned 0x8071 cluster control to the firmware");
+    debug!(
+        index = index.get(),
+        "returned 0x8071 cluster control to the firmware"
+    );
     Ok(())
 }
 
-/// `(cluster, effect index)` pairs, and whether every cluster has one. A device
+/// Static effect targets, and whether every cluster has one. A device
 /// that reports no clusters is never complete.
 async fn discover(
     feature: &RgbEffectsFeature,
     scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
-) -> Result<(Vec<(u8, u8)>, bool), WriteError> {
+) -> Result<(Vec<EffectTarget>, bool), WriteError> {
     let info = scope
         .read(async { feature.get_device_info().await.map_err(classify) })
         .await?;
@@ -315,7 +320,10 @@ async fn discover(
             }
         }
         match found {
-            Some(effect) => statics.push((cluster, effect)),
+            Some(effect) => statics.push(EffectTarget {
+                area: cluster,
+                effect,
+            }),
             None => complete = false,
         }
     }

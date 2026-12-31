@@ -10,7 +10,7 @@
 
 use std::sync::{Arc, Weak};
 
-use hidpp::channel::HidppChannel;
+use hidpp::{channel::HidppChannel, protocol::DeviceIndex};
 
 use route::DeviceRoute;
 
@@ -49,8 +49,8 @@ impl SharedChannel {
         &self.channel
     }
 
-    pub(crate) fn device_index(&self) -> u8 {
-        self.route.device_index()
+    pub(crate) fn device_index(&self) -> DeviceIndex {
+        DeviceIndex::new(self.route.device_index())
     }
 
     /// Whether the connection addresses the device directly rather than a receiver slot.

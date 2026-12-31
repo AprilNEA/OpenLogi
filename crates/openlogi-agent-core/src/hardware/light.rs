@@ -2,7 +2,6 @@ use openlogi_core::config::LightSettings;
 use openlogi_core::device::LightCapabilities;
 use openlogi_hid::{
     DeviceRoute, HidppOperation, LightCommand, WriteError, commands_for_light_settings,
-    litra_model_for_route,
 };
 use tracing::{debug, info, warn};
 
@@ -79,17 +78,9 @@ async fn apply_light_unlocked(
     route: &DeviceRoute,
     command: LightCommand,
 ) -> Result<(), WriteError> {
-    let Some(model) = litra_model_for_route(route) else {
-        return Err(WriteError::LightUnsupported {
-            control: "raw_hid_route".into(),
-        });
-    };
-    super::timed(
-        HidppOperation::Light,
-        hardware.apply_litra(route, model, command),
-    )
-    .await
-    .map(drop)
+    super::timed(HidppOperation::Light, hardware.apply_litra(route, command))
+        .await
+        .map(drop)
 }
 
 #[cfg(test)]
@@ -97,6 +88,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
+    use openlogi_device_registry::{HidUsage, UsbId};
     use openlogi_hid::replay::{
         ChannelConnection, NodePresence, OpenOutcome, RawWriterAvailability, ReplayBackend,
         ReplayNode, ReplayTopology,
@@ -215,10 +207,11 @@ mod tests {
             nodes: vec![ReplayNode {
                 info: NodeInfo {
                     id: node_id,
-                    vendor_id: 0x046d,
-                    product_id: PRODUCT_ID,
-                    usage_page: USAGE_PAGE,
-                    usage_id: USAGE_ID,
+                    usb: UsbId::logitech(PRODUCT_ID),
+                    usage: HidUsage {
+                        page: USAGE_PAGE,
+                        id: USAGE_ID,
+                    },
                     name: "Agent Replay Litra Glow".to_string(),
                     manufacturer: Some("Logitech".to_string()),
                     serial_number: Some("AGENT-LITRA".to_string()),

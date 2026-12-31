@@ -4,6 +4,8 @@
 use std::sync::{Arc, PoisonError, RwLock};
 
 use openlogi_core::config::Config;
+use openlogi_core::device::UnitId;
+use openlogi_core::hid::HostSlot;
 use openlogi_hid::{
     BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
     DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
@@ -85,7 +87,7 @@ pub struct SharedHandles {
     inventory_refresh: Arc<RwLock<Option<InventoryRefresh>>>,
     /// The `0x0003` unit ID of the one device these handles reach; `None` for the
     /// agent's own handles, which reach whichever device is on a route.
-    reaching: Option<[u8; 4]>,
+    reaching: Option<UnitId>,
 }
 
 /// Each order numbers the writes of one setting per device, so a later request
@@ -194,9 +196,9 @@ impl SharedHandles {
     /// `unit`, which a device never probed has, names no device: the operations
     /// then reach whichever device is on the route.
     #[must_use]
-    pub fn reaching(&self, unit: [u8; 4]) -> Self {
+    pub fn reaching(&self, unit: UnitId) -> Self {
         Self {
-            reaching: crate::hardware::known_unit(unit),
+            reaching: unit.known(),
             ..self.clone()
         }
     }
@@ -483,7 +485,7 @@ impl SharedHandles {
     pub async fn rename_easy_switch_host(
         &self,
         route: &DeviceRoute,
-        slot: u8,
+        slot: HostSlot,
         name: String,
     ) -> Result<EasySwitchHosts, WriteError> {
         let ticket = self.write_orders.host_name.request(route);

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use openlogi_core::device::LightState;
-use openlogi_hid::{DeviceRoute, LightChange, LitraModel};
+use openlogi_hid::{DeviceRoute, LightChange};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tracing::debug;
@@ -23,7 +23,6 @@ use crate::hardware::HardwareContext;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WatchedLight {
     pub route: DeviceRoute,
-    pub model: LitraModel,
 }
 
 /// The lights to watch, as the orchestrator publishes them.
@@ -117,7 +116,7 @@ async fn watch_light(
     events: mpsc::UnboundedSender<LightEvent>,
 ) {
     loop {
-        let wait = match hardware.watch_litra(&light.route, light.model).await {
+        let wait = match hardware.watch_litra(&light.route).await {
             Ok(Some(mut watch)) => {
                 let read = LightEvent::Read {
                     route: light.route.clone(),

@@ -5,9 +5,10 @@
 //! read-back and the raw fallback before exercising the GPUI panel.
 
 use anyhow::{Context, Result, anyhow};
+
 use clap::{Args, Subcommand};
 use openlogi_core::device::{LightState, StandaloneDevice};
-use openlogi_device::write::litra_model_for_route;
+use openlogi_core::hid::Percent;
 use openlogi_hid::LightCommand;
 
 #[derive(Debug, Subcommand)]
@@ -38,8 +39,8 @@ pub struct BrightnessArgs {
     #[command(flatten)]
     device: DeviceArgs,
     /// Normalized brightness from 0 to 100 percent.
-    #[arg(long, conflicts_with = "lumens", value_parser = clap::value_parser!(u8).range(0..=100))]
-    percent: Option<u8>,
+    #[arg(long, conflicts_with = "lumens")]
+    percent: Option<Percent>,
     /// Native brightness in lumens.
     #[arg(long, conflicts_with = "percent")]
     lumens: Option<u16>,
@@ -122,8 +123,7 @@ async fn status(query: Option<&str>) -> Result<()> {
     let devices = standalone().await?;
     let device = select(&devices, query)?;
     let route = device.route();
-    let model = litra_model_for_route(&route).context("unsupported light route")?;
-    let state = openlogi_hid::read_litra_state(&route, model)
+    let state = openlogi_hid::read_litra_state(&route)
         .await
         .context("failed to read the light")?;
     print_state(device, state.as_ref());
@@ -186,7 +186,7 @@ async fn set_brightness(args: BrightnessArgs) -> Result<()> {
 /// Lumens are not checked here: the driver checks them against the range the
 /// light reports over HID++, or the model's static range when only the raw
 /// report reaches it, and a light can report a wider range than the static one.
-fn brightness_command(percent: Option<u8>, lumens: Option<u16>) -> Result<LightCommand> {
+fn brightness_command(percent: Option<Percent>, lumens: Option<u16>) -> Result<LightCommand> {
     match (percent, lumens) {
         (Some(percent), None) => Ok(LightCommand::BrightnessPercent(percent)),
         (None, Some(lumens)) => Ok(LightCommand::BrightnessNative(lumens)),
@@ -203,8 +203,7 @@ async fn set_temperature(args: TemperatureArgs) -> Result<()> {
 
 async fn apply(device: &StandaloneDevice, command: LightCommand) -> Result<()> {
     let route = device.route();
-    let model = litra_model_for_route(&route).context("unsupported light route")?;
-    let state = openlogi_hid::apply_litra(&route, model, command)
+    let state = openlogi_hid::apply_litra(&route, command)
         .await
         .context("failed to write the light command")?;
     print_state(device, state.as_ref());
@@ -246,10 +245,10 @@ fn select<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{LightCommand, brightness_command, describe_state, select};
+    use super::{LightCommand, Percent, brightness_command, describe_state, select};
     use openlogi_core::device::{
         DeviceKind, LightCapabilities, LightState, LightValueRange, LightValueUnit,
-        RawDeviceAddress, StandaloneDevice,
+        RawDeviceAddress, StandaloneDevice, UnitId,
     };
 
     fn device(name: &str) -> StandaloneDevice {
@@ -264,7 +263,7 @@ mod tests {
             display_name: name.into(),
             manufacturer: Some("Logi".into()),
             serial_number: Some("test".into()),
-            unit_id: [0; 4],
+            unit_id: UnitId::UNKNOWN,
             kind: DeviceKind::Light,
             online: true,
             capabilities: None,
@@ -303,8 +302,8 @@ mod tests {
             LightCommand::BrightnessNative(280)
         );
         assert_eq!(
-            brightness_command(Some(40), None).expect("a percent command"),
-            LightCommand::BrightnessPercent(40)
+            brightness_command(Some(Percent::clamped(40)), None).expect("a percent command"),
+            LightCommand::BrightnessPercent(Percent::clamped(40))
         );
         brightness_command(None, None).expect_err("one of the two is required");
     }

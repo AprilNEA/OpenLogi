@@ -406,7 +406,7 @@ mod tests {
                 name: "Test device".into(),
                 vendor_id: 0x046d,
                 product_id,
-                unique_id: unique_id.map(str::to_string),
+                unique_id: unique_id.map(Into::into),
             },
             paired,
         }

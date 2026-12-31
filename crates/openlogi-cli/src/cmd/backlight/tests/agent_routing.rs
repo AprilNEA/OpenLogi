@@ -52,7 +52,7 @@ fn state() -> BacklightState {
         enabled: true,
         mode: BacklightMode::Automatic,
         status: BacklightStatus::AlsAutomatic,
-        current_level: 2,
+        current_level: 2.into(),
         nb_levels: 8,
         power_save: true,
         duration: None,
@@ -154,7 +154,7 @@ async fn bare_and_status_read_exact_agent_routes_without_writing_or_arming() {
         for action in [None, Some(BacklightAction::Status)] {
             let mut snapshot = snapshot();
             snapshot.inventory[0].receiver.product_id = pid;
-            snapshot.inventory[0].receiver.unique_id = uid.map(str::to_owned);
+            snapshot.inventory[0].receiver.unique_id = uid.map(Into::into);
             snapshot.inventory[0].paired[0].slot = slot;
             let (result, out) = run(
                 snapshot,
@@ -186,8 +186,8 @@ async fn every_write_sends_one_exact_change_and_prints_the_agents_confirmed_stat
             BacklightChange::Automatic(false),
         ),
         (
-            BacklightAction::Level { level: 3 },
-            BacklightChange::Level(3),
+            BacklightAction::Level { level: 3.into() },
+            BacklightChange::Level(3.into()),
         ),
         (
             BacklightAction::BatterySaving { set: Switch::On },
@@ -202,8 +202,8 @@ async fn every_write_sends_one_exact_change_and_prints_the_agents_confirmed_stat
         // appear verbatim, not be replaced by the CLI's prediction of a write.
         let reported_level = match change {
             BacklightChange::Level(level) => level,
-            BacklightChange::Enabled(false) => 0,
-            _ => 6,
+            BacklightChange::Enabled(false) => 0.into(),
+            _ => 6.into(),
         };
         let after = BacklightState {
             current_level: reported_level,

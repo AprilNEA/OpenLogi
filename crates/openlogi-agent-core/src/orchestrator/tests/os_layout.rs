@@ -25,13 +25,19 @@ fn keeps_the_layout_of_a_settable_keyboard_by_default() {
 fn turning_the_setting_off_or_disabling_the_device_stops_it() {
     let keyboard = layout_keyboard("kbd", 1);
     let mut off = Config::default();
-    off.set_keep_os_layout("kbd", false);
+    off.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
+        device.keep_os_layout = Some(false);
+    });
     assert!(!keeps_os_layout(&off, &keyboard));
     let mut disabled = Config::default();
-    disabled.set_device_enabled("kbd", false);
+    disabled.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
+        device.enabled = false;
+    });
     assert!(!keeps_os_layout(&disabled, &keyboard));
     let mut on = Config::default();
-    on.set_keep_os_layout("kbd", true);
+    on.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
+        device.keep_os_layout = Some(true);
+    });
     assert!(keeps_os_layout(&on, &keyboard));
 }
 
@@ -40,13 +46,17 @@ fn a_reload_writes_only_the_keyboards_whose_setting_just_took_effect() {
     let devices = [layout_keyboard("kbd", 1), layout_keyboard("other", 2)];
     let keys = |previous: &Config, config: &Config| {
         newly_kept_os_layouts(previous, config, &devices)
-            .map(|dev| dev.config_key.clone())
+            .map(|dev| dev.config_key.to_string())
             .collect::<Vec<_>>()
     };
     let mut off = Config::default();
-    off.set_keep_os_layout("kbd", false);
+    off.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
+        device.keep_os_layout = Some(false);
+    });
     let mut disabled = Config::default();
-    disabled.set_device_enabled("kbd", false);
+    disabled.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
+        device.enabled = false;
+    });
 
     assert_eq!(keys(&off, &Config::default()), ["kbd"]);
     assert_eq!(keys(&disabled, &Config::default()), ["kbd"]);
@@ -80,7 +90,7 @@ fn a_device_side_setting_change_is_seen_on_the_same_route_only() {
 
 #[test]
 fn build_devices_carries_the_settings_revision() {
-    let mut inventory = direct_inventory(Some("SERIAL"), [1, 2, 3, 4]);
+    let mut inventory = direct_inventory(Some("SERIAL"), [1, 2, 3, 4].into());
     inventory.paired[0].settings_revision = 5;
     let devices = build_devices(&Config::default(), &[inventory], &[]);
     assert_eq!(devices[0].settings_revision, 5);
@@ -93,7 +103,7 @@ fn identity_enrichment_keeps_setting_and_layout_transitions() {
         vendor_id: 0x046d,
         product_id: 0xb023,
     });
-    previous.unit_id = [1, 2, 3, 4];
+    previous.unit_id = [1, 2, 3, 4].into();
     previous.capabilities = None;
     let mut next = kbd(1, true, 1);
     next.route = previous.route.clone();
@@ -109,7 +119,7 @@ fn identity_enrichment_keeps_setting_and_layout_transitions() {
         [0]
     );
 
-    next.unit_id = [5, 6, 7, 8];
+    next.unit_id = [5, 6, 7, 8].into();
     assert!(
         settings_moved(std::slice::from_ref(&previous), std::slice::from_ref(&next)).is_empty()
     );
@@ -161,22 +171,26 @@ fn a_reload_withdraws_queued_layout_writes_the_user_opted_out_of() {
     let mut orch = orchestrator(Config::default());
     let kept = Arc::clone(&orch.kept_os_layouts);
     for key in ["kbd", "disabled", "other"] {
-        kept.keep(key);
+        kept.keep(&ConfigKey::legacy_model(key));
     }
     let mut config = Config::default();
-    config.set_keep_os_layout("kbd", false);
-    config.set_device_enabled("disabled", false);
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
+        device.keep_os_layout = Some(false);
+    });
+    config.edit_device(&ConfigKey::legacy_model("disabled"), |device| {
+        device.enabled = false;
+    });
     orch.reload_config(config);
-    assert!(!kept.contains("kbd"));
-    assert!(!kept.contains("disabled"));
-    assert!(kept.contains("other"));
+    assert!(!kept.contains(&ConfigKey::legacy_model("kbd")));
+    assert!(!kept.contains(&ConfigKey::legacy_model("disabled")));
+    assert!(kept.contains(&ConfigKey::legacy_model("other")));
 }
 
 #[test]
 fn a_refresh_checks_a_keyboard_whose_layout_support_shows_up_late() {
     let mut orch = orchestrator(Config::default());
     // A walk that failed: online, capabilities unknown.
-    let mut inventory = direct_inventory(Some("serial-1"), [1, 2, 3, 4]);
+    let mut inventory = direct_inventory(Some("serial-1"), [1, 2, 3, 4].into());
     inventory.paired[0].kind = DeviceKind::Keyboard;
     inventory.paired[0].capabilities = None;
     orch.refresh_inventory(

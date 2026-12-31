@@ -35,8 +35,8 @@ pub use backend::{
     BackendError, HidBackend, HotplugEvent, HotplugStream, NodeId, NodeInfo, RawWriter,
 };
 pub use backlight::{
-    BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
-    BacklightStatus,
+    BacklightChange, BacklightControls, BacklightDuration, BacklightLevel, BacklightMode,
+    BacklightState, BacklightStatus,
 };
 pub use channel::route::{
     DIRECT_DEVICE_INDEX, DeviceRoute, LOGITECH_VENDOR_ID, RECEIVERS, ReceiverBrand,
@@ -45,6 +45,8 @@ pub use channel::route::{
 };
 pub use channel::{ChannelPool, ChannelRegistry, SharedChannel, WeakSharedChannel};
 pub use device_io::{DeviceIoGate, DeviceIoSignal, IoSuspended, device_io_channel};
+pub use hidpp::protocol::DeviceIndex;
+pub use hidpp::protocol::v20::FeatureIndex;
 pub use inventory::hotplug::watch_hotplug;
 pub use inventory::standalone::enumerate_standalone;
 pub use inventory::{Enumerator, InventoryError, enumerate};
@@ -56,7 +58,7 @@ pub use openlogi_core::hid::smartshift::{
 pub use openlogi_core::hid::{OnboardMode, OnboardProfile, OnboardState};
 pub use pairing::{
     Click, DiscoveredDevice, PairingCommand, PairingError, PairingEvent, PairingReceiver,
-    PasskeyMethod, ReceiverFamily, ReceiverSelector, list_pairing_receivers, run_pairing, unpair,
+    PasskeyMethod, ReceiverSelector, list_pairing_receivers, run_pairing, unpair,
 };
 pub use session::gesture::{
     CaptureChannelSlot, CaptureError, CaptureHost, CaptureSessionFailure, CaptureSessionOutcome,

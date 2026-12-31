@@ -118,12 +118,12 @@ pub(super) async fn acquire_and_prepare(
     let switches = prepare_all(devices, |device| async move {
         let started = Instant::now();
         let switch = if let Some(shared) = hardware.registry.lookup(&device.route) {
-            prepare_host_switch_on(&shared, device.slot.get(), PREPARE_TIMEOUT).await?
+            prepare_host_switch_on(&shared, device.slot.into(), PREPARE_TIMEOUT).await?
         } else {
             prepare_host_switch(
                 &hardware.channel_pool,
                 &device.route,
-                device.slot.get(),
+                device.slot.into(),
                 PREPARE_TIMEOUT,
             )
             .await?

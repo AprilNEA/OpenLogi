@@ -6,13 +6,13 @@ use gpui::{AnyElement, App, IntoElement, ParentElement, Styled, div};
 use gpui_kit::component::{Disableable as _, Selectable as _, h_flex, v_flex};
 use openlogi_core::hid::ReportRate;
 
-use crate::state::{AppState, DeviceKey, ReportRateLoad};
+use crate::state::{AppState, ConfigKey, ReportRateLoad};
 use crate::ui::components::Pill;
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{Palette, Typography as _};
 
 pub(super) struct ReportRateFacts {
-    key: DeviceKey,
+    key: ConfigKey,
     load: ReportRateLoad,
     reachable: bool,
     /// A G-series mouse's stored profile owns the rate.

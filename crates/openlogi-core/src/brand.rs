@@ -273,7 +273,7 @@ pub enum DeeplinkCommand {
     /// Open the Add Device window.
     AddDevice,
     /// Takes a [`ForegroundApp::id`](crate::app::ForegroundApp::id), never empty.
-    OpenAppProfile(String),
+    OpenAppProfile(crate::app::AppId),
     /// Open the Flow window.
     OpenFlow,
     /// Open a camera's page on its device information, which leaves the camera off
@@ -342,7 +342,7 @@ impl DeeplinkCommand {
                 Self::OpenDevice(DeviceLink::new(PhysicalDeviceKey::parse(&key)?)?)
             }
             ("add-device", _) => Self::AddDevice,
-            ("open-app-profile", Some(app)) => Self::OpenAppProfile(app),
+            ("open-app-profile", Some(app)) => Self::OpenAppProfile(app.into()),
             ("open-flow", _) => Self::OpenFlow,
             ("open-camera", Some(camera)) => Self::OpenCamera(camera),
             ("preview-camera", Some(camera)) => Self::PreviewCamera(camera),
@@ -395,7 +395,7 @@ mod tests {
     }
 
     fn app(id: &str) -> DeeplinkCommand {
-        DeeplinkCommand::OpenAppProfile(id.to_owned())
+        DeeplinkCommand::OpenAppProfile(id.into())
     }
 
     #[test]

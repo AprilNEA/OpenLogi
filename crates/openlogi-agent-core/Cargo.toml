@@ -14,6 +14,7 @@ publish = false
 axwatch = { workspace = true }
 openlogi-clipboard = { path = "../openlogi-clipboard" }
 openlogi-core = { path = "../openlogi-core", features = ["worker"] }
+openlogi-device-registry.workspace = true
 openlogi-flow = { path = "../openlogi-flow" }
 openlogi-inject = { path = "../openlogi-inject" }
 openlogi-hid = { path = "../openlogi-hid" }
@@ -44,8 +45,6 @@ openlogi-device = { path = "../openlogi-device", features = ["test-support"] }
 # Only to advance virtual time in the DeviceOp/timed timeout test without a
 # real multi-second sleep.
 openlogi-fixture = { workspace = true, features = ["fs"] }
-# Keypad identities the orchestrator tests stand a wired keypad up from.
-openlogi-device-registry = { workspace = true }
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
 

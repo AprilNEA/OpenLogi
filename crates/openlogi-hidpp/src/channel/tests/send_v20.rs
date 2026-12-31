@@ -1,4 +1,5 @@
 use super::*;
+use crate::protocol::{DeviceIndex, v20::FeatureIndex};
 
 #[test]
 fn send_v20_matches_response_by_header_ignoring_unrelated_messages() {
@@ -7,8 +8,8 @@ fn send_v20_matches_response_by_header_ignoring_unrelated_messages() {
         let channel = channel_with_reader(raw).await;
 
         let header = v20::MessageHeader {
-            device_index: 0x01,
-            feature_index: 0x05,
+            device_index: DeviceIndex::new(0x01),
+            feature_index: FeatureIndex::new(0x05),
             function_id: U4::from_lo(0x2),
             software_id: U4::from_lo(0x3),
         };
@@ -19,14 +20,14 @@ fn send_v20_matches_response_by_header_ignoring_unrelated_messages() {
         // none of them may be mistaken for its response.
         let wrong_device = v20::Message::Short(
             v20::MessageHeader {
-                device_index: 0x02,
+                device_index: DeviceIndex::new(0x02),
                 ..header
             },
             [0, 0, 0],
         );
         let wrong_feature = v20::Message::Short(
             v20::MessageHeader {
-                feature_index: 0x06,
+                feature_index: FeatureIndex::new(0x06),
                 ..header
             },
             [0, 0, 0],
@@ -66,8 +67,8 @@ fn send_v20_broadcast_event_does_not_resolve_pending_request() {
         });
 
         let header = v20::MessageHeader {
-            device_index: 0x01,
-            feature_index: 0x05,
+            device_index: DeviceIndex::new(0x01),
+            feature_index: FeatureIndex::new(0x05),
             function_id: U4::from_lo(0x2),
             software_id: U4::from_lo(0x3),
         };
@@ -116,8 +117,8 @@ fn send_v20_response_may_arrive_as_a_different_report_width() {
         let channel = channel_with_reader(raw).await;
 
         let header = v20::MessageHeader {
-            device_index: 0x01,
-            feature_index: 0x05,
+            device_index: DeviceIndex::new(0x01),
+            feature_index: FeatureIndex::new(0x05),
             function_id: U4::from_lo(0x2),
             software_id: U4::from_lo(0x3),
         };
@@ -143,8 +144,8 @@ fn send_v20_error_frame_resolves_to_feature_error() {
         let channel = channel_with_reader(raw).await;
 
         let header = v20::MessageHeader {
-            device_index: 0x01,
-            feature_index: 0x05,
+            device_index: DeviceIndex::new(0x01),
+            feature_index: FeatureIndex::new(0x05),
             function_id: U4::from_lo(0x2),
             software_id: U4::from_lo(0x3),
         };
@@ -169,8 +170,8 @@ fn send_v20_error_frame_with_unmapped_code_is_unsupported_response() {
         let channel = channel_with_reader(raw).await;
 
         let header = v20::MessageHeader {
-            device_index: 0x01,
-            feature_index: 0x05,
+            device_index: DeviceIndex::new(0x01),
+            feature_index: FeatureIndex::new(0x05),
             function_id: U4::from_lo(0x2),
             software_id: U4::from_lo(0x3),
         };
@@ -194,8 +195,8 @@ fn send_v20_write_through_preserves_typed_feature_errors() {
         let channel = channel_with_reader(raw).await;
 
         let header = v20::MessageHeader {
-            device_index: 0x01,
-            feature_index: 0x05,
+            device_index: DeviceIndex::new(0x01),
+            feature_index: FeatureIndex::new(0x05),
             function_id: U4::from_lo(0x2),
             software_id: U4::from_lo(0x3),
         };
@@ -218,9 +219,9 @@ fn send_v20_write_through_preserves_typed_feature_errors() {
 fn v20_error_frame(request_header: v20::MessageHeader, error_code: u8) -> v20::Message {
     let error_header = v20::MessageHeader {
         device_index: request_header.device_index,
-        feature_index: 0xff,
-        function_id: U4::from_hi(request_header.feature_index),
-        software_id: U4::from_lo(request_header.feature_index),
+        feature_index: FeatureIndex::ERROR,
+        function_id: U4::from_hi(request_header.feature_index.get()),
+        software_id: U4::from_lo(request_header.feature_index.get()),
     };
     let mut payload = [0u8; 3];
     payload[0] = nibble::combine(request_header.function_id, request_header.software_id);

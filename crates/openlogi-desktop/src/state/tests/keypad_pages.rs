@@ -32,7 +32,7 @@ fn numpad_state(
             model_info: Some(DeviceModelInfo {
                 entity_count: 4,
                 serial_number: Some("KEYPAD-0001".to_string()),
-                unit_id: [0x4f, 0x4c, 0x44, 0x03],
+                unit_id: [0x4f, 0x4c, 0x44, 0x03].into(),
                 transports: DeviceTransports::default(),
                 model_ids: [0xc354, 0, 0],
                 extended_model_id: 0,
@@ -42,13 +42,7 @@ fn numpad_state(
             hidpp10: false,
         }],
     };
-    let resolver = AssetResolver::new();
-    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[inventory],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
-    });
-    (state, receiver)
+    state_with_inventory(Config::default(), &[inventory])
 }
 
 fn page(number: u8) -> KeypadPage {
@@ -78,7 +72,7 @@ fn only_the_known_keypad_is_a_keypad() {
             name: "Bolt Receiver".to_string(),
             vendor_id: 0x046d,
             product_id: 0xc548,
-            unique_id: Some("BOLT-0001".to_string()),
+            unique_id: Some("BOLT-0001".into()),
         },
         1,
     );
@@ -87,10 +81,9 @@ fn only_the_known_keypad_is_a_keypad() {
 }
 
 fn offline_numpad_state(route_key: &str) -> AppState {
-    let mut config = Config::ephemeral();
-    config.set_device_identity(
-        "serial:keypad-0001",
-        DeviceIdentity {
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model("serial:keypad-0001"), |device| {
+        device.set_identity(DeviceIdentity {
             display_name: "MX Creative Keypad".to_string(),
             kind: DeviceKind::Numpad,
             capabilities: Capabilities::presumed_from_kind(DeviceKind::Numpad),
@@ -99,8 +92,8 @@ fn offline_numpad_state(route_key: &str) -> AppState {
             codename: None,
             driver_id: None,
             registry_model_id: None,
-        },
-    );
+        });
+    });
     let canonical = PhysicalDeviceKey::parse("serial:keypad-0001").unwrap();
     assert!(config.adopt_route(&canonical, route_key, None));
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();

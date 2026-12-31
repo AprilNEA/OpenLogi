@@ -401,7 +401,7 @@ impl PendingRequest {
             match stale_until {
                 None => {
                     trace!(
-                        dev,
+                        dev = dev.get(),
                         feat, func, "hidpp request parked — same header in flight"
                     );
                     // A dropped waker only means the queue changed; re-check
@@ -410,7 +410,7 @@ impl PendingRequest {
                 }
                 Some(expires) => {
                     trace!(
-                        dev,
+                        dev = dev.get(),
                         feat,
                         func,
                         "hidpp request parked — replies with its header are still outstanding"

@@ -6,10 +6,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::hid::DeviceRoute;
+use crate::hid::{DeviceRoute, UsbId};
 
+mod identity;
 mod light;
 
+pub use identity::{ReceiverUid, UnitId};
 pub use light::{
     ChangedOnLight, LightCapabilities, LightState, LightValueRange, LightValueRangeError,
     LightValueUnit,
@@ -64,6 +66,19 @@ impl DeviceKind {
     #[must_use]
     pub const fn is_keyboard_family(self) -> bool {
         matches!(self, Self::Keyboard | Self::Numpad)
+    }
+
+    /// Whether the kind identifies a pointer, independently of measured features.
+    #[must_use]
+    pub const fn is_pointing(self) -> bool {
+        matches!(self, Self::Mouse | Self::Trackball | Self::Touchpad)
+    }
+
+    /// Whether software wheel inversion applies when capabilities are available.
+    /// An unclassified device may have a wheel; a touchpad does not.
+    #[must_use]
+    pub const fn has_scroll_wheel(self) -> bool {
+        matches!(self, Self::Mouse | Self::Trackball | Self::Unknown)
     }
 
     /// The registry field is free-form and case-inconsistent (both `"mouse"` and
@@ -501,7 +516,18 @@ pub struct ReceiverInfo {
     pub product_id: u16,
     /// Deliberately excluded from diagnostics (see
     /// [`crate::diagnostics::ReceiverDiag`]).
-    pub unique_id: Option<String>,
+    pub unique_id: Option<ReceiverUid>,
+}
+
+impl ReceiverInfo {
+    /// The receiver's USB vendor and product identity.
+    #[must_use]
+    pub const fn usb_id(&self) -> UsbId {
+        UsbId {
+            vendor: self.vendor_id,
+            product: self.product_id,
+        }
+    }
 }
 
 /// HID++ `DeviceInformation` (feature 0x0003) snapshot.
@@ -518,7 +544,7 @@ pub struct DeviceModelInfo {
     /// `None` when the device lacks the optional serial-number function.
     pub serial_number: Option<String>,
     /// Unique to the physical unit, unlike the model-level fields around it.
-    pub unit_id: [u8; 4],
+    pub unit_id: UnitId,
     /// Defines the slot order of [`Self::model_ids`].
     pub transports: DeviceTransports,
     /// Per-transport PIDs for the transports enabled in [`Self::transports`],
@@ -541,7 +567,7 @@ impl DeviceModelInfo {
     /// The string the depot `manifest.json` uses for its `modelId` field: an MX
     /// Master 4 with `extended_model_id = 0x02` and `model_ids[0] = 0xb042`
     /// resolves to `"2b042"`. Per-device configuration is keyed by
-    /// [`crate::device_order::DeviceIdentity::config_key`], not by this.
+    /// [`crate::device_order::DeviceIdentity::physical_key`], not by this.
     #[must_use]
     pub fn model_key(&self) -> String {
         format!("{:x}{:04x}", self.extended_model_id, self.model_ids[0])
@@ -672,7 +698,7 @@ pub struct StandaloneDevice {
     /// Device serial, when the HID backend exposes one.
     pub serial_number: Option<String>,
     /// Raw HID drivers may use zeroes when no such field exists.
-    pub unit_id: [u8; 4],
+    pub unit_id: UnitId,
     /// Identity classification. Capability fields gate controls.
     pub kind: DeviceKind,
     /// Whether this interface was present in the latest completed scan.
@@ -716,7 +742,7 @@ mod tests {
     use super::{
         BatteryAttention, BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceInventory,
         DeviceKind, DeviceModelInfo, DeviceTransports, LightValueRange, LightValueUnit, LockKey,
-        ModelTransport, PairedDevice, ReceiverInfo, prettify_codename,
+        ModelTransport, PairedDevice, ReceiverInfo, UnitId, prettify_codename,
     };
 
     #[test]
@@ -813,7 +839,7 @@ mod tests {
                 name: "Logi Bolt Receiver".to_string(),
                 vendor_id: 0x046d,
                 product_id: 0xc548,
-                unique_id: Some("receiver-1".to_string()),
+                unique_id: Some("receiver-1".into()),
             },
             paired: vec![PairedDevice {
                 slot,
@@ -829,7 +855,7 @@ mod tests {
                 model_info: Some(DeviceModelInfo {
                     entity_count: 1,
                     serial_number: Some("serial-1".to_string()),
-                    unit_id: [1, 2, 3, 4],
+                    unit_id: [1, 2, 3, 4].into(),
                     transports: DeviceTransports {
                         usb: true,
                         equad: true,
@@ -880,7 +906,7 @@ mod tests {
         let model = DeviceModelInfo {
             entity_count: 3,
             serial_number: None,
-            unit_id: [0, 0, 0, 0],
+            unit_id: UnitId::UNKNOWN,
             transports: DeviceTransports {
                 usb: true,
                 equad: true,
@@ -1123,12 +1149,14 @@ mod tests {
 
     #[test]
     fn light_ranges_quantize_without_leaving_the_advertised_grid() {
+        use crate::hid::Percent;
+
         let range = LightValueRange::new(20, 250, 10, LightValueUnit::Lumens).expect("valid range");
-        assert_eq!(range.native_for_percent(0), Some(20));
-        assert_eq!(range.native_for_percent(50), Some(140));
-        assert_eq!(range.native_for_percent(100), Some(250));
+        assert_eq!(range.native_for_percent(Percent::ZERO), 20);
+        assert_eq!(range.native_for_percent(Percent::clamped(50)), 140);
+        assert_eq!(range.native_for_percent(Percent::MAX), 250);
         assert_eq!(range.quantize(249), 250);
-        assert!(range.contains(range.native_for_percent(65).expect("mapped value")));
+        assert_eq!(range.native_for_percent(Percent::clamped(65)), 170);
     }
 
     #[test]
@@ -1161,6 +1189,29 @@ mod tests {
             DeviceKind::Unknown,
         ] {
             assert!(!kind.is_keyboard_family(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn pointing_and_wheel_families_keep_touchpad_and_unknown_distinct() {
+        for (kind, pointing, wheel) in [
+            (DeviceKind::Mouse, true, true),
+            (DeviceKind::Trackball, true, true),
+            (DeviceKind::Touchpad, true, false),
+            (DeviceKind::Unknown, false, true),
+            (DeviceKind::Keyboard, false, false),
+            (DeviceKind::Numpad, false, false),
+            (DeviceKind::Presenter, false, false),
+            (DeviceKind::Remote, false, false),
+            (DeviceKind::Tablet, false, false),
+            (DeviceKind::Gamepad, false, false),
+            (DeviceKind::Joystick, false, false),
+            (DeviceKind::Headset, false, false),
+            (DeviceKind::Camera, false, false),
+            (DeviceKind::Light, false, false),
+        ] {
+            assert_eq!(kind.is_pointing(), pointing, "{kind:?}");
+            assert_eq!(kind.has_scroll_wheel(), wheel, "{kind:?}");
         }
     }
 }

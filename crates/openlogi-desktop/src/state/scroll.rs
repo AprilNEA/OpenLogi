@@ -2,7 +2,7 @@
 
 use tracing::debug;
 
-use openlogi_core::config::{Config, MomentumScrolling};
+use openlogi_core::config::{Config, ConfigKey, MomentumScrolling};
 
 use crate::state::devices::DeviceRecord;
 
@@ -61,13 +61,13 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             debug!("no persistent device key — invert-scroll change ignored");
             return events;
         };
         self.config
-            .edit(|config| config.set_invert_scroll(&key, invert));
+            .edit(|config| config.edit_device(&key, |device| device.invert_scroll = invert));
         self.persist_and_reload("invert scroll");
         events
     }
@@ -99,7 +99,7 @@ impl AppState {
         };
         self.config
             .devices
-            .get(record.config_key.as_str())
+            .get(&record.config_key)
             .is_some_and(|device| {
                 device.links.iter().any(|(route, link)| {
                     route != &record.route_key
@@ -114,7 +114,7 @@ impl AppState {
     ) -> StateEvents {
         let events = self.for_current_device(StateEvent::DeviceConfigChanged);
         let Some((key, supported)) = self.current_record().and_then(|record| {
-            let key = record.persistent_config_key()?.to_string();
+            let key = record.persistent_config_key()?.clone();
             Some((
                 key,
                 record
@@ -142,7 +142,7 @@ impl AppState {
     pub fn current_smooth_wheel(&self) -> bool {
         self.current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .is_some_and(|key| self.config.smooth_wheel(key))
+            .is_some_and(|key| self.config.device(key).smooth_wheel)
     }
 
     /// The active device's effective momentum-scrolling settings: its own,
@@ -193,16 +193,16 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             debug!("no persistent device key — smooth-wheel change ignored");
             return events;
         };
-        if self.config.smooth_wheel(&key) == enabled {
+        if self.config.device(&key).smooth_wheel == enabled {
             return events;
         }
         self.config
-            .edit(|config| config.set_smooth_wheel(&key, enabled));
+            .edit(|config| config.edit_device(&key, |device| device.smooth_wheel = enabled));
         self.persist_and_reload("smooth wheel");
         events
     }
@@ -219,7 +219,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             debug!("no persistent device key — glide and smooth-wheel change ignored");
             return events;
@@ -228,16 +228,14 @@ impl AppState {
             enabled,
             ..self.config.momentum_scrolling(&key)
         };
-        if self.config.smooth_wheel(&key) == enabled
+        if self.config.device(&key).smooth_wheel == enabled
             && self.config.momentum_scrolling(&key).enabled == enabled
         {
             return events;
         }
-        let override_value =
-            (momentum != self.config.app_settings.momentum_scrolling).then_some(momentum);
         self.config.edit(|config| {
-            config.set_smooth_wheel(&key, enabled);
-            config.set_device_momentum_scrolling(&key, override_value);
+            config.edit_device(&key, |device| device.smooth_wheel = enabled);
+            config.set_device_momentum_scrolling(&key, momentum);
         });
         self.persist_and_reload("glide and smooth wheel");
         events
@@ -246,21 +244,21 @@ impl AppState {
 
 pub(crate) fn set_scroll_resolution_if_supported(
     config: &mut Config,
-    key: &str,
+    key: &ConfigKey,
     supported: bool,
     resolution: Option<openlogi_core::config::ScrollResolution>,
 ) -> bool {
     if !supported {
         return false;
     }
-    config.set_scroll_resolution(key, resolution);
+    config.edit_device(key, |device| device.scroll_resolution = resolution);
     true
 }
 
 #[cfg(test)]
 mod tests {
-    use openlogi_core::config::{Config, DeviceConfig, LinkConfig, LinkOverrides};
-    use openlogi_core::device::{Capabilities, DeviceKind};
+    use openlogi_core::config::{Config, ConfigKey, DeviceConfig, LinkConfig, LinkOverrides};
+    use openlogi_core::device::{Capabilities, DeviceKind, UnitId};
 
     use crate::services::assets::AssetResolver;
     use crate::state::Sources;
@@ -271,9 +269,9 @@ mod tests {
     impl AppState {
         /// Lets a test pin `config_key` / `route_key` independently of any real HID++
         /// probe.
-        fn set_current_record_for_test(&mut self, config_key: &str, route_key: &str) {
+        fn set_current_record_for_test(&mut self, config_key: &ConfigKey, route_key: &str) {
             let record = DeviceRecord {
-                config_key: config_key.to_string(),
+                config_key: config_key.clone(),
                 canonical_key: None,
                 persistent: true,
                 route_key: route_key.to_string(),
@@ -285,13 +283,12 @@ mod tests {
                 codename: None,
                 wpid: None,
                 serial_number: None,
-                unit_id: [0; 4],
+                unit_id: UnitId::UNKNOWN,
                 driver_id: None,
                 registry_model_id: None,
                 route: None,
                 receiver_brand: None,
-                capture_id: None,
-                camera_pan_tilt: None,
+                camera: None,
                 kind: DeviceKind::Mouse,
                 capabilities: None,
                 hidpp10: false,
@@ -330,9 +327,11 @@ mod tests {
             );
         }
         let mut config = Config::default();
-        config.devices.insert("unit:6be9d300".to_string(), device);
+        config
+            .devices
+            .insert(ConfigKey::legacy_model("unit:6be9d300"), device);
         let mut state = test_state(config);
-        state.set_current_record_for_test("unit:6be9d300", links[0].0);
+        state.set_current_record_for_test(&ConfigKey::legacy_model("unit:6be9d300"), links[0].0);
         state
     }
 

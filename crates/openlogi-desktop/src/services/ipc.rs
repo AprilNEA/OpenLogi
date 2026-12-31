@@ -54,7 +54,7 @@ use openlogi_ipc::{
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
-use crate::state::{DeviceKey, FlowPairingRefusal, RemovalOrigin};
+use crate::state::{ConfigKey, FlowPairingRefusal, RemovalOrigin, WriteId};
 
 mod launch;
 mod link;
@@ -81,10 +81,10 @@ pub use request::{
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DisableKeysRequestContext {
-    pub(crate) key: DeviceKey,
+    pub(crate) key: ConfigKey,
     pub(crate) route: DeviceRoute,
     pub(crate) route_generation: u64,
-    pub(crate) request_id: u64,
+    pub(crate) request_id: WriteId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,7 +92,7 @@ pub(crate) enum ConfigReloadContext {
     General,
     DisableKeys(DisableKeysRequestContext),
     /// An externally adopted file, independent of device routes.
-    Reconciled(u64),
+    Reconciled(WriteId),
 }
 
 /// This is a retry cadence, not a poll: once connected, nothing here runs on a
@@ -120,9 +120,9 @@ pub enum GuiUpdate {
     /// log line.
     LightCommandResult {
         /// The light that issued the command.
-        key: DeviceKey,
+        key: ConfigKey,
         /// Monotonic; used to ignore stale results.
-        request_id: u64,
+        request_id: WriteId,
         /// The control whose write produced this result.
         command: LightCommand,
         /// Agent acceptance or typed device failure.
@@ -146,7 +146,7 @@ pub enum GuiUpdate {
     /// typed refusal. Answers [`SetDpi`].
     DpiWritten {
         /// The device that was written.
-        key: DeviceKey,
+        key: ConfigKey,
         /// Which write this answers: [`SetDpi::write`].
         write: crate::state::WriteId,
         /// The DPI that was written.
@@ -158,7 +158,7 @@ pub enum GuiUpdate {
     /// state it took, or the typed refusal. Answers [`SetFnLock`].
     FnLockWritten {
         /// The keyboard that was written.
-        key: DeviceKey,
+        key: ConfigKey,
         /// The local write this answers.
         write: crate::state::WriteId,
         /// The echoed state, or why the write did not land.
@@ -168,7 +168,7 @@ pub enum GuiUpdate {
     /// rate it took, or the typed refusal. Answers [`SetReportRate`].
     ReportRateWritten {
         /// The mouse that was written.
-        key: DeviceKey,
+        key: ConfigKey,
         /// The local write this answers.
         write: crate::state::WriteId,
         /// The rate list belongs to the connection the write went out on, so an answer
@@ -181,7 +181,7 @@ pub enum GuiUpdate {
     /// the speed it took, or the typed refusal. Answers [`SetPointerSpeed`].
     PointerSpeedWritten {
         /// The mouse that was written.
-        key: DeviceKey,
+        key: ConfigKey,
         /// The local write this answers.
         write: crate::state::WriteId,
         /// The read-back, or why the write did not land.
@@ -191,7 +191,7 @@ pub enum GuiUpdate {
     /// level it took, or the typed refusal. Answers [`SetSidetone`].
     SidetoneWritten {
         /// The headset that was written.
-        key: DeviceKey,
+        key: ConfigKey,
         /// The local write this answers.
         write: crate::state::WriteId,
         /// The confirmed level, or why the write did not land.
@@ -202,7 +202,7 @@ pub enum GuiUpdate {
     /// [`SetForceSensing`].
     ForceSensingWritten {
         /// The device that was written.
-        key: DeviceKey,
+        key: ConfigKey,
         /// Which write this answers: [`SetForceSensing::write`].
         write: crate::state::WriteId,
         /// The force that was written: [`SetForceSensing::force`].
@@ -215,7 +215,7 @@ pub enum GuiUpdate {
     /// [`SetBacklight`].
     BacklightWritten {
         /// The keyboard that was written.
-        key: DeviceKey,
+        key: ConfigKey,
         /// An answer is stale once the keyboard moves, like
         /// [`Self::ReportRateWritten`]'s.
         route: DeviceRoute,
@@ -229,7 +229,7 @@ pub enum GuiUpdate {
     /// [`RenameEasySwitchHost`].
     EasySwitchHostRenamed {
         /// The device that was written.
-        key: DeviceKey,
+        key: ConfigKey,
         /// An answer is stale once the device moves, like
         /// [`Self::ReportRateWritten`]'s.
         route: DeviceRoute,
@@ -638,7 +638,7 @@ mod tests {
 
     fn some_route() -> DeviceRoute {
         DeviceRoute::Bolt {
-            receiver_uid: "test-receiver".to_owned(),
+            receiver_uid: "test-receiver".into(),
             slot: 1,
         }
     }
@@ -723,10 +723,10 @@ mod tests {
         let (update_tx, mut updates) = mpsc::unbounded_channel();
         let (commands, mut cmd_rx) = mpsc::unbounded_channel();
         let context = DisableKeysRequestContext {
-            key: DeviceKey::from("keyboard"),
+            key: ConfigKey::legacy_model("keyboard"),
             route: some_route(),
             route_generation: 3,
-            request_id: 7,
+            request_id: WriteId::next(),
         };
         commands
             .send(ReloadConfig::disable_keys(context.clone(), ConfigRevision::of("saved")).into())
@@ -804,7 +804,7 @@ mod tests {
             std::future::pending(),
         );
         let chosen = |device: &str, power, brightness, temperature| ChosenLight {
-            device: device.to_owned(),
+            device: ConfigKey::legacy_model(device),
             power,
             brightness,
             temperature,
@@ -880,7 +880,7 @@ mod tests {
     #[test]
     fn owed_saves_merge_their_chosen_controls_by_light_at_the_latest_revision() {
         let chosen = |device: &str, power, brightness, temperature| ChosenLight {
-            device: device.to_owned(),
+            device: ConfigKey::legacy_model(device),
             power,
             brightness,
             temperature,
@@ -926,10 +926,10 @@ mod tests {
     #[test]
     fn regression_coalesced_reload_must_not_accept_an_earlier_revision() {
         let context = DisableKeysRequestContext {
-            key: DeviceKey::from("keyboard-a"),
+            key: ConfigKey::legacy_model("keyboard-a"),
             route: some_route(),
             route_generation: 3,
-            request_id: 7,
+            request_id: WriteId::next(),
         };
         let mut owed = OwedReloads::default();
         owed.save(ReloadConfig::disable_keys(
@@ -965,21 +965,23 @@ mod tests {
 
     #[test]
     fn coalesced_reconciliation_only_accepts_its_own_revision() {
+        let first = WriteId::next();
+        let second = WriteId::next();
         let mut owed = OwedReloads::default();
         owed.save(ReloadConfig::reconciled(
-            1,
+            first,
             ConfigRevision::of("adopted R3"),
         ));
         owed.save(ReloadConfig::reconciled(
-            2,
+            second,
             ConfigRevision::of("adopted R4"),
         ));
         let reload = owed.save.expect("one batched reload");
         let (updates, mut received) = mpsc::unbounded_channel();
         request::Request::deliver(reload, Ok(Ok(SavedConfigVerdict::Accepted)), &updates);
         for (expected_id, expected_verdict) in [
-            (1, SavedConfigVerdict::FileChangedAfterSave),
-            (2, SavedConfigVerdict::Accepted),
+            (first, SavedConfigVerdict::FileChangedAfterSave),
+            (second, SavedConfigVerdict::Accepted),
         ] {
             let Ok(GuiUpdate::ConfigReloadResult { context, result }) = received.try_recv() else {
                 panic!("each adoption receives its own verdict");
@@ -993,10 +995,10 @@ mod tests {
     #[test]
     fn owed_saves_preserve_each_transaction_context_at_the_latest_file_revision() {
         let context = DisableKeysRequestContext {
-            key: DeviceKey::from("keyboard"),
+            key: ConfigKey::legacy_model("keyboard"),
             route: some_route(),
             route_generation: 3,
-            request_id: 7,
+            request_id: WriteId::next(),
         };
         let mut owed = OwedReloads::default();
         owed.save(ReloadConfig::disable_keys(
@@ -1004,7 +1006,7 @@ mod tests {
             ConfigRevision::of("first"),
         ));
         let chosen = ChosenLight {
-            device: "light".into(),
+            device: ConfigKey::legacy_model("light"),
             power: true,
             brightness: false,
             temperature: false,
@@ -1055,13 +1057,13 @@ mod tests {
     #[test]
     fn coalesced_reload_keeps_per_device_verdicts_and_preserves_failures() {
         let first = DisableKeysRequestContext {
-            key: DeviceKey::from("keyboard-a"),
+            key: ConfigKey::legacy_model("keyboard-a"),
             route: some_route(),
             route_generation: 3,
-            request_id: 7,
+            request_id: WriteId::next(),
         };
         let second = DisableKeysRequestContext {
-            key: DeviceKey::from("keyboard-b"),
+            key: ConfigKey::legacy_model("keyboard-b"),
             route: DeviceRoute::Bolt {
                 receiver_uid: "test-receiver".into(),
                 slot: 2,
@@ -1135,13 +1137,13 @@ mod tests {
         let (update_tx, mut updates) = mpsc::unbounded_channel();
         let (commands, mut cmd_rx) = mpsc::unbounded_channel();
         let first = DisableKeysRequestContext {
-            key: DeviceKey::from("keyboard-a"),
+            key: ConfigKey::legacy_model("keyboard-a"),
             route: some_route(),
             route_generation: 3,
-            request_id: 7,
+            request_id: WriteId::next(),
         };
         let second = DisableKeysRequestContext {
-            key: DeviceKey::from("keyboard-b"),
+            key: ConfigKey::legacy_model("keyboard-b"),
             route: DeviceRoute::Bolt {
                 receiver_uid: "test-receiver".into(),
                 slot: 2,
@@ -1686,7 +1688,7 @@ mod tests {
                 SetFnLock {
                     route: some_route(),
                     fn_lock: true,
-                    key: DeviceKey::from("keyboard"),
+                    key: ConfigKey::legacy_model("keyboard"),
                     write: crate::state::WriteId::next(),
                 }
                 .into(),
@@ -1808,7 +1810,10 @@ mod tests {
         let mut effects = ScriptedEffects::answering([Ok(first_agent), Ok(second_agent)]);
         let (update_tx, mut updates) = mpsc::unbounded_channel();
         let (commands, mut cmd_rx) = mpsc::unbounded_channel();
-        let key = DeviceKey::from("litra-glow");
+        let key = ConfigKey::legacy_model("litra-glow");
+        let first = WriteId::next();
+        let second = WriteId::next();
+        let third = WriteId::next();
         let send_light = |request_id, command| {
             commands
                 .send(
@@ -1822,14 +1827,17 @@ mod tests {
                 )
                 .unwrap();
         };
-        send_light(1, LightCommand::BrightnessPercent(65));
+        send_light(
+            first,
+            LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(65)),
+        );
         commands
             .send(
                 SetLightManualPower {
                     route: some_route(),
                     enabled: false,
                     key: key.clone(),
-                    request_id: 2,
+                    request_id: second,
                 }
                 .into(),
             )
@@ -1865,8 +1873,8 @@ mod tests {
                 assert_eq!(
                     settled,
                     vec![
-                        (1, LightCommand::BrightnessPercent(65)),
-                        (2, LightCommand::Power(false)),
+                        (first, LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(65))),
+                        (second, LightCommand::Power(false)),
                     ],
                     "every in-flight light command must settle on disconnect"
                 );
@@ -1876,15 +1884,15 @@ mod tests {
                 tokio::time::sleep(RECONNECT_DELAY * 2).await;
                 assert!(updates.try_recv().is_err());
 
-                send_light(3, LightCommand::BrightnessPercent(90));
+                send_light(third, LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(90)));
                 assert!(matches!(
                     bounded("post-reconnect SetLight", updates.recv()).await,
                     Some(GuiUpdate::LightCommandResult {
                         key: got_key,
-                        request_id: 3,
-                        command: LightCommand::BrightnessPercent(90),
+                        request_id,
+                        command: LightCommand::BrightnessPercent(percent),
                         result: Ok(()),
-                    }) if got_key == key
+                    }) if got_key == key && request_id == third && percent.into_inner() == 90
                 ));
             }) => {}
         }

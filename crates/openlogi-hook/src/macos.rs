@@ -226,23 +226,25 @@ impl HookBackend for Backend {
         taps.truncate(count as usize);
 
         taps.into_iter()
-            .map(|t| EventTapInfo {
-                tap_id: t.eventTapID,
-                location: match t.tapPoint {
-                    objc2_core_graphics::CGEventTapLocation::HIDEventTap => TapLocation::Hid,
-                    objc2_core_graphics::CGEventTapLocation::SessionEventTap => {
-                        TapLocation::Session
-                    }
-                    objc2_core_graphics::CGEventTapLocation::AnnotatedSessionEventTap => {
-                        TapLocation::AnnotatedSession
-                    }
-                    other => TapLocation::Other(other.0),
-                },
-                active: t.options == objc2_core_graphics::CGEventTapOptions::Default,
-                enabled: t.enabled,
-                owner_pid: t.tappingProcess,
-                owner_name: process_name(t.tappingProcess),
-                target_pid: (t.processBeingTapped != 0).then_some(t.processBeingTapped),
+            .filter_map(|t| {
+                Some(EventTapInfo {
+                    tap_id: t.eventTapID,
+                    location: match t.tapPoint {
+                        objc2_core_graphics::CGEventTapLocation::HIDEventTap => TapLocation::Hid,
+                        objc2_core_graphics::CGEventTapLocation::SessionEventTap => {
+                            TapLocation::Session
+                        }
+                        objc2_core_graphics::CGEventTapLocation::AnnotatedSessionEventTap => {
+                            TapLocation::AnnotatedSession
+                        }
+                        other => TapLocation::Other(other.0),
+                    },
+                    active: t.options == objc2_core_graphics::CGEventTapOptions::Default,
+                    enabled: t.enabled,
+                    owner_pid: openlogi_core::app::ProcessId::try_from(t.tappingProcess).ok()?,
+                    owner_name: process_name(t.tappingProcess),
+                    target_pid: openlogi_core::app::ProcessId::try_from(t.processBeingTapped).ok(),
+                })
             })
             .collect()
     }

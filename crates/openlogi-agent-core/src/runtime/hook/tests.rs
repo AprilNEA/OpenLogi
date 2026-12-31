@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::runtime::FocusBinding;
+use openlogi_core::app::ProcessId;
 use openlogi_core::binding::{GESTURE_SWIPE_THRESHOLD, LongPressBinding};
 use openlogi_core::config::KeyModifiers;
 
@@ -46,13 +47,7 @@ fn test_dispatcher() -> (
         executor: super::super::ActionExecutor {
             dpi_cycle: Arc::new(RwLock::new(crate::DpiCycles::default())),
             pointer_speeds: Arc::default(),
-            access: crate::hardware::DeviceAccess {
-                channel: Arc::new(RwLock::new(None)),
-                registry: openlogi_hid::ChannelRegistry::default(),
-                receiver_access: crate::receiver_access::ReceiverAccess::default(),
-                device_io: openlogi_hid::device_io_channel().1,
-                transport_turns: crate::hardware::TransportTurns::default(),
-            },
+            access: crate::test_support::device_access(),
             requests: action_ring,
         },
         buttons: owner.input(),
@@ -389,19 +384,20 @@ fn rejected_key_edges_fail_open() {
 #[test]
 fn queued_key_action_retains_its_press_time_target() {
     let (dispatcher, mut owner, _events) = test_dispatcher();
-    let keycode = 0x7a;
+    let key = FunctionKey::F1;
     let modifiers = KeyModifiers::default();
     let bindings = Arc::new(RwLock::new(BTreeMap::from([(
-        KeyTrigger { keycode, modifiers },
+        KeyTrigger { key, modifiers },
         Action::BrowserBack,
     )])));
     let (actions, queued) = mpsc::sync_channel(1);
-    let target = ActionDispatchTarget::SafariProcess(417);
+    let target =
+        ActionDispatchTarget::SafariProcess(openlogi_core::app::ProcessId::new(417).unwrap());
 
     assert_eq!(
         handle_key(
             KeyEvent {
-                keycode,
+                key,
                 pressed: true,
                 modifiers: KeyModifiers::default(),
             },
@@ -414,7 +410,7 @@ fn queued_key_action_retains_its_press_time_target() {
     );
     assert_eq!(
         queued.recv().expect("action should be queued"),
-        (Action::BrowserBack, target, PressControl::Key(keycode))
+        (Action::BrowserBack, target, PressControl::Key(key))
     );
     assert!(owner.shutdown());
 }
@@ -432,17 +428,17 @@ fn held_actions_on_a_key_run_as_held_presses() {
         Action::HoldModifier("Ctrl+Shift".parse().expect("valid modifiers")),
     ] {
         let (dispatcher, mut owner, events) = test_dispatcher();
-        let keycode = 0x7a;
+        let key = FunctionKey::F1;
         let modifiers = KeyModifiers::default();
         let bindings = Arc::new(RwLock::new(BTreeMap::from([(
-            KeyTrigger { keycode, modifiers },
+            KeyTrigger { key, modifiers },
             action,
         )])));
         let (actions, queued) = mpsc::sync_channel(1);
         let key = |pressed| {
             handle_key(
                 KeyEvent {
-                    keycode,
+                    key,
                     pressed,
                     modifiers,
                 },
@@ -473,10 +469,10 @@ fn key_bound_to_easy_switch_passes_through_without_a_firing_device() {
     // A function key carries no device, so dispatching an Easy-Switch action
     // from it would move the selected device instead of the keyboard pressed.
     let (dispatcher, mut owner, _events) = test_dispatcher();
-    let keycode = 0x7a;
+    let key = FunctionKey::F1;
     let modifiers = KeyModifiers::default();
     let bindings = Arc::new(RwLock::new(BTreeMap::from([(
-        KeyTrigger { keycode, modifiers },
+        KeyTrigger { key, modifiers },
         Action::EasySwitchChannel2,
     )])));
     let (actions, queued) = mpsc::sync_channel(1);
@@ -484,7 +480,7 @@ fn key_bound_to_easy_switch_passes_through_without_a_firing_device() {
     assert_eq!(
         handle_key(
             KeyEvent {
-                keycode,
+                key,
                 pressed: true,
                 modifiers,
             },
@@ -610,7 +606,7 @@ fn pointer_press_judges_the_binding_layer_that_the_press_reads() {
     let mut maps = HookMaps {
         bindings: BTreeMap::from([(ButtonId::Back, Action::BrowserBack.into())]),
         shift_bindings: BTreeMap::from([(ButtonId::Back, Action::Copy.into())]),
-        selected_device: Some("mouse".into()),
+        selected_device: Some(ConfigKey::legacy_model("mouse")),
         pointer: Some(PointerSelection::new(
             PointerTarget::Desktop,
             BTreeSet::from([ButtonId::Back]),
@@ -622,7 +618,7 @@ fn pointer_press_judges_the_binding_layer_that_the_press_reads() {
     assert_eq!(focus(&maps, ButtonId::Forward), Some(FocusBinding::Shared));
     // No app profile changes the G-Shift layer, so focus shares its binding
     // even where the base layer differs.
-    maps.shift_held.insert("mouse".into());
+    maps.shift_held.insert(ConfigKey::legacy_model("mouse"));
     assert_eq!(
         maps.press_binding(ButtonId::Back).0,
         Some(Action::Copy.into())
@@ -645,10 +641,14 @@ fn queued_unidentified_pointer_action_retains_its_press_time_target() {
     };
     let mut routes = Vec::new();
     for (pressed_safari, later_safari, current_pointer) in [
-        (Some(417), None, PointerTarget::Unavailable),
-        (None, Some(518), PointerTarget::Unavailable),
-        (Some(417), Some(518), PointerTarget::Unavailable),
-        (Some(417), None, PointerTarget::Desktop),
+        (ProcessId::new(417), None, PointerTarget::Unavailable),
+        (None, ProcessId::new(518), PointerTarget::Unavailable),
+        (
+            ProcessId::new(417),
+            ProcessId::new(518),
+            PointerTarget::Unavailable,
+        ),
+        (ProcessId::new(417), None, PointerTarget::Desktop),
     ] {
         let (dispatcher, mut owner, events) = test_dispatcher();
         let hooks = Arc::new(RwLock::new(HookMaps {
@@ -717,9 +717,9 @@ fn queued_unidentified_pointer_action_retains_its_press_time_target() {
     assert_eq!(
         routes,
         [
-            (Some(417), false),
+            (ProcessId::new(417), false),
             (None, true),
-            (Some(417), false),
+            (ProcessId::new(417), false),
             (None, false)
         ]
     );
@@ -762,7 +762,7 @@ fn safari_target_never_relaxes_device_isolation() {
                         &[],
                         &hooks,
                         &dispatcher,
-                        || { Some(417) }
+                        || { ProcessId::new(417) }
                     ),
                     EventDisposition::PassThrough
                 );
@@ -828,7 +828,7 @@ fn resolve_gesture_click_falls_back_when_click_is_absent() {
 #[test]
 fn held_gshift_replaces_a_gesture_button_with_its_shifted_binding() {
     let mut maps = HookMaps {
-        selected_device: Some("g502".into()),
+        selected_device: Some(ConfigKey::legacy_model("g502")),
         ..HookMaps::default()
     };
     maps.gestures.insert(ButtonId::Back, BTreeMap::new());
@@ -838,7 +838,7 @@ fn held_gshift_replaces_a_gesture_button_with_its_shifted_binding() {
     let (binding, is_gesture) = maps.press_binding(ButtonId::Back);
     assert!(is_gesture && binding.is_none());
 
-    maps.shift_held.insert("g502".into());
+    maps.shift_held.insert(ConfigKey::legacy_model("g502"));
     let (binding, is_gesture) = maps.press_binding(ButtonId::Back);
     assert!(!is_gesture);
     assert_eq!(binding, Some(Binding::Single(Action::Copy)));
@@ -864,7 +864,7 @@ fn m650_route() -> openlogi_hid::DeviceRoute {
 }
 
 fn m650_session(epoch: u64) -> crate::runtime::HidppSessionId {
-    crate::runtime::HidppSessionId::with_epoch("m650", epoch)
+    crate::runtime::HidppSessionId::with_epoch(&ConfigKey::legacy_model("m650"), epoch)
 }
 
 #[test]
@@ -1071,12 +1071,12 @@ fn bolt_route(slot: u8) -> openlogi_hid::DeviceRoute {
 fn mx_master_3s_diverting_middle() -> HookMaps {
     let mut maps = HookMaps {
         bindings: BTreeMap::from([(ButtonId::MiddleClick, Action::ShowActionsRing.into())]),
-        selected_device: Some("mx-master-3s".into()),
+        selected_device: Some(ConfigKey::legacy_model("mx-master-3s")),
         selected_route: Some(bolt_route(2)),
         ..HookMaps::default()
     };
     maps.diverted_buttons.record(
-        &crate::runtime::HidppSessionId::with_epoch("mx-master-3s", 7),
+        &crate::runtime::HidppSessionId::with_epoch(&ConfigKey::legacy_model("mx-master-3s"), 7),
         &bolt_route(2),
         ButtonId::MiddleClick,
     );
@@ -1105,7 +1105,7 @@ fn an_unattributed_press_of_a_button_the_selected_device_diverted_stays_native()
     );
     // The release follows its press even when the session ends in between.
     hooks.write().expect("maps").diverted_buttons.release(
-        &crate::runtime::HidppSessionId::with_epoch("mx-master-3s", 7),
+        &crate::runtime::HidppSessionId::with_epoch(&ConfigKey::legacy_model("mx-master-3s"), 7),
     );
     assert_eq!(
         handle_button(

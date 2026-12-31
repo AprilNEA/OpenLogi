@@ -140,7 +140,8 @@ fn minisign_public_key() -> Option<&'static str> {
         .filter(|key| !key.is_empty())
 }
 
-fn release_arch() -> &'static str {
+/// Architecture label shared by the release feed and diagnostics.
+pub(crate) fn release_arch() -> &'static str {
     match std::env::consts::ARCH {
         "aarch64" => "arm64",
         arch => arch,
@@ -382,7 +383,7 @@ mod tests {
             let (commands, _) = tokio::sync::mpsc::unbounded_channel();
             let state = cx.new(|_| {
                 AppState::new(Sources::in_memory(
-                    Config::ephemeral(),
+                    Config::default(),
                     &AssetResolver::new(),
                     commands,
                 ))
@@ -415,7 +416,7 @@ mod tests {
             let (commands, _) = tokio::sync::mpsc::unbounded_channel();
             let state = cx.new(|_| {
                 AppState::new(Sources::in_memory(
-                    Config::ephemeral(),
+                    Config::default(),
                     &AssetResolver::new(),
                     commands,
                 ))
@@ -455,7 +456,7 @@ mod tests {
             let state = cx.new(|_| {
                 AppState::new(Sources {
                     persistence: ConfigPersistence::ReadOnly("read-only".into()),
-                    ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+                    ..Sources::in_memory(Config::default(), &resolver, commands)
                 })
             });
             AppState::set_global(state, cx);

@@ -22,14 +22,14 @@ use gpui_kit::component::{
 };
 use openlogi_core::hid::ForceSensingInfo;
 
-use crate::state::{AppState, DeviceKey, ForceSensingLoad};
+use crate::state::{AppState, ConfigKey, ForceSensingLoad};
 use crate::ui::commit_slider::{DeviceSlider, SliderRange};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{Palette, Typography as _};
 
 pub(super) struct ForceSensingFacts {
-    key: DeviceKey,
+    key: ConfigKey,
     load: ForceSensingLoad,
     /// `None` while the slider must not show.
     reading: Option<ForceSensingInfo>,
@@ -204,7 +204,8 @@ mod tests {
     use super::super::view::MouseModelView;
     use crate::services::i18n::LOCALE_LOCK;
     use crate::services::ipc::{Command, SetForceSensing};
-    use crate::state::tests::force_sensing::{PANEL, answer_force_read, install, mouse_state};
+    use crate::state::tests::force_sensing::{PANEL, answer_force_read, mouse_state};
+    use crate::state::tests::install;
     use crate::state::{AppState, DeviceRecord};
 
     fn panel(
@@ -216,7 +217,7 @@ mod tests {
         UnboundedReceiver<Command>,
     ) {
         cx.update(gpui_kit::init);
-        let (state, mut receiver) = mouse_state(true, Config::ephemeral());
+        let (state, mut receiver) = mouse_state(true, Config::default());
         install(state, cx);
         answer_force_read(&mut receiver, reading);
         cx.run_until_parked();
@@ -420,7 +421,7 @@ mod tests {
     #[gpui::test]
     fn a_mouse_without_a_force_sensing_button_shows_no_row(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let (state, _receiver) = mouse_state(false, Config::ephemeral());
+        let (state, _receiver) = mouse_state(false, Config::default());
         install(state, cx);
         let (panel, cx) = cx.add_window_view(MouseModelView::new);
         cx.simulate_resize(size(px(1200.), px(1000.)));

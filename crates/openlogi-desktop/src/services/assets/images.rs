@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,13 +14,59 @@ use image::imageops::FilterType;
 use openlogi_assets::{DepotManifest, FRONT_RENDER_FILES};
 use tracing::warn;
 
+/// Validated physical pixel dimensions; an unknown size is `Option<ImageSize>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ImageSize {
+    width: NonZeroU32,
+    height: NonZeroU32,
+}
+
+impl ImageSize {
+    /// Reject an empty image at the file or layout boundary.
+    pub const fn new(width: u32, height: u32) -> Option<Self> {
+        match (NonZeroU32::new(width), NonZeroU32::new(height)) {
+            (Some(width), Some(height)) => Some(Self { width, height }),
+            _ => None,
+        }
+    }
+
+    pub const fn width(self) -> u32 {
+        self.width.get()
+    }
+
+    pub const fn height(self) -> u32 {
+        self.height.get()
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "raster sizes fit within f32 precision"
+    )]
+    pub fn aspect(self) -> f32 {
+        self.width() as f32 / self.height() as f32
+    }
+
+    /// Round physical layout bounds, clamping each axis to a drawable pixel.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "layout dimensions saturate at u32 bounds and clamp to one pixel"
+    )]
+    fn from_layout(width: f32, height: f32) -> Self {
+        Self {
+            width: NonZeroU32::new(width.round() as u32).unwrap_or(NonZeroU32::MIN),
+            height: NonZeroU32::new(height.round() as u32).unwrap_or(NonZeroU32::MIN),
+        }
+    }
+}
+
 /// A WebP `VP8X` or `VP8 ` size ends at byte 30, a PNG one at byte 24.
 const DIMENSIONS_HEADER_LEN: usize = 30;
 
 /// The catalog ships renders as PNG and as WebP, many of them under a bare UUID
 /// name, so the leading bytes pick the format, not the extension. Only those
 /// bytes are read — much cheaper than decoding the whole image.
-pub(super) fn read_image_dimensions(path: &Path) -> std::io::Result<(u32, u32)> {
+pub(super) fn read_image_dimensions(path: &Path) -> std::io::Result<ImageSize> {
     use std::fs::File;
     use std::io::Read;
 
@@ -40,7 +87,7 @@ pub(super) fn read_image_dimensions(path: &Path) -> std::io::Result<(u32, u32)> 
 /// PNG: the 8-byte signature, then the `IHDR` chunk, which is always first.
 /// After its 4-byte length and its tag, the data opens with the width and the
 /// height as big-endian `u32`s.
-fn png_dimensions(header: &[u8]) -> Option<(u32, u32)> {
+fn png_dimensions(header: &[u8]) -> Option<ImageSize> {
     const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 
     let ihdr = header
@@ -49,7 +96,7 @@ fn png_dimensions(header: &[u8]) -> Option<(u32, u32)> {
         .strip_prefix(b"IHDR")?;
     let (width, rest) = ihdr.split_first_chunk::<4>()?;
     let height = rest.first_chunk::<4>()?;
-    Some((u32::from_be_bytes(*width), u32::from_be_bytes(*height)))
+    ImageSize::new(u32::from_be_bytes(*width), u32::from_be_bytes(*height))
 }
 
 /// WebP (RFC 9649): a `RIFF` container of form `WEBP`. Its first chunk, after
@@ -61,7 +108,7 @@ fn png_dimensions(header: &[u8]) -> Option<(u32, u32)> {
 ///   each `u16` are a scale.
 /// - `VP8L` (lossless): after the `0x2f` signature, the width and height minus
 ///   one, packed as the low two 14-bit fields of a little-endian `u32`.
-fn webp_dimensions(header: &[u8]) -> Option<(u32, u32)> {
+fn webp_dimensions(header: &[u8]) -> Option<ImageSize> {
     const VP8_START_CODE: [u8; 3] = [0x9d, 0x01, 0x2a];
     const VP8L_SIGNATURE: [u8; 1] = [0x2f];
 
@@ -75,21 +122,21 @@ fn webp_dimensions(header: &[u8]) -> Option<(u32, u32)> {
         b"VP8X" => {
             let (width, rest) = data.get(4..)?.split_first_chunk::<3>()?;
             let height = rest.first_chunk::<3>()?;
-            Some((u24_le(*width) + 1, u24_le(*height) + 1))
+            ImageSize::new(u24_le(*width) + 1, u24_le(*height) + 1)
         }
         b"VP8 " => {
             let frame = data.get(3..)?.strip_prefix(&VP8_START_CODE)?;
             let (width, rest) = frame.split_first_chunk::<2>()?;
             let height = rest.first_chunk::<2>()?;
-            Some((u14_le(*width), u14_le(*height)))
+            ImageSize::new(u14_le(*width), u14_le(*height))
         }
         b"VP8L" => {
             let bits = data.strip_prefix(&VP8L_SIGNATURE)?.first_chunk::<4>()?;
             let bits = u32::from_le_bytes(*bits);
-            Some((
+            ImageSize::new(
                 (bits & FOURTEEN_BITS) + 1,
                 ((bits >> 14) & FOURTEEN_BITS) + 1,
-            ))
+            )
         }
         _ => None,
     }
@@ -213,8 +260,8 @@ const MAX_SCALED_CACHE_ENTRIES: usize = 128;
 const MAX_DECODED_SOURCES: usize = 64;
 pub(crate) const MAX_FALLBACK_ENTRIES: usize = 32;
 
-type ScaledImageEntry = (Arc<RenderImage>, u32, u32);
-type ScaledKey = (PathBuf, u32, u32);
+type ScaledImageEntry = (Arc<RenderImage>, ImageSize);
+type ScaledKey = (PathBuf, ImageSize);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct FileStamp {
@@ -245,6 +292,7 @@ impl FileStamp {
 struct DecodedSource {
     stamp: FileStamp,
     premul_rgba: image::RgbaImage,
+    size: ImageSize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -546,8 +594,8 @@ impl ScaledImageCache {
     /// Performs no UI-thread file I/O: freshness checks and decoding run in the
     /// background while any fallback texture is drawn.
     #[must_use]
-    pub fn begin_request(&self, path: &Path, max_w: u32, max_h: u32) -> RequestStep {
-        let key = (path.to_path_buf(), max_w.max(1), max_h.max(1));
+    pub fn begin_request(&self, path: &Path, bounds: ImageSize) -> RequestStep {
+        let key = (path.to_path_buf(), bounds);
         let Ok(mut guard) = self.inner.lock() else {
             return RequestStep::InFlight { display: None };
         };
@@ -562,14 +610,11 @@ impl ScaledImageCache {
     pub fn run_ticket(
         &self,
         path: &Path,
-        max_w: u32,
-        max_h: u32,
+        bounds: ImageSize,
         ticket: WorkTicket,
     ) -> Option<ScaledImageEntry> {
-        let max_w = max_w.max(1);
-        let max_h = max_h.max(1);
-        let key = (path.to_path_buf(), max_w, max_h);
-        let built = self.compute_for_epoch(&key, max_w, max_h, ticket);
+        let key = (path.to_path_buf(), bounds);
+        let built = self.compute_for_epoch(&key, ticket);
         let mut guard = self.inner.lock().ok()?;
         let result = built.as_ref().map(|(_, entry)| entry.clone());
         match guard.transition(CacheTransition::FinishBuild { key, ticket, built }) {
@@ -581,8 +626,6 @@ impl ScaledImageCache {
     fn compute_for_epoch(
         &self,
         key: &ScaledKey,
-        max_w: u32,
-        max_h: u32,
         ticket: WorkTicket,
     ) -> Option<(FileStamp, ScaledImageEntry)> {
         let path = key.0.as_path();
@@ -637,7 +680,7 @@ impl ScaledImageCache {
             decoded
         };
 
-        let built = resize_decoded_source(&source, max_w, max_h)?;
+        let built = resize_decoded_source(&source, key.1);
         Some((stamp, built))
     }
 
@@ -645,10 +688,10 @@ impl ScaledImageCache {
     /// [`run_ticket`] state machine.
     #[cfg(test)]
     #[must_use]
-    pub fn get_or_build(&self, path: &Path, max_w: u32, max_h: u32) -> Option<ScaledImageEntry> {
-        match self.begin_request(path, max_w, max_h) {
+    pub fn get_or_build(&self, path: &Path, bounds: ImageSize) -> Option<ScaledImageEntry> {
+        match self.begin_request(path, bounds) {
             RequestStep::Ready(entry) => Some(entry),
-            RequestStep::Spawn { ticket, .. } => self.run_ticket(path, max_w, max_h, ticket),
+            RequestStep::Spawn { ticket, .. } => self.run_ticket(path, bounds, ticket),
             RequestStep::InFlight { display } => display,
         }
     }
@@ -688,11 +731,10 @@ impl ScaledImageCache {
     pub fn is_building_with_ticket(
         &self,
         path: &Path,
-        max_w: u32,
-        max_h: u32,
+        bounds: ImageSize,
         ticket: WorkTicket,
     ) -> bool {
-        let key = (path.to_path_buf(), max_w.max(1), max_h.max(1));
+        let key = (path.to_path_buf(), bounds);
         self.inner.lock().is_ok_and(|guard| {
             matches!(
                 guard.slots.get(&key),
@@ -802,12 +844,6 @@ impl ScaledImage {
 }
 
 impl RenderOnce for ScaledImage {
-    #[expect(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "bounded logical and physical pixel dimensions fit within f32/u32"
-    )]
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         match self.fit {
             ScaledFit::StageContain => {
@@ -820,16 +856,14 @@ impl RenderOnce for ScaledImage {
                             return None;
                         }
                         let scale_factor = window.scale_factor().clamp(1.0, 4.0);
-                        let phys_max_w = (bw * scale_factor).round().max(1.0) as u32;
-                        let phys_max_h = (bh * scale_factor).round().max(1.0) as u32;
-                        request_scaled_render_image(&path, phys_max_w, phys_max_h, cx)
+                        let bounds = ImageSize::from_layout(bw * scale_factor, bh * scale_factor);
+                        request_scaled_render_image(&path, bounds, cx)
                     },
                     move |bounds, cached_entry, window, _| {
-                        let Some((render_img, dst_w, dst_h)) = cached_entry else {
+                        let Some((render_img, size)) = cached_entry else {
                             return;
                         };
-                        let aspect = (dst_w as f32) / (dst_h.max(1) as f32);
-                        let image_bounds = contain_fit_bounds(bounds, aspect);
+                        let image_bounds = contain_fit_bounds(bounds, size.aspect());
                         let _ = window.paint_image(
                             bounds,
                             image_bounds,
@@ -845,12 +879,11 @@ impl RenderOnce for ScaledImage {
             }
             ScaledFit::BoxContain { max_w, max_h } => {
                 let scale_factor = window.scale_factor().clamp(1.0, 4.0);
-                let phys_max_w = (max_w * scale_factor).round().max(1.0) as u32;
-                let phys_max_h = (max_h * scale_factor).round().max(1.0) as u32;
-                if let Some((render_img, phys_dst_w, phys_dst_h)) =
-                    request_scaled_render_image(&self.path, phys_max_w, phys_max_h, cx)
+                let bounds = ImageSize::from_layout(max_w * scale_factor, max_h * scale_factor);
+                if let Some((render_img, size)) =
+                    request_scaled_render_image(&self.path, bounds, cx)
                 {
-                    let aspect = (phys_dst_w as f32) / (phys_dst_h.max(1) as f32);
+                    let aspect = size.aspect();
                     let (logical_w, logical_h) = if max_w / max_h > aspect {
                         (max_h * aspect, max_h)
                     } else {
@@ -865,11 +898,8 @@ impl RenderOnce for ScaledImage {
             }
             ScaledFit::Exact { width, height } => {
                 let scale_factor = window.scale_factor().clamp(1.0, 4.0);
-                let phys_max_w = (width * scale_factor).round().max(1.0) as u32;
-                let phys_max_h = (height * scale_factor).round().max(1.0) as u32;
-                if let Some((render_img, _, _)) =
-                    request_scaled_render_image(&self.path, phys_max_w, phys_max_h, cx)
-                {
+                let bounds = ImageSize::from_layout(width * scale_factor, height * scale_factor);
+                if let Some((render_img, _)) = request_scaled_render_image(&self.path, bounds, cx) {
                     return img(render_img)
                         .w(px(width))
                         .h(px(height))
@@ -885,12 +915,11 @@ impl RenderOnce for ScaledImage {
 /// (if any) so interactive window resizing stays smooth and non-blocking.
 fn request_scaled_render_image(
     path: &Path,
-    max_w: u32,
-    max_h: u32,
+    bounds: ImageSize,
     cx: &mut App,
 ) -> Option<ScaledImageEntry> {
     let cache = global_scaled_cache();
-    match cache.begin_request(path, max_w, max_h) {
+    match cache.begin_request(path, bounds) {
         RequestStep::Ready(hit) => Some(hit),
         RequestStep::InFlight { display } => display,
         RequestStep::Spawn { ticket, display } => {
@@ -898,9 +927,9 @@ fn request_scaled_render_image(
             cx.spawn(async move |cx| {
                 let published = cx
                     .background_executor()
-                    .spawn(async move {
-                        global_scaled_cache().run_ticket(&bg_path, max_w, max_h, ticket)
-                    })
+                    .spawn(
+                        async move { global_scaled_cache().run_ticket(&bg_path, bounds, ticket) },
+                    )
                     .await;
                 if published.is_some() {
                     cx.update(App::refresh_windows);
@@ -914,12 +943,8 @@ fn request_scaled_render_image(
 
 #[cfg(test)]
 #[must_use]
-pub(crate) fn scaled_render_image(
-    path: &Path,
-    max_w: u32,
-    max_h: u32,
-) -> Option<(Arc<RenderImage>, u32, u32)> {
-    global_scaled_cache().get_or_build(path, max_w, max_h)
+pub(crate) fn scaled_render_image(path: &Path, bounds: ImageSize) -> Option<ScaledImageEntry> {
+    global_scaled_cache().get_or_build(path, bounds)
 }
 
 #[expect(
@@ -934,9 +959,7 @@ fn decode_premultiplied_source(bytes: &[u8], stamp: FileStamp) -> Option<Decoded
         .ok()?
         .into_rgba8();
     let (src_w, src_h) = premul_rgba.dimensions();
-    if src_w == 0 || src_h == 0 {
-        return None;
-    }
+    let size = ImageSize::new(src_w, src_h)?;
 
     // Premultiply RGB by alpha once at decode time so transparent (0,0,0,0)
     // exterior pixels never bleed dark fringes into light silhouette edges
@@ -957,30 +980,27 @@ fn decode_premultiplied_source(bytes: &[u8], stamp: FileStamp) -> Option<Decoded
         }
     }
 
-    Some(DecodedSource { stamp, premul_rgba })
+    Some(DecodedSource {
+        stamp,
+        premul_rgba,
+        size,
+    })
 }
 
 #[expect(
     clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "bounded image dimensions and RGBA channel math fit within f32/u32/u8"
+    reason = "bounded image dimensions fit within f32 precision"
 )]
-fn resize_decoded_source(
-    source: &DecodedSource,
-    max_w: u32,
-    max_h: u32,
-) -> Option<(Arc<RenderImage>, u32, u32)> {
-    let (src_w, src_h) = source.premul_rgba.dimensions();
-    if src_w == 0 || src_h == 0 {
-        return None;
-    }
+fn resize_decoded_source(source: &DecodedSource, bounds: ImageSize) -> ScaledImageEntry {
+    let src_w = source.size.width();
+    let src_h = source.size.height();
 
-    let scale = (max_w as f32 / src_w as f32)
-        .min(max_h as f32 / src_h as f32)
+    let scale = (bounds.width() as f32 / src_w as f32)
+        .min(bounds.height() as f32 / src_h as f32)
         .min(1.0);
-    let dst_w = ((src_w as f32 * scale).round() as u32).max(1);
-    let dst_h = ((src_h as f32 * scale).round() as u32).max(1);
+    let size = ImageSize::from_layout(src_w as f32 * scale, src_h as f32 * scale);
+    let dst_w = size.width();
+    let dst_h = size.height();
 
     let mut resized = if dst_w == src_w && dst_h == src_h {
         source.premul_rgba.clone()
@@ -1009,7 +1029,7 @@ fn resize_decoded_source(
     }
 
     let render_img = Arc::new(RenderImage::new(vec![image::Frame::new(resized)]));
-    Some((render_img, dst_w, dst_h))
+    (render_img, size)
 }
 
 /// Uses a two-row sliding buffer instead of cloning the whole RGBA image.
@@ -1065,6 +1085,8 @@ fn sharpen_opaque_interior(img: &mut image::RgbaImage) {
 
 #[cfg(test)]
 mod rendering_tests {
+    use super::ImageSize;
+
     #[test]
     fn extensionless_webp_loads_through_the_scaled_cache() {
         let directory = tempfile::tempdir().unwrap();
@@ -1073,8 +1095,10 @@ mod rendering_tests {
             .save_with_format(&path, image::ImageFormat::WebP)
             .unwrap();
         let cache = super::ScaledImageCache::new();
-        let (loaded, width, height) = cache.get_or_build(&path, 2, 4).unwrap();
-        assert_eq!((width, height), (2, 4));
+        let (loaded, size) = cache
+            .get_or_build(&path, ImageSize::new(2, 4).unwrap())
+            .unwrap();
+        assert_eq!(Some(size), ImageSize::new(2, 4));
         assert_eq!(loaded.size(0).width.0, 2);
         assert_eq!(loaded.size(0).height.0, 4);
         assert_eq!(&loaded.as_bytes(0).unwrap()[..4], &[60, 40, 20, 255]);
@@ -1145,34 +1169,51 @@ mod rendering_tests {
         }
 
         for p in &paths[..super::MAX_DECODED_SOURCES] {
-            let _ = cache.get_or_build(p, 8, 8).unwrap();
+            let _ = cache
+                .get_or_build(p, ImageSize::new(8, 8).unwrap())
+                .unwrap();
         }
         // Touch path 0 by resizing it to another dimension so path 1 becomes LRU.
-        let _ = cache.get_or_build(&paths[0], 12, 12).unwrap();
+        let _ = cache
+            .get_or_build(&paths[0], ImageSize::new(12, 12).unwrap())
+            .unwrap();
         assert_eq!(cache.decode_count(&paths[0]), 1);
 
         let _ = cache
-            .get_or_build(&paths[super::MAX_DECODED_SOURCES], 8, 8)
+            .get_or_build(
+                &paths[super::MAX_DECODED_SOURCES],
+                ImageSize::new(8, 8).unwrap(),
+            )
             .unwrap();
         let _ = cache
-            .get_or_build(&paths[super::MAX_DECODED_SOURCES + 1], 8, 8)
+            .get_or_build(
+                &paths[super::MAX_DECODED_SOURCES + 1],
+                ImageSize::new(8, 8).unwrap(),
+            )
             .unwrap();
 
-        let _ = cache.get_or_build(&paths[0], 10, 10).unwrap();
+        let _ = cache
+            .get_or_build(&paths[0], ImageSize::new(10, 10).unwrap())
+            .unwrap();
         assert_eq!(
             cache.decode_count(&paths[0]),
             1,
             "recently used source must survive LRU eviction"
         );
         let _ = cache
-            .get_or_build(&paths[super::MAX_DECODED_SOURCES - 1], 10, 10)
+            .get_or_build(
+                &paths[super::MAX_DECODED_SOURCES - 1],
+                ImageSize::new(10, 10).unwrap(),
+            )
             .unwrap();
         assert_eq!(
             cache.decode_count(&paths[super::MAX_DECODED_SOURCES - 1]),
             1,
             "recent sources must not be wiped when capacity is exceeded"
         );
-        let _ = cache.get_or_build(&paths[1], 10, 10).unwrap();
+        let _ = cache
+            .get_or_build(&paths[1], ImageSize::new(10, 10).unwrap())
+            .unwrap();
         assert_eq!(
             cache.decode_count(&paths[1]),
             2,

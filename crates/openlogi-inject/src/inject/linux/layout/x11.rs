@@ -9,6 +9,15 @@ use super::ActiveKeymap;
 
 /// `None` as well when there is no X server.
 pub(super) fn active_keymap() -> Option<ActiveKeymap> {
+    keymap_for(Some(crate::uinput::Device::ActionInjector.name()))
+}
+
+/// XTEST uses the core keyboard, not the uinput action device.
+pub(super) fn text_keymap() -> Option<ActiveKeymap> {
+    keymap_for(None)
+}
+
+fn keymap_for(device_name: Option<&str>) -> Option<ActiveKeymap> {
     let (connection, _) = XCBConnection::connect(None)
         .map_err(|e| tracing::debug!("no X server to read a keymap from: {e}"))
         .ok()?;
@@ -17,10 +26,13 @@ pub(super) fn active_keymap() -> Option<ActiveKeymap> {
         return None;
     }
     let core = xkb::x11::get_core_keyboard_device_id(&connection);
-    let device = keyboard_id(&connection, crate::uinput::Device::ActionInjector.name())
-        .map_err(|e| tracing::debug!("listing the X11 keyboards failed: {e}"))
-        .ok()
-        .flatten()
+    let device = device_name
+        .and_then(|name| {
+            keyboard_id(&connection, name)
+                .map_err(|e| tracing::debug!("listing the X11 keyboards failed: {e}"))
+                .ok()
+                .flatten()
+        })
         .unwrap_or(core);
     read_keymap(&connection, device, core)
 }

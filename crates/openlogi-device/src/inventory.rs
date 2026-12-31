@@ -9,7 +9,7 @@ use std::{
 
 use futures_concurrency::future::Join as _;
 use hidpp::channel::HidppChannel;
-use openlogi_core::device::DeviceInventory;
+use openlogi_core::device::{DeviceInventory, ReceiverUid};
 use thiserror::Error;
 use tracing::{debug, warn};
 
@@ -35,7 +35,7 @@ use cache::{CACHE_MISS_GRACE, CacheKey, CacheOutcome, Cached};
 use channel_cache::ChannelCache;
 use events::{ChannelEventSubscriptions, EventNotifier, EventSubscriptionHandle};
 use persist::{ProbeCacheSnapshot, ProbeCacheStore};
-use probe::{NodeProbe, PassContext, ProbeTimeouts, ProbeVerdict, probe_one};
+use probe::{NodeProbe, PassContext, ProbeResult, ProbeTimeouts, probe_one};
 #[cfg(test)]
 use probe::{UNIFYING_CACHED_SLOT_PROBE_TIMEOUT, UNIFYING_SLOT_PROBE_TIMEOUT};
 
@@ -132,14 +132,15 @@ pub(crate) fn routes_for_inventories(
 fn settle_probe<Node: Eq + Hash + Clone>(
     ledger: &mut NodeLedger<Node>,
     node: &Node,
-    verdict: ProbeVerdict,
-    inventory: Option<DeviceInventory>,
+    result: ProbeResult,
 ) -> SettledNode {
-    match verdict {
-        ProbeVerdict::Deferred => ledger.defer(node),
-        ProbeVerdict::AliveButIncomplete => ledger.settle_arrival_replay_failure(node),
-        ProbeVerdict::Partial => ledger.settle_incomplete(node, inventory),
-        verdict => ledger.settle(node, verdict.is_healthy(), inventory),
+    match result {
+        ProbeResult::Deferred => ledger.defer(node),
+        ProbeResult::AliveButIncomplete => ledger.settle_arrival_replay_failure(node),
+        ProbeResult::Partial(inventory) => ledger.settle_incomplete(node, Some(inventory)),
+        ProbeResult::Healthy(inventory) => ledger.settle(node, true, inventory),
+        ProbeResult::Shortfall(inventory) => ledger.settle(node, true, Some(inventory)),
+        ProbeResult::Failed => ledger.settle(node, false, None),
     }
 }
 
@@ -180,14 +181,9 @@ pub async fn enumerate(
     let mut enumerator = Enumerator::with_backend(backend);
     let mut scan = OneShotScan::new();
     loop {
-        let (inventories, all_complete, all_healthy) =
-            enumerator.enumerate_reporting_completeness().await?;
-        let pass = ScanPass {
-            complete: all_complete,
-            healthy: all_healthy,
-        };
-        if scan.is_settled(&inventories, pass) {
-            return Ok(inventories);
+        let pass = enumerator.enumerate_reporting_completeness().await?;
+        if scan.is_settled(&pass) {
+            return Ok(pass.inventories);
         }
         debug!(
             attempt = scan.attempt,
@@ -195,13 +191,13 @@ pub async fn enumerate(
             healthy = pass.healthy,
             "one-shot enumerate inventory incomplete or still changing — retrying"
         );
-        scan.advance(inventories, pass);
+        scan.advance(pass);
         tokio::time::sleep(ONESHOT_RETRY_DELAY).await;
     }
 }
 
-#[derive(Clone, Copy)]
 struct ScanPass {
+    inventories: Vec<DeviceInventory>,
     complete: bool,
     /// Every probe answered — the only kind of pass that counts as stability
     /// evidence.
@@ -226,18 +222,18 @@ impl OneShotScan {
 
     /// A healthy but short pass that has stabilized is the expected Unifying
     /// offline-drain case.
-    fn is_settled(&self, current: &[DeviceInventory], pass: ScanPass) -> bool {
+    fn is_settled(&self, pass: &ScanPass) -> bool {
         pass.complete
             || (pass.healthy
                 && self
                     .stable_candidate
                     .as_deref()
-                    .is_some_and(|previous| previous == current))
+                    .is_some_and(|previous| previous == pass.inventories))
             || self.attempt >= ONESHOT_ATTEMPTS
     }
 
-    fn advance(&mut self, inventories: Vec<DeviceInventory>, pass: ScanPass) {
-        self.stable_candidate = pass.healthy.then_some(inventories);
+    fn advance(&mut self, pass: ScanPass) {
+        self.stable_candidate = pass.healthy.then_some(pass.inventories);
         self.attempt += 1;
     }
 }
@@ -500,8 +496,7 @@ impl Enumerator {
                     // events are recognizable immediately; per-device feature
                     // indexes are registered during the ensuing table walk.
                     let events = self.event_notifier.as_ref().map(|notifier| {
-                        let protocol = find_receiver(info.vendor_id, info.product_id)
-                            .map(|receiver| receiver.protocol);
+                        let protocol = find_receiver(info.usb).map(|receiver| receiver.protocol);
                         ChannelEventSubscriptions::attach(&channel, protocol, notifier.clone())
                     });
                     let event_handle = events.as_ref().map(ChannelEventSubscriptions::handle);
@@ -582,7 +577,7 @@ impl Enumerator {
     pub async fn enumerate(&mut self) -> Result<Vec<DeviceInventory>, InventoryError> {
         self.enumerate_reporting_completeness()
             .await
-            .map(|(inv, _, _)| inv)
+            .map(|pass| pass.inventories)
     }
 
     /// [`Self::enumerate`] plus whether every probed node produced a complete
@@ -593,9 +588,7 @@ impl Enumerator {
     /// the one-shot retry should give one more chance to settle. Only healthy
     /// shortfalls can use the unchanged-inventory early stop; failed probes must
     /// run through the retry budget so a later attempt can recover.
-    async fn enumerate_reporting_completeness(
-        &mut self,
-    ) -> Result<(Vec<DeviceInventory>, bool, bool), InventoryError> {
+    async fn enumerate_reporting_completeness(&mut self) -> Result<ScanPass, InventoryError> {
         let now = Instant::now();
         let backend = Arc::clone(&self.backend);
         let candidates = backend.enumerate_hidpp().await?;
@@ -636,16 +629,17 @@ impl Enumerator {
         let (mut all_complete, mut all_healthy) = (true, true);
         let mut frozen_keys = HashSet::new();
         for (node, channel, probe) in results {
-            all_complete &= probe.verdict.is_complete();
-            all_healthy &= probe.verdict.is_healthy();
+            let healthy = probe.result.is_healthy();
+            all_complete &= probe.result.is_complete();
+            all_healthy &= healthy;
             self.hold_or_note_cache_keys(&node, &probe, &mut frozen_keys);
             outcomes.extend(probe.outcomes);
             if let Some(identities) = &self.receiver_identities
-                && let Some(inventory) = &probe.inventory
+                && let Some(inventory) = probe.result.inventory()
             {
                 identities.observe(&node, &inventory.receiver);
             }
-            let mut settled = settle_probe(&mut self.ledger, &node, probe.verdict, probe.inventory);
+            let mut settled = settle_probe(&mut self.ledger, &node, probe.result);
             // A replacement whose probe exhausted the replay grace with nothing
             // to show surfaces the node offline in this very snapshot: its
             // return is an ordinary offline→online transition. A partial live
@@ -675,13 +669,7 @@ impl Enumerator {
                 }
             } else if let Some(registry) = &self.registry {
                 if let Some(inventory) = settled.inventory.as_mut() {
-                    registry.publish_scan(
-                        node.clone(),
-                        inventory,
-                        channel,
-                        now,
-                        probe.verdict.is_healthy(),
-                    );
+                    registry.publish_scan(node.clone(), inventory, channel, now, healthy);
                 } else {
                     registry.remove_node(&node);
                 }
@@ -717,13 +705,17 @@ impl Enumerator {
         // recover an identifiable target without choosing a different receiver.
         let missing_receiver_identity = inventories.iter().any(|inventory| {
             let receiver = &inventory.receiver;
-            find_receiver(receiver.vendor_id, receiver.product_id).is_some()
-                && receiver.unique_id.as_ref().is_none_or(String::is_empty)
+            let uid = receiver.unique_id.as_ref();
+            find_receiver(receiver.usb_id()).is_some() && uid.is_none_or(ReceiverUid::is_empty)
         });
         self.retry_needed_last_tick =
             !all_healthy || !self.misses.is_empty() || missing_receiver_identity;
         self.flush_cache();
-        Ok((inventories, all_complete, all_healthy))
+        Ok(ScanPass {
+            inventories,
+            complete: all_complete,
+            healthy: all_healthy,
+        })
     }
 
     fn apply_outcomes(&mut self, outcomes: Vec<CacheOutcome>) -> HashSet<CacheKey> {
@@ -773,7 +765,7 @@ impl Enumerator {
         probe: &NodeProbe,
         frozen: &mut HashSet<CacheKey>,
     ) {
-        if probe.verdict.is_deferred() {
+        if probe.result.is_deferred() {
             match self.node_cache_keys.get(node) {
                 Some(keys) => frozen.extend(keys.iter().cloned()),
                 None => frozen.extend(self.unattributed_cache_keys()),
@@ -783,7 +775,7 @@ impl Enumerator {
         // A failed first probe cannot establish cache ownership, even if it
         // found some slots before failing. Keep unknown attribution distinct
         // from a healthy probe that positively found no entries.
-        if !probe.verdict.is_healthy() && !self.node_cache_keys.contains_key(node) {
+        if !probe.result.is_healthy() && !self.node_cache_keys.contains_key(node) {
             return;
         }
         let keys = probe.outcomes.iter().filter_map(CacheOutcome::key).cloned();

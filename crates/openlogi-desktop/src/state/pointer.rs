@@ -5,16 +5,16 @@ use swr_core::{Runtime, SwrClient};
 
 use crate::services::device_reads::DeviceReads;
 
-use super::device_key::DeviceKey;
 use super::{AppState, DEFAULT_DPI};
+use openlogi_core::config::ConfigKey;
 
 pub(super) struct PointerState {
     pub(super) dpi: Dpi,
     pub(super) reads: DeviceReads,
     /// Also holds a mouse whose write the agent could not deliver.
-    pub(super) refused_pointer_speeds: HashSet<DeviceKey>,
+    pub(super) refused_pointer_speeds: HashSet<ConfigKey>,
     /// Also holds a device whose write the agent could not deliver.
-    pub(super) refused_force_sensing: HashSet<DeviceKey>,
+    pub(super) refused_force_sensing: HashSet<ConfigKey>,
 }
 
 impl Default for PointerState {

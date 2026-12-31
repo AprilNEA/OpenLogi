@@ -5,12 +5,15 @@ use hidpp::feature::FeatureType;
 use hidpp::feature::extended_dpi::{DpiRange, Lod, SensorCapabilities};
 use hidpp::feature::per_key_lighting::FramePersistence;
 use hidpp::feature::smartshift::WheelMode;
-use hidpp::protocol::v20::ErrorType;
+use hidpp::protocol::{
+    DeviceIndex,
+    v20::{ErrorType, FeatureIndex},
+};
 
 use crate::SharedChannel;
 use crate::channel::scripted::{
-    ScriptedControl, ScriptedRawHidChannel, feature_error, is_reporting_read_for, reporting_writes,
-    scripted_channel, scripted_mouse,
+    ScriptedControl, ScriptedRawHidChannel, feature_error, is_reporting_read_for, long_reply,
+    reporting_writes, scripted_channel, scripted_mouse, short_reply,
 };
 use crate::reprog_controls::CidFlags;
 use crate::write::diagnostics::{
@@ -76,11 +79,7 @@ fn disable_keys_response(request: &[u8], disabled: &AtomicU8, mismatch: bool) ->
         _ => return None,
     }
 
-    let mut response = vec![0u8; 7];
-    response[0] = 0x10;
-    response[1..4].copy_from_slice(&request[1..4]);
-    response[4..].copy_from_slice(&payload[..3]);
-    Some(response)
+    Some(short_reply(request, [payload[0], payload[1], payload[2]]))
 }
 
 async fn disable_keys_channel(
@@ -132,11 +131,7 @@ async fn hidden_disable_keys_channel(
             _ => return None,
         }
 
-        let mut response = vec![0u8; 7];
-        response[0] = 0x10;
-        response[1..4].copy_from_slice(&request[1..4]);
-        response[4..].copy_from_slice(&payload[..3]);
-        Some(response)
+        Some(short_reply(request, [payload[0], payload[1], payload[2]]))
     });
     let channel = scripted_channel(raw).await;
     (
@@ -307,7 +302,11 @@ fn status_match_preserves_absent_torque() {
 
 #[test]
 fn per_key_lighting_builds_only_very_long_frames_then_one_long_commit() {
-    let frames = per_key_frames(0x03, 0x27, 0x11, 0x22, 0x33);
+    let frames = per_key_frames(
+        DeviceIndex::new(0x03),
+        FeatureIndex::new(0x27),
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    );
 
     assert_eq!(frames.len(), 17);
     assert!(frames.iter().all(|report| report.len() == 64));
@@ -341,10 +340,13 @@ fn per_key_lighting_builds_only_very_long_frames_then_one_long_commit() {
 
     // The commit is function 5 with an empty payload, sent as a 20-byte
     // request so its reply can be awaited.
-    let commit = per_key_commit(0x03, 0x27);
+    let commit = per_key_commit(DeviceIndex::new(0x03), FeatureIndex::new(0x27));
     assert!(matches!(commit, hidpp::protocol::v20::Message::Long(..)));
     let header = commit.header();
-    assert_eq!((header.device_index, header.feature_index), (0x03, 0x27));
+    assert_eq!(
+        (header.device_index.get(), header.feature_index.get()),
+        (0x03, 0x27)
+    );
     assert_eq!(
         (header.function_id.to_lo(), header.software_id.to_lo()),
         (0x5, 0xa)
@@ -386,7 +388,7 @@ async fn shared_read_and_lighting_apis_use_the_supplied_channel() -> Result<(), 
             enabled: true,
             mode: BacklightMode::Automatic,
             status: BacklightStatus::AlsAutomatic,
-            current_level: 4,
+            current_level: 4.into(),
             nb_levels: 8,
             power_save: false,
             duration: None,
@@ -396,7 +398,7 @@ async fn shared_read_and_lighting_apis_use_the_supplied_channel() -> Result<(), 
 
     // The scripted device reports no 0x8070 effect engine, so Auto must fall
     // back to 0x8080 without opening a second transport.
-    set_keyboard_color_on(&shared, 0x11, 0x22, 0x33).await?;
+    set_keyboard_color_on(&shared, openlogi_core::color::Rgb::new(0x11, 0x22, 0x33)).await?;
 
     let written = handle.written_reports();
     let very_long: Vec<_> = written
@@ -652,7 +654,7 @@ async fn a_keyboard_with_only_per_key_v2_can_be_coloured() -> Result<(), WriteEr
         },
     );
 
-    set_keyboard_color_on(&shared, 0x11, 0x22, 0x33).await?;
+    set_keyboard_color_on(&shared, openlogi_core::color::Rgb::new(0x11, 0x22, 0x33)).await?;
 
     let written = handle.written_reports();
     let long_on = |function: u8| {
@@ -706,7 +708,7 @@ async fn a_per_key_v2_request_answered_busy_is_resent() -> Result<(), WriteError
         },
     );
 
-    set_keyboard_color_on(&shared, 0x11, 0x22, 0x33).await?;
+    set_keyboard_color_on(&shared, openlogi_core::color::Rgb::new(0x11, 0x22, 0x33)).await?;
 
     let commits = handle
         .written_reports()
@@ -734,7 +736,7 @@ async fn a_per_key_v2_request_that_stays_busy_fails_after_the_backoff() {
         },
     );
 
-    let error = set_keyboard_color_on(&shared, 0x11, 0x22, 0x33)
+    let error = set_keyboard_color_on(&shared, openlogi_core::color::Rgb::new(0x11, 0x22, 0x33))
         .await
         .expect_err("a commit that stays Busy must fail");
 
@@ -877,12 +879,11 @@ fn scripted_response(request: &[u8]) -> Option<Vec<u8>> {
         _ => return None,
     };
 
-    let mut response = vec![0u8; if long { 20 } else { 7 }];
-    response[0] = if long { 0x11 } else { 0x10 };
-    response[1..4].copy_from_slice(&request[1..4]);
-    let payload_len = response.len() - 4;
-    response[4..].copy_from_slice(&payload[..payload_len]);
-    Some(response)
+    Some(if long {
+        long_reply(request, payload)
+    } else {
+        short_reply(request, [payload[0], payload[1], payload[2]])
+    })
 }
 
 /// `0x2202 ExtendedAdjustableDpi` and **no** `0x2201 AdjustableDpi` is the shape
@@ -944,12 +945,11 @@ fn extended_dpi_scripted_response(
         _ => return None,
     };
 
-    let mut response = vec![0u8; if long { 20 } else { 7 }];
-    response[0] = if long { 0x11 } else { 0x10 };
-    response[1..4].copy_from_slice(&request[1..4]);
-    let payload_len = response.len() - 4;
-    response[4..].copy_from_slice(&payload[..payload_len]);
-    Some(response)
+    Some(if long {
+        long_reply(request, payload)
+    } else {
+        short_reply(request, [payload[0], payload[1], payload[2]])
+    })
 }
 
 struct DrowsyDpiState {
@@ -1002,12 +1002,11 @@ fn adjustable_dpi_drowsy_response(
         _ => return None,
     };
 
-    let mut response = vec![0u8; if long { 20 } else { 7 }];
-    response[0] = if long { 0x11 } else { 0x10 };
-    response[1..4].copy_from_slice(&request[1..4]);
-    let payload_len = response.len() - 4;
-    response[4..].copy_from_slice(&payload[..payload_len]);
-    Some(response)
+    Some(if long {
+        long_reply(request, payload)
+    } else {
+        short_reply(request, [payload[0], payload[1], payload[2]])
+    })
 }
 
 /// `0x8081 PerKeyLighting2` with neither `0x8070` nor `0x8080`.
@@ -1044,12 +1043,11 @@ fn per_key_v2_scripted_response(request: &[u8]) -> Option<Vec<u8>> {
         _ => return None,
     };
 
-    let mut response = vec![0u8; if long { 20 } else { 7 }];
-    response[0] = if long { 0x11 } else { 0x10 };
-    response[1..4].copy_from_slice(&request[1..4]);
-    let payload_len = response.len() - 4;
-    response[4..].copy_from_slice(&payload[..payload_len]);
-    Some(response)
+    Some(if long {
+        long_reply(request, payload)
+    } else {
+        short_reply(request, [payload[0], payload[1], payload[2]])
+    })
 }
 
 const DEVICE_INFO_INDEX: u8 = 0x03;
@@ -1111,12 +1109,11 @@ fn g502_plus_two_failing_entities(request: &[u8]) -> Option<Vec<u8>> {
         _ => return None,
     };
 
-    let mut response = vec![0u8; if long { 20 } else { 7 }];
-    response[0] = if long { 0x11 } else { 0x10 };
-    response[1..4].copy_from_slice(&request[1..4]);
-    let payload_len = response.len() - 4;
-    response[4..].copy_from_slice(&payload[..payload_len]);
-    Some(response)
+    Some(if long {
+        long_reply(request, payload)
+    } else {
+        short_reply(request, [payload[0], payload[1], payload[2]])
+    })
 }
 
 fn is_fw_info_for(request: &[u8], entity: u8) -> bool {
@@ -1254,12 +1251,11 @@ fn voltage_only_battery(request: &[u8], voltage: bool) -> Option<Vec<u8>> {
         _ => return None,
     };
 
-    let mut response = vec![0u8; if long { 20 } else { 7 }];
-    response[0] = if long { 0x11 } else { 0x10 };
-    response[1..4].copy_from_slice(&request[1..4]);
-    let payload_len = response.len() - 4;
-    response[4..].copy_from_slice(&payload[..payload_len]);
-    Some(response)
+    Some(if long {
+        long_reply(request, payload)
+    } else {
+        short_reply(request, [payload[0], payload[1], payload[2]])
+    })
 }
 
 #[tokio::test]
@@ -1330,11 +1326,7 @@ fn multi_host_keyboard_response(request: &[u8]) -> Option<Vec<u8>> {
     }
     // Long replies: `getFeatureInfo` and the inversion echoes carry four
     // payload bytes, one more than a short report holds.
-    let mut response = vec![0u8; 20];
-    response[0] = 0x11;
-    response[1..4].copy_from_slice(&request[1..4]);
-    response[4..].copy_from_slice(&payload);
-    Some(response)
+    Some(long_reply(request, payload))
 }
 
 #[tokio::test]
@@ -1475,11 +1467,7 @@ fn legacy_keyboard_response(request: &[u8]) -> Option<Vec<u8>> {
         (0x0c, 0x01) => {}
         _ => return None,
     }
-    let mut response = vec![0u8; 7];
-    response[0] = 0x10;
-    response[1..4].copy_from_slice(&request[1..4]);
-    response[4..].copy_from_slice(&payload);
-    Some(response)
+    Some(short_reply(request, payload))
 }
 
 #[tokio::test]
@@ -1567,11 +1555,7 @@ fn stubborn_single_host_keyboard_response(request: &[u8]) -> Option<Vec<u8>> {
         (0x0b, 0x00 | 0x01) => payload[..2].copy_from_slice(&[1, 1]),
         _ => return None,
     }
-    let mut response = vec![0u8; 7];
-    response[0] = 0x10;
-    response[1..4].copy_from_slice(&request[1..4]);
-    response[4..].copy_from_slice(&payload[..3]);
-    Some(response)
+    Some(short_reply(request, [payload[0], payload[1], payload[2]]))
 }
 
 #[tokio::test]
@@ -1657,12 +1641,11 @@ fn color_led_effects_device(
             (COLOR_LED_EFFECTS_INDEX, 0x03) => true,
             _ => return None,
         };
-        let mut response = vec![0u8; if long { 20 } else { 7 }];
-        response[0] = if long { 0x11 } else { 0x10 };
-        response[1..4].copy_from_slice(&request[1..4]);
-        let payload_len = response.len() - 4;
-        response[4..].copy_from_slice(&payload[..payload_len]);
-        Some(response)
+        Some(if long {
+            long_reply(request, payload)
+        } else {
+            short_reply(request, [payload[0], payload[1], payload[2]])
+        })
     }
 }
 
@@ -1715,7 +1698,12 @@ async fn a_fixed_colour_targets_each_zones_own_fixed_effect() -> Result<(), Writ
     ];
     let (shared, handle) = color_led_effects_shared(ZONES).await;
 
-    set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await?;
+    set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::Effects,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await?;
 
     assert_eq!(zone_effect_writes(&handle), [(0, 2), (1, 2)]);
     Ok(())
@@ -1737,7 +1725,12 @@ async fn a_fixed_colour_reaches_every_reported_zone() -> Result<(), WriteError> 
     ];
     let (shared, handle) = color_led_effects_shared(ZONES).await;
 
-    set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await?;
+    set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::Effects,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await?;
 
     assert_eq!(
         zone_effect_writes(&handle),
@@ -1751,8 +1744,12 @@ async fn a_keyboard_whose_zones_offer_no_fixed_colour_is_not_written() {
     const ZONES: ScriptedZones = &[(0x0001, &[0x0003, 0x0004]), (0x0002, &[0x0000])];
     let (shared, handle) = color_led_effects_shared(ZONES).await;
 
-    let result =
-        set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await;
+    let result = set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::Effects,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await;
 
     assert_eq!(
         result,
@@ -1769,8 +1766,12 @@ async fn a_keyboard_reporting_no_zones_is_not_written() {
     // The writer used to guess effect index 1 on zones 0..4 here.
     let (shared, handle) = color_led_effects_shared(&[]).await;
 
-    let result =
-        set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await;
+    let result = set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::Effects,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await;
 
     assert_eq!(
         result,
@@ -1790,8 +1791,12 @@ async fn a_zone_whose_info_is_rejected_is_not_written_with_a_guessed_index() {
     const ZONES: ScriptedZones = &[(0x0042, &[0x0003, 0x0004])];
     let (shared, handle) = color_led_effects_shared(ZONES).await;
 
-    let result =
-        set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await;
+    let result = set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::Effects,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await;
 
     assert_eq!(
         result,
@@ -1836,8 +1841,12 @@ async fn a_rejected_per_key_frame_fails_the_write_before_the_commit() {
         },
     );
 
-    let result =
-        set_keyboard_color_with_on(&shared, LightingMethod::PerKey, 0x11, 0x22, 0x33).await;
+    let result = set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::PerKey,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await;
 
     assert_eq!(
         result,
@@ -1868,8 +1877,12 @@ async fn a_rejected_per_key_commit_fails_the_write() {
         },
     );
 
-    let result =
-        set_keyboard_color_with_on(&shared, LightingMethod::PerKey, 0x11, 0x22, 0x33).await;
+    let result = set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::PerKey,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await;
 
     assert_eq!(
         result,
@@ -1895,7 +1908,12 @@ async fn per_key_frames_are_fenced_before_their_one_commit() -> Result<(), Write
         },
     );
 
-    set_keyboard_color_with_on(&shared, LightingMethod::PerKey, 0x11, 0x22, 0x33).await?;
+    set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::PerKey,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await?;
 
     let written = handle.written_reports();
     let last_frame = written
@@ -1964,12 +1982,11 @@ fn yeti_x_feature_table(request: &[u8], refused: u8) -> Option<Vec<u8>> {
     }
 
     let long = request[0] == 0x11;
-    let mut response = vec![0u8; if long { 20 } else { 7 }];
-    response[0] = request[0];
-    response[1..4].copy_from_slice(&request[1..4]);
-    let payload_len = response.len() - 4;
-    response[4..].copy_from_slice(&payload[..payload_len]);
-    Some(response)
+    Some(if long {
+        long_reply(request, payload)
+    } else {
+        short_reply(request, [payload[0], payload[1], payload[2]])
+    })
 }
 
 #[tokio::test]
@@ -1982,7 +1999,7 @@ async fn a_refused_root_index_leaves_out_only_the_root_row() {
         .expect("a refused root row is not a failed dump");
     let rows: Vec<(u8, u16)> = entries
         .iter()
-        .map(|entry| (entry.index, entry.id))
+        .map(|entry| (entry.index.get(), entry.id))
         .collect();
     let expected: Vec<(u8, u16)> = (1..).zip(YETI_X_FEATURES).collect();
     assert_eq!(rows, expected);
@@ -2043,11 +2060,7 @@ fn raw_feature_device(request: &[u8], offered: bool) -> Option<Vec<u8>> {
         (RAW_FEATURE_INDEX, 0x01) => return Some(feature_error(request, 0x02)),
         _ => return None,
     }
-    let mut response = vec![0u8; 20];
-    response[0] = 0x11;
-    response[1..4].copy_from_slice(&request[1..4]);
-    response[4..].copy_from_slice(&payload);
-    Some(response)
+    Some(long_reply(request, payload))
 }
 
 fn raw_function_0_payload() -> [u8; RAW_FEATURE_PARAMS] {
@@ -2075,7 +2088,7 @@ async fn raw_feature_calls_answer_each_call_in_order() {
     .expect("the calls go out")
     .expect("the device offers the feature");
 
-    assert_eq!(answers.index, RAW_FEATURE_INDEX);
+    assert_eq!(answers.index, FeatureIndex::new(RAW_FEATURE_INDEX));
     assert_eq!(
         answers.replies,
         [
@@ -2166,7 +2179,7 @@ async fn raw_feature_calls_reach_the_root_at_index_zero() {
     .expect("the call goes out")
     .expect("every device has the root");
 
-    assert_eq!(answers.index, 0);
+    assert_eq!(answers.index, FeatureIndex::ROOT);
     let mut ping = [0u8; RAW_FEATURE_PARAMS];
     ping[0] = 4;
     assert_eq!(answers.replies, [RawFeatureReply::Payload(ping)]);

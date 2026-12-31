@@ -211,7 +211,11 @@ async fn arm_scripted(
 
 fn gesture_spec() -> CaptureSpec {
     CaptureSpec {
-        divert_gesture_sources: vec![reprog_controls::GESTURE_BUTTON_CID],
+        controls: vec![captured(
+            reprog_controls::GESTURE_BUTTON_CID,
+            ButtonId::GestureButton,
+            CaptureRole::Source,
+        )],
         release_leaks: true,
         ..CaptureSpec::default()
     }
@@ -235,10 +239,13 @@ async fn arming_releases_the_rest_of_the_table_then_diverts_the_spec() {
 
     let armed = armed.unwrap_or_else(|failure| panic!("arming failed: {failure:?}"));
     assert_eq!(
-        armed.gesture_cids,
-        vec![reprog_controls::GESTURE_BUTTON_CID]
+        armed.controls,
+        vec![captured(
+            reprog_controls::GESTURE_BUTTON_CID,
+            ButtonId::GestureButton,
+            CaptureRole::Source
+        )]
     );
-    assert!(armed.button_cids.is_empty() && armed.dpi_cids.is_empty());
     let (_, reporting) = armed
         .armed_reporting()
         .expect("the gesture source was armed");
@@ -347,8 +354,12 @@ async fn a_rejected_release_does_not_cost_the_session_its_own_controls() {
 
     let armed = armed.unwrap_or_else(|failure| panic!("arming failed: {failure:?}"));
     assert_eq!(
-        armed.gesture_cids,
-        vec![reprog_controls::GESTURE_BUTTON_CID]
+        armed.controls,
+        vec![captured(
+            reprog_controls::GESTURE_BUTTON_CID,
+            ButtonId::GestureButton,
+            CaptureRole::Source
+        )]
     );
     assert_eq!(
         reporting_writes(&handle),
@@ -397,8 +408,12 @@ async fn a_silent_device_ends_the_release_before_anything_is_diverted() {
 
     let armed = armed.unwrap_or_else(|failure| panic!("arming failed: {failure:?}"));
     assert_eq!(
-        armed.gesture_cids,
-        vec![reprog_controls::GESTURE_BUTTON_CID]
+        armed.controls,
+        vec![captured(
+            reprog_controls::GESTURE_BUTTON_CID,
+            ButtonId::GestureButton,
+            CaptureRole::Source
+        )]
     );
     assert_eq!(
         reporting_writes(&handle),

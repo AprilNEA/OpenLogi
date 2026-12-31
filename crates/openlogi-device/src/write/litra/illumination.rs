@@ -20,11 +20,10 @@ use hidpp::{
         BrightnessEffectiveMax, ControlInfo, IlluminationEvent, IlluminationFeature,
         IlluminationState,
     },
-    protocol::v20::Hidpp20Error,
+    protocol::{DeviceIndex, v20::Hidpp20Error},
 };
 use openlogi_core::device::{LightCapabilities, LightState, LightValueRange, LightValueUnit};
 
-use crate::channel::route::DIRECT_DEVICE_INDEX;
 use crate::write::{HidppOperation, WriteError, classify_hidpp_error, open_feature_with_version};
 
 use super::{LightCommand, NativeCommand};
@@ -66,7 +65,7 @@ pub(super) struct Illumination {
 pub(super) async fn resolve(
     channel: Arc<HidppChannel>,
 ) -> Result<(Illumination, LightState), Unresolved> {
-    let mut device = Device::new(channel, DIRECT_DEVICE_INDEX)
+    let mut device = Device::new(channel, DeviceIndex::DIRECT)
         .await
         .map_err(Unresolved::Ping)?;
     let (feature, version) = open_feature_with_version::<IlluminationFeature>(&mut device)

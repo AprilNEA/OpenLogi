@@ -2,6 +2,7 @@ use gpui::{
     App, AsyncApp, Context, IntoElement, ParentElement, Render, Size, Styled, Window, WindowBounds,
     WindowOptions, div, px,
 };
+use openlogi_core::hid::BacklightLevel;
 use openlogi_core::hid::backlight::max_backlight_level;
 use openlogi_ipc::BacklightObservation;
 use openlogi_ui::color::{self, neutral};
@@ -61,11 +62,11 @@ impl Render for BacklightView {
     }
 }
 
-fn relative_level(level: u8, max_level: u8) -> f32 {
-    if max_level == 0 {
+fn relative_level(level: BacklightLevel, max_level: BacklightLevel) -> f32 {
+    if max_level == BacklightLevel::OFF {
         0.0
     } else {
-        f32::from(level.min(max_level)) / f32::from(max_level)
+        f32::from(level.min(max_level).into_inner()) / f32::from(max_level.into_inner())
     }
 }
 
@@ -173,7 +174,7 @@ mod tests {
 
     #[test]
     fn highest_reported_level_fills_the_bar() {
-        assert_eq!(relative_level(7, max_backlight_level(8)), 1.0);
-        assert_eq!(relative_level(0, max_backlight_level(8)), 0.0);
+        assert_eq!(relative_level(7.into(), max_backlight_level(8)), 1.0);
+        assert_eq!(relative_level(0.into(), max_backlight_level(8)), 0.0);
     }
 }

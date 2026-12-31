@@ -172,7 +172,7 @@ fn a_scrolled_hidpp_wheel_hold_press_ends_without_its_click() {
     })
     .expect("button worker should start");
     let input = owner.input();
-    let session = HidppSessionId::with_epoch("mouse-a", 7);
+    let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
     let binding = wheel_hold(Action::Copy);
     let press = input
         .try_hidpp_down(
@@ -219,8 +219,14 @@ fn repress_replaces_the_old_press_with_a_new_identity() {
 #[test]
 fn cancellation_is_scoped_to_one_session() {
     let mut state = ButtonState::default();
-    let first_source = ButtonSource::Hidpp(HidppSessionId::with_epoch("mouse-a", 7));
-    let second_source = ButtonSource::Hidpp(HidppSessionId::with_epoch("mouse-b", 3));
+    let first_source = ButtonSource::Hidpp(HidppSessionId::with_epoch(
+        &ConfigKey::legacy_model("mouse-a"),
+        7,
+    ));
+    let second_source = ButtonSource::Hidpp(HidppSessionId::with_epoch(
+        &ConfigKey::legacy_model("mouse-b"),
+        3,
+    ));
     let first = ActivePress {
         token: PressToken {
             id: PressId(1),
@@ -250,7 +256,10 @@ fn cancellation_is_scoped_to_one_session() {
 fn g_key_cancellation_leaves_the_sessions_other_keys_down() {
     use openlogi_core::binding::GKey;
     let mut state = ButtonState::default();
-    let session = ButtonSource::Hidpp(HidppSessionId::with_epoch("g915", 4));
+    let session = ButtonSource::Hidpp(HidppSessionId::with_epoch(
+        &ConfigKey::legacy_model("g915"),
+        4,
+    ));
     let press = |id, button| ActivePress {
         token: PressToken {
             id: PressId(id),
@@ -277,7 +286,10 @@ fn hook_cancellation_leaves_hidpp_presses_active() {
         token: PressToken {
             id: PressId(2),
             key: PressKey::new(
-                ButtonSource::Hidpp(HidppSessionId::with_epoch("mouse-a", 7)),
+                ButtonSource::Hidpp(HidppSessionId::with_epoch(
+                    &ConfigKey::legacy_model("mouse-a"),
+                    7,
+                )),
                 ButtonId::Forward,
             ),
             generation: 0,
@@ -343,7 +355,8 @@ fn hook_actions_retain_the_press_time_target_across_focus_changes() {
     })
     .expect("button worker should start");
     let input = owner.input();
-    let target = ActionDispatchTarget::SafariProcess(417);
+    let target =
+        ActionDispatchTarget::SafariProcess(openlogi_core::app::ProcessId::new(417).unwrap());
     let token = input
         .try_hook_down_with_target(None, ButtonId::Back, None, target)
         .expect("Safari down should be queued");
@@ -392,8 +405,9 @@ fn hidpp_edges_and_pulses_retain_their_press_time_targets() {
         })
         .expect("button worker should start");
         let input = owner.input();
-        let session = HidppSessionId::with_epoch("mouse-a", 7);
-        let safari = ActionDispatchTarget::for_pointer(pointer, || Some(417));
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
+        let safari =
+            ActionDispatchTarget::for_pointer(pointer, || openlogi_core::app::ProcessId::new(417));
         let keyboard = ActionDispatchTarget::for_pointer(pointer, || None);
 
         input
@@ -430,7 +444,7 @@ fn pointer_change_cancels_old_target_but_preserves_keyboard_and_new_target() {
     let bound = Binding::Single(Action::Copy);
     for old in [
         PointerTarget::Window {
-            process_id: 41,
+            process_id: openlogi_core::app::ProcessId::new(41).unwrap(),
             window_id: 7,
         },
         PointerTarget::Unavailable,
@@ -445,7 +459,9 @@ fn pointer_change_cancels_old_target_but_preserves_keyboard_and_new_target() {
                 None,
                 ButtonId::Back,
                 Some(&bound),
-                ActionDispatchTarget::for_pointer(Some(PointerPress::distinct(old)), || Some(417)),
+                ActionDispatchTarget::for_pointer(Some(PointerPress::distinct(old)), || {
+                    openlogi_core::app::ProcessId::new(417)
+                }),
             )
             .expect("old down");
         let new_press = input
@@ -459,7 +475,11 @@ fn pointer_change_cancels_old_target_but_preserves_keyboard_and_new_target() {
             )
             .expect("new down");
         let keyboard = input
-            .try_hook_key_down(42, &Action::Copy, ActionDispatchTarget::Keyboard)
+            .try_hook_key_down(
+                FunctionKey::F2,
+                &Action::Copy,
+                ActionDispatchTarget::Keyboard,
+            )
             .expect("key down");
         for _ in 0..3 {
             assert!(matches!(
@@ -478,7 +498,7 @@ fn pointer_change_cancels_old_target_but_preserves_keyboard_and_new_target() {
             panic!("new target must survive");
         };
         assert_eq!(press.token(), &new_press);
-        assert!(input.try_hook_key_up(42));
+        assert!(input.try_hook_key_up(FunctionKey::F2));
         let ButtonRuntimeEvent::Ended { press, .. } = recv_event(&received) else {
             panic!("keyboard must survive");
         };
@@ -495,7 +515,7 @@ fn pointer_change_retargets_a_gesture_hold_instead_of_canceling_it() {
         .expect("worker");
     let input = owner.input();
     let old = PointerTarget::Window {
-        process_id: 41,
+        process_id: openlogi_core::app::ProcessId::new(41).unwrap(),
         window_id: 7,
     };
     let current = PointerTarget::Desktop;
@@ -525,7 +545,7 @@ fn pointer_change_retargets_a_gesture_hold_instead_of_canceling_it() {
 fn pointer_change_keeps_a_used_hold_and_cancels_one_still_owing_its_click() {
     use openlogi_hook::PointerTarget;
     let old = PointerTarget::Window {
-        process_id: 41,
+        process_id: openlogi_core::app::ProcessId::new(41).unwrap(),
         window_id: 7,
     };
     let current = PointerTarget::Desktop;
@@ -564,7 +584,7 @@ fn source_cancellation_invalidates_queued_gesture_work() {
     })
     .expect("button worker should start");
     let input = owner.input();
-    let session = HidppSessionId::with_epoch("mouse-a", 7);
+    let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
     let token = input
         .try_hidpp_down(
             &session,
@@ -691,7 +711,7 @@ fn pulse_has_an_immediate_balanced_lifecycle() {
     })
     .expect("button worker should start");
     let input = owner.input();
-    let session = HidppSessionId::with_epoch("mouse-a", 7);
+    let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
     let binding = Binding::Single(Action::HoldShortcut(
         "Ctrl+Space".parse().expect("valid shortcut"),
     ));
@@ -844,7 +864,7 @@ fn pulse_degrades_long_press_to_its_short_action() {
     })
     .expect("button worker should start");
     let input = owner.input();
-    let session = HidppSessionId::with_epoch("keyboard-a", 4);
+    let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("keyboard-a"), 4);
     let binding = long_press(Action::Copy, Action::Paste);
 
     assert!(input.try_hidpp_pulse(
@@ -1448,15 +1468,15 @@ fn function_key_hold_has_one_balanced_lifecycle() {
     let input = owner.input();
     let action = Action::HoldShortcut("Ctrl+Space".parse().expect("valid shortcut"));
     let token = input
-        .try_hook_key_down(0x7a, &action, ActionDispatchTarget::Keyboard)
+        .try_hook_key_down(FunctionKey::F1, &action, ActionDispatchTarget::Keyboard)
         .expect("key down should be queued");
 
     let ButtonRuntimeEvent::Started(started) = recv_event(&received) else {
         panic!("function key must start its lifecycle");
     };
     assert_eq!(started.token, token);
-    assert_eq!(started.control(), &PressControl::Key(0x7a));
-    assert!(input.try_hook_key_up(0x7a));
+    assert_eq!(started.control(), &PressControl::Key(FunctionKey::F1));
+    assert!(input.try_hook_key_up(FunctionKey::F1));
     let ButtonRuntimeEvent::Ended { press, reason } = recv_event(&received) else {
         panic!("function key must end its lifecycle");
     };
@@ -1479,7 +1499,7 @@ fn capture_stop_releases_function_key_hold() {
     let input = owner.input();
     let action = Action::HoldShortcut("Ctrl+Space".parse().expect("valid shortcut"));
     let token = input
-        .try_hook_key_down(0x7a, &action, ActionDispatchTarget::Keyboard)
+        .try_hook_key_down(FunctionKey::F1, &action, ActionDispatchTarget::Keyboard)
         .expect("key down should be queued");
     assert!(matches!(
         recv_event(&received),
@@ -1493,7 +1513,7 @@ fn capture_stop_releases_function_key_hold() {
     assert_eq!(press.token, token);
     assert!(matches!(reason, EndReason::Canceled(_)), "{reason:?}");
     // The physical key-up still arrives later; it has no press left to end.
-    assert!(input.try_hook_key_up(0x7a));
+    assert!(input.try_hook_key_up(FunctionKey::F1));
     assert!(owner.shutdown());
     assert!(
         received
@@ -1572,7 +1592,7 @@ fn a_press_says_whether_the_os_hook_captured_it() {
     let ButtonRuntimeEvent::Started(hook) = recv_event(&received) else {
         panic!("the hook press must start");
     };
-    let session = HidppSessionId::with_epoch("mouse-a", 7);
+    let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
     assert!(
         input
             .try_hidpp_down(

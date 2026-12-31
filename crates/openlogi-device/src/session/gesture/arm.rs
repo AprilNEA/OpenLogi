@@ -7,17 +7,26 @@ use std::num::NonZeroU8;
 use std::sync::Arc;
 
 use hidpp::feature::{
-    CreatableFeature as _, gestures2::Gestures2Feature, hires_wheel::HiResWheelFeature,
+    CreatableFeature as _,
+    gestures2::Gestures2Feature,
+    hires_wheel::HiResWheelFeature,
+    thumbwheel::{
+        ThumbwheelCapabilities, ThumbwheelDirection, ThumbwheelFeature, ThumbwheelInfo,
+        ThumbwheelReportingMode, ThumbwheelStatus,
+    },
 };
-use hidpp::protocol::v20::Hidpp20Error;
+use hidpp::protocol::{
+    DeviceIndex,
+    v20::{FeatureIndex, Hidpp20Error},
+};
 use hidpp::{channel::HidppChannel, device::Device};
 use openlogi_core::binding::ButtonId;
 use tokio::sync::oneshot;
 use tracing::{debug, info, warn};
 
-use super::CaptureSpec;
 use super::main_wheel::{self, ArmedMainWheel, MainWheelDivert};
 use super::spy::{self, ArmedOnboard};
+use super::{CaptureRole, CaptureSpec, CapturedControl};
 use crate::reprog_controls::{self, CidInfo, ControlId, ReprogControlsV4};
 use crate::session::capture::{ReportingChangeStream, open_device, read_until_stopped};
 use crate::session::capture_restore::{
@@ -27,19 +36,13 @@ use crate::session::capture_restore::{
 };
 use crate::session::host_switch::host_channel;
 use crate::session::restore::rollback_start;
-use crate::thumbwheel::{
-    self, ReportingMode, Thumbwheel, ThumbwheelInfo, WheelDirection, WheelResolution,
-};
+use crate::thumbwheel::WheelResolution;
 use crate::{ChannelRegistry, DeviceRoute, SharedChannel};
 
 #[derive(Default)]
 pub(super) struct ArmedControls {
     pub(super) reprog: Option<DivertedControls>,
-    pub(super) gesture_cids: Vec<u16>,
-    pub(super) gesture_button_cids: Vec<(u16, ButtonId)>,
-    pub(super) dpi_cids: Vec<u16>,
-    pub(super) button_cids: Vec<(u16, ButtonId)>,
-    pub(super) wheel_button_cids: Vec<(u16, ButtonId)>,
+    pub(super) controls: Vec<CapturedControl>,
     pub(super) hires_per_notch: Option<NonZeroU8>,
     pub(super) thumb: Option<ArmedThumb>,
     pub(super) main_wheel: Option<ArmedMainWheel>,
@@ -62,7 +65,7 @@ impl ArmedThumb {
         }
     }
 
-    pub(super) fn gesture46_index(&self) -> Option<u8> {
+    pub(super) fn gesture46_index(&self) -> Option<FeatureIndex> {
         match self {
             Self::Thumbwheel(_) => None,
             Self::Gesture46(gesture) => Some(gesture.feature_index),
@@ -71,14 +74,23 @@ impl ArmedThumb {
 
     fn restore(&self) -> ThumbwheelRestore {
         match self {
-            Self::Thumbwheel(thumb) => thumb.restore,
+            Self::Thumbwheel(thumb) => ThumbwheelRestore::new(thumb.feature_index, thumb.original),
             Self::Gesture46(_) => ThumbwheelRestore::Gesture46,
         }
     }
 
     async fn divert(&self) -> Result<(), Hidpp20Error> {
         match self {
-            Self::Thumbwheel(thumb) => thumb.wheel.divert(thumb.direction()).await,
+            Self::Thumbwheel(thumb) => {
+                thumb
+                    .feature
+                    .set_thumbwheel_reporting(
+                        ThumbwheelReportingMode::Diverted,
+                        thumb.info.default_direction
+                            != ThumbwheelDirection::PositiveWhenRightOrFront,
+                    )
+                    .await
+            }
             Self::Gesture46(gesture) => gesture
                 .feature
                 .set_thumbwheel_diverted(true)
@@ -89,22 +101,18 @@ impl ArmedThumb {
 }
 
 pub(super) struct ArmedThumbwheel {
-    pub(super) wheel: Thumbwheel,
+    feature: ThumbwheelFeature,
+    pub(super) feature_index: FeatureIndex,
     /// Read before diverting: a wheel whose info cannot be read stays native.
     info: ThumbwheelInfo,
-    restore: ThumbwheelRestore,
+    original: Option<ThumbwheelStatus>,
 }
 
 impl ArmedThumbwheel {
     pub(super) fn resolution(&self) -> WheelResolution {
-        self.info.resolution
-    }
-
-    fn direction(&self) -> WheelDirection {
-        if self.info.positive_is_forward() {
-            WheelDirection::Default
-        } else {
-            WheelDirection::Inverted
+        WheelResolution {
+            native_res: self.info.native_resolution,
+            diverted_res: self.info.diverted_resolution,
         }
     }
 }
@@ -112,18 +120,22 @@ impl ArmedThumbwheel {
 pub(super) struct ArmedGestureThumbwheel {
     feature: Gestures2Feature,
     /// The `0x6501` index reports arrive under.
-    feature_index: u8,
+    feature_index: FeatureIndex,
 }
 
 impl ArmedControls {
     /// A requested control the device does not expose, or cannot divert, is
     /// absent — its presses still reach the OS.
     pub(super) fn diverted_buttons(&self) -> BTreeSet<ButtonId> {
-        self.button_cids
+        self.controls
             .iter()
-            .chain(&self.wheel_button_cids)
-            .chain(&self.gesture_button_cids)
-            .map(|&(_, button)| button)
+            .filter(|control| {
+                matches!(
+                    control.role,
+                    CaptureRole::Gesture | CaptureRole::Press | CaptureRole::WheelHold
+                )
+            })
+            .map(|control| control.button)
             .collect()
     }
 
@@ -206,16 +218,12 @@ pub(super) async fn arm_controls(
         let pending = armed.into_pending(shared);
         return Err(rollback_start(error, pending, registry).await);
     }
-    if armed.gesture_cids.is_empty()
-        && armed.gesture_button_cids.is_empty()
-        && armed.dpi_cids.is_empty()
-        && armed.button_cids.is_empty()
-        && armed.wheel_button_cids.is_empty()
+    if armed.controls.is_empty()
         && armed.thumb.is_none()
         && armed.main_wheel.is_none()
         && armed.onboard.is_none()
     {
-        debug!(slot, "no capturable controls — idle session");
+        debug!(slot = slot.get(), "no capturable controls — idle session");
     }
     Ok(armed)
 }
@@ -234,7 +242,7 @@ pub(super) struct DivertPlan {
 pub(super) async fn plan_diverts(
     device: &Device,
     chan: &Arc<HidppChannel>,
-    slot: u8,
+    slot: DeviceIndex,
     spec: &CaptureSpec,
     armed: &mut ArmedControls,
 ) -> Result<DivertPlan, CaptureError> {
@@ -254,83 +262,88 @@ pub(super) async fn plan_diverts(
         // divert (including the first) can become a restore capability.
         armed.reprog = Some(DivertedControls::new(rc.clone()));
 
-        // A source not listed stays native (an idle HID++ control must not be
-        // captured-and-dropped).
-        for &cid in &spec.divert_gesture_sources {
-            let Some(control) = controls
+        let implicit_dpi = reprog_controls::DPI_MODE_SHIFT_CIDS
+            .into_iter()
+            .filter_map(|cid| {
+                let cid = ControlId(cid);
+                // A requested DPI gesture without raw XY stays native; a plain
+                // fallback would deliver the wrong event kind to its dispatch map.
+                (!spec.controls.iter().any(|control| {
+                    control.cid == cid
+                        && control.role == CaptureRole::Gesture
+                        && control.button == ButtonId::DpiToggle
+                }))
+                .then_some(CapturedControl {
+                    cid,
+                    button: ButtonId::DpiToggle,
+                    role: CaptureRole::Dpi,
+                })
+            })
+            .collect::<Vec<_>>();
+        // Replay and restoration depend on this order, independent of how
+        // callers arrange controls of different roles in the request.
+        for role in [
+            CaptureRole::Source,
+            CaptureRole::Gesture,
+            CaptureRole::Dpi,
+            CaptureRole::Press,
+            CaptureRole::WheelHold,
+        ] {
+            for mut requested in spec
+                .controls
                 .iter()
-                .find(|c| c.cid == ControlId(cid) && c.flags.is_divertable())
-            else {
-                continue;
-            };
-            // A source without raw XY (the first-generation MX Master's
-            // gesture button) cannot report a swipe. Left native, its
-            // firmware runs its own action in place of the configured click,
-            // so divert it plainly: its press and release still reach the
-            // accumulator as a hold, which ends as the map's `Click`.
-            let divert = if control.flags.supports_raw_xy() {
-                PointerDivert::RawXy
-            } else {
-                info!(
-                    cid = format_args!("{cid:#06x}"),
-                    "gesture source reports no raw XY — armed for its click only"
-                );
-                PointerDivert::Plain
-            };
-            plan_divert(&rc, *control, divert, planned).await?;
-            armed.gesture_cids.push(cid);
-        }
-        for &(cid, button) in &spec.divert_gesture_buttons {
-            if let Some(control) = controls.iter().find(|c| c.cid == ControlId(cid))
-                && control.flags.is_divertable()
-                && control.flags.supports_raw_xy()
+                .chain(&implicit_dpi)
+                .copied()
+                .filter(|control| control.role == role)
             {
-                plan_divert(&rc, *control, PointerDivert::RawXy, planned).await?;
-                armed.gesture_button_cids.push((cid, button));
-            }
-        }
-        for &cid in &reprog_controls::DPI_MODE_SHIFT_CIDS {
-            let gesture_requested = spec
-                .divert_gesture_buttons
-                .iter()
-                .any(|&(gesture_cid, button)| gesture_cid == cid && button == ButtonId::DpiToggle);
-            if gesture_requested {
-                // The raw-XY loop above owns a supported control. An
-                // unsupported one must stay native: plain-diverting it while
-                // dispatch still expects gesture events would swallow both
-                // the configured click and the firmware action.
-                continue;
-            }
-            if let Some(&control) = controls
-                .iter()
-                .find(|c| c.cid == ControlId(cid) && c.flags.is_divertable())
-            {
-                plan_divert(&rc, control, PointerDivert::Plain, planned).await?;
-                armed.dpi_cids.push(cid);
-            }
-        }
-        for &(cid, button) in &spec.divert_buttons {
-            // The plan never lists a raw-XY-diverted gesture source, but
-            // guard anyway: a plain (divert, no raw-XY) write here would strip
-            // the raw-XY reporting planned above.
-            if armed.gesture_cids.contains(&cid)
-                || armed
-                    .gesture_button_cids
+                if planned
                     .iter()
-                    .any(|&(gesture_cid, _)| gesture_cid == cid)
-            {
-                continue;
-            }
-            if let Some(&control) = controls
-                .iter()
-                .find(|c| c.cid == ControlId(cid) && c.flags.is_divertable())
-            {
-                plan_divert(&rc, control, PointerDivert::Plain, planned).await?;
-                armed.button_cids.push((cid, button));
+                    .any(|divert| divert.reporting.cid == requested.cid)
+                {
+                    continue;
+                }
+                let Some(&control) = controls
+                    .iter()
+                    .find(|control| control.cid == requested.cid && control.flags.is_divertable())
+                else {
+                    continue;
+                };
+                let divert = match role {
+                    CaptureRole::Source | CaptureRole::Gesture
+                        if control.flags.supports_raw_xy() =>
+                    {
+                        PointerDivert::RawXy
+                    }
+                    CaptureRole::Gesture => continue,
+                    CaptureRole::Source => {
+                        info!(
+                            cid = requested.cid.0,
+                            "gesture source reports no raw XY — armed for its click only"
+                        );
+                        PointerDivert::Plain
+                    }
+                    CaptureRole::WheelHold if control.flags.supports_raw_wheel() => {
+                        PointerDivert::RawWheel
+                    }
+                    CaptureRole::WheelHold => {
+                        debug!(
+                            cid = requested.cid.0,
+                            "control lacks raw-wheel reporting — wheel-hold armed as a click"
+                        );
+                        requested.role = CaptureRole::Press;
+                        PointerDivert::Plain
+                    }
+                    CaptureRole::Dpi | CaptureRole::Press => PointerDivert::Plain,
+                };
+                plan_divert(&rc, control, divert, planned).await?;
+                armed.controls.push(requested);
             }
         }
-        plan_wheel_hold_diverts(&rc, controls, spec, armed, planned).await?;
-        if !armed.wheel_button_cids.is_empty() {
+        if armed
+            .controls
+            .iter()
+            .any(|control| control.role == CaptureRole::WheelHold)
+        {
             armed.hires_per_notch = read_hires_per_notch(device, chan, slot).await?;
         }
     }
@@ -356,9 +369,9 @@ pub(super) async fn divert_controls(
     }
 
     if spec.capture_thumbwheel
-        && let Some(info) = device.root().get_feature(thumbwheel::FEATURE_ID).await?
+        && let Some(info) = device.root().get_feature(ThumbwheelFeature::ID).await?
     {
-        arm_thumbwheel(Thumbwheel::new(Arc::clone(chan), slot, info.index), armed).await?;
+        arm_thumbwheel(chan, slot, info.index, armed).await?;
     } else if spec.capture_thumbwheel {
         arm_gesture_thumbwheel(device, chan, slot, armed).await?;
     }
@@ -379,7 +392,7 @@ pub(super) async fn divert_controls(
 async fn arm_gesture_thumbwheel(
     device: &Device,
     chan: &Arc<HidppChannel>,
-    slot: u8,
+    slot: DeviceIndex,
     armed: &mut ArmedControls,
 ) -> Result<(), CaptureError> {
     let Some(info) = device.root().get_feature(Gestures2Feature::ID).await? else {
@@ -416,8 +429,14 @@ async fn arm_gesture_thumbwheel(
 /// unowned, and the rest of the session arms anyway, as for a main wheel that
 /// refuses. A transport failure still fails arming, so the session retries
 /// instead of diverting the wheel blind.
-async fn arm_thumbwheel(tw: Thumbwheel, armed: &mut ArmedControls) -> Result<(), CaptureError> {
-    let info = match tw.get_info().await {
+async fn arm_thumbwheel(
+    channel: &Arc<HidppChannel>,
+    slot: DeviceIndex,
+    feature_index: FeatureIndex,
+    armed: &mut ArmedControls,
+) -> Result<(), CaptureError> {
+    let feature = ThumbwheelFeature::new(Arc::clone(channel), slot, feature_index);
+    let info = match feature.get_thumbwheel_info().await {
         Ok(info) => info,
         Err(error @ Hidpp20Error::Channel(_)) => return Err(error.into()),
         Err(error) => {
@@ -429,27 +448,31 @@ async fn arm_thumbwheel(tw: Thumbwheel, armed: &mut ArmedControls) -> Result<(),
     // sensitivity multiplier need the diverted event stream even on wheels
     // that report no single-tap capability (e.g. MX Master 4) — lacking the
     // tap only means a bound click can never fire.
-    if !info.supports_single_tap {
+    if !info
+        .capabilities
+        .contains(ThumbwheelCapabilities::SINGLE_TAP)
+    {
         debug!("thumb wheel reports no single tap — click not capturable");
     }
     // Read before the first divert: teardown hands back the reporting state
     // found here.
-    let original = match tw.get_status().await {
+    let original = match feature.get_thumbwheel_status().await {
         Ok(status) => Some(status),
         Err(e) => {
             warn!(error = ?e, "thumb wheel getStatus failed; restore will select native reporting");
             None
         }
     };
-    if original.is_some_and(|status| status.mode == ReportingMode::Diverted) {
+    if original.is_some_and(|status| status.reporting_mode == ThumbwheelReportingMode::Diverted) {
         debug!("thumb wheel was already diverted before arming; restore will keep it diverted");
     }
     // Store ownership before the write: a transport error cannot prove
     // whether firmware applied diversion, so rollback must cover it too.
     let thumb = armed.thumb.insert(ArmedThumb::Thumbwheel(ArmedThumbwheel {
-        restore: ThumbwheelRestore::new(tw.feature_index(), original),
-        wheel: tw,
+        feature,
+        feature_index,
         info,
+        original,
     }));
     thumb.divert().await?;
     Ok(())
@@ -462,8 +485,8 @@ async fn arm_thumbwheel(tw: Thumbwheel, armed: &mut ArmedControls) -> Result<(),
 /// back with everything else.
 async fn arm_main_wheel(
     chan: &Arc<HidppChannel>,
-    slot: u8,
-    feature_index: u8,
+    slot: DeviceIndex,
+    feature_index: FeatureIndex,
     requested: MainWheelDivert,
     armed: &mut ArmedControls,
 ) -> Result<(), CaptureError> {
@@ -589,52 +612,13 @@ async fn release_unarmed_controls(
     Ok(())
 }
 
-async fn plan_wheel_hold_diverts(
-    rc: &ReprogControlsV4,
-    controls: &[CidInfo],
-    spec: &CaptureSpec,
-    armed: &mut ArmedControls,
-    planned: &mut Vec<PlannedDivert>,
-) -> Result<(), CaptureError> {
-    for &(cid, button) in &spec.divert_wheel_buttons {
-        // A control planned earlier already has an owner; diverting it twice
-        // would record a second restore for the same CID.
-        if planned
-            .iter()
-            .any(|divert| divert.reporting.cid == ControlId(cid))
-        {
-            continue;
-        }
-        let Some(control) = controls
-            .iter()
-            .find(|c| c.cid == ControlId(cid) && c.flags.is_divertable())
-        else {
-            continue;
-        };
-        if control.flags.supports_raw_wheel() {
-            plan_divert(rc, *control, PointerDivert::RawWheel, planned).await?;
-            armed.wheel_button_cids.push((cid, button));
-        } else {
-            // Without raw-wheel reporting the button cannot scroll, but its
-            // click is still the user's: deliver it as a plain press.
-            debug!(
-                cid,
-                "control lacks raw-wheel reporting — wheel-hold armed as a click"
-            );
-            plan_divert(rc, *control, PointerDivert::Plain, planned).await?;
-            armed.button_cids.push((cid, button));
-        }
-    }
-    Ok(())
-}
-
 /// Units a high-resolution report carries per notch. `None` when the device has
 /// no `0x2121`, so its wheel cannot report in high resolution, or reports a
 /// multiplier of zero.
 async fn read_hires_per_notch(
     device: &Device,
     chan: &Arc<HidppChannel>,
-    slot: u8,
+    slot: DeviceIndex,
 ) -> Result<Option<NonZeroU8>, CaptureError> {
     let Some(info) = device.root().get_feature(HiResWheelFeature::ID).await? else {
         return Ok(None);

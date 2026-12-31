@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use hidpp::feature::CreatableFeature as _;
 use hidpp::feature::gestures2::{Gestures2Feature, THUMBWHEEL_GESTURE_ID};
 use hidpp::nibble::U4;
+use hidpp::protocol::v20::FeatureIndex;
 
 use super::*;
 
@@ -92,7 +93,9 @@ async fn arm_gesture46() -> ArmedGesture46 {
         channel.clone(),
     );
     let shared = SharedChannel::new(channel.clone(), route());
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let mut armed = ArmedControls::default();
     arm_controls_into(&device, &channel, 0xff, &thumbwheel_spec(), &mut armed)
         .await
@@ -121,8 +124,8 @@ fn gesture46_report(head: [u8; 4]) -> v20::Message {
     payload[..4].copy_from_slice(&head);
     v20::Message::Long(
         v20::MessageHeader {
-            device_index: 0xff,
-            feature_index: ARMED_INDEX,
+            device_index: DeviceIndex::DIRECT,
+            feature_index: FeatureIndex::new(ARMED_INDEX),
             function_id: U4::from_lo(0),
             software_id: U4::from_lo(0),
         },
@@ -151,7 +154,7 @@ async fn a_wheel_without_0x2150_is_captured_through_gesture46() {
 
     let capture = GestureCapture::new(device.armed);
     let (sink, mut inputs) = mpsc::unbounded_channel();
-    let handler = capture.report_handler(0xff, sink);
+    let handler = capture.report_handler(DeviceIndex::DIRECT, sink);
     // The roll's start marker carries no step.
     handler(&gesture46_report([0x11, 0x00, 0x00, 0x00]));
     handler(&step_report(2));
@@ -202,7 +205,9 @@ async fn a_failed_gesture46_divert_still_owes_a_restore() {
     let (raw, _handle) =
         ScriptedRawHidChannel::with_failing_writes(gesture46_responder(index), is_diversion_write);
     let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let mut armed = ArmedControls::default();
     arm_controls_into(&device, &channel, 0xff, &thumbwheel_spec(), &mut armed)
         .await

@@ -25,6 +25,7 @@
 
 use std::marker::PhantomData;
 
+use openlogi_device_registry::UsbId;
 use windows::Win32::Media::DirectShow::{IAMCameraControl, IAMVideoProcAmp, IBaseFilter};
 use windows::Win32::System::Com::StructuredStorage::IPropertyBag;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IEnumMoniker, IMoniker};
@@ -130,7 +131,7 @@ pub fn enumerate() -> Vec<Camera> {
 
 /// # Errors
 /// [`ControlError::NotFound`] when no camera matches `unique_id`.
-pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
+pub fn read_camera_state(unique_id: &crate::CameraId) -> Result<CameraState, ControlError> {
     let com = ComApartment::enter();
     let dev = Device::open(&com, unique_id)?;
     let mut state = CameraState::default();
@@ -164,7 +165,7 @@ pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
 /// [`ControlError::NotFound`] when no camera matches `unique_id`,
 /// [`ControlError::Unsupported`] when the camera lacks the control.
 pub fn set_control(
-    unique_id: &str,
+    unique_id: &crate::CameraId,
     control: CameraControl,
     value: i32,
 ) -> Result<(), ControlError> {
@@ -175,7 +176,11 @@ pub fn set_control(
 
 /// # Errors
 /// As [`set_control`].
-pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), ControlError> {
+pub fn set_auto(
+    unique_id: &crate::CameraId,
+    toggle: AutoToggle,
+    on: bool,
+) -> Result<(), ControlError> {
     let com = ComApartment::enter();
     let dev = Device::open(&com, unique_id)?;
     dev.set_auto(toggle.prop(), on)
@@ -188,7 +193,7 @@ pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), Con
 /// [`ControlError::NotFound`] when no camera matches `unique_id`; otherwise the
 /// first per-write error after attempting the whole batch.
 pub fn apply_settings(
-    unique_id: &str,
+    unique_id: &crate::CameraId,
     autos: &[(AutoToggle, bool)],
     values: &[(CameraControl, i32)],
 ) -> Result<(), ControlError> {
@@ -245,10 +250,10 @@ struct Device<'a> {
 
 impl<'a> Device<'a> {
     /// Exact match only — guessing another camera could adjust the wrong hardware.
-    fn open(com: &'a ComApartment, unique_id: &str) -> Result<Self, ControlError> {
+    fn open(com: &'a ComApartment, unique_id: &crate::CameraId) -> Result<Self, ControlError> {
         let monikers = monikers(com).map_err(|e| ControlError::Io(e.to_string()))?;
         for moniker in monikers {
-            if read_property(&moniker, w!("DevicePath")).as_deref() != Some(unique_id) {
+            if read_property(&moniker, w!("DevicePath")).as_deref() != Some(unique_id.as_ref()) {
                 continue;
             }
             // SAFETY: documented moniker → filter bind; the returned interface
@@ -272,13 +277,7 @@ impl<'a> Device<'a> {
     fn range(&self, prop: Prop) -> Result<(ControlRange, bool), ControlError> {
         if matches!(prop, Prop::CameraControl(CC_AE_PRIORITY)) {
             let current = self.get(prop)?.value;
-            let range = ControlRange {
-                min: 0,
-                max: 1,
-                default: current,
-                current,
-                value_mask: None,
-            };
+            let range = ControlRange::new(0..=1, current, current, None);
             return Ok((range, false));
         }
         let (mut min, mut max, mut step, mut default, mut caps) = (0, 0, 0, 0, 0);
@@ -314,13 +313,7 @@ impl<'a> Device<'a> {
         .map_err(|_| ControlError::Unsupported)?;
         let current = self.get(prop).map_or(default, |reading| reading.value);
         Ok((
-            ControlRange {
-                min,
-                max,
-                default,
-                current,
-                value_mask: None,
-            },
+            ControlRange::new(min..=max, default, current, None),
             caps & Mode::Auto as i32 != 0,
         ))
     }
@@ -420,15 +413,15 @@ fn monikers(_com: &ComApartment) -> windows::core::Result<Vec<IMoniker>> {
 
 fn camera_from_moniker(moniker: &IMoniker) -> Option<Camera> {
     let unique_id = read_property(moniker, w!("DevicePath"))?;
-    let (vendor_id, product_id) = parse_device_path_ids(&unique_id)?;
+    let usb = parse_device_path_ids(&unique_id)?;
     let name = read_property(moniker, w!("FriendlyName")).unwrap_or_else(|| "Camera".into());
     let serial_number = usb_serial_from_device_path(&unique_id);
     Some(Camera {
         name,
-        unique_id,
+        unique_id: unique_id.parse().ok()?,
         serial_number,
-        vendor_id,
-        product_id,
+        vendor_id: usb.vendor,
+        product_id: usb.product,
         max_resolution: None,
         max_fps: None,
     })
@@ -460,13 +453,16 @@ fn read_property(moniker: &IMoniker, name: windows::core::PCWSTR) -> Option<Stri
     }
 }
 
-fn parse_device_path_ids(path: &str) -> Option<(u16, u16)> {
+fn parse_device_path_ids(path: &str) -> Option<UsbId> {
     let lower = path.to_ascii_lowercase();
     let hex_after = |marker: &str| -> Option<u16> {
         let rest = lower.split(marker).nth(1)?;
         u16::from_str_radix(rest.get(..4)?, 16).ok()
     };
-    Some((hex_after("vid_")?, hex_after("pid_")?))
+    Some(UsbId {
+        vendor: hex_after("vid_")?,
+        product: hex_after("pid_")?,
+    })
 }
 
 #[cfg(test)]

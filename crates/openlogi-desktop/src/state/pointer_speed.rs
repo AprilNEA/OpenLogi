@@ -11,10 +11,10 @@
 use openlogi_core::hid::{PointerSpeed, WriteError};
 use tracing::warn;
 
-use super::device_key::DeviceKey;
 use super::events::StateEvents;
 use super::load::PointerSpeedLoad;
 use super::{AppState, StateEvent};
+use openlogi_core::config::ConfigKey;
 
 impl AppState {
     /// Whether the active mouse scales its pointer with HID++ `0x2205`
@@ -39,7 +39,7 @@ impl AppState {
         let record = self.current_record()?;
         record
             .persistent_config_key()
-            .and_then(|key| self.config.pointer_speed(key))
+            .and_then(|key| self.config.device(key).pointer_speed)
             .or_else(|| match self.current_pointer_speed_load() {
                 PointerSpeedLoad::Ready(speed) => Some(*speed),
                 PointerSpeedLoad::Unknown
@@ -64,7 +64,7 @@ impl AppState {
         }
         let Some(saved) = record
             .persistent_config_key()
-            .and_then(|key| self.config.pointer_speed(key))
+            .and_then(|key| self.config.device(key).pointer_speed)
         else {
             // With nothing saved the slider shows the reading itself.
             return false;
@@ -91,11 +91,12 @@ impl AppState {
             return events;
         };
         let device_key = record.device_key();
-        let persistent_key = record.persistent_config_key().map(str::to_string);
+        let persistent_key = record.persistent_config_key().cloned();
         let route = record.route.clone();
         if let Some(persistent_key) = persistent_key {
-            self.config
-                .edit(|config| config.set_pointer_speed(&persistent_key, speed));
+            self.config.edit(|config| {
+                config.edit_device(&persistent_key, |device| device.pointer_speed = Some(speed));
+            });
             if !self.persist_and_reload("pointer speed") {
                 return events;
             }
@@ -119,7 +120,7 @@ impl AppState {
     /// optimistic value does not stand in for its own.
     pub fn apply_pointer_speed_written(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         write: super::WriteId,
         result: Result<PointerSpeed, WriteError>,
     ) -> StateEvents {
@@ -140,14 +141,14 @@ impl AppState {
         StateEvent::PointerSpeedChanged(key.clone()).into()
     }
 
-    pub(crate) fn retry_pointer_speed_read(&mut self, key: &DeviceKey) -> StateEvents {
+    pub(crate) fn retry_pointer_speed_read(&mut self, key: &ConfigKey) -> StateEvents {
         self.retry_read::<PointerSpeed>(key)
     }
 
     /// The agent writes the saved speed again when a mouse connects, so a refused
     /// write no longer stands, and the mouse is read again so the slider follows
     /// it.
-    pub(super) fn pointer_speed_reconnected(&mut self, key: &DeviceKey) {
+    pub(super) fn pointer_speed_reconnected(&mut self, key: &ConfigKey) {
         self.pointer.refused_pointer_speeds.remove(key);
         self.pointer.reads.refresh::<PointerSpeed>(key);
     }

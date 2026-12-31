@@ -20,8 +20,8 @@ use super::force_sensing::{PressForce, force_sensing_row};
 use super::thumbwheel::{ThumbwheelDirection, ThumbwheelPreset, custom_pair_label};
 use super::view::MouseModelView;
 use crate::features::binding_editor::{
-    ActionOffer, GESTURE_BUTTON_ICON, PickFn, action_icon_path, action_rows_with,
-    application_editor, command_editor, editor_section, gesture_direction_icon,
+    ActionOffer, GESTURE_BUTTON_ICON, PickFn, WorkflowScope, action_icon_path, action_rows_with,
+    application_editor, command_editor, editor_section, gesture_direction_icon, workflow_button,
 };
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
@@ -991,6 +991,7 @@ fn action_library(
             on_pick,
             pal,
         ))
+        .child(workflow_button(current, on_pick, WorkflowScope::Bindings))
         .child(editor_section(tr!("actions.actions"), pal))
         .child(control_input(picker.search).cleanable(true))
         .child(

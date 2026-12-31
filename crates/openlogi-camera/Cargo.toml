@@ -11,6 +11,7 @@ keywords = ["logitech", "uvc", "webcam", "camera", "v4l2"]
 categories = ["hardware-support"]
 
 [dependencies]
+nutype = "0.7.0"
 openlogi-device-registry = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

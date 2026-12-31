@@ -317,11 +317,7 @@ pub(crate) fn forgotten(
 
 /// Kinds that move the pointer or type, the ones a Flow handoff is for.
 fn takes_part_in_flow(kind: DeviceKind) -> bool {
-    kind.is_keyboard_family()
-        || matches!(
-            kind,
-            DeviceKind::Mouse | DeviceKind::Trackball | DeviceKind::Touchpad
-        )
+    kind.is_keyboard_family() || kind.is_pointing()
 }
 
 impl AppState {
@@ -395,9 +391,9 @@ impl AppState {
                 .reads
                 .load::<EasySwitchHosts>(&record.device_key())
             {
-                Some(Load::Ready(hosts)) => {
-                    hosts.current.and_then(|slot| FlowHostSlot::new(slot).ok())
-                }
+                Some(Load::Ready(hosts)) => hosts
+                    .current
+                    .and_then(|slot| FlowHostSlot::new(slot.get()).ok()),
                 _ => None,
             };
             rows.push(FlowDeviceRow {

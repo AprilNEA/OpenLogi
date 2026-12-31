@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use openlogi_core::device::UnitId;
 use serde::{Deserialize, Serialize};
 
 use super::schema::{validate_name, validate_version};
@@ -164,7 +165,7 @@ pub enum IdentityRepresentation {
     /// Tagged four-byte HID++ device unit ID.
     DeviceUnitId {
         /// Canonical synthetic unit ID.
-        value: [u8; 4],
+        value: UnitId,
         /// Profile and cassette occurrences.
         occurrences: Vec<IdentityOccurrence>,
     },
@@ -413,9 +414,10 @@ impl IdentityRepresentation {
                     profile_route,
                 )
             }
-            Self::DeviceUnitId { value, .. } => {
-                classify_synthetic_identity_bytes(SyntheticIdentityKind::DeviceUnitId, value)
-            }
+            Self::DeviceUnitId { value, .. } => classify_synthetic_identity_bytes(
+                SyntheticIdentityKind::DeviceUnitId,
+                value.as_bytes(),
+            ),
             Self::DeviceSerialNumber { value, .. } => classify_synthetic_profile_identity(
                 SyntheticIdentityKind::DeviceSerialNumber,
                 value,
@@ -453,7 +455,10 @@ impl IdentityRepresentation {
                 ),
             ],
             Self::DeviceUnitId { value, .. } => {
-                vec![(SyntheticIdentityKind::DeviceUnitId, value.to_vec())]
+                vec![(
+                    SyntheticIdentityKind::DeviceUnitId,
+                    value.as_bytes().to_vec(),
+                )]
             }
             Self::DeviceSerialNumber { value, .. } => vec![(
                 SyntheticIdentityKind::DeviceSerialNumber,

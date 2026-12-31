@@ -45,9 +45,13 @@ use hidpp::{
         },
         hosts_info::HostIndex,
     },
-    protocol::v20,
+    protocol::{
+        DeviceIndex,
+        v20::{self, FeatureIndex},
+    },
 };
-use openlogi_core::hid::{HidppOperation, WriteError};
+use openlogi_core::device::UnitId;
+use openlogi_core::hid::{HidppOperation, HostSlot, WriteError};
 use thiserror::Error;
 use tokio::{
     sync::{mpsc, oneshot},
@@ -122,7 +126,7 @@ enum ReportingMode {
 #[derive(Clone, Copy)]
 struct ArmedControl {
     cid: ControlId,
-    host: u8,
+    host: HostSlot,
     mode: ReportingMode,
     original: reprog_controls::CidReporting,
 }
@@ -157,10 +161,10 @@ pub enum HostSwitchError {
     UnsupportedKeyboard,
     /// The device reports the requested host slot as unpaired, so switching to
     /// it would strand the device.
-    #[error("host {host} is not paired on this device")]
+    #[error("host {} is not paired on this device", host.display_number())]
     HostSlotEmpty {
         /// The zero-based host slot that has no pairing.
-        host: u8,
+        host: HostSlot,
     },
     /// The device on the route reports another unit ID than the one the
     /// request was made for: a receiver slot was paired to a different device
@@ -168,10 +172,10 @@ pub enum HostSwitchError {
     #[error("the device on this route is not the one the request was made for")]
     DeviceChanged,
     /// The requested host does not exist on this device.
-    #[error("host {host} is outside device host count {host_count}")]
+    #[error("host {} is outside device host count {host_count}", host.display_number())]
     HostOutOfRange {
         /// The zero-based host slot that was requested.
-        host: u8,
+        host: HostSlot,
         /// Number of host slots reported by the device.
         host_count: u8,
     },
@@ -299,7 +303,7 @@ pub async fn run_host_switch_session(
 
     info!(
         route = %keyboard,
-        host = position.current_host,
+        host = ?position.current_host.map(HostSlot::display_number),
         change_host_version = position.version,
         announces = position.announces,
         controls = armed.len(),
@@ -332,7 +336,7 @@ pub async fn run_host_switch_session(
 #[derive(Default)]
 struct ArmedHostKeys {
     armed: Vec<ArmedControl>,
-    controls_index: Option<u8>,
+    controls_index: Option<FeatureIndex>,
     listener: Option<MessageListenerGuard>,
 }
 
@@ -414,7 +418,7 @@ async fn depart(
     let shared = departure.keyboard;
     info!(
         route = %shared.route(),
-        host = departure.host,
+        host = %departure.host,
         "keyboard is switching hosts; moving linked devices"
     );
     follow_departure(departure, targets, registry, channel_pool, device_io).await;
@@ -435,8 +439,8 @@ async fn depart(
 
 fn listen_for_announcements(
     channel: &HidppChannel,
-    keyboard_index: u8,
-    feature_index: u8,
+    keyboard_index: DeviceIndex,
+    feature_index: FeatureIndex,
     triggers: mpsc::UnboundedSender<HostTrigger>,
 ) -> MessageListenerGuard {
     channel.add_msg_listener_guarded(move |raw, matched| {
@@ -452,8 +456,8 @@ fn listen_for_announcements(
 
 fn listen_for_host_keys(
     channel: &HidppChannel,
-    keyboard_index: u8,
-    feature_index: u8,
+    keyboard_index: DeviceIndex,
+    feature_index: FeatureIndex,
     controls: Vec<ArmedControl>,
     triggers: mpsc::UnboundedSender<HostTrigger>,
 ) -> MessageListenerGuard {
@@ -475,8 +479,8 @@ fn listen_for_host_keys(
 
 fn listen_for_renames(
     channel: &HidppChannel,
-    keyboard_index: u8,
-    feature_index: u8,
+    keyboard_index: DeviceIndex,
+    feature_index: FeatureIndex,
     triggers: mpsc::UnboundedSender<HostTrigger>,
 ) -> MessageListenerGuard {
     channel.add_msg_listener_guarded(move |raw, _| {
@@ -534,12 +538,12 @@ async fn restore_after(
 enum HostTrigger {
     /// A diverted host key for this zero-based host is held down. The
     /// keyboard stays on this host until the session moves it.
-    Pressed(u8),
+    Pressed(HostSlot),
     /// No diverted host key is held down any more.
     Released,
     /// A host key with analytics reporting was pressed for this zero-based
     /// host. The keyboard switches by itself.
-    Reported(u8),
+    Reported(HostSlot),
     Announced(HostChangeRequest),
     Renamed,
 }
@@ -548,12 +552,12 @@ enum HostTrigger {
 struct KeyboardPosition {
     version: u8,
     host_count: u8,
-    current_host: u8,
+    current_host: Option<HostSlot>,
     announces: bool,
 }
 
 struct ChangeHostOnKeyboard {
-    index: u8,
+    index: FeatureIndex,
     version: u8,
     feature: Arc<ChangeHostFeature>,
 }
@@ -596,7 +600,7 @@ impl KeyboardPosition {
         Ok(Self {
             version: change_host.version,
             host_count: state.host_count,
-            current_host: state.current_host,
+            current_host: HostSlot::new(state.current_host),
             announces,
         })
     }
@@ -604,16 +608,17 @@ impl KeyboardPosition {
     /// A diverted key stops the session only once it is released, which
     /// [`watch_host_switch`] tracks.
     fn stop_for(self, trigger: HostTrigger) -> Option<HostSwitchStop> {
-        let leaves_for = |host: u8| host < self.host_count && host != self.current_host;
+        let leaves_for =
+            |host: HostSlot| host.get() < self.host_count && Some(host) != self.current_host;
         match trigger {
             HostTrigger::Reported(host) => {
                 leaves_for(host).then_some(HostSwitchStop::Departed(host))
             }
             // The source host must be this one. A payload whose bytes came in
             // the other order would otherwise move the mice to this host.
-            HostTrigger::Announced(HostChangeRequest { from, to }) => (from == self.current_host
-                && leaves_for(to))
-            .then_some(HostSwitchStop::Departed(to)),
+            HostTrigger::Announced(HostChangeRequest { from, to }) => HostSlot::new(to)
+                .filter(|to| HostSlot::new(from) == self.current_host && leaves_for(*to))
+                .map(HostSwitchStop::Departed),
             HostTrigger::Pressed(_) | HostTrigger::Released | HostTrigger::Renamed => None,
         }
     }
@@ -622,9 +627,9 @@ impl KeyboardPosition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HostSwitchStop {
     /// The diverted key for this zero-based host was pressed and released.
-    Pressed(u8),
+    Pressed(HostSlot),
     /// The keyboard is switching to this zero-based host by itself.
-    Departed(u8),
+    Departed(HostSlot),
     /// Teardown was requested while inventory still published the channel
     /// that armed the session.
     Shutdown,
@@ -638,7 +643,7 @@ enum HostSwitchStop {
 }
 
 impl HostSwitchStop {
-    fn requested_host(self) -> Option<u8> {
+    fn requested_host(self) -> Option<HostSlot> {
         match self {
             Self::Pressed(host) => Some(host),
             Self::Departed(_) | Self::Shutdown | Self::ReceiverSlotGone | Self::ChannelChanged => {
@@ -718,10 +723,11 @@ fn queued_departure(
 /// For a session that could not read the keyboard's position. Only a change to
 /// another host is checked here. Each linked device checks the host against its
 /// own host count and empty slots before it moves.
-fn announced_host(triggers: &mut mpsc::UnboundedReceiver<HostTrigger>) -> Option<u8> {
+fn announced_host(triggers: &mut mpsc::UnboundedReceiver<HostTrigger>) -> Option<HostSlot> {
     while let Ok(trigger) = triggers.try_recv() {
         if let HostTrigger::Announced(HostChangeRequest { from, to }) = trigger
             && from != to
+            && let Some(to) = HostSlot::new(to)
         {
             return Some(to);
         }
@@ -809,7 +815,7 @@ async fn watch_host_switch(
                 debug!(
                     route = %shared.route(),
                     ?trigger,
-                    host = position.current_host,
+                    host = ?position.current_host.map(HostSlot::display_number),
                     "host switch trigger names no other host"
                 );
             }
@@ -855,11 +861,11 @@ async fn wait_for_key_release(
 struct Departure<'a> {
     keyboard: &'a SharedChannel,
     hosts: Option<&'a HostTable>,
-    host: u8,
+    host: HostSlot,
 }
 
 impl<'a> Departure<'a> {
-    fn new(keyboard: &'a SharedChannel, hosts: Option<&'a HostTable>, host: u8) -> Self {
+    fn new(keyboard: &'a SharedChannel, hosts: Option<&'a HostTable>, host: HostSlot) -> Self {
         Self {
             keyboard,
             hosts,
@@ -884,23 +890,23 @@ async fn follow_departure(
     // The user may be pairing the keyboard to a new computer on an empty
     // slot. A mouse slot with the same number belongs to another computer.
     if hosts.is_some_and(|hosts| hosts.is_empty_slot(host)) {
-        info!(route = %keyboard.route(), host, "keyboard switched to an empty slot; linked devices stay");
+        info!(route = %keyboard.route(), %host, "keyboard switched to an empty slot; linked devices stay");
         return;
     }
     if device_io.ensure_allowed().is_err() {
-        info!(route = %keyboard.route(), host, "device I/O is suspended; linked devices stay");
+        info!(route = %keyboard.route(), %host, "device I/O is suspended; linked devices stay");
         return;
     }
     for target in targets {
         match follow_on(target, departure, registry, channel_pool).await {
             Ok(Some(slot)) => {
-                info!(route = %target, host = slot, "linked device followed the keyboard");
+                info!(route = %target, host = %slot, "linked device followed the keyboard");
             }
             Ok(None) => {
-                debug!(route = %target, host, "linked device already uses the keyboard's host");
+                debug!(route = %target, %host, "linked device already uses the keyboard's host");
             }
             Err(error) => {
-                info!(%error, route = %target, host, "linked device could not follow the keyboard");
+                info!(%error, route = %target, %host, "linked device could not follow the keyboard");
             }
         }
     }
@@ -912,11 +918,11 @@ async fn follow_on(
     departure: Departure<'_>,
     registry: &ChannelRegistry,
     channel_pool: &ChannelPool,
-) -> Result<Option<u8>, HostSwitchError> {
+) -> Result<Option<HostSlot>, HostSwitchError> {
     let channel = follower_channel(target, departure.keyboard, registry, channel_pool).await?;
     let (slot, change) = prepare_follower_change(
         channel,
-        target.device_index(),
+        DeviceIndex::new(target.device_index()),
         departure.hosts,
         departure.host,
     )
@@ -926,10 +932,10 @@ async fn follow_on(
 
 async fn prepare_follower_change(
     channel: Arc<HidppChannel>,
-    device_index: u8,
+    device_index: DeviceIndex,
     keyboard_hosts: Option<&HostTable>,
-    host: u8,
-) -> Result<(u8, PreparedHostChange), HostSwitchError> {
+    host: HostSlot,
+) -> Result<(HostSlot, PreparedHostChange), HostSwitchError> {
     let mut device =
         timed_hidpp("opening linked device", Device::new(channel, device_index)).await?;
     let named = keyboard_hosts.is_some_and(|hosts| hosts.name(host).is_some());
@@ -966,7 +972,7 @@ async fn follower_channel(
 pub async fn switch_linked_hosts(
     keyboard: &DeviceRoute,
     targets: &[DeviceRoute],
-    host: u8,
+    host: HostSlot,
     channel_pool: &ChannelPool,
 ) -> Result<bool, HostSwitchError> {
     let channel = open_channel(channel_pool, keyboard, "opening keyboard channel")
@@ -978,11 +984,18 @@ pub async fn switch_linked_hosts(
     // the keyboard never reaches.
     let mut keyboard_device = timed_hidpp(
         "opening host-change device",
-        Device::new(Arc::clone(&channel), keyboard.device_index()),
+        Device::new(
+            Arc::clone(&channel),
+            DeviceIndex::new(keyboard.device_index()),
+        ),
     )
     .await?;
-    let keyboard_change =
-        prepare_host_change_with(&mut keyboard_device, keyboard.device_index(), host).await?;
+    let keyboard_change = prepare_host_change_with(
+        &mut keyboard_device,
+        DeviceIndex::new(keyboard.device_index()),
+        host,
+    )
+    .await?;
     let keyboard_hosts = read_host_table(&mut keyboard_device).await;
     for target in targets {
         let prepared = prepare_host_change(
@@ -997,17 +1010,17 @@ pub async fn switch_linked_hosts(
         match prepared {
             Ok((slot, change)) => {
                 if let Err(error) = apply_host_change(change).await {
-                    debug!(%error, route = %target, host = slot, "linked device host switch failed");
+                    debug!(%error, route = %target, host = %slot, "linked device host switch failed");
                 }
             }
             Err(error) => {
-                debug!(%error, route = %target, host, "linked device host switch preparation failed");
+                debug!(%error, route = %target, %host, "linked device host switch preparation failed");
             }
         }
     }
     let changed = apply_host_change(keyboard_change).await?;
     if changed {
-        debug!(host, route = %keyboard, "keyboard host switched");
+        debug!(%host, route = %keyboard, "keyboard host switched");
     }
     Ok(changed)
 }
@@ -1025,7 +1038,10 @@ pub async fn switch_linked_hosts(
 /// [`HostSwitchError::HostOutOfRange`] for a slot beyond the device's host
 /// count, [`HostSwitchError::HostSlotEmpty`] for an unpaired slot, and the
 /// transport or timeout variants when the device does not answer.
-pub async fn switch_host_on(shared: &SharedChannel, host: u8) -> Result<bool, HostSwitchError> {
+pub async fn switch_host_on(
+    shared: &SharedChannel,
+    host: HostSlot,
+) -> Result<bool, HostSwitchError> {
     let change = prepare_host_change_on(shared.channel(), shared.device_index(), host).await?;
     apply_host_change(change).await
 }
@@ -1042,8 +1058,8 @@ pub async fn switch_host_on(shared: &SharedChannel, host: u8) -> Result<bool, Ho
 /// As [`switch_host_on`], and [`HostSwitchError::DeviceChanged`].
 pub async fn switch_host_on_unit(
     shared: &SharedChannel,
-    host: u8,
-    unit_id: [u8; 4],
+    host: HostSlot,
+    unit_id: UnitId,
 ) -> Result<bool, HostSwitchError> {
     let mut device = timed_hidpp(
         "opening host-change device",
@@ -1057,8 +1073,8 @@ pub async fn switch_host_on_unit(
 
 /// A zero `expected` and a device without the feature pass: nothing is known
 /// to compare.
-async fn ensure_unit_id(device: &mut Device, expected: [u8; 4]) -> Result<(), HostSwitchError> {
-    if expected == [0; 4] {
+async fn ensure_unit_id(device: &mut Device, expected: UnitId) -> Result<(), HostSwitchError> {
+    if !expected.is_known() {
         return Ok(());
     }
     let Some(reported) = timed_hidpp(
@@ -1138,7 +1154,7 @@ impl From<PrepareHostSwitchError> for HostSwitchError {
 /// As [`switch_host_on`], except that no write is issued.
 pub async fn prepare_host_switch_on(
     shared: &SharedChannel,
-    host: u8,
+    host: HostSlot,
     budget: Duration,
 ) -> Result<PreparedHostSwitch, PrepareHostSwitchError> {
     prepare_host_change_within(
@@ -1166,7 +1182,7 @@ pub async fn prepare_host_switch_on(
 pub async fn prepare_host_switch(
     channel_pool: &ChannelPool,
     route: &DeviceRoute,
-    host: u8,
+    host: HostSlot,
     budget: Duration,
 ) -> Result<PreparedHostSwitch, PrepareHostSwitchError> {
     let channel = async {
@@ -1174,9 +1190,14 @@ pub async fn prepare_host_switch(
             .await?
             .ok_or(HostSwitchError::TargetNotFound)
     };
-    prepare_host_change_within(channel, route.device_index(), host, budget)
-        .await
-        .map(PreparedHostSwitch)
+    prepare_host_change_within(
+        channel,
+        DeviceIndex::new(route.device_index()),
+        host,
+        budget,
+    )
+    .await
+    .map(PreparedHostSwitch)
 }
 
 async fn read_host_controls(
@@ -1196,7 +1217,7 @@ async fn read_host_controls(
         debug!(
             cid = format_args!("{:#06x}", info.cid.0),
             task_id = format_args!("{:#06x}", info.task_id.0),
-            host,
+            %host,
             divertable = info.flags.is_divertable(),
             analytics = info.flags.supports_analytics_key_events(),
             "host switch control discovered"
@@ -1319,19 +1340,19 @@ fn restoration_change(control: ArmedControl) -> reprog_controls::CidReportingCha
 
 struct PreparedHostChange {
     feature: Arc<ChangeHostFeature>,
-    device_index: u8,
-    host: u8,
+    device_index: DeviceIndex,
+    host: HostSlot,
     required: bool,
 }
 
 async fn prepare_host_change(
     target: &DeviceRoute,
     keyboard_hosts: Option<&HostTable>,
-    host: u8,
+    host: HostSlot,
     keyboard: &DeviceRoute,
     keyboard_channel: &Arc<HidppChannel>,
     channel_pool: &ChannelPool,
-) -> Result<(u8, PreparedHostChange), HostSwitchError> {
+) -> Result<(HostSlot, PreparedHostChange), HostSwitchError> {
     let channel = if shares_channel(target, keyboard) {
         Arc::clone(keyboard_channel)
     } else {
@@ -1339,13 +1360,19 @@ async fn prepare_host_change(
             .await?
             .ok_or(HostSwitchError::TargetNotFound)?
     };
-    prepare_follower_change(channel, target.device_index(), keyboard_hosts, host).await
+    prepare_follower_change(
+        channel,
+        DeviceIndex::new(target.device_index()),
+        keyboard_hosts,
+        host,
+    )
+    .await
 }
 
 async fn prepare_host_change_on(
     channel: &Arc<HidppChannel>,
-    device_index: u8,
-    host: u8,
+    device_index: DeviceIndex,
+    host: HostSlot,
 ) -> Result<PreparedHostChange, PrepareHostSwitchError> {
     // Opening the device pings it, so past this point it is on this host.
     let mut device = timed_hidpp(
@@ -1361,8 +1388,8 @@ async fn prepare_host_change_on(
 
 async fn prepare_host_change_within(
     channel: impl Future<Output = Result<Arc<HidppChannel>, HostSwitchError>>,
-    device_index: u8,
-    host: u8,
+    device_index: DeviceIndex,
+    host: HostSlot,
     budget: Duration,
 ) -> Result<PreparedHostChange, PrepareHostSwitchError> {
     let deadline = Instant::now() + budget;
@@ -1388,8 +1415,8 @@ async fn prepare_host_change_within(
 
 async fn prepare_host_change_with(
     device: &mut Device,
-    device_index: u8,
-    host: u8,
+    device_index: DeviceIndex,
+    host: HostSlot,
 ) -> Result<PreparedHostChange, HostSwitchError> {
     let info = timed_hidpp(
         "locating host-change feature",
@@ -1399,7 +1426,7 @@ async fn prepare_host_change_with(
     .ok_or(HostSwitchError::FeatureUnsupported)?;
     let change_host = device.add_feature::<ChangeHostFeature>(info.index);
     let state = timed_hidpp("reading current host", change_host.get_host_info()).await?;
-    let required = host_change_required(state.current_host, state.host_count, host)?;
+    let required = host_change_required(HostSlot::new(state.current_host), state.host_count, host)?;
     if required && host_slot_is_empty(device, host).await {
         return Err(HostSwitchError::HostSlotEmpty { host });
     }
@@ -1416,12 +1443,15 @@ async fn apply_host_change(change: PreparedHostChange) -> Result<bool, HostSwitc
         let PreparedHostChange {
             device_index, host, ..
         } = change;
-        debug!(device_index, host, "device already uses requested host");
+        debug!(
+            device_index = device_index.get(),
+            %host, "device already uses requested host"
+        );
         return Ok(false);
     }
     timed_hidpp(
         "writing current host",
-        change.feature.set_current_host(change.host),
+        change.feature.set_current_host(change.host.get()),
     )
     .await?;
     Ok(true)
@@ -1472,48 +1502,48 @@ where
 /// `name_len` is independent evidence the slot has a stored pairing, so it
 /// overrides an `Empty` status; only a slot with both `Empty` and no name is
 /// treated as truly empty.
-async fn host_slot_is_empty(device: &mut Device, host: u8) -> bool {
+async fn host_slot_is_empty(device: &mut Device, host: HostSlot) -> bool {
     timeout(HOSTS_INFO_BUDGET, slot_reported_empty(device, host))
         .await
         .unwrap_or_else(|_| {
             debug!(
-                host,
+                %host,
                 "host slot status did not arrive in time; treating the slot as usable"
             );
             false
         })
 }
 
-async fn slot_reported_empty(device: &mut Device, host: u8) -> bool {
+async fn slot_reported_empty(device: &mut Device, host: HostSlot) -> bool {
     let Some((_, hosts_info)) = hosts::locate_hosts_info(device).await else {
         return false;
     };
     match timed_hidpp(
         "reading host slot status",
-        hosts_info.get_host_info(HostIndex::Slot(host)),
+        hosts_info.get_host_info(HostIndex::Slot(host.get())),
     )
     .await
     {
         Ok(slot) => !crate::write::host_slot_is_paired(slot),
         Err(error) => {
-            debug!(host, %error, "host slot status is unreadable; treating the slot as usable");
+            debug!(%host, %error, "host slot status is unreadable; treating the slot as usable");
             false
         }
     }
 }
 
 fn host_change_required(
-    current_host: u8,
+    current_host: Option<HostSlot>,
     host_count: u8,
-    requested_host: u8,
+    requested_host: HostSlot,
 ) -> Result<bool, HostSwitchError> {
-    if requested_host >= host_count {
+    if requested_host.get() >= host_count {
         return Err(HostSwitchError::HostOutOfRange {
             host: requested_host,
             host_count,
         });
     }
-    Ok(current_host != requested_host)
+    Ok(current_host != Some(requested_host))
 }
 
 fn shares_channel(left: &DeviceRoute, right: &DeviceRoute) -> bool {
@@ -1524,7 +1554,7 @@ fn hidpp_error(operation: &'static str, error: impl std::fmt::Debug) -> HostSwit
     HostSwitchError::Hidpp(format!("{operation}: {error:?}"))
 }
 
-pub(super) fn host_channel(info: reprog_controls::CidInfo) -> Option<u8> {
+pub(super) fn host_channel(info: reprog_controls::CidInfo) -> Option<HostSlot> {
     HOST_CONTROL_IDS
         .iter()
         .find_map(|(cid, host)| (info.cid == *cid).then_some(*host))
@@ -1533,6 +1563,7 @@ pub(super) fn host_channel(info: reprog_controls::CidInfo) -> Option<u8> {
                 .iter()
                 .find_map(|(task, host)| (info.task_id == *task).then_some(*host))
         })
+        .and_then(HostSlot::new)
 }
 
 /// A diverted press and an analytics report count only for a control armed in

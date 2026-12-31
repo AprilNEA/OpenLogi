@@ -2,14 +2,13 @@ use std::collections::BTreeMap;
 use std::iter;
 use std::num::NonZeroUsize;
 
-use openlogi_core::config::LightSettings;
+use openlogi_core::config::{ConfigKey, LightSettings};
 use openlogi_core::device::LightState;
 use openlogi_core::hid::{DeviceRoute, LightCommand, WriteError};
 use openlogi_ipc::{ChosenLight, ObservedLight};
 use tracing::debug;
 
-use super::device_key::DeviceKey;
-use super::device_session::DeviceSession;
+use super::device_session::{DeviceSession, WriteId};
 use super::events::StateEvents;
 use super::{AppState, StateEvent};
 
@@ -31,7 +30,6 @@ pub enum LightCommandStatus {
 #[derive(Debug, Default)]
 pub(super) struct LightSession {
     camera_active: bool,
-    next_request_id: u64,
 }
 
 #[derive(Debug, Default)]
@@ -74,7 +72,7 @@ struct LightWriteRequest {
 #[derive(Debug)]
 struct LightWriteSetup {
     settings: LightSettings,
-    persistent_key: Option<String>,
+    persistent_key: Option<ConfigKey>,
     rollback_settings: LightSettings,
     previous_volatile: Option<LightSettings>,
     manual_override_rollback: Option<ManualOverrideRollback>,
@@ -86,7 +84,7 @@ struct LightWriteSetup {
 /// ([`LightWrite::abandon`]).
 #[derive(Debug)]
 struct LightBatch {
-    request_id: u64,
+    request_id: WriteId,
     unanswered: usize,
     /// In answer order.
     applied: Vec<LightCommand>,
@@ -134,7 +132,7 @@ impl LightWrite {
     /// A write still in flight is superseded: its answers keep counting toward this
     /// one.
     #[must_use]
-    fn begin(self, request_id: u64, sent: NonZeroUsize, setup: LightWriteSetup) -> Self {
+    fn begin(self, request_id: WriteId, sent: NonZeroUsize, setup: LightWriteSetup) -> Self {
         let superseded = match self {
             Self::Writing(previous) => previous.into_batches(),
             Self::Idle | Self::Failed(_) | Self::Offline => Vec::new(),
@@ -154,7 +152,7 @@ impl LightWrite {
     #[must_use]
     fn answer(
         self,
-        request_id: u64,
+        request_id: WriteId,
         command: LightCommand,
         result: Result<(), WriteError>,
     ) -> (Self, LightAnswer) {
@@ -189,7 +187,7 @@ impl LightWrite {
 impl LightWriteRequest {
     fn record(
         &mut self,
-        request_id: u64,
+        request_id: WriteId,
         command: LightCommand,
         result: Result<(), WriteError>,
     ) -> bool {
@@ -275,7 +273,7 @@ impl AppState {
 
     /// Effective power state for any standalone-light key.
     #[must_use]
-    pub fn light_enabled_for(&self, key: &DeviceKey) -> bool {
+    pub fn light_enabled_for(&self, key: &ConfigKey) -> bool {
         let light = self.light_for(key);
         if camera_policy_applies(light) {
             self.devices
@@ -318,12 +316,11 @@ impl AppState {
 
     fn begin_light_write(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         sent: NonZeroUsize,
         setup: LightWriteSetup,
-    ) -> u64 {
-        self.lights.next_request_id = self.lights.next_request_id.wrapping_add(1);
-        let request_id = self.lights.next_request_id;
+    ) -> WriteId {
+        let request_id = WriteId::next();
         let light = &mut self.devices.sessions.entry(key.clone()).or_default().light;
         light.write = std::mem::take(&mut light.write).begin(request_id, sent, setup);
         request_id
@@ -331,7 +328,7 @@ impl AppState {
 
     /// A write still in flight is dropped: its late answers are stale and cannot
     /// overwrite the newer change, which is saved directly.
-    fn light_found_offline(&mut self, key: &DeviceKey) {
+    fn light_found_offline(&mut self, key: &ConfigKey) {
         self.devices
             .sessions
             .entry(key.clone())
@@ -342,8 +339,8 @@ impl AppState {
 
     fn send_light_command(
         &mut self,
-        key: &DeviceKey,
-        request_id: u64,
+        key: &ConfigKey,
+        request_id: WriteId,
         route: DeviceRoute,
         command: LightCommand,
     ) {
@@ -361,8 +358,8 @@ impl AppState {
     /// overwrite the status of a newer slider release.
     pub fn apply_light_command_result(
         &mut self,
-        key: DeviceKey,
-        request_id: u64,
+        key: ConfigKey,
+        request_id: WriteId,
         command: LightCommand,
         result: Result<(), WriteError>,
     ) -> StateEvents {
@@ -397,8 +394,8 @@ impl AppState {
 
     fn answer_light_command(
         &mut self,
-        key: &DeviceKey,
-        request_id: u64,
+        key: &ConfigKey,
+        request_id: WriteId,
         command: LightCommand,
         result: Result<(), WriteError>,
     ) -> bool {
@@ -419,7 +416,7 @@ impl AppState {
     }
 
     /// The write's status is already its outcome.
-    fn finish_light_write(&mut self, key: &DeviceKey, settled: SettledLightWrite) {
+    fn finish_light_write(&mut self, key: &ConfigKey, settled: SettledLightWrite) {
         let SettledLightWrite {
             failure,
             applied,
@@ -427,8 +424,11 @@ impl AppState {
         } = settled;
         if failure.is_none() {
             if let Some(persistent_key) = setup.persistent_key {
-                self.config
-                    .edit(|config| config.set_light(&persistent_key, setup.settings));
+                self.config.edit(|config| {
+                    config.edit_device(&persistent_key, |device| {
+                        device.light = Some(setup.settings);
+                    });
+                });
                 if let Some(entry) = self.devices.sessions.get_mut(key) {
                     entry.light.volatile_settings = None;
                 }
@@ -458,8 +458,9 @@ impl AppState {
             if let Some(entry) = self.devices.sessions.get_mut(key) {
                 entry.light.volatile_settings = None;
             }
-            self.config
-                .edit(|config| config.set_light(&persistent_key, accepted));
+            self.config.edit(|config| {
+                config.edit_device(&persistent_key, |device| device.light = Some(accepted));
+            });
             self.persist_and_reload("partial light");
         } else {
             self.devices
@@ -493,16 +494,16 @@ impl AppState {
 
     /// The standalone-light settings for any persistent or runtime device key.
     #[must_use]
-    pub fn light_for(&self, key: &DeviceKey) -> LightSettings {
+    pub fn light_for(&self, key: &ConfigKey) -> LightSettings {
         self.saved_light_for(key).unwrap_or_default()
     }
 
-    fn saved_light_for(&self, key: &DeviceKey) -> Option<LightSettings> {
+    fn saved_light_for(&self, key: &ConfigKey) -> Option<LightSettings> {
         self.devices
             .sessions
             .get(key)
             .and_then(|entry| entry.light.volatile_settings)
-            .or_else(|| self.config.light(key.as_str()))
+            .or_else(|| self.config.device(key).light)
     }
 
     /// Keep each change made on a light itself as its setting, as Options+ does. A
@@ -521,12 +522,7 @@ impl AppState {
                 .records
                 .iter()
                 .find(|record| record.addressable_route() == Some(&light.route))
-                .map(|record| {
-                    (
-                        record.device_key(),
-                        record.persistent_config_key().map(str::to_string),
-                    )
-                })
+                .map(|record| (record.device_key(), record.persistent_config_key().cloned()))
             else {
                 continue;
             };
@@ -547,7 +543,8 @@ impl AppState {
                 if let Some(entry) = self.devices.sessions.get_mut(&runtime_key) {
                     entry.light.volatile_settings = None;
                 }
-                self.config.edit(|config| config.set_light(&key, adopted));
+                self.config
+                    .edit(|config| config.edit_device(&key, |device| device.light = Some(adopted)));
                 saved = true;
             } else {
                 self.devices
@@ -571,7 +568,7 @@ impl AppState {
     /// always rolls back to the last *accepted* value, never a still-pending one.
     fn light_write_rollback(
         &self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         fallback: LightSettings,
     ) -> (LightSettings, Option<LightSettings>) {
         self.devices
@@ -599,7 +596,7 @@ impl AppState {
 
     fn light_mode_override_rollback(
         &self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         camera_mode_changed: bool,
     ) -> Option<ManualOverrideRollback> {
         self.devices
@@ -625,7 +622,7 @@ impl AppState {
         let Some((runtime_key, key, route, capabilities)) = self.current_record().map(|record| {
             (
                 record.device_key(),
-                record.persistent_config_key().map(str::to_string),
+                record.persistent_config_key().cloned(),
                 record.addressable_route().cloned(),
                 record.light_capabilities,
             )
@@ -688,7 +685,8 @@ impl AppState {
                 entry.light.volatile_settings = None;
             }
             let chosen = chosen_light(&key, previous, light);
-            self.config.edit(|config| config.set_light(&key, light));
+            self.config
+                .edit(|config| config.edit_device(&key, |device| device.light = Some(light)));
             self.persist_and_reload_choosing("light", chosen);
         } else {
             self.devices
@@ -708,7 +706,7 @@ impl AppState {
         let Some((runtime_key, key, route)) = self.current_record().map(|record| {
             (
                 record.device_key(),
-                record.persistent_config_key().map(str::to_string),
+                record.persistent_config_key().cloned(),
                 record.addressable_route().cloned(),
             )
         }) else {
@@ -772,9 +770,11 @@ impl AppState {
             let chosen = ChosenLight {
                 device: key.clone(),
                 power: true,
-                ..ChosenLight::default()
+                brightness: false,
+                temperature: false,
             };
-            self.config.edit(|config| config.set_light(&key, light));
+            self.config
+                .edit(|config| config.edit_device(&key, |device| device.light = Some(light)));
             self.persist_and_reload_choosing("manual light power", vec![chosen]);
         }
         events
@@ -804,8 +804,8 @@ fn read_back_light(state: &LightState) -> LightSettings {
 }
 
 fn restore_manual_override(
-    sessions: &mut BTreeMap<DeviceKey, DeviceSession>,
-    key: &DeviceKey,
+    sessions: &mut BTreeMap<ConfigKey, DeviceSession>,
+    key: &ConfigKey,
     rollback: Option<ManualOverrideRollback>,
 ) {
     if let Some(rollback) = rollback {
@@ -817,9 +817,9 @@ fn restore_manual_override(
     }
 }
 
-fn chosen_light(key: &str, before: LightSettings, after: LightSettings) -> Vec<ChosenLight> {
+fn chosen_light(key: &ConfigKey, before: LightSettings, after: LightSettings) -> Vec<ChosenLight> {
     let chosen = ChosenLight {
-        device: key.to_string(),
+        device: key.clone(),
         power: before.enabled != after.enabled,
         brightness: before.brightness_percent != after.brightness_percent,
         temperature: before.temperature_kelvin != after.temperature_kelvin,
@@ -838,10 +838,13 @@ mod tests {
     use openlogi_core::config::LightSettings;
     use openlogi_core::hid::{LightCommand, WriteError};
 
-    use super::{LightAnswer, LightCommandStatus, LightWrite, LightWriteSetup, SettledLightWrite};
+    use super::{
+        LightAnswer, LightCommandStatus, LightWrite, LightWriteSetup, SettledLightWrite, WriteId,
+    };
 
     const POWER: LightCommand = LightCommand::Power(true);
-    const BRIGHTNESS: LightCommand = LightCommand::BrightnessPercent(40);
+    const BRIGHTNESS: LightCommand =
+        LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(40));
     const TEMPERATURE: LightCommand = LightCommand::TemperatureKelvin(4000);
 
     fn sent(commands: usize) -> NonZeroUsize {
@@ -872,7 +875,7 @@ mod tests {
 
     fn counted(
         write: LightWrite,
-        request_id: u64,
+        request_id: WriteId,
         command: LightCommand,
         result: Result<(), WriteError>,
     ) -> LightWrite {
@@ -884,7 +887,7 @@ mod tests {
 
     fn last(
         write: LightWrite,
-        request_id: u64,
+        request_id: WriteId,
         command: LightCommand,
         result: Result<(), WriteError>,
     ) -> (LightWrite, SettledLightWrite) {
@@ -897,11 +900,12 @@ mod tests {
 
     #[test]
     fn a_write_is_pending_until_its_last_answer_and_then_shows_nothing() {
-        let write = LightWrite::Failed("an earlier write".into()).begin(1, sent(2), setup());
+        let id = WriteId::next();
+        let write = LightWrite::Failed("an earlier write".into()).begin(id, sent(2), setup());
         assert_eq!(write.status(), Some(LightCommandStatus::Pending));
 
-        let write = counted(write, 1, POWER, Ok(()));
-        let (write, settled) = last(write, 1, BRIGHTNESS, Ok(()));
+        let write = counted(write, id, POWER, Ok(()));
+        let (write, settled) = last(write, id, BRIGHTNESS, Ok(()));
 
         assert_eq!(write.status(), None);
         assert_eq!(settled.failure, None);
@@ -910,10 +914,11 @@ mod tests {
 
     #[test]
     fn a_rejection_waits_for_its_siblings_and_shows_the_first_error() {
-        let write = LightWrite::Offline.begin(1, sent(3), setup());
-        let write = counted(write, 1, POWER, ambiguous());
-        let write = counted(write, 1, BRIGHTNESS, Ok(()));
-        let (write, settled) = last(write, 1, TEMPERATURE, unavailable());
+        let id = WriteId::next();
+        let write = LightWrite::Offline.begin(id, sent(3), setup());
+        let write = counted(write, id, POWER, ambiguous());
+        let write = counted(write, id, BRIGHTNESS, Ok(()));
+        let (write, settled) = last(write, id, TEMPERATURE, unavailable());
 
         assert_eq!(
             write.status(),
@@ -928,12 +933,14 @@ mod tests {
 
     #[test]
     fn a_superseded_request_holds_its_successor_open_and_counts_first() {
-        let write = LightWrite::Idle.begin(1, sent(2), setup());
-        let write = counted(write, 1, POWER, ambiguous());
-        let write = write.begin(2, sent(2), setup());
-        let write = counted(write, 2, TEMPERATURE, Ok(()));
-        let write = counted(write, 2, POWER, unavailable());
-        let (write, settled) = last(write, 1, BRIGHTNESS, Ok(()));
+        let first = WriteId::next();
+        let second = WriteId::next();
+        let write = LightWrite::Idle.begin(first, sent(2), setup());
+        let write = counted(write, first, POWER, ambiguous());
+        let write = write.begin(second, sent(2), setup());
+        let write = counted(write, second, TEMPERATURE, Ok(()));
+        let write = counted(write, second, POWER, unavailable());
+        let (write, settled) = last(write, first, BRIGHTNESS, Ok(()));
 
         assert_eq!(write.status(), Some(failed(&WriteError::AgentUnavailable)));
         assert_eq!(
@@ -945,7 +952,9 @@ mod tests {
 
     #[test]
     fn an_answer_no_request_still_owes_changes_nothing() {
-        let (write, answer) = LightWrite::Failed("shown".into()).answer(1, POWER, Ok(()));
+        let first = WriteId::next();
+        let second = WriteId::next();
+        let (write, answer) = LightWrite::Failed("shown".into()).answer(first, POWER, Ok(()));
         assert!(matches!(answer, LightAnswer::Stale), "got {answer:?}");
         assert_eq!(
             write.status(),
@@ -953,27 +962,29 @@ mod tests {
         );
 
         let write = LightWrite::Idle
-            .begin(1, sent(1), setup())
-            .begin(2, sent(1), setup());
-        let (write, answer) = write.answer(7, POWER, Ok(()));
+            .begin(first, sent(1), setup())
+            .begin(second, sent(1), setup());
+        let (write, answer) = write.answer(WriteId::next(), POWER, Ok(()));
         assert!(matches!(answer, LightAnswer::Stale), "got {answer:?}");
-        let write = counted(write, 1, POWER, Ok(()));
+        let write = counted(write, first, POWER, Ok(()));
         // Request 1 is fully answered; a second answer under its id must not
         // count against request 2.
-        let (write, answer) = write.answer(1, BRIGHTNESS, Ok(()));
+        let (write, answer) = write.answer(first, BRIGHTNESS, Ok(()));
         assert!(matches!(answer, LightAnswer::Stale), "got {answer:?}");
         assert_eq!(write.status(), Some(LightCommandStatus::Pending));
 
-        let (write, settled) = last(write, 2, TEMPERATURE, Ok(()));
+        let (write, settled) = last(write, second, TEMPERATURE, Ok(()));
         assert_eq!(write.status(), None);
         assert_eq!(settled.applied, [POWER, TEMPERATURE]);
     }
 
     #[test]
     fn an_abandoned_write_settles_what_never_came_back_as_unavailable() {
+        let first = WriteId::next();
+        let second = WriteId::next();
         let write = counted(
-            LightWrite::Idle.begin(1, sent(2), setup()),
-            1,
+            LightWrite::Idle.begin(first, sent(2), setup()),
+            first,
             POWER,
             Ok(()),
         );
@@ -983,16 +994,16 @@ mod tests {
         assert_eq!(settled.applied, [POWER]);
 
         let write = LightWrite::Idle
-            .begin(1, sent(1), setup())
-            .begin(2, sent(1), setup());
-        let write = counted(write, 2, BRIGHTNESS, Ok(()));
+            .begin(first, sent(1), setup())
+            .begin(second, sent(1), setup());
+        let write = counted(write, second, BRIGHTNESS, Ok(()));
         let (write, settled) = write.abandon();
         assert_eq!(write.status(), Some(failed(&WriteError::AgentUnavailable)));
         assert_eq!(settled.expect("settled").applied, [BRIGHTNESS]);
 
         let write = counted(
-            LightWrite::Idle.begin(1, sent(2), setup()),
-            1,
+            LightWrite::Idle.begin(first, sent(2), setup()),
+            first,
             POWER,
             ambiguous(),
         );

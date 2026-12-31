@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use openlogi_core::config::ConfigKey;
 use openlogi_hid::{DeviceRoute, Dpi};
 
 /// HID++ capture dispatch resolves against the device an event arrived on; the
@@ -9,36 +10,39 @@ use openlogi_hid::{DeviceRoute, Dpi};
 #[derive(Debug, Clone, Default)]
 pub struct DpiCycles {
     /// Config key of the GUI-selected device (the OS hook's dispatch target).
-    pub selected: Option<String>,
+    pub selected: Option<ConfigKey>,
     /// One cycle state per online device, keyed by config key.
-    pub by_key: HashMap<String, DpiCycleState>,
+    pub by_key: HashMap<ConfigKey, DpiCycleState>,
 }
 
 impl DpiCycles {
     /// `None` is the OS hook path, which falls back to the selected device.
-    pub fn state_for(&mut self, key: Option<&str>) -> Option<&mut DpiCycleState> {
-        let key = key.or(self.selected.as_deref())?;
+    pub fn state_for(&mut self, key: Option<&ConfigKey>) -> Option<&mut DpiCycleState> {
+        let key = key.or(self.selected.as_ref())?;
         self.by_key.get_mut(key)
     }
 
     /// The config key, DPI and write target of a held DPI shift on `key`
     /// (same fallback as [`Self::state_for`]).
     #[must_use]
-    pub fn target_for_shift(&self, key: Option<&str>) -> Option<(&str, Dpi, DeviceRoute)> {
-        let key = key.or(self.selected.as_deref())?;
+    pub fn target_for_shift(
+        &self,
+        key: Option<&ConfigKey>,
+    ) -> Option<(&ConfigKey, Dpi, DeviceRoute)> {
+        let key = key.or(self.selected.as_ref())?;
         let (key, state) = self.by_key.get_key_value(key)?;
         Some((key, state.lowest()?, state.target.clone()))
     }
 
     /// The DPI config or an action last set on `key`'s sensor, when known.
     #[must_use]
-    pub fn current(&self, key: &str) -> Option<Dpi> {
+    pub fn current(&self, key: &ConfigKey) -> Option<Dpi> {
         self.by_key.get(key)?.current
     }
 
     /// `key`'s mouse was set back to its saved `dpi`; see
     /// [`DpiCycleState::reapplied`].
-    pub fn reapplied(&mut self, key: &str, dpi: Dpi) {
+    pub fn reapplied(&mut self, key: &ConfigKey, dpi: Dpi) {
         if let Some(state) = self.by_key.get_mut(key) {
             state.reapplied(dpi);
         }
@@ -46,7 +50,7 @@ impl DpiCycles {
 
     /// The mouse reconnected at its onboard DPI, so a reading taken before is
     /// stale.
-    pub(crate) fn reconnected(&mut self, key: &str) {
+    pub(crate) fn reconnected(&mut self, key: &ConfigKey) {
         if let Some(state) = self.by_key.get_mut(key) {
             state.before_shift = DpiBeforeShift::default();
         }
@@ -73,8 +77,8 @@ impl DpiCycles {
     /// Takes no mutable borrow, for dispatch that only needs the route, like the
     /// SmartShift toggle.
     #[must_use]
-    pub fn target_for(&self, key: Option<&str>) -> Option<DeviceRoute> {
-        let key = key.or(self.selected.as_deref())?;
+    pub fn target_for(&self, key: Option<&ConfigKey>) -> Option<DeviceRoute> {
+        let key = key.or(self.selected.as_ref())?;
         self.by_key.get(key).map(|state| state.target.clone())
     }
 }
@@ -258,14 +262,14 @@ fn nearest_preset(presets: &[Dpi], dpi: Dpi) -> Option<usize> {
 mod tests {
     use super::*;
 
-    fn cycles_with(key: &str, slot: u8) -> DpiCycles {
+    fn cycles_with(key: &ConfigKey, slot: u8) -> DpiCycles {
         let mut cycles = DpiCycles::default();
         cycles.by_key.insert(
-            key.to_string(),
+            key.clone(),
             DpiCycleState::new(
                 vec![Dpi::new(800), Dpi::new(1600)],
                 DeviceRoute::Bolt {
-                    receiver_uid: "AA00".to_string(),
+                    receiver_uid: "AA00".into(),
                     slot,
                 },
             ),
@@ -275,8 +279,10 @@ mod tests {
 
     #[test]
     fn a_reapplied_dpi_is_what_a_shift_returns_to() {
-        let mut cycles = cycles_with("a", 1);
-        let state = cycles.state_for(Some("a")).unwrap();
+        let mut cycles = cycles_with(&ConfigKey::legacy_model("a"), 1);
+        let state = cycles
+            .state_for(Some(&ConfigKey::legacy_model("a")))
+            .unwrap();
         state.set(0);
         state.reapplied(Dpi::new(1600));
         assert_eq!(state.current, Some(Dpi::new(1600)));
@@ -285,8 +291,10 @@ mod tests {
 
     #[test]
     fn step_stops_at_both_ends_and_shift_drops_to_the_lowest_preset() {
-        let mut cycles = cycles_with("a", 1);
-        let state = cycles.state_for(Some("a")).unwrap();
+        let mut cycles = cycles_with(&ConfigKey::legacy_model("a"), 1);
+        let state = cycles
+            .state_for(Some(&ConfigKey::legacy_model("a")))
+            .unwrap();
         assert_eq!(state.step_down().unwrap().0, Dpi::new(800));
         assert_eq!(state.step_up().unwrap().0, Dpi::new(1600));
         assert_eq!(state.step_up().unwrap().0, Dpi::new(1600));
@@ -299,12 +307,19 @@ mod tests {
     /// shift has to ask the mouse what to return to.
     #[test]
     fn current_dpi_is_unknown_until_config_or_an_action_sets_it() {
-        let mut cycles = cycles_with("a", 1);
-        assert_eq!(cycles.current("a"), None);
-        let (key, low, _) = cycles.target_for_shift(Some("a")).unwrap();
-        assert_eq!((key, low), ("a", Dpi::new(800)));
-        cycles.state_for(Some("a")).unwrap().step_up();
-        assert_eq!(cycles.current("a"), Some(Dpi::new(1600)));
+        let mut cycles = cycles_with(&ConfigKey::legacy_model("a"), 1);
+        assert_eq!(cycles.current(&ConfigKey::legacy_model("a")), None);
+        let mouse = ConfigKey::legacy_model("a");
+        let (key, low, _) = cycles.target_for_shift(Some(&mouse)).unwrap();
+        assert_eq!((key.as_str(), low), ("a", Dpi::new(800)));
+        cycles
+            .state_for(Some(&ConfigKey::legacy_model("a")))
+            .unwrap()
+            .step_up();
+        assert_eq!(
+            cycles.current(&ConfigKey::legacy_model("a")),
+            Some(Dpi::new(1600))
+        );
     }
 
     /// With the G502's stock presets, the next one after a reading of 1600 is 3200,
@@ -346,11 +361,19 @@ mod tests {
 
     #[test]
     fn target_for_resolves_explicit_key_and_selection_fallback() {
-        let mut cycles = cycles_with("a", 1);
-        assert!(cycles.target_for(Some("a")).is_some());
-        assert!(cycles.target_for(Some("missing")).is_none());
+        let mut cycles = cycles_with(&ConfigKey::legacy_model("a"), 1);
+        assert!(
+            cycles
+                .target_for(Some(&ConfigKey::legacy_model("a")))
+                .is_some()
+        );
+        assert!(
+            cycles
+                .target_for(Some(&ConfigKey::legacy_model("missing")))
+                .is_none()
+        );
         assert!(cycles.target_for(None).is_none());
-        cycles.selected = Some("a".to_string());
+        cycles.selected = Some(ConfigKey::legacy_model("a"));
         assert!(cycles.target_for(None).is_some());
         assert_eq!(
             cycles.target_for(None),

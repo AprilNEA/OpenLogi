@@ -28,6 +28,7 @@ use std::{
 };
 
 use futures::{FutureExt, channel::oneshot, select};
+use openlogi_device_registry::UsbId;
 use tracing::trace;
 
 use crate::{nibble::U4, sync::lock};
@@ -295,6 +296,15 @@ impl Drop for HidppChannel {
 }
 
 impl HidppChannel {
+    /// The connected device's USB vendor and product identity.
+    #[must_use]
+    pub const fn usb_id(&self) -> UsbId {
+        UsbId {
+            vendor: self.vendor_id,
+            product: self.product_id,
+        }
+    }
+
     /// Reads run on a thread this owns, joined on drop — so the underlying OS
     /// handle is closed by the time a dropped channel's `drop` returns. Callers
     /// that reopen the same node right after closing one depend on that.
@@ -468,7 +478,7 @@ impl HidppChannel {
             feature: feat,
             function: func,
         } = msg.header();
-        trace!(dev, feat, func, "hidpp request");
+        trace!(dev = dev.get(), feat, func, "hidpp request");
 
         let pending_id = self.pending_message_id.fetch_add(1, Ordering::SeqCst);
         let observation = RequestObservation::new(self.observer.as_deref(), pending_id);
@@ -508,7 +518,7 @@ impl HidppChannel {
             }
         };
 
-        finish_request(completion, observation, dev, feat)
+        finish_request(completion, observation, dev.get(), feat)
     }
 
     /// Sends a HID++ message without timing out its transport write, then
@@ -543,7 +553,7 @@ impl HidppChannel {
             feature: feat,
             function: func,
         } = msg.header();
-        trace!(dev, feat, func, "hidpp request");
+        trace!(dev = dev.get(), feat, func, "hidpp request");
 
         let pending_id = self.pending_message_id.fetch_add(1, Ordering::SeqCst);
         let observation = RequestObservation::new(self.observer.as_deref(), pending_id);
@@ -572,7 +582,7 @@ impl HidppChannel {
             }
         };
 
-        finish_request(completion, observation, dev, feat)
+        finish_request(completion, observation, dev.get(), feat)
     }
 
     /// Sends a HID++ message across the channel without waiting for a response.

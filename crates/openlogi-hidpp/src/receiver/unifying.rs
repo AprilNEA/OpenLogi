@@ -4,8 +4,8 @@
 //! 2.4 GHz eQuad radio protocol. It uses HID++ 1.0 registers for receiver
 //! control; paired devices speak HID++ 2.0 once addressed via their slot index.
 //!
-//! The register layout for device enumeration (`0xB5/0x5N`, `0xB5/0x6N`) is
-//! identical to Bolt's, and so is the device-kind nibble (see [`DeviceKind`]).
+//! Device-pairing and name registers differ from Bolt's. Connection notifications
+//! share their framing, with the device-kind vocabulary in [`DeviceKind`].
 
 use std::sync::Arc;
 
@@ -15,10 +15,9 @@ use openlogi_device_registry::receiver::{ReceiverProtocol, find_receiver};
 use crate::{
     channel::{HidppChannel, MessageListenerGuard},
     emitter::EventEmitter,
-    protocol::v10,
+    protocol::{DeviceIndex, v10},
     receiver::{
-        NotificationFlags, RECEIVER_DEVICE_INDEX, ReceiverError, read_notification_flags,
-        write_notification_flags,
+        NotificationFlags, ReceiverError, read_notification_flags, write_notification_flags,
     },
 };
 
@@ -47,18 +46,6 @@ pub enum Register {
 pub enum InfoSubRegister {
     /// General receiver information (serial number, pairing slot count).
     ReceiverInfo = 0x03,
-
-    /// The device index (4 bits) must be added to this base address to form the
-    /// actual sub-register: `0x50 | (device_index & 0x0f)`.
-    DevicePairingInformation = 0x50,
-
-    /// The device index (4 bits) must be added: `0x60 | (device_index & 0x0f)`.
-    ///
-    /// NOTE: `0x60` is the *Bolt* base. Wire-verified Unifying receivers store
-    /// names at base `0x40 + (n-1)` instead, so name reads go directly through
-    /// `inventory::probe::unifying::read_codename` rather than this constant —
-    /// don't reuse `DeviceCodename` for Unifying name reads.
-    DeviceCodename = 0x60,
 }
 
 /// Implements the Unifying wireless receiver.
@@ -72,7 +59,7 @@ pub struct Receiver {
 impl Receiver {
     /// Tries to initialize a new [`Receiver`] from a raw HID++ channel.
     pub fn new(chan: Arc<HidppChannel>) -> Result<Self, ReceiverError> {
-        if find_receiver(chan.vendor_id, chan.product_id)
+        if find_receiver(chan.usb_id())
             .is_none_or(|receiver| receiver.protocol != ReceiverProtocol::Unifying)
         {
             return Err(ReceiverError::UnknownReceiver);
@@ -113,7 +100,7 @@ impl Receiver {
         let response = self
             .chan
             .read_register(
-                RECEIVER_DEVICE_INDEX,
+                DeviceIndex::RECEIVER,
                 Register::Connections.into(),
                 [0u8; 3],
             )
@@ -152,7 +139,7 @@ impl Receiver {
     pub async fn trigger_device_arrival(&self) -> Result<(), ReceiverError> {
         self.chan
             .write_register(
-                RECEIVER_DEVICE_INDEX,
+                DeviceIndex::RECEIVER,
                 Register::Connections.into(),
                 [0x02, 0x00, 0x00],
             )
@@ -166,7 +153,7 @@ impl Receiver {
         let response = self
             .chan
             .read_long_sub_register(
-                RECEIVER_DEVICE_INDEX,
+                DeviceIndex::RECEIVER,
                 Register::ReceiverInfo.into(),
                 InfoSubRegister::ReceiverInfo.into(),
                 [0, 0],
@@ -179,40 +166,11 @@ impl Receiver {
         })
     }
 
-    /// `device_index` is the 1-based slot number.
-    pub async fn get_device_pairing_information(
-        &self,
-        device_index: u8,
-    ) -> Result<DevicePairingInformation, ReceiverError> {
-        let response = self
-            .chan
-            .read_long_sub_register(
-                RECEIVER_DEVICE_INDEX,
-                Register::ReceiverInfo.into(),
-                u8::from(InfoSubRegister::DevicePairingInformation) | (device_index & 0x0f),
-                [0x00, 0x00],
-            )
-            .await?;
-
-        Ok(DevicePairingInformation {
-            wpid: u16::from_le_bytes([response[2], response[3]]),
-            // Kind is identity-only: an unrecognised nibble folds to
-            // `Unknown` instead of failing the whole pairing-info read.
-            kind: DeviceKind::from(response[1] & 0x0f),
-            encrypted: response[1] & (1 << 5) != 0,
-            online: response[1] & (1 << 6) == 0,
-            unit_id: [response[4], response[5], response[6], response[7]],
-        })
-    }
-
     /// Provides the unique ID of the receiver (serial number).
     pub async fn get_unique_id(&self) -> Result<String, ReceiverError> {
         self.get_receiver_info().await.map(|i| i.serial_number)
     }
 }
-
-/// The only notification this receiver emits.
-const DEVICE_CONNECTION_SUB_ID: u8 = 0x41;
 
 /// Returns `None` for a report this crate does not model.
 ///
@@ -220,28 +178,7 @@ const DEVICE_CONNECTION_SUB_ID: u8 = 0x41;
 /// wire bytes in their own tests without a HID channel behind them.
 #[must_use]
 pub fn decode_notification(msg: &v10::Message) -> Option<Event> {
-    let header = msg.header();
-    if header.sub_id != DEVICE_CONNECTION_SUB_ID {
-        return None;
-    }
-    let payload = msg.extend_payload();
-
-    // A connection notification is addressed to the device's own slot, which
-    // is the only place that index is reported.
-    Some(Event::DeviceConnection(DeviceConnection {
-        index: header.device_index,
-        // Kind is identity-only; an unrecognised nibble folds to `Unknown` —
-        // dropping the event would hide the device entirely, since arrival
-        // notifications are the only device source on this path.
-        kind: DeviceKind::from(payload[1] & 0x0f),
-        // Device-info high nibble: bit 6 = link not established, bit 5 = link
-        // encrypted, bit 4 = software present (same layout as Bolt; Solaar
-        // decodes both receivers with one mask table). A Bolt protocol byte
-        // also means encrypted.
-        encrypted: crate::receiver::connection_encrypted(payload[0], payload[1]),
-        online: payload[1] & (1 << 6) == 0,
-        wpid: u16::from_le_bytes([payload[2], payload[3]]),
-    }))
+    super::decode_notification(msg)
 }
 
 /// Represents some general information about a Unifying receiver.
@@ -253,23 +190,6 @@ pub struct ReceiverInfo {
     pub serial_number: String,
     /// Number of available pairing slots.
     pub pairing_slots: u8,
-}
-
-/// Information about a paired device as read from the pairing register.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-#[non_exhaustive]
-pub struct DevicePairingInformation {
-    /// Wireless product ID of the paired device.
-    pub wpid: u16,
-    /// Device kind reported by the receiver.
-    pub kind: DeviceKind,
-    /// Whether the link is encrypted.
-    pub encrypted: bool,
-    /// Whether the device is currently online.
-    pub online: bool,
-    /// Device unit ID.
-    pub unit_id: [u8; 4],
 }
 
 /// The low nibble of the device-info byte, in the HID++ 1.0 device-type
@@ -301,49 +221,25 @@ pub enum DeviceKind {
     Touchpad = 0x09,
 }
 
-/// A device-connection event fired by the receiver for a paired slot.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-#[non_exhaustive]
-pub struct DeviceConnection {
-    /// Slot index (1-based) of the device.
-    pub index: u8,
-    /// Device kind reported by the receiver.
-    pub kind: DeviceKind,
-    /// Whether the link is encrypted.
-    pub encrypted: bool,
-    /// Whether the device's link is currently established (payload bit 6
-    /// clear). Trigger-driven re-broadcasts report offline paired slots with
-    /// `false`, so a `0x41` alone is a slot report, not proof of liveness.
-    pub online: bool,
-    /// Wireless product ID of the device.
-    pub wpid: u16,
-}
+/// A paired Unifying slot's connection status.
+pub type DeviceConnection = super::DeviceConnection<DeviceKind>;
 
 /// Represents an event emitted by the Unifying receiver.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-#[non_exhaustive]
-pub enum Event {
-    /// A paired slot's link status, see [`DeviceConnection::online`].
-    DeviceConnection(DeviceConnection),
-}
+pub type Event = super::Event<DeviceKind>;
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
-    use super::{
-        DeviceConnection, DeviceKind, DevicePairingInformation, Event, InfoSubRegister, Receiver,
-        Register, decode_notification,
-    };
+    use super::{DeviceConnection, DeviceKind, Event, Receiver, Register, decode_notification};
     use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
+    use crate::protocol::DeviceIndex;
     use crate::protocol::v10::{Message, MessageHeader, MessageType};
 
     fn notification(device_index: u8, sub_id: u8, payload: [u8; 17]) -> Message {
         Message::Long(
             MessageHeader {
-                device_index,
+                device_index: DeviceIndex::new(device_index),
                 sub_id,
             },
             payload,
@@ -360,7 +256,7 @@ mod tests {
             let register = |sub_id: MessageType, value: [u8; 3]| {
                 Message::Short(
                     MessageHeader {
-                        device_index: super::RECEIVER_DEVICE_INDEX,
+                        device_index: DeviceIndex::RECEIVER,
                         sub_id: sub_id.into(),
                     },
                     [Register::Notifications.into(), value[0], value[1], value[2]],
@@ -396,7 +292,7 @@ mod tests {
         assert_eq!(
             decode_notification(&notification(5, 0x41, payload)).unwrap(),
             Event::DeviceConnection(DeviceConnection {
-                index: 5,
+                index: DeviceIndex::new(5),
                 kind: DeviceKind::Mouse,
                 encrypted: false,
                 online: true,
@@ -440,61 +336,6 @@ mod tests {
         assert!(!connection(0x04, 0x02).encrypted);
         assert!(connection(0x04, (1 << 5) | 0x02).encrypted);
         assert!(connection(0x10, 0x02).encrypted);
-    }
-
-    #[test]
-    fn pairing_information_reads_encryption_from_bit_5() {
-        // The pairing register carries the same device-info byte as the 0x41
-        // notification, decoded independently — pin its bits too so the two
-        // paths cannot diverge unnoticed.
-        futures::executor::block_on(async {
-            let (raw, handle) = MockRawHidChannel::new();
-            let chan = Arc::new(channel_with_reader(raw).await);
-            let receiver =
-                Receiver::new(chan).expect("the mock's VID/PID routes as a Unifying receiver");
-
-            // First response: bit 5 + bit 6 — encrypted, offline. Second:
-            // bit 4 only (software present), which must not read as
-            // encryption.
-            for status in [0x62, 0x12] {
-                let mut payload = [0u8; 17];
-                payload[0] = Register::ReceiverInfo.into(); // RAP matches on the address echo
-                payload[1] = u8::from(InfoSubRegister::DevicePairingInformation) | 0x02;
-                payload[2] = status;
-                payload[3] = 0x69; // wpid, little-endian
-                payload[4] = 0x40;
-                payload[5..9].copy_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
-                handle.queue_response(
-                    Message::Long(
-                        MessageHeader {
-                            device_index: super::RECEIVER_DEVICE_INDEX,
-                            sub_id: MessageType::GetLongRegister.into(),
-                        },
-                        payload,
-                    )
-                    .into(),
-                );
-            }
-
-            let encrypted_offline = receiver.get_device_pairing_information(2).await.unwrap();
-            assert_eq!(
-                encrypted_offline,
-                DevicePairingInformation {
-                    wpid: 0x4069,
-                    kind: DeviceKind::Mouse,
-                    encrypted: true,
-                    online: false,
-                    unit_id: [0xde, 0xad, 0xbe, 0xef],
-                }
-            );
-
-            let software_present = receiver.get_device_pairing_information(2).await.unwrap();
-            assert!(
-                !software_present.encrypted,
-                "bit 4 is software-present, not encryption"
-            );
-            assert!(software_present.online);
-        });
     }
 
     #[test]
@@ -544,7 +385,7 @@ mod tests {
         assert_eq!(
             decode_notification(&notification(1, 0x41, payload)).unwrap(),
             Event::DeviceConnection(DeviceConnection {
-                index: 1,
+                index: DeviceIndex::new(1),
                 kind: DeviceKind::Trackball,
                 encrypted: true,
                 online: true,
@@ -578,7 +419,7 @@ mod tests {
     fn short_notifications_decode_from_the_zero_padded_payload() {
         let short = Message::Short(
             MessageHeader {
-                device_index: 2,
+                device_index: DeviceIndex::new(2),
                 sub_id: 0x41,
             },
             [0x00, 0x01, 0x74, 0x40],
@@ -587,7 +428,7 @@ mod tests {
         assert_eq!(
             decode_notification(&short).unwrap(),
             Event::DeviceConnection(DeviceConnection {
-                index: 2,
+                index: DeviceIndex::new(2),
                 kind: DeviceKind::Keyboard,
                 encrypted: false,
                 online: true,

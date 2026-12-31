@@ -1,19 +1,18 @@
 //! The rows the camera controls panel renders: the profile chips, one slider or chip row per control, and the reset button.
 
 use crate::state::AppState;
-use crate::ui::components::{ProfileTab, control_button, segment, segment_track};
+use crate::ui::components::{ProfileTab, Toggle, control_button, segment, segment_track};
 use crate::ui::section::{section_label, settings_group};
 use crate::ui::theme::FocusRingStyle as _;
-use crate::ui::theme::{self, ACCENT_BLUE, Palette, PressableStyle as _, Typography as _};
+use crate::ui::theme::{self, Palette, PressableStyle as _, Typography as _};
 use gpui::{
     ClickEvent, Context, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, Rems, Role, SharedString, StatefulInteractiveElement as _, Styled, Toggled,
-    Window, div, prelude::FluentBuilder as _, rems, rgb,
+    Window, div, prelude::FluentBuilder as _, rems,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Icon, IconName, Selectable as _, Sizable as _, h_flex, scroll::ScrollableElement as _,
-    slider::Slider, switch::Switch, v_flex,
+    Icon, IconName, Selectable as _, h_flex, scroll::ScrollableElement as _, slider::Slider, v_flex,
 };
 use openlogi_camera::CameraControl;
 
@@ -208,7 +207,7 @@ fn is_frequency_choice(slider: &ControlSlider) -> bool {
 }
 
 fn is_binary(slider: &ControlSlider) -> bool {
-    slider.range.min == 0 && slider.range.max == 1
+    slider.range.min() == 0 && slider.range.max() == 1
 }
 
 fn control_row(
@@ -396,12 +395,10 @@ fn binary_control_row(
     row_shell(ix, first, pal)
         .child(row_label(slider, pal).flex_1().min_w_0())
         .child(
-            Switch::new(("camera-control-switch", ix))
-                .checked(slider.value(cx) != 0)
-                .small()
-                .color(rgb(ACCENT_BLUE))
+            Toggle::new(("camera-control-switch", ix))
+                .selected(slider.value(cx) != 0)
                 .accessibility_label(slider.label.clone())
-                .on_click(move |on, window, cx| {
+                .on_change(move |on, window, cx| {
                     this.update(cx, |panel, cx| {
                         panel.commit_choice(ix, i32::from(*on), window, cx);
                     });
@@ -465,20 +462,4 @@ pub(super) fn control_label(control: CameraControl) -> SharedString {
         CameraControl::WhiteBalance => tr!("camera.white_balance"),
         CameraControl::Tint => tr!("camera.tint"),
     }
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "a UVC control range is far below f32's exact integer range"
-)]
-pub(super) fn to_slider(value: i32) -> f32 {
-    value as f32
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "the slider steps by 1 over the control's own i32 range"
-)]
-pub(super) fn from_slider(value: f32) -> i32 {
-    value.round() as i32
 }

@@ -1,4 +1,7 @@
 use std::collections::BTreeMap;
+
+use openlogi_core::device::UnitId;
+
 use std::time::Duration;
 
 use gpui::{
@@ -23,7 +26,7 @@ use crate::services::ipc::{Command, PairFlowPeer};
 use crate::state::Sources;
 use crate::state::tests::direct_inventory;
 
-const MOUSE: [u8; 4] = [0xa3, 0x93, 0xca, 0xe0];
+const MOUSE: UnitId = UnitId::new([0xa3, 0x93, 0xca, 0xe0]);
 
 fn name(name: &str) -> FlowPeerName {
     FlowPeerName::new(name).unwrap()
@@ -38,8 +41,7 @@ fn public_key(byte: u8) -> FlowPublicKey {
 }
 
 fn config() -> Config {
-    let mut config = Config::ephemeral();
-    config.flow = FlowConfig::try_from(FlowConfigParts {
+    let flow = FlowConfig::try_from(FlowConfigParts {
         enabled: true,
         require_modifier: false,
         clipboard: true,
@@ -62,7 +64,10 @@ fn config() -> Config {
         devices: Vec::new(),
     })
     .unwrap();
-    config
+    Config {
+        flow,
+        ..Config::default()
+    }
 }
 
 fn snapshot() -> AgentSnapshot {

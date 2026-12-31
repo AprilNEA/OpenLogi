@@ -124,7 +124,7 @@ async fn bolt_host(
     let (device_io, hardware) = no_hardware();
     for device in listed.iter() {
         let radio = radio.clone();
-        let unit = device.unit_id[3];
+        let unit = device.unit_id.as_bytes()[3];
         publish_scripted_channel(
             &hardware.registry,
             device.key.as_str(),

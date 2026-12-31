@@ -195,6 +195,10 @@ A camera without a USB serial has no unique port-stable identity. Its
 remain distinguishable; moving it to another USB port may require naming it
 again.
 
+Two identical Litra lights that report no serial number are listed separately, but
+their settings are not saved: the operating system's device node is all that tells
+them apart, and it can change when a light is plugged in again.
+
 Common device fields are:
 
 - `custom_name`, `enabled`, `dpi`, `dpi_presets`, thumb-wheel sensitivity,
@@ -748,6 +752,36 @@ MiddleClick = { OpenApplication = { path = "~/Downloads", display_name = "Downlo
 DpiToggle = { short = "ShowDesktop", long = "MissionControl" }
 ```
 
+### Type Text
+
+`TypeText` types a literal string into the focused application. Bind it to a button, keyboard key, Actions Ring slot, or workflow step, for example `Back = { TypeText = "Hello, world!\n" }`. Newline and tab press Enter and Tab, so the application may submit a form or move focus. Type Text never reads or replaces the clipboard.
+
+| Session | Text transport and limits |
+| --- | --- |
+| macOS | Unicode keyboard events, with the existing Accessibility permission. |
+| Windows | `SendInput` Unicode packets, including Chinese and emoji as UTF-16 surrogate pairs. Applications must accept Unicode input. Windows blocks injection into a higher-integrity application, such as an administrator window, and into the secure desktop. |
+| Linux X11 | XTEST uses existing layout keys where possible and temporarily maps unused keys for other characters, including Chinese and emoji. Long texts are split into batches when their distinct characters exceed the available spare keys. Requires XTEST and an unpressed, unmapped spare key for characters outside the layout; OpenLogi restores the mapping, held modifiers, layout group, and Caps Lock state. A latched one-shot modifier or group is refused rather than consumed. |
+| Linux Wayland with `zwp_virtual_keyboard_manager_v1` | A private Unicode keymap, as in `wtype`. Compositors such as Sway, Hyprland, and labwc expose this protocol; the compositor must also authorize the client. Chinese and emoji do not need keys in the physical layout. |
+| Linux Wayland without that protocol, including GNOME/Mutter and KDE/KWin | Layout-mapped uinput keystrokes. Shift, AltGr, and dead-key/compose sequences follow the compositor's keymap and the agent's locale. Requires write access to `/dev/uinput`, normally granted by OpenLogi's udev rules. Any character that cannot be mapped rejects the entire string before typing begins. |
+
+On the mapped-uinput path, KDE's keyboard service reports the active layout group. When the active group is unknown, OpenLogi types only if every group gives the complete string identical keystrokes. OpenLogi temporarily lifts and restores modifiers held by its own actions without ending their holds. **Release physical modifiers before using this fallback:** Wayland does not let OpenLogi neutralize a modifier held on another keyboard. Caps Lock follows the keyboard LEDs exposed by Linux; unavailable LEDs mean Caps Lock is assumed off, and disagreeing LEDs reject the string. A compositor-provided keymap and a matching locale compose table are required.
+
+GNOME/Mutter and KDE/KWin therefore cannot currently type layout-independent Chinese or emoji through OpenLogi's Wayland fallback. Supporting those characters without the clipboard needs an authorized text/input-method integration or compositor support for a text-capable emulation protocol, such as libei's `ei_text`. A RemoteDesktop portal session with ordinary libei keycodes alone still uses the compositor's layout and does not solve arbitrary Unicode. OpenLogi does not open such a portal session or register an input method.
+
+On Linux and Windows, a dedicated worker serializes complete text actions, so long text does not occupy the input callback and two text actions do not interleave. Workflow steps wait for their text before continuing. Other applications and physical typing can still change focus or input state during an action. A transport failure is logged and stops the action; OpenLogi does not retry a partially typed string through another transport. Windows also attempts to release unfinished Unicode packets and restore lifted keys after a partial `SendInput`; Windows can deny those recovery events too.
+
+X11 changes all spare-key mappings for a batch in one request, waits for clients to fetch the keymap, and keeps that mapping stable until the batch finishes and settles. The original map is restored once at the end. A client slower than the settling interval can still read a later mapping and type a wrong character, particularly between batches. X11 provides no acknowledgement that an application consumed a keymap change. Wayland applications must also handle Unicode keymaps correctly: native GTK accepted Chinese and emoji in testing, while the tested Chromium build truncated a non-BMP emoji even though its key event named the correct character.
+
+### Workflows
+
+Select **Workflow…** from a keyboard key's Power User list, a mouse button's action picker, or an Actions Ring slot. Existing workflow bindings show **Edit workflow…** in the mouse and ring pickers. All three use the same step editor.
+
+Use **Add Step** to insert typed text, a key or shortcut, a delay in milliseconds, or a shell command. AppleScript steps can be added only on macOS. Existing AppleScript steps remain visible and editable on other platforms, with a warning that they run only on macOS. [Type Text](#type-text) has the same platform and session limits inside workflows as it does in a standalone binding.
+
+Edit a step's field directly. Text and script fields accept multiple lines. The arrow buttons move a step one position; the remove button deletes only that step. **Save Workflow** commits the complete ordered list. **Cancel** discards the draft. An empty list, empty text, an invalid shortcut, a blank command, or a delay outside the unsigned 64-bit whole-millisecond range disables saving and shows an inline explanation. Zero milliseconds is valid.
+
+### Custom shortcuts
+
 In the desktop app, `CustomShortcut` can also be bound directly without editing
 `config.toml`: select a key in a keyboard's **Keys** tab and choose **Power
 User → Custom Shortcut** in the inspector, or select an **Actions Ring** slot
@@ -755,8 +789,7 @@ and choose **Custom Shortcut**. Both editors accept the `Modifier+Key` (or
 single-key) chord syntax below — such as `Cmd+Shift+P`, `Ctrl+Alt+T`,
 `Super+End`, or `PageUp`. The keyboard editor shows an inline error on Save
 for bare modifiers (such as `Ctrl+Shift`) or unrecognised key names and keeps
-the draft open. The Actions Ring editor uses **Add** and leaves invalid input
-unchanged without showing an error.
+the draft open. The Actions Ring editor uses **Add** and shows an inline error while keeping invalid input available to correct.
 
 On Linux, `OpenApplication` decides how to run `path` in this order:
 

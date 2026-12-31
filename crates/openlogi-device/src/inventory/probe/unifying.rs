@@ -3,7 +3,7 @@
 //! answers its pairing count but not the arrival trigger is alive, not failed.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     fmt::Debug,
     future::Future,
     sync::{Arc, Mutex},
@@ -13,19 +13,19 @@ use std::{
 use futures_concurrency::future::Join as _;
 use hidpp::{
     channel::{HidppChannel, SEND_RESPONSE_TIMEOUT},
+    protocol::DeviceIndex,
     receiver::unifying::{
-        DeviceConnection as UnifyingDeviceConnection, Event as UnifyingEvent,
-        Receiver as UnifyingReceiver,
+        DeviceConnection as UnifyingDeviceConnection, Receiver as UnifyingReceiver,
     },
 };
-use openlogi_core::device::{DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo};
+use openlogi_core::device::{DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo, ReceiverUid};
 use tokio::time::timeout;
 use tracing::debug;
 
 use super::{
-    NodeProbe, PassContext, ProbeTimeouts, ProbeVerdict, RECEIVER_OPERATION_TIMEOUT,
+    NodeProbe, PassContext, ProbeResult, ProbeTimeouts, RECEIVER_OPERATION_TIMEOUT,
     RECEIVER_UID_TIMEOUT, UNIFYING_TRIGGER_ATTEMPT_TIMEOUT, UNIFYING_TRIGGER_RETRY_DELAY,
-    arrival_wait,
+    collect_arrivals,
 };
 use crate::backend::NodeInfo;
 use crate::host_lock::ReceiverRegisterPhase;
@@ -92,7 +92,8 @@ pub(super) async fn probe_unifying_receiver(
     let unique_id = timeout(RECEIVER_UID_TIMEOUT, unifying.get_unique_id())
         .await
         .ok()
-        .and_then(Result::ok);
+        .and_then(Result::ok)
+        .map(ReceiverUid::from);
 
     // The Unifying `0xB5/0x5N` pairing-info register uses a different
     // sub-register base than Bolt, so paired slots are not polled directly.
@@ -135,14 +136,14 @@ pub(super) async fn probe_unifying_receiver(
     // scopes each slot's cache key: two Unifying receivers sharing a slot number
     // must not share a cache entry (different devices, different capabilities).
     let receiver_uid_fallback;
-    let receiver_uid = if let Some(uid) = unique_id.as_deref() {
+    let receiver_uid = if let Some(uid) = unique_id.as_ref() {
         uid
     } else {
         // UID fetch failed — use the product ID as a weaker discriminant so
         // two receivers with the same PID still collide, but a receiver and a
         // direct device never share a cache entry.
-        log_missing_receiver_uid(info.product_id);
-        receiver_uid_fallback = format!("pid:{:04x}", info.product_id);
+        log_missing_receiver_uid(info.usb.product);
+        receiver_uid_fallback = format!("pid:{:04x}", info.usb.product).into();
         &receiver_uid_fallback
     };
     let slot_results = connections
@@ -153,7 +154,7 @@ pub(super) async fn probe_unifying_receiver(
         .await;
     drop(registers);
 
-    let (paired, outcomes): (Vec<_>, Vec<_>) = slot_results.into_iter().flatten().unzip();
+    let (paired, outcomes): (Vec<_>, Vec<_>) = slot_results.into_iter().unzip();
 
     if paired.len() != usize::from(pairing_count) {
         debug!(
@@ -176,17 +177,21 @@ pub(super) async fn probe_unifying_receiver(
     // fallback stops expected offline Unifying shortfalls after they stabilize.
     let complete = paired.len() == usize::from(pairing_count);
 
+    let inventory = DeviceInventory {
+        receiver: ReceiverInfo {
+            name: crate::channel::route::receiver_display_name(info.usb.product).to_string(),
+            vendor_id: info.usb.vendor,
+            product_id: info.usb.product,
+            unique_id,
+        },
+        paired,
+    };
     NodeProbe {
-        inventory: Some(DeviceInventory {
-            receiver: ReceiverInfo {
-                name: crate::channel::route::receiver_display_name(info.product_id).to_string(),
-                vendor_id: info.vendor_id,
-                product_id: info.product_id,
-                unique_id,
-            },
-            paired,
-        }),
-        verdict: ProbeVerdict::Healthy { complete },
+        result: if complete {
+            ProbeResult::Healthy(Some(inventory))
+        } else {
+            ProbeResult::Shortfall(inventory)
+        },
         outcomes,
     }
 }
@@ -202,7 +207,7 @@ async fn drain_device_arrival(
     subscriptions: Option<&EventSubscriptionHandle>,
     idle_timeout: Duration,
 ) -> Option<Vec<UnifyingDeviceConnection>> {
-    let rx = unifying.listen();
+    let mut events = std::pin::pin!(unifying.listen());
     let _receiver_snapshot = subscriptions.map(EventSubscriptionHandle::begin_receiver_snapshot);
     // Newer Lightspeed receivers can already have notifications enabled (or
     // emit the requested arrival event without changing the legacy Unifying
@@ -215,19 +220,7 @@ async fn drain_device_arrival(
         UNIFYING_TRIGGER_RETRY_DELAY,
     )
     .await?;
-    let mut out = Vec::new();
-    let mut seen_slots = HashSet::with_capacity(usize::from(pairing_count));
-    loop {
-        let wait = arrival_wait(seen_slots.len(), pairing_count, idle_timeout);
-        match timeout(wait, rx.recv()).await {
-            Ok(Ok(UnifyingEvent::DeviceConnection(connection))) => {
-                seen_slots.insert(connection.index);
-                out.push(connection);
-            }
-            Ok(Ok(_)) => {}
-            Ok(Err(_)) | Err(_) => break,
-        }
-    }
+    let out = collect_arrivals(&mut events, pairing_count, idle_timeout).await;
     // Keep unsolicited lifecycle notifications enabled after the triggered
     // snapshot. This is read-modify-write and a no-op when already enabled.
     let notification_result = timeout(
@@ -263,19 +256,7 @@ async fn drain_device_arrival(
         UNIFYING_TRIGGER_RETRY_DELAY,
     )
     .await?;
-    out.clear();
-    seen_slots.clear();
-    loop {
-        let wait = arrival_wait(seen_slots.len(), pairing_count, idle_timeout);
-        match timeout(wait, rx.recv()).await {
-            Ok(Ok(UnifyingEvent::DeviceConnection(connection))) => {
-                seen_slots.insert(connection.index);
-                out.push(connection);
-            }
-            Ok(Ok(_)) => {}
-            Ok(Err(_)) | Err(_) => return Some(out),
-        }
-    }
+    Some(collect_arrivals(&mut events, pairing_count, idle_timeout).await)
 }
 
 /// Retry one transient receiver refusal without hiding persistent failures
@@ -328,13 +309,13 @@ where
 pub(in crate::inventory) async fn probe_unifying_slot(
     channel: &Arc<HidppChannel>,
     event: &UnifyingDeviceConnection,
-    receiver_uid: &str,
+    receiver_uid: &ReceiverUid,
     registers: &ReceiverRegisterPhase,
     pass: PassContext<'_>,
-) -> Option<(PairedDevice, CacheOutcome)> {
+) -> (PairedDevice, CacheOutcome) {
     let slot = event.index;
     let id = CacheKey::UnifyingSlot {
-        receiver_uid: receiver_uid.to_string(),
+        receiver_uid: receiver_uid.clone(),
         slot,
     };
     let cached = pass.cache.get(&id);
@@ -357,17 +338,15 @@ pub(in crate::inventory) async fn probe_unifying_slot(
                 registers: Some(registers),
             },
             Some(id.clone()),
-            cached,
             event.online,
-            pass.now,
-            pass.subscriptions,
+            pass,
         ),
     )
     .await;
     let (probe, outcome) = if let Ok(result) = probe_result {
         result
     } else {
-        debug!(slot, budget = ?probe_budget,
+        debug!(slot = slot.get(), budget = ?probe_budget,
             "Unifying slot probe timed out; using cached data if available");
         let probe = cached.map_or_else(ProbedFeatures::default, |entry| entry.probe.clone());
         (probe, CacheOutcome::Seen(id))
@@ -392,7 +371,7 @@ pub(in crate::inventory) async fn probe_unifying_slot(
         None
     };
     debug!(
-        slot,
+        slot = slot.get(),
         online = event.online,
         wpid = format_args!("{:04x}", event.wpid),
         kind = ?event.kind,
@@ -409,7 +388,7 @@ pub(in crate::inventory) async fn probe_unifying_slot(
         event.online,
         pass.settings_revision(slot),
     );
-    Some((device, outcome))
+    (device, outcome)
 }
 
 /// A fresh cache hit needs only an optional battery refresh; first-sight and
@@ -427,7 +406,7 @@ pub(in crate::inventory) fn unifying_probe_budget(
 }
 
 pub(in crate::inventory) fn assemble_unifying_device(
-    slot: u8,
+    slot: DeviceIndex,
     codename: Option<String>,
     wpid: u16,
     register_kind: DeviceKind,
@@ -438,12 +417,12 @@ pub(in crate::inventory) fn assemble_unifying_device(
     let capabilities = probe.capabilities();
     let hidpp10 = probe.is_hidpp10();
     PairedDevice {
-        slot,
+        slot: slot.get(),
         codename,
         wpid: Some(wpid),
         kind: resolve_device_kind(probe.kind, register_kind),
         online,
-        battery: probe.battery,
+        battery: probe.battery.into(),
         model_info: probe.model_info,
         capabilities,
         settings_revision,
@@ -462,14 +441,14 @@ pub(in crate::inventory) fn assemble_unifying_device(
 /// budget, not a full request timeout under the register phase.
 async fn read_codename(
     channel: &HidppChannel,
-    slot: u8,
+    slot: DeviceIndex,
     reply_timeout: Duration,
 ) -> Option<String> {
     let response = channel
         .read_long_sub_register_with_timeout(
-            0xFF,
+            DeviceIndex::RECEIVER,
             0xB5,
-            0x40 + slot - 1,
+            0x40 + slot.get() - 1,
             [0x00, 0x00],
             reply_timeout,
         )

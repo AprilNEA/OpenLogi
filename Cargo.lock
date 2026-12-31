@@ -6455,6 +6455,7 @@ version = "0.9.1"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
+ "nutype",
  "objc2 0.6.4",
  "objc2-av-foundation",
  "objc2-core-foundation",
@@ -6483,6 +6484,7 @@ dependencies = [
  "openlogi-camera",
  "openlogi-core",
  "openlogi-device",
+ "openlogi-device-registry",
  "openlogi-fixture",
  "openlogi-hid",
  "openlogi-ipc",
@@ -6568,6 +6570,7 @@ dependencies = [
  "sys-locale",
  "tarpc",
  "tempfile",
+ "thiserror 2.0.18",
  "tokio",
  "tracing",
  "url",
@@ -6601,6 +6604,7 @@ name = "openlogi-fixture"
 version = "0.9.1"
 dependencies = [
  "openlogi-core",
+ "openlogi-device-registry",
  "serde",
  "serde_ignored",
  "serde_json",
@@ -6641,6 +6645,7 @@ dependencies = [
  "openlogi-async-hid",
  "openlogi-core",
  "openlogi-device",
+ "openlogi-device-registry",
  "openlogi-fixture",
  "openlogi-hidpp",
  "serde_json",
@@ -6703,6 +6708,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-io-kit",
  "openlogi-core",
+ "openlogi-device-registry",
  "openlogi-inject",
  "thiserror 2.0.18",
  "tracing",
@@ -6734,6 +6740,7 @@ dependencies = [
  "objc2-io-kit",
  "opener",
  "openlogi-core",
+ "openlogi-device-registry",
  "rustix 1.1.4",
  "serde",
  "shellexpand",
@@ -6742,6 +6749,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wayland-client",
+ "wayland-protocols-misc",
  "windows 0.62.2",
  "windows-sys 0.61.2",
  "x11rb",
@@ -10259,6 +10267,19 @@ dependencies = [
  "bitflags 2.13.3",
  "wayland-backend",
  "wayland-client",
+ "wayland-scanner",
+]
+
+[[package]]
+name = "wayland-protocols-misc"
+version = "0.3.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e9567599ef23e09b8dad6e429e5738d4509dfc46b3b21f32841a304d16b29c8"
+dependencies = [
+ "bitflags 2.13.3",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "wayland-scanner",
 ]
 

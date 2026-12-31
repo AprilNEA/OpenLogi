@@ -1,4 +1,5 @@
 use openlogi_core::config::{SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift};
+use openlogi_core::device::UnitId;
 
 use super::fn_lock::drain;
 use super::*;
@@ -45,8 +46,8 @@ fn stale_smartshift_reads_do_not_resolve_newer_writes(cx: &mut gpui::TestAppCont
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
-        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     install(state, cx);
     answer_smartshift_read(&mut receiver, status(SmartShiftMode::Ratchet));
@@ -99,8 +100,8 @@ fn a_write_saves_only_a_threshold_the_config_loader_accepts() {
         let resolver = AssetResolver::new();
         let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let mut state = AppState::new(Sources {
-            inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
-            ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+            inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
+            ..Sources::in_memory(Config::default(), &resolver, commands)
         });
         drain(&mut receiver);
         let free_spin = SmartShiftStatus {
@@ -117,7 +118,8 @@ fn a_write_saves_only_a_threshold_the_config_loader_accepts() {
 
         let persisted = state
             .config
-            .smartshift(KNOWN_MOUSE_KEY)
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .smartshift
             .expect("the write is saved for the known mouse");
         assert!(
             SmartShift::accepts_auto_disengage(persisted.auto_disengage),
@@ -168,22 +170,7 @@ fn answer_smartshift_read(
     route
 }
 
-fn install(state: AppState, cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        let runtime: Arc<dyn swr_core::Runtime> = Arc::new(swr_gpui::GpuiRuntime::new(cx));
-        let client = swr_core::SwrClient::builder().build(runtime.clone());
-        let state = cx.new(|_| {
-            let mut state = state;
-            state.connect_device_reads(client, runtime);
-            state
-        });
-        AppState::set_global(state, cx);
-        AppState::load_current_device_reads(cx);
-    });
-    cx.run_until_parked();
-}
-
-fn smartshift_load(cx: &gpui::TestAppContext, key: &DeviceKey) -> SmartShiftLoad {
+fn smartshift_load(cx: &gpui::TestAppContext, key: &ConfigKey) -> SmartShiftLoad {
     cx.read(|cx| {
         AppState::try_read(cx)
             .expect("state installed")
@@ -196,12 +183,12 @@ fn smartshift_load(cx: &gpui::TestAppContext, key: &DeviceKey) -> SmartShiftLoad
 /// `settings_revision`.
 #[gpui::test]
 fn a_mode_change_the_mouse_reports_re_reads_smartshift(cx: &mut gpui::TestAppContext) {
-    let unit_id = [0xa3, 0x93, 0xca, 0xe0];
+    let unit_id = UnitId::new([0xa3, 0x93, 0xca, 0xe0]);
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories: &[direct_inventory(unit_id)],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     let key = state.current_record().expect("mouse").device_key();
     install(state, cx);
@@ -230,12 +217,12 @@ fn a_mode_change_the_mouse_reports_re_reads_smartshift(cx: &mut gpui::TestAppCon
 /// waiting for it.
 #[gpui::test]
 fn a_mode_change_during_a_read_starts_a_new_read(cx: &mut gpui::TestAppContext) {
-    let unit_id = [0xa3, 0x93, 0xca, 0xe0];
+    let unit_id = UnitId::new([0xa3, 0x93, 0xca, 0xe0]);
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories: &[direct_inventory(unit_id)],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     let key = state.current_record().expect("mouse").device_key();
     install(state, cx);

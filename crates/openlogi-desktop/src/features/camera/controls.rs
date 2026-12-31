@@ -19,12 +19,12 @@ use gpui::{
     Styled, Subscription, Task, Window, div, px,
 };
 use gpui_kit::component::{WindowExt as _, input::InputState, v_flex};
-use openlogi_camera::{AutoToggle, CameraControl, ControlRange, PanTilt};
-use openlogi_core::config::CameraControls;
+use openlogi_camera::{AutoToggle, CameraControl, CameraId, ControlRange, PanTilt};
+use openlogi_core::config::{CameraControls, ConfigKey};
 use tracing::debug;
 
 use crate::state::{AppState, StateEvent};
-use crate::ui::commit_slider::{CommitSlider, SliderRange};
+use crate::ui::commit_slider::{CommitSlider, SliderRange, SliderUnit as _};
 use crate::ui::components::{control_input, save_cancel_footer};
 use crate::ui::theme::{self, Typography as _};
 
@@ -33,9 +33,7 @@ mod rows;
 #[cfg(test)]
 mod tests;
 use hardware::{Cancel, Hardware, Loaded, Saved, SystemUvc, Uvc};
-use rows::{
-    ControlGroup, control_label, control_section, from_slider, lens_section, presets_bar, to_slider,
-};
+use rows::{ControlGroup, control_label, control_section, lens_section, presets_bar};
 
 /// A camera another application holds becomes free without an event to wait
 /// on; the retry only fires a read if the panel is still on screen.
@@ -118,9 +116,9 @@ pub struct CameraControlsPanel {
     hw: Arc<Hardware>,
     /// Persistence key (`camera:vid:pid:serial:…` or legacy `camera-<uid>`);
     /// `None` until a load lands.
-    key: Option<String>,
+    key: Option<ConfigKey>,
     /// OS capture id (may change with USB port).
-    uid: Option<String>,
+    uid: Option<CameraId>,
     pending: Option<Pending>,
     sliders: Vec<ControlSlider>,
     autos: Vec<AutoRow>,
@@ -142,9 +140,8 @@ impl ControlSlider {
         self.slider.value(cx)
     }
 
-    /// A UVC driver may report the bounds reversed.
     fn bounds(&self) -> SliderRange<i32> {
-        SliderRange::new(self.range.min, self.range.max)
+        SliderRange::new(self.range.min(), self.range.max())
     }
 
     fn seat(&self, value: i32, window: &mut Window, cx: &mut App) {
@@ -160,8 +157,8 @@ struct AutoRow {
 
 /// Replacing it drops the task, so a superseded load never lands.
 struct Pending {
-    key: String,
-    uid: String,
+    key: ConfigKey,
+    uid: CameraId,
     /// `true` while the read runs; `false` while waiting out [`RETRY_INTERVAL`].
     reading: bool,
     /// Stops a superseded load's re-apply from writing after newer edits.
@@ -201,24 +198,27 @@ impl CameraControlsPanel {
         }
     }
 
-    fn active_camera(cx: &Context<Self>) -> Option<(String, String)> {
+    fn active_camera(cx: &Context<Self>) -> Option<(ConfigKey, CameraId)> {
         let record = AppState::try_read(cx)?.current_record()?;
         if !matches!(record.kind, openlogi_core::device::DeviceKind::Camera) {
             return None;
         }
-        Some((record.config_key.clone(), record.capture_id.clone()?))
+        Some((
+            record.config_key.clone(),
+            record.camera.as_ref()?.capture_id.clone(),
+        ))
     }
 
     /// The parent renders this panel only while the camera is on screen, so
     /// render is the lifecycle switch, as for the preview.
-    fn ensure_built(&mut self, key: &str, uid: &str, cx: &mut Context<Self>) {
-        if self.key.as_deref() == Some(key) && self.uid.as_deref() == Some(uid) {
+    fn ensure_built(&mut self, key: &ConfigKey, uid: &CameraId, cx: &mut Context<Self>) {
+        if self.key.as_ref() == Some(key) && self.uid.as_ref() == Some(uid) {
             return;
         }
         if self
             .pending
             .as_ref()
-            .is_some_and(|p| p.key == key && p.uid == uid)
+            .is_some_and(|p| &p.key == key && &p.uid == uid)
         {
             return;
         }
@@ -242,7 +242,7 @@ impl CameraControlsPanel {
                 .collect(),
         });
         let hw = self.hw.clone();
-        let read_uid = uid.to_string();
+        let read_uid = uid.clone();
         let cancel = Cancel::default();
         let canceled = cancel.flag();
         let task = cx.spawn(async move |panel, cx| {
@@ -255,8 +255,8 @@ impl CameraControlsPanel {
                 .ok();
         });
         self.pending = Some(Pending {
-            key: key.to_string(),
-            uid: uid.to_string(),
+            key: key.clone(),
+            uid: uid.clone(),
             reading: true,
             _cancel: cancel,
             _task: task,
@@ -316,18 +316,18 @@ impl CameraControlsPanel {
         control: CameraControl,
         range: ControlRange,
         shown: i32,
-        uid: &str,
-        key: &str,
+        uid: &CameraId,
+        key: &ConfigKey,
         cx: &mut Context<Self>,
     ) {
-        let uid_for_event = uid.to_string();
-        let key_for_event = key.to_string();
+        let uid_for_event = uid.clone();
+        let key_for_event = key.clone();
         // A drag updates the label; the USB write lands once on release so we
         // don't flood the camera with intermediate values. UVC ranges can be
         // entirely negative (exposure reports e.g. -11..-2), which
         // `SliderRange` builds in the order `SliderState` tolerates.
         let slider = CommitSlider::new(
-            SliderRange::new(range.min, range.max),
+            SliderRange::new(range.min(), range.max()),
             shown,
             cx,
             move |panel: &mut Self, v, cx| {
@@ -348,8 +348,8 @@ impl CameraControlsPanel {
     fn commit_release(
         &mut self,
         control: CameraControl,
-        uid: &str,
-        key: &str,
+        uid: &CameraId,
+        key: &ConfigKey,
         v: i32,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -417,8 +417,8 @@ impl CameraControlsPanel {
                             .text_color(theme::palette(cx).text_muted)
                             .child(tr!(
                                 "camera.supported_range",
-                                min => range.min.to_string(),
-                                max => range.max.to_string()
+                                min => range.min().to_string(),
+                                max => range.max().to_string()
                             )),
                     ),
                 )
@@ -479,7 +479,13 @@ impl CameraControlsPanel {
     }
 
     fn active_pan_tilt(cx: &App) -> Option<PanTilt> {
-        AppState::try_read(cx)?.current_record()?.camera_pan_tilt
+        Some(
+            AppState::try_read(cx)?
+                .current_record()?
+                .camera
+                .as_ref()?
+                .pan_tilt,
+        )
     }
 
     fn pan_tilt_locked_now(&self, cx: &App) -> bool {
@@ -492,7 +498,7 @@ impl CameraControlsPanel {
         self.sliders
             .iter()
             .find(|s| s.control == CameraControl::Zoom)
-            .is_some_and(|zoom| zoom.value(cx) <= zoom.range.min.min(zoom.range.max))
+            .is_some_and(|zoom| zoom.value(cx) <= zoom.range.min())
     }
 
     /// Turning auto off re-asserts the slider's value so the hardware ends
@@ -559,7 +565,7 @@ impl CameraControlsPanel {
 
     fn commit_batch(
         &mut self,
-        key: &str,
+        key: &ConfigKey,
         autos: &[(AutoToggle, bool)],
         values: &[(CameraControl, i32)],
         window: &mut Window,
@@ -651,8 +657,8 @@ impl CameraControlsPanel {
                     .iter()
                     .find(|(c, _)| *c == slider.control)
                     .map_or(fallback, |(_, pct)| {
-                        let span = to_slider(slider.range.max - slider.range.min);
-                        slider.range.min + from_slider(span * pct)
+                        let span = (slider.range.max() - slider.range.min()).to_slider();
+                        slider.range.min() + i32::from_slider(span * pct)
                     });
                 values.push((slider.control, slider.bounds().clamp(target)));
             }
@@ -760,7 +766,7 @@ struct ScriptedRead(std::sync::Mutex<Option<openlogi_camera::CameraState>>);
 impl hardware::Uvc for ScriptedRead {
     fn read_camera_state(
         &self,
-        _uid: &str,
+        _uid: &CameraId,
     ) -> Result<openlogi_camera::CameraState, openlogi_camera::ControlError> {
         self.0
             .lock()
@@ -771,7 +777,7 @@ impl hardware::Uvc for ScriptedRead {
 
     fn apply_settings(
         &self,
-        _uid: &str,
+        _uid: &CameraId,
         _autos: &[(AutoToggle, bool)],
         _values: &[(CameraControl, i32)],
     ) -> Result<(), openlogi_camera::ControlError> {
@@ -780,7 +786,7 @@ impl hardware::Uvc for ScriptedRead {
 
     fn set_control(
         &self,
-        _uid: &str,
+        _uid: &CameraId,
         _control: CameraControl,
         _value: i32,
     ) -> Result<(), openlogi_camera::ControlError> {

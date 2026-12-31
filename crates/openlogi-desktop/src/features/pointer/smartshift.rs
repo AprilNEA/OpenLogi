@@ -25,7 +25,7 @@ use openlogi_core::hid::{
 };
 
 use crate::state::{
-    AppState, DeviceKey, DeviceRecord, SmartShiftLoad, SmartShiftWriteStatus, StateEvent,
+    AppState, ConfigKey, DeviceRecord, SmartShiftLoad, SmartShiftWriteStatus, StateEvent,
     StateEvents,
 };
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
@@ -307,7 +307,7 @@ impl Render for SmartShiftPanel {
     }
 }
 
-fn retry_smartshift_closure(key: Option<DeviceKey>) -> impl Fn(&mut App) + 'static {
+fn retry_smartshift_closure(key: Option<ConfigKey>) -> impl Fn(&mut App) + 'static {
     move |cx| {
         if let Some(key) = &key {
             AppState::apply(cx, |state| state.retry_smartshift_read(key));
@@ -317,7 +317,7 @@ fn retry_smartshift_closure(key: Option<DeviceKey>) -> impl Fn(&mut App) + 'stat
 
 fn smartshift_write_feedback(
     status: Option<SmartShiftWriteStatus>,
-    key: Option<DeviceKey>,
+    key: Option<ConfigKey>,
     pal: Palette,
 ) -> Option<AnyElement> {
     match status {

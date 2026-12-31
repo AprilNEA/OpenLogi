@@ -1,0 +1,37 @@
+id: hid-channel-open-owner
+language: Rust
+severity: error
+message: Native HID++ initialization belongs to transport::open_hidpp_channel and transport::hidpp_channel_from_raw.
+files:
+  - crates/openlogi-hid/src/**/*.rs
+ignores:
+  - crates/openlogi-hid/src/**/tests.rs
+rule:
+  any:
+    - all:
+        - pattern: configure_channel_sw_ids($$$)
+        - not:
+            inside:
+              kind: function_item
+              has:
+                field: name
+                regex: ^open_hidpp_channel$
+              stopBy: end
+    - all:
+        - any:
+            - pattern: HidppChannel::from_raw_channel($$$)
+            - pattern: HidppChannel::from_raw_channel_with_observer($$$)
+        - not:
+            inside:
+              kind: function_item
+              has:
+                field: name
+                regex: ^hidpp_channel_from_raw$
+              stopBy: end
+  not:
+    inside:
+      kind: mod_item
+      has:
+        field: name
+        regex: ^tests$
+      stopBy: end

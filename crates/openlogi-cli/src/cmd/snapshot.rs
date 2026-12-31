@@ -13,7 +13,7 @@ pub struct SnapshotArgs {
     pub path: String,
     /// Capture from the camera with this unique id (default: first Logitech).
     #[arg(long)]
-    pub camera: Option<String>,
+    pub camera: Option<openlogi_camera::CameraId>,
 }
 
 pub fn run(args: SnapshotArgs) -> Result<()> {

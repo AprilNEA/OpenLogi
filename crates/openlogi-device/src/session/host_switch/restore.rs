@@ -3,12 +3,15 @@
 
 use std::{fmt, sync::Arc};
 
+use openlogi_core::hid::HostSlot;
+
 use super::{ArmedControl, HostSwitchError, restore_host_controls};
 use crate::session::restore::{
     PendingRestore, RestoreOutcome, RestorePlan, SessionFailure, rollback_start,
 };
 use crate::{
-    ChannelRegistry, DeviceIoGate, DeviceRoute, SharedChannel, reprog_controls::ReprogControlsV4,
+    ChannelRegistry, DeviceIoGate, DeviceRoute, FeatureIndex, SharedChannel,
+    reprog_controls::ReprogControlsV4,
 };
 
 /// How a host-switch session released its temporary firmware reporting state.
@@ -17,12 +20,12 @@ pub enum HostSwitchSessionOutcome {
     /// Every host control was restored before the session returned.
     Restored {
         /// Host requested by the keyboard, if the session ended on a key press.
-        requested_host: Option<u8>,
+        requested_host: Option<HostSlot>,
     },
     /// Restoration is incomplete and must precede any successor session.
     RestorePending {
         /// Host requested before teardown began, if any.
-        requested_host: Option<u8>,
+        requested_host: Option<HostSlot>,
         /// Owned capability for retrying restoration on a current publication.
         restore: PendingHostSwitchRestore,
     },
@@ -41,7 +44,7 @@ pub enum HostSwitchFollowUp {
     /// Start a successor session when the link is still published.
     Rearm,
     /// Move the linked devices and then the keyboard to this zero-based host.
-    Switch(u8),
+    Switch(HostSlot),
     /// Start no successor until inventory stops publishing the keyboard, or a
     /// timeout passes: the keyboard is leaving this host.
     AwaitDeparture,
@@ -51,7 +54,7 @@ impl HostSwitchSessionOutcome {
     /// Split the follow-up from any retained firmware ownership.
     #[must_use]
     pub fn into_parts(self) -> (HostSwitchFollowUp, Option<PendingHostSwitchRestore>) {
-        let follow_up = |requested_host: Option<u8>| {
+        let follow_up = |requested_host: Option<HostSlot>| {
             requested_host.map_or(HostSwitchFollowUp::Rearm, HostSwitchFollowUp::Switch)
         };
         match self {
@@ -67,7 +70,7 @@ impl HostSwitchSessionOutcome {
 
 /// What a host-switch session writes to hand the host controls back.
 pub struct HostSwitchRestorePlan {
-    feature_index: u8,
+    feature_index: FeatureIndex,
     controls: Vec<ArmedControl>,
 }
 
@@ -107,7 +110,7 @@ impl PendingHostSwitchRestore {
         Self::without_channel(
             route,
             HostSwitchRestorePlan {
-                feature_index: 0,
+                feature_index: FeatureIndex::ROOT,
                 controls: Vec::new(),
             },
         )
@@ -115,7 +118,7 @@ impl PendingHostSwitchRestore {
 
     pub(super) fn new(
         retired: &SharedChannel,
-        feature_index: u8,
+        feature_index: FeatureIndex,
         controls: Vec<ArmedControl>,
     ) -> Option<Self> {
         (!controls.is_empty()).then(|| {
@@ -152,6 +155,8 @@ pub(super) async fn rollback_host_switch_start(
 
 #[cfg(test)]
 mod tests {
+    use openlogi_core::hid::HostSlot;
+
     use super::super::{
         HostSwitchStop, HostSwitchStopReason, HostTrigger, KeyboardHosts, KeyboardPosition,
         monitor_host_switch, run_host_switch_session,
@@ -166,7 +171,7 @@ mod tests {
     const POSITION: KeyboardPosition = KeyboardPosition {
         version: 0,
         host_count: 3,
-        current_host: 0,
+        current_host: HostSlot::new(0),
         announces: false,
     };
 
@@ -487,11 +492,13 @@ mod tests {
 
         let (_stop, stopped) = tokio::sync::oneshot::channel();
         let (press, presses) = tokio::sync::mpsc::unbounded_channel();
-        press.send(HostTrigger::Pressed(2)).unwrap();
+        press
+            .send(HostTrigger::Pressed(HostSlot::new(2).unwrap()))
+            .unwrap();
         press.send(HostTrigger::Released).unwrap();
         assert_eq!(
             monitored(stopped, presses).await,
-            HostSwitchStop::Pressed(2)
+            HostSwitchStop::Pressed(HostSlot::new(2).unwrap())
         );
     }
 
@@ -507,7 +514,7 @@ mod tests {
         let retired = SharedChannel::new(scripted_channel(retired_raw).await, route.clone());
         let control = ArmedControl {
             cid: ControlId(0x00d3),
-            host: 0,
+            host: HostSlot::new(0).unwrap(),
             mode: ReportingMode::Diverted,
             original: CidReporting {
                 cid: ControlId(0x00d3),
@@ -520,8 +527,9 @@ mod tests {
                 raw_wheel: true,
             },
         };
-        let pending = PendingHostSwitchRestore::new(&retired, 0x22, vec![control])
-            .expect("one armed control must require restoration");
+        let pending =
+            PendingHostSwitchRestore::new(&retired, FeatureIndex::new(0x22), vec![control])
+                .expect("one armed control must require restoration");
         let (winner_raw, winner_handle) =
             ScriptedRawHidChannel::with_responder(|request| Some(request.to_vec()));
         let winner = scripted_channel(winner_raw).await;

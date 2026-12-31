@@ -14,7 +14,7 @@ fn target() -> KeyboardTarget {
     }
 }
 
-fn spec_at(config_key: &str, route: DeviceRoute) -> KeyboardSpec {
+fn spec_at(config_key: &ConfigKey, route: DeviceRoute) -> KeyboardSpec {
     KeyboardSpec {
         config_key: config_key.to_owned(),
         route,
@@ -35,12 +35,12 @@ fn keypad_route() -> DeviceRoute {
 }
 
 fn session_id(epoch: u64) -> HidppSessionId {
-    HidppSessionId::with_epoch("keyboard-a", epoch)
+    HidppSessionId::with_epoch(&ConfigKey::legacy_model("keyboard-a"), epoch)
 }
 
 fn dispatch(action: Action) -> KeyboardDispatchPlan {
     KeyboardDispatchPlan {
-        config_key: "keyboard-a".to_owned(),
+        config_key: ConfigKey::legacy_model("keyboard-a"),
         bindings: BTreeMap::from([(SEARCH_KEY, Binding::Single(action))]),
         gaming_mode: GamingKeyMode::default(),
         keys: KeyboardWanted {
@@ -77,8 +77,8 @@ async fn publication_and_receiver_request_change_wanted_state_immediately() {
     let mut requests = access.subscribe_requests();
 
     spec_tx.send_replace(Arc::new(vec![
-        spec_at("keyboard-a", target().route),
-        spec_at("keypad", keypad_route()),
+        spec_at(&ConfigKey::legacy_model("keyboard-a"), target().route),
+        spec_at(&ConfigKey::legacy_model("keypad"), keypad_route()),
     ]));
     spec_rx
         .changed()
@@ -173,11 +173,9 @@ async fn divert_set_changes_reach_the_running_session_in_place() {
         Arc::default(),
         Arc::default(),
         DeviceAccess {
-            channel: CaptureChannelSlot::default(),
-            registry: ChannelRegistry::default(),
             receiver_access: access,
             device_io,
-            transport_turns: crate::hardware::TransportTurns::default(),
+            ..crate::test_support::device_access()
         },
         ring,
     )
@@ -367,8 +365,8 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
 
     for shutdown_requested in [false, true] {
         let (spec_tx, specs) = watch::channel(Arc::new(vec![
-            spec_at("keyboard-a", target().route),
-            spec_at("keypad", keypad_route()),
+            spec_at(&ConfigKey::legacy_model("keyboard-a"), target().route),
+            spec_at(&ConfigKey::legacy_model("keypad"), keypad_route()),
         ]));
         let capture = CaptureChannelSlot::default();
         // A missing inventory channel makes the real session task fail without
@@ -382,7 +380,7 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
             registry,
             receiver_access: access.clone(),
             device_io,
-            transport_turns: crate::hardware::TransportTurns::default(),
+            ..crate::test_support::device_access()
         };
         let mut actions = crate::runtime::ActionRuntime::new(
             Arc::default(),
@@ -426,11 +424,9 @@ async fn each_published_keyboard_runs_its_own_session() {
     let access = ReceiverAccess::default();
     let (_signal, device_io) = openlogi_hid::device_io_channel();
     let device_access = DeviceAccess {
-        channel: CaptureChannelSlot::default(),
-        registry: ChannelRegistry::default(),
         receiver_access: access.clone(),
         device_io,
-        transport_turns: crate::hardware::TransportTurns::default(),
+        ..crate::test_support::device_access()
     };
     let (ring, _ring_rx) = mpsc::unbounded_channel();
     let mut actions = crate::runtime::ActionRuntime::new(
@@ -447,8 +443,8 @@ async fn each_published_keyboard_runs_its_own_session() {
     };
     let mut state = KeyboardManagerState::new(actions.dispatcher());
     let both = Arc::new(vec![
-        spec_at("keyboard-a", target().route),
-        spec_at("keypad", keypad_route()),
+        spec_at(&ConfigKey::legacy_model("keyboard-a"), target().route),
+        spec_at(&ConfigKey::legacy_model("keypad"), keypad_route()),
     ]);
 
     state
@@ -563,11 +559,10 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
     let access = ReceiverAccess::default();
     let (_signal, device_io) = openlogi_hid::device_io_channel();
     let device_access = DeviceAccess {
-        channel: CaptureChannelSlot::default(),
         registry: registry.clone(),
         receiver_access: access.clone(),
         device_io,
-        transport_turns: crate::hardware::TransportTurns::default(),
+        ..crate::test_support::device_access()
     };
     let (ring, _ring_rx) = mpsc::unbounded_channel();
     let mut actions = crate::runtime::ActionRuntime::new(
@@ -582,7 +577,10 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
         access: device_access,
         events,
     };
-    let published = Arc::new(vec![spec_at("keyboard-a", route.clone())]);
+    let published = Arc::new(vec![spec_at(
+        &ConfigKey::legacy_model("keyboard-a"),
+        route.clone(),
+    )]);
     let (_spec_tx, specs) = watch::channel(published.clone());
     let requests = access.subscribe_requests();
     let mut state = KeyboardManagerState::new(actions.dispatcher());
@@ -780,11 +778,9 @@ impl UnreachableKeyboard {
         let access = ReceiverAccess::default();
         let (_signal, device_io) = openlogi_hid::device_io_channel();
         let device_access = DeviceAccess {
-            channel: CaptureChannelSlot::default(),
-            registry: ChannelRegistry::default(),
             receiver_access: access.clone(),
             device_io,
-            transport_turns: crate::hardware::TransportTurns::default(),
+            ..crate::test_support::device_access()
         };
         let (ring, _ring_rx) = mpsc::unbounded_channel();
         let actions = crate::runtime::ActionRuntime::new(
@@ -848,7 +844,7 @@ async fn an_offline_keyboard_backs_off_until_it_comes_online() {
     let mut keyboard = UnreachableKeyboard::new();
     let offline = KeyboardSpec {
         online: false,
-        ..spec_at("keyboard-a", target().route)
+        ..spec_at(&ConfigKey::legacy_model("keyboard-a"), target().route)
     };
     let mut delays = Vec::new();
     for _ in 0..8 {
