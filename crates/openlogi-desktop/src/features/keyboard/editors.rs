@@ -50,7 +50,48 @@ pub enum PowerUserKind {
     Workflow,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextEditorKind {
+    TypeText,
+    RunAppleScript,
+    RunShellCommand,
+}
+
+impl TextEditorKind {
+    pub(crate) const fn power_user_kind(self) -> PowerUserKind {
+        match self {
+            Self::TypeText => PowerUserKind::TypeText,
+            Self::RunAppleScript => PowerUserKind::RunAppleScript,
+            Self::RunShellCommand => PowerUserKind::RunShellCommand,
+        }
+    }
+
+    /// The keyboard editor commits text directly, including empty text.
+    pub(crate) fn action(self, text: String) -> Action {
+        match self {
+            Self::TypeText => Action::TypeText(text),
+            Self::RunAppleScript => Action::RunAppleScript(text),
+            Self::RunShellCommand => Action::RunShellCommand(text),
+        }
+    }
+
+    /// Add-field editors require content; a command must contain more than whitespace.
+    pub(crate) fn parse(self, text: String) -> Option<Action> {
+        let empty = if self == Self::RunShellCommand {
+            text.trim().is_empty()
+        } else {
+            text.is_empty()
+        };
+        (!empty).then(|| self.action(text))
+    }
+}
+
 impl PowerUserKind {
+    /// AppleScript is executable only by the macOS injector.
+    pub(crate) fn is_available(self) -> bool {
+        self != Self::RunAppleScript || cfg!(target_os = "macos")
+    }
+
     pub(crate) fn heading_key(self) -> &'static str {
         match self {
             Self::CustomShortcut => "action_ring.custom_shortcut",
