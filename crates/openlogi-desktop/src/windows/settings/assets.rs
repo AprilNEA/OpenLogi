@@ -1,15 +1,13 @@
-use crate::ui::theme::FocusRingStyle as _;
-use crate::ui::theme::PressableStyle as _;
-use crate::ui::theme::Typography as _;
-use gpui_kit::base::Button as BaseButton;
 use std::time::Duration;
+
+use crate::ui::components::control_button;
 
 use super::select_field;
 
 use super::{
     App, AppState, AssetCommand, AssetControl, AssetSourcePreference, Entity, IconName, IndexPath,
-    InteractiveElement, IntoElement, Palette, ParentElement, SelectItem, SelectState, SettingField,
-    SettingGroup, SettingItem, SettingPage, SettingsView, SharedString, Styled,
+    InteractiveElement, IntoElement, SelectItem, SelectState, SettingField, SettingGroup,
+    SettingItem, SettingPage, SettingsView, SharedString,
 };
 
 #[derive(Clone)]
@@ -93,10 +91,9 @@ pub(super) fn assets_page(
         .item(
             SettingItem::new(
                 tr!("assets.refresh_assets"),
-                SettingField::render(move |_, _, cx| {
+                SettingField::render(move |_, _, _| {
                     let view = refresh_view.clone();
-                    let pal = crate::ui::theme::palette(cx);
-                    action_button("assets-refresh", tr!("common.refresh"), pal, move |cx| {
+                    action_button("assets-refresh", tr!("common.refresh"), move |cx| {
                         send_asset_command(cx, AssetCommand::Refresh);
                         // Give the spawned sync a moment to land small fetches,
                         // then re-quote the size row so the click visibly did
@@ -111,10 +108,9 @@ pub(super) fn assets_page(
         .item(
             SettingItem::new(
                 tr!("assets.clear_cache"),
-                SettingField::render(move |_, _, cx| {
+                SettingField::render(move |_, _, _| {
                     let view = view.clone();
-                    let pal = crate::ui::theme::palette(cx);
-                    action_button("assets-clear", tr!("common.clear"), pal, move |cx| {
+                    action_button("assets-clear", tr!("common.clear"), move |cx| {
                         send_asset_command(cx, AssetCommand::ClearCache);
                         // Without a recompute the row keeps quoting the pre-Clear size until the
                         // window reopens, which reads as the button doing nothing.
@@ -127,9 +123,8 @@ pub(super) fn assets_page(
         .item(
             SettingItem::new(
                 tr!("assets.cache_location"),
-                SettingField::render(move |_, _, cx| {
-                    let pal = crate::ui::theme::palette(cx);
-                    action_button("assets-open", tr!("common.open"), pal, |_| {
+                SettingField::render(move |_, _, _| {
+                    action_button("assets-open", tr!("common.open"), |_| {
                         crate::services::assets::reveal_cache_in_file_manager();
                     })
                 }),
@@ -173,26 +168,13 @@ pub(super) fn cache_size_description() -> SharedString {
 pub(super) fn action_button(
     id: impl Into<SharedString>,
     label: SharedString,
-    pal: Palette,
     on_click: impl Fn(&mut App) + 'static,
 ) -> impl IntoElement {
     let id = id.into();
-    let selector = id.clone();
-    BaseButton::new(id.clone())
-        .debug_selector(move || selector.to_string())
-        .accessibility_label(label.clone())
-        .flex_shrink_0()
-        .px_2()
-        .py_1()
-        .rounded(pal.control_radius)
-        .border_1()
-        .border_color(pal.border)
-        .text_caption()
-        .cursor_pointer()
-        .bg(pal.control)
-        .pressable_fill(false, pal)
-        .focus_visible(move |s| s.focus_ring(pal))
-        .child(label)
+    control_button(id.clone())
+        .outline()
+        .debug_selector(move || id.to_string())
+        .label(label)
         .on_click(move |_, _, cx| on_click(cx))
 }
 

@@ -8,6 +8,8 @@ use openlogi_core::config::LightSettings;
 use crate::services::assets::ResolvedAsset;
 use crate::ui::theme::Palette;
 
+const DEFAULT_KELVIN: u16 = 4600;
+
 /// Connection and power are independent facts (an enabled light can be
 /// offline), so this is a named pair rather than two adjacent `bool`s.
 #[derive(Clone, Copy)]
@@ -31,27 +33,11 @@ pub(crate) fn gallery(
         })
 }
 
-pub(crate) fn detail(
-    asset: Option<&ResolvedAsset>,
-    view: LightView,
-    settings: LightSettings,
-    pal: Palette,
-) -> gpui::Div {
-    visual_container()
-        .flex_1()
-        .min_w(px(440.))
-        .h(px(520.))
-        .rounded(pal.card_radius)
-        .border_1()
-        .border_color(pal.border)
-        .bg(pal.panel)
-        .overflow_hidden()
-        .when_some(asset, |container, asset| {
-            container.child(product_image(asset, 536., 460., view.online))
-        })
-        .when(asset.is_none(), |container| {
-            container.child(generated_visual(536., 460., view, settings, pal))
-        })
+/// The color a powered light throws on what is around it.
+pub(crate) fn cast(settings: LightSettings) -> gpui::Hsla {
+    let brightness = f32::from(settings.brightness_percent.min(100)) / 100.;
+    light_color(settings.temperature_kelvin.unwrap_or(DEFAULT_KELVIN))
+        .opacity(0.08 + brightness * 0.24)
 }
 
 fn product_image(asset: &ResolvedAsset, width: f32, height: f32, online: bool) -> gpui::Div {
@@ -92,7 +78,7 @@ fn generated_visual(
 ) -> gpui::Div {
     let LightView { online, enabled } = view;
     let powered = online && enabled;
-    let glow = light_color(settings.temperature_kelvin.unwrap_or(4600));
+    let glow = light_color(settings.temperature_kelvin.unwrap_or(DEFAULT_KELVIN));
     let brightness = f32::from(settings.brightness_percent.min(100)) / 100.;
     let halo_size = width.min(height) * 0.56;
     let face_size = halo_size * 0.58;

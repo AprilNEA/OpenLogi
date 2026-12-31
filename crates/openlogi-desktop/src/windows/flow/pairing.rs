@@ -32,7 +32,7 @@ use openlogi_ipc::{
 
 use super::FlowView;
 use crate::state::{AppState, FlowHost, FlowPairingRefusal};
-use crate::ui::components::{control_input, localize_placeholder};
+use crate::ui::components::{control_button, control_input, localize_placeholder};
 use crate::ui::theme::{self, Palette, PressableStyle as _, Typography as _};
 
 pub(super) struct PairingForm {
@@ -534,7 +534,7 @@ fn footer(
 ) -> impl IntoElement {
     let close = |id: &'static str, label: SharedString| {
         let view = view.clone();
-        Button::new(id)
+        control_button(id)
             .outline()
             .label(label)
             .debug_selector(move || id.into())
@@ -548,7 +548,7 @@ fn footer(
          label: SharedString,
          primary: bool,
          act: fn(&mut AppState) -> crate::state::StateEvents| {
-            Button::new(id)
+            control_button(id)
                 .when(primary, Button::primary)
                 .when(!primary, Button::outline)
                 .label(label)
@@ -560,7 +560,7 @@ fn footer(
             let target = target.clone();
             vec![
                 close("flow-pair-close", tr!("common.cancel")).into_any_element(),
-                Button::new("flow-pair-continue")
+                control_button("flow-pair-continue")
                     .primary()
                     .label(tr!("flow.pair"))
                     .debug_selector(|| "flow-pair-continue".into())
@@ -617,7 +617,7 @@ fn footer(
             let form = form.clone();
             vec![
                 close("flow-pair-close", tr!("flow.pair_close")).into_any_element(),
-                Button::new("flow-pair-search-again")
+                control_button("flow-pair-search-again")
                     .primary()
                     .label(tr!("flow.pair_search_again"))
                     .debug_selector(|| "flow-pair-search-again".into())

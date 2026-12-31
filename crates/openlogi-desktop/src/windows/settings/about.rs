@@ -4,6 +4,7 @@ use super::{
     SharedString, Sizable, Styled, div, h_flex, img, px, v_flex,
 };
 use crate::app::menu::open_config_folder;
+use crate::ui::components::control_button;
 use crate::ui::theme::Typography as _;
 
 pub(super) fn about_page(view: Entity<SettingsView>, copied: bool) -> SettingPage {
@@ -184,7 +185,7 @@ fn about_config(cx: &App) -> gpui::Div {
         )
         .child(
             div().flex_shrink_0().child(
-                Button::new("about-reveal-config")
+                control_button("about-reveal-config")
                     .outline()
                     .label(tr!("about.show_in_file_manager"))
                     .on_click(|_, _, cx| open_config_folder(cx)),

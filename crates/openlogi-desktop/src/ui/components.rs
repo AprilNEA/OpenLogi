@@ -6,13 +6,13 @@
 use super::theme::FocusRingStyle as _;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, Entity, InteractiveElement, Interactivity,
-    IntoElement, ParentElement, RenderOnce, Role, SharedString, Stateful,
+    IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
     Disableable, Icon, IconName, Selectable, Sizable,
-    button::ButtonVariants as _,
+    button::{ButtonGroup, ButtonVariants as _},
     dialog::{Cancel, Confirm, DialogFooter},
     h_flex,
     input::{Input, InputState},
@@ -37,6 +37,24 @@ pub(crate) fn control_button(id: impl Into<ElementId>) -> gpui_kit::component::b
         .small()
         .h(px(theme::CONTROL_H))
 }
+
+/// A choice between a few values: segments on a recessed track, where
+/// [`SelectableStyle::selected_segment`] marks the chosen one. A small segment on
+/// its track stands at [`theme::CONTROL_H`].
+pub(crate) fn segmented(id: impl Into<ElementId>, cx: &App) -> ButtonGroup {
+    let pal = theme::palette(cx);
+    ButtonGroup::new(id)
+        .ghost()
+        .small()
+        .p(TRACK_PAD)
+        .gap(TRACK_PAD)
+        .rounded(pal.control_radius + TRACK_PAD)
+        .border_1()
+        .border_color(pal.border)
+        .bg(pal.control)
+}
+
+const TRACK_PAD: Pixels = px(2.);
 
 /// Pins via `min_h` because the inherent `Input::h` is multi-line-only.
 pub(crate) fn control_input(state: &Entity<InputState>) -> Input {

@@ -6,7 +6,9 @@ use super::super::thumbwheel::{ThumbwheelPreset, custom_pair_label};
 use crate::features::binding_editor::{GESTURE_BUTTON_ICON, action_icon_path};
 use crate::ui::action::localized_action_label;
 use crate::ui::theme::FocusRingStyle as _;
-use crate::ui::theme::{self, ACCENT_BLUE, PressableStyle as _, Typography as _};
+use crate::ui::theme::{
+    self, ACCENT_BLUE, PressableStyle as _, SelectableStyle as _, Typography as _,
+};
 use gpui::{
     App, ElementId, Entity, Hsla, IndentAdjustment, InteractiveElement, IntoElement, LineFragment,
     ParentElement, Pixels, Refineable as _, RenderOnce, SharedString,
@@ -173,7 +175,7 @@ impl BindingLabel {
     fn row(
         self,
         control: MouseControlId,
-        color: Hsla,
+        icon_color: Hsla,
         value_lines: usize,
         pal: theme::Palette,
     ) -> gpui::Div {
@@ -186,7 +188,7 @@ impl BindingLabel {
                         .path(path)
                         .size(rems(VALUE_ICON))
                         .flex_none()
-                        .text_color(color),
+                        .text_color(icon_color),
                 )
             })
             .child(
@@ -200,7 +202,7 @@ impl BindingLabel {
                     .when(value_lines == 1, Styled::whitespace_nowrap)
                     .line_clamp(value_lines)
                     .text_body()
-                    .text_color(color)
+                    .text_color(pal.text_primary)
                     .debug_selector(move || format!("label-value-text-{control:?}"))
                     .child(self.text),
             )
@@ -225,20 +227,18 @@ struct LabelTrigger {
 
 impl RenderOnce for LabelTrigger {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let highlighted = self.highlighted || self.selected;
         let selected = self.selected;
+        let highlighted = self.highlighted || selected;
         let btn = self.label.id;
         let value_lines = self.value_lines;
         let view = self.view;
         let click_view = view.clone();
         let pal = theme::palette(cx);
-        let binding_color = if highlighted {
+        let icon_color = if highlighted {
             rgb(ACCENT_BLUE).into()
         } else {
-            pal.text_primary
+            pal.text_muted
         };
-        // Default and customised bindings use the same neutral value colour; only the
-        // actively highlighted control takes the accent.
         let binding_description = self.binding.text.clone();
         let button_name = tr!(self.label.id.translation_key());
         BaseButton::new(self.id)
@@ -253,20 +253,17 @@ impl RenderOnce for LabelTrigger {
             .px(rems(CARD_PAD_X))
             .justify_center()
             .gap_0p5()
-            .rounded(pal.control_radius)
+            .rounded(pal.card_radius)
             .border_1()
             .border_color(if highlighted {
                 rgb(ACCENT_BLUE).into()
             } else {
                 pal.border
             })
-            .bg(if highlighted {
-                theme::accent_tint()
-            } else {
-                pal.control
-            })
+            .bg(pal.control)
+            .selected_fill(selected)
             .cursor_pointer()
-            .pressable_fill(highlighted, pal)
+            .pressable_fill(selected, pal)
             .focus_visible(move |style| style.focus_ring(pal))
             // The same size as the inspector title and category headers it shares the
             // binding flow with.
@@ -279,7 +276,7 @@ impl RenderOnce for LabelTrigger {
             // The same size as the action rows it edits.
             .child(
                 self.binding
-                    .row(btn, binding_color, value_lines, pal)
+                    .row(btn, icon_color, value_lines, pal)
                     .debug_selector(move || format!("label-value-row-{btn:?}")),
             )
             .on_click(move |_event, _window, cx| {

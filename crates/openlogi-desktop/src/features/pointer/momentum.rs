@@ -27,7 +27,7 @@ use openlogi_core::config::MomentumScrolling;
 use super::glide_shape::glide_shape_picker;
 use crate::state::{AppState, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
-use crate::ui::components::{Toggle, toggle_row};
+use crate::ui::components::{Toggle, control_button, toggle_row};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::theme::{self, Palette, Typography as _};
 
@@ -439,9 +439,8 @@ fn reset_button(scope: MomentumScope, momentum: MomentumScrolling) -> impl IntoE
         enabled: momentum.enabled,
         ..MomentumScrolling::default()
     };
-    Button::new("momentum-reset")
+    control_button("momentum-reset")
         .outline()
-        .small()
         .label(tr!("pointer.momentum_reset"))
         .disabled(momentum == defaults)
         .on_click(move |_, _, cx| commit(cx, scope, |m| *m = defaults))

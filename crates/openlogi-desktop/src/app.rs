@@ -31,8 +31,8 @@ use crate::features::pointer::smartshift::SmartShiftPanel;
 use crate::features::profiles::{AppCatalogPicker, ProfileIconCache};
 use crate::services::assets::user_cache_root;
 use crate::state::{AgentLink, AppState, DeviceRecord, RemovalOrigin, StateEvent, StateEvents};
-use crate::ui::caption;
 use crate::ui::theme::{self, ContentWidth, Typography as _};
+use crate::ui::{caption, toolbar};
 
 pub(crate) mod deeplink;
 mod detail;
@@ -613,6 +613,9 @@ impl AppView {
             root.when(crate::windows::CAPTION_IN_HEADER, |this| {
                 this.child(caption::caption_row(pal))
             })
+            .when(crate::windows::UNIFIED_TOOLBAR, |this| {
+                this.child(toolbar::bare_toolbar())
+            })
         };
 
         let config_issue = AppState::try_read(cx)
@@ -643,8 +646,14 @@ impl AppView {
             }
             AgentLink::Unreachable { retrying } => {
                 window.set_window_title("OpenLogi");
-                return bare(root, pal)
-                    .child(home::home_header(cx))
+                // The unified toolbar is the header itself.
+                let root = if crate::windows::UNIFIED_TOOLBAR {
+                    root
+                } else {
+                    bare(root, pal)
+                };
+                return root
+                    .child(home::home_header(window, cx))
                     .child(status::unreachable_body(retrying, cx))
                     .into_any_element();
             }
@@ -714,7 +723,7 @@ impl AppView {
             self.camera_preview
                 .update(cx, |preview, cx| preview.set_target(camera_target, cx));
             (
-                detail::detail_header(record.as_ref(), cx).into_any_element(),
+                detail::detail_header(record.as_ref(), window, cx).into_any_element(),
                 detail::detail_content(
                     &detail::DetailPanels {
                         mouse_model: &self.mouse_model,
@@ -745,7 +754,7 @@ impl AppView {
             self.camera_preview
                 .update(cx, |preview, cx| preview.set_target(None, cx));
             (
-                home::home_header(cx).into_any_element(),
+                home::home_header(window, cx).into_any_element(),
                 if has_device {
                     home::device_gallery(window, cx).into_any_element()
                 } else {

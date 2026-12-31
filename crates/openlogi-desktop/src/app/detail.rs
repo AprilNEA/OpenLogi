@@ -3,23 +3,21 @@
 
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
-    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Rems, Role,
+    AnyElement, App, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Rems, Role,
     SharedString, StatefulInteractiveElement as _, Styled, Window, div,
-    prelude::FluentBuilder as _, px, rems,
+    prelude::FluentBuilder as _, px, rems, rgb,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
-    button::{Button, ButtonGroup},
-    h_flex,
-    scroll::ScrollableElement as _,
-    tooltip::Tooltip,
-    v_flex,
+    Disableable as _, Icon, IconName, Selectable as _, button::Button, h_flex,
+    scroll::ScrollableElement as _, tooltip::Tooltip, v_flex,
 };
 use openlogi_core::config::{OnboardMemory, ScrollResolution};
 use openlogi_core::device::DeviceKind;
 
-use super::widgets::{Connectivity, agent_live, back_button, bar_action, status_badge, top_bar};
+use super::widgets::{
+    Connectivity, agent_live, back_button, bar_action, bar_title, status_badge, top_bar,
+};
 use super::{AppView, DetailTab};
 use crate::features::action_ring::ActionRingPanel;
 use crate::features::audio::{AUDIO_ICON, AudioPanel};
@@ -39,7 +37,7 @@ use crate::features::profiles::{
 };
 use crate::state::{AppState, BindingLayer, DeviceKey, DeviceRecord, FnLockLoad, Load};
 use crate::ui::battery::BatteryIndicator;
-use crate::ui::components::{PanelCard, Toggle, divided_rows, setting_text, toggle_row};
+use crate::ui::components::{PanelCard, Toggle, divided_rows, segmented, setting_text, toggle_row};
 use crate::ui::section::section_label;
 use crate::ui::status::retry_line;
 use crate::ui::theme::{
@@ -51,10 +49,8 @@ mod backlight;
 mod easy_switch;
 mod overview;
 
-/// The preview plus the card's padding and its 1 px border. The border stays
-/// one pixel at every interface scale, so keep a little slack for it below 100 %.
-const LIGHT_CONTROLS_W: Rems = rems(25.);
-const LIGHT_CONTROLS_MIN_W: Rems = rems(22.5);
+/// How strongly a keyboard at full brightness lights the page around it.
+const LIGHTING_GLOW: f32 = 0.4;
 const COLUMN_MIN_W: Rems = rems(20.75);
 const COLUMN_GAP: Rems = rems(1.);
 
@@ -63,6 +59,7 @@ const COLUMN_GAP: Rems = rems(1.);
 /// here.
 pub(super) fn detail_header(
     record: Option<&DeviceRecord>,
+    window: &Window,
     cx: &mut Context<AppView>,
 ) -> impl IntoElement {
     let pal = theme::palette(cx);
@@ -75,16 +72,9 @@ pub(super) fn detail_header(
     let battery = record
         .and_then(|r| r.battery.as_ref())
         .map(BatteryIndicator::inline);
-    top_bar(pal)
+    top_bar(window, pal)
         .child(bar_action().child(back_button(cx)))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_heading()
-                .child(name),
-        )
+        .child(bar_title(name).flex_1().min_w_0().truncate())
         .children(battery)
         // Only the exception earns a badge: a device on this page is usually
         // connected, and saying so on every page is noise. A lost agent still
@@ -145,7 +135,7 @@ pub(super) fn detail_content(
             cx,
         )
         .into_any_element(),
-        DetailTab::Lighting => lighting_tab(panels.lighting_panel).into_any_element(),
+        DetailTab::Lighting => lighting_tab(panels.lighting_panel, window, cx).into_any_element(),
         DetailTab::Camera => camera_tab(
             panels.camera_preview,
             panels.camera_presets,
@@ -154,8 +144,8 @@ pub(super) fn detail_content(
             cx,
         )
         .into_any_element(),
-        DetailTab::Light => light_tab(panels.light_panel, cx).into_any_element(),
-        DetailTab::Audio => audio_tab(panels.audio_panel).into_any_element(),
+        DetailTab::Light => light_tab(panels.light_panel, window, cx).into_any_element(),
+        DetailTab::Audio => audio_tab(panels.audio_panel, window, cx).into_any_element(),
         DetailTab::Device => device_tab(panels.disable_keys_panel, window, cx).into_any_element(),
     };
     let navigation = detail_navigation(tabs, active, cx);
@@ -210,7 +200,7 @@ fn detail_navigation(
         .border_r_1()
         .border_color(pal.border)
         .bg(pal.panel)
-        .p_3()
+        .p_2()
         .children(tabs.iter().copied().enumerate().map(|(index, tab)| {
             let selected = tab == active;
             let label = tab.label();
@@ -228,8 +218,8 @@ fn detail_navigation(
                 .flex()
                 .items_center()
                 .justify_start()
-                .gap_2p5()
-                .px_3()
+                .gap_2()
+                .px_2()
                 .py_2()
                 .rounded(pal.control_radius)
                 .cursor_pointer()
@@ -246,6 +236,7 @@ fn detail_navigation(
                     Icon::empty()
                         .path(detail_tab_icon(tab))
                         .size_4()
+                        .when(selected, |icon| icon.text_color(theme::accent()))
                         .flex_none(),
                 )
                 .child(
@@ -316,9 +307,7 @@ fn gshift_layer_bar(cx: &mut Context<AppView>) -> Option<impl IntoElement> {
                     .child(tr!("actions.g_shift_layer_description")),
             )
             .child(
-                ButtonGroup::new("gshift-layer")
-                    .small()
-                    .outline()
+                segmented("gshift-layer", cx)
                     .child(
                         Button::new("gshift-layer-normal")
                             .label(tr!("actions.g_shift_normal"))
@@ -409,7 +398,7 @@ fn action_ring_tab(
         ))
         .child(tab_body(
             DetailTab::ActionsRing,
-            ContentWidth::Medium,
+            ContentWidth::Large,
             panel.clone(),
         ))
 }
@@ -536,9 +525,8 @@ fn onboard_memory_control(
     cx: &gpui::App,
 ) -> impl IntoElement {
     let values: Vec<OnboardMemory> = choices.iter().map(|(value, _)| *value).collect();
-    ButtonGroup::new("onboard-memory")
+    segmented("onboard-memory", cx)
         .w_full()
-        .outline()
         .children(
             choices
                 .into_iter()
@@ -715,9 +703,8 @@ fn wheel_resolution_control(
         Some(ScrollResolution::Low),
         Some(ScrollResolution::High),
     ];
-    ButtonGroup::new("wheel-resolution")
+    segmented("wheel-resolution", cx)
         .w_full()
-        .outline()
         .disabled(!enabled)
         .child(
             Button::new("wheel-resolution-default")
@@ -748,29 +735,39 @@ fn wheel_resolution_control(
         })
 }
 
-/// Untitled, as with Lighting: the rail already names the page.
-fn audio_tab(audio_panel: &gpui::Entity<AudioPanel>) -> impl IntoElement {
+fn audio_tab(
+    audio_panel: &gpui::Entity<AudioPanel>,
+    window: &Window,
+    cx: &App,
+) -> impl IntoElement {
     tab_body(
         DetailTab::Audio,
-        ContentWidth::Small,
-        PanelCard::new(
-            SharedString::default(),
-            Icon::empty().path(AUDIO_ICON),
-            audio_panel.clone().into_any_element(),
-        ),
+        ContentWidth::Large,
+        overview::device_card(TabColumns::fitting(window), None, audio_panel.clone(), cx),
     )
 }
 
-/// Untitled: the rail already names the page "Lighting", so a card title would
-/// only repeat it.
-fn lighting_tab(lighting_panel: &gpui::Entity<LightingPanel>) -> impl IntoElement {
+fn lighting_tab(
+    lighting_panel: &gpui::Entity<LightingPanel>,
+    window: &Window,
+    cx: &App,
+) -> impl IntoElement {
+    let glow = AppState::try_read(cx)
+        .filter(|state| state.current_record().is_some_and(DeviceRecord::is_online))
+        .map(AppState::lighting)
+        .filter(|lighting| lighting.enabled)
+        .map(|lighting| {
+            let strength = f32::from(lighting.brightness.min(100)) / 100.;
+            Hsla::from(rgb(lighting.color.packed())).opacity(LIGHTING_GLOW * strength)
+        });
     tab_body(
         DetailTab::Lighting,
-        ContentWidth::Small,
-        PanelCard::new(
-            SharedString::default(),
-            Icon::new(IconName::Palette),
-            lighting_panel.clone().into_any_element(),
+        ContentWidth::Large,
+        overview::device_card(
+            TabColumns::fitting(window),
+            glow,
+            lighting_panel.clone(),
+            cx,
         ),
     )
 }
@@ -792,7 +789,7 @@ fn camera_tab(
         .child(camera_presets.clone())
         .child(tab_body(
             DetailTab::Camera,
-            ContentWidth::DoubleExtraLarge,
+            ContentWidth::Large,
             h_flex()
                 .w_full()
                 .flex_wrap()
@@ -822,55 +819,20 @@ fn camera_tab(
         ))
 }
 
-/// The controls card is untitled for the same reason as [`lighting_tab`]'s.
 fn light_tab(
     light_panel: &gpui::Entity<LightPanel>,
-    cx: &mut Context<AppView>,
+    window: &Window,
+    cx: &App,
 ) -> impl IntoElement {
-    let pal = theme::palette(cx);
-    let (asset, online, enabled, settings) = AppState::try_read(cx).map_or_else(
-        || {
-            (
-                None,
-                false,
-                false,
-                openlogi_core::config::LightSettings::default(),
-            )
-        },
-        |state| {
-            let record = state.current_record();
-            (
-                record.and_then(|record| record.asset.as_ref()),
-                record.is_some_and(DeviceRecord::is_online),
-                state.light_enabled(),
-                state.light(),
-            )
-        },
-    );
+    let glow = AppState::try_read(cx)
+        .filter(|state| {
+            state.light_enabled() && state.current_record().is_some_and(DeviceRecord::is_online)
+        })
+        .map(|state| light_visual::cast(state.light()));
     tab_body(
         DetailTab::Light,
-        ContentWidth::ExtraLarge,
-        h_flex()
-            .w_full()
-            .gap_4()
-            .flex_wrap()
-            .items_start()
-            .child(light_visual::detail(
-                asset,
-                light_visual::LightView { online, enabled },
-                settings,
-                pal,
-            ))
-            .child(
-                div()
-                    .w(LIGHT_CONTROLS_W)
-                    .min_w(LIGHT_CONTROLS_MIN_W)
-                    .child(PanelCard::new(
-                        SharedString::default(),
-                        Icon::new(IconName::Sun),
-                        light_panel.clone().into_any_element(),
-                    )),
-            ),
+        ContentWidth::Large,
+        overview::device_card(TabColumns::fitting(window), glow, light_panel.clone(), cx),
     )
 }
 

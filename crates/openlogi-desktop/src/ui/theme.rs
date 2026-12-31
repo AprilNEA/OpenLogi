@@ -41,8 +41,19 @@ pub const STATUS_OFFLINE: u32 = 0x006b_7280;
 /// Ring color for a device the user disabled ("Manage this device" off).
 pub const STATUS_DISABLED: u32 = 0x00ef_4444;
 
+/// The app icon's two lights, for [`super::stage::stage`] only: they decorate and
+/// never mark a state.
+pub(super) const STAGE_ICE: u32 = 0x0074_d7f7;
+pub(super) const STAGE_VIOLET: u32 = 0x00a7_8bfa;
+
+/// A light page washes the glow out, so it takes more of it.
+pub(super) fn brand_light(hue: u32, pal: Palette) -> Hsla {
+    Hsla::from(gpui::rgb(hue)).opacity(if pal.page.l > 0.5 { 0.42 } else { 0.34 })
+}
+
 /// Sizes that several components need to agree on.
-pub const HEADER_H: f32 = 48.;
+/// macOS gives a window's unified toolbar 52 pt.
+pub const HEADER_H: f32 = if cfg!(target_os = "macos") { 52. } else { 48. };
 pub const FOOTER_H: f32 = 40.;
 pub const DETAIL_RAIL_W: f32 = 168.;
 /// gpui-component's `.small()` maps to a 24 px `h_6`, which reads undersized
@@ -58,10 +69,6 @@ const BASE_REM_SIZE: f32 = 16.;
 pub enum ContentWidth {
     /// Compact explanatory copy and empty-state text (440 px at 100%).
     Narrow,
-    /// A single compact settings card (560 px at 100%).
-    Small,
-    /// A wider single panel (680 px at 100%).
-    Medium,
     /// A two-column settings layout (920 px at 100%).
     Large,
     /// A device visual beside its controls (980 px at 100%).
@@ -76,8 +83,6 @@ impl ContentWidth {
     pub const fn rems(self) -> Rems {
         match self {
             Self::Narrow => rems(27.5),
-            Self::Small => rems(35.),
-            Self::Medium => rems(42.5),
             Self::Large => rems(57.5),
             Self::ExtraLarge => rems(61.25),
             Self::DoubleExtraLarge => rems(65.),
@@ -142,6 +147,9 @@ pub struct Palette {
     /// the small controls nested inside it — the concentric-corner relationship
     /// (outer radius > inner radius) that a single flat radius can't express.
     pub card_radius: Pixels,
+    /// A device tile holds whole cards' worth of content, so it is one step
+    /// rounder again.
+    pub tile_radius: Pixels,
     /// The same radius the framework's own controls use.
     pub control_radius: Pixels,
     /// The theme's keyboard-focus colour; see [`FocusRingStyle::focus_ring`].
@@ -212,6 +220,17 @@ fn legible_tint(color: Hsla, background: Hsla, surface: Hsla) -> Hsla {
     tint
 }
 
+/// The first of `preferred` that reads on `fill`, else white or black. One of
+/// those reads at 4.5:1 on any opaque fill: where both are weakest, each still
+/// reaches about 4.58:1.
+fn legible_label(preferred: impl IntoIterator<Item = Hsla>, fill: Hsla) -> Hsla {
+    preferred
+        .into_iter()
+        .chain([Hsla::white()])
+        .find(|label| contrast_ratio(*label, fill) >= MIN_TEXT_CONTRAST)
+        .unwrap_or(Hsla::black())
+}
+
 /// Run after every `Theme::change`, which re-resolves every token from the
 /// theme file.
 fn normalize_theme_contrast(theme: &mut Theme) {
@@ -228,8 +247,8 @@ fn normalize_theme_text_contrast(theme: &mut Theme) {
     );
 }
 
-/// `accent` is the fill a checked `Toggle` and
-/// [`SelectableStyle::selected_segment`] paint, so it must clear 3:1 against
+/// `accent` is the fill a checked `Toggle` paints and the edge
+/// [`SelectableStyle::selected_segment`] draws, so it must clear 3:1 against
 /// `secondary` (an unselected segment) and `background` (the page). Most
 /// bundled third-party themes ship a neutral accent at about 1:1 to both.
 ///
@@ -279,16 +298,8 @@ fn normalize_theme_accent(theme: &mut Theme) {
         return;
     };
 
-    // White or black reads at 4.5:1 on any opaque fill: where both are
-    // weakest, each still reaches about 4.58:1.
-    theme.accent_foreground = [
-        theme.accent_foreground,
-        theme.primary_foreground,
-        Hsla::white(),
-    ]
-    .into_iter()
-    .find(|label| contrast_ratio(*label, fill) >= MIN_TEXT_CONTRAST)
-    .unwrap_or(Hsla::black());
+    theme.accent_foreground =
+        legible_label([theme.accent_foreground, theme.primary_foreground], fill);
     theme.accent = fill;
     // The resolved mirror `Toggle` and the Select row paint from.
     theme.tokens.accent = fill.into();
@@ -318,6 +329,7 @@ pub fn palette(cx: &App) -> Palette {
         text_primary: t.foreground,
         text_muted: t.muted_foreground,
         card_radius: t.radius * 1.5,
+        tile_radius: t.radius * 2.,
         control_radius: t.radius,
         ring: t.ring,
         text_danger: legible_tint(t.danger, t.background, t.group_box),
@@ -497,8 +509,7 @@ impl<E: StatefulInteractiveElement> PressableStyle for E {}
 
 /// The single "selected" decision, instead of every pill / chip / row
 /// hand-rolling its own. Segments of one joined control take
-/// [`SelectableStyle::selected_segment`] instead, since they have no border of
-/// their own to colour.
+/// [`SelectableStyle::selected_segment`] instead.
 pub trait SelectableStyle: Styled + Sized {
     /// A 1px accent border when `selected`, the neutral hairline otherwise.
     #[must_use]
@@ -530,18 +541,24 @@ pub trait SelectableStyle: Styled + Sized {
         }
     }
 
-    /// The look gpui-component's `Toggle` takes when checked, for a `ButtonGroup`
-    /// segment, whose stock selected fill barely differs from its resting one.
-    /// Segments share their borders, so the fill alone marks the choice. Pass
-    /// `false` while the group is disabled: the stock disabled look replays caller
-    /// styles, and a disabled group has no choice to mark.
+    /// For a segment of [`super::components::segmented`], whose stock selected fill
+    /// barely differs from its resting one. Every segment has a border, so the
+    /// choice moves nothing. Pass `false` while the group is disabled: the stock
+    /// disabled look replays caller styles, and a disabled group has no choice to
+    /// mark.
     #[must_use]
     fn selected_segment(self, selected: bool, cx: &App) -> Self {
+        let theme = cx.theme();
+        let segment = self.rounded(theme.radius).border_1();
         if selected {
-            let theme = cx.theme();
-            self.bg(theme.accent).text_color(theme.accent_foreground)
+            let tint = theme.accent.opacity(0.16);
+            let on_track = Hsla::from(theme.secondary.to_rgb().blend(tint.to_rgb()));
+            segment
+                .border_color(theme.accent)
+                .bg(tint)
+                .text_color(legible_label([theme.foreground], on_track))
         } else {
-            self
+            segment.border_color(gpui::transparent_black())
         }
     }
 }
@@ -571,6 +588,32 @@ pub trait FocusRingStyle: Styled + Sized {
 }
 
 impl<E: Styled> FocusRingStyle for E {}
+
+/// The dot that marks a control on a device render, the same on a mouse and a
+/// keyboard. Renders come in every shade, so it carries its own light core and
+/// dark halo instead of following the theme.
+pub trait HotspotStyle: Styled + Sized {
+    #[must_use]
+    fn hotspot_dot(self, highlighted: bool) -> Self {
+        let (core, halo, reach) = if highlighted {
+            (accent(), accent().opacity(0.35), px(5.))
+        } else {
+            (Hsla::white(), Hsla::black().opacity(0.35), px(3.))
+        };
+        self.bg(core)
+            .border_2()
+            .border_color(Hsla::white())
+            .shadow(vec![BoxShadow {
+                color: halo,
+                offset: gpui::point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: reach,
+                inset: false,
+            }])
+    }
+}
+
+impl<E: Styled> HotspotStyle for E {}
 
 /// Sizes, weights, and line heights live here once, instead of each call site
 /// re-picking a `text_*` size and a `font_weight` — an Apple-HIG-inspired
@@ -685,14 +728,12 @@ mod tests {
         assert_eq!(
             [
                 ContentWidth::Narrow,
-                ContentWidth::Small,
-                ContentWidth::Medium,
                 ContentWidth::Large,
                 ContentWidth::ExtraLarge,
                 ContentWidth::DoubleExtraLarge,
             ]
             .map(|width| width.rems().to_pixels(px(BASE_REM_SIZE))),
-            [px(440.), px(560.), px(680.), px(920.), px(980.), px(1040.),]
+            [px(440.), px(920.), px(980.), px(1040.)]
         );
     }
 
@@ -736,7 +777,7 @@ mod tests {
         }
     }
 
-    /// WCAG's non-text minimum is 3:1. The fill is the `accent` token
+    /// WCAG's non-text minimum is 3:1. The edge is the `accent` token
     /// gpui-component's `Toggle` paints when checked, so this also holds the home
     /// view switcher and every toggle to it (#2046).
     ///
@@ -775,6 +816,9 @@ mod tests {
 
                 let mut selected = Button::new("segment").selected_segment(true, cx);
                 let style = selected.style();
+                let Some(edge) = style.border_color else {
+                    panic!("{name}: a selected segment should colour its border");
+                };
                 let Some(fill) = style
                     .background
                     .as_ref()
@@ -787,12 +831,13 @@ mod tests {
                     panic!("{name}: a selected segment should set its label colour");
                 };
                 let theme = cx.theme();
-                let on_surfaces = contrast_ratio(fill, theme.secondary)
-                    .min(contrast_ratio(fill, theme.background));
-                let label = contrast_ratio(label, fill);
+                let on_surfaces = contrast_ratio(edge, theme.secondary)
+                    .min(contrast_ratio(edge, theme.background));
+                let blended = Hsla::from(theme.secondary.to_rgb().blend(fill.to_rgb()));
+                let label = contrast_ratio(label, blended);
                 if on_surfaces < MIN_NON_TEXT_CONTRAST || label < MIN_TEXT_CONTRAST {
                     failures.push(format!(
-                        "{name}: fill {on_surfaces:.2}:1 on its surfaces, label {label:.2}:1"
+                        "{name}: edge {on_surfaces:.2}:1 on its surfaces, label {label:.2}:1"
                     ));
                 }
                 let pal = palette(cx);
@@ -812,7 +857,7 @@ mod tests {
                         "{name}: a selected item is {on_panel:.2}:1 on its panel"
                     ));
                 }
-                if gpui::Background::from(theme.tokens.accent) != fill.into() {
+                if gpui::Background::from(theme.tokens.accent) != edge.into() {
                     failures.push(format!("{name}: a checked Toggle paints another fill"));
                 }
             }

@@ -11,5 +11,7 @@ pub(crate) mod gallery;
 pub mod section;
 pub(crate) mod slider_row;
 pub mod spacing;
+pub(crate) mod stage;
 pub mod status;
 pub mod theme;
+pub(crate) mod toolbar;

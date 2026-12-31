@@ -23,7 +23,8 @@ use crate::features::binding_editor::{
 use crate::features::keyboard::editors::{PowerUserKind, TextEditorKind};
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
-use crate::ui::theme::{Palette, Typography as _};
+use crate::ui::components::control_button;
+use crate::ui::theme::{self, Palette, SelectableStyle as _, Typography as _};
 
 /// The library ends with as much padding, so its last row can scroll clear of
 /// the fade.
@@ -74,7 +75,6 @@ pub(super) fn action_library(
         .debug_selector(|| "ring-slot-editor".into())
         .flex_1()
         .min_w(px(280.0))
-        .max_w(px(320.0))
         .h(px(420.0))
         .overflow_hidden()
         .rounded(pal.card_radius)
@@ -94,7 +94,7 @@ pub(super) fn action_library(
                         .justify_between()
                         .child(div().text_subheading().child(slot_title(slot)))
                         .child(
-                            Button::new("ring-clear-slot")
+                            control_button("ring-clear-slot")
                                 .compact()
                                 .label(tr!("action_ring.clear_slot"))
                                 .on_click(move |_, _, cx| commit_slot(slot, None, cx)),
@@ -270,7 +270,14 @@ fn icon_button(
         .size(px(32.0))
         .rounded(px(16.0))
         .selected(selected)
-        .icon(Icon::empty().path(path).text_color(pal.text_muted))
+        .icon(Icon::empty().path(path).text_color(if selected {
+            theme::accent()
+        } else {
+            pal.text_muted
+        }))
+        .when(selected, |button| {
+            button.selected_border(true, pal).selected_fill(true)
+        })
         .tooltip(label)
 }
 

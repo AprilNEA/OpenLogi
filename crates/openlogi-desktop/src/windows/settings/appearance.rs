@@ -15,7 +15,7 @@ use super::{
 };
 use crate::platform::app_icon::AppIconExt as _;
 use crate::ui::choice_card::ChoiceCard;
-use crate::ui::components::control_input;
+use crate::ui::components::{control_input, segmented};
 use crate::ui::theme::{SelectableStyle as _, Typography as _};
 
 pub(super) fn appearance_page(
@@ -343,8 +343,7 @@ fn radio_dot(selected: bool, accent: Hsla, pal: Palette) -> impl IntoElement {
 fn radius_segment(cx: &App) -> ButtonGroup {
     let current = AppState::try_read(cx).and_then(|s| s.app_settings().ui_radius);
     let options: [Option<u8>; 3] = [Some(0), None, Some(12)];
-    ButtonGroup::new("corner-radius")
-        .outline()
+    segmented("corner-radius", cx)
         .child(
             Button::new("radius-sharp")
                 .label(tr!("common.sharp"))
@@ -375,8 +374,7 @@ fn radius_segment(cx: &App) -> ButtonGroup {
 fn scale_segment(cx: &App) -> ButtonGroup {
     let current =
         AppState::try_read(cx).map_or_else(UiScale::default, |state| state.app_settings().ui_scale);
-    ButtonGroup::new("interface-scale")
-        .outline()
+    segmented("interface-scale", cx)
         .children(UiScale::ALL.map(|scale| {
             Button::new(("interface-scale", u32::from(scale.percent())))
                 .label(format!("{}%", scale.percent()))

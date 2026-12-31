@@ -1,14 +1,11 @@
 use super::{
-    App, AppState, Entity, FluentBuilder, IconName, InteractiveElement, ParentElement,
+    App, AppState, Entity, FluentBuilder, IconName, InteractiveElement, IntoElement, ParentElement,
     SettingField, SettingGroup, SettingItem, SettingPage, SharedString, Slider, SliderState,
-    Styled, ThumbwheelSensitivity, VerticalScrollSensitivity, theme,
+    ThumbwheelSensitivity, VerticalScrollSensitivity,
 };
 use crate::ui::commit_slider::SliderUnit;
+use crate::ui::components::control_button;
 use crate::ui::slider_row::SliderRow;
-use crate::ui::theme::FocusRingStyle as _;
-use crate::ui::theme::PressableStyle as _;
-use crate::ui::theme::Typography as _;
-use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use openlogi_core::config::{MicrophoneIndicatorPosition, MouseProfileTarget};
@@ -308,28 +305,17 @@ fn launch_at_login_item() -> SettingItem {
 fn login_item_approval_notice() -> SettingItem {
     SettingItem::new(
         tr!("app.login_item_disabled_in_system_settings"),
-        SettingField::render(|_, _, cx| open_login_items_button(cx)),
+        SettingField::render(|_, _, _| open_login_items_button()),
     )
     .description(tr!("app.login_item_disabled_description"))
 }
 
 /// System Settings › Login Items is the only place that can re-enable a service
 /// switched off there.
-fn open_login_items_button(cx: &App) -> BaseButton {
-    let pal = theme::palette(cx);
-    BaseButton::new("open-login-items")
-        .accessibility_label(tr!("app.open_login_items"))
-        .px_2()
-        .py_1()
-        .rounded(pal.control_radius)
-        .border_1()
-        .border_color(pal.border)
-        .text_caption()
-        .cursor_pointer()
-        .bg(pal.control)
-        .pressable_fill(false, pal)
-        .focus_visible(move |s| s.focus_ring(pal))
-        .child(tr!("app.open_login_items"))
+fn open_login_items_button() -> impl IntoElement {
+    control_button("open-login-items")
+        .outline()
+        .label(tr!("app.open_login_items"))
         .on_click(|_, _, _| crate::platform::registration::open_login_items_settings())
 }
 
@@ -338,6 +324,7 @@ mod tests {
     use super::*;
     use crate::services::{assets::AssetResolver, i18n::LOCALE_LOCK};
     use crate::state::{ConfigPersistence, Sources};
+    use crate::ui::theme;
     use crate::windows::{WindowRegistry, settings};
     use gpui::{
         AppContext as _, Bounds, Modifiers, TestAppContext, VisualTestContext, point, px, size,

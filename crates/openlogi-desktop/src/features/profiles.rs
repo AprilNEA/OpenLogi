@@ -4,7 +4,7 @@ mod catalog;
 mod picker;
 mod shell;
 
-use gpui::{App, Entity, ParentElement, Styled, Window, div};
+use gpui::{App, Entity, ParentElement, Styled, Window, div, rems};
 use gpui_kit::component::{
     WindowExt as _, button::ButtonVariant, dialog::DialogButtonProps, h_flex,
 };
@@ -273,13 +273,15 @@ pub(crate) fn profile_canvas_status(cx: &App) -> Option<gpui::Div> {
         h_flex()
             .flex_none()
             .w_full()
+            .flex_wrap()
             .items_start()
-            .gap_3()
+            .gap_x_3()
+            .gap_y_1()
             .px_4()
             .pt_4()
             .text_caption()
             .text_color(pal.text_muted)
-            .child(div().flex_1().min_w_0().child(summary))
+            .child(div().flex_1().min_w(rems(10.)).child(summary))
             .child(
                 div()
                     .flex_none()

@@ -2,18 +2,18 @@
 
 use crate::state::{AppState, DeviceKey, DeviceRecord, LightCommandStatus, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
-use crate::ui::components::Toggle;
 #[cfg(target_os = "macos")]
-use crate::ui::components::setting_text;
+use crate::ui::components::toggle_row;
+use crate::ui::components::{Toggle, divided_rows};
 use crate::ui::slider_row::SliderRow;
 
 use super::visual::LightView;
 use crate::ui::theme::{self, Palette, Typography as _};
 use gpui::{
-    BoxShadow, Context, Hsla, IntoElement, ParentElement, Render, Styled, Subscription, Window,
-    div, hsla, point, prelude::FluentBuilder as _, px, rgb,
+    AnyElement, Context, Hsla, IntoElement, ParentElement, Render, Styled, Subscription, Window,
+    div, rgb,
 };
-use gpui_kit::component::{Icon, IconName, Selectable as _, h_flex, slider::Slider, v_flex};
+use gpui_kit::component::{IconName, Selectable as _, h_flex, slider::Slider, v_flex};
 use openlogi_core::{
     config::LightSettings,
     device::{LightCapabilities, LightValueRange, LightValueUnit},
@@ -164,80 +164,66 @@ impl Render for LightPanel {
         let temperature = self.temperature.as_ref();
         let status = AppState::try_read(cx).and_then(AppState::light_command_status);
 
-        v_flex()
-            .gap_4()
-            .w_full()
-            .when(power, |panel| {
-                let panel = panel.child(light_hero(
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if power {
+            rows.push(
+                power_row(
                     &device_name,
                     LightView {
                         online,
                         enabled: effective_enabled,
                     },
                     pal,
-                ));
-                #[cfg(target_os = "macos")]
-                let panel = panel.child(camera_automation(settings, pal));
-                panel.child(div().h(px(1.)).w_full().bg(pal.border.opacity(0.55)))
-            })
-            .when_some(brightness, |panel, LightSlider { range, slider }| {
-                panel.child(control_well(
+                )
+                .into_any_element(),
+            );
+            #[cfg(target_os = "macos")]
+            rows.push(camera_automation(settings, pal).into_any_element());
+        }
+        if let Some(LightSlider { range, slider }) = brightness {
+            rows.push(
+                range_row(
                     tr!("camera.brightness"),
-                    format_light_value(
-                        slider.shown(brightness_native(*range, settings)),
-                        range.unit(),
-                    ),
-                    format_range_endpoints(*range),
+                    slider.shown(brightness_native(*range, settings)),
+                    *range,
                     Slider::new(slider.slider()).horizontal(),
-                    pal,
-                ))
-            })
-            .when_some(temperature, |panel, LightSlider { range, slider }| {
-                panel.child(control_well(
+                )
+                .into_any_element(),
+            );
+        }
+        if let Some(LightSlider { range, slider }) = temperature {
+            rows.push(
+                range_row(
                     tr!("lighting.colour_temperature"),
-                    format_light_value(
-                        slider.shown(temperature_native(*range, settings)),
-                        range.unit(),
-                    ),
-                    format_range_endpoints(*range),
+                    slider.shown(temperature_native(*range, settings)),
+                    *range,
                     Slider::new(slider.slider()).horizontal(),
-                    pal,
-                ))
-            })
-            .when_some(status, |panel, status| {
-                panel.child(light_command_status(status, pal))
-            })
+                )
+                .into_any_element(),
+            );
+        }
+        rows.extend(status.map(|status| light_command_status(status, pal).into_any_element()));
+        divided_rows(rows, pal)
     }
 }
 
-fn light_hero(device_name: &str, view: LightView, pal: Palette) -> impl IntoElement {
-    let LightView {
-        online,
-        enabled: effective_enabled,
-    } = view;
+fn power_row(device_name: &str, view: LightView, pal: Palette) -> impl IntoElement {
     h_flex()
-        .gap_3()
+        .gap_4()
         .items_center()
-        .child(light_emblem(effective_enabled, pal))
         .child(
             v_flex()
                 .gap_1()
                 .flex_1()
                 .min_w_0()
-                .child(div().text_heading().child(device_name.to_owned()))
-                .child(light_status(
-                    LightView {
-                        online,
-                        enabled: effective_enabled,
-                    },
-                    pal,
-                )),
+                .child(div().text_card_title().child(device_name.to_owned()))
+                .child(light_status(view, pal)),
         )
         .child(
             Toggle::new("standalone-light-toggle")
-                .selected(effective_enabled)
+                .selected(view.enabled)
                 .accessibility_label(tr!("device.lighting"))
-                .icon(if effective_enabled {
+                .icon(if view.enabled {
                     IconName::Sun
                 } else {
                     IconName::Moon
@@ -248,83 +234,23 @@ fn light_hero(device_name: &str, view: LightView, pal: Palette) -> impl IntoElem
         )
 }
 
-fn light_emblem(enabled: bool, pal: Palette) -> impl IntoElement {
-    let halo = if enabled {
-        hsla(0.105, 0.9, 0.66, 0.22)
-    } else {
-        pal.muted
-    };
-    let icon_color: Hsla = if enabled {
-        hsla(0.105, 0.9, 0.66, 1.)
-    } else {
-        pal.text_muted
-    };
-    let icon = if enabled {
-        IconName::Sun
-    } else {
-        IconName::Moon
-    };
-
-    div()
-        .relative()
-        .size(px(64.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(pal.card_radius)
-        .bg(halo)
-        .border_1()
-        .border_color(if enabled {
-            hsla(0.105, 0.9, 0.66, 0.35)
-        } else {
-            pal.border
-        })
-        .when(enabled, |this| {
-            this.shadow(vec![BoxShadow {
-                color: hsla(0.105, 0.9, 0.66, 0.25),
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(18.),
-                spread_radius: px(1.),
-                inset: false,
-            }])
-        })
-        .child(Icon::new(icon).size_7().text_color(icon_color))
-}
-
 #[cfg(target_os = "macos")]
 fn camera_automation(current: LightSettings, pal: Palette) -> impl IntoElement {
-    h_flex()
-        .w_full()
-        .justify_between()
-        .items_center()
-        .gap_3()
-        .rounded(pal.control_radius)
-        .border_1()
-        .border_color(pal.border)
-        .bg(pal.muted)
-        .p_3()
-        .child(
-            setting_text(
-                pal,
-                tr!("lighting.auto_on_with_camera"),
-                tr!("lighting.camera_light_auto_description"),
-            )
-            .flex_1()
-            .min_w_0(),
-        )
-        .child(
-            Toggle::new("standalone-light-camera-automation")
-                .selected(current.auto_camera)
-                .accessibility_label(tr!("lighting.auto_on_with_camera"))
-                .on_change(|auto_camera, _window, cx| {
-                    AppState::apply(cx, |state| {
-                        let mut light = state.light();
-                        light.auto_camera = *auto_camera;
-                        state.commit_light(light)
-                    });
-                }),
-        )
+    toggle_row(
+        "light-camera-automation-row",
+        pal,
+        tr!("lighting.auto_on_with_camera"),
+        tr!("lighting.camera_light_auto_description"),
+        Toggle::new("standalone-light-camera-automation")
+            .selected(current.auto_camera)
+            .on_change(|auto_camera, _window, cx| {
+                AppState::apply(cx, |state| {
+                    let mut light = state.light();
+                    light.auto_camera = *auto_camera;
+                    state.commit_light(light)
+                });
+            }),
+    )
 }
 
 fn light_status(view: LightView, pal: Palette) -> impl IntoElement {
@@ -345,25 +271,19 @@ fn light_status(view: LightView, pal: Palette) -> impl IntoElement {
         .child(label)
 }
 
-fn control_well(
+fn range_row(
     title: gpui::SharedString,
-    value: String,
-    endpoints: (String, String),
+    value: u16,
+    range: LightValueRange,
     slider: impl IntoElement,
-    pal: Palette,
 ) -> impl IntoElement {
-    let (min, max) = endpoints;
-    div()
-        .rounded(pal.control_radius)
-        .border_1()
-        .border_color(pal.border)
-        .bg(pal.muted)
-        .p_3()
-        .child(
-            SliderRow::new(title, slider)
-                .value(value, [min.clone(), max.clone()])
-                .hint(h_flex().justify_between().child(min).child(max)),
+    let (min, max) = format_range_endpoints(range);
+    SliderRow::new(title, slider)
+        .value(
+            format_light_value(value, range.unit()),
+            [min.clone(), max.clone()],
         )
+        .hint(h_flex().justify_between().child(min).child(max))
 }
 
 fn format_range_endpoints(range: LightValueRange) -> (String, String) {

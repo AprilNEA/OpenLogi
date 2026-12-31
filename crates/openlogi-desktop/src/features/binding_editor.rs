@@ -7,8 +7,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
-    Icon, IconName, Selectable as _, button::Button, h_flex, input::InputState,
-    scroll::ScrollableElement, v_flex,
+    Icon, IconName, Selectable as _, h_flex, input::InputState, scroll::ScrollableElement, v_flex,
 };
 use openlogi_core::binding::{
     Action, ActionRingIcon, ApplicationTarget, Category, GestureDirection,
@@ -17,7 +16,7 @@ use openlogi_core::binding::{
 pub(crate) use self::shortcut_recorder::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::features::keyboard::editors::TextEditorKind;
 use crate::ui::action::localized_action_label;
-use crate::ui::components::{MenuRow, control_input};
+use crate::ui::components::{MenuRow, control_button, control_input};
 use crate::ui::section::section_label;
 use crate::ui::theme::{Palette, Typography as _};
 
@@ -262,7 +261,7 @@ pub(crate) fn add_field_editor(
                         .child(control_input(input).cleanable(true)),
                 )
                 .child(
-                    Button::new(format!("{id_prefix}-custom-{field}-add"))
+                    control_button(format!("{id_prefix}-custom-{field}-add"))
                         .debug_selector(move || format!("{id_prefix}-custom-{field}-add"))
                         .compact()
                         .label(tr!("common.add"))
