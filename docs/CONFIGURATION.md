@@ -924,7 +924,8 @@ In the desktop app, select `Back` or `Forward` in the default profile, pick
 **Hold and drag** in the **Mode** list, and choose what the drag plays:
 **Scroll and swipe pages** (`TwoFingerSwipe`) or **Spaces and Mission Control**
 (`ThreeFingerSwipe`). The mode appears only on macOS, on mice that report raw
-XY on that button; a binding carried over still shows it, so it can be left.
+XY on that button. A binding carried over still shows it without the swipe
+choice, so it can be left.
 Picking a different action keeps the drag and changes `click`. Like wheel hold
 it is per device: an app profile that gives the button its own action replaces
 it there.

@@ -203,32 +203,37 @@ pub(super) fn mode_list(
 }
 
 /// Hold and drag's swipe: what the drag does, with the trackpad fingers it
-/// stands for as the hint.
+/// stands for as the hint. `None` where the mouse cannot play one: a swipe
+/// carried over from another mouse can be left through the Mode list, but not
+/// changed.
 pub(super) fn drag_swipe_choice(
     button: ButtonId,
     current: HeldDrag,
+    data: &BindingInspectorData<'_>,
     pal: Palette,
-) -> impl IntoElement {
+) -> Option<impl IntoElement> {
     let choices = [
         ("inspector-drag-hold-two", HeldDrag::TwoFingerSwipe),
         ("inspector-drag-hold-three", HeldDrag::ThreeFingerSwipe),
     ];
-    v_flex()
-        .gap_1()
-        .child(editor_section(tr!("actions.drag_plays"), pal))
-        .children(choices.map(|(id, drag)| {
-            choice_row(
-                id,
-                drag_hold_icon(drag),
-                drag_hold_text(drag),
-                drag_hold_fingers(drag),
-                current == drag,
-                pal,
-            )
-            .on_click(move |_, _, cx| {
-                AppState::apply(cx, |state| state.commit_drag_hold(button, Some(drag)));
-            })
-        }))
+    offers_drag_hold(button, data).then(|| {
+        v_flex()
+            .gap_1()
+            .child(editor_section(tr!("actions.drag_plays"), pal))
+            .children(choices.map(|(id, drag)| {
+                choice_row(
+                    id,
+                    drag_hold_icon(drag),
+                    drag_hold_text(drag),
+                    drag_hold_fingers(drag),
+                    current == drag,
+                    pal,
+                )
+                .on_click(move |_, _, cx| {
+                    AppState::apply(cx, |state| state.commit_drag_hold(button, Some(drag)));
+                })
+            }))
+    })
 }
 
 /// One row of a choice list: icon, title, hint, and a check when chosen.

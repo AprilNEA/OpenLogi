@@ -928,7 +928,6 @@ fn holds_the_wheel(cx: &mut VisualTestContext, button: ButtonId) -> bool {
     })
 }
 
-#[cfg(target_os = "macos")]
 fn drag_hold_of(
     cx: &mut VisualTestContext,
     button: ButtonId,
@@ -1132,6 +1131,37 @@ fn a_gesture_button_without_raw_wheel_offers_no_wheel_hold(cx: &mut TestAppConte
         cx.debug_bounds("inspector-mode-scroll-sideways").is_none(),
         "no sideways mode where holding cannot scroll"
     );
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_carried_over_swipe_can_be_left_but_not_changed(cx: &mut TestAppContext) {
+    use openlogi_core::binding::HeldDrag;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let mut config = Config::ephemeral();
+    config.set_drag_hold(
+        crate::state::tests::KNOWN_MOUSE_KEY,
+        ButtonId::Back,
+        Some(HeldDrag::ThreeFingerSwipe),
+    );
+    let (view, cx) = held_mode_view(cx, false, false, config, ButtonId::Back);
+    assert!(
+        cx.debug_bounds("inspector-mode-hold-and-drag").is_some(),
+        "the mode stays listed while the button is in it"
+    );
+    for swipe in ["inspector-drag-hold-two", "inspector-drag-hold-three"] {
+        assert!(
+            cx.debug_bounds(swipe).is_none(),
+            "{swipe} would do nothing on a mouse without raw XY"
+        );
+    }
+
+    click_picker_control(cx, "inspector-mode-single");
+    assert_eq!(drag_hold_of(cx, ButtonId::Back), None);
     drop(view);
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();

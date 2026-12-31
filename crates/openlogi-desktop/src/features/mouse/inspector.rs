@@ -242,7 +242,7 @@ fn button_inspector(
         .children(modes::mode_list(button, data, picker.view, pal))
         .when_some(drag, |panel, drag| {
             panel
-                .child(modes::drag_swipe_choice(button, drag, pal))
+                .children(modes::drag_swipe_choice(button, drag, data, pal))
                 .child(click_caption(tr!("actions.drag_hold_click"), pal))
         })
         .when(sideways, |panel| {
