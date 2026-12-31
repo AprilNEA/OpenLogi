@@ -12,7 +12,7 @@ use crate::{NodeId, NodeInfo};
 pub fn node_info(id: NodeId, product_id: u16, name: &str) -> NodeInfo {
     NodeInfo {
         id,
-        vendor_id: 0x046d,
+        vendor_id: crate::LOGITECH_VENDOR_ID,
         product_id,
         usage_page: 0xff00,
         usage_id: 0x0002,

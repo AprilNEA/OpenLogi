@@ -289,6 +289,10 @@ pub(crate) enum ScriptedOpen {
     Fails,
     NotHidpp,
     UnresponsiveHidpp,
+    /// A failed open after a simulated connection handshake.
+    Slow(std::time::Duration),
+    /// A connected channel with caller-defined device behavior.
+    Channel(fn() -> ScriptedRawHidChannel),
 }
 
 /// Reaches the partial-failure paths (a node that will not open, one that is
@@ -330,6 +334,11 @@ impl HidBackend for ScriptedBackend {
                 let (raw, _) = ScriptedRawHidChannel::with_responder(|_| None);
                 Ok(Some(scripted_channel(raw).await))
             }
+            Some(ScriptedOpen::Slow(delay)) => {
+                tokio::time::sleep(*delay).await;
+                Err(BackendError::Disconnected)
+            }
+            Some(ScriptedOpen::Channel(open)) => Ok(Some(scripted_channel(open()).await)),
         }
     }
 
@@ -346,14 +355,9 @@ impl HidBackend for ScriptedBackend {
 
 #[cfg(test)]
 pub(crate) fn scripted_node_info(id: &str) -> NodeInfo {
-    NodeInfo {
-        id: NodeId::from(id.to_owned()),
-        vendor_id: crate::LOGITECH_VENDOR_ID,
-        product_id: 0xb35b,
-        usage_page: 0xff00,
-        usage_id: 0x0002,
-        name: format!("scripted node {id}"),
-        manufacturer: Some("Logitech".into()),
-        serial_number: None,
-    }
+    crate::replay::test_support::node_info(
+        NodeId::from(id.to_owned()),
+        0xb35b,
+        &format!("scripted node {id}"),
+    )
 }
