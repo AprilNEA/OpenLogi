@@ -395,7 +395,7 @@ async fn pending_restore_waits_for_a_replacement_then_undiverts_through_it() {
             reprog: ReprogRestore::new(
                 0x22,
                 vec![ArmedReporting::pointer(
-                    reprog_controls::GESTURE_BUTTON_CID,
+                    reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
                     reporting(false, None),
                     PointerDivert::RawXy,
                 )],
@@ -482,7 +482,7 @@ fn diverted_gesture(
             reprog: ReprogRestore::new(
                 0x22,
                 vec![ArmedReporting::pointer(
-                    reprog_controls::GESTURE_BUTTON_CID,
+                    reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
                     reporting(false, None),
                     PointerDivert::RawXy,
                 )],
@@ -696,7 +696,7 @@ async fn replace_mid_restore(replies: bool) {
             reprog: ReprogRestore::new(
                 0x22,
                 vec![ArmedReporting::pointer(
-                    reprog_controls::GESTURE_BUTTON_CID,
+                    reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
                     reporting(false, None),
                     PointerDivert::RawXy,
                 )],
@@ -767,7 +767,7 @@ async fn failed_setup_rollback_returns_its_restore_capability() {
             reprog: ReprogRestore::new(
                 0x22,
                 vec![ArmedReporting::pointer(
-                    reprog_controls::GESTURE_BUTTON_CID,
+                    reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
                     reporting(false, None),
                     PointerDivert::RawXy,
                 )],
@@ -824,7 +824,7 @@ async fn an_offline_receiver_slot_restores_on_return_to_the_same_usb_channel() {
             reprog: ReprogRestore::new(
                 0x22,
                 vec![ArmedReporting::pointer(
-                    reprog_controls::GESTURE_BUTTON_CID,
+                    reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
                     reporting(false, None),
                     PointerDivert::RawXy,
                 )],

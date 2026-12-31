@@ -66,7 +66,7 @@ use super::restore::rollback_start;
 use crate::channel::route::DeviceRoute;
 use crate::{ChannelRegistry, SharedChannel};
 
-use crate::reprog_controls::{self, ControlId, CtrlIdInfo, RawControlEvent, ReprogControlsV4};
+use crate::reprog_controls::{self, CidInfo, ControlId, RawControlEvent, ReprogControlsV4};
 
 /// Controls that are never diverted as keyboard keys, whatever a binding says.
 ///
@@ -248,14 +248,14 @@ impl DivertChange {
     fn between(
         diverted: &BTreeSet<ControlId>,
         wanted: &BTreeSet<ControlId>,
-        table: &[CtrlIdInfo],
+        table: &[CidInfo],
     ) -> Self {
         Self {
             hand_back: diverted.difference(wanted).copied().collect(),
             divert: wanted
                 .difference(diverted)
                 .copied()
-                .filter(|cid| can_divert(cid.0, table))
+                .filter(|&cid| can_divert(cid, table))
                 .collect(),
         }
     }
@@ -265,18 +265,20 @@ impl DivertChange {
     }
 }
 
-fn can_divert(cid: u16, table: &[CtrlIdInfo]) -> bool {
-    if is_reserved_keyboard_control(cid) {
+fn can_divert(cid: ControlId, table: &[CidInfo]) -> bool {
+    if is_reserved_keyboard_control(cid.0) {
         warn!(
-            cid = format_args!("{cid:#06x}"),
+            cid = format_args!("{:#06x}", cid.0),
             "reserved control requested as a keyboard key — left native"
         );
         return false;
     }
-    let divertable = table.iter().any(|c| c.cid == cid && c.is_divertable());
+    let divertable = table
+        .iter()
+        .any(|c| c.cid == cid && c.flags.is_divertable());
     if !divertable {
         debug!(
-            cid = format_args!("{cid:#06x}"),
+            cid = format_args!("{:#06x}", cid.0),
             "bound key not divertable on this keyboard — left native"
         );
     }
@@ -598,7 +600,7 @@ struct ArmedKeys {
     controls: Option<DivertedControls>,
     /// Read once at arming, so a divert-set change writes only the keys that
     /// change.
-    table: Vec<CtrlIdInfo>,
+    table: Vec<CidInfo>,
     keys: Arc<Mutex<DivertedKeys>>,
     grid: Arc<Mutex<GridKeys>>,
     /// For looking up the gaming cluster the first time the owner asks for it.
@@ -692,14 +694,14 @@ impl ArmedKeys {
             return Ok(());
         };
         for cid in change.hand_back {
-            controls.hand_back(cid.0, self.shared.route()).await?;
+            controls.hand_back(cid, self.shared.route()).await?;
             self.keys
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(cid);
         }
         for cid in change.divert {
-            let original = controls.feature().get_cid_reporting(cid.0).await?;
+            let original = controls.feature().get_cid_reporting(cid).await?;
             // Dispatched before the write lands, so the key's first diverted
             // report is not dropped.
             self.keys
@@ -709,7 +711,7 @@ impl ArmedKeys {
                 .insert(cid);
             controls
                 .divert(
-                    ArmedReporting::keyboard(cid.0, original),
+                    ArmedReporting::keyboard(cid, original),
                     divert_keyboard_key(original),
                 )
                 .await?;
@@ -1094,16 +1096,19 @@ mod tests {
         );
     }
 
-    fn control(cid: u16, divertable: bool) -> CtrlIdInfo {
+    fn control(cid: u16, divertable: bool) -> CidInfo {
         let flags = if divertable {
             reprog_controls::CidFlags::DIVERTABLE
         } else {
             reprog_controls::CidFlags::empty()
         };
-        CtrlIdInfo {
-            cid,
-            task_id: 0,
-            flags: flags.bits(),
+        CidInfo {
+            cid: ControlId(cid),
+            task_id: reprog_controls::TaskId(0),
+            flags,
+            position: 0,
+            group: 0,
+            group_mask: reprog_controls::GroupMask(0),
         }
     }
 
@@ -1297,7 +1302,7 @@ mod tests {
         let mut controls =
             DivertedControls::new(ReprogControlsV4::new(Arc::clone(&channel), 0xff, G));
         let reporting = ArmedReporting::keyboard(
-            0x00c7,
+            ControlId(0x00c7),
             crate::reprog_controls::CidReporting {
                 cid: crate::reprog_controls::ControlId(0x00c7),
                 diverted: false,

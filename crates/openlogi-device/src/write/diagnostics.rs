@@ -21,7 +21,7 @@ use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
 use crate::reprog_controls::{
-    self, CidFlags, CidInfo, CidReporting, CidReportingChange, CtrlIdInfo, ReprogControlsV4,
+    self, CidFlags, CidInfo, CidReporting, CidReportingChange, ControlId, ReprogControlsV4,
 };
 use crate::session::capture_restore::release_change;
 use crate::write::{HidppOperation, WriteError, classify_hidpp_error, with_route};
@@ -61,16 +61,6 @@ impl From<CidInfo> for ReprogControlEntry {
     }
 }
 
-impl ReprogControlEntry {
-    fn identity(self) -> CtrlIdInfo {
-        CtrlIdInfo {
-            cid: self.cid,
-            task_id: self.task_id,
-            flags: self.flags.raw(),
-        }
-    }
-}
-
 /// Holds the volatile diversion bits a capture session writes and a process that
 /// never tore down leaks, so a dead pointer can be traced to the control holding
 /// it rather than guessed at.
@@ -97,7 +87,12 @@ impl ReprogControlReporting {
     }
 
     fn release_on(&self, route: &DeviceRoute) -> Option<CidReportingChange> {
-        release_change(route, self.control.identity(), self.reporting?)
+        release_change(
+            route,
+            ControlId(self.control.cid),
+            self.control.flags,
+            self.reporting?,
+        )
     }
 }
 
@@ -360,7 +355,7 @@ pub(crate) async fn release_reprog_controls_on(
             continue;
         };
         let cid = found.control.cid;
-        rc.set_cid_reporting_full(cid, change)
+        rc.set_cid_reporting(ControlId(cid), change)
             .await
             .map_err(|e| WriteError::Hidpp(format!("setCidReporting {cid:#06x}: {e:?}")))?;
         released.push(found);
@@ -410,7 +405,7 @@ async fn read_control_table(
 ) -> Result<Vec<ReprogControlReporting>, WriteError> {
     let mut table = Vec::new();
     for control in read_control_identities(rc).await? {
-        let reporting = match rc.get_cid_reporting(control.cid).await {
+        let reporting = match rc.get_cid_reporting(ControlId(control.cid)).await {
             Ok(reporting) => Some(reporting),
             Err(Hidpp20Error::Feature(_) | Hidpp20Error::UnsupportedResponse) => None,
             Err(e) => {

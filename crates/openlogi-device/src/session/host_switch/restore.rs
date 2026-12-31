@@ -506,7 +506,7 @@ mod tests {
         let (retired_raw, _) = ScriptedRawHidChannel::with_responder(|_| None);
         let retired = SharedChannel::new(scripted_channel(retired_raw).await, route.clone());
         let control = ArmedControl {
-            cid: 0x00d3,
+            cid: ControlId(0x00d3),
             host: 0,
             mode: ReportingMode::Diverted,
             original: CidReporting {

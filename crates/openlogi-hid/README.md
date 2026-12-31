@@ -34,6 +34,10 @@ Check cancellation between native requests; the worker retains its route lock
 until any in-flight write and cleanup finish. Dropping the job cancels the token;
 `detach` leaves the transaction running.
 
+Control sessions keep the protocol's `CidInfo`, `ControlId`, and `TaskId`
+types through capability checks and reporting writes. `ReprogControlsV4` adds
+the reporting-change subscription policy to the protocol feature.
+
 For scripted or non-native backends, call `openlogi_device::write` with an
 explicit backend. The CLI uses that layer directly for `get_backlight` and
 `dump_reprog_controls`.

@@ -74,7 +74,7 @@ use crate::{
     ChannelPool, ChannelRegistry, DeviceIoGate, DeviceRoute, IoSuspended, SharedChannel,
     backend::BackendError,
     channel::registry::PublicationState,
-    reprog_controls::{self, ReprogControlsV4},
+    reprog_controls::{self, ControlId, ReprogControlsV4},
     write::HOSTS_INFO_BUDGET,
 };
 
@@ -121,7 +121,7 @@ enum ReportingMode {
 
 #[derive(Clone, Copy)]
 struct ArmedControl {
-    cid: u16,
+    cid: ControlId,
     host: u8,
     mode: ReportingMode,
     original: reprog_controls::CidReporting,
@@ -1187,23 +1187,23 @@ async fn read_host_controls(
     for index in 0..count {
         let info = timed_hidpp(
             "reading host control information",
-            controls.get_ctrl_id_info(index),
+            controls.get_cid_info(index),
         )
         .await?;
         let Some(host) = host_channel(info) else {
             continue;
         };
         debug!(
-            cid = format_args!("{:#06x}", info.cid),
-            task_id = format_args!("{:#06x}", info.task_id),
+            cid = format_args!("{:#06x}", info.cid.0),
+            task_id = format_args!("{:#06x}", info.task_id.0),
             host,
-            divertable = info.is_divertable(),
-            analytics = info.supports_analytics_events(),
+            divertable = info.flags.is_divertable(),
+            analytics = info.flags.supports_analytics_key_events(),
             "host switch control discovered"
         );
-        let mode = if info.is_divertable() {
+        let mode = if info.flags.is_divertable() {
             Some(ReportingMode::Diverted)
-        } else if info.supports_analytics_events() {
+        } else if info.flags.supports_analytics_key_events() {
             Some(ReportingMode::Analytics)
         } else {
             None
@@ -1237,12 +1237,23 @@ async fn arm_host_controls(
         armed.push(control);
         match control.mode {
             ReportingMode::Diverted => {
-                timed_hidpp("diverting host control", controls.divert_cid(control.cid)).await?;
+                timed_hidpp(
+                    "diverting host control",
+                    controls.set_cid_reporting(
+                        control.cid,
+                        reprog_controls::CidReportingChange {
+                            diverted: Some(true),
+                            raw_xy: Some(false),
+                            ..Default::default()
+                        },
+                    ),
+                )
+                .await?;
             }
             ReportingMode::Analytics => {
                 timed_hidpp(
                     "enabling host control analytics",
-                    controls.set_cid_reporting_full(
+                    controls.set_cid_reporting(
                         control.cid,
                         reprog_controls::CidReportingChange {
                             analytics_key_events: Some(true),
@@ -1267,7 +1278,7 @@ async fn restore_host_controls(controls: &ReprogControlsV4, armed: &[ArmedContro
         if let Err(error) = restored {
             debug!(
                 ?error,
-                cid = control.cid,
+                cid = control.cid.0,
                 "could not restore host switch control"
             );
             complete = false;
@@ -1282,7 +1293,7 @@ async fn restore_host_control(
 ) -> Result<(), HostSwitchError> {
     timed_hidpp(
         "restoring host control reporting",
-        controls.set_cid_reporting_full(control.cid, restoration_change(control)),
+        controls.set_cid_reporting(control.cid, restoration_change(control)),
     )
     .await
     .map(|_echo| ())
@@ -1513,14 +1524,14 @@ fn hidpp_error(operation: &'static str, error: impl std::fmt::Debug) -> HostSwit
     HostSwitchError::Hidpp(format!("{operation}: {error:?}"))
 }
 
-pub(super) fn host_channel(info: reprog_controls::CtrlIdInfo) -> Option<u8> {
+pub(super) fn host_channel(info: reprog_controls::CidInfo) -> Option<u8> {
     HOST_CONTROL_IDS
         .iter()
-        .find_map(|(cid, host)| (info.cid == cid.0).then_some(*host))
+        .find_map(|(cid, host)| (info.cid == *cid).then_some(*host))
         .or_else(|| {
             HOST_TASK_IDS
                 .iter()
-                .find_map(|(task, host)| (info.task_id == task.0).then_some(*host))
+                .find_map(|(task, host)| (info.task_id == *task).then_some(*host))
         })
 }
 
@@ -1539,7 +1550,7 @@ fn key_trigger(
             Some(
                 diverted
                     .find_map(|control| {
-                        cids.contains(&control.cid.into())
+                        cids.contains(&control.cid)
                             .then_some(HostTrigger::Pressed(control.host))
                     })
                     .unwrap_or(HostTrigger::Released),
@@ -1549,7 +1560,7 @@ fn key_trigger(
             armed_as(ReportingMode::Analytics).find_map(|control| {
                 events
                     .iter()
-                    .any(|event| event.cid.0 == control.cid)
+                    .any(|event| event.cid == control.cid)
                     .then_some(HostTrigger::Reported(control.host))
             })
         }

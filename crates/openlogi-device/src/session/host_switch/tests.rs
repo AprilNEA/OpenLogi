@@ -21,7 +21,7 @@ use crate::channel::scripted::{
 };
 use crate::replay::ReplayChannelHandle;
 use crate::reprog_controls::{
-    AnalyticsKeyEvent, CidReporting, ControlId, CtrlIdInfo, ReprogControlsEvent,
+    self, AnalyticsKeyEvent, CidInfo, CidReporting, ControlId, ReprogControlsEvent,
 };
 use crate::{ChannelRegistry, DeviceRoute, SharedChannel, device_io_channel};
 
@@ -522,7 +522,7 @@ fn direct_route() -> DeviceRoute {
 
 fn armed_control() -> ArmedControl {
     ArmedControl {
-        cid: 0x00d3,
+        cid: ControlId(0x00d3),
         host: 0,
         mode: ReportingMode::Diverted,
         original: noisy_reporting(),
@@ -628,10 +628,13 @@ fn direct_devices_do_not_share_channels() {
 
 #[test]
 fn host_controls_are_recognized_by_task_when_cid_varies() {
-    let info = CtrlIdInfo {
-        cid: 0x1234,
-        task_id: 0x00af,
-        flags: 0,
+    let info = CidInfo {
+        cid: ControlId(0x1234),
+        task_id: reprog_controls::TaskId(0x00af),
+        flags: reprog_controls::CidFlags::empty(),
+        position: 0,
+        group: 0,
+        group_mask: reprog_controls::GroupMask(0),
     };
     assert_eq!(host_channel(info), Some(1));
 }
@@ -639,7 +642,7 @@ fn host_controls_are_recognized_by_task_when_cid_varies() {
 #[test]
 fn analytics_event_selects_the_matching_host() {
     let controls = [ArmedControl {
-        cid: 0x00d3,
+        cid: ControlId(0x00d3),
         host: 2,
         mode: ReportingMode::Analytics,
         original: noisy_reporting(),
@@ -658,7 +661,7 @@ fn analytics_event_selects_the_matching_host() {
 #[test]
 fn a_key_event_counts_only_for_the_mode_its_control_was_armed_in() {
     let control = |mode| ArmedControl {
-        cid: 0x00d3,
+        cid: ControlId(0x00d3),
         host: 2,
         mode,
         original: noisy_reporting(),
@@ -696,7 +699,7 @@ fn a_key_event_counts_only_for_the_mode_its_control_was_armed_in() {
 #[test]
 fn a_diverted_report_without_a_host_key_releases_it() {
     let control = |mode| ArmedControl {
-        cid: 0x00d3,
+        cid: ControlId(0x00d3),
         host: 2,
         mode,
         original: noisy_reporting(),
@@ -827,7 +830,7 @@ fn host_switch_errors_cross_ipc_as_the_easy_switch_vocabulary() {
 #[test]
 fn diverted_cleanup_lands_on_native_even_when_found_diverted() {
     let change = restoration_change(ArmedControl {
-        cid: 0x00d3,
+        cid: ControlId(0x00d3),
         host: 2,
         mode: ReportingMode::Diverted,
         original: CidReporting {
@@ -847,7 +850,7 @@ fn diverted_cleanup_lands_on_native_even_when_found_diverted() {
 #[test]
 fn analytics_cleanup_restores_the_original_analytics_bit() {
     let change = restoration_change(ArmedControl {
-        cid: 0x00d3,
+        cid: ControlId(0x00d3),
         host: 2,
         mode: ReportingMode::Analytics,
         original: CidReporting {

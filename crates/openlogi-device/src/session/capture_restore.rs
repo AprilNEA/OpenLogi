@@ -74,7 +74,7 @@ impl From<IoSuspended> for CaptureError {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ArmedReporting {
-    pub(crate) cid: u16,
+    pub(crate) cid: reprog_controls::ControlId,
     pub(crate) original: reprog_controls::CidReporting,
     policy: ReprogRestorePolicy,
 }
@@ -95,7 +95,7 @@ enum ReprogRestorePolicy {
 
 impl ArmedReporting {
     pub(crate) fn pointer(
-        cid: u16,
+        cid: reprog_controls::ControlId,
         original: reprog_controls::CidReporting,
         divert: PointerDivert,
     ) -> Self {
@@ -106,7 +106,10 @@ impl ArmedReporting {
         }
     }
 
-    pub(crate) fn keyboard(cid: u16, original: reprog_controls::CidReporting) -> Self {
+    pub(crate) fn keyboard(
+        cid: reprog_controls::ControlId,
+        original: reprog_controls::CidReporting,
+    ) -> Self {
         Self {
             cid,
             original,
@@ -178,7 +181,7 @@ impl ArmedReporting {
 
 /// The Bluetooth Signature M650's Back/Forward under
 /// `HIDPP_QUIRK_HIDPP_REPROG_CONTROLS_BTNS` (Linux 7.3+).
-fn kernel_diverts(route: &DeviceRoute, cid: u16) -> bool {
+fn kernel_diverts(route: &DeviceRoute, cid: reprog_controls::ControlId) -> bool {
     cfg!(target_os = "linux")
         && *route
             == (DeviceRoute::Direct {
@@ -186,7 +189,7 @@ fn kernel_diverts(route: &DeviceRoute, cid: u16) -> bool {
                 product_id: 0xb02a,
             })
         // The classic Back/Forward CIDs, the first of each family.
-        && [reprog_controls::BACK_CIDS[0], reprog_controls::FORWARD_CIDS[0]].contains(&cid)
+        && [reprog_controls::BACK_CIDS[0], reprog_controls::FORWARD_CIDS[0]].contains(&cid.0)
 }
 
 /// The remap is not compared: [`ArmedReporting::redivert_change`] does not
@@ -256,7 +259,7 @@ impl DivertedControls {
     ) -> Result<(), Hidpp20Error> {
         self.reporting.push(reporting);
         self.controls
-            .set_cid_reporting_full(reporting.cid, change)
+            .set_cid_reporting(reporting.cid, change)
             .await?;
         Ok(())
     }
@@ -264,7 +267,7 @@ impl DivertedControls {
     /// Keep ownership until the firmware confirms the handback.
     pub(crate) async fn hand_back(
         &mut self,
-        cid: u16,
+        cid: reprog_controls::ControlId,
         route: &DeviceRoute,
     ) -> Result<(), Hidpp20Error> {
         if let Some(position) = self
@@ -274,7 +277,7 @@ impl DivertedControls {
         {
             let reporting = self.reporting[position];
             self.controls
-                .set_cid_reporting_full(cid, reporting.undivert_change(route))
+                .set_cid_reporting(cid, reporting.undivert_change(route))
                 .await?;
             self.reporting.remove(position);
         }
@@ -284,7 +287,7 @@ impl DivertedControls {
     pub(crate) async fn rearm(&self) -> Result<(), Hidpp20Error> {
         for reporting in &self.reporting {
             self.controls
-                .set_cid_reporting_full(reporting.cid, reporting.divert_change())
+                .set_cid_reporting(reporting.cid, reporting.divert_change())
                 .await?;
         }
         Ok(())
@@ -578,11 +581,12 @@ pub(crate) async fn drop_listener_after<T, R>(listener: T, teardown: impl Future
 /// client sets between that read and this write.
 pub(crate) fn release_change(
     route: &DeviceRoute,
-    info: reprog_controls::CtrlIdInfo,
+    cid: reprog_controls::ControlId,
+    flags: reprog_controls::CidFlags,
     current: reprog_controls::CidReporting,
 ) -> Option<reprog_controls::CidReportingChange> {
-    let kernels = kernel_diverts(route, info.cid);
-    let clear_force_raw_xy = current.force_raw_xy && info.supports_force_raw_xy();
+    let kernels = kernel_diverts(route, cid);
+    let clear_force_raw_xy = current.force_raw_xy && flags.supports_force_raw_xy();
     let leaked = (current.diverted && !kernels) || current.raw_xy || clear_force_raw_xy;
     leaked.then(|| reprog_controls::CidReportingChange {
         diverted: (!kernels).then_some(false),
@@ -626,7 +630,7 @@ pub(crate) async fn restore_reporting(
     what: &str,
 ) -> bool {
     let result = controls
-        .set_cid_reporting_full(reporting.cid, reporting.undivert_change(route))
+        .set_cid_reporting(reporting.cid, reporting.undivert_change(route))
         .await
         .map(|_| ());
     restore_result(result, what)
