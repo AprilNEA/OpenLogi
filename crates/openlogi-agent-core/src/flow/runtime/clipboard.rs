@@ -12,7 +12,8 @@
 //! [`Ledger`] decides what to send and what to keep. One worker runs every
 //! clipboard read, fetch and write in the order they were asked for, so text
 //! from an earlier crossing cannot land after text from a later one. Answering
-//! a peer's fetch never waits behind it.
+//! a peer's fetch never waits behind it. Whatever is copied here after a peer's
+//! announce arrived wins over the announced text.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -49,12 +50,16 @@ const ACCESS_TIMEOUT: Duration = Duration::from_secs(3);
 const JOB_QUEUE: usize = 8;
 
 /// The clipboard as clipboard sync uses it. Tests use one of their own.
-pub(super) trait Clipboard: Send + Sync {
+pub(in crate::flow) trait Clipboard: Send + Sync {
     /// The clipboard's text, copied out only within `max_bytes`.
     fn read_text(&self, max_bytes: usize) -> Result<ClipboardText, ClipboardError>;
-    /// Replace the clipboard's contents with `text`.
-    fn write_text(&self, text: &str) -> Result<(), ClipboardError>;
-    /// A number that differs whenever the contents changed in between.
+    /// Put `text` in place of the contents and return the change count with it,
+    /// or `None` when they changed since `unchanged_since`. Contents that are
+    /// this text already stay.
+    fn replace_text(&self, text: &str, unchanged_since: u32)
+    -> Result<Option<u32>, ClipboardError>;
+    /// A number that differs whenever the contents changed in between. Does not
+    /// block.
     fn change_count(&self) -> u32;
 }
 
@@ -65,8 +70,12 @@ impl Clipboard for SystemClipboard {
         openlogi_clipboard::read_text(max_bytes)
     }
 
-    fn write_text(&self, text: &str) -> Result<(), ClipboardError> {
-        openlogi_clipboard::write_text(text)
+    fn replace_text(
+        &self,
+        text: &str,
+        unchanged_since: u32,
+    ) -> Result<Option<u32>, ClipboardError> {
+        openlogi_clipboard::replace_text(text, unchanged_since)
     }
 
     fn change_count(&self) -> u32 {
@@ -161,10 +170,12 @@ impl ClipboardSync {
             debug!("malformed Flow clipboard announce");
             return;
         };
-        let ticket = running
-            .shared
-            .ledger()
-            .announced(connection.peer_key(), announce.sequence);
+        let change = running.shared.clipboard.change_count();
+        let ticket =
+            running
+                .shared
+                .ledger()
+                .announced(connection.peer_key(), announce.sequence, change);
         let Some(ticket) = ticket else {
             debug!(
                 sequence = announce.sequence,
@@ -267,24 +278,11 @@ impl Shared {
         }
     }
 
-    /// Put the text the peer on `connection` announced on this clipboard,
-    /// unless it is there already or something newer comes in between.
+    /// Put the text the peer on `connection` announced on this clipboard, unless
+    /// something newer came in since. Text that is here already is fetched too:
+    /// that is how the peer learns that both have it.
     async fn fetch(&self, connection: &FlowConnection, announced: &AnnouncedText, ticket: Ticket) {
-        if !self.ledger().is_newest(ticket) {
-            return;
-        }
-        let peer = connection.peer_key();
-        let Some((held, before)) = self.read().await else {
-            return;
-        };
-        let held = match held {
-            ClipboardText::Text(text) => Some(TextDigest::of(&text)),
-            _ => None,
-        };
-        if let Some(held) = held
-            && announced.digest() == Some(held)
-        {
-            self.ledger().synced(peer, held, before);
+        if self.ledger().unchanged_since(ticket).is_none() {
             return;
         }
         let fetched =
@@ -300,26 +298,21 @@ impl Shared {
                 return;
             }
         };
-        if !self.ledger().is_newest(ticket) {
+        let Some(before) = self.ledger().unchanged_since(ticket) else {
             debug!("Flow clipboard text superseded while it was fetched");
             return;
-        }
+        };
         let digest = TextDigest::of(&text);
-        let written = self
-            .access(move |clipboard| {
-                if clipboard.change_count() != before {
-                    return Ok(None);
-                }
-                clipboard.write_text(&text)?;
-                Ok(Some(clipboard.change_count()))
-            })
+        let replaced = self
+            .access(move |clipboard| clipboard.replace_text(&text, before))
             .await;
-        match written {
-            Some(Some(change)) => {
-                self.ledger().synced(peer, digest, change);
+        match replaced {
+            Some(Some(after)) => {
+                self.ledger()
+                    .received(connection.peer_key(), digest, before..=after);
                 info!("Flow clipboard text received");
             }
-            Some(None) => debug!("something was copied here while Flow fetched clipboard text"),
+            Some(None) => debug!("something was copied here after the Flow peer's text"),
             None => {}
         }
     }

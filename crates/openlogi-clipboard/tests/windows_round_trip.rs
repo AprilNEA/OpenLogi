@@ -20,18 +20,21 @@ use std::{
     io, iter, panic, ptr,
     sync::{Mutex, PoisonError},
     thread,
+    time::Duration,
 };
 
-use openlogi_clipboard::{ClipboardText, change_count, read_text, write_text};
+use openlogi_clipboard::{ClipboardError, ClipboardText, change_count, read_text, replace_text};
 use windows_sys::Win32::Foundation::GENERIC_ALL;
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 use windows_sys::Win32::System::StationsAndDesktops::{
     CreateDesktopW, CreateWindowStationW, GetProcessWindowStation, GetUserObjectInformationW,
     HWINSTA, SetProcessWindowStation, SetThreadDesktop, UOI_NAME,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
 
 /// The interactive window station, whose clipboard is the user's.
 const INTERACTIVE_STATION: &str = "WinSta0";
@@ -163,40 +166,70 @@ fn on_a_separate_clipboard(test: impl FnOnce() + Send + 'static) -> io::Result<(
     .unwrap_or_else(|panic| panic::resume_unwind(panic))
 }
 
-/// Adds `dword` to the clipboard in the format named `name`, as the program
-/// that placed the text would.
-fn mark(name: &str, dword: u32) -> io::Result<()> {
+/// Replaces whatever is on the clipboard.
+fn write_text(text: &str) -> Result<(), ClipboardError> {
+    replace_text(text, change_count()).map(|_| ())
+}
+
+/// Another program that holds the clipboard open until dropped.
+struct OtherProgram;
+
+impl OtherProgram {
+    fn open() -> io::Result<Self> {
+        // With a window: under Wine, two opens without one do not exclude each
+        // other.
+        // SAFETY: takes nothing.
+        let window = unsafe { GetDesktopWindow() };
+        // SAFETY: the desktop window outlives the call.
+        if unsafe { OpenClipboard(window) } == 0 {
+            return Err(failed("OpenClipboard"));
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for OtherProgram {
+    fn drop(&mut self) {
+        // SAFETY: closes the clipboard this thread opened in `open`.
+        unsafe { CloseClipboard() };
+    }
+}
+
+/// Adds `data` in `format` to the clipboard `_open` holds open.
+fn place(_open: &OtherProgram, format: u32, data: &[u16]) -> io::Result<()> {
+    // SAFETY: allocates from plain values.
+    let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, size_of_val(data)) };
+    if memory.is_null() {
+        return Err(failed("GlobalAlloc"));
+    }
+    // SAFETY: `memory` is the live object allocated above.
+    let target = unsafe { GlobalLock(memory) }.cast::<u16>();
+    if target.is_null() {
+        return Err(failed("GlobalLock"));
+    }
+    // SAFETY: `target` points at as many bytes as `data` has, aligned,
+    // locked, and apart from it.
+    unsafe { ptr::copy_nonoverlapping(data.as_ptr(), target, data.len()) };
+    // SAFETY: balances the GlobalLock above.
+    unsafe { GlobalUnlock(memory) };
+    // SAFETY: `_open` holds the clipboard open; on success it owns the
+    // unlocked `memory`, and a failed test leaks it with the process.
+    if unsafe { SetClipboardData(format, memory) }.is_null() {
+        return Err(failed("SetClipboardData"));
+    }
+    Ok(())
+}
+
+/// Adds the `DWORD` `value` to the clipboard in the format named `name`, as the
+/// program that placed the text would.
+fn mark(name: &str, value: u16) -> io::Result<()> {
     let name = wide(name);
     // SAFETY: `name` is NUL-terminated UTF-16 that outlives the call.
     let format = unsafe { RegisterClipboardFormatW(name.as_ptr()) };
     if format == 0 {
         return Err(failed("RegisterClipboardFormatW"));
     }
-    // SAFETY: allocates from plain values.
-    let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, size_of::<u32>()) };
-    if memory.is_null() {
-        return Err(failed("GlobalAlloc"));
-    }
-    // SAFETY: `memory` is the live object allocated above.
-    let data = unsafe { GlobalLock(memory) }.cast::<u32>();
-    if data.is_null() {
-        return Err(failed("GlobalLock"));
-    }
-    // SAFETY: `data` points at the object's four bytes, aligned and locked.
-    unsafe { data.write(dword) };
-    // SAFETY: balances the GlobalLock above.
-    unsafe { GlobalUnlock(memory) };
-    // SAFETY: a null owner is valid for an immediate open.
-    if unsafe { OpenClipboard(ptr::null_mut()) } == 0 {
-        return Err(failed("OpenClipboard"));
-    }
-    // SAFETY: this thread holds the clipboard open; on success it owns the
-    // unlocked `memory`, and a failed test leaks it with the process.
-    let placed = !unsafe { SetClipboardData(format, memory) }.is_null();
-    let error = (!placed).then(|| failed("SetClipboardData"));
-    // SAFETY: closes the clipboard this thread opened above.
-    unsafe { CloseClipboard() };
-    error.map_or(Ok(()), Err)
+    place(&OtherProgram::open()?, format, &[value, 0])
 }
 
 #[test]
@@ -261,14 +294,65 @@ fn text_its_program_keeps_private_is_not_read() {
 
 #[test]
 #[ignore = "changes the process window station; run explicitly"]
-fn the_change_count_moves_with_writes_and_not_with_reads() {
+fn a_later_copy_is_not_replaced() {
     on_a_separate_clipboard(|| {
-        write_text("first").expect("write text");
-        let written = change_count();
+        write_text("older").expect("write text");
+        let before = change_count();
         read_text(64).expect("read text");
-        assert_eq!(change_count(), written);
-        write_text("first").expect("write the same text");
-        assert_ne!(change_count(), written);
+        assert_eq!(change_count(), before, "reading changes nothing");
+        let after = replace_text("from a peer", before).expect("replace the text");
+        assert_eq!(after, Some(change_count()));
+        assert_ne!(after, Some(before));
+
+        assert_eq!(replace_text("late", before).expect("compare"), None);
+        assert_eq!(
+            read_text(64).expect("read text"),
+            ClipboardText::Text("from a peer".to_owned())
+        );
+    })
+    .expect("enter a non-interactive window station");
+}
+
+#[test]
+#[ignore = "changes the process window station; run explicitly"]
+fn text_already_there_keeps_its_other_formats() {
+    on_a_separate_clipboard(|| {
+        write_text("same").expect("write text");
+        // Reading reports the mark, so it shows whether the mark is still there.
+        mark("Clipboard Viewer Ignore", 1).expect("add a format");
+        write_text("same").expect("write the same text");
+        assert_eq!(read_text(64).expect("read text"), ClipboardText::Private);
+        write_text("same but longer").expect("write other text");
+        assert_eq!(
+            read_text(64).expect("read text"),
+            ClipboardText::Text("same but longer".to_owned())
+        );
+    })
+    .expect("enter a non-interactive window station");
+}
+
+/// Opening the clipboard waits for a program that has it open, and that program
+/// can be placing what the user just copied.
+#[test]
+#[ignore = "changes the process window station; run explicitly"]
+fn a_copy_that_finishes_while_the_replacement_waits_is_kept() {
+    on_a_separate_clipboard(|| {
+        write_text("older").expect("write text");
+        let before = change_count();
+        let other = OtherProgram::open().expect("open the clipboard");
+        let replacing = thread::spawn(move || replace_text("from a peer", before));
+        // Long enough to try, and shorter than the tries go on.
+        thread::sleep(Duration::from_millis(40));
+        assert!(!replacing.is_finished(), "it waits for the other program");
+        place(&other, u32::from(CF_UNICODETEXT), &wide("the user's copy")).expect("place the copy");
+        drop(other);
+
+        let replaced = replacing.join().expect("the replacing thread");
+        assert_eq!(replaced.expect("compare"), None);
+        assert_eq!(
+            read_text(64).expect("read text"),
+            ClipboardText::Text("the user's copy".to_owned())
+        );
     })
     .expect("enter a non-interactive window station");
 }

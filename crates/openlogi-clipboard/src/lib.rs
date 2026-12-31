@@ -87,17 +87,24 @@ pub fn read_text(max_bytes: usize) -> Result<ClipboardText, ClipboardError> {
 }
 
 /// A number that differs whenever the clipboard's contents changed in between.
+/// Does not block.
 ///
 /// Windows also counts the first read of contents their program renders on
-/// demand, so take the number to compare with after reading, not before.
+/// demand, so take the number that belongs to a text after reading it.
 #[must_use]
 pub fn change_count() -> u32 {
     platform::change_count()
 }
 
-/// Replaces the clipboard's contents with `text`.
-pub fn write_text(text: &str) -> Result<(), ClipboardError> {
-    platform::write_text(text)
+/// Puts `text` on the clipboard in place of its contents, unless they changed
+/// since [`change_count`] answered `unchanged_since`. No other program can copy
+/// anything between that check and the replacement. Contents that are this text
+/// already stay, with the formats they have.
+///
+/// Returns the change count with `text` on the clipboard, or `None` when the
+/// contents had changed.
+pub fn replace_text(text: &str, unchanged_since: u32) -> Result<Option<u32>, ClipboardError> {
+    platform::replace_text(text, unchanged_since)
 }
 
 #[cfg(test)]

@@ -98,6 +98,25 @@ impl Link {
     }
 }
 
+/// The peer answers `fetch` with `offered`.
+async fn answer(fetch: IncomingRpc, offered: &TextOffer) {
+    tokio::time::timeout(WAIT, serve_fetch(fetch, Some(offered)))
+        .await
+        .expect("the fetch is answered in time")
+        .unwrap();
+}
+
+/// Assert that `copied` is still what this clipboard offers, once the worker is
+/// done with what it was asked for before.
+async fn assert_kept(clipboard: &FakeClipboard, sync: &ClipboardSync, link: &Link, copied: &str) {
+    sync.offer(&link.ours);
+    assert_eq!(
+        link.next_announce().await.digest(),
+        Some(TextDigest::of(copied))
+    );
+    assert_eq!(clipboard.writes(), 0);
+}
+
 fn text(text: &str) -> ClipboardText {
     ClipboardText::Text(text.to_owned())
 }
@@ -119,7 +138,10 @@ async fn the_peer_fetches_the_text_it_was_offered_once() {
         };
         sync.serve(link.ours.peer_key(), rpc).await;
     };
-    let ((), fetched) = tokio::join!(serve, fetch_text(&link.peer, &announced));
+    let fetch = async { tokio::join!(serve, fetch_text(&link.peer, &announced)) };
+    let ((), fetched) = tokio::time::timeout(WAIT, fetch)
+        .await
+        .expect("the peer gets the text in time");
     assert_eq!(fetched.unwrap(), "copied");
 
     // The next announce is for the next copy: the peer has this text.
@@ -169,20 +191,23 @@ async fn announced_text_replaces_what_was_copied_here_before() {
     let offered = offer(1, "from the peer");
 
     link.announce(&sync, &offered).await;
-    serve_fetch(link.next_fetch().await, Some(&offered))
-        .await
-        .unwrap();
+    answer(link.next_fetch().await, &offered).await;
     clipboard.wait_for("from the peer").await;
 }
 
+/// It is fetched, so that the peer knows, but the copy here stays with the other
+/// formats it can have. It is not sent back either.
 #[tokio::test]
-async fn text_already_here_is_not_fetched() {
+async fn text_already_here_is_not_replaced() {
     let clipboard = FakeClipboard::holding_text("same on both");
     let (sync, link) = synced(&clipboard).await;
+    let offered = offer(1, "same on both");
 
-    link.announce(&sync, &offer(1, "same on both")).await;
-    let fetch = tokio::time::timeout(QUIET, link.peer.accept_rpc()).await;
-    assert!(fetch.is_err(), "nothing is fetched: {fetch:?}");
+    link.announce(&sync, &offered).await;
+    answer(link.next_fetch().await, &offered).await;
+    sync.offer(&link.ours);
+    let announce = tokio::time::timeout(QUIET, link.peer.accept_notification()).await;
+    assert!(announce.is_err(), "nothing is announced: {announce:?}");
     assert_eq!(clipboard.writes(), 0);
 }
 
@@ -195,15 +220,25 @@ async fn text_copied_here_during_a_fetch_is_kept() {
     link.announce(&sync, &offered).await;
     let fetch = link.next_fetch().await;
     clipboard.copy(text("copied here"));
-    serve_fetch(fetch, Some(&offered)).await.unwrap();
+    answer(fetch, &offered).await;
+    assert_kept(&clipboard, &sync, &link, "copied here").await;
+}
 
-    // The worker runs in order, so it is done with the fetch by then.
-    sync.offer(&link.ours);
-    assert_eq!(
-        link.next_announce().await.digest(),
-        Some(TextDigest::of("copied here"))
-    );
-    assert_eq!(clipboard.writes(), 0);
+/// The second text waits for the fetch of the first one when the user copies
+/// something. It was announced before that.
+#[tokio::test]
+async fn text_copied_here_while_a_fetch_waits_its_turn_is_kept() {
+    let clipboard = FakeClipboard::holding_text("older");
+    let (sync, link) = synced(&clipboard).await;
+    let (first, second) = (offer(1, "first"), offer(2, "second"));
+
+    link.announce(&sync, &first).await;
+    let fetch = link.next_fetch().await;
+    link.announce(&sync, &second).await;
+    clipboard.copy(text("copied here"));
+    answer(fetch, &first).await;
+    answer(link.next_fetch().await, &second).await;
+    assert_kept(&clipboard, &sync, &link, "copied here").await;
 }
 
 #[tokio::test]
@@ -215,11 +250,8 @@ async fn a_newer_announce_wins_over_the_text_being_fetched() {
     link.announce(&sync, &first).await;
     let fetch = link.next_fetch().await;
     link.announce(&sync, &second).await;
-    serve_fetch(fetch, Some(&first)).await.unwrap();
-
-    serve_fetch(link.next_fetch().await, Some(&second))
-        .await
-        .unwrap();
+    answer(fetch, &first).await;
+    answer(link.next_fetch().await, &second).await;
     clipboard.wait_for("second").await;
     assert_eq!(clipboard.writes(), 1, "the first text was not written");
 }

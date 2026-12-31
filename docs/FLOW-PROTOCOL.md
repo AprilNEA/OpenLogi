@@ -326,7 +326,9 @@ the keyboard that pastes it.
   `Error INVALID`.
 - Text is `text/plain;charset=utf-8`. OpenLogi neither offers nor fetches more
   than 1 MiB of it; larger text is skipped whole, never truncated. It always
-  announces `sha256`, so a receiver that already holds the text skips the fetch.
+  announces `sha256`. A receiver that already holds the text can skip the fetch,
+  but the holder then does not learn that both have it. OpenLogi therefore
+  fetches it and leaves its clipboard as it is.
 - A holder must not announce text its program marked as private, as password
   managers do. On Windows that is text placed with the clipboard format
   `ExcludeClipboardContentFromMonitorProcessing` or `Clipboard Viewer Ignore`,

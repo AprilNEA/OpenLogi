@@ -48,7 +48,7 @@ impl FakeClipboard {
         self.state().content.clone()
     }
 
-    /// How often Flow wrote to it.
+    /// How often Flow replaced its contents.
     pub(in crate::flow::runtime) fn writes(&self) -> usize {
         self.state().writes
     }
@@ -79,13 +79,26 @@ impl Clipboard for FakeClipboard {
         })
     }
 
-    fn write_text(&self, text: &str) -> Result<(), ClipboardError> {
+    fn replace_text(
+        &self,
+        text: &str,
+        unchanged_since: u32,
+    ) -> Result<Option<u32>, ClipboardError> {
         let mut state = self.state();
-        state.content = ClipboardText::Text(text.to_owned());
-        state.rendered = true;
-        state.changes += 1;
-        state.writes += 1;
-        Ok(())
+        if state.changes != unchanged_since {
+            return Ok(None);
+        }
+        if !state.rendered {
+            state.rendered = true;
+            state.changes += 1;
+        }
+        let text = ClipboardText::Text(text.to_owned());
+        if state.content != text {
+            state.content = text;
+            state.changes += 1;
+            state.writes += 1;
+        }
+        Ok(Some(state.changes))
     }
 
     fn change_count(&self) -> u32 {

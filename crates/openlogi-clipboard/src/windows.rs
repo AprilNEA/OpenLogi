@@ -72,7 +72,10 @@ pub(crate) fn change_count() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
-pub(crate) fn write_text(text: &str) -> Result<(), ClipboardError> {
+pub(crate) fn replace_text(
+    text: &str,
+    unchanged_since: u32,
+) -> Result<Option<u32>, ClipboardError> {
     let units = encode_units(text);
     // Filled before the clipboard is taken, so it is held open only for the
     // swap itself.
@@ -80,18 +83,28 @@ pub(crate) fn write_text(text: &str) -> Result<(), ClipboardError> {
     Locked::new(memory.0)?.units_mut()[..units.len()].copy_from_slice(&units);
 
     let format = u32::from(CF_UNICODETEXT);
-    let _open = OpenClipboardGuard::open()?;
-    // SAFETY: this thread holds the clipboard open.
-    if unsafe { EmptyClipboard() } == 0 {
-        return Err(os_error("empty"));
+    let open = OpenClipboardGuard::open()?;
+    // Only now: opening waits for a program that is just placing a copy.
+    if change_count() != unchanged_since {
+        return Ok(None);
     }
-    // SAFETY: this thread holds the clipboard open and just emptied it, and
-    // `memory` is an unlocked moveable object; on success the system owns it.
-    if unsafe { SetClipboardData(format, memory.0) }.is_null() {
-        return Err(os_error("write"));
+    let held = clipboard_data(&open, format)?.is_some_and(|held| held.units().starts_with(&units));
+    if !held {
+        // SAFETY: this thread holds the clipboard open.
+        if unsafe { EmptyClipboard() } == 0 {
+            return Err(os_error("empty"));
+        }
+        // SAFETY: this thread holds the clipboard open and just emptied it, and
+        // `memory` is an unlocked moveable object; on success the system owns
+        // it.
+        if unsafe { SetClipboardData(format, memory.0) }.is_null() {
+            return Err(os_error("write"));
+        }
+        memory.hand_over();
     }
-    memory.hand_over();
-    Ok(())
+    // Closed first, in case that counts as a change too.
+    drop(open);
+    Ok(Some(change_count()))
 }
 
 /// The text of a `CF_UNICODETEXT` buffer: UTF-16 up to the first NUL, which a

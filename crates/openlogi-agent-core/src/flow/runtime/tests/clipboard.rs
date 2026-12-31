@@ -84,6 +84,26 @@ async fn text_already_sent_does_not_replace_a_later_copy() {
     pair.stop().await;
 }
 
+/// Both start with the same text, so nothing has to be written. Both know then
+/// that the other one has it.
+#[tokio::test]
+async fn text_both_had_from_the_start_does_not_replace_a_later_copy() {
+    let left = FakeClipboard::holding_text("on both");
+    let right = FakeClipboard::holding_text("on both");
+    let mut pair = start(&left, &right).await;
+    cross_with_the_mouse(&mut pair, LEFT).await;
+
+    right.copy(ClipboardText::Absent);
+    cross_with_the_mouse(&mut pair, RIGHT).await;
+    cross_with_the_mouse(&mut pair, LEFT).await;
+    cross_with_the_mouse(&mut pair, RIGHT).await;
+    left.copy(ClipboardText::Text("copied later".to_owned()));
+    cross_with_the_mouse(&mut pair, LEFT).await;
+    right.wait_for("copied later").await;
+    assert_eq!((left.writes(), right.writes()), (0, 1));
+    pair.stop().await;
+}
+
 /// The user is on the right host already when the keyboard follows there. Text
 /// that lands on the left clipboard meanwhile must not replace theirs.
 #[tokio::test]

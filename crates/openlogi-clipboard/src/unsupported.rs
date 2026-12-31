@@ -14,6 +14,9 @@ pub(crate) const fn change_count() -> u32 {
     0
 }
 
-pub(crate) fn write_text(_text: &str) -> Result<(), ClipboardError> {
+pub(crate) fn replace_text(
+    _text: &str,
+    _unchanged_since: u32,
+) -> Result<Option<u32>, ClipboardError> {
     Err(ClipboardError::Unsupported)
 }

@@ -29,7 +29,9 @@ windows-sys = { workspace = true, features = [
   "Win32_Security",
   "Win32_System_DataExchange",
   "Win32_System_Memory",
+  "Win32_System_Ole",
   "Win32_System_StationsAndDesktops",
+  "Win32_UI_WindowsAndMessaging",
 ] }
 
 [lints]
