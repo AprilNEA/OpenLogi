@@ -258,7 +258,7 @@ mod tests {
                     .iter()
                     .map(|&(key, _, flags)| (key, flags))
                     .collect::<Vec<_>>(),
-                [(0xa3, 3), (vk, 2), (vk, 0), (0xa3, 1)]
+                [(vk, 2), (0xa3, 3), (vk, 0), (0xa3, 1)]
             );
         }
         for (vk, scan) in [(VK_RCONTROL, 0x1d), (VK_RMENU, 0x38), (VK_RWIN, 0x5c)] {
