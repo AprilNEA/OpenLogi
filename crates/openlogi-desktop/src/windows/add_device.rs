@@ -33,7 +33,7 @@ use gpui_kit::component::{
     spinner::Spinner,
     v_flex,
 };
-use openlogi_core::device::ReceiverInfo;
+use openlogi_core::device::{ReceiverInfo, ReceiverUid};
 use openlogi_core::hid::{Click, PasskeyMethod, ReceiverSelector, find_receiver};
 use openlogi_ipc::{FoundDevice, PairingFailure, PairingPhase};
 
@@ -344,7 +344,11 @@ impl AddDeviceView {
             .collect();
         let mut col = v_flex().w_full().gap_3();
         if receivers.is_empty() {
-            return col.child(hint(tr!("pairing.connect_receiver"), pal));
+            return col.child(hint(tr!("pairing.connect_receiver"), pal)).child(
+                div()
+                    .debug_selector(|| "pairing-bluetooth-help".into())
+                    .child(hint(tr!("device.device_connection_help"), pal)),
+            );
         }
         for (child, receiver) in receivers.into_iter().enumerate() {
             let Some(selector) = receiver_selector(&receiver) else {
@@ -378,7 +382,7 @@ fn receiver_element_id(receiver: &ReceiverInfo) -> String {
     format!(
         "pairing-receiver-{:04x}-{}",
         receiver.product_id,
-        receiver.unique_id.as_deref().unwrap_or_default()
+        receiver.unique_id.as_ref().map_or("", ReceiverUid::as_str)
     )
 }
 
@@ -387,8 +391,8 @@ fn receiver_label(receiver: &ReceiverInfo) -> SharedString {
     // full hardware identifier in the normal pairing UI.
     let suffix: String = receiver
         .unique_id
-        .as_deref()
-        .unwrap_or_default()
+        .as_ref()
+        .map_or("", ReceiverUid::as_str)
         .chars()
         .rev()
         .take(4)

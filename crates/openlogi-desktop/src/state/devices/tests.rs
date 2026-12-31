@@ -1,6 +1,6 @@
 use openlogi_core::config::{Config, DeviceConfig, LinkConfig};
 use openlogi_core::device::{
-    DeviceInventory, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice,
+    DeviceInventory, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice, UnitId,
 };
 
 use crate::services::assets::AssetResolver;
@@ -87,7 +87,7 @@ fn receiver_inventory() -> DeviceInventory {
             model_info: Some(DeviceModelInfo {
                 entity_count: 1,
                 serial_number: None,
-                unit_id: [0x6b, 0xe9, 0xd3, 0x00],
+                unit_id: [0x6b, 0xe9, 0xd3, 0x00].into(),
                 transports: DeviceTransports::default(),
                 model_ids: [0xb034, 0, 0],
                 extended_model_id: 2,
@@ -117,7 +117,7 @@ fn cabled_inventory() -> DeviceInventory {
             model_info: Some(DeviceModelInfo {
                 entity_count: 1,
                 serial_number: None,
-                unit_id: [0x6b, 0xe9, 0xd3, 0x00],
+                unit_id: [0x6b, 0xe9, 0xd3, 0x00].into(),
                 transports: DeviceTransports::default(),
                 model_ids: [0xc08d, 0, 0],
                 extended_model_id: 2,
@@ -171,7 +171,7 @@ fn records_keep_the_registered_receiver_family() {
 fn an_adopted_card_takes_its_receiver_family_from_the_live_route() {
     let mut known = online_record("unit:6be9d300");
     known.route = Some(DeviceRoute::Unifying {
-        receiver_uid: "DA2699E1".to_string(),
+        receiver_uid: "DA2699E1".into(),
         slot: 1,
     });
     known.receiver_brand = Some(ReceiverBrand::Lightspeed);
@@ -205,7 +205,7 @@ pub(super) fn online_record(key: &str) -> DeviceRecord {
         codename: None,
         wpid: None,
         serial_number: None,
-        unit_id: [1; 4],
+        unit_id: [1; 4].into(),
         driver_id: None,
         registry_model_id: None,
         route: None,
@@ -252,7 +252,7 @@ fn folding_two_routes_keeps_the_leftover_pairings() {
     // A live direct link replacing the receiver record must not drop the
     // receiver's leftover slots, or the card stops offering their cleanup.
     let leftover = DeviceRoute::Bolt {
-        receiver_uid: "aabb".to_string(),
+        receiver_uid: "aabb".into(),
         slot: 2,
     };
     for live_first in [true, false] {
@@ -355,7 +355,7 @@ fn standalone_registry_identity_is_preserved_without_hidpp_model_info() {
         display_name: "Future Litra model".into(),
         manufacturer: Some("Logi".into()),
         serial_number: Some("beam-1".into()),
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         kind: DeviceKind::Light,
         online: true,
         capabilities: None,
@@ -390,7 +390,7 @@ fn no_model_info_uses_receiver_slot_as_config_key() {
     assert_eq!(list[0].config_key, "receiver:da2699e1:slot:1");
     assert_eq!(list[0].model_key, "wpid4076");
     assert!(list[0].serial_number.is_none());
-    assert_eq!(list[0].unit_id, [0u8; 4]);
+    assert_eq!(list[0].unit_id, UnitId::UNKNOWN);
 }
 
 #[test]
@@ -499,7 +499,7 @@ fn model_info(ext: u8, pid: u16) -> DeviceModelInfo {
     DeviceModelInfo {
         entity_count: 0,
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         transports: DeviceTransports::default(),
         model_ids: [pid, 0, 0],
         extended_model_id: ext,
@@ -593,7 +593,7 @@ fn placeholders_for_absent_receivers_are_hidden() {
         &mut list,
         [("receiver:aabb:slot:1", &id)].into_iter(),
         &resolver,
-        &HashSet::from(["aabb".to_string()]),
+        &HashSet::from(["aabb".into()]),
         &Config::default(),
     );
     assert_eq!(list.len(), 1);
@@ -626,7 +626,7 @@ fn adopted_placeholder_is_hidden_when_its_linked_receiver_is_absent() {
         &mut list,
         [("unit:6be9d300", &id)].into_iter(),
         &resolver,
-        &HashSet::from(["aabb".to_string()]),
+        &HashSet::from(["aabb".into()]),
         &config,
     );
     assert_eq!(list.len(), 1);

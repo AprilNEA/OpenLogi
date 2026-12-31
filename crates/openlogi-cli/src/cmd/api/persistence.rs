@@ -62,7 +62,7 @@ impl Save {
                 )
             })?;
         let identity = DeviceIdentity::from_parts(model.serial_number.as_deref(), model.unit_id);
-        if identity.config_key().is_none() {
+        if identity.physical_key().is_none() {
             return Err(ApiError::new(
                 Code::IdentityUnavailable,
                 "device has no persistent physical identity",

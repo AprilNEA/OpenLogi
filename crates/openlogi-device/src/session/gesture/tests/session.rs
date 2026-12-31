@@ -8,6 +8,7 @@ use crate::channel::scripted::{
 };
 use hidpp::channel::HidppChannel;
 use hidpp::feature::CreatableFeature as _;
+use hidpp::protocol::v20::FeatureIndex;
 use openlogi_core::hid::ProfileIndex;
 use std::sync::Mutex;
 
@@ -25,7 +26,9 @@ async fn capture_roles_keep_the_firmware_write_order() {
         None,
     ));
     let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let spec = CaptureSpec {
         controls: vec![
             captured(0x0052, ButtonId::MiddleClick, CaptureRole::WheelHold),
@@ -66,7 +69,9 @@ async fn alternate_gesture_control_arming_respects_mode_and_capabilities() {
                     None,
                 ));
                 let channel = scripted_channel(raw).await;
-                let device = Device::new(channel.clone(), 0xff).await.unwrap();
+                let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+                    .await
+                    .unwrap();
                 let sources: Vec<_> = GESTURE_SOURCE_BUTTONS
                     .into_iter()
                     .filter(|(_, button)| *button == ButtonId::GestureButton)
@@ -143,7 +148,9 @@ async fn dpi_gesture_arming_never_overwrites_raw_xy_with_plain_diversion() {
                 None,
             ));
             let channel = scripted_channel(raw).await;
-            let device = Device::new(channel.clone(), 0xff).await.unwrap();
+            let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+                .await
+                .unwrap();
             let spec = CaptureSpec {
                 controls: if gestures {
                     vec![captured(cid, ButtonId::DpiToggle, CaptureRole::Gesture)]
@@ -210,7 +217,9 @@ async fn m720_gesture_button_arms_from_its_reported_control_table() {
             None,
         ));
         let channel = scripted_channel(raw).await;
-        let device = Device::new(channel.clone(), 0xff).await.unwrap();
+        let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+            .await
+            .unwrap();
         let spec = if gestures {
             CaptureSpec {
                 controls: vec![captured(cid, ButtonId::GestureButton, CaptureRole::Source)],
@@ -270,7 +279,9 @@ async fn a_gesture_source_without_raw_xy_still_delivers_its_click() {
         None,
     ));
     let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let spec = CaptureSpec {
         controls: vec![captured(cid, ButtonId::GestureButton, CaptureRole::Source)],
         ..CaptureSpec::default()
@@ -339,7 +350,9 @@ async fn diverted_buttons_are_what_arming_wrote_not_what_was_requested() {
         None,
     ));
     let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let spec = CaptureSpec {
         controls: vec![
             captured(BACK_CID, ButtonId::Back, CaptureRole::Press),
@@ -396,7 +409,7 @@ async fn pending_restore_waits_for_a_replacement_then_undiverts_through_it() {
         &retired,
         crate::session::capture_restore::CaptureRestorePlan {
             reprog: ReprogRestore::new(
-                0x22,
+                FeatureIndex::new(0x22),
                 vec![ArmedReporting::pointer(
                     reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
                     reporting(false, None),
@@ -483,7 +496,7 @@ fn diverted_gesture(
         &retired,
         crate::session::capture_restore::CaptureRestorePlan {
             reprog: ReprogRestore::new(
-                0x22,
+                FeatureIndex::new(0x22),
                 vec![ArmedReporting::pointer(
                     reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
                     reporting(false, None),
@@ -502,11 +515,11 @@ fn diverted_gesture(
 #[tokio::test]
 async fn pending_restore_follows_receiver_and_direct_transport_handoffs() {
     let bolt = DeviceRoute::Bolt {
-        receiver_uid: "receiver-a".to_owned(),
+        receiver_uid: "receiver-a".into(),
         slot: 4,
     };
     let other_bolt = DeviceRoute::Bolt {
-        receiver_uid: "receiver-b".to_owned(),
+        receiver_uid: "receiver-b".into(),
         slot: 2,
     };
     let direct = DeviceRoute::Direct {
@@ -559,11 +572,11 @@ async fn pending_restore_follows_receiver_and_direct_transport_handoffs() {
 #[tokio::test]
 async fn pending_restore_remembers_a_successor_route_that_appears_later() {
     let retired_route = DeviceRoute::Bolt {
-        receiver_uid: "receiver-a".to_owned(),
+        receiver_uid: "receiver-a".into(),
         slot: 4,
     };
     let successor_route = DeviceRoute::Bolt {
-        receiver_uid: "receiver-b".to_owned(),
+        receiver_uid: "receiver-b".into(),
         slot: 2,
     };
     let (retired_raw, _) = ScriptedRawHidChannel::with_responder(|_| None);
@@ -599,11 +612,11 @@ async fn pending_restore_remembers_a_successor_route_that_appears_later() {
 #[tokio::test]
 async fn pending_handoff_can_follow_the_mouse_back_to_its_original_route() {
     let retired_route = DeviceRoute::Bolt {
-        receiver_uid: "receiver-a".to_owned(),
+        receiver_uid: "receiver-a".into(),
         slot: 4,
     };
     let absent_successor_route = DeviceRoute::Bolt {
-        receiver_uid: "receiver-b".to_owned(),
+        receiver_uid: "receiver-b".into(),
         slot: 2,
     };
     let (retired_raw, retired_handle) =
@@ -637,15 +650,15 @@ async fn pending_handoff_can_follow_the_mouse_back_to_its_original_route() {
 #[tokio::test]
 async fn pending_handoff_replaces_a_stale_route_with_the_latest_publication() {
     let origin = DeviceRoute::Bolt {
-        receiver_uid: "receiver-a".to_owned(),
+        receiver_uid: "receiver-a".into(),
         slot: 4,
     };
     let stale = DeviceRoute::Bolt {
-        receiver_uid: "receiver-b".to_owned(),
+        receiver_uid: "receiver-b".into(),
         slot: 2,
     };
     let latest = DeviceRoute::Bolt {
-        receiver_uid: "receiver-c".to_owned(),
+        receiver_uid: "receiver-c".into(),
         slot: 1,
     };
     let (origin_raw, origin_handle) = ScriptedRawHidChannel::with_responder(|_| None);
@@ -697,7 +710,7 @@ async fn replace_mid_restore(replies: bool) {
         &retired,
         crate::session::capture_restore::CaptureRestorePlan {
             reprog: ReprogRestore::new(
-                0x22,
+                FeatureIndex::new(0x22),
                 vec![ArmedReporting::pointer(
                     reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
                     reporting(false, None),
@@ -768,7 +781,7 @@ async fn failed_setup_rollback_returns_its_restore_capability() {
         &shared,
         crate::session::capture_restore::CaptureRestorePlan {
             reprog: ReprogRestore::new(
-                0x22,
+                FeatureIndex::new(0x22),
                 vec![ArmedReporting::pointer(
                     reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
                     reporting(false, None),
@@ -825,7 +838,7 @@ async fn an_offline_receiver_slot_restores_on_return_to_the_same_usb_channel() {
         &shared,
         crate::session::capture_restore::CaptureRestorePlan {
             reprog: ReprogRestore::new(
-                0x22,
+                FeatureIndex::new(0x22),
                 vec![ArmedReporting::pointer(
                     reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
                     reporting(false, None),
@@ -992,7 +1005,7 @@ async fn a_dead_channel_stop_reports_the_channel_and_restores_on_the_replacement
 #[tokio::test]
 async fn a_dead_receiver_slot_stop_restores_through_the_receiver() {
     let route = DeviceRoute::Bolt {
-        receiver_uid: "receiver-a".to_owned(),
+        receiver_uid: "receiver-a".into(),
         slot: 1,
     };
     let registry = ChannelRegistry::default();
@@ -1076,7 +1089,9 @@ async fn a_failed_thumbwheel_wake_write_ends_capture() {
             responder(request)
         });
         let channel = scripted_channel(raw).await;
-        let device = Device::new(channel.clone(), 0xff).await.unwrap();
+        let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+            .await
+            .unwrap();
         let mut armed = ArmedControls::default();
         arm_controls_into(&device, &channel, 0xff, &thumbwheel_spec(), &mut armed)
             .await
@@ -1102,7 +1117,9 @@ async fn arm_then_restore_thumbwheel(status: [u8; 2]) -> Vec<[u8; 2]> {
         channel.clone(),
     );
     let shared = SharedChannel::new(channel.clone(), route);
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let mut armed = ArmedControls::default();
     arm_controls_into(&device, &channel, 0xff, &thumbwheel_spec(), &mut armed)
         .await
@@ -1157,7 +1174,9 @@ async fn a_thumbwheel_refusing_its_info_read_is_left_native() {
     let (raw, handle) =
         ScriptedRawHidChannel::with_dynamic_responder(thumbwheel_responder([0x00, 0x00], false));
     let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let mut armed = ArmedControls::default();
     arm_controls_into(&device, &channel, 0xff, &thumbwheel_spec(), &mut armed)
         .await
@@ -1178,7 +1197,9 @@ async fn a_transport_failure_reading_thumbwheel_info_fails_arming_before_any_div
         is_thumbwheel_info_read,
     );
     let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let mut armed = ArmedControls::default();
     arm_controls_into(&device, &channel, 0xff, &thumbwheel_spec(), &mut armed)
         .await
@@ -1223,7 +1244,9 @@ async fn host_rearm_reports_a_spy_that_did_not_start() {
         }
     });
     let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let spec = CaptureSpec {
         onboard: Some(OnboardTarget::Host(HostMode {
             slots: vec![(ButtonId::G9, SlotRoute::Captured)],
@@ -1435,7 +1458,9 @@ fn profile_spec() -> CaptureSpec {
 }
 
 async fn arm(channel: &Arc<HidppChannel>, spec: &CaptureSpec) -> ArmedControls {
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let mut armed = ArmedControls::default();
     arm_controls_into(&device, channel, 0xff, spec, &mut armed)
         .await
@@ -1466,7 +1491,7 @@ async fn leaving_host_mode_writes_back_the_mapping_it_found() {
     );
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
-    assert!(restore.restore_on(&channel, 0xff).await);
+    assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);
 
     let mut mouse = mouse.lock().unwrap();
     assert_eq!(
@@ -1496,7 +1521,7 @@ async fn arming_from_host_mode_reads_no_mapping_and_exit_writes_none() {
     );
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
-    assert!(restore.restore_on(&channel, 0xff).await);
+    assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);
 
     assert_eq!(
         mouse.lock().unwrap().take_seen(),
@@ -1522,7 +1547,7 @@ async fn rearm_in_host_mode_keeps_the_original_baseline() {
     );
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
-    assert!(restore.restore_on(&channel, 0xff).await);
+    assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);
     assert_eq!(mouse.lock().unwrap().mapping, SPARSE);
 }
 
@@ -1541,7 +1566,7 @@ async fn rearm_after_a_power_cycle_takes_the_fresh_mapping() {
     armed.rearm().await.expect("rearm succeeds");
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
-    assert!(restore.restore_on(&channel, 0xff).await);
+    assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);
     assert_eq!(mouse.lock().unwrap().mapping, [1, 2, 0, 0, 7]);
 }
 
@@ -1557,7 +1582,7 @@ async fn rearm_finding_our_own_table_onboard_keeps_the_original_baseline() {
     armed.rearm().await.expect("rearm succeeds");
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
-    assert!(restore.restore_on(&channel, 0xff).await);
+    assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);
     assert_eq!(mouse.lock().unwrap().mapping, SPARSE);
 }
 
@@ -1570,7 +1595,7 @@ async fn first_arm_finding_our_own_table_onboard_holds_no_baseline() {
     mouse.lock().unwrap().take_seen();
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
-    assert!(restore.restore_on(&channel, 0xff).await);
+    assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);
 
     assert_eq!(
         mouse.lock().unwrap().take_seen(),
@@ -1592,7 +1617,7 @@ async fn a_failed_reread_after_a_power_cycle_keeps_the_held_baseline() {
     armed.rearm().await.expect("rearm succeeds");
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
-    assert!(restore.restore_on(&channel, 0xff).await);
+    assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);
     assert_eq!(mouse.lock().unwrap().mapping, SPARSE);
 }
 
@@ -1604,7 +1629,7 @@ async fn a_profile_after_a_restored_host_session_finds_the_mouse_onboard() {
     mouse.lock().unwrap().take_seen();
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
-    assert!(restore.restore_on(&channel, 0xff).await);
+    assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);
     arm(&channel, &profile_spec()).await;
 
     assert_eq!(
@@ -1628,7 +1653,7 @@ async fn a_failed_baseline_read_still_arms() {
         mouse.lock().unwrap().take_seen();
 
         let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
-        assert!(restore.restore_on(&channel, 0xff).await);
+        assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);
 
         assert_eq!(
             mouse.lock().unwrap().take_seen(),
@@ -1642,7 +1667,9 @@ async fn a_failed_baseline_read_still_arms() {
 #[tokio::test]
 async fn a_failed_host_mapping_write_keeps_the_baseline_for_rollback() {
     let (channel, _) = scripted_mouse(MODE_ONBOARD, &SPARSE, Fault::SetMapping).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let mut armed = ArmedControls::default();
     arm_controls_into(&device, &channel, 0xff, &three_slot_host_spec(), &mut armed)
         .await
@@ -1650,7 +1677,7 @@ async fn a_failed_host_mapping_write_keeps_the_baseline_for_rollback() {
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
 
     let (reachable, mouse) = scripted_mouse(MODE_HOST, &[0; 5], Fault::None).await;
-    assert!(restore.restore_on(&reachable, 0xff).await);
+    assert!(restore.restore_on(&reachable, DeviceIndex::DIRECT).await);
     assert_eq!(mouse.lock().unwrap().mapping, SPARSE);
 }
 
@@ -1663,7 +1690,7 @@ async fn a_failed_mapping_restore_still_leaves_host_mode() {
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
 
     let (failing, mouse) = scripted_mouse(MODE_HOST, &[0; 5], Fault::SetMapping).await;
-    assert!(!restore.restore_on(&failing, 0xff).await);
+    assert!(!restore.restore_on(&failing, DeviceIndex::DIRECT).await);
     assert_eq!(
         mouse.lock().unwrap().take_seen(),
         [
@@ -1672,7 +1699,7 @@ async fn a_failed_mapping_restore_still_leaves_host_mode() {
         ]
     );
 
-    assert!(restore.restore_on(&failing, 0xff).await);
+    assert!(restore.restore_on(&failing, DeviceIndex::DIRECT).await);
     assert!(mouse.lock().unwrap().take_seen().is_empty());
 }
 
@@ -1701,7 +1728,7 @@ async fn restoring_an_onboard_mouse_writes_no_mapping_and_succeeds() {
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
 
     let (onboard, mouse) = scripted_mouse(MODE_ONBOARD, &FOUND, Fault::None).await;
-    assert!(restore.restore_on(&onboard, 0xff).await);
+    assert!(restore.restore_on(&onboard, DeviceIndex::DIRECT).await);
     assert!(mouse.lock().unwrap().take_seen().is_empty());
 }
 
@@ -1713,7 +1740,7 @@ async fn a_failed_mode_read_still_restores_the_mapping_and_the_mode() {
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
 
     let (unreadable, mouse) = scripted_mouse(MODE_HOST, &[0; 5], Fault::GetMode).await;
-    assert!(restore.restore_on(&unreadable, 0xff).await);
+    assert!(restore.restore_on(&unreadable, DeviceIndex::DIRECT).await);
 
     assert_eq!(
         mouse.lock().unwrap().take_seen(),
@@ -1739,7 +1766,7 @@ async fn zero_slots_write_no_mapping() {
     mouse.lock().unwrap().take_seen();
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
-    assert!(restore.restore_on(&channel, 0xff).await);
+    assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);
     assert_eq!(
         mouse.lock().unwrap().take_seen(),
         [(SET_MODE_SEEN, vec![MODE_ONBOARD, 0, 0])]

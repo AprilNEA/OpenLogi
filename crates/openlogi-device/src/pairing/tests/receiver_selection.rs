@@ -135,7 +135,7 @@ async fn route_selection_reports_an_open_error() {
             &backend,
             &ReceiverTarget::Route {
                 family: ReceiverProtocol::Unifying,
-                uid: "11223344",
+                uid: &"11223344".into(),
             }
         )
         .await,
@@ -509,17 +509,9 @@ async fn listing_reports_the_unique_id_of_every_receiver_family() {
     assert_eq!(
         listed,
         vec![
-            (
-                ReceiverProtocol::Unifying,
-                0xc52b,
-                Some(UNIFYING_A.to_owned())
-            ),
-            (
-                ReceiverProtocol::Unifying,
-                0xc52b,
-                Some(UNIFYING_B.to_owned())
-            ),
-            (ReceiverProtocol::Bolt, 0xc548, Some(BOLT_A.to_owned())),
+            (ReceiverProtocol::Unifying, 0xc52b, Some(UNIFYING_A.into())),
+            (ReceiverProtocol::Unifying, 0xc52b, Some(UNIFYING_B.into())),
+            (ReceiverProtocol::Bolt, 0xc548, Some(BOLT_A.into())),
         ],
         "each listed ID must be one a `ReceiverUid` selection can name"
     );

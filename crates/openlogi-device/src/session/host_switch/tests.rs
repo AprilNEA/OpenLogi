@@ -1,6 +1,7 @@
 use std::sync::{Arc, OnceLock};
 
 use hidpp::channel::HidppChannel;
+use openlogi_core::device::UnitId;
 
 use hidpp::feature::change_host::HostChangeRequest;
 use tokio::sync::{mpsc, oneshot};
@@ -23,7 +24,9 @@ use crate::replay::ReplayChannelHandle;
 use crate::reprog_controls::{
     self, AnalyticsKeyEvent, CidInfo, CidReporting, ControlId, ReprogControlsEvent,
 };
-use crate::{ChannelRegistry, DeviceRoute, SharedChannel, device_io_channel};
+use crate::{
+    ChannelRegistry, DeviceIndex, DeviceRoute, FeatureIndex, SharedChannel, device_io_channel,
+};
 
 const CHANGE_HOST_INDEX: u8 = 0x04;
 const HOSTS_INFO_INDEX: u8 = 0x05;
@@ -157,7 +160,7 @@ async fn switching_to_an_unpaired_slot_is_refused() {
     // fire-and-forget — the device would simply leave and not come back.
     let channel = scripted_channel(keyboard_with_an_empty_third_slot).await;
 
-    let Err(error) = prepare_host_change_on(&channel, 1, 2).await else {
+    let Err(error) = prepare_host_change_on(&channel, DeviceIndex::new(1), 2).await else {
         panic!("an unpaired slot must not be switched to");
     };
 
@@ -177,7 +180,7 @@ async fn a_stuck_empty_status_does_not_override_a_nonzero_name_length() {
     // really paired, so the switch must still be allowed.
     let channel = scripted_channel(keyboard_with_stuck_empty_status).await;
 
-    let change = prepare_host_change_on(&channel, 1, 2)
+    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), 2)
         .await
         .expect("a nonzero name length must override a stuck Empty status");
 
@@ -188,7 +191,7 @@ async fn a_stuck_empty_status_does_not_override_a_nonzero_name_length() {
 async fn switching_to_a_paired_slot_proceeds() {
     let channel = scripted_channel(keyboard_with_an_empty_third_slot).await;
 
-    let change = prepare_host_change_on(&channel, 1, 1)
+    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), 1)
         .await
         .expect("a paired slot must be switchable");
 
@@ -216,11 +219,11 @@ fn wrote_set_current_host(handle: &ReplayChannelHandle, host: u8) -> bool {
     })
 }
 
-const UNIT: [u8; 4] = [0, 1, 0xe2, 0x40];
-const REPLACEMENT_UNIT: [u8; 4] = [0, 9, 0x00, 0x01];
+const UNIT: UnitId = UnitId::new([0, 1, 0xe2, 0x40]);
+const REPLACEMENT_UNIT: UnitId = UnitId::new([0, 9, 0x00, 0x01]);
 const DEVICE_INFORMATION_INDEX: u8 = 0x09;
 
-fn keyboard_reporting(request: &[u8], unit: [u8; 4]) -> Option<Vec<u8>> {
+fn keyboard_reporting(request: &[u8], unit: UnitId) -> Option<Vec<u8>> {
     if request.len() >= 7 && matches!(request[0], 0x10 | 0x11) {
         match (request[2], request[3] >> 4) {
             (0x00, 0x00) if request[4..6] == [0x00, 0x03] => {
@@ -238,7 +241,7 @@ fn keyboard_reporting(request: &[u8], unit: [u8; 4]) -> Option<Vec<u8>> {
                 let mut response = vec![0u8; 20];
                 response[0] = 0x11;
                 response[1..4].copy_from_slice(&request[1..4]);
-                response[5..9].copy_from_slice(&unit);
+                response[5..9].copy_from_slice(unit.as_bytes());
                 return Some(response);
             }
             _ => {}
@@ -288,7 +291,7 @@ async fn a_replacement_device_on_the_route_is_not_switched() {
 async fn an_unknown_unit_id_skips_the_comparison() {
     let (shared, handle) = shared_device(keyboard_replaced_by_another_unit).await;
 
-    switch_host_on_unit(&shared, 1, [0; 4])
+    switch_host_on_unit(&shared, 1, UnitId::UNKNOWN)
         .await
         .expect("a zero unit ID names nothing to compare against");
 
@@ -380,9 +383,14 @@ async fn a_failed_preparation_tells_whether_the_device_is_here() {
 async fn a_preparation_out_of_time_tells_whether_the_device_is_here() {
     let quiet = scripted_channel(keyboard_silent_on_host_info).await;
     let budget = std::time::Duration::from_secs(1);
-    let error = prepare_host_change_within(std::future::ready(Ok(quiet)), 1, 1, budget)
-        .await
-        .err();
+    let error = prepare_host_change_within(
+        std::future::ready(Ok(quiet)),
+        DeviceIndex::new(1),
+        1,
+        budget,
+    )
+    .await
+    .err();
     assert!(
         matches!(
             error,
@@ -395,9 +403,10 @@ async fn a_preparation_out_of_time_tells_whether_the_device_is_here() {
 
     let away = scripted_channel(|_| None).await;
     let budget = std::time::Duration::from_millis(100);
-    let error = prepare_host_change_within(std::future::ready(Ok(away)), 1, 1, budget)
-        .await
-        .err();
+    let error =
+        prepare_host_change_within(std::future::ready(Ok(away)), DeviceIndex::new(1), 1, budget)
+            .await
+            .err();
     assert!(
         matches!(
             error,
@@ -429,7 +438,7 @@ async fn a_device_without_hosts_info_is_still_switched() {
     // does not implement it.
     let channel = scripted_channel(keyboard_without_hosts_info).await;
 
-    let change = prepare_host_change_on(&channel, 1, 2)
+    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), 2)
         .await
         .expect("a device that cannot report slot status must still switch");
 
@@ -443,7 +452,7 @@ async fn a_failed_hosts_info_lookup_does_not_block_the_switch() {
     // pairing status is unknowable, which is not a reason to refuse.
     let channel = scripted_channel(keyboard_erroring_on_hosts_info_lookup).await;
 
-    let change = prepare_host_change_on(&channel, 1, 2)
+    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), 2)
         .await
         .expect("an errored feature lookup must not abort the switch");
 
@@ -457,7 +466,7 @@ async fn an_unreadable_slot_status_does_not_block_the_switch() {
     // turn a transient read failure into a dead host key.
     let channel = scripted_channel(keyboard_erroring_on_slot_status).await;
 
-    let change = prepare_host_change_on(&channel, 1, 2)
+    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), 2)
         .await
         .expect("an errored status read must not abort the switch");
 
@@ -473,7 +482,7 @@ async fn an_unanswered_slot_status_does_not_use_up_the_switch_budget() {
         scripted_channel(|request| scripted_keyboard(request, SlotStatus::ReadIgnored)).await;
     let started = tokio::time::Instant::now();
 
-    let change = prepare_host_change_on(&channel, 1, 2)
+    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), 2)
         .await
         .expect("an unanswered status read must not abort the switch");
 
@@ -491,7 +500,7 @@ async fn a_switch_to_the_current_host_never_consults_slot_status() {
     // unpaired-looking slot is not blocked from staying put.
     let channel = scripted_channel(keyboard_with_an_empty_third_slot).await;
 
-    let change = prepare_host_change_on(&channel, 1, 0)
+    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), 0)
         .await
         .expect("staying on the current host is always fine");
 
@@ -538,8 +547,9 @@ async fn pending_restore_recovers_only_through_a_new_current_publication() {
     let retired_channel = raw_scripted_channel(retired_raw).await;
     let retired = SharedChannel::new(retired_channel.clone(), route.clone());
     registry.replace_node(node.clone(), [route.clone()], retired_channel);
-    let pending = PendingHostSwitchRestore::new(&retired, 0x22, vec![armed_control()])
-        .expect("one armed control must require restoration");
+    let pending =
+        PendingHostSwitchRestore::new(&retired, FeatureIndex::new(0x22), vec![armed_control()])
+            .expect("one armed control must require restoration");
 
     let pending = match pending.retry(&registry).await {
         HostSwitchRestoreOutcome::RestorePending(pending) => pending,
@@ -579,7 +589,8 @@ async fn suspended_partial_arm_rollback_returns_pending_without_writes() {
     let channel = raw_scripted_channel(raw).await;
     let shared = SharedChannel::new(channel.clone(), route.clone());
     registry.replace_node(node, [route], channel);
-    let pending = PendingHostSwitchRestore::new(&shared, 0x22, vec![armed_control()]);
+    let pending =
+        PendingHostSwitchRestore::new(&shared, FeatureIndex::new(0x22), vec![armed_control()]);
     let (signal, gate) = device_io_channel();
     assert!(signal.suspend());
 
@@ -975,7 +986,7 @@ fn diverted_report(held: &[u8]) -> Vec<u8> {
 
 fn bolt_route(slot: u8) -> DeviceRoute {
     DeviceRoute::Bolt {
-        receiver_uid: "cafe".to_owned(),
+        receiver_uid: "cafe".into(),
         slot,
     }
 }
@@ -1677,7 +1688,7 @@ fn a_departure_queued_before_the_channel_changed_still_moves_the_linked_devices(
 #[tokio::test]
 async fn an_offline_receiver_slot_keeps_a_queued_departure_but_drops_a_press() {
     let route = DeviceRoute::Bolt {
-        receiver_uid: "receiver".to_owned(),
+        receiver_uid: "receiver".into(),
         slot: KEYBOARD_SLOT,
     };
     let registry = ChannelRegistry::default();
@@ -1738,7 +1749,7 @@ fn a_failed_host_read_follows_only_an_announcement_to_another_host() {
 #[tokio::test]
 async fn an_offline_receiver_departure_restores_when_its_slot_returns_on_the_same_channel() {
     let route = DeviceRoute::Bolt {
-        receiver_uid: "receiver".to_owned(),
+        receiver_uid: "receiver".into(),
         slot: KEYBOARD_SLOT,
     };
     let registry = ChannelRegistry::default();
@@ -1747,8 +1758,9 @@ async fn an_offline_receiver_departure_restores_when_its_slot_returns_on_the_sam
     let shared = SharedChannel::new(Arc::clone(&channel), route.clone());
     let node = NodeId::from("receiver-node".to_owned());
     registry.replace_node(node.clone(), [route.clone()], Arc::clone(&channel));
-    let pending = PendingHostSwitchRestore::new(&shared, 0x22, vec![armed_control()])
-        .expect("armed host control requires restoration");
+    let pending =
+        PendingHostSwitchRestore::new(&shared, FeatureIndex::new(0x22), vec![armed_control()])
+            .expect("armed host control requires restoration");
     registry.replace_node(node.clone(), [], Arc::clone(&channel));
     let (_signal, gate) = device_io_channel();
     let pool = ChannelPool::with_backend(ScriptedBackend::new(Vec::new()));
@@ -1811,7 +1823,7 @@ async fn bolt_arrival_reads_the_unit_on_the_announced_offline_slot() {
     let incoming = raw.incoming_sender();
     let channel = raw_scripted_channel(raw.presenting_as(0xc548)).await;
     let route = DeviceRoute::Bolt {
-        receiver_uid: "test".to_owned(),
+        receiver_uid: "test".into(),
         slot: 1,
     };
     let node = NodeId::from("receiver".to_owned());
@@ -1920,7 +1932,7 @@ async fn a_pre_arrival_read_lost_on_the_radio_does_not_consume_the_watch() {
     });
     let channel = raw_scripted_channel(raw.presenting_as(0xc548)).await;
     let route = DeviceRoute::Bolt {
-        receiver_uid: "test".to_owned(),
+        receiver_uid: "test".into(),
         slot: 1,
     };
     let node = NodeId::from("receiver".to_owned());

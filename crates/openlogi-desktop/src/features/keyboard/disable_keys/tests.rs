@@ -64,7 +64,7 @@ fn install_keyboard_with_config(
 ) -> tokio::sync::mpsc::UnboundedReceiver<Command> {
     cx.update(|cx| {
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-        let mut inventory = crate::state::tests::direct_inventory([1, 2, 3, 4]);
+        let mut inventory = crate::state::tests::direct_inventory([1, 2, 3, 4].into());
         inventory.paired[0].kind = DeviceKind::Keyboard;
         inventory.paired[0].capabilities = Some(Capabilities {
             disable_keys: true,
@@ -139,7 +139,7 @@ fn a_route_change_reads_disable_keys_on_the_new_connection(cx: &mut TestAppConte
 
     let moved = cx.update(|cx| {
         let moved = AppState::update(cx, |state, cx| {
-            let mut inventory = crate::state::tests::direct_inventory([1, 2, 3, 4]);
+            let mut inventory = crate::state::tests::direct_inventory([1, 2, 3, 4].into());
             inventory.receiver = openlogi_core::device::ReceiverInfo {
                 name: "Bolt Receiver".into(),
                 vendor_id: 0x046d,

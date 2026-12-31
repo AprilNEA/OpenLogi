@@ -5,15 +5,14 @@ mod picker;
 mod shell;
 
 use gpui::{App, Entity, ParentElement, Styled, Window, div};
-use gpui_kit::component::{
-    WindowExt as _, button::ButtonVariant, dialog::DialogButtonProps, h_flex,
-};
+use gpui_kit::component::h_flex;
 use openlogi_core::app::{AppAliases, AppContext, AppProfileKey, overlay_for};
 use std::collections::{BTreeMap, HashSet};
 
 pub(crate) use self::catalog::{AppCatalogPicker, ProfileIconCache};
 use self::shell::ProfileScopeShell;
 use crate::state::{AppState, DeviceKey};
+use crate::ui::components::Confirmation;
 use crate::ui::theme::{self, Typography as _};
 
 #[derive(Clone)]
@@ -341,9 +340,7 @@ impl ProfileCommand {
         let app = profile.app.clone();
         let name = profile.name.clone();
         let reset = matches!(self, Self::ResetButtons | Self::ResetRing);
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let key = key.clone();
-            let app = app.clone();
+        Confirmation::new(move || {
             let question = if matches!(self, Self::RemoveAll) {
                 tr!("profiles.remove_all_profiles_question", app => name.clone())
             } else if reset {
@@ -358,26 +355,18 @@ impl ProfileCommand {
                 Self::RemoveRing => tr!("profiles.remove_ring_description"),
                 Self::RemoveAll => tr!("profiles.remove_all_profiles_description"),
             };
-            alert
-                .title(question)
-                .description(description)
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text(if matches!(self, Self::RemoveAll) {
-                            tr!("profiles.remove_all_profiles")
-                        } else if reset {
-                            tr!("profiles.reset_profile")
-                        } else {
-                            tr!("profiles.remove_profile")
-                        })
-                        .ok_variant(ButtonVariant::Danger)
-                        .cancel_text(tr!("common.cancel"))
-                        .show_cancel(true),
-                )
-                .on_ok(move |_event, _window, cx| {
-                    self.apply(&key, &app, cx);
-                    true
-                })
+            let label = if matches!(self, Self::RemoveAll) {
+                tr!("profiles.remove_all_profiles")
+            } else if reset {
+                tr!("profiles.reset_profile")
+            } else {
+                tr!("profiles.remove_profile")
+            };
+            (question, description, label)
+        })
+        .danger()
+        .open(window, cx, move |_, cx| {
+            self.apply(&key, &app, cx);
         });
     }
 }
@@ -499,7 +488,7 @@ mod tests {
             let resolver = AssetResolver::new();
             let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
             let mut state = AppState::new(Sources {
-                inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+                inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
                 ..Sources::in_memory(config, &resolver, commands)
             });
             let recent: Vec<ForegroundApp> = recent

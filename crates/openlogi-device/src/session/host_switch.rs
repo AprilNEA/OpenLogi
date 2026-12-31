@@ -45,8 +45,12 @@ use hidpp::{
         },
         hosts_info::HostIndex,
     },
-    protocol::v20,
+    protocol::{
+        DeviceIndex,
+        v20::{self, FeatureIndex},
+    },
 };
+use openlogi_core::device::UnitId;
 use openlogi_core::hid::{HidppOperation, WriteError};
 use thiserror::Error;
 use tokio::{
@@ -332,7 +336,7 @@ pub async fn run_host_switch_session(
 #[derive(Default)]
 struct ArmedHostKeys {
     armed: Vec<ArmedControl>,
-    controls_index: Option<u8>,
+    controls_index: Option<FeatureIndex>,
     listener: Option<MessageListenerGuard>,
 }
 
@@ -435,8 +439,8 @@ async fn depart(
 
 fn listen_for_announcements(
     channel: &HidppChannel,
-    keyboard_index: u8,
-    feature_index: u8,
+    keyboard_index: DeviceIndex,
+    feature_index: FeatureIndex,
     triggers: mpsc::UnboundedSender<HostTrigger>,
 ) -> MessageListenerGuard {
     channel.add_msg_listener_guarded(move |raw, matched| {
@@ -452,8 +456,8 @@ fn listen_for_announcements(
 
 fn listen_for_host_keys(
     channel: &HidppChannel,
-    keyboard_index: u8,
-    feature_index: u8,
+    keyboard_index: DeviceIndex,
+    feature_index: FeatureIndex,
     controls: Vec<ArmedControl>,
     triggers: mpsc::UnboundedSender<HostTrigger>,
 ) -> MessageListenerGuard {
@@ -475,8 +479,8 @@ fn listen_for_host_keys(
 
 fn listen_for_renames(
     channel: &HidppChannel,
-    keyboard_index: u8,
-    feature_index: u8,
+    keyboard_index: DeviceIndex,
+    feature_index: FeatureIndex,
     triggers: mpsc::UnboundedSender<HostTrigger>,
 ) -> MessageListenerGuard {
     channel.add_msg_listener_guarded(move |raw, _| {
@@ -553,7 +557,7 @@ struct KeyboardPosition {
 }
 
 struct ChangeHostOnKeyboard {
-    index: u8,
+    index: FeatureIndex,
     version: u8,
     feature: Arc<ChangeHostFeature>,
 }
@@ -916,7 +920,7 @@ async fn follow_on(
     let channel = follower_channel(target, departure.keyboard, registry, channel_pool).await?;
     let (slot, change) = prepare_follower_change(
         channel,
-        target.device_index(),
+        DeviceIndex::new(target.device_index()),
         departure.hosts,
         departure.host,
     )
@@ -926,7 +930,7 @@ async fn follow_on(
 
 async fn prepare_follower_change(
     channel: Arc<HidppChannel>,
-    device_index: u8,
+    device_index: DeviceIndex,
     keyboard_hosts: Option<&HostTable>,
     host: u8,
 ) -> Result<(u8, PreparedHostChange), HostSwitchError> {
@@ -978,11 +982,18 @@ pub async fn switch_linked_hosts(
     // the keyboard never reaches.
     let mut keyboard_device = timed_hidpp(
         "opening host-change device",
-        Device::new(Arc::clone(&channel), keyboard.device_index()),
+        Device::new(
+            Arc::clone(&channel),
+            DeviceIndex::new(keyboard.device_index()),
+        ),
     )
     .await?;
-    let keyboard_change =
-        prepare_host_change_with(&mut keyboard_device, keyboard.device_index(), host).await?;
+    let keyboard_change = prepare_host_change_with(
+        &mut keyboard_device,
+        DeviceIndex::new(keyboard.device_index()),
+        host,
+    )
+    .await?;
     let keyboard_hosts = read_host_table(&mut keyboard_device).await;
     for target in targets {
         let prepared = prepare_host_change(
@@ -1043,7 +1054,7 @@ pub async fn switch_host_on(shared: &SharedChannel, host: u8) -> Result<bool, Ho
 pub async fn switch_host_on_unit(
     shared: &SharedChannel,
     host: u8,
-    unit_id: [u8; 4],
+    unit_id: UnitId,
 ) -> Result<bool, HostSwitchError> {
     let mut device = timed_hidpp(
         "opening host-change device",
@@ -1057,8 +1068,8 @@ pub async fn switch_host_on_unit(
 
 /// A zero `expected` and a device without the feature pass: nothing is known
 /// to compare.
-async fn ensure_unit_id(device: &mut Device, expected: [u8; 4]) -> Result<(), HostSwitchError> {
-    if expected == [0; 4] {
+async fn ensure_unit_id(device: &mut Device, expected: UnitId) -> Result<(), HostSwitchError> {
+    if !expected.is_known() {
         return Ok(());
     }
     let Some(reported) = timed_hidpp(
@@ -1174,9 +1185,14 @@ pub async fn prepare_host_switch(
             .await?
             .ok_or(HostSwitchError::TargetNotFound)
     };
-    prepare_host_change_within(channel, route.device_index(), host, budget)
-        .await
-        .map(PreparedHostSwitch)
+    prepare_host_change_within(
+        channel,
+        DeviceIndex::new(route.device_index()),
+        host,
+        budget,
+    )
+    .await
+    .map(PreparedHostSwitch)
 }
 
 async fn read_host_controls(
@@ -1319,7 +1335,7 @@ fn restoration_change(control: ArmedControl) -> reprog_controls::CidReportingCha
 
 struct PreparedHostChange {
     feature: Arc<ChangeHostFeature>,
-    device_index: u8,
+    device_index: DeviceIndex,
     host: u8,
     required: bool,
 }
@@ -1339,12 +1355,18 @@ async fn prepare_host_change(
             .await?
             .ok_or(HostSwitchError::TargetNotFound)?
     };
-    prepare_follower_change(channel, target.device_index(), keyboard_hosts, host).await
+    prepare_follower_change(
+        channel,
+        DeviceIndex::new(target.device_index()),
+        keyboard_hosts,
+        host,
+    )
+    .await
 }
 
 async fn prepare_host_change_on(
     channel: &Arc<HidppChannel>,
-    device_index: u8,
+    device_index: DeviceIndex,
     host: u8,
 ) -> Result<PreparedHostChange, PrepareHostSwitchError> {
     // Opening the device pings it, so past this point it is on this host.
@@ -1361,7 +1383,7 @@ async fn prepare_host_change_on(
 
 async fn prepare_host_change_within(
     channel: impl Future<Output = Result<Arc<HidppChannel>, HostSwitchError>>,
-    device_index: u8,
+    device_index: DeviceIndex,
     host: u8,
     budget: Duration,
 ) -> Result<PreparedHostChange, PrepareHostSwitchError> {
@@ -1388,7 +1410,7 @@ async fn prepare_host_change_within(
 
 async fn prepare_host_change_with(
     device: &mut Device,
-    device_index: u8,
+    device_index: DeviceIndex,
     host: u8,
 ) -> Result<PreparedHostChange, HostSwitchError> {
     let info = timed_hidpp(
@@ -1416,7 +1438,10 @@ async fn apply_host_change(change: PreparedHostChange) -> Result<bool, HostSwitc
         let PreparedHostChange {
             device_index, host, ..
         } = change;
-        debug!(device_index, host, "device already uses requested host");
+        debug!(
+            device_index = device_index.get(),
+            host, "device already uses requested host"
+        );
         return Ok(false);
     }
     timed_hidpp(

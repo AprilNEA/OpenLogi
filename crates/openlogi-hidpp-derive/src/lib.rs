@@ -59,8 +59,8 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         quote! {
             fn new(
                 chan: ::std::sync::Arc<crate::channel::HidppChannel>,
-                device_index: u8,
-                feature_index: u8,
+                device_index: crate::protocol::DeviceIndex,
+                feature_index: crate::protocol::v20::FeatureIndex,
             ) -> Self {
                 let events =
                     crate::feature::EventSource::attach(&chan, device_index, feature_index);
@@ -74,8 +74,8 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         quote! {
             fn new(
                 chan: ::std::sync::Arc<crate::channel::HidppChannel>,
-                device_index: u8,
-                feature_index: u8,
+                device_index: crate::protocol::DeviceIndex,
+                feature_index: crate::protocol::v20::FeatureIndex,
             ) -> Self {
                 Self {
                     endpoint: crate::feature::FeatureEndpoint::new(chan, device_index, feature_index),

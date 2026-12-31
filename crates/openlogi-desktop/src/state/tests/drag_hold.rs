@@ -9,7 +9,7 @@ use super::*;
 /// The known mouse with its Back/Forward raw-XY support measured as given,
 /// or with no capabilities measured at all (`None`).
 fn mouse_state(raw_xy: Option<bool>, config: Config) -> AppState {
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     let record = &mut inventory.paired[0];
     match raw_xy {
         Some(supported) => {

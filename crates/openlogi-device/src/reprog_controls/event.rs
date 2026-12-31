@@ -1,4 +1,7 @@
-use hidpp::protocol::v20;
+use hidpp::protocol::{
+    DeviceIndex,
+    v20::{self, FeatureIndex},
+};
 
 use super::{ControlId, RawWheelResolution, ReprogControlsEvent, decode_full_event};
 
@@ -36,8 +39,8 @@ impl TryFrom<ReprogControlsEvent> for RawControlEvent {
 #[must_use]
 pub fn decode_event(
     msg: &v20::Message,
-    device_index: u8,
-    feature_index: u8,
+    device_index: DeviceIndex,
+    feature_index: FeatureIndex,
 ) -> Option<RawControlEvent> {
     decode_full_event(msg, device_index, feature_index)?
         .try_into()
@@ -58,8 +61,8 @@ pub struct RawWheelEvent {
 #[must_use]
 pub fn decode_raw_wheel_event(
     msg: &v20::Message,
-    device_index: u8,
-    feature_index: u8,
+    device_index: DeviceIndex,
+    feature_index: FeatureIndex,
 ) -> Option<RawWheelEvent> {
     match decode_full_event(msg, device_index, feature_index)? {
         ReprogControlsEvent::DivertedRawWheel {
@@ -87,8 +90,8 @@ mod tests {
     fn event(function_id: u8, software_id: u8, payload: [u8; 16]) -> v20::Message {
         v20::Message::Long(
             v20::MessageHeader {
-                device_index: 2,
-                feature_index: 7,
+                device_index: DeviceIndex::new(2),
+                feature_index: FeatureIndex::new(7),
                 function_id: U4::from_lo(function_id),
                 software_id: U4::from_lo(software_id),
             },
@@ -100,7 +103,7 @@ mod tests {
     fn decodes_diverted_buttons() {
         let mut p = [0u8; 16];
         p[0..2].copy_from_slice(&GESTURE_BUTTON_CID.to_be_bytes());
-        let decoded = decode_event(&event(0, 0, p), 2, 7);
+        let decoded = decode_event(&event(0, 0, p), DeviceIndex::new(2), FeatureIndex::new(7));
         assert_eq!(
             decoded,
             Some(RawControlEvent::DivertedButtons(
@@ -115,7 +118,7 @@ mod tests {
         p[0..2].copy_from_slice(&(-5i16).to_be_bytes());
         p[2..4].copy_from_slice(&12i16.to_be_bytes());
         assert_eq!(
-            decode_event(&event(1, 0, p), 2, 7),
+            decode_event(&event(1, 0, p), DeviceIndex::new(2), FeatureIndex::new(7)),
             Some(RawControlEvent::RawXy { dx: -5, dy: 12 })
         );
     }
@@ -124,10 +127,19 @@ mod tests {
     fn ignores_responses_and_foreign_messages() {
         let p = [0u8; 16];
         // software_id != 0 marks a request response, not an event.
-        assert_eq!(decode_event(&event(0, 5, p), 2, 7), None);
+        assert_eq!(
+            decode_event(&event(0, 5, p), DeviceIndex::new(2), FeatureIndex::new(7)),
+            None
+        );
         // Right device + feature, but an event outside the gesture-control path.
-        assert_eq!(decode_event(&event(2, 0, p), 2, 7), None);
-        assert_eq!(decode_event(&event(0, 0, p), 2, 9), None);
+        assert_eq!(
+            decode_event(&event(2, 0, p), DeviceIndex::new(2), FeatureIndex::new(7)),
+            None
+        );
+        assert_eq!(
+            decode_event(&event(0, 0, p), DeviceIndex::new(2), FeatureIndex::new(9)),
+            None
+        );
     }
 
     #[test]
@@ -136,7 +148,7 @@ mod tests {
         low[0] = 0x01;
         low[1..3].copy_from_slice(&(-3i16).to_be_bytes());
         assert_eq!(
-            decode_raw_wheel_event(&event(4, 0, low), 2, 7),
+            decode_raw_wheel_event(&event(4, 0, low), DeviceIndex::new(2), FeatureIndex::new(7)),
             Some(RawWheelEvent {
                 resolution: RawWheelResolution::Low,
                 delta: -3,
@@ -146,22 +158,45 @@ mod tests {
         high[0] = 0x11;
         high[1..3].copy_from_slice(&24i16.to_be_bytes());
         assert_eq!(
-            decode_raw_wheel_event(&event(4, 0, high), 2, 7),
+            decode_raw_wheel_event(
+                &event(4, 0, high),
+                DeviceIndex::new(2),
+                FeatureIndex::new(7)
+            ),
             Some(RawWheelEvent {
                 resolution: RawWheelResolution::High,
                 delta: 24,
             })
         );
-        assert_eq!(decode_event(&event(4, 0, high), 2, 7), None);
+        assert_eq!(
+            decode_event(
+                &event(4, 0, high),
+                DeviceIndex::new(2),
+                FeatureIndex::new(7)
+            ),
+            None
+        );
     }
 
     #[test]
     fn raw_wheel_decoding_ignores_other_events_and_responses() {
         let mut p = [0u8; 16];
         p[0..2].copy_from_slice(&GESTURE_BUTTON_CID.to_be_bytes());
-        assert_eq!(decode_raw_wheel_event(&event(0, 0, p), 2, 7), None);
-        assert_eq!(decode_raw_wheel_event(&event(1, 0, p), 2, 7), None);
-        assert_eq!(decode_raw_wheel_event(&event(4, 5, p), 2, 7), None);
-        assert_eq!(decode_raw_wheel_event(&event(4, 0, p), 2, 9), None);
+        assert_eq!(
+            decode_raw_wheel_event(&event(0, 0, p), DeviceIndex::new(2), FeatureIndex::new(7)),
+            None
+        );
+        assert_eq!(
+            decode_raw_wheel_event(&event(1, 0, p), DeviceIndex::new(2), FeatureIndex::new(7)),
+            None
+        );
+        assert_eq!(
+            decode_raw_wheel_event(&event(4, 5, p), DeviceIndex::new(2), FeatureIndex::new(7)),
+            None
+        );
+        assert_eq!(
+            decode_raw_wheel_event(&event(4, 0, p), DeviceIndex::new(2), FeatureIndex::new(9)),
+            None
+        );
     }
 }

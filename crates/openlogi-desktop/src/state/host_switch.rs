@@ -128,7 +128,7 @@ mod tests {
     use openlogi_core::config::Config;
     use openlogi_core::device::{
         Capabilities, DeviceInventory, DeviceModelInfo, DeviceTransports, PairedDevice,
-        ReceiverInfo,
+        ReceiverInfo, UnitId,
     };
 
     const CHANGE_HOST: u16 = 0x1814;
@@ -137,7 +137,7 @@ mod tests {
     fn inventory(
         name: &str,
         kind: DeviceKind,
-        unit_id: [u8; 4],
+        unit_id: UnitId,
         host_features: &[u16],
     ) -> DeviceInventory {
         let measured = Capabilities::from_feature_ids(host_features);
@@ -149,7 +149,7 @@ mod tests {
                 name: format!("{name} receiver"),
                 vendor_id: 0x046d,
                 product_id: 0xc548,
-                unique_id: Some(format!("receiver-{name}")),
+                unique_id: Some(format!("receiver-{name}").into()),
             },
             paired: vec![PairedDevice {
                 slot: 1,
@@ -184,27 +184,32 @@ mod tests {
             inventory(
                 "MX Keys",
                 DeviceKind::Keyboard,
-                [1, 2, 3, 4],
+                [1, 2, 3, 4].into(),
                 keyboard_features,
             ),
             inventory(
                 "MX Master",
                 DeviceKind::Mouse,
-                [5, 6, 7, 8],
+                [5, 6, 7, 8].into(),
                 &[CHANGE_HOST, HOSTS_INFO],
             ),
-            inventory("Basic Mouse", DeviceKind::Mouse, [9, 10, 11, 12], &[]),
+            inventory(
+                "Basic Mouse",
+                DeviceKind::Mouse,
+                [9, 10, 11, 12].into(),
+                &[],
+            ),
             // The MX Master 3 has ChangeHost but no HostsInfo.
             inventory(
                 "MX Master 3",
                 DeviceKind::Mouse,
-                [13, 14, 15, 16],
+                [13, 14, 15, 16].into(),
                 &[CHANGE_HOST],
             ),
             inventory(
                 "Names Only",
                 DeviceKind::Mouse,
-                [17, 18, 19, 20],
+                [17, 18, 19, 20].into(),
                 &[HOSTS_INFO],
             ),
         ];

@@ -12,8 +12,8 @@ use crate::runtime::PointerSelection;
 #[test]
 fn a_new_route_does_not_rearm_an_existing_capture() {
     let mut orch = orchestrator(Config::default());
-    let old = direct_inventory(Some("old"), [1, 2, 3, 4]);
-    let mut new = direct_inventory(Some("new"), [5, 6, 7, 8]);
+    let old = direct_inventory(Some("old"), [1, 2, 3, 4].into());
+    let mut new = direct_inventory(Some("new"), [5, 6, 7, 8].into());
     new.receiver.product_id = 0xb042;
     orch.refresh_inventory(
         InventorySnapshot {
@@ -47,7 +47,7 @@ fn a_new_route_does_not_rearm_an_existing_capture() {
 #[test]
 fn settings_reapply_after_a_node_change_does_not_rearm_other_captures() {
     let mut orch = orchestrator(Config::default());
-    let inventory = direct_inventory(Some("old"), [1, 2, 3, 4]);
+    let inventory = direct_inventory(Some("old"), [1, 2, 3, 4].into());
     orch.refresh_inventory(
         InventorySnapshot {
             inventories: (std::slice::from_ref(&inventory)).to_vec(),
@@ -77,8 +77,8 @@ fn settings_reapply_after_a_node_change_does_not_rearm_other_captures() {
 fn a_device_wake_does_not_rearm_other_routes_but_system_resume_does() {
     for resume_first in [false, true] {
         let mut orch = orchestrator(Config::default());
-        let old = direct_inventory(Some("old"), [1, 2, 3, 4]);
-        let mut other = direct_inventory(Some("other"), [5, 6, 7, 8]);
+        let old = direct_inventory(Some("old"), [1, 2, 3, 4].into());
+        let mut other = direct_inventory(Some("other"), [5, 6, 7, 8].into());
         other.receiver.product_id = 0xb042;
         let devices = [old, other];
         orch.refresh_inventory(
@@ -941,9 +941,9 @@ fn a_disabled_mouse_keeps_its_latest_route_for_restore() {
     config.set_device_enabled("mouse", false);
     let mut orch = orchestrator(config);
     let mut mouse = dev("mouse", 2, true);
-    mouse.unit_id = [0x01, 0x02, 0x03, 0x04];
+    mouse.unit_id = [0x01, 0x02, 0x03, 0x04].into();
     mouse.route = Some(DeviceRoute::Bolt {
-        receiver_uid: "receiver-b".to_owned(),
+        receiver_uid: "receiver-b".into(),
         slot: 2,
     });
     orch.devices = vec![dev("other", 1, true), mouse];
@@ -975,7 +975,7 @@ fn a_disabled_mouse_keeps_its_latest_route_for_restore() {
     let mut publication = orch.shared.capture_plans.clone();
     let _ = publication.borrow_and_update();
     orch.devices[1].route = Some(DeviceRoute::Bolt {
-        receiver_uid: "receiver-c".to_owned(),
+        receiver_uid: "receiver-c".into(),
         slot: 1,
     });
     orch.devices[1].slot = 1;
@@ -1000,7 +1000,7 @@ fn a_disabled_mouse_keeps_its_latest_route_for_restore() {
 
 fn mouse_route(receiver_uid: &str, slot: u8) -> DeviceRoute {
     DeviceRoute::Bolt {
-        receiver_uid: receiver_uid.to_owned(),
+        receiver_uid: receiver_uid.into(),
         slot,
     }
 }

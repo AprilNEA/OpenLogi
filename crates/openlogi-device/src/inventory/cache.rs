@@ -1,8 +1,9 @@
 use std::sync::Arc;
+
 use std::time::{Duration, Instant};
 
-use hidpp::channel::HidppChannel;
-use openlogi_core::device::{BatteryInfo, BatteryLevel};
+use hidpp::{channel::HidppChannel, protocol::DeviceIndex};
+use openlogi_core::device::{BatteryInfo, BatteryLevel, ReceiverUid, UnitId};
 
 use super::events::EventFeatureIndices;
 use super::features::{
@@ -52,11 +53,14 @@ pub(super) const REFRESH_WALK_BUDGET: Duration = Duration::from_secs(8);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum CacheKey {
     /// From the pairing register (cheap, read every tick).
-    Bolt { unit_id: [u8; 4] },
+    Bolt { unit_id: UnitId },
     /// Using the complete receiver serial (not just a prefix) avoids collisions
     /// between two receivers whose serials share a common prefix (e.g.
     /// "DA2699E1" and "DA2604F2" share "DA2").
-    UnifyingSlot { receiver_uid: String, slot: u8 },
+    UnifyingSlot {
+        receiver_uid: ReceiverUid,
+        slot: DeviceIndex,
+    },
     /// The OS-assigned HID node id (macOS registry-entry id, Linux dev path,
     /// Windows interface path) is unique *per node*, so two units of the same
     /// model never collide, and stable while connected so the cache still hits
@@ -149,7 +153,7 @@ fn legacy_reading_to_hold(battery: &BatteryInfo) -> bool {
 /// A failed battery read cannot overturn a previously confirmed link state.
 async fn refresh_battery(
     channel: &Arc<HidppChannel>,
-    index: u8,
+    index: DeviceIndex,
     probe: BatteryProbe,
     registers: Option<&ReceiverRegisterPhase>,
     previous: Option<&ProbedFeatures>,
@@ -197,7 +201,7 @@ pub(super) fn seen(id: Option<CacheKey>) -> CacheOutcome {
 #[derive(Clone, Copy)]
 pub(super) struct ProbeTarget<'a> {
     /// A receiver slot, or `0xff` for a direct device.
-    pub(super) index: u8,
+    pub(super) index: DeviceIndex,
     /// `Some` when the caller holds the phase for the whole probe. A HID++ 1.0
     /// device's registers are read only under it, because their replies carry
     /// no software id. Only the Unifying slot walk holds it that long.
@@ -430,6 +434,7 @@ pub(super) fn backfill_identity(fresh: &mut ProbedFeatures, cached: &ProbedFeatu
 
 #[cfg(test)]
 mod hold_tests {
+    use hidpp::protocol::v20::FeatureIndex;
     use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
 
     use super::{BatteryProbe, hold_percentage_while_charging};
@@ -453,14 +458,17 @@ mod hold_tests {
     }
 
     const UNIFIED: BatteryProbe = BatteryProbe::Unified {
-        index: 0,
+        index: FeatureIndex::new(0),
         state_of_charge: true,
     };
 
     #[test]
     fn charging_without_a_percentage_holds_last_known_percentage() {
         for mileage in [true, false] {
-            let legacy = BatteryProbe::Legacy { index: 0, mileage };
+            let legacy = BatteryProbe::Legacy {
+                index: FeatureIndex::new(0),
+                mileage,
+            };
             let held = hold_percentage_while_charging(
                 no_reading(BatteryStatus::Charging),
                 Some(&battery(Some(85), BatteryStatus::Discharging)),
@@ -470,7 +478,7 @@ mod hold_tests {
             assert_eq!(held.status, BatteryStatus::Charging, "mileage {mileage}");
         }
         let legacy = BatteryProbe::Legacy {
-            index: 0,
+            index: FeatureIndex::new(0),
             mileage: true,
         };
 
@@ -496,7 +504,7 @@ mod hold_tests {
     #[test]
     fn a_legacy_device_without_mileage_holds_its_last_level_while_charging() {
         let legacy = BatteryProbe::Legacy {
-            index: 0,
+            index: FeatureIndex::new(0),
             mileage: false,
         };
         let good = battery(None, BatteryStatus::Discharging);
@@ -535,7 +543,10 @@ mod hold_tests {
 
     #[test]
     fn voltage_estimates_hold_the_last_reading_while_charging() {
-        for probe in [BatteryProbe::Voltage(0), BatteryProbe::Adc(0)] {
+        for probe in [
+            BatteryProbe::Voltage(FeatureIndex::new(0)),
+            BatteryProbe::Adc(FeatureIndex::new(0)),
+        ] {
             // G733: 3890 mV on battery estimates 65%; plugged in, the charge
             // current lifts the reading to 4134 mV, which would estimate 96%.
             let held = hold_percentage_while_charging(
@@ -571,7 +582,10 @@ mod hold_tests {
 
     #[test]
     fn voltage_estimate_charging_from_cold_start_has_no_reading() {
-        for probe in [BatteryProbe::Voltage(0), BatteryProbe::Adc(0)] {
+        for probe in [
+            BatteryProbe::Voltage(FeatureIndex::new(0)),
+            BatteryProbe::Adc(FeatureIndex::new(0)),
+        ] {
             let cold = hold_percentage_while_charging(
                 battery(Some(96), BatteryStatus::Charging),
                 None,
@@ -598,7 +612,7 @@ mod hold_tests {
         // `0x1004` without state of charge and the HID++ 1.0 `0x07` register
         // report a level and never a percentage, so there is none to hold.
         let level_only = BatteryProbe::Unified {
-            index: 0,
+            index: FeatureIndex::new(0),
             state_of_charge: false,
         };
         for probe in [level_only, BatteryProbe::StatusRegister] {

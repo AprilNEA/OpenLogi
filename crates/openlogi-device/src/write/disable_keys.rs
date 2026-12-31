@@ -77,7 +77,7 @@ pub async fn set_disable_keys_write_through_on(
     let index = shared.device_index();
     let mut device = Device::new_write_through(Arc::clone(shared.channel()), index)
         .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+        .map_err(|_| WriteError::DeviceUnreachable { index: index.get() })?;
     operation.checkpoint()?;
     let feature = open_feature_write_through::<DisableKeysFeature>(&mut device).await?;
     let before = read_feature(&feature, &operation).await?;

@@ -1,14 +1,15 @@
 use std::collections::btree_map::Entry;
+
 use std::collections::{BTreeMap, HashSet};
 
 use openlogi_camera::{Camera, CameraId, PanTilt};
 use openlogi_core::config::{Config, DeviceConfig, DeviceIdentity, canonical_device_key};
 use openlogi_core::device::{
     BatteryInfo, Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports,
-    LightCapabilities, PairedDevice, StandaloneDevice, prettify_codename,
+    LightCapabilities, PairedDevice, ReceiverUid, StandaloneDevice, UnitId, prettify_codename,
 };
 use openlogi_core::device_order::{
-    DeviceIdentity as RouteIdentity, DeviceStableId, PhysicalDeviceKey,
+    DeviceIdentity as RouteIdentity, DeviceKeyParts, DeviceStableId, PhysicalDeviceKey,
 };
 use openlogi_core::hid::{
     DeviceRoute, KeypadDescriptor, LOGITECH_VENDOR_ID, ReceiverBrand, find_receiver,
@@ -100,7 +101,7 @@ pub struct DeviceRecord {
     /// [`PairedDevice::wpid`]: openlogi_core::device::PairedDevice::wpid
     pub wpid: Option<u16>,
     pub serial_number: Option<String>,
-    pub unit_id: [u8; 4],
+    pub unit_id: UnitId,
     /// `None` for a HID++ record.
     pub driver_id: Option<String>,
     /// Model-level asset registry identity for standalone devices.
@@ -326,7 +327,14 @@ fn paired_record(
                 || format!("slot{}", paired.slot),
                 |w| format!("wpid{w:04x}"),
             );
-            (key, None, None, paired.codename.clone(), None, [0u8; 4])
+            (
+                key,
+                None,
+                None,
+                paired.codename.clone(),
+                None,
+                UnitId::UNKNOWN,
+            )
         };
     let stable_id = DeviceStableId::from_parts(
         route.as_ref(),
@@ -408,10 +416,10 @@ pub(super) fn build_device_list(
     if std::env::var_os("OPENLOGI_DEMO_KEYBOARD").is_some() {
         list.push(demo_keyboard());
     }
-    let present_receivers: HashSet<String> = inventories
+    let present_receivers: HashSet<ReceiverUid> = inventories
         .iter()
-        .filter_map(|inv| inv.receiver.unique_id.as_deref())
-        .map(str::to_ascii_lowercase)
+        .filter_map(|inv| inv.receiver.unique_id.as_ref())
+        .map(ReceiverUid::case_folded)
         .collect();
     let known = config
         .known_identities()
@@ -441,7 +449,7 @@ pub(super) fn build_device_list(
 /// Returns the config keys of the folded slots, so a saved identity under one
 /// of them does not come back as an offline placeholder.
 fn collapse_duplicate_pairings(list: &mut Vec<DeviceRecord>, config: &Config) -> HashSet<String> {
-    let mut groups: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
+    let mut groups: BTreeMap<(ReceiverUid, PhysicalDeviceKey), Vec<usize>> = BTreeMap::new();
     for (index, record) in list.iter().enumerate() {
         let Some(
             DeviceRoute::Bolt { receiver_uid, .. } | DeviceRoute::Unifying { receiver_uid, .. },
@@ -450,12 +458,13 @@ fn collapse_duplicate_pairings(list: &mut Vec<DeviceRecord>, config: &Config) ->
             continue;
         };
         let Some(identity) =
-            RouteIdentity::from_parts(record.serial_number.as_deref(), record.unit_id).config_key()
+            RouteIdentity::from_parts(record.serial_number.as_deref(), record.unit_id)
+                .physical_key()
         else {
             continue;
         };
         groups
-            .entry((receiver_uid.to_ascii_lowercase(), identity))
+            .entry((receiver_uid.case_folded(), identity))
             .or_default()
             .push(index);
     }
@@ -465,7 +474,7 @@ fn collapse_duplicate_pairings(list: &mut Vec<DeviceRecord>, config: &Config) ->
             let record = &list[index];
             (
                 record.is_online(),
-                record.config_key == identity,
+                record.config_key == identity.as_str(),
                 config
                     .devices
                     .get(&record.config_key)
@@ -536,7 +545,7 @@ fn camera_record(camera: &Camera, resolver: &AssetResolver) -> DeviceRecord {
         codename: None,
         wpid: None,
         serial_number: camera.serial_number.clone(),
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         driver_id: None,
         registry_model_id: None,
         route: None,
@@ -563,7 +572,7 @@ pub(crate) fn camera_model_info(camera: &Camera) -> DeviceModelInfo {
     DeviceModelInfo {
         entity_count: 0,
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         transports: DeviceTransports::default(),
         model_ids: [camera.product_id, 0, 0],
         extended_model_id: 0,
@@ -653,7 +662,7 @@ fn append_offline_known<'a>(
     list: &mut Vec<DeviceRecord>,
     known: impl Iterator<Item = (&'a str, &'a DeviceIdentity)>,
     resolver: &AssetResolver,
-    present_receivers: &HashSet<String>,
+    present_receivers: &HashSet<ReceiverUid>,
     config: &Config,
 ) {
     let mut present_keys: HashSet<String> = list
@@ -703,10 +712,14 @@ fn append_offline_known<'a>(
     }
 }
 
-fn receiver_uid_of(key: &str) -> Option<String> {
-    key.strip_prefix("receiver:")
-        .and_then(|rest| rest.split(':').next())
-        .map(str::to_ascii_lowercase)
+fn receiver_uid_of(key: &str) -> Option<ReceiverUid> {
+    let key = PhysicalDeviceKey::parse(key)?;
+    match key.parts() {
+        DeviceKeyParts::Route(DeviceStableId::Bolt { receiver_uid, .. }) => {
+            Some(receiver_uid.case_folded())
+        }
+        _ => None,
+    }
 }
 
 /// The entry key itself is checked for a device never adopted since Task 6:
@@ -719,24 +732,29 @@ fn receiver_uid_of(key: &str) -> Option<String> {
 /// only an entry whose *every* route is receiver-shaped is judged by receiver
 /// presence alone. A device with no receiver-shaped route at all is never
 /// considered unreachable by this check.
-fn entry_is_unreachable(key: &str, config: &Config, present_receivers: &HashSet<String>) -> bool {
+fn entry_is_unreachable(
+    key: &str,
+    config: &Config,
+    present_receivers: &HashSet<ReceiverUid>,
+) -> bool {
     let linked_routes: Vec<&str> = config
         .devices
         .get(key)
         .into_iter()
         .flat_map(|device| device.links.keys().map(String::as_str))
         .collect();
-    if linked_routes
-        .iter()
-        .any(|route| receiver_uid_of(route).is_none())
-    {
-        return false;
+    let mut receiver_uids = Vec::new();
+    for route in linked_routes {
+        let Some(uid) = receiver_uid_of(route) else {
+            return false;
+        };
+        receiver_uids.push(uid);
     }
-    let mut receiver_uids = std::iter::once(key)
-        .chain(linked_routes)
-        .filter_map(receiver_uid_of)
-        .peekable();
-    receiver_uids.peek().is_some() && receiver_uids.all(|uid| !present_receivers.contains(&uid))
+    receiver_uids.extend(receiver_uid_of(key));
+    !receiver_uids.is_empty()
+        && receiver_uids
+            .iter()
+            .all(|uid| !present_receivers.contains(uid))
 }
 
 /// Suppresses legacy same-model duplicate cards without conflating physical
@@ -804,7 +822,7 @@ fn offline_record(
         codename: identity.codename.clone(),
         wpid: None,
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         driver_id: identity.driver_id.clone(),
         registry_model_id: identity.registry_model_id.clone(),
         route: None,
@@ -831,7 +849,7 @@ fn model_info_from_legacy_model_key(key: &str) -> Option<DeviceModelInfo> {
     Some(DeviceModelInfo {
         entity_count: 0,
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         transports: DeviceTransports::default(),
         model_ids: [u16::from_str_radix(pid, 16).ok()?, 0, 0],
         extended_model_id: u8::from_str_radix(ext, 16).ok()?,
@@ -966,7 +984,7 @@ fn demo_keyboard() -> DeviceRecord {
         codename: None,
         wpid: None,
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         driver_id: None,
         registry_model_id: None,
         route: None,

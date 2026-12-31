@@ -130,7 +130,7 @@ mod tests {
 
     fn bolt_route() -> DeviceRoute {
         DeviceRoute::Bolt {
-            receiver_uid: "82839805".to_string(),
+            receiver_uid: "82839805".into(),
             slot: 1,
         }
     }

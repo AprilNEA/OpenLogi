@@ -290,13 +290,13 @@ fn verify_profile<'a>(
     let mut seen_principals = BTreeSet::new();
     let mut receivers = BTreeMap::new();
     for inventory in &profile.inventories {
-        let receiver = if let Some(identity) = inventory.receiver.unique_id.as_deref() {
+        let receiver = if let Some(identity) = inventory.receiver.unique_id.as_ref() {
             let kind = if speaks_unifying_protocol(inventory.receiver.product_id) {
                 SyntheticIdentityKind::UnifyingReceiverRoute
             } else {
                 SyntheticIdentityKind::BoltReceiverUid
             };
-            let principal = ledger.resolve_profile(kind, identity)?;
+            let principal = ledger.resolve_profile(kind, identity.as_str())?;
             observe_profile(
                 observed,
                 principal,
@@ -359,10 +359,13 @@ fn verify_profile<'a>(
             SyntheticIdentityKind::RawHidProfileIdentity,
             ProfileIdentityField::RawHidAddressIdentity,
         );
-        if device.unit_id != [0; 4] {
+        if device.unit_id.is_known() {
             observe_for_principal(
                 observed,
-                ledger.resolve_bytes(SyntheticIdentityKind::DeviceUnitId, &device.unit_id)?,
+                ledger.resolve_bytes(
+                    SyntheticIdentityKind::DeviceUnitId,
+                    device.unit_id.as_bytes(),
+                )?,
                 principal,
                 SyntheticIdentityKind::DeviceUnitId,
                 ProfileIdentityField::DeviceUnitId,
@@ -396,10 +399,13 @@ fn observe_device_model(
     ledger: &LedgerIndex<'_>,
     observed: &mut BTreeMap<CountKey, u32>,
 ) -> Result<(), FixtureError> {
-    if model.unit_id != [0; 4] {
+    if model.unit_id.is_known() {
         observe_for_principal(
             observed,
-            ledger.resolve_bytes(SyntheticIdentityKind::DeviceUnitId, &model.unit_id)?,
+            ledger.resolve_bytes(
+                SyntheticIdentityKind::DeviceUnitId,
+                model.unit_id.as_bytes(),
+            )?,
             principal,
             SyntheticIdentityKind::DeviceUnitId,
             ProfileIdentityField::DeviceUnitId,
@@ -425,8 +431,10 @@ fn verify_setting_routes(
     for settings in &profile.settings {
         match &settings.route {
             DeviceRoute::Bolt { receiver_uid, .. } => {
-                let principal =
-                    ledger.resolve_profile(SyntheticIdentityKind::BoltReceiverUid, receiver_uid)?;
+                let principal = ledger.resolve_profile(
+                    SyntheticIdentityKind::BoltReceiverUid,
+                    receiver_uid.as_str(),
+                )?;
                 observe_profile(
                     observed,
                     principal,
@@ -435,8 +443,10 @@ fn verify_setting_routes(
                 );
             }
             DeviceRoute::Unifying { receiver_uid, .. } => {
-                let principal = ledger
-                    .resolve_profile(SyntheticIdentityKind::UnifyingReceiverRoute, receiver_uid)?;
+                let principal = ledger.resolve_profile(
+                    SyntheticIdentityKind::UnifyingReceiverRoute,
+                    receiver_uid.as_str(),
+                )?;
                 observe_profile(
                     observed,
                     principal,

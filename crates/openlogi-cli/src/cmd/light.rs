@@ -5,6 +5,7 @@
 //! read-back and the raw fallback before exercising the GPUI panel.
 
 use anyhow::{Context, Result, anyhow};
+
 use clap::{Args, Subcommand};
 use openlogi_core::device::{LightState, StandaloneDevice};
 use openlogi_core::hid::Percent;
@@ -247,7 +248,7 @@ mod tests {
     use super::{LightCommand, Percent, brightness_command, describe_state, select};
     use openlogi_core::device::{
         DeviceKind, LightCapabilities, LightState, LightValueRange, LightValueUnit,
-        RawDeviceAddress, StandaloneDevice,
+        RawDeviceAddress, StandaloneDevice, UnitId,
     };
 
     fn device(name: &str) -> StandaloneDevice {
@@ -262,7 +263,7 @@ mod tests {
             display_name: name.into(),
             manufacturer: Some("Logi".into()),
             serial_number: Some("test".into()),
-            unit_id: [0; 4],
+            unit_id: UnitId::UNKNOWN,
             kind: DeviceKind::Light,
             online: true,
             capabilities: None,

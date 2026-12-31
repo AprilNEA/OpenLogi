@@ -1,3 +1,5 @@
+use crate::protocol::DeviceIndex;
+
 /// The ID of the HID report that is used to transmit short HID++ messages.
 pub const SHORT_REPORT_ID: u8 = 0x10;
 
@@ -34,7 +36,7 @@ pub enum HidppMessage {
 /// Header bytes shared by both report widths and used to reserve pending requests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct CorrelationKey {
-    pub device: u8,
+    pub device: DeviceIndex,
     /// Feature index, or the HID++ 1.0 sub ID.
     pub feature: u8,
     /// Function/software ID, or the HID++ 1.0 register address.
@@ -84,7 +86,7 @@ impl HidppMessage {
             Self::Long(payload) => payload,
         };
         CorrelationKey {
-            device: payload[0],
+            device: DeviceIndex::new(payload[0]),
             feature: payload[1],
             function: payload[2],
         }

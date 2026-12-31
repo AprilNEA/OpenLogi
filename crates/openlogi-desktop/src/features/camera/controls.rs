@@ -24,7 +24,7 @@ use openlogi_core::config::CameraControls;
 use tracing::debug;
 
 use crate::state::{AppState, StateEvent};
-use crate::ui::commit_slider::{CommitSlider, SliderRange};
+use crate::ui::commit_slider::{CommitSlider, SliderRange, SliderUnit as _};
 use crate::ui::components::{control_input, save_cancel_footer};
 use crate::ui::theme::{self, Typography as _};
 
@@ -33,9 +33,7 @@ mod rows;
 #[cfg(test)]
 mod tests;
 use hardware::{Cancel, Hardware, Loaded, Saved, SystemUvc, Uvc};
-use rows::{
-    ControlGroup, control_label, control_section, from_slider, lens_section, presets_bar, to_slider,
-};
+use rows::{ControlGroup, control_label, control_section, lens_section, presets_bar};
 
 /// A camera another application holds becomes free without an event to wait
 /// on; the retry only fires a read if the panel is still on screen.
@@ -659,8 +657,8 @@ impl CameraControlsPanel {
                     .iter()
                     .find(|(c, _)| *c == slider.control)
                     .map_or(fallback, |(_, pct)| {
-                        let span = to_slider(slider.range.max() - slider.range.min());
-                        slider.range.min() + from_slider(span * pct)
+                        let span = (slider.range.max() - slider.range.min()).to_slider();
+                        slider.range.min() + i32::from_slider(span * pct)
                     });
                 values.push((slider.control, slider.bounds().clamp(target)));
             }

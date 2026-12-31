@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use openlogi_core::color::Rgb;
 use openlogi_core::config::Lighting;
+use openlogi_core::device::{ReceiverUid, UnitId};
 use openlogi_hid::{
     CaptureChannelSlot, ChannelRegistry, DeviceIoGate, DeviceRoute, Dpi, FollowerLink,
     FollowerRelease, HidppOperation, HostOs, HostSwitchError, LeadCookie, OsLayoutOutcome,
@@ -58,8 +59,8 @@ pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// though their device indices differ.
 #[derive(Clone, PartialEq, Eq)]
 enum TransportKey {
-    Bolt(String),
-    Unifying(String),
+    Bolt(ReceiverUid),
+    Unifying(ReceiverUid),
     Direct(u16, u16),
     RawHid(u16, u16, u16, u16, String),
 }
@@ -273,12 +274,6 @@ impl DeviceAccess {
     }
 }
 
-/// The all-zero ID of a device whose HID++ `0x0003` was never read names no
-/// device.
-pub(crate) fn known_unit(unit: [u8; 4]) -> Option<[u8; 4]> {
-    (unit != [0; 4]).then_some(unit)
-}
-
 /// One device's HID++ write or read, bound to the agent's capture and
 /// inventory channels for `route`. Built via [`DeviceAccess::op`], usually
 /// through [`crate::orchestrator::SharedHandles::device`] or
@@ -288,7 +283,7 @@ pub struct DeviceOp {
     route: DeviceRoute,
     /// The `0x0003` unit ID the device on the route must report; `None` reaches
     /// whichever device is there.
-    unit: Option<[u8; 4]>,
+    unit: Option<UnitId>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -325,7 +320,7 @@ impl DeviceOp {
     /// [`Self::run`], [`Self::run_in_turn`], [`Self::run_in_order`] and the manual
     /// Disable Keys write can confirm the device; every other write refuses a bound
     /// op.
-    pub(crate) fn confirming(self, unit: Option<[u8; 4]>) -> Self {
+    pub(crate) fn confirming(self, unit: Option<UnitId>) -> Self {
         Self { unit, ..self }
     }
 
@@ -752,7 +747,7 @@ pub(crate) fn switch_host_in_background(
     op: DeviceOp,
     ticket: WriteTicket,
     slot: u8,
-    unit_id: [u8; 4],
+    unit_id: UnitId,
 ) {
     let index = op.route.device_index();
     op.spawn_timed_write_in_order(
@@ -1619,7 +1614,7 @@ mod tests {
     }
 
     fn lead(unit: u32) -> LeadCookie {
-        LeadCookie::for_unit_id(unit.to_be_bytes()).expect("a nonzero unit ID")
+        LeadCookie::for_unit_id(unit.to_be_bytes().into()).expect("a nonzero unit ID")
     }
 
     #[test]

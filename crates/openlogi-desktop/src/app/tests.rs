@@ -5,7 +5,7 @@ use crate::state::{Link, Presence};
 use crate::ui::battery::battery_charging_no_reading;
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceModelInfo, DeviceTransports,
-    LightCapabilities, LightValueRange, LightValueUnit,
+    LightCapabilities, LightValueRange, LightValueUnit, UnitId,
 };
 use openlogi_core::hid::{DeviceRoute, ReceiverBrand};
 
@@ -134,9 +134,9 @@ fn the_device_rename_dialog_offers_save_and_cancel(cx: &mut gpui::TestAppContext
         let resolver = AssetResolver::new();
         let state = cx.new(|_| {
             AppState::new(Sources {
-                inventories: &[crate::state::tests::direct_inventory([
-                    0xa3, 0x93, 0xca, 0xe0,
-                ])],
+                inventories: &[crate::state::tests::direct_inventory(
+                    [0xa3, 0x93, 0xca, 0xe0].into(),
+                )],
                 ..Sources::in_memory(
                     openlogi_core::config::Config::default(),
                     &resolver,
@@ -245,7 +245,7 @@ fn open_device_tab(
 
     let (app_view, cx) = open_device_detail(
         cx,
-        direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
+        direct_inventory([0xa3, 0x93, 0xca, 0xe0].into()),
         openlogi_core::config::Config::default(),
     );
     cx.simulate_resize(size);
@@ -326,7 +326,7 @@ fn the_pointer_tab_offers_the_smooth_wheel(cx: &mut gpui::TestAppContext) {
     use crate::state::tests::{KNOWN_MOUSE_KEY, direct_inventory};
 
     let _locale = LOCALE_LOCK.lock().unwrap();
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     inventory.paired[0]
         .capabilities
         .as_mut()
@@ -379,7 +379,7 @@ fn a_tab_opens_at_its_top_after_another_tab_scrolled(cx: &mut gpui::TestAppConte
     let _locale = LOCALE_LOCK.lock().unwrap();
     let (_view, cx) = open_device_detail(
         cx,
-        direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
+        direct_inventory([0xa3, 0x93, 0xca, 0xe0].into()),
         openlogi_core::config::Config::default(),
     );
     // Short enough that both tabs scroll: a tab that fits clamps any offset
@@ -425,7 +425,7 @@ fn a_long_section_name_wraps_inside_the_rail(cx: &mut gpui::TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     let (_view, cx) = open_device_detail(
         cx,
-        direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
+        direct_inventory([0xa3, 0x93, 0xca, 0xe0].into()),
         openlogi_core::config::Config::default(),
     );
     rust_i18n::set_locale("es");
@@ -465,7 +465,11 @@ fn the_last_section_opens_below_a_wrapped_name_in_the_minimum_window(
     let window_size = size(px(720.), px(680.));
     let mut config = Config::default();
     config.app_settings.ui_scale = UiScale::ExtraLarge;
-    let (view, cx) = open_device_detail(cx, direct_inventory([0xa3, 0x93, 0xca, 0xe0]), config);
+    let (view, cx) = open_device_detail(
+        cx,
+        direct_inventory([0xa3, 0x93, 0xca, 0xe0].into()),
+        config,
+    );
     rust_i18n::set_locale("es");
     cx.simulate_resize(window_size);
     cx.update(|window, cx| {
@@ -523,7 +527,11 @@ fn a_long_profile_strip_keeps_the_buttons_inspector_in_the_window(cx: &mut gpui:
             Some(Action::Undo),
         );
     }
-    let (app_view, cx) = open_device_detail(cx, direct_inventory([0xa3, 0x93, 0xca, 0xe0]), config);
+    let (app_view, cx) = open_device_detail(
+        cx,
+        direct_inventory([0xa3, 0x93, 0xca, 0xe0].into()),
+        config,
+    );
     let window_w = px(1280.);
     cx.simulate_resize(size(window_w, px(900.)));
     cx.update(|window, cx| {
@@ -600,7 +608,7 @@ fn model_with_pids(transports: DeviceTransports, pids: &[u16]) -> DeviceModelInf
     DeviceModelInfo {
         entity_count: 1,
         serial_number: None,
-        unit_id: [0, 0, 0, 0],
+        unit_id: UnitId::UNKNOWN,
         transports,
         model_ids,
         extended_model_id: 0,
@@ -857,7 +865,7 @@ fn disconnected_gaming_keyboards_keep_the_observed_usb_icon() {
             },
             &pids,
         );
-        model.unit_id = [1, 2, 3, 4];
+        model.unit_id = [1, 2, 3, 4].into();
         let inventory = openlogi_core::device::DeviceInventory {
             receiver: ReceiverInfo {
                 name: name.into(),
@@ -1182,7 +1190,7 @@ fn keyboard_mode_switches_keep_one_profile_and_update_the_icon() {
                 },
                 &pids,
             );
-            model.unit_id = [1, 2, 3, 4];
+            model.unit_id = [1, 2, 3, 4].into();
             model.serial_number = serial.map(str::to_string);
             let observations: Vec<_> = active_slots
                 .iter()
@@ -1214,7 +1222,7 @@ fn incomplete_keyboard_probes_preserve_the_last_observed_connection() {
         },
         &[0xb702, 0xc370],
     );
-    model.unit_id = [1, 2, 3, 4];
+    model.unit_id = [1, 2, 3, 4].into();
     let usb = keyboard_inventory_for_mode(&model, ModelTransport::Usb, 0xc370);
     let bluetooth = keyboard_inventory_for_mode(&model, ModelTransport::Btle, 0xb702);
 
@@ -1260,7 +1268,7 @@ fn keyboard_bolt_and_bluetooth_switch_does_not_duplicate_the_profile() {
         },
         &[0xb702, 0xc370],
     );
-    model.unit_id = [1, 2, 3, 4];
+    model.unit_id = [1, 2, 3, 4].into();
     let usb = keyboard_inventory_for_mode(&model, ModelTransport::Usb, 0xc370);
     let bluetooth = keyboard_inventory_for_mode(&model, ModelTransport::Btle, 0xb702);
     let mut bolt = bluetooth.clone();
@@ -1308,7 +1316,7 @@ fn record(kind: DeviceKind, capabilities: Option<Capabilities>) -> DeviceRecord 
         codename: None,
         wpid: None,
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         driver_id: None,
         registry_model_id: None,
         route: None,
@@ -1391,7 +1399,7 @@ fn home_grid_cards_share_one_column_width(cx: &mut gpui::TestAppContext) {
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let resolver = AssetResolver::new();
         let inventories: Vec<_> = (1..=5)
-            .map(|unit| direct_inventory([0xa3, 0x93, 0xca, unit]))
+            .map(|unit| direct_inventory([0xa3, 0x93, 0xca, unit].into()))
             .collect();
         let state = cx.new(|_| {
             let mut state = AppState::new(Sources {
@@ -1703,7 +1711,7 @@ fn receiver_slot_is_named_only_for_receiver_routes() {
     rust_i18n::set_locale("en");
     let mut bolt = record(DeviceKind::Keyboard, None);
     bolt.route = Some(DeviceRoute::Bolt {
-        receiver_uid: "OL-BOLT-UID-0001".to_string(),
+        receiver_uid: "OL-BOLT-UID-0001".into(),
         slot: 4,
     });
     bolt.slot = 4;
@@ -1712,7 +1720,7 @@ fn receiver_slot_is_named_only_for_receiver_routes() {
 
     let mut compatible = bolt.clone();
     compatible.route = Some(DeviceRoute::Unifying {
-        receiver_uid: "OL-RECEIVER-UID-0001".to_string(),
+        receiver_uid: "OL-RECEIVER-UID-0001".into(),
         slot: 4,
     });
     for (brand, label) in [
@@ -2056,9 +2064,9 @@ fn a_lost_agent_marks_connected_devices_as_reconnecting(cx: &mut gpui::TestAppCo
     cx.update(|cx| {
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let resolver = AssetResolver::new();
-        let mut asleep = direct_inventory([0xa3, 0x93, 0xca, 0xe1]);
+        let mut asleep = direct_inventory([0xa3, 0x93, 0xca, 0xe1].into());
         asleep.paired[0].online = false;
-        let inventories = [direct_inventory([0xa3, 0x93, 0xca, 0xe0]), asleep];
+        let inventories = [direct_inventory([0xa3, 0x93, 0xca, 0xe0].into()), asleep];
         let state = cx.new(|_| {
             let mut state = AppState::new(Sources {
                 inventories: &inventories,

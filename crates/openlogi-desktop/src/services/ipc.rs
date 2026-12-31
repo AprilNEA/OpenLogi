@@ -638,7 +638,7 @@ mod tests {
 
     fn some_route() -> DeviceRoute {
         DeviceRoute::Bolt {
-            receiver_uid: "test-receiver".to_owned(),
+            receiver_uid: "test-receiver".into(),
             slot: 1,
         }
     }

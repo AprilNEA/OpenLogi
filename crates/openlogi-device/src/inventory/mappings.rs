@@ -23,14 +23,6 @@ pub(crate) fn normalize_serial_number(serial: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-/// A physical unit id stays the config identity instead of being backfilled with
-/// a host transport serial: `DeviceIdentity::from_parts` prefers a serial, so
-/// inventing one would move settings off an existing `unit:` entry that
-/// `resolve_device_key` would not fold automatically.
-pub(crate) fn unit_id_is_physical(unit_id: [u8; 4]) -> bool {
-    unit_id != [0; 4]
-}
-
 pub(crate) fn map_kind(k: BoltDeviceKind) -> DeviceKind {
     match k {
         BoltDeviceKind::Keyboard => DeviceKind::Keyboard,

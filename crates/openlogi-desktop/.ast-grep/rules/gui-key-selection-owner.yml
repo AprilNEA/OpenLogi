@@ -1,7 +1,7 @@
 id: gui-key-selection-owner
 language: rust
 severity: error
-message: FunctionRowView owns key identity and interaction; use KeyHighlight, key_hover and key_click, and initialize editor inputs when opening them.
+message: Use Cid's paging constants and FunctionRowView's KeyHighlight, key_hover and key_click; initialize editor inputs when opening them.
 files:
   - crates/openlogi-desktop/src/features/keyboard/function_row.rs
   - crates/openlogi-desktop/src/features/keyboard/function_row/*.rs
@@ -10,6 +10,8 @@ ignores:
   - "**/tests/**"
 rule:
   any:
+    - pattern: Cid::new(0x01a1)
+    - pattern: Cid::new(0x01a2)
     - all:
         - pattern: $VIEW.set_hovered_key($$$)
         - not:

@@ -3,6 +3,7 @@
 
 use hidpp::channel::HidppChannel;
 use hidpp::nibble::U4;
+use hidpp::protocol::v20::FeatureIndex;
 
 use super::*;
 
@@ -94,7 +95,9 @@ async fn arm_spec(
 ) {
     let (raw, handle) = wheel_hold_device(flags, hires, 0);
     let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let mut armed = ArmedControls::default();
     arm_controls_into(&device, &channel, 0xff, spec, &mut armed)
         .await
@@ -172,8 +175,8 @@ fn reprog_event(event: u8, payload_head: &[u8]) -> v20::Message {
     payload[..payload_head.len()].copy_from_slice(payload_head);
     v20::Message::Long(
         v20::MessageHeader {
-            device_index: 0xff,
-            feature_index: REPROG,
+            device_index: DeviceIndex::DIRECT,
+            feature_index: FeatureIndex::new(REPROG),
             function_id: U4::from_lo(event),
             software_id: U4::from_lo(0),
         },
@@ -186,7 +189,7 @@ async fn raw_wheel_while_back_is_held_reaches_the_dispatcher_in_order() {
     let (armed, _channel, _handle) = arm(DIVERTABLE_RAW_WHEEL, true).await;
     let capture = GestureCapture::new(armed);
     let (sink, mut inputs) = mpsc::unbounded_channel();
-    let handler = capture.report_handler(0xff, sink);
+    let handler = capture.report_handler(DeviceIndex::DIRECT, sink);
     handler(&reprog_event(0, &BACK.to_be_bytes()));
     let [high, low] = (-16i16).to_be_bytes();
     // divertedRawWheel: high resolution (bit 4), one period, delta -16.
@@ -251,7 +254,9 @@ async fn arm_kernel_diverted_m650_back() -> (
 ) {
     let (raw, handle) = wheel_hold_device(DIVERTABLE, false, 0x01);
     let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let spec = CaptureSpec {
         controls: vec![captured(BACK, ButtonId::Back, CaptureRole::Press)],
         ..CaptureSpec::default()
@@ -300,7 +305,7 @@ async fn teardown_keeps_the_kernels_m650_back_diversion() {
 async fn handoff_clears_the_m650_back_diversion_on_the_successor_route() {
     let (pending, channel, handle) = arm_kernel_diverted_m650_back().await;
     let successor = DeviceRoute::Bolt {
-        receiver_uid: "receiver-a".to_owned(),
+        receiver_uid: "receiver-a".into(),
         slot: 1,
     };
     let registry = ChannelRegistry::default();

@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
-use openlogi_core::device::{Capabilities, DeviceInventory, LightCapabilities, StandaloneDevice};
+use openlogi_core::device::{
+    Capabilities, DeviceInventory, LightCapabilities, ReceiverUid, StandaloneDevice, UnitId,
+};
 use openlogi_core::hid::{
     BacklightState, BacklightStatus, DIRECT_DEVICE_INDEX, DeviceRoute, DisableKeysState, DpiInfo,
     EasySwitchHosts, FnLockState, ForceSensingInfo, PointerSpeed, ReportRateInfo, ScrollWheelMode,
@@ -218,10 +220,10 @@ struct ProfileRouteFacts {
 
 #[derive(Default)]
 struct ProfileValidation {
-    receiver_identities: HashSet<String>,
+    receiver_identities: HashSet<ReceiverUid>,
     direct_identities: HashSet<(u16, u16)>,
     standalone_identities: HashSet<String>,
-    unit_ids: HashSet<[u8; 4]>,
+    unit_ids: HashSet<UnitId>,
     routes: Vec<ProfileRouteFacts>,
 }
 
@@ -307,12 +309,13 @@ impl ProfileValidation {
         &mut self,
         inventory: &DeviceInventory,
     ) -> Result<(), FixtureError> {
-        if let Some(receiver_uid) = inventory.receiver.unique_id.as_deref() {
-            validate_name("device profile", "receiver unique_id", receiver_uid)?;
-            if !self
-                .receiver_identities
-                .insert(receiver_uid.to_ascii_lowercase())
-            {
+        if let Some(receiver_uid) = inventory.receiver.unique_id.as_ref() {
+            validate_name(
+                "device profile",
+                "receiver unique_id",
+                receiver_uid.as_str(),
+            )?;
+            if !self.receiver_identities.insert(receiver_uid.case_folded()) {
                 return Err(FixtureError::invalid(
                     "device profile",
                     format!("receiver identity {receiver_uid} is repeated"),
@@ -436,14 +439,14 @@ fn validate_setting_routes(
 }
 
 fn validate_unit_id(
-    unit_ids: &mut HashSet<[u8; 4]>,
-    unit_id: [u8; 4],
+    unit_ids: &mut HashSet<UnitId>,
+    unit_id: UnitId,
     owner: &str,
 ) -> Result<(), FixtureError> {
-    if unit_id != [0; 4] && !unit_ids.insert(unit_id) {
+    if unit_id.is_known() && !unit_ids.insert(unit_id) {
         Err(FixtureError::invalid(
             "device profile",
-            format!("{owner} repeats unit identity {unit_id:02x?}"),
+            format!("{owner} repeats unit identity {unit_id}"),
         ))
     } else {
         Ok(())

@@ -5,7 +5,7 @@ use openlogi_hidpp_derive::Feature;
 use crate::{
     channel::AbandonedReply,
     feature::{FeatureEndpoint, FeatureType},
-    protocol::v20::Hidpp20Error,
+    protocol::v20::{FeatureIndex, Hidpp20Error},
 };
 
 /// Implements the `FeatureSet` / `0x0001` feature.
@@ -32,10 +32,13 @@ impl FeatureSetFeature {
     }
 
     /// Feature index `0` for the root feature is not allowed.
-    pub async fn get_feature(&self, index: u8) -> Result<FeatureInformation, Hidpp20Error> {
+    pub async fn get_feature(
+        &self,
+        index: FeatureIndex,
+    ) -> Result<FeatureInformation, Hidpp20Error> {
         let payload = self
             .endpoint
-            .call_with(1, [index, 0x00, 0x00], AbandonedReply::AdoptIdentical)
+            .call_with(1, [index.get(), 0x00, 0x00], AbandonedReply::AdoptIdentical)
             .await?
             .extend_payload();
 

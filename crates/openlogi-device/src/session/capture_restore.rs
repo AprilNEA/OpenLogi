@@ -14,7 +14,10 @@ use hidpp::feature::gestures2::Gestures2Feature;
 use hidpp::feature::hires_wheel::{HiResWheelFeature, WheelResolution};
 use hidpp::feature::root::RootFeature;
 use hidpp::feature::thumbwheel::{ThumbwheelFeature, ThumbwheelStatus};
-use hidpp::protocol::v20::Hidpp20Error;
+use hidpp::protocol::{
+    DeviceIndex,
+    v20::{FeatureIndex, Hidpp20Error},
+};
 use thiserror::Error;
 
 use super::capture::ReportingChangeStream;
@@ -209,12 +212,12 @@ fn holds(
 }
 
 pub(crate) struct ReprogRestore {
-    feature_index: u8,
+    feature_index: FeatureIndex,
     controls: Vec<ArmedReporting>,
 }
 
 impl ReprogRestore {
-    pub(crate) fn new(feature_index: u8, controls: Vec<ArmedReporting>) -> Option<Self> {
+    pub(crate) fn new(feature_index: FeatureIndex, controls: Vec<ArmedReporting>) -> Option<Self> {
         (!controls.is_empty()).then_some(Self {
             feature_index,
             controls,
@@ -304,7 +307,7 @@ impl DivertedControls {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ThumbwheelRestore {
     Thumbwheel {
-        feature_index: u8,
+        feature_index: FeatureIndex,
         status: ThumbwheelReporting,
     },
     /// Teardown selects native reporting, like the main wheel. A diversion bit
@@ -318,7 +321,7 @@ pub(crate) enum ThumbwheelRestore {
 }
 
 impl ThumbwheelRestore {
-    pub(crate) fn new(feature_index: u8, original: Option<ThumbwheelStatus>) -> Self {
+    pub(crate) fn new(feature_index: FeatureIndex, original: Option<ThumbwheelStatus>) -> Self {
         Self::Thumbwheel {
             feature_index,
             status: thumbwheel::status_to_restore(original),
@@ -329,9 +332,9 @@ impl ThumbwheelRestore {
 /// A device that no longer reports `0x6501` has nothing to restore.
 async fn restore_gesture46(
     channel: Arc<HidppChannel>,
-    device_index: u8,
+    device_index: DeviceIndex,
 ) -> Result<(), Hidpp20Error> {
-    let root = RootFeature::new(Arc::clone(&channel), device_index, 0);
+    let root = RootFeature::new(Arc::clone(&channel), device_index, FeatureIndex::ROOT);
     let Some(info) = root.get_feature(Gestures2Feature::ID).await? else {
         return Ok(());
     };
@@ -346,13 +349,13 @@ async fn restore_gesture46(
 /// that never tore down, and handing it back keeps the wheel scrolling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct HiResWheelRestore {
-    feature_index: u8,
+    feature_index: FeatureIndex,
     /// The native resolution to put back, when the divert changed it.
     resolution: Option<WheelResolution>,
 }
 
 impl HiResWheelRestore {
-    pub(crate) fn new(feature_index: u8, resolution: Option<WheelResolution>) -> Self {
+    pub(crate) fn new(feature_index: FeatureIndex, resolution: Option<WheelResolution>) -> Self {
         Self {
             feature_index,
             resolution,
@@ -364,11 +367,11 @@ impl HiResWheelRestore {
 /// state to restore.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct GKeysRestore {
-    feature_index: u8,
+    feature_index: FeatureIndex,
 }
 
 impl GKeysRestore {
-    pub(crate) fn new(feature_index: u8) -> Self {
+    pub(crate) fn new(feature_index: FeatureIndex) -> Self {
         Self { feature_index }
     }
 }

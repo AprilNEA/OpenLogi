@@ -11,7 +11,10 @@ use crate::{
     },
     emitter::EventEmitter,
     nibble::U4,
-    protocol::v20::{self, Hidpp20Error},
+    protocol::{
+        DeviceIndex,
+        v20::{self, FeatureIndex, Hidpp20Error},
+    },
 };
 
 pub mod adc_measurement;
@@ -130,7 +133,8 @@ pub trait CreatableFeature: Feature {
     const STARTING_VERSION: u8;
 
     /// Creates a new instance of the feature implementation.
-    fn new(chan: Arc<HidppChannel>, device_index: u8, feature_index: u8) -> Self;
+    fn new(chan: Arc<HidppChannel>, device_index: DeviceIndex, feature_index: FeatureIndex)
+    -> Self;
 }
 
 /// Represents a [`Feature`] that emits events of type `T`.
@@ -183,7 +187,11 @@ pub(crate) struct EventSource<E: DecodeEvent> {
 }
 
 impl<E: DecodeEvent> EventSource<E> {
-    pub(crate) fn attach(chan: &Arc<HidppChannel>, device_index: u8, feature_index: u8) -> Self {
+    pub(crate) fn attach(
+        chan: &Arc<HidppChannel>,
+        device_index: DeviceIndex,
+        feature_index: FeatureIndex,
+    ) -> Self {
         let emitter = Arc::new(EventEmitter::new());
         // Read once. Only `set_sw_id_policy` changes the policy, and it needs
         // `&mut HidppChannel`: a feature that decodes foreign responses keeps
@@ -222,13 +230,17 @@ impl<E: DecodeEvent> EventSource<E> {
 pub(crate) struct FeatureEndpoint {
     chan: Arc<HidppChannel>,
 
-    device_index: u8,
+    device_index: DeviceIndex,
 
-    feature_index: u8,
+    feature_index: FeatureIndex,
 }
 
 impl FeatureEndpoint {
-    pub(crate) fn new(chan: Arc<HidppChannel>, device_index: u8, feature_index: u8) -> Self {
+    pub(crate) fn new(
+        chan: Arc<HidppChannel>,
+        device_index: DeviceIndex,
+        feature_index: FeatureIndex,
+    ) -> Self {
         Self {
             chan,
             device_index,
@@ -363,8 +375,8 @@ pub(crate) enum InboundReport {
 pub(crate) fn inbound_report(
     raw: HidppMessage,
     matched: bool,
-    device_index: u8,
-    feature_index: u8,
+    device_index: DeviceIndex,
+    feature_index: FeatureIndex,
     own: RequestSwIds,
 ) -> Option<InboundReport> {
     if matched {
@@ -443,7 +455,10 @@ mod tests {
     use crate::{
         channel::{HidppMessage, RequestSwIds, SwIdPolicy},
         nibble::U4,
-        protocol::v20::{Message, MessageHeader},
+        protocol::{
+            DeviceIndex,
+            v20::{FeatureIndex, Message, MessageHeader},
+        },
     };
 
     /// The default policy's set: id `1` only.
@@ -461,8 +476,8 @@ mod tests {
 
     fn header(device_index: u8, feature_index: u8, function: u8, software: u8) -> MessageHeader {
         MessageHeader {
-            device_index,
-            feature_index,
+            device_index: DeviceIndex::new(device_index),
+            feature_index: FeatureIndex::new(feature_index),
             function_id: U4::from_lo(function),
             software_id: U4::from_lo(software),
         }
@@ -481,9 +496,13 @@ mod tests {
 
     #[test]
     fn accepts_matching_broadcast_and_returns_sub_id() {
-        let Some(InboundReport::Broadcast(msg)) =
-            inbound_report(report(2, 5, 1, 0), false, 2, 5, own())
-        else {
+        let Some(InboundReport::Broadcast(msg)) = inbound_report(
+            report(2, 5, 1, 0),
+            false,
+            DeviceIndex::new(2),
+            FeatureIndex::new(5),
+            own(),
+        ) else {
             panic!("broadcast should pass");
         };
         assert_eq!(msg.header().function_id.to_lo(), 1);
@@ -494,15 +513,51 @@ mod tests {
     fn rejects_request_matched_report() {
         // A report already matched to an outgoing request is a response, not an
         // event, whatever software id it carries.
-        assert!(inbound_report(report(2, 5, 0, 0), true, 2, 5, own()).is_none());
-        assert!(inbound_report(report(2, 5, 3, 9), true, 2, 5, own()).is_none());
+        assert!(
+            inbound_report(
+                report(2, 5, 0, 0),
+                true,
+                DeviceIndex::new(2),
+                FeatureIndex::new(5),
+                own()
+            )
+            .is_none()
+        );
+        assert!(
+            inbound_report(
+                report(2, 5, 3, 9),
+                true,
+                DeviceIndex::new(2),
+                FeatureIndex::new(5),
+                own()
+            )
+            .is_none()
+        );
     }
 
     #[test]
     fn rejects_other_device_or_feature() {
         for software in [0, 9] {
-            assert!(inbound_report(report(9, 5, 3, software), false, 2, 5, own()).is_none());
-            assert!(inbound_report(report(2, 9, 3, software), false, 2, 5, own()).is_none());
+            assert!(
+                inbound_report(
+                    report(9, 5, 3, software),
+                    false,
+                    DeviceIndex::new(2),
+                    FeatureIndex::new(5),
+                    own()
+                )
+                .is_none()
+            );
+            assert!(
+                inbound_report(
+                    report(2, 9, 3, software),
+                    false,
+                    DeviceIndex::new(2),
+                    FeatureIndex::new(5),
+                    own()
+                )
+                .is_none()
+            );
         }
     }
 
@@ -512,7 +567,13 @@ mod tests {
         // function id is a valid event sub-id the caller dispatches on and
         // must still pass as a broadcast.
         assert!(matches!(
-            inbound_report(report(2, 5, 7, 0), false, 2, 5, own()),
+            inbound_report(
+                report(2, 5, 7, 0),
+                false,
+                DeviceIndex::new(2),
+                FeatureIndex::new(5),
+                own()
+            ),
             Some(InboundReport::Broadcast(..))
         ));
     }
@@ -521,14 +582,29 @@ mod tests {
     fn drops_an_unmatched_response_this_channel_may_have_asked_for() {
         // A late or abandoned reply to this channel's own request matches
         // nothing, but it reports no change made by anyone else.
-        assert!(inbound_report(report(2, 5, 3, 1), false, 2, 5, own()).is_none());
+        assert!(
+            inbound_report(
+                report(2, 5, 3, 1),
+                false,
+                DeviceIndex::new(2),
+                FeatureIndex::new(5),
+                own()
+            )
+            .is_none()
+        );
     }
 
     #[test]
     fn keeps_another_clients_response_whole() {
         for software in [2, 9, 15] {
             assert_eq!(
-                inbound_report(report(2, 5, 3, software), false, 2, 5, own()),
+                inbound_report(
+                    report(2, 5, 3, software),
+                    false,
+                    DeviceIndex::new(2),
+                    FeatureIndex::new(5),
+                    own()
+                ),
                 Some(InboundReport::ForeignResponse(message(2, 5, 3, software))),
                 "software id {software}"
             );

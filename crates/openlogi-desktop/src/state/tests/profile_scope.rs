@@ -22,7 +22,7 @@ fn failed_profile_reset_or_removal_keeps_both_profiles_and_editors() {
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
-        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
         persistence: ConfigPersistence::ReadOnly("read-only".into()),
         ..Sources::in_memory(config, &resolver, commands)
     });
@@ -93,7 +93,7 @@ fn removing_all_app_profiles_saves_both_sections_once_and_preserves_other_settin
         let resolver = AssetResolver::new();
         let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let mut state = AppState::new(Sources {
-            inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+            inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
             persistence: ConfigPersistence::UserFile(file),
             ..Sources::in_memory(config, &resolver, commands)
         });
@@ -299,7 +299,7 @@ fn profile_commands_keep_the_named_target_after_selection_changes() {
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         inventories: &[
-            direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
+            direct_inventory([0xa3, 0x93, 0xca, 0xe0].into()),
             second_mouse_inventory(),
         ],
         ..Sources::in_memory(Config::default(), &resolver, commands)
@@ -352,7 +352,7 @@ fn profile_commands_keep_the_named_target_after_selection_changes() {
 }
 
 fn second_mouse_inventory() -> DeviceInventory {
-    let mut inventory = direct_inventory([0x11, 0x22, 0x33, 0x44]);
+    let mut inventory = direct_inventory([0x11, 0x22, 0x33, 0x44].into());
     inventory.receiver.name = "MX Anywhere 3S".to_string();
     inventory.receiver.product_id = 0xb037;
     inventory
@@ -366,7 +366,7 @@ fn a_profile_belongs_to_the_device_it_was_opened_on() {
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         inventories: &[
-            direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
+            direct_inventory([0xa3, 0x93, 0xca, 0xe0].into()),
             second_mouse_inventory(),
         ],
         ..Sources::in_memory(Config::default(), &resolver, commands)

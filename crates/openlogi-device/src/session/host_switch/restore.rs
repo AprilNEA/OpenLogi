@@ -8,7 +8,8 @@ use crate::session::restore::{
     PendingRestore, RestoreOutcome, RestorePlan, SessionFailure, rollback_start,
 };
 use crate::{
-    ChannelRegistry, DeviceIoGate, DeviceRoute, SharedChannel, reprog_controls::ReprogControlsV4,
+    ChannelRegistry, DeviceIoGate, DeviceRoute, FeatureIndex, SharedChannel,
+    reprog_controls::ReprogControlsV4,
 };
 
 /// How a host-switch session released its temporary firmware reporting state.
@@ -67,7 +68,7 @@ impl HostSwitchSessionOutcome {
 
 /// What a host-switch session writes to hand the host controls back.
 pub struct HostSwitchRestorePlan {
-    feature_index: u8,
+    feature_index: FeatureIndex,
     controls: Vec<ArmedControl>,
 }
 
@@ -107,7 +108,7 @@ impl PendingHostSwitchRestore {
         Self::without_channel(
             route,
             HostSwitchRestorePlan {
-                feature_index: 0,
+                feature_index: FeatureIndex::ROOT,
                 controls: Vec::new(),
             },
         )
@@ -115,7 +116,7 @@ impl PendingHostSwitchRestore {
 
     pub(super) fn new(
         retired: &SharedChannel,
-        feature_index: u8,
+        feature_index: FeatureIndex,
         controls: Vec<ArmedControl>,
     ) -> Option<Self> {
         (!controls.is_empty()).then(|| {
@@ -520,8 +521,9 @@ mod tests {
                 raw_wheel: true,
             },
         };
-        let pending = PendingHostSwitchRestore::new(&retired, 0x22, vec![control])
-            .expect("one armed control must require restoration");
+        let pending =
+            PendingHostSwitchRestore::new(&retired, FeatureIndex::new(0x22), vec![control])
+                .expect("one armed control must require restoration");
         let (winner_raw, winner_handle) =
             ScriptedRawHidChannel::with_responder(|request| Some(request.to_vec()));
         let winner = scripted_channel(winner_raw).await;

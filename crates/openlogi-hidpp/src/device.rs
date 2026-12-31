@@ -13,7 +13,10 @@ use crate::{
         feature_set::{FeatureInformation, FeatureSetFeature},
         root::RootFeature,
     },
-    protocol::{self, ProtocolVersion, v20::Hidpp20Error},
+    protocol::{
+        self, DeviceIndex, ProtocolVersion,
+        v20::{FeatureIndex, Hidpp20Error},
+    },
 };
 
 /// A HID++ peripheral device, not a receiver, on a [`HidppChannel`].
@@ -29,7 +32,7 @@ pub struct Device {
     features: HashMap<TypeId, Arc<dyn Feature>>,
 
     /// The index of the device on the HID++ channel.
-    pub device_index: u8,
+    pub device_index: DeviceIndex,
 
     /// The supported protocol version reported by the device.
     pub protocol_version: ProtocolVersion,
@@ -37,7 +40,10 @@ pub struct Device {
 
 impl Device {
     /// Tries to initialize a device on a HID++ channel.
-    pub async fn new(chan: Arc<HidppChannel>, device_index: u8) -> Result<Self, DeviceError> {
+    pub async fn new(
+        chan: Arc<HidppChannel>,
+        device_index: DeviceIndex,
+    ) -> Result<Self, DeviceError> {
         let version = protocol::determine_version(&chan, device_index).await?;
         Self::from_version(chan, device_index, version)
     }
@@ -46,7 +52,7 @@ impl Device {
     /// The owner must drive this future to completion after requester cancellation.
     pub async fn new_write_through(
         chan: Arc<HidppChannel>,
-        device_index: u8,
+        device_index: DeviceIndex,
     ) -> Result<Self, DeviceError> {
         let version = protocol::determine_version_write_through(&chan, device_index).await?;
         Self::from_version(chan, device_index, version)
@@ -54,7 +60,7 @@ impl Device {
 
     fn from_version(
         chan: Arc<HidppChannel>,
-        device_index: u8,
+        device_index: DeviceIndex,
         version: Option<ProtocolVersion>,
     ) -> Result<Self, DeviceError> {
         let Some(version) = version else {
@@ -70,7 +76,7 @@ impl Device {
         let mut features: HashMap<TypeId, Arc<dyn Feature>> = HashMap::new();
         let root = insert_feature(
             &mut features,
-            RootFeature::new(Arc::clone(&chan), device_index, 0),
+            RootFeature::new(Arc::clone(&chan), device_index, FeatureIndex::ROOT),
         );
 
         Ok(Self {
@@ -96,7 +102,7 @@ impl Device {
 
     /// The caller is responsible for making sure the device actually supports
     /// the feature.
-    pub fn add_feature<F: CreatableFeature>(&mut self, feature_index: u8) -> Arc<F> {
+    pub fn add_feature<F: CreatableFeature>(&mut self, feature_index: FeatureIndex) -> Arc<F> {
         self.add_feature_instance(F::new(
             Arc::clone(&self.chan),
             self.device_index,
@@ -134,15 +140,16 @@ impl Device {
 
         let count = feature_set_feature.count().await?;
         trace!(
-            index = self.device_index,
+            index = self.device_index.get(),
             count, "enumerating feature table"
         );
         let mut features = Vec::with_capacity(count as usize);
         for i in 1..=count {
+            let i = FeatureIndex::new(i);
             let info = read_feature_entry(&feature_set_feature, self.device_index, i).await?;
             trace!(
-                index = self.device_index,
-                slot = i,
+                index = self.device_index.get(),
+                slot = i.get(),
                 id = format_args!("{:#06x}", info.id),
                 version = info.version,
                 "feature",
@@ -201,8 +208,8 @@ const FEATURE_READ_BACKOFF: Duration = Duration::from_millis(120);
 /// change the answer. Only transport failures are retried.
 async fn read_feature_entry(
     feature_set: &FeatureSetFeature,
-    device_index: u8,
-    index: u8,
+    device_index: DeviceIndex,
+    index: FeatureIndex,
 ) -> Result<FeatureInformation, Hidpp20Error> {
     let mut last_error = None;
     for attempt in 1..=FEATURE_READ_ATTEMPTS {
@@ -218,8 +225,8 @@ async fn read_feature_entry(
             }
             Some(Err(e)) => last_error = Some(e),
             None => trace!(
-                index = device_index,
-                slot = index,
+                index = device_index.get(),
+                slot = index.get(),
                 attempt,
                 "feature-table read timed out — re-asking"
             ),
@@ -238,7 +245,10 @@ mod tests {
     use crate::{
         channel::mock::{MockRawHidChannel, channel_with_reader},
         feature::{CreatableFeature as _, feature_set::FeatureSetFeature},
-        protocol::v20::Hidpp20Error,
+        protocol::{
+            DeviceIndex,
+            v20::{FeatureIndex, Hidpp20Error},
+        },
     };
 
     use super::{FEATURE_READ_ATTEMPTS, read_feature_entry};
@@ -251,9 +261,15 @@ mod tests {
             let (raw, handle) = MockRawHidChannel::new();
             let channel = Arc::new(channel_with_reader(raw).await);
             // The mock answers nothing, so every attempt runs to its deadline.
-            let feature_set = FeatureSetFeature::new(Arc::clone(&channel), 0xff, 0x01);
+            let feature_set = FeatureSetFeature::new(
+                Arc::clone(&channel),
+                DeviceIndex::DIRECT,
+                FeatureIndex::new(0x01),
+            );
 
-            let err = read_feature_entry(&feature_set, 0xff, 1).await.unwrap_err();
+            let err = read_feature_entry(&feature_set, DeviceIndex::DIRECT, FeatureIndex::new(1))
+                .await
+                .unwrap_err();
 
             assert!(
                 matches!(err, Hidpp20Error::Channel(_)),

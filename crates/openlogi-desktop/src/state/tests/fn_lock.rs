@@ -9,7 +9,7 @@ pub(super) fn keyboard_inventory(fn_lock: bool) -> DeviceInventory {
             name: "Bolt Receiver".to_string(),
             vendor_id: 0x046d,
             product_id: 0xc548,
-            unique_id: Some("OL-BOLT-0001".to_string()),
+            unique_id: Some("OL-BOLT-0001".into()),
         },
         paired: vec![PairedDevice {
             slot: 3,
@@ -23,7 +23,7 @@ pub(super) fn keyboard_inventory(fn_lock: bool) -> DeviceInventory {
             model_info: Some(DeviceModelInfo {
                 entity_count: 1,
                 serial_number: None,
-                unit_id: [0x4f, 0x4c, 0x44, 0x02],
+                unit_id: [0x4f, 0x4c, 0x44, 0x02].into(),
                 transports: DeviceTransports::default(),
                 model_ids: [0xb369, 0, 0],
                 extended_model_id: 0,
@@ -323,12 +323,12 @@ fn reselecting_a_keyboard_reads_again_a_fn_lock_it_failed_to_read(cx: &mut gpui:
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut other = keyboard_inventory(false);
-    other.receiver.unique_id = Some("OL-BOLT-0002".to_string());
+    other.receiver.unique_id = Some("OL-BOLT-0002".into());
     other.paired[0]
         .model_info
         .as_mut()
         .expect("the fixture keyboard has a model")
-        .unit_id = [1, 2, 3, 4];
+        .unit_id = [1, 2, 3, 4].into();
     let mut state = AppState::new(Sources {
         inventories: &[keyboard_inventory(true), other],
         ..Sources::in_memory(Config::default(), &resolver, commands)

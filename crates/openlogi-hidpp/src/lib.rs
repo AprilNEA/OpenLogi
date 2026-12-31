@@ -56,6 +56,7 @@
 //!        thumbwheel::{ThumbwheelEvent, ThumbwheelFeature, ThumbwheelReportingMode},
 //!    },
 //!    nibble::U4,
+//!    protocol::DeviceIndex,
 //!    receiver::{self, Receiver, bolt::Event},
 //! };
 //!
@@ -97,7 +98,7 @@
 //!
 //! // Let's say we found a device with the index 0x02 using this enumeration.
 //! // We can now initialize it:
-//! let mut device = Device::new(Arc::clone(&channel), 0x02)
+//! let mut device = Device::new(Arc::clone(&channel), DeviceIndex::new(0x02))
 //!     .await
 //!     .expect("could not initialize device");
 //!

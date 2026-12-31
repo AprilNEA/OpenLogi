@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use hidpp::channel::SEND_RESPONSE_TIMEOUT;
+use hidpp::protocol::DeviceIndex;
 use hidpp::receiver::unifying::DeviceConnection;
 use openlogi_core::device::{BatteryLevel, BatteryStatus};
 
@@ -16,7 +17,7 @@ use crate::channel::scripted::register_error;
 fn offline_mx_master_2s_arrival() -> DeviceConnection {
     let message = Message::Short(
         MessageHeader {
-            device_index: 1,
+            device_index: DeviceIndex::new(1),
             sub_id: 0x41,
         },
         [0x04, 0x62, 0x69, 0x40],
@@ -57,7 +58,7 @@ async fn offline_slot_is_named_by_the_receiver_without_probing_the_device() {
     let (device, _) = probe_unifying_slot(
         &channel,
         &event,
-        "SERIAL",
+        &"SERIAL".into(),
         &host_lock::ReceiverRegisterPhase::uncontended(),
         pass,
     )
@@ -93,7 +94,7 @@ async fn offline_slot_name_read_is_bounded_when_the_receiver_drops_the_reply() {
     let (device, _) = probe_unifying_slot(
         &channel,
         &event,
-        "SERIAL",
+        &"SERIAL".into(),
         &host_lock::ReceiverRegisterPhase::uncontended(),
         pass,
     )
@@ -113,7 +114,7 @@ async fn hidpp10_slot_is_named_by_the_receiver_and_reports_its_battery() {
     // A Performance MX (wpid 0x101a, HID++ 1.0) re-broadcast online in slot 1.
     let message = Message::Short(
         MessageHeader {
-            device_index: 1,
+            device_index: DeviceIndex::new(1),
             sub_id: 0x41,
         },
         [0x04, 0x22, 0x1a, 0x10],
@@ -148,7 +149,7 @@ async fn hidpp10_slot_is_named_by_the_receiver_and_reports_its_battery() {
     let (device, outcome) = probe_unifying_slot(
         &channel,
         &event,
-        "SERIAL",
+        &"SERIAL".into(),
         &host_lock::ReceiverRegisterPhase::uncontended(),
         pass,
     )
@@ -184,7 +185,7 @@ async fn hidpp10_slot_is_named_by_the_receiver_and_reports_its_battery() {
 async fn a_due_refresh_of_a_unifying_slot_identifies_its_device_again() {
     let message = Message::Short(
         MessageHeader {
-            device_index: 1,
+            device_index: DeviceIndex::new(1),
             sub_id: 0x41,
         },
         [0x04, 0x22, 0x1a, 0x10],
@@ -226,7 +227,8 @@ async fn a_due_refresh_of_a_unifying_slot_identifies_its_device_again() {
             subscriptions: None,
             timeouts: &ProbeTimeouts::DEFAULT,
         };
-        let (_, outcome) = probe_unifying_slot(&channel, &event, "SERIAL", &registers, pass).await;
+        let (_, outcome) =
+            probe_unifying_slot(&channel, &event, &"SERIAL".into(), &registers, pass).await;
         assert_eq!(
             identified(),
             refresh + 1,
@@ -248,7 +250,7 @@ async fn hidpp10_trackball_slot_takes_its_kind_from_the_arrival() {
     // the encryption bit, not a wire capture.
     let message = Message::Short(
         MessageHeader {
-            device_index: 1,
+            device_index: DeviceIndex::new(1),
             sub_id: 0x41,
         },
         [0x04, 0x28, 0x28, 0x10],
@@ -282,7 +284,7 @@ async fn hidpp10_trackball_slot_takes_its_kind_from_the_arrival() {
     let (device, _) = probe_unifying_slot(
         &channel,
         &event,
-        "SERIAL",
+        &"SERIAL".into(),
         &host_lock::ReceiverRegisterPhase::uncontended(),
         pass,
     )
@@ -382,7 +384,7 @@ async fn a_slow_keyboards_first_sight_walk_fits_the_unifying_slot_budget() {
     // same budget. `0x21` is the keyboard nibble plus the encryption bit.
     let message = Message::Short(
         MessageHeader {
-            device_index: 1,
+            device_index: DeviceIndex::new(1),
             sub_id: 0x41,
         },
         [0x04, 0x21, 0x75, 0x40],
@@ -405,7 +407,7 @@ async fn a_slow_keyboards_first_sight_walk_fits_the_unifying_slot_budget() {
     let (device, outcome) = probe_unifying_slot(
         &channel,
         &event,
-        "pid:c534",
+        &"pid:c534".into(),
         &host_lock::ReceiverRegisterPhase::uncontended(),
         pass,
     )
@@ -434,7 +436,7 @@ async fn a_slow_keyboards_first_sight_walk_fits_the_unifying_slot_budget() {
 #[test]
 fn unifying_arrival_liveness_survives_missing_feature_data() {
     let device = assemble_unifying_device(
-        1,
+        DeviceIndex::new(1),
         None,
         0x40b8,
         DeviceKind::Mouse,

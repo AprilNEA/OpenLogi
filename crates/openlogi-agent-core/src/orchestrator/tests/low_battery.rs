@@ -21,7 +21,7 @@ fn discharging(percentage: u8) -> BatteryInfo {
 }
 
 fn refresh(orch: &mut Orchestrator, battery: BatteryInfo, online: bool, codename: &str) {
-    let mut inventory = direct_inventory(Some("ABC123"), [1, 2, 3, 4]);
+    let mut inventory = direct_inventory(Some("ABC123"), [1, 2, 3, 4].into());
     let paired = &mut inventory.paired[0];
     paired.battery = Some(battery);
     paired.online = online;

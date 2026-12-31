@@ -139,7 +139,7 @@ fn a_device_link_opens_that_device_cold_and_warm_and_never_its_replacement(
         links.dispatch(device_link("unit:0badf00d"), cx);
         let mut later = snapshot_candidate(&profile);
         let direct = &mut later.inventory[1].paired[0];
-        direct.model_info.as_mut().unwrap().unit_id = [0x0b, 0xad, 0xf0, 0x0d];
+        direct.model_info.as_mut().unwrap().unit_id = [0x0b, 0xad, 0xf0, 0x0d].into();
         deliver(&later, &mut links, cx);
         assert_eq!(page(cx), keyboard_page);
 
@@ -147,7 +147,7 @@ fn a_device_link_opens_that_device_cold_and_warm_and_never_its_replacement(
         // the first mouse's link.
         let mut replaced = snapshot_candidate(&profile);
         let paired = &mut replaced.inventory[0].paired[0];
-        paired.model_info.as_mut().unwrap().unit_id = [7; 4];
+        paired.model_info.as_mut().unwrap().unit_id = [7; 4].into();
         deliver(&replaced, &mut links, cx);
         links.dispatch(device_link(MOUSE), cx);
         assert_eq!(page(cx).0, device_page(MOUSE));

@@ -12,7 +12,7 @@ fn speed(raw: u16) -> PointerSpeed {
 }
 
 fn mouse_inventory(pointer_scaling: bool) -> DeviceInventory {
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     let capabilities = inventory.paired[0]
         .capabilities
         .as_mut()
@@ -238,7 +238,7 @@ fn mouse_on_receiver(online: bool) -> DeviceInventory {
         name: "Bolt Receiver".to_string(),
         vendor_id: 0x046d,
         product_id: 0xc548,
-        unique_id: Some("82839805".to_string()),
+        unique_id: Some("82839805".into()),
     };
     inventory.paired[0].slot = 1;
     inventory.paired[0].online = online;

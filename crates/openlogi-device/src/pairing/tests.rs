@@ -13,8 +13,7 @@ use hidpp::{
     channel::{
         LONG_REPORT_ID, LONG_REPORT_LENGTH, RawHidChannel, SHORT_REPORT_ID, SHORT_REPORT_LENGTH,
     },
-    protocol::v10::MessageType,
-    receiver::RECEIVER_DEVICE_INDEX,
+    protocol::{DeviceIndex, v10::MessageType},
 };
 
 #[test]
@@ -108,7 +107,7 @@ async fn queued_discovery_notifications_after_selection_do_not_emit_device_found
             &pair[..5],
             &[
                 LONG_REPORT_ID,
-                RECEIVER_DEVICE_INDEX,
+                DeviceIndex::RECEIVER.get(),
                 u8::from(MessageType::SetLongRegister),
                 BOLT_PAIRING,
                 0x01,
@@ -199,7 +198,7 @@ async fn unifying_session_rejects_bolt_pair_command_before_writing_it() {
         vec![
             vec![
                 SHORT_REPORT_ID,
-                RECEIVER_DEVICE_INDEX,
+                DeviceIndex::RECEIVER.get(),
                 u8::from(MessageType::SetRegister),
                 0x00, // notification-flags register
                 0x00,
@@ -208,7 +207,7 @@ async fn unifying_session_rejects_bolt_pair_command_before_writing_it() {
             ],
             vec![
                 SHORT_REPORT_ID,
-                RECEIVER_DEVICE_INDEX,
+                DeviceIndex::RECEIVER.get(),
                 u8::from(MessageType::SetRegister),
                 UNIFYING_PAIRING,
                 0x01,
@@ -217,7 +216,7 @@ async fn unifying_session_rejects_bolt_pair_command_before_writing_it() {
             ],
             vec![
                 SHORT_REPORT_ID,
-                RECEIVER_DEVICE_INDEX,
+                DeviceIndex::RECEIVER.get(),
                 u8::from(MessageType::SetRegister),
                 UNIFYING_PAIRING,
                 0x02,
@@ -260,7 +259,7 @@ async fn malformed_passkey_after_pair_cancels_bolt_pairing() {
             reports.push(report);
         }
         let mut data = [0u8; LONG_REPORT_LENGTH - 1];
-        data[0] = RECEIVER_DEVICE_INDEX;
+        data[0] = DeviceIndex::RECEIVER.get();
         data[1] = notification::id::PASSKEY_REQUEST;
         data[3..9].copy_from_slice(b"12x456");
         assert!(
@@ -302,7 +301,7 @@ async fn malformed_passkey_after_pair_cancels_bolt_pairing() {
         &reports[2][..5],
         &[
             LONG_REPORT_ID,
-            RECEIVER_DEVICE_INDEX,
+            DeviceIndex::RECEIVER.get(),
             u8::from(MessageType::SetLongRegister),
             BOLT_PAIRING,
             0x01,
@@ -312,7 +311,7 @@ async fn malformed_passkey_after_pair_cancels_bolt_pairing() {
         &reports[3][..5],
         &[
             LONG_REPORT_ID,
-            RECEIVER_DEVICE_INDEX,
+            DeviceIndex::RECEIVER.get(),
             u8::from(MessageType::SetLongRegister),
             BOLT_PAIRING,
             0x02,
@@ -366,7 +365,7 @@ async fn failed_bolt_pair_write_cancels_bolt_pairing() {
         &reports[2][..5],
         &[
             LONG_REPORT_ID,
-            RECEIVER_DEVICE_INDEX,
+            DeviceIndex::RECEIVER.get(),
             u8::from(MessageType::SetLongRegister),
             BOLT_PAIRING,
             0x01,
@@ -377,7 +376,7 @@ async fn failed_bolt_pair_write_cancels_bolt_pairing() {
         &reports[3][..5],
         &[
             LONG_REPORT_ID,
-            RECEIVER_DEVICE_INDEX,
+            DeviceIndex::RECEIVER.get(),
             u8::from(MessageType::SetLongRegister),
             BOLT_PAIRING,
             0x02,
@@ -391,7 +390,7 @@ fn unifying_setup_reports() -> Vec<Vec<u8>> {
     vec![
         vec![
             SHORT_REPORT_ID,
-            RECEIVER_DEVICE_INDEX,
+            DeviceIndex::RECEIVER.get(),
             u8::from(MessageType::SetRegister),
             0x00, // notification-flags register
             0x00,
@@ -400,7 +399,7 @@ fn unifying_setup_reports() -> Vec<Vec<u8>> {
         ],
         vec![
             SHORT_REPORT_ID,
-            RECEIVER_DEVICE_INDEX,
+            DeviceIndex::RECEIVER.get(),
             u8::from(MessageType::SetRegister),
             UNIFYING_PAIRING,
             0x01,
@@ -413,7 +412,7 @@ fn unifying_setup_reports() -> Vec<Vec<u8>> {
 fn unifying_close_report() -> Vec<u8> {
     vec![
         SHORT_REPORT_ID,
-        RECEIVER_DEVICE_INDEX,
+        DeviceIndex::RECEIVER.get(),
         u8::from(MessageType::SetRegister),
         UNIFYING_PAIRING,
         0x02,
@@ -587,7 +586,7 @@ async fn a_lock_confirmation_that_beat_the_write_ack_still_counts() {
 
 fn unifying_lock(open: bool, error: u8) -> HidppMessage {
     let mut data = [0u8; SHORT_REPORT_LENGTH - 1];
-    data[0] = RECEIVER_DEVICE_INDEX;
+    data[0] = DeviceIndex::RECEIVER.get();
     data[1] = notification::id::UNIFYING_LOCK;
     data[2] = u8::from(open);
     data[3] = error;
@@ -607,7 +606,7 @@ fn device_connection(slot: u8, established: bool) -> HidppMessage {
 fn discovery_info(counter: u16, address: [u8; 6], authentication: u8) -> HidppMessage {
     let mut data = [0u8; LONG_REPORT_LENGTH - 1];
     let [counter_low, counter_high] = counter.to_le_bytes();
-    data[0] = RECEIVER_DEVICE_INDEX;
+    data[0] = DeviceIndex::RECEIVER.get();
     data[1] = notification::id::DEVICE_DISCOVERY;
     data[2] = counter_low;
     data[3] = counter_high;
@@ -621,7 +620,7 @@ fn discovery_info(counter: u16, address: [u8; 6], authentication: u8) -> HidppMe
 fn discovery_name(counter: u16, name: &str) -> HidppMessage {
     let mut data = [0u8; LONG_REPORT_LENGTH - 1];
     let [counter_low, counter_high] = counter.to_le_bytes();
-    data[0] = RECEIVER_DEVICE_INDEX;
+    data[0] = DeviceIndex::RECEIVER.get();
     data[1] = notification::id::DEVICE_DISCOVERY;
     data[2] = counter_low;
     data[3] = counter_high;
@@ -633,7 +632,7 @@ fn discovery_name(counter: u16, name: &str) -> HidppMessage {
 
 fn pairing_succeeded(slot: u8) -> HidppMessage {
     let mut data = [0u8; LONG_REPORT_LENGTH - 1];
-    data[0] = RECEIVER_DEVICE_INDEX;
+    data[0] = DeviceIndex::RECEIVER.get();
     data[1] = notification::id::PAIRING_STATUS;
     data[2] = 0x02;
     data[10] = slot;
@@ -692,7 +691,7 @@ impl RawHidChannel for EchoRawHidChannel {
             == Some(
                 &[
                     LONG_REPORT_ID,
-                    RECEIVER_DEVICE_INDEX,
+                    DeviceIndex::RECEIVER.get(),
                     u8::from(MessageType::SetLongRegister),
                     BOLT_PAIRING,
                     0x01,

@@ -154,7 +154,11 @@ pub async fn set_wheel_mode_on(
     let current = mode_from_hidpp(device_mode)?;
     let desired = change.apply_to(current);
     if current == desired {
-        debug!(index, ?desired, "wheel mode already set; skipping");
+        debug!(
+            index = index.get(),
+            ?desired,
+            "wheel mode already set; skipping"
+        );
         return Ok(current);
     }
 
@@ -171,7 +175,11 @@ pub async fn set_wheel_mode_on(
 
     let read_back = read_mode(&feature).await?;
     validate_applied(read_back, desired)?;
-    debug!(index, ?read_back, "wheel mode written and verified");
+    debug!(
+        index = index.get(),
+        ?read_back,
+        "wheel mode written and verified"
+    );
     Ok(read_back)
 }
 

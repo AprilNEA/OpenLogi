@@ -5,7 +5,10 @@ use hidpp::feature::FeatureType;
 use hidpp::feature::extended_dpi::{DpiRange, Lod, SensorCapabilities};
 use hidpp::feature::per_key_lighting::FramePersistence;
 use hidpp::feature::smartshift::WheelMode;
-use hidpp::protocol::v20::ErrorType;
+use hidpp::protocol::{
+    DeviceIndex,
+    v20::{ErrorType, FeatureIndex},
+};
 
 use crate::SharedChannel;
 use crate::channel::scripted::{
@@ -299,7 +302,11 @@ fn status_match_preserves_absent_torque() {
 
 #[test]
 fn per_key_lighting_builds_only_very_long_frames_then_one_long_commit() {
-    let frames = per_key_frames(0x03, 0x27, openlogi_core::color::Rgb::new(0x11, 0x22, 0x33));
+    let frames = per_key_frames(
+        DeviceIndex::new(0x03),
+        FeatureIndex::new(0x27),
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    );
 
     assert_eq!(frames.len(), 17);
     assert!(frames.iter().all(|report| report.len() == 64));
@@ -333,10 +340,13 @@ fn per_key_lighting_builds_only_very_long_frames_then_one_long_commit() {
 
     // The commit is function 5 with an empty payload, sent as a 20-byte
     // request so its reply can be awaited.
-    let commit = per_key_commit(0x03, 0x27);
+    let commit = per_key_commit(DeviceIndex::new(0x03), FeatureIndex::new(0x27));
     assert!(matches!(commit, hidpp::protocol::v20::Message::Long(..)));
     let header = commit.header();
-    assert_eq!((header.device_index, header.feature_index), (0x03, 0x27));
+    assert_eq!(
+        (header.device_index.get(), header.feature_index.get()),
+        (0x03, 0x27)
+    );
     assert_eq!(
         (header.function_id.to_lo(), header.software_id.to_lo()),
         (0x5, 0xa)
@@ -1989,7 +1999,7 @@ async fn a_refused_root_index_leaves_out_only_the_root_row() {
         .expect("a refused root row is not a failed dump");
     let rows: Vec<(u8, u16)> = entries
         .iter()
-        .map(|entry| (entry.index, entry.id))
+        .map(|entry| (entry.index.get(), entry.id))
         .collect();
     let expected: Vec<(u8, u16)> = (1..).zip(YETI_X_FEATURES).collect();
     assert_eq!(rows, expected);
@@ -2078,7 +2088,7 @@ async fn raw_feature_calls_answer_each_call_in_order() {
     .expect("the calls go out")
     .expect("the device offers the feature");
 
-    assert_eq!(answers.index, RAW_FEATURE_INDEX);
+    assert_eq!(answers.index, FeatureIndex::new(RAW_FEATURE_INDEX));
     assert_eq!(
         answers.replies,
         [
@@ -2169,7 +2179,7 @@ async fn raw_feature_calls_reach_the_root_at_index_zero() {
     .expect("the call goes out")
     .expect("every device has the root");
 
-    assert_eq!(answers.index, 0);
+    assert_eq!(answers.index, FeatureIndex::ROOT);
     let mut ping = [0u8; RAW_FEATURE_PARAMS];
     ping[0] = 4;
     assert_eq!(answers.replies, [RawFeatureReply::Payload(ping)]);

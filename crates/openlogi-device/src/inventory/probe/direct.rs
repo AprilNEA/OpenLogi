@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use hidpp::channel::HidppChannel;
+use hidpp::{channel::HidppChannel, protocol::DeviceIndex};
 use openlogi_core::device::{DeviceInventory, DeviceModelInfo, PairedDevice, ReceiverInfo};
 use tracing::debug;
 
@@ -14,7 +14,7 @@ use crate::channel::route::DIRECT_DEVICE_INDEX;
 use crate::inventory::cache::{CacheKey, CacheOutcome, ProbeTarget, probe_or_reuse, seen};
 use crate::inventory::features::{BatteryRead, Refresh};
 use crate::inventory::mappings::{
-    direct_identity_kind, normalize_serial_number, resolve_device_kind, unit_id_is_physical,
+    direct_identity_kind, normalize_serial_number, resolve_device_kind,
 };
 
 /// Windows Bluetooth frequently exposes only a generic `"Mouse"`, while feature
@@ -35,6 +35,8 @@ pub(in crate::inventory) fn preferred_direct_codename(
 /// (e.g. Bluetooth MAC address or USB descriptor serial) only while the unit id
 /// is all zero; see `docs/CONFIGURATION.md` for how that maps to `serial:` vs
 /// `unit:` configuration keys.
+/// A physical unit ID must not gain a host serial: serial identity takes
+/// precedence and would move settings away from an existing `unit:` entry.
 pub(in crate::inventory) fn backfill_direct_serial(
     model_info: &mut Option<DeviceModelInfo>,
     outcome: &mut CacheOutcome,
@@ -45,7 +47,7 @@ pub(in crate::inventory) fn backfill_direct_serial(
     };
     if let Some(model) = model_info.as_mut()
         && model.serial_number.is_none()
-        && !unit_id_is_physical(model.unit_id)
+        && !model.unit_id.is_known()
     {
         model.serial_number = Some(direct_serial.clone());
     }
@@ -53,7 +55,7 @@ pub(in crate::inventory) fn backfill_direct_serial(
         CacheOutcome::Fresh(_, cached) | CacheOutcome::Update(_, cached) => {
             if let Some(model) = &mut cached.probe.model_info
                 && model.serial_number.is_none()
-                && !unit_id_is_physical(model.unit_id)
+                && !model.unit_id.is_known()
             {
                 model.serial_number = Some(direct_serial);
             }
@@ -87,7 +89,7 @@ pub(super) async fn probe_direct(
     let (mut probe, mut outcome) = probe_or_reuse(
         &channel,
         ProbeTarget {
-            index: DIRECT_DEVICE_INDEX,
+            index: DeviceIndex::DIRECT,
             registers: None,
         },
         Some(id),
@@ -183,7 +185,7 @@ pub(super) async fn probe_direct(
             battery: probe.battery.into(),
             model_info: probe.model_info,
             capabilities,
-            settings_revision: pass.settings_revision(DIRECT_DEVICE_INDEX),
+            settings_revision: pass.settings_revision(DeviceIndex::DIRECT),
             hidpp10: false,
         }],
     };
@@ -214,7 +216,7 @@ fn failed_probe(info: &NodeInfo) -> NodeProbe {
 mod tests {
     use std::time::Instant;
 
-    use openlogi_core::device::{DeviceModelInfo, DeviceTransports};
+    use openlogi_core::device::{DeviceModelInfo, DeviceTransports, UnitId};
 
     use super::*;
     use crate::backend::NodeId;
@@ -222,7 +224,7 @@ mod tests {
     use crate::inventory::events::EventFeatureIndices;
     use crate::inventory::features::ProbedFeatures;
 
-    fn sample_model(serial: Option<&str>, unit_id: [u8; 4]) -> DeviceModelInfo {
+    fn sample_model(serial: Option<&str>, unit_id: UnitId) -> DeviceModelInfo {
         DeviceModelInfo {
             entity_count: 2,
             serial_number: serial.map(str::to_string),
@@ -250,7 +252,7 @@ mod tests {
     // need a stable `serial:` config key across Bluetooth reconnects.
     #[test]
     fn direct_device_without_hidpp_serial_inherits_os_serial() {
-        let mut model = Some(sample_model(None, [0; 4]));
+        let mut model = Some(sample_model(None, UnitId::UNKNOWN));
         let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
         let mut outcome = CacheOutcome::Fresh(key, sample_cached(model.clone()));
 
@@ -277,7 +279,7 @@ mod tests {
 
     #[test]
     fn direct_device_in_update_outcome_inherits_os_serial() {
-        let mut model = Some(sample_model(None, [0; 4]));
+        let mut model = Some(sample_model(None, UnitId::UNKNOWN));
         let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
         let mut outcome = CacheOutcome::Update(key, sample_cached(model.clone()));
 
@@ -304,7 +306,7 @@ mod tests {
 
     #[test]
     fn direct_device_with_existing_hidpp_serial_is_not_overwritten() {
-        let mut model = Some(sample_model(Some("1945LZ04A8"), [0xfc, 0, 0, 0]));
+        let mut model = Some(sample_model(Some("1945LZ04A8"), [0xfc, 0, 0, 0].into()));
         let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
         let mut outcome = CacheOutcome::Fresh(key, sample_cached(model.clone()));
 
@@ -331,7 +333,7 @@ mod tests {
 
     #[test]
     fn direct_device_with_empty_or_whitespace_os_serial_remains_none() {
-        let mut model = Some(sample_model(None, [0; 4]));
+        let mut model = Some(sample_model(None, UnitId::UNKNOWN));
         let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
         let mut outcome = CacheOutcome::Fresh(key, sample_cached(model.clone()));
 
@@ -348,7 +350,7 @@ mod tests {
     // Regression: a stable non-zero unit id must not be displaced by host serial.
     #[test]
     fn direct_device_with_physical_unit_id_does_not_inherit_os_serial() {
-        let mut model = Some(sample_model(None, [0xfc, 0, 0, 0]));
+        let mut model = Some(sample_model(None, [0xfc, 0, 0, 0].into()));
         let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
         let mut outcome = CacheOutcome::Fresh(key, sample_cached(model.clone()));
 
@@ -371,7 +373,7 @@ mod tests {
         use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
         use openlogi_core::hid::DeviceRoute;
 
-        let unit_id = [0xfc, 0, 0, 0];
+        let unit_id = UnitId::new([0xfc, 0, 0, 0]);
         let mut model = Some(sample_model(None, unit_id));
         let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
         let mut outcome = CacheOutcome::Fresh(key, sample_cached(model.clone()));

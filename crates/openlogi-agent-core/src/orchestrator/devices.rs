@@ -738,8 +738,8 @@ pub(super) fn stable_id(dev: &AgentDevice) -> DeviceStableId {
 /// live.
 pub(super) fn same_device_lifecycle(previous: &AgentDevice, next: &AgentDevice) -> bool {
     if previous.route != next.route
-        || (previous.unit_id != [0; 4]
-            && next.unit_id != [0; 4]
+        || (previous.unit_id.is_known()
+            && next.unit_id.is_known()
             && previous.unit_id != next.unit_id)
     {
         return false;
@@ -751,7 +751,7 @@ pub(super) fn same_device_lifecycle(previous: &AgentDevice, next: &AgentDevice) 
         return false;
     }
     stable_id(previous) == stable_id(next)
-        || (previous.unit_id != [0; 4]
+        || (previous.unit_id.is_known()
             && previous.unit_id == next.unit_id
             && (previous.route.is_some() || previous.slot == next.slot))
 }

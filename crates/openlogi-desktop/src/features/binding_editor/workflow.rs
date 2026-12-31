@@ -646,8 +646,8 @@ mod tests {
             let (state, _commands) = state_with_inventory(
                 Config::default(),
                 &[
-                    direct_inventory([1, 2, 3, 4]),
-                    direct_inventory([5, 6, 7, 8]),
+                    direct_inventory([1, 2, 3, 4].into()),
+                    direct_inventory([5, 6, 7, 8].into()),
                 ],
             );
             cx.update(|cx| {

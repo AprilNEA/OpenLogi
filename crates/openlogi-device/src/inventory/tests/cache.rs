@@ -1,5 +1,6 @@
 //! The probe cache: what it keys, when an entry ages out, and when a cached answer is reused.
 use super::*;
+use crate::DeviceIndex;
 use crate::channel::scripted::{feature_error, ping_reply, register_error};
 
 #[test]
@@ -19,7 +20,7 @@ fn cache_dirty_tracks_only_persistable_keys() {
     let mut e = Enumerator::with_backend(ScriptedBackend::new(Vec::new()));
     let unifying = CacheKey::UnifyingSlot {
         receiver_uid: "DA2699E1".into(),
-        slot: 1,
+        slot: DeviceIndex::new(1),
     };
     e.apply_outcomes(vec![CacheOutcome::Fresh(unifying.clone(), cache_entry())]);
     assert!(
@@ -35,7 +36,7 @@ fn cache_dirty_tracks_only_persistable_keys() {
     assert!(!e.cache_dirty, "non-persistable eviction dirtied the cache");
 
     let bolt = CacheKey::Bolt {
-        unit_id: [1, 2, 3, 4],
+        unit_id: [1, 2, 3, 4].into(),
     };
     e.apply_outcomes(vec![CacheOutcome::Fresh(bolt, cache_entry())]);
     assert!(
@@ -48,7 +49,7 @@ fn cache_dirty_tracks_only_persistable_keys() {
 fn cache_entry_survives_grace_then_evicts() {
     let mut e = Enumerator::with_backend(ScriptedBackend::new(Vec::new()));
     let key = CacheKey::Bolt {
-        unit_id: [1, 2, 3, 4],
+        unit_id: [1, 2, 3, 4].into(),
     };
     e.cache.insert(key.clone(), cache_entry());
     let nobody = HashSet::new();
@@ -69,7 +70,9 @@ fn cache_entry_survives_grace_then_evicts() {
 #[test]
 fn being_seen_resets_the_miss_counter() {
     let mut e = Enumerator::with_backend(ScriptedBackend::new(Vec::new()));
-    let key = CacheKey::Bolt { unit_id: [9; 4] };
+    let key = CacheKey::Bolt {
+        unit_id: [9; 4].into(),
+    };
     e.cache.insert(key.clone(), cache_entry());
     let nobody = HashSet::new();
     let seen: HashSet<CacheKey> = std::iter::once(key.clone()).collect();

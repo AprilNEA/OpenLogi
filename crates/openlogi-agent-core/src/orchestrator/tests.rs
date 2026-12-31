@@ -22,7 +22,7 @@ use openlogi_core::config::{
 };
 use openlogi_core::device::{
     Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports,
-    LightCapabilities, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice,
+    LightCapabilities, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice, UnitId,
 };
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
 use openlogi_core::hid::{Dpi, ReportRate};
@@ -61,12 +61,12 @@ fn dev(key: &str, slot: u8, online: bool) -> AgentDevice {
         config_key: key.to_string(),
         model_key: key.to_string(),
         route: Some(DeviceRoute::Bolt {
-            receiver_uid: "AA00".to_string(),
+            receiver_uid: "AA00".into(),
             slot,
         }),
         slot,
         serial: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         capabilities: None,
         kind: openlogi_core::device::DeviceKind::Mouse,
         light_capabilities: None,
@@ -87,7 +87,7 @@ fn sole_keyboard_spec(orch: &Orchestrator) -> Option<KeyboardSpec> {
     specs.pop()
 }
 
-fn direct_inventory(serial_number: Option<&str>, unit_id: [u8; 4]) -> DeviceInventory {
+fn direct_inventory(serial_number: Option<&str>, unit_id: UnitId) -> DeviceInventory {
     DeviceInventory {
         receiver: ReceiverInfo {
             name: "MX Master 3S".to_string(),

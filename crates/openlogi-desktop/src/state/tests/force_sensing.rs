@@ -18,7 +18,7 @@ pub(crate) const PANEL: ForceSensingInfo = ForceSensingInfo {
 };
 
 fn mouse_inventory(force_sensing: bool) -> DeviceInventory {
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     inventory.paired[0]
         .capabilities
         .as_mut()
@@ -331,7 +331,7 @@ fn a_reconnect_clears_a_refusal_and_reads_the_device_again(cx: &mut gpui::TestAp
             name: "Bolt Receiver".to_string(),
             vendor_id: 0x046d,
             product_id: 0xc548,
-            unique_id: Some("82839805".to_string()),
+            unique_id: Some("82839805".into()),
         };
         inventory.paired[0].slot = 1;
         inventory.paired[0].online = online;
