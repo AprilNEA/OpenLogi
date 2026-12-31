@@ -55,6 +55,22 @@ fn serialize_microphone_toggle<T>(toggle: impl FnOnce() -> T) -> T {
     toggle()
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+trait MicrophoneEndpoint {
+    type Endpoint;
+    type Error;
+
+    fn default_endpoint(&mut self) -> Result<Self::Endpoint, Self::Error>;
+    fn read_mute(&mut self, endpoint: &Self::Endpoint) -> Result<bool, Self::Error>;
+    fn write_mute(&mut self, endpoint: &Self::Endpoint, muted: bool) -> Result<(), Self::Error>;
+
+    fn toggle_mute(&mut self) -> Result<(), Self::Error> {
+        let endpoint = self.default_endpoint()?;
+        let muted = self.read_mute(&endpoint)?;
+        self.write_mute(&endpoint, !muted)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KeyPhase {
     Down,
