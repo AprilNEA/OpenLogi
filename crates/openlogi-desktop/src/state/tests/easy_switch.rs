@@ -47,7 +47,7 @@ fn named(mut hosts: EasySwitchHosts, slot: u8, name: &str) -> EasySwitchHosts {
 }
 
 fn keyboard_inventory(easy_switch: bool) -> DeviceInventory {
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     inventory.paired[0]
         .capabilities
         .as_mut()
@@ -311,7 +311,7 @@ fn a_rename_for_a_device_no_longer_selected_writes_nothing(cx: &mut gpui::TestAp
         .model_info
         .as_mut()
         .expect("the fixture device has model info")
-        .unit_id = [0x01, 0x02, 0x03, 0x04];
+        .unit_id = [0x01, 0x02, 0x03, 0x04].into();
     let state = AppState::new(Sources {
         inventories: &[keyboard_inventory(true), other_keyboard],
         ..Sources::in_memory(Config::default(), &resolver, commands)

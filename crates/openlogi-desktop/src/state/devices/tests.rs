@@ -1,6 +1,6 @@
 use openlogi_core::config::{Config, DeviceConfig, LinkConfig};
 use openlogi_core::device::{
-    DeviceInventory, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice,
+    DeviceInventory, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice, UnitId,
 };
 
 use crate::services::assets::AssetResolver;
@@ -87,7 +87,7 @@ fn receiver_inventory() -> DeviceInventory {
             model_info: Some(DeviceModelInfo {
                 entity_count: 1,
                 serial_number: None,
-                unit_id: [0x6b, 0xe9, 0xd3, 0x00],
+                unit_id: [0x6b, 0xe9, 0xd3, 0x00].into(),
                 transports: DeviceTransports::default(),
                 model_ids: [0xb034, 0, 0],
                 extended_model_id: 2,
@@ -117,7 +117,7 @@ fn cabled_inventory() -> DeviceInventory {
             model_info: Some(DeviceModelInfo {
                 entity_count: 1,
                 serial_number: None,
-                unit_id: [0x6b, 0xe9, 0xd3, 0x00],
+                unit_id: [0x6b, 0xe9, 0xd3, 0x00].into(),
                 transports: DeviceTransports::default(),
                 model_ids: [0xc08d, 0, 0],
                 extended_model_id: 2,
@@ -205,7 +205,7 @@ pub(super) fn online_record(key: &str) -> DeviceRecord {
         codename: None,
         wpid: None,
         serial_number: None,
-        unit_id: [1; 4],
+        unit_id: [1; 4].into(),
         driver_id: None,
         registry_model_id: None,
         route: None,
@@ -355,7 +355,7 @@ fn standalone_registry_identity_is_preserved_without_hidpp_model_info() {
         display_name: "Future Litra model".into(),
         manufacturer: Some("Logi".into()),
         serial_number: Some("beam-1".into()),
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         kind: DeviceKind::Light,
         online: true,
         capabilities: None,
@@ -390,7 +390,7 @@ fn no_model_info_uses_receiver_slot_as_config_key() {
     assert_eq!(list[0].config_key, "receiver:da2699e1:slot:1");
     assert_eq!(list[0].model_key, "wpid4076");
     assert!(list[0].serial_number.is_none());
-    assert_eq!(list[0].unit_id, [0u8; 4]);
+    assert_eq!(list[0].unit_id, UnitId::UNKNOWN);
 }
 
 #[test]
@@ -499,7 +499,7 @@ fn model_info(ext: u8, pid: u16) -> DeviceModelInfo {
     DeviceModelInfo {
         entity_count: 0,
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         transports: DeviceTransports::default(),
         model_ids: [pid, 0, 0],
         extended_model_id: ext,

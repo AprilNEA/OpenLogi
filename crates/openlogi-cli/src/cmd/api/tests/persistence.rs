@@ -11,7 +11,7 @@ fn identified_snapshot() -> AgentSnapshot {
     snapshot.inventory[0].paired[0].model_info = Some(DeviceModelInfo {
         entity_count: 1,
         serial_number: None,
-        unit_id: [0x12, 0x34, 0x56, 0x78],
+        unit_id: [0x12, 0x34, 0x56, 0x78].into(),
         transports: DeviceTransports::default(),
         model_ids: [0xb042, 0, 0],
         extended_model_id: 0,

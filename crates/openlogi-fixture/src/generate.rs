@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use openlogi_core::device::DeviceModelInfo;
+use openlogi_core::device::{DeviceModelInfo, UnitId};
 use openlogi_core::hid::{DeviceRoute, speaks_unifying_protocol};
 
 use super::{
@@ -179,11 +179,11 @@ fn device_representations(
 
 fn add_device_identity_representations(
     representations: &mut Vec<IdentityRepresentation>,
-    unit_id: [u8; 4],
+    unit_id: UnitId,
     serial_number: Option<&str>,
 ) -> Result<(), FixtureError> {
-    if unit_id != [0; 4] {
-        classify_synthetic_identity_bytes(SyntheticIdentityKind::DeviceUnitId, &unit_id)
+    if unit_id.is_known() {
+        classify_synthetic_identity_bytes(SyntheticIdentityKind::DeviceUnitId, unit_id.as_bytes())
             .map_err(|error| manifest_error(error.to_string()))?;
         representations.push(IdentityRepresentation::DeviceUnitId {
             value: unit_id,

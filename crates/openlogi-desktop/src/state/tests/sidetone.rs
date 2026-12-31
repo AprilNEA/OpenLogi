@@ -10,7 +10,7 @@ fn level(raw: u8) -> SidetoneLevel {
 
 /// The G535's capabilities: sidetone only.
 fn headset_inventory(sidetone: bool) -> DeviceInventory {
-    let mut inventory = direct_inventory([0x0a, 0xc4, 0x00, 0x01]);
+    let mut inventory = direct_inventory([0x0a, 0xc4, 0x00, 0x01].into());
     inventory.paired[0].kind = DeviceKind::Headset;
     inventory.paired[0].capabilities = Some(Capabilities {
         sidetone,
@@ -87,7 +87,7 @@ fn a_release_is_inert_on_a_device_without_sidetone() {
 
 #[test]
 fn an_offline_headset_is_not_written() {
-    let mut inventory = direct_inventory([0x0a, 0xc4, 0x00, 0x01]);
+    let mut inventory = direct_inventory([0x0a, 0xc4, 0x00, 0x01].into());
     inventory.paired[0].kind = DeviceKind::Headset;
     inventory.paired[0].online = false;
     inventory.paired[0].capabilities = Some(Capabilities {

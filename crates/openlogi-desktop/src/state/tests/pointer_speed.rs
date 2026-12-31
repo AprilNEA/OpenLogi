@@ -12,7 +12,7 @@ fn speed(raw: u16) -> PointerSpeed {
 }
 
 fn mouse_inventory(pointer_scaling: bool) -> DeviceInventory {
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     let capabilities = inventory.paired[0]
         .capabilities
         .as_mut()

@@ -196,6 +196,7 @@ mod collect_devices_tests {
     use openlogi_core::config::Config;
     use openlogi_core::device::{
         DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports, PairedDevice, ReceiverInfo,
+        UnitId,
     };
 
     use super::{ConnectionKind, collect_devices};
@@ -228,7 +229,7 @@ mod collect_devices_tests {
                 model_info: Some(DeviceModelInfo {
                     entity_count: 0,
                     serial_number: None,
-                    unit_id: [0; 4],
+                    unit_id: UnitId::UNKNOWN,
                     transports: DeviceTransports::default(),
                     model_ids: [0; 3],
                     extended_model_id: 0,

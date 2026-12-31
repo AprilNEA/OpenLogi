@@ -184,7 +184,7 @@ mod tests {
                     model_info: Some(DeviceModelInfo {
                         entity_count: 1,
                         serial_number: Some("OLKB00000001".to_string()),
-                        unit_id: [0x4f, 0x4c, 0x4b, 0x01],
+                        unit_id: [0x4f, 0x4c, 0x4b, 0x01].into(),
                         transports: DeviceTransports::default(),
                         model_ids: [0xb366, 0, 0],
                         extended_model_id: 0,

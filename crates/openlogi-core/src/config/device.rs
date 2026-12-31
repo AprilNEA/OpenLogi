@@ -2,6 +2,7 @@
 //! [`RawDeviceConfig`] migration shim that folds pre-v2 files into the
 //! unified `bindings` map.
 
+use crate::device::UnitId;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -125,7 +126,7 @@ impl DeviceIdentity {
     pub fn without_unit_identifiers(mut self) -> Self {
         if let Some(model) = &mut self.model_info {
             model.serial_number = None;
-            model.unit_id = [0; 4];
+            model.unit_id = UnitId::UNKNOWN;
         }
         self
     }

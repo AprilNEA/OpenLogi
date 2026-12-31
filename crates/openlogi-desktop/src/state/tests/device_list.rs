@@ -1,6 +1,8 @@
 //! From agent snapshots to the device list: the canonical profile's projection, folding, battery-only changes, and forgetting a device.
 
 use super::*;
+use openlogi_core::device::UnitId;
+
 use crate::state::{RecordKey, SettingsKey};
 
 /// Shares its receiver UID (`82839805`) and unit id (`6be9d300`) with
@@ -25,7 +27,7 @@ fn receiver_inventory() -> DeviceInventory {
             model_info: Some(DeviceModelInfo {
                 entity_count: 1,
                 serial_number: None,
-                unit_id: [0x6b, 0xe9, 0xd3, 0x00],
+                unit_id: [0x6b, 0xe9, 0xd3, 0x00].into(),
                 transports: DeviceTransports::default(),
                 model_ids: [0xb034, 0, 0],
                 extended_model_id: 2,
@@ -80,7 +82,7 @@ fn canonical_profile_state(
     AppState::new(Sources::in_memory(Config::default(), &resolver, commands))
 }
 
-fn profile_device(state: &AppState, unit_id: [u8; 4]) -> &DeviceRecord {
+fn profile_device(state: &AppState, unit_id: UnitId) -> &DeviceRecord {
     state
         .devices()
         .iter()
@@ -112,7 +114,7 @@ fn canonical_profile_projects_identity_routes_capabilities_and_battery() {
     assert_eq!(state.agent_status(), Some(&snapshot.status));
     assert_eq!(state.devices().len(), 5);
 
-    let receiver_mouse = profile_device(&state, [79, 76, 68, 1]);
+    let receiver_mouse = profile_device(&state, [79, 76, 68, 1].into());
     assert_eq!(receiver_mouse.config_key, "unit:4f4c4401");
     assert_eq!(
         receiver_mouse.route,
@@ -143,7 +145,7 @@ fn canonical_profile_projects_identity_routes_capabilities_and_battery() {
     assert_eq!(offline_mouse.capabilities, None);
     assert_eq!(offline_mouse.battery, None);
 
-    let keyboard = profile_device(&state, [79, 76, 68, 2]);
+    let keyboard = profile_device(&state, [79, 76, 68, 2].into());
     assert_eq!(keyboard.config_key, "unit:4f4c4402");
     assert_eq!(
         keyboard.capabilities,
@@ -151,7 +153,7 @@ fn canonical_profile_projects_identity_routes_capabilities_and_battery() {
     );
     assert_eq!(percentage_of(keyboard.battery.as_ref()), Some(100));
 
-    let direct = profile_device(&state, [79, 76, 68, 3]);
+    let direct = profile_device(&state, [79, 76, 68, 3].into());
     assert_eq!(direct.config_key, "unit:4f4c4403");
     assert_eq!(
         direct.route,
@@ -166,7 +168,7 @@ fn canonical_profile_projects_identity_routes_capabilities_and_battery() {
     );
     assert_eq!(percentage_of(direct.battery.as_ref()), Some(55));
 
-    let light = profile_device(&state, [79, 76, 68, 4]);
+    let light = profile_device(&state, [79, 76, 68, 4].into());
     assert_eq!(light.config_key, "unit:4f4c4404");
     assert_eq!(
         light.route,
@@ -206,11 +208,11 @@ fn canonical_profile_snapshots_replace_online_state_and_remove_absent_receivers(
     replaced.inventory[1].paired[0].battery = None;
     replaced.inventory[1].paired[0].capabilities = None;
     state.apply_agent_snapshot(&replaced, &resolver, &[]);
-    let receiver_mouse = profile_device(&state, [79, 76, 68, 1]);
+    let receiver_mouse = profile_device(&state, [79, 76, 68, 1].into());
     assert!(!receiver_mouse.is_online());
     assert_eq!(receiver_mouse.battery, None);
     assert_eq!(receiver_mouse.capabilities, None);
-    let direct_mouse = profile_device(&state, [79, 76, 68, 3]);
+    let direct_mouse = profile_device(&state, [79, 76, 68, 3].into());
     assert!(!direct_mouse.is_online());
     assert_eq!(direct_mouse.battery, None);
     assert_eq!(direct_mouse.capabilities, None);
@@ -310,7 +312,7 @@ fn canonical_profile_light_setting_errors_reach_desktop_state() {
     let light_index = state
         .devices()
         .iter()
-        .position(|record| record.unit_id == [79, 76, 68, 4])
+        .position(|record| record.unit_id == [79, 76, 68, 4].into())
         .expect("canonical light is projected");
     let _ = state.select_device(light_index);
     let mut reloads = 0;
@@ -458,7 +460,7 @@ fn a_grace_kept_card_does_not_bring_back_the_key_adoption_retired() {
         .model_info
         .as_mut()
         .expect("the fixture carries model info")
-        .unit_id = [0; 4];
+        .unit_id = UnitId::UNKNOWN;
     let _ = state.refresh_inventories(&[half_read], &[], &resolver, &[]);
     assert_eq!(state.devices()[0].config_key, "receiver:82839805:slot:1");
 
@@ -481,7 +483,7 @@ fn a_grace_kept_card_does_not_bring_back_the_key_adoption_retired() {
 fn a_battery_only_change_reaches_the_device_list() {
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let unit_id = [1, 2, 3, 4];
+    let unit_id = UnitId::new([1, 2, 3, 4]);
     let mut state = AppState::new(Sources {
         inventories: &[inventory_with_battery(unit_id, 50)],
         ..Sources::in_memory(Config::default(), &resolver, commands)
@@ -509,7 +511,7 @@ fn a_battery_only_change_reaches_the_device_list() {
 fn an_identical_snapshot_is_still_a_no_op() {
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let unit_id = [1, 2, 3, 4];
+    let unit_id = UnitId::new([1, 2, 3, 4]);
     let mut state = AppState::new(Sources {
         inventories: &[inventory_with_battery(unit_id, 50)],
         ..Sources::in_memory(Config::default(), &resolver, commands)
@@ -526,7 +528,7 @@ fn percentage_of(battery: Option<&BatteryInfo>) -> Option<u8> {
     battery.and_then(|battery| battery.percentage)
 }
 
-fn inventory_with_battery(unit_id: [u8; 4], percentage: u8) -> DeviceInventory {
+fn inventory_with_battery(unit_id: UnitId, percentage: u8) -> DeviceInventory {
     let mut inventory = direct_inventory(unit_id);
     inventory.paired[0].battery = Some(BatteryInfo {
         percentage: Some(percentage),
@@ -549,7 +551,7 @@ fn state_with_an_offline_identity(persistence: ConfigPersistence) -> AppState {
             model_info: Some(DeviceModelInfo {
                 entity_count: 0,
                 serial_number: None,
-                unit_id: [0; 4],
+                unit_id: UnitId::UNKNOWN,
                 transports: DeviceTransports::default(),
                 model_ids: [0xb034, 0, 0],
                 extended_model_id: 2,
@@ -782,7 +784,7 @@ fn keyboard_pairings(slots: &[u8], online_slot: Option<u8>) -> DeviceInventory {
                 model_info: Some(DeviceModelInfo {
                     entity_count: 1,
                     serial_number: Some("OLKB00000001".to_string()),
-                    unit_id: [0x4f, 0x4c, 0x4b, 0x01],
+                    unit_id: [0x4f, 0x4c, 0x4b, 0x01].into(),
                     transports: DeviceTransports::default(),
                     model_ids: [0xb366, 0, 0],
                     extended_model_id: 0,

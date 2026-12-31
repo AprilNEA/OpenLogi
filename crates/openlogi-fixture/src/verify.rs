@@ -359,10 +359,13 @@ fn verify_profile<'a>(
             SyntheticIdentityKind::RawHidProfileIdentity,
             ProfileIdentityField::RawHidAddressIdentity,
         );
-        if device.unit_id != [0; 4] {
+        if device.unit_id.is_known() {
             observe_for_principal(
                 observed,
-                ledger.resolve_bytes(SyntheticIdentityKind::DeviceUnitId, &device.unit_id)?,
+                ledger.resolve_bytes(
+                    SyntheticIdentityKind::DeviceUnitId,
+                    device.unit_id.as_bytes(),
+                )?,
                 principal,
                 SyntheticIdentityKind::DeviceUnitId,
                 ProfileIdentityField::DeviceUnitId,
@@ -396,10 +399,13 @@ fn observe_device_model(
     ledger: &LedgerIndex<'_>,
     observed: &mut BTreeMap<CountKey, u32>,
 ) -> Result<(), FixtureError> {
-    if model.unit_id != [0; 4] {
+    if model.unit_id.is_known() {
         observe_for_principal(
             observed,
-            ledger.resolve_bytes(SyntheticIdentityKind::DeviceUnitId, &model.unit_id)?,
+            ledger.resolve_bytes(
+                SyntheticIdentityKind::DeviceUnitId,
+                model.unit_id.as_bytes(),
+            )?,
             principal,
             SyntheticIdentityKind::DeviceUnitId,
             ProfileIdentityField::DeviceUnitId,

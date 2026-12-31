@@ -216,7 +216,7 @@ async fn capture_inventory(
             || device
                 .model_info
                 .as_ref()
-                .is_some_and(|model| model.unit_id != [0; 4] || model.serial_number.is_some())
+                .is_some_and(|model| model.unit_id.is_known() || model.serial_number.is_some())
     });
     let selected_route = DeviceRoute::for_slot(&retained, selected_slot)
         .ok_or_else(|| anyhow!("the sanitized selected profile route is absent"))?;

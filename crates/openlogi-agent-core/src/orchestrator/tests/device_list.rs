@@ -1,6 +1,7 @@
 //! Building the device list and picking the capture target.
 
 use super::*;
+use openlogi_core::device::UnitId;
 
 fn raw_light_dev(key: &str) -> AgentDevice {
     AgentDevice {
@@ -15,7 +16,7 @@ fn raw_light_dev(key: &str) -> AgentDevice {
         }),
         slot: DIRECT_DEVICE_INDEX,
         serial: Some("glow-1".to_string()),
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         capabilities: None,
         kind: DeviceKind::Light,
         light_capabilities: Some(openlogi_core::device::LightCapabilities {
@@ -33,7 +34,7 @@ fn raw_light_dev(key: &str) -> AgentDevice {
 fn direct_inventory_state(
     product_id: u16,
     serial_number: Option<&str>,
-    unit_id: [u8; 4],
+    unit_id: UnitId,
     online: bool,
 ) -> DeviceInventory {
     DeviceInventory {
@@ -65,7 +66,7 @@ fn direct_inventory_state(
     }
 }
 
-fn bolt_inventory(unit_id: [u8; 4]) -> DeviceInventory {
+fn bolt_inventory(unit_id: UnitId) -> DeviceInventory {
     DeviceInventory {
         receiver: ReceiverInfo {
             name: "Bolt Receiver".to_string(),
@@ -110,7 +111,11 @@ fn build_devices_still_finds_settings_left_under_a_pre_upgrade_receiver_key() {
         .or_default()
         .dpi = Some(Dpi::new(3200));
 
-    let devices = build_devices(&config, &[bolt_inventory([0x6b, 0xe9, 0xd3, 0x00])], &[]);
+    let devices = build_devices(
+        &config,
+        &[bolt_inventory([0x6b, 0xe9, 0xd3, 0x00].into())],
+        &[],
+    );
     let device = devices.first().expect("one paired device");
     assert_eq!(device.config_key, "receiver:82839805:slot:1");
     assert_eq!(
@@ -125,11 +130,18 @@ fn build_devices_still_finds_settings_left_under_a_pre_upgrade_receiver_key() {
 
 #[test]
 fn build_devices_skips_transient_zero_unit_direct_identity() {
-    assert!(build_devices(&Config::default(), &[direct_inventory(None, [0; 4])], &[]).is_empty());
+    assert!(
+        build_devices(
+            &Config::default(),
+            &[direct_inventory(None, UnitId::UNKNOWN)],
+            &[]
+        )
+        .is_empty()
+    );
 
     let devices = build_devices(
         &Config::default(),
-        &[direct_inventory(Some("ABC123"), [0; 4])],
+        &[direct_inventory(Some("ABC123"), UnitId::UNKNOWN)],
         &[],
     );
     assert_eq!(devices.len(), 1);
@@ -155,7 +167,7 @@ fn build_devices_keeps_serial_backed_standalone_lights_beside_hidpp_devices() {
         display_name: "Litra Glow".to_string(),
         manufacturer: Some("Logitech".to_string()),
         serial_number: Some("Glow-1".to_string()),
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         kind: DeviceKind::Light,
         online: true,
         capabilities: None,
@@ -166,7 +178,7 @@ fn build_devices_keeps_serial_backed_standalone_lights_beside_hidpp_devices() {
 
     let devices = build_devices(
         &Config::default(),
-        &[direct_inventory(Some("ABC123"), [0; 4])],
+        &[direct_inventory(Some("ABC123"), UnitId::UNKNOWN)],
         &[standalone],
     );
 
@@ -187,7 +199,7 @@ fn direct_stable_id() -> DeviceStableId {
     DeviceStableId::Direct {
         vendor_id: 0x046d,
         product_id: 0xc08d,
-        identity: DeviceIdentity::Unit([0; 4]),
+        identity: DeviceIdentity::Unit(UnitId::UNKNOWN),
     }
 }
 
@@ -251,8 +263,8 @@ fn runtime_selection_tracks_online_transition_without_device_set_change() {
     orchestrator.refresh_inventory(
         InventorySnapshot {
             inventories: vec![
-                direct_inventory_state(0xb023, None, [1, 0, 0, 0], true),
-                direct_inventory_state(0xb034, None, [2, 0, 0, 0], false),
+                direct_inventory_state(0xb023, None, [1, 0, 0, 0].into(), true),
+                direct_inventory_state(0xb034, None, [2, 0, 0, 0].into(), false),
             ],
             standalone: Vec::new(),
             hid_open_failures: false,
@@ -264,8 +276,8 @@ fn runtime_selection_tracks_online_transition_without_device_set_change() {
     orchestrator.refresh_inventory(
         InventorySnapshot {
             inventories: vec![
-                direct_inventory_state(0xb023, None, [1, 0, 0, 0], false),
-                direct_inventory_state(0xb034, None, [2, 0, 0, 0], true),
+                direct_inventory_state(0xb023, None, [1, 0, 0, 0].into(), false),
+                direct_inventory_state(0xb034, None, [2, 0, 0, 0].into(), true),
             ],
             standalone: Vec::new(),
             hid_open_failures: false,
@@ -281,7 +293,7 @@ fn a_setting_changed_on_the_device_is_not_replayed_over() {
     // Fn+Esc on the keyboard, or a DPI button, moves the settings revision.
     // The user changed the setting on the device on purpose, so the agent
     // must not write the persisted value back over it.
-    let mut inventory = bolt_inventory([0x6b, 0xe9, 0xd3, 0x00]);
+    let mut inventory = bolt_inventory([0x6b, 0xe9, 0xd3, 0x00].into());
     let before = build_devices(&Config::default(), std::slice::from_ref(&inventory), &[]);
     inventory.paired[0].settings_revision += 1;
     let after = build_devices(&Config::default(), &[inventory], &[]);
@@ -313,13 +325,13 @@ fn host_switch_link(keyboard: &str, mouse: &str) -> Config {
 #[test]
 fn a_waking_mouse_gets_its_cookie_plan_on_the_refresh_that_sees_it() {
     let (keyboard, mouse) = ("unit:01000000", "unit:02000000");
-    let byte = openlogi_hid::LeadCookie::for_unit_id([1, 0, 0, 0]).expect("a non-zero byte");
+    let byte = openlogi_hid::LeadCookie::for_unit_id([1, 0, 0, 0].into()).expect("a non-zero byte");
     let mut orchestrator = orchestrator(host_switch_link(keyboard, mouse));
     orchestrator.follower_cookies().requeue(mouse, [byte]);
     let inventory = |mouse_online| {
         [
-            direct_inventory_state(0xb023, None, [1, 0, 0, 0], true),
-            direct_inventory_state(0xb034, None, [2, 0, 0, 0], mouse_online),
+            direct_inventory_state(0xb023, None, [1, 0, 0, 0].into(), true),
+            direct_inventory_state(0xb034, None, [2, 0, 0, 0].into(), mouse_online),
         ]
     };
     orchestrator.refresh_inventory(
@@ -347,13 +359,13 @@ fn a_waking_mouse_gets_its_cookie_plan_on_the_refresh_that_sees_it() {
 #[test]
 fn a_link_removed_after_the_keyboard_left_is_still_cleared() {
     let (keyboard, mouse) = ("unit:01000000", "unit:02000000");
-    let byte = openlogi_hid::LeadCookie::for_unit_id([1, 0, 0, 0]).expect("a non-zero byte");
+    let byte = openlogi_hid::LeadCookie::for_unit_id([1, 0, 0, 0].into()).expect("a non-zero byte");
     let mut orchestrator = orchestrator(host_switch_link(keyboard, mouse));
-    let mouse_inventory = direct_inventory_state(0xb034, None, [2, 0, 0, 0], true);
+    let mouse_inventory = direct_inventory_state(0xb034, None, [2, 0, 0, 0].into(), true);
     orchestrator.refresh_inventory(
         InventorySnapshot {
             inventories: vec![
-                direct_inventory_state(0xb023, None, [1, 0, 0, 0], true),
+                direct_inventory_state(0xb023, None, [1, 0, 0, 0].into(), true),
                 mouse_inventory.clone(),
             ],
             standalone: Vec::new(),
@@ -381,7 +393,7 @@ fn a_link_removed_after_the_keyboard_left_is_still_cleared() {
 fn paired_input_names_the_node_the_os_reports_input_from() {
     use crate::orchestrator::devices::PairedInput;
 
-    let bolt = bolt_inventory([1, 2, 3, 4]);
+    let bolt = bolt_inventory([1, 2, 3, 4].into());
     let route = DeviceRoute::for_slot(&bolt, 1);
     assert_eq!(
         PairedInput::Receiver.source(&bolt, route.as_ref(), Some(0xb034)),
@@ -396,7 +408,7 @@ fn paired_input_names_the_node_the_os_reports_input_from() {
         None
     );
 
-    let direct = direct_inventory_state(0xb023, Some("ABC123"), [1, 2, 3, 4], true);
+    let direct = direct_inventory_state(0xb023, Some("ABC123"), [1, 2, 3, 4].into(), true);
     let route = DeviceRoute::for_slot(&direct, DIRECT_DEVICE_INDEX);
     for input in [PairedInput::Receiver, PairedInput::OwnNode] {
         assert_eq!(
@@ -416,7 +428,7 @@ fn paired_input_names_the_node_the_os_reports_input_from() {
 fn linux_receiver_wheel_matches_published_source() {
     use crate::orchestrator::devices::{configured_wheel_mode, software_scroll_inversion};
 
-    let mut inventory = bolt_inventory([1, 2, 3, 4]);
+    let mut inventory = bolt_inventory([1, 2, 3, 4].into());
     inventory.paired[0].wpid = Some(0xb034);
     inventory.paired[0].capabilities = Some(Capabilities {
         scroll_inversion: true,

@@ -5,7 +5,7 @@ use super::*;
 use crate::services::ipc::Command;
 
 fn mouse_state(raw_wheel: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     inventory.paired[0]
         .capabilities
         .as_mut()
@@ -98,7 +98,7 @@ fn a_carried_over_wheel_hold_turns_off_without_raw_wheel() {
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
-        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
         ..Sources::in_memory(config, &resolver, commands)
     });
     assert!(state.wheel_hold_buttons().contains(&ButtonId::Back));
@@ -177,10 +177,10 @@ fn the_wheel_hold_projection_follows_the_selected_device() {
     config.set_wheel_hold(KNOWN_MOUSE_KEY, ButtonId::Forward, true);
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut other = direct_inventory([0x11, 0x22, 0x33, 0x44]);
+    let mut other = direct_inventory([0x11, 0x22, 0x33, 0x44].into());
     other.receiver.product_id = 0xb037;
     let mut state = AppState::new(Sources {
-        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0]), other],
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into()), other],
         ..Sources::in_memory(config, &resolver, commands)
     });
     let mut seen = Vec::new();

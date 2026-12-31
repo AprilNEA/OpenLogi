@@ -828,14 +828,14 @@ mod tests {
 #[cfg(test)]
 mod connection_kind_tests {
     use super::{ConnectionKind, DeviceModelInfo, DeviceRoute, ReceiverBrand};
-    use crate::device::DeviceTransports;
+    use crate::device::{DeviceTransports, UnitId};
 
     /// G915 X LS from issue #1218: reports all three transports (USB, eQuad, BTLE).
     fn g915_x_ls_model() -> DeviceModelInfo {
         DeviceModelInfo {
             entity_count: 3,
             serial_number: None,
-            unit_id: [0, 0, 0, 0],
+            unit_id: UnitId::UNKNOWN,
             transports: DeviceTransports {
                 usb: true,
                 equad: true,

@@ -81,7 +81,7 @@ fn mouse_with_a_saved_dpi() -> (AppState, tokio::sync::mpsc::UnboundedReceiver<C
     let mut config = Config::default();
     config.set_dpi(KNOWN_MOUSE_KEY, SAVED);
     let (state, mut receiver) =
-        state_with_inventory(config, &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])]);
+        state_with_inventory(config, &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())]);
     drain(&mut receiver);
     (state, receiver)
 }
@@ -447,7 +447,7 @@ fn a_keyboard_is_not_asked_for_its_dpi(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 fn an_unprobed_mouse_is_asked_for_its_dpi(cx: &mut gpui::TestAppContext) {
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     inventory.paired[0].capabilities = None;
     let (state, receiver) = selected(inventory);
     assert!(state.current_dpi_supported());
@@ -464,7 +464,7 @@ fn an_unprobed_mouse_is_asked_for_its_dpi(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn a_probed_mouse_without_adjustable_dpi_is_not_read(cx: &mut gpui::TestAppContext) {
     assert!(state_with_a_known_mouse().current_dpi_supported());
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     inventory.paired[0].capabilities = Some(Capabilities::from_feature_ids(&[0x1b04, 0x2121]));
     let (state, receiver) = selected(inventory);
     assert!(!state.current_dpi_supported());

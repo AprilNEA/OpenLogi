@@ -18,7 +18,7 @@ fn synthetic_identity_policy_has_golden_values_for_every_representation() {
         ),
         (
             SyntheticIdentityKind::DeviceUnitId,
-            SyntheticIdentityValue::DeviceUnitId([b'O', b'L', b'D', 1]),
+            SyntheticIdentityValue::DeviceUnitId([b'O', b'L', b'D', 1].into()),
         ),
         (
             SyntheticIdentityKind::DeviceSerialNumber,

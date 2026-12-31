@@ -10,6 +10,7 @@ use hidpp::feature::rgb_effects::{
 };
 use hidpp::protocol::v20::Hidpp20Error;
 use openlogi_core::color::Rgb;
+use openlogi_core::device::UnitId;
 use tracing::{debug, warn};
 
 use super::{
@@ -40,7 +41,7 @@ mod tests;
 pub struct RgbControlLease {
     control: SwControlFlags,
     events: EventsNotificationFlags,
-    device: Option<[u8; 4]>,
+    device: Option<UnitId>,
 }
 
 impl RgbControlLease {
@@ -56,7 +57,7 @@ impl RgbControlLease {
 
 pub(super) struct RgbEngine {
     feature: Arc<RgbEffectsFeature>,
-    unit: Option<[u8; 4]>,
+    unit: Option<UnitId>,
     statics: Vec<EffectTarget>,
     complete: bool,
 }

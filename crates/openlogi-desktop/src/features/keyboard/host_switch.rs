@@ -2,6 +2,7 @@ use gpui::{
     App, InteractiveElement as _, IntoElement, ParentElement, Styled, div,
     prelude::FluentBuilder as _,
 };
+
 use gpui_kit::component::{
     Selectable as _, Sizable as _,
     table::{Table, TableBody, TableCell, TableRow},
@@ -111,7 +112,7 @@ mod tests {
     use openlogi_core::config::Config;
     use openlogi_core::device::{
         Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports, PairedDevice,
-        ReceiverInfo,
+        ReceiverInfo, UnitId,
     };
 
     use crate::services::assets::AssetResolver;
@@ -130,7 +131,7 @@ mod tests {
         }
     }
 
-    fn inventory(name: &str, kind: DeviceKind, unit_id: [u8; 4]) -> DeviceInventory {
+    fn inventory(name: &str, kind: DeviceKind, unit_id: UnitId) -> DeviceInventory {
         DeviceInventory {
             receiver: ReceiverInfo {
                 name: format!("{name} receiver"),
@@ -168,8 +169,8 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::ui::theme::register_builtin_themes(cx);
-            let keyboard = inventory("MX Keys", DeviceKind::Keyboard, [1, 2, 3, 4]);
-            let mouse = inventory("MX Master", DeviceKind::Mouse, [5, 6, 7, 8]);
+            let keyboard = inventory("MX Keys", DeviceKind::Keyboard, [1, 2, 3, 4].into());
+            let mouse = inventory("MX Master", DeviceKind::Mouse, [5, 6, 7, 8].into());
             let inventories = if with_target {
                 vec![keyboard, mouse]
             } else {

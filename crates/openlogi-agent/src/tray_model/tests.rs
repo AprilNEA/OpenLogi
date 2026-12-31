@@ -7,7 +7,7 @@ use openlogi_core::config::{
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, ChangedOnLight, DeviceInventory, DeviceKind,
     DeviceModelInfo, DeviceTransports, LightCapabilities, LightState, LightValueRange,
-    LightValueUnit, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice,
+    LightValueUnit, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice, UnitId,
 };
 use openlogi_core::diagnostics::ConnectionKind;
 use openlogi_core::hid::DIRECT_DEVICE_INDEX;
@@ -54,7 +54,7 @@ fn discharging(percentage: u8) -> BatteryInfo {
     }
 }
 
-fn paired(slot: u8, codename: &str, unit: [u8; 4], online: bool) -> PairedDevice {
+fn paired(slot: u8, codename: &str, unit: UnitId, online: bool) -> PairedDevice {
     PairedDevice {
         slot,
         codename: Some(codename.to_owned()),
@@ -107,7 +107,7 @@ fn the_icon_is_marked_only_for_what_the_user_must_fix_or_a_critical_battery() {
     };
     let with_battery = |battery: BatteryInfo, online: bool| {
         move |snapshot: &mut AgentSnapshot| {
-            let mut device = paired(1, "MX Master 3S", [1, 2, 3, 4], online);
+            let mut device = paired(1, "MX Master 3S", [1, 2, 3, 4].into(), online);
             device.battery = Some(battery.clone());
             snapshot.inventory = vec![receiver(BOLT, "AA", vec![device])];
         }
@@ -198,7 +198,7 @@ fn secure_input_is_an_issue_only_while_it_pauses_a_key_binding() {
 
 #[test]
 fn a_device_row_takes_the_users_name_and_links_the_device_itself() {
-    let mut mouse = paired(1, "MX MASTER 3S", [0x4f, 0x4c, 0x44, 0x01], true);
+    let mut mouse = paired(1, "MX MASTER 3S", [0x4f, 0x4c, 0x44, 0x01].into(), true);
     mouse.battery = Some(discharging(62));
     let mut snapshot = snapshot();
     snapshot.inventory = vec![receiver(BOLT, "AA", vec![mouse])];
@@ -223,7 +223,7 @@ fn a_device_row_takes_the_users_name_and_links_the_device_itself() {
 fn a_device_known_only_by_its_receiver_slot_opens_the_main_window() {
     // Asleep since the agent started: no identity, and no config entry
     // linking the route to one.
-    let mut asleep = paired(2, "MX Keys S", [0; 4], false);
+    let mut asleep = paired(2, "MX Keys S", UnitId::UNKNOWN, false);
     asleep.model_info = None;
     let mut snapshot = snapshot();
     snapshot.inventory = vec![receiver(BOLT, "AA", vec![asleep])];
@@ -244,20 +244,20 @@ fn a_device_paired_into_another_s_slot_is_remembered_apart_from_it() {
             .routed()
             .expect("a receiver slot is a route")
     };
-    let mouse = routed(paired(1, "MX Master 3S", [1, 2, 3, 4], true));
-    let keyboard = routed(paired(1, "MX Keys S", [5, 6, 7, 8], true));
+    let mouse = routed(paired(1, "MX Master 3S", [1, 2, 3, 4].into(), true));
+    let keyboard = routed(paired(1, "MX Keys S", [5, 6, 7, 8].into(), true));
 
     assert_eq!(mouse.route, keyboard.route);
     assert_ne!(mouse, keyboard);
     assert_eq!(
-        routed(paired(1, "MX Master 3S", [1, 2, 3, 4], false)),
+        routed(paired(1, "MX Master 3S", [1, 2, 3, 4].into(), false)),
         mouse
     );
 }
 
 #[test]
 fn an_offline_device_keeps_its_last_battery_for_the_submenu_only() {
-    let mut mouse = paired(1, "MX Master 3S", [1, 2, 3, 4], false);
+    let mut mouse = paired(1, "MX Master 3S", [1, 2, 3, 4].into(), false);
     mouse.battery = Some(discharging(40));
     let mut snapshot = snapshot();
     snapshot.inventory = vec![receiver(BOLT, "AA", vec![mouse])];
@@ -286,12 +286,12 @@ fn the_link_names_the_receiver_family_and_slot() {
         receiver(
             BOLT,
             "AA",
-            vec![paired(3, "MX Master 3S", [1, 0, 0, 0], true)],
+            vec![paired(3, "MX Master 3S", [1, 0, 0, 0].into(), true)],
         ),
         receiver(
             LIGHTSPEED,
             "BB",
-            vec![paired(1, "G502 X", [2, 0, 0, 0], true)],
+            vec![paired(1, "G502 X", [2, 0, 0, 0].into(), true)],
         ),
     ];
     let menu = TrayMenu::new(&snapshot, &Config::default());
@@ -331,7 +331,7 @@ fn devices_follow_the_canonical_order_whatever_order_they_were_enumerated_in() {
         paired: vec![paired(
             DIRECT_DEVICE_INDEX,
             "MX Anywhere 3S",
-            [9, 9, 9, 9],
+            [9, 9, 9, 9].into(),
             true,
         )],
     };
@@ -339,8 +339,8 @@ fn devices_follow_the_canonical_order_whatever_order_they_were_enumerated_in() {
         BOLT,
         "AA",
         vec![
-            paired(2, "MX Keys S", [2, 0, 0, 0], true),
-            paired(1, "MX Master 3S", [1, 0, 0, 0], true),
+            paired(2, "MX Keys S", [2, 0, 0, 0].into(), true),
+            paired(1, "MX Master 3S", [1, 0, 0, 0].into(), true),
         ],
     );
     for inventory in [vec![direct.clone(), bolt.clone()], vec![bolt, direct]] {
@@ -369,7 +369,7 @@ fn a_light_row_reports_what_the_light_read_back() {
         display_name: "Litra Glow".to_owned(),
         manufacturer: None,
         serial_number: Some("LITRA01".to_owned()),
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         kind: DeviceKind::Light,
         online: true,
         capabilities: None,
@@ -568,7 +568,7 @@ mod controls {
     };
     use openlogi_core::device::{
         Capabilities, ChangedOnLight, DeviceKind, LightCapabilities, LightState, LightValueRange,
-        LightValueUnit, PairedDevice, RawDeviceAddress, StandaloneDevice,
+        LightValueUnit, PairedDevice, RawDeviceAddress, StandaloneDevice, UnitId,
     };
     use openlogi_core::device_order::{DeviceStableId, PhysicalDeviceKey};
     use openlogi_core::hid::{
@@ -586,7 +586,7 @@ mod controls {
     use super::{BOLT, paired, receiver, snapshot};
 
     const MOUSE_KEY: &str = "unit:4f4c4401";
-    const UNIT: [u8; 4] = [0x4f, 0x4c, 0x44, 0x01];
+    const UNIT: UnitId = UnitId::new([0x4f, 0x4c, 0x44, 0x01]);
 
     fn bolt_device(kind: DeviceKind, capabilities: Capabilities, online: bool) -> PairedDevice {
         let mut device = paired(1, "MX Master 3S", UNIT, online);
@@ -1131,7 +1131,7 @@ mod controls {
             display_name: "Litra Glow".to_owned(),
             manufacturer: None,
             serial_number: Some("LITRA01".to_owned()),
-            unit_id: [0; 4],
+            unit_id: UnitId::UNKNOWN,
             kind: DeviceKind::Light,
             online: true,
             capabilities: None,

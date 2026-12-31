@@ -8,8 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::hid::DeviceRoute;
 
+mod identity;
 mod light;
 
+pub use identity::UnitId;
 pub use light::{
     ChangedOnLight, LightCapabilities, LightState, LightValueRange, LightValueRangeError,
     LightValueUnit,
@@ -531,7 +533,7 @@ pub struct DeviceModelInfo {
     /// `None` when the device lacks the optional serial-number function.
     pub serial_number: Option<String>,
     /// Unique to the physical unit, unlike the model-level fields around it.
-    pub unit_id: [u8; 4],
+    pub unit_id: UnitId,
     /// Defines the slot order of [`Self::model_ids`].
     pub transports: DeviceTransports,
     /// Per-transport PIDs for the transports enabled in [`Self::transports`],
@@ -685,7 +687,7 @@ pub struct StandaloneDevice {
     /// Device serial, when the HID backend exposes one.
     pub serial_number: Option<String>,
     /// Raw HID drivers may use zeroes when no such field exists.
-    pub unit_id: [u8; 4],
+    pub unit_id: UnitId,
     /// Identity classification. Capability fields gate controls.
     pub kind: DeviceKind,
     /// Whether this interface was present in the latest completed scan.
@@ -729,7 +731,7 @@ mod tests {
     use super::{
         BatteryAttention, BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceInventory,
         DeviceKind, DeviceModelInfo, DeviceTransports, LightValueRange, LightValueUnit, LockKey,
-        ModelTransport, PairedDevice, ReceiverInfo, prettify_codename,
+        ModelTransport, PairedDevice, ReceiverInfo, UnitId, prettify_codename,
     };
 
     #[test]
@@ -842,7 +844,7 @@ mod tests {
                 model_info: Some(DeviceModelInfo {
                     entity_count: 1,
                     serial_number: Some("serial-1".to_string()),
-                    unit_id: [1, 2, 3, 4],
+                    unit_id: [1, 2, 3, 4].into(),
                     transports: DeviceTransports {
                         usb: true,
                         equad: true,
@@ -893,7 +895,7 @@ mod tests {
         let model = DeviceModelInfo {
             entity_count: 3,
             serial_number: None,
-            unit_id: [0, 0, 0, 0],
+            unit_id: UnitId::UNKNOWN,
             transports: DeviceTransports {
                 usb: true,
                 equad: true,

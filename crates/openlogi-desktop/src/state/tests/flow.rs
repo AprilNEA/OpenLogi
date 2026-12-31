@@ -369,7 +369,7 @@ fn a_route_needs_an_online_device_and_none_that_cannot_switch() {
 
 /// Like the MX Master 3, the mouse has no hosts list (`0x1815`).
 fn mouse_state(hidpp10: bool, serial: Option<&str>, flow: FlowConfig) -> AppState {
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     let mouse = &mut inventory.paired[0];
     mouse.hidpp10 = hidpp10;
     mouse

@@ -47,6 +47,7 @@ use hidpp::{
     },
     protocol::v20,
 };
+use openlogi_core::device::UnitId;
 use openlogi_core::hid::{HidppOperation, WriteError};
 use thiserror::Error;
 use tokio::{
@@ -1043,7 +1044,7 @@ pub async fn switch_host_on(shared: &SharedChannel, host: u8) -> Result<bool, Ho
 pub async fn switch_host_on_unit(
     shared: &SharedChannel,
     host: u8,
-    unit_id: [u8; 4],
+    unit_id: UnitId,
 ) -> Result<bool, HostSwitchError> {
     let mut device = timed_hidpp(
         "opening host-change device",
@@ -1057,8 +1058,8 @@ pub async fn switch_host_on_unit(
 
 /// A zero `expected` and a device without the feature pass: nothing is known
 /// to compare.
-async fn ensure_unit_id(device: &mut Device, expected: [u8; 4]) -> Result<(), HostSwitchError> {
-    if expected == [0; 4] {
+async fn ensure_unit_id(device: &mut Device, expected: UnitId) -> Result<(), HostSwitchError> {
+    if !expected.is_known() {
         return Ok(());
     }
     let Some(reported) = timed_hidpp(

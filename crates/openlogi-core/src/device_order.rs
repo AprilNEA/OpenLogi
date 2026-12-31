@@ -7,6 +7,7 @@
 //! excludes standalone raw-HID devices when choosing its input-capture target;
 //! they remain ordered here for inventory, display, and settings re-apply.
 
+use crate::device::UnitId;
 use crate::hid::DeviceRoute;
 
 /// Identifies one physical device across inventory snapshots and restarts.
@@ -64,13 +65,13 @@ pub enum DeviceIdentity {
     /// Case-folded serial number.
     Serial(String),
     /// Raw HID++ unit id, used when no serial is reported.
-    Unit([u8; 4]),
+    Unit(UnitId),
 }
 
 impl DeviceIdentity {
     /// Prefer the serial number (case-folded) when present, else the unit id.
     #[must_use]
-    pub fn from_parts(serial: Option<&str>, unit_id: [u8; 4]) -> Self {
+    pub fn from_parts(serial: Option<&str>, unit_id: UnitId) -> Self {
         serial
             .filter(|serial| !serial.is_empty())
             .map_or(Self::Unit(unit_id), |serial| {
@@ -87,7 +88,7 @@ impl DeviceStableId {
         route: Option<&DeviceRoute>,
         slot: u8,
         serial: Option<&str>,
-        unit_id: [u8; 4],
+        unit_id: UnitId,
     ) -> Self {
         match route {
             Some(
@@ -208,7 +209,7 @@ impl DeviceIdentity {
     pub(crate) fn is_physical(&self) -> bool {
         match self {
             Self::Serial(serial) => !serial.is_empty(),
-            Self::Unit(unit) => *unit != [0; 4],
+            Self::Unit(unit) => unit.is_known(),
         }
     }
 
@@ -217,7 +218,7 @@ impl DeviceIdentity {
     pub(crate) fn key(&self) -> String {
         match self {
             Self::Serial(serial) => format!("serial:{serial}"),
-            Self::Unit(unit) => format!("unit:{}", hex_unit(*unit)),
+            Self::Unit(unit) => format!("unit:{unit}"),
         }
     }
 }
@@ -335,15 +336,9 @@ fn is_hex_word(value: &str) -> bool {
     value.len() == 4 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn hex_unit(unit: [u8; 4]) -> String {
-    format!(
-        "{:02x}{:02x}{:02x}{:02x}",
-        unit[0], unit[1], unit[2], unit[3]
-    )
-}
-
 #[cfg(test)]
 mod tests {
+    use crate::device::UnitId;
     use crate::hid::DeviceRoute;
 
     use super::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
@@ -354,7 +349,7 @@ mod tests {
             receiver_uid: "DA2699E1".into(),
             slot: 2,
         };
-        let id = DeviceStableId::from_parts(Some(&route), 2, None, [0; 4]);
+        let id = DeviceStableId::from_parts(Some(&route), 2, None, UnitId::UNKNOWN);
         assert!(
             matches!(id, DeviceStableId::Bolt { ref receiver_uid, slot: 2 }
                 if receiver_uid == "da2699e1"),
@@ -373,8 +368,8 @@ mod tests {
             slot: 1,
         };
         assert_eq!(
-            DeviceStableId::from_parts(Some(&bolt), 1, None, [0; 4]),
-            DeviceStableId::from_parts(Some(&unifying), 1, None, [0; 4]),
+            DeviceStableId::from_parts(Some(&bolt), 1, None, UnitId::UNKNOWN),
+            DeviceStableId::from_parts(Some(&unifying), 1, None, UnitId::UNKNOWN),
         );
     }
 
@@ -386,7 +381,7 @@ mod tests {
         };
 
         assert_eq!(
-            DeviceStableId::from_parts(Some(&route), 2, Some("SERIAL"), [1, 2, 3, 4])
+            DeviceStableId::from_parts(Some(&route), 2, Some("SERIAL"), [1, 2, 3, 4].into())
                 .physical_key()
                 .map(PhysicalDeviceKey::into_string),
             Some("receiver:aabb:slot:2".to_string())
@@ -399,7 +394,7 @@ mod tests {
             vendor_id: 0x046d,
             product_id: 0xb023,
         };
-        let id = DeviceStableId::from_parts(Some(&route), 0xff, None, [0; 4]);
+        let id = DeviceStableId::from_parts(Some(&route), 0xff, None, UnitId::UNKNOWN);
 
         assert!(id.physical_key().is_none());
         assert_eq!(id.runtime_key(), "direct:046d:b023:unit:00000000");
@@ -413,7 +408,7 @@ mod tests {
             vendor_id: 0x046d,
             product_id: 0xb023,
         };
-        let key = DeviceStableId::from_parts(Some(&route), 0xff, Some("ABCDEF"), [0; 4])
+        let key = DeviceStableId::from_parts(Some(&route), 0xff, Some("ABCDEF"), UnitId::UNKNOWN)
             .physical_key()
             .map(PhysicalDeviceKey::into_string);
 
@@ -426,9 +421,10 @@ mod tests {
             vendor_id: 0x046d,
             product_id: 0xb023,
         };
-        let key = DeviceStableId::from_parts(Some(&route), 0xff, None, [0xa3, 0x93, 0xca, 0xe0])
-            .physical_key()
-            .map(PhysicalDeviceKey::into_string);
+        let key =
+            DeviceStableId::from_parts(Some(&route), 0xff, None, [0xa3, 0x93, 0xca, 0xe0].into())
+                .physical_key()
+                .map(PhysicalDeviceKey::into_string);
 
         assert_eq!(key, Some("direct:046d:b023:unit:a393cae0".to_string()));
     }
@@ -456,8 +452,8 @@ mod tests {
             usage_id: 0x0202,
             identity: "id:new-node".into(),
         };
-        let old_id = DeviceStableId::from_parts(Some(&old), 0xff, None, [0; 4]);
-        let new_id = DeviceStableId::from_parts(Some(&new), 0xff, None, [0; 4]);
+        let old_id = DeviceStableId::from_parts(Some(&old), 0xff, None, UnitId::UNKNOWN);
+        let new_id = DeviceStableId::from_parts(Some(&new), 0xff, None, UnitId::UNKNOWN);
         assert_ne!(old_id.runtime_key(), new_id.runtime_key());
         assert!(old_id.physical_key().is_none());
         assert!(new_id.physical_key().is_none());
@@ -472,7 +468,7 @@ mod tests {
             usage_id: 0x0202,
             identity: "serial:glow-1".into(),
         };
-        let key = DeviceStableId::from_parts(Some(&route), 0xff, Some("glow-1"), [0; 4])
+        let key = DeviceStableId::from_parts(Some(&route), 0xff, Some("glow-1"), UnitId::UNKNOWN)
             .physical_key()
             .map(PhysicalDeviceKey::into_string);
         assert_eq!(key, Some("raw:046d:c900:ff43:0202:serial:glow-1".into()));
@@ -483,7 +479,7 @@ mod tests {
         let id = DeviceStableId::Direct {
             vendor_id: 0x046d,
             product_id: 0xc08d,
-            identity: DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00]),
+            identity: DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00].into()),
         };
         assert_eq!(id.runtime_key(), "direct:046d:c08d:unit:6be9d300");
         assert_eq!(id.route_key(), "direct:046d:c08d");
@@ -499,7 +495,7 @@ mod tests {
 
         let unknown = DeviceStableId::Unknown {
             slot: 255,
-            identity: DeviceIdentity::Unit([1, 2, 3, 4]),
+            identity: DeviceIdentity::Unit([1, 2, 3, 4].into()),
         };
         assert_eq!(unknown.route_key(), unknown.runtime_key());
     }
@@ -513,7 +509,7 @@ mod tests {
         let id = DeviceStableId::Direct {
             vendor_id: 0x046d,
             product_id: 0xc354,
-            identity: DeviceIdentity::from_parts(Some("2603WD7076V8"), [0; 4]),
+            identity: DeviceIdentity::from_parts(Some("2603WD7076V8"), UnitId::UNKNOWN),
         };
         assert_eq!(
             DeviceStableId::direct_route_of_key(&id.route_key()),

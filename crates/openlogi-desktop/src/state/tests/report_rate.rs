@@ -25,7 +25,7 @@ fn info(current: u16, supported: &[u16]) -> ReportRateInfo {
 }
 
 fn mouse_inventory(report_rate: bool) -> DeviceInventory {
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     inventory.paired[0]
         .capabilities
         .as_mut()

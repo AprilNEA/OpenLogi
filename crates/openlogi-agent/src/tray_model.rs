@@ -7,6 +7,7 @@
 //! in memory.
 
 use std::borrow::Cow;
+
 use std::collections::BTreeMap;
 
 use openlogi_core::app::{AppId, ForegroundApp};
@@ -14,7 +15,7 @@ use openlogi_core::brand::{DeeplinkCommand, DeviceLink};
 use openlogi_core::config::{Config, canonical_device_key};
 use openlogi_core::device::{
     BatteryAttention, BatteryInfo, BatteryLevel, Capabilities, DeviceKind, LightCapabilities,
-    StandaloneDevice, prettify_codename,
+    StandaloneDevice, UnitId, prettify_codename,
 };
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
 use openlogi_core::diagnostics::ConnectionKind;
@@ -172,7 +173,7 @@ pub struct DeviceRow {
     pub controls: Controls,
     /// The HID++ `0x0003` unit ID it reported, which tells it from another
     /// device later on its route.
-    unit: [u8; 4],
+    unit: UnitId,
 }
 
 /// What a device row reports.
@@ -387,7 +388,7 @@ fn devices(snapshot: &AgentSnapshot, config: &Config) -> Vec<DeviceRow> {
             let route = DeviceRoute::for_slot(inventory, device.slot);
             let model = device.model_info.as_ref();
             let serial = model.and_then(|model| model.serial_number.as_deref());
-            let unit_id = model.map_or([0; 4], |model| model.unit_id);
+            let unit_id = model.map_or(UnitId::UNKNOWN, |model| model.unit_id);
             let stable = DeviceStableId::from_parts(route.as_ref(), device.slot, serial, unit_id);
             let identity = DeviceIdentity::from_parts(serial, unit_id);
             let known = Known::of(config, &stable, device.online.then_some(&identity));

@@ -8,7 +8,7 @@ const CAMERA_B_ID: &str = "0x14110000046d0893";
 const SYNTHETIC_MOUSE_KEY: &str = "unit:4f4c4403";
 
 fn synthetic_mouse_inventory() -> DeviceInventory {
-    let mut inventory = direct_inventory([0x4f, 0x4c, 0x44, 0x03]);
+    let mut inventory = direct_inventory([0x4f, 0x4c, 0x44, 0x03].into());
     inventory.paired[0].codename = Some("Synthetic Direct Mouse".to_string());
     // Keep physical model_info so the live device resolves to its persistent
     // key (`unit:4f4c4403`), while an unknown model id makes asset lookup miss.
