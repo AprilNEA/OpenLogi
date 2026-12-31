@@ -422,11 +422,14 @@ impl AssetResolver {
                         error = %e,
                         "could not read image dimensions — falling back to metadata origin"
                     );
-                    let origin = metadata.origin();
-                    (
-                        origin.map_or(0, |o| o.width),
-                        origin.map_or(0, |o| o.height),
-                    )
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "canvas sizes are a few thousand pixels, and the cast saturates"
+                    )]
+                    metadata.origin().map_or((0, 0), |o| {
+                        (o.width.round() as u32, o.height.round() as u32)
+                    })
                 }
             };
             debug!(

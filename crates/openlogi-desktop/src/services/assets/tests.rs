@@ -755,7 +755,8 @@ fn g512_in_the_shared_g513_depot_shows_its_own_name() {
         assert_eq!(asset.image_path, depot.join("front_ext6.png"));
         assert_eq!(asset.hero_image_path, Some(depot.join("front_ext6.png")));
         assert_eq!((asset.png_width, asset.png_height), (300, 100));
-        assert_eq!(asset.metadata.origin().expect("G512 metadata").width, 300);
+        let canvas = asset.metadata.origin().expect("G512 metadata");
+        assert_eq!((canvas.width, canvas.height), (300., 100.));
     }
     assert_eq!(resolver.resolved.borrow().len(), 1, "artwork stays shared");
 }
