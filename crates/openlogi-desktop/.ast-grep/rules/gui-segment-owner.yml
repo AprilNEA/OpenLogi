@@ -1,6 +1,7 @@
 # Owner: openlogi-desktop's ui::theme::SelectableStyle::selected_segment — the
 # one selected look for a ButtonGroup segment, since the stock selected fill
-# barely differs from the resting one.
+# barely differs from the resting one. Its other owner, ui::components::segmented,
+# draws the track those segments sit on.
 id: gui-segment-owner
 language: rust
 severity: error
@@ -9,7 +10,7 @@ note: |
   Six segmented controls (update channel, G-Shift layer, onboard memory,
   keypad pages, G-key mode and G-key profile) called only `.selected()`, so
   on the light theme "Stable / Beta" read as two identical buttons while the
-  other eight groups marked their choice with the accent fill. See "Single
+  other eight groups marked their choice. See "Single
   source of truth" in AGENTS.md.
 files:
   - crates/openlogi-desktop/src/**/*.rs
@@ -19,7 +20,7 @@ ignores:
 rule:
   pattern: $SEGMENT.selected($SELECTED)
   # A segment is whatever `.child(...)` / `.children(...)` of a chain that
-  # starts at `ButtonGroup::new` receives, however deeply a closure nests it.
+  # starts at `segmented` receives, however deeply a closure nests it.
   inside:
     stopBy: end
     kind: call_expression
@@ -31,7 +32,7 @@ rule:
       has:
         stopBy:
           kind: arguments
-        pattern: ButtonGroup::new($$$)
+        pattern: segmented($$$)
   not:
     any:
       # `.selected_segment` later in the same chain …
@@ -44,3 +45,17 @@ rule:
           stopBy:
             kind: arguments
           pattern: $S.selected_segment($A, $CX)
+---
+id: gui-segment-track-owner
+language: rust
+severity: error
+message: Build a segmented control with ui::components::segmented instead of a raw ButtonGroup.
+note: |
+  Segmented controls each picked their own outline and size, so segments differed in
+  height and frame from page to page. See "Single source of truth" in AGENTS.md.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+ignores:
+  - crates/openlogi-desktop/src/ui/components.rs
+rule:
+  pattern: ButtonGroup::new($$$)

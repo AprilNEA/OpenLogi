@@ -6,12 +6,13 @@
 //! Selection, hover, and the config panel are the parent view's; these only
 //! draw the keypad and report clicks and hovers back to it.
 
+use crate::ui::components::segmented;
 use gpui::{
     App, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     SharedString, StatefulInteractiveElement as _, Styled, Window, div, hsla,
     prelude::FluentBuilder as _, px, rgb, svg,
 };
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
@@ -62,9 +63,7 @@ pub(super) fn keypad_page_bar(
             }
         }
     };
-    let group = ButtonGroup::new("keypad-pages")
-        .outline()
-        .small()
+    let group = segmented("keypad-pages", cx)
         .children(pages.iter().map(|candidate| {
             Button::new(("keypad-page", usize::from(candidate.number())))
                 .label(candidate.to_string())

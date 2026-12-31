@@ -1,13 +1,13 @@
 use gpui::{App, AppContext as _, Entity, IntoElement, ParentElement, Styled, Window, div, px};
-use gpui_kit::component::button::{Button, ButtonGroup};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::{Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Selectable as _, WindowExt as _, h_flex, v_flex};
 use openlogi_core::binding::GKeyProfile;
 use openlogi_core::config::{GKeyOwner, GamingKeyMode};
 
 use super::FunctionRowView;
 use crate::state::{AppState, GamingKeys};
-use crate::ui::components::{Toggle, control_input, save_cancel_footer};
+use crate::ui::components::{Toggle, control_input, save_cancel_footer, segmented};
 use crate::ui::theme::{self, Palette, SelectableStyle as _, Typography as _};
 
 pub(super) fn gaming_bar(
@@ -31,9 +31,7 @@ pub(super) fn gaming_bar(
     let shows_modes = gaming.software_control && gaming.m_keys;
     let modes = [GamingKeyMode::Profiles, GamingKeyMode::NineButtons];
     let mode_group = shows_modes.then(|| {
-        ButtonGroup::new("g-key-mode")
-            .outline()
-            .small()
+        segmented("g-key-mode", cx)
             .children(modes.iter().map(|mode| {
                 Button::new(mode_id(*mode))
                     .label(mode_label(*mode))
@@ -59,9 +57,7 @@ pub(super) fn gaming_bar(
                     .child(tr!("keyboard.g_key_profiles")),
             )
             .child(
-                ButtonGroup::new("g-key-profiles")
-                    .outline()
-                    .small()
+                segmented("g-key-profiles", cx)
                     .children(GKeyProfile::ALL.iter().enumerate().map(|(index, profile)| {
                         Button::new(("g-key-profile", index))
                             .label(profile.label())

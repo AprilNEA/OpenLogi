@@ -227,6 +227,17 @@ fn legible_tint(color: Hsla, background: Hsla, surface: Hsla) -> Hsla {
     tint
 }
 
+/// The first of `preferred` that reads on `fill`, else white or black. One of
+/// those reads at 4.5:1 on any opaque fill: where both are weakest, each still
+/// reaches about 4.58:1.
+fn legible_label(preferred: impl IntoIterator<Item = Hsla>, fill: Hsla) -> Hsla {
+    preferred
+        .into_iter()
+        .chain([Hsla::white()])
+        .find(|label| contrast_ratio(*label, fill) >= MIN_TEXT_CONTRAST)
+        .unwrap_or(Hsla::black())
+}
+
 /// Run after every `Theme::change`, which re-resolves every token from the
 /// theme file.
 fn normalize_theme_contrast(theme: &mut Theme) {
@@ -243,8 +254,8 @@ fn normalize_theme_text_contrast(theme: &mut Theme) {
     );
 }
 
-/// `accent` is the fill a checked `Toggle` and
-/// [`SelectableStyle::selected_segment`] paint, so it must clear 3:1 against
+/// `accent` is the fill a checked `Toggle` paints and the edge
+/// [`SelectableStyle::selected_segment`] draws, so it must clear 3:1 against
 /// `secondary` (an unselected segment) and `background` (the page). Most
 /// bundled third-party themes ship a neutral accent at about 1:1 to both.
 ///
@@ -294,16 +305,8 @@ fn normalize_theme_accent(theme: &mut Theme) {
         return;
     };
 
-    // White or black reads at 4.5:1 on any opaque fill: where both are
-    // weakest, each still reaches about 4.58:1.
-    theme.accent_foreground = [
-        theme.accent_foreground,
-        theme.primary_foreground,
-        Hsla::white(),
-    ]
-    .into_iter()
-    .find(|label| contrast_ratio(*label, fill) >= MIN_TEXT_CONTRAST)
-    .unwrap_or(Hsla::black());
+    theme.accent_foreground =
+        legible_label([theme.accent_foreground, theme.primary_foreground], fill);
     theme.accent = fill;
     // The resolved mirror `Toggle` and the Select row paint from.
     theme.tokens.accent = fill.into();
@@ -514,8 +517,7 @@ impl<E: StatefulInteractiveElement> PressableStyle for E {}
 
 /// The single "selected" decision, instead of every pill / chip / row
 /// hand-rolling its own. Segments of one joined control take
-/// [`SelectableStyle::selected_segment`] instead, since they have no border of
-/// their own to colour.
+/// [`SelectableStyle::selected_segment`] instead.
 pub trait SelectableStyle: Styled + Sized {
     /// A 1px accent border when `selected`, the neutral hairline otherwise.
     #[must_use]
@@ -547,18 +549,24 @@ pub trait SelectableStyle: Styled + Sized {
         }
     }
 
-    /// The look gpui-component's `Toggle` takes when checked, for a `ButtonGroup`
-    /// segment, whose stock selected fill barely differs from its resting one.
-    /// Segments share their borders, so the fill alone marks the choice. Pass
-    /// `false` while the group is disabled: the stock disabled look replays caller
-    /// styles, and a disabled group has no choice to mark.
+    /// For a segment of [`super::components::segmented`], whose stock selected fill
+    /// barely differs from its resting one. Every segment has a border, so the
+    /// choice moves nothing. Pass `false` while the group is disabled: the stock
+    /// disabled look replays caller styles, and a disabled group has no choice to
+    /// mark.
     #[must_use]
     fn selected_segment(self, selected: bool, cx: &App) -> Self {
+        let theme = cx.theme();
+        let segment = self.rounded(theme.radius).border_1();
         if selected {
-            let theme = cx.theme();
-            self.bg(theme.accent).text_color(theme.accent_foreground)
+            let tint = theme.accent.opacity(0.16);
+            let on_track = Hsla::from(theme.secondary.to_rgb().blend(tint.to_rgb()));
+            segment
+                .border_color(theme.accent)
+                .bg(tint)
+                .text_color(legible_label([theme.foreground], on_track))
         } else {
-            self
+            segment.border_color(gpui::transparent_black())
         }
     }
 }
@@ -779,7 +787,7 @@ mod tests {
         }
     }
 
-    /// WCAG's non-text minimum is 3:1. The fill is the `accent` token
+    /// WCAG's non-text minimum is 3:1. The edge is the `accent` token
     /// gpui-component's `Toggle` paints when checked, so this also holds the home
     /// view switcher and every toggle to it (#2046).
     ///
@@ -818,6 +826,9 @@ mod tests {
 
                 let mut selected = Button::new("segment").selected_segment(true, cx);
                 let style = selected.style();
+                let Some(edge) = style.border_color else {
+                    panic!("{name}: a selected segment should colour its border");
+                };
                 let Some(fill) = style
                     .background
                     .as_ref()
@@ -830,12 +841,13 @@ mod tests {
                     panic!("{name}: a selected segment should set its label colour");
                 };
                 let theme = cx.theme();
-                let on_surfaces = contrast_ratio(fill, theme.secondary)
-                    .min(contrast_ratio(fill, theme.background));
-                let label = contrast_ratio(label, fill);
+                let on_surfaces = contrast_ratio(edge, theme.secondary)
+                    .min(contrast_ratio(edge, theme.background));
+                let blended = Hsla::from(theme.secondary.to_rgb().blend(fill.to_rgb()));
+                let label = contrast_ratio(label, blended);
                 if on_surfaces < MIN_NON_TEXT_CONTRAST || label < MIN_TEXT_CONTRAST {
                     failures.push(format!(
-                        "{name}: fill {on_surfaces:.2}:1 on its surfaces, label {label:.2}:1"
+                        "{name}: edge {on_surfaces:.2}:1 on its surfaces, label {label:.2}:1"
                     ));
                 }
                 let pal = palette(cx);
@@ -855,7 +867,7 @@ mod tests {
                         "{name}: a selected item is {on_panel:.2}:1 on its panel"
                     ));
                 }
-                if gpui::Background::from(theme.tokens.accent) != fill.into() {
+                if gpui::Background::from(theme.tokens.accent) != edge.into() {
                     failures.push(format!("{name}: a checked Toggle paints another fill"));
                 }
             }

@@ -30,7 +30,7 @@ use openlogi_ipc::{FlowEdgeOff, FlowLinkState};
 use crate::state::{
     AppState, FlowDeviceRow, FlowHealth, FlowHost, FlowIssue, FlowReadiness, StateEvent,
 };
-use crate::ui::components::Toggle;
+use crate::ui::components::{Toggle, control_button, segmented};
 use crate::ui::theme::{self, Palette, Typography as _};
 use crate::windows::{self, AuxWindow};
 
@@ -235,9 +235,8 @@ fn toolbar(model: &FlowModel, pal: Palette, cx: &Context<FlowView>) -> impl Into
         )
         .child(div().flex_1())
         .child(
-            Button::new("flow-add")
+            control_button("flow-add")
                 .outline()
-                .small()
                 .icon(IconName::Plus)
                 .label(tr!("flow.add"))
                 .debug_selector(|| "flow-add".into())
@@ -501,8 +500,7 @@ fn channel_segment(
                 }),
         )
     });
-    gpui_kit::component::button::ButtonGroup::new(id("channels"))
-        .outline()
+    segmented(id("channels"), cx)
         .xsmall()
         .child(off)
         .children(slots)

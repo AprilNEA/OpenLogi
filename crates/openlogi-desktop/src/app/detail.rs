@@ -8,12 +8,8 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
-    button::{Button, ButtonGroup},
-    h_flex,
-    scroll::ScrollableElement as _,
-    tooltip::Tooltip,
-    v_flex,
+    Disableable as _, Icon, IconName, Selectable as _, button::Button, h_flex,
+    scroll::ScrollableElement as _, tooltip::Tooltip, v_flex,
 };
 use openlogi_core::config::{OnboardMemory, ScrollResolution};
 use openlogi_core::device::DeviceKind;
@@ -40,7 +36,7 @@ use crate::features::profiles::{
 };
 use crate::state::{AppState, BindingLayer, DeviceRecord, Load};
 use crate::ui::battery::BatteryIndicator;
-use crate::ui::components::{PanelCard, Toggle, divided_rows, setting_text, toggle_row};
+use crate::ui::components::{PanelCard, Toggle, divided_rows, segmented, setting_text, toggle_row};
 use crate::ui::section::section_label;
 use crate::ui::theme::{
     self, ContentWidth, DETAIL_RAIL_W, Palette, PressableStyle as _, SCREEN_PAD,
@@ -204,7 +200,7 @@ fn detail_navigation(
         .border_r_1()
         .border_color(pal.border)
         .bg(pal.panel)
-        .p_3()
+        .p_2()
         .children(tabs.iter().copied().enumerate().map(|(index, tab)| {
             let selected = tab == active;
             let label = tab.label();
@@ -222,8 +218,8 @@ fn detail_navigation(
                 .flex()
                 .items_center()
                 .justify_start()
-                .gap_2p5()
-                .px_3()
+                .gap_2()
+                .px_2()
                 .py_2()
                 .rounded(pal.control_radius)
                 .cursor_pointer()
@@ -311,9 +307,7 @@ fn gshift_layer_bar(cx: &mut Context<AppView>) -> Option<impl IntoElement> {
                     .child(tr!("actions.g_shift_layer_description")),
             )
             .child(
-                ButtonGroup::new("gshift-layer")
-                    .small()
-                    .outline()
+                segmented("gshift-layer", cx)
                     .child(
                         Button::new("gshift-layer-normal")
                             .label(tr!("actions.g_shift_normal"))
@@ -531,9 +525,8 @@ fn onboard_memory_control(
     cx: &gpui::App,
 ) -> impl IntoElement {
     let values: Vec<OnboardMemory> = choices.iter().map(|(value, _)| *value).collect();
-    ButtonGroup::new("onboard-memory")
+    segmented("onboard-memory", cx)
         .w_full()
-        .outline()
         .children(
             choices
                 .into_iter()
@@ -711,9 +704,8 @@ fn wheel_resolution_control(
         Some(ScrollResolution::Low),
         Some(ScrollResolution::High),
     ];
-    ButtonGroup::new("wheel-resolution")
+    segmented("wheel-resolution", cx)
         .w_full()
-        .outline()
         .disabled(!enabled)
         .child(
             Button::new("wheel-resolution-default")

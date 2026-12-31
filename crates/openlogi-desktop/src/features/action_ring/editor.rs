@@ -20,8 +20,8 @@ use crate::features::binding_editor::editor_section;
 use crate::features::keyboard::editors::PowerUserKind;
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
-use crate::ui::components::{MenuRow, control_input};
-use crate::ui::theme::{self, Palette, Typography as _};
+use crate::ui::components::{MenuRow, control_button, control_input};
+use crate::ui::theme::{self, Palette, SelectableStyle as _, Typography as _};
 
 /// The library ends with as much padding, so its last row can scroll clear of
 /// the fade.
@@ -73,7 +73,7 @@ pub(super) fn action_library(
                         .justify_between()
                         .child(div().text_subheading().child(slot_title(slot)))
                         .child(
-                            Button::new("ring-clear-slot")
+                            control_button("ring-clear-slot")
                                 .compact()
                                 .label(tr!("action_ring.clear_slot"))
                                 .on_click(move |_, _, cx| commit_slot(slot, None, cx)),
@@ -242,7 +242,14 @@ fn icon_button(
         .size(px(32.0))
         .rounded(px(16.0))
         .selected(selected)
-        .icon(Icon::empty().path(path).text_color(pal.text_muted))
+        .icon(Icon::empty().path(path).text_color(if selected {
+            theme::accent()
+        } else {
+            pal.text_muted
+        }))
+        .when(selected, |button| {
+            button.selected_border(true, pal).selected_fill(true)
+        })
         .tooltip(label)
 }
 
@@ -266,7 +273,7 @@ fn shortcut_editor(
                         .child(control_input(input).cleanable(true)),
                 )
                 .child(
-                    Button::new("ring-add-shortcut")
+                    control_button("ring-add-shortcut")
                         .compact()
                         .label(tr!("common.add"))
                         .on_click(move |_, _, cx| {
@@ -297,7 +304,7 @@ fn path_editor(slot: ActionRingSlot, input: &Entity<InputState>, pal: Palette) -
                         .child(control_input(input).cleanable(true)),
                 )
                 .child(
-                    Button::new("ring-add-path")
+                    control_button("ring-add-path")
                         .compact()
                         .label(tr!("common.add"))
                         .on_click(move |_, _, cx| {

@@ -1,3 +1,4 @@
+use crate::ui::components::segmented;
 use gpui::{
     App, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
@@ -127,22 +128,19 @@ fn caption(text: SharedString, pal: Palette) -> impl IntoElement {
 }
 
 fn edge_segment(peer: &PeerModel, cx: &App) -> ButtonGroup {
-    ButtonGroup::new("flow-edge")
-        .outline()
-        .small()
-        .children(EDGES.map(|edge| {
-            let chosen = peer.edges.contains(&edge);
-            let name = peer.name.clone();
-            let selector = format!("flow-edge-{edge:?}");
-            Button::new(SharedString::from(selector.clone()))
-                .label(edge_label(edge))
-                .selected(chosen)
-                .selected_segment(chosen, cx)
-                .debug_selector(move || selector.clone())
-                .on_click(move |_, _, cx| {
-                    AppState::apply(cx, |state| state.commit_flow_edge(&name, edge));
-                })
-        }))
+    segmented("flow-edge", cx).children(EDGES.map(|edge| {
+        let chosen = peer.edges.contains(&edge);
+        let name = peer.name.clone();
+        let selector = format!("flow-edge-{edge:?}");
+        Button::new(SharedString::from(selector.clone()))
+            .label(edge_label(edge))
+            .selected(chosen)
+            .selected_segment(chosen, cx)
+            .debug_selector(move || selector.clone())
+            .on_click(move |_, _, cx| {
+                AppState::apply(cx, |state| state.commit_flow_edge(&name, edge));
+            })
+    }))
 }
 
 fn device_rows(model: &FlowModel, host: &FlowHost, pal: Palette, cx: &App) -> gpui::Div {

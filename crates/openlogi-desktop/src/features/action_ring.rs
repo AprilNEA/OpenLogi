@@ -30,7 +30,7 @@ use self::editor::{PowerUserInputs, action_library};
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
 use crate::state::{AppState, StateEvent};
 use crate::ui::action::localized_action_label;
-use crate::ui::components::{Toggle, stacked_row, toggle_row};
+use crate::ui::components::{Toggle, segmented, stacked_row, toggle_row};
 use crate::ui::theme::{self, Palette, PressableStyle as _, SelectableStyle as _, Typography as _};
 
 /// Stateful Actions Ring editor. Ring configuration itself lives in
@@ -252,22 +252,20 @@ fn editor_input(
 /// Each button commits its own size: the group's own `on_click` hears only
 /// pointer clicks, so Enter and Space on a focused segment would not reach it.
 fn size_segment(current: ActionRingSize, cx: &App) -> ButtonGroup {
-    ButtonGroup::new("ring-size")
-        .outline()
-        .children(ActionRingSize::ALL.map(|size| {
-            let (id, label) = match size {
-                ActionRingSize::Small => ("ring-size-small", tr!("action_ring.size_small")),
-                ActionRingSize::Medium => ("ring-size-medium", tr!("action_ring.size_medium")),
-                ActionRingSize::Large => ("ring-size-large", tr!("action_ring.size_large")),
-            };
-            Button::new(id)
-                .label(label)
-                .selected(current == size)
-                .selected_segment(current == size, cx)
-                .on_click(move |_, _, cx| {
-                    AppState::apply(cx, |state| state.commit_action_ring_size(size));
-                })
-        }))
+    segmented("ring-size", cx).children(ActionRingSize::ALL.map(|size| {
+        let (id, label) = match size {
+            ActionRingSize::Small => ("ring-size-small", tr!("action_ring.size_small")),
+            ActionRingSize::Medium => ("ring-size-medium", tr!("action_ring.size_medium")),
+            ActionRingSize::Large => ("ring-size-large", tr!("action_ring.size_large")),
+        };
+        Button::new(id)
+            .label(label)
+            .selected(current == size)
+            .selected_segment(current == size, cx)
+            .on_click(move |_, _, cx| {
+                AppState::apply(cx, |state| state.commit_action_ring_size(size));
+            })
+    }))
 }
 
 fn current_device_supports_haptics(cx: &Context<ActionRingPanel>) -> bool {

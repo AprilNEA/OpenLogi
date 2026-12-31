@@ -5,6 +5,7 @@ use super::{
     Updater, div, h_flex, img, px, v_flex,
 };
 use crate::platform::installation::{HomebrewCask, Installation, InstallationSource, LinuxPackage};
+use crate::ui::components::{control_button, segmented};
 use crate::ui::theme::FocusRingStyle as _;
 use crate::ui::theme::PressableStyle as _;
 use crate::ui::theme::SelectableStyle as _;
@@ -121,19 +122,19 @@ fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
     let action = {
         let u = updater.clone();
         match &status {
-            UpdateStatus::Available(_) => Button::new("update-install")
+            UpdateStatus::Available(_) => control_button("update-install")
                 .outline()
                 .label(tr!("updates.download_install"))
                 .on_click(move |_, _, cx| {
                     crate::platform::updater::download_update(&u, cx);
                 }),
-            UpdateStatus::Staged(_) => Button::new("update-restart")
+            UpdateStatus::Staged(_) => control_button("update-restart")
                 .outline()
                 .label(tr!("updates.restart_to_update"))
                 .on_click(move |_, _, cx| {
                     u.update(cx, Updater::restart);
                 }),
-            _ => Button::new("update-check")
+            _ => control_button("update-check")
                 .outline()
                 .label(tr!("updates.check_for_updates_action"))
                 .on_click(move |_, _, cx| {
@@ -203,22 +204,20 @@ fn channel_segment(cx: &App) -> ButtonGroup {
     let current = crate::platform::updater::followed_channel(
         AppState::try_read(cx).map(AppState::app_settings),
     );
-    ButtonGroup::new("update-channel")
-        .outline()
-        .children(UpdateChannel::ALL.map(|channel| {
-            let (id, label) = match channel {
-                UpdateChannel::Stable => ("update-channel-stable", tr!("updates.channel_stable")),
-                UpdateChannel::Beta => ("update-channel-beta", tr!("updates.channel_beta")),
-            };
-            Button::new(id)
-                .label(label)
-                .selected(current == channel)
-                .selected_segment(current == channel, cx)
-                .debug_selector(move || id.into())
-                .on_click(move |_, _, cx| {
-                    AppState::apply(cx, |state| state.commit_update_channel(channel));
-                })
-        }))
+    segmented("update-channel", cx).children(UpdateChannel::ALL.map(|channel| {
+        let (id, label) = match channel {
+            UpdateChannel::Stable => ("update-channel-stable", tr!("updates.channel_stable")),
+            UpdateChannel::Beta => ("update-channel-beta", tr!("updates.channel_beta")),
+        };
+        Button::new(id)
+            .label(label)
+            .selected(current == channel)
+            .selected_segment(current == channel, cx)
+            .debug_selector(move || id.into())
+            .on_click(move |_, _, cx| {
+                AppState::apply(cx, |state| state.commit_update_channel(channel));
+            })
+    }))
 }
 
 /// Rendering must never probe the filesystem.

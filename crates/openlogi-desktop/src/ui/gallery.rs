@@ -10,7 +10,7 @@ use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Root, Selectable as _, Sizable as _, Theme,
     ThemeMode, ThemeRegistry,
-    button::{Button, ButtonGroup, ButtonVariants as _},
+    button::{Button, ButtonVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
     slider::Slider,
@@ -26,7 +26,8 @@ use super::carousel::Carousel;
 use super::choice_card::ChoiceCard;
 use super::commit_slider::{CommitSlider, SliderRange};
 use super::components::{
-    MenuRow, PanelCard, Pill, PresetChip, ProfileTab, Toggle, divided_rows, stacked_row, toggle_row,
+    MenuRow, PanelCard, Pill, PresetChip, ProfileTab, Toggle, divided_rows, segmented, stacked_row,
+    toggle_row,
 };
 use super::slider_row::{SliderRow, disabled_track};
 use super::status::{retry_line, status_line};
@@ -347,9 +348,8 @@ impl ComponentGallery {
                         "A control too wide to share a narrow column with this caption sits \
                          under it at the leading edge.",
                     ),
-                    ButtonGroup::new("gallery-stacked-row-segment")
-                        .outline()
-                        .children(["Small", "Medium", "Large"].into_iter().enumerate().map(
+                    segmented("gallery-stacked-row-segment", cx).children(
+                        ["Small", "Medium", "Large"].into_iter().enumerate().map(
                             |(index, label)| {
                                 let selected = self.segment_selected == index;
                                 Button::new(("gallery-stacked-row-segment", index))
@@ -361,7 +361,8 @@ impl ComponentGallery {
                                         cx.notify();
                                     }))
                             },
-                        )),
+                        ),
+                    ),
                 )),
             pal,
         )
