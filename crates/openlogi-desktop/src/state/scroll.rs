@@ -67,7 +67,7 @@ impl AppState {
             return events;
         };
         self.config
-            .edit(|config| config.set_invert_scroll(&key, invert));
+            .edit(|config| config.edit_device(&key, |device| device.invert_scroll = invert));
         self.persist_and_reload("invert scroll");
         events
     }
@@ -142,7 +142,7 @@ impl AppState {
     pub fn current_smooth_wheel(&self) -> bool {
         self.current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .is_some_and(|key| self.config.smooth_wheel(key))
+            .is_some_and(|key| self.config.device(key).smooth_wheel)
     }
 
     /// The active device's effective momentum-scrolling settings: its own,
@@ -198,11 +198,11 @@ impl AppState {
             debug!("no persistent device key — smooth-wheel change ignored");
             return events;
         };
-        if self.config.smooth_wheel(&key) == enabled {
+        if self.config.device(&key).smooth_wheel == enabled {
             return events;
         }
         self.config
-            .edit(|config| config.set_smooth_wheel(&key, enabled));
+            .edit(|config| config.edit_device(&key, |device| device.smooth_wheel = enabled));
         self.persist_and_reload("smooth wheel");
         events
     }
@@ -228,13 +228,13 @@ impl AppState {
             enabled,
             ..self.config.momentum_scrolling(&key)
         };
-        if self.config.smooth_wheel(&key) == enabled
+        if self.config.device(&key).smooth_wheel == enabled
             && self.config.momentum_scrolling(&key).enabled == enabled
         {
             return events;
         }
         self.config.edit(|config| {
-            config.set_smooth_wheel(&key, enabled);
+            config.edit_device(&key, |device| device.smooth_wheel = enabled);
             config.set_device_momentum_scrolling(&key, momentum);
         });
         self.persist_and_reload("glide and smooth wheel");
@@ -251,7 +251,7 @@ pub(crate) fn set_scroll_resolution_if_supported(
     if !supported {
         return false;
     }
-    config.set_scroll_resolution(key, resolution);
+    config.edit_device(key, |device| device.scroll_resolution = resolution);
     true
 }
 

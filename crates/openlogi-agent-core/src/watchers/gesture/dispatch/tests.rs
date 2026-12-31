@@ -143,8 +143,14 @@ fn inversion_and_natural_scrolling_each_reverse_a_diverted_main_wheel() {
 #[test]
 fn shifted_presses_use_the_gshift_layer_and_fall_back_to_normal() {
     let mut config = openlogi_core::config::Config::default();
-    config.set_binding("g502", ButtonId::G8, Binding::Single(Action::Copy));
-    config.set_gshift_binding("g502", ButtonId::G8, Some(Action::Paste));
+    config.edit_device("g502", |device| {
+        device
+            .bindings
+            .insert(ButtonId::G8, Binding::Single(Action::Copy));
+    });
+    config.edit_device("g502", |device| {
+        device.set_gshift_binding(ButtonId::G8, Some(Action::Paste));
+    });
     let plan = crate::capture_plan::plan_for_device(
         &config,
         crate::capture_plan::PlanDevice {

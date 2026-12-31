@@ -530,13 +530,18 @@ impl AppState {
             .and_then(DeviceRecord::persistent_config_key)
             .into_iter()
             .flat_map(move |key| {
-                self.config.app_profiles(key).map(move |app| {
-                    let count = self
-                        .config
-                        .per_app_overrides(key, app)
-                        .map_or(0, BTreeMap::len);
-                    (app, count)
-                })
+                self.config
+                    .device(key)
+                    .per_app_bindings
+                    .keys()
+                    .map(move |app| {
+                        let count = self
+                            .config
+                            .device(key)
+                            .per_app_overrides(app)
+                            .map_or(0, BTreeMap::len);
+                        (app, count)
+                    })
             })
     }
 

@@ -41,7 +41,7 @@ impl AppState {
             return events;
         };
         self.config
-            .edit(|config| config.set_dpi_presets(&key, presets));
+            .edit(|config| config.edit_device(&key, |device| device.dpi_presets = presets));
         self.persist_and_reload("DPI presets");
         events
     }
@@ -51,7 +51,9 @@ impl AppState {
     pub fn dpi_presets(&self) -> Vec<Dpi> {
         self.current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map_or_else(Default::default, |key| self.config.dpi_presets(key))
+            .map_or_else(Default::default, |key| {
+                self.config.device(key).dpi_presets.clone()
+            })
     }
     /// Without the config fallback, a device with a real configured DPI briefly
     /// (or, if the read never completes, indefinitely) showed the unrelated
@@ -190,7 +192,7 @@ impl AppState {
             return;
         };
         self.config
-            .edit(|config| config.set_dpi(&persistent_key, dpi));
+            .edit(|config| config.edit_device(&persistent_key, |device| device.dpi = Some(dpi)));
         self.persist_and_reload("DPI");
     }
 

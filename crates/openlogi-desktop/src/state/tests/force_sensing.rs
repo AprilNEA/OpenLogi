@@ -112,7 +112,9 @@ fn current_load(cx: &mut gpui::TestAppContext) -> ForceSensingLoad {
 }
 
 fn saved(cx: &mut gpui::TestAppContext) -> Option<u16> {
-    with_state(cx, |state| state.config.force_sensing(KNOWN_MOUSE_KEY))
+    with_state(cx, |state| {
+        state.config.device(KNOWN_MOUSE_KEY).force_sensing
+    })
 }
 
 fn refused(cx: &mut gpui::TestAppContext) -> bool {
@@ -205,7 +207,7 @@ fn a_device_without_a_force_sensing_button_is_neither_read_nor_written() {
     let _ = state.commit_force_sensing(6000);
 
     assert!(drain(&mut receiver).is_empty());
-    assert_eq!(state.config.force_sensing(KNOWN_MOUSE_KEY), None);
+    assert_eq!(state.config.device(KNOWN_MOUSE_KEY).force_sensing, None);
 }
 
 #[gpui::test]

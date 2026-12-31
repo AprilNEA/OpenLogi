@@ -176,10 +176,9 @@ impl AppState {
         let route = record.route.clone();
         if let Some(persistent_key) = persistent_key {
             self.config.edit(|config| {
-                config.set_smartshift(
-                    &persistent_key,
-                    openlogi_core::config::SmartShift::from(status),
-                );
+                config.edit_device(&persistent_key, |device| {
+                    device.smartshift = Some(openlogi_core::config::SmartShift::from(status));
+                });
             });
             if !self.persist_and_reload("SmartShift") {
                 return (events, None);

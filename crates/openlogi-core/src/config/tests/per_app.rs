@@ -6,22 +6,23 @@ use crate::app::{AppContext, AppId};
 #[test]
 fn per_app_overlay_takes_precedence() {
     let mut cfg = Config::default();
-    cfg.set_binding(
-        "2b042",
-        ButtonId::Back,
-        Binding::Single(Action::BrowserBack),
-    );
-    cfg.set_binding(
-        "2b042",
-        ButtonId::Forward,
-        Binding::Single(Action::BrowserForward),
-    );
-    cfg.set_per_app_binding(
-        "2b042",
-        &"com.microsoft.VSCode".into(),
-        ButtonId::Back,
-        Some(Action::Undo),
-    );
+    cfg.edit_device("2b042", |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::BrowserBack));
+    });
+    cfg.edit_device("2b042", |device| {
+        device
+            .bindings
+            .insert(ButtonId::Forward, Binding::Single(Action::BrowserForward));
+    });
+    cfg.edit_device("2b042", |device| {
+        device.set_per_app_binding(
+            &"com.microsoft.VSCode".into(),
+            ButtonId::Back,
+            Some(Action::Undo),
+        );
+    });
 
     let global = cfg.effective_bindings("2b042", None);
     assert_eq!(
@@ -63,13 +64,16 @@ fn per_app_overlay_takes_precedence() {
 #[test]
 fn per_app_binding_removal_prunes_empty_app() {
     let mut cfg = Config::default();
-    cfg.set_per_app_binding(
-        "2b042",
-        &"com.example.App".into(),
-        ButtonId::Back,
-        Some(Action::Copy),
-    );
-    cfg.set_per_app_binding("2b042", &"com.example.App".into(), ButtonId::Back, None);
+    cfg.edit_device("2b042", |device| {
+        device.set_per_app_binding(
+            &"com.example.App".into(),
+            ButtonId::Back,
+            Some(Action::Copy),
+        );
+    });
+    cfg.edit_device("2b042", |device| {
+        device.set_per_app_binding(&"com.example.App".into(), ButtonId::Back, None);
+    });
     assert!(
         cfg.devices["2b042"].per_app_bindings.is_empty(),
         "removing last override should prune the app entry"
@@ -79,23 +83,21 @@ fn per_app_binding_removal_prunes_empty_app() {
 #[test]
 fn windows_exe_selector_matches_versioned_path() {
     let mut cfg = Config::default();
-    cfg.set_binding(
-        "2b042",
-        ButtonId::Back,
-        Binding::Single(Action::BrowserBack),
-    );
-    cfg.set_per_app_binding(
-        "2b042",
-        &"exe:sharex.exe".into(),
-        ButtonId::Back,
-        Some(Action::Copy),
-    );
-    cfg.set_per_app_binding(
-        "2b042",
-        &"exe:sharex.exe".into(),
-        ButtonId::Forward,
-        Some(Action::Paste),
-    );
+    cfg.edit_device("2b042", |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::BrowserBack));
+    });
+    cfg.edit_device("2b042", |device| {
+        device.set_per_app_binding(&"exe:sharex.exe".into(), ButtonId::Back, Some(Action::Copy));
+    });
+    cfg.edit_device("2b042", |device| {
+        device.set_per_app_binding(
+            &"exe:sharex.exe".into(),
+            ButtonId::Forward,
+            Some(Action::Paste),
+        );
+    });
 
     let store_path = r"c:\program files\windowsapps\sharex_14.0.0.0_x64__abc\sharex.exe";
     let effective = cfg.effective_bindings(
@@ -132,13 +134,12 @@ fn windows_exe_selector_matches_versioned_path() {
 fn windows_exe_selector_exact_path_takes_precedence() {
     let mut cfg = Config::default();
     let exact = r"c:\program files\windowsapps\sharex_14.0.0.0_x64__abc\sharex.exe";
-    cfg.set_per_app_binding(
-        "2b042",
-        &"exe:sharex.exe".into(),
-        ButtonId::Back,
-        Some(Action::Copy),
-    );
-    cfg.set_per_app_binding("2b042", &exact.into(), ButtonId::Back, Some(Action::Undo));
+    cfg.edit_device("2b042", |device| {
+        device.set_per_app_binding(&"exe:sharex.exe".into(), ButtonId::Back, Some(Action::Copy));
+    });
+    cfg.edit_device("2b042", |device| {
+        device.set_per_app_binding(&exact.into(), ButtonId::Back, Some(Action::Undo));
+    });
 
     assert_eq!(
         cfg.effective_bindings("2b042", Some(AppContext::Foreground(&exact.into())))
@@ -157,17 +158,14 @@ fn windows_exe_selector_exact_path_takes_precedence() {
 #[test]
 fn windows_exe_selector_ignores_non_exe_identifiers() {
     let mut cfg = Config::default();
-    cfg.set_binding(
-        "2b042",
-        ButtonId::Back,
-        Binding::Single(Action::BrowserBack),
-    );
-    cfg.set_per_app_binding(
-        "2b042",
-        &"exe:code.exe".into(),
-        ButtonId::Back,
-        Some(Action::Undo),
-    );
+    cfg.edit_device("2b042", |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::BrowserBack));
+    });
+    cfg.edit_device("2b042", |device| {
+        device.set_per_app_binding(&"exe:code.exe".into(), ButtonId::Back, Some(Action::Undo));
+    });
 
     assert_eq!(
         cfg.effective_bindings(
@@ -257,7 +255,7 @@ PLATFORM = ["com.example.editor", "com.example.editorbeta"]
 "#,
     ))
     .expect("alias profiles must load");
-    let ring = config.action_ring("mouse");
+    let ring = &config.device("mouse").action_ring;
     let paste = ActionRingEntry::new(RingAction::new(Action::Paste).expect("ring action"));
     for app in ["com.example.editor", "com.example.editorbeta"] {
         let app: AppId = app.into();

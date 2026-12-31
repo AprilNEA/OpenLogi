@@ -41,7 +41,7 @@ fn a_release_persists_the_speed_and_writes_the_mouse() {
 
     assert_eq!(events, [StateEvent::PointerSpeedChanged(key.clone())]);
     assert_eq!(
-        state.config.pointer_speed(KNOWN_MOUSE_KEY),
+        state.config.device(KNOWN_MOUSE_KEY).pointer_speed,
         Some(speed(0x0180))
     );
     let commands = drain(&mut receiver);
@@ -70,7 +70,7 @@ fn a_release_is_inert_on_a_mouse_without_pointer_scaling() {
 
     let _ = state.commit_pointer_speed(speed(0x0180));
 
-    assert_eq!(state.config.pointer_speed(KNOWN_MOUSE_KEY), None);
+    assert_eq!(state.config.device(KNOWN_MOUSE_KEY).pointer_speed, None);
     assert!(drain(&mut receiver).is_empty());
 }
 
@@ -145,7 +145,9 @@ fn a_mouse_with_no_saved_speed_shows_its_reading(cx: &mut gpui::TestAppContext) 
 #[gpui::test]
 fn the_saved_speed_shows_over_a_precision_mode_reading(cx: &mut gpui::TestAppContext) {
     let mut config = Config::default();
-    config.set_pointer_speed(KNOWN_MOUSE_KEY, speed(0x0180));
+    config.edit_device(KNOWN_MOUSE_KEY, |device| {
+        device.pointer_speed = Some(speed(0x0180));
+    });
     let (state, mut receiver) = mouse_state(true, config);
     install(state, cx);
 
@@ -192,7 +194,9 @@ fn the_mouses_answer_lands_and_a_refusal_reads_it_again(cx: &mut gpui::TestAppCo
 #[gpui::test]
 fn a_refused_write_is_marked_while_the_mouse_reads_another_speed(cx: &mut gpui::TestAppContext) {
     let mut config = Config::default();
-    config.set_pointer_speed(KNOWN_MOUSE_KEY, speed(0x0180));
+    config.edit_device(KNOWN_MOUSE_KEY, |device| {
+        device.pointer_speed = Some(speed(0x0180));
+    });
     let (state, mut receiver) = mouse_state(true, config);
     let key = state.current_record().expect("mouse").device_key();
     install(state, cx);
@@ -258,7 +262,9 @@ fn refresh(cx: &mut gpui::TestAppContext, inventory: DeviceInventory) {
 #[gpui::test]
 fn a_reconnect_clears_a_refusal_and_reads_the_mouse_again(cx: &mut gpui::TestAppContext) {
     let mut config = Config::default();
-    config.set_pointer_speed(KNOWN_MOUSE_KEY, speed(0x0180));
+    config.edit_device(KNOWN_MOUSE_KEY, |device| {
+        device.pointer_speed = Some(speed(0x0180));
+    });
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {

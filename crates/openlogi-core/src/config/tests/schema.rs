@@ -48,10 +48,12 @@ fn v9_without_disabled_keys_loads_and_a_save_stamps_the_current_schema() {
 
     let (mut config, mut file) = ConfigFile::load_from_path(&path).expect("load v9 config");
     assert_eq!(config.schema_version, SCHEMA_VERSION);
-    assert_eq!(config.disabled_keys("keyboard"), None);
+    assert_eq!(config.device("keyboard").disabled_keys.as_ref(), None);
 
     let disabled_keys = BTreeSet::from([DisableKey::CapsLock, DisableKey::WindowsCommand]);
-    config.set_disabled_keys("keyboard", disabled_keys.clone());
+    config.edit_device("keyboard", |device| {
+        device.disabled_keys = Some(disabled_keys.clone());
+    });
     file.save(&config).expect("save v10 config");
 
     let saved = fs::read_to_string(&path).expect("read saved config");
@@ -60,7 +62,10 @@ fn v9_without_disabled_keys_loads_and_a_save_stamps_the_current_schema() {
         "saved header: {saved}"
     );
     let reloaded = Config::load_from_path(&path).expect("reload v10 config");
-    assert_eq!(reloaded.disabled_keys("keyboard"), Some(&disabled_keys));
+    assert_eq!(
+        reloaded.device("keyboard").disabled_keys.as_ref(),
+        Some(&disabled_keys)
+    );
 }
 
 #[test]
@@ -88,7 +93,9 @@ Forward = { click = "Copy", wheel = "HorizontalScroll" }
     .expect("write v12 config");
 
     let (mut config, mut file) = ConfigFile::load_from_path(&path).expect("load v12 config");
-    config.set_drag_hold(KEY, ButtonId::Back, Some(HeldDrag::TwoFingerSwipe));
+    config.edit_device(KEY, |device| {
+        device.set_drag_hold(ButtonId::Back, Some(HeldDrag::TwoFingerSwipe));
+    });
     file.save(&config).expect("save the current schema");
 
     let saved = fs::read_to_string(&path).expect("read saved config");
@@ -104,7 +111,7 @@ Forward = { click = "Copy", wheel = "HorizontalScroll" }
     );
     assert!(!reloaded.flow.clipboard);
     assert_eq!(
-        reloaded.stored_bindings(KEY),
+        reloaded.device(KEY).bindings,
         BTreeMap::from([
             (
                 ButtonId::Back,

@@ -1359,7 +1359,7 @@ mod tests {
         let _locale = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
         let mut config = Config::default();
-        config.set_smooth_wheel(KNOWN_MOUSE_KEY, true);
+        config.edit_device(KNOWN_MOUSE_KEY, |device| device.smooth_wheel = true);
         let cx = smooth_wheel_row_view(cx, HiresWheel::Elsewhere, false, config);
         assert!(smooth_wheel_on(cx));
         click_switch(cx);
@@ -1371,7 +1371,7 @@ mod tests {
         let _locale = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
         let mut config = Config::default();
-        config.set_smooth_wheel(KNOWN_MOUSE_KEY, true);
+        config.edit_device(KNOWN_MOUSE_KEY, |device| device.smooth_wheel = true);
         config.set_device_momentum_scrolling(
             KNOWN_MOUSE_KEY,
             MomentumScrolling {

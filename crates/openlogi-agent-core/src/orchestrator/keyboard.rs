@@ -50,7 +50,7 @@ impl Orchestrator {
             .devices
             .iter()
             .filter(|d| d.kind.is_keyboard_family())
-            .filter(|d| self.config.device_enabled(&d.config_key))
+            .filter(|d| self.config.device(&d.config_key).enabled)
             .filter_map(|dev| {
                 let gaming = gaming_wanted(&self.config, dev);
                 if !gaming.take_g_row && !binds_keys_in_some_profile(&self.config, &dev.config_key)
@@ -103,7 +103,7 @@ impl Orchestrator {
                 wanted: chosen.divert.wanted,
                 grid: chosen.divert.grid,
                 gaming: chosen.gaming,
-                gaming_mode: self.config.gaming_key_mode(&chosen.dev.config_key),
+                gaming_mode: self.config.device(&chosen.dev.config_key).gaming_key_mode,
                 bindings: chosen.bindings,
             });
         }
@@ -131,7 +131,7 @@ impl Orchestrator {
         self.keypad_pages
             .get(config_key)
             .copied()
-            .filter(|page| *page <= self.config.keypad_pages(config_key))
+            .filter(|page| *page <= self.config.device(config_key).keypad_pages)
             .unwrap_or(KeypadPage::FIRST)
     }
 
@@ -143,7 +143,7 @@ impl Orchestrator {
             debug!("keypad page turn without a device — ignored");
             return;
         };
-        let last = self.config.keypad_pages(key);
+        let last = self.config.device(key).keypad_pages;
         if last == KeypadPage::FIRST {
             debug!(key, "keypad page turn on a single-page device — ignored");
             return;
@@ -163,7 +163,7 @@ impl Orchestrator {
     pub(super) fn key_display_specs_for(&self) -> Vec<KeyDisplaySpec> {
         self.devices
             .iter()
-            .filter(|dev| dev.online && self.config.device_enabled(&dev.config_key))
+            .filter(|dev| dev.online && self.config.device(&dev.config_key).enabled)
             .filter_map(|dev| {
                 let route = dev.route.clone()?;
                 let display = key_display_for(&route)?;
@@ -264,10 +264,10 @@ fn gaming_wanted(config: &Config, dev: &AgentDevice) -> GamingWanted {
     let Some(capabilities) = dev.capabilities.as_ref().filter(|c| c.g_keys) else {
         return GamingWanted::default();
     };
-    if config.g_key_owner(&dev.config_key) != GKeyOwner::OpenLogi {
+    if config.device(&dev.config_key).g_key_owner != GKeyOwner::OpenLogi {
         return GamingWanted::default();
     }
-    let nine_buttons = config.gaming_key_mode(&dev.config_key) == GamingKeyMode::NineButtons;
+    let nine_buttons = config.device(&dev.config_key).gaming_key_mode == GamingKeyMode::NineButtons;
     let mode_keys = ModeKey::ALL
         .into_iter()
         .filter(|key| match key.profile() {
@@ -290,8 +290,10 @@ fn binds_keys_in_some_profile(config: &Config, config_key: &str) -> bool {
     let device_wide = button_bindings_for(config, Some(config_key), None, None);
     !keyboard_divert_set(&device_wide).captures_nothing()
         || config
-            .app_profiles(config_key)
-            .filter_map(|app| config.per_app_overrides(config_key, app))
+            .device(config_key)
+            .per_app_bindings
+            .keys()
+            .filter_map(|app| config.device(config_key).per_app_overrides(app))
             .any(|overrides| {
                 let overrides = overrides
                     .iter()

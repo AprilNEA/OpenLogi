@@ -13,7 +13,9 @@ impl AppState {
     pub fn current_action_ring(&self) -> ActionRingConfig {
         self.current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map_or_else(Default::default, |key| self.config.action_ring(key))
+            .map_or_else(Default::default, |key| {
+                self.config.device(key).action_ring.clone()
+            })
     }
 
     /// Application profile open in the Actions Ring editor, or `None` for the
@@ -160,7 +162,7 @@ impl AppState {
             return events;
         };
         self.config
-            .edit(|config| config.set_action_ring_enabled(&key, enabled));
+            .edit(|config| config.edit_device(&key, |device| device.action_ring.enabled = enabled));
         self.persist_and_reload("Actions Ring enabled state");
         events
     }
@@ -176,7 +178,7 @@ impl AppState {
             return events;
         };
         self.config
-            .edit(|config| config.set_action_ring_haptics(&key, enabled));
+            .edit(|config| config.edit_device(&key, |device| device.action_ring.haptics = enabled));
         self.persist_and_reload("Actions Ring haptics");
         events
     }
@@ -192,7 +194,7 @@ impl AppState {
             return events;
         };
         self.config
-            .edit(|config| config.set_action_ring_size(&key, size));
+            .edit(|config| config.edit_device(&key, |device| device.action_ring.size = size));
         self.persist_and_reload("Actions Ring size");
         events
     }

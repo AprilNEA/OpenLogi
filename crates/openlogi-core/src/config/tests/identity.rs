@@ -22,18 +22,18 @@ fn device_identity_roundtrips_and_is_iterable() {
         driver_id: None,
         registry_model_id: None,
     };
-    cfg.set_device_identity("2b034", mouse.clone());
-    cfg.set_binding(
-        "2b034",
-        ButtonId::Back,
-        Binding::Single(Action::BrowserBack),
-    );
+    cfg.edit_device("2b034", |device| device.set_identity(mouse.clone()));
+    cfg.edit_device("2b034", |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::BrowserBack));
+    });
 
     let parsed = write_and_read(&cfg);
-    assert_eq!(parsed.device_identity("2b034"), Some(&mouse));
-    assert_eq!(parsed.device_identity("absent"), None);
+    assert_eq!(parsed.device("2b034").identity.as_ref(), Some(&mouse));
+    assert_eq!(parsed.device("absent").identity.as_ref(), None);
     assert_eq!(
-        parsed.stored_bindings("2b034").get(&ButtonId::Back),
+        parsed.device("2b034").bindings.get(&ButtonId::Back),
         Some(&Binding::Single(Action::BrowserBack)),
         "identity must coexist with bindings on the same device block"
     );
@@ -48,9 +48,8 @@ fn custom_device_name_roundtrips_without_changing_model_identity() {
     use crate::device::{Capabilities, DeviceKind};
 
     let mut config = Config::default();
-    config.set_device_identity(
-        "receiver:test:slot:1",
-        DeviceIdentity {
+    config.edit_device("receiver:test:slot:1", |device| {
+        device.set_identity(DeviceIdentity {
             display_name: "MX Master 4".into(),
             model_info: None,
             codename: None,
@@ -59,19 +58,23 @@ fn custom_device_name_roundtrips_without_changing_model_identity() {
             light_capabilities: None,
             driver_id: None,
             registry_model_id: None,
-        },
-    );
-    config.set_device_custom_name("receiver:test:slot:1", Some("Office".into()));
+        });
+    });
+    config.edit_device("receiver:test:slot:1", |device| {
+        device.custom_name = Some("Office".into());
+    });
 
     let parsed = write_and_read(&config);
 
     assert_eq!(
-        parsed.device_custom_name("receiver:test:slot:1"),
+        parsed.device("receiver:test:slot:1").custom_name.as_deref(),
         Some("Office")
     );
     assert_eq!(
         parsed
-            .device_identity("receiver:test:slot:1")
+            .device("receiver:test:slot:1")
+            .identity
+            .as_ref()
             .map(|identity| identity.display_name.as_str()),
         Some("MX Master 4")
     );
@@ -82,9 +85,8 @@ fn persisted_identity_strips_per_unit_identifiers() {
     use crate::device::{Capabilities, DeviceKind, DeviceModelInfo, DeviceTransports};
 
     let mut config = Config::default();
-    config.set_device_identity(
-        "receiver:test:slot:1",
-        DeviceIdentity {
+    config.edit_device("receiver:test:slot:1", |device| {
+        device.set_identity(DeviceIdentity {
             display_name: "Mouse".into(),
             model_info: Some(DeviceModelInfo {
                 entity_count: 1,
@@ -100,10 +102,12 @@ fn persisted_identity_strips_per_unit_identifiers() {
             light_capabilities: None,
             driver_id: None,
             registry_model_id: None,
-        },
-    );
+        });
+    });
     let model = config
-        .device_identity("receiver:test:slot:1")
+        .device("receiver:test:slot:1")
+        .identity
+        .as_ref()
         .and_then(|identity| identity.model_info.as_ref())
         .expect("model info");
     assert_eq!(model.serial_number, None);

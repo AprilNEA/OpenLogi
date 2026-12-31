@@ -4,16 +4,15 @@ use super::*;
 fn camera_automation_overrides_only_effective_power() {
     let key = "raw:046d:c900:ff43:0202:serial:glow";
     let mut config = Config::default();
-    config.set_light(
-        key,
-        LightSettings {
+    config.edit_device(key, |device| {
+        device.light = Some(LightSettings {
             enabled: true,
             auto_camera: true,
             brightness_percent: openlogi_core::hid::Percent::clamped(65),
             temperature_kelvin: Some(4600),
             color: None,
-        },
-    );
+        });
+    });
     let mut orch = orchestrator(config);
 
     orch.set_camera_active(false);
@@ -45,16 +44,15 @@ fn manual_camera_light_override_is_transient() {
         slot: 1,
     };
     let mut config = Config::default();
-    config.set_light(
-        key,
-        LightSettings {
+    config.edit_device(key, |device| {
+        device.light = Some(LightSettings {
             enabled: true,
             auto_camera: true,
             brightness_percent: openlogi_core::hid::Percent::clamped(65),
             temperature_kelvin: Some(4600),
             color: None,
-        },
-    );
+        });
+    });
     let mut orch = orchestrator(config);
     orch.set_camera_active(true);
     let mut device = dev(key, 1, true);
@@ -89,31 +87,29 @@ fn manual_camera_light_override_is_transient() {
 fn config_reload_keeps_manual_override_for_parameter_edits() {
     let key = "raw:046d:c900:ff43:0202:serial:glow";
     let mut config = Config::default();
-    config.set_light(
-        key,
-        LightSettings {
+    config.edit_device(key, |device| {
+        device.light = Some(LightSettings {
             enabled: false,
             auto_camera: true,
             brightness_percent: openlogi_core::hid::Percent::clamped(65),
             temperature_kelvin: Some(4600),
             color: None,
-        },
-    );
+        });
+    });
     let mut orch = orchestrator(config.clone());
     orch.set_camera_active(false);
     orch.lights.manual_power.insert(key.to_string(), true);
 
     let mut updated = config;
-    updated.set_light(
-        key,
-        LightSettings {
+    updated.edit_device(key, |device| {
+        device.light = Some(LightSettings {
             enabled: false,
             auto_camera: true,
             brightness_percent: openlogi_core::hid::Percent::clamped(80),
             temperature_kelvin: Some(6500),
             color: None,
-        },
-    );
+        });
+    });
     orch.reload_config(updated);
 
     assert_eq!(
@@ -131,30 +127,28 @@ fn config_reload_keeps_manual_override_for_parameter_edits() {
 fn config_reload_clears_override_when_camera_mode_changes() {
     let key = "raw:046d:c900:ff43:0202:serial:glow";
     let mut config = Config::default();
-    config.set_light(
-        key,
-        LightSettings {
+    config.edit_device(key, |device| {
+        device.light = Some(LightSettings {
             enabled: true,
             auto_camera: true,
             brightness_percent: openlogi_core::hid::Percent::clamped(65),
             temperature_kelvin: Some(4600),
             color: None,
-        },
-    );
+        });
+    });
     let mut orch = orchestrator(config.clone());
     orch.lights.manual_power.insert(key.to_string(), false);
 
     let mut updated = config;
-    updated.set_light(
-        key,
-        LightSettings {
+    updated.edit_device(key, |device| {
+        device.light = Some(LightSettings {
             enabled: true,
             auto_camera: false,
             brightness_percent: openlogi_core::hid::Percent::clamped(65),
             temperature_kelvin: Some(4600),
             color: None,
-        },
-    );
+        });
+    });
     orch.reload_config(updated);
 
     assert_eq!(orch.lights.manual_power.get(key), None);

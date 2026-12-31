@@ -101,7 +101,8 @@ impl Orchestrator {
             .insert(key.clone(), (route.clone(), state));
         let camera_linked = self
             .config
-            .light(&key)
+            .device(&key)
+            .light
             .is_some_and(|light| light.auto_camera);
         let changed = self.lights.changed_on_light.entry(key.clone()).or_default();
         if on_light.power {
@@ -206,9 +207,12 @@ impl Orchestrator {
     /// remains camera-linked. Changing the policy invalidates it.
     pub(super) fn forget_unlinked_manual_power(&mut self) {
         let config = &self.config;
-        self.lights
-            .manual_power
-            .retain(|key, _| config.light(key).is_some_and(|light| light.auto_camera));
+        self.lights.manual_power.retain(|key, _| {
+            config
+                .device(key)
+                .light
+                .is_some_and(|light| light.auto_camera)
+        });
     }
 
     /// Also covers the changes that writes in flight took, so a write that fails
@@ -274,7 +278,7 @@ impl Orchestrator {
         self.lights.manual_power.clear();
         let writes: Vec<_> = self
             .online_lights()
-            .filter(|(dev, _, _)| self.config.device_enabled(&dev.config_key))
+            .filter(|(dev, _, _)| self.config.device(&dev.config_key).enabled)
             .filter_map(|(dev, route, capabilities)| {
                 let light = self
                     .effective_light_settings(&dev.config_key)
@@ -291,7 +295,7 @@ impl Orchestrator {
     }
 
     pub(super) fn effective_light_settings(&self, key: &str) -> Option<LightSettings> {
-        let mut light = self.config.light(key)?;
+        let mut light = self.config.device(key).light?;
         if let Some(changed) = self.lights.changed_on_light.get(key) {
             light.apply_changes_on_light(*changed);
         }
@@ -332,7 +336,7 @@ impl Orchestrator {
 
     pub(super) fn effective_online_lights(&self) -> HashMap<String, LightSettings> {
         self.online_lights()
-            .filter(|(dev, _, _)| self.config.device_enabled(&dev.config_key))
+            .filter(|(dev, _, _)| self.config.device(&dev.config_key).enabled)
             .filter_map(|(dev, _, _)| {
                 let light = self.effective_light_settings(&dev.config_key)?;
                 Some((dev.config_key.clone(), light))
@@ -349,7 +353,7 @@ impl Orchestrator {
         previous: &HashMap<String, LightSettings>,
     ) -> Vec<LightWrite> {
         self.online_lights()
-            .filter(|(dev, _, _)| self.config.device_enabled(&dev.config_key))
+            .filter(|(dev, _, _)| self.config.device(&dev.config_key).enabled)
             .filter_map(|(dev, route, capabilities)| {
                 let light = self.effective_light_settings(&dev.config_key)?;
                 let unchanged = previous.get(&dev.config_key).is_some_and(|before| {
@@ -471,7 +475,7 @@ fn forget_saved_changes(
     config: &Config,
     source: ConfigSource<'_>,
 ) {
-    let (before, after) = (previous.light(key), config.light(key));
+    let (before, after) = (previous.device(key).light, config.device(key).light);
     let replaced = |differs: bool, removed: bool, chose: fn(&ChosenLight) -> bool| match source {
         ConfigSource::Loaded => differs,
         ConfigSource::Saved { chosen } => {

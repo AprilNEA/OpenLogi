@@ -10,7 +10,7 @@ fn gui_state_saves_and_clears_supported_wheel_resolution() {
         Some(ScrollResolution::Low),
     ));
     assert_eq!(
-        config.scroll_resolution("mouse"),
+        config.device("mouse").scroll_resolution,
         Some(ScrollResolution::Low)
     );
 
@@ -20,7 +20,7 @@ fn gui_state_saves_and_clears_supported_wheel_resolution() {
         true,
         None,
     ));
-    assert_eq!(config.scroll_resolution("mouse"), None);
+    assert_eq!(config.device("mouse").scroll_resolution, None);
 }
 
 #[test]
@@ -32,5 +32,5 @@ fn gui_state_ignores_unsupported_wheel_resolution() {
         false,
         Some(ScrollResolution::High),
     ));
-    assert_eq!(config.scroll_resolution("mouse"), None);
+    assert_eq!(config.device("mouse").scroll_resolution, None);
 }

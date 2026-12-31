@@ -172,12 +172,13 @@ fn an_app_profile_link_opens_the_profile_the_selected_device_runs_the_app_under(
         let mut config = Config::default();
         // The mouse's buttons have a profile for every install of the app; its
         // Actions Ring has none for it yet.
-        config.set_per_app_binding(
-            MOUSE,
-            &"exe:photoshop.exe".into(),
-            ButtonId::Back,
-            Some(Action::Undo),
-        );
+        config.edit_device(MOUSE, |device| {
+            device.set_per_app_binding(
+                &"exe:photoshop.exe".into(),
+                ButtonId::Back,
+                Some(Action::Undo),
+            );
+        });
         config.set_selected_device(Some(MOUSE.into()));
         launch(config, ConfigPersistence::MemoryOnly, cx);
     });
@@ -291,12 +292,13 @@ fn a_profile_link_follows_the_device_link_before_it_while_the_main_window_opens(
         cx.update(gpui_kit::init);
         cx.update(|cx| {
             let mut config = Config::default();
-            config.set_per_app_binding(
-                MOUSE,
-                &"exe:photoshop.exe".into(),
-                ButtonId::Back,
-                Some(Action::Undo),
-            );
+            config.edit_device(MOUSE, |device| {
+                device.set_per_app_binding(
+                    &"exe:photoshop.exe".into(),
+                    ButtonId::Back,
+                    Some(Action::Undo),
+                );
+            });
             config.set_selected_device(Some(MOUSE.into()));
             launch(config, ConfigPersistence::MemoryOnly, cx);
             let mut links = Deeplinks::default();

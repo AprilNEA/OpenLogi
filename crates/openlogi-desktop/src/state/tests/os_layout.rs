@@ -24,7 +24,7 @@ fn keep_os_layout_is_on_by_default_and_the_toggle_saves_and_reloads_only() {
         .to_string();
     let events = state.commit_keep_os_layout(false);
     assert_eq!(events, [StateEvent::DeviceConfigChanged(key.clone())]);
-    assert!(!state.config.keep_os_layout(&config_key));
+    assert!(!state.config.device(&config_key).keep_os_layout());
     assert!(!state.current_keep_os_layout());
     let commands = drain(&mut receiver);
     assert!(

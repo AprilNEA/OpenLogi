@@ -39,7 +39,7 @@ impl AppState {
         let record = self.current_record()?;
         record
             .persistent_config_key()
-            .and_then(|key| self.config.pointer_speed(key))
+            .and_then(|key| self.config.device(key).pointer_speed)
             .or_else(|| match self.current_pointer_speed_load() {
                 PointerSpeedLoad::Ready(speed) => Some(*speed),
                 PointerSpeedLoad::Unknown
@@ -64,7 +64,7 @@ impl AppState {
         }
         let Some(saved) = record
             .persistent_config_key()
-            .and_then(|key| self.config.pointer_speed(key))
+            .and_then(|key| self.config.device(key).pointer_speed)
         else {
             // With nothing saved the slider shows the reading itself.
             return false;
@@ -94,8 +94,9 @@ impl AppState {
         let persistent_key = record.persistent_config_key().map(str::to_string);
         let route = record.route.clone();
         if let Some(persistent_key) = persistent_key {
-            self.config
-                .edit(|config| config.set_pointer_speed(&persistent_key, speed));
+            self.config.edit(|config| {
+                config.edit_device(&persistent_key, |device| device.pointer_speed = Some(speed));
+            });
             if !self.persist_and_reload("pointer speed") {
                 return events;
             }

@@ -385,14 +385,14 @@ mod tests {
         let identity = DeviceIdentity::from_parts(serial, unit_id);
 
         let mut config = Config::default();
-        config.set_invert_scroll("unit:fc000000", true);
+        config.edit_device("unit:fc000000", |device| device.invert_scroll = true);
 
         let resolved = config
             .resolve_device_key(&stable, Some(&identity))
             .expect("physical unit identity resolves");
         assert_eq!(resolved.as_str(), "unit:fc000000");
         assert!(
-            config.invert_scroll(resolved.as_str()),
+            config.device(resolved.as_str()).invert_scroll,
             "unit-keyed settings must survive transport-serial backfill"
         );
     }

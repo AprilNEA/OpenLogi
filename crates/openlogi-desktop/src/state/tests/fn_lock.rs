@@ -59,7 +59,7 @@ fn fn_lock_toggle_persists_the_setting_and_writes_the_keyboard_directly() {
     let events = state.commit_fn_lock(true);
 
     assert_eq!(events, [StateEvent::FnLockChanged(key.clone())]);
-    assert_eq!(state.config.fn_lock(&config_key), Some(true));
+    assert_eq!(state.config.device(&config_key).fn_lock, Some(true));
     // Nothing has been read from the keyboard yet, so the toggle shows the
     // setting it just wrote rather than the pre-write default.
     assert!(state.current_fn_lock_shown());
@@ -93,7 +93,7 @@ fn fn_lock_toggle_is_inert_on_a_keyboard_without_the_control() {
 
     let _ = state.commit_fn_lock(true);
 
-    assert_eq!(state.config.fn_lock(&config_key), None);
+    assert_eq!(state.config.device(&config_key).fn_lock, None);
     assert!(drain(&mut receiver).is_empty());
 }
 

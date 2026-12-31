@@ -93,7 +93,7 @@ fn custom_device_name_updates_the_ui_and_can_restore_the_model_name() {
         Some("Office mouse")
     );
     assert_eq!(
-        state.config.device_custom_name(KNOWN_MOUSE_KEY),
+        state.config.device(KNOWN_MOUSE_KEY).custom_name.as_deref(),
         Some("Office mouse")
     );
 
@@ -105,7 +105,10 @@ fn custom_device_name_updates_the_ui_and_can_restore_the_model_name() {
             .map(|record| record.display_name.as_str()),
         Some(model_name.as_str())
     );
-    assert_eq!(state.config.device_custom_name(KNOWN_MOUSE_KEY), None);
+    assert_eq!(
+        state.config.device(KNOWN_MOUSE_KEY).custom_name.as_deref(),
+        None
+    );
 }
 
 #[test]
@@ -140,7 +143,9 @@ fn same_model_serial_less_cameras_keep_independent_names() {
 fn gallery_keeps_persisted_product_name_while_asset_lookup_misses() {
     let inventory = synthetic_mouse_inventory();
     let mut config = Config::default();
-    config.set_device_identity(SYNTHETIC_MOUSE_KEY, product_identity(&inventory));
+    config.edit_device(SYNTHETIC_MOUSE_KEY, |device| {
+        device.set_identity(product_identity(&inventory));
+    });
     let resolver = AssetResolver::empty();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
@@ -164,7 +169,9 @@ fn gallery_keeps_persisted_product_name_while_asset_lookup_misses() {
 fn persist_identities_keeps_persisted_product_name_without_resolved_asset() {
     let inventory = synthetic_mouse_inventory();
     let mut config = Config::default();
-    config.set_device_identity(SYNTHETIC_MOUSE_KEY, product_identity(&inventory));
+    config.edit_device(SYNTHETIC_MOUSE_KEY, |device| {
+        device.set_identity(product_identity(&inventory));
+    });
     let resolver = AssetResolver::empty();
 
     let mut records = build_device_list(
@@ -186,7 +193,9 @@ fn persist_identities_keeps_persisted_product_name_without_resolved_asset() {
     let changed = super::super::inventory::persist_identities(&mut config, &records);
     assert!(changed);
     let persisted = config
-        .device_identity(SYNTHETIC_MOUSE_KEY)
+        .device(SYNTHETIC_MOUSE_KEY)
+        .identity
+        .as_ref()
         .expect("persisted synthetic mouse identity");
     assert_eq!(persisted.display_name, "MX Vertical");
     assert_eq!(
@@ -210,7 +219,9 @@ fn persist_identities_keeps_persisted_product_name_without_resolved_asset() {
     assert!(changed);
     assert_eq!(
         config
-            .device_identity(SYNTHETIC_MOUSE_KEY)
+            .device(SYNTHETIC_MOUSE_KEY)
+            .identity
+            .as_ref()
             .map(|identity| identity.display_name.as_str()),
         Some("MX Vertical Ergonomic")
     );

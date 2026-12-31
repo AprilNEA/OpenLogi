@@ -551,7 +551,7 @@ fn adopting_another_writers_save_keeps_a_dpi_the_mouse_has_not_answered() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
     let mut seed = Config::default();
-    seed.set_dpi(KNOWN_MOUSE_KEY, Dpi::new(800));
+    seed.edit_device(KNOWN_MOUSE_KEY, |device| device.dpi = Some(Dpi::new(800)));
     seed.save_to_path(&path).unwrap();
     let resolver = AssetResolver::new();
     let (mut state, mut receiver) = file_backed_mouse(&path, &resolver);
@@ -567,18 +567,22 @@ fn adopting_another_writers_save_keeps_a_dpi_the_mouse_has_not_answered() {
         .expect("a DPI write");
 
     let mut edit = ConfigEdit::load(&path).unwrap();
-    edit.config_mut().set_invert_scroll(KNOWN_MOUSE_KEY, true);
+    edit.config_mut()
+        .edit_device(KNOWN_MOUSE_KEY, |device| device.invert_scroll = true);
     let elsewhere = edit.commit().unwrap();
     let _ = state.apply_agent_snapshot(&agent_loaded(elsewhere), &resolver, &[]);
 
-    assert!(state.config.invert_scroll(KNOWN_MOUSE_KEY), "adopted");
+    assert!(
+        state.config.device(KNOWN_MOUSE_KEY).invert_scroll,
+        "adopted"
+    );
     assert_eq!(state.dpi(), requested, "the requested DPI keeps showing");
 
     let _ = state.apply_dpi_written(&key, write, requested, Ok(()));
     assert_eq!(state.config_issue(), None);
     let saved = Config::load_from_path(&path).unwrap();
-    assert_eq!(saved.dpi(KNOWN_MOUSE_KEY), Some(requested));
-    assert!(saved.invert_scroll(KNOWN_MOUSE_KEY));
+    assert_eq!(saved.device(KNOWN_MOUSE_KEY).dpi, Some(requested));
+    assert!(saved.device(KNOWN_MOUSE_KEY).invert_scroll);
 }
 
 #[test]

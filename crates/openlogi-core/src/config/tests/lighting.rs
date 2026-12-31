@@ -4,42 +4,40 @@ use crate::device::UnitId;
 #[test]
 fn lighting_roundtrips_per_device() {
     let mut cfg = Config::default();
-    cfg.set_lighting(
-        "g513",
-        Lighting {
+    cfg.edit_device("g513", |device| {
+        device.lighting = Some(Lighting {
             enabled: true,
             color: "00aabb".parse().expect("valid hex"),
             brightness: crate::hid::Percent::clamped(75),
-        },
-    );
+        });
+    });
     let restored = write_and_read(&cfg);
     assert_eq!(
-        restored.lighting("g513"),
-        Some(Lighting {
+        restored.device("g513").lighting.as_ref(),
+        Some(&Lighting {
             enabled: true,
             color: "00aabb".parse().expect("valid hex"),
             brightness: crate::hid::Percent::clamped(75),
         })
     );
-    assert_eq!(restored.lighting("absent"), None);
+    assert_eq!(restored.device("absent").lighting.as_ref(), None);
 }
 
 #[test]
 fn standalone_light_settings_roundtrip_per_device() {
     let mut cfg = Config::default();
-    cfg.set_light(
-        "raw:046d:c900:ff43:0202:serial:glow",
-        LightSettings {
+    cfg.edit_device("raw:046d:c900:ff43:0202:serial:glow", |device| {
+        device.light = Some(LightSettings {
             enabled: false,
             auto_camera: false,
             brightness_percent: crate::hid::Percent::clamped(65),
             temperature_kelvin: Some(4600),
             color: None,
-        },
-    );
+        });
+    });
     let restored = write_and_read(&cfg);
     assert_eq!(
-        restored.light("raw:046d:c900:ff43:0202:serial:glow"),
+        restored.device("raw:046d:c900:ff43:0202:serial:glow").light,
         Some(LightSettings {
             enabled: false,
             auto_camera: false,
@@ -48,7 +46,7 @@ fn standalone_light_settings_roundtrip_per_device() {
             color: None,
         })
     );
-    assert_eq!(restored.light("absent"), None);
+    assert_eq!(restored.device("absent").light, None);
 }
 
 #[test]
@@ -87,21 +85,21 @@ fn loading_a_config_rejects_brightness_above_one_hundred() {
 #[test]
 fn standalone_light_camera_automation_roundtrips() {
     let mut cfg = Config::default();
-    cfg.set_light(
-        "raw:046d:c900:ff43:0202:serial:glow",
-        LightSettings {
+    cfg.edit_device("raw:046d:c900:ff43:0202:serial:glow", |device| {
+        device.light = Some(LightSettings {
             enabled: true,
             auto_camera: true,
             brightness_percent: crate::hid::Percent::clamped(80),
             temperature_kelvin: Some(5000),
             color: None,
-        },
-    );
+        });
+    });
 
     let restored = write_and_read(&cfg);
     assert_eq!(
         restored
-            .light("raw:046d:c900:ff43:0202:serial:glow")
+            .device("raw:046d:c900:ff43:0202:serial:glow")
+            .light
             .map(|light| light.auto_camera),
         Some(true)
     );
@@ -140,7 +138,10 @@ fn hash_prefixed_lighting_color_migrates_to_canonical_hex() {
 
     let cfg = Config::load_from_path(&path).expect("load hash-prefixed color");
     assert_eq!(
-        cfg.lighting("g513").map(|lighting| lighting.color),
+        cfg.device("g513")
+            .lighting
+            .as_ref()
+            .map(|lighting| lighting.color),
         Some(crate::color::Rgb::new(0xff, 0x00, 0x00))
     );
 
@@ -186,14 +187,17 @@ fn a_light_command_is_saved_only_in_settings_the_light_already_has() {
         edit.commit().expect("save");
         Config::load_from_path(path)
             .expect("reload")
-            .light(key.as_str())
+            .device(key.as_str())
+            .light
     };
 
     Config::default().save_to_path(&path).expect("save");
     assert_eq!(dim(&path), None);
 
     let mut config = Config::default();
-    config.set_light(key.as_str(), LightSettings::new(false, 80, Some(4000)));
+    config.edit_device(key.as_str(), |device| {
+        device.light = Some(LightSettings::new(false, 80, Some(4000)));
+    });
     config.save_to_path(&path).expect("save");
     assert_eq!(dim(&path), Some(LightSettings::new(false, 40, Some(4000))));
 }

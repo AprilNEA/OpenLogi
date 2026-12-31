@@ -674,8 +674,8 @@ pub(super) fn persist_identities(config: &mut Config, list: &[DeviceRecord]) -> 
             registry_model_id: record.registry_model_id.clone(),
         }
         .without_unit_identifiers();
-        if config.device_identity(config_key) != Some(&identity) {
-            config.set_device_identity(config_key, identity);
+        if config.device(config_key).identity.as_ref() != Some(&identity) {
+            config.edit_device(config_key, |device| device.set_identity(identity));
             changed = true;
         }
     }

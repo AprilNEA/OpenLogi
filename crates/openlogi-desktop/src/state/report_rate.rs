@@ -59,8 +59,9 @@ impl AppState {
         let persistent_key = record.persistent_config_key().map(str::to_string);
         let route = record.route.clone();
         if let Some(persistent_key) = persistent_key {
-            self.config
-                .edit(|config| config.set_report_rate(&persistent_key, rate));
+            self.config.edit(|config| {
+                config.edit_device(&persistent_key, |device| device.report_rate = Some(rate));
+            });
             if !self.persist_and_reload("report rate") {
                 return events;
             }

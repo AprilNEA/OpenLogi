@@ -100,7 +100,7 @@ impl Orchestrator {
         // A disabled selected device gets empty maps: the OS hook then passes
         // its events through untouched instead of applying remaps to a device
         // the user asked OpenLogi to leave alone.
-        if key.is_some_and(|k| !self.config.device_enabled(k)) {
+        if key.is_some_and(|k| !self.config.device(k).enabled) {
             return HookMaps::default();
         }
         let (app, pointer_target) = self.mouse_context();
@@ -287,12 +287,12 @@ impl Orchestrator {
         for dev in self
             .devices
             .iter()
-            .filter(|dev| dev.online && self.config.device_enabled(&dev.config_key))
+            .filter(|dev| dev.online && self.config.device(&dev.config_key).enabled)
         {
             let Some(route) = dev.route.clone() else {
                 continue;
             };
-            let mut presets = self.config.dpi_presets(&dev.config_key);
+            let mut presets = self.config.device(&dev.config_key).dpi_presets.clone();
             if presets.is_empty()
                 && let Some(layout) = GamingLayout::for_model_key(&dev.model_key)
             {
@@ -327,7 +327,7 @@ impl Orchestrator {
     pub(super) fn speed_mice(&self) -> impl Iterator<Item = SpeedMouse> + '_ {
         self.devices
             .iter()
-            .filter(|dev| dev.online && self.config.device_enabled(&dev.config_key))
+            .filter(|dev| dev.online && self.config.device(&dev.config_key).enabled)
             .filter_map(|dev| {
                 Some(SpeedMouse {
                     key: dev.config_key.clone(),
@@ -354,7 +354,7 @@ impl Orchestrator {
             routes
                 .entry(physical_key.clone())
                 .or_insert_with(|| route.clone());
-            if !self.config.device_enabled(&dev.config_key) {
+            if !self.config.device(&dev.config_key).enabled {
                 continue;
             }
             let rearm_generation = self.reapply.capture_generation(&route);

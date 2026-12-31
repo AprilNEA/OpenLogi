@@ -667,11 +667,11 @@ fn config_key_adoption_hot_refreshes_the_same_physical_capture_slot() {
 #[test]
 fn active_session_adopts_action_only_plan_changes_without_rearming() {
     let mut config = openlogi_core::config::Config::default();
-    config.set_binding(
-        "mouse-a",
-        ButtonId::DpiToggle,
-        Binding::Single(Action::Copy),
-    );
+    config.edit_device("mouse-a", |device| {
+        device
+            .bindings
+            .insert(ButtonId::DpiToggle, Binding::Single(Action::Copy));
+    });
     let first = crate::capture_plan::plan_for_device(
         &config,
         crate::capture_plan::PlanDevice {
@@ -686,11 +686,11 @@ fn active_session_adopts_action_only_plan_changes_without_rearming() {
     );
     let mut session = live_session_from_plan(7, first.clone());
 
-    config.set_binding(
-        "mouse-a",
-        ButtonId::DpiToggle,
-        Binding::Single(Action::Paste),
-    );
+    config.edit_device("mouse-a", |device| {
+        device
+            .bindings
+            .insert(ButtonId::DpiToggle, Binding::Single(Action::Paste));
+    });
     let rebound = crate::capture_plan::plan_for_device(
         &config,
         crate::capture_plan::PlanDevice {
@@ -720,39 +720,26 @@ fn active_session_adopts_action_only_plan_changes_without_rearming() {
 #[test]
 fn active_session_adopts_gesture_and_per_app_dispatch_changes() {
     let mut config = openlogi_core::config::Config::default();
-    config.set_gesture_mode("mouse-a", ButtonId::GestureButton, true);
-    let first = crate::capture_plan::plan_for_device(
-        &config,
-        crate::capture_plan::PlanDevice {
-            physical_key: physical_key(),
-            config_key: "mouse-a",
-            route: route(),
-            layout: None,
-        },
-        None,
-        0,
-        true,
-    );
+    let device = || crate::capture_plan::PlanDevice {
+        physical_key: physical_key(),
+        config_key: "mouse-a",
+        route: route(),
+        layout: None,
+    };
+    config.edit_device("mouse-a", |device| {
+        device.set_gesture_mode(ButtonId::GestureButton, true);
+    });
+    let first = crate::capture_plan::plan_for_device(&config, device(), None, 0, true);
     let mut session = live_session_from_plan(7, first.clone());
 
-    config.set_gesture_direction(
-        "mouse-a",
-        ButtonId::GestureButton,
-        GestureDirection::Right,
-        Action::MissionControl,
-    );
-    let gestured = crate::capture_plan::plan_for_device(
-        &config,
-        crate::capture_plan::PlanDevice {
-            physical_key: physical_key(),
-            config_key: "mouse-a",
-            route: route(),
-            layout: None,
-        },
-        None,
-        0,
-        true,
-    );
+    config.edit_device("mouse-a", |device| {
+        device.set_gesture_direction(
+            ButtonId::GestureButton,
+            GestureDirection::Right,
+            Action::MissionControl,
+        );
+    });
+    let gestured = crate::capture_plan::plan_for_device(&config, device(), None, 0, true);
     assert_eq!(first.target, gestured.target);
     assert_eq!(
         session.reconcile_with(
@@ -770,38 +757,23 @@ fn active_session_adopts_gesture_and_per_app_dispatch_changes() {
         Some(&Action::MissionControl)
     );
 
-    config.set_binding(
-        "mouse-a",
-        ButtonId::DpiToggle,
-        Binding::Single(Action::Copy),
-    );
-    let base = crate::capture_plan::plan_for_device(
-        &config,
-        crate::capture_plan::PlanDevice {
-            physical_key: physical_key(),
-            config_key: "mouse-a",
-            route: route(),
-            layout: None,
-        },
-        None,
-        0,
-        true,
-    );
+    config.edit_device("mouse-a", |device| {
+        device
+            .bindings
+            .insert(ButtonId::DpiToggle, Binding::Single(Action::Copy));
+    });
+    let base = crate::capture_plan::plan_for_device(&config, device(), None, 0, true);
     let mut session = live_session_from_plan(8, base.clone());
-    config.set_per_app_binding(
-        "mouse-a",
-        &"com.example.Editor".into(),
-        ButtonId::DpiToggle,
-        Some(Action::Paste),
-    );
+    config.edit_device("mouse-a", |device| {
+        device.set_per_app_binding(
+            &"com.example.Editor".into(),
+            ButtonId::DpiToggle,
+            Some(Action::Paste),
+        );
+    });
     let per_app = crate::capture_plan::plan_for_device(
         &config,
-        crate::capture_plan::PlanDevice {
-            physical_key: physical_key(),
-            config_key: "mouse-a",
-            route: route(),
-            layout: None,
-        },
+        device(),
         Some(&"com.example.Editor".into()),
         0,
         true,
@@ -823,11 +795,12 @@ fn active_session_adopts_gesture_and_per_app_dispatch_changes() {
 #[test]
 fn wheel_configuration_changes_refresh_without_rearming_hardware() {
     let mut config = openlogi_core::config::Config::default();
-    config.set_binding(
-        "mouse-a",
-        ButtonId::ThumbwheelScrollUp,
-        Binding::Single(Action::NextTab),
-    );
+    config.edit_device("mouse-a", |device| {
+        device.bindings.insert(
+            ButtonId::ThumbwheelScrollUp,
+            Binding::Single(Action::NextTab),
+        );
+    });
     let first = crate::capture_plan::plan_for_device(
         &config,
         crate::capture_plan::PlanDevice {
@@ -842,11 +815,12 @@ fn wheel_configuration_changes_refresh_without_rearming_hardware() {
     );
     let mut session = live_session_from_plan(7, first.clone());
 
-    config.set_binding(
-        "mouse-a",
-        ButtonId::ThumbwheelScrollUp,
-        Binding::Single(Action::VolumeUp),
-    );
+    config.edit_device("mouse-a", |device| {
+        device.bindings.insert(
+            ButtonId::ThumbwheelScrollUp,
+            Binding::Single(Action::VolumeUp),
+        );
+    });
     let rebound = crate::capture_plan::plan_for_device(
         &config,
         crate::capture_plan::PlanDevice {

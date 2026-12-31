@@ -994,11 +994,9 @@ fn a_carried_over_wheel_hold_can_still_be_turned_off(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let mut config = Config::default();
-    config.set_wheel_hold(
-        crate::state::tests::KNOWN_MOUSE_KEY,
-        ButtonId::Forward,
-        true,
-    );
+    config.edit_device(crate::state::tests::KNOWN_MOUSE_KEY, |device| {
+        device.set_wheel_hold(ButtonId::Forward, true);
+    });
     let (view, cx) = wheel_hold_view(cx, false, config, ButtonId::Forward);
     assert!(
         cx.debug_bounds("inspector-mode-scroll-sideways").is_some(),
@@ -1022,7 +1020,9 @@ fn an_app_profile_explains_that_an_action_replaces_wheel_hold(cx: &mut TestAppCo
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let mut config = Config::default();
-    config.set_wheel_hold(crate::state::tests::KNOWN_MOUSE_KEY, ButtonId::Back, true);
+    config.edit_device(crate::state::tests::KNOWN_MOUSE_KEY, |device| {
+        device.set_wheel_hold(ButtonId::Back, true);
+    });
     let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::Back);
     assert!(cx.debug_bounds("inspector-wheel-hold-app-note").is_none());
 
@@ -1081,7 +1081,9 @@ fn a_gesture_button_offers_wheel_hold_and_leaves_gestures_for_it(cx: &mut TestAp
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let mut config = Config::default();
-    config.set_gesture_mode(crate::state::tests::KNOWN_MOUSE_KEY, ButtonId::Back, true);
+    config.edit_device(crate::state::tests::KNOWN_MOUSE_KEY, |device| {
+        device.set_gesture_mode(ButtonId::Back, true);
+    });
     let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::Back);
     view.update(cx, |view, _| {
         view.select_gesture_direction(GestureDirection::Up);
@@ -1120,11 +1122,9 @@ fn a_gesture_button_without_raw_wheel_offers_no_wheel_hold(cx: &mut TestAppConte
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let mut config = Config::default();
-    config.set_gesture_mode(
-        crate::state::tests::KNOWN_MOUSE_KEY,
-        ButtonId::Forward,
-        true,
-    );
+    config.edit_device(crate::state::tests::KNOWN_MOUSE_KEY, |device| {
+        device.set_gesture_mode(ButtonId::Forward, true);
+    });
     let (view, cx) = wheel_hold_view(cx, false, config, ButtonId::Forward);
     assert!(in_gesture_mode(cx, ButtonId::Forward));
     assert!(
@@ -1143,11 +1143,9 @@ fn a_carried_over_swipe_can_be_left_but_not_changed(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let mut config = Config::default();
-    config.set_drag_hold(
-        crate::state::tests::KNOWN_MOUSE_KEY,
-        ButtonId::Back,
-        Some(HeldDrag::ThreeFingerSwipe),
-    );
+    config.edit_device(crate::state::tests::KNOWN_MOUSE_KEY, |device| {
+        device.set_drag_hold(ButtonId::Back, Some(HeldDrag::ThreeFingerSwipe));
+    });
     let (view, cx) = held_mode_view(cx, false, false, config, ButtonId::Back);
     assert!(
         cx.debug_bounds("inspector-mode-hold-and-drag").is_some(),
@@ -1233,7 +1231,9 @@ fn an_inherited_gesture_button_offers_the_held_actions(cx: &mut TestAppContext) 
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let mut config = Config::default();
-    config.set_gesture_mode(crate::state::tests::KNOWN_MOUSE_KEY, ButtonId::Back, true);
+    config.edit_device(crate::state::tests::KNOWN_MOUSE_KEY, |device| {
+        device.set_gesture_mode(ButtonId::Back, true);
+    });
     let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::Back);
     cx.update(|_, cx| {
         AppState::apply(cx, |state| {

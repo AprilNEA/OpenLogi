@@ -74,10 +74,10 @@ impl Orchestrator {
         for dev in &self.devices {
             let was_enabled = dev
                 .resolve_config_key(&previous)
-                .is_some_and(|key| previous.device_enabled(key.as_str()));
+                .is_some_and(|key| previous.device(key.as_str()).enabled);
             let enabled = dev
                 .resolve_config_key(&self.config)
-                .is_some_and(|key| self.config.device_enabled(key.as_str()));
+                .is_some_and(|key| self.config.device(key.as_str()).enabled);
             if was_enabled
                 && !enabled
                 && let Some(route) = &dev.route
@@ -160,7 +160,7 @@ impl Orchestrator {
             .map(|dev| dev.config_key.as_str())
             .collect();
         let change = |key: &str| ReloadChange {
-            speed: self.config.pointer_speed(key) != previous.pointer_speed(key)
+            speed: self.config.device(key).pointer_speed != previous.device(key).pointer_speed
                 || dpi_changed.contains(key),
             assignments: assignments_changed(previous, &self.config, key),
         };

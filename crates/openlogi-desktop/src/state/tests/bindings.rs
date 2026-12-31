@@ -18,11 +18,12 @@ fn picking_a_short_action_preserves_the_long_press_binding() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
         let (mut config, mut file) = ConfigFile::load_from_path(&path).unwrap();
-        config.set_binding(
-            KNOWN_MOUSE_KEY,
-            button,
-            Binding::LongPress(LongPressBinding::new(Action::Copy, Action::MissionControl)),
-        );
+        config.edit_device(KNOWN_MOUSE_KEY, |device| {
+            device.bindings.insert(
+                button,
+                Binding::LongPress(LongPressBinding::new(Action::Copy, Action::MissionControl)),
+            );
+        });
         file.save(&config).unwrap();
         let resolver = AssetResolver::new();
         let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -41,7 +42,7 @@ fn picking_a_short_action_preserves_the_long_press_binding() {
                 Action::MissionControl,
             ));
             assert_eq!(
-                state.config.stored_bindings(KNOWN_MOUSE_KEY).get(&button),
+                state.config.device(KNOWN_MOUSE_KEY).bindings.get(&button),
                 Some(&expected),
                 "editing {button:?}'s short action must retain its long action"
             );
@@ -49,7 +50,8 @@ fn picking_a_short_action_preserves_the_long_press_binding() {
             assert_eq!(
                 Config::load_from_path(&path)
                     .unwrap()
-                    .stored_bindings(KNOWN_MOUSE_KEY)
+                    .device(KNOWN_MOUSE_KEY)
+                    .bindings
                     .get(&button),
                 Some(&expected)
             );
@@ -72,7 +74,11 @@ fn picking_a_short_action_preserves_the_long_press_binding() {
 fn per_app_action_edits_leave_the_global_long_press_intact() {
     let mut config = Config::default();
     let binding = Binding::LongPress(LongPressBinding::new(Action::Copy, Action::MissionControl));
-    config.set_binding(KNOWN_MOUSE_KEY, ButtonId::HapticPanel, binding.clone());
+    config.edit_device(KNOWN_MOUSE_KEY, |device| {
+        device
+            .bindings
+            .insert(ButtonId::HapticPanel, binding.clone());
+    });
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
@@ -86,7 +92,8 @@ fn per_app_action_edits_leave_the_global_long_press_intact() {
     assert_eq!(
         state
             .config
-            .stored_bindings(KNOWN_MOUSE_KEY)
+            .device(KNOWN_MOUSE_KEY)
+            .bindings
             .get(&ButtonId::HapticPanel),
         Some(&binding)
     );
@@ -102,7 +109,8 @@ fn per_app_action_edits_leave_the_global_long_press_intact() {
     assert_eq!(
         state
             .config
-            .stored_bindings(KNOWN_MOUSE_KEY)
+            .device(KNOWN_MOUSE_KEY)
+            .bindings
             .get(&ButtonId::HapticPanel),
         Some(&binding)
     );
@@ -112,7 +120,11 @@ fn per_app_action_edits_leave_the_global_long_press_intact() {
 fn failed_short_action_save_restores_both_long_press_actions() {
     let mut config = Config::default();
     let binding = Binding::LongPress(LongPressBinding::new(Action::Copy, Action::MissionControl));
-    config.set_binding(KNOWN_MOUSE_KEY, ButtonId::HapticPanel, binding.clone());
+    config.edit_device(KNOWN_MOUSE_KEY, |device| {
+        device
+            .bindings
+            .insert(ButtonId::HapticPanel, binding.clone());
+    });
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
@@ -127,7 +139,8 @@ fn failed_short_action_save_restores_both_long_press_actions() {
     assert_eq!(
         state
             .config
-            .stored_bindings(KNOWN_MOUSE_KEY)
+            .device(KNOWN_MOUSE_KEY)
+            .bindings
             .get(&ButtonId::HapticPanel),
         Some(&binding)
     );
@@ -163,7 +176,7 @@ fn thumbwheel_pair_updates_both_memory_and_config_entries() {
         bindings.get(&ButtonId::ThumbwheelScrollUp),
         Some(&Action::VolumeUp)
     );
-    let persisted = config.stored_bindings(key);
+    let persisted = &config.device(key).bindings;
     assert_eq!(
         persisted.get(&ButtonId::ThumbwheelScrollDown),
         Some(&Binding::Single(Action::VolumeDown))
@@ -187,7 +200,7 @@ fn transient_thumbwheel_pair_stays_in_memory_without_persistence() {
         ThumbwheelPreset::CycleDpi.pair(),
     ));
     assert_eq!(bindings.len(), 2);
-    assert!(config.stored_bindings("missing").is_empty());
+    assert!(config.device("missing").bindings.is_empty());
 }
 
 fn state_editing(app: &str) -> AppState {
@@ -205,11 +218,12 @@ fn a_binding_committed_in_a_per_app_profile_leaves_the_global_one_alone() {
     assert_eq!(
         state
             .config
-            .per_app_overrides(KNOWN_MOUSE_KEY, &"com.apple.Safari".into()),
+            .device(KNOWN_MOUSE_KEY)
+            .per_app_overrides(&"com.apple.Safari".into()),
         Some(&BTreeMap::from([(ButtonId::Back, Action::Undo)]))
     );
     assert!(
-        state.config.stored_bindings(KNOWN_MOUSE_KEY).is_empty(),
+        state.config.device(KNOWN_MOUSE_KEY).bindings.is_empty(),
         "the device's global bindings must be untouched"
     );
 }
@@ -283,7 +297,8 @@ fn removing_an_action_ring_profile_leaves_button_overrides_untouched() {
     assert_eq!(
         state
             .config
-            .per_app_overrides(KNOWN_MOUSE_KEY, &"com.apple.Safari".into()),
+            .device(KNOWN_MOUSE_KEY)
+            .per_app_overrides(&"com.apple.Safari".into()),
         Some(&BTreeMap::from([(ButtonId::Back, Action::Undo)]))
     );
     assert_eq!(
@@ -314,7 +329,8 @@ fn clearing_an_override_falls_back_to_the_global_binding() {
     assert!(
         state
             .config
-            .per_app_overrides(KNOWN_MOUSE_KEY, &"com.apple.Safari".into())
+            .device(KNOWN_MOUSE_KEY)
+            .per_app_overrides(&"com.apple.Safari".into())
             .is_none(),
         "an emptied profile is pruned, not left behind"
     );
@@ -340,7 +356,8 @@ fn clearing_a_thumbwheel_override_drops_both_directions() {
     assert!(
         state
             .config
-            .per_app_overrides(KNOWN_MOUSE_KEY, &"com.apple.Safari".into())
+            .device(KNOWN_MOUSE_KEY)
+            .per_app_overrides(&"com.apple.Safari".into())
             .is_none(),
         "both halves must be cleared so the empty profile is pruned"
     );
@@ -358,7 +375,8 @@ fn gesture_mode_is_not_editable_from_inside_a_per_app_profile() {
     assert!(
         !state
             .config
-            .is_gesture_mode(KNOWN_MOUSE_KEY, ButtonId::DpiToggle),
+            .device(KNOWN_MOUSE_KEY)
+            .is_gesture_mode(ButtonId::DpiToggle),
         "a per-app profile must not promote a button globally"
     );
 }
@@ -394,7 +412,8 @@ fn dpi_gesture_enablement_requires_measured_support_but_preserves_stored_maps() 
         assert!(
             !state
                 .config
-                .is_gesture_mode(KNOWN_MOUSE_KEY, ButtonId::DpiToggle)
+                .device(KNOWN_MOUSE_KEY)
+                .is_gesture_mode(ButtonId::DpiToggle)
         );
         assert_eq!(
             state.button_bindings().get(&ButtonId::DpiToggle),
@@ -402,9 +421,11 @@ fn dpi_gesture_enablement_requires_measured_support_but_preserves_stored_maps() 
         );
 
         // A stored map survives a missing/negative capability snapshot.
-        state
-            .config
-            .edit(|config| config.set_gesture_mode(KNOWN_MOUSE_KEY, ButtonId::DpiToggle, true));
+        state.config.edit(|config| {
+            config.edit_device(KNOWN_MOUSE_KEY, |device| {
+                device.set_gesture_mode(ButtonId::DpiToggle, true);
+            });
+        });
         let _ =
             state.commit_gesture_binding(ButtonId::DpiToggle, GestureDirection::Up, Action::Copy);
         assert_eq!(
@@ -415,13 +436,15 @@ fn dpi_gesture_enablement_requires_measured_support_but_preserves_stored_maps() 
         assert!(
             !state
                 .config
-                .is_gesture_mode(KNOWN_MOUSE_KEY, ButtonId::DpiToggle)
+                .device(KNOWN_MOUSE_KEY)
+                .is_gesture_mode(ButtonId::DpiToggle)
         );
         let _ = state.commit_gesture_mode(ButtonId::DpiToggle, true);
         assert!(
             !state
                 .config
-                .is_gesture_mode(KNOWN_MOUSE_KEY, ButtonId::DpiToggle)
+                .device(KNOWN_MOUSE_KEY)
+                .is_gesture_mode(ButtonId::DpiToggle)
         );
     }
 }
@@ -441,7 +464,7 @@ fn unsupported_controls_cannot_enter_gesture_mode_through_the_ui_state() {
     ] {
         let _ = state.commit_gesture_mode(button, true);
         assert!(
-            !state.config.is_gesture_mode(KNOWN_MOUSE_KEY, button),
+            !state.config.device(KNOWN_MOUSE_KEY).is_gesture_mode(button),
             "unsupported control {button:?} entered gesture mode"
         );
     }
@@ -456,7 +479,8 @@ fn middle_click_can_enter_gesture_mode_from_a_fresh_binding() {
     assert!(
         state
             .config
-            .is_gesture_mode(KNOWN_MOUSE_KEY, ButtonId::MiddleClick)
+            .device(KNOWN_MOUSE_KEY)
+            .is_gesture_mode(ButtonId::MiddleClick)
     );
     assert_eq!(
         state
@@ -475,11 +499,11 @@ fn middle_click_gesture_can_be_edited_disabled_and_reenabled() {
         (GestureDirection::Up, Action::Copy),
     ]);
     let mut config = Config::default();
-    config.set_binding(
-        KNOWN_MOUSE_KEY,
-        ButtonId::MiddleClick,
-        Binding::Gesture(middle.clone()),
-    );
+    config.edit_device(KNOWN_MOUSE_KEY, |device| {
+        device
+            .bindings
+            .insert(ButtonId::MiddleClick, Binding::Gesture(middle.clone()));
+    });
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
@@ -508,7 +532,8 @@ fn middle_click_gesture_can_be_edited_disabled_and_reenabled() {
     assert!(
         !state
             .config
-            .is_gesture_mode(KNOWN_MOUSE_KEY, ButtonId::MiddleClick)
+            .device(KNOWN_MOUSE_KEY)
+            .is_gesture_mode(ButtonId::MiddleClick)
     );
     assert!(
         !state
@@ -520,7 +545,8 @@ fn middle_click_gesture_can_be_edited_disabled_and_reenabled() {
     assert!(
         state
             .config
-            .is_gesture_mode(KNOWN_MOUSE_KEY, ButtonId::MiddleClick)
+            .device(KNOWN_MOUSE_KEY)
+            .is_gesture_mode(ButtonId::MiddleClick)
     );
     assert_eq!(
         state
@@ -537,9 +563,8 @@ fn gesture_maps_cover_every_gesture_mode_button() {
     use openlogi_core::binding::{ButtonId, GestureDirection};
 
     let mut config = Config::default();
-    config.set_device_identity(
-        "2b042",
-        DeviceIdentity {
+    config.edit_device("2b042", |device| {
+        device.set_identity(DeviceIdentity {
             display_name: "MX Master 4".to_string(),
             kind: DeviceKind::Mouse,
             capabilities: Capabilities::presumed_from_kind(DeviceKind::Mouse),
@@ -548,9 +573,11 @@ fn gesture_maps_cover_every_gesture_mode_button() {
             codename: None,
             driver_id: None,
             registry_model_id: None,
-        },
-    );
-    config.set_gesture_mode("2b042", ButtonId::Back, true);
+        });
+    });
+    config.edit_device("2b042", |device| {
+        device.set_gesture_mode(ButtonId::Back, true);
+    });
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources::in_memory(config, &AssetResolver::new(), commands));
 

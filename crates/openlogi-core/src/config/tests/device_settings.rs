@@ -6,10 +6,10 @@ use std::collections::BTreeSet;
 #[test]
 fn dpi_roundtrips_per_device() {
     let mut cfg = Config::default();
-    cfg.set_dpi("2b042", Dpi::new(1600));
+    cfg.edit_device("2b042", |device| device.dpi = Some(Dpi::new(1600)));
     let restored = write_and_read(&cfg);
-    assert_eq!(restored.dpi("2b042"), Some(Dpi::new(1600)));
-    assert_eq!(restored.dpi("absent"), None);
+    assert_eq!(restored.device("2b042").dpi, Some(Dpi::new(1600)));
+    assert_eq!(restored.device("absent").dpi, None);
 }
 
 #[test]
@@ -17,13 +17,18 @@ fn disabled_keys_roundtrip_and_clear_per_device() {
     let mut cfg = Config::default();
     let desired = BTreeSet::from([DisableKey::CapsLock, DisableKey::WindowsCommand]);
 
-    assert_eq!(cfg.disabled_keys("keyboard"), None);
-    cfg.set_disabled_keys("keyboard", desired.clone());
+    assert_eq!(cfg.device("keyboard").disabled_keys.as_ref(), None);
+    cfg.edit_device("keyboard", |device| {
+        device.disabled_keys = Some(desired.clone());
+    });
     let restored = write_and_read(&cfg);
-    assert_eq!(restored.disabled_keys("keyboard"), Some(&desired));
+    assert_eq!(
+        restored.device("keyboard").disabled_keys.as_ref(),
+        Some(&desired)
+    );
 
     cfg.devices.get_mut("keyboard").unwrap().disabled_keys = None;
-    assert_eq!(cfg.disabled_keys("keyboard"), None);
+    assert_eq!(cfg.device("keyboard").disabled_keys.as_ref(), None);
 }
 
 #[test]
@@ -36,27 +41,31 @@ fn smartshift_roundtrips_per_device() {
         ),
         tunable_torque: Some(TunableTorque::try_new(30).expect("valid torque")),
     };
-    cfg.set_smartshift("2b042", smartshift);
+    cfg.edit_device("2b042", |device| device.smartshift = Some(smartshift));
     let restored = write_and_read(&cfg);
-    assert_eq!(restored.smartshift("2b042"), Some(smartshift));
-    assert_eq!(restored.smartshift("absent"), None);
+    assert_eq!(restored.device("2b042").smartshift, Some(smartshift));
+    assert_eq!(restored.device("absent").smartshift, None);
 }
 
 #[test]
 fn invert_scroll_roundtrips_per_device() {
     let mut cfg = Config::default();
-    assert!(!cfg.invert_scroll("2b042"));
-    cfg.set_invert_scroll("2b042", true);
+    assert!(!cfg.device("2b042").invert_scroll);
+    cfg.edit_device("2b042", |device| device.invert_scroll = true);
     let restored = write_and_read(&cfg);
-    assert!(restored.invert_scroll("2b042"));
-    assert!(!restored.invert_scroll("absent"));
+    assert!(restored.device("2b042").invert_scroll);
+    assert!(!restored.device("absent").invert_scroll);
 }
 
 #[test]
 fn default_invert_scroll_is_omitted_from_toml() {
     let mut cfg = Config::default();
-    cfg.set_binding("2b042", ButtonId::Back, Binding::Single(Action::Copy));
-    cfg.set_invert_scroll("2b042", false);
+    cfg.edit_device("2b042", |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::Copy));
+    });
+    cfg.edit_device("2b042", |device| device.invert_scroll = false);
     let body = toml::to_string_pretty(&cfg).expect("serialize");
     assert!(
         !body.contains("invert_scroll"),
@@ -67,21 +76,21 @@ fn default_invert_scroll_is_omitted_from_toml() {
 #[test]
 fn keep_os_layout_defaults_on_and_roundtrips_per_device() {
     let mut cfg = Config::default();
-    assert!(cfg.keep_os_layout("2b042"));
-    cfg.set_keep_os_layout("2b042", false);
+    assert!(cfg.device("2b042").keep_os_layout());
+    cfg.edit_device("2b042", |device| device.keep_os_layout = Some(false));
     let body = toml::to_string_pretty(&cfg).expect("serialize");
     assert!(body.contains("keep_os_layout = false"), "{body}");
     let restored = write_and_read(&cfg);
-    assert!(!restored.keep_os_layout("2b042"));
-    assert!(restored.keep_os_layout("absent"));
-    cfg.set_keep_os_layout("2b042", true);
-    assert!(write_and_read(&cfg).keep_os_layout("2b042"));
+    assert!(!restored.device("2b042").keep_os_layout());
+    assert!(restored.device("absent").keep_os_layout());
+    cfg.edit_device("2b042", |device| device.keep_os_layout = Some(true));
+    assert!(write_and_read(&cfg).device("2b042").keep_os_layout());
 }
 
 #[test]
 fn unset_keep_os_layout_is_omitted_from_toml() {
     let mut cfg = Config::default();
-    cfg.set_invert_scroll("2b042", true);
+    cfg.edit_device("2b042", |device| device.invert_scroll = true);
     let body = toml::to_string_pretty(&cfg).expect("serialize");
     assert!(!body.contains("keep_os_layout"), "{body}");
 }
@@ -89,31 +98,31 @@ fn unset_keep_os_layout_is_omitted_from_toml() {
 #[test]
 fn smooth_wheel_defaults_off_and_roundtrips_per_device() {
     let mut cfg = Config::default();
-    assert!(!cfg.smooth_wheel("mouse"));
-    cfg.set_smooth_wheel("mouse", true);
+    assert!(!cfg.device("mouse").smooth_wheel);
+    cfg.edit_device("mouse", |device| device.smooth_wheel = true);
     let body = toml::to_string_pretty(&cfg).expect("serialize");
     assert!(body.contains("smooth_wheel = true"), "{body}");
     let restored = write_and_read(&cfg);
-    assert!(restored.smooth_wheel("mouse"));
-    assert!(!restored.smooth_wheel("absent"));
-    cfg.set_smooth_wheel("mouse", false);
+    assert!(restored.device("mouse").smooth_wheel);
+    assert!(!restored.device("absent").smooth_wheel);
+    cfg.edit_device("mouse", |device| device.smooth_wheel = false);
     let body = toml::to_string_pretty(&cfg).expect("serialize");
     assert!(!body.contains("smooth_wheel"), "off is omitted: {body}");
-    assert!(!write_and_read(&cfg).smooth_wheel("mouse"));
+    assert!(!write_and_read(&cfg).device("mouse").smooth_wheel);
 }
 
 #[test]
 fn a_smooth_wheel_opt_in_survives_route_adoption() {
     let route = "receiver:82839805:slot:2";
     let mut config = Config::default();
-    config.set_smooth_wheel(route, true);
+    config.edit_device(route, |device| device.smooth_wheel = true);
     let canonical = crate::device_order::PhysicalDeviceKey::parse("unit:4f4c4403").expect("valid");
     assert!(config.adopt_route(&canonical, route, None));
     assert!(
         !config.devices.contains_key(route),
         "sanity: the route entry folded"
     );
-    assert!(config.smooth_wheel("unit:4f4c4403"));
+    assert!(config.device("unit:4f4c4403").smooth_wheel);
 }
 
 #[test]
@@ -123,18 +132,23 @@ fn g_key_owner_mode_and_profile_bindings_roundtrip() {
     let mut cfg = Config::default();
     let body = toml::to_string_pretty(&cfg).expect("serialize");
     assert!(!body.contains("g_key_owner") && !body.contains("gaming_key_mode"));
-    cfg.set_g_key_owner("g915", GKeyOwner::OpenLogi);
-    cfg.set_gaming_key_mode("g915", GamingKeyMode::NineButtons);
+    cfg.edit_device("g915", |device| device.g_key_owner = GKeyOwner::OpenLogi);
+    cfg.edit_device("g915", |device| {
+        device.gaming_key_mode = GamingKeyMode::NineButtons;
+    });
     let m2_g1 = ButtonId::GKey(GKeySlot {
         profile: GKeyProfile::M2,
         key: GKey::G1,
     });
-    cfg.set_binding("g915", m2_g1, Binding::Single(Action::Copy));
-    cfg.set_binding(
-        "g915",
-        ButtonId::ModeKey(ModeKey::MacroRecord),
-        Binding::Single(Action::Paste),
-    );
+    cfg.edit_device("g915", |device| {
+        device.bindings.insert(m2_g1, Binding::Single(Action::Copy));
+    });
+    cfg.edit_device("g915", |device| {
+        device.bindings.insert(
+            ButtonId::ModeKey(ModeKey::MacroRecord),
+            Binding::Single(Action::Paste),
+        );
+    });
     let body = toml::to_string_pretty(&cfg).expect("serialize");
     assert!(body.contains("g_key_owner = \"openlogi\""), "{body}");
     assert!(
@@ -144,13 +158,16 @@ fn g_key_owner_mode_and_profile_bindings_roundtrip() {
     assert!(body.contains("\"M2:KeyG1\" = \"Copy\""), "{body}");
     assert!(body.contains("KeyMR = \"Paste\""), "{body}");
     let restored = write_and_read(&cfg);
-    assert_eq!(restored.g_key_owner("g915"), GKeyOwner::OpenLogi);
-    assert_eq!(restored.gaming_key_mode("g915"), GamingKeyMode::NineButtons);
+    assert_eq!(restored.device("g915").g_key_owner, GKeyOwner::OpenLogi);
     assert_eq!(
-        restored.stored_bindings("g915").get(&m2_g1),
+        restored.device("g915").gaming_key_mode,
+        GamingKeyMode::NineButtons
+    );
+    assert_eq!(
+        restored.device("g915").bindings.get(&m2_g1),
         Some(&Binding::Single(Action::Copy))
     );
-    assert_eq!(restored.g_key_owner("absent"), GKeyOwner::Keyboard);
+    assert_eq!(restored.device("absent").g_key_owner, GKeyOwner::Keyboard);
 }
 
 #[test]
@@ -158,25 +175,34 @@ fn g_key_profile_names_are_trimmed_cleared_when_blank_and_folded() {
     use crate::binding::GKeyProfile;
     let route = "receiver:82839805:slot:4";
     let mut cfg = Config::default();
-    cfg.set_g_key_profile_name(route, GKeyProfile::M2, "  Work  ");
+    cfg.edit_device(route, |device| {
+        device.set_g_key_profile_name(GKeyProfile::M2, "  Work  ");
+    });
     let body = toml::to_string_pretty(&cfg).expect("serialize");
     assert!(body.contains("M2 = \"Work\""), "{body}");
     let mut restored = write_and_read(&cfg);
     assert_eq!(
-        restored.g_key_profile_name(route, GKeyProfile::M2),
+        restored.device(route).g_key_profile_name(GKeyProfile::M2),
         Some("Work")
     );
-    assert_eq!(restored.g_key_profile_name(route, GKeyProfile::M1), None);
+    assert_eq!(
+        restored.device(route).g_key_profile_name(GKeyProfile::M1),
+        None
+    );
 
     let canonical = crate::device_order::PhysicalDeviceKey::parse("unit:4f4c4405").expect("valid");
     assert!(restored.adopt_route(&canonical, route, None));
     assert_eq!(
-        restored.g_key_profile_name("unit:4f4c4405", GKeyProfile::M2),
+        restored
+            .device("unit:4f4c4405")
+            .g_key_profile_name(GKeyProfile::M2),
         Some("Work"),
         "a name follows the device onto its identity key"
     );
 
-    restored.set_g_key_profile_name("unit:4f4c4405", GKeyProfile::M2, "   ");
+    restored.edit_device("unit:4f4c4405", |device| {
+        device.set_g_key_profile_name(GKeyProfile::M2, "   ");
+    });
     let body = toml::to_string_pretty(&restored).expect("serialize");
     assert!(!body.contains("g_key_profile_names"), "{body}");
 }
@@ -186,14 +212,19 @@ fn the_g_key_choices_survive_route_adoption() {
     use crate::config::{GKeyOwner, GamingKeyMode};
     let route = "receiver:82839805:slot:3";
     let mut config = Config::default();
-    config.set_g_key_owner(route, GKeyOwner::OpenLogi);
-    config.set_gaming_key_mode(route, GamingKeyMode::NineButtons);
+    config.edit_device(route, |device| device.g_key_owner = GKeyOwner::OpenLogi);
+    config.edit_device(route, |device| {
+        device.gaming_key_mode = GamingKeyMode::NineButtons;
+    });
     let canonical = crate::device_order::PhysicalDeviceKey::parse("unit:4f4c4404").expect("valid");
     assert!(config.adopt_route(&canonical, route, None));
     assert!(!config.devices.contains_key(route));
-    assert_eq!(config.g_key_owner("unit:4f4c4404"), GKeyOwner::OpenLogi);
     assert_eq!(
-        config.gaming_key_mode("unit:4f4c4404"),
+        config.device("unit:4f4c4404").g_key_owner,
+        GKeyOwner::OpenLogi
+    );
+    assert_eq!(
+        config.device("unit:4f4c4404").gaming_key_mode,
         GamingKeyMode::NineButtons
     );
 }
@@ -278,30 +309,43 @@ fn a_momentum_override_survives_route_adoption() {
 #[test]
 fn scroll_resolution_roundtrips_all_three_states() {
     let mut cfg = Config::default();
-    assert_eq!(cfg.scroll_resolution("mouse"), None);
+    assert_eq!(cfg.device("mouse").scroll_resolution, None);
 
-    cfg.set_scroll_resolution("mouse", Some(ScrollResolution::Low));
+    cfg.edit_device("mouse", |device| {
+        device.scroll_resolution = Some(ScrollResolution::Low);
+    });
     let low = write_and_read(&cfg);
-    assert_eq!(low.scroll_resolution("mouse"), Some(ScrollResolution::Low));
+    assert_eq!(
+        low.device("mouse").scroll_resolution,
+        Some(ScrollResolution::Low)
+    );
 
-    cfg.set_scroll_resolution("mouse", Some(ScrollResolution::High));
+    cfg.edit_device("mouse", |device| {
+        device.scroll_resolution = Some(ScrollResolution::High);
+    });
     let high = write_and_read(&cfg);
     assert_eq!(
-        high.scroll_resolution("mouse"),
+        high.device("mouse").scroll_resolution,
         Some(ScrollResolution::High)
     );
 
-    cfg.set_scroll_resolution("mouse", None);
+    cfg.edit_device("mouse", |device| device.scroll_resolution = None);
     let unmanaged = write_and_read(&cfg);
-    assert_eq!(unmanaged.scroll_resolution("mouse"), None);
+    assert_eq!(unmanaged.device("mouse").scroll_resolution, None);
 }
 
 #[test]
 fn unset_scroll_resolution_is_omitted_from_toml() {
     let mut cfg = Config::default();
-    cfg.set_binding("mouse", ButtonId::Back, Binding::Single(Action::Copy));
-    cfg.set_scroll_resolution("mouse", Some(ScrollResolution::Low));
-    cfg.set_scroll_resolution("mouse", None);
+    cfg.edit_device("mouse", |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::Copy));
+    });
+    cfg.edit_device("mouse", |device| {
+        device.scroll_resolution = Some(ScrollResolution::Low);
+    });
+    cfg.edit_device("mouse", |device| device.scroll_resolution = None);
 
     let body = toml::to_string_pretty(&cfg).expect("serialize");
     assert!(
@@ -325,26 +369,35 @@ fn config_without_scroll_resolution_loads_as_unmanaged() {
     .expect("write config");
 
     let cfg = Config::load_from_path(&path).expect("load existing config");
-    assert_eq!(cfg.scroll_resolution("mouse"), None);
-    assert!(cfg.invert_scroll("mouse"));
+    assert_eq!(cfg.device("mouse").scroll_resolution, None);
+    assert!(cfg.device("mouse").invert_scroll);
 }
 
 #[test]
 fn bindings_roundtrip_per_device() {
     let mut cfg = Config::default();
-    cfg.set_binding("2b042", ButtonId::Back, Binding::Single(Action::Copy));
-    cfg.set_binding(
-        "2b042",
-        ButtonId::DpiToggle,
-        Binding::Single(Action::CustomShortcut(
-            "Cmd+P".parse().expect("valid shortcut failed"),
-        )),
-    );
-    cfg.set_binding("4082d", ButtonId::Back, Binding::Single(Action::Paste));
+    cfg.edit_device("2b042", |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::Copy));
+    });
+    cfg.edit_device("2b042", |device| {
+        device.bindings.insert(
+            ButtonId::DpiToggle,
+            Binding::Single(Action::CustomShortcut(
+                "Cmd+P".parse().expect("valid shortcut failed"),
+            )),
+        );
+    });
+    cfg.edit_device("4082d", |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::Paste));
+    });
 
     let parsed = write_and_read(&cfg);
 
-    let a = parsed.stored_bindings("2b042");
+    let a = &parsed.device("2b042").bindings;
     assert_eq!(a.get(&ButtonId::Back), Some(&Binding::Single(Action::Copy)));
     assert_eq!(
         a.get(&ButtonId::DpiToggle),
@@ -353,41 +406,49 @@ fn bindings_roundtrip_per_device() {
         )))
     );
 
-    let b = parsed.stored_bindings("4082d");
+    let b = &parsed.device("4082d").bindings;
     assert_eq!(
         b.get(&ButtonId::Back),
         Some(&Binding::Single(Action::Paste))
     );
     assert_eq!(b.len(), 1, "device b should only see its own bindings");
 
-    assert!(parsed.stored_bindings("deadbeef").is_empty());
+    assert!(parsed.device("deadbeef").bindings.is_empty());
 }
 
 #[test]
 fn dpi_presets_roundtrip_per_device() {
     let mut cfg = Config::default();
-    cfg.set_dpi_presets("2b042", vec![Dpi::new(800), Dpi::new(1600), Dpi::new(3200)]);
-    cfg.set_dpi_presets("4082d", vec![Dpi::new(400), Dpi::new(1600)]);
+    cfg.edit_device("2b042", |device| {
+        device.dpi_presets = vec![Dpi::new(800), Dpi::new(1600), Dpi::new(3200)];
+    });
+    cfg.edit_device("4082d", |device| {
+        device.dpi_presets = vec![Dpi::new(400), Dpi::new(1600)];
+    });
 
     let parsed = write_and_read(&cfg);
 
     assert_eq!(
-        parsed.dpi_presets("2b042"),
+        parsed.device("2b042").dpi_presets.as_slice(),
         vec![Dpi::new(800), Dpi::new(1600), Dpi::new(3200)]
     );
     assert_eq!(
-        parsed.dpi_presets("4082d"),
+        parsed.device("4082d").dpi_presets.as_slice(),
         vec![Dpi::new(400), Dpi::new(1600)]
     );
-    assert!(parsed.dpi_presets("unknown").is_empty());
+    assert!(parsed.device("unknown").dpi_presets.is_empty());
 }
 
 #[test]
 fn empty_dpi_presets_skip_serialization() {
     let mut cfg = Config::default();
-    cfg.set_binding("2b042", ButtonId::Back, Binding::Single(Action::Copy));
-    cfg.set_dpi_presets("2b042", vec![Dpi::new(800)]);
-    cfg.set_dpi_presets("2b042", vec![]); // clear
+    cfg.edit_device("2b042", |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::Copy));
+    });
+    cfg.edit_device("2b042", |device| device.dpi_presets = vec![Dpi::new(800)]);
+    cfg.edit_device("2b042", |device| device.dpi_presets = vec![]); // clear
 
     let body = toml::to_string_pretty(&cfg).expect("serialize");
     assert!(
@@ -427,7 +488,7 @@ fn a_control_named_under_two_spellings_is_rejected() {
          \"control:0x01f3\" = \"Copy\"\n"
     );
     let config: Config = toml::from_str(&mixed).expect("distinct controls load");
-    assert_eq!(config.stored_bindings("unit:1").len(), 2);
+    assert_eq!(config.device("unit:1").bindings.len(), 2);
 }
 
 #[test]
@@ -437,14 +498,14 @@ fn a_keep_os_layout_opt_out_survives_route_adoption() {
     // along, or the default turns the layout write back on.
     let route = "receiver:82839805:slot:1";
     let mut config = Config::default();
-    config.set_keep_os_layout(route, false);
+    config.edit_device(route, |device| device.keep_os_layout = Some(false));
     let canonical = crate::device_order::PhysicalDeviceKey::parse("unit:6be9d300").expect("valid");
     assert!(config.adopt_route(&canonical, route, None));
     assert!(
         !config.devices.contains_key(route),
         "sanity: the route entry folded"
     );
-    assert!(!config.keep_os_layout("unit:6be9d300"));
+    assert!(!config.device("unit:6be9d300").keep_os_layout());
 }
 
 #[test]
@@ -452,21 +513,26 @@ fn report_rate_roundtrips_per_device_in_hertz() {
     use crate::hid::ReportRate;
 
     let mut cfg = Config::default();
-    cfg.set_report_rate("2b042", ReportRate::new(1000));
+    cfg.edit_device("2b042", |device| {
+        device.report_rate = Some(ReportRate::new(1000));
+    });
     let toml = toml::to_string(&cfg).expect("serialize");
     assert!(
         toml.contains("report_rate = 1000"),
         "the rate is stored as plain hertz: {toml}"
     );
     let restored = write_and_read(&cfg);
-    assert_eq!(restored.report_rate("2b042"), Some(ReportRate::new(1000)));
-    assert_eq!(restored.report_rate("absent"), None);
+    assert_eq!(
+        restored.device("2b042").report_rate,
+        Some(ReportRate::new(1000))
+    );
+    assert_eq!(restored.device("absent").report_rate, None);
 }
 
 #[test]
 fn unset_report_rate_is_omitted_from_toml() {
     let mut cfg = Config::default();
-    cfg.set_dpi("2b042", Dpi::new(1600));
+    cfg.edit_device("2b042", |device| device.dpi = Some(Dpi::new(1600)));
     let toml = toml::to_string(&cfg).expect("serialize");
     assert!(!toml.contains("report_rate"), "{toml}");
 }
@@ -476,15 +542,15 @@ fn pointer_speed_roundtrips_as_the_raw_factor() {
     use crate::hid::PointerSpeed;
     let mut cfg = Config::default();
     let speed = PointerSpeed::try_new(0x0180).expect("in range");
-    cfg.set_pointer_speed("2b042", speed);
+    cfg.edit_device("2b042", |device| device.pointer_speed = Some(speed));
     let toml = toml::to_string(&cfg).expect("serialize");
     assert!(
         toml.contains("pointer_speed = 384"),
         "the speed is stored as its 1/256 factor: {toml}"
     );
     let restored = write_and_read(&cfg);
-    assert_eq!(restored.pointer_speed("2b042"), Some(speed));
-    assert_eq!(restored.pointer_speed("absent"), None);
+    assert_eq!(restored.device("2b042").pointer_speed, Some(speed));
+    assert_eq!(restored.device("absent").pointer_speed, None);
 }
 
 #[test]
@@ -499,15 +565,15 @@ fn a_pointer_speed_outside_the_safe_range_does_not_load() {
 #[test]
 fn force_sensing_roundtrips_as_the_raw_device_value() {
     let mut cfg = Config::default();
-    cfg.set_force_sensing("2b042", 4500);
+    cfg.edit_device("2b042", |device| device.force_sensing = Some(4500));
     let toml = toml::to_string(&cfg).expect("serialize");
     assert!(
         toml.contains("force_sensing = 4500"),
         "the force is stored as the raw device value: {toml}"
     );
     let restored = write_and_read(&cfg);
-    assert_eq!(restored.force_sensing("2b042"), Some(4500));
-    assert_eq!(restored.force_sensing("absent"), None);
+    assert_eq!(restored.device("2b042").force_sensing, Some(4500));
+    assert_eq!(restored.device("absent").force_sensing, None);
 }
 
 #[test]
@@ -515,20 +581,20 @@ fn unset_force_sensing_is_omitted_from_toml() {
     // Absent means the agent never writes the force, so it must not appear
     // just because another setting was saved.
     let mut cfg = Config::default();
-    cfg.set_dpi("2b042", Dpi::new(1600));
+    cfg.edit_device("2b042", |device| device.dpi = Some(Dpi::new(1600)));
     let toml = toml::to_string(&cfg).expect("serialize");
     assert!(!toml.contains("force_sensing"), "{toml}");
-    assert_eq!(write_and_read(&cfg).force_sensing("2b042"), None);
+    assert_eq!(write_and_read(&cfg).device("2b042").force_sensing, None);
 }
 
 #[test]
 fn a_saved_force_sensing_survives_route_adoption() {
     let route = "receiver:82839805:slot:2";
     let mut config = Config::default();
-    config.set_force_sensing(route, 6000);
+    config.edit_device(route, |device| device.force_sensing = Some(6000));
     let canonical = crate::device_order::PhysicalDeviceKey::parse("unit:a393cae0").expect("valid");
     assert!(config.adopt_route(&canonical, route, None));
-    assert_eq!(config.force_sensing("unit:a393cae0"), Some(6000));
+    assert_eq!(config.device("unit:a393cae0").force_sensing, Some(6000));
 }
 
 fn stream_mode(width: u32, height: u32, fps: u32) -> CameraStreamMode {
@@ -544,22 +610,26 @@ fn stream_mode(width: u32, height: u32, fps: u32) -> CameraStreamMode {
 fn camera_stream_mode_roundtrips_apart_from_the_camera_controls() {
     let key = "camera:046d:0893";
     let mut cfg = Config::default();
-    cfg.set_camera_controls(key, CameraControls::default());
-    cfg.set_camera_stream_mode(key, stream_mode(1920, 1080, 60));
+    cfg.edit_device(key, |device| {
+        device.camera_controls = Some(CameraControls::default());
+    });
+    cfg.edit_device(key, |device| {
+        device.camera_stream_mode = Some(stream_mode(1920, 1080, 60));
+    });
     let toml = toml::to_string(&cfg).expect("serialize");
     assert!(toml.contains("camera_stream_mode"), "{toml}");
 
     let restored = write_and_read(&cfg);
     assert_eq!(
-        restored.camera_stream_mode(key),
+        restored.device(key).camera_stream_mode,
         Some(stream_mode(1920, 1080, 60))
     );
     assert_eq!(
-        restored.camera_controls(key),
-        Some(CameraControls::default()),
+        restored.device(key).camera_controls.as_ref(),
+        Some(&CameraControls::default()),
         "the mode adds nothing to the controls"
     );
-    assert_eq!(restored.camera_stream_mode("camera:046d:085e"), None);
+    assert_eq!(restored.device("camera:046d:085e").camera_stream_mode, None);
 }
 
 #[test]
@@ -567,11 +637,15 @@ fn unset_camera_stream_mode_is_omitted_from_toml() {
     // Absent means the preview opens at the camera's default, so saving a
     // control must not write a mode.
     let mut cfg = Config::default();
-    cfg.set_camera_controls("camera:046d:0893", CameraControls::default());
+    cfg.edit_device("camera:046d:0893", |device| {
+        device.camera_controls = Some(CameraControls::default());
+    });
     let toml = toml::to_string(&cfg).expect("serialize");
     assert!(!toml.contains("camera_stream_mode"), "{toml}");
     assert_eq!(
-        write_and_read(&cfg).camera_stream_mode("camera:046d:0893"),
+        write_and_read(&cfg)
+            .device("camera:046d:0893")
+            .camera_stream_mode,
         None
     );
 }
@@ -585,7 +659,7 @@ fn a_camera_stream_mode_with_a_zero_or_a_missing_value_does_not_load() {
     };
     let loaded = config("width = 1280\nheight = 720\nfps = 30").expect("a whole mode loads");
     assert_eq!(
-        loaded.camera_stream_mode("cam"),
+        loaded.device("cam").camera_stream_mode,
         Some(stream_mode(1280, 720, 30))
     );
 
@@ -603,11 +677,13 @@ fn a_saved_pointer_speed_survives_route_adoption() {
     use crate::hid::PointerSpeed;
     let route = "receiver:82839805:slot:2";
     let mut config = Config::default();
-    config.set_pointer_speed(route, PointerSpeed::MAX);
+    config.edit_device(route, |device| {
+        device.pointer_speed = Some(PointerSpeed::MAX);
+    });
     let canonical = crate::device_order::PhysicalDeviceKey::parse("unit:a393cae0").expect("valid");
     assert!(config.adopt_route(&canonical, route, None));
     assert_eq!(
-        config.pointer_speed("unit:a393cae0"),
+        config.device("unit:a393cae0").pointer_speed,
         Some(PointerSpeed::MAX)
     );
 }
@@ -621,7 +697,9 @@ fn a_saved_report_rate_survives_route_adoption() {
 
     let route = "receiver:82839805:slot:2";
     let mut config = Config::default();
-    config.set_report_rate(route, ReportRate::new(500));
+    config.edit_device(route, |device| {
+        device.report_rate = Some(ReportRate::new(500));
+    });
     let canonical = crate::device_order::PhysicalDeviceKey::parse("unit:a393cae0").expect("valid");
     assert!(config.adopt_route(&canonical, route, None));
     assert!(
@@ -629,7 +707,7 @@ fn a_saved_report_rate_survives_route_adoption() {
         "sanity: the route entry folded"
     );
     assert_eq!(
-        config.report_rate("unit:a393cae0"),
+        config.device("unit:a393cae0").report_rate,
         Some(ReportRate::new(500))
     );
 }
@@ -642,7 +720,7 @@ fn onboard_profile_is_a_nonzero_number_in_the_file() {
     };
     let parsed: Config = toml::from_str(&body(3)).expect("profile 3 loads");
     assert_eq!(
-        parsed.onboard_memory("unit:1"),
+        parsed.device("unit:1").onboard_memory,
         Some(OnboardMemory::Profile(
             crate::hid::ProfileIndex::new(3).unwrap()
         ))
@@ -656,65 +734,83 @@ fn onboard_profile_is_a_nonzero_number_in_the_file() {
 #[test]
 fn onboard_memory_and_report_rate_roundtrip() {
     let mut cfg = Config::default();
-    cfg.set_onboard_memory(
-        "unit:1",
-        Some(OnboardMemory::Profile(
+    cfg.edit_device("unit:1", |device| {
+        device.onboard_memory = Some(OnboardMemory::Profile(
             crate::hid::ProfileIndex::new(5).unwrap(),
-        )),
-    );
-    cfg.set_report_rate("unit:1", ReportRate::new(1000));
-    cfg.set_onboard_memory("unit:2", Some(OnboardMemory::Off));
+        ));
+    });
+    cfg.edit_device("unit:1", |device| {
+        device.report_rate = Some(ReportRate::new(1000));
+    });
+    cfg.edit_device("unit:2", |device| {
+        device.onboard_memory = Some(OnboardMemory::Off);
+    });
     let restored = write_and_read(&cfg);
     assert_eq!(
-        restored.onboard_memory("unit:1"),
+        restored.device("unit:1").onboard_memory,
         Some(OnboardMemory::Profile(
             crate::hid::ProfileIndex::new(5).unwrap()
         ))
     );
-    assert_eq!(restored.onboard_memory("unit:2"), Some(OnboardMemory::Off));
-    assert_eq!(restored.report_rate("unit:1"), Some(ReportRate::new(1000)));
+    assert_eq!(
+        restored.device("unit:2").onboard_memory,
+        Some(OnboardMemory::Off)
+    );
+    assert_eq!(
+        restored.device("unit:1").report_rate,
+        Some(ReportRate::new(1000))
+    );
 }
 
 #[test]
 fn host_mode_is_implied_only_by_host_only_buttons_or_report_rate() {
     let layout = Some(&G502_LIGHTSPEED);
     let mut cfg = Config::default();
-    assert_eq!(cfg.effective_onboard_memory("g502", layout), None);
+    assert_eq!(cfg.device("g502").effective_onboard_memory(layout), None);
 
-    cfg.set_binding("g502", ButtonId::Back, Binding::Single(Action::Copy));
-    assert_eq!(cfg.effective_onboard_memory("g502", layout), None);
+    cfg.edit_device("g502", |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::Copy));
+    });
+    assert_eq!(cfg.device("g502").effective_onboard_memory(layout), None);
 
-    cfg.set_binding(
-        "g502",
-        ButtonId::G7,
-        Binding::Single(Action::PreviousDpiPreset),
-    );
-    assert_eq!(cfg.effective_onboard_memory("g502", layout), None);
+    cfg.edit_device("g502", |device| {
+        device
+            .bindings
+            .insert(ButtonId::G7, Binding::Single(Action::PreviousDpiPreset));
+    });
+    assert_eq!(cfg.device("g502").effective_onboard_memory(layout), None);
 
-    cfg.set_binding("g502", ButtonId::G7, Binding::Single(Action::Copy));
+    cfg.edit_device("g502", |device| {
+        device
+            .bindings
+            .insert(ButtonId::G7, Binding::Single(Action::Copy));
+    });
     assert_eq!(
-        cfg.effective_onboard_memory("g502", layout),
+        cfg.device("g502").effective_onboard_memory(layout),
         Some(OnboardMemory::Off)
     );
-    assert_eq!(cfg.effective_onboard_memory("g502", None), None);
+    assert_eq!(cfg.device("g502").effective_onboard_memory(None), None);
 
-    cfg.set_onboard_memory(
-        "g502",
-        Some(OnboardMemory::Profile(
+    cfg.edit_device("g502", |device| {
+        device.onboard_memory = Some(OnboardMemory::Profile(
             crate::hid::ProfileIndex::new(1).unwrap(),
-        )),
-    );
+        ));
+    });
     assert_eq!(
-        cfg.effective_onboard_memory("g502", layout),
+        cfg.device("g502").effective_onboard_memory(layout),
         Some(OnboardMemory::Profile(
             crate::hid::ProfileIndex::new(1).unwrap()
         ))
     );
 
     let mut rate_only = Config::default();
-    rate_only.set_report_rate("g502", ReportRate::new(500));
+    rate_only.edit_device("g502", |device| {
+        device.report_rate = Some(ReportRate::new(500));
+    });
     assert_eq!(
-        rate_only.effective_onboard_memory("g502", layout),
+        rate_only.device("g502").effective_onboard_memory(layout),
         Some(OnboardMemory::Off)
     );
 }
@@ -723,41 +819,55 @@ fn host_mode_is_implied_only_by_host_only_buttons_or_report_rate() {
 fn gshift_layer_roundtrips_and_needs_host_mode() {
     let layout = Some(&G502_LIGHTSPEED);
     let mut cfg = Config::default();
-    cfg.set_binding("g502", ButtonId::Forward, Binding::Single(Action::GShift));
-    assert!(cfg.uses_gshift("g502"));
+    cfg.edit_device("g502", |device| {
+        device
+            .bindings
+            .insert(ButtonId::Forward, Binding::Single(Action::GShift));
+    });
+    assert!(cfg.device("g502").uses_gshift());
     assert_eq!(
-        cfg.effective_onboard_memory("g502", layout),
+        cfg.device("g502").effective_onboard_memory(layout),
         Some(OnboardMemory::Off)
     );
 
-    cfg.set_gshift_binding("g502", ButtonId::G8, Some(Action::VolumeUp));
+    cfg.edit_device("g502", |device| {
+        device.set_gshift_binding(ButtonId::G8, Some(Action::VolumeUp));
+    });
     let restored = write_and_read(&cfg);
     assert_eq!(
         restored
-            .gshift_overrides("g502")
+            .device("g502")
+            .gshift_overrides()
             .and_then(|layer| layer.get(&ButtonId::G8)),
         Some(&Action::VolumeUp)
     );
 
-    cfg.set_gshift_binding("g502", ButtonId::G8, None);
-    assert_eq!(cfg.gshift_overrides("g502"), None);
+    cfg.edit_device("g502", |device| {
+        device.set_gshift_binding(ButtonId::G8, None);
+    });
+    assert_eq!(cfg.device("g502").gshift_overrides(), None);
 }
 
 #[test]
 fn gshift_is_held_only_by_a_plain_binding() {
     let mut cfg = Config::default();
-    cfg.set_binding(
-        "g502",
-        ButtonId::Forward,
-        Binding::LongPress(crate::binding::LongPressBinding::new(
-            Action::GShift,
-            Action::Copy,
-        )),
-    );
+    cfg.edit_device("g502", |device| {
+        device.bindings.insert(
+            ButtonId::Forward,
+            Binding::LongPress(crate::binding::LongPressBinding::new(
+                Action::GShift,
+                Action::Copy,
+            )),
+        );
+    });
     assert!(
-        !cfg.uses_gshift("g502"),
+        !cfg.device("g502").uses_gshift(),
         "a long press keeps its long action"
     );
-    cfg.set_binding("g502", ButtonId::Forward, Binding::Single(Action::GShift));
-    assert!(cfg.uses_gshift("g502"));
+    cfg.edit_device("g502", |device| {
+        device
+            .bindings
+            .insert(ButtonId::Forward, Binding::Single(Action::GShift));
+    });
+    assert!(cfg.device("g502").uses_gshift());
 }

@@ -25,13 +25,13 @@ fn keeps_the_layout_of_a_settable_keyboard_by_default() {
 fn turning_the_setting_off_or_disabling_the_device_stops_it() {
     let keyboard = layout_keyboard("kbd", 1);
     let mut off = Config::default();
-    off.set_keep_os_layout("kbd", false);
+    off.edit_device("kbd", |device| device.keep_os_layout = Some(false));
     assert!(!keeps_os_layout(&off, &keyboard));
     let mut disabled = Config::default();
-    disabled.set_device_enabled("kbd", false);
+    disabled.edit_device("kbd", |device| device.enabled = false);
     assert!(!keeps_os_layout(&disabled, &keyboard));
     let mut on = Config::default();
-    on.set_keep_os_layout("kbd", true);
+    on.edit_device("kbd", |device| device.keep_os_layout = Some(true));
     assert!(keeps_os_layout(&on, &keyboard));
 }
 
@@ -44,9 +44,9 @@ fn a_reload_writes_only_the_keyboards_whose_setting_just_took_effect() {
             .collect::<Vec<_>>()
     };
     let mut off = Config::default();
-    off.set_keep_os_layout("kbd", false);
+    off.edit_device("kbd", |device| device.keep_os_layout = Some(false));
     let mut disabled = Config::default();
-    disabled.set_device_enabled("kbd", false);
+    disabled.edit_device("kbd", |device| device.enabled = false);
 
     assert_eq!(keys(&off, &Config::default()), ["kbd"]);
     assert_eq!(keys(&disabled, &Config::default()), ["kbd"]);
@@ -164,8 +164,8 @@ fn a_reload_withdraws_queued_layout_writes_the_user_opted_out_of() {
         kept.keep(key);
     }
     let mut config = Config::default();
-    config.set_keep_os_layout("kbd", false);
-    config.set_device_enabled("disabled", false);
+    config.edit_device("kbd", |device| device.keep_os_layout = Some(false));
+    config.edit_device("disabled", |device| device.enabled = false);
     orch.reload_config(config);
     assert!(!kept.contains("kbd"));
     assert!(!kept.contains("disabled"));

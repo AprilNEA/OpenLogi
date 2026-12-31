@@ -45,7 +45,8 @@ impl AppState {
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)?;
         self.config
-            .effective_onboard_memory(key, self.current_gaming_layout())
+            .device(key)
+            .effective_onboard_memory(self.current_gaming_layout())
     }
 
     /// Not always who config asked for: a host setup the mouse rejected leaves it
@@ -77,7 +78,7 @@ impl AppState {
             return events;
         };
         self.config
-            .edit(|config| config.set_onboard_memory(&key, Some(memory)));
+            .edit(|config| config.edit_device(&key, |device| device.onboard_memory = Some(memory)));
         self.persist_and_reload("onboard memory");
         events
     }

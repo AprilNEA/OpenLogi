@@ -28,7 +28,7 @@ pub(super) fn configured_wheel_mode(
     os_mouse_hook_available: bool,
     software: &ScrollInversion,
 ) -> Option<WheelModeChange> {
-    if !config.device_enabled(&dev.config_key)
+    if !config.device(&dev.config_key).enabled
         || main_wheel_divert(config, dev, os_mouse_hook_available).is_some()
     {
         return None;
@@ -61,8 +61,8 @@ pub(super) fn main_wheel_divert(
 ) -> Option<MainWheelDivert> {
     let wanted = os_mouse_hook_available
         && config.app_settings.capture_mouse_events
-        && config.device_enabled(&dev.config_key)
-        && config.smooth_wheel(&dev.config_key)
+        && config.device(&dev.config_key).enabled
+        && config.device(&dev.config_key).smooth_wheel
         && dev.capabilities.is_some_and(|caps| caps.hires_wheel);
     if !wanted {
         return None;
@@ -113,7 +113,7 @@ pub(super) fn software_scroll_inversion(
     devices: &[AgentDevice],
 ) -> ScrollInversion {
     let wants = |key: &str, route_key: &str| {
-        config.device_enabled(key)
+        config.device(key).enabled
             && config
                 .devices
                 .get(key)
@@ -121,7 +121,7 @@ pub(super) fn software_scroll_inversion(
     };
     // A disabled device gets no firmware writes, so its bit cannot help.
     let invert_bit = |key: &str, capabilities: Option<Capabilities>| {
-        config.device_enabled(key) && capabilities.is_some_and(|caps| caps.scroll_inversion)
+        config.device(key).enabled && capabilities.is_some_and(|caps| caps.scroll_inversion)
     };
     // Per source, each mouse reached through it, by config key: the live
     // inventory entry replaces the saved one for the same mouse.
@@ -283,25 +283,26 @@ pub(super) fn wheel_inverted(config: &Config, dev: &AgentDevice) -> bool {
 pub(super) fn configured_report_rate(config: &Config, dev: &AgentDevice) -> Option<ReportRate> {
     dev.capabilities
         .is_some_and(|caps| caps.report_rate)
-        .then(|| config.report_rate(&dev.config_key))
+        .then(|| config.device(&dev.config_key).report_rate)
         .flatten()
 }
 
 /// Nothing is written to a device the user never set a force for.
 pub(super) fn configured_force_sensing(config: &Config, dev: &AgentDevice) -> Option<u16> {
-    if !config.device_enabled(&dev.config_key) {
+    if !config.device(&dev.config_key).enabled {
         return None;
     }
     dev.capabilities
         .is_some_and(|caps| caps.force_sensing)
-        .then(|| config.force_sensing(&dev.config_key))
+        .then(|| config.device(&dev.config_key).force_sensing)
         .flatten()
 }
 
 pub(super) fn configured_fn_lock(config: &Config, dev: &AgentDevice) -> Option<bool> {
     config
-        .device_enabled(&dev.config_key)
-        .then(|| config.fn_lock(&dev.config_key))
+        .device(&dev.config_key)
+        .enabled
+        .then(|| config.device(&dev.config_key).fn_lock)
         .flatten()
 }
 
@@ -332,7 +333,9 @@ pub(super) fn saved_speed(config: &Config, dev: &AgentDevice) -> Option<SavedSpe
     if caps.pointer {
         Some(SavedSpeed::Dpi(configured_dpi(config, dev)))
     } else if caps.pointer_scaling {
-        Some(SavedSpeed::Scaled(config.pointer_speed(&dev.config_key)))
+        Some(SavedSpeed::Scaled(
+            config.device(&dev.config_key).pointer_speed,
+        ))
     } else {
         None
     }
@@ -650,7 +653,7 @@ fn writable_follower(
     devices: &[AgentDevice],
     follower: &str,
 ) -> Option<DeviceRoute> {
-    if !config.device_enabled(follower) {
+    if !config.device(follower).enabled {
         return None;
     }
     preferred_device(devices, follower)
@@ -696,7 +699,7 @@ pub(super) fn changed_follower_cookies(
     }
     for dev in devices {
         let key = dev.config_key.as_str();
-        if previous.device_enabled(key) {
+        if previous.device(key).enabled {
             continue;
         }
         if let Some(route) = writable_follower(config, devices, key) {
@@ -843,7 +846,7 @@ pub(super) fn os_layout_appeared(prev: &[AgentDevice], next: &[AgentDevice]) -> 
 }
 
 pub(super) fn config_keeps_os_layout(config: &Config, key: &str) -> bool {
-    config.device_enabled(key) && config.keep_os_layout(key)
+    config.device(key).enabled && config.device(key).keep_os_layout()
 }
 
 pub(super) fn keeps_os_layout(config: &Config, dev: &AgentDevice) -> bool {

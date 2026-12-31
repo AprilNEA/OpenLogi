@@ -657,7 +657,9 @@ fn confirmation_budget_survives_config_key_adoption() {
 
     let legacy = "receiver:aa00:slot:1";
     let mut config = Config::default();
-    config.set_disabled_keys(legacy, BTreeSet::from([DisableKey::CapsLock]));
+    config.edit_device(legacy, |device| {
+        device.disabled_keys = Some(BTreeSet::from([DisableKey::CapsLock]));
+    });
     let mut inventory = direct_inventory(None, [1, 2, 3, 4].into());
     inventory.receiver.product_id = 0xc548;
     inventory.receiver.unique_id = Some("AA00".into());

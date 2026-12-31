@@ -419,7 +419,9 @@ fn saved_custom_name_identifies_the_device_without_replacing_its_model_name() {
     rust_i18n::set_locale("en");
     let inv = inventory_with(vec![paired_device_no_model_info(2, Some(0x4051))]);
     let mut config = Config::default();
-    config.set_device_custom_name("receiver:da2699e1:slot:2", Some("Office keyboard".into()));
+    config.edit_device("receiver:da2699e1:slot:2", |device| {
+        device.custom_name = Some("Office keyboard".into());
+    });
 
     let list = build_device_list(&[inv], &[], &AssetResolver::new(), &config, &[]);
 

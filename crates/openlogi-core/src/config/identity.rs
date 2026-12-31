@@ -162,24 +162,27 @@ impl Config {
         let legacy = (route_key != canonical.as_str())
             .then(|| self.devices.remove(route_key))
             .flatten();
-        let device = self.device_mut(canonical.as_str());
-        if !device.links.contains_key(route_key) {
-            changed = true;
+        let folded = legacy.is_some();
+        self.edit_device(canonical.as_str(), |device| {
+            if !device.links.contains_key(route_key) {
+                changed = true;
+            }
+            let link = device.links.entry(route_key.to_string()).or_default();
+            // Only a probe that actually answered may overwrite the record, and
+            // only when it says something new — rewriting an identical value on
+            // every poll would persist the config on every tick.
+            if capabilities.is_some() && link.capabilities != capabilities {
+                link.capabilities = capabilities;
+                changed = true;
+            }
+            if let Some(legacy) = legacy {
+                fold(device, legacy, route_key);
+            }
+        });
+        if folded {
+            self.repoint_references(route_key, canonical.as_str());
         }
-        let link = device.links.entry(route_key.to_string()).or_default();
-        // Only a probe that actually answered may overwrite the record, and
-        // only when it says something new — rewriting an identical value on
-        // every poll would persist the config on every tick.
-        if capabilities.is_some() && link.capabilities != capabilities {
-            link.capabilities = capabilities;
-            changed = true;
-        }
-        let Some(legacy) = legacy else {
-            return changed;
-        };
-        fold(device, legacy, route_key);
-        self.repoint_references(route_key, canonical.as_str());
-        true
+        changed || folded
     }
 
     fn repoint_references(&mut self, old: &str, new: &str) {
@@ -761,15 +764,16 @@ mod tests {
                 let mut config = Config::default();
                 let route = "receiver:82839805:slot:1";
                 let canonical = PhysicalDeviceKey::parse("unit:6be9d300").unwrap();
-                config.set_keypad_pages(route, KeypadPage::new(legacy_pages).unwrap());
-                config.set_keypad_pages(
-                    canonical.as_str(),
-                    KeypadPage::new(canonical_pages).unwrap(),
-                );
+                config.edit_device(route, |device| {
+                    device.set_keypad_pages(KeypadPage::new(legacy_pages).unwrap());
+                });
+                config.edit_device(canonical.as_str(), |device| {
+                    device.set_keypad_pages(KeypadPage::new(canonical_pages).unwrap());
+                });
 
                 assert!(config.adopt_route(&canonical, route, None));
                 assert_eq!(
-                    config.keypad_pages(canonical.as_str()).number(),
+                    config.device(canonical.as_str()).keypad_pages.number(),
                     canonical_pages.max(legacy_pages),
                 );
             }
@@ -999,7 +1003,7 @@ mod tests {
                 assert!(config.adopt_route(&canonical, route, None));
                 let expected = canonical_policy.as_ref().or(legacy_policy.as_ref());
                 assert_eq!(
-                    config.disabled_keys(canonical.as_str()),
+                    config.device(canonical.as_str()).disabled_keys.as_ref(),
                     expected,
                     "canonical={canonical_policy:?}, legacy={legacy_policy:?}"
                 );
@@ -1007,7 +1011,10 @@ mod tests {
                 assert!(!config.adopt_route(&canonical, route, None));
                 let restored: Config =
                     toml::from_str(&toml::to_string(&config).expect("serialize")).expect("reload");
-                assert_eq!(restored.disabled_keys(canonical.as_str()), expected);
+                assert_eq!(
+                    restored.device(canonical.as_str()).disabled_keys.as_ref(),
+                    expected
+                );
             }
         }
     }

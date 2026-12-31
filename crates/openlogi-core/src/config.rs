@@ -8,6 +8,7 @@
 //! [`Config::schema_version`].
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -144,8 +145,23 @@ impl Default for Config {
 }
 
 impl Config {
-    fn device_mut(&mut self, key: &str) -> &mut DeviceConfig {
-        self.devices.entry(key.to_owned()).or_default()
+    /// Borrow the stored settings, or an immutable default without creating an entry.
+    #[must_use]
+    pub fn device(&self, key: &str) -> &DeviceConfig {
+        static DEFAULT: LazyLock<DeviceConfig> = LazyLock::new(DeviceConfig::default);
+        self.devices.get(key).unwrap_or(&DEFAULT)
+    }
+
+    /// Edit one device without retaining a newly created entry that stays at its default.
+    /// Existing empty entries remain untouched unless the edit changes them.
+    pub fn edit_device<R>(&mut self, key: &str, edit: impl FnOnce(&mut DeviceConfig) -> R) -> R {
+        let new = !self.devices.contains_key(key);
+        let device = self.devices.entry(key.to_owned()).or_default();
+        let result = edit(device);
+        if new && *device == DeviceConfig::default() {
+            self.devices.remove(key);
+        }
+        result
     }
 
     /// Keyboard bindings are device-agnostic: one map applies across all keyboards.

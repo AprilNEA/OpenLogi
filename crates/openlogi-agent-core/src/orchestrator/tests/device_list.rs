@@ -213,7 +213,7 @@ fn the_agent_reads_settings_under_the_device_key() {
         .links
         .insert("direct:046d:c08d".to_string(), LinkConfig::default());
     config.devices.insert("unit:6be9d300".to_string(), device);
-    config.set_dpi("unit:6be9d300", Dpi::new(1600));
+    config.edit_device("unit:6be9d300", |device| device.dpi = Some(Dpi::new(1600)));
 
     let key = config
         .resolve_device_key(&direct_stable_id(), None)
@@ -440,7 +440,7 @@ fn linux_receiver_wheel_matches_published_source() {
         .expect("one paired mouse")
         .config_key
         .clone();
-    config.set_invert_scroll(&key, true);
+    config.edit_device(&key, |device| device.invert_scroll = true);
     let devices = build_devices(&config, &[inventory], &[]);
 
     let inversion = software_scroll_inversion(&config, &devices);

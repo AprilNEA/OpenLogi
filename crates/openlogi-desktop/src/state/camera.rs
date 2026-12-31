@@ -56,7 +56,9 @@ impl AppState {
     #[must_use]
     pub fn camera_control(&self, config_key: &str, control: CameraControl) -> Option<i32> {
         self.config
-            .camera_controls(config_key)?
+            .device(config_key)
+            .camera_controls
+            .as_ref()?
             .0
             .get(control.name())
             .copied()
@@ -69,7 +71,9 @@ impl AppState {
         toggle: openlogi_camera::AutoToggle,
     ) -> Option<bool> {
         self.config
-            .camera_controls(config_key)?
+            .device(config_key)
+            .camera_controls
+            .as_ref()?
             .0
             .get(toggle.name())
             .map(|v| *v != 0)
@@ -99,7 +103,7 @@ impl AppState {
     /// backend resolves a stale choice to the camera's default instead.
     #[must_use]
     pub fn camera_stream_mode(&self, config_key: &str) -> Option<StreamMode> {
-        let saved = self.config.camera_stream_mode(config_key)?;
+        let saved = self.config.device(config_key).camera_stream_mode?;
         Some(StreamMode {
             size: VideoSize::new(saved.width.get(), saved.height.get()),
             fps: saved.fps.get(),
@@ -126,8 +130,9 @@ impl AppState {
             return StateEvents::none();
         };
         let saved = CameraStreamMode { width, height, fps };
-        self.config
-            .edit(|config| config.set_camera_stream_mode(config_key, saved));
+        self.config.edit(|config| {
+            config.edit_device(config_key, |device| device.camera_stream_mode = Some(saved));
+        });
         self.persist_config("camera stream mode");
         StateEvent::CameraChanged.into()
     }
@@ -162,12 +167,15 @@ impl AppState {
         if entries.peek().is_none() {
             return;
         }
-        let mut controls = self.config.camera_controls(config_key).unwrap_or_default();
-        controls
-            .0
-            .extend(entries.map(|(name, value)| (name.to_owned(), value)));
-        self.config
-            .edit(|config| config.set_camera_controls(config_key, controls));
+        self.config.edit(|config| {
+            config.edit_device(config_key, |device| {
+                device
+                    .camera_controls
+                    .get_or_insert_default()
+                    .0
+                    .extend(entries.map(|(name, value)| (name.to_owned(), value)));
+            });
+        });
         self.persist_config("camera controls");
     }
     /// The legacy `camera-<unique_id>` key is port-bound. Settings never use
@@ -183,27 +191,22 @@ impl AppState {
         if port_key == config_key || !self.camera_key_has_settings(&port_key) {
             return;
         }
-        let controls = self.config.camera_controls(&port_key);
-        let profiles = self.config.camera_profiles(&port_key);
-        let active = self.config.camera_active_profile(&port_key);
         self.config.edit(|config| {
-            if let Some(controls) = controls {
-                config.set_camera_controls(config_key, controls);
+            if let Some(legacy) = config.devices.remove(&port_key) {
+                config.edit_device(config_key, |device| {
+                    device.camera_controls = legacy.camera_controls;
+                    device.camera_profiles = legacy.camera_profiles;
+                    device.camera_profile = legacy.camera_profile;
+                });
             }
-            for (name, snap) in profiles {
-                config.save_camera_profile(config_key, &name, snap);
-            }
-            if let Some(active) = active {
-                config.set_camera_active_profile(config_key, Some(active));
-            }
-            config.devices.remove(&port_key);
         });
         self.persist_config("camera key migration");
     }
     fn camera_key_has_settings(&self, key: &str) -> bool {
-        self.config.camera_controls(key).is_some()
-            || !self.config.camera_profiles(key).is_empty()
-            || self.config.camera_active_profile(key).is_some()
+        let device = self.config.device(key);
+        device.camera_controls.is_some()
+            || !device.camera_profiles.is_empty()
+            || device.camera_profile.is_some()
     }
     /// User-saved camera profiles for `config_key` (name → snapshot).
     #[must_use]
@@ -211,7 +214,7 @@ impl AppState {
         &self,
         config_key: &str,
     ) -> std::collections::BTreeMap<String, openlogi_core::config::CameraControls> {
-        self.config.camera_profiles(config_key)
+        self.config.device(config_key).camera_profiles.clone()
     }
     /// Save a custom camera profile and persist it.
     pub fn save_camera_profile(
@@ -220,8 +223,11 @@ impl AppState {
         name: &str,
         snap: openlogi_core::config::CameraControls,
     ) -> StateEvents {
-        self.config
-            .edit(|config| config.save_camera_profile(config_key, name, snap));
+        self.config.edit(|config| {
+            config.edit_device(config_key, |device| {
+                device.camera_profiles.insert(name.to_owned(), snap);
+            });
+        });
         self.persist_config("camera profile");
         StateEvent::CameraChanged.into()
     }
@@ -242,15 +248,16 @@ impl AppState {
     }
     /// Delete a custom camera profile and persist the removal.
     pub fn delete_camera_profile(&mut self, config_key: &str, name: &str) -> StateEvents {
-        self.config
-            .edit(|config| config.delete_camera_profile(config_key, name));
+        self.config.edit(|config| {
+            config.edit_device(config_key, |device| device.delete_camera_profile(name));
+        });
         self.persist_config("camera profile removal");
         StateEvent::CameraChanged.into()
     }
     /// The camera profile last applied for `config_key`, if any.
     #[must_use]
     pub fn camera_active_profile(&self, config_key: &str) -> Option<String> {
-        self.config.camera_active_profile(config_key)
+        self.config.device(config_key).camera_profile.clone()
     }
     /// Record (and persist) which camera profile `config_key` last applied.
     pub fn commit_camera_active_profile(
@@ -259,7 +266,7 @@ impl AppState {
         name: Option<String>,
     ) -> StateEvents {
         self.config
-            .edit(|config| config.set_camera_active_profile(config_key, name));
+            .edit(|config| config.edit_device(config_key, |device| device.camera_profile = name));
         self.persist_config("camera profile selection");
         StateEvent::CameraChanged.into()
     }

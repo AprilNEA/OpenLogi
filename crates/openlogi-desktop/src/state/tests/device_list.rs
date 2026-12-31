@@ -400,7 +400,9 @@ fn failed_fold_persist_does_not_orphan_the_device_list() {
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut config = Config::default();
-    config.set_dpi("receiver:82839805:slot:1", Dpi::new(3200));
+    config.edit_device("receiver:82839805:slot:1", |device| {
+        device.dpi = Some(Dpi::new(3200));
+    });
     let mut state = AppState::new(Sources {
         persistence: ConfigPersistence::ReadOnly("simulated unwritable config.toml".to_string()),
         ..Sources::in_memory(config, &resolver, commands)
@@ -453,7 +455,9 @@ fn a_grace_kept_card_does_not_bring_back_the_key_adoption_retired() {
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut config = Config::default();
-    config.set_dpi("receiver:82839805:slot:1", Dpi::new(3200));
+    config.edit_device("receiver:82839805:slot:1", |device| {
+        device.dpi = Some(Dpi::new(3200));
+    });
     let mut state = AppState::new(Sources::in_memory(config, &resolver, commands));
     let mut half_read = receiver_inventory();
     half_read.paired[0]
@@ -541,9 +545,8 @@ fn inventory_with_battery(unit_id: UnitId, percentage: u8) -> DeviceInventory {
 /// The shape a sleeping Bluetooth mouse leaves behind after a restart.
 fn state_with_an_offline_identity(persistence: ConfigPersistence) -> AppState {
     let mut config = Config::default();
-    config.set_device_identity(
-        "2b034",
-        DeviceIdentity {
+    config.edit_device("2b034", |device| {
+        device.set_identity(DeviceIdentity {
             display_name: "MX Anywhere 3S".to_string(),
             kind: DeviceKind::Mouse,
             capabilities: Capabilities::presumed_from_kind(DeviceKind::Mouse),
@@ -559,8 +562,8 @@ fn state_with_an_offline_identity(persistence: ConfigPersistence) -> AppState {
             codename: Some("MX Anywhere 3S".to_string()),
             driver_id: None,
             registry_model_id: None,
-        },
-    );
+        });
+    });
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     AppState::new(Sources {
         persistence,
@@ -615,7 +618,7 @@ fn a_failed_save_keeps_the_forgotten_device() {
     assert!(
         state
             .config
-            .edit(|config| config.device_identity("2b034").is_some()),
+            .edit(|config| config.device("2b034").identity.as_ref().is_some()),
         "the persisted entry must survive the failed save"
     );
 }
@@ -641,9 +644,11 @@ fn forget_target(state: &mut AppState) -> (RecordKey, SettingsKey) {
     let config_key = record
         .settings_key()
         .expect("a unit id makes the mouse persistent");
-    state
-        .config
-        .edit(|config| config.set_dpi(config_key.as_str(), Dpi::new(1600)));
+    state.config.edit(|config| {
+        config.edit_device(config_key.as_str(), |device| {
+            device.dpi = Some(Dpi::new(1600));
+        });
+    });
     assert!(state.config.devices.contains_key(config_key.as_str()));
     (record_key, config_key)
 }
@@ -966,7 +971,7 @@ fn forgetting_a_folded_card_unpairs_every_slot_before_dropping_settings() {
     expected.push(own_route.clone());
     state
         .config
-        .edit(|config| config.set_dpi(&config_key, Dpi::new(1600)));
+        .edit(|config| config.edit_device(&config_key, |device| device.dpi = Some(Dpi::new(1600))));
     while commands.try_recv().is_ok() {}
 
     assert!(state.forget_device(&record_key).is_empty());
@@ -1067,7 +1072,7 @@ fn a_forgotten_keyboard_takes_its_disable_keys_snapshot_with_it() {
 fn an_asleep_device_stays_on_the_slot_holding_legacy_settings() {
     let slot_key = "receiver:ol-bolt-uid-0002:slot:4";
     let mut config = Config::default();
-    config.set_dpi(slot_key, Dpi::new(1600));
+    config.edit_device(slot_key, |device| device.dpi = Some(Dpi::new(1600)));
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories: &[keyboard_pairings(&[2, 3, 4], None)],
@@ -1095,7 +1100,9 @@ fn a_saved_leftover_slot_does_not_return_as_a_placeholder() {
         registry_model_id: None,
     };
     let mut config = Config::default();
-    config.set_device_identity("receiver:ol-bolt-uid-0002:slot:2", identity);
+    config.edit_device("receiver:ol-bolt-uid-0002:slot:2", |device| {
+        device.set_identity(identity);
+    });
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories: &[keyboard_pairings(&[2, 4], Some(4))],

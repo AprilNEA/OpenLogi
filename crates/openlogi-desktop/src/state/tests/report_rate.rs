@@ -80,7 +80,7 @@ fn a_pick_persists_the_rate_and_writes_the_mouse() {
 
     assert_eq!(events, [StateEvent::ReportRateChanged(key.clone())]);
     assert_eq!(
-        state.config.report_rate(KNOWN_MOUSE_KEY),
+        state.config.device(KNOWN_MOUSE_KEY).report_rate,
         Some(ReportRate::new(500))
     );
     let commands = drain(&mut receiver);
@@ -109,7 +109,7 @@ fn a_pick_is_inert_on_a_mouse_without_the_control() {
 
     let _ = state.commit_report_rate(ReportRate::new(1000));
 
-    assert_eq!(state.config.report_rate(KNOWN_MOUSE_KEY), None);
+    assert_eq!(state.config.device(KNOWN_MOUSE_KEY).report_rate, None);
     assert!(drain(&mut receiver).is_empty());
 }
 
@@ -124,7 +124,7 @@ fn a_pick_before_the_mouse_was_read_writes_nothing() {
 
     // Without a reading there is no list to check the rate against, and the
     // panel offers no pills to click.
-    assert_eq!(state.config.report_rate(KNOWN_MOUSE_KEY), None);
+    assert_eq!(state.config.device(KNOWN_MOUSE_KEY).report_rate, None);
     assert!(drain(&mut receiver).is_empty());
 }
 

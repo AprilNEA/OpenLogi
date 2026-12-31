@@ -13,9 +13,16 @@ fn transient_identity_is_not_persisted_or_retained_after_resolution() {
     let transient_key = "direct:046d:b023:unit:00000000";
 
     assert_eq!(state.devices().len(), 1);
-    assert!(state.config.device_identity(transient_key).is_none());
+    assert!(
+        state
+            .config
+            .device(transient_key)
+            .identity
+            .as_ref()
+            .is_none()
+    );
     let _ = state.commit_dpi(Dpi::new(2400));
-    assert!(state.config.dpi(transient_key).is_none());
+    assert!(state.config.device(transient_key).dpi.is_none());
     let record_key = state.current_record().unwrap().record_identity();
     let settings_key = state.current_record().unwrap().settings_key();
     assert!(
@@ -66,7 +73,7 @@ fn transient_identity_is_not_persisted_or_retained_after_resolution() {
         openlogi_core::config::ThumbwheelSensitivity::MAX
     );
     assert_eq!(
-        state.config.device_custom_name(key.as_str()),
+        state.config.device(key.as_str()).custom_name.as_deref(),
         Some("Resolved mouse")
     );
 }
@@ -236,8 +243,10 @@ fn a_route_shared_by_two_online_twins_is_never_adopted() {
 fn historical_transient_lighting_is_not_exposed_for_a_transient_record() {
     let transient_key = "direct:046d:b023:unit:00000000";
     let mut config = Config::default();
-    config.set_lighting(transient_key, Lighting::default());
-    assert!(config.lighting(transient_key).is_some());
+    config.edit_device(transient_key, |device| {
+        device.lighting = Some(Lighting::default());
+    });
+    assert!(config.device(transient_key).lighting.as_ref().is_some());
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories: &[direct_inventory(UnitId::UNKNOWN)],

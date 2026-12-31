@@ -64,7 +64,7 @@ fn settings(enabled: bool, brightness_percent: u8, temperature_kelvin: u16) -> L
 
 fn config_with(light: LightSettings) -> Config {
     let mut config = Config::default();
-    config.set_light(KEY, light);
+    config.edit_device(KEY, |device| device.light = Some(light));
     config
 }
 

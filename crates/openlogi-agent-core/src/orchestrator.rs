@@ -283,7 +283,7 @@ impl Orchestrator {
             .devices
             .iter()
             .find(|device| device.config_key == key)?;
-        let ring = self.config.action_ring(key);
+        let ring = &self.config.device(key).action_ring;
         if !ring.enabled {
             return None;
         }

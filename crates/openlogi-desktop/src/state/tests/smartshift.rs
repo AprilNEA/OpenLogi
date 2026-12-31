@@ -118,7 +118,8 @@ fn a_write_saves_only_a_threshold_the_config_loader_accepts() {
 
         let persisted = state
             .config
-            .smartshift(KNOWN_MOUSE_KEY)
+            .device(KNOWN_MOUSE_KEY)
+            .smartshift
             .expect("the write is saved for the known mouse");
         assert!(
             SmartShift::accepts_auto_disengage(persisted.auto_disengage),

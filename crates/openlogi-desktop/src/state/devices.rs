@@ -273,7 +273,9 @@ pub(super) fn persisted_display_name(
 ) -> Option<String> {
     let lookup = |key| {
         config
-            .device_identity(key)
+            .device(key)
+            .identity
+            .as_ref()
             .map(|identity| identity.display_name.trim())
             .filter(|name| !name.is_empty())
             .map(str::to_owned)
@@ -298,6 +300,29 @@ fn paired_display_name(
         .unwrap_or_else(|| {
             tr!("device.receiver_slot_number", number => paired.slot.to_string()).to_string()
         })
+}
+
+struct RecordKeys {
+    config_key: String,
+    canonical_key: Option<String>,
+    persistent: bool,
+    route_key: String,
+}
+
+impl RecordKeys {
+    fn new(config: &Config, stable: &DeviceStableId, identity: Option<&RouteIdentity>) -> Self {
+        let (config_key, persistent) = config.resolve_device_key(stable, identity).map_or_else(
+            || (stable.runtime_key(), false),
+            |key| (key.into_string(), true),
+        );
+        Self {
+            config_key,
+            canonical_key: canonical_device_key(stable, identity)
+                .map(PhysicalDeviceKey::into_string),
+            persistent,
+            route_key: stable.route_key(),
+        }
+    }
 }
 
 fn paired_record(
@@ -342,15 +367,12 @@ fn paired_record(
         unit_id,
     );
     let identity = RouteIdentity::from_parts(serial_number.as_deref(), unit_id);
-    let (config_key, persistent) = config
-        .resolve_device_key(&stable_id, paired.online.then_some(&identity))
-        .map_or_else(
-            || (stable_id.runtime_key(), false),
-            |key| (key.into_string(), true),
-        );
-    let canonical_key = canonical_device_key(&stable_id, paired.online.then_some(&identity))
-        .map(PhysicalDeviceKey::into_string);
-    let route_key = stable_id.route_key();
+    let RecordKeys {
+        config_key,
+        canonical_key,
+        persistent,
+        route_key,
+    } = RecordKeys::new(config, &stable_id, paired.online.then_some(&identity));
 
     let display_name = paired_display_name(
         asset.as_ref(),
@@ -516,7 +538,7 @@ fn apply_custom_names(list: &mut [DeviceRecord], config: &Config) {
             continue;
         }
         let key = record.record_key();
-        if let Some(name) = config.device_custom_name(&key) {
+        if let Some(name) = config.device(&key).custom_name.as_deref() {
             record.display_name = name.to_string();
         }
     }
@@ -593,15 +615,12 @@ fn append_standalone(
             device.unit_id,
         );
         let identity = RouteIdentity::from_parts(device.serial_number.as_deref(), device.unit_id);
-        let (config_key, persistent) = config
-            .resolve_device_key(&stable_id, device.online.then_some(&identity))
-            .map_or_else(
-                || (stable_id.runtime_key(), false),
-                |key| (key.into_string(), true),
-            );
-        let canonical_key = canonical_device_key(&stable_id, device.online.then_some(&identity))
-            .map(PhysicalDeviceKey::into_string);
-        let route_key = stable_id.route_key();
+        let RecordKeys {
+            config_key,
+            canonical_key,
+            persistent,
+            route_key,
+        } = RecordKeys::new(config, &stable_id, device.online.then_some(&identity));
         let asset = device
             .registry_model_id
             .as_deref()

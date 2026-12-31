@@ -171,11 +171,12 @@ impl AppState {
         else {
             return;
         };
-        if self.config.force_sensing(&persistent_key) == Some(force) {
+        if self.config.device(&persistent_key).force_sensing == Some(force) {
             return;
         }
-        self.config
-            .edit(|config| config.set_force_sensing(&persistent_key, force));
+        self.config.edit(|config| {
+            config.edit_device(&persistent_key, |device| device.force_sensing = Some(force));
+        });
         self.persist_and_reload("press force");
     }
 }

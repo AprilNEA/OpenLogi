@@ -500,7 +500,7 @@ impl Known {
         let key = config.resolve_device_key(stable, identity);
         let name = key
             .as_ref()
-            .and_then(|key| config.device_custom_name(key.as_str()))
+            .and_then(|key| config.device(key.as_str()).custom_name.as_deref())
             .map(str::to_owned);
         let key = key.or_else(|| canonical_device_key(stable, identity));
         let settings = key
@@ -528,7 +528,7 @@ impl Known {
         let route_key = stable.route_key();
         Controls {
             dpi: capabilities.pointer.then(|| DpiControl {
-                presets: key.map_or_else(Vec::new, |key| config.dpi_presets(key)),
+                presets: key.map_or_else(Vec::new, |key| config.device(key).dpi_presets.clone()),
                 saved: device.and_then(|device| device.effective_dpi(&route_key)),
             }),
             wheel: capabilities.pointer,
@@ -537,9 +537,9 @@ impl Known {
                 .map(Into::into),
             managed: (matches!(kind, DeviceKind::Mouse | DeviceKind::Trackball)
                 || kind.is_keyboard_family())
-            .then(|| key.is_none_or(|key| config.device_enabled(key))),
+            .then(|| key.is_none_or(|key| config.device(key).enabled)),
             fn_lock: capabilities.fn_lock,
-            saved_fn_lock: key.and_then(|key| config.fn_lock(key)),
+            saved_fn_lock: key.and_then(|key| config.device(key).fn_lock),
             backlight: capabilities.backlight,
             disable_keys: capabilities.disable_keys,
             sidetone: capabilities.sidetone,
@@ -580,7 +580,9 @@ impl CameraRow {
             .iter()
             .map(|camera| Self {
                 name: config
-                    .device_custom_name(&camera.key)
+                    .device(&camera.key)
+                    .custom_name
+                    .as_deref()
                     .map_or_else(|| camera.name.clone(), str::to_owned),
                 in_use: camera.in_use,
                 preview: DeeplinkCommand::PreviewCamera(camera.key.clone()),
@@ -623,7 +625,7 @@ impl AppButtons {
             .keys()
             .filter_map(|device| {
                 let profile = config.app_profile_for(device, app)?;
-                config.per_app_overrides(device, profile)
+                config.device(device).per_app_overrides(profile)
             })
             .map(BTreeMap::len)
             .sum();

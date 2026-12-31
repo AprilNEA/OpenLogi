@@ -255,7 +255,7 @@ impl Orchestrator {
     /// came online with it would still look offline.
     pub(super) fn reapply_volatile_settings(&self, dev: &AgentDevice, devices: &[AgentDevice]) {
         // A disabled device is left fully native — no writes of any kind.
-        if !self.config.device_enabled(&dev.config_key) {
+        if !self.config.device(&dev.config_key).enabled {
             return;
         }
         let Some(route) = dev.route.clone() else {
@@ -480,11 +480,15 @@ pub(super) fn configured_disabled_keys(
     config: &Config,
     device_key: &str,
 ) -> Option<DisableKeysMask> {
-    if !config.device_enabled(device_key) {
+    if !config.device(device_key).enabled {
         return None;
     }
-    config.disabled_keys(device_key).map(|keys| {
-        keys.iter()
-            .fold(DisableKeysMask::EMPTY, |mask, key| mask | key.mask())
-    })
+    config
+        .device(device_key)
+        .disabled_keys
+        .as_ref()
+        .map(|keys| {
+            keys.iter()
+                .fold(DisableKeysMask::EMPTY, |mask, key| mask | key.mask())
+        })
 }

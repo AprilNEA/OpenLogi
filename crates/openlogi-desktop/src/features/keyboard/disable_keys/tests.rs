@@ -216,7 +216,9 @@ fn general_external_reload_requires_latest_revision_receipt_then_fresh_read(
     let mut external = Config::load_from_path(&path).unwrap();
     external.app_settings.animate_desktop_switch = false;
     external.save_to_path(&path).unwrap(); // R2, already loaded by the agent.
-    external.set_disabled_keys(key.as_str(), BTreeSet::from([DisableKey::CapsLock]));
+    external.edit_device(key.as_str(), |device| {
+        device.disabled_keys = Some(BTreeSet::from([DisableKey::CapsLock]));
+    });
     external.save_to_path(&path).unwrap(); // R3, adopted by the GUI below.
     let external_text = std::fs::read_to_string(&path).unwrap();
     cx.update(|cx| {
@@ -739,7 +741,7 @@ fn exercise_save_retry(cx: &mut TestAppContext, keypress: Option<&'static str>) 
     );
     let saved = Config::load_from_path(&path).unwrap();
     assert_eq!(
-        saved.disabled_keys(key.as_str()),
+        saved.device(key.as_str()).disabled_keys.as_ref(),
         Some(&BTreeSet::from([DisableKey::CapsLock]))
     );
     assert_eq!(saved.keyboard.bindings, external.keyboard.bindings);

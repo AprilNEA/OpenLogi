@@ -7,7 +7,7 @@ fn canonical_configuration_example_parses() {
     let body = include_str!("../../../../../docs/config.example.toml");
     let config: Config = toml::from_str(body).expect("documented config must parse");
     assert_eq!(config.schema_version, SCHEMA_VERSION);
-    let bindings = config.stored_bindings("receiver:aabbccdd:slot:1");
+    let bindings = &config.device("receiver:aabbccdd:slot:1").bindings;
     let Some(Binding::LongPress(long_press)) = bindings.get(&ButtonId::DpiToggle) else {
         panic!("documented long-press binding should keep its shape");
     };
@@ -128,7 +128,7 @@ fn a_v7_file_loads_unchanged_and_a_wheel_hold_saves_at_the_current_schema() {
     )
     .expect("write v7 config");
     let mut cfg = Config::load_from_path(&path).expect("a v7 file loads");
-    let bindings = cfg.stored_bindings("2b042");
+    let bindings = &cfg.device("2b042").bindings;
     assert_eq!(
         bindings.get(&ButtonId::Back),
         Some(&Binding::Single(Action::BrowserBack))
@@ -142,7 +142,9 @@ fn a_v7_file_loads_unchanged_and_a_wheel_hold_saves_at_the_current_schema() {
     );
 
     let wheel_hold = Binding::WheelHold(WheelHoldBinding::horizontal_scroll(Action::BrowserBack));
-    cfg.set_binding("2b042", ButtonId::Back, wheel_hold.clone());
+    cfg.edit_device("2b042", |device| {
+        device.bindings.insert(ButtonId::Back, wheel_hold.clone());
+    });
     cfg.save_to_path(&path).expect("save");
     let body = fs::read_to_string(&path).expect("read saved config");
     assert!(
@@ -151,7 +153,7 @@ fn a_v7_file_loads_unchanged_and_a_wheel_hold_saves_at_the_current_schema() {
     );
     let reloaded = Config::load_from_path(&path).expect("a current file loads");
     assert_eq!(
-        reloaded.stored_bindings("2b042").get(&ButtonId::Back),
+        reloaded.device("2b042").bindings.get(&ButtonId::Back),
         Some(&wheel_hold)
     );
 }
@@ -168,11 +170,11 @@ fn missing_file_yields_default() {
 #[test]
 fn human_readable_toml_layout() {
     let mut cfg = Config::default();
-    cfg.set_binding(
-        "2b042",
-        ButtonId::Back,
-        Binding::Single(Action::BrowserBack),
-    );
+    cfg.edit_device("2b042", |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::BrowserBack));
+    });
     let body = toml::to_string_pretty(&cfg).expect("serialize");
 
     // The key only contains [A-Za-z0-9_], so TOML emits it as a bare-word
@@ -212,7 +214,11 @@ fn cleared_selected_device_omits_field() {
 #[test]
 fn empty_device_block_is_skipped_in_output() {
     let mut cfg = Config::default();
-    cfg.set_binding("2b042", ButtonId::Back, Binding::Single(Action::Copy));
+    cfg.edit_device("2b042", |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::Copy));
+    });
     cfg.devices
         .get_mut("2b042")
         .expect("entry")

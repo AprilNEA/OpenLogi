@@ -52,7 +52,7 @@ fn saved_speed_follows_the_speed_feature_and_the_saved_value() {
         saved_speed(&config, &device),
         Some(SavedSpeed::Scaled(None))
     );
-    config.set_pointer_speed("a", speed(0x0180));
+    config.edit_device("a", |device| device.pointer_speed = Some(speed(0x0180)));
     assert_eq!(
         saved_speed(&config, &device),
         Some(SavedSpeed::Scaled(Some(speed(0x0180))))
@@ -65,7 +65,7 @@ fn saved_speed_follows_the_speed_feature_and_the_saved_value() {
         ..Capabilities::default()
     });
     assert_eq!(saved_speed(&config, &device), Some(SavedSpeed::Dpi(None)));
-    config.set_dpi("a", Dpi::new(1600));
+    config.edit_device("a", |device| device.dpi = Some(Dpi::new(1600)));
     assert_eq!(
         saved_speed(&config, &device),
         Some(SavedSpeed::Dpi(Some(Dpi::new(1600))))
@@ -80,35 +80,34 @@ fn saved_speed_follows_the_speed_feature_and_the_saved_value() {
 #[test]
 fn assignments_change_with_bindings_but_not_with_other_settings() {
     let mut previous = Config::default();
-    previous.set_binding(
-        "a",
-        ButtonId::Back,
-        Binding::Single(Action::PreviousDesktop),
-    );
+    previous.edit_device("a", |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::PreviousDesktop));
+    });
 
     let mut same = previous.clone();
-    same.set_dpi_presets("a", vec![Dpi::new(800), Dpi::new(1600)]);
+    same.edit_device("a", |device| {
+        device.dpi_presets = vec![Dpi::new(800), Dpi::new(1600)];
+    });
     assert!(!assignments_changed(&previous, &same, "a"));
     assert!(!assignments_changed(&previous, &previous, "absent"));
     let mut created = Config::default();
-    created.set_dpi_presets("b", vec![Dpi::new(800)]);
+    created.edit_device("b", |device| device.dpi_presets = vec![Dpi::new(800)]);
     assert!(!assignments_changed(&Config::default(), &created, "b"));
 
     let mut rebound = previous.clone();
-    rebound.set_binding(
-        "a",
-        ButtonId::Back,
-        Binding::Single(Action::TogglePrecisionMode),
-    );
+    rebound.edit_device("a", |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::TogglePrecisionMode));
+    });
     assert!(assignments_changed(&previous, &rebound, "a"));
 
     let mut per_app = previous.clone();
-    per_app.set_per_app_binding(
-        "a",
-        &"browser".into(),
-        ButtonId::Back,
-        Some(Action::BrowserBack),
-    );
+    per_app.edit_device("a", |device| {
+        device.set_per_app_binding(&"browser".into(), ButtonId::Back, Some(Action::BrowserBack));
+    });
     assert!(assignments_changed(&previous, &per_app, "a"));
 
     assert!(assignments_changed(&Config::default(), &previous, "a"));
@@ -120,11 +119,11 @@ fn a_reload_that_rebinds_a_button_ends_precision_mode() {
     let mut orch = orchestrator_in_precision(orch_config.clone());
 
     let mut rebound = orch_config;
-    rebound.set_binding(
-        "a",
-        ButtonId::Back,
-        Binding::Single(Action::PreviousDesktop),
-    );
+    rebound.edit_device("a", |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::PreviousDesktop));
+    });
     orch.replace_config(rebound);
 
     assert!(!orch.shared.pointer_speeds.precision("a"));
@@ -136,7 +135,9 @@ fn an_unrelated_reload_keeps_precision_mode() {
     let mut orch = orchestrator_in_precision(config.clone());
 
     let mut presets = config;
-    presets.set_dpi_presets("a", vec![Dpi::new(800), Dpi::new(1600)]);
+    presets.edit_device("a", |device| {
+        device.dpi_presets = vec![Dpi::new(800), Dpi::new(1600)];
+    });
     orch.replace_config(presets);
 
     assert!(orch.shared.pointer_speeds.precision("a"));
@@ -150,11 +151,11 @@ fn a_reload_ends_precision_mode_on_a_mouse_that_is_offline() {
     orch.publish_device_runtime();
 
     let mut rebound = config;
-    rebound.set_binding(
-        "a",
-        ButtonId::Back,
-        Binding::Single(Action::PreviousDesktop),
-    );
+    rebound.edit_device("a", |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::PreviousDesktop));
+    });
     orch.replace_config(rebound);
 
     assert!(!orch.shared.pointer_speeds.precision("a"));
@@ -173,7 +174,7 @@ fn a_reload_with_a_new_speed_ends_precision_mode() {
     let mut orch = orchestrator_in_precision(config.clone());
 
     let mut faster = config;
-    faster.set_pointer_speed("a", speed(0x0200));
+    faster.edit_device("a", |device| device.pointer_speed = Some(speed(0x0200)));
     orch.replace_config(faster);
 
     assert!(!orch.shared.pointer_speeds.precision("a"));
@@ -199,7 +200,7 @@ fn a_reload_with_a_new_dpi_ends_precision_mode_on_a_dpi_mouse() {
     let mut orch = orchestrator_with_precision_on(config.clone(), dpi_mouse());
 
     let mut faster = config;
-    faster.set_dpi("a", Dpi::new(1600));
+    faster.edit_device("a", |device| device.dpi = Some(Dpi::new(1600)));
     orch.replace_config(faster);
 
     assert!(!orch.shared.pointer_speeds.precision("a"));
@@ -213,11 +214,11 @@ fn an_offline_dpi_mouse_whose_mode_a_reload_ends_reconnects_at_its_default_dpi()
     orch.publish_device_runtime();
 
     let mut rebound = config;
-    rebound.set_binding(
-        "a",
-        ButtonId::Back,
-        Binding::Single(Action::PreviousDesktop),
-    );
+    rebound.edit_device("a", |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::PreviousDesktop));
+    });
     orch.replace_config(rebound);
 
     assert!(!orch.shared.pointer_speeds.precision("a"));

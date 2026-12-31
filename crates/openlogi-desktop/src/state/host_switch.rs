@@ -50,7 +50,11 @@ impl AppState {
         else {
             return Vec::new();
         };
-        let selected = self.config.host_switch_targets(keyboard_key);
+        let selected = self
+            .config
+            .device(keyboard_key)
+            .host_switch_targets
+            .as_slice();
         self.devices
             .records
             .iter()
@@ -83,7 +87,9 @@ impl AppState {
             return events;
         };
         self.config.edit(|config| {
-            config.link_host_switch_target(&keyboard_key, target_key);
+            config.edit_device(&keyboard_key, |device| {
+                device.link_host_switch_target(target_key);
+            });
         });
         self.persist_and_reload("Easy-Switch target");
         events
@@ -98,7 +104,9 @@ impl AppState {
             return events;
         };
         self.config.edit(|config| {
-            config.unlink_host_switch_target(&keyboard_key, target_key);
+            config.edit_device(&keyboard_key, |device| {
+                device.unlink_host_switch_target(target_key);
+            });
         });
         self.persist_and_reload("Easy-Switch target");
         events
@@ -274,7 +282,11 @@ mod tests {
             ))]
         );
         assert_eq!(
-            state.config.host_switch_targets("unit:01020304"),
+            state
+                .config
+                .device("unit:01020304")
+                .host_switch_targets
+                .as_slice(),
             ["unit:05060708"]
         );
         assert!(matches!(receiver.try_recv(), Ok(Command::ReloadConfig(_))));
@@ -286,7 +298,9 @@ mod tests {
         let (mut state, mut receiver) = state();
         while receiver.try_recv().is_ok() {}
         state.config.edit(|config| {
-            config.link_host_switch_target("unit:01020304", "unit:090a0b0c");
+            config.edit_device("unit:01020304", |device| {
+                device.link_host_switch_target("unit:090a0b0c");
+            });
         });
 
         let targets = state.current_host_switch_targets();
@@ -298,7 +312,8 @@ mod tests {
         assert!(
             !state
                 .config
-                .host_switch_targets("unit:01020304")
+                .device("unit:01020304")
+                .host_switch_targets
                 .iter()
                 .any(|target| target == "unit:090a0b0c")
         );

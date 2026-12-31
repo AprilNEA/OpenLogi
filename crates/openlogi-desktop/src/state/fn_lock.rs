@@ -28,7 +28,7 @@ impl AppState {
     pub fn current_fn_lock_setting(&self) -> Option<bool> {
         self.current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .and_then(|key| self.config.fn_lock(key))
+            .and_then(|key| self.config.device(key).fn_lock)
     }
 
     /// What is known of the active keyboard's own Fn-lock state.
@@ -66,8 +66,9 @@ impl AppState {
         let persistent_key = record.persistent_config_key().map(str::to_string);
         let route = record.route.clone();
         if let Some(persistent_key) = persistent_key {
-            self.config
-                .edit(|config| config.set_fn_lock(&persistent_key, fn_lock));
+            self.config.edit(|config| {
+                config.edit_device(&persistent_key, |device| device.fn_lock = Some(fn_lock));
+            });
             if !self.persist_and_reload("fn-lock") {
                 return events;
             }

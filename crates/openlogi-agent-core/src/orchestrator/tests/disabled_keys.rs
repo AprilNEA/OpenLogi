@@ -241,7 +241,9 @@ async fn settled_keyboard() -> (Orchestrator, Keyboard, DeviceInventory) {
     let (mut orchestrator, keyboard, inventory) = keyboard_after_boot(Config::default()).await;
     let shared = orchestrator.shared();
     let mut config = Config::default();
-    config.set_disabled_keys("unit:01020304", BTreeSet::from([DisableKey::CapsLock]));
+    config.edit_device("unit:01020304", |device| {
+        device.disabled_keys = Some(BTreeSet::from([DisableKey::CapsLock]));
+    });
     orchestrator.reload_config(config);
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
@@ -264,8 +266,10 @@ async fn failed_disable_keys_recovery_does_not_replay_fn_lock_policy() {
     use std::time::Duration;
 
     let mut config = Config::default();
-    config.set_disabled_keys("unit:01020304", BTreeSet::from([DisableKey::CapsLock]));
-    config.set_fn_lock("unit:01020304", true);
+    config.edit_device("unit:01020304", |device| {
+        device.disabled_keys = Some(BTreeSet::from([DisableKey::CapsLock]));
+    });
+    config.edit_device("unit:01020304", |device| device.fn_lock = Some(true));
     let (mut orchestrator, keyboard, inventory) = keyboard_after_boot(config).await;
     let shared = orchestrator.shared();
     let (refresh, requested) =
@@ -555,7 +559,7 @@ async fn retired_policy_cannot_be_recovered_by_late_manual_cancellation() {
             }
             "opt-out" => {
                 let mut config = orchestrator.config.clone();
-                config.set_device_enabled("unit:01020304", false);
+                config.edit_device("unit:01020304", |device| device.enabled = false);
                 orchestrator.reload_config(config);
             }
             _ => orchestrator.reload_config(Config::default()),
@@ -851,7 +855,9 @@ async fn queued_reapply_resolves_the_current_channel_after_receiver_access() {
 async fn offline_reload_invalidates_queued_policy_without_replacement() {
     for opt_out in [false, true] {
         let mut config = Config::default();
-        config.set_disabled_keys("unit:01020304", BTreeSet::from([DisableKey::CapsLock]));
+        config.edit_device("unit:01020304", |device| {
+            device.disabled_keys = Some(BTreeSet::from([DisableKey::CapsLock]));
+        });
         config
             .devices
             .get_mut("unit:01020304")
@@ -920,7 +926,7 @@ async fn retiring_an_unmanaged_route_or_opting_out_invalidates_a_queued_manual_w
         assert!(futures_lite::future::poll_once(&mut manual).await.is_none());
         if opt_out {
             let mut config = Config::default();
-            config.set_device_enabled(&key, false);
+            config.edit_device(&key, |device| device.enabled = false);
             orchestrator.reload_config(config);
         } else {
             orchestrator.refresh_inventory(
@@ -1038,7 +1044,9 @@ async fn adopting_a_route_applies_changed_policy_without_another_inventory_pass(
 
     let mut config = Config::default();
     let legacy = "receiver:aa00:slot:1";
-    config.set_disabled_keys(legacy, BTreeSet::from([DisableKey::CapsLock]));
+    config.edit_device(legacy, |device| {
+        device.disabled_keys = Some(BTreeSet::from([DisableKey::CapsLock]));
+    });
     let mut inventory = direct_inventory(None, [1, 2, 3, 4].into());
     inventory.receiver.product_id = 0xc548;
     inventory.receiver.unique_id = Some("AA00".into());
@@ -1080,7 +1088,9 @@ async fn adopting_a_route_applies_changed_policy_without_another_inventory_pass(
         before_adoption.is_current(),
         "unchanged adoption is not a new intent"
     );
-    config.set_disabled_keys(canonical.as_str(), BTreeSet::new());
+    config.edit_device(canonical.as_str(), |device| {
+        device.disabled_keys = Some(BTreeSet::new());
+    });
     orchestrator.reload_config(config.clone());
     let (policy, ticket) = shared
         .write_orders
@@ -1104,7 +1114,7 @@ async fn adopting_a_route_applies_changed_policy_without_another_inventory_pass(
         .await;
     let mut manual = std::pin::pin!(shared.set_disable_keys(&route, DisableKeysMask::CAPS_LOCK));
     assert!(futures_lite::future::poll_once(&mut manual).await.is_none());
-    config.set_device_enabled(canonical.as_str(), false);
+    config.edit_device(canonical.as_str(), |device| device.enabled = false);
     orchestrator.reload_config(config);
     drop(lease);
     assert_eq!(

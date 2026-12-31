@@ -425,8 +425,11 @@ impl AppState {
         } = settled;
         if failure.is_none() {
             if let Some(persistent_key) = setup.persistent_key {
-                self.config
-                    .edit(|config| config.set_light(&persistent_key, setup.settings));
+                self.config.edit(|config| {
+                    config.edit_device(&persistent_key, |device| {
+                        device.light = Some(setup.settings);
+                    });
+                });
                 if let Some(entry) = self.devices.sessions.get_mut(key) {
                     entry.light.volatile_settings = None;
                 }
@@ -456,8 +459,9 @@ impl AppState {
             if let Some(entry) = self.devices.sessions.get_mut(key) {
                 entry.light.volatile_settings = None;
             }
-            self.config
-                .edit(|config| config.set_light(&persistent_key, accepted));
+            self.config.edit(|config| {
+                config.edit_device(&persistent_key, |device| device.light = Some(accepted));
+            });
             self.persist_and_reload("partial light");
         } else {
             self.devices
@@ -500,7 +504,7 @@ impl AppState {
             .sessions
             .get(key)
             .and_then(|entry| entry.light.volatile_settings)
-            .or_else(|| self.config.light(key.as_str()))
+            .or_else(|| self.config.device(key.as_str()).light)
     }
 
     /// Keep each change made on a light itself as its setting, as Options+ does. A
@@ -545,7 +549,8 @@ impl AppState {
                 if let Some(entry) = self.devices.sessions.get_mut(&runtime_key) {
                     entry.light.volatile_settings = None;
                 }
-                self.config.edit(|config| config.set_light(&key, adopted));
+                self.config
+                    .edit(|config| config.edit_device(&key, |device| device.light = Some(adopted)));
                 saved = true;
             } else {
                 self.devices
@@ -686,7 +691,8 @@ impl AppState {
                 entry.light.volatile_settings = None;
             }
             let chosen = chosen_light(&key, previous, light);
-            self.config.edit(|config| config.set_light(&key, light));
+            self.config
+                .edit(|config| config.edit_device(&key, |device| device.light = Some(light)));
             self.persist_and_reload_choosing("light", chosen);
         } else {
             self.devices
@@ -772,7 +778,8 @@ impl AppState {
                 power: true,
                 ..ChosenLight::default()
             };
-            self.config.edit(|config| config.set_light(&key, light));
+            self.config
+                .edit(|config| config.edit_device(&key, |device| device.light = Some(light)));
             self.persist_and_reload_choosing("manual light power", vec![chosen]);
         }
         events

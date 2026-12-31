@@ -1,7 +1,7 @@
 id: core-config-device-entry-owner
 language: rust
 severity: error
-message: Use Config::device_mut in config.rs to create a device entry.
+message: Use Config::edit_device in config.rs to create a device entry.
 files:
   - crates/openlogi-core/src/config/**/*.rs
 rule:

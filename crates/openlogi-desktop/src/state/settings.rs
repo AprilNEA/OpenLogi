@@ -163,7 +163,7 @@ impl AppState {
     /// Whether OpenLogi manages `key` (capture + volatile re-apply).
     #[must_use]
     pub fn device_enabled(&self, key: &str) -> bool {
-        self.config.device_enabled(key)
+        self.config.device(key).enabled
     }
 
     /// The record key is distinct per live serial-less camera even though their
@@ -184,11 +184,13 @@ impl AppState {
             "" => None,
             name => Some(name.to_string()),
         };
-        if self.config.device_custom_name(record_key) == custom_name.as_deref() {
+        if self.config.device(record_key).custom_name.as_deref() == custom_name.as_deref() {
             return StateEvent::InventoryChanged.into();
         }
         self.config.edit(|config| {
-            config.set_device_custom_name(record_key, custom_name.clone());
+            config.edit_device(record_key, |device| {
+                device.custom_name.clone_from(&custom_name);
+            });
         });
         if !self.persist_config("device name") {
             return StateEvent::InventoryChanged.into();
@@ -210,11 +212,11 @@ impl AppState {
     pub fn commit_device_enabled(&mut self, key: &SettingsKey, enabled: bool) -> StateEvents {
         let events = StateEvent::DeviceConfigChanged(key.device_key().clone()).into();
         let key = key.as_str();
-        if self.config.device_enabled(key) == enabled {
+        if self.config.device(key).enabled == enabled {
             return events;
         }
         self.config
-            .edit(|config| config.set_device_enabled(key, enabled));
+            .edit(|config| config.edit_device(key, |device| device.enabled = enabled));
         self.persist_and_reload("device enabled");
         events
     }
