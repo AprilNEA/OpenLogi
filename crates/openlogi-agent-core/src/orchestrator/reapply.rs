@@ -283,6 +283,10 @@ impl Orchestrator {
     /// disabled keyboard, and a host-mode colour still on its way must not
     /// cover it: the hand-back supersedes the write, or clears it if it was
     /// faster.
+    ///
+    /// `online` is not asked: the keyboard has just taken the mode write, and
+    /// the inventory that lists it as back can arrive later. The reconnect
+    /// reapply that follows paints only a saved colour.
     pub(super) fn lighting_after_mode(
         &self,
         route: &DeviceRoute,
@@ -291,7 +295,7 @@ impl Orchestrator {
         let dev = self
             .devices
             .iter()
-            .find(|dev| dev.online && dev.route.as_ref() == Some(route))
+            .find(|dev| dev.route.as_ref() == Some(route))
             .filter(|dev| dev.capabilities.is_some_and(|c| c.lighting))?;
         let enabled = self.config.device(&dev.config_key).enabled;
         let saved = self

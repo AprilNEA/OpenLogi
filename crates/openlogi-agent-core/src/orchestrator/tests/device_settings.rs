@@ -1568,11 +1568,15 @@ fn a_mode_move_owes_the_keyboard_its_colour() {
             Some(AfterMode::Paint(saved.clone()))
         );
     }
-    let mut offline = lit(true);
-    offline.online = false;
-    assert_eq!(owed(&config, offline, OnboardMode::Host), None);
 
     let unset = Config::default();
+    let mut returning = lit(true);
+    returning.online = false;
+    assert_eq!(
+        owed(&unset, returning, OnboardMode::Host),
+        Some(AfterMode::Paint(Lighting::default())),
+        "a keyboard can answer before inventory lists it as online again"
+    );
     assert_eq!(
         owed(&unset, lit(true), OnboardMode::Host),
         Some(AfterMode::Paint(Lighting::default()))
