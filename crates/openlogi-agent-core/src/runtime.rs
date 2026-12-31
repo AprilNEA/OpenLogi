@@ -581,8 +581,8 @@ fn log_bound_action(control: &PressControl, action: &Action) {
 /// it returns to the DPI read from the mouse before the shift.
 #[derive(Default)]
 struct HeldDpiShifts {
-    by_press: HashMap<PressToken, String>,
-    by_device: HashMap<String, HeldDpiShift>,
+    by_press: HashMap<PressToken, DeviceRoute>,
+    by_device: HashMap<DeviceRoute, HeldDpiShift>,
 }
 
 struct HeldDpiShift {
@@ -614,7 +614,7 @@ impl HeldDpiShifts {
             debug!("no DPI presets or target — DPI shift ignored");
             return;
         };
-        let device = route.to_string();
+        let device = route.clone();
         self.by_press.insert(press.clone(), device.clone());
         if let Some(held) = self.by_device.get_mut(&device) {
             held.presses += 1;
