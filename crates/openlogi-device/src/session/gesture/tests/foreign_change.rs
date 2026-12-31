@@ -38,6 +38,8 @@ type OtherClient = Arc<Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>>;
 struct Wheel {
     mode: u8,
     unit_id: UnitId,
+    /// Every read of the unit ID answers with this error.
+    unit_error: Option<ErrorType>,
     disrupt_after: Option<(RepairWrite, Disruption)>,
     button_errors: BTreeMap<(u16, u8), ErrorType>,
     /// The next read of the first control is answered with the second one's
@@ -63,6 +65,8 @@ enum Disruption {
     Suspend(crate::DeviceIoSignal),
     /// The receiver stops naming the mouse.
     HideUnit,
+    /// The mouse starts to refuse unit ID reads.
+    RefuseUnit,
     /// Another mouse, with native settings, takes the receiver slot.
     ReplaceMouse,
 }
@@ -74,6 +78,7 @@ impl Wheel {
                 Disruption::Reset => self.reset(buttons),
                 Disruption::Suspend(signal) => assert!(signal.suspend()),
                 Disruption::HideUnit => self.unit_id = UnitId::UNKNOWN,
+                Disruption::RefuseUnit => self.unit_error = Some(ErrorType::Unsupported),
                 Disruption::ReplaceMouse => {
                     self.unit_id = REPLACEMENT_UNIT;
                     self.reset(buttons);
@@ -136,8 +141,11 @@ fn wireless_mouse(
             (0, 0) if id == ThumbwheelFeature::ID && wheel.is_some() => response[4] = 3,
             (0, 0) if id == 0x0003 && wheel.is_some() => response[4] = 4,
             (4, 0) => {
-                response[5..9]
-                    .copy_from_slice(wheel.as_ref().unwrap().lock().unwrap().unit_id.as_bytes());
+                let wheel = wheel.as_ref().unwrap().lock().unwrap();
+                if let Some(error) = wheel.unit_error {
+                    return Some(feature_error(request, error.into()));
+                }
+                response[5..9].copy_from_slice(wheel.unit_id.as_bytes());
             }
             (0, 0) => {}
             (3, 0) => response[4..9].copy_from_slice(&[0, 20, 0, 120, 1]),
@@ -1064,6 +1072,107 @@ async fn zero_receiver_unit_allows_capture_but_never_adopts_a_later_identity() {
 }
 
 #[tokio::test]
+async fn a_refused_bolt_identity_at_arming_keeps_capture_without_idle_repair() {
+    assert_capture_without_idle_repair(bolt_route(), ErrorType::InvalidArgument).await;
+}
+
+#[tokio::test]
+async fn a_refused_unifying_identity_at_arming_keeps_capture_without_idle_repair() {
+    let route = DeviceRoute::Unifying {
+        receiver_uid: "receiver".into(),
+        slot: 1,
+    };
+    assert_capture_without_idle_repair(route, ErrorType::Unsupported).await;
+}
+
+async fn assert_capture_without_idle_repair(route: DeviceRoute, refusal: ErrorType) {
+    let (raw, handle, state, wheel) = create_mouse();
+    wheel.lock().unwrap().unit_error = Some(refusal);
+    let mut session = Session::start_on(raw, route).await;
+    wait_until_armed(&handle).await;
+    assert_captured(&state, &wheel);
+
+    assert_no_idle_repair_after_a_reset(&mut session, &handle, &state, &wheel).await;
+
+    session.stop().await;
+    assert_eq!(identity_reads(&handle.written_reports()), 1);
+}
+
+#[tokio::test]
+async fn a_refused_identity_before_the_wheel_repair_ends_idle_repair_for_the_session() {
+    let (mut session, handle, state, wheel) = create_test_context_on(bolt_route()).await;
+    let before = handle.written_reports().len();
+    lose_buttons(&state);
+    wheel.lock().unwrap().mode = 0;
+    wheel.lock().unwrap().unit_error = Some(ErrorType::InvalidArgument);
+
+    run_idle_probe(&mut session, &handle).await;
+
+    let reports = handle.written_reports()[before..].to_vec();
+    assert_eq!(identity_reads(&reports), 1);
+    assert_eq!(repair_count(&reports), 0);
+    assert_no_idle_repair_after_a_reset(&mut session, &handle, &state, &wheel).await;
+    session.stop().await;
+}
+
+#[tokio::test]
+async fn a_refused_identity_before_a_button_repair_ends_idle_repair_for_the_session() {
+    let (mut session, handle, state, wheel) = create_test_context_on(bolt_route()).await;
+    let before = handle.written_reports().len();
+    lose_buttons(&state);
+    wheel.lock().unwrap().mode = 0;
+    wheel.lock().unwrap().disrupt_after = Some((RepairWrite::Wheel, Disruption::RefuseUnit));
+
+    run_idle_probe(&mut session, &handle).await;
+
+    let reports = handle.written_reports()[before..].to_vec();
+    assert_eq!(identity_reads(&reports), 2, "the wheel and one button");
+    assert_eq!(repair_count(&reports), 1);
+    assert_last_repair(&reports, RepairWrite::Wheel);
+    assert_no_idle_repair_after_a_reset(&mut session, &handle, &state, &wheel).await;
+    session.stop().await;
+}
+
+/// The unit ID reads normally again, so only the session's own memory of the
+/// refusal can hold back a repair.
+async fn assert_no_idle_repair_after_a_reset(
+    session: &mut Session,
+    handle: &ReplayChannelHandle,
+    state: &ReportingState,
+    wheel: &Mutex<Wheel>,
+) {
+    wheel.lock().unwrap().unit_error = None;
+    lose_buttons(state);
+    wheel.lock().unwrap().mode = 0;
+    for _ in 0..2 {
+        let before = handle.written_reports().len();
+        run_idle_probe(session, handle).await;
+        let requests: Vec<_> = handle.written_reports()[before..]
+            .iter()
+            .map(|r| (r[2], r[3] >> 4))
+            .collect();
+        assert_eq!(requests, [(0, 1)], "only a root ping");
+    }
+}
+
+#[tokio::test]
+async fn idle_repair_retries_a_busy_receiver_identity() {
+    let (mut session, handle, state, wheel) = create_test_context_on(bolt_route()).await;
+    let before = handle.written_reports().len();
+    lose_buttons(&state);
+    wheel.lock().unwrap().mode = 0;
+    wheel.lock().unwrap().unit_error = Some(ErrorType::Busy);
+
+    run_idle_probe(&mut session, &handle).await;
+    assert_eq!(repair_count(&handle.written_reports()[before..]), 0);
+    wheel.lock().unwrap().unit_error = None;
+    run_idle_probe(&mut session, &handle).await;
+
+    assert_captured(&state, &wheel);
+    session.stop().await;
+}
+
+#[tokio::test]
 async fn idle_repair_checks_the_receiver_unit_before_each_write() {
     for (unit_id, expected_repairs) in [
         (ORIGINAL_UNIT, 3),
@@ -1209,6 +1318,13 @@ async fn assert_shutdown_waits_for_repair(feature: u8) {
     );
     assert_eq!(wheel.lock().unwrap().mode, 0);
     assert_eq!(state.lock().unwrap()[&GESTURE_CID].0, 0);
+}
+
+fn identity_reads(reports: &[Vec<u8>]) -> usize {
+    reports
+        .iter()
+        .filter(|r| (r[2], r[3] >> 4) == (4, 0))
+        .count()
 }
 
 fn repair_count(reports: &[Vec<u8>]) -> usize {
