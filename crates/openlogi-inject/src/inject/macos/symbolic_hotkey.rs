@@ -1,10 +1,10 @@
 use std::ffi::{c_int, c_uint, c_ushort, c_void};
 
-use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
-use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+use core_graphics::event::CGEventFlags;
 
 use super::super::space_switch::Direction;
-use super::{HeldKey, HeldModifiers, KeyPhase, app_services_symbol, post_event};
+use super::event::SyntheticEvent;
+use super::{HeldKey, HeldModifiers, KeyPhase, app_services_symbol};
 
 /// "Save picture of screen as a file", ⌘⇧3 by default.
 const SCREENSHOT_TO_FILE: u32 = 28;
@@ -96,7 +96,7 @@ impl SpaceShortcut {
             let needs_flags = needs_arrow_flags(self.virtual_key, self.flags);
             for edge in edges {
                 if needs_flags || !super::virtual_keyboard::edge(edge.virtual_key, edge.phase) {
-                    super::post_synthetic_keyboard_cg_event(&edge.event);
+                    edge.event.post();
                 }
             }
             true
@@ -119,7 +119,7 @@ pub(super) fn post_keystroke(virtual_key: u16, flags: CGEventFlags) {
             return;
         };
         for edge in edges {
-            super::post_synthetic_keyboard_cg_event(&edge.event);
+            edge.event.post();
         }
     });
 }
@@ -127,7 +127,7 @@ pub(super) fn post_keystroke(virtual_key: u16, flags: CGEventFlags) {
 struct KeyEdge {
     virtual_key: u16,
     phase: KeyPhase,
-    event: CGEvent,
+    event: SyntheticEvent,
 }
 
 impl KeyEdge {
@@ -252,24 +252,10 @@ fn post_symbolic_hotkey(hotkey: u32) {
 }
 
 fn post_key(vk: u16, modifiers: u32) {
-    let Ok(src) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
-        tracing::warn!("CGEventSource::new failed for symbolic hotkey");
-        return;
-    };
-    let Ok(down) = CGEvent::new_keyboard_event(src.clone(), vk, true) else {
-        tracing::warn!(vk, "CGEvent::new_keyboard_event(down) failed");
-        return;
-    };
     let flags = CGEventFlags::from_bits_truncate(u64::from(modifiers));
-    down.set_flags(flags);
-    post_event(&down, CGEventTapLocation::Session);
-
-    let Ok(up) = CGEvent::new_keyboard_event(src, vk, false) else {
-        tracing::warn!(vk, "CGEvent::new_keyboard_event(up) failed");
-        return;
-    };
-    up.set_flags(flags);
-    post_event(&up, CGEventTapLocation::Session);
+    for edge in SyntheticEvent::tap(vk, flags).into_iter().flatten() {
+        edge.post_to_session();
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -331,12 +317,10 @@ mod tests {
 
     use core_graphics::event::{CGEventFlags, CGEventType, EventField};
 
-    use super::super::{
-        clear_posted_cg_events, take_posted_cg_events, virtual_keyboard::FakeVirtualKeyboard,
-    };
+    use super::super::{event::posted, virtual_keyboard::FakeVirtualKeyboard};
     use super::{
         HeldKey, HeldModifiers, HotkeyRestore, KeyEdge, KeyPhase, SpaceShortcut, keystroke,
-        needs_arrow_flags,
+        needs_arrow_flags, post_key,
     };
 
     const NONE: CGEventFlags = CGEventFlags::CGEventFlagNull;
@@ -351,10 +335,10 @@ mod tests {
     /// guard routes arrow edges through the virtual HID keyboard again.
     #[test]
     fn space_shortcut_control_arrows_use_cg_events_without_virtual_hid() {
-        clear_posted_cg_events();
+        posted::clear();
         let fake_vk = FakeVirtualKeyboard::install();
         for &(vk, flags) in &[(0x7b, CONTROL), (0x7c, CONTROL | FN)] {
-            clear_posted_cg_events();
+            posted::clear();
             let shortcut = SpaceShortcut {
                 virtual_key: vk,
                 flags,
@@ -366,20 +350,31 @@ mod tests {
                 "virtual HID must not carry Space-shortcut arrows (reverts at \
                  `symbolic_hotkey.rs` `SpaceShortcut::post` guard)"
             );
-            let posted = take_posted_cg_events();
-            let arrows: Vec<_> = posted
+            let events = posted::take();
+            let arrows: Vec<_> = events
                 .iter()
-                .filter(|edge| edge.keycode == i64::from(vk))
+                .filter(|edge| {
+                    edge.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE)
+                        == i64::from(vk)
+                })
                 .collect();
             assert_eq!(
                 arrows.len(),
                 2,
                 "balanced arrow key-down and key-up CGEvents"
             );
-            assert!(arrows.iter().any(|edge| edge.down));
-            assert!(arrows.iter().any(|edge| !edge.down));
+            assert!(
+                arrows
+                    .iter()
+                    .any(|edge| matches!(edge.get_type(), CGEventType::KeyDown))
+            );
+            assert!(
+                arrows
+                    .iter()
+                    .any(|edge| matches!(edge.get_type(), CGEventType::KeyUp))
+            );
             for edge in arrows {
-                assert!(edge.flags.contains(CONTROL | FN | PAD));
+                assert!(edge.get_flags().contains(CONTROL | FN | PAD));
             }
         }
     }
@@ -581,6 +576,33 @@ mod tests {
             assert_eq!(
                 edge.event
                     .get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA),
+                crate::SYNTHETIC_EVENT_USER_DATA
+            );
+        }
+    }
+
+    #[test]
+    fn a_system_hotkey_goes_out_as_a_tagged_press_and_release() {
+        posted::clear();
+        let flags = CGEventFlags::CGEventFlagCommand | CGEventFlags::CGEventFlagShift;
+        post_key(
+            0x14,
+            u32::try_from(flags.bits()).expect("a hotkey's mask is 32 bits"),
+        );
+        let events = posted::take();
+        let kinds: Vec<_> = events.iter().map(|event| event.get_type() as u32).collect();
+        assert_eq!(
+            kinds,
+            [CGEventType::KeyDown as u32, CGEventType::KeyUp as u32]
+        );
+        for event in &events {
+            assert_eq!(
+                event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE),
+                0x14
+            );
+            assert_eq!(event.get_flags(), flags);
+            assert_eq!(
+                event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA),
                 crate::SYNTHETIC_EVENT_USER_DATA
             );
         }

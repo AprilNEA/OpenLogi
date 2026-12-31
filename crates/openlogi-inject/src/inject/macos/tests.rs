@@ -1,12 +1,12 @@
 use std::sync::PoisonError;
 
 use core_graphics::event::{CGEventFlags, CGEventType, EventField};
-use openlogi_core::binding::{KeyboardUsage, Shortcut};
+use openlogi_core::binding::{KeyboardUsage, MouseButton, Shortcut};
 
 use super::{
-    HELD_KEY_PRESSES, LOCK_SCREEN_CHORD, TYPED_TEXT_KEYS, clear_posted_cg_events, combo,
-    held_key_event, hid_usage_to_macos, key_event, post_key, take_posted_cg_events, text_events,
-    typed_text_key, virtual_keyboard,
+    HELD_KEY_PRESSES, LOCK_SCREEN_CHORD, TYPED_TEXT_KEYS, combo, dispatch_click, event::posted,
+    held_key_event, hid_usage_to_macos, key_event, post_key, text_events, typed_text_key,
+    virtual_keyboard,
 };
 use crate::inject::{HeldKey, HeldModifiers, KeyPhase, parse_shortcut};
 
@@ -20,31 +20,41 @@ const RIGHT_ARROW: u16 = 0x7c;
 /// ⌃←/⌃→ go through the installed virtual HID keyboard and lose arrow flags.
 #[test]
 fn post_key_control_arrows_use_cg_events_without_virtual_hid() {
-    clear_posted_cg_events();
+    posted::clear();
     let fake_vk = virtual_keyboard::FakeVirtualKeyboard::install();
     for &(vk, flags) in &[(LEFT_ARROW, CONTROL), (RIGHT_ARROW, CONTROL | FN)] {
-        clear_posted_cg_events();
+        posted::clear();
         post_key(vk, flags);
         assert_eq!(
             fake_vk.hid_report_count(),
             0,
             "virtual HID must not carry ⌃←/⌃→ (reverts at `macos.rs` `post_key` guard)"
         );
-        let posted = take_posted_cg_events();
-        let arrows: Vec<_> = posted
+        let events = posted::take();
+        let arrows: Vec<_> = events
             .iter()
-            .filter(|edge| edge.keycode == i64::from(vk))
+            .filter(|edge| {
+                edge.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE) == i64::from(vk)
+            })
             .collect();
         assert_eq!(
             arrows.len(),
             2,
             "balanced key-down and key-up CGEvents for the arrow"
         );
-        assert!(arrows.iter().any(|edge| edge.down));
-        assert!(arrows.iter().any(|edge| !edge.down));
+        assert!(
+            arrows
+                .iter()
+                .any(|edge| matches!(edge.get_type(), CGEventType::KeyDown))
+        );
+        assert!(
+            arrows
+                .iter()
+                .any(|edge| matches!(edge.get_type(), CGEventType::KeyUp))
+        );
         for edge in arrows {
             assert!(
-                edge.flags.contains(CONTROL | FN | PAD),
+                edge.get_flags().contains(CONTROL | FN | PAD),
                 "arrow flags must reach WindowServer as CGEvents"
             );
         }
@@ -196,6 +206,40 @@ fn keypad_events_keep_their_identity_on_both_edges() {
         for phase in [KeyPhase::Down, KeyPhase::Up] {
             let event = key_event(vk, modifiers, phase).expect("a keyboard event");
             assert_eq!(event.get_flags(), modifiers, "keycode {vk:#04x}");
+        }
+    }
+}
+
+/// Apps tell the buttons past the second apart only by their number, and the
+/// hook skips the click only by its tag.
+#[test]
+fn a_click_goes_out_as_a_tagged_press_and_release_of_its_button() {
+    use CGEventType::{
+        LeftMouseDown, LeftMouseUp, OtherMouseDown, OtherMouseUp, RightMouseDown, RightMouseUp,
+    };
+    for (button, expected, number) in [
+        (MouseButton::Left, [LeftMouseDown, LeftMouseUp], 0),
+        (MouseButton::Right, [RightMouseDown, RightMouseUp], 1),
+        (MouseButton::Middle, [OtherMouseDown, OtherMouseUp], 2),
+        (MouseButton::Back, [OtherMouseDown, OtherMouseUp], 3),
+        (MouseButton::Forward, [OtherMouseDown, OtherMouseUp], 4),
+    ] {
+        posted::clear();
+        dispatch_click(button);
+        let events = posted::take();
+        let kinds: Vec<_> = events.iter().map(|event| event.get_type() as u32).collect();
+        assert_eq!(kinds, expected.map(|kind| kind as u32), "{button:?}");
+        for event in &events {
+            assert_eq!(
+                event.get_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER),
+                number,
+                "{button:?}"
+            );
+            assert_eq!(
+                event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA),
+                crate::SYNTHETIC_EVENT_USER_DATA,
+                "{button:?}"
+            );
         }
     }
 }
