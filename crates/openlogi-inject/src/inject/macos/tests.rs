@@ -61,23 +61,19 @@ fn hid_usages_map_to_macos_virtual_keys() {
     assert_eq!(hid_usage_to_macos(0xff), None);
 }
 
-/// Pin a handful of representative `Shortcut -> KeyCombo` rows so an
-/// edit to the table can't silently change what ⌘C sends. macOS and
-/// Linux only overlap on the letter-key chords: both `BrowserBack` and
-/// `Redo` differ across the three backends by design (see the module
-/// doc on `combo`), so each backend pins its own rows independently.
+/// macOS and Linux only overlap on the letter-key chords: both `BrowserBack`
+/// and `Redo` differ across the three backends by design, so each backend pins
+/// its own rows independently.
 #[test]
 fn combo_table_pins_representative_shortcuts() {
     assert_eq!(combo(Shortcut::Copy).rendered_label(), "Cmd+C");
     assert_eq!(combo(Shortcut::Redo).rendered_label(), "Cmd+Shift+Z");
     assert_eq!(combo(Shortcut::BrowserBack).rendered_label(), "Cmd+[");
     assert_eq!(combo(Shortcut::NextTab).rendered_label(), "Ctrl+Tab");
-    // hid_usage_to_macos must actually resolve every table entry, or a
-    // `Shortcut` silently no-ops instead of pressing anything (see
-    // `press_combo`'s warn-and-drop path). Iterates `Shortcut::ALL`
-    // rather than a hand-copied list, so a newly added `Shortcut`
-    // variant is checked here automatically instead of depending on
-    // someone remembering to extend a second, independent list.
+    // An unresolved table entry makes a `Shortcut` silently no-op instead of
+    // pressing anything (see `press_combo`'s warn-and-drop path). Iterates
+    // `Shortcut::ALL` rather than a hand-copied list, so a newly added variant is
+    // checked here automatically.
     for &shortcut in Shortcut::ALL {
         let key = combo(shortcut).key().code();
         assert!(
@@ -88,8 +84,7 @@ fn combo_table_pins_representative_shortcuts() {
 }
 
 /// Lock Screen is the one chord outside the `combo` table, so the table loop
-/// above never parses it. Pin it the same way: it must parse to the chord the
-/// Apple menu shows, and its key must resolve to a macOS virtual key.
+/// above never parses it.
 #[test]
 fn lock_screen_chord_parses_and_resolves() {
     let chord = parse_shortcut(LOCK_SCREEN_CHORD);
@@ -145,8 +140,7 @@ fn typed_text_releases_each_character_and_carries_no_modifier() {
     }
 }
 
-/// A key-up on a key a held chord keeps down would end that hold early, so
-/// typed text goes down on the next key no hold owns.
+/// A key-up on a key a held chord keeps down would end that hold early.
 #[test]
 fn typed_text_skips_a_key_a_held_chord_keeps_down() {
     let usage = KeyboardUsage::try_from(0x04).expect("0x04 is a valid keyboard usage");
@@ -162,8 +156,7 @@ fn typed_text_skips_a_key_a_held_chord_keeps_down() {
     assert_eq!(key, Some(TYPED_TEXT_KEYS[1]));
 }
 
-/// The hook skips a key edge only by this tag, so every edge the backend
-/// posts must carry it.
+/// The hook skips a key edge only by this tag.
 #[test]
 fn posted_key_edges_carry_the_synthetic_tag() {
     for phase in [KeyPhase::Down, KeyPhase::Up] {

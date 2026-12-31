@@ -1,9 +1,5 @@
-//! `openlogi snapshot` — grab one frame from a Logitech webcam to a PNG.
-//!
-//! Exercises the `openlogi-camera` capture path (the same primitive the GUI
-//! preview uses). Capturing needs Camera permission; from this unbundled CLI
-//! macOS may deny access (no `NSCameraUsageDescription`), which is reported
-//! rather than fatal.
+//! Capturing needs Camera permission; from this unbundled CLI macOS may deny
+//! access (no `NSCameraUsageDescription`), which is reported rather than fatal.
 
 use std::time::Duration;
 

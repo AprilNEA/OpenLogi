@@ -17,7 +17,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tracing::{debug, warn};
 
-/// The window-system choice captured before opening a transient indicator.
 #[derive(Clone, Copy)]
 pub(crate) enum IndicatorBackend {
     #[cfg(target_os = "linux")]
@@ -26,7 +25,6 @@ pub(crate) enum IndicatorBackend {
 }
 
 impl IndicatorBackend {
-    /// Prefer layer-shell only on Wayland and until the compositor refuses it.
     pub(crate) fn current() -> Self {
         #[cfg(target_os = "linux")]
         if placement::on_wayland() && !layer_shell_refused() {
@@ -35,7 +33,7 @@ impl IndicatorBackend {
         Self::Plain
     }
 
-    /// Window options in preference order, retaining the original as fallback.
+    /// In preference order, retaining the original as fallback.
     pub(crate) fn windows(self, plain: gpui::WindowOptions) -> Vec<gpui::WindowOptions> {
         match self {
             #[cfg(target_os = "linux")]
@@ -45,9 +43,6 @@ impl IndicatorBackend {
     }
 }
 
-/// Open the first of `alternatives` that shows a window, returning the first
-/// window it opened.
-///
 /// Each alternative is a whole set of windows, best first. Within a set, one
 /// window that fails to open must not sink the others; a set that opens none
 /// gives way to the next. A refusal the compositor repeats for the rest of the
@@ -87,8 +82,6 @@ async fn open_first_with<W, H>(
     None
 }
 
-/// Set once the compositor has refused a layer-shell surface.
-///
 /// GPUI binds the compositor's globals once, when it connects, so a refusal
 /// holds for the life of the process. Asking again would only be refused
 /// again, and each refused request leaves behind the `wl_surface` GPUI
@@ -96,8 +89,8 @@ async fn open_first_with<W, H>(
 #[cfg(target_os = "linux")]
 static LAYER_SHELL_REFUSED: AtomicBool = AtomicBool::new(false);
 
-/// Whether `error` is the compositor refusing a layer-shell surface, which
-/// it then does for the rest of the process. A refusal is remembered.
+/// The compositor then refuses for the rest of the process, so a refusal is
+/// remembered.
 #[cfg(target_os = "linux")]
 fn refused_for_good(error: &anyhow::Error) -> bool {
     let refused = error
@@ -115,8 +108,6 @@ const fn refused_for_good(_error: &anyhow::Error) -> bool {
     false
 }
 
-/// Whether the compositor has refused a layer-shell surface, so asking for
-/// another is pointless.
 #[cfg(target_os = "linux")]
 pub(crate) fn layer_shell_refused() -> bool {
     LAYER_SHELL_REFUSED.load(Ordering::Relaxed)
@@ -164,9 +155,6 @@ fn configure_ring_ns_window(window: &objc2_app_kit::NSWindow) {
     }
 }
 
-/// Make the transparent ring panel borderless, remove its native shadow, and
-/// keep a click on it from making it the key window.
-///
 /// A panel becomes key when it is clicked unless it becomes key only if
 /// needed, and a key non-activating panel takes the keyboard from the
 /// frontmost app. The agent posts a slot's shortcut while the clicked ring is
@@ -185,8 +173,8 @@ pub fn configure_windows() {
     }
 }
 
-/// Height of the primary `NSScreen` in AppKit points, used to convert
-/// CoreGraphics global top-left coordinates to AppKit global bottom-left space.
+/// In AppKit points. Converts CoreGraphics' global top-left coordinates to
+/// AppKit's global bottom-left space.
 #[cfg(target_os = "macos")]
 pub(crate) fn primary_screen_height() -> Option<f64> {
     use objc2::MainThreadMarker;
@@ -198,8 +186,6 @@ pub(crate) fn primary_screen_height() -> Option<f64> {
         .map(|screen| screen.frame().size.height)
 }
 
-/// Retained main-thread AppKit handles for the reused macOS Actions Ring panel.
-///
 /// Operations that trigger AppKit resize/move/display delegate callbacks
 /// (`setFrame:display:`, `display`) run on this handle **outside** `App::update`
 /// so GPUI's synchronous callbacks can borrow `App` cleanly to resync scale
@@ -212,8 +198,8 @@ pub(crate) struct MacRingWindow {
 
 #[cfg(target_os = "macos")]
 impl MacRingWindow {
-    /// Configure the panel style and draw once while ordered out so Metal
-    /// pipelines and SVG assets are warm before the first invocation.
+    /// Draws once while ordered out so Metal pipelines and SVG assets are warm
+    /// before the first invocation.
     pub(crate) fn warm_up(&self) {
         configure_ring_ns_window(&self.window);
         self.view.setNeedsDisplay(true);
@@ -221,9 +207,6 @@ impl MacRingWindow {
         self.window.orderOut(None);
     }
 
-    /// Reposition and resize the reused panel to `rect`, render the updated
-    /// `RingView` synchronously while off screen, then order it front without
-    /// activating the app.
     pub(crate) fn place_and_show(&self, rect: placement::CocoaRect) {
         use objc2_foundation::{NSPoint, NSRect, NSSize};
 
@@ -246,9 +229,7 @@ impl MacRingWindow {
     }
 }
 
-/// Resolve the live AppKit `NSWindow` and `NSView` backing a GPUI `Window`.
-///
-/// Returns `None` for headless test windows or off the main thread.
+/// `None` for headless test windows or off the main thread.
 #[cfg(target_os = "macos")]
 #[expect(
     unsafe_code,
@@ -277,8 +258,6 @@ pub(crate) fn mac_ring_window(window: &gpui::Window) -> Option<MacRingWindow> {
     })
 }
 
-/// Order a reused ring window off screen without destroying it.
-///
 /// AppKit notifies GPUI's `windowDidChangeOcclusionState:` without `Visible`,
 /// which stops `CVDisplayLink` until the panel is ordered front again.
 #[cfg(target_os = "macos")]
@@ -296,8 +275,7 @@ pub fn configure_application() {}
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn configure_windows() {}
 
-/// Owner of the native click-away event monitor; dropping it removes the
-/// monitor. Create and drop on the main thread.
+/// Create and drop on the main thread.
 #[cfg(target_os = "macos")]
 pub struct ClickAwayMonitor(objc2::rc::Retained<objc2::runtime::AnyObject>);
 
@@ -314,9 +292,6 @@ impl Drop for ClickAwayMonitor {
     }
 }
 
-/// Invoke `on_mouse_down` for every mouse-down that macOS delivers to *other*
-/// applications, for as long as the returned monitor is held.
-///
 /// Global `NSEvent` monitors never see events routed to this process's own
 /// windows and cannot consume the events they observe — together exactly the
 /// ring's click-away contract: clicks on the ring keep hitting the GPUI
@@ -348,12 +323,12 @@ pub fn watch_clicks_outside(_on_mouse_down: impl Fn() + 'static) -> Option<Click
     None
 }
 
-/// One display's global geometry, in the same top-left-origin global point
-/// space that `openlogi_hook::cursor_position()` reports.
+/// In the same top-left-origin global point space that
+/// `openlogi_hook::cursor_position()` reports.
 #[cfg(not(target_os = "windows"))]
 pub struct CursorDisplay {
-    /// Native display id; on macOS the `CGDirectDisplayID`, numerically equal
-    /// to GPUI's `DisplayId` for the same display.
+    /// On macOS the `CGDirectDisplayID`, numerically equal to GPUI's `DisplayId`
+    /// for the same display.
     pub id: u64,
     /// Global origin (top-left corner) of the display, in points.
     pub origin: (f64, f64),
@@ -361,8 +336,6 @@ pub struct CursorDisplay {
     pub size: (f64, f64),
 }
 
-/// Find the display whose global bounds contain the point `(x, y)`.
-///
 /// GPUI's `PlatformDisplay::bounds()` zeroes every display's origin (window
 /// bounds are display-relative), so mapping a global cursor position to its
 /// display has to go through CoreGraphics.
@@ -405,12 +378,9 @@ pub fn display_containing(_x: f64, _y: f64) -> Option<CursorDisplay> {
     None
 }
 
-/// The part of `display` that windows may use — without the menu bar and the
-/// Dock — in the display's own top-left-origin points.
-///
-/// AppKit reports this per `NSScreen`, in its own bottom-left-origin global
-/// space; [`placement::usable_in_display`] finds the screen that is `display`
-/// and translates.
+/// Without the menu bar and the Dock, in the display's own top-left-origin
+/// points. AppKit reports this per `NSScreen`, in its own bottom-left-origin
+/// global space.
 #[cfg(target_os = "macos")]
 pub fn usable_area(display: &CursorDisplay) -> Option<gpui::Bounds<gpui::Pixels>> {
     use objc2::MainThreadMarker;
@@ -453,11 +423,9 @@ mod tests {
 
     use super::*;
 
-    /// A window that opens as `name`, or fails to with `reason`.
     type Attempt = (&'static str, Result<(), &'static str>);
 
-    /// Open `alternatives`, recording each window tried; `refusal` is the one
-    /// failure the compositor repeats for good.
+    /// `refusal` is the one failure the compositor repeats for good.
     fn open(
         alternatives: Vec<Vec<Attempt>>,
         refusal: &'static str,

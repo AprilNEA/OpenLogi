@@ -36,7 +36,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # The GitHub App credentials and the Crowdin token, in one read.
       - name: Load the automation 1Password Environment
         uses: AprilNEA/actions/op-environment@3ffb3374a171f06ccfd28fcebc687c9f58516e9b # v1.0.0
         with:

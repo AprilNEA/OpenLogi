@@ -204,8 +204,7 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
         }));
 
         for _ in 0..3 {
-            // Poll the actual manager and its detached forwarder/session tasks
-            // through repeated failures. Each poll must return to event wait.
+            // Through repeated failures, each poll must return to event wait.
             for _ in 0..4 {
                 assert!(poll_once(&mut manager).await.is_none());
                 tokio::task::yield_now().await;
@@ -282,9 +281,8 @@ async fn input_accepted_during_restoration_precedes_session_done() {
     }
 }
 
-/// #2158: the session's own forwarder tells the hook which buttons it
-/// diverted, before it forwards any press reported after that, and the hook
-/// gets them back once the session's inputs are drained.
+/// #2158: the hook must know a button's owner before the kernel's echo of its
+/// first press arrives.
 #[tokio::test]
 async fn diverted_buttons_are_published_before_the_sessions_presses() {
     let id = session_id(7);
@@ -1025,7 +1023,6 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
         "a pointer-only refresh must not end the hold that caused it"
     );
 
-    // A real binding change still ends every admitted press.
     let mut rebound = moved;
     rebound.dispatch.gesture_bindings.insert(
         ButtonId::GestureButton,

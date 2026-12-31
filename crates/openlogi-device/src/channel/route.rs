@@ -1,12 +1,6 @@
-//! Opening the HID++ channel that reaches a [`DeviceRoute`].
-//!
 //! [`DeviceRoute`] itself is pure addressing data with no I/O — it lives in
 //! `openlogi_core::hid::route` so the GUI can depend on it without linking
-//! this crate's transport. This module re-exports it and adds
-//! [`open_route_channel`]: both the write path ([`crate::write`]) and the
-//! capture session ([`crate::session::gesture`]) resolve a route to an open channel
-//! through it, so the Bolt-vs-direct branch lives in exactly one place. A
-//! raw-HID route is found with [`find_raw_route_node`] instead.
+//! this crate's transport.
 
 use std::sync::Arc;
 
@@ -27,12 +21,9 @@ use crate::backend::{BackendError, HidBackend, NodeInfo};
 use crate::host_lock::{RECEIVER_REGISTER_TIMEOUT, lock_receiver_registers};
 use crate::write::WriteError;
 
-/// Enumerate HID++ candidates and open the channel that reaches `route`.
-///
-/// For a Bolt route this is the receiver channel (the caller addresses the
-/// device through its slot via [`DeviceRoute::device_index`]); for a direct
-/// route it is the device's own channel. Returns `None` when nothing matching
-/// is currently connected.
+/// The Bolt-vs-direct branch lives in exactly this one place. For a Bolt route
+/// this is the receiver channel (the caller addresses the device through its slot
+/// via [`DeviceRoute::device_index`]).
 ///
 /// Matching a receiver route reads the receiver's unique id, a HID++ 1.0
 /// register read, so it takes the receiver's register phase
@@ -106,12 +97,9 @@ pub(crate) async fn open_route_channel(
     Ok(None)
 }
 
-/// The one enumerated node a raw-HID `route` addresses, or `None` when it is
-/// not connected (or `route` is not a raw-HID route).
-///
-/// A raw route is addressed by its full HID identity tuple, and two nodes
-/// answering to the same tuple cannot be told apart — that is an error, not
-/// a coin toss.
+/// `None` also when `route` is not a raw-HID route. Two nodes answering to the
+/// same HID identity tuple cannot be told apart — that is an error, not a coin
+/// toss.
 pub(crate) async fn find_raw_route_node(
     backend: &dyn HidBackend,
     route: &DeviceRoute,

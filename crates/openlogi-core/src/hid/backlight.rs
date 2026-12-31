@@ -12,8 +12,6 @@ use serde::ser::SerializeStruct as _;
 use serde::{Deserialize, Serialize};
 use thiserror::Error as ThisError;
 
-/// How the firmware decides the backlight brightness level.
-///
 /// Crosses the agent↔GUI IPC, where serde encodes the variant *index*, so
 /// variant order is wire format — changes require a `PROTOCOL_VERSION` bump
 /// (guarded by `openlogi-ipc/tests/wire_format.rs`).
@@ -30,15 +28,13 @@ pub enum BacklightMode {
     PermanentManual,
 }
 
-/// Why the backlight is in its current state, as reported by the device.
-///
 /// Crosses the agent↔GUI IPC, where serde encodes the variant *index*, so
 /// variant order is wire format — changes require a `PROTOCOL_VERSION` bump
 /// (guarded by `openlogi-ipc/tests/wire_format.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BacklightStatus {
-    /// Turned off by software — the LEDs stay dark regardless of ambient
-    /// light or hand proximity.
+    /// Turned off by software: dark regardless of ambient light or hand
+    /// proximity.
     DisabledBySoftware,
     /// Turned off because the battery is critically low.
     DisabledByCriticalBattery,
@@ -53,17 +49,16 @@ pub enum BacklightStatus {
     PermanentManual,
 }
 
-/// Snapshot of a keyboard's backlight, merged from the `0x1982`
-/// `getBacklightConfig` and `getBacklightInfo` responses.
+/// Merged from the `0x1982` `getBacklightConfig` and `getBacklightInfo`
+/// responses.
 ///
 /// Crosses the agent↔GUI IPC, so field order is wire format — changes require
 /// a `PROTOCOL_VERSION` bump (guarded by
 /// `openlogi-ipc/tests/wire_format.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BacklightState {
-    /// Whether the backlight system is enabled at all. When `false` the
-    /// firmware keeps the LEDs dark no matter what the sensors report, and
-    /// [`Self::status`] reads [`BacklightStatus::DisabledBySoftware`].
+    /// When `false` the firmware keeps the LEDs dark no matter what the sensors
+    /// report, and [`Self::status`] reads [`BacklightStatus::DisabledBySoftware`].
     pub enabled: bool,
     /// How the level is chosen while the backlight is enabled.
     pub mode: BacklightMode,
@@ -73,8 +68,7 @@ pub struct BacklightState {
     pub current_level: u8,
     /// Number of user-selectable brightness levels the device reports.
     pub nb_levels: u8,
-    /// Whether battery saving is on: the firmware turns the backlight off
-    /// when the battery runs low.
+    /// The firmware turns the backlight off when the battery runs low.
     ///
     /// `serde(default)` only keeps recorded JSON fixtures that predate the
     /// field loading; the IPC encoding always carries it.
@@ -90,16 +84,12 @@ pub struct BacklightState {
     /// duration or reports none. A value outside the steps the panel is
     /// showing is still reported as stored — a longer timer stays visible
     /// instead of being snapped to 30 seconds.
-    ///
-    /// `serde(default)` only keeps recorded JSON fixtures that predate the
-    /// field loading; the IPC encoding always carries it.
     #[serde(default)]
     pub duration: Option<BacklightDuration>,
 }
 
 bitflags::bitflags! {
-    /// What software may change on a keyboard backlight beyond turning it on
-    /// or off, derived from the `0x1982` capability bits and feature version.
+    /// What software may change beyond turning the backlight on or off.
     ///
     /// A bit set: the offers are independent — the `0x1982` layout reports
     /// some without others, and a named-field struct of bools is exactly the
@@ -135,10 +125,8 @@ impl Default for BacklightControls {
 }
 
 impl BacklightControls {
-    /// Whether `change` is one this keyboard accepts, ignoring the level
-    /// range and the duration range: [`BacklightChange::Level`] also needs a
-    /// level below [`BacklightState::nb_levels`], and
-    /// [`BacklightChange::Duration`] a validated timer.
+    /// Ignores the level range: [`BacklightChange::Level`] also needs a level
+    /// below [`BacklightState::nb_levels`].
     #[must_use]
     pub const fn allow(self, change: BacklightChange) -> bool {
         match change {
@@ -151,9 +139,7 @@ impl BacklightControls {
     }
 }
 
-/// Field names of the object shape recorded profiles carry: the released
-/// three fields, `duration` new here. Records from released builds have no
-/// `duration` key.
+/// Records from released builds have no `duration` key.
 const CONTROLS_FIELDS: [&str; 4] = ["automatic", "level", "power_save", "duration"];
 
 impl Serialize for BacklightControls {
@@ -162,9 +148,7 @@ impl Serialize for BacklightControls {
         S: serde::Serializer,
     {
         if serializer.is_human_readable() {
-            // The released three-field object, written back through this
-            // build's `duration` bit; a re-recorded profile is a release
-            // record plus its `duration` key.
+            // A re-recorded profile is a release record plus its `duration` key.
             let mut object = serializer.serialize_struct("BacklightControls", 4)?;
             object.serialize_field("automatic", &self.contains(Self::AUTOMATIC))?;
             object.serialize_field("level", &self.contains(Self::LEVEL))?;
@@ -172,7 +156,6 @@ impl Serialize for BacklightControls {
             object.serialize_field("duration", &self.contains(Self::DURATION))?;
             object.end()
         } else {
-            // The IPC payload carries the set as one byte.
             self.bits().serialize(serializer)
         }
     }
@@ -191,8 +174,8 @@ impl<'de> Deserialize<'de> for BacklightControls {
     }
 }
 
-/// Reads either recorded profile shape: the released object or — so a future
-/// schema change cannot strand a reader — the set as its bit number.
+/// Also reads the set as its bit number, so a future schema change cannot
+/// strand a reader.
 #[derive(Default)]
 struct ControlsVisitor {
     controls: BacklightControls,
@@ -208,8 +191,8 @@ impl<'de> Visitor<'de> for ControlsVisitor {
         )
     }
 
-    /// The recorded object shape: missing bits are `false`, matching the
-    /// `#[serde(default)]` the removed fields carried.
+    /// Missing bits are `false`, matching the `#[serde(default)]` the removed
+    /// fields carried.
     fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
     where
         A: MapAccess<'de>,
@@ -230,7 +213,6 @@ impl<'de> Visitor<'de> for ControlsVisitor {
         Ok(value.controls)
     }
 
-    /// A future build may record the set as its bit number.
     fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
         let bits = u8::try_from(value).map_err(|_| {
             de::Error::invalid_value(
@@ -242,13 +224,13 @@ impl<'de> Visitor<'de> for ControlsVisitor {
     }
 }
 
-/// One keyboard fade-out the `0x1982` timer can store: a positive multiple
-/// of five seconds, at most two hours — one unit through `0x05a0`.
+/// A positive multiple of five seconds, at most two hours — one unit through
+/// `0x05a0` in the `0x1982` timer.
 ///
 /// Validated rather than a bare `u16`, so no calling layer re-checks the
 /// 5-second rule and [`BacklightChange::Duration`] cannot carry a timer the
 /// write layer would have to reject. The wire and the TOML still carry plain
-/// seconds; serde goes through the same validation.
+/// seconds.
 #[nutype(
     validate(with = validate_fade_out, error = BacklightDurationError),
     derive(
@@ -289,9 +271,9 @@ impl BacklightDuration {
         self.into_inner() / Self::UNIT_SECONDS
     }
 
-    /// The fade-out stored in `units`, or `None` when the device reported
-    /// none (`0`, what a keyboard without the timer writes) or a length
-    /// beyond the two hours this feature version stores.
+    /// `None` when the device reported none (`0`, what a keyboard without the
+    /// timer writes) or a length beyond the two hours this feature version
+    /// stores.
     #[must_use]
     pub fn from_units(units: u16) -> Option<Self> {
         Self::try_new(units.checked_mul(Self::UNIT_SECONDS)?).ok()
@@ -329,7 +311,7 @@ fn validate_fade_out(seconds: &u16) -> Result<(), BacklightDurationError> {
     }
 }
 
-/// One change to a keyboard backlight, written to the keyboard's own memory.
+/// Written to the keyboard's own memory.
 ///
 /// Crosses the agent↔GUI IPC, where serde encodes the variant *index*, so
 /// variant order is wire format — changes require a `PROTOCOL_VERSION` bump
@@ -370,8 +352,7 @@ pub const fn max_backlight_level(nb_levels: u8) -> u8 {
 }
 
 impl BacklightState {
-    /// Whether the keyboard accepts `change` right now: the control exists
-    /// and, for a level, the level is in range.
+    /// Whether the keyboard accepts `change` right now.
     #[must_use]
     pub fn accepts(self, change: BacklightChange) -> bool {
         self.controls.allow(change)
@@ -383,9 +364,8 @@ impl BacklightState {
             }
     }
 
-    /// Whether the ambient-light sensor chooses the level — the firmware's
-    /// automatic mode, or the temporary level the backlight keys set on top
-    /// of it.
+    /// Whether the ambient-light sensor chooses the level: automatic mode, or
+    /// the temporary level the backlight keys set on top of it.
     #[must_use]
     pub fn is_automatic(self) -> bool {
         matches!(
@@ -394,9 +374,7 @@ impl BacklightState {
         )
     }
 
-    /// Whether the LEDs are dark right now, for whatever reason — software
-    /// disable, critical battery, a saturated ambient-light sensor, or a zero
-    /// manual level.
+    /// Whether the LEDs are dark right now, for whatever reason.
     #[must_use]
     pub fn is_dark(self) -> bool {
         !self.enabled
@@ -409,15 +387,12 @@ impl BacklightState {
             )
     }
 
-    /// The backlight this one becomes once the keyboard keeps `change`, as
-    /// far as the change alone decides — what software can show before the
-    /// keyboard reads back, and what a keyboard double answers.
+    /// What software can show before the keyboard reads back, as far as the
+    /// change alone decides.
     ///
     /// The firmware owns the rest and it is kept: a critical-battery shutoff
     /// stays in force, and a status the mode did not change — a saturated
-    /// sensor, say — stands. Turning the backlight off always reads
-    /// [`BacklightStatus::DisabledBySoftware`], the status the keyboard
-    /// reports for it. `change` is not checked against [`Self::accepts`].
+    /// sensor, say — stands. `change` is not checked against [`Self::accepts`].
     #[must_use]
     pub fn changed(self, change: BacklightChange) -> Self {
         let mut next = self;
@@ -462,8 +437,6 @@ mod tests {
         assert_eq!(max_backlight_level(0), 0);
     }
 
-    /// A test duration that is one of the panel steps; the type itself
-    /// guarantees legality.
     fn duration(seconds: u16) -> BacklightDuration {
         BacklightDuration::try_from(seconds).expect("a listed step is a valid duration")
     }
@@ -529,7 +502,6 @@ mod tests {
         );
         // The device may report it has no timer written.
         assert_eq!(BacklightDuration::from_units(0), None);
-        // Each rejection names exactly what a caller typed wrong.
         assert_eq!(
             BacklightDuration::try_from(0).unwrap_err(),
             BacklightDurationError::BelowOneUnit(0)

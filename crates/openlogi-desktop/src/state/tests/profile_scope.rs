@@ -336,7 +336,6 @@ fn profile_commands_keep_the_named_target_after_selection_changes() {
     assert_eq!(state.editing_action_ring_app(), None);
 }
 
-/// A second, unmistakably different mouse, so a test can change the active device.
 fn second_mouse_inventory() -> DeviceInventory {
     let mut inventory = direct_inventory([0x11, 0x22, 0x33, 0x44]);
     inventory.receiver.name = "MX Anywhere 3S".to_string();
@@ -346,8 +345,8 @@ fn second_mouse_inventory() -> DeviceInventory {
 
 #[test]
 fn a_profile_belongs_to_the_device_it_was_opened_on() {
-    // Overlays are per-device, so a scope must not follow the selection onto
-    // another mouse and silently edit a profile the user never opened.
+    // A scope must not follow the selection onto another mouse and silently edit a
+    // profile the user never opened.
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
@@ -424,11 +423,9 @@ fn the_active_profile_is_the_default_until_the_app_in_front_is_overridden() {
 
 #[test]
 fn the_profile_shown_is_the_apps_even_while_this_window_has_focus() {
-    // The frontmost application is OpenLogi whenever the user is looking at
-    // this panel, so keying off `current` would report "Default profile" for
-    // exactly the moment the row is on screen (issue: the row had no content
-    // at all before). The recent list excludes our own windows, so its head is
-    // the app the user came from.
+    // The frontmost application is OpenLogi whenever the user is looking at this
+    // panel, so keying off `current` would report "Default profile" for exactly the
+    // moment the row is on screen.
     let mut state = state_with_a_known_mouse();
     state.config.edit(|config| {
         config.set_per_app_binding(

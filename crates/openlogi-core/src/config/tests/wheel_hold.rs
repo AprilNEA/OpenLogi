@@ -1,5 +1,3 @@
-//! Wheel-hold mode as a per-button shape: what switching it keeps, and the
-//! buttons it applies to.
 use super::*;
 use crate::binding::{LongPressBinding, WheelHoldBinding};
 

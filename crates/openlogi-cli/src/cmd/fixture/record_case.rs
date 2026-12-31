@@ -197,7 +197,7 @@ pub(super) struct TargetCandidate {
     receiver_product_id: u16,
 }
 
-/// A selected target holding agent ownership until all direct capture is done.
+/// Holds agent ownership until all direct capture is done.
 pub(super) struct CaptureTarget {
     target: TargetCandidate,
     _agent_guard: InstanceGuard,
@@ -544,7 +544,6 @@ mod tests {
                     String::from_utf8_lossy(&output.stderr)
                 );
             }
-            // Successful capture scope releases ownership.
             drop(single_instance::acquire(Role::Agent).unwrap());
 
             // An endpoint accepting connections but not serving a handshake

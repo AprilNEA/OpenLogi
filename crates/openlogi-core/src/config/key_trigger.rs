@@ -1,5 +1,3 @@
-//! Keyboard key triggers and the global keyboard-bindings section.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -8,8 +6,6 @@ use thiserror::Error;
 use super::FunctionKey;
 use crate::binding::Action;
 
-/// Detectable modifier state: what a keyboard trigger requires, and what the
-/// OS hook reports with each key event (`openlogi-hook` re-exports this type).
 /// `Fn` is absent: firmware-internal, never reported on non-function-row keys,
 /// and so unusable as a trigger (function-key-remapper spec, Appendix A).
 #[derive(
@@ -38,13 +34,9 @@ impl KeyModifiers {
     }
 }
 
-/// A keyboard trigger: a keycode plus an optional modifier mask. The parse
-/// format is `[mod+]+key`, e.g. `"f1"`, `"shift+cmd+f5"`. Modifier names:
-/// `shift`, `control` (alias `ctrl`), `option` (alias `alt`), `command`
-/// (alias `cmd`). Key names are [`FunctionKey`]'s: `esc`, `f1`..`f19`.
-///
 /// Serializes as its string form (via `Display`) so it can be a TOML map key:
-/// `[keyboard.bindings]` keys are `"f1"`, `"shift+f2"`, etc.
+/// `[keyboard.bindings]` keys are `[mod+]+key`, e.g. `"f1"` or
+/// `"shift+cmd+f5"`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct KeyTrigger {
     /// Platform virtual keycode (macOS `kVK_*`).
@@ -73,7 +65,6 @@ impl std::fmt::Display for KeyTrigger {
     }
 }
 
-// String-form serde so KeyTrigger can be a TOML map key.
 impl Serialize for KeyTrigger {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.collect_str(self)
@@ -99,7 +90,6 @@ impl std::str::FromStr for KeyTrigger {
         if parts.is_empty() || parts.iter().any(|p| p.is_empty()) {
             return Err(ParseTriggerError("empty segment".into()));
         }
-        // All but the last segment must be modifiers; the last is the key.
         let (mod_parts, key_part) = parts.split_at(parts.len() - 1);
         for part in mod_parts {
             match part.to_ascii_lowercase().as_str() {

@@ -23,8 +23,7 @@ pub struct HidOnlyProduct {
     pub name: String,
 }
 
-/// Enumerate the Logitech products the host lists while it exposes no HID++
-/// node at all.
+/// List Logitech products while the host exposes no HID++ node at all.
 ///
 /// Products a standalone driver claims (Litra, G600, gaming headsets) are not
 /// listed: they need no HID++ node.
@@ -41,9 +40,6 @@ pub async fn enumerate_hid_only(
     Ok(hid_only_products(&all, &hidpp))
 }
 
-/// The Logitech products in `all`, one entry per product id in the order the
-/// host lists them, when `hidpp` is empty.
-///
 /// The verdict is host-wide, not per product. On Linux, `hid-logitech-dj`
 /// publishes a child node for each paired device. That node carries the
 /// receiver's HID++ collection but is reached through the receiver, so

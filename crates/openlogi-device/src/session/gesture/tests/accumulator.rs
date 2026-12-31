@@ -56,9 +56,8 @@ const BOTH: &[u16] = &[
     reprog_controls::HAPTIC_PANEL_CID,
 ];
 
-/// Feed the stale first report every fresh hold opens with: travel from
-/// before the press, far past every threshold and pointing away from any
-/// stroke these tests make.
+/// Every fresh hold opens with a stale report: travel from before the press,
+/// far past every threshold and pointing away from any stroke these tests make.
 fn stale_report(acc: &mut CaptureAccum, tx: &mpsc::UnboundedSender<CapturedInput>) {
     let stale = RawControlEvent::RawXy {
         dx: -3000,
@@ -88,8 +87,7 @@ fn release() -> RawControlEvent {
     RawControlEvent::DivertedButtons([0, 0, 0, 0])
 }
 
-/// Read the next completed gesture while leaving lifecycle assertions to the
-/// dedicated edge tests below.
+/// Lifecycle assertions are left to the dedicated edge tests below.
 fn next_gesture(
     rx: &mut mpsc::UnboundedReceiver<CapturedInput>,
 ) -> Result<CapturedInput, mpsc::error::TryRecvError> {
@@ -103,10 +101,8 @@ fn next_gesture(
 
 #[test]
 fn a_still_held_second_source_takes_over_when_the_holder_releases() {
-    // Both sources diverted: press the gesture button, add the panel, release
-    // the gesture button (click — no swipe committed), and the still-held
-    // panel must become the new holder so its subsequent swipe dispatches —
-    // not be swallowed until its own release.
+    // The still-held panel must become the new holder so its subsequent swipe
+    // dispatches — not be swallowed until its own release.
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
 
@@ -151,7 +147,7 @@ fn a_still_held_second_source_takes_over_when_the_holder_releases() {
 fn raw_xy_during_a_two_source_overlap_is_dropped_not_misattributed() {
     // Raw-XY reports carry no source attribution: while BOTH sources are held,
     // motion must not commit through the first holder's map (the reports could
-    // as well be the other control's). Motion resumes once the overlap ends.
+    // as well be the other control's).
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
 
@@ -171,7 +167,6 @@ fn raw_xy_during_a_two_source_overlap_is_dropped_not_misattributed() {
         "ambiguous overlap motion must not commit a swipe"
     );
 
-    // The panel lifts; the surviving hold accumulates again.
     handle_reprog(&mut acc, press(), BOTH, &[], &[], &tx);
     acc.backdate_hold_for_test();
     handle_reprog(
@@ -212,7 +207,7 @@ fn a_same_report_swap_to_the_panel_still_discards_its_contact_jump() {
     );
 
     acc.backdate_hold_for_test();
-    // The contact jump — leftward, far past every threshold — must be dropped.
+    // The contact jump — leftward, far past every threshold.
     handle_reprog(
         &mut acc,
         RawControlEvent::RawXy { dx: -3000, dy: 40 },
@@ -281,7 +276,6 @@ fn a_held_gesture_commits_a_swipe_and_does_not_also_click() {
 
     handle_reprog(&mut acc, press(), GESTURE, &[], &[], &tx);
     stale_report(&mut acc, &tx);
-    // Pretend the button has been held well past the swipe gate.
     acc.backdate_hold_for_test();
     handle_reprog(
         &mut acc,
@@ -309,15 +303,13 @@ fn a_held_gesture_commits_a_swipe_and_does_not_also_click() {
 
 #[test]
 fn the_haptic_panel_gestures_when_diverted_for_gestures() {
-    // On MX Master 4 the panel (CID 0x01a0) can gesture: its press begins a
-    // hold, its contact jump is discarded, and the raw-XY that follows
-    // commits a swipe.
+    // On MX Master 4 the panel (CID 0x01a0) can gesture.
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
 
     handle_reprog(&mut acc, panel_press(), PANEL, &[], &[], &tx);
     acc.backdate_hold_for_test();
-    // The panel's contact jump, discarded before the accumulator sees it.
+    // The panel's contact jump.
     handle_reprog(
         &mut acc,
         RawControlEvent::RawXy { dx: -3000, dy: 40 },
@@ -326,7 +318,6 @@ fn the_haptic_panel_gestures_when_diverted_for_gestures() {
         &[],
         &tx,
     );
-    // The real swipe that follows.
     handle_reprog(
         &mut acc,
         RawControlEvent::RawXy { dx: 5, dy: -120 },
@@ -461,9 +452,8 @@ fn the_dedicated_buttons_first_sample_is_discarded_as_stale() {
 
 #[test]
 fn an_undiverted_gesture_source_does_not_gesture() {
-    // Only the panel is diverted for gestures; a dedicated-button press must
-    // not begin a hold, emit a click, or feed the swipe accumulator — the two
-    // sources are distinct physical controls.
+    // Only the panel is diverted for gestures; the two sources are distinct
+    // physical controls.
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
 
@@ -512,10 +502,8 @@ fn gesture_sources_emit_independent_edges_without_snapshot_duplicates() {
 
 #[test]
 fn a_plain_diverted_gesture_button_presses_without_gesturing() {
-    // A gesture button diverted as a plain button (not in gesture mode; its
-    // single binding needs delivery) must dispatch as a button press only —
-    // the swipe accumulator belongs to the raw-XY gesture diverts and must
-    // not also emit a gesture click on release.
+    // The swipe accumulator belongs to the raw-XY gesture diverts and must not
+    // also emit a gesture click on release.
     for cid in [0x00c3, 0x00d0] {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut acc = CaptureAccum::default();
@@ -555,9 +543,8 @@ fn a_plain_diverted_gesture_button_presses_without_gesturing() {
 
 #[test]
 fn a_plain_diverted_haptic_panel_presses_as_its_own_button() {
-    // A single action bound to the panel (which is not in gesture mode) is
-    // delivered as ButtonId::HapticPanel — its own control, never conflated
-    // with the dedicated gesture button.
+    // The panel is its own control, never conflated with the dedicated gesture
+    // button.
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
     let buttons = [(reprog_controls::HAPTIC_PANEL_CID, ButtonId::HapticPanel)];
@@ -736,9 +723,8 @@ fn a_held_dpi_button_presses_once_on_the_rising_edge() {
 
 #[test]
 fn a_dpi_button_re_presses_after_a_release() {
-    // Rising-edge detection must re-arm: press → release → press is two
-    // distinct presses. The release (a frame without the CID) is what resets
-    // the edge; without it a re-press would be swallowed as "still held".
+    // The release (a frame without the CID) is what resets the edge; without it
+    // a re-press would be swallowed as "still held".
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
     let dpi = reprog_controls::DPI_MODE_SHIFT_CIDS[0];

@@ -42,8 +42,6 @@ pub enum ProtocolVersion {
     },
 }
 
-/// Tries to determine the protocol version of a specific device.
-///
 /// Returns `Ok(None)` if no device was found for the given device index.
 pub async fn determine_version(
     chan: &HidppChannel,
@@ -52,8 +50,8 @@ pub async fn determine_version(
     determine_version_with(chan, device_index, WriteCompletion::Bounded).await
 }
 
-/// Probe the protocol in an owned transaction. Drive this future through
-/// native write completion even if its requester stops waiting.
+/// Drive this future through native write completion even if its requester
+/// stops waiting.
 pub async fn determine_version_write_through(
     chan: &HidppChannel,
     device_index: u8,
@@ -61,7 +59,7 @@ pub async fn determine_version_write_through(
     determine_version_with(chan, device_index, WriteCompletion::Drain).await
 }
 
-/// Per-call lifetime policy; never changes a shared channel's timeout mode.
+/// Per call; never changes a shared channel's timeout mode.
 pub(crate) enum WriteCompletion {
     Bounded,
     Drain,
@@ -92,7 +90,6 @@ async fn determine_version_with(
     );
 
     let matches = move |resp: &crate::channel::HidppMessage| {
-        // If we receive a valid HID++2.0 response, we'll use that.
         if v20::Message::from(*resp).header() == msg.header() {
             return true;
         }

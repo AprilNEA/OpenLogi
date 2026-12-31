@@ -1,5 +1,3 @@
-//! Thumb-wheel state-transition tests.
-
 use super::*;
 
 /// The resolutions traced off an MX Master 4 over Bolt: 20 ratchets per
@@ -24,7 +22,6 @@ fn scroll_delta(output: WheelOutput) -> ScrollDelta {
     delta
 }
 
-/// A direction whose current roll already cleared the scroll dead zone.
 fn rolling(action: &Action, scale: ScrollScale, now: Instant) -> WheelDirection {
     let mut direction = WheelDirection::default();
     direction.advance(action, SCROLL_DEAD_ZONE, scale, now);
@@ -273,9 +270,7 @@ fn a_continuous_spin_fires_a_custom_action_once_until_the_wheel_pauses() {
 
 /// Reverted line (pre-53b89318): `last_fired.is_some_and(|t| now - t < ACTION_COOLDOWN)`.
 /// Twenty-ms reports across 600 ms cross that fire-based window at 200 ms, so a
-/// threshold-1 binding refires mid-spin. That is why
-/// [`a_continuous_spin_fires_a_custom_action_once_until_the_wheel_pauses`] fails
-/// when the fix is reverted.
+/// threshold-1 binding refires mid-spin.
 #[test]
 fn continuous_spin_counter_proof_fire_based_cooldown_refires() {
     let start = Instant::now();
@@ -437,7 +432,6 @@ fn sensitivity_changes_discard_progress_and_cooldown() {
 
 #[test]
 fn a_repeatable_action_fires_once_per_threshold_crossed_in_one_swipe() {
-    // Volume bindings repeat across thresholds and bypass the discrete cooldown.
     let mut direction = WheelDirection::default();
     let now = Instant::now();
     let scale = unscaled(ThumbwheelSensitivity::DEFAULT);
@@ -448,7 +442,6 @@ fn a_repeatable_action_fires_once_per_threshold_crossed_in_one_swipe() {
         WheelOutput::FireAction(3),
         "a swipe spanning three thresholds at once must fire three times"
     );
-    // The very next event, an instant later, still fires — no cooldown gate.
     assert_eq!(
         direction.advance(&Action::VolumeUp, threshold, scale, now),
         WheelOutput::FireAction(1),
@@ -458,7 +451,6 @@ fn a_repeatable_action_fires_once_per_threshold_crossed_in_one_swipe() {
 
 #[test]
 fn a_single_event_never_fires_more_than_the_repeat_cap() {
-    // A maximum report at threshold 1 must still respect the per-event cap.
     let mut direction = WheelDirection::default();
     let now = Instant::now();
     let scale = unscaled(ThumbwheelSensitivity::MAX);
@@ -472,7 +464,6 @@ fn a_single_event_never_fires_more_than_the_repeat_cap() {
 
 #[test]
 fn a_capped_event_discards_its_excess_distance_instead_of_carrying_it_over() {
-    // Distance discarded by the cap must not create another burst on a later nudge.
     let mut direction = WheelDirection::default();
     let now = Instant::now();
     let scale = unscaled(ThumbwheelSensitivity::MAX);

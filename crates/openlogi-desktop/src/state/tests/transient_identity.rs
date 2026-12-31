@@ -1,5 +1,3 @@
-//! Transient probe identities: folded into a known card, adopted or dropped, never persisted.
-
 use super::*;
 
 #[test]
@@ -36,17 +34,14 @@ fn transient_identity_is_not_persisted_or_retained_after_resolution() {
 
 #[test]
 fn transient_probe_folds_into_its_known_card() {
-    // #482: a half-read probe (all-zero unit id) of the only known device
-    // with that vid/pid must not evict the known card or appear beside it —
-    // the card keeps its identity and takes the live volatile state.
+    // #482: a half-read probe (all-zero unit id) of the only known device with that
+    // vid/pid must not evict the known card or appear beside it.
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
         ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
     });
-    // The device's own unit id is known and online: the transport-free
-    // identity key wins over the direct-route runtime key.
     let stable_key = "unit:a393cae0";
     assert_eq!(state.devices()[0].config_key, stable_key);
 
@@ -71,8 +66,6 @@ fn transient_probe_folds_into_its_known_card() {
 
 #[test]
 fn transient_record_beside_its_live_device_is_dropped() {
-    // Both a full and a half-read probe of the same wire product in one
-    // snapshot: the transient record is probe noise, not a second device.
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
@@ -100,10 +93,8 @@ fn transient_record_beside_its_live_device_is_dropped() {
 
 #[test]
 fn transient_probe_adopts_the_absent_sibling_of_a_live_twin() {
-    // Two same-model devices; one probes complete, the other half-reads.
-    // The live twin must not get the transient discarded as its own noise:
-    // the half-read probe can only be the sibling, which keeps its card
-    // online and routed.
+    // The live twin must not get the transient discarded as its own noise: the
+    // half-read probe can only be the sibling.
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
@@ -124,8 +115,6 @@ fn transient_probe_adopts_the_absent_sibling_of_a_live_twin() {
     let merged = state.merge_inventory_snapshot(snapshot);
 
     assert_eq!(merged.len(), 2, "no third card for the half-read probe");
-    // The sibling's own unit id is known and online: the transport-free
-    // identity key wins over the direct-route runtime key.
     let Some(sibling) = merged.iter().find(|r| r.config_key == "unit:02020202") else {
         panic!("the sibling card must survive under its physical key");
     };
@@ -138,8 +127,7 @@ fn transient_probe_adopts_the_absent_sibling_of_a_live_twin() {
 
 #[test]
 fn ambiguous_transient_probe_is_not_adopted() {
-    // Two same-model devices are known; a half-read probe could be either,
-    // so neither card may steal it.
+    // A half-read probe could be either device, so neither card may steal it.
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
@@ -170,13 +158,8 @@ fn ambiguous_transient_probe_is_not_adopted() {
 
 #[test]
 fn a_route_shared_by_two_online_twins_is_never_adopted() {
-    // #482 corollary: `route_key` for a Direct route strips the device's own
-    // identity, so two same-model direct devices online in the same
-    // snapshot report the *same* route key. `Config::adopt_route` is
-    // exclusive per route, so adopting it for either twin would just get it
-    // stolen back by the other on the very next tick — a persist-and-reload
-    // storm. The route cannot be attributed to either by route alone, so
-    // neither claims it, and nothing is persisted or reloaded.
+    // #482 corollary: the route cannot be attributed to either twin by route alone,
+    // so neither claims it.
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));

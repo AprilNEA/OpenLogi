@@ -1,5 +1,3 @@
-//! `openlogi diag host-switch` — move one device to another Easy-Switch host.
-//!
 //! Unlike the other diag subcommands, this one goes through the running agent:
 //! the agent owns the device's HID channel, and the device leaves this
 //! computer's radio link as soon as the write takes effect.

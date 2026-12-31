@@ -25,9 +25,8 @@ impl Keyboard {
         Self::publish_on(shared, route).await
     }
 
-    /// A keyboard at `route` that supports Caps Lock, Insert and a key this
-    /// version does not know (`0xa1`), and starts with Caps Lock and that
-    /// unknown key disabled (`0x81`).
+    /// Supports Caps Lock, Insert and a key this version does not know (`0xa1`),
+    /// and starts with Caps Lock and that unknown key disabled (`0x81`).
     pub(super) async fn publish_on(shared: &SharedHandles, route: DeviceRoute) -> Self {
         let disabled = Arc::new(AtomicU8::new(0x81));
         let device_disabled = Arc::clone(&disabled);
@@ -126,8 +125,7 @@ async fn finish(worker: Option<std::thread::JoinHandle<()>>) {
         .expect("join task");
 }
 
-/// Start after the boot ladder has drained with `config` already published to
-/// the Disable Keys policy owner.
+/// Starts after the boot ladder has drained.
 async fn keyboard_after_boot(config: Config) -> (Orchestrator, Keyboard, DeviceInventory) {
     let mut orchestrator = orchestrator(config);
     let mut inventory = direct_inventory(None, [1, 2, 3, 4]);
@@ -208,7 +206,6 @@ async fn direct_identity_enrichment_preserves_pending_write_and_recovery() {
     keyboard.assert_writes(&[0x80]);
 }
 
-/// Start after the boot ladder has drained, then install real policy via reload.
 async fn settled_keyboard() -> (Orchestrator, Keyboard, DeviceInventory) {
     let (mut orchestrator, keyboard, inventory) = keyboard_after_boot(Config::default()).await;
     let shared = orchestrator.shared();
@@ -514,9 +511,8 @@ async fn retired_policy_cannot_be_recovered_by_late_manual_cancellation() {
     }
 }
 
-/// A manual write bound to one keyboard writes nothing to another one that
-/// answers on its route, such as a keyboard paired into the same receiver
-/// slot, and reaches the keyboard it names.
+/// Another keyboard may answer on the route, such as one paired into the same
+/// receiver slot.
 #[tokio::test]
 async fn a_manual_write_for_another_keyboard_writes_nothing() {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -543,9 +539,7 @@ async fn a_manual_write_for_another_keyboard_writes_nothing() {
 }
 
 /// Confirming which keyboard a bound write reaches is device I/O inside the
-/// requester's deadline: a keyboard that does not answer the identity read
-/// costs the requester no more than the write budget, and the write gives
-/// the receiver back with the requester, writing nothing.
+/// requester's deadline.
 #[tokio::test]
 async fn identity_preflight_counts_against_disable_keys_deadline() {
     use std::time::Duration;
@@ -569,7 +563,6 @@ async fn identity_preflight_counts_against_disable_keys_deadline() {
     .await
     .expect("the identity read reached the keyboard");
 
-    // The requester's deadline already runs while the keyboard is silent.
     tokio::time::pause();
     assert!(futures_lite::future::poll_once(&mut write).await.is_none());
     tokio::time::advance(crate::hardware::WRITE_TIMEOUT + Duration::from_millis(1)).await;

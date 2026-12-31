@@ -59,8 +59,7 @@ use tracing::debug;
 use self::lock_keys::{LockKeyState, ReadConnection};
 use crate::ReceiverProtocol;
 
-/// A HID++ lifecycle source that requested authoritative inventory
-/// reconciliation.
+/// A HID++ source that requested authoritative inventory reconciliation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HidppEventSource {
     /// A receiver reported a paired slot connecting or disconnecting.
@@ -69,11 +68,9 @@ pub enum HidppEventSource {
     WirelessDeviceStatus,
     /// A device's event-capable `UnifiedBattery` feature reported a change.
     UnifiedBattery,
-    /// A device's legacy `BatteryStatus` (`0x1000`) feature broadcast a new
-    /// level or charging status.
+    /// A legacy `BatteryStatus` (`0x1000`) level or charging-status broadcast.
     BatteryStatus,
-    /// A device's `BatteryVoltage` (`0x1001`) feature broadcast a new voltage
-    /// or charging state.
+    /// A `BatteryVoltage` (`0x1001`) voltage or charging-state broadcast.
     BatteryVoltage,
     /// A device's `AdcMeasurement` feature broadcast a reading or a link
     /// change — a headset dongle's headset switching on or off.
@@ -85,16 +82,14 @@ pub enum HidppEventSource {
     /// sensor DPI changing on the device, as a DPI button does, or a sensor
     /// calibration finishing.
     ExtendedDpi,
-    /// A keyboard's `MultiPlatform` (`0x4531`) feature reported its key
-    /// layout platform changing on the device, as a platform key combination
-    /// does.
+    /// A keyboard's `MultiPlatform` (`0x4531`) feature reported its platform
+    /// changing on the device, as a platform key combination does.
     MultiPlatform,
     /// A keyboard's `DisableKeys` (`0x4521`) feature reported its disabled-key
     /// set changing without a request from this host, as software on another
     /// host does.
     DisableKeys,
-    /// A mouse's `ExtendedAdjustableReportRate` (`0x8061`) feature reported
-    /// its report rate changing on the device.
+    /// An `ExtendedAdjustableReportRate` (`0x8061`) report-rate change.
     ExtendedReportRate,
     /// A keyboard's `Backlight` (`0x1982`) feature reported its backlight
     /// changing on the device — the backlight keys, the ambient-light
@@ -107,8 +102,6 @@ pub enum HidppEventSource {
 }
 
 impl HidppEventSource {
-    /// Whether this source announces a change to a device setting a client
-    /// shows, rather than to the device's presence or battery.
     const fn changes_settings(self) -> bool {
         matches!(
             self,
@@ -123,8 +116,7 @@ impl HidppEventSource {
     }
 }
 
-/// Complete latest-value reading from a keyboard's `backlightInfoEvent`, for
-/// the transient on-screen indicator.
+/// Complete latest-value reading from a keyboard's `backlightInfoEvent`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BacklightUpdate {
     /// HID++ device index that emitted the event.
@@ -153,8 +145,7 @@ impl BacklightUpdate {
     }
 }
 
-/// One lock key changing on a keyboard, for the transient on-screen
-/// indicator.
+/// One lock key changing on a keyboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LockKeyUpdate {
     /// HID++ device index that emitted the broadcast.
@@ -165,8 +156,7 @@ pub struct LockKeyUpdate {
     pub engaged: bool,
 }
 
-/// The lock keys a `0x4220` state names, in the order Logi Options+ reports
-/// them.
+/// In the order Logi Options+ reports them.
 const LOCK_KEYS: [(LockKeys, LockKey); 3] = [
     (LockKeys::NUM_LOCK, LockKey::NumLock),
     (LockKeys::CAPS_LOCK, LockKey::CapsLock),
@@ -174,8 +164,6 @@ const LOCK_KEYS: [(LockKeys, LockKey); 3] = [
 ];
 
 impl LockKeyUpdate {
-    /// One update per named lock key whose state differs between `old` and
-    /// `new`, as Logi Options+ reports them.
     fn changes(device_index: u8, old: LockKeys, new: LockKeys) -> impl Iterator<Item = Self> {
         let changed = old.symmetric_difference(new);
         LOCK_KEYS
@@ -189,20 +177,18 @@ impl LockKeyUpdate {
     }
 }
 
-/// How many lock-key updates wait for the indicator before new ones are
-/// dropped. A person toggles lock keys far slower than the indicator reads
-/// them, so only a stalled indicator fills it.
+/// A person toggles lock keys far slower than the indicator reads them, so only
+/// a stalled indicator fills it.
 const LOCK_KEY_QUEUE: usize = 8;
 
 /// The sending half of the HID++ notification channels.
 ///
-/// Clones are installed only on inventory-owned channels. Reconciliation
-/// requests share a capacity-one queue: every source asks for the same full
-/// reconciliation, so a burst has no additional meaning and must not grow
-/// memory while a slow probe is running. Backlight readings keep only their
-/// latest value in a separate channel, so a slow probe never drops one. Lock
-/// keys use a short queue instead, so two keys changing in one broadcast are
-/// both reported.
+/// Reconciliation requests share a capacity-one queue: every source asks for
+/// the same full reconciliation, so a burst has no additional meaning and must
+/// not grow memory while a slow probe is running. Backlight readings keep only
+/// their latest value in a separate channel, so a slow probe never drops one.
+/// Lock keys use a short queue instead, so two keys changing in one broadcast
+/// are both reported.
 #[derive(Clone)]
 pub struct EventNotifier {
     sender: mpsc::Sender<HidppEventSource>,
@@ -233,8 +219,7 @@ impl EventNotifier {
     }
 }
 
-/// The receiving half of the reconciliation-request queue, the latest
-/// backlight reading and the lock-key updates.
+/// The receiving half of the HID++ notification channels.
 pub struct EventReceiver {
     lifecycle: mpsc::Receiver<HidppEventSource>,
     backlight: watch::Receiver<Option<BacklightUpdate>>,
@@ -263,15 +248,13 @@ impl EventReceiver {
         self.backlight.clone()
     }
 
-    /// Take the lock-key updates, independently of inventory. `None` once
-    /// taken: the updates have a single reader.
+    /// `None` once taken: the lock-key updates have a single reader.
     pub fn take_lock_keys(&mut self) -> Option<mpsc::Receiver<LockKeyUpdate>> {
         self.lock_keys.take()
     }
 }
 
-/// Build the reconciliation, backlight and lock-key channels used by an
-/// inventory watcher and its enumerator.
+/// Build the HID++ notification channels.
 #[must_use]
 pub fn event_channel() -> (EventNotifier, EventReceiver) {
     let (sender, receiver) = mpsc::channel(1);
@@ -318,7 +301,6 @@ impl EventObserver {
     }
 }
 
-/// Build the production capacity-one event channel plus a decode observation barrier.
 #[cfg(test)]
 pub(crate) fn observed_event_channel() -> (EventNotifier, EventReceiver, EventObserver) {
     let (sender, receiver) = mpsc::channel(1);
@@ -344,18 +326,11 @@ pub(crate) fn observed_event_channel() -> (EventNotifier, EventReceiver, EventOb
     )
 }
 
-/// Runtime feature indexes whose unsolicited events affect inventory.
-///
 /// Stored with the immutable feature-table cache because these indexes are
-/// discovered by the same walk. Every battery source the probe reads —
-/// unified `0x1004`, legacy `0x1000`, voltage `0x1001` and `0x1F20` ADC
-/// measurement — broadcasts its changes, so each has an index here. So do the
-/// settings a user can change on the device itself: Fn lock (`0x40a2`,
-/// `0x40a3`), extended DPI (`0x2202`), the keyboard platform (`0x4531`), the
-/// keyboard's disabled keys (`0x4521`), the extended report rate (`0x8061`),
-/// the keyboard backlight (`0x1982`) and the wheel's ratchet (`0x2121`). So
-/// do the keyboard's lock keys (`0x4220`) and its Game Mode (`0x4523`), for
-/// the on-screen indicator only.
+/// discovered by the same walk. Every battery source the probe reads broadcasts
+/// its changes, so each has an index here. So do the settings a user can change
+/// on the device itself, and the keyboard's lock keys (`0x4220`) and Game Mode
+/// (`0x4523`), for the on-screen indicator only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct EventFeatureIndices {
     pub(super) wireless_status: Option<u8>,
@@ -500,17 +475,12 @@ impl EventFeatureIndices {
 struct DeviceEvents {
     device_index: u8,
     features: EventFeatureIndices,
-    /// How many setting-change broadcasts this device index has sent on the
-    /// channel. Owned here, never reset by [`EventSubscriptionHandle::register_device`]:
-    /// a re-probe does not undo a change the user made on the device.
+    /// Never reset by [`EventSubscriptionHandle::register_device`]: a re-probe
+    /// does not undo a change the user made on the device.
     settings_revision: u64,
-    /// The device's lock-key state, to tell which key a `0x4220` broadcast
-    /// changed.
     lock_keys: LockKeyState,
 }
 
-/// A lock-state read in flight: which device it asks, and on which of its
-/// connections it started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LockKeyRead {
     device_index: u8,
@@ -584,8 +554,7 @@ impl SubscriptionState {
                 device.settings_revision = device.settings_revision.wrapping_add(1);
             }
         }
-        // The same broadcast also carries the level for the on-screen
-        // indicator, published whether or not a reconciliation is queued.
+        // Published whether or not a reconciliation is queued.
         if source == HidppEventSource::Backlight
             && let Some(BacklightEvent::InfoChanged(info)) = BacklightEvent::decode(
                 message.header().function_id.to_lo(),
@@ -598,10 +567,9 @@ impl SubscriptionState {
         Some(source)
     }
 
-    /// Track a `0x4220` broadcast from a registered device and publish one
-    /// update per lock key it changed. Lock keys are not inventory, so this
-    /// never asks for a reconciliation. Returns whether `message` was such a
-    /// broadcast.
+    /// Lock keys are not inventory, so this never asks for a reconciliation.
+    /// Returns whether `message` was a `0x4220` broadcast from a registered
+    /// device.
     fn track_lock_keys(&self, message: &v20::Message) -> bool {
         let header = message.header();
         if header.software_id.to_lo() != 0 {
@@ -636,11 +604,10 @@ impl SubscriptionState {
         true
     }
 
-    /// Publish the Game Mode a registered keyboard's `0x4523` broadcast turns
-    /// on or off. The broadcast carries the new state itself, so no earlier
-    /// state is needed to name the change. Like lock keys, Game Mode is not
-    /// inventory and never asks for a reconciliation. Returns whether `message`
-    /// was such a broadcast, including one whose value announces nothing.
+    /// The broadcast carries the new state itself, so no earlier state is needed
+    /// to name the change. Like lock keys, Game Mode is not inventory and never
+    /// asks for a reconciliation. Returns whether `message` was such a broadcast,
+    /// including one whose value announces nothing.
     fn track_game_mode(&self, message: &v20::Message) -> bool {
         let header = message.header();
         if header.software_id.to_lo() != 0 {
@@ -671,8 +638,6 @@ impl SubscriptionState {
         true
     }
 
-    /// Apply `transition` to the lock-key state of `device_index`, if
-    /// registered.
     fn update_lock_keys(&self, device_index: u8, transition: impl FnOnce(&mut LockKeyState)) {
         if let Some(device) = self
             .devices
@@ -686,17 +651,15 @@ impl SubscriptionState {
     }
 }
 
-/// Cloneable registration handle passed through a node's probe.
 #[derive(Clone)]
 pub(super) struct EventSubscriptionHandle {
     state: Arc<SubscriptionState>,
 }
 
 impl EventSubscriptionHandle {
-    /// Replace the decoder metadata for `device_index` as soon as a valid
-    /// feature table (or its cached equivalent) is available. The channel
-    /// listener was installed before the probe began, closing the wakeup race
-    /// before the resulting snapshot is published.
+    /// Call as soon as a valid feature table (or its cached equivalent) is
+    /// available. The channel listener was installed before the probe began,
+    /// closing the wakeup race before the resulting snapshot is published.
     pub(super) fn register_device(&self, device_index: u8, features: EventFeatureIndices) {
         let mut devices = self
             .state
@@ -718,10 +681,8 @@ impl EventSubscriptionHandle {
         }
     }
 
-    /// The read to start for an `online` `device_index` whose lock state is
-    /// still unread on this connection: the cue to read it once.
-    /// An offline device has its state forgotten instead: its keys may change
-    /// before it comes back, so the next connection reads them again.
+    /// An offline device has its state forgotten: its keys may change before it
+    /// comes back.
     fn lock_keys_to_read(&self, device_index: u8, online: bool) -> Option<LockKeyRead> {
         let mut devices = self
             .state
@@ -744,17 +705,14 @@ impl EventSubscriptionHandle {
         })
     }
 
-    /// Record the lock state `read` answered, as
-    /// [`LockKeyState::record_read_answer`] allows.
     fn record_lock_keys(&self, read: LockKeyRead, keys: LockKeys) {
         self.state.update_lock_keys(read.device_index, |state| {
             state.record_read_answer(read.connection, keys);
         });
     }
 
-    /// Read the lock state of an `online` `device_index` once per connection,
-    /// so its first lock-key broadcast already names the key that changed, or
-    /// forget the state of an offline one.
+    /// Once per connection, so its first lock-key broadcast already names the
+    /// key that changed.
     pub(super) async fn sync_lock_keys(
         &self,
         channel: &Arc<HidppChannel>,
@@ -777,8 +735,8 @@ impl EventSubscriptionHandle {
         }
     }
 
-    /// How many setting-change broadcasts `device_index` has sent on this
-    /// channel; `0` before its first, or when it was never registered.
+    /// `0` before the device's first setting-change broadcast on this channel, or
+    /// when it was never registered.
     pub(super) fn settings_revision(&self, device_index: u8) -> u64 {
         self.state
             .devices
@@ -802,7 +760,6 @@ impl EventSubscriptionHandle {
     }
 }
 
-/// Persistent listener owned alongside one cached HID++ channel.
 pub(super) struct ChannelEventSubscriptions {
     handle: EventSubscriptionHandle,
     _listener: MessageListenerGuard,
@@ -839,7 +796,6 @@ impl ChannelEventSubscriptions {
     }
 }
 
-/// Receiver-arrival suppression scoped to one authoritative snapshot.
 pub(super) struct ReceiverSnapshotGuard {
     state: Arc<SubscriptionState>,
 }
@@ -1166,7 +1122,6 @@ mod tests {
                 "{source}"
             );
         }
-        // Another feature's index on the same device is not a battery event.
         assert_eq!(state.decode(event(5, 0, 0, [50, 20, 0]), false), None);
     }
 
@@ -1255,7 +1210,6 @@ mod tests {
         // message carrying a software id.
         assert_eq!(state.decode(long(1, 5, 1, 0), true), None);
         assert_eq!(state.decode(long(1, 5, 1, 0xd), false), None);
-        // A battery broadcast requests reconciliation but changes no setting.
         assert_eq!(
             state.decode(long(1, 7, 0, 0), false),
             Some(HidppEventSource::BatteryStatus)
@@ -1266,16 +1220,13 @@ mod tests {
         // stands.
         handle.register_device(1, features);
         assert_eq!(handle.settings_revision(1), 4);
-        // The revision is per device index, and an unknown index has none.
         assert_eq!(handle.settings_revision(2), 0);
         assert_eq!(state.decode(long(3, 5, 0, 0), false), None);
         assert_eq!(handle.settings_revision(3), 0);
     }
 
     /// The mode-shift button switching the wheel between ratchet and
-    /// free-spin sends a `0x2121` ratchet-switch broadcast. It bumps the
-    /// revision, so a client re-reads SmartShift. A movement report on the
-    /// same index is input, not a setting.
+    /// free-spin sends a `0x2121` ratchet-switch broadcast.
     #[test]
     fn a_wheel_ratchet_switch_bumps_the_revision() {
         let mouse = EventFeatureIndices::from_feature_ids(&[0x0001, 0x0003, 0x2121]);
@@ -1398,7 +1349,6 @@ mod tests {
             );
             assert_eq!(handle.settings_revision(1), revision);
         }
-        // A long report is the same hint.
         let long = v20::Message::Long(
             v20::MessageHeader {
                 device_index: 1,
@@ -1428,7 +1378,6 @@ mod tests {
         // to its request, and it carries our software id.
         assert_eq!(state.decode(report(2, 0, [0x01, 0, 0]), true), None);
         assert_eq!(state.decode(report(2, 0xd, [0x01, 0, 0]), false), None);
-        // A feature index the table does not hold is not this feature.
         let unknown_index = v20::Message::Short(
             v20::MessageHeader {
                 device_index: 1,
@@ -1554,8 +1503,6 @@ mod tests {
         );
     }
 
-    /// A keyboard on Bolt device index 1 whose `0x4220` sits at index 3,
-    /// with its lock-key updates.
     fn lock_keyboard() -> (
         Arc<SubscriptionState>,
         EventSubscriptionHandle,
@@ -1607,7 +1554,6 @@ mod tests {
     fn lock_key_broadcasts_name_each_key_that_changed() {
         let (state, handle, mut updates) = lock_keyboard();
 
-        // No state yet: the first broadcast only records one.
         assert_eq!(state.decode(lock_report(0, 0x02), false), None);
         assert_eq!(drain(&mut updates), []);
 
@@ -1621,7 +1567,6 @@ mod tests {
             [(LockKey::NumLock, true), (LockKey::ScrollLock, true)]
         );
 
-        // The same state again names nothing.
         assert_eq!(state.decode(lock_report(0, 0x05), false), None);
         assert_eq!(drain(&mut updates), []);
 
@@ -1746,17 +1691,14 @@ mod tests {
         let read = handle.lock_keys_to_read(1, true).expect("a first read");
         assert_eq!(read.feature_index, 3);
         assert_eq!(handle.lock_keys_to_read(1, true), None);
-        // A device without `0x4220`, or one never registered, has none.
         handle.register_device(3, EventFeatureIndices::default());
         assert_eq!(handle.lock_keys_to_read(3, true), None);
         assert_eq!(handle.lock_keys_to_read(4, true), None);
 
-        // The state read names the key the first broadcast changes.
         handle.record_lock_keys(read, LockKeys::CAPS_LOCK);
         assert_eq!(state.decode(lock_report(0, 0x00), false), None);
         assert_eq!(drain(&mut updates), [(LockKey::CapsLock, false)]);
 
-        // Offline: the state is forgotten and read again next connection.
         assert_eq!(
             handle.lock_keys_to_read(1, false),
             None,
@@ -1796,8 +1738,7 @@ mod tests {
         assert_eq!(drain(&mut updates), [(LockKey::CapsLock, false)]);
     }
 
-    /// A `0x1d4b` reconnection broadcast from `device_index`, whose
-    /// `WirelessDeviceStatus` is at `feature_index`.
+    /// `0x1d4b` is `WirelessDeviceStatus`.
     fn reconnection(device_index: u8, feature_index: u8) -> HidppMessage {
         v20::Message::Long(
             v20::MessageHeader {
@@ -1811,9 +1752,8 @@ mod tests {
         .into()
     }
 
-    /// A keyboard can drop and come back between two scans, which then never
-    /// see it offline. Its receiver's connection notice, or its own `0x1d4b`
-    /// reconnection broadcast, still has the next scan read its keys again.
+    /// A keyboard can drop and come back between two scans, which then never see it
+    /// offline.
     #[test]
     fn a_reconnection_between_scans_has_the_lock_state_read_again() {
         let (state, handle, mut updates) = lock_keyboard();
@@ -1842,8 +1782,6 @@ mod tests {
             state.decode(connection, false),
             Some(HidppEventSource::ReceiverConnection)
         );
-        // The old state is gone: the next scan reads it again, and a
-        // broadcast meanwhile names no key, it only records.
         assert!(handle.lock_keys_to_read(1, true).is_some(), "read again");
         assert_eq!(state.decode(lock_report(0, 0x00), false), None);
         assert_eq!(drain(&mut updates), []);

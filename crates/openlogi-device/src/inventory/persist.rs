@@ -13,9 +13,9 @@
 //! different device paired into that slot while the agent is down would
 //! inherit the previous occupant's probe on warm start. A `CacheKey::Direct`
 //! is an OS-runtime node id with no cross-boot stability. Loaded entries
-//! restart the elapsed refresh window, so the regular self-healing pass
-//! re-walks them on schedule; until (and unless) that walk succeeds, the
-//! persisted data serves exactly like an in-memory cache hit.
+//! restart the elapsed refresh window, and their first due refresh repeats
+//! the walk; until (and unless) that walk succeeds, the persisted data serves
+//! exactly like an in-memory cache hit.
 //!
 //! *Where* a snapshot is kept is the host's business, not this module's: the
 //! enumerator writes through a [`ProbeCacheStore`]; `openlogi-hid` supplies
@@ -58,9 +58,8 @@ pub struct ProbeCacheError(String);
 
 /// Where an [`Enumerator`](super::Enumerator)'s probe cache lives between runs.
 ///
-/// A port, like [`HidBackend`](crate::backend::HidBackend): the enumerator
-/// knows what is worth keeping and when it changed, and nothing about where it
-/// goes. `openlogi-hid` supplies the file-backed one native builds use.
+/// The enumerator knows what is worth keeping and when it changed, and nothing
+/// about where it goes.
 pub trait ProbeCacheStore: Send + Sync {
     /// The last snapshot saved here, or an empty one.
     ///
@@ -72,7 +71,7 @@ pub trait ProbeCacheStore: Send + Sync {
     /// Persist `snapshot`.
     ///
     /// An `Err` is logged by the caller and the snapshot retried on the next
-    /// pass that dirties the cache, so a store may fail freely.
+    /// pass, so a store may fail freely.
     fn save(&self, snapshot: &ProbeCacheSnapshot) -> Result<(), ProbeCacheError>;
 }
 
@@ -91,7 +90,6 @@ struct PersistedEntry {
     events: EventFeatureIndices,
 }
 
-/// The persistable subset of [`CacheKey`] — Bolt only (see the module docs).
 #[derive(Clone, Copy, Serialize, Deserialize)]
 enum PersistedKey {
     Bolt { unit_id: [u8; 4] },
@@ -104,8 +102,7 @@ fn persistable(key: &CacheKey) -> Option<PersistedKey> {
     }
 }
 
-/// Whether a cache change under `key` affects the persisted snapshot at all —
-/// gates `cache_dirty` so churn on never-persisted keys (e.g. a direct-only
+/// Gates `cache_dirty` so churn on never-persisted keys (e.g. a direct-only
 /// system's full refresh) doesn't rewrite an unchanged snapshot every pass.
 pub(super) fn is_persistable(key: &CacheKey) -> bool {
     persistable(key).is_some()
@@ -118,8 +115,7 @@ fn runtime_key(key: PersistedKey) -> CacheKey {
 }
 
 impl ProbeCacheSnapshot {
-    /// A snapshot carrying nothing — what a store with no readable content
-    /// returns, and a cold start for the enumerator.
+    /// A snapshot carrying nothing: a cold start for the enumerator.
     #[must_use]
     pub fn empty() -> Self {
         Self {
@@ -134,7 +130,6 @@ impl ProbeCacheSnapshot {
         self.entries.is_empty()
     }
 
-    /// Everything in `cache` worth keeping across restarts.
     pub(super) fn of(cache: &HashMap<CacheKey, Cached>) -> Self {
         let entries = cache
             .iter()
@@ -161,8 +156,6 @@ impl ProbeCacheSnapshot {
         }
     }
 
-    /// Fold this snapshot back into runtime cache entries.
-    ///
     /// A snapshot written by another schema version yields nothing: the shape
     /// it describes is not the one this build reads, and re-probing is always
     /// correct.
@@ -184,10 +177,10 @@ impl ProbeCacheSnapshot {
                         battery: entry.battery,
                         events: entry.events,
                         // Restart the refresh clock: the entry serves
-                        // immediately as a cache hit, and the periodic
-                        // self-healing re-walk decides when it is due for a
-                        // fresh read.
+                        // immediately as a cache hit. Its walk predates this
+                        // process, so the first due refresh repeats it.
                         probed_at: Instant::now(),
+                        walked_at: None,
                     },
                 )
             })
@@ -209,9 +202,6 @@ mod tests {
     use super::super::features::{BatteryProbe, ProbedFeatures};
     use super::{ProbeCacheSnapshot, SCHEMA_VERSION};
 
-    /// A device fully probed once keeps its identity across restarts — that is
-    /// the whole point of the snapshot — but only the parts that are actually
-    /// immutable, and only for keys a re-pair cannot silently reassign.
     #[test]
     fn a_snapshot_keeps_bolt_identity_and_drops_the_volatile_reading() {
         let model = DeviceModelInfo {
@@ -247,7 +237,6 @@ mod tests {
             Cached {
                 probe: ProbedFeatures {
                     model_info: Some(model.clone()),
-                    // A live reading at snapshot time.
                     battery: Some(BatteryInfo {
                         percentage: Some(55),
                         level: BatteryLevel::Good,
@@ -261,6 +250,7 @@ mod tests {
                 }),
                 events,
                 probed_at: Instant::now(),
+                walked_at: Some(Instant::now()),
             },
         );
         cache.insert(
@@ -273,6 +263,7 @@ mod tests {
                 battery: None,
                 events: EventFeatureIndices::default(),
                 probed_at: Instant::now(),
+                walked_at: Some(Instant::now()),
             },
         );
 
@@ -303,8 +294,8 @@ mod tests {
             "the battery *reading* is volatile — restoring it would resurrect a stale value"
         );
         assert!(
-            bolt.probed_at >= restored_after,
-            "a restored entry restarts the refresh clock"
+            bolt.probed_at >= restored_after && bolt.walked_at.is_none(),
+            "a restored entry restarts the refresh clock, and its first refresh repeats the walk"
         );
         assert!(
             !restored.contains_key(&CacheKey::UnifyingSlot {
@@ -316,8 +307,6 @@ mod tests {
         );
     }
 
-    /// A snapshot written by another schema describes a shape this build does
-    /// not read. Re-probing is always correct; guessing is not.
     #[test]
     fn a_foreign_schema_yields_a_cold_start() {
         let mut snapshot = ProbeCacheSnapshot::of(&HashMap::new());

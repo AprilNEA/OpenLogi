@@ -7,12 +7,10 @@
 //! request is one type plus one line in [`Command`], not an edit to parallel
 //! dispatch tables.
 //!
-//! Replies take the shape the asker can consume. Reads carry a `oneshot` back
-//! to the task awaiting them. Standalone-light writes and pairing commands
-//! report through the GUI update stream, because the state that acts on them
-//! is synchronous and the runtime is the one place that turns an IPC reply
-//! into a state event. Fire-and-forget writes only log a rejection: the next
-//! snapshot shows what the device actually did.
+//! Replies take the shape the asker can consume. A read answers the task
+//! awaiting it over a `oneshot`. Any other outcome the state acts on goes
+//! through the GUI update stream, because the state is synchronous and the
+//! runtime is the one place that turns an IPC reply into a state event.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -37,21 +35,17 @@ use super::{
 };
 use crate::state::{DeviceKey, FlowPairingRefusal};
 
-/// The GPUI-bound update stream a request may deliver through.
 pub(super) type UpdateSender = mpsc::UnboundedSender<GuiUpdate>;
 
-/// No agent could be reached for a request: the socket was down when it was
-/// dequeued, or the connection dropped before the answer arrived.
+/// The socket was down when the request was dequeued, or the connection dropped
+/// before the answer arrived.
 pub(super) struct Unavailable;
 
-/// The connection dropped while a request was in flight; the loop reconnects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct LinkLost;
 
-/// How a completed [`PendingDelivery`] publishes to the GUI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DeliveryMode {
-    /// Publish the RPC's actual verdict (`Ok(answer)` or `Err(Unavailable)`).
     Normal,
     /// The originating connection was retired before the reply was accepted:
     /// discard any RPC success and settle the caller as [`Unavailable`] so
@@ -59,9 +53,8 @@ enum DeliveryMode {
     Retired,
 }
 
-/// Settles an in-flight request as [`Unavailable`] if its task is aborted
-/// before the RPC finishes, preserving the contract that every command handed
-/// to the IPC client is answered exactly once.
+/// Preserves the contract that every command handed to the IPC client is
+/// answered exactly once, even if its task is aborted before the RPC finishes.
 struct AbortGuard<R: Request> {
     request: Option<R>,
     updates: UpdateSender,
@@ -77,22 +70,19 @@ impl<R: Request> Drop for AbortGuard<R> {
 
 type DeliveryPublisher = Box<dyn FnOnce(DeliveryMode, &UpdateSender) + Send>;
 
-/// A completed RPC outcome held until the owning connection generation accepts
-/// it for delivery, so replies from a retired connection can never publish to
-/// the GUI update stream.
+/// Held until the owning connection generation accepts it for delivery, so
+/// replies from a retired connection can never publish to the GUI update
+/// stream.
 pub(super) struct PendingDelivery {
     publish: DeliveryPublisher,
     transport: Result<(), LinkLost>,
 }
 
 impl PendingDelivery {
-    /// Publish this request's outcome onto `updates`.
     pub(super) fn deliver(self, updates: &UpdateSender) {
         (self.publish)(DeliveryMode::Normal, updates);
     }
 
-    /// Settle a reply from a retired connection as [`Unavailable`] without
-    /// publishing any stale success onto `updates`.
     pub(super) fn settle_retired(self, updates: &UpdateSender) {
         (self.publish)(DeliveryMode::Retired, updates);
     }
@@ -113,26 +103,20 @@ impl PendingDelivery {
     }
 }
 
-/// One request the GUI makes of the agent.
 pub(super) trait Request: Send + 'static {
-    /// What the agent answers.
     type Answer: Send;
 
-    /// Make the RPC over a live client.
     fn call(
         &self,
         client: &AgentClient,
     ) -> impl Future<Output = Result<Self::Answer, RpcError>> + Send;
 
-    /// Hand the outcome to whoever asked — the agent's answer, or that no
-    /// agent could be reached. Consumes the request, so a reply channel it
-    /// carries can be used.
+    /// Consumes the request, so a reply channel it carries can be used.
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender);
 }
 
-/// Run one request: over `client` when there is one, answered as unavailable
-/// otherwise. `Err` means the transport dropped mid-call, which the loop treats
-/// as a lost link; the request has already been told.
+/// `Err` means the transport dropped mid-call, which the loop treats as a lost
+/// link; the request has already been told.
 pub(super) async fn run<R: Request>(
     request: R,
     client: Option<&AgentClient>,
@@ -148,10 +132,6 @@ pub(super) async fn run<R: Request>(
     transport
 }
 
-/// Execute one request over a live `client` without publishing yet. The
-/// connection owner checks that the originating generation is still current
-/// before calling [`PendingDelivery::deliver`].
-///
 /// Builds the [`AbortGuard`] synchronously before returning the future so even
 /// a task aborted before its first poll settles as [`Unavailable`].
 pub(super) fn execute<R: Request>(
@@ -194,16 +174,12 @@ pub(super) fn execute<R: Request>(
     }
 }
 
-/// Unwrap a device answer, standing in for it when the agent could not be
-/// reached. Transient, not a permanent feature error: the agent is just
-/// restarting, so a panel keeps retrying instead of latching "unsupported".
+/// Transient, not a permanent feature error: the agent is just restarting, so a
+/// panel keeps retrying instead of latching "unsupported".
 fn or_unavailable<T>(outcome: Result<Result<T, WriteError>, Unavailable>) -> Result<T, WriteError> {
     outcome.unwrap_or(Err(WriteError::AgentUnavailable))
 }
 
-/// A fire-and-forget "apply now": a device-side refusal is logged, not
-/// surfaced. An unreachable agent is not even that — the next snapshot shows
-/// the device as it is.
 fn log_rejection(what: &str, outcome: Result<Result<(), WriteError>, Unavailable>) {
     if let Ok(Err(error)) = outcome {
         warn!(%error, what, "agent rejected device command");
@@ -216,8 +192,7 @@ pub struct SetDpi {
     pub route: DeviceRoute,
     pub dpi: Dpi,
     pub key: DeviceKey,
-    /// The number the state gave this write, returned with the answer so it
-    /// is matched to the write it answers.
+    /// Returned with the answer so it is matched to the write it answers.
     pub write: u64,
 }
 
@@ -371,8 +346,7 @@ pub struct SetForceSensing {
     pub route: DeviceRoute,
     pub force: u16,
     pub key: DeviceKey,
-    /// The number the state gave this write, returned with the answer so it
-    /// is matched to the write it answers.
+    /// Returned with the answer so it is matched to the write it answers.
     pub write: u64,
 }
 
@@ -401,8 +375,7 @@ pub struct SetBacklight {
     pub route: DeviceRoute,
     pub change: BacklightChange,
     pub key: DeviceKey,
-    /// The number the device-read service gave this change, returned with
-    /// the answer so it is matched to the change it answers.
+    /// Returned with the answer so it is matched to the change it answers.
     pub write: u64,
 }
 
@@ -429,12 +402,11 @@ impl Request for SetBacklight {
 /// [`GuiUpdate::EasySwitchHostRenamed`] with the slots the device reads back.
 pub struct RenameEasySwitchHost {
     pub route: DeviceRoute,
-    /// Zero-based slot index.
+    /// Zero-based.
     pub slot: u8,
     pub name: String,
     pub key: DeviceKey,
-    /// The number the device-read service gave this rename, returned with
-    /// the answer so it is matched to the rename it answers.
+    /// Returned with the answer so it is matched to the rename it answers.
     pub write: u64,
 }
 
@@ -482,9 +454,8 @@ impl Request for SetSmartShift {
     }
 }
 
-/// Report a standalone-light write to the state that made it. `key` and
-/// `request_id` identify that edit, so a slow failure cannot overwrite the
-/// status of a newer slider release.
+/// `key` and `request_id` identify the edit, so a slow failure cannot overwrite
+/// the status of a newer slider release.
 fn report_light_result(
     updates: &UpdateSender,
     key: DeviceKey,
@@ -797,9 +768,6 @@ impl Request for ReadOnboard {
     }
 }
 
-/// Have the agent re-read the `config.toml` the GUI just saved
-/// ([`openlogi_ipc::Agent::reload_saved_config`]).
-///
 /// The loop holds this one until a connection exists and never answers it
 /// locally (module doc), so `deliver` only ever reports the agent's own
 /// verdict: a reload that did not happen is not one the agent refused.
@@ -808,13 +776,11 @@ pub struct ReloadConfig {
     /// The controls of lights the user set in the save without a write to
     /// the light. A change made on the light to one of them gives way.
     pub chosen: Vec<ChosenLight>,
-    /// The revision of `config.toml` that the save wrote. The agent takes a
-    /// file at another revision as edited after the save.
+    /// The agent takes a file at another revision as edited after the save.
     pub revision: ConfigRevision,
     pub(crate) contexts: Vec<SavedReloadContext>,
 }
 
-/// An acknowledgement recipient and the saved revision it needs confirmed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SavedReloadContext {
     /// Application-wide saves retain the aggregate reload result.
@@ -867,7 +833,7 @@ impl Default for ReloadConfig {
 }
 
 impl ReloadConfig {
-    /// Confirm an adopted file without changing general-save error presentation.
+    /// Leaves general-save error presentation unchanged.
     pub(crate) fn reconciled(request_id: u64, revision: ConfigRevision) -> Self {
         Self {
             contexts: vec![SavedReloadContext::Reconciled {
@@ -917,9 +883,8 @@ impl Request for ReloadConfig {
     }
 }
 
-/// Have the agent re-read a `config.toml` it did not see the GUI save, as at
-/// startup, so edits made while the GUI was closed apply
-/// ([`openlogi_ipc::Agent::reload_config`]). Held and answered like
+/// For a `config.toml` the agent did not see the GUI save, as at startup, so
+/// edits made while the GUI was closed apply. Held and answered like
 /// [`ReloadConfig`].
 pub struct LoadConfig;
 
@@ -937,8 +902,6 @@ impl Request for LoadConfig {
     }
 }
 
-/// Report the agent's verdict on a held reload. A reload that did not happen
-/// is not one the agent refused, so it reports nothing.
 fn report_saved_reload(
     contexts: impl IntoIterator<Item = SavedReloadContext>,
     submitted: ConfigRevision,
@@ -955,11 +918,10 @@ fn report_saved_reload(
     }
 }
 
-/// Ask the agent to fire the macOS Accessibility prompt. The agent owns the
-/// CGEventTap, so the system dialog must name (and authorize) the *agent*
-/// binary, not the GUI — prompting locally would grant the wrong process. An
-/// unreachable agent cannot prompt, and the snapshot shows the permission
-/// state either way.
+/// The agent owns the CGEventTap, so the system dialog must name (and
+/// authorize) the *agent* binary, not the GUI — prompting locally would grant
+/// the wrong process. An unreachable agent cannot prompt, and the snapshot
+/// shows the permission state either way.
 pub struct RequestAccessibilityPrompt;
 
 impl Request for RequestAccessibilityPrompt {
@@ -974,11 +936,9 @@ impl Request for RequestAccessibilityPrompt {
     fn deliver(self, _: Result<Self::Answer, Unavailable>, _: &UpdateSender) {}
 }
 
-/// Try the agent again now, at the user's request, instead of at the loop's
-/// own pace: connect at once and, if nothing answers, launch it without
-/// waiting out the spawn reflex. The observe loop handles it before dispatch
-/// (it starts a fresh outage); over a live connection there is nothing to
-/// retry, so running it asks the agent nothing.
+/// The observe loop handles it before dispatch (it starts a fresh outage); over
+/// a live connection there is nothing to retry, so running it asks the agent
+/// nothing.
 pub struct RetryConnection;
 
 impl Request for RetryConnection {
@@ -1043,7 +1003,7 @@ impl Request for PairDevice {
     }
 }
 
-/// End the pairing session, acknowledging only after the agent releases it.
+/// Acknowledged only after the agent releases the session.
 pub struct CancelPairing;
 
 impl Request for CancelPairing {
@@ -1063,9 +1023,8 @@ impl Request for CancelPairing {
     }
 }
 
-/// Report a Flow pairing command the agent did not take. Progress after an
-/// accepted command shows in the snapshot's `FlowStatus::pairing`, so an
-/// accepted one reports nothing.
+/// Progress after an accepted command shows in the snapshot's
+/// `FlowStatus::pairing`, so an accepted one reports nothing.
 fn report_flow_pairing_refusal(
     updates: &UpdateSender,
     outcome: Result<Result<(), FlowPairingCommandError>, Unavailable>,
@@ -1078,8 +1037,7 @@ fn report_flow_pairing_refusal(
     let _ = updates.send(GuiUpdate::FlowPairingRefused(refusal));
 }
 
-/// Open Flow pairing, so this computer and the others with pairing open find
-/// each other.
+/// This computer and the others with pairing open find each other.
 pub struct StartFlowPairing;
 
 impl Request for StartFlowPairing {
@@ -1128,8 +1086,7 @@ impl Request for ConfirmFlowPairing {
     }
 }
 
-/// End the current Flow pairing attempt, or dismiss its result; pairing
-/// stays open.
+/// Also dismisses an attempt's result; pairing stays open.
 pub struct CancelFlowPairing;
 
 impl Request for CancelFlowPairing {
@@ -1144,7 +1101,7 @@ impl Request for CancelFlowPairing {
     }
 }
 
-/// Close Flow pairing. An unreachable agent has nothing open to close.
+/// An unreachable agent has nothing open to close.
 pub struct StopFlowPairing;
 
 impl Request for StopFlowPairing {
@@ -1157,9 +1114,7 @@ impl Request for StopFlowPairing {
     fn deliver(self, _: Result<Self::Answer, Unavailable>, _: &UpdateSender) {}
 }
 
-/// Remove one pairing from its receiver, answered as
-/// [`GuiUpdate::DeviceUnpaired`] so local state changes only once the
-/// receiver has let the pairing go.
+/// Local state changes only once the receiver has let the pairing go.
 pub struct UnpairDevice {
     pub route: DeviceRoute,
     /// What the pairing's removal is for.
@@ -1189,10 +1144,8 @@ impl Request for UnpairDevice {
     }
 }
 
-/// Drain the agent's live event-monitor buffer for the debug Diagnostics
-/// monitor. The first poll enables monitoring agent-side; the agent
-/// auto-disables it once polls stop. An unreachable agent has nothing to
-/// drain.
+/// The first poll enables monitoring agent-side; the agent auto-disables it
+/// once polls stop. An unreachable agent has nothing to drain.
 #[cfg(all(target_os = "macos", debug_assertions))]
 pub struct PollEventMonitor {
     pub reply: oneshot::Sender<Vec<openlogi_ipc::MonitorEvent>>,
@@ -1211,15 +1164,11 @@ impl Request for PollEventMonitor {
     }
 }
 
-/// The message from the GPUI thread to the client thread: one variant per
-/// request type, so the state tests can see exactly what was sent. Every
-/// request converts into it with `From`, and running it dispatches to the
-/// request's own [`Request`] impl.
+/// One variant per request type, so the state tests can see exactly what was
+/// sent.
 macro_rules! commands {
     ($($(#[$cfg:meta])* $variant:ident),* $(,)?) => {
-        /// A request from the GPUI thread to the client thread. Reads carry a
-        /// `oneshot` for the reply; light writes and pairing commands report
-        /// through [`GuiUpdate`]; the rest are fire-and-forget.
+        /// A request from the GPUI thread to the client thread.
         pub enum Command {
             $($(#[$cfg])* $variant($variant),)*
         }
@@ -1232,7 +1181,6 @@ macro_rules! commands {
         })*
 
         impl Command {
-            /// Run this request over `client`, or answer it as unavailable.
             pub(super) async fn run(
                 self,
                 client: Option<&AgentClient>,
@@ -1243,9 +1191,6 @@ macro_rules! commands {
                 }
             }
 
-            /// Execute this request over a live `client` and defer publishing
-            /// its outcome until the owning connection accepts it. Builds the
-            /// cancellation guard eagerly before returning the future.
             pub(super) fn execute(
                 self,
                 client: AgentClient,

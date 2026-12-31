@@ -1,5 +1,3 @@
-//! Disable Keys native-write ownership regression.
-
 use super::*;
 use crate::orchestrator::SharedHandles;
 use openlogi_core::hid::DisableKeysMask;
@@ -237,8 +235,8 @@ async fn regression_native_query_timeout_must_retain_receiver_lease() {
     tokio::time::timeout(Duration::from_secs(2), held.write_accepted())
         .await
         .unwrap();
-    // Wait for the requester's deadline to expire. The raw
-    // completion barrier is deliberately still held; this is not a response wait.
+    // The raw completion barrier is deliberately still held; this is not a response
+    // wait.
     let outcome = tokio::time::timeout(Duration::from_secs(7), &mut request)
         .await
         .unwrap();

@@ -1,5 +1,3 @@
-//! Unit tests for `Crown` mode parsing and event decoding.
-
 use std::assert_matches;
 
 use super::event::{
@@ -85,8 +83,6 @@ fn keeps_event_with_unknown_enum_field() {
     assert_eq!(update.relative_slot_rotation, -5);
 }
 
-/// Totality: for a known sub-id, no single field byte value may drop the whole
-/// event. Sweeps every value of each enum-typed field position.
 #[test]
 fn known_sub_id_survives_any_field_byte() {
     for byte in 0..=u8::MAX {

@@ -1,11 +1,3 @@
-//! A G-series keyboard's gaming-cluster bar in the Keys view: whether
-//! OpenLogi runs G1–G5, what M1–M3 do then, and which M profile's G-keys
-//! the view edits.
-//!
-//! The G-keys and M keys themselves are ordinary key slots of the parent
-//! view ([`super::key_points::KeyTarget::GKey`]); this only draws the bar,
-//! reports the profile choice back to it, and names a profile.
-
 use gpui::{App, AppContext as _, Entity, IntoElement, ParentElement, Styled, Window, div, px};
 use gpui_kit::component::button::{Button, ButtonGroup};
 use gpui_kit::component::input::InputState;
@@ -18,9 +10,6 @@ use crate::state::{AppState, GamingKeys};
 use crate::ui::components::{Toggle, control_input, save_cancel_footer};
 use crate::ui::theme::{self, Palette, SelectableStyle as _, Typography as _};
 
-/// The bar over a G-series keyboard: the takeover switch, then — while
-/// OpenLogi runs the G-keys of a keyboard with M keys — the mode, and in
-/// profile mode the profile being edited.
 pub(super) fn gaming_bar(
     gaming: GamingKeys,
     editing: GKeyProfile,
@@ -108,8 +97,7 @@ pub(super) fn gaming_bar(
         )
 }
 
-/// Ask for the name of the selected keyboard's G-key `profile`, starting
-/// from `current`. A blank name clears it.
+/// A blank name clears it.
 pub(super) fn open_profile_name_dialog(
     window: &mut Window,
     cx: &mut App,

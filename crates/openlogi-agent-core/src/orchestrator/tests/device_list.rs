@@ -176,14 +176,12 @@ fn build_devices_keeps_serial_backed_standalone_lights_beside_hidpp_devices() {
     else {
         panic!("standalone light should be retained");
     };
-    // Bare identity, route-independent, same as above.
     assert_eq!(light.config_key, "serial:glow-1");
     assert_eq!(light.light_capabilities, Some(light_capabilities));
     assert!(matches!(light.route, Some(DeviceRoute::RawHid { .. })));
 }
 
-/// A cabled direct device whose own identity wasn't readable — the shape an
-/// offline probe reports, or a device seen for the first time.
+/// The shape an offline probe reports, or a device seen for the first time.
 fn direct_stable_id() -> DeviceStableId {
     DeviceStableId::Direct {
         vendor_id: 0x046d,
@@ -286,7 +284,6 @@ fn a_setting_changed_on_the_device_is_not_replayed_over() {
     assert!(followup.is_empty());
 }
 
-/// The config that links `keyboard` to `mouse` for host switches.
 fn host_switch_link(keyboard: &str, mouse: &str) -> Config {
     let mut config = Config::default();
     config
@@ -297,10 +294,9 @@ fn host_switch_link(keyboard: &str, mouse: &str) -> Config {
     config
 }
 
-/// A mouse that wakes gets its cookie plan on the refresh that sees it
-/// online. Here the plan drops a clear held for a pair that is linked again.
-/// A plan that read the previous inventory would still see the mouse offline
-/// and keep the clear.
+/// Here the plan drops a clear held for a pair that is linked again. A plan
+/// that read the previous inventory would still see the mouse offline and keep
+/// the clear.
 #[test]
 fn a_waking_mouse_gets_its_cookie_plan_on_the_refresh_that_sees_it() {
     let (keyboard, mouse) = ("unit:01000000", "unit:02000000");
@@ -319,9 +315,8 @@ fn a_waking_mouse_gets_its_cookie_plan_on_the_refresh_that_sees_it() {
     assert!(orchestrator.follower_cookies().held_for(mouse).is_empty());
 }
 
-/// A link removed while its keyboard's receiver is unplugged is cleared with
-/// the byte that the agent saw while the keyboard was there. The test mouse
-/// has no channel, so the planned clear is held again for its next reconnect.
+/// The test mouse has no channel, so the planned clear is held again for its
+/// next reconnect.
 #[test]
 fn a_link_removed_after_the_keyboard_left_is_still_cleared() {
     let (keyboard, mouse) = ("unit:01000000", "unit:02000000");

@@ -39,7 +39,6 @@ const ONSET_WINDOW: Duration = Duration::from_millis(100);
 /// Quiet time that ends a gesture outright, whatever the speed.
 const GESTURE_END: Duration = Duration::from_millis(400);
 
-/// Stop rules only apply while the wheel turns at least this fast.
 const STOP_MIN_SPEED: f64 = 60.0;
 /// Speed reference window for the silence and brake rules.
 const LONG_WINDOW: Duration = Duration::from_millis(150);
@@ -52,14 +51,11 @@ const SILENCE_FLOOR: Duration = Duration::from_millis(35);
 /// cannot see it in time. There a silence of [`SLOW_SILENCE_GAPS`] times the
 /// wheel's own recent report gaps is a stop. Friction lengthens a coasting
 /// wheel's gaps by under 10% a report above this speed, so a natural
-/// spin-down never trips it; below it the glide has already faded to
-/// nothing (`momentum_output`), so there is nothing left to stop.
+/// spin-down never trips it.
 const SLOW_STOP_MIN_SPEED: f64 = 20.0;
 const SLOW_SILENCE_GAPS: f64 = 2.5;
-/// Recent report gaps the slow-silence rule takes its rhythm from.
 const SLOW_SILENCE_SAMPLES: usize = 4;
 
-/// The last 45 ms running below this fraction of the 150 ms speed is a brake.
 /// Strict, so a dropped radio report at full speed does not trip it; the
 /// deceleration rule catches the gentler brakes.
 const BRAKE_WINDOW: Duration = Duration::from_millis(45);
@@ -82,31 +78,26 @@ const DRIVEN_EXTRA_NOTCHES: f64 = 2.5;
 /// The slow onset also needs the wheel coasting: the last 100 ms no faster
 /// than this factor of the 100 ms before (plus quantization slack).
 const COAST_RATIO: f64 = 1.1;
-/// The slow onset also needs the gesture to have started as a flick: a peak
-/// of at least this speed over [`ONSET_WINDOW`]. Gentle free spins peak at
-/// 80–120 notches/s; slow finger-driven scrolling stays near 30–70.
+/// The slow onset also needs the gesture to have started as a flick. Gentle
+/// free spins peak at 80–120 notches/s; slow finger-driven scrolling stays near
+/// 30–70.
 const SLOW_ONSET_PEAK: f64 = 80.0;
-/// How recent that peak must be: a gesture made of slow strokes with short
-/// pauses can run for seconds, and a burst at its start says nothing about
-/// a coast long after it.
+/// A gesture made of slow strokes with short pauses can run for seconds, and a
+/// burst at its start says nothing about a coast long after it.
 const SLOW_ONSET_PEAK_AGE: Duration = Duration::from_millis(400);
 const COAST_SLACK: f64 = 10.0;
 
-/// After a stop, reports this soon are the wheel settling, up to
-/// [`SETTLE_MAX_NOTCHES`]; later ones, more, or one turning the other way
-/// start a new gesture.
+/// After a stop, reports this soon are the wheel settling.
 const STOP_SETTLE: Duration = Duration::from_millis(40);
-/// The most the wheel settles after a stop, however many reports it arrives
-/// in. More within [`STOP_SETTLE`] is a finger turning the wheel again — the
-/// push of a repeated flick — and starts a new gesture at once rather than
-/// being swallowed.
+/// However many reports it arrives in. More within [`STOP_SETTLE`] is a finger
+/// turning the wheel again — the push of a repeated flick — and starts a new
+/// gesture at once rather than being swallowed.
 const SETTLE_MAX_NOTCHES: f64 = 1.0;
 
-/// Window of the speed that drives momentum output: long enough to smooth
-/// the 1–3 notch quantization of low-resolution reports.
+/// Long enough to smooth the 1–3 notch quantization of low-resolution reports.
 const SPEED_WINDOW: Duration = Duration::from_millis(120);
 
-/// History kept: enough for every window above.
+/// Enough for every window above.
 const HISTORY: Duration = Duration::from_millis(400);
 
 /// Why a free spin was judged stopped by hand.
@@ -123,12 +114,12 @@ pub enum StopReason {
 /// What changed on this update.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WheelPhase {
-    /// Ratchet scrolling, or not yet enough evidence of a free spin.
+    /// Also when there is not yet enough evidence of a free spin.
     Ratchet,
     /// The wheel spins freely.
     FreeSpin,
-    /// The free spin was stopped by hand; reports until the gesture ends are
-    /// the wheel settling and must not scroll.
+    /// Reports until the gesture ends are the wheel settling and must not
+    /// scroll.
     Stopped(StopReason),
 }
 
@@ -138,7 +129,6 @@ struct Report {
     notches: f64,
 }
 
-/// A wheel a finger stopped: when, and how far it has settled since.
 #[derive(Clone, Copy)]
 struct Settle {
     since: Instant,
@@ -153,10 +143,7 @@ impl Settle {
         }
     }
 
-    /// Absorb one report of unsigned `notches` at `at`, the stopped wheel's
-    /// way, as the wheel settling: `false` once [`STOP_SETTLE`] has passed or
-    /// the wheel has turned more than [`SETTLE_MAX_NOTCHES`] since the stop,
-    /// when the report is a new gesture instead.
+    /// `false` when the report is a new gesture instead.
     fn absorb(&mut self, at: Instant, notches: f64) -> bool {
         self.notches += notches;
         at.saturating_duration_since(self.since) < STOP_SETTLE && self.notches <= SETTLE_MAX_NOTCHES
@@ -167,13 +154,13 @@ impl Settle {
 pub struct FreeSpinDetector {
     reports: VecDeque<Report>,
     gesture_start: Option<Instant>,
-    /// Direction of the gesture: the sign of its first report.
+    /// The sign of the gesture's first report.
     direction: f64,
     free_spin_since: Option<Instant>,
     /// Set from a stop until the gesture ends.
     settle: Option<Settle>,
     /// Highest [`ONSET_WINDOW`] speed reached within the last
-    /// [`SLOW_ONSET_PEAK_AGE`], and when.
+    /// [`SLOW_ONSET_PEAK_AGE`].
     peak: f64,
     peak_at: Option<Instant>,
     phase: WheelPhase,
@@ -201,8 +188,7 @@ impl FreeSpinDetector {
         self.phase
     }
 
-    /// Keep a gesture the detector just read as finger-driven in free spin:
-    /// the engine decided the push was a fresh flick chained onto a strong
+    /// The engine decided the push was a fresh flick chained onto a strong
     /// glide, not ratchet scrolling.
     pub fn resume_free_spin(&mut self, at: Instant) {
         self.phase = WheelPhase::FreeSpin;
@@ -210,17 +196,15 @@ impl FreeSpinDetector {
         self.settle = None;
     }
 
-    /// The wheel's speed in notches per second over the [`SPEED_WINDOW`]
-    /// up to `at`. Measured up to `at`, it eases down through a silence, so
-    /// output driven by it slows during the few milliseconds before a stop
-    /// is confirmed rather than running on at full pace.
+    /// In notches per second. Measured up to `at`, it eases down through a
+    /// silence, so output driven by it slows during the few milliseconds before
+    /// a stop is confirmed rather than running on at full pace.
     #[must_use]
     pub fn speed(&self, at: Instant) -> f64 {
         self.rate(at, SPEED_WINDOW)
     }
 
-    /// Feed one movement report of signed `notches` at `at`, and answer the
-    /// phase that report belongs to.
+    /// `notches` is signed.
     pub fn report(&mut self, at: Instant, notches: f64) -> WheelPhase {
         self.end_gesture_if_idle(at);
         // A report the other way is a new gesture in any phase: a free
@@ -228,8 +212,6 @@ impl FreeSpinDetector {
         // unsigned, so a reversal kept in them would read as more speed the
         // old way.
         let reversed = self.gesture_start.is_some() && notches * self.direction < 0.0;
-        // After a stop, a report that is no longer the wheel settling — too
-        // late, or too far — starts a new gesture too.
         let moved_on = match &mut self.settle {
             Some(settle) if !reversed => !settle.absorb(at, notches.abs()),
             _ => false,
@@ -255,8 +237,8 @@ impl FreeSpinDetector {
         self.evaluate(at)
     }
 
-    /// Re-evaluate without a report — for the silence rule, which can only
-    /// fire between reports. Call it on the output frame cadence.
+    /// For the silence rule, which can only fire between reports. Call it on
+    /// the output frame cadence.
     pub fn tick(&mut self, at: Instant) -> WheelPhase {
         if self.end_gesture_if_idle(at) {
             return self.phase;
@@ -355,9 +337,7 @@ impl FreeSpinDetector {
         None
     }
 
-    /// How long a slow wheel may stay quiet on its own: [`SLOW_SILENCE_GAPS`]
-    /// times the longest of its last few report gaps, never under
-    /// [`SILENCE_FLOOR`]. `None` until there are gaps to go by.
+    /// `None` until there are gaps to go by.
     fn slow_silence_limit(&self) -> Option<Duration> {
         let longest = self
             .reports
@@ -370,8 +350,6 @@ impl FreeSpinDetector {
         Some(longest.mul_f64(SLOW_SILENCE_GAPS).max(SILENCE_FLOOR))
     }
 
-    /// Whether the wheel sped up over the last [`DRIVEN_RECENT`] — something
-    /// a free-spinning wheel cannot do on its own.
     fn driven(&self, at: Instant) -> bool {
         let since = self
             .free_spin_since
@@ -390,8 +368,6 @@ impl FreeSpinDetector {
         recent >= expected * DRIVEN_RATIO && recent - expected >= DRIVEN_EXTRA_NOTCHES
     }
 
-    /// Whether the wheel is not speeding up: the last 100 ms no faster than
-    /// the 100 ms before it, within quantization slack.
     fn coasting(&self, at: Instant) -> bool {
         let Some(mid) = at.checked_sub(ONSET_WINDOW) else {
             return false;
@@ -402,8 +378,6 @@ impl FreeSpinDetector {
         self.rate_between(mid, at) <= self.rate_between(from, mid) * COAST_RATIO + COAST_SLACK
     }
 
-    /// Whether the wheel reported without a long gap over the last
-    /// [`CONTINUITY_WINDOW`], up to `at`.
     fn continuous(&self, at: Instant) -> bool {
         let Some(from) = at.checked_sub(CONTINUITY_WINDOW) else {
             return false;
@@ -440,8 +414,6 @@ impl FreeSpinDetector {
     }
 }
 
-/// The longest silence a wheel turning at `speed` notches/s produces on its
-/// own.
 fn silence_limit(speed: f64) -> Duration {
     if speed <= 0.0 {
         return GESTURE_END;
@@ -455,9 +427,7 @@ mod tests {
 
     const POLL: Duration = Duration::from_micros(7_500);
 
-    /// Feed a wheel turning at `speed` notches/s for `duration`, on the poll
-    /// grid, starting at `start`. Answers the instant after the last report
-    /// and every phase seen.
+    /// `speed` is in notches/s.
     fn spin(
         detector: &mut FreeSpinDetector,
         start: Instant,
@@ -514,8 +484,7 @@ mod tests {
         }
     }
 
-    /// Near the end of a spin-down, below the speeds the notch-count rules
-    /// watch, a finger stop still ends the glide promptly.
+    /// These speeds are below those the notch-count rules watch.
     #[test]
     fn a_stop_at_the_end_of_a_spin_down_is_caught() {
         let mut detector = FreeSpinDetector::default();
@@ -539,8 +508,8 @@ mod tests {
         }
     }
 
-    /// The same with high-resolution reports, which arrive every poll with
-    /// a fraction of a notch: the stop shows within a few missed polls.
+    /// High-resolution reports arrive every poll with a fraction of a notch, so
+    /// the stop shows within a few missed polls.
     #[test]
     fn a_high_resolution_stop_at_the_end_of_a_spin_down_is_caught_fast() {
         let mut detector = FreeSpinDetector::default();
@@ -571,12 +540,10 @@ mod tests {
         while !matches!(detector.tick(at), WheelPhase::Stopped(_)) {
             at += Duration::from_millis(1);
         }
-        // A settling tick right after the stop stays swallowed...
         assert!(matches!(
             detector.report(at + Duration::from_millis(5), 1.0),
             WheelPhase::Stopped(_)
         ));
-        // ...a scroll the other way starts a new gesture at once...
         assert_eq!(
             detector.report(at + Duration::from_millis(10), -1.0),
             WheelPhase::Ratchet
@@ -584,9 +551,7 @@ mod tests {
     }
 
     /// A finger catching a free spin to flick it again: the catch reads as a
-    /// stop, and the wheel turning on past one notch of settling — in one
-    /// report or several high-resolution ones — is a new gesture at once,
-    /// not more settling to swallow.
+    /// stop, but the push after it is not more settling to swallow.
     #[test]
     fn a_push_right_after_a_stop_starts_a_new_gesture() {
         let stopped = |detector: &mut FreeSpinDetector| {
@@ -623,10 +588,9 @@ mod tests {
         assert_eq!(detector.report(ms(at, 20), 0.3), WheelPhase::Ratchet);
     }
 
-    /// Every stop on a recorded line: how long its `Stopped` phase lasted, in
-    /// ms, and whether the wheel kept turning through it — reported at least
-    /// twice within [`STOP_SETTLE`] of it, as when a finger catches the wheel
-    /// only to push it on.
+    /// How long each `Stopped` phase lasted, in ms, and whether the wheel kept
+    /// turning through it, as when a finger catches the wheel only to push it
+    /// on.
     fn stops(line: &str) -> Vec<(usize, bool)> {
         let (_, _, phases) = timeline(line);
         let settle_ms = usize::try_from(STOP_SETTLE.as_millis()).expect("ms");
@@ -660,10 +624,6 @@ mod tests {
         stops
     }
 
-    /// The recordings: no finger stop leaves more than a notch of settling,
-    /// so each one swallows its settling for the whole settle time; every
-    /// catch the finger pushes the wheel on from leaves its stop before then,
-    /// at the push.
     #[test]
     fn recorded_catches_resume_at_the_push_and_finger_stops_stay_stopped() {
         let settle_ms = usize::try_from(STOP_SETTLE.as_millis()).expect("ms");
@@ -704,10 +664,8 @@ mod tests {
         assert!(caught >= 3, "only {caught} recorded catches pushed on");
     }
 
-    /// A free wheel cannot turn back on its own: a report the other way
-    /// mid-spin, with no stop detected first, is a finger reversing the
-    /// wheel and starts a new gesture. It must not count toward the old
-    /// spin's speed and keep it free.
+    /// A free wheel cannot turn back on its own. The reversal must not count
+    /// toward the old spin's speed and keep it free.
     #[test]
     fn a_reversal_during_a_free_spin_starts_a_new_gesture() {
         let mut detector = FreeSpinDetector::default();
@@ -715,7 +673,6 @@ mod tests {
         let (next_poll, _) = spin(&mut detector, start, |_| 200.0, Duration::from_millis(400));
         assert_eq!(detector.phase(), WheelPhase::FreeSpin);
         assert_eq!(detector.report(next_poll, -2.0), WheelPhase::Ratchet);
-        // The old spin's reports are gone: only the reversal is measured.
         let speed = detector.speed(next_poll);
         assert!(
             speed <= 2.0 / SPEED_WINDOW.as_secs_f64() + 1e-9,
@@ -745,7 +702,6 @@ mod tests {
             !phases.iter().any(|p| matches!(p, WheelPhase::Stopped(_))),
             "natural decay judged a stop"
         );
-        // Quiet afterwards ends the gesture.
         assert_eq!(detector.tick(end + GESTURE_END + POLL), WheelPhase::Ratchet);
     }
 
@@ -799,7 +755,6 @@ mod tests {
         assert!(phases.iter().any(|p| matches!(p, WheelPhase::Stopped(_))));
     }
 
-    /// Replay the recorded gestures through the detector on a 1 ms clock.
     /// Answers the gesture's label, the instant of its last report, and the
     /// first instant each phase was reached.
     fn replay(line: &str) -> (String, Instant, Option<Instant>, Option<Instant>) {
@@ -839,9 +794,6 @@ mod tests {
         (label, last, free_spin, stopped)
     }
 
-    /// Every recorded gesture: no ratchet gesture reads as free spin, every
-    /// free spin is detected, no natural spin-down is called a stop, and
-    /// every finger stop is caught within 60 ms of the wheel's last report.
     #[test]
     fn recorded_gestures_are_classified_correctly() {
         let recordings = include_str!("free_spin_recordings.txt");
@@ -871,9 +823,8 @@ mod tests {
         assert_eq!(checked, 66);
     }
 
-    /// The detector's phase on every millisecond of a recorded line, from
-    /// its first report to 300 ms past its last. Answers the label, the
-    /// millisecond of the last report, and the phases.
+    /// One phase per millisecond, from the first report to 300 ms past the
+    /// last. The number is the millisecond of the last report.
     fn timeline(line: &str) -> (String, usize, Vec<WheelPhase>) {
         let mut parts = line.split_whitespace();
         let label = parts.next().expect("label").to_owned();
@@ -899,8 +850,6 @@ mod tests {
         (label, last_ms, phases)
     }
 
-    /// A natural spin-down only slows, so it never reads as a finger driving
-    /// the wheel: once free, it stays free until its end.
     #[test]
     fn natural_spin_downs_are_never_read_as_driven() {
         let recordings = include_str!("free_spin_recordings.txt");
@@ -923,9 +872,8 @@ mod tests {
         }
     }
 
-    /// The recorded session: every flick still becomes a free spin,
-    /// and the slow, finger-driven scrolling after them stays out of free
-    /// spin — it was read as one and its output faded to almost nothing.
+    /// The slow, finger-driven scrolling after the flicks was read as free spin
+    /// and its output faded to almost nothing.
     #[test]
     fn recorded_session_keeps_driven_scrolling_out_of_free_spin() {
         let session = include_str!("free_spin_session.txt");

@@ -1,6 +1,3 @@
-//! The live Accessibility grant: the capability probe, and the cue that says
-//! when the tap thread runs it.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -11,15 +8,11 @@ use core_graphics::event::{
 };
 use tracing::warn;
 
-/// How long the live tap goes without a capability probe when no grant
-/// notification arrives. Every System Settings edit measured so far posts one,
-/// so this is the backstop for a lost notification, not the cadence: a
-/// revocation nobody announced is caught within this period plus one run-loop
-/// slice.
+/// Every System Settings edit measured so far posts a grant notification, so
+/// this is the backstop for a lost notification, not the cadence: a revocation
+/// nobody announced is caught within this period plus one run-loop slice.
 pub(super) const PROBE_HEARTBEAT: Duration = Duration::from_secs(5);
 
-/// Can this process create an *active* (event-filtering) tap right now?
-///
 /// The probe mirrors the real tap's location, placement and options — that is
 /// the capability being tested — but subscribes to `kCGEventNull`, an event
 /// type nothing ever posts, so it cannot gate a single real event during the
@@ -35,17 +28,13 @@ pub(super) fn can_filter_events() -> bool {
     .is_ok()
 }
 
-/// When the between-slice capability probe runs.
-///
 /// A probe is a WindowServer round trip that takes seconds around a sleep
 /// transition (#952), so the tap thread runs one only when the grant may have
 /// changed: macOS posted a privacy notification, or [`PROBE_HEARTBEAT`] passed
 /// without one. The first slice after arming always probes.
 pub(super) enum ProbeCue {
-    /// The notifications cannot be observed: probe every slice, as the tap
-    /// did before it had them.
+    /// The notifications cannot be observed.
     EverySlice,
-    /// Probe when the watch flagged a wake since the last probe.
     OnWake {
         due: Arc<AtomicBool>,
         /// Dropped with the cue, which unregisters its observers.
@@ -54,8 +43,8 @@ pub(super) enum ProbeCue {
 }
 
 impl ProbeCue {
-    /// Start watching the grant. The handler runs on the main run loop and on
-    /// the heartbeat thread, and does nothing but raise the flag.
+    /// The handler runs on the main run loop and on the heartbeat thread, and does
+    /// nothing but raise the flag.
     pub(super) fn arm() -> Self {
         let due = Arc::new(AtomicBool::new(true));
         let flag = Arc::clone(&due);
@@ -73,7 +62,7 @@ impl ProbeCue {
         }
     }
 
-    /// Whether this slice probes. Consumes the wake it answers.
+    /// Consumes the wake it answers.
     pub(super) fn take(&self) -> bool {
         match self {
             Self::EverySlice => true,

@@ -52,41 +52,28 @@ fn the_connection_follows_the_hidpp_index() {
     assert_eq!(connection_for(6), ConnectionType::GamingWireless);
 }
 
-/// The `0x8061` feature index on the scripted mouse.
 const EXTENDED_INDEX: u8 = 0x0f;
-/// The `0x8060` feature index on the scripted mouse.
 const LEGACY_INDEX: u8 = 0x0e;
-/// HID++ 2.0 `Busy`.
 const BUSY: u8 = 0x08;
 
-/// Which report-rate feature a scripted mouse lists.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RateFeature {
-    /// `0x8061 ExtendedAdjustableReportRate`.
     Extended,
-    /// `0x8060 AdjustableReportRate`.
     Legacy,
-    /// Neither: the mouse has no report-rate control.
     Neither,
 }
 
-/// A gaming mouse with `0x8061`, `0x8060` or neither.
 struct Mouse {
     feature: RateFeature,
-    /// The rate mask for the current connection (`0x8061` byte 1, `0x8060`
-    /// byte 0).
+    /// `0x8061` byte 1, `0x8060` byte 0.
     mask: u8,
-    /// `0x8061` setting per connection type: `[wired, wireless]`.
+    /// `[wired, wireless]`.
     extended_rates: [u8; 2],
     /// The connection the mouse is on, which a `0x8061` write sets.
     connection: usize,
-    /// `0x8060` interval in milliseconds.
     interval_ms: u8,
-    /// Whether a write changes the rate.
     takes_writes: bool,
-    /// Whether a rate read after a write fails with `Busy`.
     fails_read_back: bool,
-    /// Every rate write, as its wire byte.
     writes: Vec<u8>,
     /// The connection type every `0x8061` rate read named.
     rate_reads: Vec<u8>,

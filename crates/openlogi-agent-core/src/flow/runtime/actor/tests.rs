@@ -35,7 +35,6 @@ fn peer_state(revision: u64, units: &[u8]) -> Event {
     }
 }
 
-/// An actor that does not run, on a host that lists the keyboard as `online`.
 fn actor(online: bool) -> Actor {
     let config = Arc::new(config_with_key(
         FlowPublicKey::from_bytes(*PEER.as_bytes()),
@@ -82,7 +81,6 @@ async fn a_cancelled_request_leaves_the_keyboard_with_the_peer() {
     }
 }
 
-/// Take a request back, after a crossing here ended its transfer or before.
 fn cancelled_request(crossed_here: bool) {
     let mut actor = actor(false);
     let mut request = proto::HandoffRequest {

@@ -14,27 +14,25 @@ use tracing::warn;
 
 use crate::runtime::HidppSessionId;
 
-/// Effect of reconciling one tracked session against the latest wanted plan.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ReconcileAction {
-    /// Nothing visible to the manager changed.
     None,
-    /// Hardware remains armed, but dispatch state changed. The manager must
-    /// cancel input lifecycles admitted under the previous dispatch plan.
+    /// The manager must cancel input lifecycles admitted under the previous
+    /// dispatch plan.
     DispatchChanged,
-    /// Hardware teardown started. The retiring dispatch plan stays frozen and
-    /// authoritative until completion.
+    /// The retiring dispatch plan stays frozen and authoritative until
+    /// completion.
     Retiring,
 }
 
-/// How a completion report affects the currently tracked slot.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum CompletionAction {
-    /// The report belongs to an untracked or superseded epoch.
     Ignore,
-    /// Remove the tracked epoch. `unexpected` means an active task exited
-    /// without first being asked to drain.
-    Remove { unexpected: bool },
+    /// `unexpected` means an active task exited without first being asked to
+    /// drain.
+    Remove {
+        unexpected: bool,
+    },
 }
 
 enum SessionPhase<Stop> {
@@ -42,8 +40,6 @@ enum SessionPhase<Stop> {
     Draining,
 }
 
-/// One capture epoch, including its hardware identity, dispatch state and
-/// acknowledged teardown phase.
 pub(super) struct CaptureSession<Target, Dispatch, Stop = ()> {
     id: HidppSessionId,
     target: Target,
@@ -51,8 +47,7 @@ pub(super) struct CaptureSession<Target, Dispatch, Stop = ()> {
     phase: SessionPhase<Stop>,
 }
 
-/// Firmware restoration and restart pacing retained after a capture task has
-/// completed. Both may be present after an unexpected completion.
+/// Both may be present after an unexpected completion.
 pub(super) struct CaptureRecovery<Restore> {
     pub(super) pending_restore: Option<Restore>,
     pub(super) restart_at: Option<Instant>,
@@ -63,9 +58,9 @@ impl<Restore> CaptureRecovery<Restore> {
         self.pending_restore.is_none() && self.restart_at.is_none()
     }
 
-    /// Next recovery work that can make progress for this slot. Restart is
-    /// blocked by firmware ownership, so its deadline is not actionable until
-    /// restoration succeeds. Keep the pacing deadline for an early success.
+    /// Restart is blocked by firmware ownership, so its deadline is not
+    /// actionable until restoration succeeds. Keep the pacing deadline for an
+    /// early success.
     pub(super) fn next_deadline(
         &self,
         retry_at: impl FnOnce(&Restore) -> Instant,
@@ -83,8 +78,6 @@ impl<Restore> CaptureRecovery<Restore> {
     }
 }
 
-/// Wait for a capture task and hand back the restoration it owes its slot.
-///
 /// A panic inside the session is folded into "ended with nothing to restore".
 /// The slot stays `Running` until its ordered completion arrives, so a task
 /// that dies without reporting one would leave the device unarmed for the
@@ -103,8 +96,8 @@ pub(super) async fn settle_capture_task<Restore>(
     }
 }
 
-/// One manager-owned hardware slot. A session remains in `Running` while it
-/// drains; only its matching ordered completion moves the slot to recovery.
+/// A session remains in `Running` while it drains; only its matching ordered
+/// completion moves the slot to recovery.
 pub(super) enum CaptureSlot<Target, Dispatch, Restore, Stop = ()> {
     Running(CaptureSession<Target, Dispatch, Stop>),
     Recovering(CaptureRecovery<Restore>),
@@ -153,8 +146,8 @@ impl<Target, Dispatch, Restore, Stop> CaptureSlot<Target, Dispatch, Restore, Sto
         Some(recovery)
     }
 
-    /// Settle one ordered completion. Stale epochs and reports received after
-    /// the slot has already entered recovery leave the slot untouched.
+    /// Stale epochs and reports received after the slot has already entered
+    /// recovery leave the slot untouched.
     pub(super) fn complete(
         &mut self,
         done_session: &HidppSessionId,
@@ -181,7 +174,6 @@ impl<Target, Dispatch, Restore, Stop> CaptureSlot<Target, Dispatch, Restore, Sto
 }
 
 impl<Target, Dispatch, Stop> CaptureSession<Target, Dispatch, Stop> {
-    /// Begin tracking an active capture task.
     pub(super) fn active(
         id: HidppSessionId,
         target: Target,
@@ -196,41 +188,35 @@ impl<Target, Dispatch, Stop> CaptureSession<Target, Dispatch, Stop> {
         }
     }
 
-    /// Exact device + epoch identity carried by captured events.
     pub(super) fn id(&self) -> &HidppSessionId {
         &self.id
     }
 
-    /// Hardware capture identity that decides whether rearming is required.
     #[cfg(test)]
     pub(super) fn target(&self) -> &Target {
         &self.target
     }
 
-    /// Dispatch state owned by this epoch.
     pub(super) fn dispatch(&self) -> &Dispatch {
         &self.dispatch
     }
 
-    /// Whether this task has not yet been asked to drain.
     pub(super) fn is_active(&self) -> bool {
         matches!(&self.phase, SessionPhase::Active(_))
     }
 
-    /// Whether an event belongs to this tracked epoch. Draining epochs remain
-    /// owners until their task acknowledges teardown completion.
+    /// Draining epochs remain owners until their task acknowledges teardown
+    /// completion.
     pub(super) fn owns(&self, event_session: &HidppSessionId) -> bool {
         self.id.same_epoch(event_session)
     }
 
-    /// Move future action dispatch for this hardware epoch to a newly adopted
-    /// config namespace. The task's queued events keep their original ID but
-    /// remain attributable through [`Self::owns`]'s epoch comparison.
+    /// The task's queued events keep their original ID but remain attributable
+    /// through [`Self::owns`]'s epoch comparison.
     pub(super) fn rekey(&mut self, device_key: &str) {
         self.id.rekey(device_key);
     }
 
-    /// Classify a task-completion report against this tracked epoch.
     pub(super) fn completion(&self, done_session: &HidppSessionId) -> CompletionAction {
         if self.owns(done_session) {
             CompletionAction::Remove {
@@ -243,9 +229,8 @@ impl<Target, Dispatch, Stop> CaptureSession<Target, Dispatch, Stop> {
 }
 
 impl<Target: PartialEq, Dispatch: Clone + PartialEq, Stop> CaptureSession<Target, Dispatch, Stop> {
-    /// Reconcile against the latest wanted target and dispatch state. A target
-    /// change begins teardown exactly once; dispatch-only changes hot-refresh
-    /// the plan while preserving the hardware epoch.
+    /// A target change begins teardown exactly once; dispatch-only changes
+    /// hot-refresh the plan while preserving the hardware epoch.
     pub(super) fn reconcile_with(
         &mut self,
         wanted: Option<(&Target, &Dispatch)>,
