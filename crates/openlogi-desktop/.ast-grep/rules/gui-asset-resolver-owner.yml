@@ -204,3 +204,22 @@ rule:
   all:
     - kind: field_declaration
     - regex: '\bpng_(width|height):'
+---
+id: gui-gesture-projection-owner
+language: rust
+severity: error
+message: BindingState::refresh_device in state/bindings.rs owns gesture projection; read AppState::gesture_bindings instead of rebuilding maps.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+rule:
+  all:
+    - any:
+        - pattern: hidpp_gesture_maps_for($$$ARGS)
+        - pattern: oshook_gestures_for($$$ARGS)
+    - not:
+        inside:
+          kind: function_item
+          stopBy: end
+          has:
+            field: name
+            regex: '^refresh_device$'

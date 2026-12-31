@@ -117,9 +117,12 @@ impl BindingState {
         {
             button_bindings.extend(layer.clone());
         }
-        let gesture_bindings = gesture_maps_for(config, persistent_key);
         self.button_bindings = button_bindings;
-        self.gesture_bindings = gesture_bindings;
+        self.gesture_bindings = persistent_key.map_or_else(BTreeMap::new, |key| {
+            let mut maps = hidpp_gesture_maps_for(config, Some(key), None);
+            maps.extend(oshook_gestures_for(config, Some(key), None));
+            maps
+        });
         self.wheel_hold_buttons = persistent_key.map_or_else(BTreeSet::new, |key| {
             ButtonId::ALL
                 .into_iter()
@@ -143,18 +146,6 @@ impl BindingState {
         self.refresh_device(config, persistent_key, layout);
         self.keyboard_bindings = config.keyboard.bindings.clone();
     }
-}
-
-fn gesture_maps_for(
-    config: &Config,
-    persistent_key: Option<&str>,
-) -> BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
-    let Some(key) = persistent_key else {
-        return BTreeMap::new();
-    };
-    let mut maps = hidpp_gesture_maps_for(config, Some(key), None);
-    maps.extend(oshook_gestures_for(config, Some(key), None));
-    maps
 }
 
 pub(super) fn apply_thumbwheel_pair(
@@ -615,23 +606,6 @@ impl AppState {
         self.persist_and_reload("keyboard binding");
         self.for_current_device(StateEvent::BindingsChanged)
     }
-    /// A per-app entry holds one `Action` and has no per-direction shape, so there
-    /// is nothing to edit in that scope: every button falls through to the
-    /// single-action picker, and overriding one is what stops it gesturing in that
-    /// app. Offering the gesture menu instead would edit the global profile from a
-    /// screen labelled with an application.
-    #[must_use]
-    #[cfg(test)]
-    pub fn current_gesture_maps(&self) -> BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
-        if self.editing_app().is_some() {
-            return BTreeMap::new();
-        }
-        self.current_record()
-            .and_then(DeviceRecord::persistent_config_key)
-            .map_or_else(BTreeMap::new, |key| {
-                gesture_maps_for(&self.config, Some(key))
-            })
-    }
 
     /// Turn gesture mode on or off for one button of the current device —
     /// independently of every other button. Persists, tells the agent to
@@ -791,8 +765,7 @@ impl AppState {
             return events;
         };
         let is_gesture_mode = self.config.is_gesture_mode(&key, button);
-        let is_stored_os_hook_gesture = button.is_os_hook_button() && is_gesture_mode;
-        if !button.supports_gesture_mode() && !is_stored_os_hook_gesture {
+        if !button.supports_gesture_mode() {
             debug!(?button, "gestures are not supported for this control");
             return events;
         }
