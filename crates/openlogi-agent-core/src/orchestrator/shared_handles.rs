@@ -5,6 +5,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use openlogi_core::config::Config;
 use openlogi_core::device::UnitId;
+use openlogi_core::hid::HostSlot;
 use openlogi_hid::{
     BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
     DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
@@ -484,7 +485,7 @@ impl SharedHandles {
     pub async fn rename_easy_switch_host(
         &self,
         route: &DeviceRoute,
-        slot: u8,
+        slot: HostSlot,
         name: String,
     ) -> Result<EasySwitchHosts, WriteError> {
         let ticket = self.write_orders.host_name.request(route);

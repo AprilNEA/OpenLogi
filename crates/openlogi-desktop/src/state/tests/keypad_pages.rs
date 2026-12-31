@@ -82,9 +82,8 @@ fn only_the_known_keypad_is_a_keypad() {
 
 fn offline_numpad_state(route_key: &str) -> AppState {
     let mut config = Config::default();
-    config.set_device_identity(
-        "serial:keypad-0001",
-        DeviceIdentity {
+    config.edit_device(&ConfigKey::legacy_model("serial:keypad-0001"), |device| {
+        device.set_identity(DeviceIdentity {
             display_name: "MX Creative Keypad".to_string(),
             kind: DeviceKind::Numpad,
             capabilities: Capabilities::presumed_from_kind(DeviceKind::Numpad),
@@ -93,8 +92,8 @@ fn offline_numpad_state(route_key: &str) -> AppState {
             codename: None,
             driver_id: None,
             registry_model_id: None,
-        },
-    );
+        });
+    });
     let canonical = PhysicalDeviceKey::parse("serial:keypad-0001").unwrap();
     assert!(config.adopt_route(&canonical, route_key, None));
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();

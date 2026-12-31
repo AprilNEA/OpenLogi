@@ -95,9 +95,9 @@ pub(super) async fn probe_bolt_receiver(
         .await;
 
     let receiver = ReceiverInfo {
-        name: crate::receiver_display_name(info.product_id).to_string(),
-        vendor_id: info.vendor_id,
-        product_id: info.product_id,
+        name: crate::receiver_display_name(info.usb.product).to_string(),
+        vendor_id: info.usb.vendor,
+        product_id: info.usb.product,
         unique_id,
     };
     assemble_bolt_probe(receiver, pairing_count, slot_results)

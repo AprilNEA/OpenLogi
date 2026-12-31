@@ -669,7 +669,7 @@ async fn easy_switch_names_are_kept_and_rejected_renames_change_nothing() {
     use openlogi_core::hid::{EasySwitchHosts, EasySwitchSlot, HostConnection};
 
     let slot = |index, name: Option<&str>| EasySwitchSlot {
-        index,
+        index: HostSlot::new(index).unwrap(),
         paired: name.is_some(),
         connection: HostConnection::Bluetooth,
         name: name.map(str::to_owned),
@@ -677,7 +677,7 @@ async fn easy_switch_names_are_kept_and_rejected_renames_change_nothing() {
         os: None,
     };
     let hosts = EasySwitchHosts {
-        current: Some(0),
+        current: HostSlot::new(0),
         slots: vec![slot(0, Some("Desk")), slot(1, None)],
         can_rename: true,
     };
@@ -696,14 +696,20 @@ async fn easy_switch_names_are_kept_and_rejected_renames_change_nothing() {
         .rename_easy_switch_host(
             tarpc::context::current(),
             mouse_route(),
-            0,
+            HostSlot::new(0).unwrap(),
             " Studio ".into(),
         )
         .await
         .expect("a paired channel takes a name that fits");
     assert_eq!(renamed.slots[0].name.as_deref(), Some("Studio"));
     for (index, name, error) in [
-        (1, "Laptop", WriteError::HostSlotEmpty { slot: 1 }),
+        (
+            1,
+            "Laptop",
+            WriteError::HostSlotEmpty {
+                slot: HostSlot::new(1).unwrap(),
+            },
+        ),
         (
             0,
             "Workstation",
@@ -716,7 +722,7 @@ async fn easy_switch_names_are_kept_and_rejected_renames_change_nothing() {
                 .rename_easy_switch_host(
                     tarpc::context::current(),
                     mouse_route(),
-                    index,
+                    HostSlot::new(index).unwrap(),
                     name.into()
                 )
                 .await,
@@ -739,7 +745,12 @@ async fn easy_switch_names_are_kept_and_rejected_renames_change_nothing() {
     };
     assert_eq!(
         agent
-            .rename_easy_switch_host(tarpc::context::current(), direct_mouse, 0, "Desk".into())
+            .rename_easy_switch_host(
+                tarpc::context::current(),
+                direct_mouse,
+                HostSlot::new(0).unwrap(),
+                "Desk".into()
+            )
             .await,
         Err(WriteError::FeatureUnsupported {
             feature_hex: 0x1815

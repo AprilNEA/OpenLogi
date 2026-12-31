@@ -7,6 +7,7 @@ use openlogi_core::device::{
     PairedDevice, ReceiverInfo,
 };
 use openlogi_core::hid::{ReportRate, ReportRateInfo};
+use openlogi_device_registry::UsbId;
 use openlogi_fixture::{
     CANONICAL_DEVICE_PROFILE_JSON, CassetteExchange, DeviceProfile, FIXTURE_SCHEMA_VERSION,
     FixtureError, HidCassette, ProfileDeviceSettings, ProfileSetting, ProfileSupport, RequestMatch,
@@ -443,7 +444,7 @@ async fn hidpp20_rebinds_normal_and_error_responses() {
         ],
     );
     let (raw, handle) =
-        ReplayRawHidChannel::new(cassette, 0x046d, 0xb35b).expect("valid replay channel");
+        ReplayRawHidChannel::new(cassette, UsbId::logitech(0xb35b)).expect("valid replay channel");
 
     let normal = raw_round_trip(&raw, &[0x10, 0xff, 0x00, 0x1a, 0, 0, 0]).await;
     assert_eq!(normal[3], 0x1a);
@@ -467,7 +468,7 @@ async fn request_keys_allow_receiver_slots_to_interleave_and_repeat_fifo() {
         ],
     );
     let (raw, handle) =
-        ReplayRawHidChannel::new(cassette, 0x046d, 0xc548).expect("valid replay channel");
+        ReplayRawHidChannel::new(cassette, UsbId::logitech(0xc548)).expect("valid replay channel");
 
     let slot_two = raw_round_trip(&raw, &[0x10, 2, 0x05, 0x21, 0, 0, 0]).await;
     let slot_one_first = raw_round_trip(&raw, &[0x10, 1, 0x05, 0x22, 0, 0, 0]).await;
@@ -494,7 +495,7 @@ async fn exact_requests_do_not_receive_hidpp20_masking() {
         }],
     );
     let (raw, handle) =
-        ReplayRawHidChannel::new(cassette, 0x046d, 0xc548).expect("valid replay channel");
+        ReplayRawHidChannel::new(cassette, UsbId::logitech(0xc548)).expect("valid replay channel");
 
     let error = raw
         .write_report(&[0x10, 0xff, 0x83, 0xfa, 1, 0, 0])
@@ -522,7 +523,7 @@ fn completion_rejects_unconsumed_required_exchanges() {
         )],
     );
     let (_raw, handle) =
-        ReplayRawHidChannel::new(cassette, 0x046d, 0xb35b).expect("valid replay channel");
+        ReplayRawHidChannel::new(cassette, UsbId::logitech(0xb35b)).expect("valid replay channel");
     let error = handle
         .require_complete()
         .expect_err("required exchange was not used");

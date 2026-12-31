@@ -391,9 +391,9 @@ impl AppState {
                 .reads
                 .load::<EasySwitchHosts>(&record.device_key())
             {
-                Some(Load::Ready(hosts)) => {
-                    hosts.current.and_then(|slot| FlowHostSlot::new(slot).ok())
-                }
+                Some(Load::Ready(hosts)) => hosts
+                    .current
+                    .and_then(|slot| FlowHostSlot::new(slot.get()).ok()),
                 _ => None,
             };
             rows.push(FlowDeviceRow {

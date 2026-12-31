@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use openlogi_core::binding::{
     Action, Binding, ButtonId, GestureDirection, SwipeAccumulator, default_binding,
 };
-use openlogi_core::config::{FunctionKey, KeyTrigger};
+use openlogi_core::config::{ConfigKey, FunctionKey, KeyTrigger};
 use openlogi_hid::DeviceRoute;
 use openlogi_hook::{
     EventDevice, EventDisposition, Hook, HookEvent, KeyEvent, MouseEvent, source_is_remappable,
@@ -43,7 +43,7 @@ pub struct HookMaps {
     pub gestures: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     /// `None` for the focused policy.
     pub(crate) pointer: Option<PointerSelection>,
-    pub(crate) selected_device: Option<String>,
+    pub(crate) selected_device: Option<ConfigKey>,
     /// Names that device's capture sessions in `diverted_buttons`.
     pub(crate) selected_route: Option<DeviceRoute>,
     /// Reported by the HID++ capture sessions themselves. These are hardware
@@ -51,7 +51,7 @@ pub struct HookMaps {
     pub(crate) diverted_buttons: DivertedButtons,
     pub(crate) shift_bindings: BTreeMap<ButtonId, Binding>,
     /// Set by HID++ capture. Survives map rebuilds like `diverted_buttons`.
-    pub(crate) shift_held: BTreeSet<String>,
+    pub(crate) shift_held: BTreeSet<ConfigKey>,
 }
 
 impl HookMaps {

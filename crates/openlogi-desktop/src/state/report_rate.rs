@@ -8,10 +8,10 @@
 use openlogi_core::hid::{DeviceRoute, ReportRate, ReportRateInfo, WriteError};
 use tracing::{debug, warn};
 
-use super::device_key::DeviceKey;
 use super::events::StateEvents;
 use super::load::ReportRateLoad;
 use super::{AppState, StateEvent};
+use openlogi_core::config::ConfigKey;
 
 impl AppState {
     /// Whether the active device reports a report-rate control (HID++
@@ -56,11 +56,12 @@ impl AppState {
             return events;
         };
         let device_key = record.device_key();
-        let persistent_key = record.persistent_config_key().map(str::to_string);
+        let persistent_key = record.persistent_config_key().cloned();
         let route = record.route.clone();
         if let Some(persistent_key) = persistent_key {
-            self.config
-                .edit(|config| config.set_report_rate(&persistent_key, rate));
+            self.config.edit(|config| {
+                config.edit_device(&persistent_key, |device| device.report_rate = Some(rate));
+            });
             if !self.persist_and_reload("report rate") {
                 return events;
             }
@@ -95,7 +96,7 @@ impl AppState {
     /// otherwise it is dropped and the new connection's own read stands.
     pub fn apply_report_rate_written(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         route: &DeviceRoute,
         write: super::WriteId,
         result: Result<ReportRateInfo, WriteError>,
@@ -120,7 +121,7 @@ impl AppState {
         StateEvent::ReportRateChanged(key.clone()).into()
     }
 
-    pub(crate) fn retry_report_rate_read(&mut self, key: &DeviceKey) -> StateEvents {
+    pub(crate) fn retry_report_rate_read(&mut self, key: &ConfigKey) -> StateEvents {
         self.retry_read::<ReportRateInfo>(key)
     }
 }

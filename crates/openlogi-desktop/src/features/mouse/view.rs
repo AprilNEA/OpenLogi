@@ -34,7 +34,7 @@ use crate::features::binding_editor::{Recording, RecordsShortcut, ShortcutRecord
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
 use crate::features::profiles::{profile_canvas_status, profile_name};
 use crate::services::assets::{GlowGeometry, ResolvedAsset};
-use crate::state::{AppState, BindingLayer, DeviceKey, DeviceRecord, StateEvent};
+use crate::state::{AppState, BindingLayer, ConfigKey, DeviceRecord, StateEvent};
 use crate::ui::theme::{self, ACCENT_BLUE};
 
 const SIDE_GAP: f32 = 24.;
@@ -197,7 +197,7 @@ impl<'a> MouseWorkspaceData<'a> {
 /// Interactive mouse model with button hotspots.
 pub struct MouseModelView {
     focus_handle: FocusHandle,
-    current_device_key: Option<DeviceKey>,
+    current_device_key: Option<ConfigKey>,
     hovered: Option<MouseControlId>,
     mode: EditorMode,
     action_search: Entity<InputState>,
@@ -390,7 +390,7 @@ impl MouseModelView {
         }
     }
 
-    fn reset_for_device(&mut self, device_key: Option<DeviceKey>) {
+    fn reset_for_device(&mut self, device_key: Option<ConfigKey>) {
         if self.current_device_key == device_key {
             return;
         }

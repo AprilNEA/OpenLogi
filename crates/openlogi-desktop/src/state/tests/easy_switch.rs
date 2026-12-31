@@ -8,12 +8,12 @@ use crate::state::easy_switch::rename_target;
 use crate::state::events::StateEvents;
 use crate::state::{EasySwitchLoad, HostRenameRefusal};
 use openlogi_core::hid::{
-    DeviceRoute, EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind,
+    DeviceRoute, EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind, HostSlot,
 };
 
 fn hosts() -> EasySwitchHosts {
     let slot = |index, connection, name: Option<&str>| EasySwitchSlot {
-        index,
+        index: HostSlot::new(index).unwrap(),
         paired: name.is_some(),
         connection,
         name: name.map(str::to_owned),
@@ -26,7 +26,7 @@ fn hosts() -> EasySwitchHosts {
         }),
     };
     EasySwitchHosts {
-        current: Some(0),
+        current: HostSlot::new(0),
         slots: vec![
             slot(0, HostConnection::Bluetooth, Some("Studio")),
             slot(1, HostConnection::Bolt, Some("Laptop")),
@@ -40,7 +40,7 @@ fn named(mut hosts: EasySwitchHosts, slot: u8, name: &str) -> EasySwitchHosts {
     hosts
         .slots
         .iter_mut()
-        .find(|entry| entry.index == slot)
+        .find(|entry| entry.index.get() == slot)
         .expect("the slot exists")
         .name = Some(name.to_owned());
     hosts
@@ -97,7 +97,7 @@ fn sent(
         .map(|command| match command {
             Command::RenameEasySwitchHost(RenameEasySwitchHost {
                 slot, name, write, ..
-            }) => (slot, name, write),
+            }) => (slot.get(), name, write),
             _ => panic!("a rename does not reload the config"),
         })
         .collect()
@@ -115,7 +115,7 @@ fn installed_and_read(
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
     state: AppState,
     reading: EasySwitchHosts,
-) -> (DeviceKey, DeviceRoute) {
+) -> (ConfigKey, DeviceRoute) {
     let key = state.current_record().expect("keyboard").device_key();
     install(state, cx);
     let route = answer_hosts_read(receiver, &reading);
@@ -124,17 +124,17 @@ fn installed_and_read(
     (key, route)
 }
 
-fn rename(cx: &mut gpui::TestAppContext, key: &DeviceKey, slot: u8, name: &str) -> StateEvents {
+fn rename(cx: &mut gpui::TestAppContext, key: &ConfigKey, slot: u8, name: &str) -> StateEvents {
     cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            state.rename_easy_switch_host(key, slot, name)
+            state.rename_easy_switch_host(key, HostSlot::new(slot).unwrap(), name)
         })
     })
 }
 
 fn renamed(
     cx: &mut gpui::TestAppContext,
-    key: &DeviceKey,
+    key: &ConfigKey,
     route: &DeviceRoute,
     write: crate::state::WriteId,
     result: Result<EasySwitchHosts, WriteError>,
@@ -165,26 +165,50 @@ fn current_refusal(cx: &gpui::TestAppContext) -> Option<HostRenameRefusal> {
 #[test]
 fn a_rename_target_is_a_name_the_slot_takes_and_does_not_already_show() {
     let hosts = hosts();
-    assert_eq!(rename_target(&hosts, 0, "  Desk \n"), Some("Desk"));
-    assert_eq!(rename_target(&hosts, 0, "Studio"), None, "already shown");
     assert_eq!(
-        rename_target(&hosts, 0, " Studio "),
+        rename_target(&hosts, HostSlot::new(0).unwrap(), "  Desk \n"),
+        Some("Desk")
+    );
+    assert_eq!(
+        rename_target(&hosts, HostSlot::new(0).unwrap(), "Studio"),
+        None,
+        "already shown"
+    );
+    assert_eq!(
+        rename_target(&hosts, HostSlot::new(0).unwrap(), " Studio "),
         None,
         "shown once trimmed"
     );
-    assert_eq!(rename_target(&hosts, 0, "   "), None);
-    assert_eq!(rename_target(&hosts, 0, &"x".repeat(17)), None);
     assert_eq!(
-        rename_target(&hosts, 0, &"x".repeat(16)),
+        rename_target(&hosts, HostSlot::new(0).unwrap(), "   "),
+        None
+    );
+    assert_eq!(
+        rename_target(&hosts, HostSlot::new(0).unwrap(), &"x".repeat(17)),
+        None
+    );
+    assert_eq!(
+        rename_target(&hosts, HostSlot::new(0).unwrap(), &"x".repeat(16)),
         Some("x".repeat(16).as_str())
     );
-    assert_eq!(rename_target(&hosts, 2, "Desk"), None, "an empty channel");
-    assert_eq!(rename_target(&hosts, 3, "Desk"), None, "no such channel");
+    assert_eq!(
+        rename_target(&hosts, HostSlot::new(2).unwrap(), "Desk"),
+        None,
+        "an empty channel"
+    );
+    assert_eq!(
+        rename_target(&hosts, HostSlot::new(3).unwrap(), "Desk"),
+        None,
+        "no such channel"
+    );
     let fixed = EasySwitchHosts {
         can_rename: false,
         ..hosts
     };
-    assert_eq!(rename_target(&fixed, 0, "Desk"), None);
+    assert_eq!(
+        rename_target(&fixed, HostSlot::new(0).unwrap(), "Desk"),
+        None
+    );
 }
 
 #[gpui::test]
@@ -205,7 +229,7 @@ fn a_device_without_easy_switch_is_never_asked_for_its_hosts(cx: &mut gpui::Test
 fn a_rename_before_the_device_was_read_writes_nothing() {
     let (mut state, mut receiver) = keyboard_state(true);
     let key = state.current_record().expect("keyboard").device_key();
-    let _ = state.rename_easy_switch_host(&key, 0, "Desk");
+    let _ = state.rename_easy_switch_host(&key, HostSlot::new(0).unwrap(), "Desk");
     assert!(writes(drain(&mut receiver)).is_empty());
 }
 
@@ -228,7 +252,12 @@ fn a_rename_shows_at_once_and_writes_the_device_without_touching_the_config(
         );
     };
     assert_eq!(
-        (&write.route, write.slot, write.name.as_str(), &write.key),
+        (
+            &write.route,
+            write.slot.get(),
+            write.name.as_str(),
+            &write.key
+        ),
         (&route, 0, "Desk", &key),
         "the trimmed name goes to the channel over the device's connection"
     );
@@ -374,7 +403,7 @@ fn the_read_back_replaces_the_shown_name_and_a_refusal_is_kept_and_re_reads(
     assert_eq!(
         current_refusal(cx),
         Some(HostRenameRefusal {
-            slot: 1,
+            slot: HostSlot::new(1).unwrap(),
             error: WriteError::AgentUnavailable,
         })
     );
@@ -446,7 +475,7 @@ fn a_rename_answered_after_a_route_change_is_dropped(cx: &mut gpui::TestAppConte
     assert_ne!(moved, cable);
     cx.run_until_parked();
     let receiver_reading = EasySwitchHosts {
-        current: Some(1),
+        current: HostSlot::new(1),
         ..hosts()
     };
     assert_eq!(answer_hosts_read(&mut receiver, &receiver_reading), moved);
@@ -576,7 +605,7 @@ fn a_re_read_while_a_rename_is_unanswered_keeps_it_shown(cx: &mut gpui::TestAppC
     cx.run_until_parked();
     assert_eq!(current_load(cx), Load::Ready(Arc::new(working.clone())));
     assert_eq!(
-        current_refusal(cx).map(|refusal| refusal.slot),
+        current_refusal(cx).map(|refusal| refusal.slot.get()),
         Some(0),
         "the refusal stays until another rename is sent or lands"
     );

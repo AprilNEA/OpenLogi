@@ -8,6 +8,7 @@ use thiserror::Error;
 
 use super::backlight::BacklightChange;
 use super::dpi::Dpi;
+use super::easy_switch::HostSlot;
 use super::report_rate::ReportRate;
 
 /// Serializable + Clone so it can cross the agent↔GUI IPC unchanged: the GUI
@@ -158,10 +159,10 @@ pub enum WriteError {
     HostRenameUnsupported,
     /// Nothing was written: the slot has no computer paired or, for a rename,
     /// the device does not have it.
-    #[error("Easy-Switch channel {} has no paired computer", u16::from(*slot) + 1)]
+    #[error("Easy-Switch channel {} has no paired computer", slot.display_number())]
     HostSlotEmpty {
         /// The zero-based slot index asked for.
-        slot: u8,
+        slot: HostSlot,
     },
     /// Nothing was written: the name is empty, holds a NUL, or is longer than
     /// the slot stores.
@@ -227,11 +228,11 @@ pub enum WriteError {
     /// Nothing was written. Appended last — variant order is wire format.
     #[error(
         "Easy-Switch channel {} is beyond the device's {host_count} channels",
-        u16::from(*slot) + 1
+        slot.display_number()
     )]
     HostOutOfRange {
         /// The zero-based slot index asked for.
-        slot: u8,
+        slot: HostSlot,
         /// Number of host channels the device reports.
         host_count: u8,
     },

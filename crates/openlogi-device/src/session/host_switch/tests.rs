@@ -2,6 +2,7 @@ use std::sync::{Arc, OnceLock};
 
 use hidpp::channel::HidppChannel;
 use openlogi_core::device::UnitId;
+use openlogi_core::hid::HostSlot;
 
 use hidpp::feature::change_host::HostChangeRequest;
 use tokio::sync::{mpsc, oneshot};
@@ -160,14 +161,16 @@ async fn switching_to_an_unpaired_slot_is_refused() {
     // fire-and-forget — the device would simply leave and not come back.
     let channel = scripted_channel(keyboard_with_an_empty_third_slot).await;
 
-    let Err(error) = prepare_host_change_on(&channel, DeviceIndex::new(1), 2).await else {
+    let Err(error) =
+        prepare_host_change_on(&channel, DeviceIndex::new(1), HostSlot::new(2).unwrap()).await
+    else {
         panic!("an unpaired slot must not be switched to");
     };
 
     assert!(
         matches!(
             error,
-            PrepareHostSwitchError::CannotSwitch(HostSwitchError::HostSlotEmpty { host: 2 })
+            PrepareHostSwitchError::CannotSwitch(HostSwitchError::HostSlotEmpty { host }) if host.get() == 2
         ),
         "got {error:?}"
     );
@@ -180,7 +183,7 @@ async fn a_stuck_empty_status_does_not_override_a_nonzero_name_length() {
     // really paired, so the switch must still be allowed.
     let channel = scripted_channel(keyboard_with_stuck_empty_status).await;
 
-    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), 2)
+    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), HostSlot::new(2).unwrap())
         .await
         .expect("a nonzero name length must override a stuck Empty status");
 
@@ -191,7 +194,7 @@ async fn a_stuck_empty_status_does_not_override_a_nonzero_name_length() {
 async fn switching_to_a_paired_slot_proceeds() {
     let channel = scripted_channel(keyboard_with_an_empty_third_slot).await;
 
-    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), 1)
+    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), HostSlot::new(1).unwrap())
         .await
         .expect("a paired slot must be switchable");
 
@@ -262,7 +265,7 @@ fn keyboard_replaced_by_another_unit(request: &[u8]) -> Option<Vec<u8>> {
 async fn a_device_that_kept_its_unit_id_is_switched() {
     let (shared, handle) = shared_device(keyboard_with_the_expected_unit).await;
 
-    let changed = switch_host_on_unit(&shared, 1, UNIT)
+    let changed = switch_host_on_unit(&shared, HostSlot::new(1).unwrap(), UNIT)
         .await
         .expect("the same unit must be switchable");
 
@@ -276,7 +279,7 @@ async fn a_replacement_device_on_the_route_is_not_switched() {
     // write answers on the same route; only its unit ID tells it apart.
     let (shared, handle) = shared_device(keyboard_replaced_by_another_unit).await;
 
-    let error = switch_host_on_unit(&shared, 1, UNIT)
+    let error = switch_host_on_unit(&shared, HostSlot::new(1).unwrap(), UNIT)
         .await
         .expect_err("another device must be refused");
 
@@ -291,7 +294,7 @@ async fn a_replacement_device_on_the_route_is_not_switched() {
 async fn an_unknown_unit_id_skips_the_comparison() {
     let (shared, handle) = shared_device(keyboard_replaced_by_another_unit).await;
 
-    switch_host_on_unit(&shared, 1, UnitId::UNKNOWN)
+    switch_host_on_unit(&shared, HostSlot::new(1).unwrap(), UnitId::UNKNOWN)
         .await
         .expect("a zero unit ID names nothing to compare against");
 
@@ -302,7 +305,7 @@ async fn an_unknown_unit_id_skips_the_comparison() {
 async fn switching_one_device_issues_the_fire_and_forget_write() {
     let (shared, handle) = shared_device(keyboard_with_an_empty_third_slot).await;
 
-    let changed = switch_host_on(&shared, 1)
+    let changed = switch_host_on(&shared, HostSlot::new(1).unwrap())
         .await
         .expect("a paired slot must be switchable");
 
@@ -316,7 +319,7 @@ async fn switching_one_device_honours_a_name_over_a_stuck_empty_status() {
     // whose status byte reads Empty for every slot.
     let (shared, handle) = shared_device(keyboard_with_stuck_empty_status).await;
 
-    let changed = switch_host_on(&shared, 2)
+    let changed = switch_host_on(&shared, HostSlot::new(2).unwrap())
         .await
         .expect("a named slot must be switchable despite a stuck Empty status");
 
@@ -328,12 +331,12 @@ async fn switching_one_device_honours_a_name_over_a_stuck_empty_status() {
 async fn switching_one_device_to_an_unpaired_slot_writes_nothing() {
     let (shared, handle) = shared_device(keyboard_with_an_empty_third_slot).await;
 
-    let error = switch_host_on(&shared, 2)
+    let error = switch_host_on(&shared, HostSlot::new(2).unwrap())
         .await
         .expect_err("an unpaired slot must be refused");
 
     assert!(
-        matches!(error, HostSwitchError::HostSlotEmpty { host: 2 }),
+        matches!(error, HostSwitchError::HostSlotEmpty { host } if host.get() == 2),
         "got {error:?}"
     );
     assert!(!wrote_set_current_host(&handle, 2));
@@ -345,9 +348,13 @@ async fn a_prepared_switch_writes_only_when_applied() {
     // preparation must not move this one.
     let (shared, handle) = shared_device(keyboard_with_an_empty_third_slot).await;
 
-    let prepared = prepare_host_switch_on(&shared, 1, std::time::Duration::from_secs(1))
-        .await
-        .expect("a paired slot must be switchable");
+    let prepared = prepare_host_switch_on(
+        &shared,
+        HostSlot::new(1).unwrap(),
+        std::time::Duration::from_secs(1),
+    )
+    .await
+    .expect("a paired slot must be switchable");
 
     assert!(prepared.is_required());
     assert!(!wrote_set_current_host(&handle, 1));
@@ -360,18 +367,26 @@ async fn a_prepared_switch_writes_only_when_applied() {
 #[tokio::test]
 async fn a_failed_preparation_tells_whether_the_device_is_here() {
     let (busy, _handle) = shared_device(keyboard_busy_with_host_info).await;
-    let error = prepare_host_switch_on(&busy, 1, std::time::Duration::from_secs(1))
-        .await
-        .err();
+    let error = prepare_host_switch_on(
+        &busy,
+        HostSlot::new(1).unwrap(),
+        std::time::Duration::from_secs(1),
+    )
+    .await
+    .err();
     assert!(
         matches!(error, Some(PrepareHostSwitchError::CannotSwitch(_))),
         "got {error:?}"
     );
 
     let (away, _handle) = shared_device(|_| None).await;
-    let error = prepare_host_switch_on(&away, 1, std::time::Duration::from_secs(1))
-        .await
-        .err();
+    let error = prepare_host_switch_on(
+        &away,
+        HostSlot::new(1).unwrap(),
+        std::time::Duration::from_secs(1),
+    )
+    .await
+    .err();
     assert!(
         matches!(error, Some(PrepareHostSwitchError::NoAnswer(_))),
         "got {error:?}"
@@ -386,7 +401,7 @@ async fn a_preparation_out_of_time_tells_whether_the_device_is_here() {
     let error = prepare_host_change_within(
         std::future::ready(Ok(quiet)),
         DeviceIndex::new(1),
-        1,
+        HostSlot::new(1).unwrap(),
         budget,
     )
     .await
@@ -403,10 +418,14 @@ async fn a_preparation_out_of_time_tells_whether_the_device_is_here() {
 
     let away = scripted_channel(|_| None).await;
     let budget = std::time::Duration::from_millis(100);
-    let error =
-        prepare_host_change_within(std::future::ready(Ok(away)), DeviceIndex::new(1), 1, budget)
-            .await
-            .err();
+    let error = prepare_host_change_within(
+        std::future::ready(Ok(away)),
+        DeviceIndex::new(1),
+        HostSlot::new(1).unwrap(),
+        budget,
+    )
+    .await
+    .err();
     assert!(
         matches!(
             error,
@@ -422,9 +441,13 @@ async fn a_preparation_out_of_time_tells_whether_the_device_is_here() {
 async fn a_prepared_switch_to_the_current_host_writes_nothing() {
     let (shared, handle) = shared_device(keyboard_with_an_empty_third_slot).await;
 
-    let prepared = prepare_host_switch_on(&shared, 0, std::time::Duration::from_secs(1))
-        .await
-        .expect("staying on the current host is always fine");
+    let prepared = prepare_host_switch_on(
+        &shared,
+        HostSlot::new(0).unwrap(),
+        std::time::Duration::from_secs(1),
+    )
+    .await
+    .expect("staying on the current host is always fine");
 
     assert!(!prepared.is_required());
     assert!(!prepared.apply().await.expect("nothing to write"));
@@ -438,7 +461,7 @@ async fn a_device_without_hosts_info_is_still_switched() {
     // does not implement it.
     let channel = scripted_channel(keyboard_without_hosts_info).await;
 
-    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), 2)
+    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), HostSlot::new(2).unwrap())
         .await
         .expect("a device that cannot report slot status must still switch");
 
@@ -452,7 +475,7 @@ async fn a_failed_hosts_info_lookup_does_not_block_the_switch() {
     // pairing status is unknowable, which is not a reason to refuse.
     let channel = scripted_channel(keyboard_erroring_on_hosts_info_lookup).await;
 
-    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), 2)
+    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), HostSlot::new(2).unwrap())
         .await
         .expect("an errored feature lookup must not abort the switch");
 
@@ -466,7 +489,7 @@ async fn an_unreadable_slot_status_does_not_block_the_switch() {
     // turn a transient read failure into a dead host key.
     let channel = scripted_channel(keyboard_erroring_on_slot_status).await;
 
-    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), 2)
+    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), HostSlot::new(2).unwrap())
         .await
         .expect("an errored status read must not abort the switch");
 
@@ -482,7 +505,7 @@ async fn an_unanswered_slot_status_does_not_use_up_the_switch_budget() {
         scripted_channel(|request| scripted_keyboard(request, SlotStatus::ReadIgnored)).await;
     let started = tokio::time::Instant::now();
 
-    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), 2)
+    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), HostSlot::new(2).unwrap())
         .await
         .expect("an unanswered status read must not abort the switch");
 
@@ -500,7 +523,7 @@ async fn a_switch_to_the_current_host_never_consults_slot_status() {
     // unpaired-looking slot is not blocked from staying put.
     let channel = scripted_channel(keyboard_with_an_empty_third_slot).await;
 
-    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), 0)
+    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), HostSlot::new(0).unwrap())
         .await
         .expect("staying on the current host is always fine");
 
@@ -532,7 +555,7 @@ fn direct_route() -> DeviceRoute {
 fn armed_control() -> ArmedControl {
     ArmedControl {
         cid: ControlId(0x00d3),
-        host: 0,
+        host: HostSlot::new(0).unwrap(),
         mode: ReportingMode::Diverted,
         original: noisy_reporting(),
     }
@@ -647,14 +670,14 @@ fn host_controls_are_recognized_by_task_when_cid_varies() {
         group: 0,
         group_mask: reprog_controls::GroupMask(0),
     };
-    assert_eq!(host_channel(info), Some(1));
+    assert_eq!(host_channel(info), HostSlot::new(1));
 }
 
 #[test]
 fn analytics_event_selects_the_matching_host() {
     let controls = [ArmedControl {
         cid: ControlId(0x00d3),
-        host: 2,
+        host: HostSlot::new(2).unwrap(),
         mode: ReportingMode::Analytics,
         original: noisy_reporting(),
     }];
@@ -665,7 +688,7 @@ fn analytics_event_selects_the_matching_host() {
     };
     assert_eq!(
         key_trigger(&controls, ReprogControlsEvent::AnalyticsKeyEvents(events)),
-        Some(HostTrigger::Reported(2))
+        Some(HostTrigger::Reported(HostSlot::new(2).unwrap()))
     );
 }
 
@@ -673,7 +696,7 @@ fn analytics_event_selects_the_matching_host() {
 fn a_key_event_counts_only_for_the_mode_its_control_was_armed_in() {
     let control = |mode| ArmedControl {
         cid: ControlId(0x00d3),
-        host: 2,
+        host: HostSlot::new(2).unwrap(),
         mode,
         original: noisy_reporting(),
     };
@@ -690,7 +713,7 @@ fn a_key_event_counts_only_for_the_mode_its_control_was_armed_in() {
     ]);
     assert_eq!(
         key_trigger(&[control(ReportingMode::Diverted)], diverted),
-        Some(HostTrigger::Pressed(2))
+        Some(HostTrigger::Pressed(HostSlot::new(2).unwrap()))
     );
     // A diverted key does not switch the keyboard, so its analytics report
     // must not move the mice ahead of it.
@@ -711,7 +734,7 @@ fn a_key_event_counts_only_for_the_mode_its_control_was_armed_in() {
 fn a_diverted_report_without_a_host_key_releases_it() {
     let control = |mode| ArmedControl {
         cid: ControlId(0x00d3),
-        host: 2,
+        host: HostSlot::new(2).unwrap(),
         mode,
         original: noisy_reporting(),
     };
@@ -740,13 +763,19 @@ fn only_a_switch_away_from_this_host_is_a_departure() {
     let position = KeyboardPosition {
         version: 2,
         host_count: 3,
-        current_host: 1,
+        current_host: HostSlot::new(1),
         announces: true,
     };
     let announced =
         |from, to| position.stop_for(HostTrigger::Announced(HostChangeRequest { from, to }));
-    assert_eq!(announced(1, 0), Some(HostSwitchStop::Departed(0)));
-    assert_eq!(announced(1, 2), Some(HostSwitchStop::Departed(2)));
+    assert_eq!(
+        announced(1, 0),
+        Some(HostSwitchStop::Departed(HostSlot::new(0).unwrap()))
+    );
+    assert_eq!(
+        announced(1, 2),
+        Some(HostSwitchStop::Departed(HostSlot::new(2).unwrap()))
+    );
     assert_eq!(
         announced(0, 1),
         None,
@@ -755,17 +784,20 @@ fn only_a_switch_away_from_this_host_is_a_departure() {
     assert_eq!(announced(1, 1), None, "no change");
     assert_eq!(announced(1, 3), None, "outside the host count");
     assert_eq!(
-        position.stop_for(HostTrigger::Reported(2)),
-        Some(HostSwitchStop::Departed(2))
+        position.stop_for(HostTrigger::Reported(HostSlot::new(2).unwrap())),
+        Some(HostSwitchStop::Departed(HostSlot::new(2).unwrap()))
     );
     assert_eq!(
-        position.stop_for(HostTrigger::Reported(1)),
+        position.stop_for(HostTrigger::Reported(HostSlot::new(1).unwrap())),
         None,
         "the key of the current host does not switch"
     );
-    assert_eq!(position.stop_for(HostTrigger::Reported(3)), None);
     assert_eq!(
-        position.stop_for(HostTrigger::Pressed(1)),
+        position.stop_for(HostTrigger::Reported(HostSlot::new(3).unwrap())),
+        None
+    );
+    assert_eq!(
+        position.stop_for(HostTrigger::Pressed(HostSlot::new(1).unwrap())),
         None,
         "a diverted key stops the session only when it is released"
     );
@@ -773,24 +805,38 @@ fn only_a_switch_away_from_this_host_is_a_departure() {
 
 #[test]
 fn current_host_does_not_require_a_change() {
-    assert!(matches!(host_change_required(1, 3, 1), Ok(false)));
+    assert!(matches!(
+        host_change_required(HostSlot::new(1), 3, HostSlot::new(1).unwrap()),
+        Ok(false)
+    ));
 }
 
 #[test]
 fn different_valid_host_requires_a_change() {
-    assert!(matches!(host_change_required(0, 3, 2), Ok(true)));
+    assert!(matches!(
+        host_change_required(HostSlot::new(0), 3, HostSlot::new(2).unwrap()),
+        Ok(true)
+    ));
+    assert!(
+        matches!(
+            host_change_required(HostSlot::new(255), 3, HostSlot::new(2).unwrap()),
+            Ok(true)
+        ),
+        "a firmware current-host sentinel must not prevent an explicit switch"
+    );
 }
 
 #[test]
 fn host_outside_device_range_is_rejected() {
-    let error = host_change_required(0, 2, 2).expect_err("host 2 must be rejected");
+    let error = host_change_required(HostSlot::new(0), 2, HostSlot::new(2).unwrap())
+        .expect_err("host 2 must be rejected");
 
     assert!(matches!(
         error,
         HostSwitchError::HostOutOfRange {
-            host: 2,
+            host,
             host_count: 2
-        }
+        } if host.get() == 2
     ));
 }
 
@@ -807,17 +853,21 @@ fn host_switch_errors_cross_ipc_as_the_easy_switch_vocabulary() {
         ),
         (
             HostSwitchError::HostOutOfRange {
-                host: 3,
+                host: HostSlot::new(3).unwrap(),
                 host_count: 2,
             },
             WriteError::HostOutOfRange {
-                slot: 3,
+                slot: HostSlot::new(3).unwrap(),
                 host_count: 2,
             },
         ),
         (
-            HostSwitchError::HostSlotEmpty { host: 2 },
-            WriteError::HostSlotEmpty { slot: 2 },
+            HostSwitchError::HostSlotEmpty {
+                host: HostSlot::new(2).unwrap(),
+            },
+            WriteError::HostSlotEmpty {
+                slot: HostSlot::new(2).unwrap(),
+            },
         ),
         (
             HostSwitchError::TimedOut {
@@ -842,7 +892,7 @@ fn host_switch_errors_cross_ipc_as_the_easy_switch_vocabulary() {
 fn diverted_cleanup_lands_on_native_even_when_found_diverted() {
     let change = restoration_change(ArmedControl {
         cid: ControlId(0x00d3),
-        host: 2,
+        host: HostSlot::new(2).unwrap(),
         mode: ReportingMode::Diverted,
         original: CidReporting {
             diverted: true,
@@ -862,7 +912,7 @@ fn diverted_cleanup_lands_on_native_even_when_found_diverted() {
 fn analytics_cleanup_restores_the_original_analytics_bit() {
     let change = restoration_change(ArmedControl {
         cid: ControlId(0x00d3),
-        host: 2,
+        host: HostSlot::new(2).unwrap(),
         mode: ReportingMode::Analytics,
         original: CidReporting {
             analytics_key_events: true,
@@ -1527,8 +1577,8 @@ async fn a_held_host_key_stays_diverted_until_its_release() {
         matches!(
             outcome,
             Ok(HostSwitchSessionOutcome::Restored {
-                requested_host: Some(1)
-            })
+                requested_host: Some(host)
+            }) if host.get() == 1
         ),
         "the release asks for host 1"
     );
@@ -1664,20 +1714,28 @@ fn a_departure_queued_before_the_channel_changed_still_moves_the_linked_devices(
     let position = KeyboardPosition {
         version: 2,
         host_count: 3,
-        current_host: 0,
+        current_host: HostSlot::new(0),
         announces: false,
     };
     let (triggers_tx, mut triggers) = tokio::sync::mpsc::unbounded_channel();
-    triggers_tx.send(HostTrigger::Pressed(2)).unwrap();
-    triggers_tx.send(HostTrigger::Reported(0)).unwrap();
-    triggers_tx.send(HostTrigger::Reported(1)).unwrap();
+    triggers_tx
+        .send(HostTrigger::Pressed(HostSlot::new(2).unwrap()))
+        .unwrap();
+    triggers_tx
+        .send(HostTrigger::Reported(HostSlot::new(0).unwrap()))
+        .unwrap();
+    triggers_tx
+        .send(HostTrigger::Reported(HostSlot::new(1).unwrap()))
+        .unwrap();
     assert_eq!(
         queued_departure(&mut triggers, position, &mut KeyboardHosts::default()),
-        Some(HostSwitchStop::Departed(1)),
+        Some(HostSwitchStop::Departed(HostSlot::new(1).unwrap())),
         "a press and a report for this host are skipped"
     );
 
-    triggers_tx.send(HostTrigger::Pressed(1)).unwrap();
+    triggers_tx
+        .send(HostTrigger::Pressed(HostSlot::new(1).unwrap()))
+        .unwrap();
     assert_eq!(
         queued_departure(&mut triggers, position, &mut KeyboardHosts::default()),
         None,
@@ -1701,12 +1759,18 @@ async fn an_offline_receiver_slot_keeps_a_queued_departure_but_drops_a_press() {
     let position = KeyboardPosition {
         version: 2,
         host_count: 3,
-        current_host: 0,
+        current_host: HostSlot::new(0),
         announces: false,
     };
     for (trigger, expected) in [
-        (HostTrigger::Reported(1), HostSwitchStop::Departed(1)),
-        (HostTrigger::Pressed(1), HostSwitchStop::ReceiverSlotGone),
+        (
+            HostTrigger::Reported(HostSlot::new(1).unwrap()),
+            HostSwitchStop::Departed(HostSlot::new(1).unwrap()),
+        ),
+        (
+            HostTrigger::Pressed(HostSlot::new(1).unwrap()),
+            HostSwitchStop::ReceiverSlotGone,
+        ),
     ] {
         let (_shutdown_tx, shutdown) = oneshot::channel();
         let (triggers_tx, mut triggers) = mpsc::unbounded_channel();
@@ -1732,7 +1796,9 @@ fn a_failed_host_read_follows_only_an_announcement_to_another_host() {
     let (triggers_tx, mut triggers) = tokio::sync::mpsc::unbounded_channel();
     assert_eq!(announced_host(&mut triggers), None);
     triggers_tx.send(HostTrigger::Renamed).unwrap();
-    triggers_tx.send(HostTrigger::Reported(2)).unwrap();
+    triggers_tx
+        .send(HostTrigger::Reported(HostSlot::new(2).unwrap()))
+        .unwrap();
     triggers_tx
         .send(HostTrigger::Announced(HostChangeRequest { from: 1, to: 1 }))
         .unwrap();
@@ -1741,7 +1807,7 @@ fn a_failed_host_read_follows_only_an_announcement_to_another_host() {
         .unwrap();
     assert_eq!(
         announced_host(&mut triggers),
-        Some(2),
+        HostSlot::new(2),
         "a report and a change to the same host are skipped"
     );
 }
@@ -1765,7 +1831,7 @@ async fn an_offline_receiver_departure_restores_when_its_slot_returns_on_the_sam
     let (_signal, gate) = device_io_channel();
     let pool = ChannelPool::with_backend(ScriptedBackend::new(Vec::new()));
     let outcome = super::depart(
-        super::Departure::new(&shared, None, 1),
+        super::Departure::new(&shared, None, HostSlot::new(1).unwrap()),
         Some(pending),
         super::Followers {
             targets: &[],
@@ -1796,7 +1862,7 @@ fn a_rename_queued_before_a_departure_drops_the_old_slot_names() {
     let position = KeyboardPosition {
         version: 2,
         host_count: 3,
-        current_host: 0,
+        current_host: HostSlot::new(0),
         announces: true,
     };
     let (triggers_tx, mut triggers) = tokio::sync::mpsc::unbounded_channel();
@@ -1807,7 +1873,7 @@ fn a_rename_queued_before_a_departure_drops_the_old_slot_names() {
     let mut hosts = KeyboardHosts::with_table(HostTable::default());
     assert_eq!(
         queued_departure(&mut triggers, position, &mut hosts),
-        Some(HostSwitchStop::Departed(1))
+        Some(HostSwitchStop::Departed(HostSlot::new(1).unwrap()))
     );
     assert!(
         hosts.table().is_none(),

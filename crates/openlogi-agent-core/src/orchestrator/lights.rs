@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use openlogi_core::config::{Config, ConfigRevision, LightSettings};
+use openlogi_core::config::{Config, ConfigKey, ConfigRevision, LightSettings};
 use openlogi_core::device::{ChangedOnLight, LightCapabilities, LightState};
 use openlogi_core::hid::WriteError;
 use openlogi_hid::{
@@ -30,7 +30,7 @@ use crate::watchers::light::WatchedLight;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TakenLightChange {
     /// Config key of the light the change was taken from.
-    pub key: String,
+    pub key: ConfigKey,
     /// The values taken.
     pub changed: ChangedOnLight,
 }
@@ -58,11 +58,11 @@ pub(super) struct Lights {
     camera_active: Option<bool>,
     /// A camera-use transition clears these transient choices; they are never
     /// written to the config.
-    pub(super) manual_power: BTreeMap<String, bool>,
-    states: BTreeMap<String, (DeviceRoute, LightState)>,
+    pub(super) manual_power: BTreeMap<ConfigKey, bool>,
+    states: BTreeMap<ConfigKey, (DeviceRoute, LightState)>,
     /// Stand in for the saved values until a save or a GUI write of that control
     /// replaces them.
-    pub(super) changed_on_light: BTreeMap<String, ChangedOnLight>,
+    pub(super) changed_on_light: BTreeMap<ConfigKey, ChangedOnLight>,
     /// A reload replaces these as it replaces the changes above, and a failed write
     /// puts back what is left. A write whose RPC is cancelled before it settles
     /// leaves its claim here; it is never put back.
@@ -101,7 +101,8 @@ impl Orchestrator {
             .insert(key.clone(), (route.clone(), state));
         let camera_linked = self
             .config
-            .light(&key)
+            .device(&key)
+            .light
             .is_some_and(|light| light.auto_camera);
         let changed = self.lights.changed_on_light.entry(key.clone()).or_default();
         if on_light.power {
@@ -206,9 +207,12 @@ impl Orchestrator {
     /// remains camera-linked. Changing the policy invalidates it.
     pub(super) fn forget_unlinked_manual_power(&mut self) {
         let config = &self.config;
-        self.lights
-            .manual_power
-            .retain(|key, _| config.light(key).is_some_and(|light| light.auto_camera));
+        self.lights.manual_power.retain(|key, _| {
+            config
+                .device(key)
+                .light
+                .is_some_and(|light| light.auto_camera)
+        });
     }
 
     /// Also covers the changes that writes in flight took, so a write that fails
@@ -251,7 +255,7 @@ impl Orchestrator {
         self.observable.set_lights(lights);
     }
 
-    fn online_light_key(&self, route: &DeviceRoute) -> Option<String> {
+    fn online_light_key(&self, route: &DeviceRoute) -> Option<ConfigKey> {
         self.online_lights()
             .find(|(_, light_route, _)| *light_route == route)
             .map(|(dev, _, _)| dev.config_key.clone())
@@ -274,7 +278,7 @@ impl Orchestrator {
         self.lights.manual_power.clear();
         let writes: Vec<_> = self
             .online_lights()
-            .filter(|(dev, _, _)| self.config.device_enabled(&dev.config_key))
+            .filter(|(dev, _, _)| self.config.device(&dev.config_key).enabled)
             .filter_map(|(dev, route, capabilities)| {
                 let light = self
                     .effective_light_settings(&dev.config_key)
@@ -290,8 +294,8 @@ impl Orchestrator {
         writes
     }
 
-    pub(super) fn effective_light_settings(&self, key: &str) -> Option<LightSettings> {
-        let mut light = self.config.light(key)?;
+    pub(super) fn effective_light_settings(&self, key: &ConfigKey) -> Option<LightSettings> {
+        let mut light = self.config.device(key).light?;
         if let Some(changed) = self.lights.changed_on_light.get(key) {
             light.apply_changes_on_light(*changed);
         }
@@ -330,9 +334,9 @@ impl Orchestrator {
         }
     }
 
-    pub(super) fn effective_online_lights(&self) -> HashMap<String, LightSettings> {
+    pub(super) fn effective_online_lights(&self) -> HashMap<ConfigKey, LightSettings> {
         self.online_lights()
-            .filter(|(dev, _, _)| self.config.device_enabled(&dev.config_key))
+            .filter(|(dev, _, _)| self.config.device(&dev.config_key).enabled)
             .filter_map(|(dev, _, _)| {
                 let light = self.effective_light_settings(&dev.config_key)?;
                 Some((dev.config_key.clone(), light))
@@ -346,10 +350,10 @@ impl Orchestrator {
     /// dropped manual override changes the effective power, so it is written too.
     pub(super) fn changed_lights(
         &self,
-        previous: &HashMap<String, LightSettings>,
+        previous: &HashMap<ConfigKey, LightSettings>,
     ) -> Vec<LightWrite> {
         self.online_lights()
-            .filter(|(dev, _, _)| self.config.device_enabled(&dev.config_key))
+            .filter(|(dev, _, _)| self.config.device(&dev.config_key).enabled)
             .filter_map(|(dev, route, capabilities)| {
                 let light = self.effective_light_settings(&dev.config_key)?;
                 let unchanged = previous.get(&dev.config_key).is_some_and(|before| {
@@ -465,20 +469,20 @@ fn removed<T: Copy>(before: Option<T>, after: Option<T>) -> bool {
 }
 
 fn forget_saved_changes(
-    key: &str,
+    key: &ConfigKey,
     changed: &mut ChangedOnLight,
     previous: &Config,
     config: &Config,
     source: ConfigSource<'_>,
 ) {
-    let (before, after) = (previous.light(key), config.light(key));
+    let (before, after) = (previous.device(key).light, config.device(key).light);
     let replaced = |differs: bool, removed: bool, chose: fn(&ChosenLight) -> bool| match source {
         ConfigSource::Loaded => differs,
         ConfigSource::Saved { chosen } => {
             removed
                 || chosen
                     .iter()
-                    .any(|light| light.device == key && chose(light))
+                    .any(|light| &light.device == key && chose(light))
         }
     };
     let (enabled_before, enabled_after) = (

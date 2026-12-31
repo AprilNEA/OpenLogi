@@ -15,16 +15,16 @@ use std::time::Duration;
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot};
 use openlogi_core::config::{
-    ConfigRevision, FlowPeerName, FlowPublicKey, Lighting, MicrophoneIndicatorAppearance,
+    ConfigKey, ConfigRevision, FlowPeerName, FlowPublicKey, Lighting, MicrophoneIndicatorAppearance,
 };
 use openlogi_core::device::{
     BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
 };
 use openlogi_core::hid::{
     BacklightChange, BacklightLevel, BacklightState, DeviceRoute, DisableKeysMask,
-    DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand,
-    OnboardState, PairingError, PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate,
-    ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
+    DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, FnLockState, ForceSensingInfo, HostSlot,
+    LightCommand, OnboardState, PairingError, PasskeyMethod, PointerSpeed, ReceiverSelector,
+    ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use serde::{Deserialize, Serialize};
 pub use succession::Identity;
@@ -40,6 +40,7 @@ pub use succession::Identity;
 ///
 /// v49: `Capabilities::drag_hold` appended — Back/Forward can play a trackpad
 ///      swipe while held and dragged.
+///      Explicit Easy-Switch slots reject the current-host sentinel `0xff`.
 ///      `LockKey::GameMode` appended — a gaming keyboard's Game Mode turning
 ///      on or off, for the lock-key indicator.
 pub const PROTOCOL_VERSION: u32 = 49;
@@ -372,11 +373,11 @@ pub enum FlowPairingCommandError {
 
 /// The user set these controls in the GUI without a write to the light. A
 /// change made on the light to one of them gives way to the saved value.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChosenLight {
     /// The `[lights.<key>]` config key, which names the light whether it is
     /// online or not.
-    pub device: String,
+    pub device: ConfigKey,
     /// The user set the power.
     pub power: bool,
     /// The user set the brightness.
@@ -944,7 +945,7 @@ pub trait Agent {
     /// nothing is persisted or replayed.
     async fn rename_easy_switch_host(
         route: DeviceRoute,
-        slot: u8,
+        slot: HostSlot,
         name: String,
     ) -> Result<EasySwitchHosts, WriteError>;
     /// Reloads as [`Agent::reload_config`] does, except for changes made on
@@ -1014,7 +1015,7 @@ pub trait Agent {
     /// then. `Ok` means the device already used `host` or the fire-and-forget
     /// write was issued. It does not mean the device arrived: once the write
     /// takes effect, its radio link has left this computer.
-    async fn switch_host(route: DeviceRoute, host: u8) -> Result<(), WriteError>;
+    async fn switch_host(route: DeviceRoute, host: HostSlot) -> Result<(), WriteError>;
 
     /// HID++ `0x8300`.
     async fn read_sidetone(route: DeviceRoute) -> Result<SidetoneLevel, WriteError>;

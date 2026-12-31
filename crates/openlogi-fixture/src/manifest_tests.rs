@@ -481,10 +481,10 @@ fn long(device: u8, feature: u8, function: u8, payload: &[u8]) -> Vec<u8> {
 
 #[test]
 fn easy_switch_hosts_must_be_ordered_and_fit_their_slots() {
-    use openlogi_core::hid::{EasySwitchHosts, EasySwitchSlot, HostConnection};
+    use openlogi_core::hid::{EasySwitchHosts, EasySwitchSlot, HostConnection, HostSlot};
 
     let slot = |index, name: Option<&str>| EasySwitchSlot {
-        index,
+        index: HostSlot::new(index).unwrap(),
         paired: name.is_some(),
         connection: HostConnection::Bluetooth,
         name: name.map(str::to_owned),
@@ -492,10 +492,18 @@ fn easy_switch_hosts_must_be_ordered_and_fit_their_slots() {
         os: None,
     };
     let valid = EasySwitchHosts {
-        current: Some(0),
+        current: HostSlot::new(0),
         slots: vec![slot(0, Some("Computer 1")), slot(1, None)],
         can_rename: true,
     };
+    let encoded = serde_json::to_value(&valid).expect("fixture hosts serialize");
+    assert_eq!(encoded["current"], 0);
+    assert_eq!(encoded["slots"][0]["index"], 0);
+    assert_eq!(encoded["slots"][1]["index"], 1);
+    assert_eq!(
+        serde_json::from_value::<EasySwitchHosts>(encoded).unwrap(),
+        valid
+    );
     let with_hosts = |hosts: EasySwitchHosts| {
         let mut profile = canonical_profile();
         profile.inventories[0]
@@ -519,7 +527,7 @@ fn easy_switch_hosts_must_be_ordered_and_fit_their_slots() {
     unordered.slots.swap(0, 1);
     cases.push((unordered, "numbered 0, 1, 2"));
     let mut current = valid.clone();
-    current.current = Some(2);
+    current.current = HostSlot::new(2);
     cases.push((current, "current slot"));
     let mut unpaired = valid.clone();
     unpaired.slots[1].name = Some("Ghost".into());

@@ -1,6 +1,7 @@
 use anyhow::{Result, bail};
 use openlogi_device::DeviceRoute;
 use openlogi_device::replay::{ReplayBackend, ReplayTopology};
+use openlogi_device_registry::UsbId;
 use openlogi_fixture::HidCassette;
 use openlogi_hid::recording::{HidCassetteAudit, SanitizedIdentityKind};
 
@@ -68,8 +69,10 @@ fn replay_topology(
 ) -> ReplayTopology {
     ReplayTopology::for_device(
         route,
-        target.receiver_vendor_id,
-        target.receiver_product_id,
+        UsbId {
+            vendor: target.receiver_vendor_id,
+            product: target.receiver_product_id,
+        },
         cassette,
     )
 }

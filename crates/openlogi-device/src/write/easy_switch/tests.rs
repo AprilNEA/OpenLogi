@@ -199,7 +199,7 @@ fn slot(
     os: Option<HostOsInfo>,
 ) -> EasySwitchSlot {
     EasySwitchSlot {
-        index,
+        index: HostSlot::new(index).unwrap(),
         paired: name.is_some(),
         connection,
         name: name.map(str::to_owned),
@@ -230,7 +230,7 @@ async fn reads_every_slot_with_its_name_and_os() {
     assert_eq!(
         hosts,
         EasySwitchHosts {
-            current: Some(1),
+            current: HostSlot::new(1),
             slots: vec![
                 slot(
                     0,
@@ -268,7 +268,7 @@ async fn a_named_slot_with_empty_status_is_paired_and_can_be_renamed() {
     assert_eq!(hosts.slots[0].name.as_deref(), Some("MacBook Pro"));
     assert!(!hosts.slots[2].paired);
 
-    let renamed = rename_easy_switch_host_on(&shared, 0, "Studio")
+    let renamed = rename_easy_switch_host_on(&shared, HostSlot::new(0).unwrap(), "Studio")
         .await
         .expect("a named slot can be renamed despite its status");
     assert_eq!(renamed.slots[0].name.as_deref(), Some("Studio"));
@@ -330,7 +330,7 @@ async fn a_busy_name_read_fails_the_read() {
 async fn a_rename_writes_the_whole_buffer_zero_padded_and_reads_it_back() {
     let keyboard = Arc::new(Mutex::new(Keyboard::new()));
     let shared = keyboard_channel(&keyboard).await;
-    let hosts = rename_easy_switch_host_on(&shared, 1, "  Studio ")
+    let hosts = rename_easy_switch_host_on(&shared, HostSlot::new(1).unwrap(), "  Studio ")
         .await
         .expect("the keyboard keeps the name");
     assert_eq!(hosts.slots[1].name.as_deref(), Some("Studio"));
@@ -352,7 +352,7 @@ async fn a_name_longer_than_one_chunk_spans_chunks() {
     let keyboard = Arc::new(Mutex::new(Keyboard::new()));
     let shared = keyboard_channel(&keyboard).await;
     let name = "Living-room-iMac-2024";
-    let hosts = rename_easy_switch_host_on(&shared, 0, name)
+    let hosts = rename_easy_switch_host_on(&shared, HostSlot::new(0).unwrap(), name)
         .await
         .expect("the keyboard keeps the name");
     assert_eq!(hosts.slots[0].name.as_deref(), Some(name));
@@ -369,7 +369,7 @@ async fn a_name_longer_than_one_chunk_spans_chunks() {
 async fn renaming_to_the_current_name_writes_nothing() {
     let keyboard = Arc::new(Mutex::new(Keyboard::new()));
     let shared = keyboard_channel(&keyboard).await;
-    let hosts = rename_easy_switch_host_on(&shared, 0, "MacBook Pro")
+    let hosts = rename_easy_switch_host_on(&shared, HostSlot::new(0).unwrap(), "MacBook Pro")
         .await
         .expect("nothing to change");
     assert_eq!(hosts.slots[0].name.as_deref(), Some("MacBook Pro"));
@@ -385,7 +385,7 @@ async fn a_rename_is_checked_before_anything_is_written() {
     }));
     let shared = keyboard_channel(&read_only).await;
     assert_eq!(
-        rename_easy_switch_host_on(&shared, 0, "Studio").await,
+        rename_easy_switch_host_on(&shared, HostSlot::new(0).unwrap(), "Studio").await,
         Err(WriteError::HostRenameUnsupported)
     );
     assert!(read_only.lock().expect("keyboard lock").writes.is_empty());
@@ -393,19 +393,23 @@ async fn a_rename_is_checked_before_anything_is_written() {
     let keyboard = Arc::new(Mutex::new(Keyboard::new()));
     let shared = keyboard_channel(&keyboard).await;
     assert_eq!(
-        rename_easy_switch_host_on(&shared, 2, "Studio").await,
-        Err(WriteError::HostSlotEmpty { slot: 2 })
+        rename_easy_switch_host_on(&shared, HostSlot::new(2).unwrap(), "Studio").await,
+        Err(WriteError::HostSlotEmpty {
+            slot: HostSlot::new(2).unwrap()
+        })
     );
     assert_eq!(
-        rename_easy_switch_host_on(&shared, 3, "Studio").await,
-        Err(WriteError::HostSlotEmpty { slot: 3 })
+        rename_easy_switch_host_on(&shared, HostSlot::new(3).unwrap(), "Studio").await,
+        Err(WriteError::HostSlotEmpty {
+            slot: HostSlot::new(3).unwrap()
+        })
     );
     assert_eq!(
-        rename_easy_switch_host_on(&shared, 0, &"x".repeat(25)).await,
+        rename_easy_switch_host_on(&shared, HostSlot::new(0).unwrap(), &"x".repeat(25)).await,
         Err(WriteError::HostNameRejected { max_len: 24 })
     );
     assert_eq!(
-        rename_easy_switch_host_on(&shared, 0, " ").await,
+        rename_easy_switch_host_on(&shared, HostSlot::new(0).unwrap(), " ").await,
         Err(WriteError::HostNameRejected { max_len: 24 })
     );
     assert!(keyboard.lock().expect("keyboard lock").writes.is_empty());
@@ -419,7 +423,7 @@ async fn a_name_the_keyboard_does_not_keep_fails_the_rename() {
     }));
     let shared = keyboard_channel(&keyboard).await;
     assert_eq!(
-        rename_easy_switch_host_on(&shared, 0, "Studio").await,
+        rename_easy_switch_host_on(&shared, HostSlot::new(0).unwrap(), "Studio").await,
         Err(WriteError::HostNameNotApplied {
             requested: "Studio".to_owned(),
             actual: Some("MacBook Pro".to_owned()),
@@ -435,7 +439,7 @@ async fn a_failed_name_write_fails_as_a_rename() {
     }));
     let shared = keyboard_channel(&keyboard).await;
     assert_matches!(
-        rename_easy_switch_host_on(&shared, 0, "Studio").await,
+        rename_easy_switch_host_on(&shared, HostSlot::new(0).unwrap(), "Studio").await,
         Err(WriteError::HidppFeature {
             operation: HidppOperation::RenameHost,
             feature_hex: 0x1815,

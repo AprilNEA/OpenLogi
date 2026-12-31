@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use openlogi_core::config::{MomentumParams, VerticalScrollSensitivity};
+use openlogi_core::config::{ConfigKey, MomentumParams, VerticalScrollSensitivity};
 use openlogi_core::scroll::ScrollDelta;
 use tracing::warn;
 
@@ -186,7 +186,7 @@ struct Cancellations {
     /// The latest overflow-cancelled `(epoch, generation)` per device. A
     /// successor may emit while late input from its predecessor remains
     /// rejected, and repeated session restarts replace one watermark.
-    sessions: HashMap<String, CancelledThrough>,
+    sessions: HashMap<ConfigKey, CancelledThrough>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -662,7 +662,7 @@ mod tests {
     #[test]
     fn hidpp_smoothing_does_not_apply_main_wheel_sensitivity() {
         let (input, receiver, _controls) = standalone_input(1, preferences(true, 7));
-        let session = HidppSessionId::with_epoch("mouse-a", 7);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
         assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(0.0, 2.0)));
 
         let queued = queued_input(&receiver);
@@ -673,7 +673,7 @@ mod tests {
     #[test]
     fn hidpp_without_smoothing_phases_only_horizontal_ticks() {
         let (input, receiver, _controls) = standalone_input(3, preferences(false, 14));
-        let session = HidppSessionId::with_epoch("mouse-a", 7);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
         assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(2.0, 0.0)));
         assert!(
             !input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(0.0, 2.0)),
@@ -693,7 +693,7 @@ mod tests {
     fn a_diverted_main_wheel_is_eased_and_scaled_whatever_the_app_setting() {
         for smoothing in [false, true] {
             let (input, receiver, _controls) = standalone_input(1, preferences(smoothing, 7));
-            let session = HidppSessionId::with_epoch("mouse-a", 7);
+            let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
             assert_eq!(
                 input.try_hidpp_wheel_scroll(&session, ScrollDelta::wheel_ticks(0.0, 2.0), None),
                 Ok(())
@@ -715,7 +715,7 @@ mod tests {
     #[test]
     fn a_diverted_main_wheel_carries_its_devices_momentum_settings() {
         let (input, receiver, _controls) = standalone_input(1, preferences(true, 14));
-        let session = HidppSessionId::with_epoch("mouse-a", 7);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
         let on = openlogi_core::config::MomentumScrolling {
             enabled: true,
             ..Default::default()
@@ -737,7 +737,7 @@ mod tests {
     #[test]
     fn a_diverted_main_wheel_hands_back_what_it_cannot_take() {
         let (input, receiver, _controls) = standalone_input(1, preferences(true, 7));
-        let session = HidppSessionId::with_epoch("mouse-a", 7);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
         let pixels = ScrollDelta::pixels(0.0, 1.0);
         assert_eq!(
             input.try_hidpp_wheel_scroll(&session, pixels, None),
@@ -780,7 +780,7 @@ mod tests {
         )
         .expect("spawn scroll worker");
         let input = runtime.input();
-        let session = HidppSessionId::with_epoch("mouse-a", 1);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 1);
         assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0)));
         assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0)));
 
@@ -814,7 +814,7 @@ mod tests {
             |_| {},
         )
         .expect("spawn scroll worker");
-        let session = HidppSessionId::with_epoch("mouse-a", 1);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 1);
         assert!(
             runtime
                 .input()
@@ -853,7 +853,7 @@ mod tests {
         )
         .expect("spawn scroll worker");
         let input = runtime.input();
-        let session = HidppSessionId::with_epoch("mouse-a", 1);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 1);
         assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0)));
         assert_eq!(
             received
@@ -912,7 +912,7 @@ mod tests {
             .expect("worker reaches its idle receive before the setting changes");
         preferences.publish(!initial_smoothing, sensitivity(14));
         resume.send(()).expect("worker resumes its receive");
-        let session = HidppSessionId::with_epoch("mouse-a", 1);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 1);
         assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0)));
 
         let mut output = Vec::new();
@@ -963,7 +963,7 @@ mod tests {
         let preferences = preferences(initial_smoothing, 14);
         let (input, commands, controls) = standalone_input(1, Arc::clone(&preferences));
         let generation = Arc::clone(&input.generation);
-        let session = HidppSessionId::with_epoch("mouse-a", 1);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 1);
         assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0)));
         preferences.publish(!initial_smoothing, sensitivity(14));
 
@@ -1031,8 +1031,10 @@ mod tests {
     #[test]
     fn stale_input_is_reclassified_as_if_submitted_now() {
         let at = Instant::now();
-        let hidpp =
-            ScrollSource::Hidpp(HidppSessionId::with_epoch("mouse-a", 1), HidppWheel::Thumb);
+        let hidpp = ScrollSource::Hidpp(
+            HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 1),
+            HidppWheel::Thumb,
+        );
         let hook = ScrollSource::current_hook();
         let input = |source: &ScrollSource, x, y, output| ScrollInput {
             generation: 0,
@@ -1084,7 +1086,7 @@ mod tests {
         let preferences = preferences(true, 14);
         let (input, commands, controls) = standalone_input(2, Arc::clone(&preferences));
         let generation = Arc::clone(&input.generation);
-        let session = HidppSessionId::with_epoch("mouse-a", 1);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 1);
         assert!(input.try_hook_scroll(ScrollDelta::wheel_ticks(0.0, 1.0)));
         assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(0.0, 2.0)));
         preferences.publish(false, sensitivity(14));
@@ -1135,7 +1137,7 @@ mod tests {
     #[test]
     fn the_main_and_thumb_wheels_are_separate_sources_of_one_session() {
         let (input, commands, _controls) = standalone_input(2, preferences(true, 14));
-        let session = HidppSessionId::with_epoch("mouse-a", 7);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
         assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0)));
         input
             .try_hidpp_wheel_scroll(&session, ScrollDelta::wheel_ticks(0.0, 1.0), None)
@@ -1153,7 +1155,7 @@ mod tests {
     #[test]
     fn hidpp_cancellation_targets_its_session() {
         let (input, commands, _controls) = standalone_input(1, preferences(true, 14));
-        let session = HidppSessionId::with_epoch("mouse-a", 7);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
         input.cancel_hidpp_session(&session);
 
         let ScrollCommand::CancelSession(cancelled) = commands.recv().expect("queued cancellation")
@@ -1168,8 +1170,8 @@ mod tests {
     fn cancellation_overtakes_a_full_queue_without_discarding_another_source() {
         let preferences = preferences(true, 14);
         let (input, commands, controls) = standalone_input(2, Arc::clone(&preferences));
-        let cancelled = HidppSessionId::with_epoch("mouse-a", 7);
-        let survivor = HidppSessionId::with_epoch("mouse-b", 3);
+        let cancelled = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
+        let survivor = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-b"), 3);
         assert!(input.try_hidpp_scroll(&cancelled, ScrollDelta::wheel_ticks(1.0, 0.0)));
         assert!(input.try_hidpp_scroll(&survivor, ScrollDelta::wheel_ticks(0.0, 1.0)));
 
@@ -1230,9 +1232,9 @@ mod tests {
 
     #[test]
     fn a_generation_change_rejects_queued_hook_input_and_no_late_hidpp_input_revives() {
-        let cancelled = HidppSessionId::with_epoch("mouse-a", 7);
-        let successor = HidppSessionId::with_epoch("mouse-a", 8);
-        let other = HidppSessionId::with_epoch("mouse-b", 3);
+        let cancelled = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
+        let successor = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 8);
+        let other = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-b"), 3);
         let queued = |source, generation| ScrollInput {
             generation,
             source,
@@ -1279,8 +1281,8 @@ mod tests {
 
     #[test]
     fn overflow_control_from_an_unobserved_generation_still_cancels_its_session() {
-        let cancelled = HidppSessionId::with_epoch("mouse-a", 7);
-        let survivor = HidppSessionId::with_epoch("mouse-b", 3);
+        let cancelled = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
+        let survivor = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-b"), 3);
         let direct = |session: &HidppSessionId, generation, y| {
             Ok(ScrollCommand::Input(ScrollInput {
                 generation,
@@ -1427,7 +1429,7 @@ mod tests {
         )
         .expect("spawn scroll worker");
         let input = runtime.input();
-        let session = HidppSessionId::with_epoch("mouse-a", 1);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 1);
         assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(0.0, 10.0)));
 
         let mut moved = 0.0;

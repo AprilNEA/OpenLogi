@@ -9,7 +9,7 @@ use openlogi_core::config::DisableKey;
 use openlogi_core::hid::DisableKeysMask;
 
 use crate::state::{
-    AppState, ConfigReconciliation, DeviceKey, DisableKeysError, DisableKeysLoad,
+    AppState, ConfigKey, ConfigReconciliation, DisableKeysError, DisableKeysLoad,
     DisableKeysPersistenceStatus, StateEvent,
 };
 use crate::ui::components::{PanelCard, Toggle, divided_rows};
@@ -71,7 +71,7 @@ impl DisableKeysPanel {
 fn recovery_content(
     persistence: &DisableKeysPersistenceStatus,
     online: bool,
-    key: &DeviceKey,
+    key: &ConfigKey,
     pal: Palette,
 ) -> Option<gpui::AnyElement> {
     match persistence {
@@ -124,7 +124,7 @@ fn recovery_content(
 #[derive(Clone, Copy)]
 struct ReloadRecovery<'a> {
     online: bool,
-    key: &'a DeviceKey,
+    key: &'a ConfigKey,
 }
 
 fn config_recovery_content(
@@ -174,7 +174,7 @@ fn load_content(
     persistent: bool,
     enabled: bool,
     error: Option<DisableKeysError>,
-    key: &DeviceKey,
+    key: &ConfigKey,
     pal: Palette,
 ) -> gpui::AnyElement {
     match load {
@@ -270,7 +270,7 @@ impl Render for DisableKeysPanel {
     }
 }
 
-fn device_control_id(key: &DeviceKey, control: &'static str) -> ElementId {
+fn device_control_id(key: &ConfigKey, control: &'static str) -> ElementId {
     (
         ElementId::Name(format!("disable-keys:{key}").into()),
         control,

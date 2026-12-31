@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use openlogi_core::app::{AppContext, AppId};
 use openlogi_core::binding::{ButtonId, GamingButtons, GamingLayout};
 use openlogi_core::bindings::{button_bindings_for, oshook_gestures_for};
-use openlogi_core::config::MouseProfileTarget;
+use openlogi_core::config::{ConfigKey, MouseProfileTarget};
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_hid::{DeviceRoute, Dpi};
 use openlogi_hook::ScrollInversion;
@@ -49,7 +49,7 @@ pub(super) struct Publications {
     /// Every native wheel mode the agent wrote, by device config key, so tests can
     /// see which mice a change reached.
     #[cfg(test)]
-    pub(super) wheel_writes: Mutex<Vec<(String, crate::hardware::WheelModeChange)>>,
+    pub(super) wheel_writes: Mutex<Vec<(ConfigKey, crate::hardware::WheelModeChange)>>,
 }
 
 impl Orchestrator {
@@ -80,7 +80,7 @@ impl Orchestrator {
     /// of any other button may send its keystrokes as focused mode does.
     fn pointer_selection(
         &self,
-        key: Option<&str>,
+        key: Option<&ConfigKey>,
         app: Option<&AppId>,
         target: Option<openlogi_hook::PointerTarget>,
     ) -> Option<PointerSelection> {
@@ -96,11 +96,11 @@ impl Orchestrator {
     /// keeping `rebuild` and `set_current_app` from drifting into a half-populated
     /// write.
     pub(super) fn hook_maps_for(&self, selected: Option<&AgentDevice>) -> HookMaps {
-        let key = selected.map(|device| device.config_key.as_str());
+        let key = selected.map(|device| &device.config_key);
         // A disabled selected device gets empty maps: the OS hook then passes
         // its events through untouched instead of applying remaps to a device
         // the user asked OpenLogi to leave alone.
-        if key.is_some_and(|k| !self.config.device_enabled(k)) {
+        if key.is_some_and(|k| !self.config.device(k).enabled) {
             return HookMaps::default();
         }
         let (app, pointer_target) = self.mouse_context();
@@ -134,7 +134,7 @@ impl Orchestrator {
             bindings,
             gestures,
             pointer,
-            selected_device: key.map(str::to_owned),
+            selected_device: key.cloned(),
             // The selected entry's own link: another entry under the same key
             // names a link its capture session is not on.
             selected_route: selected.and_then(|device| device.route.clone()),
@@ -145,10 +145,10 @@ impl Orchestrator {
 
     /// A G-series mouse has no `0x1b04` raw XY, so its gesture buttons stay with
     /// the OS hook.
-    fn is_spy_only(&self, key: &str) -> bool {
+    fn is_spy_only(&self, key: &ConfigKey) -> bool {
         self.devices
             .iter()
-            .find(|dev| dev.config_key == key)
+            .find(|dev| &dev.config_key == key)
             .is_some_and(|dev| {
                 GamingButtons::for_device(&dev.model_key, dev.capabilities.as_ref()).is_some()
             })
@@ -216,9 +216,8 @@ impl Orchestrator {
         #[cfg(not(test))]
         openlogi_hook::set_scroll_inversion(inversion.clone());
         self.apply_native_wheel_modes_where(|dev| {
-            dev.transport.is_some_and(|(vendor, product)| {
-                previous.contains(vendor, product) != inversion.contains(vendor, product)
-            })
+            dev.transport
+                .is_some_and(|source| previous.contains(source) != inversion.contains(source))
         });
     }
 
@@ -279,7 +278,7 @@ impl Orchestrator {
 
     /// Preserves a device's live cycle index across rebuilds whose presets did not
     /// change — a config reload must not snap DPI back to `preset[0]`.
-    fn rebuild_dpi_cycles(&self, selected: Option<&str>) {
+    fn rebuild_dpi_cycles(&self, selected: Option<&ConfigKey>) {
         let Ok(mut guard) = self.shared.dpi_cycle.write() else {
             warn!("dpi_cycle lock poisoned — rebuild skipped");
             return;
@@ -288,12 +287,12 @@ impl Orchestrator {
         for dev in self
             .devices
             .iter()
-            .filter(|dev| dev.online && self.config.device_enabled(&dev.config_key))
+            .filter(|dev| dev.online && self.config.device(&dev.config_key).enabled)
         {
             let Some(route) = dev.route.clone() else {
                 continue;
             };
-            let mut presets = self.config.dpi_presets(&dev.config_key);
+            let mut presets = self.config.device(&dev.config_key).dpi_presets.clone();
             if presets.is_empty()
                 && let Some(layout) = GamingLayout::for_model_key(&dev.model_key)
             {
@@ -315,11 +314,11 @@ impl Orchestrator {
                 ),
             );
         }
-        guard.selected = selected.map(str::to_owned);
+        guard.selected = selected.cloned();
         guard.by_key = by_key;
     }
 
-    fn publish_pointer_speeds(&self, selected: Option<&str>) {
+    fn publish_pointer_speeds(&self, selected: Option<&ConfigKey>) {
         self.shared
             .pointer_speeds
             .publish(selected, self.speed_mice());
@@ -328,7 +327,7 @@ impl Orchestrator {
     pub(super) fn speed_mice(&self) -> impl Iterator<Item = SpeedMouse> + '_ {
         self.devices
             .iter()
-            .filter(|dev| dev.online && self.config.device_enabled(&dev.config_key))
+            .filter(|dev| dev.online && self.config.device(&dev.config_key).enabled)
             .filter_map(|dev| {
                 Some(SpeedMouse {
                     key: dev.config_key.clone(),
@@ -355,7 +354,7 @@ impl Orchestrator {
             routes
                 .entry(physical_key.clone())
                 .or_insert_with(|| route.clone());
-            if !self.config.device_enabled(&dev.config_key) {
+            if !self.config.device(&dev.config_key).enabled {
                 continue;
             }
             let rearm_generation = self.reapply.capture_generation(&route);

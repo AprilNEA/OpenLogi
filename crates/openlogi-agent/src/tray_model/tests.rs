@@ -2,7 +2,8 @@ use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{Action, ButtonId};
 use openlogi_core::brand::DeeplinkCommand;
 use openlogi_core::config::{
-    Config, ConfigRevision, FlowPeerName, FlowPublicKey, FunctionKey, KeyModifiers, KeyTrigger,
+    Config, ConfigKey, ConfigRevision, FlowPeerName, FlowPublicKey, FunctionKey, KeyModifiers,
+    KeyTrigger,
 };
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, ChangedOnLight, DeviceInventory, DeviceKind,
@@ -214,7 +215,9 @@ fn a_device_row_takes_the_users_name_and_links_the_device_itself() {
     );
 
     let mut config = Config::default();
-    config.set_device_custom_name("unit:4f4c4401", Some("Work mouse".to_owned()));
+    config.edit_device(&ConfigKey::legacy_model("unit:4f4c4401"), |device| {
+        device.custom_name = Some("Work mouse".to_owned());
+    });
     let menu = TrayMenu::new(&snapshot, &config);
     assert_eq!(menu.devices[0].name, "Work mouse");
 }
@@ -453,12 +456,9 @@ fn the_app_row_counts_the_buttons_its_profile_overrides() {
         ("unit:01020304", ButtonId::Forward),
         ("unit:05060708", ButtonId::Back),
     ] {
-        config.set_per_app_binding(
-            device,
-            &"com.apple.Safari".into(),
-            button,
-            Some(Action::Undo),
-        );
+        config.edit_device(&ConfigKey::legacy_model(device), |device| {
+            device.set_per_app_binding(&"com.apple.Safari".into(), button, Some(Action::Undo));
+        });
     }
     let row = TrayMenu::new(&snapshot, &config)
         .app
@@ -563,8 +563,8 @@ mod controls {
 
     use openlogi_agent_core::orchestrator::SettingError;
     use openlogi_core::config::{
-        Config, ConfigError, DeviceEditError, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift,
-        WheelMode,
+        Config, ConfigError, ConfigKey, DeviceEditError, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT,
+        SmartShift, WheelMode,
     };
     use openlogi_core::device::{
         Capabilities, ChangedOnLight, DeviceKind, LightCapabilities, LightState, LightValueRange,
@@ -673,8 +673,12 @@ mod controls {
     #[test]
     fn an_online_mouse_checks_the_dpi_it_reads_back_and_the_saved_one_until_then() {
         let mut config = Config::default();
-        config.set_dpi_presets(MOUSE_KEY, vec![dpi(800), dpi(1600), dpi(3200)]);
-        config.set_dpi(MOUSE_KEY, dpi(1600));
+        config.edit_device(&ConfigKey::legacy_model(MOUSE_KEY), |device| {
+            device.dpi_presets = vec![dpi(800), dpi(1600), dpi(3200)];
+        });
+        config.edit_device(&ConfigKey::legacy_model(MOUSE_KEY), |device| {
+            device.dpi = Some(dpi(1600));
+        });
         let row = row(mouse(true), &config);
         assert!(row.reads().contains(Reads::DPI | Reads::WHEEL));
 
@@ -745,16 +749,19 @@ mod controls {
         let key = PhysicalDeviceKey::parse(MOUSE_KEY).expect("a key");
         // Asleep, the mouse reads no identity: its route finds its settings.
         config.adopt_route(&key, &route_key(&device), None);
-        config.set_dpi_presets(MOUSE_KEY, vec![dpi(800), dpi(1600)]);
-        config.set_dpi(MOUSE_KEY, dpi(1600));
-        config.set_smartshift(
-            MOUSE_KEY,
-            SmartShift {
+        config.edit_device(&ConfigKey::legacy_model(MOUSE_KEY), |device| {
+            device.dpi_presets = vec![dpi(800), dpi(1600)];
+        });
+        config.edit_device(&ConfigKey::legacy_model(MOUSE_KEY), |device| {
+            device.dpi = Some(dpi(1600));
+        });
+        config.edit_device(&ConfigKey::legacy_model(MOUSE_KEY), |device| {
+            device.smartshift = Some(SmartShift {
                 mode: WheelMode::Ratchet,
                 auto_disengage: SmartShiftAutoDisengage::Threshold(threshold(20)),
                 tunable_torque: None,
-            },
-        );
+            });
+        });
         let row = row(device, &config);
         assert!(row.reads().is_empty(), "an offline device answers no read");
 
@@ -876,7 +883,9 @@ mod controls {
     #[test]
     fn a_keyboard_greys_out_what_it_has_not_read_and_toggles_what_it_has() {
         let mut config = Config::default();
-        config.set_fn_lock(MOUSE_KEY, true);
+        config.edit_device(&ConfigKey::legacy_model(MOUSE_KEY), |device| {
+            device.fn_lock = Some(true);
+        });
         let row = row(keyboard(true), &config);
         let reads = row.reads();
         assert_eq!(
@@ -1280,16 +1289,18 @@ mod controls {
     #[test]
     fn cameras_list_by_name_and_open_their_preview_or_their_settings() {
         let mut config = Config::default();
-        config.set_device_custom_name("camera:046d:0893", Some("Desk cam".to_owned()));
+        config.edit_device(&ConfigKey::legacy_model("camera:046d:0893"), |device| {
+            device.custom_name = Some("Desk cam".to_owned());
+        });
         let cameras = [
             SeenCamera {
                 name: "StreamCam".to_owned(),
-                key: "camera:046d:0893".to_owned(),
+                key: ConfigKey::legacy_model("camera:046d:0893"),
                 in_use: true,
             },
             SeenCamera {
                 name: "C920".to_owned(),
-                key: "camera:046d:082d:serial:ab12".to_owned(),
+                key: ConfigKey::legacy_model("camera:046d:082d:serial:ab12"),
                 in_use: false,
             },
         ];

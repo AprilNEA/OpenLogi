@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use openlogi_core::device::DeviceKind;
+use openlogi_core::hid::HostSlot;
 use openlogi_flow::frame::{Envelope, FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
 use openlogi_flow::transport::{
@@ -443,7 +444,9 @@ async fn one_device_that_cannot_switch_keeps_every_device_here() {
             Ok(Some(switch()))
         } else {
             Err(PrepareHostSwitchError::CannotSwitch(
-                HostSwitchError::HostSlotEmpty { host: 1 },
+                HostSwitchError::HostSlotEmpty {
+                    host: HostSlot::new(1).unwrap(),
+                },
             ))
         };
         std::future::ready(prepared)

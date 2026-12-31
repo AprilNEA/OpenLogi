@@ -63,7 +63,7 @@ use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceInventory, DeviceKind, LockKey,
     PairedDevice, ReceiverUid, StandaloneDevice, prettify_codename,
 };
-use openlogi_core::hid::{DisableKeysMask, DisableKeysState, HidppOperation};
+use openlogi_core::hid::{DisableKeysMask, DisableKeysState, HidppOperation, HostSlot};
 use openlogi_core::single_instance::{self, InstanceError, Role};
 use openlogi_fixture::{DeviceProfile, FixtureError, ProfileDeviceSettings, ProfileSetting};
 use openlogi_hid::{
@@ -1280,7 +1280,7 @@ impl Agent for MockAgent {
         self,
         _: Context,
         route: DeviceRoute,
-        slot: u8,
+        slot: HostSlot,
         name: String,
     ) -> Result<EasySwitchHosts, WriteError> {
         let mut state = self.state.lock().await;
@@ -1290,13 +1290,18 @@ impl Agent for MockAgent {
         if let Some(host) = stored.slots.iter_mut().find(|host| host.index == slot) {
             host.name = Some(name);
         }
-        info!(%route, slot, "rename_easy_switch_host");
+        info!(%route, %slot, "rename_easy_switch_host");
         Ok(stored.clone())
     }
 
-    async fn switch_host(self, _: Context, route: DeviceRoute, host: u8) -> Result<(), WriteError> {
+    async fn switch_host(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        host: HostSlot,
+    ) -> Result<(), WriteError> {
         self.state.lock().await.settings_for(&route)?;
-        info!(%route, host, "switch_host (no-op in the mock)");
+        info!(%route, %host, "switch_host (no-op in the mock)");
         Ok(())
     }
     /// The mock reports no changes on its lights, so it has none to keep.

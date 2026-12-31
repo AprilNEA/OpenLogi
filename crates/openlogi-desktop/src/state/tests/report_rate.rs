@@ -38,7 +38,7 @@ fn mouse_state(report_rate: bool) -> (AppState, tokio::sync::mpsc::UnboundedRece
     state_with_inventory(Config::default(), &[mouse_inventory(report_rate)])
 }
 
-fn move_onto_receiver(state: &mut AppState, key: &DeviceKey) -> DeviceRoute {
+fn move_onto_receiver(state: &mut AppState, key: &ConfigKey) -> DeviceRoute {
     let resolver = AssetResolver::new();
     let _ = state.refresh_inventories(&[on_receiver(mouse_inventory(true))], &[], &resolver, &[]);
     let record = state.current_record().expect("the mouse stays selected");
@@ -80,7 +80,10 @@ fn a_pick_persists_the_rate_and_writes_the_mouse() {
 
     assert_eq!(events, [StateEvent::ReportRateChanged(key.clone())]);
     assert_eq!(
-        state.config.report_rate(KNOWN_MOUSE_KEY),
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .report_rate,
         Some(ReportRate::new(500))
     );
     let commands = drain(&mut receiver);
@@ -109,7 +112,13 @@ fn a_pick_is_inert_on_a_mouse_without_the_control() {
 
     let _ = state.commit_report_rate(ReportRate::new(1000));
 
-    assert_eq!(state.config.report_rate(KNOWN_MOUSE_KEY), None);
+    assert_eq!(
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .report_rate,
+        None
+    );
     assert!(drain(&mut receiver).is_empty());
 }
 
@@ -124,7 +133,13 @@ fn a_pick_before_the_mouse_was_read_writes_nothing() {
 
     // Without a reading there is no list to check the rate against, and the
     // panel offers no pills to click.
-    assert_eq!(state.config.report_rate(KNOWN_MOUSE_KEY), None);
+    assert_eq!(
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .report_rate,
+        None
+    );
     assert!(drain(&mut receiver).is_empty());
 }
 
@@ -145,7 +160,7 @@ fn answer_rate_read(
 
 fn written(
     cx: &mut gpui::TestAppContext,
-    key: &DeviceKey,
+    key: &ConfigKey,
     route: &DeviceRoute,
     result: Result<ReportRateInfo, WriteError>,
 ) -> StateEvents {

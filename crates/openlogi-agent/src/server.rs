@@ -22,6 +22,7 @@ use openlogi_agent_core::runtime::ActionDispatcher;
 use openlogi_core::binding::ActionRingSlot;
 use openlogi_core::config::{ConfigFile, ConfigRevision, Lighting};
 use openlogi_core::device::DeviceInventory;
+use openlogi_core::hid::HostSlot;
 use openlogi_hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
     ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform, HidppOperation,
@@ -460,7 +461,7 @@ impl Agent for AgentServer {
         self,
         _: Context,
         route: DeviceRoute,
-        slot: u8,
+        slot: HostSlot,
         name: String,
     ) -> Result<EasySwitchHosts, WriteError> {
         self.shared
@@ -468,12 +469,17 @@ impl Agent for AgentServer {
             .await
     }
 
-    async fn switch_host(self, _: Context, route: DeviceRoute, host: u8) -> Result<(), WriteError> {
+    async fn switch_host(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        host: HostSlot,
+    ) -> Result<(), WriteError> {
         self.shared
             .device(&route)
             .run(HidppOperation::ChangeHost, |c| async move {
                 let changed = openlogi_hid::switch_host_on(&c, host).await?;
-                info!(%route, host, changed, "switch_host");
+                info!(%route, %host, changed, "switch_host");
                 Ok(())
             })
             .await

@@ -4,6 +4,7 @@ use super::{
     ReplayTopology,
 };
 use crate::{DeviceRoute, NodeId, NodeInfo};
+use openlogi_device_registry::{HidUsage, UsbId};
 use openlogi_fixture::{DeviceProfile, HidCassette};
 
 const NODE: &str = "openlogi-sanitized-replay-node";
@@ -11,12 +12,7 @@ const NODE: &str = "openlogi-sanitized-replay-node";
 impl ReplayTopology {
     /// Build the isolated HID++ node used by capture self-replay and corpus tests.
     #[must_use]
-    pub fn for_device(
-        route: &DeviceRoute,
-        vendor_id: u16,
-        product_id: u16,
-        cassette: &HidCassette,
-    ) -> Self {
+    pub fn for_device(route: &DeviceRoute, usb: UsbId, cassette: &HidCassette) -> Self {
         let receiver_slots = match route {
             DeviceRoute::Bolt { slot, .. } | DeviceRoute::Unifying { slot, .. } => {
                 vec![ReceiverSlot {
@@ -30,10 +26,11 @@ impl ReplayTopology {
             nodes: vec![ReplayNode {
                 info: NodeInfo {
                     id: NodeId::from(NODE.to_string()),
-                    vendor_id,
-                    product_id,
-                    usage_page: 0xff00,
-                    usage_id: 0x0001,
+                    usb,
+                    usage: HidUsage {
+                        page: 0xff00,
+                        id: 0x0001,
+                    },
                     name: "OpenLogi sanitized replay node".to_string(),
                     manufacturer: Some("OpenLogi synthetic fixture".to_string()),
                     serial_number: None,
@@ -85,12 +82,7 @@ impl ReplayBackend {
                 "settings route does not match inventory",
             ));
         }
-        let topology = ReplayTopology::for_device(
-            &route,
-            inventory.receiver.vendor_id,
-            inventory.receiver.product_id,
-            cassette,
-        );
+        let topology = ReplayTopology::for_device(&route, inventory.receiver.usb_id(), cassette);
         Ok((Self::new(topology, vec![cassette.clone()])?, route))
     }
 }

@@ -316,6 +316,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+    use openlogi_core::config::ConfigKey;
 
     /// What a fake drag saw, in order.
     #[derive(Debug, Clone, PartialEq)]
@@ -391,7 +392,7 @@ mod tests {
     }
 
     fn session() -> HidppSessionId {
-        HidppSessionId::with_epoch("mouse-a", 1)
+        HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 1)
     }
 
     fn token() -> PressToken {

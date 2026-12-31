@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::hid::DeviceRoute;
+use crate::hid::{DeviceRoute, UsbId};
 
 mod identity;
 mod light;
@@ -521,6 +521,17 @@ pub struct ReceiverInfo {
     /// Deliberately excluded from diagnostics (see
     /// [`crate::diagnostics::ReceiverDiag`]).
     pub unique_id: Option<ReceiverUid>,
+}
+
+impl ReceiverInfo {
+    /// The receiver's USB vendor and product identity.
+    #[must_use]
+    pub const fn usb_id(&self) -> UsbId {
+        UsbId {
+            vendor: self.vendor_id,
+            product: self.product_id,
+        }
+    }
 }
 
 /// HID++ `DeviceInformation` (feature 0x0003) snapshot.

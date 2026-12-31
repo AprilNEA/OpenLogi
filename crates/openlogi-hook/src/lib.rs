@@ -30,6 +30,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
+use openlogi_device_registry::UsbId;
 use thiserror::Error;
 
 pub use openlogi_core::app::ForegroundApp;
@@ -130,28 +131,30 @@ impl EventDevice {
 /// A receiver is one source for every device paired to it, so whoever builds
 /// the set decides what a receiver whose devices disagree should do.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ScrollInversion(BTreeSet<(u32, u32)>);
+pub struct ScrollInversion(BTreeSet<UsbId>);
 
 impl ScrollInversion {
     /// Reverse the wheel of events whose sender reports these ids.
-    pub fn insert(&mut self, vendor_id: u16, product_id: u16) {
-        self.0.insert((u32::from(vendor_id), u32::from(product_id)));
+    pub fn insert(&mut self, usb: UsbId) {
+        self.0.insert(usb);
     }
 
     /// Whether events from a sender reporting these ids are reversed.
     #[must_use]
-    pub fn contains(&self, vendor_id: u16, product_id: u16) -> bool {
-        self.0
-            .contains(&(u32::from(vendor_id), u32::from(product_id)))
+    pub fn contains(&self, usb: UsbId) -> bool {
+        self.0.contains(&usb)
     }
 
     /// Whether `device`'s events are reversed.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn covers(&self, device: &EventDevice) -> bool {
-        matches!(
-            (device.vendor_id, device.product_id),
-            (Some(vendor), Some(product)) if self.0.contains(&(vendor, product))
-        )
+        let Some((vendor, product)) = device.vendor_id.zip(device.product_id) else {
+            return false;
+        };
+        match (u16::try_from(vendor), u16::try_from(product)) {
+            (Ok(vendor), Ok(product)) => self.contains(UsbId { vendor, product }),
+            _ => false,
+        }
     }
 }
 

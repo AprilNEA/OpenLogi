@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use openlogi_core::hid::HostSlot;
 use openlogi_hid::{
     ChannelPool, ChannelRegistry, DeviceIoGate, DeviceRoute, HostSwitchFollowUp,
     HostSwitchRestoreOutcome, HostSwitchStopReason, PendingHostSwitchRestore,
@@ -50,7 +51,7 @@ struct LinkedSwitchRequest {
     route: DeviceRoute,
     /// The keyboard's zero-based slot. Each target moves to its slot for the
     /// same computer, as when the keyboard's own host key is pressed.
-    host: u8,
+    host: HostSlot,
 }
 
 /// The manager restores the keyboard's host keys, moves the targets, and moves
@@ -78,7 +79,7 @@ impl LinkedHostSwitch {
     /// no published link has `route`: its keyboard is offline, or nothing links
     /// it.
     #[must_use = "a refused request moves nothing, so the caller must move the device itself"]
-    pub fn request(&self, route: &DeviceRoute, host: u8) -> bool {
+    pub fn request(&self, route: &DeviceRoute, host: HostSlot) -> bool {
         if link_for(&self.links.borrow(), route).is_none() {
             return false;
         }
@@ -191,7 +192,7 @@ enum RestorePhase {
 struct Recovery {
     link: HostSwitchLink,
     epoch: SessionEpoch,
-    requested_host: Option<u8>,
+    requested_host: Option<HostSlot>,
     restore: RestorePhase,
 }
 
@@ -225,7 +226,7 @@ impl HostSwitchSlot {
 #[derive(Clone)]
 struct TransitionIntent {
     link: HostSwitchLink,
-    host: u8,
+    host: HostSlot,
 }
 
 enum TransitionPhase {
@@ -833,7 +834,7 @@ async fn run_transition(
         Ok(true) => wait_for_departure(&mut links, &intent.link.keyboard).await,
         Ok(false) => {}
         Err(error) => {
-            debug!(%error, route = %intent.link.keyboard, host = intent.host, "keyboard host switch failed");
+            debug!(%error, route = %intent.link.keyboard, host = %intent.host, "keyboard host switch failed");
         }
     }
 }
@@ -947,13 +948,13 @@ mod tests {
                 &published,
                 &LinkedSwitchRequest {
                     route: asking.clone(),
-                    host: 1,
+                    host: HostSlot::new(1).unwrap(),
                 },
             );
             let Some(TransitionPhase::Waiting(intent)) = &state.transition else {
                 panic!("{asking} queues a transition");
             };
-            assert_eq!(intent.host, 1);
+            assert_eq!(intent.host.get(), 1);
             assert!(
                 intent.link.keyboard == route(1),
                 "the keyboard leads whichever device asked"
@@ -964,7 +965,7 @@ mod tests {
             &published,
             &LinkedSwitchRequest {
                 route: route(9),
-                host: 1,
+                host: HostSlot::new(1).unwrap(),
             },
         );
         assert!(
@@ -984,7 +985,7 @@ mod tests {
         }));
         let request = LinkedSwitchRequest {
             route: route(2),
-            host: 2,
+            host: HostSlot::new(2).unwrap(),
         };
         state.request_switch(&[link(2)], &request);
         assert!(
@@ -996,10 +997,18 @@ mod tests {
 
         state.slots.clear();
         assert_eq!(
-            state.begin_transition(false).map(|intent| intent.host),
+            state
+                .begin_transition(false)
+                .map(|intent| intent.host.get()),
             Some(2)
         );
-        state.request_switch(&[link(2)], &LinkedSwitchRequest { host: 0, ..request });
+        state.request_switch(
+            &[link(2)],
+            &LinkedSwitchRequest {
+                host: HostSlot::new(0).unwrap(),
+                ..request
+            },
+        );
         assert!(
             matches!(state.transition, Some(TransitionPhase::Running)),
             "a running switch is not replaced"
@@ -1014,14 +1023,14 @@ mod tests {
         state.slots.push(HostSwitchSlot::Recovering(Recovery {
             link: link(2),
             epoch: SessionEpoch(1),
-            requested_host: Some(1),
+            requested_host: HostSlot::new(1),
             restore: RestorePhase::Restoring,
         }));
         state.request_switch(
             &[link(2)],
             &LinkedSwitchRequest {
                 route: route(2),
-                host: 2,
+                host: HostSlot::new(2).unwrap(),
             },
         );
 
@@ -1035,7 +1044,9 @@ mod tests {
         );
 
         assert_eq!(
-            state.begin_transition(false).map(|intent| intent.host),
+            state
+                .begin_transition(false)
+                .map(|intent| intent.host.get()),
             Some(2),
             "the older request does not replace the newer one"
         );
@@ -1050,13 +1061,13 @@ mod tests {
             &[link(2)],
             &LinkedSwitchRequest {
                 route: route(2),
-                host: 2,
+                host: HostSlot::new(2).unwrap(),
             },
         );
         state.slots.push(HostSwitchSlot::Recovering(Recovery {
             link: link(2),
             epoch: SessionEpoch(1),
-            requested_host: Some(1),
+            requested_host: HostSlot::new(1),
             restore: RestorePhase::Restoring,
         }));
 
@@ -1070,7 +1081,9 @@ mod tests {
         );
 
         assert_eq!(
-            state.begin_transition(false).map(|intent| intent.host),
+            state
+                .begin_transition(false)
+                .map(|intent| intent.host.get()),
             Some(2),
             "the key press does not replace the queued request"
         );
@@ -1089,7 +1102,7 @@ mod tests {
             &[link(2)],
             &LinkedSwitchRequest {
                 route: route(2),
-                host: 2,
+                host: HostSlot::new(2).unwrap(),
             },
         );
 
@@ -1097,7 +1110,7 @@ mod tests {
             SessionCompletion {
                 epoch: SessionEpoch(1),
                 result: Ok(SessionResult {
-                    follow_up: HostSwitchFollowUp::Switch(1),
+                    follow_up: HostSwitchFollowUp::Switch(HostSlot::new(1).unwrap()),
                     pending_restore: None,
                     failed: false,
                 }),
@@ -1107,7 +1120,9 @@ mod tests {
         );
 
         assert_eq!(
-            state.begin_transition(false).map(|intent| intent.host),
+            state
+                .begin_transition(false)
+                .map(|intent| intent.host.get()),
             Some(2),
             "the key press does not replace the queued request"
         );
@@ -1127,7 +1142,7 @@ mod tests {
             SessionCompletion {
                 epoch: SessionEpoch(1),
                 result: Ok(SessionResult {
-                    follow_up: HostSwitchFollowUp::Switch(1),
+                    follow_up: HostSwitchFollowUp::Switch(HostSlot::new(1).unwrap()),
                     pending_restore: None,
                     failed: false,
                 }),
@@ -1137,7 +1152,9 @@ mod tests {
         );
 
         assert_eq!(
-            state.begin_transition(false).map(|intent| intent.host),
+            state
+                .begin_transition(false)
+                .map(|intent| intent.host.get()),
             Some(1),
             "the press is the only request"
         );
@@ -1150,7 +1167,7 @@ mod tests {
             &[],
             &LinkedSwitchRequest {
                 route: route(2),
-                host: 1,
+                host: HostSlot::new(1).unwrap(),
             },
         );
         assert!(state.transition.is_none());
@@ -1161,19 +1178,22 @@ mod tests {
         let (links_tx, links) = watch::channel(std::sync::Arc::new(vec![link(2)]));
         let linked = LinkedHostSwitch::new(&links);
         let mut requests = linked.subscribe();
-        assert!(!linked.request(&route(9), 1));
+        assert!(!linked.request(&route(9), HostSlot::new(1).unwrap()));
         assert!(!requests.has_changed().unwrap_or(false));
-        assert!(linked.request(&route(2), 1));
+        assert!(linked.request(&route(2), HostSlot::new(1).unwrap()));
         assert_eq!(
             requests.borrow_and_update().clone(),
             Some(LinkedSwitchRequest {
                 route: route(2),
-                host: 1,
+                host: HostSlot::new(1).unwrap(),
             })
         );
         links_tx.send_replace(std::sync::Arc::new(Vec::new()));
-        assert!(!linked.request(&route(2), 1), "the keyboard went offline");
-        assert!(!LinkedHostSwitch::default().request(&route(1), 0));
+        assert!(
+            !linked.request(&route(2), HostSlot::new(1).unwrap()),
+            "the keyboard went offline"
+        );
+        assert!(!LinkedHostSwitch::default().request(&route(1), HostSlot::new(0).unwrap()));
     }
 
     #[test]
@@ -1181,7 +1201,7 @@ mod tests {
         let mut state = HostSwitchManagerState::new();
         state.transition = Some(TransitionPhase::Waiting(TransitionIntent {
             link: link(2),
-            host: 1,
+            host: HostSlot::new(1).unwrap(),
         }));
 
         state.reconcile_transition(&[link(3)], false);
@@ -1253,7 +1273,7 @@ mod tests {
         }));
         state.transition = Some(TransitionPhase::Waiting(TransitionIntent {
             link: link(2),
-            host: 2,
+            host: HostSlot::new(2).unwrap(),
         }));
         assert!(state.begin_transition(false).is_none());
         assert!(matches!(
@@ -1269,7 +1289,7 @@ mod tests {
             &[link(2)],
             false,
         );
-        assert_eq!(state.begin_transition(false).unwrap().host, 2);
+        assert_eq!(state.begin_transition(false).unwrap().host.get(), 2);
         // Another manager wake while switching must not remove Running.
         assert!(state.begin_transition(false).is_none());
         assert!(state.terminal_completion(true).is_none());

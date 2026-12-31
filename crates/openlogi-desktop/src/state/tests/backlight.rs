@@ -95,7 +95,7 @@ fn installed_and_read(
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
     state: AppState,
     reading: BacklightState,
-) -> (DeviceKey, DeviceRoute) {
+) -> (ConfigKey, DeviceRoute) {
     let key = state.current_record().expect("keyboard").device_key();
     install(state, cx);
     let route = answer_backlight_read(receiver, reading);
@@ -110,7 +110,7 @@ fn commit(cx: &mut gpui::TestAppContext, change: BacklightChange) -> StateEvents
 
 fn written(
     cx: &mut gpui::TestAppContext,
-    key: &DeviceKey,
+    key: &ConfigKey,
     route: &DeviceRoute,
     write: crate::state::WriteId,
     result: Result<BacklightState, WriteError>,
