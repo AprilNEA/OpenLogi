@@ -472,13 +472,21 @@ impl Orchestrator {
             precision,
         } = write;
         let speeds = Arc::clone(&self.shared.pointer_speeds);
+        let cycles = Arc::clone(&self.shared.dpi_cycle);
         write_pointer_speed_in_background(
             self.shared.device(&route),
             ticket,
             target,
             precision.led(),
             None,
-            move || precision.applied(&speeds),
+            move |dpi| {
+                precision.applied(&speeds);
+                if let Some(dpi) = dpi
+                    && let Ok(mut cycles) = cycles.write()
+                {
+                    cycles.landed_at(&route, dpi);
+                }
+            },
             || {},
         );
     }
