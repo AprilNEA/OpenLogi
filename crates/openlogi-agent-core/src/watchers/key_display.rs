@@ -274,7 +274,9 @@ async fn manage(
         let wanted = Arc::clone(&specs.borrow_and_update());
         let pending = painted.plan(&wanted, Instant::now());
         tokio::select! {
-            () = paint_all(&pending, &mut painted, &mut tiles, &access, &writes) => {}
+            () = paint_all(&pending, &mut painted, &mut tiles, &access, &writes, || {
+                specs.has_changed().unwrap_or(true)
+            }) => {}
             _ = &mut shutdown => break ManagerCompletion::Graceful,
         }
         let retry = painted.next_retry();
@@ -301,12 +303,16 @@ async fn manage(
 /// The first failed write on a keypad skips that keypad's remaining keys: a
 /// device that did not answer one tile will not answer the next, and each
 /// would wait out its own acknowledgement timeout.
+///
+/// Ends after the current key once `outdated` says newer faces are wanted: a
+/// keypad draws every image it is sent, so the rest would only hold those up.
 async fn paint_all(
     pending: &[Paint<'_>],
     painted: &mut Painted,
     tiles: &mut Tiles,
     access: &DeviceAccess,
     writes: &KeyImageWrites,
+    outdated: impl Fn() -> bool,
 ) {
     let mut failed: Vec<&DeviceRoute> = Vec::new();
     for paint in pending {
@@ -334,6 +340,9 @@ async fn paint_all(
                 }
                 failed.push(route);
             }
+        }
+        if outdated() {
+            return;
         }
     }
 }

@@ -201,6 +201,75 @@ async fn a_tile_the_device_refuses_fails_instead_of_counting_as_written() {
     assert!(matches!(error, WriteError::Hidpp(message) if message.contains("01 00")));
 }
 
+/// A keypad whose image queue is full for the first `refusals` images.
+async fn keypad_with_a_full_queue(refusals: usize) -> (SharedChannel, ReplayChannelHandle) {
+    let seen = AtomicUsize::new(0);
+    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+        (request.first() == Some(&IMAGE_HEADER[0])).then(|| {
+            if seen.fetch_add(1, Ordering::SeqCst) < refusals {
+                ack_with_status([0xfb, 0x00])
+            } else {
+                hardware_ack()
+            }
+        })
+    });
+    (
+        SharedChannel::new(scripted_channel(raw).await, KEYPAD),
+        handle,
+    )
+}
+
+fn images_written(handle: &ReplayChannelHandle) -> Vec<Vec<u8>> {
+    handle
+        .written_reports()
+        .into_iter()
+        .filter(|report| report.first() == Some(&IMAGE_HEADER[0]))
+        .collect()
+}
+
+/// The keypad acknowledges an image when it queues it and refuses one while
+/// its queue is full. A slot frees within tens of milliseconds, so the same
+/// image is sent again instead of failing.
+#[tokio::test]
+async fn an_image_refused_by_a_full_queue_is_sent_again() {
+    let (shared, handle) = keypad_with_a_full_queue(3).await;
+
+    write_key_image_on(
+        &shared,
+        display(),
+        GridKey::TopRight,
+        &jpeg(900),
+        &KeyImageWrites::default(),
+    )
+    .await
+    .unwrap();
+
+    let images = images_written(&handle);
+    assert_eq!(images.len(), 4);
+    assert!(images.iter().all(|image| *image == images[0]));
+}
+
+/// A queue that never drains is a failure like any other refusal, within the
+/// deadline callers plan with.
+#[tokio::test]
+async fn an_image_a_keypad_keeps_refusing_fails_in_time() {
+    let (shared, _handle) = keypad_with_a_full_queue(usize::MAX).await;
+    let started = tokio::time::Instant::now();
+
+    let error = write_key_image_on(
+        &shared,
+        display(),
+        GridKey::TopRight,
+        &jpeg(900),
+        &KeyImageWrites::default(),
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(error, WriteError::Hidpp(message) if message.contains("fb 00")));
+    assert!(started.elapsed() < KEY_IMAGE_DEADLINE);
+}
+
 #[tokio::test]
 async fn a_written_tile_lands_at_its_key_and_completes_on_the_ack() {
     let (shared, handle) = keypad(true).await;

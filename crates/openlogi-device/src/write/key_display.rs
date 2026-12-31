@@ -14,8 +14,8 @@
 //! packets carry the rest from byte 5. `part` is the packet's 1-based index
 //! `| 0x20`, `| 0x80` on the first packet and `| 0x40` on the last. The device
 //! acknowledges the image with `13 ff 02 2b [part] [status…]`: the last
-//! packet's part byte without its `0x20` marker, then `00 01` when it took the
-//! image.
+//! packet's part byte without its `0x20` marker, then `00 01` when it queued
+//! the image or `fb 00` when its queue is full.
 //!
 //! The layout follows `node-logitech-mx-creative-console` (MIT), and was
 //! verified on hardware with `openlogi-hid`'s `mx_keypad_lcd_probe` (2026-10):
@@ -24,14 +24,16 @@
 //! keys sit is the product's identity fact, owned by
 //! [`openlogi_device_registry::keypad`].
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use hidpp::channel::HidppChannel;
 use openlogi_core::binding::GridKey;
 pub use openlogi_device_registry::keypad::KeyDisplay;
 use openlogi_device_registry::keypad::PanelPoint;
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Notify, mpsc};
+use tokio::time::Instant;
 use tracing::debug;
 
 use super::{HidppOperation, WriteError, write_whole_raw_report};
@@ -49,8 +51,17 @@ const FIRST_HEADER_LEN: usize = 20;
 pub const KEY_IMAGE_SINGLE_PACKET_MAX: usize = PACKET_LEN - FIRST_HEADER_LEN;
 const NEXT_HEADER_LEN: usize = 5;
 const PART_MARKER: u8 = 0x20;
-/// The only status the hardware has been seen to send.
 const ACK_ACCEPTED: [u8; 2] = [0x00, 0x01];
+/// The keypad's image queue is full. It acknowledges an image when it queues
+/// it, a millisecond after the write, and takes tens of milliseconds to draw
+/// one: eleven or twelve sent back to back fill the queue
+/// (`docs/hardware/mx-creative-console.md`).
+const ACK_QUEUE_FULL: [u8; 2] = [0xfb, 0x00];
+/// How long a refused image waits before it is sent again.
+const QUEUE_FULL_DELAY: Duration = Duration::from_millis(20);
+/// How long a full queue may keep refusing an image. A slot frees in about a
+/// tenth of this.
+const QUEUE_FULL_TIMEOUT: Duration = Duration::from_millis(400);
 /// Acknowledgements arrive within milliseconds on hardware.
 const ACK_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -63,10 +74,11 @@ const PAUSE_TIMEOUT: Duration = Duration::from_millis(1500);
 const PACKETS_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The longest [`write_key_image_on`] takes: the wait for requests in flight,
-/// the packets, then the acknowledgement. A caller with a deadline of its own
-/// must allow more than this. Otherwise it gives up on an image that still
-/// lands, and draws it again.
+/// a full queue, the packets, then the acknowledgement. A caller with a
+/// deadline of its own must allow more than this. Otherwise it gives up on an
+/// image that still lands, and draws it again.
 pub const KEY_IMAGE_DEADLINE: Duration = PAUSE_TIMEOUT
+    .saturating_add(QUEUE_FULL_TIMEOUT)
     .saturating_add(PACKETS_TIMEOUT)
     .saturating_add(ACK_TIMEOUT);
 
@@ -151,7 +163,8 @@ impl KeyImageJpeg {
     }
 }
 
-/// Waits for the device to acknowledge the image.
+/// Waits for the device to acknowledge the image, sending it again while the
+/// device's queue is full.
 ///
 /// `image` must already be encoded at `display.key_size` square; the device
 /// places it, it does not scale it. A key off `display`'s grid is
@@ -185,13 +198,10 @@ pub async fn write_key_image_on(
         .map_err(|_| WriteError::RequestTimedOut {
             operation: HidppOperation::WriteKeyImage,
         })?;
-    let (ack_tx, ack_rx) = oneshot::channel();
-    let ack_tx = Mutex::new(Some(ack_tx));
+    let (ack_tx, mut acks) = mpsc::unbounded_channel();
     let ack_listener = channel.add_raw_report_listener_guarded(move |report| {
-        if let Some(ack) = image_ack(report, ack_part)
-            && let Some(tx) = ack_tx.lock().unwrap_or_else(PoisonError::into_inner).take()
-        {
-            let _ = tx.send(ack);
+        if let Some(ack) = image_ack(report, ack_part) {
+            let _ = ack_tx.send(ack);
         }
     });
 
@@ -204,28 +214,22 @@ pub async fn write_key_image_on(
         let _running = running;
         let _pause = pause;
         let _ack_listener = ack_listener;
-        tokio::time::timeout(PACKETS_TIMEOUT, async {
-            for packet in &packets {
-                write_whole_raw_report(&channel, packet, HidppOperation::WriteKeyImage).await?;
+        let started = Instant::now();
+        loop {
+            match send_image(&channel, &packets, &mut acks).await? {
+                Ok(()) => return Ok(()),
+                Err(ACK_QUEUE_FULL)
+                    if started.elapsed() + QUEUE_FULL_DELAY < QUEUE_FULL_TIMEOUT =>
+                {
+                    tokio::time::sleep(QUEUE_FULL_DELAY).await;
+                }
+                Err([high, low]) => {
+                    return Err(WriteError::Hidpp(format!(
+                        "keypad refused the key image: status {high:02x} {low:02x}"
+                    )));
+                }
             }
-            Ok::<(), WriteError>(())
-        })
-        .await
-        .map_err(|_| WriteError::RequestTimedOut {
-            operation: HidppOperation::WriteKeyImage,
-        })??;
-        tokio::time::timeout(ACK_TIMEOUT, ack_rx)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .ok_or(WriteError::RequestTimedOut {
-                operation: HidppOperation::WriteKeyImage,
-            })?
-            .map_err(|[high, low]| {
-                WriteError::Hidpp(format!(
-                    "keypad refused the key image: status {high:02x} {low:02x}"
-                ))
-            })
+        }
     });
     transaction
         .await
@@ -237,6 +241,34 @@ pub async fn write_key_image_on(
         "key image written"
     );
     Ok(())
+}
+
+/// Send the image once and wait for its acknowledgement: the inner `Err`
+/// carries the status of a refusal.
+async fn send_image(
+    channel: &HidppChannel,
+    packets: &[Vec<u8>],
+    acks: &mut mpsc::UnboundedReceiver<Result<(), [u8; 2]>>,
+) -> Result<Result<(), [u8; 2]>, WriteError> {
+    let timed_out = WriteError::RequestTimedOut {
+        operation: HidppOperation::WriteKeyImage,
+    };
+    match tokio::time::timeout(PACKETS_TIMEOUT, async {
+        for packet in packets {
+            write_whole_raw_report(channel, packet, HidppOperation::WriteKeyImage).await?;
+        }
+        Ok::<(), WriteError>(())
+    })
+    .await
+    {
+        Ok(written) => written?,
+        Err(_) => return Err(timed_out),
+    }
+    tokio::time::timeout(ACK_TIMEOUT, acks.recv())
+        .await
+        .ok()
+        .flatten()
+        .ok_or(timed_out)
 }
 
 /// `Err` carries the status of a refused image; `None` when `report` answers

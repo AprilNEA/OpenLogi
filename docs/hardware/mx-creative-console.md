@@ -160,6 +160,14 @@ path, so the renderer lowers the JPEG quality step by step until the tile fits
 one packet (`KEY_IMAGE_SINGLE_PACKET_MAX` = 4075 bytes). The multi-packet ack
 behaviour is listed under **Open questions**.
 
+The ack (`13 ff 02 2b c1 00 01`) says the image was queued, not drawn: it
+arrives about 1 ms after the write. A full queue answers
+`13 ff 02 2b c1 fb 00` and drops the image. Recorded on Linux (2026-12-31) in
+39 bursts written back to back: the 17 refusals all came after at least 11
+accepted images. Bursts of 8 to 27 ms had 11 or 12 accepted, one of 121 ms had
+15, so a slot frees roughly every 30 ms. The same images were accepted a second
+later. The agent sends a refused image again every 20 ms, for up to 400 ms.
+
 ## Dialpad `0x0005` DeviceType (HW)
 
 `getDeviceType` answers `0x18`, a type the published `0x0005` table does not
