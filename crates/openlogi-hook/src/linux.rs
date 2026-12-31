@@ -156,23 +156,6 @@ fn create_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
 
 fn find_mouse_devices() -> Vec<(std::path::PathBuf, Device)> {
     evdev::enumerate()
-        // Only Logitech mice: the hook exists to remap devices OpenLogi manages, and
-        // grabbing an unrelated vendor's mouse would route its events through the
-        // virtual device and apply foreign remaps to it.
-        .filter(|(path, d)| {
-            let ours = u32::from(d.input_id().vendor()) == LOGITECH_VENDOR_ID;
-            if !ours
-                && d.supported_keys()
-                    .is_some_and(|keys| keys.contains(KeyCode::BTN_LEFT))
-            {
-                debug!(
-                    "not hooking {} ({}): not a Logitech device",
-                    path.display(),
-                    d.name().unwrap_or("unnamed"),
-                );
-            }
-            ours
-        })
         .filter(|(path, d)| {
             let vendor = u32::from(d.input_id().vendor());
             let hookable = is_hookable_mouse(
@@ -275,23 +258,28 @@ fn build_virtual_device(device: &Device) -> io::Result<evdev::uinput::VirtualDev
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Wake {
-    Readable,
-    Deadline,
-    /// A stop signal, or an error that ends the thread.
-    Stop,
+enum PollResult {
+    SourceReady,
+    SourceClosed,
+    DeadlineReached,
+    StopRequested,
+    Error,
 }
 
-fn wait(device_fd: i32, stop_fd: i32, deadline: Option<Instant>) -> Wake {
+fn poll_source_or_stop(
+    source_fd: i32,
+    stop_fd: Option<i32>,
+    deadline: Option<Instant>,
+) -> PollResult {
     const ERR_FLAGS: libc::c_short = libc::POLLERR | libc::POLLHUP | libc::POLLNVAL;
     let mut fds = [
         libc::pollfd {
-            fd: device_fd,
+            fd: source_fd,
             events: libc::POLLIN,
             revents: 0,
         },
         libc::pollfd {
-            fd: stop_fd,
+            fd: stop_fd.unwrap_or(-1),
             events: libc::POLLIN,
             revents: 0,
         },
@@ -308,27 +296,26 @@ fn wait(device_fd: i32, stop_fd: i32, deadline: Option<Instant>) -> Wake {
                 continue; // interrupted by signal — retry
             }
             error!("poll() failed: {err}");
-            return Wake::Stop;
+            return PollResult::Error;
         }
         if ret == 0 {
-            return Wake::Deadline;
+            return PollResult::DeadlineReached;
         }
         // An error/hangup on either fd (e.g. the grabbed device was unplugged →
         // POLLHUP) leaves it permanently "ready", so without this check neither
         // POLLIN branch fires and the loop spins at 100% CPU. Treat it as a stop
         // so the caller exits the thread and releases the grab.
         if fds[0].revents & ERR_FLAGS != 0 {
-            warn!("hooked device closed or errored; stopping its thread");
-            return Wake::Stop;
+            return PollResult::SourceClosed;
         }
         if fds[1].revents & ERR_FLAGS != 0 {
-            return Wake::Stop; // stop pipe closed → shut down
+            return PollResult::StopRequested; // stop pipe closed → shut down
         }
         if fds[1].revents & libc::POLLIN != 0 {
-            return Wake::Stop; // stop signal
+            return PollResult::StopRequested; // stop signal
         }
         if fds[0].revents & libc::POLLIN != 0 {
-            return Wake::Readable; // device has data
+            return PollResult::SourceReady;
         }
     }
 }
@@ -593,9 +580,9 @@ fn device_thread(
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        match wait(device_fd, stop_fd, buttons.deadline()) {
-            Wake::Readable => {}
-            Wake::Deadline => {
+        match poll_source_or_stop(device_fd, Some(stop_fd), buttons.deadline()) {
+            PollResult::SourceReady => {}
+            PollResult::DeadlineReached => {
                 // A held button change is due, and no report came to carry it.
                 deliver_buttons(buttons.expire(Instant::now()), &source, &*cb, &mut pending);
                 if emit_report(&mut virtual_device, &mut pending, &path).is_break() {
@@ -603,7 +590,11 @@ fn device_thread(
                 }
                 continue;
             }
-            Wake::Stop => break,
+            PollResult::SourceClosed => {
+                warn!("hooked device closed or errored; stopping its thread");
+                break;
+            }
+            PollResult::StopRequested | PollResult::Error => break,
         }
 
         let events: Vec<InputEvent> = match device.fetch_events() {
@@ -931,22 +922,34 @@ mod tests {
     }
 
     #[test]
-    fn wait_wakes_at_the_deadline_for_data_and_for_a_stop() {
+    fn poll_wakes_at_the_deadline_for_data_and_for_a_stop() {
         let (device_rx, device_tx) = create_pipe().expect("device pipe");
         let (stop_rx, stop_tx) = create_pipe().expect("stop pipe");
         let (device_fd, stop_fd) = (device_rx.as_raw_fd(), stop_rx.as_raw_fd());
 
         let deadline = Instant::now() + Duration::from_millis(5);
-        assert_eq!(wait(device_fd, stop_fd, Some(deadline)), Wake::Deadline);
+        assert_eq!(
+            poll_source_or_stop(device_fd, Some(stop_fd), Some(deadline)),
+            PollResult::DeadlineReached
+        );
         assert!(Instant::now() >= deadline);
 
         signal_pipe(&device_tx);
         let far = Instant::now() + Duration::from_secs(60);
-        assert_eq!(wait(device_fd, stop_fd, Some(far)), Wake::Readable);
-        assert_eq!(wait(device_fd, stop_fd, None), Wake::Readable);
+        assert_eq!(
+            poll_source_or_stop(device_fd, Some(stop_fd), Some(far)),
+            PollResult::SourceReady
+        );
+        assert_eq!(
+            poll_source_or_stop(device_fd, None, None),
+            PollResult::SourceReady
+        );
 
         signal_pipe(&stop_tx);
-        assert_eq!(wait(device_fd, stop_fd, Some(far)), Wake::Stop);
+        assert_eq!(
+            poll_source_or_stop(device_fd, Some(stop_fd), Some(far)),
+            PollResult::StopRequested
+        );
     }
 
     #[test]

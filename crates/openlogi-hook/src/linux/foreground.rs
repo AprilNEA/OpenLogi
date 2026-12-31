@@ -18,6 +18,7 @@ use std::time::Duration;
 use thiserror::Error;
 use tracing::{debug, error};
 
+use super::{PollResult, poll_source_or_stop};
 use crate::ForegroundApp;
 
 mod gnome_shell;
@@ -28,7 +29,7 @@ mod wlr_foreign_toplevel;
 pub(super) mod x11;
 
 use lifecycle::{ActiveSnapshot, Feed, ObserverLifecycle, Published, Start};
-use stop::{PollResult, StopControl, StopToken, poll_source_or_stop, stop_pair};
+use stop::{StopControl, StopToken, stop_pair};
 pub(super) use x11::X11Source;
 
 /// The string returned by `frontmost_app_id` is compared against per-app
