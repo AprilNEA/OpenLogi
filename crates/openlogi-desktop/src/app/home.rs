@@ -19,8 +19,7 @@ use gpui::{
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
     Icon, IconName, Sizable as _, WindowExt as _,
-    button::{Button, ButtonVariant, ButtonVariants as _},
-    dialog::DialogButtonProps,
+    button::{Button, ButtonVariants as _},
     h_flex,
     input::InputState,
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
@@ -43,7 +42,7 @@ use crate::services::assets::{
 };
 use crate::state::{AppState, DeviceRecord, ObservedConnection, RecordKey, SettingsKey};
 use crate::ui::battery::{BatteryIndicator, glance_hint};
-use crate::ui::components::{control_input, save_cancel_footer};
+use crate::ui::components::{Confirmation, control_input, save_cancel_footer};
 use crate::ui::theme::{self, ContentWidth, Palette, Typography as _};
 
 /// What sets the device count on the title's baseline: the distance by which
@@ -486,24 +485,16 @@ fn open_delete_confirmation(
     record_key: RecordKey,
     name: String,
 ) {
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        alert
-            .title(tr!("device.delete_named_device_confirmation", name => name.clone()))
-            .description(tr!("device.delete_device_description"))
-            .button_props(
-                DialogButtonProps::default()
-                    .ok_text(tr!("device.delete_device"))
-                    .ok_variant(ButtonVariant::Danger)
-                    .cancel_text(tr!("common.cancel"))
-                    .show_cancel(true),
-            )
-            .on_ok({
-                let record_key = record_key.clone();
-                move |_event, _window, cx| {
-                    AppState::apply(cx, |state| state.forget_device(&record_key));
-                    true
-                }
-            })
+    Confirmation::new(move || {
+        (
+            tr!("device.delete_named_device_confirmation", name => name.clone()),
+            tr!("device.delete_device_description"),
+            tr!("device.delete_device"),
+        )
+    })
+    .danger()
+    .open(window, cx, move |_, cx| {
+        AppState::apply(cx, |state| state.forget_device(&record_key));
     });
 }
 
@@ -515,24 +506,16 @@ fn open_stale_pairings_confirmation(
     record_key: RecordKey,
     name: String,
 ) {
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        alert
-            .title(tr!("device.remove_old_pairings_confirmation", name => name.clone()))
-            .description(tr!("device.remove_old_pairings_description", name => name.clone()))
-            .button_props(
-                DialogButtonProps::default()
-                    .ok_text(tr!("device.remove_old_pairings"))
-                    .ok_variant(ButtonVariant::Danger)
-                    .cancel_text(tr!("common.cancel"))
-                    .show_cancel(true),
-            )
-            .on_ok({
-                let record_key = record_key.clone();
-                move |_event, _window, cx| {
-                    AppState::apply(cx, |state| state.remove_stale_pairings(&record_key));
-                    true
-                }
-            })
+    Confirmation::new(move || {
+        (
+            tr!("device.remove_old_pairings_confirmation", name => name.clone()),
+            tr!("device.remove_old_pairings_description", name => name.clone()),
+            tr!("device.remove_old_pairings"),
+        )
+    })
+    .danger()
+    .open(window, cx, move |_, cx| {
+        AppState::apply(cx, |state| state.remove_stale_pairings(&record_key));
     });
 }
 

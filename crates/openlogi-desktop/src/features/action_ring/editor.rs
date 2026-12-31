@@ -4,8 +4,7 @@ use std::rc::Rc;
 
 use gpui::{
     Entity, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
-    StatefulInteractiveElement as _, Styled, div, linear_color_stop, linear_gradient,
-    prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::base::ScrollBounce;
 use gpui_kit::component::{
@@ -24,11 +23,8 @@ use crate::features::binding_editor::{
 use crate::features::keyboard::editors::{PowerUserKind, TextEditorKind};
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
+use crate::ui::components::{LIST_FADE_H, list_fade};
 use crate::ui::theme::{Palette, Typography as _};
-
-/// The library ends with as much padding, so its last row can scroll clear of
-/// the fade.
-const LIBRARY_FADE_H: f32 = 24.;
 
 type ValidationFn = Rc<dyn Fn(Option<PowerUserKind>, &mut gpui::App)>;
 
@@ -110,7 +106,7 @@ pub(super) fn action_library(
         .child(action_rows_scroller(
             v_flex()
                 .p_1p5()
-                .pb(px(LIBRARY_FADE_H))
+                .pb(px(LIST_FADE_H))
                 .when_some(current_action.as_ref(), |library, action| {
                     library.child(icon_editor(
                         slot,
@@ -196,19 +192,7 @@ fn action_rows_scroller(
         ))
         // Fade the cut-off bottom edge into the card so a partly visible row
         // reads as more content below rather than a clipped control.
-        .child(
-            div()
-                .absolute()
-                .bottom_0()
-                .left_0()
-                .right_0()
-                .h(px(LIBRARY_FADE_H))
-                .bg(linear_gradient(
-                    180.,
-                    linear_color_stop(pal.panel.opacity(0.), 0.),
-                    linear_color_stop(pal.panel, 1.),
-                )),
-        )
+        .child(list_fade(pal))
         .vertical_scrollbar(scroll)
 }
 

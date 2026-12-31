@@ -34,6 +34,17 @@ use crate::ui::components::Toggle;
 use crate::ui::theme::{self, Palette, Typography as _};
 use crate::windows::{self, AuxWindow};
 
+const EDGES: [FlowEdge; 4] = [
+    FlowEdge::Left,
+    FlowEdge::Right,
+    FlowEdge::Top,
+    FlowEdge::Bottom,
+];
+
+fn caption(text: SharedString, pal: Palette) -> impl IntoElement {
+    div().text_caption().text_color(pal.text_muted).child(text)
+}
+
 /// Open the Flow window, or focus it when it is already open.
 pub fn open(cx: &mut App) {
     windows::open_or_focus(

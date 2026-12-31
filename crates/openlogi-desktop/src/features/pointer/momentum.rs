@@ -17,9 +17,7 @@ use gpui::{
     App, Context, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window,
     div, px, relative,
 };
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use openlogi_core::config::MomentumScrolling;
@@ -27,7 +25,7 @@ use openlogi_core::config::MomentumScrolling;
 use super::glide_shape::glide_shape_picker;
 use crate::state::{AppState, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
-use crate::ui::components::{Toggle, toggle_row};
+use crate::ui::components::{Confirmation, Toggle, toggle_row};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::theme::{self, Palette, Typography as _};
 
@@ -399,38 +397,28 @@ fn scope_line(scope: MomentumScope, shown: Snapshot, pal: Palette) -> impl IntoE
 
 /// The glide does nothing without this mouse's Smooth wheel.
 fn confirm_turning_on_with_smooth_wheel(window: &mut Window, cx: &mut App) {
-    window.open_alert_dialog(cx, |alert, _, _| {
-        alert
-            .title(tr!("pointer.momentum_turn_on_both_title"))
-            .description(tr!("pointer.momentum_turn_on_both_description"))
-            .button_props(
-                DialogButtonProps::default()
-                    .ok_text(tr!("pointer.momentum_turn_on_both"))
-                    .cancel_text(tr!("common.cancel"))
-                    .show_cancel(true),
-            )
-            .on_ok(|_, _, cx| {
-                AppState::apply(cx, |state| state.commit_glide_with_smooth_wheel(true));
-                true
-            })
+    Confirmation::new(|| {
+        (
+            tr!("pointer.momentum_turn_on_both_title"),
+            tr!("pointer.momentum_turn_on_both_description"),
+            tr!("pointer.momentum_turn_on_both"),
+        )
+    })
+    .open(window, cx, |_, cx| {
+        AppState::apply(cx, |state| state.commit_glide_with_smooth_wheel(true));
     });
 }
 
 pub(crate) fn confirm_turning_off_with_smooth_wheel(window: &mut Window, cx: &mut App) {
-    window.open_alert_dialog(cx, |alert, _, _| {
-        alert
-            .title(tr!("pointer.momentum_turn_off_both_title"))
-            .description(tr!("pointer.momentum_turn_off_both_description"))
-            .button_props(
-                DialogButtonProps::default()
-                    .ok_text(tr!("pointer.momentum_turn_off_both"))
-                    .cancel_text(tr!("common.cancel"))
-                    .show_cancel(true),
-            )
-            .on_ok(|_, _, cx| {
-                AppState::apply(cx, |state| state.commit_glide_with_smooth_wheel(false));
-                true
-            })
+    Confirmation::new(|| {
+        (
+            tr!("pointer.momentum_turn_off_both_title"),
+            tr!("pointer.momentum_turn_off_both_description"),
+            tr!("pointer.momentum_turn_off_both"),
+        )
+    })
+    .open(window, cx, |_, cx| {
+        AppState::apply(cx, |state| state.commit_glide_with_smooth_wheel(false));
     });
 }
 

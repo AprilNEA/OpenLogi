@@ -195,6 +195,10 @@ A camera without a USB serial has no unique port-stable identity. Its
 remain distinguishable; moving it to another USB port may require naming it
 again.
 
+Two identical Litra lights that report no serial number are listed separately, but
+their settings are not saved: the operating system's device node is all that tells
+them apart, and it can change when a light is plugged in again.
+
 Common device fields are:
 
 - `custom_name`, `enabled`, `dpi`, `dpi_presets`, thumb-wheel sensitivity,

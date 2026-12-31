@@ -18,7 +18,7 @@ use gpui_kit::component::{
 };
 use openlogi_core::config::{FlowEdge, FlowPeerName};
 
-use super::{FlowModel, FlowView, PeerModel, link_dot, link_label};
+use super::{EDGES, FlowModel, FlowView, PeerModel, link_dot, link_label};
 use crate::state::{AppState, FlowHost};
 use crate::ui::theme::{self, Palette, PressableStyle as _, Typography as _};
 
@@ -30,12 +30,6 @@ const GAP_X: f32 = 24.;
 const GAP_Y: f32 = 12.;
 const CANVAS_W: f32 = 3. * TILE_W + 2. * GAP_X;
 const CANVAS_H: f32 = 3. * TILE_H + 2. * GAP_Y;
-const EDGES: [FlowEdge; 4] = [
-    FlowEdge::Left,
-    FlowEdge::Right,
-    FlowEdge::Top,
-    FlowEdge::Bottom,
-];
 
 fn origin(edge: Option<FlowEdge>) -> (f32, f32) {
     let centre = (TILE_W + GAP_X, TILE_H + GAP_Y);

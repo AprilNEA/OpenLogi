@@ -29,3 +29,8 @@ rule:
             has:
               field: name
               regex: '^sync$'
+    - all:
+        - kind: function_item
+        - has:
+            field: name
+            regex: '^(to_slider|from_slider)$'

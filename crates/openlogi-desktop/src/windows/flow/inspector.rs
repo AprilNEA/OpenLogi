@@ -3,9 +3,8 @@ use gpui::{
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
-    Icon, IconName, Selectable as _, Sizable as _, WindowExt as _,
-    button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _},
-    dialog::DialogButtonProps,
+    Icon, IconName, Selectable as _, Sizable as _,
+    button::{Button, ButtonGroup, ButtonVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
     v_flex,
@@ -13,17 +12,13 @@ use gpui_kit::component::{
 use openlogi_core::config::FlowPeerName;
 use openlogi_core::device::DeviceKind;
 
-use super::{FlowModel, FlowView, PeerModel, channel_segment, edge_label, link_dot, link_label};
+use super::{
+    EDGES, FlowModel, FlowView, PeerModel, caption, channel_segment, edge_label, link_dot,
+    link_label,
+};
 use crate::state::{AppState, FlowDeviceRow, FlowHost};
-use crate::ui::components::{Toggle, toggle_row};
+use crate::ui::components::{Confirmation, Toggle, toggle_row};
 use crate::ui::theme::{Palette, SelectableStyle as _, Typography as _};
-
-const EDGES: [openlogi_core::config::FlowEdge; 4] = [
-    openlogi_core::config::FlowEdge::Left,
-    openlogi_core::config::FlowEdge::Right,
-    openlogi_core::config::FlowEdge::Top,
-    openlogi_core::config::FlowEdge::Bottom,
-];
 
 pub(super) fn panel(
     model: &FlowModel,
@@ -137,10 +132,6 @@ fn section(title: SharedString) -> gpui::Div {
     v_flex().gap_2().child(div().text_subheading().child(title))
 }
 
-fn caption(text: SharedString, pal: Palette) -> impl IntoElement {
-    div().text_caption().text_color(pal.text_muted).child(text)
-}
-
 fn edge_segment(peer: &PeerModel, cx: &App) -> ButtonGroup {
     ButtonGroup::new("flow-edge")
         .outline()
@@ -229,23 +220,15 @@ fn remove_button(peer: &FlowPeerName) -> impl IntoElement {
 /// The peer's key goes, so using it again means pairing again.
 fn open_remove_confirmation(window: &mut Window, cx: &mut App, peer: FlowPeerName) {
     let name = peer.to_string();
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        alert
-            .title(tr!("flow.remove_title", name => name.clone()))
-            .description(tr!("flow.remove_body"))
-            .button_props(
-                DialogButtonProps::default()
-                    .ok_text(tr!("flow.remove_confirm"))
-                    .ok_variant(ButtonVariant::Danger)
-                    .cancel_text(tr!("common.cancel"))
-                    .show_cancel(true),
-            )
-            .on_ok({
-                let peer = peer.clone();
-                move |_, _, cx| {
-                    AppState::apply(cx, |state| state.commit_flow_forget(&peer));
-                    true
-                }
-            })
+    Confirmation::new(move || {
+        (
+            tr!("flow.remove_title", name => name.clone()),
+            tr!("flow.remove_body"),
+            tr!("flow.remove_confirm"),
+        )
+    })
+    .danger()
+    .open(window, cx, move |_, cx| {
+        AppState::apply(cx, |state| state.commit_flow_forget(&peer));
     });
 }

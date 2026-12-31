@@ -1,11 +1,11 @@
 //! Controls not being interacted with keep muted lines so their mapping remains
 //! visible.
 
-use gpui::{Bounds, PathBuilder, Pixels, Point, Window, hsla, point, px, rgb};
+use gpui::{Bounds, Pixels, Point, Window};
 
 use super::hotspots::{Hotspot, MouseControlId};
 use crate::ui::callouts::{Spot, leader};
-use crate::ui::theme::ACCENT_BLUE;
+use crate::ui::components::paint_leader;
 
 /// Which side of the mouse a label sits on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,26 +103,7 @@ fn paint_one(
         mouse_w,
         card_edge_inset,
     );
-    let width = if highlight { px(2.) } else { px(1.) };
-    let mut path = PathBuilder::stroke(width);
-    for (i, &(x, y)) in points.iter().enumerate() {
-        let corner = mouse_screen + point(px(x), px(y));
-        if i == 0 {
-            path.move_to(corner);
-        } else {
-            path.line_to(corner);
-        }
-    }
-
-    if let Ok(built) = path.build() {
-        if highlight {
-            window.paint_path(built, rgb(ACCENT_BLUE));
-        } else {
-            // Muted gray — readable against the dark background without
-            // competing with the highlighted line.
-            window.paint_path(built, hsla(0., 0., 0.55, 0.35));
-        }
-    }
+    paint_leader(mouse_screen, &points, highlight, window);
 }
 
 /// In mouse-local coordinates, from the hotspot centre to the card's
