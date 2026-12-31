@@ -16,7 +16,6 @@ mod key_face;
 mod key_shortcut;
 mod key_symbol;
 mod native_function;
-/// The MX Creative Keypad, as its wired route names it.
 fn mx_keypad() -> Option<&'static KeypadDescriptor> {
     DeviceRoute::Direct {
         vendor_id: 0x046d,
@@ -25,7 +24,6 @@ fn mx_keypad() -> Option<&'static KeypadDescriptor> {
     .keypad()
 }
 
-/// The F-row the fallback shows: Esc then F1–F19.
 const FUNCTION_KEYS: [FunctionKey; 20] = FunctionKey::ALL;
 
 fn key_points(asset: Option<&ResolvedAsset>) -> Vec<KeyPoint> {
@@ -87,16 +85,13 @@ fn fallback_key_positions_cover_the_full_top_row() {
     assert_eq!(positions.len(), 20);
     assert_eq!(positions.first().copied(), Some(EVEN_SPACING_START));
     assert_eq!(positions.last().copied(), Some(EVEN_SPACING_END));
-    // Without markers the tab falls back to the OS-hook F-row.
     let slots = key_slots(None, None);
     assert!(matches!(slots[0].target, KeyTarget::FunctionKey(ref t) if t.to_string() == "esc"));
     assert_eq!(slots[1].legend, "F1");
 }
 
-/// A keypad has no F-row to bind — that row belongs to keyboards, and a
-/// chip of it would write a global binding for a key that exists on neither
-/// the device nor the plane. What a markerless keypad shows is what it has:
-/// its nine grid keys, then the paging controls OpenLogi catalogued.
+/// The F-row belongs to keyboards: a chip of it would write a global binding
+/// for a key that exists on neither the device nor the plane.
 #[test]
 fn a_keypad_without_markers_gets_keycaps_not_the_global_f_row() {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
@@ -126,9 +121,6 @@ fn a_keypad_without_markers_gets_keycaps_not_the_global_f_row() {
     );
 }
 
-/// Where the keycaps sit comes from the device model: the grid fills three
-/// rows in the same row-major order the firmware reports, and the paging row
-/// lies under the first two columns as it does on the chassis.
 #[test]
 fn keypad_keycaps_follow_the_device_layout() {
     let slots = key_slots(None, mx_keypad());
@@ -147,16 +139,13 @@ fn keypad_keycaps_follow_the_device_layout() {
             assert!(slots[row * 3].point.y_frac > slots[row * 3 - 3].point.y_frac);
         }
     }
-    // Paging: below the grid, lined up under columns one and two.
     assert!(slots[9].point.y_frac > slots[6].point.y_frac);
     assert_approx_eq(slots[9].point.x_frac, slots[6].point.x_frac);
     assert_approx_eq(slots[10].point.x_frac, slots[7].point.x_frac);
 }
 
-/// A keypad depot that marks only its paging keys has not answered what the
-/// tab asks: the photo path would show two bubbles and hide the nine grid
-/// keys it exists to bind. The device-model keycap map — every key, always —
-/// stays until the grid is marked too.
+/// The photo path would show two bubbles and hide the nine grid keys the tab
+/// exists to bind.
 #[test]
 fn paging_markers_alone_leave_the_keypad_on_the_keycap_map() {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
@@ -168,11 +157,8 @@ fn paging_markers_alone_leave_the_keypad_on_the_keycap_map() {
     assert_eq!(marked, key_slots(None, mx_keypad()));
 }
 
-/// Logi's own keypad depot marks no key, so the stock render carries the
-/// centres OpenLogi measured off it: every key the schematic shows, in the
-/// same order and binding the same targets, but on the photo — and on the
-/// keys the OpenLogi-authored markers name, two independent measurements of
-/// one render.
+/// The OpenLogi-authored markers name the same keys: two independent
+/// measurements of one render.
 #[test]
 fn the_stock_keypad_render_puts_every_key_on_the_photo() {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
@@ -208,8 +194,6 @@ fn the_stock_keypad_render_puts_every_key_on_the_photo() {
     }
 }
 
-/// A re-staged render is not the one the keys were measured on: rather than
-/// land the keys off the physical ones, the keypad keeps its schematic.
 #[test]
 fn a_restaged_keypad_render_falls_back_to_the_keycap_map() {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
@@ -225,11 +209,8 @@ fn a_restaged_keypad_render_falls_back_to_the_keycap_map() {
     assert!(matches!(surface, KeySurface::Keypad(_)));
 }
 
-/// The OpenLogi-authored c354 depot marks every key on the front render:
-/// the nine grid keys by `_g<index>` (wire order, row-major) and the two
-/// paging controls by their CIDs. Those caps go onto the render — positions
-/// as authored, since keypad markers need no Logitech canvas correction —
-/// in physical reading order.
+/// Positions are as authored, since keypad markers need no Logitech canvas
+/// correction.
 #[test]
 fn grid_markers_put_the_keypad_caps_on_the_photo() {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
@@ -270,8 +251,6 @@ fn grid_markers_put_the_keypad_caps_on_the_photo() {
     );
 }
 
-/// The photo keys must keep the render's gaps: at the authored positions
-/// and the render they were measured on, no two keys may overlap.
 #[test]
 fn photo_keys_keep_the_render_gaps_between_them() {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
@@ -296,10 +275,8 @@ fn photo_keys_keep_the_render_gaps_between_them() {
     }
 }
 
-/// A Logi depot with control markers shows the keyboard's own controls —
-/// one per marked control, named by the catalog, in physical reading order —
-/// and never the OS-hook F-row. This is the MX Keys Mini: Easy-Switch takes
-/// F1–F3, so the first marked key is F4's backlight control (#711).
+/// This is the MX Keys Mini: Easy-Switch takes F1–F3, so the first marked key
+/// is F4's backlight control (#711).
 #[test]
 fn control_markers_become_control_slots_in_reading_order() {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
@@ -338,9 +315,8 @@ fn control_markers_become_control_slots_in_reading_order() {
     );
 }
 
-/// Keys down the right edge (Home/End/PgUp/PgDn on an MX Mechanical Mini)
-/// follow the top row, and a control OpenLogi has no catalog row for is
-/// still a key, named by its number.
+/// The keys down the right edge are Home/End/PgUp/PgDn on an MX Mechanical
+/// Mini.
 #[test]
 fn control_slots_read_row_by_row_and_name_unknown_controls_by_number() {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
@@ -368,17 +344,15 @@ fn control_slots_read_row_by_row_and_name_unknown_controls_by_number() {
     );
 }
 
-/// The same control marked twice at the same spot is one slot; Easy-Switch
-/// host keys are not keys.
 #[test]
 fn control_slots_dedupe_repeats_and_skip_easy_switch() {
     let mut asset = asset_with_controls(&[(0x010a, 53.5, 13.8), (0x010a, 53.5, 13.8)]);
     asset.metadata.images.push(ImageEntry {
         key: "device_easyswitch_image".to_string(),
-        origin: Origin {
-            width: 1872,
-            height: 728,
-        },
+        origin: Some(Origin {
+            width: 1872.,
+            height: 728.,
+        }),
         assignments: vec![control_assignment(0x00d1, 8.65, 13.8)],
     });
 
@@ -391,18 +365,15 @@ fn control_slots_dedupe_repeats_and_skip_easy_switch() {
     );
 }
 
-/// A control marked in both image groups is one slot wherever the copies
-/// land after sorting, and the `device_keys_image` position wins even when
-/// the `device_buttons_image` copy would sort first.
 #[test]
 fn control_slots_dedupe_across_image_groups_keeping_the_keys_image_position() {
     let mut asset = asset_with_controls(&[(0x010a, 53.5, 13.8), (0x0141, 30.0, 13.8)]);
     asset.metadata.images.push(ImageEntry {
         key: "device_buttons_image".to_string(),
-        origin: Origin {
-            width: 1872,
-            height: 728,
-        },
+        origin: Some(Origin {
+            width: 1872.,
+            height: 728.,
+        }),
         // Earlier in reading order (further left) and on another row.
         assignments: vec![
             control_assignment(0x010a, 5.0, 13.8),
@@ -422,16 +393,13 @@ fn control_slots_dedupe_across_image_groups_keeping_the_keys_image_position() {
     assert_approx_eq(screen_capture[0].point.y_frac, 0.138 + 0.023);
 }
 
-/// The G513 family's `metadata_full.json`: `device_image` markers in
-/// absolute pixels of the authored canvas, which matches the cached
-/// render. F1-F12 come from the markers; Esc is synthesized one chassis
-/// offset left of F1.
+/// The G513 family's `metadata_full.json`.
 #[test]
 fn g513_pixel_markers_resolve_esc_plus_f1_to_f12() {
     let marker_xs = [
         285., 405., 525., 645., 840., 960., 1080., 1200., 1395., 1515., 1635., 1755.,
     ];
-    let asset = legacy_asset(&marker_xs, 290., (2760, 1600), (2760, 1600));
+    let asset = legacy_asset(&marker_xs, 290., (2760., 1600.), (2760, 1600));
 
     let points = key_points(Some(&asset));
 
@@ -451,14 +419,25 @@ fn g513_pixel_markers_resolve_esc_plus_f1_to_f12() {
     );
 }
 
-/// The same depot's `metadata.json` is authored against a *different*
-/// render (the G512 banner). Its origin doesn't match the cached PNG, so
-/// the markers must be rejected in favour of the even-spacing fallback
-/// rather than misplacing every callout.
+/// The G915 TKL's canvas is fractional and 1.5 px taller than its render.
+#[test]
+fn pixel_markers_apply_when_the_canvas_is_the_render_give_or_take_a_pixel() {
+    let marker_xs = [292., 408., 524., 640.];
+    let asset = legacy_asset(&marker_xs, 218., (2226.25, 901.5), (2226, 900));
+
+    let points = key_points(Some(&asset));
+
+    assert_eq!(points.len(), marker_xs.len() + 1, "Esc + the marked keys");
+    assert_approx_eq(points[1].x_frac, 292. / 2226.25);
+    assert_approx_eq(points[1].y_frac, 218. / 901.5);
+}
+
+/// The same depot's `metadata.json` is authored against a *different* render
+/// (the G512 banner).
 #[test]
 fn pixel_markers_for_a_different_render_fall_back_to_even_spacing() {
     let marker_xs = [370., 525., 680., 835., 1090., 1250., 1400., 1555.];
-    let asset = legacy_asset(&marker_xs, 300., (3598, 1315), (2760, 1600));
+    let asset = legacy_asset(&marker_xs, 300., (3598., 1315.), (2760, 1600));
 
     let points = key_points(Some(&asset));
 
@@ -470,18 +449,17 @@ fn pixel_markers_for_a_different_render_fall_back_to_even_spacing() {
 #[test]
 fn render_size_follows_the_png_aspect_up_to_the_width_cap() {
     // MX Keys-class render (1872x728): width-bound at a roomy viewport.
-    let mx = legacy_asset(&[], 0., (1872, 728), (1872, 728));
+    let mx = legacy_asset(&[], 0., (1872., 728.), (1872, 728));
     let (w, h) = keyboard_render_size(Some(&mx), 900., KEYBOARD_W);
     assert_approx_eq(w, 700.);
     assert!((h - 700. * 728. / 1872.).abs() < 0.01);
 
     // G513 render (2760x1600) is far taller at the same width.
-    let g513 = legacy_asset(&[], 0., (2760, 1600), (2760, 1600));
+    let g513 = legacy_asset(&[], 0., (2760., 1600.), (2760, 1600));
     let (w, h) = keyboard_render_size(Some(&g513), 900., KEYBOARD_W);
     assert_approx_eq(w, 700.);
     assert!((h - 700. * 1600. / 2760.).abs() < 0.01);
 
-    // A short viewport shrinks the render instead of overflowing it.
     let (w, h) = keyboard_render_size(Some(&g513), 450., KEYBOARD_W);
     assert_approx_eq(h, KEYBOARD_MIN_IMG_H);
     assert!((w - KEYBOARD_MIN_IMG_H * 2760. / 1600.).abs() < 0.01);
@@ -492,7 +470,7 @@ fn render_size_follows_the_png_aspect_up_to_the_width_cap() {
     );
 }
 
-/// A card's box as `(left, top, right, bottom)`, grown by `margin`.
+/// `(left, top, right, bottom)`.
 fn card_box(card: &CardRect, margin: f32) -> (f32, f32, f32, f32) {
     (
         card.left - margin,
@@ -505,23 +483,19 @@ fn card_box(card: &CardRect, margin: f32) -> (f32, f32, f32, f32) {
 #[test]
 fn the_board_keeps_the_inspector_beside_it_while_the_window_has_room() {
     let side = 72.;
-    // A roomy window keeps the full pane beside the inspector; cards beside
-    // the board take their room from the render, never from the inspector.
+    // Cards beside the board take their room from the render, never from the
+    // inspector.
     assert_approx_eq(keyboard_max_width(1400., 0., PANEL_W), KEYBOARD_W);
     assert_approx_eq(keyboard_max_width(1400., side, PANEL_W) + side, KEYBOARD_W);
-    // Narrower, the render shrinks so the pane and the inspector still fit.
     let w = keyboard_max_width(1100., side, PANEL_W);
     assert_approx_eq(w + side + INSPECTOR_W, 1100. - KEYS_HORIZONTAL_RESERVE);
-    // Too narrow for a usable board beside it, the inspector wraps under
-    // the board, which keeps its full width.
+    // Too narrow for a usable board beside the inspector.
     assert_approx_eq(keyboard_max_width(1000., side, PANEL_W) + side, KEYBOARD_W);
 }
 
-/// Points sampled along each leader segment when checking it against cards.
+/// Per leader segment.
 const SAMPLES: u16 = 400;
 
-/// Cards never overlap, a leader keeps clear of every other card, and no two
-/// leaders cross.
 fn assert_clean_callouts(layout: &CalloutLayout) {
     for (a, card) in layout.cards.iter().enumerate() {
         for other in &layout.cards[a + 1..] {
@@ -632,12 +606,12 @@ fn a_key_down_the_left_edge_moves_the_board_right_for_its_card() {
     assert_clean_callouts(&layout);
 }
 
-/// A legacy pixel-marker asset: `device_image` assignments in absolute
-/// pixels of an `origin` canvas, over a render of `png` dimensions.
+/// Assignments are in absolute pixels of the `origin` canvas; `png` is the
+/// render's size.
 fn legacy_asset(
     marker_xs: &[f32],
     marker_y: f32,
-    origin: (u32, u32),
+    origin: (f32, f32),
     png: (u32, u32),
 ) -> ResolvedAsset {
     let assignments = marker_xs
@@ -658,10 +632,10 @@ fn legacy_asset(
         metadata: Metadata {
             images: vec![ImageEntry {
                 key: "device_image".to_string(),
-                origin: Origin {
+                origin: Some(Origin {
                     width: origin.0,
                     height: origin.1,
-                },
+                }),
                 assignments,
             }],
         },
@@ -679,8 +653,7 @@ fn control_assignment(cid: u16, x: f32, y: f32) -> Assignment {
     }
 }
 
-/// An MX Keys-class asset whose `device_keys_image` marks `controls` as
-/// `(cid, marker x %, marker y %)`.
+/// `controls` are `(cid, marker x %, marker y %)`.
 fn asset_with_controls(controls: &[(u16, f32, f32)]) -> ResolvedAsset {
     ResolvedAsset {
         depot: "mx_keys_mini".to_string(),
@@ -692,10 +665,10 @@ fn asset_with_controls(controls: &[(u16, f32, f32)]) -> ResolvedAsset {
         metadata: Metadata {
             images: vec![ImageEntry {
                 key: "device_keys_image".to_string(),
-                origin: Origin {
-                    width: 1872,
-                    height: 728,
-                },
+                origin: Some(Origin {
+                    width: 1872.,
+                    height: 728.,
+                }),
                 assignments: controls
                     .iter()
                     .map(|&(cid, x, y)| control_assignment(cid, x, y))
@@ -708,9 +681,7 @@ fn asset_with_controls(controls: &[(u16, f32, f32)]) -> ResolvedAsset {
     }
 }
 
-/// The c354 depot as authored: `device_keys_image` marks the nine grid keys
-/// row-major (`_g1`…`_g9`, at centres measured off the render) and the two
-/// paging controls by CID.
+/// The c354 depot as authored, at centres measured off the render.
 fn keypad_marker_asset() -> ResolvedAsset {
     let mut assignments: Vec<Assignment> = [
         (1, 24.92, 20.77),
@@ -742,10 +713,10 @@ fn keypad_marker_asset() -> ResolvedAsset {
         metadata: Metadata {
             images: vec![ImageEntry {
                 key: "device_keys_image".to_string(),
-                origin: Origin {
-                    width: 935,
-                    height: 1105,
-                },
+                origin: Some(Origin {
+                    width: 935.,
+                    height: 1105.,
+                }),
                 assignments,
             }],
         },
@@ -755,7 +726,7 @@ fn keypad_marker_asset() -> ResolvedAsset {
     }
 }
 
-/// The keypad depot as Logi ships it: the front render, no key markers.
+/// As Logi ships it: no key markers.
 fn stock_keypad_asset(png: (u32, u32)) -> ResolvedAsset {
     ResolvedAsset {
         metadata: Metadata { images: Vec::new() },
@@ -806,8 +777,7 @@ fn a_custom_shortcut_binding_selects_its_power_user_row() {
     ));
 }
 
-/// The Keys tab body in a main-window-sized window, with no device: the
-/// fallback F-row, motion reduced so a frame shows the settled layout.
+/// No device, so the fallback F-row shows.
 fn keys_tab(
     cx: &mut gpui::TestAppContext,
 ) -> (Entity<FunctionRowView>, &mut gpui::VisualTestContext) {
@@ -818,8 +788,7 @@ fn keys_tab(
     (view, cx)
 }
 
-/// An app with no devices and motion reduced, so a frame shows the settled
-/// layout.
+/// Motion is reduced so a frame shows the settled layout.
 fn install_state(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -841,16 +810,14 @@ fn redraw(cx: &mut gpui::VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
-/// Draw the frame that measures the room the window leaves the inspector
-/// column and what the key overview needs, then the frame laid out in it.
+/// The first frame measures the room the window leaves the inspector column and
+/// what the key overview needs; the second is laid out in it.
 fn settle(cx: &mut gpui::VisualTestContext) {
     redraw(cx);
     redraw(cx);
 }
 
-/// Selecting a key swaps the inspector's overview for that key's panel in
-/// place: the board under the pointer stays where it was (it used to slide
-/// half a panel to the left, out from under the click).
+/// The board used to slide half a panel to the left, out from under the click.
 #[gpui::test]
 fn selecting_a_key_leaves_the_board_where_it_was(cx: &mut gpui::TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
@@ -870,8 +837,6 @@ fn selecting_a_key_leaves_the_board_where_it_was(cx: &mut gpui::TestAppContext) 
     assert_eq!(cx.debug_bounds("key-target-1"), Some(f1));
 }
 
-/// With no key selected the inspector lists every key by name; a row
-/// highlights its key on the board and opens it like a click on the key.
 #[gpui::test]
 fn an_overview_row_points_at_its_key_and_opens_it(cx: &mut gpui::TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
@@ -891,9 +856,7 @@ fn an_overview_row_points_at_its_key_and_opens_it(cx: &mut gpui::TestAppContext)
     });
 }
 
-/// A key's action list is taller than its cap. It must show the app's
-/// scrollbar over a viewport of exactly the cap, and the wheel must scroll
-/// the rows under it; without a scrollbar nothing says the list goes on.
+/// Without a scrollbar nothing says the list goes on.
 #[gpui::test]
 fn the_key_panel_list_scrolls_under_a_scrollbar(cx: &mut gpui::TestAppContext) {
     use crate::features::binding_editor::EDITOR_LIST_MAX_H;
@@ -956,11 +919,8 @@ fn the_key_panel_list_stays_inside_its_panel_in_a_short_window(cx: &mut gpui::Te
     );
 }
 
-/// The key overview lists every key in the same column. In a window too
-/// short for the column to grow to all of them, the list needs the same
-/// scrollbar. The scroll viewport must keep the rows' height: collapsed, it
-/// clips every row and no pointer reaches them. Scrolled to the end, the
-/// last key is in view and opens like any other row.
+/// The scroll viewport must keep the rows' height: collapsed, it clips every
+/// row and no pointer reaches them.
 #[gpui::test]
 fn the_key_overview_list_has_a_scrollbar(cx: &mut gpui::TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
@@ -998,11 +958,8 @@ fn the_key_overview_list_has_a_scrollbar(cx: &mut gpui::TestAppContext) {
     view.read_with(cx, |view, _| assert_eq!(view.selected_key, Some(19)));
 }
 
-/// The fallback F-row lists twenty keys, Esc and F1 to F19: more than the
-/// fixed 540 px column held, which cut F19 off. With room the column grows to
-/// show every row; in a window too short for that it stays inside the
-/// window, scrolls, and fades its cut-off edge, and the last row scrolls
-/// clear of the fade.
+/// The fallback F-row lists twenty keys, Esc and F1 to F19: more than the fixed
+/// 540 px column held, which cut F19 off.
 #[gpui::test]
 fn the_key_overview_grows_to_its_rows_or_scrolls_within_the_window(cx: &mut gpui::TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
@@ -1043,8 +1000,6 @@ fn the_key_overview_grows_to_its_rows_or_scrolls_within_the_window(cx: &mut gpui
     );
 }
 
-/// The overview of `slots` in a column as wide as [`inspector_width`] makes
-/// it, as the Keys tab lays it out.
 struct OverviewOf {
     slots: Vec<KeySlot>,
     keys: Entity<FunctionRowView>,
@@ -1069,12 +1024,10 @@ impl Render for OverviewOf {
     }
 }
 
-/// MX Keys' seventeen controls in Russian, the language with the longest
-/// key names, plus the longest name any shipped catalog has — the K380's
-/// "Клавиша переключения приложений (мультиплатформенная)". Every row shows
-/// its whole key name and binding: the column widens for them, and a name
-/// too long for its widest wraps onto a second line instead of losing its
-/// end (the column used to cut every one of these names off).
+/// MX Keys' seventeen controls in Russian, the language with the longest key
+/// names, plus the longest name any shipped catalog has — the K380's "Клавиша
+/// переключения приложений (мультиплатформенная)". The column used to cut every
+/// one of these names off.
 #[gpui::test]
 fn every_key_name_shows_whole_in_the_longest_translation(cx: &mut gpui::TestAppContext) {
     const CONTROLS: [u16; 18] = [
@@ -1112,7 +1065,6 @@ fn every_key_name_shows_whole_in_the_longest_translation(cx: &mut gpui::TestAppC
             let shown = cx
                 .debug_bounds(format!("key-overview-{part}-{idx}").leak())
                 .expect("the row shows its texts");
-            // The lines the text wraps to at the width it was given.
             let lines: u16 = cx.update(|window, _| {
                 window
                     .text_system()
@@ -1137,9 +1089,7 @@ fn every_key_name_shows_whole_in_the_longest_translation(cx: &mut gpui::TestAppC
     rust_i18n::set_locale("en");
 }
 
-/// An unbound keyboard key does what it always did — "Off" read as though
-/// every key were switched off. Only a keypad grid key, which has no
-/// function of its own, is off until something is bound to it.
+/// "Off" read as though every key were switched off.
 #[test]
 fn an_unbound_key_reads_as_its_native_function() {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
@@ -1180,7 +1130,6 @@ fn open_application_editor_binds_the_selected_key(cx: &mut gpui::TestAppContext)
     });
     redraw(cx);
 
-    // A blank path is rejected in place and binds nothing.
     click(cx, "key-editor-custom-application-add");
     view.read_with(cx, |view, _| {
         assert!(view.is_editor_invalid());
@@ -1207,7 +1156,6 @@ fn open_application_editor_binds_the_selected_key(cx: &mut gpui::TestAppContext)
         assert!(!view.is_editor_invalid());
     });
 
-    // Reopening the editor seeds the bound path.
     view.update(cx, |view, cx| {
         view.open_editor(PowerUserKind::OpenApplication, cx);
     });
@@ -1219,7 +1167,6 @@ fn open_application_editor_binds_the_selected_key(cx: &mut gpui::TestAppContext)
         );
     });
 
-    // Re-adding the unchanged path keeps a saved display name.
     let named = Action::OpenApplication(
         ApplicationTarget::new("/Applications/Calculator.app", "My calculator").expect("valid"),
     );
@@ -1261,7 +1208,6 @@ fn custom_shortcut_editor_binds_the_selected_key(cx: &mut gpui::TestAppContext) 
     });
     redraw(cx);
 
-    // A blank chord is rejected in place and binds nothing.
     click(cx, "key-editor-save");
     view.read_with(cx, |view, _| {
         assert!(view.is_editor_invalid());
@@ -1283,7 +1229,6 @@ fn custom_shortcut_editor_binds_the_selected_key(cx: &mut gpui::TestAppContext) 
         assert!(!view.is_editor_invalid());
     });
 
-    // Reopening the editor seeds the bound chord.
     view.update(cx, |view, cx| {
         view.open_editor(PowerUserKind::CustomShortcut, cx);
     });
@@ -1359,7 +1304,6 @@ fn editor_refuses_saving_without_target_or_after_key_or_scope_changes(
         view.update(cx, |view, cx| {
             view.sync_edit_scope(AppState::try_read(cx));
 
-            // 1. Without a selected key target, opening and saving are refused.
             assert_eq!(
                 view.transition_editor(EditorTransition::Open {
                     kind: PowerUserKind::CustomShortcut,
@@ -1376,8 +1320,7 @@ fn editor_refuses_saving_without_target_or_after_key_or_scope_changes(
             );
             assert_eq!(view.active_editor_kind(), None);
 
-            // 2. Open an editor on slot 1 without SyncSlot binding `key_target` yet:
-            // saving before a concrete KeyTarget is bound is refused.
+            // SyncSlot has not bound a concrete `key_target` yet.
             view.select_key(Some(1), cx);
             view.open_editor(PowerUserKind::CustomShortcut, cx);
             assert_eq!(
@@ -1389,8 +1332,6 @@ fn editor_refuses_saving_without_target_or_after_key_or_scope_changes(
             );
             assert_eq!(view.active_editor_kind(), None);
 
-            // 3. Open for F1 explicitly, then switch selected key to F2 (slot 2):
-            // the draft is dropped and saving against F1 or F2 is refused.
             view.open_editor_for_target(PowerUserKind::CustomShortcut, f1.clone(), cx);
             view.select_key(Some(2), cx);
             assert_eq!(view.active_editor_kind(), None);
@@ -1409,8 +1350,6 @@ fn editor_refuses_saving_without_target_or_after_key_or_scope_changes(
                 EditorOutcome::Refused
             );
 
-            // 4. Open for F2, then change app profile scope before sync_edit_scope runs
-            // or after sync_edit_scope runs: saving the old-scope draft is refused.
             view.open_editor_for_target(PowerUserKind::CustomShortcut, f2.clone(), cx);
         });
 
@@ -1431,8 +1370,6 @@ fn editor_refuses_saving_without_target_or_after_key_or_scope_changes(
     });
 }
 
-/// The view edits grid keys on its chosen page by moving their targets there;
-/// the paging buttons and F-row keys have no pages and stay as they are.
 #[test]
 fn only_grid_targets_move_to_the_edited_page() {
     use openlogi_core::binding::{GridSlot, KeypadPage};
@@ -1447,7 +1384,6 @@ fn only_grid_targets_move_to_the_edited_page() {
     );
     let paging = KeyTarget::Control(ButtonId::Control(Cid::RIGHT_PAGING));
     assert_eq!(paging.clone().on_page(second), paging);
-    // Every keypad layout slot starts on page 1, whatever page is edited.
     let keypad = key_surface(None, mx_keypad(), None, None).slots();
     assert!(
         keypad
@@ -1460,7 +1396,6 @@ fn only_grid_targets_move_to_the_edited_page() {
     );
 }
 
-/// A key-row view whose workflow editor has a draft open on keypad page 2.
 fn view_with_a_draft_on_page_two(cx: &mut gpui::TestAppContext) -> Entity<FunctionRowView> {
     use crate::services::assets::AssetResolver;
     use crate::state::Sources;

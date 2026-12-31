@@ -47,37 +47,30 @@ use super::restore::rollback_start;
 use crate::reprog_controls::{CidReportingChangeEcho, ReprogControlsV4};
 use crate::{ChannelRegistry, DeviceIoGate, DeviceRoute, SharedChannel};
 
-/// How long a reconnected device gets before its diversions are re-issued.
 /// The reconnect broadcast arrives the instant the link is back, occasionally
 /// before the device accepts feature writes again.
 const REARM_SETTLE_DELAY: Duration = Duration::from_millis(200);
 
-/// What the process running a capture session hands it: where inputs go, when
-/// to stop, and the handles that tie the session to the rest of the device
-/// layer.
+/// What the process running a capture session hands it.
 pub struct CaptureHost<'a> {
     /// Receives every [`CapturedInput`] the session decodes.
     pub sink: mpsc::UnboundedSender<CapturedInput>,
     /// Resolves, or is dropped, when the session should restore its controls
-    /// and return. [`CaptureSessionStop::Handoff`] names the route that now
-    /// reaches the same physical device. A session that has not diverted
-    /// anything yet ends with [`CaptureError::Stopped`].
+    /// and return. A session that has not diverted anything yet ends with
+    /// [`CaptureError::Stopped`].
     pub shutdown: oneshot::Receiver<CaptureSessionStop>,
-    /// Where the session publishes its open channel so bounded hardware
-    /// writes reuse it instead of opening a second connection.
+    /// Where the session publishes its open channel.
     pub channel_slot: CaptureChannelSlot,
-    /// Inventory's channel publications: the session runs on the one current
-    /// for its route and stops when that publication is replaced or removed.
+    /// The session stops when the publication it runs on is replaced or removed.
     pub registry: &'a ChannelRegistry,
-    /// Host device-I/O gate: the session refuses to start while it is closed
-    /// and sends nothing until it reopens.
+    /// The session refuses to start while this gate is closed and sends nothing
+    /// until it reopens.
     pub device_io: DeviceIoGate,
 }
 
 impl CaptureHost<'_> {
-    /// The channel inventory currently publishes for `route`, once host
-    /// device I/O is allowed. A registry miss is not retried here: the caller
-    /// runs the session again after a later inventory publication.
+    /// A registry miss is not retried here: the caller runs the session again
+    /// after a later inventory publication.
     pub(super) fn channel_for(&self, route: &DeviceRoute) -> Result<SharedChannel, CaptureError> {
         let shared = self
             .registry
@@ -97,13 +90,11 @@ pub(super) async fn open_device(shared: &SharedChannel) -> Result<Device, Captur
         .map_err(|_| CaptureError::DeviceUnreachable(device_index))
 }
 
-/// Run `read`, which arming does before the first divert, unless the session is
-/// asked to stop first.
-///
 /// An answer that `read` waits for can be lost for good, and the owner of a
-/// stopping session waits for its receiver lease. There is nothing to hand
-/// back yet, so the wait can simply end. `read` must not write to the device: a
-/// write dropped on its way could land after the next session's.
+/// stopping session waits for its receiver lease. Before the first divert
+/// there is nothing to hand back, so the wait can simply end. `read` must not
+/// write to the device: a write dropped on its way could land after the next
+/// session's.
 pub(super) async fn read_until_stopped<T>(
     shutdown: &mut oneshot::Receiver<CaptureSessionStop>,
     read: impl Future<Output = Result<T, CaptureError>>,
@@ -115,8 +106,6 @@ pub(super) async fn read_until_stopped<T>(
     }
 }
 
-/// Whether a session probes a channel that has gone quiet.
-///
 /// A session's channel is the sole delivery path for every control it
 /// diverts, and a channel whose input-report delivery dies (observed on macOS
 /// with concurrent opens of one node: writes accepted, replies and events
@@ -124,25 +113,20 @@ pub(super) async fn read_until_stopped<T>(
 /// nothing to notice.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Liveness {
-    /// Ping the device through the session's channel once it has been wholly
-    /// idle. Consecutive all-silent pings mean the channel, not the device, is
+    /// Consecutive all-silent pings mean the channel, not the device, is
     /// gone: a sleeping or unreachable device can still send an HID++ error
     /// reply, which proves delivery and resets the count. A transport or
     /// setup error proves neither delivery nor silence, so it stops the
     /// session at once. Stopping lets the manager re-arm on a fresh channel.
     Watched,
-    /// Never probe: only inventory replacing the channel ends the session.
     Unwatched,
 }
 
-/// The reporting changes that other clients make on one capture's `0x1b04`
-/// feature (see [`ReprogControlsV4::reporting_changes`]). `Sync` because the
-/// armed capture that holds it is shared across the session's awaits.
+/// `Sync` because the armed capture that holds it is shared across the
+/// session's awaits.
 pub(super) type ReportingChangeStream =
     Pin<Box<dyn Stream<Item = CidReportingChangeEcho> + Send + Sync>>;
 
-/// Subscribe to the reporting changes that other clients make on `controls`.
-///
 /// The event stream does not replay a change made before the subscription.
 /// Arming therefore subscribes before its first diversion write: a change to
 /// an armed control while arming continues then waits in the stream until
@@ -151,32 +135,23 @@ pub(super) fn subscribe_reporting_changes(controls: &ReprogControlsV4) -> Report
     Box::pin(controls.reporting_changes())
 }
 
-/// The device-specific half of a capture session: the controls one session
-/// armed, what their reports mean, and how they are re-armed and handed back.
-/// [`run_capture`] owns the rest.
 pub(super) trait ArmedCapture {
-    /// What this capture is called in the session's logs.
     const NAME: &'static str;
-    /// Whether the session probes its channel once it goes quiet.
     const LIVENESS: Liveness;
 
-    /// Log what was armed, once capture is live.
     fn log_active(&self, device_index: u8, wake_rearm: bool);
 
-    /// Build the handler for every unsolicited report on the session's
-    /// channel. It runs on the channel's read thread, by shared reference.
+    /// The handler runs on the channel's read thread.
     fn report_handler(
         &self,
         device_index: u8,
         sink: mpsc::UnboundedSender<CapturedInput>,
     ) -> impl Fn(&v20::Message) + Send + Sync + 'static;
 
-    /// Build the handler for every raw report read from the node, before the
+    /// The handler sees every raw report read from the node, before the
     /// channel decides what protocol it belongs to — the path by which a
     /// session captures vendor PDUs that share the node with HID++ and never
-    /// parse as messages. It runs on the channel's read thread, by shared
-    /// reference. The default ignores them; sessions that observe a vendor
-    /// protocol override it.
+    /// parse as messages. It runs on the channel's read thread.
     fn raw_report_handler(
         &self,
         _device_index: u8,
@@ -188,52 +163,39 @@ pub(super) trait ArmedCapture {
     /// Forget input state that a device power-cycle invalidated.
     fn reset_input_state(&self) {}
 
-    /// Re-issue every diversion after a wireless reconnect. A failure the next
-    /// reconnection broadcast can retry is logged. `false` ends the session:
-    /// its controls are restored and capture arms again from scratch.
+    /// A failure the next reconnection broadcast can retry is logged. `false`
+    /// ends the session: its controls are restored and capture arms again from
+    /// scratch.
     async fn rearm(&self) -> bool;
 
-    /// Resolve when the session's owner asks this capture to divert a
-    /// different set of controls. Waiting does not consume the request: it
-    /// stays pending until [`Self::retarget`] applies it, so a request that
-    /// arrives while device I/O is suspended is applied after resume. Never
-    /// resolves for a capture whose controls are fixed for its whole session.
+    /// Waiting does not consume the request: it stays pending until
+    /// [`Self::retarget`] applies it, so a request that arrives while device
+    /// I/O is suspended is applied after resume. Never resolves for a capture
+    /// whose controls are fixed for its whole session.
     async fn retarget_requested(&self) {
         std::future::pending::<()>().await;
     }
 
-    /// Divert and hand back controls until the firmware matches the latest
-    /// request, writing only the controls that change. An error ends the
-    /// session through the normal teardown, which hands back every control
-    /// this capture still owns.
+    /// Writes only the controls that change. An error ends the session through
+    /// the normal teardown, which hands back every control this capture still
+    /// owns.
     async fn retarget(&mut self) -> Result<(), CaptureError> {
         Ok(())
     }
 
-    /// The `0x1b04` accessor and every control armed through it, or `None`
-    /// when this capture armed no `0x1b04` control. The session diverts one
-    /// of these again when another client hands it back.
+    /// `None` when this capture armed no `0x1b04` control. The session diverts
+    /// one of these again when another client hands it back.
     fn armed_reporting(&self) -> Option<(&ReprogControlsV4, &[ArmedReporting])>;
 
-    /// Take the subscription to the reporting changes that other clients
-    /// make, which arming took before its first diversion write. `None` when
-    /// this capture can never divert a `0x1b04` control, or once taken.
+    /// `None` when this capture can never divert a `0x1b04` control, or once
+    /// taken.
     fn take_reporting_changes(&mut self) -> Option<ReportingChangeStream>;
 
-    /// Convert all armed firmware state into the one capability that can
-    /// release it. Consuming `self` prevents a session and a restore retry
-    /// from both claiming ownership at once.
+    /// Consuming `self` prevents a session and a restore retry from both
+    /// claiming ownership at once.
     fn into_pending(self, retired: &SharedChannel) -> Option<PendingCaptureRestore>;
 }
 
-/// Run one armed capture on `shared` until it is told to stop or inventory
-/// replaces the channel, then hand every diverted control back.
-///
-/// A normal stop restores every control before returning; transport
-/// replacement or loss may return [`CaptureSessionOutcome::RestorePending`]
-/// for the caller to retry on the current inventory channel.
-/// Failed wake-feature discovery also ends the epoch through this teardown,
-/// allowing the supervisor to retry without leaving capture unable to rearm.
 pub(super) async fn run_capture<A: ArmedCapture>(
     shared: SharedChannel,
     armed: A,
@@ -349,9 +311,6 @@ pub(super) async fn run_listening<A: ArmedCapture>(
     let chan = Arc::clone(shared.channel());
     let device_index = shared.device_index();
 
-    // Publish this device's open channel so hardware writes (DPI, SmartShift,
-    // Fn-lock) reuse it instead of opening the same HID node a second time.
-    // Cleared on the way out.
     if let Ok(mut slot) = channel_slot.write() {
         *slot = Some(shared.clone());
     }
@@ -430,8 +389,6 @@ pub(super) async fn run_listening<A: ArmedCapture>(
     outcome
 }
 
-/// Why an armed session stops once its owner asked it to, or went away.
-///
 /// Shutdown and inventory replacement can become ready on the same turn. Prefer
 /// the typed channel transition so teardown never blindly writes through a
 /// transport already known to be obsolete. A handoff already names the
@@ -448,18 +405,15 @@ fn stop_as_requested(
     }
 }
 
-/// Borrowed state used while monitoring one armed capture session.
 struct CaptureMonitor<'a, A> {
     armed: &'a mut A,
     device_index: u8,
     registry: &'a ChannelRegistry,
     shared: &'a SharedChannel,
-    /// What the listener records, on a [`Liveness::Watched`] session.
+    /// Only on a [`Liveness::Watched`] session.
     activity: Option<&'a ChannelActivity>,
 }
 
-/// The idle watchdog of one watched session: what its listener records, and
-/// the deadline and strike state derived from it.
 struct Watchdog<'a> {
     activity: &'a ChannelActivity,
     liveness: CaptureLiveness,
@@ -473,14 +427,13 @@ impl<'a> Watchdog<'a> {
         }
     }
 
-    /// Start a full idle interval over and clear any strike.
     fn restart(&mut self) {
         self.liveness
             .record_activity(Instant::now(), self.activity.seq());
     }
 }
 
-/// The next report on a watched channel. Never resolves on an unwatched one.
+/// Never resolves on an unwatched channel.
 async fn next_activity(watchdog: Option<&Watchdog<'_>>) -> u64 {
     match watchdog {
         Some(watchdog) => {
@@ -525,8 +478,6 @@ async fn rearm_after_wake<A: ArmedCapture>(
     ))
 }
 
-/// Apply the owner's latest request for diverted controls. A failed write
-/// ends the session, and its teardown hands back every control it owns.
 async fn retarget<A: ArmedCapture>(context: &mut CaptureMonitor<'_, A>) -> Result<(), CaptureStop> {
     context.armed.retarget().await.map_err(|error| {
         warn!(
@@ -539,8 +490,7 @@ async fn retarget<A: ArmedCapture>(context: &mut CaptureMonitor<'_, A>) -> Resul
     })
 }
 
-/// When a watched channel has been idle for a full interval. Never resolves
-/// on an unwatched one.
+/// Never resolves on an unwatched channel.
 async fn idle_deadline(watchdog: Option<&Watchdog<'_>>) {
     match watchdog {
         Some(watchdog) => tokio::time::sleep_until(watchdog.liveness.idle_deadline()).await,
@@ -548,11 +498,6 @@ async fn idle_deadline(watchdog: Option<&Watchdog<'_>>) {
     }
 }
 
-/// Keep a capture session alive and reapply its volatile diversions whenever
-/// the device announces a reconnect or another client hands a control back,
-/// and change the diverted controls in place when the owner asks for a
-/// different set. Returns only the typed reason capture stopped; restoration
-/// performs a fresh registry lookup after monitoring.
 async fn monitor<A: ArmedCapture>(
     mut context: CaptureMonitor<'_, A>,
     wireless: Option<WirelessDeviceStatusFeature>,
@@ -661,8 +606,6 @@ async fn monitor<A: ArmedCapture>(
     }
 }
 
-/// Ping the device through the session's channel, and classify the result.
-///
 /// A stop can cancel this ping, and an abandoned request holds back a different
 /// one with the same header. So this is the probe that opening a device sends,
 /// which may go out at once.

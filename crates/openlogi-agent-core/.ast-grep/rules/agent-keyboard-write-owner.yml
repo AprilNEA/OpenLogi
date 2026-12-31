@@ -14,7 +14,7 @@ files:
 ignores:
   - crates/openlogi-agent-core/src/hardware.rs
   - crates/openlogi-agent-core/src/hardware/disable_keys.rs
-  - crates/openlogi-agent-core/src/orchestrator.rs
+  - crates/openlogi-agent-core/src/orchestrator/shared_handles.rs
 rule:
   all:
     - kind: call_expression

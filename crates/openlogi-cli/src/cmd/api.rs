@@ -212,8 +212,7 @@ fn key_brightness(
     }))
 }
 
-/// Whether the agent measured the device at `route` and found that software
-/// cannot set its key layout. Unmeasured capabilities are not a refusal.
+/// Unmeasured capabilities are not a refusal.
 fn measured_without_os_layout(snapshot: &AgentSnapshot, route: &DeviceRoute) -> bool {
     snapshot.inventory.iter().any(|inventory| {
         inventory.paired.iter().any(|paired| {
@@ -319,7 +318,6 @@ async fn execute(
     Ok(result)
 }
 
-/// Ask the agent to load `config.toml` again after an edit made outside it.
 async fn reload(client: &AgentClient) -> Result<Value, ApiError> {
     match agent::call(client.reload_config(context::current())).await {
         Ok(Ok(())) => Ok(json!({ "reloaded": true })),
@@ -334,7 +332,6 @@ async fn reload(client: &AgentClient) -> Result<Value, ApiError> {
     }
 }
 
-/// Read the Fn lock, or set it to `set` first and check that it took.
 async fn fn_lock(
     client: &AgentClient,
     route: DeviceRoute,
@@ -370,8 +367,7 @@ async fn fn_lock(
     }))
 }
 
-/// Read the DPI, or set it to `set` first and check that it took. A save
-/// staged the requested DPI when it was prepared.
+/// A save staged the requested DPI when it was prepared.
 async fn dpi(
     client: &AgentClient,
     route: DeviceRoute,
@@ -442,8 +438,7 @@ async fn report_rate(
     }))
 }
 
-/// Read the Easy-Switch channels, or rename the computer on `rename`'s
-/// one-based channel first.
+/// `rename`'s channel is one-based.
 async fn easy_switch(
     client: &AgentClient,
     route: DeviceRoute,

@@ -1,5 +1,3 @@
-//! Validated operating-system launch targets.
-
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -43,8 +41,7 @@ impl ApplicationTarget {
         Ok(Self { path, display_name })
     }
 
-    /// Platform path or URL passed to the operating system. A leading `~` is
-    /// expanded by the injector immediately before opening.
+    /// A leading `~` is expanded by the injector immediately before opening.
     #[must_use]
     pub fn path(&self) -> &str {
         &self.path

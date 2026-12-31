@@ -95,8 +95,7 @@ pub async fn run(args: ControlsArgs) -> Result<()> {
     Ok(())
 }
 
-/// The volatile reporting bits and remap of one control, or `?` when the
-/// device would not read them back.
+/// `None` when the device would not read them back.
 struct ReportingDisplay(Option<CidReporting>);
 
 impl fmt::Display for ReportingDisplay {

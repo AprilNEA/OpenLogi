@@ -10,26 +10,21 @@ use super::inspector::{InvalidDrafts, ShortcutMode};
 use super::thumbwheel::ThumbwheelDirection;
 use crate::features::binding_editor::ShortcutRecorder;
 
-/// The binding editor's mode. Transitions consume the mode and return the
-/// next one, so whatever leaves a mode drops what it held: closing the
-/// picker, selecting another control or switching devices drops a
-/// [`ShortcutRecorder`], and with it the key interception it installed.
+/// Transitions consume the mode and return the next one, so whatever leaves a
+/// mode drops what it held: closing the picker, selecting another control or
+/// switching devices drops a [`ShortcutRecorder`], and with it the key
+/// interception it installed.
 #[derive(Default)]
 pub(super) enum EditorMode {
-    /// No control is selected; the inspector summarizes the profile.
     #[default]
     Idle,
-    /// The inspector edits a control, with the action picker closed.
     Selected(Selection),
-    /// The action picker is open on the selection.
     PickerOpen {
         selection: Selection,
         drafts: PickerDrafts,
-        /// Whether the tap (or button) action card is expanded. The thumb
-        /// wheel's rotation editor can hold drafts with this false.
+        /// The thumb wheel's rotation editor can hold drafts with this false.
         tap_disclosed: bool,
     },
-    /// The open picker's Record button waits for the next key press.
     Recording {
         selection: Selection,
         drafts: PickerDrafts,
@@ -40,8 +35,6 @@ pub(super) enum EditorMode {
 }
 
 impl EditorMode {
-    /// Edit `control`, with the picker closed. Selecting the control already
-    /// edited changes nothing.
     pub(super) fn select(self, control: MouseControlId) -> Self {
         if self.control() == Some(control) {
             self
@@ -50,8 +43,6 @@ impl EditorMode {
         }
     }
 
-    /// Show `direction` in the selected button's gesture inspector, with the
-    /// picker closed.
     pub(super) fn select_gesture_direction(self, direction: GestureDirection) -> Self {
         let mut mode = self.close_picker();
         if let Self::Selected(selection) = &mut mode {
@@ -60,7 +51,6 @@ impl EditorMode {
         mode
     }
 
-    /// Open the picker on the selection with fresh drafts.
     pub(super) fn open_picker(self) -> Self {
         match self {
             Self::Selected(selection) => Self::PickerOpen {
@@ -82,7 +72,6 @@ impl EditorMode {
         }
     }
 
-    /// Close the picker, ending any recording.
     pub(super) fn close_picker(self) -> Self {
         match self {
             Self::PickerOpen {
@@ -105,8 +94,6 @@ impl EditorMode {
         }
     }
 
-    /// Start recording with the recorder `start` returns, or end the
-    /// recording in progress. Only an open picker records.
     pub(super) fn toggle_recording(self, start: impl FnOnce() -> ShortcutRecorder) -> Self {
         match self {
             Self::PickerOpen {
@@ -124,7 +111,6 @@ impl EditorMode {
         }
     }
 
-    /// End the recording in progress, keeping the picker open.
     pub(super) fn stop_recording(self) -> Self {
         match self {
             Self::Recording {
@@ -163,7 +149,6 @@ impl EditorMode {
         self.selection().map(Selection::control)
     }
 
-    /// The open picker's drafts, or `None` while the picker is closed.
     pub(super) fn drafts(&self) -> Option<&PickerDrafts> {
         match self {
             Self::PickerOpen { drafts, .. } | Self::Recording { drafts, .. } => Some(drafts),
@@ -182,7 +167,6 @@ impl EditorMode {
         matches!(self, Self::Recording { .. })
     }
 
-    /// Whether the tap or button action card is expanded (not the rotation list).
     pub(super) fn tap_disclosed(&self) -> bool {
         match self {
             Self::PickerOpen { tap_disclosed, .. } | Self::Recording { tap_disclosed, .. } => {
@@ -192,9 +176,8 @@ impl EditorMode {
         }
     }
 
-    /// Open or close the thumb wheel's rotation-preset list. Idle and any
-    /// other control ignore the request: only the wheel keeps that list, so
-    /// an open list beside a button or an empty inspector cannot exist.
+    /// Only the wheel keeps that list, so an open list beside a button or an empty
+    /// inspector cannot exist.
     pub(super) fn set_thumbwheel_presets(mut self, open: bool) -> Self {
         if let Some(selection) = self.selection_mut() {
             selection.set_presets(open);
@@ -261,8 +244,6 @@ impl EditorMode {
         self
     }
 
-    /// The press-force slider, while the haptic panel is selected and its
-    /// inspector shows one.
     pub(super) fn press_force(&self) -> Option<&ForceSensingSlider> {
         match self.selection()? {
             Selection::HapticPanel { press_force, .. } => press_force.as_ref(),
@@ -270,8 +251,6 @@ impl EditorMode {
         }
     }
 
-    /// The haptic panel's slider slot, or `None` while another control or
-    /// none is selected.
     pub(super) fn press_force_mut(&mut self) -> Option<&mut Option<ForceSensingSlider>> {
         match self.selection_mut()? {
             Selection::HapticPanel { press_force, .. } => Some(press_force),
@@ -280,9 +259,8 @@ impl EditorMode {
     }
 }
 
-/// Whether the thumb wheel's rotation-preset list is expanded. The action
-/// picker on that control edits the capacitive tap, so the list has its own
-/// disclosure.
+/// The action picker on the thumb wheel edits the capacitive tap, so the list
+/// has its own disclosure.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum PresetList {
     #[default]
@@ -290,24 +268,18 @@ pub(super) enum PresetList {
     Open,
 }
 
-/// The control the inspector edits, with what only that control keeps.
 /// [`EditorMode::select`] builds it from the control, so the haptic panel is
 /// always [`Self::HapticPanel`].
 pub(super) enum Selection {
-    /// The thumb wheel. Its rotation-preset list opens on its own.
     Thumbwheel {
         presets: PresetList,
-        /// The direction the rotation picker's custom section binds.
         custom_direction: ThumbwheelDirection,
     },
-    /// A button, with the direction its gesture inspector shows while the
-    /// button is in gesture mode. Whether it is lives in `AppState`.
+    /// Whether the button is in gesture mode lives in `AppState`.
     Button {
         button: ButtonId,
         direction: GestureDirection,
     },
-    /// The haptic panel: a button that also keeps the press-force slider
-    /// while its inspector shows one.
     HapticPanel {
         direction: GestureDirection,
         press_force: Option<ForceSensingSlider>,
@@ -339,8 +311,6 @@ impl Selection {
             })
     }
 
-    /// The selected button and its gesture direction, or `None` for the
-    /// thumb wheel.
     pub(super) fn button(&self) -> Option<(ButtonId, GestureDirection)> {
         match self {
             Self::Thumbwheel { .. } => None,
@@ -363,7 +333,6 @@ impl Selection {
         }
     }
 
-    /// Whether this is the thumb wheel with its rotation-preset list open.
     pub(super) fn thumbwheel_presets_open(&self) -> bool {
         matches!(
             self,
@@ -374,7 +343,6 @@ impl Selection {
         )
     }
 
-    /// Expand or collapse the rotation-preset list. A button ignores it.
     fn set_presets(&mut self, open: bool) {
         if let Self::Thumbwheel { presets, .. } = self {
             *presets = if open {
@@ -385,7 +353,6 @@ impl Selection {
         }
     }
 
-    /// The direction the rotation picker's custom section binds.
     pub(super) fn thumbwheel_custom_direction(&self) -> Option<ThumbwheelDirection> {
         match self {
             Self::Thumbwheel {
@@ -405,10 +372,6 @@ impl Selection {
     }
 }
 
-/// What the open picker's custom-action editors hold besides their text:
-/// the Tap / Hold choice, the thumb-wheel direction a custom action binds,
-/// and which editors rejected their last Add. A newly opened picker starts
-/// from the default.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct PickerDrafts {
     pub shortcut_mode: ShortcutMode,

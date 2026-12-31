@@ -190,7 +190,6 @@ fn transient_thumbwheel_pair_stays_in_memory_without_persistence() {
     assert!(config.stored_bindings("missing").is_empty());
 }
 
-/// A known mouse with `app`'s profile open for editing.
 fn state_editing(app: &str) -> AppState {
     let mut state = state_with_a_known_mouse();
     let _ = state.set_editing_app(Some(app.to_string()));
@@ -346,10 +345,9 @@ fn clearing_a_thumbwheel_override_drops_both_directions() {
 
 #[test]
 fn gesture_mode_is_not_editable_from_inside_a_per_app_profile() {
-    // The trap this guards: `set_gesture_mode` writes the device's global
-    // bindings, so honouring it here would change every application from a
-    // panel labelled with one. A per-app entry is `Action`-valued and has no
-    // per-direction shape to promote into.
+    // The trap this guards: `set_gesture_mode` writes the device's global bindings,
+    // so honouring it here would change every application from a panel labelled
+    // with one.
     let mut state = state_editing("com.apple.Safari");
 
     let _ = state.commit_gesture_mode(ButtonId::DpiToggle, true);
@@ -405,8 +403,7 @@ fn dpi_gesture_enablement_requires_measured_support_but_preserves_stored_maps() 
             Some(&Action::Paste)
         );
 
-        // A stored map survives a missing/negative capability snapshot and
-        // remains editable and removable, but cannot be newly enabled.
+        // A stored map survives a missing/negative capability snapshot.
         state
             .config
             .edit(|config| config.set_gesture_mode(KNOWN_MOUSE_KEY, ButtonId::DpiToggle, true));
@@ -539,9 +536,6 @@ fn middle_click_gesture_can_be_edited_disabled_and_reenabled() {
 
 #[test]
 fn gesture_maps_cover_every_gesture_mode_button() {
-    // With per-button gesture mode, the GUI's display maps carry one entry
-    // per gesture-mode button: the dedicated button's seeded default map
-    // plus a promoted OS-hook button's stored map — simultaneously.
     use openlogi_core::binding::{ButtonId, GestureDirection};
 
     let mut config = Config::default();

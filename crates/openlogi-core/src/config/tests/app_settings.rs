@@ -1,5 +1,3 @@
-//! The `[app]` block: defaults, opt-ins, scale, gallery layout and asset source.
-
 use super::*;
 use crate::update_feed::UpdateChannel;
 

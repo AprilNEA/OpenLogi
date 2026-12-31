@@ -16,22 +16,16 @@ use crate::{
     protocol::v20::{self, Hidpp20Error},
 };
 
-/// The "do not change" sentinel for the backlight effect in `setBacklightConfig`.
 const EFFECT_UNCHANGED: u8 = 0xff;
 
-/// Bit offset of the 2-bit backlight mode inside the options field.
-///
-/// The width is unresolved. Logi Options+ 2.8 (static analysis) reads and
-/// writes a three-bit mode at bits 3..=5; Solaar reads two bits, as this crate
-/// does. Bit 5 therefore stays in [`BacklightOptions`] on a read and goes back
-/// as read on a write, so neither reading loses it.
+/// The width of the mode is unresolved. Logi Options+ 2.8 (static analysis)
+/// reads and writes a three-bit mode at bits 3..=5; Solaar reads two bits, as
+/// this crate does. Bit 5 therefore stays in [`BacklightOptions`] on a read and
+/// goes back as read on a write, so neither reading loses it.
 const MODE_SHIFT: u16 = 3;
-/// Mask of the backlight-mode bits inside the options field.
 const MODE_MASK: u16 = 0b11 << MODE_SHIFT;
 
 bitflags::bitflags! {
-    /// Backlight options and capability bits from `getBacklightConfig`.
-    ///
     /// The low bits are the currently enabled options; the high bits report
     /// which options and modes the device supports. The 2-bit backlight mode
     /// occupies bits 3..=4 and is exposed separately as [`BacklightMode`].
@@ -62,8 +56,7 @@ bitflags::bitflags! {
 }
 
 bitflags::bitflags! {
-    /// The set of predefined effects a device supports, from
-    /// `getBacklightConfig`.
+    /// The predefined effects a device supports.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "serde", derive(serde::Serialize))]
     pub struct BacklightEffectList: u16 {
@@ -174,8 +167,7 @@ pub struct BacklightConfig {
     pub duration_not_powered: u16,
 }
 
-/// Backlight configuration to write with
-/// [`BacklightFeature::set_backlight_config`].
+/// Configuration to write with [`BacklightFeature::set_backlight_config`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct SetBacklightConfig {
@@ -190,8 +182,7 @@ pub struct SetBacklightConfig {
     /// this crate does not model, go back as the device reported them. The
     /// high (capability) byte is read-only and is not sent.
     pub options: BacklightOptions,
-    /// Mode to select. [`BacklightMode::TemporaryManual`] cannot be set by
-    /// software.
+    /// Mode to select.
     pub mode: BacklightMode,
     /// Effect to apply, or `None` to leave the current effect unchanged.
     pub effect: Option<BacklightEffect>,
@@ -270,10 +261,8 @@ pub struct BacklightInfoUpdate {
 #[derive(Feature)]
 #[creatable(id = 0x1982, version = 3)]
 pub struct BacklightFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 
-    /// Publishes decoded events to listeners.
     events: EventSource<BacklightEvent>,
 }
 
@@ -290,7 +279,6 @@ impl DecodeEvent for BacklightEvent {
 }
 
 impl BacklightConfig {
-    /// Decodes a long `getBacklightConfig` reply.
     fn from_payload(payload: &[u8; 16]) -> Result<Self, Hidpp20Error> {
         let raw_options = u16::from_le_bytes([payload[1], payload[2]]);
         Ok(Self {
@@ -311,11 +299,7 @@ impl BacklightConfig {
 }
 
 impl SetBacklightConfig {
-    /// Encodes the long `setBacklightConfig` request.
     fn to_payload(self) -> [u8; 16] {
-        // Request byte 1 is the low byte of the options field with the mode
-        // in bits 3..=4. Every other bit of that byte comes from `options`,
-        // so the bits this crate does not model go back as read.
         let [options_low, _capabilities] = (self.options.bits() & !MODE_MASK).to_le_bytes();
         let options_byte = options_low | (u8::from(self.mode) << MODE_SHIFT);
         let [out_lo, out_hi] = self.duration_hands_out.to_le_bytes();
@@ -342,23 +326,18 @@ impl SetBacklightConfig {
 }
 
 impl BacklightFeature {
-    /// Whether an unsolicited report with `function_id` is the keyboard's
-    /// `backlightInfoEvent`, sent when its backlight changes on the device —
+    /// `backlightInfoEvent`, sent when the backlight changes on the device —
     /// the backlight keys, the ambient-light sensor, or the battery.
     ///
     /// Logi Options+ 2.8 (`Feature1982Backlight::onFeatureReport`) accepts
-    /// event `0` only, as `BacklightEvent::decode` does. Deliberately
-    /// independent of the payload, like
-    /// `ExtendedDpiFeature::is_parameters_broadcast`: a listener re-reads the
-    /// state with [`Self::get_backlight_config`] and
+    /// event `0` only. Deliberately independent of the payload: a listener
+    /// re-reads the state with [`Self::get_backlight_config`] and
     /// [`Self::get_backlight_info`].
     #[must_use]
     pub const fn is_info_broadcast(function_id: u8) -> bool {
         function_id == 0
     }
 
-    /// Retrieves the current backlight configuration.
-    ///
     /// The reply must be long: a short one would zero-fill the level and the
     /// durations, and callers write this value back to non-volatile memory.
     pub async fn get_backlight_config(&self) -> Result<BacklightConfig, Hidpp20Error> {
@@ -369,9 +348,6 @@ impl BacklightFeature {
     }
 
     /// Writes the backlight configuration persistently (to non-volatile memory).
-    ///
-    /// Option bits that [`BacklightOptions`] does not name are sent as given;
-    /// see [`SetBacklightConfig::options`].
     pub async fn set_backlight_config(
         &self,
         config: SetBacklightConfig,
@@ -380,8 +356,6 @@ impl BacklightFeature {
         Ok(())
     }
 
-    /// Retrieves general backlight information and out-of-box durations.
-    ///
     /// The reply must be long; a short one carries no durations.
     pub async fn get_backlight_info(&self) -> Result<BacklightInfo, Hidpp20Error> {
         let v20::Message::Long(_, payload) = self.endpoint.call(2, [0; 3]).await? else {
@@ -428,20 +402,12 @@ mod tests {
         BacklightOptions, BacklightStatus, SetBacklightConfig,
     };
 
-    /// `getBacklightConfig` options-byte value of `WOW`.
     const WOW: u8 = 1 << 0;
-    /// `getBacklightConfig` options-byte value of `PWR_SAVE`.
     const PWR_SAVE: u8 = 1 << 2;
-    /// Automatic mode in bits 3..=4.
     const AUTOMATIC: u8 = 1 << 3;
-    /// Permanent-manual mode in bits 3..=4.
     const PERMANENT: u8 = 3 << 3;
-    /// Bits 5..=7 of the options byte, which have no flag.
     const UNMODELLED: u8 = 0b1110_0000;
 
-    /// A long `getBacklightConfig` reply with options byte `options_low`:
-    /// enabled, the sensor, a held level and battery saving supported, level
-    /// 4, and durations 0x0001 / 0x0002 / 0x0003 / 0x0405.
     fn config_reply(options_low: u8) -> [u8; 16] {
         let mut payload = [0; 16];
         payload[0] = 1;
@@ -456,8 +422,6 @@ mod tests {
         payload
     }
 
-    /// The `setBacklightConfig` request for [`config_reply`]'s durations with
-    /// these leading bytes; the effect is "do not change".
     fn request(enabled: u8, options_byte: u8, level: u8) -> [u8; 16] {
         [
             enabled,
@@ -479,7 +443,6 @@ mod tests {
         ]
     }
 
-    /// The request that writes `config` back as read.
     fn written_back(config: &BacklightConfig) -> SetBacklightConfig {
         SetBacklightConfig {
             enabled: config.enabled,
@@ -507,7 +470,6 @@ mod tests {
 
     #[test]
     fn decodes_options_and_mode_split() {
-        // WOW enabled, permanent-manual mode and bit 5.
         let config =
             BacklightConfig::from_payload(&config_reply(WOW | PERMANENT | (1 << 5))).unwrap();
 
@@ -517,8 +479,6 @@ mod tests {
                 .options
                 .contains(BacklightOptions::AUTO_MODE_SUPPORTED)
         );
-        // The mode bits do not leak into the options; bit 5 is not read as
-        // mode and stays in the options as an unnamed bit.
         assert_eq!(config.options.bits().to_le_bytes()[0], WOW | (1 << 5));
     }
 
@@ -557,7 +517,6 @@ mod tests {
                 },
                 request(1, read, 2),
             ),
-            // A mode change rewrites bits 3..=4 only.
             (
                 "mode",
                 SetBacklightConfig {
@@ -566,7 +525,6 @@ mod tests {
                 },
                 request(1, UNMODELLED | PERMANENT | WOW, 4),
             ),
-            // Bits 3..=4 come from `mode`, never from `options`.
             (
                 "stray mode bits",
                 SetBacklightConfig {

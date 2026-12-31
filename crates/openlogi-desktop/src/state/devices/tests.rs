@@ -67,9 +67,8 @@ fn direct_inventory(model_info: DeviceModelInfo) -> DeviceInventory {
     }
 }
 
-/// The same mouse, paired to a Bolt receiver — reachable by receiver UID
-/// and slot. Shares `unit_id` and `online: true` with [`cabled_inventory`]
-/// so both routes resolve to the same physical device.
+/// Shares `unit_id` and `online: true` with [`cabled_inventory`] so both routes
+/// resolve to the same physical device.
 fn receiver_inventory() -> DeviceInventory {
     DeviceInventory {
         receiver: ReceiverInfo {
@@ -100,10 +99,6 @@ fn receiver_inventory() -> DeviceInventory {
     }
 }
 
-/// The same mouse, attached directly over a cable — reachable by its own
-/// vendor/product id. Shares `unit_id` and `online: true` with
-/// [`receiver_inventory`] so both routes resolve to the same physical
-/// device.
 fn cabled_inventory() -> DeviceInventory {
     DeviceInventory {
         receiver: ReceiverInfo {
@@ -134,14 +129,10 @@ fn cabled_inventory() -> DeviceInventory {
     }
 }
 
-/// Build the device list and fold it the way
-/// [`super::super::AppState::merge_inventory_snapshot`] does on every
-/// refresh. This calls the real [`fold_by_inventory_key`] that method
-/// uses, so the two cannot drift; the rest of that method (transient
-/// adoption, miss grace, prior-selection carry-over) is deliberately not
-/// reproduced. Folding alone is enough to prove [`build_device_list`]
-/// resolves one config key for a device sighted on two routes in the same
-/// snapshot.
+/// Calls the real [`fold_by_inventory_key`] that
+/// [`super::super::AppState::merge_inventory_snapshot`] uses, so the two cannot
+/// drift; the rest of that method (transient adoption, miss grace,
+/// prior-selection carry-over) is deliberately not reproduced.
 fn records_from(config: &Config, inventories: &[DeviceInventory]) -> Vec<DeviceRecord> {
     let resolver = AssetResolver::new();
     let list = build_device_list(inventories, &[], &resolver, config, &[]);
@@ -174,9 +165,8 @@ fn records_keep_the_registered_receiver_family() {
     }
 }
 
-/// The family names the receiver behind the route, so an adopted card takes
-/// it from the live sighting together with the route: a mouse last seen on a
-/// Lightspeed receiver and now on its cable has no receiver family.
+/// A mouse last seen on a Lightspeed receiver and now on its cable has no
+/// receiver family.
 #[test]
 fn an_adopted_card_takes_its_receiver_family_from_the_live_route() {
     let mut known = online_record("unit:6be9d300");
@@ -236,10 +226,7 @@ pub(super) fn online_record(key: &str) -> DeviceRecord {
 
 #[test]
 fn folding_two_records_of_one_device_keeps_the_online_one() {
-    // The surviving record carries the route every HID++ write goes to.
-    // Picking the sleeping one writes into a dead link while the device is
-    // in active use — and the UI shows it offline while the user is using
-    // it. Insertion order must not decide this, so both are tried.
+    // Insertion order must not decide this, so both are tried.
     for live_first in [true, false] {
         let live = online_record("unit:6be9d300");
         let mut asleep = online_record("unit:6be9d300");
@@ -303,9 +290,8 @@ fn receiver_only_config() -> Config {
 
 #[test]
 fn a_receiver_paired_device_still_reads_its_pre_upgrade_entry() {
-    // Straight after the schema-5 upgrade the settings are under the
-    // receiver key the migration deliberately left alone, and only the
-    // GUI ever folds them. Until it does, that key is the answer.
+    // Straight after the schema-5 upgrade the settings are under the receiver key
+    // the migration deliberately left alone, and only the GUI ever folds them.
     let config = receiver_only_config();
     let records = records_from(&config, &[receiver_inventory()]);
     assert_eq!(records.len(), 1, "got {records:#?}");
@@ -319,9 +305,6 @@ fn a_receiver_paired_device_still_reads_its_pre_upgrade_entry() {
 
 #[test]
 fn adoption_folds_the_pre_upgrade_entry_and_converges() {
-    // Adoption keys off the record's canonical key, not its current
-    // `config_key`. Folding onto `config_key` would fold the legacy entry
-    // onto itself and nothing would ever move.
     let mut config = receiver_only_config();
     let resolver = AssetResolver::new();
     let list = build_device_list(&[receiver_inventory()], &[], &resolver, &config, &[]);
@@ -470,9 +453,6 @@ fn saved_custom_name_identifies_the_device_without_replacing_its_model_name() {
 
 #[test]
 fn offline_record_is_present_but_inert() {
-    // A persisted identity renders as an offline card that still carries its
-    // measured capabilities (so its panels show) but no route (so writes are
-    // no-ops until it wakes).
     let id = mouse_identity("MX Master 3S");
     let resolver = AssetResolver::new();
     let rec = offline_record("2b034", &id, &resolver);
@@ -515,9 +495,7 @@ fn offline_standalone_record_keeps_registry_and_physical_keys() {
 
 #[test]
 fn known_devices_are_appended_only_when_absent_from_live() {
-    // "A" is live; "B" is known-but-asleep. The union keeps the live "A"
-    // untouched and adds "B" back as an offline placeholder — the core of
-    // the #159 fix: a sleeping device never drops out of the list.
+    // The core of the #159 fix: a sleeping device never drops out of the list.
     let mut list = vec![online_record("A")];
     let a = mouse_identity("live A overwritten?");
     let b = mouse_identity("asleep B");
@@ -624,8 +602,6 @@ fn persisted_selection_does_not_target_transient_identity() {
 
 #[test]
 fn placeholders_for_absent_receivers_are_hidden() {
-    // The work receiver's mouse must not haunt the list at home: with its
-    // receiver unplugged the device is unreachable, so no card is shown.
     let id = mouse_identity("MX Master 3S");
     let resolver = AssetResolver::new();
     let mut list = Vec::new();
@@ -649,10 +625,8 @@ fn placeholders_for_absent_receivers_are_hidden() {
 
 #[test]
 fn adopted_placeholder_is_hidden_when_its_linked_receiver_is_absent() {
-    // Once a Bolt device is adopted its entry key becomes its own
-    // identity (`unit:…`), not `receiver:<uid>:slot:<n>` — reachability
-    // must be resolved through the entry's `links`, not its key, or the
-    // work receiver's mouse haunts the list at home again.
+    // Reachability must be resolved through the entry's `links`, not its key, or
+    // the work receiver's mouse haunts the list at home again.
     let mut config = Config::default();
     let mut device = DeviceConfig::default();
     device
@@ -684,10 +658,7 @@ fn adopted_placeholder_is_hidden_when_its_linked_receiver_is_absent() {
 
 #[test]
 fn adopted_placeholder_stays_visible_with_a_non_receiver_link_too() {
-    // A device seen both over a receiver and directly by cable is not
-    // unreachable just because its receiver link's receiver is absent —
-    // the recorded direct route might still reach it. Hiding the card
-    // would dent the very "a sleeping device never drops out of the
+    // Hiding the card would dent the very "a sleeping device never drops out of the
     // list" invariant this function exists to uphold.
     let mut config = Config::default();
     let mut device = DeviceConfig::default();
@@ -793,15 +764,11 @@ fn asset_kind_overrides_a_misreporting_hid_kind() {
 
 #[test]
 fn hid_kind_is_used_without_a_modelled_asset() {
-    // No asset, or an asset whose type we don't model → keep the HID kind.
     assert_eq!(effective_kind(DeviceKind::Mouse, None), DeviceKind::Mouse);
 }
 
 #[test]
 fn webcams_are_appended_as_camera_records() {
-    // A discovered UVC webcam joins the list as a routeless Camera record.
-    // With a USB serial the config key is port-stable; capture_id keeps the
-    // OS open id the preview needs.
     let camera = Camera {
         name: "Logitech StreamCam".to_string(),
         unique_id: "0x1123000046d0893".to_string(),
@@ -870,9 +837,6 @@ fn webcam_config_key_survives_a_usb_port_change() {
 
 #[test]
 fn two_serial_less_same_model_cameras_stay_distinct() {
-    // Hardware settings share the model key (no USB serial to go on), but
-    // inventory and user-facing identity use capture_id so both remain
-    // independently selectable and nameable.
     let a = Camera {
         name: "Logitech StreamCam".to_string(),
         unique_id: "0x1123000046d0893".to_string(),

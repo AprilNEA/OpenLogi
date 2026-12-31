@@ -1,5 +1,3 @@
-//! Compact transient keyboard-backlight indicator.
-
 use gpui::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, IntoElement, ParentElement,
     Render, Size, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
@@ -25,8 +23,8 @@ impl BacklightView {
 impl Render for BacklightView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let max_level = max_backlight_level(self.observation.levels);
-        // The settings app's own "Backlight" label, already translated in
-        // every catalog; the level and its maximum are plain numbers.
+        // The settings app's own "Backlight" label, already translated in every
+        // catalog.
         let level = format!(
             "{} {} / {}",
             rust_i18n::t!("device.backlight"),
@@ -60,8 +58,6 @@ impl Render for BacklightView {
                                     max_level,
                                 )))
                             .rounded(px(4.0))
-                            // The brand accent, as the settings app and the
-                            // lock-key glyph paint it.
                             .bg(color::accent()),
                     ),
             )
@@ -93,13 +89,10 @@ pub(crate) fn window_options(cx: &mut App) -> WindowOptions {
     }
 }
 
-/// Localized OS window title for the keyboard-backlight indicator window.
 pub(crate) fn window_title() -> String {
     rust_i18n::t!("overlay.backlight_window_title").into_owned()
 }
 
-/// Open the backlight indicator with the captured backend's preferred surface,
-/// falling back to its ordinary window if the preferred surface cannot open.
 pub(crate) async fn open_window<H>(
     options: WindowOptions,
     backend: IndicatorBackend,
@@ -113,9 +106,6 @@ pub(crate) async fn open_window<H>(
     platform::open_first(alternatives, open).await
 }
 
-/// Show `observation`, update the open indicator in place, or close it when
-/// `observation.visible` is `false`.
-///
 /// Await it before presenting the next observation: until it resolves, a
 /// window it asked for is not open yet, so the next call could neither update
 /// nor close it.

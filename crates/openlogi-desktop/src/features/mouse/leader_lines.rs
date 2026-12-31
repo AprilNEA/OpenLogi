@@ -1,9 +1,4 @@
-//! Canvas-painted leader lines from each hotspot to its side-label anchor.
-//!
-//! Each polyline is hotspot-centre → 45° run to the card's height → straight
-//! into the card, like a routed trace. A card level with its control gets a
-//! single straight line. The control being interacted with gets a blue,
-//! thicker line; the other controls keep muted lines so their mapping remains
+//! Controls not being interacted with keep muted lines so their mapping remains
 //! visible.
 
 use gpui::{Bounds, PathBuilder, Pixels, Point, Window, hsla, point, px, rgb};
@@ -27,16 +22,15 @@ pub enum Side {
 pub struct Label {
     pub(crate) id: MouseControlId,
     pub side: Side,
-    /// Y of the label anchor, in mouse-canvas coords (i.e. relative to the
-    /// canvas's top-left, not the mouse silhouette's top-left).
+    /// In mouse-canvas coords (i.e. relative to the canvas's top-left, not the
+    /// mouse silhouette's top-left).
     pub y: f32,
 }
 
-/// Geometry the view supplies once per render. `mouse_origin` is the
-/// silhouette's top-left in *canvas-local* coords; `card_edge_inset` is
-/// how far the card's inner edge sits from the mouse silhouette's
-/// matching side (symmetric across left / right since the gutter is the
-/// same width on either side). Bundled into a struct so [`paint`] and
+/// `mouse_origin` is the silhouette's top-left in *canvas-local* coords;
+/// `card_edge_inset` is how far the card's inner edge sits from the mouse
+/// silhouette's matching side (symmetric across left / right since the gutter
+/// is the same width on either side). Bundled into a struct so [`paint`] and
 /// [`paint_one`] don't trip clippy's argument-count limit.
 #[derive(Debug, Clone, Copy)]
 pub struct Geometry {
@@ -45,10 +39,10 @@ pub struct Geometry {
     pub card_edge_inset: f32,
 }
 
-/// Paint every leader line. Hotspot coords are mouse-local; label `y`
-/// is canvas-local. Everything is converted to window-absolute before
-/// being handed to `PathBuilder` — `paint_path` expects absolute coords
-/// and there is no implicit canvas-to-window transform.
+/// Hotspot coords are mouse-local; label `y` is canvas-local. Everything is
+/// converted to window-absolute before being handed to `PathBuilder` —
+/// `paint_path` expects absolute coords and there is no implicit
+/// canvas-to-window transform.
 pub fn paint(
     canvas_bounds: Bounds<Pixels>,
     geometry: Geometry,
@@ -85,9 +79,8 @@ fn paint_one(
         mouse_w,
         card_edge_inset,
     } = geometry;
-    // Mouse silhouette's top-left in window-absolute coords. Every other
-    // coordinate is derived from this so we don't accidentally mix
-    // coordinate systems again.
+    // Window-absolute. Every other coordinate is derived from this so we don't
+    // accidentally mix coordinate systems again.
     let mouse_screen = canvas_screen_origin + mouse_origin_local;
 
     let points = route(
@@ -119,10 +112,8 @@ fn paint_one(
     }
 }
 
-/// A leader's corners in mouse-local coordinates: from the hotspot centre a
-/// 45° run to the card's height `label_y`, then straight to the card's
-/// mouse-facing edge, `card_edge_inset` outside the silhouette. The run ends
-/// at most [`STUB`] past the silhouette; further out it steepens instead.
+/// In mouse-local coordinates, from the hotspot centre to the card's
+/// mouse-facing edge, `card_edge_inset` outside the silhouette.
 pub fn route(
     (hx, hy): (f32, f32),
     side: Side,

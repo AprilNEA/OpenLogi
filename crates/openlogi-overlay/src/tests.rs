@@ -32,9 +32,8 @@ fn the_shared_catalog_is_wired_up() {
     assert_ne!(rust_i18n::t!(KEY), KEY);
 }
 
-/// A notice names a device that has no name by its kind. A kind whose key is
-/// missing from the catalog would show the raw key on screen, so resolve each
-/// one. The other locales are held to the same keys by `catalog_parity`.
+/// A kind whose key is missing from the catalog would show the raw key on
+/// screen. The other locales are held to the same keys by `catalog_parity`.
 #[test]
 fn every_device_kind_has_a_name_to_fall_back_to() {
     use openlogi_core::device::DeviceKind;
@@ -279,8 +278,6 @@ fn all_four_overlay_windows_are_named_in_the_active_language(cx: &mut gpui::Test
             "wrong window titles for locale {code}"
         );
 
-        // Verify live re-titling when updating already-open indicator windows
-        // after switching locale.
         if code == "en" {
             rust_i18n::set_locale("zh-CN");
             let mut app = cx.to_async();

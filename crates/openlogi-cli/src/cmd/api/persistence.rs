@@ -162,7 +162,6 @@ impl Save {
     }
 }
 
-/// The JSON error for a setting the configuration cannot take.
 fn refused(error: DeviceEditError) -> ApiError {
     match error {
         DeviceEditError::Config(error) => ApiError::new("config_error", error.to_string()),

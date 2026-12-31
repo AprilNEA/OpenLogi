@@ -1,7 +1,7 @@
 //! Live control capture for one device: divert the device's gesture sources
-//! (DPI/ModeShift, the MX dedicated gesture button and/or the MX Master 4
-//! haptic panel), and the thumb wheel over HID++ and turn their events
-//! into [`CapturedInput`] the GUI can dispatch.
+//! (DPI/ModeShift, the MX dedicated gesture button and/or the MX Master 4 haptic
+//! panel), and the thumb wheel over HID++ and turn their events into
+//! [`CapturedInput`] the agent can dispatch.
 //!
 //! [`run_capture_session`] runs on the HID++ channel inventory already holds
 //! open for one device, enables diversion on whichever of those controls it
@@ -13,15 +13,15 @@
 //! what is armed (`arm`) and what its reports mean (`accum`).
 //!
 //! The session is transport-only — it has no opinion on what an input *does*.
-//! The GUI maps each [`CapturedInput`] to the user's bound action and dispatches
-//! it, mirroring how the CGEventTap hook handles the side buttons. The thumb
-//! wheel is special: diverting it stops native horizontal scroll, so the GUI
-//! re-synthesises scroll from the [`CapturedInput::Scroll`] deltas — the wheel
-//! is therefore only diverted when the user's thumbwheel config leaves its
-//! defaults (click bound, rotation rebound, or sensitivity changed).
-//! The main wheel (`0x2121`) is diverted the same way, but only when the
-//! device's smooth-wheel switch asks for it: the GUI then posts eased scrolling
-//! from the [`CapturedInput::MainWheel`] reports (`main_wheel`).
+//! The agent maps each [`CapturedInput`] to the user's bound action and
+//! dispatches it, mirroring how the CGEventTap hook handles the side buttons.
+//! The thumb wheel is special: diverting it stops native horizontal scroll, so
+//! the agent re-synthesises scroll from the [`CapturedInput::Scroll`] deltas —
+//! the wheel is therefore only diverted when the user's thumbwheel config leaves
+//! its defaults (click bound, rotation rebound, or sensitivity changed). The
+//! main wheel (`0x2121`) is diverted the same way, but only when the device's
+//! smooth-wheel switch asks for it: the agent then posts eased scrolling from
+//! the [`CapturedInput::MainWheel`] reports (`main_wheel`).
 
 mod accum;
 mod arm;
@@ -62,15 +62,12 @@ use crate::thumbwheel::{self, RotationStatus, WheelResolution};
 /// One input captured from the active device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CapturedInput {
-    /// A completed swipe (or tap click) from a diverted gesture source,
-    /// tagged with the source control so dispatch resolves it against that
-    /// button's own direction map.
+    /// A completed swipe (or tap click), tagged with the source control so
+    /// dispatch resolves it against that button's own direction map.
     Gesture(ButtonId, GestureDirection),
     /// A diverted button's physical down edge.
     ButtonDown(ButtonId),
     /// Thumb-wheel rotation to re-synthesise on the configured scroll axis.
-    /// Emitted while the wheel is diverted (click bound, rotation rebound, or
-    /// sensitivity changed).
     Scroll {
         /// Rotation in the wheel's diverted increments. Positive is always
         /// physical forward/up: arming normalises the model-specific polarity
@@ -107,8 +104,7 @@ pub enum CapturedInput {
         per_notch: NonZeroU8,
     },
     /// Main-wheel movement the firmware reports over `0x2121` instead of
-    /// scrolling, while the session diverts the wheel so the agent can post
-    /// smoothed scrolling for it.
+    /// scrolling, so the agent can post smoothed scrolling for it.
     MainWheel {
         /// Wheel movement; positive is away from the user.
         delta: i16,
@@ -140,11 +136,9 @@ pub enum CapturedInput {
     HostModeEntered,
 }
 
-/// HID++-divertable standard buttons: the `0x1b04` control ID and the
-/// [`ButtonId`] its press dispatches as. A button is diverted per device only
+/// HID++-divertable standard buttons. A button is diverted per device only
 /// when its binding leaves the default, so an unbound button keeps its native
-/// HID behavior (no re-synthesis needed). The Haptic Sense Panel is a gesture
-/// source ([`GESTURE_SOURCE_BUTTONS`]), not a member of this table.
+/// HID behavior (no re-synthesis needed).
 ///
 /// The two wheel-tilt CIDs are the classic "Left/Right Scroll" controls that
 /// MX-line mice with a tilting main wheel (MX Anywhere 2S and friends) expose
@@ -174,13 +168,7 @@ pub const DIVERTABLE_STANDARD_BUTTONS: [(u16, ButtonId); 9] = {
     ]
 };
 
-/// HID++ gesture sources: the `0x1b04` control ID and the [`ButtonId`] it
-/// delivers — the dedicated gesture button on most MX mice (and its
-/// multiplatform CID on the M720 Triathlon), and the Haptic
-/// Sense Panel on MX Master 4 (two distinct physical controls). Each source in
-/// gesture mode is diverted with raw-XY, or plainly for its click alone when
-/// the control reports no raw XY; one with a non-default single binding
-/// instead is plain-diverted like a standard button.
+/// HID++ gesture sources and the [`ButtonId`] each `0x1b04` CID delivers.
 pub const GESTURE_SOURCE_BUTTONS: [(u16, ButtonId); 3] = [
     (reprog_controls::GESTURE_BUTTON_CID, ButtonId::GestureButton),
     (
@@ -193,29 +181,22 @@ pub const GESTURE_SOURCE_BUTTONS: [(u16, ButtonId); 3] = [
 /// Which of one device's controls a capture session should divert.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CaptureSpec {
-    /// Divert the thumb wheel over `0x2150`, or Gestures2 gesture 46 on a
-    /// device without it (rotation rebind / sensitivity / click bound).
+    /// Divert the thumb wheel (`0x2150`, or Gestures2 gesture 46 without it).
     pub capture_thumbwheel: bool,
-    /// Gesture-source CIDs ([`GESTURE_SOURCE_BUTTONS`] members) to divert
-    /// with raw-XY — one per source in gesture mode; empty when no HID++
-    /// control gestures. A control without raw XY is diverted plainly and
-    /// delivers only its click.
+    /// Gesture-source CIDs to divert with raw-XY. A control without raw XY is
+    /// diverted plainly and delivers only its click.
     pub divert_gesture_sources: Vec<u16>,
     /// Standard-button CIDs requested as raw-XY gesture sources. A control is
     /// armed only when its HID++ capability flags advertise raw-XY support.
     pub divert_gesture_buttons: Vec<(u16, ButtonId)>,
-    /// Buttons to divert as plain presses (no raw-XY): the
-    /// [`DIVERTABLE_STANDARD_BUTTONS`] and non-gesturing
-    /// [`GESTURE_SOURCE_BUTTONS`] whose binding leaves the default.
+    /// Buttons to divert as plain presses (no raw-XY).
     pub divert_buttons: Vec<(u16, ButtonId)>,
-    /// Standard-button CIDs bound to wheel-hold. A control advertising
-    /// raw-wheel support is diverted with it, so the main wheel reports to the
-    /// agent while the button is held; any other divertable control is
-    /// diverted as a plain press, so its click still works.
+    /// Standard-button CIDs bound to wheel-hold. A divertable control without
+    /// raw-wheel support is diverted as a plain press, so its click still
+    /// works.
     pub divert_wheel_buttons: Vec<(u16, ButtonId)>,
-    /// Divert the main wheel's movement reports over `0x2121`, writing this
-    /// mode along with the divert; `None` leaves the wheel native. Inert on a
-    /// device without the feature.
+    /// The mode to write along with the main wheel's `0x2121` divert; `None`
+    /// leaves the wheel native. Inert on a device without the feature.
     pub divert_main_wheel: Option<MainWheelDivert>,
     /// G-series host mode or onboard profile.
     pub onboard: Option<OnboardTarget>,
@@ -228,25 +209,17 @@ pub struct CaptureSpec {
 }
 
 /// Capture the controls selected by `spec` on `route` until `host.shutdown`
-/// resolves, forwarding each event to `host.sink`.
+/// resolves.
 ///
-/// Each gesture source in `spec.divert_gesture_sources` is diverted with
-/// raw-XY, or plainly when the control reports no raw XY: it then cannot
-/// swipe, but its click still replaces the firmware action. A source not in
-/// gesture mode keeps its native behavior — unless a non-default single
-/// binding puts it in `spec.divert_buttons`, in which case it is diverted as
-/// a plain button (the OS hook never sees a gesture-source CID, so this is
-/// the binding's only delivery path). The DPI/ModeShift capture and the
-/// channel-reuse slot are independent of this.
+/// A gesture source with a non-default single binding is diverted as a plain
+/// button: the OS hook never sees a gesture-source CID, so this is the
+/// binding's only delivery path.
 ///
 /// Runs on the inventory-owned channel `host.registry` currently publishes
 /// for `route`: sharing that connection avoids splitting HID++ replies and
 /// input reports across two readers, and a registry miss
 /// ([`CaptureError::DeviceNotFound`]) is retried by the caller after a later
-/// inventory publication. Diverts whichever of those controls the device
-/// exposes, and listens. Returns once `host.shutdown` fires (or its sender is
-/// dropped). A normal stop restores every diverted control before returning;
-/// transport replacement or loss may return
+/// inventory publication. Transport replacement or loss may return
 /// [`CaptureSessionOutcome::RestorePending`] for the caller to retry on the
 /// current inventory channel.
 pub async fn run_capture_session(
@@ -273,14 +246,11 @@ pub async fn run_capture_session(
     Ok(run_capture(shared, GestureCapture::new(armed), host).await)
 }
 
-/// Gesture capture as [`run_capture`] drives it: the armed controls, and the
-/// accumulator their reports feed.
 struct GestureCapture {
     armed: ArmedControls,
     /// Behind a `Mutex` because the channel's read thread invokes the report
     /// handler by shared reference.
     accum: Arc<Mutex<CaptureAccum>>,
-    /// The status of the last thumb-wheel report, for [`thumbwheel_input`].
     /// Behind a `Mutex` for the same reason as `accum`.
     thumb_status: Arc<Mutex<RotationStatus>>,
     spy_edges: Arc<Mutex<SpyEdges>>,
@@ -463,8 +433,6 @@ impl ArmedCapture for GestureCapture {
     }
 }
 
-/// The single input one diverted thumb-wheel report stands for, if any.
-///
 /// A report is a roll *or* a tap, never both, and `0x2150` says which: the
 /// wheel's touch sensor sets `single_tap` for the finger that turned the
 /// wheel, so every report from `Start` through `Stop` carries a tap bit that
@@ -477,13 +445,12 @@ impl ArmedCapture for GestureCapture {
 /// and taking either keeps the roll recognised on a wheel whose firmware
 /// leaves byte 4 at zero.
 ///
-/// `previous` is the status of the report before this one. A report with no
-/// rotation that follows a roll still open (`Start` or `Active`) ends that
-/// roll even when its own status says `Inactive`: the firmware did not report
-/// the roll's `Stop`, and this report is the release in its place, tap bit
-/// included. Logi Options+ reads the same sequence as a `Stop`
-/// (`devio_feature_2150::convert`, "Inconsistent transition from ACTIVE to
-/// INACTIVE. Consider this a STOP.").
+/// A report with no rotation that follows a roll still open (`Start` or
+/// `Active`) ends that roll even when its own status says `Inactive`: the
+/// firmware did not report the roll's `Stop`, and this report is the release
+/// in its place, tap bit included. Logi Options+ reads the same sequence as a
+/// `Stop` (`devio_feature_2150::convert`, "Inconsistent transition from ACTIVE
+/// to INACTIVE. Consider this a STOP.").
 ///
 /// A status byte the spec does not define never delivers a tap: only
 /// `Inactive` says the wheel is settled. Its rotation still scrolls.

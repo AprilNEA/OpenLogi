@@ -65,19 +65,16 @@ pub enum ExtendedReportRate {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x8061, version = 0)]
 pub struct ExtendedReportRateFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
 impl ExtendedReportRateFeature {
-    /// Whether an unsolicited report with `function_id` is the device's
-    /// report-rate broadcast, sent when its rate changes on the device.
+    /// Sent when the rate changes on the device.
     ///
     /// Logi Options+ 2.8 (`Feature8061ExtendedAdjustableReportRate::
     /// onFeatureReport`) takes exactly function `0` for its
-    /// `ReportRateInfoEvent`. Deliberately independent of the payload, like
-    /// `ExtendedDpiFeature::is_parameters_broadcast`: a listener re-reads the
-    /// rate with [`Self::get_report_rate`].
+    /// `ReportRateInfoEvent`. Deliberately independent of the payload: a
+    /// listener re-reads the rate with [`Self::get_report_rate`].
     #[must_use]
     pub const fn is_rate_broadcast(function_id: u8) -> bool {
         function_id == 0
@@ -127,9 +124,9 @@ impl ExtendedReportRateFeature {
     }
 }
 
-/// The rate mask of a function 0 or 1 reply. It is byte 1 alone: Options+
-/// reads only that byte, as a one-byte `SupportedReportRates`. Byte 0 is not
-/// part of the mask, so none of its bits may read as a rate.
+/// The mask is byte 1 alone: Options+ reads only that byte, as a one-byte
+/// `SupportedReportRates`. Byte 0 is not part of the mask, so none of its bits
+/// may read as a rate.
 fn report_rate_list_from_payload(payload: [u8; 16]) -> ExtendedReportRateList {
     ExtendedReportRateList::from_bits_retain(u16::from(payload[1]))
 }

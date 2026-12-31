@@ -37,7 +37,6 @@ use super::theme::{
 
 const TITLE: &str = "OpenLogi Component Gallery";
 
-/// Run the isolated development gallery application.
 pub(crate) fn run() {
     let app = gpui_kit::application().with_assets(crate::app_assets::AppAssets);
     app.run(|cx| {
@@ -123,7 +122,6 @@ struct ComponentGallery {
     entry_auto: bool,
 }
 
-/// Where the gallery's slider row starts, and what it marks as the default.
 const ROW_DEFAULT: u8 = 14;
 
 impl ComponentGallery {
@@ -555,8 +553,6 @@ impl ComponentGallery {
         )
     }
 
-    /// A value typed in exactly, with a chip before it that hands the value
-    /// to the device, as on the camera page.
     fn entry_row(&self, pal: Palette, cx: &mut Context<Self>) -> SliderRow {
         let auto = self.entry_auto;
         SliderRow::new(
@@ -703,8 +699,6 @@ impl ComponentGallery {
                         })),
                 ),
             )
-            // A title suffix, as the Pointer tab's momentum-scrolling card shows
-            // its platform notice.
             .title_suffix(Tag::secondary().small().child("Tag")),
         )
     }
@@ -772,8 +766,6 @@ fn choice_card(id: &'static str, label: &'static str, selected: bool, pal: Palet
         .pressable_fill(false, pal)
         .focus_visible(move |style| style.focus_ring(pal))
         .gap_1()
-        // A preview strip above the label: the stacked shape the settings
-        // pickers rely on.
         .child(div().h(px(6.)).rounded_full().bg(pal.border))
         .child(div().text_body().child(label))
 }

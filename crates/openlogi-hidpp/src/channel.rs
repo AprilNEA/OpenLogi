@@ -61,9 +61,8 @@ use raw::supports_short_long_hidpp;
 /// Keypad's grid-key and acknowledgement vendor PDUs (`0x13`) are 32.
 const MAX_INPUT_REPORT_LENGTH: usize = 64;
 
-/// This is the size of the buffer incoming reports are read into. It must
-/// cover the widest report any node carries, not only the 20-byte HID++ long
-/// message: the read thread cannot re-request a truncated report, so a
+/// Must cover the widest report any node carries, not only the 20-byte HID++
+/// long message: the read thread cannot re-request a truncated report, so a
 /// narrower buffer would hand listeners a frame that never existed.
 const MAX_REPORT_LENGTH: usize = MAX_INPUT_REPORT_LENGTH;
 
@@ -75,8 +74,7 @@ const MAX_REPORT_LENGTH: usize = MAX_INPUT_REPORT_LENGTH;
 const MAX_RAW_WRITE_LENGTH: usize = 4095;
 
 /// The default time budget for a [`HidppChannel::send`] request: the report
-/// write plus the wait for a matching response. Callers that need a different
-/// budget can use [`HidppChannel::send_with_timeout`].
+/// write plus the wait for a matching response.
 pub const SEND_RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long a request abandoned unanswered — timed out, or cancelled by an
@@ -101,8 +99,7 @@ pub const SEND_RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// with [`AbandonedReply::AdoptIdentical`].
 pub const STALE_REPLY_GRACE: Duration = Duration::from_secs(1);
 
-/// What a request does about a reply still owed to an abandoned request with
-/// the same header — see [`STALE_REPLY_GRACE`].
+/// Policy for a reply still owed to an abandoned request with the same header.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AbandonedReply {
     /// Wait for it to land and be discarded, or for the grace to pass. The
@@ -122,9 +119,6 @@ pub enum AbandonedReply {
 
 type MessageListener = Arc<dyn Fn(HidppMessage, bool) + Send + Sync + 'static>;
 
-/// A listener for every raw report the read thread reads, before the channel
-/// decides what protocol it belongs to.
-///
 /// The message listener path filters by construction: a report is only
 /// delivered once it parses as HID++ and its correlation is settled. Raw
 /// listeners see the wire's framing instead, which is how OpenLogi captures a
@@ -147,8 +141,7 @@ impl Drop for MessageListenerGuard {
     }
 }
 
-/// Removes a raw report listener when dropped (OpenLogi local addition — see
-/// [`HidppChannel::add_raw_report_listener`]).
+/// Removes a raw report listener when dropped (OpenLogi local addition).
 pub struct RawReportListenerGuard {
     raw_listeners: Weak<Mutex<HashMap<u32, RawReportListener>>>,
     hdl: u32,
@@ -185,8 +178,6 @@ impl RequestSwId {
     }
 }
 
-/// How the channel assigns the software id each outgoing request carries.
-///
 /// One value instead of three cooperating fields (a rotate flag, the current
 /// id, an optional lease): the triple admitted states the wire cannot mean —
 /// rotation walking over ids other channels hold leases on, or a leased id
@@ -196,8 +187,7 @@ pub enum SwIdPolicy {
     /// Every request carries the same id.
     Fixed(RequestSwId),
     /// Walk `1..=15`, one id per request — eases mapping responses to
-    /// requests for a single exclusive user of a node. The counter is this
-    /// policy's own; the id `0` slot is skipped in the wrap.
+    /// requests for a single exclusive user of a node.
     Rotating(AtomicU8),
     /// A fixed id held for the channel's lifetime, so concurrent opens of one
     /// HID node never share a correlation id. The `lease` is whatever the
@@ -219,7 +209,6 @@ impl SwIdPolicy {
         Self::Rotating(AtomicU8::new(0x01))
     }
 
-    /// The ids a request sent under this policy can carry.
     pub(crate) fn request_sw_ids(&self) -> RequestSwIds {
         match self {
             Self::Fixed(id) | Self::Leased { id, .. } => RequestSwIds::only(*id),
@@ -235,8 +224,6 @@ impl Default for SwIdPolicy {
     }
 }
 
-/// The software ids that one channel's requests can carry.
-///
 /// A response echoes the software id of its request. A response with a
 /// nonzero id outside this set therefore answers a request that another
 /// client sent: another application, or another OpenLogi channel to the same
@@ -253,8 +240,7 @@ impl RequestSwIds {
         Self(1 << id.get().to_lo())
     }
 
-    /// Whether a request from the channel can carry `id`. Always `false` for
-    /// the notification id `0`, which no request carries.
+    /// Always `false` for the notification id `0`, which no request carries.
     pub(crate) fn contains(self, id: U4) -> bool {
         self.0 & (1 << id.to_lo()) != 0
     }
@@ -274,56 +260,39 @@ pub struct HidppChannel {
     /// The product ID of the connected HID device.
     pub product_id: u16,
 
-    /// The underlying raw HID channel.
     raw_channel: Arc<dyn RawHidChannel>,
 
-    /// Optional sink for reports and request lifecycle events.
     observer: Option<Arc<dyn ChannelObserver>>,
 
-    /// The software-id policy for outgoing requests (see [`SwIdPolicy`]).
-    ///
     /// This must remain after `raw_channel`: fields drop in declaration order,
     /// so the final lease is returned only after channel shutdown has joined
     /// the read thread and released the raw transport.
     sw_id_policy: SwIdPolicy,
 
-    /// All sent messages that are waiting for a response, and the requests
-    /// parked behind one that shares their header.
     pending_messages: Arc<Mutex<PendingQueue>>,
 
-    /// The request ID assigned to the next pending message.
     pending_message_id: AtomicU64,
 
-    /// Registered listeners that will receive notifications about incoming
-    /// messages.
     message_listeners: Arc<Mutex<HashMap<u32, MessageListener>>>,
 
-    /// Registered listeners for every raw incoming report, independent of the
-    /// HID++ parse-and-match decision (OpenLogi local addition).
     raw_listeners: Arc<Mutex<HashMap<u32, RawReportListener>>>,
 
-    /// The handle assigned to the next registered message listener.
-    ///
     /// A counter, not a random draw: a handle is only ever a key into either
     /// listener table, so counting up is collision-free by construction where
     /// drawing needed a retry loop to be merely unlikely.
     next_listener_hdl: AtomicU32,
 
-    /// The sender signaling the read thread to stop.
     read_thread_close: Option<oneshot::Sender<()>>,
 
-    /// The handle to the read thread. Should be joined after signaling
-    /// [`Self::read_thread_close`].
+    /// Should be joined after signaling [`Self::read_thread_close`].
     read_thread_hdl: Option<JoinHandle<()>>,
 }
 
 impl Drop for HidppChannel {
     fn drop(&mut self) {
         if let Some(read_thread_close) = self.read_thread_close.take() {
-            // This only fails if the receiving end, which is owned by the read thread in
-            // this case, is dropped.
-            // This just means that the read thread is already stopped, so we can ignore the
-            // error here.
+            // This only fails if the read thread, which owns the receiving end, is
+            // already stopped, so we can ignore the error here.
             let _ = read_thread_close.send(());
         }
 
@@ -342,24 +311,15 @@ impl Drop for HidppChannel {
 }
 
 impl HidppChannel {
-    /// Tries to construct a HID++ channel from a raw HID channel.
-    ///
     /// Reads run on a thread this owns, joined on drop — so the underlying OS
     /// handle is closed by the time a dropped channel's `drop` returns. Callers
     /// that reopen the same node right after closing one depend on that.
-    ///
-    /// If the given HID channel does not support HID++,
-    /// [`ChannelError::HidppNotSupported`] will be returned.
     pub async fn from_raw_channel(raw: impl RawHidChannel) -> Result<Self, ChannelError> {
         Self::from_raw_channel_inner(raw, None).await
     }
 
-    /// Tries to construct a HID++ channel that reports wire and request facts
-    /// to `observer`.
-    ///
-    /// This has the same channel behavior and failure contract as
-    /// [`Self::from_raw_channel`]. Observation is best enabled at construction
-    /// so incoming reports cannot race observer installation.
+    /// Observation is best enabled at construction so incoming reports cannot
+    /// race observer installation.
     pub async fn from_raw_channel_with_observer(
         raw: impl RawHidChannel,
         observer: Arc<dyn ChannelObserver>,
@@ -426,8 +386,6 @@ impl HidppChannel {
         self.raw_channel.is_connected()
     }
 
-    /// Replace the software-id policy for outgoing requests.
-    ///
     /// `&mut self` on purpose: the policy is decided while the channel is
     /// still exclusively owned (right after opening, before it is shared), so
     /// no request can race a policy change. Replacing a [`SwIdPolicy::Leased`]
@@ -437,9 +395,6 @@ impl HidppChannel {
         self.sw_id_policy = policy;
     }
 
-    /// Provides a software ID that can be used to send a HID++ message across
-    /// the channel.
-    ///
     /// This method should be called separately for every message to send, as a
     /// [`SwIdPolicy::Rotating`] policy advances per call.
     pub fn get_sw_id(&self) -> U4 {
@@ -458,8 +413,6 @@ impl HidppChannel {
         }
     }
 
-    /// The software ids that this channel's requests can carry.
-    ///
     /// The value stays correct for as long as the channel is shared: only
     /// [`Self::set_sw_id_policy`] changes the policy, and it needs `&mut self`,
     /// which no holder of an `Arc<HidppChannel>` can get while a feature keeps
@@ -476,13 +429,10 @@ impl HidppChannel {
         }
     }
 
-    /// Re-frames a short message as long on a long-only channel — a device that
-    /// exposes only the long HID++ report (e.g. a Bluetooth-LE-direct mouse on
-    /// macOS, where `IOHIDDeviceSetReport` rejects the short report). The HID++
-    /// header bytes sit at the same offsets in both widths, so the only change
-    /// is the report id plus zero-padding the extra payload; the device answers
-    /// with a long report, which still matches the request by header. A no-op on
-    /// channels that advertise short support.
+    /// A device may expose only the long HID++ report (e.g. a
+    /// Bluetooth-LE-direct mouse on macOS, where `IOHIDDeviceSetReport` rejects
+    /// the short report). It answers with a long report, which still matches the
+    /// request by header.
     ///
     /// (OpenLogi local addition — candidate for upstreaming.)
     fn normalize_outgoing(&self, msg: HidppMessage) -> HidppMessage {
@@ -494,12 +444,8 @@ impl HidppChannel {
 
     /// Sends a HID++ message across the channel and waits for a response.
     ///
-    /// If no response is expected/required, use [`Self::send_and_forget`].
-    ///
     /// The whole request — the report write plus the wait for a matching
-    /// response — is bounded by [`SEND_RESPONSE_TIMEOUT`]; the future resolves
-    /// to [`ChannelError::Timeout`] on elapse. Use [`Self::send_with_timeout`]
-    /// to choose a different budget.
+    /// response — is bounded by [`SEND_RESPONSE_TIMEOUT`].
     pub async fn send(
         &self,
         msg: HidppMessage,
@@ -509,29 +455,19 @@ impl HidppChannel {
             .await
     }
 
-    /// Sends a HID++ message across the channel and waits for a response,
-    /// bounding the whole request — the report write plus the wait for a
-    /// matching response — by `timeout`.
+    /// `timeout` bounds the whole request — the report write plus the wait for a
+    /// matching response. A response that still arrives later reaches message
+    /// listeners as an unmatched message.
     ///
-    /// On elapse the request's pending entry is removed (concurrent in-flight
-    /// requests are unaffected) and [`ChannelError::Timeout`] is returned; a
-    /// response that still arrives later reaches message listeners as an
-    /// unmatched message.
+    /// A request whose header is already in flight goes out only once that
+    /// request is answered or, if it was abandoned unanswered, once its reply is
+    /// discarded or [`STALE_REPLY_GRACE`] has passed. The wait counts against
+    /// `timeout`. A query of immutable state can adopt that reply instead through
+    /// [`Self::send_with`].
     ///
-    /// A request whose header — device, feature, function and software id —
-    /// is already in flight goes out only once that request is answered:
-    /// their replies would be indistinguishable, and a receiver may deliver
-    /// them out of order. If that request timed out or was cancelled
-    /// unanswered, its reply is still expected: the header stays reserved
-    /// until the reply lands and is discarded, or for [`STALE_REPLY_GRACE`]
-    /// at most — a byte-identical re-ask included, since a write may have gone
-    /// between the two asks. The wait counts against `timeout`. A query of
-    /// immutable state can adopt that reply instead through [`Self::send_with`].
-    ///
-    /// [`Self::send`] uses this with [`SEND_RESPONSE_TIMEOUT`], which suits
-    /// requests to a device that may be asleep. Requests that should fail
-    /// faster — e.g. probing a receiver that answers immediately or not at
-    /// all — can pass a tighter budget.
+    /// [`SEND_RESPONSE_TIMEOUT`] suits requests to a device that may be asleep.
+    /// Requests that should fail faster — e.g. probing a receiver that answers
+    /// immediately or not at all — can pass a tighter budget.
     pub async fn send_with_timeout(
         &self,
         msg: HidppMessage,
@@ -542,9 +478,7 @@ impl HidppChannel {
             .await
     }
 
-    /// [`Self::send_with_timeout`], choosing what to do about a reply still
-    /// owed to an abandoned request with the same header. Only a query whose
-    /// answer no write can change should pass
+    /// Only a query whose answer no write can change should pass
     /// [`AbandonedReply::AdoptIdentical`].
     pub async fn send_with(
         &self,
@@ -558,9 +492,7 @@ impl HidppChannel {
             return Err(ChannelError::MessageTypeNotSupported);
         }
 
-        // Wire trace (off by default; `OPENLOGI_LOG=hidpp=trace`). Capture the
-        // header before `msg` is moved into the send future so the outcome line
-        // below can name the same request.
+        // Off by default; `OPENLOGI_LOG=hidpp=trace`.
         let (dev, feat, func) = msg.header();
         trace!(dev, feat, func, "hidpp request");
 
@@ -619,8 +551,8 @@ impl HidppChannel {
     /// that owner. A wedged native write cannot honestly be bounded without a
     /// transport-level cancellation or completion guarantee.
     ///
-    /// Pending-request cleanup, observations, and response matching otherwise
-    /// follow [`Self::send_with_timeout`].
+    /// Response matching and pending-request cleanup follow
+    /// [`Self::send_with_timeout`].
     pub async fn send_write_through(
         &self,
         msg: HidppMessage,
@@ -665,10 +597,7 @@ impl HidppChannel {
         finish_request(completion, observation, dev, feat)
     }
 
-    /// Sends a HID++ message across the channel and does not wait for a
-    /// response.
-    ///
-    /// If a response is expected, use [`Self::send`],
+    /// Sends a HID++ message across the channel without waiting for a response.
     pub async fn send_and_forget(&self, msg: HidppMessage) -> Result<(), ChannelError> {
         let msg = self.normalize_outgoing(msg);
         if !self.supports_msg(&msg) {
@@ -710,13 +639,11 @@ impl HidppChannel {
         RequestPause::acquire(Arc::clone(&self.pending_messages)).await
     }
 
-    /// Write one raw HID report through this channel's already-owned transport.
-    ///
-    /// Reports must contain `1..=4095` bytes, including their report ID. The
-    /// operation is bounded by [`SEND_RESPONSE_TIMEOUT`] and returns the exact
-    /// byte count reported by the transport. This is intended for report
-    /// widths that [`HidppMessage`] cannot represent: the 64-byte `0x12`
-    /// lighting frame, and the keypad's 4095-byte `0x14` image write.
+    /// Reports must contain `1..=4095` bytes, including their report ID. This is
+    /// intended for report widths that [`HidppMessage`] cannot represent: the
+    /// 64-byte `0x12` lighting frame, and the keypad's 4095-byte `0x14` image
+    /// write. The operation is bounded by [`SEND_RESPONSE_TIMEOUT`] and returns
+    /// the exact byte count reported by the transport.
     pub async fn write_raw_report(&self, report: &[u8]) -> Result<usize, ChannelError> {
         self.write_raw_report_with_timeout(report, SEND_RESPONSE_TIMEOUT)
             .await
@@ -744,10 +671,7 @@ impl HidppChannel {
         }
     }
 
-    /// Registers a listener that will be called for every incoming message.
-    ///
-    /// Returns a handle that can be used to remove the listener using a call to
-    /// [`Self::remove_msg_listener`].
+    /// Registers a listener for every incoming message and returns its handle.
     pub fn add_msg_listener(
         &self,
         listener: impl Fn(HidppMessage, bool) + Send + Sync + 'static,
@@ -757,8 +681,7 @@ impl HidppChannel {
         hdl
     }
 
-    /// Registers a listener that is automatically removed when the returned
-    /// guard is dropped.
+    /// The listener is removed when the returned guard is dropped.
     pub fn add_msg_listener_guarded(
         &self,
         listener: impl Fn(HidppMessage, bool) + Send + Sync + 'static,
@@ -771,28 +694,19 @@ impl HidppChannel {
     }
 
     /// Removes a previously registered message listener.
-    ///
-    /// Returns whether a listener was found using the given handle.
     pub fn remove_msg_listener(&self, hdl: u32) -> bool {
         lock(&self.message_listeners).remove(&hdl).is_some()
     }
 
-    /// Registers a listener called with every raw report read from the
-    /// transport, in the wire's framing, whatever protocol it belongs to
-    /// — how a device's vendor PDUs sharing the node with HID++, such as the
-    /// MX Creative Keypad's grid-key reports, are captured (OpenLogi local
-    /// addition).
-    ///
-    /// Returns a handle that can be used to remove the listener using a call
-    /// to [`Self::remove_raw_report_listener`].
+    /// Registers a listener for every raw report, whatever its protocol, and
+    /// returns its handle.
     pub fn add_raw_report_listener(&self, listener: impl Fn(&[u8]) + Send + Sync + 'static) -> u32 {
         let hdl = self.next_listener_hdl.fetch_add(1, Ordering::Relaxed);
         lock(&self.raw_listeners).insert(hdl, Arc::new(listener));
         hdl
     }
 
-    /// Registers a raw report listener that is automatically removed when the
-    /// returned guard is dropped.
+    /// The listener is removed when the returned guard is dropped.
     pub fn add_raw_report_listener_guarded(
         &self,
         listener: impl Fn(&[u8]) + Send + Sync + 'static,
@@ -805,19 +719,14 @@ impl HidppChannel {
     }
 
     /// Removes a previously registered raw report listener.
-    ///
-    /// Returns whether a listener was found using the given handle.
     pub fn remove_raw_report_listener(&self, hdl: u32) -> bool {
         lock(&self.raw_listeners).remove(&hdl).is_some()
     }
 }
 
-/// Reads reports from `raw_channel` until `close` fires, resolving each one
-/// against the pending requests and then handing it to every listener.
-///
-/// Runs on the channel's dedicated read thread. `read_report` is always raced
-/// against `close` so a transport that parks forever on a dead device still
-/// lets the channel shut down — see [`RawHidChannel::read_report`].
+/// `read_report` is always raced against `close` so a transport that parks
+/// forever on a dead device still lets the channel shut down — see
+/// [`RawHidChannel::read_report`].
 async fn read_loop(
     raw_channel: &dyn RawHidChannel,
     pending_messages: &Mutex<PendingQueue>,

@@ -1,5 +1,3 @@
-//! The one-shot retry after an incomplete first enumeration.
-
 use super::*;
 
 #[test]

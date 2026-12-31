@@ -1,5 +1,3 @@
-//! Device identity as it is persisted: what is kept, what is stripped, and custom names.
-
 use super::*;
 
 #[test]
@@ -45,7 +43,6 @@ fn device_identity_roundtrips_and_is_iterable() {
         registry_model_id: None,
     };
     cfg.set_device_identity("2b034", mouse.clone());
-    // Recording an identity must not disturb unrelated per-device state.
     cfg.set_binding(
         "2b034",
         ButtonId::Back,

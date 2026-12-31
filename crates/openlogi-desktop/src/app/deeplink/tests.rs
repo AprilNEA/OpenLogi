@@ -33,7 +33,6 @@ fn profile() -> DeviceProfile {
     serde_json::from_str(CANONICAL_DEVICE_PROFILE_JSON).expect("canonical profile parses")
 }
 
-/// The agent's snapshot while its first enumeration is still running.
 fn scanning(profile: &DeviceProfile) -> AgentSnapshot {
     let mut snapshot = snapshot_candidate(profile);
     snapshot.status.inventory = InventoryHealth::Scanning;
@@ -42,8 +41,7 @@ fn scanning(profile: &DeviceProfile) -> AgentSnapshot {
     snapshot
 }
 
-/// Start the way the event loop does: no device list yet, the main window
-/// asked for. It is open once the test parks.
+/// The main window is open once the test parks.
 fn launch(config: Config, persistence: ConfigPersistence, cx: &mut App) {
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let resolver = AssetResolver::new();
@@ -57,8 +55,6 @@ fn launch(config: Config, persistence: ConfigPersistence, cx: &mut App) {
     main_window::open(cx);
 }
 
-/// Merge one agent snapshot, then retry the waiting link, as the event loop
-/// does for every snapshot.
 fn deliver(snapshot: &AgentSnapshot, links: &mut Deeplinks, cx: &mut App) {
     AppState::update(cx, |state, _| {
         let _ = state.apply_agent_snapshot(snapshot, &AssetResolver::new(), &[]);
@@ -66,7 +62,6 @@ fn deliver(snapshot: &AgentSnapshot, links: &mut Deeplinks, cx: &mut App) {
     links.retry(cx);
 }
 
-/// What the main window shows: its route, and the tab a device page is on.
 fn page(cx: &mut App) -> (Route, DetailTab) {
     let main = cx
         .default_global::<WindowRegistry>()
@@ -133,7 +128,6 @@ fn a_device_link_opens_that_device_cold_and_warm_and_never_its_replacement(
         assert_eq!(page(cx), (device_page(MOUSE), DetailTab::Buttons));
         assert_eq!(selected(cx), MOUSE);
 
-        // Warm: the running window moves to the next device.
         links.dispatch(device_link(KEYBOARD), cx);
         let keyboard_page = page(cx);
         assert_eq!(keyboard_page.0, device_page(KEYBOARD));
@@ -202,7 +196,6 @@ fn an_app_profile_link_opens_the_profile_the_selected_device_runs_the_app_under(
         assert_eq!(state.button_bindings()[&ButtonId::Back], Action::Undo);
         assert_eq!(state.editing_action_ring_app(), Some(PHOTOSHOP));
 
-        // A selected device with no profile editor keeps its page.
         links.dispatch(device_link(KEYBOARD), cx);
         let keyboard_page = page(cx);
         links.dispatch(profile_link, cx);
@@ -342,7 +335,6 @@ fn camera_links_open_the_camera_on_its_preview_or_its_device_information(cx: &mu
         };
         assert_eq!(camera.config_key(), KEY);
 
-        // Cold: the link waits for the device list the camera joins.
         links.dispatch(link(&format!("openlogi://preview-camera/{KEY}")), cx);
         assert_eq!(page(cx).0, Route::Home);
         AppState::update(cx, |state, _| {
@@ -355,7 +347,7 @@ fn camera_links_open_the_camera_on_its_preview_or_its_device_information(cx: &mu
         links.retry(cx);
         assert_eq!(page(cx), (device_page(KEY), DetailTab::Camera));
 
-        // Warm: its settings open on the tab that leaves the camera off.
+        // Its settings open on the tab that leaves the camera off.
         links.dispatch(DeeplinkCommand::OpenCamera(KEY.into()), cx);
         assert_eq!(page(cx), (device_page(KEY), DetailTab::Device));
         assert_eq!(selected(cx), KEY);

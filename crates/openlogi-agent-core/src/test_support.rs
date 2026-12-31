@@ -1,16 +1,10 @@
-//! Scripted devices shared by the crate's unit tests.
-
 use std::sync::{Arc, Mutex};
 
 use openlogi_hid::{ChannelRegistry, DeviceRoute};
 
-/// The HID++ `0x0003` unit ID a scripted device reports unless a test
-/// changes it.
 pub(crate) const UNIT: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
 
-/// `responder`, also answering HID++ `0x0003` `getDeviceInfo` with the unit
-/// ID `unit` holds when asked, at a feature index no scripted device here
-/// uses.
+/// Answers `0x0003` at a feature index no scripted device here uses.
 pub(crate) fn reporting_unit(
     unit: Arc<Mutex<[u8; 4]>>,
     responder: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static,
@@ -38,11 +32,8 @@ pub(crate) fn reporting_unit(
     }
 }
 
-/// A `0x2201` mouse at `route` in `registry` with one sensor that lists 800
-/// and 1600 DPI and keeps the last DPI written. `accept` runs on each DPI
-/// write and says whether the mouse takes it. Answers the [`UNIT`] the
-/// returned cell holds through `0x0003`; a test changes it to stand another
-/// device in on the route.
+/// A test changes the returned [`UNIT`] cell to stand another device in on the
+/// route.
 pub(crate) async fn publish_dpi_mouse(
     registry: &ChannelRegistry,
     route: DeviceRoute,

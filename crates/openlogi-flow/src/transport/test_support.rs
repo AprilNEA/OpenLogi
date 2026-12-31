@@ -1,5 +1,3 @@
-//! Crate-internal helpers for tests that need a misbehaving raw QUIC peer.
-
 use std::net::{Ipv4Addr, SocketAddr};
 
 use quinn::{Connection, Endpoint};
@@ -7,12 +5,11 @@ use quinn::{Connection, Endpoint};
 use super::{EndpointLimits, MachineIdentity, PeerTrust, quic_configs};
 use crate::generated as proto;
 
-/// Binds to an ephemeral loopback port.
 pub(crate) fn localhost() -> SocketAddr {
     SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
 }
 
-/// A valid `Hello` template for `identity`; the endpoint fills the nonce.
+/// The endpoint fills the nonce.
 pub(crate) fn hello(identity: &MachineIdentity) -> proto::Hello {
     proto::Hello {
         proto_min: 1,
@@ -24,13 +21,12 @@ pub(crate) fn hello(identity: &MachineIdentity) -> proto::Hello {
     }
 }
 
-/// A peer that finished TLS and then went silent.
 pub(crate) struct StalledDial {
     _endpoint: Endpoint,
     _connection: Connection,
 }
 
-/// Completes TLS against `address` and never opens the control stream.
+/// Never opens the control stream.
 pub(crate) async fn stalled_dial(
     identity: &MachineIdentity,
     trust: PeerTrust,

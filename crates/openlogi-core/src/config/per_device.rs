@@ -20,10 +20,8 @@ use crate::binding::{
 use crate::hid::{Dpi, PointerSpeed, ReportRate};
 
 impl Config {
-    /// The bindings stored for `device_key` as they were committed, or an
-    /// empty map when the device has none yet. The effective per-button map,
-    /// with defaults and the per-app overlay applied, is
-    /// [`crate::bindings::bindings_for`].
+    /// Without defaults or the per-app overlay; see
+    /// [`crate::bindings::bindings_for`] for the effective map.
     #[must_use]
     pub fn stored_bindings(&self, device_key: &str) -> BTreeMap<ButtonId, Binding> {
         self.devices
@@ -31,10 +29,7 @@ impl Config {
             .map_or_else(Default::default, |d| d.bindings.clone())
     }
 
-    /// Records `binding` for `button` on `device_key`, creating the device
-    /// entry if needed. Replaces the whole binding (use
-    /// [`Self::set_gesture_direction`] to edit one direction of a gesture
-    /// binding in place).
+    /// Replaces the whole binding, unlike [`Self::set_gesture_direction`].
     pub fn set_binding(&mut self, device_key: &str, button: ButtonId, binding: Binding) {
         self.devices
             .entry(device_key.to_string())
@@ -43,8 +38,7 @@ impl Config {
             .insert(button, binding);
     }
 
-    /// Actions Ring settings for `device_key`, falling back to defaults when
-    /// the device has no saved ring configuration.
+    /// Actions Ring settings for `device_key`.
     #[must_use]
     pub fn action_ring(&self, device_key: &str) -> ActionRingConfig {
         self.devices
@@ -109,8 +103,7 @@ impl Config {
             .set_icon(slot, icon);
     }
 
-    /// The ordered DPI preset list for `device_key`, or an empty `Vec` if the
-    /// device has none configured yet.
+    /// The ordered DPI preset list for `device_key`.
     #[must_use]
     pub fn dpi_presets(&self, device_key: &str) -> Vec<Dpi> {
         self.devices
@@ -118,9 +111,7 @@ impl Config {
             .map_or_else(Default::default, |d| d.dpi_presets.clone())
     }
 
-    /// Replace the DPI preset list for `device_key`. Pass an empty `Vec` to
-    /// clear (the device block is kept; the field is just omitted on save
-    /// thanks to `skip_serializing_if`).
+    /// Replace the DPI preset list for `device_key`.
     pub fn set_dpi_presets(&mut self, device_key: &str, presets: Vec<Dpi>) {
         self.devices
             .entry(device_key.to_string())
@@ -128,9 +119,7 @@ impl Config {
             .dpi_presets = presets;
     }
 
-    /// The last-known [`DeviceIdentity`] for `device_key`, or `None` if the
-    /// device has never been seen online (or was configured before identities
-    /// were recorded).
+    /// `None` also for a device configured before identities were recorded.
     #[must_use]
     pub fn device_identity(&self, device_key: &str) -> Option<&DeviceIdentity> {
         self.devices
@@ -138,8 +127,7 @@ impl Config {
             .and_then(|d| d.identity.as_ref())
     }
 
-    /// Record (or refresh) the identity captured for `device_key` while it was
-    /// online, creating the device entry if needed.
+    /// Record the identity captured for `device_key` while it was online.
     pub fn set_device_identity(&mut self, device_key: &str, identity: DeviceIdentity) {
         self.devices
             .entry(device_key.to_string())
@@ -147,8 +135,7 @@ impl Config {
             .identity = Some(identity.without_unit_identifiers());
     }
 
-    /// Drop everything recorded for `device_key` — identity, custom name, and
-    /// per-device settings. Returns whether an entry existed.
+    /// Drop everything recorded for `device_key`.
     pub fn remove_device(&mut self, device_key: &str) -> bool {
         self.devices.remove(device_key).is_some()
     }
@@ -161,8 +148,7 @@ impl Config {
             .and_then(|device| device.custom_name.as_deref())
     }
 
-    /// Set the user-assigned name for `device_key`, or clear it to use the
-    /// hardware model name again.
+    /// Set the user-assigned name for `device_key`.
     pub fn set_device_custom_name(&mut self, device_key: &str, custom_name: Option<String>) {
         self.devices
             .entry(device_key.to_string())
@@ -170,9 +156,8 @@ impl Config {
             .custom_name = custom_name;
     }
 
-    /// Iterate every device we've recorded an identity for, as
-    /// `(config_key, identity)`. Used to seed offline placeholder cards so a
-    /// known device stays visible (with its panels) before any live probe.
+    /// Seeds offline placeholder cards, so a known device stays visible (with its
+    /// panels) before any live probe.
     pub fn known_identities(&self) -> impl Iterator<Item = (&str, &DeviceIdentity)> {
         self.devices
             .iter()
@@ -228,8 +213,7 @@ impl Config {
             .insert(name.to_string(), snap);
     }
 
-    /// Delete a custom camera profile, clearing the active selection if it
-    /// named it. Unknown names are a no-op.
+    /// Delete a custom camera profile.
     pub fn delete_camera_profile(&mut self, device_key: &str, name: &str) {
         if let Some(device) = self.devices.get_mut(device_key) {
             device.camera_profiles.remove(name);
@@ -255,8 +239,7 @@ impl Config {
             .camera_profile = name;
     }
 
-    /// The frame size and rate saved for `device_key`'s live preview, or
-    /// `None` when the user never picked one.
+    /// The frame size and rate saved for `device_key`'s live preview.
     #[must_use]
     pub fn camera_stream_mode(&self, device_key: &str) -> Option<CameraStreamMode> {
         self.devices
@@ -292,14 +275,13 @@ impl Config {
         self.devices.get(device_key).and_then(|d| d.dpi)
     }
 
-    /// Record the committed sensor DPI for `device_key`, so the agent can
-    /// re-apply it when the device reconnects (#189).
+    /// Saved so the agent can re-apply it when the device reconnects (#189).
     pub fn set_dpi(&mut self, device_key: &str, dpi: Dpi) {
         self.devices.entry(device_key.to_string()).or_default().dpi = Some(dpi);
     }
 
-    /// Known keys managed for `device_key`, or `None` when OpenLogi should not
-    /// change the keyboard's current `DisableKeys` state.
+    /// `None` when OpenLogi should not change the keyboard's current `DisableKeys`
+    /// state.
     #[must_use]
     pub fn disabled_keys(&self, device_key: &str) -> Option<&BTreeSet<DisableKey>> {
         self.devices
@@ -315,8 +297,7 @@ impl Config {
             .disabled_keys = Some(disabled_keys);
     }
 
-    /// The physical device keys that should follow `keyboard_key` when its
-    /// Easy-Switch channel changes.
+    /// The physical device keys that follow `keyboard_key`'s Easy-Switch channel.
     #[must_use]
     pub fn host_switch_targets(&self, keyboard_key: &str) -> &[String] {
         self.devices
@@ -324,9 +305,7 @@ impl Config {
             .map_or(&[], |device| device.host_switch_targets.as_slice())
     }
 
-    /// Add one physical device to `keyboard_key`'s linked Easy-Switch group.
-    /// Linking a device again is a no-op and keeps the target order already
-    /// stored in the configuration.
+    /// Linking a device again keeps the target order already stored.
     pub fn link_host_switch_target(&mut self, keyboard_key: &str, target_key: &str) {
         let targets = &mut self
             .devices
@@ -338,8 +317,7 @@ impl Config {
         }
     }
 
-    /// Remove one physical device from `keyboard_key`'s linked Easy-Switch
-    /// group. Unlinking a device that is not linked is a no-op.
+    /// Remove one device from `keyboard_key`'s linked Easy-Switch group.
     pub fn unlink_host_switch_target(&mut self, keyboard_key: &str, target_key: &str) {
         if let Some(device) = self.devices.get_mut(keyboard_key) {
             device
@@ -361,15 +339,13 @@ impl Config {
         self.devices.get(device_key).and_then(|d| d.smartshift)
     }
 
-    /// The persisted keyboard Fn-lock state for `device_key`, or `None` when
-    /// the user never set one (the keyboard keeps its own state).
+    /// `None` when the user never set one (the keyboard keeps its own state).
     #[must_use]
     pub fn fn_lock(&self, device_key: &str) -> Option<bool> {
         self.devices.get(device_key).and_then(|d| d.fn_lock)
     }
 
-    /// Record the keyboard Fn-lock state for `device_key`; the agent writes
-    /// it on reload and re-applies it when the keyboard reconnects.
+    /// The agent writes it on reload and re-applies it when the keyboard reconnects.
     pub fn set_fn_lock(&mut self, device_key: &str, fn_lock: bool) {
         self.devices
             .entry(device_key.to_string())
@@ -377,8 +353,7 @@ impl Config {
             .fn_lock = Some(fn_lock);
     }
 
-    /// Whether the agent keeps `device_key`'s key layout on the host OS. On
-    /// unless the user turned it off, as in Logi Options+.
+    /// On unless the user turned it off, as in Logi Options+.
     #[must_use]
     pub fn keep_os_layout(&self, device_key: &str) -> bool {
         self.devices
@@ -386,8 +361,7 @@ impl Config {
             .and_then(|d| d.keep_os_layout)
             .unwrap_or(true)
     }
-    /// Record whether the agent keeps `device_key`'s key layout on the host
-    /// OS.
+    /// Record whether the agent keeps `device_key`'s key layout on the host OS.
     pub fn set_keep_os_layout(&mut self, device_key: &str, keep: bool) {
         self.devices
             .entry(device_key.to_string())
@@ -409,14 +383,12 @@ impl Config {
             .onboard_memory = memory;
     }
 
-    /// The persisted report rate for `device_key`, or `None` when the user
-    /// never chose one (the device keeps its own rate).
+    /// `None` when the user never chose one (the device keeps its own rate).
     #[must_use]
     pub fn report_rate(&self, device_key: &str) -> Option<ReportRate> {
         self.devices.get(device_key).and_then(|d| d.report_rate)
     }
-    /// Record the report rate for `device_key`; the agent re-applies it when
-    /// the device reconnects on a connection that lists it.
+    /// Re-applied when the device reconnects on a connection that lists it.
     pub fn set_report_rate(&mut self, device_key: &str, rate: ReportRate) {
         self.devices
             .entry(device_key.to_string())
@@ -424,15 +396,13 @@ impl Config {
             .report_rate = Some(rate);
     }
 
-    /// The persisted pointer speed for `device_key`, or `None` when the user
-    /// never chose one (the mouse keeps its own speed).
+    /// `None` when the user never chose one (the mouse keeps its own speed).
     #[must_use]
     pub fn pointer_speed(&self, device_key: &str) -> Option<PointerSpeed> {
         self.devices.get(device_key).and_then(|d| d.pointer_speed)
     }
 
-    /// Record the pointer speed for `device_key`; the agent re-applies it
-    /// when the mouse reconnects.
+    /// The agent re-applies it when the mouse reconnects.
     pub fn set_pointer_speed(&mut self, device_key: &str, speed: PointerSpeed) {
         self.devices
             .entry(device_key.to_string())
@@ -440,16 +410,13 @@ impl Config {
             .pointer_speed = Some(speed);
     }
 
-    /// The persisted press force for `device_key`'s force-sensing button, or
     /// `None` when the user never chose one (the device keeps its own force).
     #[must_use]
     pub fn force_sensing(&self, device_key: &str) -> Option<u16> {
         self.devices.get(device_key).and_then(|d| d.force_sensing)
     }
 
-    /// Record the press force for `device_key`'s force-sensing button; the
-    /// agent re-applies it, clamped into the device's range, when the device
-    /// reconnects.
+    /// Re-applied, clamped into the device's range, when the device reconnects.
     pub fn set_force_sensing(&mut self, device_key: &str, force: u16) {
         self.devices
             .entry(device_key.to_string())
@@ -473,8 +440,7 @@ impl Config {
             .g_key_owner = owner;
     }
 
-    /// What `device_key`'s M1–M3 and MR do while OpenLogi owns its gaming
-    /// cluster.
+    /// What `device_key`'s M1–M3 and MR do.
     #[must_use]
     pub fn gaming_key_mode(&self, device_key: &str) -> GamingKeyMode {
         self.devices
@@ -505,8 +471,7 @@ impl Config {
         };
     }
 
-    /// Record what `device_key`'s M1–M3 and MR do. The bindings of the other
-    /// mode stay stored.
+    /// The bindings of the other mode stay stored.
     pub fn set_gaming_key_mode(&mut self, device_key: &str, mode: GamingKeyMode) {
         self.devices
             .entry(device_key.to_string())
@@ -586,8 +551,7 @@ impl Config {
         needs_host.then_some(OnboardMemory::Off)
     }
 
-    /// Record the SmartShift wheel config for `device_key`, so the agent can
-    /// re-apply it when the device reconnects (#189).
+    /// Saved so the agent can re-apply it when the device reconnects (#189).
     pub fn set_smartshift(&mut self, device_key: &str, smartshift: SmartShift) {
         self.devices
             .entry(device_key.to_string())
@@ -595,8 +559,7 @@ impl Config {
             .smartshift = Some(smartshift);
     }
 
-    /// Whether `device_key`'s scroll wheel is inverted (issue #126). `false`
-    /// (the native direction) for an unconfigured or absent device.
+    /// Whether `device_key`'s scroll wheel is inverted (issue #126).
     #[must_use]
     pub fn invert_scroll(&self, device_key: &str) -> bool {
         self.devices
@@ -604,8 +567,7 @@ impl Config {
             .is_some_and(|d| d.invert_scroll)
     }
 
-    /// Set whether `device_key`'s scroll wheel is inverted. The agent reads this
-    /// on the next `ReloadConfig` and applies it in the OS hook.
+    /// Set whether `device_key`'s scroll wheel is inverted.
     pub fn set_invert_scroll(&mut self, device_key: &str, invert: bool) {
         self.devices
             .entry(device_key.to_string())
@@ -613,8 +575,7 @@ impl Config {
             .invert_scroll = invert;
     }
 
-    /// The configured wheel resolution for `device_key`, or `None` when
-    /// OpenLogi should leave the device's current resolution unchanged.
+    /// `None` when OpenLogi should leave the device's current resolution unchanged.
     #[must_use]
     pub fn scroll_resolution(&self, device_key: &str) -> Option<ScrollResolution> {
         self.devices
@@ -622,7 +583,6 @@ impl Config {
             .and_then(|device| device.scroll_resolution)
     }
 
-    /// Set the wheel resolution OpenLogi should restore for `device_key`.
     /// Passing `None` returns the device to its unmanaged default state.
     pub fn set_scroll_resolution(
         &mut self,
@@ -635,8 +595,7 @@ impl Config {
             .scroll_resolution = resolution;
     }
 
-    /// Whether OpenLogi manages `device_key` at all (capture + volatile
-    /// re-apply). Unconfigured devices are managed.
+    /// Whether OpenLogi manages `device_key` at all (capture + volatile re-apply).
     #[must_use]
     pub fn device_enabled(&self, device_key: &str) -> bool {
         self.devices.get(device_key).is_none_or(|d| d.enabled)
@@ -651,7 +610,6 @@ impl Config {
     }
 
     /// The last of `device_key`'s keypad binding pages — its page count.
-    /// One page for any device that never had more.
     #[must_use]
     pub fn keypad_pages(&self, device_key: &str) -> KeypadPage {
         self.devices
@@ -659,9 +617,8 @@ impl Config {
             .map_or(KeypadPage::FIRST, |device| device.keypad_pages)
     }
 
-    /// Give `device_key` pages `1..=last`. Shrinking drops every grid binding
-    /// on a removed page — device-wide and in each per-app overlay — so a
-    /// page re-added later starts empty instead of resurrecting old keys.
+    /// Shrinking drops every grid binding on a removed page, so a page re-added
+    /// later starts empty instead of resurrecting old keys.
     pub fn set_keypad_pages(&mut self, device_key: &str, last: KeypadPage) {
         let device = self.devices.entry(device_key.to_string()).or_default();
         device.keypad_pages = last;
@@ -681,10 +638,9 @@ impl Config {
             .retain(|_, faces| !faces.is_empty());
     }
 
-    /// Whether shrinking past `page` of `device_key`
-    /// ([`Self::set_keypad_pages`]) would drop anything the user set there: a
-    /// grid key bound device-wide or in any per-app overlay, a styled face,
-    /// or a live key. Removing such a page asks first.
+    /// Whether shrinking past `page` ([`Self::set_keypad_pages`]) would drop
+    /// anything the user set there: a grid key bound device-wide or in any
+    /// per-app overlay, a styled face, or a live key.
     #[must_use]
     pub fn keypad_page_has_settings(&self, device_key: &str, page: KeypadPage) -> bool {
         let Some(device) = self.devices.get(device_key) else {
@@ -789,8 +745,7 @@ impl Config {
             .key_display_brightness = brightness;
     }
 
-    /// The effective thumb-wheel sensitivity for `device_key`: the device's
-    /// override when set, else the app-wide default.
+    /// The device's override when set, else the app-wide default.
     #[must_use]
     pub fn thumbwheel_sensitivity(&self, device_key: &str) -> ThumbwheelSensitivity {
         self.devices
@@ -799,8 +754,7 @@ impl Config {
             .unwrap_or(self.app_settings.thumbwheel_sensitivity)
     }
 
-    /// Set (or clear, with `None`) `device_key`'s thumb-wheel sensitivity
-    /// override.
+    /// Set or clear `device_key`'s thumb-wheel sensitivity override.
     pub fn set_device_thumbwheel_sensitivity(
         &mut self,
         device_key: &str,
@@ -812,8 +766,7 @@ impl Config {
             .thumbwheel_sensitivity = sensitivity;
     }
 
-    /// The effective momentum-scrolling settings for `device_key`: the
-    /// device's override when set, else the app-wide default.
+    /// The device's override when set, else the app-wide default.
     #[must_use]
     pub fn momentum_scrolling(&self, device_key: &str) -> MomentumScrolling {
         self.devices
@@ -822,8 +775,7 @@ impl Config {
             .unwrap_or(self.app_settings.momentum_scrolling)
     }
 
-    /// Set (or clear, with `None`) `device_key`'s momentum-scrolling
-    /// override.
+    /// Set or clear `device_key`'s momentum-scrolling override.
     pub fn set_device_momentum_scrolling(
         &mut self,
         device_key: &str,
@@ -835,10 +787,7 @@ impl Config {
             .momentum_scrolling = momentum;
     }
 
-    /// Whether `device_key`'s main wheel is smoothed through its diverted
-    /// HID++ reports
-    /// ([`DeviceConfig::smooth_wheel`](super::DeviceConfig::smooth_wheel)).
-    /// Unconfigured devices keep a native wheel.
+    /// Whether `device_key`'s wheel is smoothed through its diverted HID++ reports.
     #[must_use]
     pub fn smooth_wheel(&self, device_key: &str) -> bool {
         self.devices.get(device_key).is_some_and(|d| d.smooth_wheel)

@@ -1,14 +1,7 @@
-//! Rasterize a key face into the JPEG tile a keypad's LCD key displays.
+//! A face is drawn back to front: the background colour, a picture the user
+//! chose, the bound action's icon, then a text label.
 //!
-//! Pure CPU work with no device I/O. A face is drawn back to front:
-//!
-//! 1. the background colour,
-//! 2. a picture the user chose, cropped to fill the key,
-//! 3. the bound action's embedded icon (the same glyph the settings app and
-//!    the Actions Ring draw),
-//! 4. a text label in a system sans-serif font.
-//!
-//! The result is encoded as the baseline JPEG the vendor image write carries.
+//! The vendor image write carries a baseline JPEG.
 
 use std::fmt::Write as _;
 use std::io::Cursor;
@@ -105,9 +98,9 @@ enum Glyph<'a> {
     Symbol(&'a KeySymbol),
 }
 
-/// Why a face could not be turned into a tile. Every arm is a defect in the
-/// embedded artwork or the encoder, not a device condition. A user's picture
-/// that cannot be read is not an error: the face is drawn without it.
+/// Every arm is a defect in the embedded artwork or the encoder, not a device
+/// condition. A user's picture that cannot be read is not an error: the face is
+/// drawn without it.
 #[derive(Debug, Error)]
 pub enum RenderError {
     /// The icon's asset path names no embedded SVG.
@@ -124,8 +117,7 @@ pub enum RenderError {
     /// The tile size cannot be rasterized.
     #[error("cannot rasterize a {0}-pixel tile")]
     TileSize(u16),
-    /// The JPEG encoder refused the tile, or produced more than the image
-    /// write can declare.
+    /// Also when the encoder produced more than the image write can declare.
     #[error("cannot encode the tile: {0}")]
     Encode(String),
 }

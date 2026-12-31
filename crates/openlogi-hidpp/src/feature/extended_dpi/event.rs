@@ -8,8 +8,7 @@ use crate::feature::DecodeEvent;
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub enum ExtendedDpiEvent {
-    /// The sensor's DPI parameters changed on the device (e.g. via a DPI
-    /// button).
+    /// The sensor's DPI parameters changed on the device (e.g. via a DPI button).
     ParametersChanged(DpiParametersChanged),
     /// A DPI calibration finished or timed out.
     CalibrationCompleted(DpiCalibrationCompleted),
@@ -38,11 +37,9 @@ pub struct DpiParametersChanged {
 pub struct DpiCalibrationCompleted {
     /// Index of the sensor.
     pub sensor_index: u8,
-    /// Axis that was calibrated, or `None` when the device reported a value
-    /// this crate does not model (the rest of the event is still delivered).
+    /// Axis that was calibrated, or `None` for a value this crate does not model.
     pub direction: Option<DpiDirection>,
-    /// Calibration correction value; [`i16::MIN`] (`0x8000`) signals a
-    /// sensor-level calibration failure (see [`Self::failed`]).
+    /// [`i16::MIN`] (`0x8000`) signals a sensor-level calibration failure.
     pub correction: i16,
     /// Perpendicular-axis displacement, in pixel counts, that software can use to
     /// judge calibration quality.
@@ -50,18 +47,13 @@ pub struct DpiCalibrationCompleted {
 }
 
 impl DpiCalibrationCompleted {
-    /// Whether the calibration failed at the sensor level (`correction` is the
-    /// `0x8000` "negative zero" sentinel).
+    /// Whether `correction` is the `0x8000` "negative zero" sentinel.
     #[must_use]
     pub fn failed(&self) -> bool {
         self.correction == i16::MIN
     }
 }
 
-/// Decodes an unsolicited `0x2202` event payload by its sub-id.
-///
-/// Returns `None` for sub-ids that do not correspond to a known event or whose
-/// payload carries an unsupported enum value.
 pub(super) fn decode_event(sub_id: u8, payload: &[u8; 16]) -> Option<ExtendedDpiEvent> {
     match sub_id {
         0 => Some(ExtendedDpiEvent::ParametersChanged(DpiParametersChanged {

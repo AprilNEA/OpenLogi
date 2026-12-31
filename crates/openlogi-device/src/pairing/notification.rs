@@ -1,7 +1,6 @@
 use hidpp::channel::{HidppChannel, HidppMessage, MessageListenerGuard};
 use tokio::sync::mpsc;
 
-/// Notification sub-IDs the receiver emits during pairing.
 pub(super) mod id {
     pub const DEVICE_CONNECTION: u8 = 0x41;
     pub const UNIFYING_LOCK: u8 = 0x4a;
@@ -11,35 +10,40 @@ pub(super) mod id {
     pub const PAIRING_STATUS: u8 = 0x54;
 }
 
-/// A parsed receiver notification relevant to pairing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Notification {
-    /// Bolt discovery address frame: kind, BTLE address, auth method.
     DiscoveryInfo {
         counter: u16,
         kind: u8,
         address: [u8; 6],
         authentication: u8,
     },
-    /// Bolt discovery name frame.
-    DiscoveryName { counter: u16, name: String },
-    /// Bolt pairing completed; `slot` is the assigned device index.
-    PairingSucceeded { slot: u8 },
-    /// Bolt pairing/discovery failed with a receiver error code.
+    DiscoveryName {
+        counter: u16,
+        name: String,
+    },
+    PairingSucceeded {
+        slot: u8,
+    },
     PairingError(u8),
-    /// Bolt passkey to present to the user: the digits shown by the device
-    /// (validated ASCII digits) plus their numeric value for click rendering.
-    Passkey { digits: String, value: u32 },
-    /// A passkey notification whose payload was not ASCII digits; pairing
-    /// must fail rather than present a bogus authentication sequence.
+    /// Validated ASCII digits plus their numeric value for click rendering.
+    Passkey {
+        digits: String,
+        value: u32,
+    },
+    /// Pairing must fail rather than present a bogus authentication sequence.
     MalformedPasskey,
-    /// A device linked to the receiver (`slot` = its device index).
-    Connected { slot: u8, established: bool },
-    /// Unifying pairing lock changed state; `error` is non-zero on failure.
-    UnifyingLock { open: bool, error: u8 },
+    Connected {
+        slot: u8,
+        established: bool,
+    },
+    /// `error` is non-zero on failure.
+    UnifyingLock {
+        open: bool,
+        error: u8,
+    },
 }
 
-/// Decodes a raw HID++ message into `(device_index, sub_id, payload)`, where
 /// `payload[0]` is the HID++ 1.0 notification *address* byte and `payload[k]`
 /// for `k >= 1` is Solaar's `data[k - 1]`. Short payloads are zero-padded.
 pub(super) fn decode(msg: &HidppMessage) -> (u8, u8, [u8; 17]) {
@@ -56,7 +60,6 @@ pub(super) fn decode(msg: &HidppMessage) -> (u8, u8, [u8; 17]) {
     }
 }
 
-/// Parses a raw message into a pairing [`Notification`], if it is one.
 pub(super) fn parse_notification(
     sub_id: u8,
     device_index: u8,
@@ -132,8 +135,6 @@ pub(super) fn parse_notification(
     }
 }
 
-/// Subscribes a listener that forwards unmatched messages to an async channel,
-/// and returns the listener guard plus the receiver end.
 pub(super) fn subscribe(
     channel: &HidppChannel,
 ) -> (MessageListenerGuard, mpsc::UnboundedReceiver<HidppMessage>) {
@@ -151,7 +152,6 @@ pub(super) fn subscribe(
 mod tests {
     use super::*;
 
-    /// Builds a long HID++ message from a 17-byte payload (`p[0]` = address).
     fn long(sub_id: u8, device_index: u8, p: [u8; 17]) -> HidppMessage {
         let mut d = [0u8; 19];
         d[0] = device_index;

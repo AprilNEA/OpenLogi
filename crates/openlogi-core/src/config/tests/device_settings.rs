@@ -86,7 +86,6 @@ fn smartshift_roundtrips_per_device() {
 #[test]
 fn invert_scroll_roundtrips_per_device() {
     let mut cfg = Config::default();
-    // Default is the native direction for any device, present or not.
     assert!(!cfg.invert_scroll("2b042"));
     cfg.set_invert_scroll("2b042", true);
     let restored = write_and_read(&cfg);
@@ -96,8 +95,6 @@ fn invert_scroll_roundtrips_per_device() {
 
 #[test]
 fn default_invert_scroll_is_omitted_from_toml() {
-    // A device block with only the default (false) invert_scroll must not
-    // emit the field — `skip_serializing_if` keeps configs clean.
     let mut cfg = Config::default();
     cfg.set_binding("2b042", ButtonId::Back, Binding::Single(Action::Copy));
     cfg.set_invert_scroll("2b042", false);
@@ -111,7 +108,6 @@ fn default_invert_scroll_is_omitted_from_toml() {
 #[test]
 fn keep_os_layout_defaults_on_and_roundtrips_per_device() {
     let mut cfg = Config::default();
-    // On for any device until the user turns it off, as in Logi Options+.
     assert!(cfg.keep_os_layout("2b042"));
     cfg.set_keep_os_layout("2b042", false);
     let body = toml::to_string_pretty(&cfg).expect("serialize");
@@ -357,7 +353,6 @@ fn bindings_roundtrip_per_device() {
 
     let parsed = write_and_read(&cfg);
 
-    // Per-device isolation.
     let a = parsed.stored_bindings("2b042");
     assert_eq!(a.get(&ButtonId::Back), Some(&Binding::Single(Action::Copy)));
     assert_eq!(
@@ -374,7 +369,6 @@ fn bindings_roundtrip_per_device() {
     );
     assert_eq!(b.len(), 1, "device b should only see its own bindings");
 
-    // Unknown device returns empty map without panic.
     assert!(parsed.stored_bindings("deadbeef").is_empty());
 }
 
@@ -400,7 +394,6 @@ fn dpi_presets_roundtrip_per_device() {
 #[test]
 fn empty_dpi_presets_skip_serialization() {
     let mut cfg = Config::default();
-    // Add a binding so the device block exists.
     cfg.set_binding("2b042", ButtonId::Back, Binding::Single(Action::Copy));
     cfg.set_dpi_presets("2b042", vec![Dpi::new(800)]);
     cfg.set_dpi_presets("2b042", vec![]); // clear
@@ -412,9 +405,6 @@ fn empty_dpi_presets_skip_serialization() {
     );
 }
 
-/// `KeyScreenCapture` and `control:0x010a` are one control. TOML cannot see
-/// that collision, so the config layer must — a last-wins map would drop one
-/// binding and save the loss.
 #[test]
 fn a_control_named_under_two_spellings_is_rejected() {
     let device_table = format!(
@@ -439,7 +429,6 @@ fn a_control_named_under_two_spellings_is_rejected() {
     );
     toml::from_str::<Config>(&per_app_table).expect_err("the guard covers per-app overlays too");
 
-    // Distinct controls under mixed spellings still load.
     let mixed = format!(
         "schema_version = {SCHEMA_VERSION}\n\
          [devices.\"unit:1\".bindings]\n\

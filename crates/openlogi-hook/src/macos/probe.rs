@@ -1,6 +1,5 @@
-//! Flow's pointer and display queries on macOS, through typed Core Graphics
-//! bindings. Global display points are the desktop space here, so the cursor
-//! position needs no conversion.
+//! Global display points are the desktop space here, so the cursor position
+//! needs no conversion.
 
 use std::io;
 
@@ -14,10 +13,10 @@ use tracing::debug;
 
 use crate::{DesktopPoint, DisplayBounds, HookBackend, KeyModifiers, PointerState, WarpError};
 
-/// The most displays one query reports. macOS supports far fewer.
+/// macOS supports far fewer.
 const MAX_DISPLAYS: u32 = 32;
 
-/// The macOS probe. Core Graphics needs no connection, so it holds nothing.
+/// Core Graphics needs no connection, so it holds nothing.
 pub(crate) struct Probe;
 
 impl Probe {

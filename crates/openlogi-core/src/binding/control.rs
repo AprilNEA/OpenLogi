@@ -18,8 +18,6 @@
 use std::borrow::Cow;
 use std::fmt;
 
-/// One HID++ `0x1b04` control, by its firmware control ID.
-///
 /// Distinct from the HID++ layer's own `ControlId` on purpose: this is the
 /// config-facing identity of a rebindable control, and the two crates never
 /// depend on each other.
@@ -31,9 +29,7 @@ impl Cid {
     pub const LEFT_PAGING: Self = Self(0x01a1);
     /// The MX Creative Keypad's right paging button.
     pub const RIGHT_PAGING: Self = Self(0x01a2);
-    /// Both paging buttons, left to right — the keypad's only `0x1b04`
-    /// controls, drawn under its grid and seeded with the page actions on a
-    /// keypad that has more than one page.
+    /// Both paging buttons, left to right — the keypad's only `0x1b04` controls.
     pub const PAGING: [Self; 2] = [Self::LEFT_PAGING, Self::RIGHT_PAGING];
 
     /// Wrap a raw `0x1b04` control ID.
@@ -54,8 +50,7 @@ impl Cid {
         KNOWN_CONTROLS.iter().find(|control| control.id == self)
     }
 
-    /// The control a config name denotes: a catalog name such as
-    /// `KeyScreenCapture`, or the `control:0x…` form any control has.
+    /// The control a catalog name or the `control:0x…` form denotes.
     #[must_use]
     pub fn from_config_name(name: &str) -> Option<Self> {
         if let Some(hex) = name.strip_prefix(CONFIG_PREFIX) {
@@ -73,9 +68,8 @@ impl Cid {
             .map(|control| control.id)
     }
 
-    /// The name this control is written with in `config.toml`: its catalog
-    /// name when it has one, else `control:0x…`. Stable — a control that later
-    /// gains a catalog row keeps loading under its numeric name.
+    /// The name this control is written with in `config.toml`. Stable — a control
+    /// that later gains a catalog row keeps loading under its numeric name.
     #[must_use]
     pub fn config_name(self) -> Cow<'static, str> {
         match self.known() {
@@ -84,10 +78,9 @@ impl Cid {
         }
     }
 
-    /// English label for logs and non-localized contexts. An uncataloged
-    /// control is named by number — `Control 0x01f3`, deliberately not the
-    /// `control:0x01f3` config form, so a label pasted into `config.toml`
-    /// fails to parse instead of half-working.
+    /// An uncataloged control is named `Control 0x01f3`, deliberately not the
+    /// `control:0x01f3` config form, so a label pasted into `config.toml` fails
+    /// to parse instead of half-working.
     #[must_use]
     pub fn label(self) -> Cow<'static, str> {
         match self.known() {
@@ -96,9 +89,7 @@ impl Cid {
         }
     }
 
-    /// Stable catalog key for the localized label. An uncataloged control
-    /// resolves to [`UNKNOWN_CONTROL_TRANSLATION_KEY`], the plain word
-    /// "Control"; callers that show the number append [`Cid::hex`].
+    /// Stable catalog key for the localized label.
     #[must_use]
     pub fn translation_key(self) -> &'static str {
         self.known()
@@ -120,12 +111,11 @@ impl fmt::Display for Cid {
     }
 }
 
-/// Prefix of the numeric config form, `control:0x0141`.
 const CONFIG_PREFIX: &str = "control:";
 
-/// Locale key for a control with no catalog row: the plain word "Control",
-/// to which the GUI appends [`Cid::hex`]. Deliberately not an interpolating
-/// message — every caller resolves button keys with a bare `tr!`.
+/// The plain word "Control", to which the GUI appends [`Cid::hex`].
+/// Deliberately not an interpolating message — every caller resolves button
+/// keys with a bare `tr!`.
 pub const UNKNOWN_CONTROL_TRANSLATION_KEY: &str = "keyboard.control_key";
 
 /// A control OpenLogi knows by name.
@@ -133,9 +123,8 @@ pub const UNKNOWN_CONTROL_TRANSLATION_KEY: &str = "keyboard.control_key";
 pub struct KnownControl {
     /// The firmware control ID.
     pub id: Cid,
-    /// The name it is written with in `config.toml`. Persisted, so append-only
-    /// and never renamed: the nine `Key…` names predate the catalog and are
-    /// kept byte-for-byte.
+    /// Persisted in `config.toml`, so append-only and never renamed: the nine
+    /// `Key…` names predate the catalog and are kept byte-for-byte.
     pub name: &'static str,
     /// English label.
     pub label: &'static str,
@@ -157,11 +146,9 @@ const fn known(
     }
 }
 
-/// Every control OpenLogi names, in the order a keyboard's function row lays
-/// them out (brightness, backlight, then the shortcut and media keys, then the
-/// keys above the numpad). CIDs are Logitech's own (the `0x1b04` control-ID
-/// list, cross-checked against Solaar's `special_keys.py` and the slot IDs in
-/// Logi's device metadata).
+/// In the order a keyboard's function row lays them out. CIDs are Logitech's
+/// own (the `0x1b04` control-ID list, cross-checked against Solaar's
+/// `special_keys.py` and the slot IDs in Logi's device metadata).
 pub const KNOWN_CONTROLS: &[KnownControl] = &[
     known(
         0x00c7,
@@ -372,9 +359,8 @@ pub const KNOWN_CONTROLS: &[KnownControl] = &[
     ),
     known(0x01a5, "KeyDiamond", "Diamond Key", "keyboard.diamond_key"),
     known(0x01a6, "KeyStar", "Star Key", "keyboard.star_key"),
-    // The MX Creative Keypad's paging buttons. Both are divertable; the rest of
-    // the keypad's keys (its LCD grid) report through a vendor report, not
-    // 0x1b04, so they have no CIDs to catalog.
+    // The rest of the MX Creative Keypad's keys (its LCD grid) report through a
+    // vendor report, not 0x1b04, so they have no CIDs to catalog.
     known(
         Cid::LEFT_PAGING.0,
         "KeyLeftPaging",

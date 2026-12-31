@@ -1,6 +1,6 @@
-//! Logical mouse button identifiers and the action vocabulary each one can
-//! bind to. Lives in `openlogi-core` because the [`config`](crate::config)
-//! schema serializes these directly — the GUI re-exports them.
+//! Logical mouse button identifiers and the action vocabulary each one can bind
+//! to. Lives in `openlogi-core` because the [`config`](crate::config) schema
+//! serializes these directly.
 //!
 //! When [`Action`] gains new variants, keep the existing variant names stable:
 //! the TOML config keys/values use the enum variant identifiers verbatim, so

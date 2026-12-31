@@ -48,17 +48,13 @@ const FRAME_ALLOWANCE: Size<Pixels> = Size {
     height: px(56.),
 };
 
-/// Where a new window opens and how far the user may shrink it, fitted to the
-/// work area of the display it opens on.
-///
-/// Each window is authored for a preferred size and a content floor. When the
-/// work area — the display less the taskbar, dock or menu bar — cannot hold
-/// them with the native frame, both shrink to what fits, centred in that area.
-/// A 1920×1080 laptop at 150 % scaling offers only 1280×680 logical px above
-/// the Windows taskbar, and a window opened taller than that has its titlebar
-/// and lower edge off-screen, so it can be neither moved nor resized (#2169).
-/// Below the authored floor the content may crowd, which still beats a window
-/// the user cannot reach.
+/// When the work area — the display less the taskbar, dock or menu bar — cannot
+/// hold the authored size and floor with the native frame, both shrink to what
+/// fits. A 1920×1080 laptop at 150 % scaling offers only 1280×680 logical px
+/// above the Windows taskbar, and a window opened taller than that has its
+/// titlebar and lower edge off-screen, so it can be neither moved nor resized
+/// (#2169). Below the authored floor the content may crowd, which still beats a
+/// window the user cannot reach.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WindowFit {
     bounds: Bounds<Pixels>,
@@ -66,9 +62,7 @@ pub struct WindowFit {
 }
 
 impl WindowFit {
-    /// Fit a window authored for `preferred`, with a floor of `min_size`, onto
-    /// the primary display — where gpui opens a window that names no display.
-    /// With no display reported, the window keeps its authored geometry.
+    /// gpui opens a window that names no display on the primary one.
     pub fn on_primary_display(preferred: Size<Pixels>, min_size: Size<Pixels>, cx: &App) -> Self {
         match cx.primary_display() {
             Some(display) => Self::within(display.visible_bounds(), preferred, min_size),
@@ -79,8 +73,6 @@ impl WindowFit {
         }
     }
 
-    /// Fit a window authored for `preferred`, with a floor of `min_size`, into
-    /// `work_area`.
     fn within(work_area: Bounds<Pixels>, preferred: Size<Pixels>, min_size: Size<Pixels>) -> Self {
         let room = Size {
             width: (work_area.size.width - FRAME_ALLOWANCE.width).max(Pixels::ZERO),
@@ -95,14 +87,10 @@ impl WindowFit {
 }
 
 impl WindowFit {
-    /// The clamped window bounds for this fit.
     pub(crate) const fn bounds(&self) -> Bounds<Pixels> {
         self.bounds
     }
 
-    /// Fit a remembered `saved` frame into `work_area` while preserving
-    /// [`FRAME_ALLOWANCE`] margins for the native window chrome and lowering
-    /// `min_size` to what this display can hold.
     pub(crate) fn saved_within(
         work_area: Bounds<Pixels>,
         saved: Bounds<Pixels>,
@@ -149,7 +137,6 @@ impl From<WindowFit> for WindowOptions {
     }
 }
 
-/// Something to do once a window is open; see [`when_open`].
 type OnOpen = Box<dyn FnOnce(&mut App)>;
 
 /// One singleton window's place in the [`WindowRegistry`].
@@ -160,7 +147,7 @@ pub enum WindowSlot {
     /// GPUI has been asked for the window and has not opened it yet. Holds
     /// what [`when_open`] runs once it is up.
     Opening(Vec<OnOpen>),
-    /// The window opened. The user may have closed it since.
+    /// The user may have closed it since.
     Open(WindowHandle<Root>),
 }
 
@@ -175,16 +162,14 @@ impl WindowSlot {
     }
 }
 
-/// Names one window's slot in the registry.
 type SlotOf = fn(&mut WindowRegistry) -> &mut WindowSlot;
 
-/// One slot per singleton window, stored as a GPUI global so the menu actions
-/// and footer links can find an already-open window and focus it.
+/// A GPUI global so the menu actions and footer links can find an already-open
+/// window and focus it.
 #[derive(Default)]
 pub struct WindowRegistry {
-    /// The primary app window. Held so the dock-icon reopen handler can bring
-    /// it back after the user closes it while the app keeps running in the
-    /// background (mouse hook + watchers).
+    /// Held so the dock-icon reopen handler can bring it back after the user closes
+    /// it while another window keeps the app running.
     pub main: WindowSlot,
     pub(crate) last_saved_main_frame: Option<main_window::WindowState>,
     pub settings: WindowSlot,
@@ -195,8 +180,6 @@ pub struct WindowRegistry {
 
 impl Global for WindowRegistry {}
 
-/// Ask GPUI for the window of `slot` and activate it once it is up.
-///
 /// GPUI opens a window after this returns, so the slot reads
 /// [`WindowSlot::Opening`] until then: a second request in between must not
 /// open a duplicate.
@@ -232,8 +215,7 @@ fn open_in_slot(
     .detach();
 }
 
-/// Run `then` once the window of `slot` is open: now if it is, or after the
-/// opening already under way. A window that fails to open drops `then`.
+/// A window that fails to open drops `then`.
 fn when_open(slot: SlotOf, then: impl FnOnce(&mut App) + 'static, cx: &mut App) {
     match slot(cx.default_global()) {
         WindowSlot::Closed => {}
@@ -242,10 +224,7 @@ fn when_open(slot: SlotOf, then: impl FnOnce(&mut App) + 'static, cx: &mut App) 
     }
 }
 
-/// Whether this window has to draw its own titlebar.
-///
-/// Only when the compositor actually declined server-side decorations. GNOME's
-/// Mutter does not implement `xdg-decoration`, so gpui falls back to
+/// GNOME's Mutter does not implement `xdg-decoration`, so gpui falls back to
 /// client-side and nothing paints the chrome unless we do. KWin *does*
 /// implement it and hands back a real server-side titlebar, so drawing ours on
 /// Linux unconditionally would put a second one underneath it (#890).
@@ -257,19 +236,16 @@ pub fn needs_client_titlebar(window: &Window) -> bool {
     matches!(window.window_decorations(), Decorations::Client { .. })
 }
 
-/// Titlebar options for an app window.
-///
-/// Every platform carries `title`, so the window is named before it first
-/// maps. A Wayland compositor answers the initial commit with a configure
-/// built from the window rules that match at that moment: niri sizes a new
-/// window by its `default-*` rules then, and a title set only after
-/// `open_window` returns misses them (#2342).
+/// Every platform carries `title`, so the window is named before it first maps.
+/// A Wayland compositor answers the initial commit with a configure built from
+/// the window rules that match at that moment: niri sizes a new window by its
+/// `default-*` rules then, and a title set only after `open_window` returns
+/// misses them (#2342).
 ///
 /// On Linux the options are also transparent so the view *can* draw a
-/// client-side [`TitleBar`] (see [`aux_title_bar`]) on the compositors that
-/// leave it to the app. Whether it actually does is
-/// [`needs_client_titlebar`]'s call, made per window from what the compositor
-/// negotiated. On macOS / Windows the native titlebar shows `title`.
+/// client-side [`TitleBar`] on the compositors that leave it to the app.
+/// Whether it actually does is [`needs_client_titlebar`]'s call, made per
+/// window from what the compositor negotiated.
 pub fn titlebar_options(title: impl Into<SharedString>) -> TitlebarOptions {
     let title = Some(title.into());
     if cfg!(target_os = "linux") {
@@ -286,13 +262,10 @@ pub fn titlebar_options(title: impl Into<SharedString>) -> TitlebarOptions {
     }
 }
 
-/// Whether the main window draws its caption inside its own top bar instead of
-/// under a native one. Windows only: the native bar there is a plain strip the
-/// top bar can replace, and [`crate::ui::caption`] gives the OS its controls.
+/// Windows only: the native bar there is a plain strip the top bar can replace.
 pub const CAPTION_IN_HEADER: bool = cfg!(target_os = "windows");
 
-/// Titlebar options for the main window; see [`CAPTION_IN_HEADER`]. The title
-/// stays set so the taskbar and Alt-Tab keep naming the window.
+/// The title stays set so the taskbar and Alt-Tab keep naming the window.
 pub fn main_titlebar_options(title: impl Into<SharedString>) -> TitlebarOptions {
     TitlebarOptions {
         appears_transparent: CAPTION_IN_HEADER || cfg!(target_os = "linux"),
@@ -300,12 +273,9 @@ pub fn main_titlebar_options(title: impl Into<SharedString>) -> TitlebarOptions 
     }
 }
 
-/// Client-side window titlebar for auxiliary windows: window controls
-/// (minimize / maximize / close on Linux + Windows), the drag region, and the
-/// window `title` centred. Each auxiliary view renders this as the top of its
-/// layout so the window has a titlebar and controls on Linux, where the
-/// compositor declines server-side decorations and gpui's client-side fallback
-/// is otherwise unpainted. On macOS the widget reserves the traffic-light space.
+/// On Linux the compositor declines server-side decorations and gpui's
+/// client-side fallback is otherwise unpainted. On macOS the widget reserves
+/// the traffic-light space.
 pub fn aux_title_bar(title: impl Into<SharedString>, cx: &App) -> impl IntoElement {
     let title = title.into();
     TitleBar::new().child(
@@ -320,11 +290,10 @@ pub fn aux_title_bar(title: impl Into<SharedString>, cx: &App) -> impl IntoEleme
     )
 }
 
-/// Restamp the native titles of the open auxiliary windows after a live
-/// language switch. The Linux client-side titlebar re-renders with the window
-/// refresh, but the macOS / Windows native titlebar keeps the string stamped
-/// at open. The main and update-consent windows are titled with the product
-/// name, which never changes.
+/// The Linux client-side titlebar re-renders with the window refresh, but the
+/// macOS / Windows native titlebar keeps the string stamped at open. The main
+/// and update-consent windows are titled with the product name, which never
+/// changes.
 pub fn retitle_open(cx: &mut App) {
     let registry = cx.default_global::<WindowRegistry>();
     let retitles = [
@@ -339,9 +308,8 @@ pub fn retitle_open(cx: &mut App) {
     }
 }
 
-/// Implemented by every auxiliary root view so [`open_or_focus`] can hand it
-/// the appearance observer to hold onto — dropping the [`Subscription`] would
-/// detach the OS light/dark tracking and leave the window stuck on one theme.
+/// Dropping the [`Subscription`] would detach the OS light/dark tracking and
+/// leave the window stuck on one theme.
 pub trait AuxWindow: Render + Sized {
     fn set_appearance_obs(&mut self, sub: Subscription);
 }

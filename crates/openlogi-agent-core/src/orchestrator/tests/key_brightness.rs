@@ -247,15 +247,18 @@ fn live_battery_prefers_online_route() {
         with_battery("pad", 2, true, 80),
     ];
     assert_eq!(
-        super::super::live_battery(&devices, "pad"),
+        super::super::live_keys::live_battery(&devices, "pad"),
         Some(battery(80))
     );
     assert_eq!(
-        super::super::live_battery(&[with_battery("pad", 1, false, 12)], "pad"),
+        super::super::live_keys::live_battery(&[with_battery("pad", 1, false, 12)], "pad"),
         Some(battery(12)),
         "the only record stands in while none is online"
     );
-    assert_eq!(super::super::live_battery(&devices, "missing"), None);
+    assert_eq!(
+        super::super::live_keys::live_battery(&devices, "missing"),
+        None
+    );
 }
 
 /// A device that reports a serial and a unit id is listed under its serial,
@@ -279,10 +282,13 @@ fn live_battery_matches_unit_and_serial() {
 
     for key in ["serial:abc123", "unit:01020304"] {
         assert_eq!(
-            super::super::live_battery(&devices, key),
+            super::super::live_keys::live_battery(&devices, key),
             Some(battery(80)),
             "{key}"
         );
     }
-    assert_eq!(super::super::live_battery(&devices, "unit:01020305"), None);
+    assert_eq!(
+        super::super::live_keys::live_battery(&devices, "unit:01020305"),
+        None
+    );
 }

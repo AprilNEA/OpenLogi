@@ -3,25 +3,22 @@
 # Build via the flake in packaging/:
 #   nix build ./packaging#openlogi
 #
-# ## Why this doesn't suffer the #262 cargoHash churn
-#
-# The previous flake (removed in #262) used fetchCargoVendor, whose single
-# cargoHash covers one FOD containing every dependency plus a copy of
-# Cargo.lock. Because the lock embeds the local openlogi* crate versions,
-# every release bump invalidated the hash even when no dependency changed.
-#
-# This package uses rustPlatform's `cargoLock` (importCargoLock) instead:
+# Dependencies come from rustPlatform's `cargoLock` (importCargoLock), not
+# fetchCargoVendor. The latter's single cargoHash covers one FOD containing
+# every dependency plus a copy of Cargo.lock, and the lock embeds the local
+# openlogi* crate versions, so every release bump would invalidate the hash
+# even when no dependency changed (#262). With importCargoLock:
 # - crates.io dependencies are fetched individually using the checksums
 #   already recorded in Cargo.lock — no manual hashes, ever.
 # - git dependencies need one manual hash per repository (not per crate,
 #   not per release): importCargoLock resolves `outputHashes` keys to git
 #   commit SHAs, so the hashes below stay valid until a git pin actually
-#   moves. A version bump of OpenLogi itself changes nothing here.
+#   moves.
 #
-# The only recurring maintenance is: when a git pin (gpui-component,
-# ...) is bumped, update the corresponding entry below — the failing build
-# prints the correct hash to paste. Nix CI watches Cargo.lock and the workspace
-# manifests so that failure happens in the PR that moves the pin.
+# When a git pin (gpui-component, ...) is bumped, update the corresponding
+# entry below — the failing build prints the correct hash to paste. Nix CI does
+# not run for a change to Cargo.lock alone, so a PR that moves a pin and misses
+# its hash fails only in the weekly build.
 {
   lib,
   stdenv,

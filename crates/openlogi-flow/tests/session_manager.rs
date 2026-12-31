@@ -84,7 +84,7 @@ impl CandidateSource for BarrierSource {
     }
 }
 
-/// A source whose lookup never answers, like a hostname whose DNS stalls.
+/// Like a hostname whose DNS stalls.
 struct StalledSource;
 
 impl CandidateSource for StalledSource {
@@ -377,8 +377,6 @@ fn endpoint(identity: &MachineIdentity, peer_key: PublicKey) -> TestResult<Arc<F
     )?))
 }
 
-/// Another address for `target`: forwards datagrams between one client and
-/// `target`, each 20 ms late and in order.
 async fn relay_to(target: SocketAddr) -> TestResult<SocketAddr> {
     let front = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?);
     let back = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?);
@@ -413,7 +411,6 @@ async fn relay_to(target: SocketAddr) -> TestResult<SocketAddr> {
     Ok(address)
 }
 
-/// Sends each queued datagram 20 ms after it was queued, in queue order.
 fn delayed_sender<Forward, Forwarded>(
     socket: Arc<UdpSocket>,
     send: Forward,

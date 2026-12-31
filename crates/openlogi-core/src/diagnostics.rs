@@ -44,17 +44,11 @@ pub enum ConnectionKind {
 }
 
 impl ConnectionKind {
-    /// How a device on `route` reaches the host. `receiver_brand` is the
-    /// family of the receiver behind a receiver route, and `model` the
-    /// device's `0x0003` model info.
-    ///
-    /// A `Direct` route carries the vendor/product id of the HID node this
-    /// session actually enumerated, which — for a multi-transport device —
-    /// pinpoints the transport that's live *right now* via
-    /// [`DeviceModelInfo::transport_for_product_id`]. The static, unordered
-    /// transport flags are only the fallback: a device that supports both
-    /// transports always has both flags set, so they would mislabel a
-    /// USB-connected one as Bluetooth (#1218).
+    /// A `Direct` route carries the vendor/product id of the HID node this session
+    /// actually enumerated, which — for a multi-transport device — pinpoints the
+    /// transport that's live *right now*. The static, unordered transport flags are
+    /// only the fallback: a device that supports both transports always has both
+    /// flags set, so they would mislabel a USB-connected one as Bluetooth (#1218).
     #[must_use]
     pub fn of(
         route: Option<&DeviceRoute>,
@@ -74,9 +68,7 @@ impl ConnectionKind {
                 match model.and_then(|m| m.transport_for_product_id(*product_id)) {
                     Some(ModelTransport::Bluetooth | ModelTransport::Btle) => Self::BluetoothDirect,
                     Some(ModelTransport::Equad | ModelTransport::Usb) => Self::Wired,
-                    // Product id didn't match a known slot (no model info yet,
-                    // or an unrecognized PID) — fall back to the old
-                    // best-effort guess from the static capability flags.
+                    // No model info yet, or an unrecognized PID.
                     None => match model.map(|m| m.transports) {
                         Some(t) if t.bluetooth || t.btle => Self::BluetoothDirect,
                         Some(t) if t.usb => Self::Wired,
@@ -94,15 +86,14 @@ impl ConnectionKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "state", content = "depot")]
 pub enum RenderState {
-    /// A curated render resolved; carries the depot name (e.g.
-    /// `"mx_master_3s"`).
+    /// Carries the depot name (e.g. `"mx_master_3s"`).
     Resolved(String),
     /// No depot matched — the UI draws the synthetic silhouette instead.
     Silhouette,
 }
 
-/// Agent-side device-enumeration health — explains an empty or stale device
-/// section (e.g. a report copied while the agent is still scanning).
+/// Explains an empty or stale device section (e.g. a report copied while the
+/// agent is still scanning).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InventoryState {
@@ -146,20 +137,17 @@ pub struct DeviceDiag {
     pub dpi: Option<String>,
     /// Model identifier (e.g. `"2b35a"`) — a per-model key, not user-identifying.
     pub config_key: String,
-    /// Wireless PID from the receiver's pairing table, when paired via a
-    /// receiver.
+    /// Wireless PID from the receiver's pairing table.
     pub wpid: Option<u16>,
     /// Per-transport PID array from HID++ DeviceInformation (0x0003).
     pub model_ids: Option<[u16; 3]>,
-    /// Extended-model byte pairing with [`Self::model_ids`] to form the
-    /// registry `modelId`.
+    /// Pairs with [`Self::model_ids`] to form the registry `modelId`.
     pub extended_model_id: Option<u8>,
     /// Transports announced by the firmware, when the device was probed.
     pub transports: Option<DeviceTransports>,
     /// Whether a curated render resolved, or the silhouette fallback drew.
     pub render: RenderState,
-    /// Receiver slot, or `0xFF` for direct connections (rendered as
-    /// "direct").
+    /// Receiver slot, or `0xFF` for direct connections.
     pub slot: u8,
 }
 
@@ -175,11 +163,8 @@ pub struct AppInfo {
     /// IPC protocol version compiled into the GUI.
     pub protocol_gui: u32,
     /// IPC protocol version the agent reported, `None` when unreachable.
-    /// A mismatch with [`Self::protocol_gui`] is flagged in the rendered
-    /// report.
     pub protocol_agent: Option<u32>,
-    /// Enumeration health behind the device section, `None` when the agent
-    /// status is unavailable.
+    /// `None` when the agent status is unavailable.
     pub inventory: Option<InventoryState>,
     /// Raw `std::env::consts::OS` (`"macos"` / `"linux"` / `"windows"`).
     pub os: String,
@@ -191,17 +176,15 @@ pub struct AppInfo {
     pub system_locale: Option<String>,
     /// Explicit UI-language override, or `None` for "follow system".
     pub ui_language: Option<String>,
-    /// Input-monitoring/Accessibility permission state — macOS gates the
-    /// input hook on it. `None` when the agent is unreachable: the permission
-    /// belongs to the agent process, so with the agent down its state is
-    /// unknown, not denied — a support ticket claiming "denied" here sent
-    /// triage down the wrong path.
+    /// macOS gates the input hook on it. `None` when the agent is unreachable: the
+    /// permission belongs to the agent process, so with the agent down its state is
+    /// unknown, not denied — a support ticket claiming "denied" here sent triage
+    /// down the wrong path.
     pub accessibility_granted: Option<bool>,
     /// `None` when the agent status is unavailable.
     pub hook_installed: Option<bool>,
-    /// Whether synthesized keys type on the agent's macOS virtual HID
-    /// keyboard (`Some(false)`: they are posted as `CGEvent`s). `None` off
-    /// macOS, or when the agent status is unavailable.
+    /// `Some(false)`: synthesized keys are posted as `CGEvent`s. `None` off macOS,
+    /// or when the agent status is unavailable.
     pub virtual_keyboard: Option<bool>,
     /// Launch-at-login setting, `None` when unknown.
     pub launch_at_login: Option<bool>,
@@ -876,9 +859,7 @@ mod connection_kind_tests {
     use super::{ConnectionKind, DeviceModelInfo, DeviceRoute, ReceiverBrand};
     use crate::device::DeviceTransports;
 
-    /// G915 X LS from issue #1218: reports all three transports (USB, eQuad,
-    /// BTLE), model_ids packed BTLE/eQuad/USB per the ascending-bit-order
-    /// contract in [`DeviceModelInfo::model_ids`].
+    /// G915 X LS from issue #1218: reports all three transports (USB, eQuad, BTLE).
     fn g915_x_ls_model() -> DeviceModelInfo {
         DeviceModelInfo {
             entity_count: 3,
@@ -933,8 +914,6 @@ mod connection_kind_tests {
             vendor_id: 0x046d,
             product_id: 0xdead, // matches none of model_ids
         };
-        // No live match: falls back to the best-effort guess from the static
-        // transport flags, which prefers bluetooth/btle.
         assert_eq!(
             ConnectionKind::of(Some(&route), None, Some(&model)),
             ConnectionKind::BluetoothDirect

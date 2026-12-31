@@ -1,5 +1,3 @@
-//! The key that types a character under the user's keyboard layout.
-//!
 //! A macOS virtual keycode names a physical key, not a character: posting
 //! `kVK_ANSI_Q` with ⌃⌘ on AZERTY presses ⌃⌘A, because that key types A
 //! there (#1430, #343). Shortcut synthesis therefore looks up which key types
@@ -59,17 +57,12 @@ const NO_DEAD_KEYS: u32 = 1;
 /// `UCKeyTranslate` takes them.
 const MOD_COMMAND: u32 = 0x01;
 
-/// The key that types `target` with neither Shift nor Option under the active
-/// keyboard layout, or `None` when no key does or the layout cannot be read.
-///
 /// `command` matters for layouts such as "Dvorak – QWERTY ⌘", which switch to
 /// QWERTY while Command is held.
 pub(super) fn layout_key(target: char, command: bool) -> Option<u16> {
     current_layout()?.key_for(target, command)
 }
 
-/// A keyboard layout's `uchr` data and the hardware keyboard type it is
-/// translated for.
 struct Layout {
     uchr: Vec<u8>,
     keyboard_type: u32,
@@ -81,7 +74,6 @@ impl Layout {
         typing_keys().find(|&vk| self.types(vk, modifiers) == Some(target))
     }
 
-    /// The single character `vk` types with `modifiers` held.
     fn types(&self, vk: u16, modifiers: u32) -> Option<char> {
         let mut dead_key_state = 0;
         let mut len = 0;
@@ -109,14 +101,13 @@ impl Layout {
     }
 }
 
-/// The keys a layout places characters on: the main typing block, including
-/// ISO's extra key, and JIS's ¥ and _ keys. Never the keypad, whose digits
-/// sit at fixed positions and are not what a shortcut's digit means.
+/// The main typing block, including ISO's extra key, and JIS's ¥ and _ keys.
+/// Never the keypad, whose digits sit at fixed positions and are not what a
+/// shortcut's digit means.
 pub(super) fn typing_keys() -> impl Iterator<Item = u16> {
     (0x00..=0x32).chain([0x5d, 0x5e])
 }
 
-/// Read the active layout on the main thread.
 fn current_layout() -> Option<Layout> {
     on_main("keyboard layout", |_| read_current_layout()).flatten()
 }
@@ -135,8 +126,7 @@ fn read_current_layout() -> Option<Layout> {
     })
 }
 
-/// Copy `source`'s `uchr` data. Input methods without one (some CJK input
-/// sources) return `None`.
+/// Input methods without `uchr` data (some CJK input sources) return `None`.
 fn layout_data(source: &CFType) -> Option<Vec<u8>> {
     // SAFETY: `source` is a live input source and the key a Carbon-exported
     // constant; the result follows the Get rule, borrowed from `source`.
@@ -171,8 +161,8 @@ mod tests {
     /// race HIToolbox's lazy setup.
     static TIS: Mutex<()> = Mutex::new(());
 
-    /// A layout that ships with every macOS, by input-source ID. The ID's
-    /// case has varied across releases, so it is matched without it.
+    /// `id` names a layout that ships with every macOS. The ID's case has varied
+    /// across releases, so it is matched without it.
     fn installed(id: &str) -> Layout {
         let _tis = TIS.lock().unwrap_or_else(PoisonError::into_inner);
         // SAFETY: a Create-rule function; null properties list every source.

@@ -1,5 +1,3 @@
-//! Capability types shared by standalone light drivers and their clients.
-
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -18,23 +16,16 @@ pub enum LightValueUnit {
 /// A validated light value range advertised by a device driver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 pub struct LightValueRange {
-    /// Inclusive lower bound in [`Self::unit`].
     min: u16,
-    /// Inclusive upper bound in [`Self::unit`].
     max: u16,
-    /// Supported increment. Must be non-zero.
     step: u16,
-    /// The unit represented by `min`, `max`, and `step`.
     unit: LightValueUnit,
 }
 
 impl LightValueRange {
-    /// Construct a range after validating its bounds and quantization grid.
-    ///
-    /// The upper bound must lie on the same grid as the lower bound. This
-    /// keeps driver quantization total: a valid range can never produce a
-    /// value outside the advertised interval or between device-supported
-    /// stops.
+    /// The upper bound must lie on the same grid as the lower bound. This keeps
+    /// driver quantization total: a valid range can never produce a value outside
+    /// the advertised interval or between device-supported stops.
     pub const fn new(
         min: u16,
         max: u16,
@@ -189,8 +180,6 @@ impl<'de> Deserialize<'de> for LightValueRange {
     }
 }
 
-/// Controls a standalone light driver can implement.
-///
 /// Optional ranges are the source of truth for UI controls. A driver must not
 /// advertise a control merely because the product is classified as a light.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -210,22 +199,17 @@ pub struct LightCapabilities {
     pub zones: bool,
 }
 
-/// A standalone light's state as the light itself reports it.
-///
-/// Read back from the device rather than taken from saved settings: the
-/// light's own buttons, another program, or a brightness limit can make the
-/// two differ.
+/// Read back from the device rather than taken from saved settings: the light's
+/// own buttons, another program, or a brightness limit can make the two differ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LightState {
     /// The controls and ranges the light reports for itself.
     pub capabilities: LightCapabilities,
     /// Whether the light is on.
     pub on: bool,
-    /// Current brightness in the unit of [`LightCapabilities::brightness`],
-    /// when the light has a brightness control.
+    /// In the unit of [`LightCapabilities::brightness`].
     pub brightness: Option<u16>,
-    /// Current colour temperature in Kelvin, when the light has a
-    /// colour-temperature control.
+    /// Current colour temperature in Kelvin.
     pub temperature_kelvin: Option<u16>,
     /// The highest brightness the light allows right now, when that is below
     /// the top of its brightness range — for instance on a USB port that
@@ -233,12 +217,10 @@ pub struct LightState {
     pub brightness_limit: Option<u16>,
 }
 
-/// Light settings changed on the light itself — its buttons or another
-/// program — that the saved settings do not hold yet.
-///
-/// Each field is `None` until that control changes on the light. The agent
-/// uses the values in place of the saved ones, so a reconnect or an unrelated
-/// save does not undo them, until the GUI saves them or writes the control.
+/// Each field is `None` until that control changes on the light itself — its
+/// buttons or another program. The agent uses the values in place of the saved
+/// ones, so a reconnect or an unrelated save does not undo them, until the GUI
+/// saves them or writes the control.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangedOnLight {
     /// The power the light was switched to.

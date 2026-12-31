@@ -1,4 +1,4 @@
-//! Synthetic motion-model traces. These values are algorithm fixtures, not
+//! Except for the replayed recordings, these values are algorithm fixtures, not
 //! measurements captured from physical hardware.
 
 use std::ops::{Deref, DerefMut};
@@ -11,7 +11,6 @@ fn source() -> ScrollSource {
     ScrollSource::current_hook()
 }
 
-/// The main wheel of a HID++ capture session.
 fn hidpp_source(device_key: &str, epoch: u64) -> ScrollSource {
     ScrollSource::Hidpp(
         HidppSessionId::with_epoch(device_key, epoch),
@@ -19,7 +18,6 @@ fn hidpp_source(device_key: &str, epoch: u64) -> ScrollSource {
     )
 }
 
-/// The thumb wheel of a HID++ capture session.
 fn thumb_source(device_key: &str, epoch: u64) -> ScrollSource {
     ScrollSource::Hidpp(
         HidppSessionId::with_epoch(device_key, epoch),
@@ -658,8 +656,6 @@ fn smooth_output_inside_an_open_phased_gesture_stays_phased() {
     );
 }
 
-/// An engine whose smoothed main wheels all report one mouse's
-/// momentum-scrolling settings, as the dispatcher passes them for it.
 struct MomentumEngine {
     engine: ScrollEngine,
     momentum: Option<MomentumParams>,
@@ -673,7 +669,6 @@ impl MomentumEngine {
         }
     }
 
-    /// One main-wheel impulse under this engine's settings.
     fn wheel_impulse(
         &mut self,
         source: ScrollSource,
@@ -701,7 +696,6 @@ impl DerefMut for MomentumEngine {
     }
 }
 
-/// An engine with momentum scrolling on at its default settings.
 fn momentum_engine() -> MomentumEngine {
     MomentumEngine::new(MomentumScrolling {
         enabled: true,
@@ -736,12 +730,10 @@ fn wheel_output_preserves_the_configured_distance_per_notch() {
             .fold(WheelDelta::ZERO, |sum, frame| sum.plus(frame.wheel_delta()));
         assert_delta(output, wheel(0.0, f64::from(distance) / baseline));
     }
-    // A wheel that does not use momentum keeps its existing native units.
     let direct = ScrollFrame::new(wheel(0.5, -2.0), SmoothScrollPhase::Changed, false);
     assert_delta(direct.wheel_delta(), wheel(0.5, -2.0));
 }
 
-/// A frame's distance in wheel ticks, whatever unit it was posted in.
 fn in_ticks(frame: &ScrollFrame) -> f64 {
     match frame.unit {
         FrameUnit::Ticks => frame.delta.y,
@@ -749,9 +741,7 @@ fn in_ticks(frame: &ScrollFrame) -> f64 {
     }
 }
 
-/// Drive a diverted main wheel through the engine: one report per 7.5 ms
-/// poll at `speed(t)` notches/s for `duration`, advancing due frames every
-/// millisecond. Answers the instant after the last report.
+/// `speed` is in notches/s. Answers the instant after the last report.
 fn drive_wheel(
     engine: &mut MomentumEngine,
     source: &ScrollSource,
@@ -763,9 +753,9 @@ fn drive_wheel(
     drive_wheel_toward(engine, source, start, 1.0, speed, duration, frames)
 }
 
-/// [`drive_wheel`] with the wheel turning toward `direction` (±1). Ticks
-/// arrive the way dispatch hands them over: raw notches and the scaled
-/// impulse both signed in the scroll direction, here at 2× sensitivity.
+/// `direction` is ±1. Ticks arrive the way dispatch hands them over: raw
+/// notches and the scaled impulse both signed in the scroll direction, here at
+/// 2× sensitivity.
 fn drive_wheel_toward(
     engine: &mut MomentumEngine,
     source: &ScrollSource,
@@ -885,9 +875,7 @@ fn a_free_spin_scrolls_by_momentum_and_a_finger_stop_ends_it_at_once() {
             .all(|f| f.delta.y > 0.0)
     );
 
-    // The finger stops the wheel: no report after `stopped`. Momentum must
-    // end within the detector's latency and never resume, and settling ticks
-    // must not scroll.
+    // The finger stops the wheel: no report after `stopped`.
     let mut after = Vec::new();
     let mut at = stopped;
     while at < stopped + Duration::from_millis(300) {
@@ -955,10 +943,8 @@ fn windows_momentum_ignores_settling_and_accepts_the_next_push() {
     );
 }
 
-/// A finger catches a free spin to flick it again: the catch ends the glide
-/// at once, and the push that follows scrolls straight away — its second
-/// notch is no longer the wheel settling — instead of being swallowed until
-/// the settle time has run out (#2435).
+/// The push after the catch was swallowed until the settle time had run out
+/// (#2435).
 #[test]
 fn a_push_right_after_a_catch_scrolls_at_once() {
     let mut engine = momentum_engine();
@@ -972,7 +958,6 @@ fn a_push_right_after_a_catch_scrolls_at_once() {
         Duration::from_millis(600),
         &mut frames,
     );
-    // The catch: the wheel goes quiet until the detector reads a stop.
     let mut at = caught;
     while !matches!(
         engine.wheels.get(&source).map(|s| s.detector.phase()),
@@ -986,8 +971,8 @@ fn a_push_right_after_a_catch_scrolls_at_once() {
         );
     }
     let stopped = at;
-    // The flick on: a notch every poll the same way, as the recorded
-    // repeated flicks push the wheel right after each catch.
+    // A notch every poll, as the recorded repeated flicks push the wheel
+    // right after each catch.
     let poll = Duration::from_micros(7_500);
     let mut pushed = Vec::new();
     let mut next_report = stopped + poll;
@@ -1011,8 +996,6 @@ fn a_push_right_after_a_catch_scrolls_at_once() {
     );
 }
 
-/// Momentum scrolling off: the smoothed wheel eases in ticks exactly as any
-/// other wheel, however fast it spins.
 #[test]
 fn momentum_scrolling_off_eases_every_tick_in_ticks() {
     let mut engine = MomentumEngine::new(MomentumScrolling::default());
@@ -1057,7 +1040,6 @@ fn momentum_follows_the_wheel_direction() {
             momentum.iter().all(|y| y * direction > 0.0),
             "direction {direction}: momentum went {momentum:?}"
         );
-        // Eased ratchet frames before the onset go the same way.
         assert!(frames.iter().all(|f| f.delta.y * direction >= 0.0));
     }
 }
@@ -1066,14 +1048,11 @@ fn wheel_delta(notches: f64) -> WheelDelta {
     WheelDelta { x: 0.0, y: notches }
 }
 
-/// A ratchet reversal scrolls back smoothly: the page goes forward, turns
-/// once and goes back, without lurching back and forth.
 #[test]
 fn a_confirmed_reversal_turns_the_page_around_once() {
     let mut engine = momentum_engine();
     let source = hidpp_source("mouse", 1);
     let start = Instant::now();
-    // Ratchet ticks one way, then the other way soon after.
     let ticks: Vec<(u64, f64)> = vec![
         (0, 1.0),
         (40, 1.0),
@@ -1123,9 +1102,7 @@ fn a_confirmed_reversal_turns_the_page_around_once() {
     assert!(biggest < 0.45, "a {biggest:.2}-notch jump in one frame");
 }
 
-/// Only a wheel a finger stops mid-spin springs back: a one-notch
-/// correction right after ratchet scrolling scrolls back, not held and
-/// dropped as a bounce.
+/// Only a wheel a finger stops mid-spin springs back.
 #[test]
 fn a_ratchet_correction_right_after_scrolling_scrolls_back() {
     let mut engine = momentum_engine();
@@ -1160,9 +1137,6 @@ fn a_ratchet_correction_right_after_scrolling_scrolls_back() {
     );
 }
 
-/// With momentum scrolling on, the smoothed wheel's eased output is posted
-/// in pixels at the configured distance per notch; any other wheel keeps
-/// easing in ticks.
 #[test]
 fn only_the_smoothed_wheel_scrolls_in_pixels() {
     let mut engine = momentum_engine();
@@ -1212,8 +1186,6 @@ fn only_the_smoothed_wheel_scrolls_in_pixels() {
     );
 }
 
-/// Momentum scrolling's notch steps are crisp — linear and done within
-/// [`CRISP_STEP_DURATION`] — while other wheels keep the smoothstep ease.
 #[test]
 fn momentum_scrolling_steps_crisply() {
     let mut engine = momentum_engine();
@@ -1247,7 +1219,6 @@ fn momentum_scrolling_steps_crisply() {
         .map(|(_, f)| in_ticks(f))
         .filter(|y| *y != 0.0)
         .collect();
-    // Linear: every full frame moves the same distance.
     let full = &moved[..moved.len() - 1];
     assert!(
         full.windows(2).all(|w| (w[0] - w[1]).abs() < 1e-9),
@@ -1255,8 +1226,6 @@ fn momentum_scrolling_steps_crisply() {
     );
 }
 
-/// A finger stopping a free-spinning wheel can make it spring back a step:
-/// that step never scrolls the page backwards.
 #[test]
 fn a_spring_back_as_a_finger_stops_a_spin_is_dropped() {
     let mut engine = momentum_engine();
@@ -1292,9 +1261,6 @@ fn a_spring_back_as_a_finger_stops_a_spin_is_dropped() {
     );
 }
 
-/// A finger reversing a free-spinning wheel without a pause first ends the
-/// glide, and the page turns around with the wheel instead of gliding on
-/// the old way.
 #[test]
 fn a_reversal_during_a_glide_ends_it_and_scrolls_back() {
     let mut engine = momentum_engine();
@@ -1325,8 +1291,7 @@ fn a_reversal_during_a_glide_ends_it_and_scrolls_back() {
     let net: f64 = back.iter().map(in_ticks).sum();
     assert!(net < 0.0, "the page kept going the old way: net {net:.2}");
     // Only while the spring-back guard holds the first step back (one
-    // poll at this speed) may the old glide run on; once the page turns,
-    // it never goes forward again.
+    // poll at this speed) may the old glide run on.
     let turned = back
         .iter()
         .position(|f| f.delta.y < 0.0)
@@ -1345,7 +1310,6 @@ fn a_reversal_during_a_glide_ends_it_and_scrolls_back() {
     );
 }
 
-/// An engine with momentum scrolling on, `change` applied to its defaults.
 fn momentum_engine_with(change: impl FnOnce(&mut MomentumScrolling)) -> MomentumEngine {
     let mut momentum = MomentumScrolling {
         enabled: true,
@@ -1355,8 +1319,6 @@ fn momentum_engine_with(change: impl FnOnce(&mut MomentumScrolling)) -> Momentum
     MomentumEngine::new(momentum)
 }
 
-/// Run the engine's frames on from `from` for `duration`, a millisecond at a
-/// time, with no wheel reports.
 fn run_on(
     engine: &mut ScrollEngine,
     from: Instant,
@@ -1371,7 +1333,6 @@ fn run_on(
     at
 }
 
-/// The glide's pixels across `frames`.
 fn glide_pixels(frames: &[ScrollFrame]) -> f64 {
     frames
         .iter()
@@ -1380,8 +1341,8 @@ fn glide_pixels(frames: &[ScrollFrame]) -> f64 {
         .sum()
 }
 
-/// The fastest glide frame across `frames`, px/s: frames are a frame
-/// period apart, so each carries its speed times that period.
+/// px/s. Frames are a frame period apart, so each carries its speed times that
+/// period.
 fn top_glide_speed(frames: &[ScrollFrame]) -> f64 {
     frames
         .iter()
@@ -1390,8 +1351,7 @@ fn top_glide_speed(frames: &[ScrollFrame]) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// Every response shape must sustain a steady wheel instead of exhausting
-/// a fixed-distance glide under continued input.
+/// Continued input must not exhaust a fixed-distance glide.
 #[test]
 fn every_glide_shape_sustains_a_spinning_wheel() {
     for shape in GlideShape::ALL {
@@ -1425,8 +1385,6 @@ fn every_glide_shape_sustains_a_spinning_wheel() {
     }
 }
 
-/// A wheel held at a steady speed continues scrolling near its configured
-/// launch speed, rather than consuming one glide-length distance budget.
 #[test]
 fn a_steady_wheel_continues_at_its_configured_speed() {
     let mut engine = momentum_engine_with(|m| {
@@ -1468,9 +1426,6 @@ fn a_steady_wheel_continues_at_its_configured_speed() {
     );
 }
 
-/// Spin, catch the wheel, and spin again: within the repeat window the same
-/// way, the second glide launches faster by the repeat speed-up; the other
-/// way, or after the window, it launches as any spin does.
 #[test]
 fn a_repeated_spin_speeds_the_glide_up_only_the_same_way_and_soon() {
     let spin_twice = |direction: f64, gap: Duration| {
@@ -1516,8 +1471,6 @@ fn a_repeated_spin_speeds_the_glide_up_only_the_same_way_and_soon() {
     );
 }
 
-/// One spin never glides faster than the max glide speed; however often the
-/// wheel is spun again, repeats take it at most three times past it.
 #[test]
 fn spins_glide_no_faster_than_the_max_speed_and_repeats_three_times_it() {
     let mut engine = momentum_engine_with(|m| {
@@ -1568,9 +1521,8 @@ fn spins_glide_no_faster_than_the_max_speed_and_repeats_three_times_it() {
     );
 }
 
-/// Each 60 Hz frame's glide speed, px/s, and when that glide launched
-/// (`None` while no glide runs), as `reports` of `(µs, notches)` drive the
-/// engine.
+/// One entry per 60 Hz frame: the glide's speed in px/s and when it launched,
+/// `None` while no glide runs.
 fn glide_speeds(
     engine: &mut MomentumEngine,
     reports: &[(Duration, f64)],
@@ -1610,10 +1562,8 @@ fn glide_speeds(
     speeds
 }
 
-/// The recorded series of relaxed repeated flicks (`repeat_flicks_recording.txt`),
-/// replayed: within a glide every rise of its speed — the measure of a
-/// speeding-up spin, a repeat's speed-up — is a ramp over several frames,
-/// never a step. A rise taken in one frame snaps the page forward.
+/// The recorded series is of relaxed repeated flicks. A rise in glide speed
+/// taken in one frame snaps the page forward.
 #[test]
 fn recorded_repeated_flicks_glide_without_jumps() {
     let reports: Vec<(Duration, f64)> = include_str!("repeat_flicks_recording.txt")
@@ -1638,8 +1588,7 @@ fn recorded_repeated_flicks_glide_without_jumps() {
         .count();
     assert!(glides >= 5, "only {glides} glides in five series of flicks");
     // A run of rising frames: where it starts, its first speed, and its
-    // biggest single-frame rise. No single frame may carry most of a run
-    // that rose by a good share.
+    // biggest single-frame rise.
     let mut jumps = Vec::new();
     let mut run: Option<(usize, f64, f64)> = None;
     for (i, w) in speeds.windows(2).enumerate() {
@@ -1672,8 +1621,6 @@ fn recorded_repeated_flicks_glide_without_jumps() {
     );
 }
 
-/// Active speed transitions preserve velocity, reach their target, and
-/// emit the integral of the transition rather than a whole target-speed step.
 #[test]
 fn a_glide_eases_up_into_its_target_instead_of_jumping() {
     let params = MomentumScrolling {
@@ -1698,17 +1645,15 @@ fn a_glide_eases_up_into_its_target_instead_of_jumping() {
     assert!(glide.speed(ready + FRAME_PERIOD) < before + (12000.0 - before) * 0.5);
 }
 
-/// A wheel flicked again every `gap` seconds: each flick spins it up to 220
-/// notches/s, and it slows toward 120 until the next — the finger never lets
-/// it stop.
+/// In notches/s. The finger never lets the wheel stop between flicks.
 fn repeated_flicks(t: f64, flicks: u32, gap: f64) -> f64 {
     let index = (t / gap).floor().min(f64::from(flicks - 1));
     let since = t - index * gap;
     (220.0 - 250.0 * since).max(120.0)
 }
 
-/// `flicks` repeated flicks at `repeat_boost`: the glide's pixels, and
-/// whether any frame fell back to ratchet output after the first glide began.
+/// The glide's pixels, and whether any frame fell back to ratchet output after
+/// the first glide began.
 fn glide_with_chain(repeat_boost: u16, flicks: u32) -> (f64, bool) {
     let mut engine = momentum_engine_with(|m| {
         m.repeat_boost = repeat_boost;
@@ -1749,9 +1694,8 @@ fn repeated_flicks_chain_and_speed_the_glide_up() {
     }
 }
 
-/// The worker sleeps until the engine's next deadline. While a glide runs,
-/// stepping to that deadline must always leave the next one in the future;
-/// an expired deadline would spin the worker on zero timeouts.
+/// The worker sleeps until the engine's next deadline, so an expired deadline
+/// would spin it on zero timeouts.
 #[test]
 fn a_glide_never_leaves_an_expired_deadline_behind() {
     let mut engine = momentum_engine();
@@ -1778,16 +1722,13 @@ fn a_glide_never_leaves_an_expired_deadline_behind() {
     }
 }
 
-/// With momentum scrolling on, the main wheel's momentum stays its own: the
-/// thumb wheel of the same session keeps easing in ticks, and a main-wheel
-/// glide starting does not drop the thumb's unfinished motion.
 #[test]
 fn momentum_on_the_main_wheel_leaves_the_thumb_wheel_alone() {
     let mut engine = momentum_engine();
     let thumb = thumb_source("mouse", 1);
     let start = Instant::now();
     let mut frames = Vec::new();
-    // A main-wheel tick registers the wheel for momentum…
+    // Registers the wheel for momentum.
     engine.wheel_impulse(
         hidpp_source("mouse", 1),
         wheel(0.0, 1.0),
@@ -1795,7 +1736,6 @@ fn momentum_on_the_main_wheel_leaves_the_thumb_wheel_alone() {
         start,
         &mut |f| frames.push(f),
     );
-    // …then the thumb scrolls while the main wheel spins up into a glide.
     let at = start + Duration::from_millis(20);
     engine.impulse(thumb, wheel(3.0, 0.0), at, &mut |f| frames.push(f));
     drive_wheel(
@@ -1824,8 +1764,6 @@ fn momentum_on_the_main_wheel_leaves_the_thumb_wheel_alone() {
     );
 }
 
-/// A session ending cancels both of its wheels, and another session's
-/// motion carries on.
 #[test]
 fn cancelling_a_session_cancels_both_its_wheels() {
     let mut engine = momentum_engine();
@@ -1855,10 +1793,7 @@ fn cancelling_a_session_cancels_both_its_wheels() {
     assert!(engine.active.contains_key(&thumb_source("other", 1)));
 }
 
-/// With smoothing off the thumb wheel scrolls in a phased gesture. Main-wheel
-/// steps under momentum scrolling stay out of it: phaseless pixels at the
-/// configured distance, whether or not the thumb just moved — and the
-/// thumb's gesture still ends with its own phase.
+/// With smoothing off the thumb wheel scrolls in a phased gesture.
 #[test]
 fn momentum_steps_stay_out_of_the_thumb_wheels_phased_gesture() {
     let mut engine = momentum_engine();
@@ -1904,9 +1839,8 @@ fn momentum_steps_stay_out_of_the_thumb_wheels_phased_gesture() {
     assert_eq!(thumb.last(), Some(&SmoothScrollPhase::Ended));
 }
 
-/// After a long spin, a finger catches the wheel and scrolls on slowly
-/// the same way. The catch must end the driven glide so those slow strokes
-/// are emitted individually.
+/// The catch must end the driven glide so the slow strokes are emitted
+/// individually.
 #[test]
 fn slow_strokes_after_a_long_spin_and_a_catch_still_scroll() {
     let mut engine = momentum_engine();
@@ -1928,9 +1862,7 @@ fn slow_strokes_after_a_long_spin_and_a_catch_still_scroll() {
         ),
         "the glide stopped under the spinning wheel"
     );
-    // The finger holds the wheel still for 150 ms…
     let resumed = run_on(&mut engine, caught, Duration::from_millis(150), &mut frames);
-    // …then scrolls one notch every 70 ms, the same way.
     let mut strokes = Vec::new();
     let mut at = resumed;
     for _ in 0..5 {
@@ -1950,8 +1882,6 @@ fn slow_strokes_after_a_long_spin_and_a_catch_still_scroll() {
     );
 }
 
-/// Each wheel follows the settings its own reports carry: a mouse with
-/// momentum scrolling off keeps easing in ticks beside one that glides.
 #[test]
 fn each_wheel_follows_its_own_devices_momentum_settings() {
     let mut engine = ScrollEngine::default();
@@ -1976,8 +1906,7 @@ fn each_wheel_follows_its_own_devices_momentum_settings() {
     assert_eq!(engine.pixels_for(&plain), None);
 }
 
-/// Replays the high-resolution reports from both observed Chrome slowdowns.
-/// A steadily driven wheel must not lose almost all of its scrolling pace.
+/// The high-resolution reports from both observed Chrome slowdowns.
 #[test]
 fn recorded_sustained_flicks_do_not_crawl_while_the_wheel_keeps_turning() {
     let reports: Vec<(Duration, f64)> = include_str!("sustained_flicks_recording.txt")
@@ -2038,7 +1967,6 @@ fn recorded_sustained_flicks_do_not_crawl_while_the_wheel_keeps_turning() {
     }
 }
 
-/// A long-running wheel must keep scrolling; stopping it cancels output.
 #[test]
 fn a_long_glide_keeps_wheel_movement_and_still_stops() {
     let mut engine = momentum_engine();
@@ -2083,8 +2011,8 @@ fn a_long_glide_keeps_wheel_movement_and_still_stops() {
     );
 }
 
-/// Steady repeated input must not alternate between boosted surges and a
-/// decaying tail. Replay the second live capture, including its idle lead-in.
+/// Must not alternate between boosted surges and a decaying tail. The recording
+/// is the second live capture, including its idle lead-in.
 #[test]
 fn recorded_steady_input_does_not_make_scroll_speed_pulse() {
     let reports: Vec<(Duration, f64)> = include_str!("uneven_flicks_recording.txt")
@@ -2163,8 +2091,6 @@ fn recorded_steady_input_does_not_make_scroll_speed_pulse() {
     }
 }
 
-/// Retargeting downward must preserve instantaneous velocity and emit only
-/// forward distance while easing into the slower pace.
 #[test]
 fn a_slower_wheel_target_eases_down_without_a_jump_or_reversal() {
     let momentum = MomentumScrolling {
@@ -2204,8 +2130,6 @@ fn a_slower_wheel_target_eases_down_without_a_jump_or_reversal() {
     }
 }
 
-/// A held velocity target must be reached independently of the configured
-/// coast shape/length and output cadence.
 #[test]
 fn tracking_reaches_its_target_for_every_coast_setting_and_cadence() {
     for shape in GlideShape::ALL {
@@ -2236,8 +2160,6 @@ fn tracking_reaches_its_target_for_every_coast_setting_and_cadence() {
     }
 }
 
-/// Target updates between output frames must retain all distance. Different
-/// sampling cadences must observe the same integrated velocity trajectory.
 #[test]
 fn tracking_conserves_distance_across_target_changes_and_frame_cadences() {
     let params = MomentumScrolling {
@@ -2275,8 +2197,7 @@ fn tracking_conserves_distance_across_target_changes_and_frame_cadences() {
     }
 }
 
-/// A naturally slowing wheel may never trigger a finger-stop rule. Once its
-/// remaining coast has finished, the worker must return to idle.
+/// A naturally slowing wheel may never trigger a finger-stop rule.
 #[test]
 fn a_natural_spin_down_finishes_and_leaves_no_frame_deadline() {
     let mut engine = momentum_engine();
@@ -2302,8 +2223,6 @@ fn a_natural_spin_down_finishes_and_leaves_no_frame_deadline() {
     ));
 }
 
-/// Quiet-input coasting keeps the configured distance and duration for every
-/// shape, while active tracking is independent of those coast settings.
 #[test]
 fn quiet_input_coasts_with_the_configured_shape_and_length() {
     for shape in GlideShape::ALL {
@@ -2338,8 +2257,6 @@ fn quiet_input_coasts_with_the_configured_shape_and_length() {
     }
 }
 
-/// Completion cannot discard a final coast distance that has not reached an
-/// output frame yet, even when no frames were sampled during the coast.
 #[test]
 fn coast_completion_waits_for_its_final_distance_to_be_emitted() {
     let params = MomentumScrolling {

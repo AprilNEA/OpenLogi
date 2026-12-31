@@ -22,9 +22,8 @@ pub mod permissions;
 pub mod probe_cache;
 pub mod recording;
 
-// The device layer, verbatim. `host` shadows the entry points that need a
-// backend with versions that supply this host's; everything else is the same
-// item under a shorter path.
+// `host` shadows the entry points that need a backend with versions that supply
+// this host's; everything else is the same item under a shorter path.
 pub use openlogi_device::*;
 pub use openlogi_device::{backend, inventory, pairing, session, write};
 

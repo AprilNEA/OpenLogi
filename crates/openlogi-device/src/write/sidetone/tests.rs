@@ -1,5 +1,3 @@
-//! Tests for the `0x8300` sidetone reads and writes.
-
 use std::assert_matches;
 use std::sync::{Arc, Mutex};
 
@@ -17,9 +15,7 @@ const INVALID_ARGUMENT: u8 = 0x02;
 struct Headset {
     /// What a read answers: the level before the newest write.
     reads: u8,
-    /// The level the newest accepted write set.
     level: u8,
-    /// Whether the table lists `0x8300` at all.
     has_sidetone: bool,
     /// Every level written, accepted or not.
     writes: Vec<u8>,

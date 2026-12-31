@@ -1,5 +1,3 @@
-//! Ownership of the watcher fleet during process replacement and terminal exit.
-
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -27,7 +25,7 @@ pub(super) enum WatcherFleet {
 }
 
 impl WatcherFleet {
-    /// Begin teardown without blocking the lifecycle's other event sources.
+    /// Does not block the lifecycle's other event sources.
     pub(super) fn begin_replacement(&mut self, request: Replacement) {
         match std::mem::replace(self, Self::Inactive) {
             Self::Running(handles) => {
@@ -46,8 +44,8 @@ impl WatcherFleet {
         }
     }
 
-    /// Poll the owned teardown in the main select loop. Losing a select race
-    /// drops only this borrow, not the managers' completion receivers.
+    /// Losing a select race drops only this borrow, not the managers' completion
+    /// receivers.
     pub(super) async fn replacement_ready(&mut self) -> (Replacement, bool) {
         let Self::Replacing { teardown, .. } = self else {
             return std::future::pending().await;
@@ -59,8 +57,8 @@ impl WatcherFleet {
         }
     }
 
-    /// A terminal exit keeps polling the same drain, but no longer waits
-    /// indefinitely for disconnected hardware. Never use this for replacement.
+    /// Does not wait indefinitely for disconnected hardware. Never use this for
+    /// replacement.
     pub(super) async fn stop_for_exit(self) {
         let teardown = match self {
             Self::Inactive => return,

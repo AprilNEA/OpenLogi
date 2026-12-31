@@ -7,8 +7,6 @@ fn tags(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
 }
 
-/// `tag`'s build version, with `merged` the tags reachable from it and, for a
-/// beta, `commits` the commits from its stable release to it.
 fn build_version(tag: &str, merged: &[&str], commits: u64) -> anyhow::Result<String> {
     let tag = ReleaseTag::parse(tag)?;
     let merged = tags(merged);

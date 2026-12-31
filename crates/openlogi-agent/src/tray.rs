@@ -89,60 +89,46 @@ use crate::tray_model::{
     battery_text, is_charging, needs_attention,
 };
 
-/// What the menu needs from the async core, handed over when the agent arms.
 #[derive(Clone)]
 pub(crate) struct Backend {
-    /// The agent state the menu is built from.
     pub(crate) observable: Arc<ObservableState>,
-    /// The core's runtime, where every device read and write runs.
     pub(crate) runtime: tokio::runtime::Handle,
-    /// The IPC server, whose device settings and backlight writes the menu
-    /// shares.
     pub(crate) server: AgentServer,
 }
 
-/// The installed menu-bar item, which a later config reload restyles or
-/// removes, plus the target its menu and menu items only weakly reference.
+/// The menu and its items only weakly reference their target, so it is held
+/// here for exactly as long as the item.
 struct TrayState {
     item: Retained<NSStatusItem>,
-    /// The app icon whose glyph the item shows.
     icon: AppIcon,
-    /// The item's menu, rebuilt when a camera scan changes the list.
     menu: Retained<NSMenu>,
-    /// The menu's delegate and the items' action target, held so it lives
-    /// exactly as long as the item.
     target: Retained<MenuTarget>,
 }
 
 thread_local! {
-    /// The installed tray state, kept where a later config reload can find it.
-    /// A `thread_local` rather than a global: everything that touches it runs
-    /// on the main thread, which is the same thread that installed it, so the
-    /// affinity AppKit demands is the affinity the storage already has.
+    /// A `thread_local` rather than a global: everything that touches it runs on
+    /// the main thread, which is the same thread that installed it, so the affinity
+    /// AppKit demands is the affinity the storage already has.
     static TRAY: RefCell<Option<TrayState>> = const { RefCell::new(None) };
-    /// Where menu actions hand process termination to the async lifecycle.
-    /// Kept separately because the AppKit loop still exists when the status
-    /// item is hidden by preference.
+    /// Kept apart from [`TRAY`] because the AppKit loop still exists when the
+    /// status item is hidden by preference.
     static SHUTDOWN_TX: RefCell<Option<ShutdownRequestSender>> = const { RefCell::new(None) };
-    /// The config the menu reads, as the core last loaded it. A copy kept on
-    /// the main thread, so opening the menu takes no lock; [`set_config`]
-    /// replaces it.
+    /// A copy kept on the main thread, so opening the menu takes no lock.
     static CONFIG: RefCell<Arc<Config>> = RefCell::default();
-    /// Whether the icon carries its attention mark. Kept apart from [`TRAY`]
-    /// so an item installed later starts with the current mark.
+    /// Kept apart from [`TRAY`] so an item installed later starts with the current
+    /// mark.
     static ATTENTION: Cell<bool> = const { Cell::new(false) };
     /// What an item installed by a later reload is built from.
     static BACKEND: RefCell<Option<Backend>> = const { RefCell::new(None) };
-    /// What the menu remembers of each device, so a submenu opens on the
-    /// last reading instead of waiting for the device.
+    /// Lets a submenu open on the last reading instead of waiting for the device.
     static MEMORY: RefCell<HashMap<RoutedDevice, DeviceMemory>> = RefCell::default();
     /// The webcams the last scan found, and whether a scan is under way.
     static CAMERAS: RefCell<(Vec<SeenCamera>, bool)> = const { RefCell::new((Vec::new(), false)) };
 }
 
-/// The menu-bar glyph for `icon`: a monochrome template the system tints for
-/// the current menu bar, not the app icon itself — which is why these are
-/// hand-drawn silhouettes rather than renders of the Icon Composer documents.
+/// A monochrome template the system tints for the current menu bar, not the app
+/// icon itself — which is why these are hand-drawn silhouettes rather than
+/// renders of the Icon Composer documents.
 const fn glyph(icon: AppIcon) -> &'static [u8] {
     match icon {
         AppIcon::Openlogi => include_bytes!("../assets/tray-icon@2x.png"),
@@ -150,8 +136,6 @@ const fn glyph(icon: AppIcon) -> &'static [u8] {
     }
 }
 
-/// Draw `state`'s icon: its app icon's glyph, marked when something needs
-/// the user.
 fn draw_icon(state: &TrayState, mtm: MainThreadMarker) {
     status_item::set_png_icon(
         &state.item,
@@ -162,12 +146,11 @@ fn draw_icon(state: &TrayState, mtm: MainThreadMarker) {
     );
 }
 
-/// Point the menu-bar item at `icon`'s glyph, so picking an app icon changes
-/// every surface that shows one rather than all but this.
+/// Picking an app icon has to change every surface that shows one rather than
+/// all but this.
 ///
 /// Callable from anywhere: the work hops to the main queue, where AppKit lives
-/// and where the status item was installed. A no-op when the item is hidden or
-/// the loop never started.
+/// and where the status item was installed.
 pub fn set_icon(icon: AppIcon) {
     DispatchQueue::main().exec_async(move || {
         let Some(mtm) = MainThreadMarker::new() else {
@@ -182,9 +165,7 @@ pub fn set_icon(icon: AppIcon) {
     });
 }
 
-/// Hand the menu the config the core just loaded. Callable from anywhere: the
-/// copy hops to the main queue, where the menu reads it the next time it
-/// opens.
+/// Callable from anywhere: the copy hops to the main queue.
 pub fn set_config(config: Arc<Config>) {
     DispatchQueue::main().exec_async(move || CONFIG.set(config));
 }
@@ -217,10 +198,8 @@ pub async fn watch_attention(mut changes: watch::Receiver<Observation>) {
     }
 }
 
-/// Show or hide the menu-bar item to match the "Show in menu bar" setting,
-/// after a config reload — so the toggle applies without an agent restart.
-/// Same shape as [`set_icon`]: the work hops to the main queue. Installing
-/// an already-shown item or removing a hidden one is a no-op.
+/// Runs after a config reload, so the toggle applies without an agent restart.
+/// Callable from anywhere, like [`set_icon`].
 pub fn set_visible(show: bool, app_icon: AppIcon) {
     DispatchQueue::main().exec_async(move || {
         let Some(mtm) = MainThreadMarker::new() else {
@@ -272,26 +251,18 @@ impl SessionTarget {
 }
 
 struct MenuTargetIvars {
-    /// What the menu is built from, and where its reads and writes run.
     backend: Backend,
-    /// What each row built from [`TrayMenu`] does when clicked, indexed by
-    /// the row's tag. Refilled with the menu.
+    /// Indexed by the row's tag. Refilled with the menu.
     actions: RefCell<Vec<Action>>,
-    /// Each device submenu of the current menu, with the row it was built
-    /// for. Refilled with the menu.
+    /// Refilled with the menu.
     submenus: RefCell<Vec<(Retained<NSMenu>, DeviceRow)>>,
 }
 
-/// What clicking a row built from [`TrayMenu`] does.
 #[derive(Clone)]
 enum Action {
-    /// Open the settings app at this link.
     Open(DeeplinkCommand),
-    /// Open this permission's System Settings pane.
     Pane(Permission),
-    /// Show the log directory in Finder.
     ShowLogs,
-    /// Make this change to this device.
     Change(RoutedDevice, Change),
 }
 
@@ -344,9 +315,8 @@ define_class!(
     // `menuDidClose:` signatures, and `MenuTarget` is main-thread-only, as
     // the protocol requires.
     unsafe impl NSMenuDelegate for MenuTarget {
-        // AppKit calls this just before a menu opens, so the rebuild picks
-        // up the state and the locale of that moment. A device's submenu
-        // asks its device for a fresh reading at the same time.
+        // AppKit calls this just before a menu opens, so the rebuild picks up the state
+        // and the locale of that moment.
         #[unsafe(method(menuNeedsUpdate:))]
         fn menu_needs_update(&self, menu: &NSMenu) {
             if let Some(row) = self.row_of(menu) {
@@ -386,12 +356,10 @@ impl MenuTarget {
         unsafe { msg_send![super(this), init] }
     }
 
-    /// An item titled `title` that does `action` when clicked.
     fn action_item(&self, title: &str, action: Action) -> Retained<NSMenuItem> {
         self.keyed_action_item(title, action, "")
     }
 
-    /// [`Self::action_item`] with the key equivalent `key` (⌘ plus `key`).
     fn keyed_action_item(&self, title: &str, action: Action, key: &str) -> Retained<NSMenuItem> {
         let item = status_item::new_action_item(self.mtm(), title, sel!(performAction:), self, key);
         let mut actions = self.ivars().actions.borrow_mut();
@@ -401,7 +369,6 @@ impl MenuTarget {
         item
     }
 
-    /// Do what the item tagged `tag` was built to do.
     fn perform(&self, tag: isize) {
         let action = usize::try_from(tag)
             .ok()
@@ -418,8 +385,7 @@ impl MenuTarget {
         }
     }
 
-    /// The device row `menu` is the submenu of, or `None` for the menu
-    /// itself.
+    /// `None` for the tray menu itself.
     fn row_of(&self, menu: &NSMenu) -> Option<DeviceRow> {
         self.ivars()
             .submenus
@@ -429,8 +395,6 @@ impl MenuTarget {
             .map(|(_, row)| row.clone())
     }
 
-    /// Read `row`'s device on the core, unless a read is under way, and
-    /// refill its submenus with the answer.
     fn read(&self, row: &DeviceRow) {
         let reads = row.reads();
         let Some(device) = row.routed().filter(|_| reads.any()) else {
@@ -456,8 +420,6 @@ impl MenuTarget {
         });
     }
 
-    /// Make `change` to `device` on the core, then remember it — or why it
-    /// did not take — for the next opening of its submenu.
     fn change(&self, device: RoutedDevice, change: Change) {
         let server = self.ivars().backend.server.clone();
         self.ivars().backend.runtime.spawn(async move {
@@ -472,7 +434,6 @@ impl MenuTarget {
     }
 }
 
-/// Read what `reads` asks of the device at `route`, all at once.
 async fn read_device(shared: &SharedHandles, route: &DeviceRoute, reads: Reads) -> Reading {
     async fn when<T>(wanted: bool, read: impl Future<Output = Result<T, WriteError>>) -> Read<T> {
         if wanted {
@@ -503,11 +464,9 @@ async fn read_device(shared: &SharedHandles, route: &DeviceRoute, reads: Reads) 
     }
 }
 
-/// Make `change` to `device` as the settings app would: saved settings
-/// through the agent's device settings, the backlight and sidetone, which
-/// the device keeps itself, on the device alone. Answers the change the
-/// device took, or `None` when a newer write superseded it. A change reaches
-/// only `device`: another device the agent knows on its route, or that
+/// The device keeps the backlight and sidetone itself, so those change on the
+/// device alone. `None` when a newer write superseded the change. A change
+/// reaches only `device`: another device the agent knows on its route, or that
 /// answers there when the change is written, such as one paired into the
 /// receiver slot since the menu listed `device`, takes none of it.
 async fn apply(
@@ -574,8 +533,7 @@ async fn apply(
     }
 }
 
-/// Refill every submenu of `device` from what the menu now remembers of it
-/// — while it is open, too.
+/// Also while a submenu is open.
 fn refill(device: &RoutedDevice) {
     let Some(target) = TRAY.with_borrow(|state| state.as_ref().map(|state| state.target.clone()))
     else {
@@ -594,9 +552,8 @@ fn refill(device: &RoutedDevice) {
     }
 }
 
-/// Scan for webcams on a blocking thread of the core, unless a scan is under
-/// way, and rebuild the menu when the list changed. AVFoundation's device
-/// list and its in-use flag are metadata: no capture, so no Camera prompt.
+/// AVFoundation's device list and its in-use flag are metadata: no capture, so
+/// no Camera prompt.
 fn scan_cameras(runtime: &tokio::runtime::Handle) {
     let started = CAMERAS.with_borrow_mut(|(_, scanning)| !std::mem::replace(scanning, true));
     if !started {
@@ -643,10 +600,8 @@ define_class!(
     unsafe impl NSObjectProtocol for AppDelegate {}
 
     unsafe impl NSApplicationDelegate for AppDelegate {
-        /// `terminate:` asks here before AppKit ends the process. The answer is
-        /// the graceful exit itself — GUI, overlay, firmware restore, then
-        /// `process::exit`: it blocks this main thread until the core has
-        /// ended the process, so no reply is ever returned.
+        /// `terminate:` asks here before AppKit ends the process. This blocks the main
+        /// thread until the core has ended the process, so no reply is ever returned.
         #[unsafe(method(applicationShouldTerminate:))]
         fn application_should_terminate(
             &self,
@@ -673,13 +628,10 @@ fn open_url(url: &str) {
     }
 }
 
-/// Route a GUI-directed [`DeeplinkCommand`] through the `openlogi://` scheme.
-/// macOS launches the GUI (cold start) or hands the URL to the running app.
 fn open_command(command: &DeeplinkCommand) {
     open_url(&command.to_url());
 }
 
-/// Show the directory the agent's logs are written to in Finder.
 fn show_logs() {
     match openlogi_core::paths::state_dir() {
         Ok(dir) => match opener::open(&dir) {
@@ -690,9 +642,7 @@ fn show_logs() {
     }
 }
 
-/// Hand process termination to the lifecycle that owns firmware capture and
-/// the input hook, after taking the GUI and the overlay with us. Blocks the
-/// calling (main) thread until the core has ended the process.
+/// Blocks the calling (main) thread until the core has ended the process.
 ///
 /// The one exit for every deliberate termination of *this process* — the
 /// menu's Quit and AppKit's `terminate:` alike — and each of them ends
@@ -710,14 +660,13 @@ fn exit_gracefully(trigger: &str) -> ! {
     shutdown::request_tray_quit(requests.as_ref(), 0)
 }
 
-/// Ask every running OpenLogi GUI (release or dev bundle) to quit: a quit
-/// Apple Event straight to each process, as `osascript`'s `quit app` sends
-/// one. Only running instances are addressed, so nothing is launched just to
-/// be quit (a cold start would flash a window — on first run the
+/// The quit Apple Event goes straight to each process, as `osascript`'s `quit
+/// app` sends one. Only running instances are addressed, so nothing is launched
+/// just to be quit (a cold start would flash a window — on first run the
 /// update-consent prompt — before exiting), and LaunchServices is not
 /// consulted, so a GUI running from a bundle already in the Trash is reached
-/// too. AppKit queues the event and returns; the GUI runs its own shutdown
-/// and is gone long before the reflex that would restart the agent may fire.
+/// too. AppKit queues the event and returns; the GUI runs its own shutdown and
+/// is gone long before the reflex that would restart the agent may fire.
 ///
 /// Callable from any thread — `NSRunningApplication` is `Send + Sync` — which
 /// the uninstall exit on the binary watcher's thread relies on.
@@ -739,21 +688,14 @@ pub(crate) fn quit_gui() {
     }
 }
 
-/// Run the agent's AppKit main loop: an `Accessory` `NSApplication` (no Dock
-/// icon) optionally hosting the menu-bar status item. Must be called on the
-/// process's main thread; blocks for the agent's lifetime (the agent exits via
-/// Quit).
+/// Must be called on the process's main thread; blocks for the agent's lifetime
+/// (the agent exits via Quit). An `Accessory` application has no Dock icon.
 ///
-/// `config` is the config the agent started with. Its "Show in menu bar"
-/// preference decides whether the item shows: when `false`, the same
-/// Accessory loop runs with no status item (the agent stays fully headless; the
-/// tokio core still does all the work). A later config reload flips it live
-/// through [`set_visible`], and hands the menu the new config through
-/// [`set_config`].
-/// `backend` is what the menu is built from and where its reads and writes
-/// run. `device_io_signal` is the hardware gate; it opens only while the Mac
-/// is in a full wake and this login session owns the console
-/// (`activity_macos`).
+/// With "Show in menu bar" off, the same loop runs with no status item; a later
+/// config reload flips it live through [`set_visible`].
+///
+/// `device_io_signal` opens only while the Mac is in a full wake and this login
+/// session owns the console (`activity_macos`).
 pub fn run_app_loop(
     config: Arc<Config>,
     backend: Backend,
@@ -806,9 +748,9 @@ pub fn run_app_loop(
     shutdown::request_tray_quit(requests.as_ref(), 0);
 }
 
-/// Forward the login session's console edges to the gate. These are the fast
-/// user switching notifications; sleep and wake are deliberately not observed
-/// here — powerd reports them as levels (`activity_macos`).
+/// These are the fast user switching notifications; sleep and wake are
+/// deliberately not observed here — powerd reports them as levels
+/// (`activity_macos`).
 fn install_session_observer(gate: Arc<ActivityGate>) -> Retained<SessionTarget> {
     let target = SessionTarget::new(gate);
     let workspace = NSWorkspace::sharedWorkspace();
@@ -836,10 +778,6 @@ fn install_session_observer(gate: Arc<ActivityGate>) -> Retained<SessionTarget> 
     target
 }
 
-/// Build and install the menu-bar status item into [`TRAY`], which keeps it
-/// (and, through it, its menu) and the target the menu and its items weakly
-/// reference alive until [`set_visible`] removes it.
-///
 /// The menu starts empty: its delegate fills it each time it is about to open.
 /// The first camera scan starts here, so the first opening lists them.
 fn install_status_item(mtm: MainThreadMarker, app_icon: AppIcon, backend: Backend) {
@@ -861,8 +799,6 @@ fn install_status_item(mtm: MainThreadMarker, app_icon: AppIcon, backend: Backen
     info!("menu-bar item installed");
 }
 
-/// Fill the empty tray `menu` from the agent's current state, in the current
-/// locale, each item sending its action to `target`.
 fn populate_menu(menu: &NSMenu, target: &MenuTarget) {
     let mtm = target.mtm();
     let snapshot = target.ivars().backend.observable.snapshot();
@@ -872,7 +808,6 @@ fn populate_menu(menu: &NSMenu, target: &MenuTarget) {
     });
     target.ivars().actions.borrow_mut().clear();
     target.ivars().submenus.borrow_mut().clear();
-    // Every trailing part of this menu ends on one right edge.
     let mut titles = TrailingTitles::default();
 
     for issue in &model.issues {
@@ -938,8 +873,6 @@ fn populate_menu(menu: &NSMenu, target: &MenuTarget) {
     titles.apply();
 }
 
-/// Add the items every menu ends with: the GUI's windows, each with its ⌥
-/// alternate, then Quit.
 fn add_window_items(menu: &NSMenu, target: &MenuTarget, model: &TrayMenu) {
     let mtm = target.mtm();
     let show = status_item::new_action_item(
@@ -1007,15 +940,13 @@ fn add_window_items(menu: &NSMenu, target: &MenuTarget, model: &TrayMenu) {
     menu.addItem(&quit);
 }
 
-/// Make `item` the alternate of the item before it, shown in its place while
-/// `modifiers` are held. AppKit pairs the two by their key equivalent.
+/// AppKit shows the alternate in place of the item before it while `modifiers`
+/// are held, and pairs the two by their key equivalent.
 fn alternate(item: &NSMenuItem, modifiers: NSEventModifierFlags) {
     item.setKeyEquivalentModifierMask(modifiers);
     item.setAlternate(true);
 }
 
-/// The row for `issue`, which opens where it is fixed or, when nothing fixes
-/// it, only explains.
 fn issue_item(
     target: &MenuTarget,
     issue: &Issue,
@@ -1042,8 +973,6 @@ fn issue_item(
     item
 }
 
-/// The row for one device, with its submenu, which fills itself each time it
-/// opens ([`fill_device_menu`]).
 fn device_item(target: &MenuTarget, row: &DeviceRow) -> Retained<NSMenuItem> {
     let mtm = target.mtm();
     let item = NSMenuItem::new(mtm);
@@ -1063,9 +992,6 @@ fn device_item(target: &MenuTarget, row: &DeviceRow) -> Retained<NSMenuItem> {
     item
 }
 
-/// Fill a device's empty or stale `submenu`: what the menu knows about the
-/// device, what it can change as the menu remembers it, then the way to its
-/// settings.
 fn fill_device_menu(submenu: &NSMenu, target: &MenuTarget, row: &DeviceRow) {
     let mtm = target.mtm();
     submenu.removeAllItems();
@@ -1118,8 +1044,6 @@ fn fill_device_menu(submenu: &NSMenu, target: &MenuTarget, row: &DeviceRow) {
     ));
 }
 
-/// The row for one webcam, with its submenu: whether it is in use, then the
-/// ways to its preview and its settings.
 fn camera_item(target: &MenuTarget, camera: &CameraRow) -> Retained<NSMenuItem> {
     let mtm = target.mtm();
     let item = NSMenuItem::new(mtm);
@@ -1142,7 +1066,6 @@ fn camera_item(target: &MenuTarget, camera: &CameraRow) -> Retained<NSMenuItem> 
     item
 }
 
-/// What a device row's trailing part shows for `detail`.
 fn trailing(detail: Detail) -> Trailing {
     match detail {
         Detail::Battery(battery) => {
@@ -1152,8 +1075,6 @@ fn trailing(detail: Detail) -> Trailing {
     }
 }
 
-/// The battery glyph for `battery`: filled to its reading, bolted while it
-/// charges, orange when low and red when critical.
 fn battery_glyph(battery: &BatteryInfo) -> Option<Retained<NSImage>> {
     let name = if is_charging(battery) {
         "battery.100.bolt"
@@ -1178,7 +1099,6 @@ fn battery_glyph(battery: &BatteryInfo) -> Option<Retained<NSImage>> {
     ))
 }
 
-/// The SF Symbol that stands for a device of `kind`.
 const fn kind_symbol(kind: DeviceKind) -> &'static str {
     if kind.is_keyboard_family() {
         return "keyboard";
@@ -1199,8 +1119,6 @@ const fn kind_symbol(kind: DeviceKind) -> &'static str {
     }
 }
 
-/// The current-application row, with its submenu: which buttons it runs
-/// with, the way to edit them, and the applications used before it.
 fn app_item(target: &MenuTarget, app: &AppRow) -> Retained<NSMenuItem> {
     let mtm = target.mtm();
     let item = NSMenuItem::new(mtm);
@@ -1233,8 +1151,6 @@ fn app_item(target: &MenuTarget, app: &AppRow) -> Retained<NSMenuItem> {
     item
 }
 
-/// The Flow row titled `title`, with its submenu: each paired computer's link,
-/// then the way to Flow's settings.
 fn flow_item(target: &MenuTarget, flow: &FlowRow, title: &str) -> Retained<NSMenuItem> {
     let mtm = target.mtm();
     let item = NSMenuItem::new(mtm);

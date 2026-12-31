@@ -391,6 +391,15 @@ own node passes its keys through unbound. The modifiers a trigger
 needs are read from the same node, so a Ctrl held on another keyboard does not
 count.
 
+Which keys the desktop app's Keys tab lists depends on the keyboard. When the
+keyboard's image pack marks its special keys by HID++ control, as for the MX
+Keys S, K400 Plus, K600 and K830, the tab lists those keys and stores each
+binding in that device's `bindings`. For other keyboards it lists Esc and the
+F-row and stores the bindings in `[keyboard.bindings]`, for every keyboard. A
+global binding still applies on a keyboard whose tab does not list the key. To
+change it, edit this file or use the Keys tab of a keyboard that lists the
+F-row.
+
 ### Disabled keys
 
 The Device tab shows a **Disabled keys** card only when the device advertises

@@ -1,5 +1,3 @@
-//! Exercise the real inspector's checkmarks and scoped action callbacks.
-
 use super::*;
 
 const APP: &str = "com.example.Editor";

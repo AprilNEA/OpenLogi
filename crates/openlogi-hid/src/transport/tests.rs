@@ -10,8 +10,8 @@ fn matches_usb_ble_and_keyboard_hidpp_collections() {
     assert!(!is_hidpp_long_collection(0xff43, 0x0002)); // page right, usage wrong
 }
 
-/// The MX Creative Keypad's only HID++ collection (0xff43 / 0x1a02) must make
-/// its node a candidate — without the table entry it is never opened.
+/// Without its table entry, the MX Creative Keypad's only HID++ collection
+/// (0xff43 / 0x1a02) is never opened.
 #[test]
 fn wired_keypad_collection_is_a_hidpp_candidate() {
     assert!(is_hidpp_candidate(0x046d, 0xc354, 0xff43, 0x1a02, false));
@@ -63,10 +63,9 @@ fn distinct_interfaces_do_not_share_a_grouping_key() {
 
 #[test]
 fn distinct_physical_receivers_do_not_share_a_grouping_key() {
-    // Two receivers plugged in at once (here two identical Bolt receivers,
-    // same VID/PID/interface/collection) must not cross-pair: each physical
-    // device has a distinct instance hash, which the key preserves. This is
-    // the multi-receiver scenario the single-interface tests don't cover.
+    // Two receivers plugged in at once (here two identical Bolt receivers, same
+    // VID/PID/interface/collection) must not cross-pair: each physical device has a
+    // distinct instance hash, which the key preserves.
     let recv_a = normalize_collection_path(
         r"\\?\HID#VID_046D&PID_C548&MI_02&Col01#7&348660ac&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}",
     );
@@ -75,7 +74,6 @@ fn distinct_physical_receivers_do_not_share_a_grouping_key() {
     );
     assert_ne!(recv_a, recv_b);
 
-    // A Bolt + a Unifying receiver (different PID) must also stay distinct.
     let bolt = normalize_collection_path(
         r"\\?\HID#VID_046D&PID_C548&MI_02&Col02#7&348660ac&0&0001#{4d1e55b2-f16f-11cf-88cb-001111000030}",
     );
@@ -85,19 +83,15 @@ fn distinct_physical_receivers_do_not_share_a_grouping_key() {
     assert_ne!(bolt, unifying);
 }
 
-// Sysfs path: child of Unifying receiver
 const UNIFYING_CHILD: &str = "/sys/devices/pci0000:00/0000:00:14.0/usb3/3-5/3-5.4/3-5.4.3/\
      3-5.4.3:1.2/0003:046D:C52B.0009/0003:046D:4076.000A";
-// Sysfs path: the Unifying receiver node itself (terminal component has C52B)
 const UNIFYING_RECEIVER: &str = "/sys/devices/pci0000:00/0000:00:14.0/usb3/3-5/3-5.4/3-5.4.3/\
      3-5.4.3:1.2/0003:046D:C52B.0009";
-// Sysfs path: child of Bolt receiver
 const BOLT_CHILD: &str = "/sys/devices/pci0000:00/0000:00:14.0/usb3/3-5/\
      0003:046D:C548.0001/0003:046D:B037.0002";
-// Sysfs path: child of a Lightspeed receiver (a G915, wpid 407C, on c547)
+// A G915, wpid 407C, on c547.
 const LIGHTSPEED_CHILD: &str = "/sys/devices/pci0000:00/0000:00:14.0/usb3/3-5/\
      0003:046D:C547.0003/0003:046D:407C.0004";
-// Sysfs path: unrelated non-Logitech device
 const UNRELATED: &str = "/sys/devices/pci0000:00/0000:00:15.0/i2c-0/0018:06CB:CE67.0001";
 
 #[test]

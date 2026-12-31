@@ -1,13 +1,9 @@
-//! Schema versions and the strictness of the current one.
-
 use std::collections::BTreeSet;
 
 use super::*;
 
 #[test]
 fn rejects_next_schema_version_but_accepts_v1() {
-    // A future version is rejected loudly; the current and older versions
-    // load (older ones migrate through the shim).
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");
     let future = SCHEMA_VERSION + 1;

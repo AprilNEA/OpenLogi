@@ -16,9 +16,7 @@
 //!
 //! `--map` mode answers the remaining question instead: which physical key is
 //! which index in the `13 ff 02 00 [seq] 01 [key]` report? Press each of the
-//! nine keys ONCE in a declared order and the program prints the press order
-//! live, then the index table. No windows, no pump, no timing — it stops as
-//! soon as all nine have been seen.
+//! nine keys ONCE in a declared order.
 //!
 //! Quit any running OpenLogi agent/GUI first, and keep a focused text editor
 //! open during both windows to see whether grid keys also inject keystrokes.
@@ -69,8 +67,8 @@ fn hex(b: &[u8]) -> String {
         .join(" ")
 }
 
-/// Root Ping with the 3000 ms inactivity payload — same pump as the other
-/// probe; the device answers it and stays report-active while it runs.
+/// Root Ping with the 3000 ms inactivity payload: the device answers it and
+/// stays report-active while it runs.
 fn keepalive() -> Vec<u8> {
     let mut buf = vec![0u8; 20];
     buf[0] = 0x11;
@@ -87,8 +85,6 @@ struct Node {
     reader: async_hid::DeviceReader,
 }
 
-/// Poll every node round-robin for 60 s, printing and counting each report.
-/// `pump` sends the keepalive once per second when present.
 async fn window(
     nodes: &mut [Node],
     pump: Option<&Arc<Mutex<async_hid::DeviceWriter>>>,
@@ -132,10 +128,8 @@ async fn window(
     }
 }
 
-/// A grid press is `13 ff 02 00 [seq] 01 [key]` naming the held key; its
-/// release names none, so it decodes to `None` here. Every node mirrors the
-/// same stream, so presses are identified by `(seq, key)` and not trusted
-/// per node.
+/// Every node mirrors the same stream, so presses are identified by `(seq,
+/// key)` and not trusted per node.
 fn grid_event(buf: &[u8]) -> Option<(u8, u8)> {
     if buf.len() >= 7 && buf[0] == 0x13 && buf[1] == 0xff && buf[2] == 0x02 && buf[3] == 0x00 {
         let (seq, key) = (buf[4], buf[6]);
@@ -149,8 +143,6 @@ fn grid_event(buf: &[u8]) -> Option<(u8, u8)> {
     }
 }
 
-/// Poll every node round-robin and print the press order until all nine key
-/// indices have been seen once — no writes, no deadline pressure.
 async fn map_mode(nodes: &mut [Node]) {
     let start = Instant::now();
     let mut seen: std::collections::BTreeSet<(u8, u8)> = std::collections::BTreeSet::new();

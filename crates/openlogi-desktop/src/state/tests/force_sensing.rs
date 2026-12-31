@@ -9,7 +9,7 @@ use crate::services::ipc::{Command, ReadForceSensing, SetForceSensing};
 use crate::state::ForceSensingLoad;
 use openlogi_core::hid::ForceSensingInfo;
 
-/// The MX Master 4's Haptic Sense Panel as one unit reported it.
+/// As one MX Master 4's Haptic Sense Panel reported it.
 pub(crate) const PANEL: ForceSensingInfo = ForceSensingInfo {
     changeable: true,
     default: 5089,
@@ -18,7 +18,6 @@ pub(crate) const PANEL: ForceSensingInfo = ForceSensingInfo {
     current: 5089,
 };
 
-/// The known mouse on its cable, with a force-sensing button or without.
 fn mouse_inventory(force_sensing: bool) -> DeviceInventory {
     let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
     inventory.paired[0]
@@ -42,8 +41,6 @@ pub(crate) fn mouse_state(
     (state, receiver)
 }
 
-/// Answer the press-force read the state has queued, returning the route it
-/// was asked on. Every other command is dropped.
 pub(crate) fn answer_force_read(
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
     reading: ForceSensingInfo,
@@ -59,7 +56,6 @@ pub(crate) fn answer_force_read(
     answered.expect("the state asked the device for its press force")
 }
 
-/// The press-force writes among `commands`, as `(route, force)`.
 fn force_writes(commands: &[Command]) -> Vec<(DeviceRoute, u16)> {
     commands
         .iter()
@@ -72,7 +68,6 @@ fn force_writes(commands: &[Command]) -> Vec<(DeviceRoute, u16)> {
         .collect()
 }
 
-/// The number of the one press-force write among `commands`.
 fn the_write(commands: &[Command]) -> u64 {
     let writes: Vec<u64> = commands
         .iter()
@@ -87,7 +82,6 @@ fn the_write(commands: &[Command]) -> u64 {
     *write
 }
 
-/// Release the slider at `force` and return the number of the write it sent.
 fn release(
     cx: &mut gpui::TestAppContext,
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
@@ -104,7 +98,6 @@ fn reloads(commands: &[Command]) -> usize {
         .count()
 }
 
-/// Install a mouse with a force-sensing button whose read answers `reading`.
 fn installed(
     reading: ForceSensingInfo,
     cx: &mut gpui::TestAppContext,
@@ -243,7 +236,6 @@ fn a_refusal_reads_the_device_again_and_saves_nothing(cx: &mut gpui::TestAppCont
         "the slider returns to the device's own force"
     );
 
-    // A write that lands clears the mark.
     let write = release(cx, &mut receiver, 6000);
     let _ = with_state(cx, |state| {
         state.apply_force_sensing_written(
@@ -260,9 +252,6 @@ fn a_refusal_reads_the_device_again_and_saves_nothing(cx: &mut gpui::TestAppCont
     assert_eq!(saved(cx), Some(6000));
 }
 
-/// The agent answers a write a newer one superseded before its turn with a
-/// plain read. That answer must neither save nor move the slider off the
-/// newer release; only the newest write's answer counts.
 #[gpui::test]
 fn an_answer_to_a_superseded_write_neither_saves_nor_moves_the_slider(
     cx: &mut gpui::TestAppContext,
@@ -302,7 +291,6 @@ fn an_answer_to_a_superseded_write_neither_saves_nor_moves_the_slider(
     assert_eq!(current_load(cx), pending);
     assert_eq!(saved(cx), None);
 
-    // Nor does an older failure mark the newer write refused.
     let _ = with_state(cx, |state| {
         state.apply_force_sensing_written(&key, older, 6000, Err(WriteError::AgentUnavailable))
     });
@@ -342,8 +330,6 @@ fn a_newest_answer_reading_another_force_is_shown_but_not_saved(cx: &mut gpui::T
     assert_eq!(reloads(&drain(&mut receiver)), 0);
 }
 
-/// The agent writes the saved force again when the device reconnects, so a
-/// refusal no longer stands and the device is read again.
 #[gpui::test]
 fn a_reconnect_clears_a_refusal_and_reads_the_device_again(cx: &mut gpui::TestAppContext) {
     let on_receiver = |online: bool| {

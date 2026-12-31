@@ -38,7 +38,6 @@ fn hardware_ack() -> Vec<u8> {
     ack
 }
 
-/// An ack for a single-packet tile carrying `status`.
 fn ack_with_status(status: [u8; 2]) -> Vec<u8> {
     let mut ack = hardware_ack();
     ack[5..7].copy_from_slice(&status);
@@ -49,7 +48,6 @@ async fn keypad(acks: bool) -> (SharedChannel, ReplayChannelHandle) {
     answering(acks.then(hardware_ack)).await
 }
 
-/// A keypad that answers every image packet with `answer`, or never.
 async fn answering(answer: Option<Vec<u8>>) -> (SharedChannel, ReplayChannelHandle) {
     let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
         answer

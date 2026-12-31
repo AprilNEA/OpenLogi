@@ -46,8 +46,8 @@ fn test_state_with_unavailable_reads() -> State {
         .expect("unavailable settings should preserve capability consistency")
 }
 
-/// Give the mouse slot (`settings[0]`) the backlight capability, so a profile
-/// that offers it a backlight setting stays consistent with its inventory.
+/// Keeps a profile that offers the mouse slot (`settings[0]`) a backlight
+/// setting consistent with its inventory.
 fn advertise_mouse_backlight(profile: &mut DeviceProfile) {
     let capabilities = profile
         .inventories
@@ -641,8 +641,6 @@ mod corpus;
 #[path = "tests/flow_pairing.rs"]
 mod flow_pairing;
 
-/// The built-in profile, with the mouse slot offering `hosts` as its
-/// Easy-Switch channels.
 fn test_state_with_easy_switch(hosts: openlogi_core::hid::EasySwitchHosts) -> State {
     let mut profile = built_in_profile().expect("built-in profile should construct");
     profile

@@ -14,16 +14,15 @@ use crate::state::Sources;
 struct FakeCapture {
     granted: Cell<bool>,
     failure: RefCell<Option<CaptureError>>,
-    /// What every camera reports offering. Empty, like a backend that lists none.
+    /// Empty, like a backend that lists none.
     modes: RefCell<StreamModes>,
-    /// What the camera offers once it is opened, replacing [`Self::modes`] at
-    /// each open, successful or not: a backend whose listing is what its open
-    /// read (Windows), so the list before an open is the last one's.
+    /// Replaces [`Self::modes`] at each open, successful or not: a backend whose
+    /// listing is what its open read (Windows), so the list before an open is
+    /// the last one's.
     offered_on_open: RefCell<Option<StreamModes>>,
-    /// How every camera reports being attached. `None`, like a platform that
-    /// cannot tell.
+    /// `None`, like a platform that cannot tell.
     link: Cell<Option<UsbLink>>,
-    /// The mode each successful or failed open asked for, in order.
+    /// One entry per open, successful or failed.
     opened_modes: RefCell<Vec<Option<StreamMode>>>,
     events: Rc<RefCell<Vec<String>>>,
     frames: RefCell<Vec<Rc<Frames>>>,
@@ -148,7 +147,7 @@ fn draw(view: &Entity<CameraPreview>, cx: &mut VisualTestContext) {
     );
 }
 
-/// Draw the window without the preview, as leaving its tab does.
+/// As leaving the preview's tab does.
 fn draw_elsewhere(cx: &mut VisualTestContext) {
     cx.draw(point(px(0.), px(0.)), size(px(1.), px(1.)), |_, _| {
         gpui::Empty
@@ -522,10 +521,8 @@ fn textures_follow_frame_generation_and_are_released_without_another_render(
     view.read_with(cx, |view, _| assert!(view.current_image.is_none()));
 }
 
-// ---- Resolution and frame rate ---------------------------------------------
-
-/// What the fake camera takes to let go of a dropped stream. Not the real
-/// backend's figure: the tests pin the behaviour around the wait, not its length.
+/// Not the real backend's figure: the tests pin the behaviour around the wait,
+/// not its length.
 const RELEASE_DELAY: Duration = Duration::from_millis(700);
 
 const CAMERA_ID: &str = "cam-1";
@@ -534,12 +531,11 @@ fn mode(width: u32, height: u32, fps: u32) -> StreamMode {
     StreamMode { width, height, fps }
 }
 
-/// The default mode of [`streamcam_modes`]: the one nearest 720p at 30 fps.
+/// The one of [`streamcam_modes`] nearest 720p at 30 fps.
 fn default_mode() -> StreamMode {
     mode(1280, 720, 30)
 }
 
-/// What a StreamCam-like camera offers.
 fn streamcam_modes() -> StreamModes {
     StreamModes::new([
         mode(1920, 1080, 60),
@@ -550,9 +546,7 @@ fn streamcam_modes() -> StreamModes {
     ])
 }
 
-/// A preview over a state whose one camera, [`CAMERA_ID`], is the selected
-/// device, and over a capture that grants access and offers the StreamCam's
-/// modes. Also returns the camera's config key, where its mode is saved.
+/// The string is the camera's config key, where its mode is saved.
 fn camera_preview(cx: &mut TestAppContext) -> (Entity<CameraPreview>, Rc<FakeCapture>, String) {
     cx.update(gpui_kit::init);
     let key = cx.update(|cx| {
@@ -593,7 +587,6 @@ fn select_camera(view: &Entity<CameraPreview>, cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.set_target(Some(CAMERA_ID.into()), cx));
 }
 
-/// Save `mode` for the camera as the rows' pills do, announcing the change.
 fn pick(cx: &mut TestAppContext, key: &str, mode: StreamMode) {
     cx.update(|cx| AppState::apply(cx, |state| state.commit_camera_stream_mode(key, mode)));
     cx.run_until_parked();
@@ -622,7 +615,6 @@ fn a_stream_opens_at_the_saved_mode(cx: &mut TestAppContext) {
     assert_eq!(*capture.opened_modes.borrow(), [Some(mode(1920, 1080, 60))]);
 }
 
-/// The mode the running stream was opened at, as the preview tracks it.
 fn running_mode(view: &Entity<CameraPreview>, cx: &mut TestAppContext) -> Option<StreamMode> {
     view.read_with(cx, |view, _| match &view.lifecycle {
         PreviewLifecycle::Streaming { mode, .. } => *mode,
@@ -630,7 +622,6 @@ fn running_mode(view: &Entity<CameraPreview>, cx: &mut TestAppContext) -> Option
     })
 }
 
-/// What the dropdowns offer and mark as selected.
 fn choice(view: &Entity<CameraPreview>, cx: &mut TestAppContext) -> (StreamModes, StreamMode) {
     cx.update(|cx| {
         let choice = view
@@ -888,7 +879,6 @@ fn the_rows_stay_when_a_mode_fails_to_open_so_another_can_be_picked(cx: &mut Tes
     });
     assert!(rows_shown(&view, cx));
 
-    // The retry timer picks the new choice up.
     *capture.failure.borrow_mut() = None;
     pick(cx, &key, mode(640, 360, 30));
     advance(cx, RETRY_INTERVAL);
@@ -934,8 +924,7 @@ fn a_reopen_waits_for_revoked_access_instead_of_opening(cx: &mut TestAppContext)
     });
 }
 
-/// A selected camera streaming with its first frame drawn, so a reopen has a
-/// frame to keep or to drop.
+/// Gives a reopen a frame to keep or to drop.
 fn frame_on_screen(cx: &mut TestAppContext) -> (Entity<CameraPreview>, Rc<FakeCapture>, String) {
     let (view, capture, key) = camera_preview(cx);
     select_camera(&view, cx);
@@ -1004,7 +993,7 @@ fn a_reopen_that_finds_access_gone_drops_the_frame(cx: &mut TestAppContext) {
     });
 }
 
-/// [`pick`] for a window context, where the test has no `TestAppContext` left.
+/// A window test has no `TestAppContext` left for [`pick`].
 fn cx_pick(cx: &mut VisualTestContext, key: &str, mode: StreamMode) {
     cx.update(|_, cx| AppState::apply(cx, |state| state.commit_camera_stream_mode(key, mode)));
     cx.run_until_parked();
@@ -1012,8 +1001,6 @@ fn cx_pick(cx: &mut VisualTestContext, key: &str, mode: StreamMode) {
 
 #[gpui::test]
 fn the_dropdowns_render_without_a_stream_frame(cx: &mut TestAppContext) {
-    // Smoke: the dropdowns are built from the saved mode and the camera's list,
-    // in every lifecycle state that shows them.
     let (view, _capture, key) = camera_preview(cx);
     select_camera(&view, cx);
     let window = cx.add_empty_window();
@@ -1024,8 +1011,8 @@ fn the_dropdowns_render_without_a_stream_frame(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_link_notice_renders_with_and_without_the_dropdowns(cx: &mut TestAppContext) {
-    // Smoke: the notice sits in the same column as the dropdowns, so it must
-    // draw whether or not the camera lists modes.
+    // The notice sits in the same column as the dropdowns, so it must draw
+    // whether or not the camera lists modes.
     let (view, capture, _key) = camera_preview(cx);
     capture
         .link
@@ -1035,7 +1022,6 @@ fn the_link_notice_renders_with_and_without_the_dropdowns(cx: &mut TestAppContex
     draw(&view, window);
     assert!(view.read_with(window, |view, _| view.link_notice().is_some()));
 
-    // A camera that lists no modes has no dropdowns, but the notice stays.
     *capture.modes.borrow_mut() = StreamModes::default();
     view.update(window, |view, cx| view.set_target(None, cx));
     view.update(window, |view, cx| {
@@ -1045,7 +1031,6 @@ fn the_link_notice_renders_with_and_without_the_dropdowns(cx: &mut TestAppContex
     assert!(view.read_with(window, |view, _| view.link_notice().is_some()));
 }
 
-/// What the two dropdowns currently show: the selected size and rate.
 fn dropdowns(
     view: &Entity<CameraPreview>,
     cx: &mut VisualTestContext,
@@ -1061,7 +1046,6 @@ fn dropdowns(
     })
 }
 
-/// The mode saved for the camera.
 fn saved(cx: &mut VisualTestContext, key: &str) -> Option<StreamMode> {
     cx.update(|_, cx| AppState::try_read(cx).and_then(|state| state.camera_stream_mode(key)))
 }
@@ -1272,7 +1256,6 @@ fn the_notice_goes_with_the_camera_and_follows_the_next_open(cx: &mut TestAppCon
         "another camera's link must not linger"
     );
 
-    // Replugged on a faster link.
     capture
         .link
         .set(Some(link(UsbSpeed::Super, Some(UsbSpeed::Super))));

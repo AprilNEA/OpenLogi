@@ -27,8 +27,6 @@ pub enum BatteryRegister {
 }
 
 impl BatteryRegister {
-    /// Whether the device at `device_index` implements this register.
-    ///
     /// `Ok(false)` only for [`ErrorType::InvalidAddress`], the device's own
     /// answer for a register it lacks. Any other error — the receiver
     /// reporting the device asleep ([`ErrorType::ResourceError`]) or busy, or
@@ -153,9 +151,8 @@ pub enum ChargingState {
 }
 
 impl ChargingState {
-    /// Decodes [`BatteryRegister::Status`]'s second byte. Its bits are
-    /// undocumented: Solaar tests the `0x21` mask (recharging) before `0x22`
-    /// (full), and so does this.
+    /// The second byte's bits are undocumented: Solaar tests the `0x21` mask
+    /// (recharging) before `0x22` (full), and so does this.
     fn from_status_byte(byte: u8) -> Result<Self, Hidpp10Error> {
         if byte == 0 {
             Ok(Self::Discharging)
@@ -168,7 +165,6 @@ impl ChargingState {
         }
     }
 
-    /// Decodes the high nibble of [`BatteryRegister::Charge`]'s third byte.
     fn from_charge_byte(byte: u8) -> Result<Self, Hidpp10Error> {
         match byte & 0xf0 {
             0x30 => Ok(Self::Discharging),
