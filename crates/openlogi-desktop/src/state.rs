@@ -28,6 +28,7 @@ pub use backlight::DurationSteps;
 pub use config::ConfigPersistence;
 pub(crate) use device_key::DeviceKey;
 pub(crate) use device_session::ObservedConnection;
+pub(crate) use device_session::{WriteId, WriteTracker};
 pub use devices::DeviceRecord;
 #[cfg(test)]
 pub(crate) use devices::{Link, Presence};
@@ -50,12 +51,7 @@ pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SmartShiftWriteStatus {
     /// The optimistic value is visible while the confirming read runs.
-    Applying {
-        /// Value written optimistically.
-        expected: SmartShiftStatus,
-        /// Used to reject replies from older writes.
-        write_id: u64,
-    },
+    Applying,
     /// The device returned the value that was written.
     Confirmed,
     /// The confirming read failed, closed, or returned a different value.
@@ -406,10 +402,7 @@ impl AppState {
         if let Some(dpi) = self
             .current_record()
             .filter(|record| {
-                !self
-                    .pointer
-                    .pending_dpi_writes
-                    .contains_key(&record.device_key())
+                !self.has_pending_device_write::<openlogi_core::hid::DpiInfo>(&record.device_key())
             })
             .and_then(|record| {
                 record

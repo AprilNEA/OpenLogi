@@ -113,9 +113,7 @@ impl AppState {
             debug!(key = %key, "device unreachable — DPI change kept in memory only");
             return events;
         };
-        let write = self.pointer.next_dpi_write;
-        self.pointer.next_dpi_write = write.saturating_add(1);
-        self.pointer.pending_dpi_writes.insert(key.clone(), write);
+        let write = self.begin_device_write::<DpiInfo>(&key);
         self.send_ipc(crate::services::ipc::SetDpi {
             route,
             dpi,
@@ -142,14 +140,13 @@ impl AppState {
     pub fn apply_dpi_written(
         &mut self,
         key: &DeviceKey,
-        write: u64,
+        write: super::WriteId,
         dpi: Dpi,
         result: Result<(), WriteError>,
     ) -> StateEvents {
-        let newest = self.pointer.pending_dpi_writes.get(key) == Some(&write);
-        if newest {
-            self.pointer.pending_dpi_writes.remove(key);
-        }
+        let Some(newest) = self.finish_ordered_device_write::<DpiInfo>(key, write) else {
+            return StateEvents::none();
+        };
         // `None` shows the DPI the device is known to run at.
         let reported = match result {
             Ok(()) => {

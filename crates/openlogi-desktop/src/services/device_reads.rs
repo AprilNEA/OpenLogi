@@ -25,7 +25,9 @@ use super::ipc::{
     Command, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
     ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
 };
-use crate::state::{AppState, DeviceKey, DeviceRecord, HostRenameRefusal, Load, StateEvent};
+use crate::state::{
+    AppState, DeviceKey, DeviceRecord, HostRenameRefusal, Load, StateEvent, WriteId, WriteTracker,
+};
 
 const ROOT: &str = "device-read";
 
@@ -76,7 +78,7 @@ pub(crate) trait DeviceSetting: PartialEq + MaybeSend + MaybeSync + Sized + 'sta
         _state: &mut AppState,
         _key: &DeviceKey,
         _query: &QueryState<Cached<Self>, WriteError>,
-        _confirms: Option<u64>,
+        _confirms: Option<WriteId>,
     ) {
     }
 }
@@ -116,7 +118,7 @@ impl DeviceSetting for DpiInfo {
         state: &mut AppState,
         key: &DeviceKey,
         _query: &QueryState<Cached<Self>, WriteError>,
-        _confirms: Option<u64>,
+        _confirms: Option<WriteId>,
     ) {
         state.apply_dpi_read(key);
     }
@@ -154,7 +156,7 @@ impl DeviceSetting for SmartShiftStatus {
         state: &mut AppState,
         key: &DeviceKey,
         query: &QueryState<Cached<Self>, WriteError>,
-        confirms: Option<u64>,
+        confirms: Option<WriteId>,
     ) {
         if smartshift_read_is_settled(query) {
             state.apply_smartshift_read(key, confirms);
@@ -406,9 +408,7 @@ pub(crate) struct DeviceReads {
     sidetone: Reads<SidetoneLevel>,
     force_sensing: Reads<ForceSensingInfo>,
     backlight: Reads<BacklightState>,
-    next_backlight_write: u64,
     easy_switch: Reads<EasySwitchHosts>,
-    next_host_rename: u64,
     onboard: Reads<OnboardState>,
 }
 
@@ -416,9 +416,7 @@ pub(crate) struct DeviceReads {
 /// answer to one also covers every earlier rename, and none of the later ones.
 #[derive(Default)]
 pub(crate) struct HostRenames {
-    /// Oldest first: the number, the zero-based slot and the name.
-    pending: Vec<(u64, u8, String)>,
-    answered: u64,
+    writes: WriteTracker<(u8, String)>,
     /// Without the pending names.
     reading: Option<Arc<EasySwitchHosts>>,
     /// Kept until another rename is sent or one lands.
@@ -427,11 +425,11 @@ pub(crate) struct HostRenames {
 
 impl HostRenames {
     fn shown(&self, hosts: Arc<EasySwitchHosts>) -> Arc<EasySwitchHosts> {
-        if self.pending.is_empty() {
+        if !self.writes.has_pending() {
             return hosts;
         }
         let mut shown = (*hosts).clone();
-        for (_, slot, name) in &self.pending {
+        for (slot, name) in self.writes.pending() {
             if let Some(entry) = shown
                 .slots
                 .iter_mut()
@@ -448,9 +446,7 @@ impl HostRenames {
 /// answer to one also covers every earlier change, and none of the later ones.
 #[derive(Default)]
 pub(crate) struct BacklightWrites {
-    /// Oldest first.
-    pending: Vec<(u64, BacklightChange)>,
-    answered: u64,
+    writes: WriteTracker<BacklightChange>,
     /// An observed revision may be newer than an outstanding RPC's readback.
     /// Read again once local intent settles rather than trusting that reply.
     refresh_after_pending: bool,
@@ -461,10 +457,10 @@ impl BacklightWrites {
     /// holds changes nothing: a reading taken after some of them landed shows the
     /// same as one taken before.
     fn shown(&self, state: Arc<BacklightState>) -> Arc<BacklightState> {
-        if self.pending.is_empty() {
+        if !self.writes.has_pending() {
             return state;
         }
-        let shown = self.pending.iter().fold(*state, |shown, &(_, change)| {
+        let shown = self.writes.pending().fold(*state, |shown, &change| {
             if shown.accepts(change) {
                 shown.changed(change)
             } else {
@@ -517,7 +513,7 @@ impl DeviceReads {
         &mut self,
         key: DeviceKey,
         route: DeviceRoute,
-        write_id: u64,
+        write_id: WriteId,
         commands: mpsc::UnboundedSender<Command>,
         cx: &mut Context<AppState>,
     ) -> bool {
@@ -530,7 +526,7 @@ impl DeviceReads {
         &mut self,
         key: DeviceKey,
         route: DeviceRoute,
-        confirms: Option<u64>,
+        confirms: Option<WriteId>,
         commands: mpsc::UnboundedSender<Command>,
         cx: &mut Context<AppState>,
     ) -> bool {
@@ -699,7 +695,7 @@ impl DeviceReads {
         self.refresh::<SidetoneLevel>(key);
         self.refresh::<ReportRateInfo>(key);
         if let Some(read) = self.backlight.get_mut(key) {
-            if !read.writes.pending.is_empty() {
+            if read.writes.writes.has_pending() {
                 read.writes.refresh_after_pending = true;
             }
             if let Some(client) = &self.client {
@@ -771,16 +767,14 @@ impl DeviceReads {
         route: &DeviceRoute,
         change: BacklightChange,
         shown: BacklightState,
-    ) -> Option<u64> {
+    ) -> Option<WriteId> {
         let read = self
             .backlight
             .get_mut(key)
             .filter(|read| read.route == *route)?;
         let value = Arc::new(shown);
         read.load = Load::Ready(value.clone());
-        self.next_backlight_write += 1;
-        let write = self.next_backlight_write;
-        read.writes.pending.push((write, change));
+        let write = read.writes.writes.begin(change);
         publish(self.client.as_ref(), key, Some(value));
         Some(write)
     }
@@ -797,7 +791,7 @@ impl DeviceReads {
         &mut self,
         key: &DeviceKey,
         route: &DeviceRoute,
-        write: u64,
+        write: WriteId,
         read_back: Option<BacklightState>,
     ) -> bool {
         let Some(read) = self
@@ -808,12 +802,10 @@ impl DeviceReads {
             return false;
         };
         let writes = &mut read.writes;
-        if write <= writes.answered {
+        if !writes.writes.finish(write) {
             return false;
         }
-        writes.answered = write;
-        writes.pending.retain(|&(pending, _)| pending > write);
-        if writes.pending.is_empty() && std::mem::take(&mut writes.refresh_after_pending) {
+        if !writes.writes.has_pending() && std::mem::take(&mut writes.refresh_after_pending) {
             if let Some(client) = &self.client {
                 client.invalidate(query_key::<BacklightState>(key));
             }
@@ -843,7 +835,7 @@ impl DeviceReads {
         route: &DeviceRoute,
         slot: u8,
         name: &str,
-    ) -> Option<u64> {
+    ) -> Option<WriteId> {
         let read = self
             .easy_switch
             .get_mut(key)
@@ -852,12 +844,10 @@ impl DeviceReads {
             return None;
         };
         let renames = read.writes.get_or_insert_default();
-        if renames.pending.is_empty() {
+        if !renames.writes.has_pending() {
             renames.reading = Some(shown.clone());
         }
-        self.next_host_rename += 1;
-        let write = self.next_host_rename;
-        renames.pending.push((write, slot, name.to_owned()));
+        let write = renames.writes.begin((slot, name.to_owned()));
         renames.refused = None;
         if let Some(reading) = renames.reading.clone() {
             read.load = Load::Ready(renames.shown(reading));
@@ -871,7 +861,7 @@ impl DeviceReads {
         &mut self,
         key: &DeviceKey,
         route: &DeviceRoute,
-        write: u64,
+        write: WriteId,
         result: Result<EasySwitchHosts, WriteError>,
     ) -> bool {
         let Some(read) = self
@@ -882,16 +872,10 @@ impl DeviceReads {
             return false;
         };
         let renames = read.writes.get_or_insert_default();
-        if write <= renames.answered {
+        let slot = renames.writes.get(write).map(|(slot, _)| *slot);
+        if !renames.writes.finish(write) {
             return false;
         }
-        renames.answered = write;
-        let slot = renames
-            .pending
-            .iter()
-            .find(|&&(pending, ..)| pending == write)
-            .map(|&(_, slot, _)| slot);
-        renames.pending.retain(|&(pending, ..)| pending > write);
         match result {
             Ok(hosts) => {
                 renames.refused = None;

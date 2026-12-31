@@ -48,19 +48,21 @@ fn stale_smartshift_reads_do_not_resolve_newer_writes() {
         tunable_torque: None,
     };
     let mut write = SmartShiftDeviceState::default();
-    write.queue(expected, 2);
+    let first = crate::state::WriteId::next();
+    let second = crate::state::WriteId::next();
+    write.queue(expected, second);
 
     assert!(
-        !smartshift_read_is_current(Some(2), Some(&write)),
+        !smartshift_read_is_current(Some(second), Some(&write)),
         "a tagged read cannot land before its confirmation request starts"
     );
     assert!(!smartshift_read_is_current(None, Some(&write)));
-    assert_eq!(write.begin_confirmation(), Some(2));
-    assert!(smartshift_read_is_current(Some(2), Some(&write)));
-    assert!(!smartshift_read_is_current(Some(1), Some(&write)));
+    assert_eq!(write.begin_confirmation(), Some(second));
+    assert!(smartshift_read_is_current(Some(second), Some(&write)));
+    assert!(!smartshift_read_is_current(Some(first), Some(&write)));
     assert!(!smartshift_read_is_current(None, Some(&write)));
     write.reset();
-    assert!(!smartshift_read_is_current(Some(2), Some(&write)));
+    assert!(!smartshift_read_is_current(Some(second), Some(&write)));
     assert!(smartshift_read_is_current(None, None));
 }
 

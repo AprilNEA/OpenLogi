@@ -105,10 +105,12 @@ impl AppState {
         };
         self.pointer.refused_pointer_speeds.remove(&device_key);
         self.pointer.reads.set_ready(&device_key, speed);
+        let write = self.begin_device_write::<PointerSpeed>(&device_key);
         self.send_ipc(crate::services::ipc::SetPointerSpeed {
             route,
             speed,
             key: device_key,
+            write,
         });
         events
     }
@@ -118,8 +120,12 @@ impl AppState {
     pub fn apply_pointer_speed_written(
         &mut self,
         key: &DeviceKey,
+        write: super::WriteId,
         result: Result<PointerSpeed, WriteError>,
     ) -> StateEvents {
+        if !self.finish_device_write::<PointerSpeed>(key, write) {
+            return StateEvents::none();
+        }
         match result {
             Ok(speed) => {
                 self.pointer.refused_pointer_speeds.remove(key);

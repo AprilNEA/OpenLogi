@@ -148,7 +148,7 @@ pub enum GuiUpdate {
         /// The device that was written.
         key: DeviceKey,
         /// Which write this answers: [`SetDpi::write`].
-        write: u64,
+        write: crate::state::WriteId,
         /// The DPI that was written.
         dpi: Dpi,
         /// `Ok` once the device took `dpi`, or why it did not.
@@ -159,6 +159,8 @@ pub enum GuiUpdate {
     FnLockWritten {
         /// The keyboard that was written.
         key: DeviceKey,
+        /// The local write this answers.
+        write: crate::state::WriteId,
         /// The echoed state, or why the write did not land.
         result: Result<FnLockState, WriteError>,
     },
@@ -167,6 +169,8 @@ pub enum GuiUpdate {
     ReportRateWritten {
         /// The mouse that was written.
         key: DeviceKey,
+        /// The local write this answers.
+        write: crate::state::WriteId,
         /// The rate list belongs to the connection the write went out on, so an answer
         /// is stale once the mouse moves.
         route: DeviceRoute,
@@ -178,6 +182,8 @@ pub enum GuiUpdate {
     PointerSpeedWritten {
         /// The mouse that was written.
         key: DeviceKey,
+        /// The local write this answers.
+        write: crate::state::WriteId,
         /// The read-back, or why the write did not land.
         result: Result<PointerSpeed, WriteError>,
     },
@@ -186,6 +192,8 @@ pub enum GuiUpdate {
     SidetoneWritten {
         /// The headset that was written.
         key: DeviceKey,
+        /// The local write this answers.
+        write: crate::state::WriteId,
         /// The confirmed level, or why the write did not land.
         result: Result<SidetoneLevel, WriteError>,
     },
@@ -196,7 +204,7 @@ pub enum GuiUpdate {
         /// The device that was written.
         key: DeviceKey,
         /// Which write this answers: [`SetForceSensing::write`].
-        write: u64,
+        write: crate::state::WriteId,
         /// The force that was written: [`SetForceSensing::force`].
         force: u16,
         /// A write the agent superseded before its turn answers with a plain read.
@@ -212,7 +220,7 @@ pub enum GuiUpdate {
         /// [`Self::ReportRateWritten`]'s.
         route: DeviceRoute,
         /// Which change this answers: [`SetBacklight::write`].
-        write: u64,
+        write: crate::state::WriteId,
         /// The read-back, or why the write did not land.
         result: Result<BacklightState, WriteError>,
     },
@@ -226,7 +234,7 @@ pub enum GuiUpdate {
         /// [`Self::ReportRateWritten`]'s.
         route: DeviceRoute,
         /// Which rename this answers: [`RenameEasySwitchHost::write`].
-        write: u64,
+        write: crate::state::WriteId,
         /// The read-back, or why the rename did not land.
         result: Result<EasySwitchHosts, WriteError>,
     },
@@ -1679,6 +1687,7 @@ mod tests {
                     route: some_route(),
                     fn_lock: true,
                     key: DeviceKey::from("keyboard"),
+                    write: crate::state::WriteId::next(),
                 }
                 .into(),
             )

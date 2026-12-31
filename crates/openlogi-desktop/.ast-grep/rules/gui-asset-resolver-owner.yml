@@ -43,3 +43,16 @@ ignores:
   - crates/openlogi-desktop/src/services/assets/images.rs
 rule:
   pattern: $MANIFEST.resource_for_variant($$$ARGS)
+---
+id: gui-write-identity-owner
+language: rust
+severity: error
+message: state/device_session.rs owns WriteId and WriteTracker; carry WriteId through local requests instead of rebuilding write ordering with integers.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+rule:
+  all:
+    - any:
+        - kind: field_declaration
+        - kind: parameter
+    - regex: '\b(write|write_id|confirms):\s*(Option<)?u64\b'

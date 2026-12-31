@@ -91,7 +91,7 @@ fn writes(commands: Vec<Command>) -> Vec<Command> {
 
 fn sent(
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
-) -> Vec<(BacklightChange, u64)> {
+) -> Vec<(BacklightChange, crate::state::WriteId)> {
     writes(drain(receiver))
         .into_iter()
         .filter_map(|command| match command {
@@ -145,7 +145,7 @@ fn written(
     cx: &mut gpui::TestAppContext,
     key: &DeviceKey,
     route: &DeviceRoute,
-    write: u64,
+    write: crate::state::WriteId,
     result: Result<BacklightState, WriteError>,
 ) -> StateEvents {
     cx.update(|cx| {
@@ -323,12 +323,17 @@ fn an_answer_no_read_is_on_is_dropped() {
 
     assert!(
         state
-            .apply_backlight_written(&key, &route, 1, Ok(lit()))
+            .apply_backlight_written(&key, &route, crate::state::WriteId::next(), Ok(lit()))
             .is_empty()
     );
     assert!(
         state
-            .apply_backlight_written(&key, &route, 1, Err(WriteError::AgentUnavailable))
+            .apply_backlight_written(
+                &key,
+                &route,
+                crate::state::WriteId::next(),
+                Err(WriteError::AgentUnavailable)
+            )
             .is_empty()
     );
 }

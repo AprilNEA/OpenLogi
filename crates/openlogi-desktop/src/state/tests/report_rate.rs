@@ -106,6 +106,7 @@ fn a_pick_persists_the_rate_and_writes_the_mouse() {
             route: written_route,
             rate,
             key: written_key,
+            ..
         }),
     ] = commands.as_slice()
     else {
@@ -181,7 +182,8 @@ fn written(
 ) -> StateEvents {
     cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            state.apply_report_rate_written(key, route, result)
+            let write = state.begin_device_write::<ReportRateInfo>(key);
+            state.apply_report_rate_written(key, route, write, result)
         })
     })
 }
@@ -223,14 +225,16 @@ fn an_answer_no_read_is_on_is_dropped() {
 
     // Nothing has subscribed to this mouse's report rate, so nothing shows
     // an answer for it.
+    let write = state.begin_device_write::<ReportRateInfo>(&key);
     assert!(
         state
-            .apply_report_rate_written(&key, &route, Ok(info(500, &[125, 500])))
+            .apply_report_rate_written(&key, &route, write, Ok(info(500, &[125, 500])))
             .is_empty()
     );
+    let write = state.begin_device_write::<ReportRateInfo>(&key);
     assert!(
         state
-            .apply_report_rate_written(&key, &route, Err(WriteError::AgentUnavailable))
+            .apply_report_rate_written(&key, &route, write, Err(WriteError::AgentUnavailable))
             .is_empty()
     );
 }

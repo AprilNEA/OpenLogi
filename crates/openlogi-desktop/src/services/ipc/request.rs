@@ -33,7 +33,7 @@ use tracing::{debug, warn};
 use super::{
     ConfigReloadContext, DisableKeysRequestContext, GuiUpdate, UnpairFailure, UnpairIntent,
 };
-use crate::state::{DeviceKey, FlowPairingRefusal};
+use crate::state::{DeviceKey, FlowPairingRefusal, WriteId};
 
 pub(super) type UpdateSender = mpsc::UnboundedSender<GuiUpdate>;
 
@@ -193,7 +193,7 @@ pub struct SetDpi {
     pub dpi: Dpi,
     pub key: DeviceKey,
     /// Returned with the answer so it is matched to the write it answers.
-    pub write: u64,
+    pub write: WriteId,
 }
 
 impl Request for SetDpi {
@@ -245,6 +245,7 @@ pub struct SetFnLock {
     pub route: DeviceRoute,
     pub fn_lock: bool,
     pub key: DeviceKey,
+    pub write: WriteId,
 }
 
 impl Request for SetFnLock {
@@ -259,6 +260,7 @@ impl Request for SetFnLock {
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
         let _ = updates.send(GuiUpdate::FnLockWritten {
             key: self.key,
+            write: self.write,
             result: or_unavailable(outcome),
         });
     }
@@ -270,6 +272,7 @@ pub struct SetReportRate {
     pub route: DeviceRoute,
     pub rate: ReportRate,
     pub key: DeviceKey,
+    pub write: WriteId,
 }
 
 impl Request for SetReportRate {
@@ -285,6 +288,7 @@ impl Request for SetReportRate {
         let _ = updates.send(GuiUpdate::ReportRateWritten {
             key: self.key,
             route: self.route,
+            write: self.write,
             result: or_unavailable(outcome),
         });
     }
@@ -296,6 +300,7 @@ pub struct SetPointerSpeed {
     pub route: DeviceRoute,
     pub speed: PointerSpeed,
     pub key: DeviceKey,
+    pub write: WriteId,
 }
 
 impl Request for SetPointerSpeed {
@@ -310,6 +315,7 @@ impl Request for SetPointerSpeed {
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
         let _ = updates.send(GuiUpdate::PointerSpeedWritten {
             key: self.key,
+            write: self.write,
             result: or_unavailable(outcome),
         });
     }
@@ -321,6 +327,7 @@ pub struct SetSidetone {
     pub route: DeviceRoute,
     pub level: SidetoneLevel,
     pub key: DeviceKey,
+    pub write: WriteId,
 }
 
 impl Request for SetSidetone {
@@ -335,6 +342,7 @@ impl Request for SetSidetone {
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
         let _ = updates.send(GuiUpdate::SidetoneWritten {
             key: self.key,
+            write: self.write,
             result: or_unavailable(outcome),
         });
     }
@@ -347,7 +355,7 @@ pub struct SetForceSensing {
     pub force: u16,
     pub key: DeviceKey,
     /// Returned with the answer so it is matched to the write it answers.
-    pub write: u64,
+    pub write: WriteId,
 }
 
 impl Request for SetForceSensing {
@@ -376,7 +384,7 @@ pub struct SetBacklight {
     pub change: BacklightChange,
     pub key: DeviceKey,
     /// Returned with the answer so it is matched to the change it answers.
-    pub write: u64,
+    pub write: WriteId,
 }
 
 impl Request for SetBacklight {
@@ -407,7 +415,7 @@ pub struct RenameEasySwitchHost {
     pub name: String,
     pub key: DeviceKey,
     /// Returned with the answer so it is matched to the rename it answers.
-    pub write: u64,
+    pub write: WriteId,
 }
 
 impl Request for RenameEasySwitchHost {
