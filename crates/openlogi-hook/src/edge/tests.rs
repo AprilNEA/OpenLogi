@@ -195,3 +195,17 @@ fn collinear_segments_with_a_gap_stay_separate() {
         vec![(0.0, 0.0, 100.0), (0.0, 120.0, 220.0)]
     );
 }
+
+#[test]
+fn corners_scale_with_the_edge_between_a_minimum_and_a_quarter() {
+    let middle = |length: f64| {
+        let edges = ExposedEdges::from_displays(&[rect(0.0, 100.0, 500.0, length)]);
+        let segment = edges.for_side(FlowEdge::Right).next().unwrap();
+        let middle = segment.between_corners();
+        assert_eq!(middle.coordinate(), segment.coordinate());
+        (middle.start(), middle.end())
+    };
+    assert_eq!(middle(2_000.0), (200.0, 2_000.0));
+    assert_eq!(middle(800.0), (148.0, 852.0));
+    assert_eq!(middle(100.0), (125.0, 175.0));
+}

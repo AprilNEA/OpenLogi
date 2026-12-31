@@ -266,6 +266,7 @@ impl PointerLoop {
             .iter()
             .copied()
             .filter(|segment| self.settings.sides.contains(segment.side()))
+            .map(EdgeSegment::between_corners)
             .collect();
         self.probe.arm(&armed);
     }

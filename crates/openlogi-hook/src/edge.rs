@@ -13,6 +13,13 @@ const SIDES: [FlowEdge; 4] = [
     FlowEdge::Bottom,
 ];
 
+/// How much of an edge belongs to the corner at each end. People throw the cursor
+/// there to reach a Start button, a hot corner, or the close button of a maximized
+/// window. The share follows the display's scale, which this space does not tell.
+const CORNER_SHARE: f64 = 0.05;
+/// The height of the Windows taskbar at 100 %, in the desktop space.
+const MIN_CORNER: f64 = 48.0;
+
 /// Construction guarantees finite bounds and a positive size, including the
 /// computed far edges, so every edge derived from it is finite.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -108,6 +115,20 @@ impl EdgeSegment {
     #[must_use]
     pub const fn length(self) -> f64 {
         self.end - self.start
+    }
+
+    /// The part between the corners, where the cursor can leave. It is at least
+    /// half of the edge.
+    #[must_use]
+    pub const fn between_corners(self) -> Self {
+        let corner = (self.length() * CORNER_SHARE)
+            .max(MIN_CORNER)
+            .min(self.length() / 4.0);
+        Self {
+            start: self.start + corner,
+            end: self.end - corner,
+            ..self
+        }
     }
 
     /// The coordinate of `point` that [`Self::start`] and [`Self::end`] measure.
