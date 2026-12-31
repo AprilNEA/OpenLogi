@@ -173,6 +173,37 @@ fn a_choice_after_a_replug_takes_only_its_own_answer(cx: &mut gpui::TestAppConte
     assert_eq!(shown_gain(cx), Load::Ready(Arc::new(gain(41))));
 }
 
+/// An offline microphone keeps its place in the list, but nothing answers on
+/// its route. Its return reads every setting, so none is asked for before.
+#[gpui::test]
+fn an_offline_microphone_is_read_only_when_it_is_back(cx: &mut gpui::TestAppContext) {
+    let (state, mut commands) = yeti_x_state(Config::ephemeral());
+    install(state, cx);
+    assert_eq!(answer_every_read(drain(&mut commands), KNOBS), 5);
+    cx.run_until_parked();
+    assert_eq!(every_load(cx), ready(KNOBS));
+    let mut offline = yeti_x_inventory();
+    offline.paired[0].online = false;
+    see(cx, offline);
+    assert_eq!(answer_every_read(drain(&mut commands), KNOBS), 0);
+
+    let _ = cx.update(|cx| AppState::update(cx, |state, _| state.follow_current_microphone()));
+    cx.run_until_parked();
+    let followed = answer_every_read(drain(&mut commands), KNOBS);
+    cx.run_until_parked();
+    reread(cx);
+    let refreshed = answer_every_read(drain(&mut commands), KNOBS);
+    cx.run_until_parked();
+    assert_eq!((followed, refreshed), (0, 0), "reads sent while offline");
+
+    see(cx, yeti_x_inventory());
+    let turned = Knobs { gain: 20, ..KNOBS };
+    assert_eq!(answer_every_read(drain(&mut commands), turned), 5);
+    cx.run_until_parked();
+    assert_eq!(answer_every_read(drain(&mut commands), turned), 0);
+    assert_eq!(every_load(cx), ready(turned));
+}
+
 #[gpui::test]
 fn a_reading_begun_before_a_replug_is_dropped(cx: &mut gpui::TestAppContext) {
     let mut context = create_test_context(cx);
