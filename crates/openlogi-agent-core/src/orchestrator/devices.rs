@@ -442,7 +442,10 @@ pub(super) fn build_devices(
 }
 
 /// One saved device can still occupy more than one Bolt slot.
-pub(super) fn preferred_device<'a>(devices: &'a [AgentDevice], key: &str) -> Option<&'a AgentDevice> {
+pub(super) fn preferred_device<'a>(
+    devices: &'a [AgentDevice],
+    key: &str,
+) -> Option<&'a AgentDevice> {
     devices
         .iter()
         .filter(|device| device.config_key == key)

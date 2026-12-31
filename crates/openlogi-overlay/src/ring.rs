@@ -116,7 +116,8 @@ const LABEL_LINES: usize = 2;
 const LABEL_TAIL_WIDTH: f32 = 12.0;
 const LABEL_TAIL_HEIGHT: f32 = 6.0;
 const LABEL_TAIL_INSET: f32 = 8.0;
-pub(crate) const LABEL_MAX_HEIGHT: f32 = LABEL_LINE_HEIGHT * 2.0 + LABEL_PADDING_Y * 2.0 + LABEL_TAIL_HEIGHT;
+pub(crate) const LABEL_MAX_HEIGHT: f32 =
+    LABEL_LINE_HEIGHT * 2.0 + LABEL_PADDING_Y * 2.0 + LABEL_TAIL_HEIGHT;
 pub(crate) const RING_APP_ID: &str = "openlogi-action-ring";
 
 /// The slots float over whatever is on the desktop with nothing behind them.
