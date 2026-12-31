@@ -579,8 +579,8 @@ fn resolve_metadata(
 
 /// The suffix match on the bare bolt PID covers devices like MX Master 4 where
 /// Logi's registry prefix doesn't line up with HID++ `extended_model_id`
-/// (registry: `"2b042"`, device reports `ext=01 + b042`). Safe in practice
-/// because Logitech reserves PID ranges per product family.
+/// (registry: `"2b042"`, device reports `ext=01 + b042`). Depots that share a
+/// PID are told apart by the firmware `codename`.
 ///
 /// The firmware `codename` is the last resort for devices whose live PID is
 /// absent from the registry under every transport — e.g. an MX Master 3S over
@@ -606,7 +606,10 @@ pub(crate) fn resolve_in_index<'a>(
         return Some((depot, entry));
     }
     let suffix = suffix_candidates(model);
-    if let Some(hit) = suffix.iter().find_map(|m| index.find_by_model_id_suffix(m)) {
+    if let Some(hit) = suffix
+        .iter()
+        .find_map(|m| index.find_by_model_id_suffix(m, codename))
+    {
         debug!(depot = hit.0, "asset matched via bolt-pid suffix fallback");
         return Some(hit);
     }

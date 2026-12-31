@@ -2,7 +2,7 @@ use super::images::{contain_fit_bounds, scaled_render_image};
 use super::*;
 use openlogi_assets::DeviceEntry;
 use openlogi_core::device::DeviceTransports;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 /// The bundle comes first when there are two roots, as in production.
 fn resolver_over(roots: &[&Path], index: Option<Index>) -> AssetResolver {
@@ -27,7 +27,7 @@ fn mx_master_3s_entry(model_ids: Vec<String>) -> DeviceEntry {
 }
 
 fn index_of(depot: &str, entry: DeviceEntry) -> Index {
-    let mut devices = HashMap::new();
+    let mut devices = BTreeMap::new();
     devices.insert(depot.to_string(), entry);
     Index {
         schema_version: 1,
@@ -172,6 +172,35 @@ fn a_display_name_several_depots_share_matches_none_by_model_words() {
     ]);
     let hit = resolve_in_index(&index, &bare_model(), Some("PRO Gaming Keyboard"));
     assert!(hit.is_none(), "an ambiguous name must not pick a depot");
+}
+
+#[test]
+fn depots_that_share_every_model_id_are_told_apart_by_firmware_name() {
+    // The live catalog lists the European `g913` and the US `g915` under the
+    // same ids and `displayName`, and their renders show different layouts.
+    let entry = || DeviceEntry {
+        model_ids: vec!["407c".into(), "aae3".into(), "b354".into(), "c33e".into()],
+        ..catalog_entry("c33e", "G915", "KEYBOARD")
+    };
+    let index = catalog_index([("g913", entry()), ("g915", entry())]);
+    let model = DeviceModelInfo {
+        model_ids: [0xb354, 0x407c, 0xc33e],
+        extended_model_id: 2,
+        ..bare_model()
+    };
+    for (codename, expected) in [
+        (Some("G915 WIRELESS RGB MECHANICAL GAMING KEYBOARD"), "g915"),
+        (Some("G913 WIRELESS RGB MECHANICAL GAMING KEYBOARD"), "g913"),
+        (Some("Wireless Keyboard"), "g913"),
+        (None, "g913"),
+    ] {
+        let hit = resolve_in_index(&index, &model, codename);
+        assert_eq!(
+            hit.map(|(depot, _)| depot),
+            Some(expected),
+            "codename={codename:?}"
+        );
+    }
 }
 
 fn bare_model() -> DeviceModelInfo {
@@ -429,7 +458,7 @@ fn standalone_registry_lookup_does_not_cross_model_depots() {
     std::fs::write(depot.join("front.png"), png_header(120, 240)).expect("write front");
     let index = Index {
         schema_version: 1,
-        devices: HashMap::from([
+        devices: BTreeMap::from([
             (
                 "litra_glow".into(),
                 DeviceEntry {

@@ -42,6 +42,8 @@ pub fn should_run(has_bundle: bool) -> bool {
 pub(crate) enum AssetTarget {
     Hidpp {
         model: DeviceModelInfo,
+        /// Firmware codename: tells depots that share a model id apart, and is
+        /// the final matching fallback.
         codename: Option<String>,
     },
     Standalone {

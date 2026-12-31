@@ -85,10 +85,7 @@ pub fn run(args: SyncArgs) -> Result<()> {
 
     let mut fetched = 0_u32;
     let mut cache_hits = 0_u32;
-    let mut depots: Vec<&String> = index.devices.keys().collect();
-    depots.sort();
-    for depot in depots {
-        let entry = &index.devices[depot];
+    for (depot, entry) in &index.devices {
         let dir = http::safe_component_path(&out, depot, "asset depot")?;
         fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
 
