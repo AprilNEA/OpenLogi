@@ -1,5 +1,5 @@
 use openlogi_core::binding::GKeyProfile;
-use openlogi_core::config::{GKeyOwner, GamingKeyMode};
+use openlogi_core::config::{ConfigKey, GKeyOwner, GamingKeyMode};
 
 use super::devices::DeviceRecord;
 use super::events::StateEvents;
@@ -26,9 +26,9 @@ impl AppState {
             m_keys: capabilities.m_keys,
             macro_record: capabilities.macro_record,
             software_control: key
-                .is_some_and(|key| self.config.g_key_owner(key) == GKeyOwner::OpenLogi),
+                .is_some_and(|key| self.config.device(key).g_key_owner == GKeyOwner::OpenLogi),
             mode: key.map_or_else(GamingKeyMode::default, |key| {
-                self.config.gaming_key_mode(key)
+                self.config.device(key).gaming_key_mode
             }),
         })
     }
@@ -39,9 +39,9 @@ impl AppState {
         let Some(key) = self.gaming_config_key() else {
             return events;
         };
-        if self.config.g_key_owner(&key) != owner {
+        if self.config.device(&key).g_key_owner != owner {
             self.config
-                .edit(|config| config.set_g_key_owner(&key, owner));
+                .edit(|config| config.edit_device(&key, |device| device.g_key_owner = owner));
             self.persist_and_reload("G-key owner");
         }
         events
@@ -52,9 +52,9 @@ impl AppState {
         let Some(key) = self.gaming_config_key() else {
             return events;
         };
-        if self.config.gaming_key_mode(&key) != mode {
+        if self.config.device(&key).gaming_key_mode != mode {
             self.config
-                .edit(|config| config.set_gaming_key_mode(&key, mode));
+                .edit(|config| config.edit_device(&key, |device| device.gaming_key_mode = mode));
             self.persist_and_reload("G-key mode");
         }
         events
@@ -65,7 +65,7 @@ impl AppState {
         let key = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)?;
-        self.config.g_key_profile_name(key, profile)
+        self.config.device(key).g_key_profile_name(profile)
     }
 
     /// The name only labels the profile here, so the agent is not reloaded.
@@ -81,21 +81,23 @@ impl AppState {
         let name = name.trim();
         if self
             .config
-            .g_key_profile_name(&key, profile)
+            .device(&key)
+            .g_key_profile_name(profile)
             .unwrap_or_default()
             != name
         {
-            self.config
-                .edit(|config| config.set_g_key_profile_name(&key, profile, name));
+            self.config.edit(|config| {
+                config.edit_device(&key, |device| device.set_g_key_profile_name(profile, name));
+            });
             self.persist_config("G-key profile name");
         }
         events
     }
 
-    fn gaming_config_key(&self) -> Option<String> {
+    fn gaming_config_key(&self) -> Option<ConfigKey> {
         self.current_record()
             .filter(|record| record.capabilities.is_some_and(|c| c.g_keys))
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_owned)
+            .cloned()
     }
 }

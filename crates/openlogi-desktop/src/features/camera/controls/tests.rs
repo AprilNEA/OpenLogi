@@ -196,9 +196,17 @@ fn saved_settings_are_reapplied_and_an_armed_auto_keeps_its_value(cx: &mut TestA
     uvc.queue(brio(140, 300, false));
     let (view, cx) = panel(cx, uvc.clone());
     save(cx, |state| {
-        let _ = state.commit_camera_control(KEY, CameraControl::Brightness, 90);
-        let _ = state.commit_camera_control(KEY, CameraControl::Exposure, 500);
-        let _ = state.commit_camera_auto(KEY, AutoToggle::Exposure, true);
+        let _ = state.commit_camera_control(
+            &ConfigKey::legacy_model(KEY),
+            CameraControl::Brightness,
+            90,
+        );
+        let _ = state.commit_camera_control(
+            &ConfigKey::legacy_model(KEY),
+            CameraControl::Exposure,
+            500,
+        );
+        let _ = state.commit_camera_auto(&ConfigKey::legacy_model(KEY), AutoToggle::Exposure, true);
     });
 
     draw(&view, cx);
@@ -236,8 +244,13 @@ fn a_rejected_batch_rereads_the_device_and_drops_the_active_profile(cx: &mut Tes
     *uvc.reject.lock().unwrap() = true;
     let (view, cx) = panel(cx, uvc.clone());
     save(cx, |state| {
-        let _ = state.commit_camera_control(KEY, CameraControl::Brightness, 90);
-        let _ = state.commit_camera_active_profile(KEY, Some("streaming".into()));
+        let _ = state.commit_camera_control(
+            &ConfigKey::legacy_model(KEY),
+            CameraControl::Brightness,
+            90,
+        );
+        let _ = state
+            .commit_camera_active_profile(&ConfigKey::legacy_model(KEY), Some("streaming".into()));
     });
 
     draw(&view, cx);
@@ -253,7 +266,9 @@ fn a_rejected_batch_rereads_the_device_and_drops_the_active_profile(cx: &mut Tes
     assert_eq!(shown(&view, cx)[0], ("Brightness".into(), 120));
     cx.update(|_, cx| {
         assert_eq!(
-            AppState::global(cx).read(cx).camera_active_profile(KEY),
+            AppState::global(cx)
+                .read(cx)
+                .camera_active_profile(&ConfigKey::legacy_model(KEY)),
             None
         );
     });
@@ -266,7 +281,11 @@ fn an_unknown_state_after_a_rejected_batch_builds_nothing_and_retries(cx: &mut T
     *uvc.reject.lock().unwrap() = true;
     let (view, cx) = panel(cx, uvc.clone());
     save(cx, |state| {
-        let _ = state.commit_camera_control(KEY, CameraControl::Brightness, 90);
+        let _ = state.commit_camera_control(
+            &ConfigKey::legacy_model(KEY),
+            CameraControl::Brightness,
+            90,
+        );
     });
 
     draw(&view, cx);
@@ -533,7 +552,7 @@ fn exact_value_dialog_accepts_reversed_driver_bounds_and_rejects_outside_values(
         assert_eq!(
             AppState::try_read(cx)
                 .unwrap()
-                .camera_control(KEY, CameraControl::Zoom),
+                .camera_control(&ConfigKey::legacy_model(KEY), CameraControl::Zoom),
             Some(237)
         );
     });
@@ -574,7 +593,7 @@ fn builtin_presets_preserve_percentages_for_normal_and_reversed_bounds(cx: &mut 
                 let state = AppState::try_read(cx).unwrap();
                 for ((control, _, _), expected) in controls.into_iter().zip(expected) {
                     assert_eq!(
-                        state.camera_control(KEY, control),
+                        state.camera_control(&ConfigKey::legacy_model(KEY), control),
                         Some(expected),
                         "{profile}: {control:?}, reversed={reversed}"
                     );

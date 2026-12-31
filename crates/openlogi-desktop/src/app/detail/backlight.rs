@@ -17,13 +17,13 @@ use openlogi_core::hid::{
     BacklightStatus,
 };
 
-use crate::state::{AppState, BacklightLoad, DeviceKey, DurationSteps};
+use crate::state::{AppState, BacklightLoad, ConfigKey, DurationSteps};
 use crate::ui::components::{PanelCard, Pill, Toggle, divided_rows, toggle_row};
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{Palette, Typography as _};
 
 pub(super) struct BacklightFacts {
-    key: DeviceKey,
+    key: ConfigKey,
     load: BacklightLoad,
     reachable: bool,
     /// Not a keyboard setting.
@@ -292,7 +292,7 @@ mod tests {
 
     use super::{BacklightFacts, backlight_card, duration_caption, lit_caption};
     use crate::services::i18n::LOCALE_LOCK;
-    use crate::state::{DeviceKey, DurationSteps, Load};
+    use crate::state::{ConfigKey, DurationSteps, Load};
     use crate::ui::theme;
 
     const ROWS: [&str; 6] = [
@@ -323,7 +323,7 @@ mod tests {
     impl Render for CardHost {
         fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let facts = BacklightFacts {
-                key: DeviceKey::from("direct:046d:b35b:unit:a393cae0"),
+                key: ConfigKey::legacy_model("direct:046d:b35b:unit:a393cae0"),
                 load: Load::Ready(Arc::new(self.0)),
                 reachable: true,
                 steps: match self.0.duration {

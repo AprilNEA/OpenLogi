@@ -105,9 +105,11 @@ fn a_change_on_a_saved_light_replaces_only_that_value_and_reloads_once() {
     let light = saved_glow();
     let (mut state, mut receiver) = state_with(&light, Config::default());
     let key = state.current_record().expect("light record").device_key();
-    state
-        .config
-        .edit(|config| config.set_light(key.as_str(), LightSettings::new(true, 80, Some(4000))));
+    state.config.edit(|config| {
+        config.edit_device(key.as_ref(), |device| {
+            device.light = Some(LightSettings::new(true, 80, Some(4000)));
+        });
+    });
     let lights = [observed(
         &light,
         (true, 135, 4000),
@@ -119,7 +121,7 @@ fn a_change_on_a_saved_light_replaces_only_that_value_and_reloads_once() {
         [lighting_changed(&key)]
     );
     assert_eq!(
-        state.config.light(key.as_str()),
+        state.config.device(key.as_ref()).light,
         Some(LightSettings::new(true, 50, Some(4000)))
     );
     assert_eq!(state.light(), LightSettings::new(true, 50, Some(4000)));
@@ -135,7 +137,7 @@ fn a_light_never_saved_keeps_what_it_reads_back_for_the_other_controls() {
     let light = saved_glow();
     let (mut state, mut receiver) = state_with(&light, Config::default());
     let key = state.current_record().expect("light record").device_key();
-    assert_eq!(state.config.light(key.as_str()), None);
+    assert_eq!(state.config.device(key.as_ref()).light, None);
 
     let lights = [observed(
         &light,
@@ -147,7 +149,7 @@ fn a_light_never_saved_keeps_what_it_reads_back_for_the_other_controls() {
         [lighting_changed(&key)]
     );
     assert_eq!(
-        state.config.light(key.as_str()),
+        state.config.device(key.as_ref()).light,
         Some(LightSettings::new(false, 50, Some(5000)))
     );
     assert!(saved_and_reloaded(&drain(&mut receiver)));
@@ -185,14 +187,14 @@ fn a_light_with_a_gui_write_in_flight_keeps_its_change_until_the_write_settles()
     for (command, request_id) in sent {
         let _ = state.apply_light_command_result(key.clone(), request_id, command, Ok(()));
     }
-    assert_eq!(state.config.light(key.as_str()), Some(requested));
+    assert_eq!(state.config.device(key.as_ref()).light, Some(requested));
     drain(&mut receiver);
     assert_eq!(
         state.adopt_changes_on_lights(&lights),
         [lighting_changed(&key)]
     );
     assert_eq!(
-        state.config.light(key.as_str()),
+        state.config.device(key.as_ref()).light,
         Some(LightSettings::new(true, 17, None))
     );
     assert!(saved_and_reloaded(&drain(&mut receiver)));
@@ -242,14 +244,14 @@ fn a_write_the_ipc_client_can_no_longer_answer_stops_holding_back_changes_on_the
         LightSettings::default().brightness_percent.into_inner(),
         None,
     );
-    assert_eq!(state.config.light(key.as_str()), Some(accepted));
+    assert_eq!(state.config.device(key.as_ref()).light, Some(accepted));
     drain(&mut receiver);
     assert_eq!(
         state.adopt_changes_on_lights(&lights),
         [lighting_changed(&key)]
     );
     assert_eq!(
-        state.config.light(key.as_str()),
+        state.config.device(key.as_ref()).light,
         Some(LightSettings::new(false, 17, None))
     );
 }
@@ -290,7 +292,10 @@ fn a_light_saved_after_keeping_a_session_value_shows_the_change_it_saves() {
         [lighting_changed(&key)]
     );
     assert_eq!(
-        state.config.light(&config_key),
+        state
+            .config
+            .device(&ConfigKey::legacy_model(&config_key))
+            .light,
         Some(LightSettings::new(false, 50, Some(3000)))
     );
     assert_eq!(
@@ -317,7 +322,7 @@ fn a_session_only_light_keeps_the_change_in_memory() {
         [lighting_changed(&key)]
     );
     assert_eq!(state.light(), LightSettings::new(false, 50, Some(4000)));
-    assert_eq!(state.config.light(key.as_str()), None);
+    assert_eq!(state.config.device(key.as_ref()).light, None);
     assert!(
         drain(&mut receiver).is_empty(),
         "nothing is saved or reloaded"
@@ -342,7 +347,7 @@ fn only_an_online_light_on_the_reported_route_is_changed() {
         state.adopt_changes_on_lights(&[observed(&other, (true, 135, 4000), change)]),
         []
     );
-    assert_eq!(state.config.light(key.as_str()), None);
+    assert_eq!(state.config.device(key.as_ref()).light, None);
     assert!(drain(&mut receiver).is_empty());
 }
 
@@ -357,7 +362,7 @@ fn a_light_with_nothing_changed_on_it_is_left_alone() {
         ChangedOnLight::default(),
     )];
     assert_eq!(state.adopt_changes_on_lights(&lights), []);
-    assert_eq!(state.config.light(key.as_str()), None);
+    assert_eq!(state.config.device(key.as_ref()).light, None);
     assert!(drain(&mut receiver).is_empty());
 }
 
@@ -399,7 +404,7 @@ fn an_agent_snapshot_keeps_the_changes_it_reports() {
         "the snapshot announces the light's new settings"
     );
     assert_eq!(
-        state.config.light(key.as_str()),
+        state.config.device(key.as_ref()).light,
         Some(LightSettings::new(true, 50, Some(5000)))
     );
     assert!(
@@ -425,7 +430,9 @@ fn offline_saved_glow() -> (
     let (mut state, receiver) = state_with(&light, Config::default());
     let key = state.current_record().expect("light record").device_key();
     state.config.edit(|config| {
-        config.set_light(key.as_str(), LightSettings::new(true, 80, Some(4000)));
+        config.edit_device(key.as_ref(), |device| {
+            device.light = Some(LightSettings::new(true, 80, Some(4000)));
+        });
     });
     (state, receiver, key.as_str().to_owned())
 }
@@ -439,7 +446,7 @@ fn a_save_without_a_write_chooses_the_controls_it_changed() {
     assert_eq!(
         chosen_by_reload(&drain(&mut receiver)),
         Some(vec![ChosenLight {
-            device: key,
+            device: ConfigKey::legacy_model(key),
             power: false,
             brightness: true,
             temperature: true,
@@ -454,9 +461,10 @@ fn a_save_without_a_write_that_keeps_the_light_values_chooses_nothing() {
     assert_eq!(
         chosen_by_reload(&drain(&mut receiver)),
         Some(vec![ChosenLight {
-            device: key.clone(),
+            device: ConfigKey::legacy_model(key),
             power: true,
-            ..ChosenLight::default()
+            brightness: false,
+            temperature: false,
         }])
     );
     let _ = state.commit_light(LightSettings::new(false, 80, Some(4000)));
@@ -472,15 +480,18 @@ fn a_manual_power_saved_without_a_write_chooses_the_power() {
         state.config.edit(|config| {
             let mut light = LightSettings::new(true, 80, Some(4000));
             light.auto_camera = auto_camera;
-            config.set_light(key.as_str(), light);
+            config.edit_device(&ConfigKey::legacy_model(&key), |device| {
+                device.light = Some(light);
+            });
         });
         let _ = state.commit_manual_light_power(false);
         assert_eq!(
             chosen_by_reload(&drain(&mut receiver)),
             Some(vec![ChosenLight {
-                device: key,
+                device: ConfigKey::legacy_model(key),
                 power: true,
-                ..ChosenLight::default()
+                brightness: false,
+                temperature: false,
             }]),
             "auto_camera = {auto_camera}"
         );

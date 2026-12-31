@@ -29,18 +29,13 @@ pub async fn enumerate_standalone(
 }
 
 pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<StandaloneDevice> {
-    if let Some(descriptor) = find_litra(
-        device.vendor_id,
-        device.product_id,
-        device.usage_page,
-        device.usage_id,
-    ) {
+    if let Some(descriptor) = find_litra(device.usb, device.usage) {
         return Some(StandaloneDevice {
             address: RawDeviceAddress {
-                vendor_id: device.vendor_id,
-                product_id: device.product_id,
-                usage_page: device.usage_page,
-                usage_id: device.usage_id,
+                vendor_id: device.usb.vendor,
+                product_id: device.usb.product,
+                usage_page: device.usage.page,
+                usage_id: device.usage.id,
                 identity: device.identity(),
             },
             display_name: device.name.clone(),
@@ -56,18 +51,13 @@ pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<Sta
         });
     }
 
-    if let Some(descriptor) = find_gaming_headset(
-        device.vendor_id,
-        device.product_id,
-        device.usage_page,
-        device.usage_id,
-    ) {
+    if let Some(descriptor) = find_gaming_headset(device.usb, device.usage) {
         return Some(StandaloneDevice {
             address: RawDeviceAddress {
-                vendor_id: device.vendor_id,
-                product_id: device.product_id,
-                usage_page: device.usage_page,
-                usage_id: device.usage_id,
+                vendor_id: device.usb.vendor,
+                product_id: device.usb.product,
+                usage_page: device.usage.page,
+                usage_id: device.usage.id,
                 identity: device.identity(),
             },
             display_name: descriptor.name.to_owned(),
@@ -83,18 +73,13 @@ pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<Sta
         });
     }
 
-    if matches_g600(
-        device.vendor_id,
-        device.product_id,
-        device.usage_page,
-        device.usage_id,
-    ) {
+    if matches_g600(device.usb, device.usage) {
         return Some(StandaloneDevice {
             address: RawDeviceAddress {
-                vendor_id: device.vendor_id,
-                product_id: device.product_id,
-                usage_page: device.usage_page,
-                usage_id: device.usage_id,
+                vendor_id: device.usb.vendor,
+                product_id: device.usb.product,
+                usage_page: device.usage.page,
+                usage_id: device.usage.id,
                 identity: device.identity(),
             },
             display_name: G600_NAME.to_owned(),
@@ -135,6 +120,7 @@ mod tests {
     use std::time::Duration;
 
     use openlogi_core::device::{Capabilities, DeviceKind, RawDeviceAddress};
+    use openlogi_device_registry::{HidUsage, UsbId};
     use tokio::time::timeout;
 
     use crate::backend::{NodeId, NodeInfo};
@@ -146,16 +132,20 @@ mod tests {
 
     #[test]
     fn glow_fixture_matches_standalone_driver() {
-        assert!(matches_litra(0x046d, 0xc900, 0xff43, 0x0202));
+        assert!(matches_litra(
+            UsbId::logitech(0xc900),
+            HidUsage {
+                page: 0xff43,
+                id: 0x0202
+            }
+        ));
     }
 
-    fn g600_node(usage_page: u16, usage_id: u16) -> NodeInfo {
+    fn g600_node(usage: HidUsage) -> NodeInfo {
         NodeInfo {
             id: NodeId::from("g600-node".to_string()),
-            vendor_id: 0x046d,
-            product_id: 0xc24a,
-            usage_page,
-            usage_id,
+            usb: UsbId::logitech(0xc24a),
+            usage,
             name: "Logitech Gaming Mouse G600".into(),
             manufacturer: Some("Logitech".into()),
             serial_number: None,
@@ -164,7 +154,11 @@ mod tests {
 
     #[test]
     fn g600_vendor_collection_is_an_identity_only_mouse() {
-        let device = standalone_device(&g600_node(0xff80, 0x0080)).expect("G600 is recognized");
+        let device = standalone_device(&g600_node(HidUsage {
+            page: 0xff80,
+            id: 0x0080,
+        }))
+        .expect("G600 is recognized");
 
         assert_eq!(device.kind, DeviceKind::Mouse);
         assert_eq!(device.display_name, "G600 Gaming Mouse");
@@ -176,8 +170,20 @@ mod tests {
 
     #[test]
     fn g600_mouse_and_keyboard_collections_are_ignored() {
-        assert!(standalone_device(&g600_node(0x0001, 0x0002)).is_none());
-        assert!(standalone_device(&g600_node(0x0001, 0x0006)).is_none());
+        assert!(
+            standalone_device(&g600_node(HidUsage {
+                page: 0x0001,
+                id: 0x0002
+            }))
+            .is_none()
+        );
+        assert!(
+            standalone_device(&g600_node(HidUsage {
+                page: 0x0001,
+                id: 0x0006
+            }))
+            .is_none()
+        );
     }
 
     const WAIT: Duration = Duration::from_secs(5);
@@ -185,10 +191,11 @@ mod tests {
     fn glow_node(id: &str, serial: Option<&str>) -> NodeInfo {
         NodeInfo {
             id: NodeId::from(id.to_owned()),
-            vendor_id: 0x046d,
-            product_id: 0xc900,
-            usage_page: 0xff43,
-            usage_id: 0x0202,
+            usb: UsbId::logitech(0xc900),
+            usage: HidUsage {
+                page: 0xff43,
+                id: 0x0202,
+            },
             name: "Litra Glow".into(),
             manufacturer: Some("Logitech".into()),
             serial_number: serial.map(str::to_owned),

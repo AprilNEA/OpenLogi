@@ -172,7 +172,7 @@ fn a_scrolled_hidpp_wheel_hold_press_ends_without_its_click() {
     })
     .expect("button worker should start");
     let input = owner.input();
-    let session = HidppSessionId::with_epoch("mouse-a", 7);
+    let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
     let binding = wheel_hold(Action::Copy);
     let press = input
         .try_hidpp_down(
@@ -219,8 +219,14 @@ fn repress_replaces_the_old_press_with_a_new_identity() {
 #[test]
 fn cancellation_is_scoped_to_one_session() {
     let mut state = ButtonState::default();
-    let first_source = ButtonSource::Hidpp(HidppSessionId::with_epoch("mouse-a", 7));
-    let second_source = ButtonSource::Hidpp(HidppSessionId::with_epoch("mouse-b", 3));
+    let first_source = ButtonSource::Hidpp(HidppSessionId::with_epoch(
+        &ConfigKey::legacy_model("mouse-a"),
+        7,
+    ));
+    let second_source = ButtonSource::Hidpp(HidppSessionId::with_epoch(
+        &ConfigKey::legacy_model("mouse-b"),
+        3,
+    ));
     let first = ActivePress {
         token: PressToken {
             id: PressId(1),
@@ -250,7 +256,10 @@ fn cancellation_is_scoped_to_one_session() {
 fn g_key_cancellation_leaves_the_sessions_other_keys_down() {
     use openlogi_core::binding::GKey;
     let mut state = ButtonState::default();
-    let session = ButtonSource::Hidpp(HidppSessionId::with_epoch("g915", 4));
+    let session = ButtonSource::Hidpp(HidppSessionId::with_epoch(
+        &ConfigKey::legacy_model("g915"),
+        4,
+    ));
     let press = |id, button| ActivePress {
         token: PressToken {
             id: PressId(id),
@@ -277,7 +286,10 @@ fn hook_cancellation_leaves_hidpp_presses_active() {
         token: PressToken {
             id: PressId(2),
             key: PressKey::new(
-                ButtonSource::Hidpp(HidppSessionId::with_epoch("mouse-a", 7)),
+                ButtonSource::Hidpp(HidppSessionId::with_epoch(
+                    &ConfigKey::legacy_model("mouse-a"),
+                    7,
+                )),
                 ButtonId::Forward,
             ),
             generation: 0,
@@ -393,7 +405,7 @@ fn hidpp_edges_and_pulses_retain_their_press_time_targets() {
         })
         .expect("button worker should start");
         let input = owner.input();
-        let session = HidppSessionId::with_epoch("mouse-a", 7);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
         let safari =
             ActionDispatchTarget::for_pointer(pointer, || openlogi_core::app::ProcessId::new(417));
         let keyboard = ActionDispatchTarget::for_pointer(pointer, || None);
@@ -572,7 +584,7 @@ fn source_cancellation_invalidates_queued_gesture_work() {
     })
     .expect("button worker should start");
     let input = owner.input();
-    let session = HidppSessionId::with_epoch("mouse-a", 7);
+    let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
     let token = input
         .try_hidpp_down(
             &session,
@@ -699,7 +711,7 @@ fn pulse_has_an_immediate_balanced_lifecycle() {
     })
     .expect("button worker should start");
     let input = owner.input();
-    let session = HidppSessionId::with_epoch("mouse-a", 7);
+    let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
     let binding = Binding::Single(Action::HoldShortcut(
         "Ctrl+Space".parse().expect("valid shortcut"),
     ));
@@ -852,7 +864,7 @@ fn pulse_degrades_long_press_to_its_short_action() {
     })
     .expect("button worker should start");
     let input = owner.input();
-    let session = HidppSessionId::with_epoch("keyboard-a", 4);
+    let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("keyboard-a"), 4);
     let binding = long_press(Action::Copy, Action::Paste);
 
     assert!(input.try_hidpp_pulse(
@@ -1580,7 +1592,7 @@ fn a_press_says_whether_the_os_hook_captured_it() {
     let ButtonRuntimeEvent::Started(hook) = recv_event(&received) else {
         panic!("the hook press must start");
     };
-    let session = HidppSessionId::with_epoch("mouse-a", 7);
+    let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
     assert!(
         input
             .try_hidpp_down(

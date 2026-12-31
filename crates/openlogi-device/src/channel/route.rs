@@ -81,10 +81,10 @@ pub(crate) async fn open_route_channel(
             DeviceRoute::Direct {
                 vendor_id,
                 product_id,
-            } => node.vendor_id == *vendor_id && node.product_id == *product_id,
-            DeviceRoute::Bolt { .. } => find_receiver(node.vendor_id, node.product_id)
+            } => node.usb.vendor == *vendor_id && node.usb.product == *product_id,
+            DeviceRoute::Bolt { .. } => find_receiver(node.usb)
                 .is_some_and(|receiver| receiver.protocol == ReceiverProtocol::Bolt),
-            DeviceRoute::Unifying { .. } => find_receiver(node.vendor_id, node.product_id)
+            DeviceRoute::Unifying { .. } => find_receiver(node.usb)
                 .is_some_and(|receiver| receiver.protocol == ReceiverProtocol::Unifying),
             DeviceRoute::RawHid { .. } => false,
         };
@@ -137,10 +137,10 @@ pub(crate) async fn find_raw_route_node(
     };
     let mut matched = None;
     for node in backend.enumerate().await? {
-        let addressed = node.vendor_id == *vendor_id
-            && node.product_id == *product_id
-            && node.usage_page == *usage_page
-            && node.usage_id == *usage_id
+        let addressed = node.usb.vendor == *vendor_id
+            && node.usb.product == *product_id
+            && node.usage.page == *usage_page
+            && node.usage.id == *usage_id
             && node.identity() == *identity;
         if !addressed {
             continue;

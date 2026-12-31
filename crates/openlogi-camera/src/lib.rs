@@ -31,6 +31,7 @@
 
 use std::time::Duration;
 
+use openlogi_device_registry::UsbId;
 use openlogi_device_registry::camera::{camera_pan_tilt, find_unnamed_camera};
 
 /// Nonempty OS capture identifier. The exact OS text is retained, including
@@ -300,13 +301,22 @@ impl Camera {
     /// How this camera's pan and tilt controls move its picture.
     #[must_use]
     pub fn pan_tilt(&self) -> PanTilt {
-        camera_pan_tilt(self.vendor_id, self.product_id)
+        camera_pan_tilt(self.usb_id())
+    }
+
+    /// The camera's USB vendor and product identity.
+    #[must_use]
+    pub const fn usb_id(&self) -> UsbId {
+        UsbId {
+            vendor: self.vendor_id,
+            product: self.product_id,
+        }
     }
 
     /// A camera whose firmware reports no USB product string comes with a
     /// placeholder name the OS built from the raw ids.
     fn with_registry_name(mut self) -> Self {
-        if let Some(known) = find_unnamed_camera(self.vendor_id, self.product_id) {
+        if let Some(known) = find_unnamed_camera(self.usb_id()) {
             known.name.clone_into(&mut self.name);
         }
         self
@@ -409,13 +419,13 @@ impl Camera {
     /// real USB camera (the macOS FaceTime camera's modelID is just `"FaceTime HD
     /// Camera"`), so it can't be attributed to a vendor.
     fn from_raw(name: &str, unique_id: CameraId, model_id: &str) -> Option<Self> {
-        let (vendor_id, product_id) = parse_vid_pid(model_id)?;
+        let usb = parse_vid_pid(model_id)?;
         Some(Self {
             name: name.to_string(),
             unique_id,
             serial_number: None,
-            vendor_id,
-            product_id,
+            vendor_id: usb.vendor,
+            product_id: usb.product,
             max_resolution: None,
             max_fps: None,
         })
@@ -426,10 +436,11 @@ impl Camera {
 /// VendorID_1133 ProductID_2195"`. Both ids are **decimal** in that string
 /// (1133 == 0x046d, 2195 == 0x0893).
 #[cfg(any(test, target_os = "macos"))]
-fn parse_vid_pid(model_id: &str) -> Option<(u16, u16)> {
-    let vendor_id = parse_marker(model_id, "VendorID_")?;
-    let product_id = parse_marker(model_id, "ProductID_")?;
-    Some((vendor_id, product_id))
+fn parse_vid_pid(model_id: &str) -> Option<UsbId> {
+    Some(UsbId {
+        vendor: parse_marker(model_id, "VendorID_")?,
+        product: parse_marker(model_id, "ProductID_")?,
+    })
 }
 
 #[cfg(any(test, target_os = "macos"))]
@@ -459,7 +470,7 @@ mod tests {
     fn parses_logitech_streamcam_model_id() {
         assert_eq!(
             parse_vid_pid("UVC Camera VendorID_1133 ProductID_2195"),
-            Some((0x046d, 0x0893))
+            Some(UsbId::logitech(0x0893))
         );
     }
 

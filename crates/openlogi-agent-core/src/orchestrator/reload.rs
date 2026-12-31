@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use openlogi_core::config::{AppSettings, Config, ConfigRevision};
+use openlogi_core::config::{AppSettings, Config, ConfigKey, ConfigRevision};
 #[cfg(test)]
 use openlogi_ipc::ChosenLight;
 use openlogi_ipc::SavedConfig;
@@ -74,10 +74,10 @@ impl Orchestrator {
         for dev in &self.devices {
             let was_enabled = dev
                 .resolve_config_key(&previous)
-                .is_some_and(|key| previous.device_enabled(key.as_str()));
+                .is_some_and(|key| previous.device(key.as_ref()).enabled);
             let enabled = dev
                 .resolve_config_key(&self.config)
-                .is_some_and(|key| self.config.device_enabled(key.as_str()));
+                .is_some_and(|key| self.config.device(key.as_ref()).enabled);
             if was_enabled
                 && !enabled
                 && let Some(route) = &dev.route
@@ -153,14 +153,14 @@ impl Orchestrator {
     fn apply_changed_pointer_speeds(&self, previous: &Config) {
         // A DPI is saved per link, so it is compared for the link each known
         // mouse is on.
-        let dpi_changed: HashSet<&str> = self
+        let dpi_changed: HashSet<&ConfigKey> = self
             .devices
             .iter()
             .filter(|dev| configured_dpi(previous, dev) != configured_dpi(&self.config, dev))
-            .map(|dev| dev.config_key.as_str())
+            .map(|dev| &dev.config_key)
             .collect();
-        let change = |key: &str| ReloadChange {
-            speed: self.config.pointer_speed(key) != previous.pointer_speed(key)
+        let change = |key: &ConfigKey| ReloadChange {
+            speed: self.config.device(key).pointer_speed != previous.device(key).pointer_speed
                 || dpi_changed.contains(key),
             assignments: assignments_changed(previous, &self.config, key),
         };

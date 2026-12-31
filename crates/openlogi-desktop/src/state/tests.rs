@@ -40,7 +40,7 @@ use super::dpi::resolve_dpi;
 use super::scroll::set_scroll_resolution_if_supported;
 use super::smartshift::{ConfirmationOutcome, smartshift_write_outcome};
 use super::{
-    AppState, ConfigPersistence, DeviceKey, DeviceRecord, LightCommandStatus, Link, Load, Presence,
+    AppState, ConfigKey, ConfigPersistence, DeviceRecord, LightCommandStatus, Link, Load, Presence,
     RemovalOrigin, Sources, StateEvent,
 };
 
@@ -177,7 +177,7 @@ fn superseded_litra_light() -> StandaloneDevice {
     }
 }
 
-fn lighting_changed(key: &DeviceKey) -> StateEvent {
+fn lighting_changed(key: &ConfigKey) -> StateEvent {
     StateEvent::LightingChanged(key.clone())
 }
 

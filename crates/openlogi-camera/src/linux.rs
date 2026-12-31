@@ -11,6 +11,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use openlogi_device_registry::UsbId;
 use v4l::fraction::Fraction;
 use v4l::frameinterval::FrameIntervalEnum;
 use v4l::video::Capture;
@@ -49,7 +50,10 @@ pub(crate) fn nodes() -> Vec<Node> {
             let sysfs = entry.path();
             let dev_path = PathBuf::from("/dev").join(entry.file_name());
             let usb_device = usb_device_sysfs(&sysfs)?;
-            let (vendor_id, product_id) = usb_ids(&usb_device)?;
+            let UsbId {
+                vendor: vendor_id,
+                product: product_id,
+            } = usb_ids(&usb_device)?;
             if !is_capture_node(&dev_path) {
                 return None;
             }
@@ -207,13 +211,13 @@ fn unique_id_for(path: &Path) -> Option<crate::CameraId> {
         .ok()
 }
 
-fn usb_ids(usb: &Path) -> Option<(u16, u16)> {
+fn usb_ids(usb: &Path) -> Option<UsbId> {
     let vendor = read_trimmed(&usb.join("idVendor"))?;
     let product = read_trimmed(&usb.join("idProduct"))?;
-    Some((
-        u16::from_str_radix(&vendor, 16).ok()?,
-        u16::from_str_radix(&product, 16).ok()?,
-    ))
+    Some(UsbId {
+        vendor: u16::from_str_radix(&vendor, 16).ok()?,
+        product: u16::from_str_radix(&product, 16).ok()?,
+    })
 }
 
 fn usb_serial(usb: &Path) -> Option<String> {

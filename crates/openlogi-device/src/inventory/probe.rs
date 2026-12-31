@@ -355,7 +355,7 @@ pub(super) async fn probe_one(
     channel: Arc<HidppChannel>,
     pass: PassContext<'_>,
 ) -> NodeProbe {
-    let receiver = is_receiver_pid(info.product_id);
+    let receiver = is_receiver_pid(info.usb.product);
     let budget = if receiver {
         pass.timeouts.receiver
     } else {

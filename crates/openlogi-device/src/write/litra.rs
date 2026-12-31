@@ -25,6 +25,7 @@ use std::sync::{Arc, LazyLock, PoisonError};
 use std::time::Duration;
 
 use openlogi_core::device::{LightCapabilities, LightState, LightValueRange, LightValueUnit};
+use openlogi_device_registry::{HidUsage, UsbId};
 use tracing::{debug, info};
 
 use crate::backend::{HidBackend, NodeInfo};
@@ -87,7 +88,17 @@ pub fn litra_model_for_route(route: &DeviceRoute) -> Option<LitraModel> {
     else {
         return None;
     };
-    find_litra(*vendor_id, *product_id, *usage_page, *usage_id).map(|device| device.model)
+    find_litra(
+        UsbId {
+            vendor: *vendor_id,
+            product: *product_id,
+        },
+        HidUsage {
+            page: *usage_page,
+            id: *usage_id,
+        },
+    )
+    .map(|device| device.model)
 }
 
 pub(crate) const fn litra_capabilities(model: LitraModel) -> LightCapabilities {

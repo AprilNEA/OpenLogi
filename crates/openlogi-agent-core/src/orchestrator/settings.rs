@@ -209,7 +209,7 @@ impl<R: ConfigReload> DeviceSettings<R> {
             .devices
             .iter()
             .find(|device| device.route.as_ref() == Some(route))
-            .and_then(|device| orchestrator.config.light(&device.config_key))
+            .and_then(|device| orchestrator.config.device(&device.config_key).light)
             .is_some_and(|light| light.auto_camera)
     }
 

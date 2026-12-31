@@ -12,6 +12,9 @@
 //! Linux permissions are the same as `print_events`: read access to
 //! `/dev/input/eventN` and read/write access to `/dev/uinput`.
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use openlogi_device_registry::UsbId;
+
 // Gated on `main` rather than the crate, so `cargo build --all-targets` still
 // finds a `main` on the platforms that cannot run this (E0601).
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -46,13 +49,13 @@ fn main() {
                 device.as_ref().and_then(|d| d.product_name.as_deref())
             );
             let ids = device.as_ref().and_then(|d| {
-                Some((
-                    u16::try_from(d.vendor_id?).ok()?,
-                    u16::try_from(d.product_id?).ok()?,
-                ))
+                Some(UsbId {
+                    vendor: u16::try_from(d.vendor_id?).ok()?,
+                    product: u16::try_from(d.product_id?).ok()?,
+                })
             });
-            if let (Some((vendor, product)), Ok(mut seen)) = (ids, recorder.try_lock()) {
-                seen.insert(vendor, product);
+            if let (Some(usb), Ok(mut seen)) = (ids, recorder.try_lock()) {
+                seen.insert(usb);
             }
         }
         EventDisposition::PassThrough

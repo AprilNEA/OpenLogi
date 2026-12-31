@@ -31,11 +31,12 @@ impl AppState {
             debug!("no active device — lighting change ignored");
             return events;
         };
-        let key = record.persistent_config_key().map(str::to_string);
+        let key = record.persistent_config_key().cloned();
         let target = record.route.clone();
         if let Some(key) = key {
-            self.config
-                .edit(|config| config.set_lighting(&key, lighting.clone()));
+            self.config.edit(|config| {
+                config.edit_device(&key, |device| device.lighting = Some(lighting.clone()));
+            });
             // Keep the agent's config copy fresh: it re-applies the saved colour
             // when the keyboard reconnects, and without the reload it would
             // replay whatever was saved the last time something *else* reloaded.

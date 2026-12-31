@@ -7,6 +7,8 @@
 use std::ffi::CStr;
 use std::ptr::NonNull;
 
+use openlogi_device_registry::UsbId;
+
 use objc2_core_foundation::{
     CFData, CFDictionary, CFIndex, CFNumber, CFRetained, CFString, CFType,
 };
@@ -34,13 +36,8 @@ unsafe impl Send for Device {}
 impl Device {
     /// `None` when the system refuses, as it does for a process without the
     /// `com.apple.developer.hid.virtual.device` entitlement.
-    pub(super) fn create(
-        product: &str,
-        vendor_id: u16,
-        product_id: u16,
-        descriptor: &[u8],
-    ) -> Option<Self> {
-        let properties = properties(product, vendor_id, product_id, descriptor)?;
+    pub(super) fn create(product: &str, usb: UsbId, descriptor: &[u8]) -> Option<Self> {
+        let properties = properties(product, usb, descriptor)?;
         // SAFETY: `properties` maps each key to the type its key documents;
         // `None` selects the default allocator and `0` no options.
         let device = unsafe { IOHIDUserDevice::with_properties(None, properties.as_opaque(), 0) }?;
@@ -50,8 +47,7 @@ impl Device {
 
 pub(super) fn properties(
     product: &str,
-    vendor_id: u16,
-    product_id: u16,
+    usb: UsbId,
     descriptor: &[u8],
 ) -> Option<CFRetained<CFDictionary<CFString, CFType>>> {
     let descriptor_key = key(kIOHIDReportDescriptorKey)?;
@@ -60,8 +56,8 @@ pub(super) fn properties(
     let product_id_key = key(kIOHIDProductIDKey)?;
     let descriptor = CFData::from_bytes(descriptor);
     let product = CFString::from_str(product);
-    let vendor_id = CFNumber::new_i32(i32::from(vendor_id));
-    let product_id = CFNumber::new_i32(i32::from(product_id));
+    let vendor_id = CFNumber::new_i32(i32::from(usb.vendor));
+    let product_id = CFNumber::new_i32(i32::from(usb.product));
     Some(CFDictionary::from_slices(
         &[
             &descriptor_key,

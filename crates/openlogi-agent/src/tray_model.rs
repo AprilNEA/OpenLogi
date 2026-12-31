@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use openlogi_core::app::{AppId, ForegroundApp};
 use openlogi_core::brand::{DeeplinkCommand, DeviceLink};
-use openlogi_core::config::{Config, canonical_device_key};
+use openlogi_core::config::{Config, ConfigKey, canonical_device_key};
 use openlogi_core::device::{
     BatteryAttention, BatteryInfo, BatteryLevel, Capabilities, DeviceKind, LightCapabilities,
     StandaloneDevice, UnitId, prettify_codename,
@@ -382,8 +382,7 @@ fn light_text(light: LightReading) -> String {
 fn devices(snapshot: &AgentSnapshot, config: &Config) -> Vec<DeviceRow> {
     let mut rows: Vec<(DeviceStableId, DeviceRow)> = Vec::new();
     for inventory in &snapshot.inventory {
-        let brand = find_receiver(inventory.receiver.vendor_id, inventory.receiver.product_id)
-            .map(|receiver| receiver.brand);
+        let brand = find_receiver(inventory.receiver.usb_id()).map(|receiver| receiver.brand);
         for device in &inventory.paired {
             let route = DeviceRoute::for_slot(inventory, device.slot);
             let model = device.model_info.as_ref();
@@ -501,7 +500,7 @@ impl Known {
         let key = config.resolve_device_key(stable, identity);
         let name = key
             .as_ref()
-            .and_then(|key| config.device_custom_name(key.as_str()))
+            .and_then(|key| config.device(key.as_ref()).custom_name.as_deref())
             .map(str::to_owned);
         let key = key.or_else(|| canonical_device_key(stable, identity));
         let settings = key
@@ -524,12 +523,12 @@ impl Known {
         capabilities: Capabilities,
         stable: &DeviceStableId,
     ) -> Controls {
-        let key = self.key.as_ref().map(PhysicalDeviceKey::as_str);
+        let key: Option<&ConfigKey> = self.key.as_ref().map(AsRef::as_ref);
         let device = key.and_then(|key| config.devices.get(key));
         let route_key = stable.route_key();
         Controls {
             dpi: capabilities.pointer.then(|| DpiControl {
-                presets: key.map_or_else(Vec::new, |key| config.dpi_presets(key)),
+                presets: key.map_or_else(Vec::new, |key| config.device(key).dpi_presets.clone()),
                 saved: device.and_then(|device| device.effective_dpi(&route_key)),
             }),
             wheel: capabilities.pointer,
@@ -538,9 +537,9 @@ impl Known {
                 .map(Into::into),
             managed: (matches!(kind, DeviceKind::Mouse | DeviceKind::Trackball)
                 || kind.is_keyboard_family())
-            .then(|| key.is_none_or(|key| config.device_enabled(key))),
+            .then(|| key.is_none_or(|key| config.device(key).enabled)),
             fn_lock: capabilities.fn_lock,
-            saved_fn_lock: key.and_then(|key| config.fn_lock(key)),
+            saved_fn_lock: key.and_then(|key| config.device(key).fn_lock),
             backlight: capabilities.backlight,
             disable_keys: capabilities.disable_keys,
             sidetone: capabilities.sidetone,
@@ -555,7 +554,7 @@ pub struct SeenCamera {
     /// The name it reports.
     pub name: String,
     /// The key its settings live under (`camera:…`).
-    pub key: String,
+    pub key: ConfigKey,
     /// Whether an application is capturing from it.
     pub in_use: bool,
 }
@@ -581,11 +580,13 @@ impl CameraRow {
             .iter()
             .map(|camera| Self {
                 name: config
-                    .device_custom_name(&camera.key)
+                    .device(&camera.key)
+                    .custom_name
+                    .as_deref()
                     .map_or_else(|| camera.name.clone(), str::to_owned),
                 in_use: camera.in_use,
-                preview: DeeplinkCommand::PreviewCamera(camera.key.clone()),
-                settings: DeeplinkCommand::OpenCamera(camera.key.clone()),
+                preview: DeeplinkCommand::PreviewCamera(camera.key.to_string()),
+                settings: DeeplinkCommand::OpenCamera(camera.key.to_string()),
             })
             .collect();
         rows.sort_by(|a, b| a.name.cmp(&b.name));
@@ -624,7 +625,7 @@ impl AppButtons {
             .keys()
             .filter_map(|device| {
                 let profile = config.app_profile_for(device, app)?;
-                config.per_app_overrides(device, profile)
+                config.device(device).per_app_overrides(profile)
             })
             .map(BTreeMap::len)
             .sum();

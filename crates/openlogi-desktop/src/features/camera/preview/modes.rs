@@ -15,6 +15,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_camera::{StreamMode, StreamModes, VideoSize};
+use openlogi_core::config::ConfigKey;
 
 use super::PREVIEW_W;
 use crate::state::AppState;
@@ -23,7 +24,7 @@ use crate::ui::theme::{self, Typography as _};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct ModeChoice {
-    pub(super) config_key: String,
+    pub(super) config_key: ConfigKey,
     pub(super) modes: StreamModes,
     /// Always one of `modes` ([`StreamModes::resolve`] guarantees it), so a
     /// stale saved choice shows the default it fell back to.

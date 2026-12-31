@@ -10,14 +10,14 @@ use gpui::{AnyElement, App, Context, InteractiveElement, IntoElement, ParentElem
 use gpui_kit::component::slider::Slider;
 use openlogi_core::hid::PointerSpeed;
 
-use crate::state::{AppState, DeviceKey, PointerSpeedLoad};
+use crate::state::{AppState, ConfigKey, PointerSpeedLoad};
 use crate::ui::commit_slider::{DeviceSlider, SliderRange};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::Palette;
 
 pub(super) struct PointerSpeedFacts {
-    key: DeviceKey,
+    key: ConfigKey,
     load: PointerSpeedLoad,
     /// The saved one, else the reading.
     speed: Option<PointerSpeed>,

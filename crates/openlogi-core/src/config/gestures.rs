@@ -3,12 +3,12 @@
 //! [`DeviceConfig::disabled_gestures`](super::DeviceConfig::disabled_gestures),
 //! so entering it again restores what the user had.
 
-use super::Config;
+use super::DeviceConfig;
 use crate::binding::{
     Action, Binding, ButtonId, GestureDirection, default_binding, default_binding_for,
 };
 
-impl Config {
+impl DeviceConfig {
     /// A button with no binding yet is seeded from its canonical
     /// [`default_binding_for`] — for [`ButtonId::GestureButton`] that is the full
     /// default direction map (including a [`GestureDirection::Click`]), so the
@@ -16,21 +16,19 @@ impl Config {
     /// no-op.
     pub fn set_gesture_direction(
         &mut self,
-        device_key: &str,
         button: ButtonId,
         direction: GestureDirection,
         action: Action,
     ) {
-        if let Binding::Gesture(map) = self.ensure_gesture_binding(device_key, button) {
+        if let Binding::Gesture(map) = self.ensure_gesture_binding(button) {
             map.insert(direction, action);
         }
     }
 
     /// Shared by [`Self::set_gesture_mode`] and [`Self::set_gesture_direction`] so
     /// the two promote a button into gesture mode identically.
-    fn ensure_gesture_binding(&mut self, device_key: &str, button: ButtonId) -> &mut Binding {
+    fn ensure_gesture_binding(&mut self, button: ButtonId) -> &mut Binding {
         let entry = self
-            .device_mut(device_key)
             .bindings
             .entry(button)
             .or_insert_with(|| default_binding_for(button));
@@ -45,14 +43,11 @@ impl Config {
     /// Gesture mode is not exclusive: any number of buttons may gesture at once,
     /// each with its own direction map.
     #[must_use]
-    pub fn is_gesture_mode(&self, device_key: &str, button: ButtonId) -> bool {
-        self.devices
-            .get(device_key)
-            .and_then(|d| d.bindings.get(&button))
-            .map_or_else(
-                || default_binding_for(button).is_gesture(),
-                Binding::is_gesture,
-            )
+    pub fn is_gesture_mode(&self, button: ButtonId) -> bool {
+        self.bindings.get(&button).map_or_else(
+            || default_binding_for(button).is_gesture(),
+            Binding::is_gesture,
+        )
     }
 
     /// Turning it off stashes the live map in [`DeviceConfig::disabled_gestures`],
@@ -64,30 +59,26 @@ impl Config {
     /// explicit `Single` at its canonical default.
     ///
     /// [`DeviceConfig::disabled_gestures`]: super::DeviceConfig::disabled_gestures
-    pub fn set_gesture_mode(&mut self, device_key: &str, button: ButtonId, enabled: bool) {
+    pub fn set_gesture_mode(&mut self, button: ButtonId, enabled: bool) {
         if enabled {
-            let device = self.device_mut(device_key);
-            if let Some(map) = device.disabled_gestures.remove(&button) {
-                device.bindings.insert(button, Binding::Gesture(map));
+            if let Some(map) = self.disabled_gestures.remove(&button) {
+                self.bindings.insert(button, Binding::Gesture(map));
             } else {
-                self.ensure_gesture_binding(device_key, button)
-                    .fill_gesture_defaults();
+                self.ensure_gesture_binding(button).fill_gesture_defaults();
             }
             return;
         }
-        let device = self.device_mut(device_key);
-        match device.bindings.get_mut(&button) {
+        match self.bindings.get_mut(&button) {
             Some(binding) => {
                 if let Binding::Gesture(map) = binding {
-                    device.disabled_gestures.insert(button, map.clone());
+                    self.disabled_gestures.insert(button, map.clone());
                 }
                 binding.demote_to_single(default_binding(button));
             }
             None => {
                 if let Binding::Gesture(map) = default_binding_for(button) {
-                    device.disabled_gestures.insert(button, map);
-                    device
-                        .bindings
+                    self.disabled_gestures.insert(button, map);
+                    self.bindings
                         .insert(button, Binding::Single(default_binding(button)));
                 }
             }

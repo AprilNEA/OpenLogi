@@ -109,7 +109,7 @@ pub(crate) fn target_table(cx: &mut App) -> impl IntoElement {
 mod tests {
     use super::*;
     use gpui::{AppContext as _, Context, Modifiers, Render, TestAppContext};
-    use openlogi_core::config::Config;
+    use openlogi_core::config::{Config, ConfigKey};
     use openlogi_core::device::{
         Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports, PairedDevice,
         ReceiverInfo, UnitId,
@@ -177,7 +177,7 @@ mod tests {
                 vec![keyboard]
             };
             let mut config = Config::default();
-            config.set_selected_device(Some("unit:01020304".to_string()));
+            config.set_selected_device(Some(ConfigKey::legacy_model("unit:01020304")));
             let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
             let resolver = AssetResolver::new();
             let state = cx.new(|_| {

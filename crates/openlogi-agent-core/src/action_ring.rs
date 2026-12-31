@@ -13,6 +13,7 @@ use openlogi_core::action_ring::DISPLAY_LIFETIME;
 use openlogi_core::binding::{
     Action, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot,
 };
+use openlogi_core::config::ConfigKey;
 use openlogi_hid::DeviceRoute;
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, ActionRingSessionId,
@@ -44,7 +45,7 @@ pub const HOLD_TO_CHOOSE: Duration = Duration::from_millis(250);
 /// Immutable input used to open one ring session.
 pub struct ActionRingSessionSpec {
     /// Config key of the device whose control opened the ring.
-    pub device_key: String,
+    pub device_key: ConfigKey,
     /// `None` when config or capabilities do not allow feedback.
     pub haptic_route: Option<DeviceRoute>,
     /// Exact layout the agent will execute for this session.
@@ -58,7 +59,7 @@ pub struct ActionRingSessionSpec {
 /// A validated slot activation returned to the action dispatcher.
 pub struct ActionRingActivation {
     /// Config key of the device whose control opened the ring.
-    pub device_key: String,
+    pub device_key: ConfigKey,
     /// Action snapshotted when the ring opened.
     pub action: Action,
     /// Route of the triggering device when activation feedback is available.
@@ -93,7 +94,7 @@ pub enum ActionRingRelease {
 
 struct Session {
     invocation: ActionRingInvocation,
-    device_key: String,
+    device_key: ConfigKey,
     haptic_route: Option<DeviceRoute>,
     actions: BTreeMap<ActionRingSlot, Action>,
     hovered: Option<ActionRingSlot>,
@@ -376,7 +377,7 @@ mod tests {
 
     fn spec() -> ActionRingSessionSpec {
         ActionRingSessionSpec {
-            device_key: "mouse-a".to_string(),
+            device_key: ConfigKey::legacy_model("mouse-a"),
             haptic_route: None,
             layout: ActionRingConfig::default().default,
             language: None,
@@ -457,7 +458,7 @@ mod tests {
         let activation = manager
             .activate(invocation.session_id, ActionRingSlot::Top)
             .expect("a live session must activate its top slot");
-        assert_eq!(activation.device_key, "mouse-a");
+        assert_eq!(activation.device_key, ConfigKey::legacy_model("mouse-a"));
         assert_eq!(activation.action, Action::Cut);
         assert!(matches!(
             manager.activate(invocation.session_id, ActionRingSlot::Top),
