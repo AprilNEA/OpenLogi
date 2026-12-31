@@ -602,7 +602,7 @@ fn validate_backlight(route: &DeviceRoute, backlight: BacklightState) -> Result<
             format!("route {route} backlight has no levels"),
         ));
     }
-    if backlight.current_level >= backlight.nb_levels {
+    if backlight.current_level.into_inner() >= backlight.nb_levels {
         return Err(FixtureError::invalid(
             "device profile",
             format!(
@@ -1129,7 +1129,7 @@ mod tests {
             enabled: true,
             mode: BacklightMode::Automatic,
             status: BacklightStatus::AlsAutomatic,
-            current_level: 3,
+            current_level: 3.into(),
             nb_levels: 8,
             power_save: false,
             duration: None,

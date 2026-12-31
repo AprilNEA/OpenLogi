@@ -157,7 +157,7 @@ const LOCK_KEYS: Cell<LockKeyObservation> = Cell {
 const fn backlight_lost() -> BacklightObservation {
     BacklightObservation {
         generation: 0,
-        current_level: 0,
+        current_level: openlogi_core::hid::BacklightLevel::OFF,
         levels: 0,
         visible: false,
     }

@@ -21,10 +21,10 @@ use openlogi_core::device::{
     BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
 };
 use openlogi_core::hid::{
-    BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, OnboardState, PairingError,
-    PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
-    SidetoneLevel, SmartShiftStatus, WriteError,
+    BacklightChange, BacklightLevel, BacklightState, DeviceRoute, DisableKeysMask,
+    DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand,
+    OnboardState, PairingError, PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate,
+    ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use serde::{Deserialize, Serialize};
 pub use succession::Identity;
@@ -674,7 +674,7 @@ pub struct BacklightObservation {
     /// Generation of this observation on the backlight channel.
     pub generation: Generation,
     /// Zero is off.
-    pub current_level: u8,
+    pub current_level: BacklightLevel,
     /// Includes level zero.
     pub levels: u8,
     /// Whether the firmware reports a visible backlight state.

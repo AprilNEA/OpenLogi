@@ -149,7 +149,7 @@ fn indicator_and_session_commands_parse() {
         (
             "backlight 3 4",
             Some(Command::Backlight {
-                level: 3,
+                level: 3.into(),
                 levels: 4,
             }),
         ),
@@ -511,7 +511,7 @@ async fn a_backlight_level_reaches_the_overlay() {
     agent
         .apply(
             Command::Backlight {
-                level: 2,
+                level: 2.into(),
                 levels: 4,
             },
             &AppSettings::default(),
@@ -523,7 +523,11 @@ async fn a_backlight_level_reaches_the_overlay() {
         .observe_backlight(tarpc::context::current(), 0)
         .await;
     assert_eq!(
-        (observed.current_level, observed.levels, observed.visible),
+        (
+            observed.current_level.into_inner(),
+            observed.levels,
+            observed.visible
+        ),
         (2, 4, true)
     );
 }

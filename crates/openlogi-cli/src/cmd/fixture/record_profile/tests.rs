@@ -201,7 +201,7 @@ fn fixture_agent_with(edit: impl FnOnce(&mut DeviceProfile)) -> TestAgent {
         enabled: true,
         mode: BacklightMode::Automatic,
         status: BacklightStatus::AlsAutomatic,
-        current_level: 3,
+        current_level: 3.into(),
         nb_levels: 8,
         power_save: false,
         duration: None,

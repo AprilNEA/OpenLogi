@@ -215,7 +215,7 @@ async fn profile_backed_wheel_and_backlight_reads_return_exact_values() {
         enabled: true,
         mode: openlogi_hid::BacklightMode::PermanentManual,
         status: openlogi_hid::BacklightStatus::PermanentManual,
-        current_level: 3,
+        current_level: 3.into(),
         nb_levels: 8,
         power_save: true,
         duration: Some(
@@ -244,7 +244,7 @@ async fn backlight_changes_are_kept_and_unoffered_ones_refused() {
         enabled: true,
         mode: openlogi_hid::BacklightMode::PermanentManual,
         status: openlogi_hid::BacklightStatus::PermanentManual,
-        current_level: 3,
+        current_level: 3.into(),
         nb_levels: 8,
         power_save: true,
         duration: None,
@@ -268,12 +268,13 @@ async fn backlight_changes_are_kept_and_unoffered_ones_refused() {
             .set_backlight(
                 tarpc::context::current(),
                 mouse_route(),
-                BacklightChange::Level(5),
+                BacklightChange::Level(5.into()),
             )
             .await,
         Err(WriteError::BacklightChangeUnsupported {
-            change: BacklightChange::Level(5)
+            change: BacklightChange::Level(level)
         })
+        if level.into_inner() == 5
     ));
     assert_eq!(
         agent

@@ -13,6 +13,7 @@ use std::time::{Instant, SystemTime};
 
 use futures_lite::StreamExt as _;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
+use openlogi_core::hid::BacklightLevel;
 use openlogi_hid::inventory::events::{BacklightUpdate, HidppEventSource, LockKeyUpdate};
 use openlogi_hid::{ChannelRegistry, DeviceIoGate};
 use openlogi_ipc::LockKeyChange;
@@ -78,7 +79,7 @@ pub enum InventoryEvent {
     SystemWake,
     /// A keyboard firmware event carrying the latest backlight level.
     BacklightChanged {
-        current_level: u8,
+        current_level: BacklightLevel,
         levels: u8,
         visible: bool,
     },
@@ -418,7 +419,7 @@ async fn forward_backlights(
         }
         debug!(
             device_index = update.device_index,
-            current_level = update.current_level,
+            current_level = %update.current_level,
             "backlight event forwarded"
         );
     }
