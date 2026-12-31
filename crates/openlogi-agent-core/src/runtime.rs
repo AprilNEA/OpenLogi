@@ -507,9 +507,7 @@ impl ActionExecutor {
                         openlogi_inject::ax_navigate_browser,
                         || openlogi_inject::execute(action),
                     ) {
-                        browser_nav_debounce_commit(reservation);
-                    } else {
-                        browser_nav_debounce_cancel(reservation);
+                        reservation.commit();
                     }
                 } else {
                     info!(action = %action.label(), "browser nav debounced — duplicate dispatch path suppressed");
@@ -959,61 +957,85 @@ impl ActionDispatcher {
 /// Per direction, and shared across OS-hook and HID++ capture paths.
 const BROWSER_NAV_DEBOUNCE: Duration = Duration::from_millis(150);
 
-/// `(last_back, last_forward)`.
-static BROWSER_NAV_LAST: Mutex<(Option<Instant>, Option<Instant>)> = Mutex::new((None, None));
+static BROWSER_NAV_LAST: Mutex<BrowserNavDebounce> = Mutex::new(BrowserNavDebounce {
+    back: None,
+    forward: None,
+});
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BrowserNavDirection {
+    Back,
+    Forward,
+}
+
+#[derive(Default)]
+struct BrowserNavDebounce {
+    back: Option<Instant>,
+    forward: Option<Instant>,
+}
+
+impl BrowserNavDebounce {
+    fn slot(&mut self, direction: BrowserNavDirection) -> &mut Option<Instant> {
+        match direction {
+            BrowserNavDirection::Back => &mut self.back,
+            BrowserNavDirection::Forward => &mut self.forward,
+        }
+    }
+}
+
 struct BrowserNavDebounceReservation {
-    forward: bool,
-    timestamp: Instant,
+    direction: BrowserNavDirection,
+    timestamp: Option<Instant>,
+}
+
+impl BrowserNavDebounceReservation {
+    fn commit(mut self) {
+        let mut last = BROWSER_NAV_LAST
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let slot = last.slot(self.direction);
+        if *slot == self.timestamp.take() {
+            // AX may take longer than the debounce interval. Start that interval
+            // at completion, before the button worker dequeues a duplicate path.
+            *slot = Some(Instant::now());
+        }
+    }
+}
+
+impl Drop for BrowserNavDebounceReservation {
+    fn drop(&mut self) {
+        if let Some(timestamp) = self.timestamp {
+            let mut last = BROWSER_NAV_LAST
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let slot = last.slot(self.direction);
+            if *slot == Some(timestamp) {
+                *slot = None;
+            }
+        }
+    }
 }
 
 fn browser_nav_debounce_begin(action: &Action) -> Option<BrowserNavDebounceReservation> {
     let mut last = BROWSER_NAV_LAST
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    let forward = matches!(action, Action::BrowserForward);
-    let slot = if forward { &mut last.1 } else { &mut last.0 };
+    let direction = if matches!(action, Action::BrowserForward) {
+        BrowserNavDirection::Forward
+    } else {
+        BrowserNavDirection::Back
+    };
+    let slot = last.slot(direction);
     let now = Instant::now();
     let fire = slot.is_none_or(|time| now.duration_since(time) >= BROWSER_NAV_DEBOUNCE);
     if fire {
         *slot = Some(now);
         Some(BrowserNavDebounceReservation {
-            forward,
-            timestamp: now,
+            direction,
+            timestamp: Some(now),
         })
     } else {
         None
-    }
-}
-
-fn browser_nav_debounce_commit(reservation: BrowserNavDebounceReservation) {
-    let mut last = BROWSER_NAV_LAST
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let slot = if reservation.forward {
-        &mut last.1
-    } else {
-        &mut last.0
-    };
-    if *slot == Some(reservation.timestamp) {
-        // AX may take longer than the debounce interval. Start that interval
-        // at completion, before the button worker dequeues a duplicate path.
-        *slot = Some(Instant::now());
-    }
-}
-
-fn browser_nav_debounce_cancel(reservation: BrowserNavDebounceReservation) {
-    let mut last = BROWSER_NAV_LAST
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let slot = if reservation.forward {
-        &mut last.1
-    } else {
-        &mut last.0
-    };
-    if *slot == Some(reservation.timestamp) {
-        *slot = None;
     }
 }
 
@@ -1818,7 +1840,10 @@ mod tests {
         let now = Instant::now();
         *BROWSER_NAV_LAST
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = (Some(now), None);
+            .unwrap_or_else(PoisonError::into_inner) = BrowserNavDebounce {
+            back: Some(now),
+            forward: None,
+        };
 
         assert!(browser_nav_debounce_begin(&Action::BrowserBack).is_none());
         assert!(browser_nav_debounce_begin(&Action::BrowserForward).is_some());
@@ -1829,7 +1854,7 @@ mod tests {
         BROWSER_NAV_LAST
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .0 = Some(expired);
+            .back = Some(expired);
 
         assert!(browser_nav_debounce_begin(&Action::BrowserBack).is_some());
     }
@@ -1844,12 +1869,16 @@ mod tests {
             .expect("the simulated AX duration fits before the current instant");
         *BROWSER_NAV_LAST
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = (None, Some(started));
+            .unwrap_or_else(PoisonError::into_inner) = BrowserNavDebounce {
+            back: None,
+            forward: Some(started),
+        };
 
-        browser_nav_debounce_commit(BrowserNavDebounceReservation {
-            forward: true,
-            timestamp: started,
-        });
+        BrowserNavDebounceReservation {
+            direction: BrowserNavDirection::Forward,
+            timestamp: Some(started),
+        }
+        .commit();
 
         assert!(browser_nav_debounce_begin(&Action::BrowserForward).is_none());
         assert!(browser_nav_debounce_begin(&Action::BrowserBack).is_some());
@@ -1862,7 +1891,7 @@ mod tests {
             .unwrap_or_else(PoisonError::into_inner);
         *BROWSER_NAV_LAST
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = (None, None);
+            .unwrap_or_else(PoisonError::into_inner) = BrowserNavDebounce::default();
         let reservation = browser_nav_debounce_begin(&Action::BrowserBack)
             .expect("the first attempt should reserve the direction");
 
@@ -1872,7 +1901,7 @@ mod tests {
             |_, _| false,
             || panic!("stale Safari targets must not fall back"),
         ));
-        browser_nav_debounce_cancel(reservation);
+        drop(reservation);
 
         assert!(browser_nav_debounce_begin(&Action::BrowserBack).is_some());
     }
@@ -1886,17 +1915,20 @@ mod tests {
         let newer = original + Duration::from_millis(1);
         *BROWSER_NAV_LAST
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = (Some(newer), None);
-        browser_nav_debounce_cancel(BrowserNavDebounceReservation {
-            forward: false,
-            timestamp: original,
+            .unwrap_or_else(PoisonError::into_inner) = BrowserNavDebounce {
+            back: Some(newer),
+            forward: None,
+        };
+        drop(BrowserNavDebounceReservation {
+            direction: BrowserNavDirection::Back,
+            timestamp: Some(original),
         });
 
         assert_eq!(
             BROWSER_NAV_LAST
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .0,
+                .back,
             Some(newer)
         );
     }
