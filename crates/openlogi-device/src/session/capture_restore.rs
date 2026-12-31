@@ -10,6 +10,7 @@ use std::sync::{Arc, RwLock};
 
 use futures_lite::future::poll_once;
 use hidpp::channel::{ChannelError, HidppChannel};
+use hidpp::device::Device;
 use hidpp::feature::CreatableFeature as _;
 use hidpp::feature::gaming_g_keys::GamingGKeysFeature;
 use hidpp::feature::gestures2::Gestures2Feature;
@@ -20,7 +21,9 @@ use hidpp::protocol::{
     DeviceIndex,
     v20::{FeatureIndex, Hidpp20Error},
 };
+use openlogi_core::device::UnitId;
 use thiserror::Error;
+use tracing::debug;
 
 use super::capture::ReportingChangeStream;
 use super::gesture::HostRestore;
@@ -30,7 +33,7 @@ use crate::backend::BackendError;
 use crate::channel::registry::PublicationState;
 use crate::reprog_controls::{self, ReprogControlsV4};
 use crate::thumbwheel::{self, ThumbwheelReporting};
-use crate::{ChannelRegistry, DeviceRoute, IoSuspended, SharedChannel};
+use crate::{ChannelRegistry, DeviceRoute, HidppOperation, IoSuspended, SharedChannel};
 
 /// Why a capture manager is stopping an active session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -315,6 +318,15 @@ impl DivertedControls {
     }
 }
 
+/// The [`CaptureRestorePlan::unit`] to arm `device` with. Read before the first
+/// divert: a control diverted with no record of its device could not be handed
+/// back on another route.
+pub(crate) async fn unit_to_restore(device: &mut Device) -> Result<Option<UnitId>, CaptureError> {
+    crate::write::unit_id(device, HidppOperation::ResolveFeature)
+        .await
+        .map_err(|error| CaptureError::Hidpp(error.to_string()))
+}
+
 /// The index of feature `id` on the device behind `root` now, or `None` when
 /// it lists no such feature.
 pub(crate) async fn listed_index(
@@ -416,6 +428,9 @@ pub struct CaptureRestorePlan {
     /// feature indexes below are that route's: a device can list its features
     /// at other indexes on another transport.
     pub(crate) armed_on: Option<DeviceRoute>,
+    /// The `0x0003` unit ID of the device capture armed on, or `None` for a
+    /// device without that feature.
+    pub(crate) unit: Option<UnitId>,
     pub(crate) reprog: Option<ReprogRestore>,
     pub(crate) thumb: Option<ThumbwheelRestore>,
     pub(crate) main_wheel: Option<HiResWheelRestore>,
@@ -427,6 +442,7 @@ impl fmt::Debug for CaptureRestorePlan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CaptureRestorePlan")
             .field("armed_on", &self.armed_on)
+            .field("has_unit", &self.unit.is_some())
             .field(
                 "reporting_count",
                 &self
@@ -486,6 +502,7 @@ impl CaptureRestorePlan {
         };
         Ok(Self {
             armed_on: Some(current.route().clone()),
+            unit: self.unit,
             reprog,
             thumb,
             main_wheel,
@@ -579,6 +596,17 @@ impl RestorePlan for CaptureRestorePlan {
                 .is_none_or(|route| route == current.route())
             {
                 return self.write_on(current, registry).await;
+            }
+            // The route was elected for the device that owes this restore, but
+            // another one can take a receiver slot before inventory sees it.
+            // Its features would be found just as well.
+            match crate::get_unit_id_on(current, HidppOperation::ResolveFeature).await {
+                Ok(unit) if unit == self.unit => {}
+                Ok(_) => {
+                    debug!(route = %current.route(), "another device answers on the route; not restoring");
+                    return false;
+                }
+                Err(error) => return restore_result(Err(error), "unit ID read"),
             }
             match self.relocated(current).await {
                 Ok(plan) => plan.write_on(current, registry).await,

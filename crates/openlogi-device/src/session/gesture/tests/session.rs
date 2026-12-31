@@ -641,30 +641,109 @@ async fn pending_restore_skips_a_feature_the_new_transport_lacks() {
     .expect("the restore must finish without the missing feature");
 }
 
-/// A failed lookup says nothing about the feature, so the restore stays owed
-/// and nothing is written through an unconfirmed index.
+/// A failed lookup says nothing about the device or its feature, so the
+/// restore stays owed and nothing is written through an unconfirmed index.
 #[tokio::test]
-async fn pending_restore_stays_owed_when_the_feature_lookup_fails() {
+async fn pending_restore_stays_owed_when_a_lookup_fails() {
+    for failing in [0x0003, 0x1b04] {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let (usb_raw, _usb) = ScriptedRawHidChannel::with_responder(|_| None);
+            let pending = diverted_gesture(&USB_ROUTE, &scripted_channel(usb_raw).await);
+            let device = device_with_features(&[(0x1b04, 0x0a)]);
+            let (bluetooth_raw, bluetooth) =
+                ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+                    if request[2] == 0 && u16::from_be_bytes([request[4], request[5]]) == failing {
+                        return Some(feature_error(request, 0x08));
+                    }
+                    device(request)
+                });
+            let registry = ChannelRegistry::default();
+            registry.replace_node(
+                NodeId::from("bluetooth-node".to_owned()),
+                [BLUETOOTH_ROUTE],
+                scripted_channel(bluetooth_raw).await,
+            );
+
+            assert!(matches!(
+                pending.retry_via(BLUETOOTH_ROUTE, &registry).await,
+                CaptureSessionOutcome::RestorePending(_)
+            ));
+            assert!(feature_calls(&bluetooth).is_empty());
+        })
+        .await
+        .expect("the restore must end when its lookup fails");
+    }
+}
+
+/// Another device can take the elected receiver slot before inventory sees it.
+/// It lists the same features, so only its unit ID tells it apart.
+#[tokio::test]
+async fn pending_restore_leaves_another_device_on_the_elected_route_alone() {
+    const UNIT_INDEX: u8 = 0x02;
+    const OWN: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
+    const OTHER: [u8; 4] = [0x9a, 0xbc, 0xde, 0xf0];
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let slot = DeviceRoute::Bolt {
+            receiver_uid: "receiver-a".into(),
+            slot: 2,
+        };
         let (usb_raw, _usb) = ScriptedRawHidChannel::with_responder(|_| None);
-        let pending = diverted_gesture(&USB_ROUTE, &scripted_channel(usb_raw).await);
-        let (bluetooth_raw, bluetooth) =
-            ScriptedRawHidChannel::with_responder(|request| Some(feature_error(request, 0x08)));
+        let retired = SharedChannel::new(scripted_channel(usb_raw).await, USB_ROUTE);
+        let pending = PendingCaptureRestore::new(
+            &retired,
+            CaptureRestorePlan {
+                reprog: ReprogRestore::new(
+                    FeatureIndex::new(0x08),
+                    vec![ArmedReporting::pointer(
+                        reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
+                        reporting(false, None),
+                        PointerDivert::RawXy,
+                    )],
+                ),
+                unit: Some(OWN.into()),
+                ..Default::default()
+            },
+        )
+        .expect("the session diverted a control");
+
+        let paired = Arc::new(Mutex::new(OTHER));
+        let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder({
+            let paired = Arc::clone(&paired);
+            let features = device_with_features(&[(0x0003, UNIT_INDEX), (0x1b04, 0x0a)]);
+            move |request| {
+                if request[2] != UNIT_INDEX {
+                    return features(request);
+                }
+                let mut response = vec![0u8; 20];
+                response[0] = 0x11;
+                response[1..4].copy_from_slice(&request[1..4]);
+                response[5..9].copy_from_slice(&*paired.lock().unwrap());
+                Some(response)
+            }
+        });
         let registry = ChannelRegistry::default();
         registry.replace_node(
-            NodeId::from("bluetooth-node".to_owned()),
-            [BLUETOOTH_ROUTE],
-            scripted_channel(bluetooth_raw).await,
+            NodeId::from("receiver-node".to_owned()),
+            [slot.clone()],
+            scripted_channel(raw).await,
         );
 
+        let CaptureSessionOutcome::RestorePending(pending) =
+            pending.retry_via(slot, &registry).await
+        else {
+            panic!("the device that owes the restore is not on the route");
+        };
+        assert!(!feature_calls(&handle).contains(&0x0a));
+
+        *paired.lock().unwrap() = OWN;
         assert!(matches!(
-            pending.retry_via(BLUETOOTH_ROUTE, &registry).await,
-            CaptureSessionOutcome::RestorePending(_)
+            pending.retry(&registry).await,
+            CaptureSessionOutcome::Restored
         ));
-        assert!(feature_calls(&bluetooth).is_empty());
+        assert!(feature_calls(&handle).contains(&0x0a));
     })
     .await
-    .expect("the restore must end when its lookup fails");
+    .expect("both retries must finish");
 }
 
 #[tokio::test]

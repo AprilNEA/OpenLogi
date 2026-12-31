@@ -798,6 +798,7 @@ fn capture_prelude(table: &[u16], control_flags: (u8, u8)) -> Vec<CassetteExchan
     .chain(control_table())
     .chain([
         root_ping_exchange(),
+        root_feature_lookup_exchange(0x0003, 0, 0),
         root_feature_lookup_exchange(reprog_controls::FEATURE_ID, REPROG_FEATURE_INDEX, 4),
         reprog_control_count_exchange(count),
     ])

@@ -46,6 +46,7 @@ use hidpp::protocol::{
     v20::{self, FeatureIndex},
 };
 use openlogi_core::binding::{ButtonId, GKey, GridKey, ModeKey};
+use openlogi_core::device::UnitId;
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
 
@@ -59,7 +60,7 @@ use super::capture::{
 };
 use super::capture_restore::{
     ArmedReporting, CaptureRestorePlan, CaptureSessionStop, DivertedControls, GKeysRestore,
-    divert_keyboard_key,
+    divert_keyboard_key, unit_to_restore,
 };
 use super::gesture::{
     CaptureError, CaptureSessionFailure, CaptureSessionOutcome, CapturedInput,
@@ -172,7 +173,8 @@ async fn read_keyboard(
     shared: &SharedChannel,
     wanted: watch::Receiver<KeyboardWanted>,
 ) -> Result<ArmedKeys, CaptureError> {
-    let device = open_device(shared).await?;
+    let mut device = open_device(shared).await?;
+    let unit = unit_to_restore(&mut device).await?;
     let root = device.root();
     // A G713 has the gaming cluster and no `0x1b04` at all: its controls are
     // then simply never divertable.
@@ -199,6 +201,7 @@ async fn read_keyboard(
         shared: shared.clone(),
         gaming: Arc::default(),
         wanted,
+        unit,
     })
 }
 
@@ -612,6 +615,8 @@ struct ArmedKeys {
     gaming: Arc<Mutex<GamingKeys>>,
     /// [`ArmedCapture::retarget`] marks a value seen when it applies it.
     wanted: watch::Receiver<KeyboardWanted>,
+    /// See [`CaptureRestorePlan::unit`].
+    unit: Option<UnitId>,
 }
 
 impl ArmedKeys {
@@ -847,6 +852,7 @@ impl ArmedCapture for ArmedKeys {
             CaptureRestorePlan {
                 reprog: self.controls.and_then(DivertedControls::into_restore),
                 g_keys,
+                unit: self.unit,
                 ..Default::default()
             },
         )
@@ -1345,6 +1351,7 @@ mod tests {
             ),
             gaming: Arc::default(),
             wanted: watch::channel(KeyboardWanted::default()).1,
+            unit: None,
         };
 
         armed
@@ -1404,6 +1411,7 @@ mod tests {
             ),
             gaming: Arc::default(),
             wanted: watch::channel(KeyboardWanted::default()).1,
+            unit: None,
         };
         armed.gaming().set_row(GRow::Taken { index: G });
 
