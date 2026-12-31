@@ -15,6 +15,7 @@ use super::AgentDevice;
 use crate::hardware::WheelModeChange;
 use crate::pointer_speed::SavedSpeed;
 use crate::watchers::host_switch::HostSwitchLink;
+use crate::watchers::inventory::InventoryRefreshKind;
 
 /// `None` also while the device's capture session owns the wheel
 /// ([`main_wheel_divert`]): that session writes the same settings along with
@@ -880,7 +881,7 @@ pub(super) fn plan_reapply(
     next: &[AgentDevice],
     followup: &BTreeMap<DeviceStableId, u8>,
     forced: Option<u8>,
-    confirm_followup: bool,
+    refresh: InventoryRefreshKind,
 ) -> (Vec<usize>, BTreeMap<DeviceStableId, u8>) {
     let followup = carry_lifecycle_budgets(prev, next, followup);
     let mut targets = reapply_targets(prev, next, forced.is_some());
@@ -903,7 +904,9 @@ pub(super) fn plan_reapply(
                 0
             } else {
                 followup.get(&id).map_or(0, |remaining| {
-                    remaining.saturating_sub(u8::from(confirm_followup))
+                    remaining.saturating_sub(u8::from(
+                        refresh == InventoryRefreshKind::SettingsConfirmation,
+                    ))
                 })
             };
             let budget = budget.max(carried);
@@ -917,7 +920,7 @@ pub(super) fn plan_reapply(
             && let id = stable_id(dev)
             && let Some(&remaining) = followup.get(&id)
         {
-            if confirm_followup {
+            if refresh == InventoryRefreshKind::SettingsConfirmation {
                 targets.push(idx);
                 if remaining > 1 {
                     next_followup.insert(id, remaining - 1);
@@ -935,7 +938,7 @@ pub(super) fn plan_reapply(
 pub(super) fn plan_disabled_keys_recovery(
     devices: &[AgentDevice],
     recovery: &BTreeMap<DeviceStableId, u8>,
-    confirm_recovery: bool,
+    refresh: InventoryRefreshKind,
 ) -> (Vec<usize>, BTreeMap<DeviceStableId, u8>) {
     let mut targets = Vec::new();
     let mut next_recovery = BTreeMap::new();
@@ -947,7 +950,7 @@ pub(super) fn plan_disabled_keys_recovery(
         if !dev.online || dev.route.is_none() {
             continue;
         }
-        if confirm_recovery {
+        if refresh == InventoryRefreshKind::SettingsConfirmation {
             targets.push(idx);
             if remaining > 1 {
                 next_recovery.insert(id, remaining - 1);

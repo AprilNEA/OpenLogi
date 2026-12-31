@@ -473,7 +473,7 @@ impl Running {
                 #[cfg(target_os = "linux")]
                 let has_devices = matches!(
                     &event,
-                    InventoryEvent::Snapshot { inventories, .. } if !inventories.is_empty()
+                    InventoryEvent::Snapshot { snapshot, .. } if !snapshot.inventories.is_empty()
                 );
                 self.apply_inventory(event, inventory_refresh).await;
                 #[cfg(target_os = "linux")]
@@ -531,21 +531,11 @@ impl Running {
     async fn apply_inventory(&self, event: InventoryEvent, refresh: &InventoryRefresh) {
         match event {
             InventoryEvent::Snapshot {
-                inventories,
-                standalone,
-                hid_open_failures,
-                confirms_volatile_settings,
+                snapshot,
+                refresh: kind,
             } => {
                 let mut orchestrator = self.orchestrator.lock().await;
-                if confirms_volatile_settings {
-                    orchestrator.refresh_inventory_for_settings_confirmation(
-                        &inventories,
-                        &standalone,
-                        hid_open_failures,
-                    );
-                } else {
-                    orchestrator.refresh_inventory(&inventories, &standalone, hid_open_failures);
-                }
+                orchestrator.refresh_inventory(snapshot, kind);
                 let confirm_settings = orchestrator.needs_reapply_confirmation();
                 drop(orchestrator);
                 if confirm_settings {

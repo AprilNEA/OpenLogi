@@ -1668,20 +1668,55 @@ fn panel_generation(orch: &Orchestrator) -> u64 {
 fn every_keypad_reconnect_moves_its_panel_generation() {
     let mut orch = orchestrator(Config::default());
     let online = [keypad_inventory(true)];
-    orch.refresh_inventory(&online, &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: online.to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     let first = panel_generation(&orch);
 
-    orch.refresh_inventory(&online, &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: online.to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert_eq!(panel_generation(&orch), first, "a steady snapshot");
 
     orch.reapply_reconnected_on_next_refresh();
-    orch.refresh_inventory(&online, &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: online.to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     let announced = panel_generation(&orch);
     assert_ne!(announced, first, "an announced reconnect repaints");
 
-    orch.refresh_inventory(&[keypad_inventory(false)], &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![keypad_inventory(false)],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert!(orch.key_display_specs_for().is_empty(), "nothing to paint");
-    orch.refresh_inventory(&online, &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: online.to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert_ne!(
         panel_generation(&orch),
         announced,
@@ -1694,11 +1729,25 @@ fn another_device_reconnecting_leaves_the_keypad_painted() {
     let mut orch = orchestrator(Config::default());
     let mut mouse = direct_inventory(Some("mouse"), [9, 9, 9, 9]);
     mouse.paired[0].online = false;
-    orch.refresh_inventory(&[keypad_inventory(true), mouse.clone()], &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![keypad_inventory(true), mouse.clone()],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     let before = panel_generation(&orch);
 
     mouse.paired[0].online = true;
-    orch.refresh_inventory(&[keypad_inventory(true), mouse], &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![keypad_inventory(true), mouse],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
 
     assert_eq!(panel_generation(&orch), before);
 }
@@ -1905,7 +1954,14 @@ fn inventory_vote_change_updates_existing_wheel_bits() {
     let (a, b, c) = ((1, [1; 4]), (2, [2; 4]), (3, [3; 4]));
     let key_of = |slot: u8| {
         let mut probe = orchestrator(Config::default());
-        probe.refresh_inventory(&[receiver_mice(&[a, b, c])], &[], false);
+        probe.refresh_inventory(
+            InventorySnapshot {
+                inventories: vec![receiver_mice(&[a, b, c])],
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::Observed,
+        );
         probe
             .devices
             .iter()
@@ -1920,7 +1976,14 @@ fn inventory_vote_change_updates_existing_wheel_bits() {
     let mut orch = orchestrator(config);
     orch.set_os_mouse_hook_available(true);
 
-    orch.refresh_inventory(&[receiver_mice(&[a])], &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![receiver_mice(&[a])],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert!(
         publishes(&orch, receiver),
         "the one mouse wants it reversed"
@@ -1934,7 +1997,14 @@ fn inventory_vote_change_updates_existing_wheel_bits() {
         "never the bit the old inventory called for: {first:?}"
     );
 
-    orch.refresh_inventory(&[receiver_mice(&[a, b, c])], &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![receiver_mice(&[a, b, c])],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert!(!publishes(&orch, receiver), "two mice now decline it");
     assert_eq!(
         wheel_writes_to(&orch, &inverted).last(),
