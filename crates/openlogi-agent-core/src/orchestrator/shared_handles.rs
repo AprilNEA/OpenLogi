@@ -16,7 +16,7 @@ use crate::capture_plan::SharedCapturePlans;
 use crate::flow::FlowController;
 use crate::hardware::{DeviceAccess, DeviceOp, HardwareContext, WriteOrder, show_precision_led};
 use crate::observable::ObservableState;
-use crate::pointer_speed::{AppWrite, SavedSpeed};
+use crate::pointer_speed::{SavedSpeed, SpeedPlace};
 use crate::receiver_access::ReceiverAccess;
 use crate::runtime::hook::SharedHookMaps;
 use crate::runtime::scroll::ScrollPreferences;
@@ -328,7 +328,9 @@ impl SharedHandles {
         route: &DeviceRoute,
         speed: PointerSpeed,
     ) -> Result<PointerSpeed, WriteError> {
-        let AppWrite { ticket, restore } = self
+        let SpeedPlace {
+            ticket, precision, ..
+        } = self
             .pointer_speeds
             .app_write(route, SavedSpeed::Scaled(Some(speed)));
         let speeds = Arc::clone(&self.pointer_speeds);
@@ -339,10 +341,10 @@ impl SharedHandles {
                 |c| async move {
                     let started = tokio::time::Instant::now();
                     let applied = openlogi_hid::set_pointer_speed_on(&c, speed).await?;
-                    if let Some(restore) = restore {
-                        show_precision_led(&c, false, started).await;
-                        speeds.restored(&restore);
+                    if let Some(on) = precision.led() {
+                        show_precision_led(&c, on, started).await;
                     }
+                    precision.applied(&speeds);
                     Ok(applied)
                 },
                 |c| async move { openlogi_hid::get_pointer_speed_on(&c).await },
@@ -394,7 +396,9 @@ impl SharedHandles {
     /// writes nothing and answers [`WriteError::WriteSuperseded`], so its caller
     /// saves nothing: the newer write decides the DPI.
     pub async fn set_dpi(&self, route: &DeviceRoute, dpi: Dpi) -> Result<(), WriteError> {
-        let AppWrite { ticket, restore } = self
+        let SpeedPlace {
+            ticket, precision, ..
+        } = self
             .pointer_speeds
             .app_write(route, SavedSpeed::Dpi(Some(dpi)));
         // A DPI shift returns here, not to the last preset picked. Recorded
@@ -412,10 +416,10 @@ impl SharedHandles {
                 |c| async move {
                     let started = tokio::time::Instant::now();
                     openlogi_hid::set_dpi_on(&c, dpi).await?;
-                    if let Some(restore) = restore {
-                        show_precision_led(&c, false, started).await;
-                        speeds.restored(&restore);
+                    if let Some(on) = precision.led() {
+                        show_precision_led(&c, on, started).await;
                     }
+                    precision.applied(&speeds);
                     Ok(())
                 },
                 |_| async {

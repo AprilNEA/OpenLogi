@@ -159,18 +159,44 @@ pub(crate) struct SpeedWrite {
     pub(crate) route: DeviceRoute,
     pub(crate) target: SpeedTarget,
     pub(crate) ticket: WriteTicket,
-    /// Pass it to [`PointerSpeeds::restored`] once the write lands.
-    pub(crate) restore: Option<Restore>,
-    /// `None` leaves the LED to the firmware, so a mouse that never used precision
-    /// mode keeps its own LED behavior.
-    pub(crate) led: Option<bool>,
+    pub(crate) precision: PrecisionChange,
 }
 
 pub(crate) struct SpeedPlace {
     pub(crate) route: DeviceRoute,
     pub(crate) ticket: WriteTicket,
-    pub(crate) restore: Option<Restore>,
-    pub(crate) led: Option<bool>,
+    pub(crate) precision: PrecisionChange,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PrecisionChange {
+    Unchanged,
+    Begins,
+    Ends(Restore),
+}
+
+impl PrecisionChange {
+    pub(crate) fn led(&self) -> Option<bool> {
+        match self {
+            Self::Unchanged => None,
+            Self::Begins => Some(true),
+            Self::Ends(_) => Some(false),
+        }
+    }
+
+    pub(crate) fn restore(&self) -> Option<&Restore> {
+        match self {
+            Self::Ends(restore) => Some(restore),
+            Self::Unchanged | Self::Begins => None,
+        }
+    }
+
+    /// Only a write that landed may settle the restore it carries.
+    pub(crate) fn applied(self, speeds: &PointerSpeeds) {
+        if let Self::Ends(restore) = self {
+            speeds.restored(&restore);
+        }
+    }
 }
 
 impl SpeedPlace {
@@ -178,15 +204,13 @@ impl SpeedPlace {
         let Self {
             route,
             ticket,
-            restore,
-            led,
+            precision,
         } = self;
         SpeedWrite {
             route,
             target,
             ticket,
-            restore,
-            led,
+            precision,
         }
     }
 }
@@ -200,20 +224,10 @@ impl SpeedWrite {
     }
 }
 
-pub(crate) struct AppWrite {
-    pub(crate) ticket: WriteTicket,
-    pub(crate) restore: Option<Restore>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Restore {
     key: String,
     generation: u64,
-}
-
-pub(crate) struct ShiftRestore {
-    pub(crate) ticket: WriteTicket,
-    pub(crate) restore: Option<Restore>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -297,7 +311,7 @@ impl PointerSpeeds {
     }
 
     /// Clears the pending restore unless a newer reload replaced it.
-    pub(crate) fn restored(&self, restore: &Restore) {
+    fn restored(&self, restore: &Restore) {
         let mut state = self.lock();
         if state.restore.get(&restore.key) == Some(&restore.generation) {
             state.restore.remove(&restore.key);
@@ -309,7 +323,7 @@ impl PointerSpeeds {
     /// A mouse whose precision speed the write ends stays owed a restore
     /// until a write lands, as after a press: a newer write that supersedes
     /// this one then settles it and darkens the LED.
-    pub(crate) fn app_write(&self, route: &DeviceRoute, saved: SavedSpeed) -> AppWrite {
+    pub(crate) fn app_write(&self, route: &DeviceRoute, saved: SavedSpeed) -> SpeedPlace {
         let mut state = self.lock();
         let keys: Vec<String> = state
             .online
@@ -327,10 +341,7 @@ impl PointerSpeeds {
                 mouse.saved = saved;
             }
         }
-        AppWrite {
-            ticket: self.order.request(route),
-            restore,
-        }
+        self.place(route.clone(), restore)
     }
 
     /// `own` is the restore the shift's own write carries, from ending precision
@@ -342,16 +353,13 @@ impl PointerSpeeds {
         key: &str,
         route: &DeviceRoute,
         own: Option<&Restore>,
-    ) -> Option<ShiftRestore> {
+    ) -> Option<SpeedPlace> {
         let state = self.lock();
         let restore = state.pending_restore(key);
         if state.precision.contains(key) || restore.is_some() && restore.as_ref() != own {
             return None;
         }
-        Some(ShiftRestore {
-            ticket: self.order.request(route),
-            restore,
-        })
+        Some(self.place(route.clone(), restore))
     }
 
     /// Entering host mode again loads the stored profile's DPI, so the mouse is
@@ -454,12 +462,10 @@ impl PointerSpeeds {
     /// Settling a restore ends precision mode, so the LED goes dark.
     fn place(&self, route: DeviceRoute, restore: Option<Restore>) -> SpeedPlace {
         let ticket = self.order.request(&route);
-        let led = restore.as_ref().map(|_| false);
         SpeedPlace {
             route,
             ticket,
-            restore,
-            led,
+            precision: restore.map_or(PrecisionChange::Unchanged, PrecisionChange::Ends),
         }
     }
 
@@ -469,8 +475,7 @@ impl PointerSpeeds {
             route,
             target: saved.precision(),
             ticket,
-            restore: None,
-            led: Some(true),
+            precision: PrecisionChange::Begins,
         }
     }
 

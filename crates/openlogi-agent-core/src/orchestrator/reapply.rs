@@ -460,21 +460,16 @@ impl Orchestrator {
             route,
             target,
             ticket,
-            restore,
-            led,
+            precision,
         } = write;
         let speeds = Arc::clone(&self.shared.pointer_speeds);
         write_pointer_speed_in_background(
             self.shared.device(&route),
             ticket,
             target,
-            led,
+            precision.led(),
             None,
-            move || {
-                if let Some(restore) = restore {
-                    speeds.restored(&restore);
-                }
-            },
+            move || precision.applied(&speeds),
             || {},
         );
     }

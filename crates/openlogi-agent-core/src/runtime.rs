@@ -28,7 +28,7 @@ use crate::hardware::{
     DeviceAccess, restore_dpi_in_background, step_dpi_in_background,
     toggle_smartshift_in_background, write_pointer_speed_in_background,
 };
-use crate::pointer_speed::{PrecisionPress, Restore, ShiftRestore, SpeedPlace, SpeedWrite};
+use crate::pointer_speed::{PrecisionPress, Restore, SpeedPlace, SpeedWrite};
 use crate::{DpiCycleState, DpiCycles, PointerSpeeds};
 use openlogi_hid::{DeviceRoute, Dpi};
 
@@ -321,8 +321,7 @@ impl ActionExecutor {
             route,
             target,
             ticket,
-            restore,
-            led,
+            precision,
         } = write;
         let applied = self.announce_written(&route);
         let failed = self.announce_written(&route);
@@ -330,12 +329,10 @@ impl ActionExecutor {
             self.access.op(&route),
             ticket,
             target,
-            led,
+            precision.led(),
             before,
             move || {
-                if let Some(restore) = restore {
-                    speeds.restored(&restore);
-                }
+                precision.applied(&speeds);
                 applied();
             },
             move || {
@@ -411,8 +408,7 @@ impl ActionExecutor {
         let SpeedPlace {
             route,
             ticket,
-            restore,
-            led,
+            precision,
         } = self.pointer_speeds.preset_place(&route);
         let cycles = Arc::clone(&self.dpi_cycle);
         let speeds = Arc::clone(&self.pointer_speeds);
@@ -422,15 +418,13 @@ impl ActionExecutor {
         step_dpi_in_background(
             self.access.op(&route),
             ticket,
-            led,
+            precision.led(),
             move |reading| {
                 let mut cycles = cycles.write().ok()?;
                 step(cycles.by_key.get_mut(&key)?, reading).map(|(dpi, _)| dpi)
             },
             move || {
-                if let Some(restore) = restore {
-                    speeds.restored(&restore);
-                }
+                precision.applied(&speeds);
                 applied();
             },
             move |dpi| {
@@ -607,7 +601,7 @@ impl HeldDpiShifts {
         }
         info!(%low, "DPI shift held");
         let write = executor.pointer_speeds.preset_write(&route, low);
-        let own_restore = write.restore.clone();
+        let own_restore = write.precision.restore().cloned();
         // The DPI the shift starts from stays its fallback: a rejected panel
         // write during the hold clears `current`.
         if let Some(dpi) = current {
@@ -640,11 +634,14 @@ impl HeldDpiShifts {
         let Some(held) = self.by_device.remove(&device) else {
             return;
         };
-        let Some(ShiftRestore { ticket, restore }) = executor.pointer_speeds.shift_restore(
+        let Some(SpeedPlace {
+            ticket, precision, ..
+        }) = executor.pointer_speeds.shift_restore(
             &held.key,
             &held.route,
             held.own_restore.as_ref(),
-        ) else {
+        )
+        else {
             // Precision mode sets the DPI now, so the reading is stale.
             held.before.clear();
             debug!("precision mode holds the DPI — DPI shift restore skipped");
@@ -654,18 +651,14 @@ impl HeldDpiShifts {
         let speeds = Arc::clone(&executor.pointer_speeds);
         let restored = executor.announce_written(&held.route);
         let failed = executor.announce_written(&held.route);
-        // Settling a restore ends the precision speed, so the LED goes dark.
-        let led = restore.as_ref().map(|_| false);
         restore_dpi_in_background(
             executor.access.op(&held.route),
             ticket,
             held.before.clone(),
-            led,
+            precision.led(),
             move || held.restore_to(&*cycles.read().ok()?),
             move || {
-                if let Some(restore) = restore {
-                    speeds.restored(&restore);
-                }
+                precision.applied(&speeds);
                 restored();
             },
             failed,
