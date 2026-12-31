@@ -41,6 +41,16 @@ pub const STATUS_OFFLINE: u32 = 0x006b_7280;
 /// Ring color for a device the user disabled ("Manage this device" off).
 pub const STATUS_DISABLED: u32 = 0x00ef_4444;
 
+/// The app icon's two lights, for [`super::stage::stage`] only: they decorate and
+/// never mark a state.
+pub(super) const STAGE_ICE: u32 = 0x0074_d7f7;
+pub(super) const STAGE_VIOLET: u32 = 0x00a7_8bfa;
+
+/// A light page washes the glow out, so it takes more of it.
+pub(super) fn brand_light(hue: u32, pal: Palette) -> Hsla {
+    Hsla::from(gpui::rgb(hue)).opacity(if pal.page.l > 0.5 { 0.42 } else { 0.34 })
+}
+
 /// Sizes that several components need to agree on.
 /// macOS gives a window's unified toolbar 52 pt.
 pub const HEADER_H: f32 = if cfg!(target_os = "macos") { 52. } else { 48. };
@@ -144,6 +154,9 @@ pub struct Palette {
     /// the small controls nested inside it — the concentric-corner relationship
     /// (outer radius > inner radius) that a single flat radius can't express.
     pub card_radius: Pixels,
+    /// A device tile holds whole cards' worth of content, so it is one step
+    /// rounder again.
+    pub tile_radius: Pixels,
     /// The same radius the framework's own controls use.
     pub control_radius: Pixels,
     /// The theme's keyboard-focus colour; see [`FocusRingStyle::focus_ring`].
@@ -320,6 +333,7 @@ pub fn palette(cx: &App) -> Palette {
         text_primary: t.foreground,
         text_muted: t.muted_foreground,
         card_radius: t.radius * 1.5,
+        tile_radius: t.radius * 2.,
         control_radius: t.radius,
         ring: t.ring,
         text_danger: legible_tint(t.danger, t.background, t.group_box),

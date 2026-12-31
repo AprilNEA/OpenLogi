@@ -77,8 +77,8 @@ impl RenderOnce for BatteryIndicator {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = theme::palette(cx);
         match self.presentation {
-            Presentation::Inline => inline_readout(&self.battery, pal).into_any_element(),
-            Presentation::Glance => glance_readout(&self.battery, pal).into_any_element(),
+            Presentation::Inline => value_readout(&self.battery, pal.page, pal).into_any_element(),
+            Presentation::Glance => value_readout(&self.battery, pal.panel, pal).into_any_element(),
             Presentation::Status { online } => {
                 status_readout(&self.battery, online, pal).into_any_element()
             }
@@ -86,26 +86,18 @@ impl RenderOnce for BatteryIndicator {
     }
 }
 
-fn inline_readout(battery: &BatteryInfo, pal: Palette) -> impl IntoElement {
+fn value_readout(battery: &BatteryInfo, surface: Hsla, pal: Palette) -> impl IntoElement {
     h_flex()
         .items_center()
         .gap_2()
         .text_caption()
-        .child(battery_glyph(battery, pal, pal.page))
+        .child(battery_glyph(battery, pal, surface))
         .child(
             gpui::div()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(pal.text_primary)
                 .child(ValueSlot::new(battery)),
         )
-}
-
-fn glance_readout(battery: &BatteryInfo, pal: Palette) -> impl IntoElement {
-    h_flex()
-        .items_center()
-        .gap_2()
-        .text_caption()
-        .child(battery_glyph(battery, pal, pal.panel))
 }
 
 fn status_readout(battery: &BatteryInfo, online: bool, pal: Palette) -> impl IntoElement {

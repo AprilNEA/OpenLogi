@@ -12,9 +12,10 @@ use openlogi_core::hid::{DeviceRoute, ReceiverBrand};
 
 use super::AppView;
 use crate::state::{AppState, DeviceRecord};
+use crate::ui::caption;
 use crate::ui::components::control_button;
 use crate::ui::theme::{self, HEADER_H, Palette, Typography as _};
-use crate::ui::{caption, toolbar};
+use crate::ui::toolbar::{self, ToolbarShape as _};
 use crate::windows::{CAPTION_IN_HEADER, UNIFIED_TOOLBAR};
 
 /// Where the window has no native caption this row is the drag region, and it
@@ -64,6 +65,7 @@ pub(super) fn back_button(cx: &mut Context<AppView>) -> impl IntoElement {
         .map(|button| {
             if UNIFIED_TOOLBAR {
                 button
+                    .rounded_full()
                     .accessibility_label(tr!("device.devices"))
                     .tooltip(tr!("device.devices"))
             } else {
@@ -83,6 +85,7 @@ pub(super) fn settings_button() -> impl IntoElement {
             if UNIFIED_TOOLBAR {
                 button
                     .size(toolbar::ICON_BUTTON)
+                    .rounded_full()
                     .accessibility_label(tr!("app.settings"))
             } else {
                 button.label(tr!("app.settings"))
@@ -112,6 +115,7 @@ impl RenderOnce for FlowButton {
         let label = tr!("flow.button_label", status => status.to_string());
         Button::new("home-flow")
             .outline()
+            .toolbar_shape(theme::palette(cx))
             .icon(Icon::empty().path("action-icons/arrow-left-right.svg"))
             .label(tr!("flow.title"))
             .when_some(color, |button, color| {
@@ -145,6 +149,7 @@ impl RenderOnce for AddDeviceButton {
         let id = self.id;
         Button::new(id)
             .primary()
+            .toolbar_shape(theme::palette(cx))
             .icon(IconName::Plus)
             .label(tr!("pairing.add_device"))
             .disabled(!live)

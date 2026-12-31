@@ -41,6 +41,7 @@ use crate::services::assets::GlowGeometry;
 use crate::state::{AppState, DeviceRecord, ObservedConnection};
 use crate::ui::battery::{BatteryIndicator, glance_hint};
 use crate::ui::components::{control_input, save_cancel_footer};
+use crate::ui::stage::stage;
 use crate::ui::theme::{self, ContentWidth, Palette, Typography as _};
 use crate::windows::UNIFIED_TOOLBAR;
 
@@ -149,6 +150,8 @@ pub(crate) fn glow_canvas(geom: Arc<GlowGeometry>, color: Hsla) -> impl IntoElem
     .size_full()
 }
 
+const DEVICE_CARD_GROUP: &str = "device-card";
+
 /// Returns an unstyled semantic button so the gallery can add its activation
 /// handler without giving up keyboard behavior. This card paints only the
 /// disabled ring itself; the gallery adds the selected, hover and focus looks.
@@ -167,11 +170,14 @@ fn device_card(
         .items_stretch()
         .gap_3()
         .p_4()
-        .rounded(pal.card_radius)
+        .relative()
+        .overflow_hidden()
+        .group(DEVICE_CARD_GROUP)
+        .rounded(pal.tile_radius)
         .border_1()
-        .border_color(device_ring(enabled))
+        .border_color(device_ring(enabled, pal))
         .bg(pal.panel)
-        .shadow_xs()
+        .child(card_stage(connectivity, pal))
         .child(
             div()
                 .relative()
@@ -207,27 +213,12 @@ fn device_card(
                             .min_w_0()
                             .gap_0p5()
                             .child(
-                                h_flex()
-                                    .min_w_0()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_subheading()
-                                            .child(record.display_name.clone()),
-                                    )
-                                    .child(kind_badge(record.kind, pal)),
+                                div()
+                                    .truncate()
+                                    .text_card_title()
+                                    .child(record.display_name.clone()),
                             )
-                            .when_some(custom_model_subtitle(record), |column, model| {
-                                column.child(
-                                    div()
-                                        .truncate()
-                                        .text_caption()
-                                        .text_color(pal.text_muted)
-                                        .child(model),
-                                )
-                            }),
+                            .child(device_subtitle(record, pal)),
                     )
                     .when(record.persistent, |row| {
                         row.child(device_menu_button(record, pal))
@@ -317,30 +308,43 @@ fn battery_reading(reading: BatteryIndicator, connectivity: Connectivity) -> Div
         .child(reading)
 }
 
-fn device_ring(enabled: bool) -> Hsla {
+/// Lights up under the pointer. An offline device stands in dimmer light.
+fn card_stage(connectivity: Connectivity, pal: Palette) -> impl IntoElement {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h(px(theme::GALLERY_PHOTO_H + 32.))
+        .overflow_hidden()
+        .opacity(if connectivity == Connectivity::Offline {
+            0.3
+        } else {
+            0.65
+        })
+        .group_hover(DEVICE_CARD_GROUP, |style| style.opacity(1.))
+        .child(stage(pal))
+}
+
+fn device_ring(enabled: bool, pal: Palette) -> Hsla {
     if enabled {
-        gpui::transparent_black()
+        pal.border
     } else {
         rgb(theme::STATUS_DISABLED).into()
     }
 }
 
-pub(super) fn kind_badge(kind: DeviceKind, pal: Palette) -> impl IntoElement {
+/// What the device is, and its model when a custom name hides that.
+pub(super) fn device_subtitle(record: &DeviceRecord, pal: Palette) -> impl IntoElement {
+    let kind = kind_label(record.kind);
     div()
-        .flex_none()
-        .px_1p5()
-        .py_0p5()
-        .rounded(pal.control_radius * 0.5)
-        .bg(pal.muted)
+        .truncate()
         .text_caption()
         .text_color(pal.text_muted)
-        .child(kind_label(kind))
-}
-
-pub(super) fn custom_model_subtitle(record: &DeviceRecord) -> Option<SharedString> {
-    record
-        .custom_name()
-        .map(|_| record.model_name.clone().into())
+        .child(match record.custom_name() {
+            Some(_) => format!("{} · {kind}", record.model_name),
+            None => kind,
+        })
 }
 
 pub(super) fn device_menu(
@@ -733,6 +737,9 @@ pub(super) fn device_empty_state(cx: &App) -> Div {
         .justify_center()
         .gap_4()
         .p_8()
+        .relative()
+        .overflow_hidden()
+        .child(stage(pal))
         .child(
             Icon::new(IconName::Search)
                 .size_8()

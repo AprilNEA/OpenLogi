@@ -3,11 +3,12 @@
 
 use gpui::{
     App, Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
-    Rems, RenderOnce, Styled as _, Window, div, px, rems,
+    Rems, RenderOnce, Styled, Window, div, px, rems,
 };
 use gpui_kit::component::InteractiveElementExt as _;
 
-use crate::ui::theme::HEADER_H;
+use crate::ui::theme::{HEADER_H, Palette};
+use crate::windows::UNIFIED_TOOLBAR;
 
 const TRAFFIC_LIGHT_SIZE: f32 = 14.;
 const TRAFFIC_LIGHT_LEFT: Pixels = px(20.);
@@ -17,6 +18,21 @@ const TRAFFIC_LIGHTS_W: Pixels = px(96.);
 
 /// As tall as the labelled buttons beside it.
 pub(crate) const ICON_BUTTON: Rems = rems(2.);
+
+/// macOS draws toolbar controls as capsules; elsewhere they keep the theme's
+/// control radius.
+pub(crate) trait ToolbarShape: Styled + Sized {
+    #[must_use]
+    fn toolbar_shape(self, pal: Palette) -> Self {
+        if UNIFIED_TOOLBAR {
+            self.rounded_full()
+        } else {
+            self.rounded(pal.control_radius)
+        }
+    }
+}
+
+impl<E: Styled> ToolbarShape for E {}
 
 /// Centred on the toolbar's own center line.
 pub(crate) const TRAFFIC_LIGHT_POSITION: Point<Pixels> = Point {
