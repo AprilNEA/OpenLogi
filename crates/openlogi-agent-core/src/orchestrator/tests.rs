@@ -8,7 +8,8 @@ use super::devices::{
     os_layout_appeared, pick_current, plan_reapply, reapply_targets, reconnect_follower_cookies,
     settings_moved, stable_id, wheel_inverted,
 };
-use super::{AgentDevice, Orchestrator, configured_disabled_keys, desktop_switch};
+use super::reapply::configured_disabled_keys;
+use super::{AgentDevice, Orchestrator, desktop_switch};
 use crate::hardware::WheelModeChange;
 use crate::watchers::keyboard::KeyboardSpec;
 use openlogi_core::app::ForegroundApp;
