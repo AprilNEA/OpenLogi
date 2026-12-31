@@ -1,17 +1,18 @@
-# Owner: the `&commit_from_master`, `&cargo_volume` and `&bound_target` anchors
-# in .github/workflows/ci.yml.
+# Owner: .github/actions/cargo-volume, and the one `&commit_from_master` anchor
+# of each workflow that attaches a volume.
 id: workspace-cargo-volume-owner
 language: yaml
 severity: error
 message: >-
-  The Cargo cache volume is defined once, by the `&commit_from_master`,
-  `&cargo_volume` and `&bound_target` anchors in .github/workflows/ci.yml. Use
-  the alias (`*commit_from_master`, `*cargo_volume`, `*bound_target`) instead of
-  a copy.
+  The Cargo cache volume is set up only by .github/actions/cargo-volume, and a
+  workflow decides who may commit it only at its `&commit_from_master` anchor.
+  Use the action and the alias (`*commit_from_master`) instead of a copy.
 note: |
-  The anchors decide who may write a volume, what it holds, and when target/ is
-  emptied. A copied write condition that drifts could let a fork's PR commit a
-  volume that master then builds from.
+  The action decides what a volume holds and when target/ is emptied. The
+  anchor decides who may write one. A copied write condition that drifts could
+  let a fork's PR commit a volume that master then builds from. Runner labels
+  cannot come from an action and YAML anchors end at the file, so each workflow
+  has its own anchor.
   Known limit: a second definition under the same anchor name passes.
   See "Single source of truth" in AGENTS.md.
 files:
@@ -54,11 +55,6 @@ rule:
               - has:
                   field: value
                   regex: \brust\b
-        - not:
-            inside:
-              has:
-                kind: anchor
-                regex: ^&cargo_volume$
     # When target/ is emptied.
     - all:
         - any:
@@ -66,10 +62,4 @@ rule:
             - kind: single_quote_scalar
             - kind: double_quote_scalar
             - kind: block_scalar
-        - regex: \$\{?CACHED_TARGET_LIMIT_MB|find target/? .*-delete
-        - not:
-            inside:
-              stopBy: end
-              has:
-                kind: anchor
-                regex: ^&bound_target$
+        - regex: find target/? .*-delete
