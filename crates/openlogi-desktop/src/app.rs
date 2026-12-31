@@ -714,7 +714,7 @@ impl AppView {
                 record
                     .as_ref()
                     .filter(|r| matches!(r.kind, DeviceKind::Camera))
-                    .and_then(|r| r.capture_id.clone())
+                    .and_then(|r| r.camera.as_ref().map(|camera| camera.capture_id.clone()))
             } else {
                 None
             };

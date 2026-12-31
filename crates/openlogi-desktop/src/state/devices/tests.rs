@@ -210,8 +210,7 @@ pub(super) fn online_record(key: &str) -> DeviceRecord {
         registry_model_id: None,
         route: None,
         receiver_brand: None,
-        capture_id: None,
-        camera_pan_tilt: None,
+        camera: None,
         kind: DeviceKind::Mouse,
         capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Mouse)),
         hidpp10: false,
@@ -762,7 +761,10 @@ fn webcams_are_appended_as_camera_records() {
     assert_eq!(list[0].kind, DeviceKind::Camera);
     assert_eq!(list[0].config_key, "camera:046d:0893:serial:abc123");
     assert_eq!(list[0].record_key(), list[0].config_key);
-    assert_eq!(list[0].capture_id.as_deref(), Some("0x1123000046d0893"));
+    assert_eq!(
+        list[0].camera.as_ref().unwrap().capture_id,
+        "0x1123000046d0893"
+    );
     assert_eq!(list[0].serial_number.as_deref(), Some("ABC123"));
     assert_eq!(list[0].display_name, "Logitech StreamCam");
     assert!(list[0].route.is_none());
@@ -786,7 +788,10 @@ fn webcam_without_serial_uses_model_scoped_key() {
     // Port-stable even without a serial: settings follow the model, not the
     // OS capture id (which embeds the USB location on macOS/Windows).
     assert_eq!(list[0].config_key, "camera:046d:082d");
-    assert_eq!(list[0].capture_id.as_deref(), Some("0x14110000046d082d"));
+    assert_eq!(
+        list[0].camera.as_ref().unwrap().capture_id,
+        "0x14110000046d082d"
+    );
 }
 
 #[test]
@@ -809,7 +814,7 @@ fn webcam_config_key_survives_a_usb_port_change() {
     let b = build_device_list(&[], &[], &resolver, &Config::default(), &[port_b]);
     assert_eq!(a[0].config_key, b[0].config_key);
     assert_eq!(a[0].record_key(), b[0].record_key());
-    assert_ne!(a[0].capture_id, b[0].capture_id);
+    assert_ne!(a[0].camera, b[0].camera);
 }
 
 #[test]
@@ -834,5 +839,5 @@ fn two_serial_less_same_model_cameras_stay_distinct() {
     assert_eq!(list[0].config_key, "camera:046d:0893");
     assert_ne!(list[0].inventory_key(), list[1].inventory_key());
     assert_ne!(list[0].record_key(), list[1].record_key());
-    assert_ne!(list[0].capture_id, list[1].capture_id);
+    assert_ne!(list[0].camera, list[1].camera);
 }

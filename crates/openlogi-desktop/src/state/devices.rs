@@ -47,6 +47,16 @@ impl SettingsKey {
     }
 }
 
+/// Capture identity and control semantics observed from one camera enumeration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CameraRecord {
+    /// OS capture identifier, distinct from the port-stable settings key.
+    pub capture_id: String,
+    /// How pan and tilt move the camera picture.
+    pub pan_tilt: PanTilt,
+}
+
 /// Mirrors fields of the source [`PairedDevice`] so the gallery can render
 /// straight from the device list — the list is the single source of truth for
 /// "which devices exist", keeping gallery order aligned with the active
@@ -99,12 +109,8 @@ pub struct DeviceRecord {
     /// Kept separate from the Unifying-compatible protocol used to address Nano and
     /// Lightspeed slots.
     pub receiver_brand: Option<ReceiverBrand>,
-    /// AVFoundation uniqueID / DirectShow path. Distinct from [`Self::config_key`],
-    /// which prefers the port-stable USB serial.
-    pub capture_id: Option<String>,
-    /// How a camera's pan and tilt move its picture ([`Camera::pan_tilt`]).
-    /// `None` for every record that is not a camera.
-    pub camera_pan_tilt: Option<PanTilt>,
+    /// Capture details exist together, only for an enumerated camera.
+    pub camera: Option<CameraRecord>,
     pub kind: DeviceKind,
     /// Continuity across sleep lives in the hid layer: its probe cache keeps
     /// serving the last-known capabilities for a known-but-offline device, so this
@@ -175,9 +181,12 @@ impl DeviceRecord {
     /// persist under `config_key`.
     pub(super) fn inventory_key(&self) -> String {
         if self.kind == DeviceKind::Camera
-            && let Some(id) = self.capture_id.as_deref().filter(|s| !s.is_empty())
+            && let Some(camera) = self
+                .camera
+                .as_ref()
+                .filter(|camera| !camera.capture_id.is_empty())
         {
-            return format!("cam-live:{id}");
+            return format!("cam-live:{}", camera.capture_id);
         }
         self.config_key.clone()
     }
@@ -365,8 +374,7 @@ fn paired_record(
         registry_model_id: None,
         route,
         receiver_brand,
-        capture_id: None,
-        camera_pan_tilt: None,
+        camera: None,
         kind,
         capabilities: paired.capabilities,
         hidpp10: paired.hidpp10,
@@ -536,8 +544,10 @@ fn camera_record(camera: &Camera, resolver: &AssetResolver) -> DeviceRecord {
         registry_model_id: None,
         route: None,
         receiver_brand: None,
-        capture_id: Some(camera.unique_id.clone()),
-        camera_pan_tilt: Some(camera.pan_tilt()),
+        camera: Some(CameraRecord {
+            capture_id: camera.unique_id.clone(),
+            pan_tilt: camera.pan_tilt(),
+        }),
         kind: DeviceKind::Camera,
         capabilities: None,
         hidpp10: false,
@@ -618,8 +628,7 @@ fn append_standalone(
             registry_model_id: device.registry_model_id.clone(),
             route,
             receiver_brand: None,
-            capture_id: None,
-            camera_pan_tilt: None,
+            camera: None,
             kind: device.kind,
             capabilities: device.capabilities,
             hidpp10: false,
@@ -803,8 +812,7 @@ fn offline_record(
         registry_model_id: identity.registry_model_id.clone(),
         route: None,
         receiver_brand: None,
-        capture_id: None,
-        camera_pan_tilt: None,
+        camera: None,
         kind: identity.kind,
         capabilities: Some(identity.capabilities),
         hidpp10: false,
@@ -866,8 +874,7 @@ pub(super) fn adopt_transient_record(known: &DeviceRecord, live: DeviceRecord) -
         route: live.route,
         // The family names the receiver behind `route`, so it travels with it.
         receiver_brand: live.receiver_brand,
-        capture_id: live.capture_id.or_else(|| known.capture_id.clone()),
-        camera_pan_tilt: live.camera_pan_tilt.or(known.camera_pan_tilt),
+        camera: live.camera.or_else(|| known.camera.clone()),
         kind: if known.kind == DeviceKind::Unknown {
             live.kind
         } else {
@@ -967,8 +974,7 @@ fn demo_keyboard() -> DeviceRecord {
         registry_model_id: None,
         route: None,
         receiver_brand: None,
-        capture_id: None,
-        camera_pan_tilt: None,
+        camera: None,
         kind: DeviceKind::Keyboard,
         capabilities: Some(Capabilities {
             lighting: true,
