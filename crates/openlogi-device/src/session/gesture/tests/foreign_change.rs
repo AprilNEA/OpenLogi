@@ -87,6 +87,14 @@ impl Wheel {
         }
     }
 
+    fn answer_unit_read(&self, request: &[u8], mut response: Vec<u8>) -> Vec<u8> {
+        if let Some(error) = self.unit_error {
+            return feature_error(request, error.into());
+        }
+        response[5..9].copy_from_slice(self.unit_id.as_bytes());
+        response
+    }
+
     /// Return the wheel and every button to native reporting.
     fn reset(&mut self, buttons: &mut Reporting) {
         self.mode = 0;
@@ -142,10 +150,7 @@ fn wireless_mouse(
             (0, 0) if id == 0x0003 && wheel.is_some() => response[4] = 4,
             (4, 0) => {
                 let wheel = wheel.as_ref().unwrap().lock().unwrap();
-                if let Some(error) = wheel.unit_error {
-                    return Some(feature_error(request, error.into()));
-                }
-                response[5..9].copy_from_slice(wheel.unit_id.as_bytes());
+                return Some(wheel.answer_unit_read(request, response));
             }
             (0, 0) => {}
             (3, 0) => response[4..9].copy_from_slice(&[0, 20, 0, 120, 1]),
