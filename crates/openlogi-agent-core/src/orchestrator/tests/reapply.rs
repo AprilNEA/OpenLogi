@@ -1,7 +1,7 @@
 //! Which devices re-apply their volatile settings, and how many confirming passes they get.
 
 use super::*;
-use crate::orchestrator::ForcedReapply;
+use crate::orchestrator::reapply::ForcedReapply;
 use std::collections::BTreeMap;
 
 #[test]
@@ -182,7 +182,7 @@ fn receiver_replacement_and_removal_retire_scoped_recovery_and_late_requests() {
                 .begin(&route, Some(DisableKeysMask::EMPTY)),
         );
         orchestrator.refresh_inventory(&previous, &[], false);
-        assert_eq!(orchestrator.disabled_keys_recovery.len(), 1);
+        assert_eq!(orchestrator.reapply.disabled_keys_recovery.len(), 1);
         let pending = shared
             .disabled_keys_order
             .begin(&route, Some(DisableKeysMask::CAPS_LOCK));
@@ -193,20 +193,21 @@ fn receiver_replacement_and_removal_retire_scoped_recovery_and_late_requests() {
             !ticket.is_current(),
             "old request cannot write to the replacement"
         );
-        assert!(orchestrator.disabled_keys_recovery.is_empty());
+        assert!(orchestrator.reapply.disabled_keys_recovery.is_empty());
         drop(pending);
         orchestrator.refresh_inventory(&next, &[], false);
         assert!(
-            orchestrator.disabled_keys_recovery.is_empty(),
+            orchestrator.reapply.disabled_keys_recovery.is_empty(),
             "late cancellation cannot revive retired recovery"
         );
         if next.is_empty() {
-            assert!(orchestrator.reapply_followup.is_empty());
+            assert!(orchestrator.reapply.followup.is_empty());
             orchestrator.refresh_inventory(&previous, &[], false);
         }
         assert_eq!(
             orchestrator
-                .reapply_followup
+                .reapply
+                .followup
                 .get(&stable_id(&orchestrator.devices[0])),
             Some(&VOLATILE_REAPPLY_CONFIRM_RETRIES)
         );
@@ -245,7 +246,7 @@ fn receiver_identity_enrichment_preserves_requests_and_scoped_recovery() {
         &[],
         false,
     );
-    let recovery = orchestrator.disabled_keys_recovery.clone();
+    let recovery = orchestrator.reapply.disabled_keys_recovery.clone();
     assert_eq!(
         recovery.get(&stable_id(&orchestrator.devices[0])),
         Some(&(VOLATILE_REAPPLY_CONFIRM_RETRIES - 1))
@@ -257,7 +258,7 @@ fn receiver_identity_enrichment_preserves_requests_and_scoped_recovery() {
         .serial_number = Some("keyboard".into());
     orchestrator.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
     assert_eq!(
-        orchestrator.disabled_keys_recovery, recovery,
+        orchestrator.reapply.disabled_keys_recovery, recovery,
         "learning a serial keeps the remaining scoped budget"
     );
 }
@@ -519,7 +520,8 @@ fn confirmation_budget_survives_config_key_adoption() {
     assert_eq!(orchestrator.devices[0].config_key, canonical.as_str());
     assert_eq!(
         orchestrator
-            .reapply_followup
+            .reapply
+            .followup
             .get(&stable_id(&orchestrator.devices[0])),
         Some(&(VOLATILE_REAPPLY_CONFIRM_RETRIES - 1)),
         "the active physical device keeps its confirmation budget after key adoption"

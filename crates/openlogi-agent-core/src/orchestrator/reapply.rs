@@ -1,11 +1,13 @@
 //! Writing the saved settings a device lost: after a reconnect, a system wake,
 //! or a write that was not confirmed.
 
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, MutexGuard, PoisonError};
 
 use openlogi_core::config::Config;
-use openlogi_hid::{DisableKeysMask, HostOs};
+use openlogi_core::device_order::DeviceStableId;
+use openlogi_hid::{DeviceRoute, DisableKeysMask, HostOs};
 use tracing::debug;
 
 use crate::hardware::{VolatileMouseSettings, write_pointer_speed_in_background};
@@ -13,9 +15,10 @@ use crate::pointer_speed::{SavedSpeed, SpeedWrite};
 
 use super::devices::{
     FollowerCookieState, FollowerCookieWrite, RECONNECT_REAPPLY_CONFIRM_RETRIES,
-    VOLATILE_REAPPLY_CONFIRM_RETRIES, bump_settings_epoch, configured_force_sensing,
-    configured_report_rate, configured_wheel_mode, keeps_os_layout, reapply_targets,
-    reconnect_follower_cookies, saved_speed, stable_id,
+    VOLATILE_REAPPLY_CONFIRM_RETRIES, bump_settings_epoch, carry_lifecycle_budgets,
+    configured_force_sensing, configured_report_rate, configured_wheel_mode, keeps_os_layout,
+    plan_disabled_keys_recovery, plan_reapply, reapply_targets, reconnect_follower_cookies,
+    saved_speed, stable_id,
 };
 use super::{AgentDevice, Orchestrator};
 
@@ -87,20 +90,100 @@ impl ForcedReapply {
     }
 }
 
+/// Which devices still owe a re-apply, and how often each route was re-applied.
+#[derive(Default)]
+pub(super) struct Reapply {
+    forced: ForcedReapply,
+    /// Remaining confirming re-apply budget of devices first sighted (or targeted
+    /// after wake) recently: the first write can race the device's own boot or
+    /// reconnect and be lost.
+    pub(super) followup: BTreeMap<DeviceStableId, u8>,
+    /// For keyboards whose failed or cancelled manual Disable Keys request needs
+    /// bounded recovery. Excludes volatile settings that are unrelated to the
+    /// manual request.
+    pub(super) disabled_keys_recovery: BTreeMap<DeviceStableId, u8>,
+    /// Rearm epochs belong to exact routes. Discovery or wake on one link
+    /// must not retire a still-running capture on another link.
+    capture_generations: HashMap<DeviceRoute, u64>,
+    /// Advanced with every re-apply of the route's volatile settings: the LCD
+    /// images live in device RAM like them, and a reconnect the snapshot cannot
+    /// show (a `0x1d4b` broadcast, a replaced channel) re-applies settings without
+    /// moving any capture epoch.
+    panel_generations: HashMap<DeviceRoute, u64>,
+    panel_epoch: u64,
+}
+
+/// The devices one inventory pass writes to, as indices into its device list.
+pub(super) struct ReapplyTargets {
+    pub(super) volatile: Vec<usize>,
+    pub(super) disabled_keys: Vec<usize>,
+}
+
+impl Reapply {
+    pub(super) fn capture_generation(&self, route: &DeviceRoute) -> u64 {
+        self.capture_generations.get(route).copied().unwrap_or(0)
+    }
+
+    pub(super) fn panel_generation(&self, route: &DeviceRoute) -> u64 {
+        self.panel_generations.get(route).copied().unwrap_or(0)
+    }
+
+    pub(super) fn take_forced(&mut self) -> ForcedReapply {
+        std::mem::take(&mut self.forced)
+    }
+
+    pub(super) fn carry_disabled_keys_recovery(
+        &mut self,
+        previous: &[AgentDevice],
+        next: &[AgentDevice],
+    ) {
+        self.disabled_keys_recovery =
+            carry_lifecycle_budgets(previous, next, &self.disabled_keys_recovery);
+    }
+
+    pub(super) fn start_disabled_keys_recovery(&mut self, dev: &AgentDevice) {
+        self.disabled_keys_recovery
+            .entry(stable_id(dev))
+            .and_modify(|remaining| {
+                *remaining = (*remaining).max(VOLATILE_REAPPLY_CONFIRM_RETRIES);
+            })
+            .or_insert(VOLATILE_REAPPLY_CONFIRM_RETRIES);
+    }
+
+    /// Only a pass that `confirms` consumes one attempt of a device's budget.
+    pub(super) fn plan(
+        &mut self,
+        previous: &[AgentDevice],
+        next: &[AgentDevice],
+        forced: ForcedReapply,
+        confirms: bool,
+    ) -> ReapplyTargets {
+        let (disabled_keys, recovery) =
+            plan_disabled_keys_recovery(next, &self.disabled_keys_recovery, confirms);
+        self.disabled_keys_recovery = recovery;
+        let (volatile, followup) =
+            plan_reapply(previous, next, &self.followup, forced.budget(), confirms);
+        self.followup = followup;
+        ReapplyTargets {
+            volatile,
+            disabled_keys,
+        }
+    }
+}
+
 impl Orchestrator {
-    /// A keyboard in `volatile_targets` already queued its write.
+    /// A keyboard among the volatile targets already queued its write.
     pub(super) fn drive_disabled_keys_recovery(
         &mut self,
         devices: &[AgentDevice],
-        volatile_targets: &[usize],
-        recovery_targets: &[usize],
+        targets: &ReapplyTargets,
     ) {
         let mut recovery_started = false;
-        for &idx in recovery_targets {
+        for &idx in &targets.disabled_keys {
             let Some(route) = &devices[idx].route else {
                 continue;
             };
-            if !volatile_targets.contains(&idx) {
+            if !targets.volatile.contains(&idx) {
                 let _ = self.shared.reapply_disabled_keys(route);
             }
             bump_settings_epoch(&mut self.settings_epochs, route);
@@ -113,7 +196,10 @@ impl Orchestrator {
         }
         for dev in devices {
             if dev.online
-                && !self.disabled_keys_recovery.contains_key(&stable_id(dev))
+                && !self
+                    .reapply
+                    .disabled_keys_recovery
+                    .contains_key(&stable_id(dev))
                 && let Some(route) = &dev.route
             {
                 self.shared.disabled_keys_order.finish_recovery(route);
@@ -124,11 +210,12 @@ impl Orchestrator {
     /// Whether device settings still need a delayed inventory confirmation.
     #[must_use]
     pub fn needs_reapply_confirmation(&self) -> bool {
-        !self.reapply_followup.is_empty() || !self.disabled_keys_recovery.is_empty()
+        !self.reapply.followup.is_empty() || !self.reapply.disabled_keys_recovery.is_empty()
     }
 
     pub(super) fn rearm_capture_routes(&mut self, devices: &[AgentDevice], forced: ForcedReapply) {
-        self.capture_route_generations
+        self.reapply
+            .capture_generations
             .retain(|route, _| devices.iter().any(|dev| dev.route.as_ref() == Some(route)));
         let targets = reapply_targets(&self.devices, devices, forced.rearms_every_capture());
         if targets.is_empty() {
@@ -141,7 +228,8 @@ impl Orchestrator {
             .wrapping_add(1);
         for idx in targets {
             if let Some(route) = &devices[idx].route {
-                self.capture_route_generations
+                self.reapply
+                    .capture_generations
                     .insert(route.clone(), generation);
             }
         }
@@ -151,17 +239,19 @@ impl Orchestrator {
     /// The panel may have reset, so the key-display watcher must repaint it.
     /// Confirming re-applies repaint nothing: the first write already did.
     pub(super) fn repaint_panels(&mut self, devices: &[AgentDevice], forced: bool) {
-        self.panel_generations
+        self.reapply
+            .panel_generations
             .retain(|route, _| devices.iter().any(|dev| dev.route.as_ref() == Some(route)));
         let targets = reapply_targets(&self.devices, devices, forced);
         if targets.is_empty() {
             return;
         }
-        self.panel_epoch = self.panel_epoch.wrapping_add(1);
+        self.reapply.panel_epoch = self.reapply.panel_epoch.wrapping_add(1);
         for idx in targets {
             if let Some(route) = &devices[idx].route {
-                self.panel_generations
-                    .insert(route.clone(), self.panel_epoch);
+                self.reapply
+                    .panel_generations
+                    .insert(route.clone(), self.reapply.panel_epoch);
             }
         }
     }
@@ -170,13 +260,13 @@ impl Orchestrator {
     /// transitions; a general settings request must not cycle unrelated capture
     /// epochs.
     pub fn reapply_volatile_on_next_refresh(&mut self) {
-        self.forced_reapply = self.forced_reapply.settings_reset();
+        self.reapply.forced = self.reapply.forced.settings_reset();
     }
 
     /// Devices may have lost volatile diversion even when the snapshot looks
     /// identical; retain this intent until an authoritative refresh arrives.
     pub fn reapply_after_system_resume(&mut self) {
-        self.forced_reapply = self.forced_reapply.system_resumed();
+        self.reapply.forced = self.reapply.forced.system_resumed();
     }
 
     /// For a device that reconnected unobserved: it broadcast its own reconnection
@@ -189,7 +279,7 @@ impl Orchestrator {
     /// re-applies; the writes are idempotent and the confirm budget is the short
     /// link-race one, not the boot ladder.
     pub fn reapply_reconnected_on_next_refresh(&mut self) {
-        self.forced_reapply = self.forced_reapply.device_reconnected();
+        self.reapply.forced = self.reapply.forced.device_reconnected();
     }
 
     /// Mouse settings share the channel inventory publishes so concurrent

@@ -170,11 +170,11 @@ async fn direct_identity_enrichment_preserves_pending_write_and_recovery() {
     let old_id = stable_id(&orchestrator.devices[0]);
     let spent_budget = VOLATILE_REAPPLY_CONFIRM_RETRIES - 1;
     assert_eq!(
-        orchestrator.disabled_keys_recovery.get(&old_id),
+        orchestrator.reapply.disabled_keys_recovery.get(&old_id),
         Some(&spent_budget)
     );
     assert_eq!(
-        orchestrator.reapply_followup.get(&old_id),
+        orchestrator.reapply.followup.get(&old_id),
         Some(&spent_budget)
     );
 
@@ -194,8 +194,8 @@ async fn direct_identity_enrichment_preserves_pending_write_and_recovery() {
     let next_id = stable_id(&orchestrator.devices[0]);
     assert_ne!(old_id, next_id);
     let expected = BTreeMap::from([(next_id, spent_budget)]);
-    assert_eq!(orchestrator.disabled_keys_recovery, expected);
-    assert_eq!(orchestrator.reapply_followup, expected);
+    assert_eq!(orchestrator.reapply.disabled_keys_recovery, expected);
+    assert_eq!(orchestrator.reapply.followup, expected);
     keyboard.assert_writes(&[]);
     drop(lease);
     let state = tokio::time::timeout(Duration::from_secs(2), manual)

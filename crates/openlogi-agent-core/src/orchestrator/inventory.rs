@@ -6,9 +6,8 @@ use openlogi_ipc::{InventoryHealth, NoticeKind};
 use tracing::info;
 
 use super::devices::{
-    VOLATILE_REAPPLY_CONFIRM_RETRIES, build_devices, bump_settings_epoch, carry_lifecycle_budgets,
-    os_layout_appeared, pick_current, plan_disabled_keys_recovery, plan_reapply,
-    published_inventories, same_device_lifecycle, settings_moved, stable_id,
+    build_devices, bump_settings_epoch, os_layout_appeared, pick_current, published_inventories,
+    same_device_lifecycle, settings_moved,
 };
 use super::{AgentDevice, Orchestrator};
 
@@ -112,8 +111,8 @@ impl Orchestrator {
                 self.shared.disabled_keys_order.retire(route);
             }
         }
-        self.disabled_keys_recovery =
-            carry_lifecycle_budgets(&self.devices, &devices, &self.disabled_keys_recovery);
+        self.reapply
+            .carry_disabled_keys_recovery(&self.devices, &devices);
         for dev in &devices {
             self.sync_disabled_keys_policy(dev);
         }
@@ -129,7 +128,7 @@ impl Orchestrator {
         // device's own `0x1d4b` reconnect broadcast, or a channel the
         // enumerator replaced after retiring it, where none of those
         // transitions are observable.
-        let forced = std::mem::take(&mut self.forced_reapply);
+        let forced = self.reapply.take_forced();
         let next_current = pick_current(&devices, self.config.selected_device());
         self.rearm_capture_routes(&devices, forced);
         self.repaint_panels(&devices, forced.budget().is_some());
@@ -141,27 +140,12 @@ impl Orchestrator {
                 && let Some(route) = &dev.route
                 && self.shared.disabled_keys_order.schedule_recovery(route)
             {
-                self.disabled_keys_recovery
-                    .entry(stable_id(dev))
-                    .and_modify(|remaining| {
-                        *remaining = (*remaining).max(VOLATILE_REAPPLY_CONFIRM_RETRIES);
-                    })
-                    .or_insert(VOLATILE_REAPPLY_CONFIRM_RETRIES);
+                self.reapply.start_disabled_keys_recovery(dev);
             }
         }
-        let disabled_keys_recovery = std::mem::take(&mut self.disabled_keys_recovery);
-        let (disabled_keys_targets, next_disabled_keys_recovery) =
-            plan_disabled_keys_recovery(&devices, &disabled_keys_recovery, confirm_reapply);
-        self.disabled_keys_recovery = next_disabled_keys_recovery;
-        let followup = std::mem::take(&mut self.reapply_followup);
-        let (targets, next_followup) = plan_reapply(
-            &self.devices,
-            &devices,
-            &followup,
-            forced.budget(),
-            confirm_reapply,
-        );
-        self.reapply_followup = next_followup;
+        let targets = self
+            .reapply
+            .plan(&self.devices, &devices, forced, confirm_reapply);
         // A keyboard switched to another platform on the device (a platform
         // key combination) is put back, as Logi Options+ does on its
         // platform-change report. So is one whose `0x4531` support shows up
@@ -171,14 +155,14 @@ impl Orchestrator {
         layout_checks.sort_unstable();
         layout_checks.dedup();
         for idx in layout_checks {
-            if !targets.contains(&idx) {
+            if !targets.volatile.contains(&idx) {
                 self.keep_os_layout(&devices[idx]);
             }
         }
-        for &idx in &targets {
+        for &idx in &targets.volatile {
             self.reapply_volatile_settings(&devices[idx], &devices);
         }
-        self.drive_disabled_keys_recovery(&devices, &targets, &disabled_keys_targets);
+        self.drive_disabled_keys_recovery(&devices, &targets);
         let changed = next_current != self.current
             || devices.len() != self.devices.len()
             || devices.iter().zip(&self.devices).any(|(a, b)| {
