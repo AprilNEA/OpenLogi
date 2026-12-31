@@ -18,6 +18,7 @@ use tokio::sync::watch;
 
 use super::{Binding, FlowRuntime, FlowStart, hello};
 use crate::flow::devices::InventoryDevice;
+use crate::flow::runtime::clipboard::Clipboard;
 use crate::flow::test_support::{
     KEYBOARD, config_with_key, configured, no_hardware, record, unit_identity,
 };
@@ -116,6 +117,7 @@ impl Host {
         remote_key: PublicKey,
         peer_address: Option<SocketAddr>,
         online: bool,
+        clipboard: Option<Arc<dyn Clipboard>>,
     ) -> Self {
         let mut parts = config_with_key(
             FlowPublicKey::from_bytes(*remote_key.as_bytes()),
@@ -142,7 +144,7 @@ impl Host {
                 // No pointer, as on Wayland or a headless host: receiving must
                 // not depend on it.
                 probe: false,
-                clipboard: None,
+                clipboard,
             },
         )
         .expect("start the runtime");
@@ -163,13 +165,14 @@ impl Host {
     }
 }
 
+/// The peer can sync the clipboard, so whether it is synced is up to the host.
 fn bind_peer(remote: MachineIdentity, local_key: PublicKey) -> FlowEndpoint {
     let remote_key = remote.public_key();
     FlowEndpoint::bind(
         loopback(),
         remote,
         PeerTrust::pinned([local_key]),
-        hello(remote_key, &[]),
+        hello(remote_key, &[proto::Capability::ClipboardText]),
     )
     .expect("bind the peer")
 }
@@ -191,10 +194,15 @@ struct Rig {
 /// Start a generation that lists the keyboard as `online`, and connect its
 /// configured peer.
 async fn rig(online: bool) -> Rig {
+    rig_syncing(online, None).await
+}
+
+/// [`rig`] with the clipboard the generation syncs.
+async fn rig_syncing(online: bool, clipboard: Option<Arc<dyn Clipboard>>) -> Rig {
     let local = MachineIdentity::generate().expect("local identity");
     let remote = MachineIdentity::generate().expect("peer identity");
     let local_key = local.public_key();
-    let host = Host::start(local, remote.public_key(), None, online);
+    let host = Host::start(local, remote.public_key(), None, online, clipboard);
     let snapshot = host.observable.snapshot().flow;
     assert!(snapshot.enabled);
     assert_eq!(snapshot.peers.len(), 1);
@@ -325,7 +333,7 @@ async fn the_first_state_of_a_replacement_connection_takes_no_device() {
     let remote_key = remote.public_key();
     let peer = bind_peer(remote, local_key);
     let address = peer.local_addr().expect("a bound endpoint has an address");
-    let host = Host::start(local, remote_key, Some(address), true);
+    let host = Host::start(local, remote_key, Some(address), true, None);
     let dialed = tokio::time::timeout(WAIT, peer.accept())
         .await
         .expect("the runtime dials in time")

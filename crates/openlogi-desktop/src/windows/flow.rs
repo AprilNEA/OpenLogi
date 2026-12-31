@@ -30,7 +30,7 @@ use openlogi_ipc::{FlowEdgeOff, FlowLinkState};
 use crate::state::{
     AppState, FlowDeviceRow, FlowHealth, FlowHost, FlowIssue, FlowReadiness, StateEvent,
 };
-use crate::ui::components::{Toggle, toggle_row};
+use crate::ui::components::Toggle;
 use crate::ui::theme::{self, Palette, Typography as _};
 use crate::windows::{self, AuxWindow};
 
@@ -57,6 +57,8 @@ struct FlowModel {
     readiness: FlowReadiness,
     devices: Vec<FlowDeviceRow>,
     peers: Vec<PeerModel>,
+    /// See [`FlowView::syncs_clipboard`].
+    syncs_clipboard: bool,
 }
 
 struct PeerModel {
@@ -70,7 +72,7 @@ struct PeerModel {
 }
 
 impl FlowModel {
-    fn read(state: &AppState) -> Self {
+    fn read(state: &AppState, syncs_clipboard: bool) -> Self {
         let config = state.flow_config().clone();
         let readiness = state.flow_readiness();
         let peers = config
@@ -94,6 +96,7 @@ impl FlowModel {
             config,
             readiness,
             peers,
+            syncs_clipboard,
         }
     }
 
@@ -107,6 +110,8 @@ pub struct FlowView {
     focus_handle: FocusHandle,
     /// The computer the inspector shows.
     selected: FlowHost,
+    /// Whether the agent can sync the clipboard on this operating system.
+    syncs_clipboard: bool,
     /// The Add Computer dialog's form, while the dialog is open.
     pairing: Option<Entity<pairing::PairingForm>>,
     appearance_obs: Option<Subscription>,
@@ -144,6 +149,7 @@ impl FlowView {
         Self {
             focus_handle,
             selected: FlowHost::This,
+            syncs_clipboard: openlogi_clipboard::available(),
             pairing: None,
             appearance_obs: None,
             state_obs,
@@ -169,7 +175,8 @@ impl Render for FlowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         theme::apply_ui_scale(window, cx);
         let pal = theme::palette(cx);
-        let model = AppState::try_read(cx).map(FlowModel::read);
+        let model =
+            AppState::try_read(cx).map(|state| FlowModel::read(state, self.syncs_clipboard));
         // A forgotten peer cannot stay selected.
         if let (FlowHost::Peer(name), Some(model)) = (&self.selected, &model)
             && model.peer(name).is_none()
@@ -251,8 +258,7 @@ fn toolbar(model: &FlowModel, pal: Palette, cx: &Context<FlowView>) -> impl Into
         )
 }
 
-/// The readiness summary, the trigger choice, and what else goes along, under
-/// the arrangement.
+/// The readiness summary and the trigger choice, under the arrangement.
 fn footer(model: &FlowModel, pal: Palette) -> impl IntoElement {
     let require_modifier = model.config.require_modifier;
     v_flex()
@@ -297,20 +303,6 @@ fn footer(model: &FlowModel, pal: Palette) -> impl IntoElement {
                         }),
                 ),
         )
-        .when(openlogi_clipboard::available(), |footer| {
-            footer.child(toggle_row(
-                "flow-clipboard",
-                pal,
-                tr!("flow.clipboard"),
-                tr!("flow.clipboard_description"),
-                Toggle::new("flow-clipboard")
-                    .selected(model.config.clipboard)
-                    .on_change(|synced, _, cx| {
-                        let synced = *synced;
-                        AppState::apply(cx, |state| state.commit_flow_clipboard(synced));
-                    }),
-            ))
-        })
 }
 
 /// What Flow does now, and what keeps each peer that does not work from

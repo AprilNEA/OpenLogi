@@ -1,8 +1,7 @@
 //! Windows clipboard text through `CF_UNICODETEXT`.
 //!
-//! The clipboard is opened without an owner window: only delayed rendering
-//! needs one, and this renders immediately. Windows synthesizes `CF_TEXT` and
-//! `CF_OEMTEXT` from the Unicode text for readers that want them.
+//! Windows synthesizes `CF_TEXT` and `CF_OEMTEXT` from the Unicode text for
+//! readers that want them.
 //!
 //! A program marks text it does not want clipboard tools to keep or pass on by
 //! placing [further formats][formats] beside it.
@@ -19,7 +18,7 @@ use std::ptr;
 use std::thread;
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL};
+use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL, HWND};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
     IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
@@ -28,6 +27,7 @@ use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE};
 use windows_sys::core::{PCWSTR, w};
 
 use crate::{ClipboardError, ClipboardText};
@@ -55,7 +55,7 @@ pub(crate) fn read_text(max_bytes: usize) -> Result<ClipboardText, ClipboardErro
     if !is_available(format) {
         return Ok(ClipboardText::Absent);
     }
-    let open = OpenClipboardGuard::open()?;
+    let open = OpenClipboardGuard::open(ptr::null_mut())?;
     if is_private(&open)? {
         return Ok(ClipboardText::Private);
     }
@@ -83,7 +83,8 @@ pub(crate) fn replace_text(
     Locked::new(memory.0)?.units_mut()[..units.len()].copy_from_slice(&units);
 
     let format = u32::from(CF_UNICODETEXT);
-    let open = OpenClipboardGuard::open()?;
+    let owner = OwnerWindow::create()?;
+    let open = OpenClipboardGuard::open(owner.0)?;
     // Only now: opening waits for a program that is just placing a copy.
     if change_count() != unchanged_since {
         return Ok(None);
@@ -102,8 +103,9 @@ pub(crate) fn replace_text(
         }
         memory.hand_over();
     }
-    // Closed first, in case that counts as a change too.
+    // Let go first, in case that counts as a change too.
     drop(open);
+    drop(owner);
     Ok(Some(change_count()))
 }
 
@@ -196,11 +198,12 @@ fn os_error(operation: &'static str) -> ClipboardError {
 struct OpenClipboardGuard(PhantomData<*const ()>);
 
 impl OpenClipboardGuard {
-    fn open() -> Result<Self, ClipboardError> {
+    /// Opens the clipboard for `window`, which owns what is placed on it. Null
+    /// is enough to read.
+    fn open(window: HWND) -> Result<Self, ClipboardError> {
         for attempt in 1..=OPEN_ATTEMPTS {
-            // SAFETY: a null owner ties the open clipboard to this task, which
-            // immediate rendering allows; the call takes nothing else.
-            if unsafe { OpenClipboard(ptr::null_mut()) } != 0 {
+            // SAFETY: `window` is null or a live window of this thread.
+            if unsafe { OpenClipboard(window) } != 0 {
                 return Ok(Self(PhantomData));
             }
             if attempt < OPEN_ATTEMPTS {
@@ -216,6 +219,47 @@ impl Drop for OpenClipboardGuard {
         // SAFETY: the guard exists only while this thread holds the clipboard
         // open.
         unsafe { CloseClipboard() };
+    }
+}
+
+/// An invisible window of this thread to own what is placed on the clipboard.
+/// Without an owner, Windows [refuses data][empty] once the clipboard was
+/// emptied. Text already placed outlives the window.
+///
+/// [empty]: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-emptyclipboard#remarks
+struct OwnerWindow(HWND);
+
+impl OwnerWindow {
+    fn create() -> Result<Self, ClipboardError> {
+        // SAFETY: the class name is a predefined one from `w!`, and a
+        // message-only window may leave every other pointer null.
+        let window = unsafe {
+            CreateWindowExW(
+                0,
+                w!("STATIC"),
+                ptr::null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null(),
+            )
+        };
+        if window.is_null() {
+            return Err(os_error("window creation"));
+        }
+        Ok(Self(window))
+    }
+}
+
+impl Drop for OwnerWindow {
+    fn drop(&mut self) {
+        // SAFETY: this thread created the window and nothing else destroys it.
+        unsafe { DestroyWindow(self.0) };
     }
 }
 

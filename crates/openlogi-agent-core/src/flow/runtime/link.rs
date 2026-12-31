@@ -130,7 +130,7 @@ async fn serve(
                     match inbound.read().await {
                         Ok(NotificationEvent::Notification(envelope)) => match envelope.kind {
                             FrameKind::ClipboardAnnounce => {
-                                clipboard.announced(connection, &envelope).await;
+                                clipboard.announced(connection, &envelope);
                             }
                             _ => {
                                 let _ = events.send(Event::Notification { peer, envelope }).await;

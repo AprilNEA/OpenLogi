@@ -1,12 +1,17 @@
 //! Copied text goes with the pointer between two running generations.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use openlogi_clipboard::ClipboardText;
+use openlogi_flow::clipboard::TextOffer;
+use openlogi_flow::frame::FrameKind;
+use openlogi_flow::transport::message_envelope;
 
 use super::bolt_round_trip::{
     KEYBOARD_UNIT, LEFT, MOUSE_UNIT, NOWHERE, Pair, RIGHT, cross, listed, wait_for_local_hold,
 };
+use super::{WAIT, call, rig_syncing};
 use crate::flow::runtime::clipboard::Clipboard;
 use crate::flow::runtime::clipboard::test_support::FakeClipboard;
 
@@ -126,4 +131,39 @@ async fn a_keyboard_that_follows_brings_no_text() {
     left.wait_for("copied on the right").await;
     assert_eq!((left.writes(), right.writes()), (1, 1));
     pair.stop().await;
+}
+
+/// The peer never answers the first fetch and announces more than can wait for
+/// the clipboard. Its handoff request still gets an answer before the peer gives
+/// up on it, which it does after 2 s.
+#[tokio::test]
+async fn a_handoff_does_not_wait_for_the_clipboard() {
+    let clipboard = FakeClipboard::holding_text("older");
+    let rig = rig_syncing(false, Some(clipboard)).await;
+    let announce = |sequence| {
+        let offer = TextOffer::new(sequence, format!("text {sequence}")).unwrap();
+        message_envelope(FrameKind::ClipboardAnnounce, &offer.announce()).unwrap()
+    };
+    tokio::time::timeout(WAIT, rig.connection.notify(announce(1)))
+        .await
+        .expect("the announce is sent in time")
+        .unwrap();
+    let _unanswered = tokio::time::timeout(WAIT, rig.connection.accept_rpc())
+        .await
+        .expect("the text is fetched in time")
+        .unwrap();
+    for sequence in 2..=40 {
+        tokio::time::timeout(WAIT, rig.connection.notify(announce(sequence)))
+            .await
+            .expect("the announce is sent in time")
+            .unwrap();
+    }
+    // The request must not overtake the announces.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let accept = tokio::time::timeout(Duration::from_secs(2), call(&rig.connection, 41))
+        .await
+        .expect("the handoff is answered while the fetch waits");
+    assert_eq!(accept.transfer_id, 41);
+    rig.host.stop().await;
 }

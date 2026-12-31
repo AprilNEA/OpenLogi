@@ -790,6 +790,11 @@ async fn bulk_rpc_streams_head_chunks_and_terminal_frame() -> TestResult {
     Ok(())
 }
 
+/// `exchange`, or an error when the other side leaves it waiting.
+async fn in_time<T>(exchange: impl Future<Output = T>) -> TestResult<T> {
+    Ok(tokio::time::timeout(Duration::from_secs(5), exchange).await?)
+}
+
 #[tokio::test]
 async fn clipboard_text_round_trips_through_announce_fetch_and_serve() -> TestResult {
     let pair = ConnectedPair::trusted_clipboard().await?;
@@ -804,7 +809,9 @@ async fn clipboard_text_round_trips_through_announce_fetch_and_serve() -> TestRe
             &offer.announce(),
         )?)
         .await?;
-    let NotificationEvent::Notification(announce) = pair.second.accept_notification().await? else {
+    let NotificationEvent::Notification(announce) =
+        in_time(pair.second.accept_notification()).await??
+    else {
         return Err("ClipboardAnnounce was dropped".into());
     };
     let Announced::Text(announced) =
@@ -820,7 +827,8 @@ async fn clipboard_text_round_trips_through_announce_fetch_and_serve() -> TestRe
         };
         TestResult::Ok(serve_fetch(rpc, Some(&offer)).await?)
     };
-    let (served, fetched) = tokio::join!(serve, fetch_text(&pair.second, &announced));
+    let (served, fetched) =
+        in_time(async { tokio::join!(serve, fetch_text(&pair.second, &announced)) }).await?;
     assert_eq!(served?, Served::Sent { sequence: 1 });
     assert_eq!(fetched?, text);
     Ok(())
@@ -841,7 +849,8 @@ async fn a_fetch_for_a_superseded_clipboard_generation_is_refused() -> TestResul
         };
         TestResult::Ok(serve_fetch(rpc, Some(&current)).await?)
     };
-    let (served, fetched) = tokio::join!(serve, fetch_text(&pair.second, &announced));
+    let (served, fetched) =
+        in_time(async { tokio::join!(serve, fetch_text(&pair.second, &announced)) }).await?;
     assert_eq!(served?, Served::Refused);
     assert!(
         matches!(
@@ -921,7 +930,8 @@ async fn a_transfer_longer_than_its_announce_is_rejected() -> TestResult {
     };
     // The fetcher stops reading at the first excess byte, so the serving side
     // may see its stream stopped; only the fetcher's verdict matters here.
-    let (_served, fetched) = tokio::join!(serve, fetch_text(&pair.second, &announced));
+    let (_served, fetched) =
+        in_time(async { tokio::join!(serve, fetch_text(&pair.second, &announced)) }).await?;
     assert!(
         matches!(fetched, Err(FetchError::Invalid(_))),
         "excess text must fail the fetch, got {fetched:?}"

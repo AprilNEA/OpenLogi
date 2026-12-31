@@ -92,9 +92,9 @@ impl Link {
     }
 
     /// The peer announces `offer` to `sync`.
-    async fn announce(&self, sync: &ClipboardSync, offer: &TextOffer) {
+    fn announce(&self, sync: &ClipboardSync, offer: &TextOffer) {
         let envelope = message_envelope(FrameKind::ClipboardAnnounce, &offer.announce()).unwrap();
-        sync.announced(Arc::clone(&self.ours), &envelope).await;
+        sync.announced(Arc::clone(&self.ours), &envelope);
     }
 }
 
@@ -190,7 +190,7 @@ async fn announced_text_replaces_what_was_copied_here_before() {
     let (sync, link) = synced(&clipboard).await;
     let offered = offer(1, "from the peer");
 
-    link.announce(&sync, &offered).await;
+    link.announce(&sync, &offered);
     answer(link.next_fetch().await, &offered).await;
     clipboard.wait_for("from the peer").await;
 }
@@ -203,7 +203,7 @@ async fn text_already_here_is_not_replaced() {
     let (sync, link) = synced(&clipboard).await;
     let offered = offer(1, "same on both");
 
-    link.announce(&sync, &offered).await;
+    link.announce(&sync, &offered);
     answer(link.next_fetch().await, &offered).await;
     sync.offer(&link.ours);
     let announce = tokio::time::timeout(QUIET, link.peer.accept_notification()).await;
@@ -217,7 +217,7 @@ async fn text_copied_here_during_a_fetch_is_kept() {
     let (sync, link) = synced(&clipboard).await;
     let offered = offer(1, "from the peer");
 
-    link.announce(&sync, &offered).await;
+    link.announce(&sync, &offered);
     let fetch = link.next_fetch().await;
     clipboard.copy(text("copied here"));
     answer(fetch, &offered).await;
@@ -232,9 +232,9 @@ async fn text_copied_here_while_a_fetch_waits_its_turn_is_kept() {
     let (sync, link) = synced(&clipboard).await;
     let (first, second) = (offer(1, "first"), offer(2, "second"));
 
-    link.announce(&sync, &first).await;
+    link.announce(&sync, &first);
     let fetch = link.next_fetch().await;
-    link.announce(&sync, &second).await;
+    link.announce(&sync, &second);
     clipboard.copy(text("copied here"));
     answer(fetch, &first).await;
     answer(link.next_fetch().await, &second).await;
@@ -247,9 +247,9 @@ async fn a_newer_announce_wins_over_the_text_being_fetched() {
     let (sync, link) = synced(&clipboard).await;
     let (first, second) = (offer(1, "first"), offer(2, "second"));
 
-    link.announce(&sync, &first).await;
+    link.announce(&sync, &first);
     let fetch = link.next_fetch().await;
-    link.announce(&sync, &second).await;
+    link.announce(&sync, &second);
     answer(fetch, &first).await;
     answer(link.next_fetch().await, &second).await;
     clipboard.wait_for("second").await;

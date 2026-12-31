@@ -1,11 +1,7 @@
 //! The Windows backend against a real clipboard: the one of the logon
 //! session's non-interactive window station, so the signed-in user's clipboard
 //! (`WinSta0`'s) is never touched. Entering refuses `WinSta0` outright, and
-//! the station's clipboard is emptied before and after the test.
-//!
-//! Ignored by default because it changes the process window station, which
-//! some sessions refuse. Run it with
-//! `cargo test -p openlogi-clipboard --test windows_round_trip -- --ignored`.
+//! the station's clipboard is emptied before and after each test.
 #![cfg(target_os = "windows")]
 #![expect(
     clippy::tests_outside_test_module,
@@ -31,10 +27,10 @@ use windows_sys::Win32::System::DataExchange::{
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 use windows_sys::Win32::System::StationsAndDesktops::{
-    CreateDesktopW, CreateWindowStationW, GetProcessWindowStation, GetUserObjectInformationW,
-    HWINSTA, SetProcessWindowStation, SetThreadDesktop, UOI_NAME,
+    CreateDesktopW, CreateWindowStationW, GetProcessWindowStation, GetThreadDesktop,
+    GetUserObjectInformationW, HDESK, HWINSTA, SetProcessWindowStation, SetThreadDesktop, UOI_NAME,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
 /// The interactive window station, whose clipboard is the user's.
 const INTERACTIVE_STATION: &str = "WinSta0";
@@ -101,6 +97,31 @@ impl Drop for PrivateStation {
         // SAFETY: `previous` is the process's original, still-open station.
         // The other station and the desktop close with the process.
         unsafe { SetProcessWindowStation(self.previous) };
+    }
+}
+
+/// The desktop a thread is on. A new thread starts on the process's first one,
+/// and its windows would then belong to the user's window station.
+struct ThreadDesktop(HDESK);
+
+// SAFETY: a desktop handle is valid on every thread of the process.
+unsafe impl Send for ThreadDesktop {}
+
+impl ThreadDesktop {
+    fn current() -> Self {
+        // SAFETY: takes nothing.
+        let thread = unsafe { GetCurrentThreadId() };
+        // SAFETY: `thread` is this thread.
+        Self(unsafe { GetThreadDesktop(thread) })
+    }
+
+    /// Puts the calling thread on it. The thread must have no windows or hooks.
+    fn join(self) -> io::Result<()> {
+        // SAFETY: the desktop is live for as long as the thread it came from.
+        if unsafe { SetThreadDesktop(self.0) } == 0 {
+            return Err(failed("SetThreadDesktop"));
+        }
+        Ok(())
     }
 }
 
@@ -176,12 +197,8 @@ struct OtherProgram;
 
 impl OtherProgram {
     fn open() -> io::Result<Self> {
-        // With a window: under Wine, two opens without one do not exclude each
-        // other.
-        // SAFETY: takes nothing.
-        let window = unsafe { GetDesktopWindow() };
-        // SAFETY: the desktop window outlives the call.
-        if unsafe { OpenClipboard(window) } == 0 {
+        // SAFETY: a null window is valid for an immediate open.
+        if unsafe { OpenClipboard(ptr::null_mut()) } == 0 {
             return Err(failed("OpenClipboard"));
         }
         Ok(Self)
@@ -233,7 +250,6 @@ fn mark(name: &str, value: u16) -> io::Result<()> {
 }
 
 #[test]
-#[ignore = "changes the process window station; run explicitly"]
 fn text_round_trips_through_a_private_clipboard() {
     on_a_separate_clipboard(|| {
         assert_eq!(read_text(64).expect("read empty"), ClipboardText::Absent);
@@ -259,7 +275,6 @@ fn text_round_trips_through_a_private_clipboard() {
 }
 
 #[test]
-#[ignore = "changes the process window station; run explicitly"]
 fn text_its_program_keeps_private_is_not_read() {
     on_a_separate_clipboard(|| {
         for (format, dword) in [
@@ -267,7 +282,8 @@ fn text_its_program_keeps_private_is_not_read() {
             ("Clipboard Viewer Ignore", 1),
             ("CanUploadToCloudClipboard", 0),
         ] {
-            write_text("hunter2").expect("write text");
+            // Other text than before: the same text would keep the last mark.
+            write_text(format).expect("write text");
             mark(format, dword).expect("mark the text");
             assert_eq!(
                 read_text(64).expect("read marked text"),
@@ -276,15 +292,16 @@ fn text_its_program_keeps_private_is_not_read() {
             );
         }
         // Replacing the text drops the marks, and neither of these is one.
+        write_text("unmarked").expect("write text");
         for (format, dword) in [
             ("CanUploadToCloudClipboard", 1),
             ("CanIncludeInClipboardHistory", 0),
         ] {
-            write_text("copied").expect("write text");
+            write_text(format).expect("write text");
             mark(format, dword).expect("mark the text");
             assert_eq!(
                 read_text(64).expect("read text"),
-                ClipboardText::Text("copied".to_owned()),
+                ClipboardText::Text(format.to_owned()),
                 "{format} = {dword}"
             );
         }
@@ -293,7 +310,6 @@ fn text_its_program_keeps_private_is_not_read() {
 }
 
 #[test]
-#[ignore = "changes the process window station; run explicitly"]
 fn a_later_copy_is_not_replaced() {
     on_a_separate_clipboard(|| {
         write_text("older").expect("write text");
@@ -314,7 +330,6 @@ fn a_later_copy_is_not_replaced() {
 }
 
 #[test]
-#[ignore = "changes the process window station; run explicitly"]
 fn text_already_there_keeps_its_other_formats() {
     on_a_separate_clipboard(|| {
         write_text("same").expect("write text");
@@ -334,13 +349,16 @@ fn text_already_there_keeps_its_other_formats() {
 /// Opening the clipboard waits for a program that has it open, and that program
 /// can be placing what the user just copied.
 #[test]
-#[ignore = "changes the process window station; run explicitly"]
 fn a_copy_that_finishes_while_the_replacement_waits_is_kept() {
     on_a_separate_clipboard(|| {
         write_text("older").expect("write text");
         let before = change_count();
         let other = OtherProgram::open().expect("open the clipboard");
-        let replacing = thread::spawn(move || replace_text("from a peer", before));
+        let desktop = ThreadDesktop::current();
+        let replacing = thread::spawn(move || {
+            desktop.join().expect("join the test's desktop");
+            replace_text("from a peer", before)
+        });
         // Long enough to try, and shorter than the tries go on.
         thread::sleep(Duration::from_millis(40));
         assert!(!replacing.is_finished(), "it waits for the other program");

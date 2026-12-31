@@ -161,7 +161,9 @@ impl ClipboardSync {
 
     /// Take the peer's `ClipboardAnnounce`. The newest one supersedes every
     /// fetch still pending, whatever it announces.
-    pub(super) async fn announced(&self, connection: Arc<FlowConnection>, envelope: &Envelope) {
+    /// Never waits: the connection reads only so many messages at once, and a
+    /// handoff request must not queue behind the clipboard.
+    pub(super) fn announced(&self, connection: Arc<FlowConnection>, envelope: &Envelope) {
         let Some(running) = &self.running else {
             return;
         };
@@ -190,8 +192,9 @@ impl ClipboardSync {
                     announced,
                     ticket,
                 };
-                // The worker is gone only when the generation stops.
-                let _ = running.jobs.send(job).await;
+                if running.jobs.try_send(job).is_err() {
+                    debug!("clipboard sync is behind; Flow clipboard text not fetched");
+                }
             }
             Announced::TooLarge => debug!("Flow clipboard text over the size limit skipped"),
             Announced::NoText => {}
