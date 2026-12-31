@@ -59,6 +59,9 @@ pub(super) fn execute(action: &Action) {
     }
 }
 
+/// The evdev code after `BTN_TASK`, emitted for extra mouse button 9.
+const BTN_9: KeyCode = KeyCode::new(0x118);
+
 fn mouse_button_code(button: MouseButton) -> KeyCode {
     match button {
         MouseButton::Left => KeyCode::BTN_LEFT,
@@ -66,6 +69,13 @@ fn mouse_button_code(button: MouseButton) -> KeyCode {
         MouseButton::Middle => KeyCode::BTN_MIDDLE,
         MouseButton::Back => KeyCode::BTN_SIDE,
         MouseButton::Forward => KeyCode::BTN_EXTRA,
+        // The evdev mouse-button codes after BTN_EXTRA, in order, so X11
+        // (libinput: BTN_SIDE + n -> button 8 + n) sees a contiguous run.
+        // 0x118 has no named constant but is still in the BTN_MOUSE range.
+        MouseButton::Button6 => KeyCode::BTN_FORWARD,
+        MouseButton::Button7 => KeyCode::BTN_BACK,
+        MouseButton::Button8 => KeyCode::BTN_TASK,
+        MouseButton::Button9 => BTN_9,
     }
 }
 
@@ -125,6 +135,7 @@ fn dispatch_media(key: MediaKey) {
         MediaKey::VolumeUp => press_key(&[], KeyCode::KEY_VOLUMEUP),
         MediaKey::VolumeDown => press_key(&[], KeyCode::KEY_VOLUMEDOWN),
         MediaKey::Mute => press_key(&[], KeyCode::KEY_MUTE),
+        MediaKey::MicrophoneMute => press_key(&[], KeyCode::KEY_MICMUTE),
     }
 }
 
@@ -537,11 +548,12 @@ const KEY_CAPABILITIES: &[KeyCode] = &[
     KeyCode::KEY_F17, KeyCode::KEY_F18, KeyCode::KEY_F19, KeyCode::KEY_F20,
     KeyCode::KEY_SYSRQ,
     KeyCode::KEY_PLAYPAUSE, KeyCode::KEY_NEXTSONG, KeyCode::KEY_PREVIOUSSONG,
-    KeyCode::KEY_VOLUMEUP,  KeyCode::KEY_VOLUMEDOWN, KeyCode::KEY_MUTE,
-    // The side pair must be registered here or the kernel silently drops their
-    // events.
+    KeyCode::KEY_VOLUMEUP,  KeyCode::KEY_VOLUMEDOWN, KeyCode::KEY_MUTE, KeyCode::KEY_MICMUTE,
+    // The extra buttons must be registered here or the kernel silently drops
+    // their events.
     KeyCode::BTN_LEFT, KeyCode::BTN_RIGHT, KeyCode::BTN_MIDDLE,
-    KeyCode::BTN_SIDE, KeyCode::BTN_EXTRA,
+    KeyCode::BTN_SIDE, KeyCode::BTN_EXTRA, KeyCode::BTN_FORWARD,
+    KeyCode::BTN_BACK, KeyCode::BTN_TASK,  BTN_9,
 ];
 
 fn build() -> io::Result<VirtualDevice> {
@@ -1617,6 +1629,10 @@ mod tests {
             (MouseButton::Middle, KeyCode::BTN_MIDDLE),
             (MouseButton::Back, KeyCode::BTN_SIDE),
             (MouseButton::Forward, KeyCode::BTN_EXTRA),
+            (MouseButton::Button6, KeyCode::BTN_FORWARD),
+            (MouseButton::Button7, KeyCode::BTN_BACK),
+            (MouseButton::Button8, KeyCode::BTN_TASK),
+            (MouseButton::Button9, KeyCode::new(0x118)),
         ] {
             assert!(KEY_CAPABILITIES.contains(&code), "{code:?} not registered");
             for (phase, value) in [(KeyPhase::Down, 1), (KeyPhase::Up, 0)] {

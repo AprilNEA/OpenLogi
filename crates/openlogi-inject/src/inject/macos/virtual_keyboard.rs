@@ -37,7 +37,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use core_graphics::event::CGEventFlags;
 
-use super::KeyPhase;
+use super::super::KeyPhase;
+use super::keyboard::post_cg_key_phase;
 use super::keycode::{hid_usage_to_macos, macos_to_hid_usage};
 use device::Device;
 
@@ -235,7 +236,7 @@ pub(super) fn tap(vk: u16, flags: CGEventFlags) -> bool {
 /// follow.
 fn settle(offered: Offer, slot: MutexGuard<'_, Option<Installed<SlotSink>>>) -> bool {
     for (vk, flags) in repress_edges(offered.stranded) {
-        super::post_cg_key_phase(vk, flags, KeyPhase::Down);
+        post_cg_key_phase(vk, flags, KeyPhase::Down);
     }
     drop(slot);
     offered.carried

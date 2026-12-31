@@ -15,6 +15,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use super::device::{default_true, is_true};
 use crate::device_order::PhysicalDeviceKey;
 
 /// Key in `peer_channels` that names this machine's own Easy-Switch slot.
@@ -255,16 +256,34 @@ impl From<FlowHostSlot> for u8 {
 /// - device keys are unique physical-device keys;
 /// - each device has a `self` slot, maps only configured peers, and uses each
 ///   slot at most once.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "FlowConfigParts", into = "FlowConfigParts")]
 pub struct FlowConfig {
     /// Whether Flow handoff is enabled. Carries no invariant.
     pub enabled: bool,
     /// Whether Control must be held to cross an edge. Carries no invariant.
     pub require_modifier: bool,
+    /// Whether text copied on this machine goes with the pointer to the peer
+    /// it crosses to, and text that comes with it from a peer replaces this
+    /// machine's clipboard. Both machines must have it on. Carries no
+    /// invariant.
+    pub clipboard: bool,
     peers: Vec<FlowPeer>,
     layout: Vec<FlowLayout>,
     devices: Vec<FlowDevice>,
+}
+
+impl Default for FlowConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            require_modifier: false,
+            clipboard: true,
+            peers: Vec::new(),
+            layout: Vec::new(),
+            devices: Vec::new(),
+        }
+    }
 }
 
 impl FlowConfig {
@@ -272,6 +291,17 @@ impl FlowConfig {
     #[must_use]
     pub fn is_default(&self) -> bool {
         self == &Self::default()
+    }
+
+    /// Whether `other` keeps the same connections open. Two computers agree on
+    /// clipboard sync when they connect. Every other setting only decides what
+    /// this computer does with a connection, so a change to one does not have
+    /// to end it.
+    #[must_use]
+    pub fn has_same_connections(&self, other: &Self) -> bool {
+        self.enabled == other.enabled
+            && self.clipboard == other.clipboard
+            && self.peers == other.peers
     }
 
     /// Trusted peer machines.
@@ -304,6 +334,7 @@ impl FlowConfig {
         FlowConfigParts {
             enabled: self.enabled,
             require_modifier: self.require_modifier,
+            clipboard: self.clipboard,
             peers: self.peers,
             layout: self.layout,
             devices: self.devices,
@@ -319,6 +350,7 @@ impl TryFrom<FlowConfigParts> for FlowConfig {
         Ok(Self {
             enabled: parts.enabled,
             require_modifier: parts.require_modifier,
+            clipboard: parts.clipboard,
             peers: parts.peers,
             layout: parts.layout,
             devices: parts.devices,
@@ -374,7 +406,7 @@ fn validate(parts: &FlowConfigParts) -> Result<(), FlowConfigError> {
 }
 
 /// Unvalidated `[flow]` contents: the persisted shape and the editing form.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FlowConfigParts {
     /// Whether Flow handoff is enabled.
@@ -383,6 +415,10 @@ pub struct FlowConfigParts {
     /// Whether Control must be held to cross a configured screen edge.
     #[serde(default)]
     pub require_modifier: bool,
+    /// Whether copied text goes with the pointer. On unless turned off, and
+    /// written only then.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub clipboard: bool,
     /// Trusted peer machines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peers: Vec<FlowPeer>,
@@ -392,6 +428,12 @@ pub struct FlowConfigParts {
     /// Devices that participate in Flow and their Easy-Switch slots.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<FlowDevice>,
+}
+
+impl Default for FlowConfigParts {
+    fn default() -> Self {
+        FlowConfig::default().into_parts()
+    }
 }
 
 /// One trusted Flow peer and its optional manual address hints.

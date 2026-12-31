@@ -1,0 +1,48 @@
+# Proofs
+
+Lean 4 models of a few OpenLogi algorithms, and machine-checked proofs about them. This is a Lake project of its own: Cargo does not build it, and no shipped binary depends on it.
+
+A proof covers the model, not the Rust code. Each model names the Rust source it describes; when that source changes, update the model in the same pull request.
+
+| Module | Claim | Holds when |
+|---|---|---|
+| `DeviceLocks` | Device reads and writes never deadlock, for any number of devices and requests | Device I/O has a deadline, and the other assumptions listed in `Model.lean` hold |
+| `Leaders/Mouse` | The leader lines on one side of the mouse never cross, and every control gets a card | Every control is on the model, and no two cards share a height |
+| `Leaders/Keyboard` | The leader lines of a keyboard never cross, and every key gets a card | Every key is on the image, and the measurements satisfy `Board.Valid` |
+| `Leaders/Above` | A leader line passes a row of keys at least `KEY_CLEARANCE` to the side of each of them, or half of the narrowest gap between them where that is less | Always |
+| `GlideCurve` | A momentum glide covers `startSpeed * length`, for every shape and frame rate | Always, up to rounding |
+| `CursorEntry` | A cursor that arrives through Flow lands on a display, away from every exposed edge | Displays do not overlap and are more than 3 units wide and high; every exposed edge on the entry side is longer than 2 units |
+
+`CursorEntry.sliver_touches_edge` shows that the last condition is needed: when two displays are 2 units out of line, a cursor can enter through the sliver between them and touch the edge around the corner.
+
+A leader that only touches another one does not count as a crossing, in the models as in `routes_cross`.
+
+The models use rational or real numbers, so no proof says anything about floating-point rounding.
+
+## Layout
+
+```
+proofs/
+  lakefile.toml           dependencies and Lean options
+  lean-toolchain          the Lean version, tied to the Mathlib tag in lakefile.toml
+  OpenLogi/
+    DeviceLocks/          Model.lean, then one file per theorem
+    Leaders/              Model.lean, Uncross.lean and Above.lean for one edge of cards, then one file per device
+    GlideCurve.lean       model and theorems in one file
+    CursorEntry.lean      model and theorems in one file
+```
+
+A topic starts as one file. Give it a directory when the model needs review against Rust separately from the proofs: reviewers compare `Model.lean` with the Rust source and read the theorem statements, and Lean checks the rest.
+
+## Build and check
+
+Install [elan](https://github.com/leanprover/elan), then run from this directory:
+
+```sh
+lake exe cache get    # download prebuilt Mathlib; about 8 GB on disk
+lake build --wfail    # fails on `sorry` and on linter warnings
+lake lint             # unused arguments, missing doc strings
+lake check            # replays the proofs in the kernel, rejects added axioms
+```
+
+Run the first three while you work. `lake lint` takes about 18 GB of memory for the whole project; `lake lint -- OpenLogi.GlideCurve` checks one module in 3 GB. `lake check` needs [bubblewrap](https://github.com/containers/bubblewrap), so it runs only on Linux, and takes about 13 minutes. CI runs all of them when this directory changes, as the `lean proofs` job; `cargo xtask ci lean` runs that job locally.

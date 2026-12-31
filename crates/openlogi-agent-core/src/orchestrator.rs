@@ -353,6 +353,22 @@ impl Orchestrator {
         self.publish_capture_plans();
         previous != self.mouse_context().1
     }
+
+    /// Whether the user enabled the persistent microphone badge, and its locale.
+    #[must_use]
+    pub fn microphone_indicator_settings(
+        &self,
+    ) -> (
+        bool,
+        openlogi_core::config::MicrophoneIndicatorAppearance,
+        Option<String>,
+    ) {
+        (
+            self.config.app_settings.microphone_mute_indicator,
+            self.config.app_settings.microphone_indicator_appearance(),
+            self.config.app_settings.language.clone(),
+        )
+    }
 }
 
 #[cfg(test)]

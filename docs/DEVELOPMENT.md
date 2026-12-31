@@ -284,6 +284,7 @@ crates/
   openlogi-assets/  device-render registry schema + cached HTTP fetch from OpenLogi asset mirrors
   openlogi-cli/     CLI implementation: command tree + `run()`, called by the `openlogi` binary
   openlogi-flow/    Flow protobuf protocol, framing, pairing, identity, and QUIC transport
+  openlogi-clipboard/ Plain-text access to the OS clipboard, for Flow's clipboard sync
   openlogi-agent-core/  shared orchestration + the agent/GUI IPC contract
   openlogi-agent/   the `openlogi-agent` binary — background agent owning device I/O and the hook
   openlogi-hook/    OS mouse hook: macOS CGEventTap, Linux evdev/uinput, Windows WH_MOUSE_LL
@@ -291,6 +292,7 @@ crates/
                     the GPUI asset source, locale negotiation — gpui, no gpui-component
   openlogi-desktop/     the `openlogi-desktop` binary — GPUI + gpui-component IPC client
   openlogi-overlay/ the `openlogi-overlay` binary — the cursor-centred Actions Ring
+proofs/            Lean 4 models and proofs of selected algorithms; see proofs/README.md
 ```
 
 ## Agent guidance

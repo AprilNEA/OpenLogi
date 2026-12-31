@@ -40,7 +40,7 @@ impl AppState {
     #[must_use]
     pub fn current_easy_switch_load(&self) -> EasySwitchLoad {
         self.current_record()
-            .and_then(|record| self.pointer.reads.easy_switch_load(&record.device_key()))
+            .and_then(|record| self.pointer.reads.load(&record.device_key()))
             .cloned()
             .unwrap_or_default()
     }
@@ -138,7 +138,7 @@ impl AppState {
     }
 
     pub(crate) fn retry_easy_switch_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry_easy_switch(key);
+        self.pointer.reads.retry::<EasySwitchHosts>(key);
         StateEvent::EasySwitchChanged(key.clone()).into()
     }
 
@@ -156,7 +156,7 @@ impl AppState {
         };
         self.pointer
             .reads
-            .ensure_easy_switch(key, route, self.ipc_sender(), cx);
+            .ensure::<EasySwitchHosts>(key, route, self.ipc_sender(), cx);
     }
 }
 

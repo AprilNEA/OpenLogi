@@ -35,7 +35,7 @@ impl AppState {
     #[must_use]
     pub fn current_fn_lock_load(&self) -> FnLockLoad {
         self.current_record()
-            .and_then(|record| self.pointer.reads.fn_lock_load(&record.device_key()))
+            .and_then(|record| self.pointer.reads.load(&record.device_key()))
             .cloned()
             .unwrap_or_default()
     }
@@ -85,7 +85,7 @@ impl AppState {
             | FnLockLoad::Failed(_)
             | FnLockLoad::Unsupported(_) => None,
         };
-        self.pointer.reads.set_fn_lock_ready(
+        self.pointer.reads.set_ready(
             &device_key,
             FnLockState {
                 fn_lock,
@@ -108,12 +108,17 @@ impl AppState {
         result: Result<FnLockState, WriteError>,
     ) -> StateEvents {
         match result {
-            Ok(state) => self.pointer.reads.set_fn_lock_ready(key, state),
+            Ok(state) => self.pointer.reads.set_ready(key, state),
             Err(error) => {
                 warn!(%error, key = %key, "Fn-lock write did not land — re-reading the keyboard");
-                self.pointer.reads.refresh_fn_lock(key);
+                self.pointer.reads.refresh::<FnLockState>(key);
             }
         }
+        StateEvent::FnLockChanged(key.clone()).into()
+    }
+
+    pub(crate) fn retry_fn_lock_read(&mut self, key: &DeviceKey) -> StateEvents {
+        self.pointer.reads.retry::<FnLockState>(key);
         StateEvent::FnLockChanged(key.clone()).into()
     }
 
@@ -131,6 +136,6 @@ impl AppState {
         };
         self.pointer
             .reads
-            .ensure_fn_lock(key, route, self.ipc_sender(), cx);
+            .ensure::<FnLockState>(key, route, self.ipc_sender(), cx);
     }
 }
