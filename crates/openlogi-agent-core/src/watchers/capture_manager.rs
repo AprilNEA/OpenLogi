@@ -36,9 +36,15 @@ pub(super) fn has_pending_restores<'a>(
 pub(super) trait CaptureManager {
     type Published: Clone;
     type Event;
+    type Channels;
 
     /// Only called while host device I/O is allowed.
-    async fn reconcile(&mut self, requests: &ReceiverRequestState, published: &Self::Published);
+    async fn reconcile(
+        &mut self,
+        requests: &ReceiverRequestState,
+        published: &Self::Published,
+        channels: &Self::Channels,
+    );
 
     /// Returns whether the report calls for a reconcile.
     fn handle_session_event(
@@ -63,10 +69,12 @@ pub(super) trait CaptureManager {
         events: &mut mpsc::UnboundedReceiver<Self::Event>,
         receiver_requests: &watch::Receiver<ReceiverRequestState>,
         published: &watch::Receiver<Self::Published>,
+        channels: &Self::Channels,
     );
 }
 
 pub(super) struct ManagerInputs<M: CaptureManager> {
+    pub(super) channels: M::Channels,
     pub(super) published: watch::Receiver<M::Published>,
     /// These suspend capture on every device that pairing or a host transition
     /// takes.
@@ -95,6 +103,7 @@ pub(super) async fn run<M: CaptureManager>(
     inputs: ManagerInputs<M>,
 ) -> ManagerCompletion {
     let ManagerInputs {
+        channels,
         mut published,
         mut receiver_requests,
         mut registry_changes,
@@ -110,7 +119,7 @@ pub(super) async fn run<M: CaptureManager>(
             if device_io.allows_io() {
                 let requests = receiver_requests.borrow_and_update().clone();
                 let wanted = published.borrow_and_update().clone();
-                manager.reconcile(&requests, &wanted).await;
+                manager.reconcile(&requests, &wanted, &channels).await;
             }
         }
 
@@ -126,7 +135,7 @@ pub(super) async fn run<M: CaptureManager>(
 
             _ = &mut shutdown => {
                 manager
-                    .drain_for_shutdown(&mut events, &receiver_requests, &published)
+                    .drain_for_shutdown(&mut events, &receiver_requests, &published, &channels)
                     .await;
                 return ManagerCompletion::Graceful;
             }

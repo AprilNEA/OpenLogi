@@ -446,10 +446,10 @@ async fn each_published_keyboard_runs_its_own_session() {
         events,
     };
     let mut state = KeyboardManagerState::new(actions.dispatcher());
-    let both = [
+    let both = Arc::new(vec![
         spec_at("keyboard-a", target().route),
         spec_at("keypad", keypad_route()),
-    ];
+    ]);
 
     state
         .reconcile(&ReceiverRequestState::default(), &both, &channels)
@@ -466,7 +466,11 @@ async fn each_published_keyboard_runs_its_own_session() {
     }
 
     state
-        .reconcile(&ReceiverRequestState::default(), &both[..1], &channels)
+        .reconcile(
+            &ReceiverRequestState::default(),
+            &Arc::new(both[..1].to_vec()),
+            &channels,
+        )
         .await;
     assert!(
         state.slots[&target().route]
@@ -578,8 +582,8 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
         access: device_access,
         events,
     };
-    let published = [spec_at("keyboard-a", route.clone())];
-    let (_spec_tx, specs) = watch::channel(Arc::new(published.to_vec()));
+    let published = Arc::new(vec![spec_at("keyboard-a", route.clone())]);
+    let (_spec_tx, specs) = watch::channel(published.clone());
     let requests = access.subscribe_requests();
     let mut state = KeyboardManagerState::new(actions.dispatcher());
     let wait = Duration::from_secs(5);
@@ -807,7 +811,7 @@ impl UnreachableKeyboard {
         self.state
             .reconcile(
                 &ReceiverRequestState::default(),
-                std::slice::from_ref(spec),
+                &Arc::new(vec![spec.clone()]),
                 &self.channels,
             )
             .await;

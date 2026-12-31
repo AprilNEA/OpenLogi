@@ -456,6 +456,12 @@ impl GestureManagerState {
             input_dispatcher: InputDispatcher::new(outputs),
         }
     }
+}
+
+impl CaptureManager for GestureManagerState {
+    type Published = Arc<CapturePublication>;
+    type Event = SessionEvent;
+    type Channels = SessionChannels;
 
     fn deadline(
         &self,
@@ -480,7 +486,7 @@ impl GestureManagerState {
     async fn reconcile(
         &mut self,
         requests: &ReceiverRequestState,
-        published: &Arc<CapturePublication>,
+        published: &Self::Published,
         channels: &SessionChannels,
     ) {
         let now = Instant::now();
@@ -610,120 +616,57 @@ impl GestureManagerState {
             }
         }
     }
-}
-
-async fn drain_for_shutdown(
-    state: &mut GestureManagerState,
-    event_rx: &mut mpsc::UnboundedReceiver<SessionEvent>,
-    receiver_requests: &watch::Receiver<ReceiverRequestState>,
-    capture_plans: &SharedCapturePlans,
-    channels: &SessionChannels,
-) {
-    for session in state
-        .slots
-        .values_mut()
-        .filter_map(GestureSlot::session_mut)
-    {
-        reconcile_session(session, None, &mut state.input_dispatcher);
-    }
-    while state.slots.values().any(|slot| slot.session().is_some()) {
-        let Some(event) = event_rx.recv().await else {
-            break;
-        };
-        state.handle_session_event(
-            event,
-            channels.access.device_io.allows_io(),
-            receiver_requests,
-            capture_plans,
-        );
-    }
-
-    state.expedite_pending_restores();
-    if state.has_pending_restores() {
-        warn!("capture watcher is waiting for pending firmware restoration before stopping");
-    }
-    let mut device_io = channels.access.device_io.clone();
-    while state.has_pending_restores() {
-        if !device_io.allows_io() && !device_io.wait_until_allowed().await {
-            // A closed suspended gate cannot prove firmware is native. The
-            // process lifecycle bounds terminal exits; confirmed replacement
-            // deliberately remains here rather than losing these tokens.
-            std::future::pending::<()>().await;
-        }
-        // Clone before the await. Only this publication can move a stale
-        // handoff onto the route inventory still names, including a device
-        // whose capture plan was withdrawn.
-        let publication = Arc::clone(&capture_plans.borrow());
-        retry_pending_restores(
-            &mut state.slots,
-            &channels.access,
-            &publication,
-            Instant::now(),
-        )
-        .await;
-        if state.has_pending_restores() {
-            tokio::time::sleep(RETRY_DELAY).await;
-            state.expedite_pending_restores();
-        }
-    }
-}
-
-struct GestureManager {
-    state: GestureManagerState,
-    channels: SessionChannels,
-}
-
-impl CaptureManager for GestureManager {
-    type Published = Arc<CapturePublication>;
-    type Event = SessionEvent;
-
-    async fn reconcile(&mut self, requests: &ReceiverRequestState, published: &Self::Published) {
-        self.state
-            .reconcile(requests, published, &self.channels)
-            .await;
-    }
-
-    fn handle_session_event(
-        &mut self,
-        event: SessionEvent,
-        device_io_allowed: bool,
-        receiver_requests: &watch::Receiver<ReceiverRequestState>,
-        published: &watch::Receiver<Self::Published>,
-    ) -> bool {
-        self.state
-            .handle_session_event(event, device_io_allowed, receiver_requests, published)
-    }
-
-    fn deadline(
-        &self,
-        requests: &ReceiverRequestState,
-        device_io_allowed: bool,
-    ) -> Option<Instant> {
-        self.state.deadline(requests, device_io_allowed)
-    }
-
-    fn has_pending_restores(&self) -> bool {
-        self.state.has_pending_restores()
-    }
-
-    fn expedite_pending_restores(&mut self) {
-        self.state.expedite_pending_restores();
-    }
 
     async fn drain_for_shutdown(
         &mut self,
-        events: &mut mpsc::UnboundedReceiver<SessionEvent>,
+        event_rx: &mut mpsc::UnboundedReceiver<SessionEvent>,
         receiver_requests: &watch::Receiver<ReceiverRequestState>,
-        published: &watch::Receiver<Self::Published>,
+        capture_plans: &SharedCapturePlans,
+        channels: &SessionChannels,
     ) {
-        drain_for_shutdown(
-            &mut self.state,
-            events,
-            receiver_requests,
-            published,
-            &self.channels,
-        )
-        .await;
+        for session in self.slots.values_mut().filter_map(GestureSlot::session_mut) {
+            reconcile_session(session, None, &mut self.input_dispatcher);
+        }
+        while self.slots.values().any(|slot| slot.session().is_some()) {
+            let Some(event) = event_rx.recv().await else {
+                break;
+            };
+            self.handle_session_event(
+                event,
+                channels.access.device_io.allows_io(),
+                receiver_requests,
+                capture_plans,
+            );
+        }
+
+        self.expedite_pending_restores();
+        if self.has_pending_restores() {
+            warn!("capture watcher is waiting for pending firmware restoration before stopping");
+        }
+        let mut device_io = channels.access.device_io.clone();
+        while self.has_pending_restores() {
+            if !device_io.allows_io() && !device_io.wait_until_allowed().await {
+                // A closed suspended gate cannot prove firmware is native. The
+                // process lifecycle bounds terminal exits; confirmed replacement
+                // deliberately remains here rather than losing these tokens.
+                std::future::pending::<()>().await;
+            }
+            // Clone before the await. Only this publication can move a stale
+            // handoff onto the route inventory still names, including a device
+            // whose capture plan was withdrawn.
+            let publication = Arc::clone(&capture_plans.borrow());
+            retry_pending_restores(
+                &mut self.slots,
+                &channels.access,
+                &publication,
+                Instant::now(),
+            )
+            .await;
+            if self.has_pending_restores() {
+                tokio::time::sleep(RETRY_DELAY).await;
+                self.expedite_pending_restores();
+            }
+        }
     }
 }
 
@@ -747,11 +690,9 @@ async fn manage(context: GestureManagerContext) -> ManagerCompletion {
         hook_maps: outputs.hook_maps.clone(),
     };
     capture_manager::run(
-        GestureManager {
-            state: GestureManagerState::new(outputs),
-            channels,
-        },
+        GestureManagerState::new(outputs),
         ManagerInputs {
+            channels,
             published: capture_plans,
             receiver_requests,
             registry_changes,
