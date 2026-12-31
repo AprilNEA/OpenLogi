@@ -60,7 +60,8 @@ pub(crate) trait PlayingDrag: Send {
 
 /// A glide still moving after its drag was released.
 pub(crate) trait RunningGlide: Send {
-    fn stop(&self);
+    /// Returns once nothing more of the glide can be posted.
+    fn stop(self: Box<Self>);
     fn is_running(&self) -> bool;
 }
 
@@ -90,8 +91,8 @@ impl PlayingDrag for openlogi_inject::TrackpadDrag {
 }
 
 impl RunningGlide for openlogi_inject::TrackpadGlide {
-    fn stop(&self) {
-        openlogi_inject::TrackpadGlide::stop(self);
+    fn stop(self: Box<Self>) {
+        openlogi_inject::TrackpadGlide::stop(*self);
     }
 
     fn is_running(&self) -> bool {
@@ -227,14 +228,13 @@ impl HeldInteractions {
                 held.cancel();
             }
         }
-        self.glides.retain(|(candidate, glide)| {
-            if candidate == session {
-                glide.stop();
-                false
-            } else {
-                glide.is_running()
-            }
-        });
+        for (_, glide) in self
+            .glides
+            .extract_if(.., |(candidate, _)| candidate == session)
+        {
+            glide.stop();
+        }
+        self.glides.retain(|(_, glide)| glide.is_running());
     }
 
     /// Motion of `dx`, `dy` counts under `button`, whose report arrived
@@ -314,7 +314,6 @@ pub(crate) type SharedDragOutput = Arc<dyn DragOutput>;
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
 
@@ -346,7 +345,7 @@ mod tests {
     }
 
     struct FakeDrag(Recorder);
-    struct FakeGlide(Recorder, AtomicBool);
+    struct FakeGlide(Recorder);
 
     impl DragOutput for Recorder {
         fn begin(
@@ -373,7 +372,7 @@ mod tests {
             self.0.push(Seen::Released);
             self.0
                 .glides
-                .then(|| Box::new(FakeGlide(self.0.clone(), AtomicBool::new(true))) as _)
+                .then(|| Box::new(FakeGlide(self.0.clone())) as _)
         }
 
         fn cancel(self: Box<Self>) {
@@ -382,13 +381,12 @@ mod tests {
     }
 
     impl RunningGlide for FakeGlide {
-        fn stop(&self) {
-            self.1.store(false, Ordering::Relaxed);
+        fn stop(self: Box<Self>) {
             self.0.push(Seen::GlideStopped);
         }
 
         fn is_running(&self) -> bool {
-            self.1.load(Ordering::Relaxed)
+            true
         }
     }
 

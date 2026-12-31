@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use core_graphics::display::CGDisplay;
@@ -140,20 +140,26 @@ impl DockPhase {
 }
 
 /// The momentum glide a released two-finger drag launched, on its own thread.
-/// Dropping it leaves the glide running; [`Self::stop`] ends it at the next
-/// frame.
+/// Dropping it leaves the glide running.
 pub(in crate::inject) struct Glide {
     stop: Arc<AtomicBool>,
-    done: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
 }
 
 impl Glide {
-    pub(in crate::inject) fn stop(&self) {
+    /// Returns once the glide has posted its last event, so a touch that begins
+    /// next cannot mix with it. The glide is woken out of its frame wait, which
+    /// keeps this short.
+    pub(in crate::inject) fn stop(self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.thread.thread().unpark();
+        if self.thread.join().is_err() {
+            tracing::warn!("two-finger drag: momentum thread panicked");
+        }
     }
 
     pub(in crate::inject) fn is_running(&self) -> bool {
-        !self.done.load(Ordering::Relaxed)
+        !self.thread.is_finished()
     }
 }
 
@@ -267,17 +273,13 @@ impl ScrollDrag {
         post_scroll_frame(0.0, 0.0, ScrollPhase::Touch(Touch::Ended), self.natural);
         let velocity = self.flick.exit(at, MOMENTUM_MAX_IDLE)?;
         let stop = Arc::new(AtomicBool::new(false));
-        let done = Arc::new(AtomicBool::new(false));
-        let (thread_stop, thread_done) = (Arc::clone(&stop), Arc::clone(&done));
+        let thread_stop = Arc::clone(&stop);
         let natural = self.natural;
         let spawned = thread::Builder::new()
             .name("openlogi-drag-momentum".into())
-            .spawn(move || {
-                glide(velocity, &thread_stop, natural);
-                thread_done.store(true, Ordering::Relaxed);
-            });
+            .spawn(move || glide(velocity, &thread_stop, natural));
         match spawned {
-            Ok(_) => Some(Glide { stop, done }),
+            Ok(thread) => Some(Glide { stop, thread }),
             Err(error) => {
                 tracing::warn!(?error, "two-finger drag: momentum thread failed to start");
                 None
@@ -304,8 +306,7 @@ fn glide(velocity: (f64, f64), stop: &AtomicBool, natural: bool) {
     let mut phase = Momentum::Begin;
     let dt = MOMENTUM_FRAME.as_secs_f64();
     loop {
-        thread::sleep(MOMENTUM_FRAME);
-        if stop.load(Ordering::Relaxed) {
+        if stopped_within_a_frame(stop) {
             post_scroll_frame(0.0, 0.0, ScrollPhase::Momentum(Momentum::End), natural);
             return;
         }
@@ -320,6 +321,21 @@ fn glide(velocity: (f64, f64), stop: &AtomicBool, natural: bool) {
     post_scroll_frame(0.0, 0.0, ScrollPhase::Momentum(Momentum::End), natural);
     post_scroll_frame(0.0, 0.0, ScrollPhase::Rest(Rest::MayBegin), natural);
     post_scroll_frame(0.0, 0.0, ScrollPhase::Rest(Rest::Cancelled), natural);
+}
+
+/// Wait for the next momentum frame; `true` as soon as the glide is stopped.
+fn stopped_within_a_frame(stop: &AtomicBool) -> bool {
+    let next_frame = Instant::now() + MOMENTUM_FRAME;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return true;
+        }
+        let wait = next_frame.saturating_duration_since(Instant::now());
+        if wait.is_zero() {
+            return false;
+        }
+        thread::park_timeout(wait);
+    }
 }
 
 /// Tells a two-finger drag turning back from one moving on or wobbling. The
@@ -490,9 +506,17 @@ pub(super) mod recording {
     use objc2_core_foundation::CFRetained;
     use objc2_core_graphics::{CGEvent, CGEventField};
 
-    /// The window-server type and scroll phase of each event posted while
-    /// recording.
-    static POSTED: Mutex<Option<Vec<(i64, i64)>>> = Mutex::new(None);
+    /// One event posted while recording.
+    #[derive(Clone)]
+    struct Posted {
+        /// `kCGSEventTypeField`.
+        kind: i64,
+        /// The scroll phase and the momentum phase, as
+        /// [`ScrollPhase::fields`](super::ScrollPhase::fields) gives them.
+        phases: (i64, i64),
+    }
+
+    static POSTED: Mutex<Option<Vec<Posted>>> = Mutex::new(None);
     /// One recording at a time: tests run in parallel.
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
@@ -509,16 +533,15 @@ pub(super) mod recording {
 
         /// The type (`kCGSEventTypeField`) of every event posted so far.
         pub(in crate::inject) fn types(&self) -> Vec<i64> {
-            self.posted().into_iter().map(|(kind, _)| kind).collect()
+            self.posted().into_iter().map(|event| event.kind).collect()
         }
 
-        /// The scroll phase (`kCGScrollWheelEventScrollPhase`) of every scroll
-        /// event posted so far.
-        pub(in crate::inject) fn scroll_phases(&self) -> Vec<i64> {
+        /// The scroll and momentum phases of every scroll event posted so far.
+        pub(in crate::inject) fn scroll_phases(&self) -> Vec<(i64, i64)> {
             self.posted()
                 .into_iter()
-                .filter(|(kind, _)| *kind == 22)
-                .map(|(_, phase)| phase)
+                .filter(|event| event.kind == 22)
+                .map(|event| event.phases)
                 .collect()
         }
 
@@ -526,7 +549,7 @@ pub(super) mod recording {
             clippy::unused_self,
             reason = "reading needs the recording held, so its events are this test's"
         )]
-        fn posted(&self) -> Vec<(i64, i64)> {
+        fn posted(&self) -> Vec<Posted> {
             POSTED
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -547,10 +570,11 @@ pub(super) mod recording {
         let Some(posted) = posted.as_mut() else {
             return false;
         };
-        posted.push((
-            CGEvent::integer_value_field(Some(event), CGEventField(55)),
-            CGEvent::integer_value_field(Some(event), CGEventField(99)),
-        ));
+        let field = |field| CGEvent::integer_value_field(Some(event), CGEventField(field));
+        posted.push(Posted {
+            kind: field(55),
+            phases: (field(99), field(123)),
+        });
         true
     }
 }
@@ -678,11 +702,6 @@ mod tests {
         if let Some(glide) = drag.release(ms(20)) {
             thread::sleep(Duration::from_millis(40));
             glide.stop();
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while glide.is_running() && Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(5));
-            }
-            assert!(!glide.is_running(), "the glide stops");
         }
     }
 
@@ -722,8 +741,50 @@ mod tests {
         drag.moved(0.0, -20.0, ms(16));
         drag.moved(0.0, -20.0, ms(24));
         drag.cancel();
-        // 1 Began, 2 Changed, 4 Ended, 8 Cancelled.
-        assert_eq!(recording.scroll_phases(), [1, 2, 4, 1, 2, 8]);
+        assert_eq!(
+            recording.scroll_phases(),
+            [
+                Touch::Began,
+                Touch::Changed,
+                Touch::Ended,
+                Touch::Began,
+                Touch::Changed,
+                Touch::Cancelled,
+            ]
+            .map(|touch| ScrollPhase::Touch(touch).fields())
+        );
+    }
+
+    /// No event of the caught glide, its closing one included, may land inside
+    /// the new touch.
+    #[test]
+    fn a_new_touch_begins_after_the_glide_it_catches_has_ended() {
+        let recording = recording::Recording::start();
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        let touch = |at| Drag::begin_on((1440.0, 900.0), HeldDrag::TwoFingerSwipe, 20.0, 0.0, at);
+        let mut drag = touch(ms(0));
+        drag.moved(20.0, 0.0, ms(8));
+        drag.moved(20.0, 0.0, ms(16));
+        let glide = drag.release(ms(20)).expect("a flick glides");
+        thread::sleep(MOMENTUM_FRAME * 4);
+        assert!(glide.is_running(), "the flick is still gliding");
+
+        glide.stop();
+        let caught = touch(ms(60));
+        // Long enough for a glide still running to post into the new touch.
+        thread::sleep(MOMENTUM_FRAME * 4);
+        caught.cancel();
+
+        let phases = recording.scroll_phases();
+        let ended = phases
+            .iter()
+            .position(|&phase| phase == ScrollPhase::Momentum(Momentum::End).fields())
+            .expect("the glide ended");
+        assert_eq!(
+            phases[ended + 1..],
+            [Touch::Began, Touch::Cancelled].map(|touch| ScrollPhase::Touch(touch).fields())
+        );
     }
 
     #[test]
