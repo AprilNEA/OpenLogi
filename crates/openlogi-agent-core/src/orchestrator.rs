@@ -12,7 +12,7 @@
 //!
 //! [`DpiCycleState::capabilities`]: crate::DpiCycleState::capabilities
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -20,7 +20,7 @@ use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::KeypadPage;
 use openlogi_core::config::{Config, MouseProfileTarget};
 use openlogi_core::device::{BatteryInfo, Capabilities, DeviceKind, LightCapabilities};
-use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
+use openlogi_core::device_order::{DeviceIdentity, PhysicalDeviceKey};
 use openlogi_hid::{ChannelRegistry, DeviceRoute};
 use openlogi_ipc::LockKeyChange;
 use tokio::sync::watch;
@@ -60,7 +60,7 @@ pub use shared_handles::SharedHandles;
 use devices::{FollowerCookieState, is_hidpp_device, stable_id};
 use inventory::InventoryState;
 use lights::Lights;
-use reapply::ForcedReapply;
+use reapply::Reapply;
 use reload::desktop_switch;
 
 /// The identity fields are what the canonical ordering keys on, so the
@@ -109,24 +109,7 @@ pub struct Orchestrator {
     /// checked yet" and "enumeration broken" distinct from "checked and empty" so
     /// the GUI can tell them apart.
     inventory: InventoryState,
-    forced_reapply: ForcedReapply,
-    /// Rearm epochs belong to exact routes. Discovery or wake on one link
-    /// must not retire a still-running capture on another link.
-    capture_route_generations: HashMap<DeviceRoute, u64>,
-    /// Advanced with every re-apply of the route's volatile settings: the LCD
-    /// images live in device RAM like them, and a reconnect the snapshot cannot
-    /// show (a `0x1d4b` broadcast, a replaced channel) re-applies settings without
-    /// moving any capture epoch.
-    panel_generations: HashMap<DeviceRoute, u64>,
-    panel_epoch: u64,
-    /// Remaining confirming re-apply budget of devices first sighted (or targeted
-    /// after wake) recently: the first write can race the device's own boot or
-    /// reconnect and be lost.
-    reapply_followup: BTreeMap<DeviceStableId, u8>,
-    /// For keyboards whose failed or cancelled manual Disable Keys request needs
-    /// bounded recovery. Excludes volatile settings that are unrelated to the
-    /// manual request.
-    disabled_keys_recovery: BTreeMap<DeviceStableId, u8>,
+    reapply: Reapply,
     /// Added to the published
     /// [`PairedDevice::settings_revision`](openlogi_core::device::PairedDevice::settings_revision).
     /// Disable Keys recovery and backlight writes can change the keyboard, and a
@@ -247,12 +230,7 @@ impl Orchestrator {
                 target: openlogi_hook::PointerTarget::Unavailable,
             },
             inventory: InventoryState::Pending,
-            forced_reapply: ForcedReapply::default(),
-            capture_route_generations: HashMap::new(),
-            panel_generations: HashMap::new(),
-            panel_epoch: 0,
-            reapply_followup: BTreeMap::new(),
-            disabled_keys_recovery: BTreeMap::new(),
+            reapply: Reapply::default(),
             settings_epochs: Vec::new(),
             lights: Lights::default(),
             kept_os_layouts: Arc::default(),

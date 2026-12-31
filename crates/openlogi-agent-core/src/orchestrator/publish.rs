@@ -334,11 +334,7 @@ impl Orchestrator {
             if !self.config.device_enabled(&dev.config_key) {
                 continue;
             }
-            let rearm_generation = self
-                .capture_route_generations
-                .get(&route)
-                .copied()
-                .unwrap_or(0);
+            let rearm_generation = self.reapply.capture_generation(&route);
             let (app, pointer_target) = if dev.kind.is_keyboard_family() {
                 (self.current_app.as_deref(), None)
             } else {

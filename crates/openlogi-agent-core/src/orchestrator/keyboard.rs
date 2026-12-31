@@ -173,7 +173,7 @@ impl Orchestrator {
                     .into_iter()
                     .map(|key| (key, key_face(bindings.get(&ButtonId::grid(key)))))
                     .collect();
-                let generation = self.panel_generations.get(&route).copied().unwrap_or(0);
+                let generation = self.reapply.panel_generation(&route);
                 Some(KeyDisplaySpec {
                     route,
                     display,
