@@ -186,7 +186,10 @@ pub fn apply_settings(
 
     for &(toggle, on) in autos {
         if has(auto_id(toggle)) {
-            write_auto(&device, toggle, on)?;
+            match write_auto(&device, toggle, on) {
+                Ok(()) | Err(ControlError::Unsupported) => {}
+                Err(error) => return Err(error),
+            }
         }
     }
 
@@ -300,13 +303,7 @@ fn write_auto(device: &Device, toggle: AutoToggle, on: bool) -> Result<(), Contr
         let mode = exposure_mode(device, on).ok_or(ControlError::Unsupported)?;
         return write_value(device, CID_EXPOSURE_AUTO, mode);
     }
-    let control = Control {
-        id: auto_id(toggle),
-        value: Value::Boolean(on),
-    };
-    device
-        .set_control(control)
-        .map_err(|error| ControlError::Io(error.to_string()))
+    write_value(device, auto_id(toggle), i64::from(on))
 }
 
 /// Cameras implement different subsets — the MX Brio offers only

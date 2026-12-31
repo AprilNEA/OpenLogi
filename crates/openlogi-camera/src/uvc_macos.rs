@@ -67,6 +67,21 @@ impl Payload {
             Self::PanTilt(_) => PAN_TILT_LEN,
         }
     }
+
+    fn encode(self, value: i32) -> Result<[u8; 4], ControlError> {
+        let unsupported = |_| ControlError::Unsupported;
+        let value = match self {
+            Self::U8 => i32::from(u8::try_from(value).map_err(unsupported)?),
+            Self::U16 => i32::from(u16::try_from(value).map_err(unsupported)?),
+            Self::I16 => i32::from(i16::try_from(value).map_err(unsupported)?),
+            Self::U32 => {
+                u32::try_from(value).map_err(unsupported)?;
+                value
+            }
+            Self::PanTilt(_) => value,
+        };
+        Ok(value.to_le_bytes())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -367,7 +382,7 @@ impl UsbDevice {
         // only safe when it's the *only* one.
         let mut vendor_candidates = 0usize;
         for service in services {
-            let Some(found) = Self::try_open(&service, want_vid) else {
+            let Some(found) = Self::try_open(&service, want_vid, want_location) else {
                 continue;
             };
             if want_location.is_some_and(|want| found.matched_location == Some(want)) {
@@ -395,12 +410,15 @@ impl UsbDevice {
             .ok_or(ControlError::NotFound)
     }
 
-    fn try_open(service: &IoObject, want_vid: u16) -> Option<Opened> {
+    fn try_open(service: &IoObject, want_vid: u16, want_location: Option<u32>) -> Option<Opened> {
         let interface = UsbInterface::open(service)?;
         if interface.vendor_id()? != want_vid {
             return None;
         }
         let matched_location = interface.location_id();
+        if want_location.is_some_and(|want| matched_location != Some(want)) {
+            return None;
+        }
         let device = interface.seize()?;
         let topology = video_control_topology(&device)?;
         Some(Opened {
@@ -485,7 +503,7 @@ impl UsbDevice {
             patch_pan_tilt(&mut buf, axis, value);
             return self.transfer(RT_SET, UVC_SET_CUR, selector, entity, &mut buf);
         }
-        let mut buf = value.cast_unsigned().to_le_bytes();
+        let mut buf = payload.encode(value)?;
         self.transfer(
             RT_SET,
             UVC_SET_CUR,
@@ -655,6 +673,35 @@ mod tests {
 
     /// `dwPanAbsolute` = 1, `dwTiltAbsolute` = 2.
     const PAN_TILT_SAMPLE: [u8; PAN_TILT_LEN] = [1, 0, 0, 0, 2, 0, 0, 0];
+
+    #[test]
+    fn scalar_writes_reject_truncation_and_preserve_signed_values() {
+        for (payload, min, max) in [
+            (Payload::U8, 0, 255),
+            (Payload::U16, 0, 65535),
+            (Payload::I16, -32768, 32767),
+        ] {
+            for value in [min, max] {
+                assert_eq!(payload.encode(value).unwrap(), value.to_le_bytes());
+            }
+            assert!(matches!(
+                payload.encode(min - 1),
+                Err(super::ControlError::Unsupported)
+            ));
+            assert!(matches!(
+                payload.encode(max + 1),
+                Err(super::ControlError::Unsupported)
+            ));
+        }
+        assert!(matches!(
+            Payload::U32.encode(-1),
+            Err(super::ControlError::Unsupported)
+        ));
+        assert_eq!(
+            Payload::U32.encode(i32::MAX).unwrap(),
+            i32::MAX.to_le_bytes()
+        );
+    }
 
     #[test]
     fn flicker_and_low_light_use_standard_uvc_controls() {
