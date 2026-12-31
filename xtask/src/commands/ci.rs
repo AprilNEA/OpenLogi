@@ -228,8 +228,8 @@ impl Summary {
                     self.passed += 1;
                     return Ok(());
                 }
-                // Every step runs even after one fails: `shell` reports
-                // shellcheck's findings and shfmt's diff in the same pass.
+                // Every step runs even after one fails: `ast-grep` reports
+                // the findings of both its scans in the same pass.
                 let mut passed = true;
                 for step in &steps {
                     passed &= step.run(sh).is_ok();

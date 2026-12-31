@@ -6,7 +6,6 @@ paths:
   - "xtask/src/commands/ci/**"
   - ".cargo/deny.toml"
   - ".config/typos.toml"
-  - ".editorconfig"
   - "rust-toolchain.toml"
   - "prek.toml"
   - "**/.ast-grep/**"
@@ -151,7 +150,7 @@ warning that host clippy `-D warnings` does not surface still fails CI.
 | `typos` | `typos --config .config/typos.toml .` | any (needs `typos`; included in the devenv shell) |
 | `ast-grep` | `ast-grep scan`, then `ast-grep scan .github` | any (needs `ast-grep`; included in the devenv shell). The single-source-of-truth guards stored with their owners and registered in root `sgconfig.yml` |
 | `publish closure` | `cargo xtask release check-publish` | any |
-| `shell` | `git ls-files -z \| xargs -0 shfmt -f` piped into `xargs shellcheck` and `xargs shfmt -d`, then `sh packaging/linux/tests/install-smoke.sh` | Unix (needs `shellcheck`, `shfmt`, and `dash`; shellcheck and shfmt are in the devenv shell) |
+| `shell` | `prek run --all-files shellcheck shfmt`, then `sh packaging/linux/tests/install-smoke.sh` | Unix (needs `prek`, `shellcheck`, `shfmt`, and `dash`; all but dash are in the devenv shell). `prek.toml` owns the file set and shfmt's options. shfmt rewrites a misformatted script and then fails the job |
 | `clippy` | `cargo clippy --workspace --all-targets -- -D warnings` | **Linux** is the CI job. Host clippy on macOS/Windows compiles a different `cfg` |
 | `MSRV (cargo check, <os>)` | `RUSTUP_TOOLCHAIN=<rust-version> cargo check --workspace --all-targets` | macOS and Linux. `<rust-version>` is `rust-version` in the root `Cargo.toml` |
 | `rustdoc (non-GUI crates)` | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --exclude openlogi-ui --exclude openlogi-desktop --exclude openlogi-overlay` | any |
@@ -222,7 +221,7 @@ only on macOS CI (`cargo test -p openlogi-desktop i18n`).
 | anything Rust | the local-gate tier above; the pre-push hook always runs full-workspace Clippy and non-GUI rustdoc; `ast-grep` (the prek hook runs it over the staged files at commit) |
 | `**/.ast-grep/**`, `sgconfig.yml` | Follow [ast-grep rules](#ast-grep-rules): full scan plus prohibited-copy, owner, and path checks |
 | crate publish flags, workspace path dependencies, `release-plz.toml` | `publish-closure` |
-| any `*.sh`, any file with a shell shebang, `.editorconfig` | `shell` (the prek hooks run the same two tools at commit) |
+| any `*.sh`, any file with a shell shebang, the `shellcheck` or `shfmt` hook in `prek.toml` | `shell` (it runs the same two prek hooks as a commit, over every script) |
 | `#[cfg(target_os = …)]`, hook/inject/hid/camera platform files | `clippy-windows` proxy + the linux-musl recipe; say so if you cannot |
 | `crates/openlogi-hidpp/**`, `crates/openlogi-device/**`, `crates/openlogi-core/**`, or any dependency they gain | `wasm` — those crates must keep building with no OS under them |
 | `Cargo.lock` / `.cargo/deny.toml` / new deps | `cargo-deny` |

@@ -149,11 +149,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' }}
       - run: cargo xtask release check-publish
 
-  # The shell equivalent of `rustfmt` + `clippy`. The file set is every tracked
-  # file shfmt recognises as a shell script, so a new script is covered the day
-  # it lands — including the extensionless `.agents/*` ones, which it detects by
-  # shebang. shfmt's formatting options come from `.editorconfig`; passing it a
-  # printer flag here would silently discard that file.
+  # The shell equivalent of `rustfmt` + `clippy`. `prek.toml` owns the file set
+  # and shfmt's formatting options, so this job runs its hooks instead of the
+  # tools.
   shell:
     name: shell
     runs-on: nscloud-ubuntu-24.04-amd64-2x4
@@ -161,13 +159,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
-          tool: shellcheck,shfmt
-      - name: List tracked shell scripts
-        run: git ls-files -z | xargs -0 shfmt -f | tee "${RUNNER_TEMP}/shell-scripts"
-      - name: shellcheck
-        run: xargs shellcheck < "${RUNNER_TEMP}/shell-scripts"
-      - name: shfmt
-        run: xargs shfmt -d < "${RUNNER_TEMP}/shell-scripts"
+          tool: prek,shellcheck,shfmt
+      - run: prek run --all-files shellcheck shfmt --show-diff-on-failure
       - name: Linux installer smoke tests
         run: sh packaging/linux/tests/install-smoke.sh
 

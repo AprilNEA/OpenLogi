@@ -135,7 +135,7 @@ impl Job {
             Self::Shell => default_spec(
                 "shell",
                 &[],
-                "shellcheck and shfmt over every tracked shell script. shfmt decides what counts as one — by extension, and by shebang for the extensionless ones — and takes its formatting options from .editorconfig, which any printer flag would discard.",
+                "The shellcheck and shfmt hooks from prek.toml, which owns the file set and shfmt's options, over every tracked shell script. shfmt rewrites a misformatted script and then fails the job, so the fix is left in the worktree.",
             ),
             Self::Clippy => default_spec(
                 "clippy",
