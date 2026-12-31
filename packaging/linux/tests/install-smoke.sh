@@ -58,6 +58,9 @@ EOF
 cat >"${MOCK_BIN}/sudo" <<'EOF'
 #!/bin/sh
 printf 'sudo %s\n' "$*" >>"$MOCK_LOG"
+case "${1:-}" in
+  rm | -u) exit 0 ;;
+esac
 "$@"
 EOF
 
@@ -355,5 +358,19 @@ assert_contains "$MOCK_LOG" '/usr/share/applications/openlogi.desktop'
 assert_contains "$MOCK_LOG" '/usr/share/icons/hicolor/1024x1024/apps/openlogi.png'
 assert_contains "$MOCK_SERVICE_CAPTURE" "ExecStart=${SOURCE_PREFIX}/bin/openlogi-agent"
 assert_contains "$MOCK_LOG" 'systemctl --user enable --now openlogi-agent.service'
+assert_contains "$MOCK_LOG" 'udevadm trigger --subsystem-match=misc --sysname-match=uinput'
+assert_contains "$MOCK_LOG" 'udevadm trigger --subsystem-match=input'
+
+for lifecycle_script in \
+  nfpm-scripts/postinstall.sh \
+  nfpm-scripts/postremove.sh \
+  uninstall.sh; do
+  reset_logs
+  dash "${REPO_ROOT}/packaging/linux/${lifecycle_script}" >"$OUTPUT"
+  assert_contains "$MOCK_LOG" 'udevadm control --reload-rules'
+  assert_contains "$MOCK_LOG" 'udevadm trigger --subsystem-match=hidraw'
+  assert_contains "$MOCK_LOG" 'udevadm trigger --subsystem-match=input'
+  assert_contains "$MOCK_LOG" 'udevadm trigger --subsystem-match=misc --sysname-match=uinput'
+done
 
 printf '%s\n' 'install.sh smoke tests passed'

@@ -167,6 +167,8 @@ jobs:
         run: xargs shellcheck < "${RUNNER_TEMP}/shell-scripts"
       - name: shfmt
         run: xargs shfmt -d < "${RUNNER_TEMP}/shell-scripts"
+      - name: Linux installer smoke tests
+        run: sh packaging/linux/tests/install-smoke.sh
 
   clippy:
     name: clippy

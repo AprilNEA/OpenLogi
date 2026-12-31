@@ -218,6 +218,7 @@ fn shell(job: Job, sh: &Shell) -> Result<Plan> {
             // No printer flags: passing one would make shfmt ignore
             // `.editorconfig`, where this repo's formatting options live.
             Step::new("shfmt").args(["-d"]).args(&scripts),
+            Step::new("sh").args(["packaging/linux/tests/install-smoke.sh"]),
         ],
     )
     .note(format!("{} tracked shell scripts", scripts.len())))
