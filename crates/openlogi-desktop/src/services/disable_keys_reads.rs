@@ -102,6 +102,11 @@ impl DisableKeysReads {
         )
         .retry_if(|error| !matches!(error, WriteError::FeatureUnsupported { .. }));
         let handle = client.subscribe(query_key(&key), fetcher, QueryOptions::immutable());
+        // Immutable entries emptied by `remove` need an explicit read, after
+        // subscribing has replaced the old route's fetcher with this one.
+        if !handle.snapshot().is_validating {
+            client.invalidate(query_key(&key));
+        }
         let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx));
         let observed_key = key.clone();
@@ -242,8 +247,10 @@ impl DisableKeysReads {
         if let Some(read) = self.reads.remove(key) {
             drop(read);
             if let Some(client) = &self.client {
+                // A dropped Query unsubscribes when its watcher next runs.
+                // Clear and fence the old flight without invalidating, which
+                // would immediately read through the old route's fetcher.
                 client.set::<_, Cached, WriteError>(query_key(key), None);
-                client.invalidate(query_key(key));
             }
         }
     }
