@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use openlogi_core::config::{Config, DeviceConfig, ScrollResolution};
-use openlogi_core::device::{Capabilities, DeviceInventory, DeviceKind, StandaloneDevice};
+use openlogi_core::device::{Capabilities, DeviceInventory, StandaloneDevice};
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
 use openlogi_hid::session::gesture::MainWheelDivert;
 use openlogi_hid::{DIRECT_DEVICE_INDEX, DeviceRoute, Dpi, LeadCookie, ReportRate};
@@ -129,7 +129,7 @@ pub(super) fn software_scroll_inversion(
         let wheel = device
             .identity
             .as_ref()
-            .is_none_or(|identity| has_wheel(identity.kind));
+            .is_none_or(|identity| identity.kind.has_scroll_wheel());
         if !wheel {
             continue;
         }
@@ -155,7 +155,7 @@ pub(super) fn software_scroll_inversion(
             }
         }
     }
-    for dev in devices.iter().filter(|dev| has_wheel(dev.kind)) {
+    for dev in devices.iter().filter(|dev| dev.kind.has_scroll_wheel()) {
         if let Some(source) = dev.transport {
             sources.entry(source).or_default().insert(
                 &dev.config_key,
@@ -249,14 +249,6 @@ pub(super) fn reverse_source(votes: &[WheelVote]) -> bool {
         // served, is the larger side; a tie stays native.
         _ => declining < wanting,
     }
-}
-
-/// Whether a device of `kind` has a scroll wheel software inversion is for.
-fn has_wheel(kind: DeviceKind) -> bool {
-    matches!(
-        kind,
-        DeviceKind::Mouse | DeviceKind::Trackball | DeviceKind::Unknown
-    )
 }
 
 /// Whether the scrolling the agent posts for `dev`'s main wheel is reversed —

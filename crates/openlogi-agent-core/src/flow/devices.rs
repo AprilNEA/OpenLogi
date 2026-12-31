@@ -91,7 +91,7 @@ impl LocalDevice {
 
     /// A pointing device's arrival places the cursor.
     pub(crate) const fn is_pointing(&self) -> bool {
-        is_pointing(self.kind)
+        self.kind.is_pointing()
     }
 }
 
@@ -271,13 +271,6 @@ fn identity(key: &PhysicalDeviceKey, record: &InventoryDevice) -> Option<proto::
     })
 }
 
-const fn is_pointing(kind: DeviceKind) -> bool {
-    matches!(
-        kind,
-        DeviceKind::Mouse | DeviceKind::Trackball | DeviceKind::Touchpad
-    )
-}
-
 /// Goes by the category the peer gave: this host may not know the device's
 /// kind yet.
 pub(crate) fn names_pointing_device(identity: &proto::DeviceIdentity) -> bool {
@@ -294,7 +287,7 @@ pub(crate) fn names_pointing_device(identity: &proto::DeviceIdentity) -> bool {
 /// Pointing devices move first so the cursor follows the user's hand;
 /// keyboards move last.
 const fn handoff_rank(kind: DeviceKind) -> u8 {
-    if is_pointing(kind) {
+    if kind.is_pointing() {
         0
     } else if kind.is_keyboard_family() {
         2
