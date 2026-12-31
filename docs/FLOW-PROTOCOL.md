@@ -287,13 +287,15 @@ IDLE ──edge trigger──► REQUESTED ──Accept──► SWITCHING ─�
   A verified Bolt arrival updates which host holds the device even if
   both inventories still list it as online. Full inventory updates can
   confirm arrivals on every transport.
-- The first confirmed pointing device places the cursor at the entry edge.
+- The receiver places the cursor at the entry edge when it accepts a request
+  that names a pointing device. A device can move the cursor before the receiver
+  confirms its arrival, so placing the cursor later could take it from the user.
   Each device counts once toward the transfer result. A confirmed Bolt
   return also starts the normal reconnect settings replay.
 - A device can take longer than `arm_timeout_ms`. The result still goes out
   when the window closes, so that neither side waits, and `PeerState` reports
   the late arrival. The receiver watches for the late devices until 15 s after
-  its accept; a pointing device that arrives by then still places the cursor.
+  its accept.
 - Once no pointing device is on its way, the receiver does not make the user
   wait for the other devices. A crossing on its side ends the transfer with
   the outcome so far and starts a transfer of its own.

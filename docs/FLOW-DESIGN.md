@@ -192,8 +192,8 @@ Therefore:
    **positive-evidence signal**: the receiver-side HID++ connection
    notification (`0x41`, link established) or the transport-level equivalent
    for Bluetooth/direct devices — not by assuming the switch worked.
-3. On arrival, the receiver warps the cursor to the entry point
-   (`openlogi-inject`) and sends `HandoffComplete`.
+3. The receiver warps the cursor to the entry point when it accepts, so the
+   cursor waits there, and sends `HandoffComplete` on arrival.
 4. If the sender gets no `HandoffComplete` within the deadline it surfaces a
    diagnostic; recovery paths are the device's own enhanced-host-switch
    fallback cookie (`0x1814` capability bit), the user pressing an Easy-Switch
@@ -461,6 +461,10 @@ the keyboard reports no modifiers, and then `require_modifier` stops every edge.
 - The thread needs the OS mouse hook to wake it. With
   `app_settings.capture_mouse_events = false`, or without Accessibility on
   macOS, no edge fires; incoming handoffs still work.
+- A mouse that reconnects sends the motion it gathered meanwhile within a few
+  reports, 900 to 4900 px on a Bolt receiver. After the cursor was placed for an
+  arrival, its first motion therefore reaches at most 300 units in 50 ms and
+  starts no crossing.
 - The snapshot's `FlowStatus::edge_off` names which of these stops edges
   firing, and the Flow window shows it instead of Ready.
 

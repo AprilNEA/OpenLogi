@@ -647,8 +647,7 @@ the computer it wakes on.
   before it can follow.
 
 Over Bluetooth a mouse can take several seconds to connect to the other
-computer. The pointer then moves to the edge you entered through when the mouse
-connects, up to 15 seconds after the switch.
+computer. The pointer waits there at the edge you entered through.
 
 After a Flow handoff to Windows, the first wheel notch can scroll in the opposite
 direction if you scroll before the mouse accepts its saved scroll direction.

@@ -179,6 +179,68 @@ fn place_moves_the_cursor_to_the_entry_point() {
     assert_eq!(fake.warps(), [(2.0, 50.0)]);
 }
 
+fn desktop_between_two_peers() -> (FakeSession, PointerLoop) {
+    let fake = FakeSession::with_displays(&[(0.0, 0.0, 1920.0, 1080.0)]);
+    let mut state = pointer_loop(&fake);
+    state.configure(right_edge(false));
+    state.place(&entry(proto::Side::Left, 0.5));
+    // Windows and X11 round to whole pixels.
+    fake.at(3.0, 540.0, false);
+    (fake, state)
+}
+
+/// A mouse that reconnects sends what it gathered meanwhile at once, up to
+/// several thousand pixels. Here it would reach the other edge, and the peer
+/// behind it.
+#[test]
+fn the_burst_of_a_reconnecting_mouse_stays_near_the_entry_point() {
+    let (fake, mut state) = desktop_between_two_peers();
+    assert!(state.sample(ms(0)).is_none(), "the mouse is on its way");
+
+    let mut at = 2_000;
+    for (x, y) in [(1_402.0, 540.0), (1_919.0, 700.0)] {
+        fake.at(x, y, false);
+        assert!(state.sample(ms(at)).is_none());
+        let (x, y) = *fake.warps().last().expect("the cursor was held back");
+        let reach = (x - 2.0).hypot(y - 540.0);
+        assert!((reach - 300.0).abs() < 1e-6, "({x}, {y})");
+        fake.at(x, y, false);
+        at += 8;
+    }
+    assert_eq!(fake.warps().len(), 3, "placed once, held back twice");
+}
+
+/// The hand of a user in a hurry moves on right after the arrival. So does one
+/// whose mouse is only listed later: nothing places the cursor again.
+#[test]
+fn a_hand_that_moves_on_after_an_arrival_is_not_held_back() {
+    let (fake, mut state) = desktop_between_two_peers();
+    for (x, at) in [(60.0, 2_000), (250.0, 2_030), (700.0, 2_060)] {
+        fake.at(x, 540.0, false);
+        assert!(state.sample(ms(at)).is_none());
+    }
+    assert_eq!(fake.warps().len(), 1, "only placed");
+
+    fake.at(1_919.0, 540.0, false);
+    let crossing = state
+        .sample(ms(2_500))
+        .expect("it crosses to the next peer");
+    assert_eq!(crossing.side, FlowEdge::Right);
+}
+
+/// Between two displays that are out of line, the way from the entry point can
+/// lead over no display at all.
+#[test]
+fn a_burst_across_displays_never_leaves_them() {
+    let fake =
+        FakeSession::with_displays(&[(0.0, 0.0, 200.0, 1_000.0), (200.0, 900.0, 1_000.0, 1_000.0)]);
+    let mut state = pointer_loop(&fake);
+    state.place(&entry(proto::Side::Left, 0.25));
+    fake.at(1_100.0, 910.0, false);
+    assert!(state.sample(ms(10)).is_none());
+    assert_eq!(fake.warps(), [(2.0, 475.0), (2.0, 475.0)]);
+}
+
 /// An arrival at a corner must not touch the neighboring edge: sliding along
 /// it would start a dwell and send the devices on to another peer.
 #[test]
@@ -196,11 +258,13 @@ fn a_corner_arrival_does_not_touch_the_neighboring_edge() {
         fake.at(x, y, false);
         assert!(state.sample(start).is_none());
         // The user moves along the entry edge, parallel to the neighbor.
-        fake.at(x + 5.0, y, false);
-        assert!(
-            state.sample(start + ms(300)).is_none(),
-            "an arrival at t = {t} landed on a neighboring edge at ({x}, {y})"
-        );
+        for (moved, later) in [(5.0, 0), (6.0, 60), (7.0, 360)] {
+            fake.at(x + moved, y, false);
+            assert!(
+                state.sample(start + ms(later)).is_none(),
+                "an arrival at t = {t} landed on a neighboring edge at ({x}, {y})"
+            );
+        }
     }
 }
 

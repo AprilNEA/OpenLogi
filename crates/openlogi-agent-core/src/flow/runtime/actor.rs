@@ -507,7 +507,7 @@ impl Actor {
             now,
         );
         match &decision {
-            ArmDecision::Armed(accept) => {
+            ArmDecision::Armed { accept, entry } => {
                 self.arrivals = JoinSet::new();
                 for requested in &request.devices {
                     let Some(device) = self.presence.devices().find(requested) else {
@@ -528,6 +528,9 @@ impl Actor {
                     }
                 }
                 info!(transfer = accept.transfer_id, "Flow handoff armed");
+                if let Some(entry) = entry {
+                    self.pointer.place(*entry);
+                }
                 if let Some(outgoing) = &self.outgoing {
                     outgoing.recalled.send_replace(true);
                 }
@@ -647,14 +650,10 @@ impl Actor {
     }
 
     fn devices_changed(&mut self) {
-        let observation =
+        if let Some(done) =
             self.ledger
-                .observe(self.presence.devices(), Instant::now(), self.revision);
-        if let Some(entry) = observation.entry {
-            debug!("the first pointing device arrived; placing the cursor");
-            self.pointer.place(entry);
-        }
-        if let Some(done) = observation.completed {
+                .observe(self.presence.devices(), Instant::now(), self.revision)
+        {
             self.finish(&done);
         }
         self.publish_state();

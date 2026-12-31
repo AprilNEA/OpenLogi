@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use openlogi_core::config::FlowPublicKey;
+use openlogi_core::config::{FlowDevice, FlowPublicKey};
 use openlogi_core::device::DeviceKind;
 use openlogi_flow::frame::FrameKind;
 use openlogi_flow::generated as proto;
@@ -18,7 +18,8 @@ use crate::flow::runtime::Event;
 use crate::flow::runtime::clipboard::ClipboardSync;
 use crate::flow::runtime::sender::SendReport;
 use crate::flow::test_support::{
-    KEYBOARD, config_with_key, configured, no_hardware, peer, record, unit_identity,
+    FakeSession, KEYBOARD, MOUSE, config_with_key, configured, no_hardware, peer, record,
+    unit_identity,
 };
 use crate::observable::ObservableState;
 
@@ -60,21 +61,33 @@ fn outgoing(result: oneshot::Sender<proto::HandoffResult>) -> Outgoing {
 }
 
 fn actor(online: bool) -> Actor {
+    let keyboard = record(KEYBOARD, DeviceKind::Keyboard, 0x0b, online);
+    actor_in(
+        &FakeSession::default(),
+        vec![configured(KEYBOARD, Some(1))],
+        Arc::from([keyboard]),
+    )
+}
+
+fn actor_in(
+    session: &FakeSession,
+    devices: Vec<FlowDevice>,
+    listed: Arc<[InventoryDevice]>,
+) -> Actor {
     let config = Arc::new(config_with_key(
         FlowPublicKey::from_bytes(*PEER.as_bytes()),
-        vec![configured(KEYBOARD, Some(1))],
+        devices,
     ));
     let (frames, _frames) = mpsc::channel(8);
     let peers = vec![ActorPeer::new(PEER, &config.peers()[0], frames)];
-    let listed: Arc<[InventoryDevice]> =
-        Arc::from([record(KEYBOARD, DeviceKind::Keyboard, 0x0b, online)]);
     let (_inventory, inventory) = watch::channel(listed);
     let (_configs, configs) = watch::channel(config);
     let (state, _state) = watch::channel(TrustedInitialState::default());
     let (crossings_tx, crossings) = mpsc::channel(1);
     let (sees_edges_tx, sees_edges) = watch::channel(false);
-    let pointer =
-        PointerThread::start(false, crossings_tx, sees_edges_tx).expect("start the pointer thread");
+    let probe = Box::new(session.clone());
+    let pointer = PointerThread::spawn_with(|_| Some(probe), crossings_tx, sees_edges_tx)
+        .expect("start the pointer thread");
     let (_device_io, hardware) = no_hardware();
     let (events_tx, events) = mpsc::channel(8);
     let (_stop, stop) = watch::channel(false);
@@ -126,6 +139,23 @@ fn cancelled_request(crossed_here: bool) {
         envelope: message_envelope(FrameKind::HandoffCancel, &cancel).expect("encode the cancel"),
     });
     assert_eq!(resting(&actor), 0);
+}
+
+/// The mouse can move the cursor long before the inventory lists it, so the cursor
+/// has to be at the edge by then.
+#[tokio::test]
+async fn the_cursor_waits_at_the_edge_before_the_mouse_arrives() {
+    let session = FakeSession::with_displays(&[(0.0, 0.0, 100.0, 100.0)]);
+    let mut actor = actor_in(
+        &session,
+        vec![configured(MOUSE, Some(1))],
+        Arc::from([record(MOUSE, DeviceKind::Mouse, 0x0a, false)]),
+    );
+    let mut request = request();
+    request.devices = vec![unit_identity(0x0a)];
+    actor.handoff_request(PEER, &request).expect("encode");
+    actor.pointer.stop();
+    assert_eq!(session.warps().len(), 1);
 }
 
 /// A keyboard can still wait for its modifiers when the mouse comes back.
