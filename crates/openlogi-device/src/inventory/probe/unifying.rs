@@ -23,7 +23,7 @@ use tokio::time::timeout;
 use tracing::debug;
 
 use super::{
-    NodeProbe, PassContext, ProbeTimeouts, ProbeVerdict, RECEIVER_OPERATION_TIMEOUT,
+    NodeProbe, PassContext, ProbeResult, ProbeTimeouts, RECEIVER_OPERATION_TIMEOUT,
     RECEIVER_UID_TIMEOUT, UNIFYING_TRIGGER_ATTEMPT_TIMEOUT, UNIFYING_TRIGGER_RETRY_DELAY,
     arrival_wait,
 };
@@ -176,17 +176,21 @@ pub(super) async fn probe_unifying_receiver(
     // fallback stops expected offline Unifying shortfalls after they stabilize.
     let complete = paired.len() == usize::from(pairing_count);
 
+    let inventory = DeviceInventory {
+        receiver: ReceiverInfo {
+            name: crate::channel::route::receiver_display_name(info.product_id).to_string(),
+            vendor_id: info.vendor_id,
+            product_id: info.product_id,
+            unique_id,
+        },
+        paired,
+    };
     NodeProbe {
-        inventory: Some(DeviceInventory {
-            receiver: ReceiverInfo {
-                name: crate::channel::route::receiver_display_name(info.product_id).to_string(),
-                vendor_id: info.vendor_id,
-                product_id: info.product_id,
-                unique_id,
-            },
-            paired,
-        }),
-        verdict: ProbeVerdict::Healthy { complete },
+        result: if complete {
+            ProbeResult::Healthy(Some(inventory))
+        } else {
+            ProbeResult::Shortfall(inventory)
+        },
         outcomes,
     }
 }

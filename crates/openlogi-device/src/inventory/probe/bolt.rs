@@ -23,7 +23,7 @@ use tokio::time::timeout;
 use tracing::{debug, warn};
 
 use super::{
-    MAX_BOLT_SLOTS, NodeProbe, PassContext, ProbeVerdict, RECEIVER_OPERATION_TIMEOUT,
+    MAX_BOLT_SLOTS, NodeProbe, PassContext, ProbeResult, RECEIVER_OPERATION_TIMEOUT,
     RECEIVER_UID_TIMEOUT, arrival_wait,
 };
 use crate::backend::NodeInfo;
@@ -141,15 +141,13 @@ pub(in crate::inventory) fn assemble_bolt_probe(
             "paired-device count mismatch — some slots may be unreadable"
         );
     }
-    let verdict = if complete {
-        ProbeVerdict::Healthy { complete: true }
-    } else {
-        ProbeVerdict::Partial
-    };
-
+    let inventory = DeviceInventory { receiver, paired };
     NodeProbe {
-        inventory: Some(DeviceInventory { receiver, paired }),
-        verdict,
+        result: if complete {
+            ProbeResult::Healthy(Some(inventory))
+        } else {
+            ProbeResult::Partial(inventory)
+        },
         outcomes,
     }
 }
