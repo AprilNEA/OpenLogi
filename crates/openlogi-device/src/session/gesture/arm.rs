@@ -165,20 +165,10 @@ impl ArmedControls {
     }
 
     pub(super) async fn rearm(&self) -> bool {
-        if let Some(rc) = self.reprog.as_ref() {
-            for &reporting in &self.reporting {
-                if let Err(error) = rc
-                    .set_cid_reporting_full(reporting.cid, reporting.divert_change())
-                    .await
-                {
-                    warn!(
-                        cid = format_args!("{:#06x}", reporting.cid),
-                        ?error,
-                        "re-divert after wake failed"
-                    );
-                    return false;
-                }
-            }
+        if let Some(rc) = self.reprog.as_ref()
+            && !super::super::capture::rearm_reporting(rc, &self.reporting).await
+        {
+            return false;
         }
         if let Some(thumb) = self.thumb.as_ref()
             && let Err(error) = thumb.divert().await

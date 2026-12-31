@@ -795,19 +795,10 @@ impl ArmedCapture for ArmedKeys {
     }
 
     async fn rearm(&self) -> bool {
-        if let Some(controls) = &self.controls {
-            for &reporting in &self.reporting {
-                if let Err(e) = controls
-                    .set_cid_reporting_full(reporting.cid, divert_keyboard_key(reporting.original))
-                    .await
-                {
-                    warn!(
-                        cid = format_args!("{:#06x}", reporting.cid),
-                        error = ?e,
-                        "re-divert after wake failed — key stays native until next wake"
-                    );
-                }
-            }
+        if let Some(controls) = &self.controls
+            && !super::capture::rearm_reporting(controls, &self.reporting).await
+        {
+            return false;
         }
         // The keyboard forgets a taken row when it power-cycles. Left onboard,
         // every G-key would run its onboard action instead of its binding, so
@@ -1308,6 +1299,66 @@ mod tests {
             ]
         );
         assert_eq!(down, BTreeSet::default());
+    }
+
+    #[tokio::test]
+    async fn a_key_that_cannot_be_rediverted_after_wake_ends_the_session() {
+        use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let divert_fails = Arc::new(AtomicBool::new(false));
+        let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder({
+            let divert_fails = Arc::clone(&divert_fails);
+            move |request| {
+                if request[2] == G && divert_fails.load(Ordering::Relaxed) {
+                    return Some(feature_error(request, 2));
+                }
+                let mut response = vec![0; 20];
+                response[..4].copy_from_slice(&request[..4]);
+                response[0] = 0x11;
+                if request[2] == 0 {
+                    response[4] = 4;
+                }
+                Some(response)
+            }
+        });
+        let channel = scripted_channel(raw).await;
+        let device = hidpp::device::Device::new(Arc::clone(&channel), 0xff)
+            .await
+            .expect("the scripted keyboard answers");
+        let controls = ReprogControlsV4::new(Arc::clone(&channel), 0xff, G);
+        let armed = ArmedKeys {
+            controls: Some(controls),
+            table: Vec::new(),
+            reporting: vec![ArmedReporting::keyboard(
+                0x00c7,
+                crate::reprog_controls::CidReporting {
+                    cid: crate::reprog_controls::ControlId(0x00c7),
+                    diverted: false,
+                    persistently_diverted: false,
+                    force_raw_xy: false,
+                    raw_xy: false,
+                    remap: None,
+                    analytics_key_events: false,
+                    raw_wheel: false,
+                },
+            )],
+            keys: Arc::default(),
+            grid: Arc::default(),
+            root: device.root(),
+            channel,
+            device_index: 0xff,
+            gaming: Arc::default(),
+            reporting_changes: None,
+            wanted: watch::channel(KeyboardWanted::default()).1,
+        };
+
+        assert!(
+            armed.rearm().await,
+            "successful diversion keeps capture active"
+        );
+        divert_fails.store(true, Ordering::Relaxed);
+        assert!(!armed.rearm().await, "a native key must restart capture");
     }
 
     #[tokio::test]
