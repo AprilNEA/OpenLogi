@@ -21,8 +21,8 @@ use crate::write::diagnostics::{
 use crate::write::dpi::expand_dpi_ranges;
 use crate::write::lighting::{collect_present_zones, per_key_commit, per_key_frames};
 use crate::write::smartshift::{
-    is_missing_enhanced, is_transient_smartshift_error, smartshift_to_wheel,
-    status_matches_desired, wheel_mode_to_smartshift,
+    is_transient_smartshift_error, smartshift_to_wheel, status_matches_desired,
+    wheel_mode_to_smartshift,
 };
 use crate::write::{HidppFeatureErrorKind, HidppOperation};
 use crate::{
@@ -232,31 +232,6 @@ fn smartshift_to_wheel_round_trips() {
     for mode in [SmartShiftMode::Free, SmartShiftMode::Ratchet] {
         assert_eq!(wheel_mode_to_smartshift(smartshift_to_wheel(mode)), mode);
     }
-}
-
-#[test]
-fn missing_enhanced_triggers_fallback() {
-    assert!(is_missing_enhanced(&WriteError::FeatureUnsupported {
-        feature_hex: 0x2111,
-    }));
-}
-
-#[test]
-fn missing_legacy_does_not_trigger_fallback() {
-    // A device missing 0x2110 must NOT loop back — it genuinely has no
-    // SmartShift.
-    assert!(!is_missing_enhanced(&WriteError::FeatureUnsupported {
-        feature_hex: 0x2110,
-    }));
-}
-
-#[test]
-fn transport_errors_do_not_trigger_fallback() {
-    // Real failures must propagate, not be masked by a fallback attempt.
-    assert!(!is_missing_enhanced(&WriteError::DeviceUnreachable {
-        index: 0xff,
-    }));
-    assert!(!is_missing_enhanced(&WriteError::Hidpp("boom".into())));
 }
 
 #[test]

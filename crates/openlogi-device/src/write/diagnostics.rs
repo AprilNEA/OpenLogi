@@ -468,60 +468,46 @@ pub(crate) async fn read_battery_raw_on_channel(
         .await
         .map_err(|_| WriteError::DeviceUnreachable { index })?;
 
-    match super::open_feature_with_version::<UnifiedBatteryFeature>(&mut device).await {
-        Ok((feature, version)) => {
-            let info = feature
-                .get_battery_info()
-                .await
-                .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
-            return Ok(unified_battery_line(version, info));
-        }
-        Err(WriteError::FeatureUnsupported { .. }) => {}
-        Err(e) => return Err(e),
+    if let Some((feature, version)) =
+        super::find_feature_with_version::<UnifiedBatteryFeature>(&mut device).await?
+    {
+        let info = feature
+            .get_battery_info()
+            .await
+            .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
+        return Ok(unified_battery_line(version, info));
     }
 
-    match open_feature::<BatteryStatusFeature>(&mut device).await {
-        Ok(feature) => {
-            let info = feature
-                .get_battery_level_status()
-                .await
-                .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
-            return Ok(format!(
-                "0x1000 BatteryStatus: discharge_level={} next_level={} status={:?}",
-                info.discharge_level, info.next_level, info.status
-            ));
-        }
-        Err(WriteError::FeatureUnsupported { .. }) => {}
-        Err(e) => return Err(e),
+    if let Some(feature) = super::find_feature::<BatteryStatusFeature>(&mut device).await? {
+        let info = feature
+            .get_battery_level_status()
+            .await
+            .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
+        return Ok(format!(
+            "0x1000 BatteryStatus: discharge_level={} next_level={} status={:?}",
+            info.discharge_level, info.next_level, info.status
+        ));
     }
 
     // The measured voltage, not the percentage the inventory interpolates from
     // it: checking that estimate against the wire is what this command is for.
-    match open_feature::<BatteryVoltageFeature>(&mut device).await {
-        Ok(feature) => {
-            let info = feature
-                .get_battery_info()
-                .await
-                .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
-            return Ok(format!(
-                "0x1001 BatteryVoltage: voltage_mv={} critical={} status={:?}",
-                info.voltage_mv, info.critical, info.status
-            ));
-        }
-        Err(WriteError::FeatureUnsupported { .. }) => {}
-        Err(e) => return Err(e),
+    if let Some(feature) = super::find_feature::<BatteryVoltageFeature>(&mut device).await? {
+        let info = feature
+            .get_battery_info()
+            .await
+            .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
+        return Ok(format!(
+            "0x1001 BatteryVoltage: voltage_mv={} critical={} status={:?}",
+            info.voltage_mv, info.critical, info.status
+        ));
     }
 
-    match open_feature::<AdcMeasurementFeature>(&mut device).await {
-        Ok(feature) => {
-            let measurement = feature
-                .get_adc_measurement()
-                .await
-                .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
-            return Ok(format!("0x1F20 AdcMeasurement: {measurement:?}"));
-        }
-        Err(WriteError::FeatureUnsupported { .. }) => {}
-        Err(e) => return Err(e),
+    if let Some(feature) = super::find_feature::<AdcMeasurementFeature>(&mut device).await? {
+        let measurement = feature
+            .get_adc_measurement()
+            .await
+            .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
+        return Ok(format!("0x1F20 AdcMeasurement: {measurement:?}"));
     }
 
     // Reached only when none of the read features is present; report the

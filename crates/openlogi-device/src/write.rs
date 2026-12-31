@@ -109,6 +109,7 @@ pub use smartshift::{
     set_smartshift_sensitivity, set_smartshift_torque, toggle_smartshift, toggle_smartshift_on,
 };
 pub use unit_id::get_unit_id_on;
+pub(crate) use unit_id::unit_id;
 
 // commands_for_light_settings operates purely on openlogi_core config/device
 // types with no HID++ I/O, so it lives in `openlogi_core::hid::light`.
@@ -123,32 +124,48 @@ pub(crate) use force_sensing::{force_button_is_changeable, panel_button};
 pub(crate) async fn open_feature<F: CreatableFeature + 'static>(
     device: &mut Device,
 ) -> Result<Arc<F>, WriteError> {
-    open_feature_with_version::<F>(device)
-        .await
-        .map(|(feature, _)| feature)
+    find_feature::<F>(device)
+        .await?
+        .ok_or(WriteError::FeatureUnsupported { feature_hex: F::ID })
+}
+
+pub(crate) async fn find_feature<F: CreatableFeature + 'static>(
+    device: &mut Device,
+) -> Result<Option<Arc<F>>, WriteError> {
+    Ok(find_feature_with_version::<F>(device)
+        .await?
+        .map(|(feature, _)| feature))
 }
 
 pub(crate) async fn open_feature_with_version<F: CreatableFeature + 'static>(
     device: &mut Device,
 ) -> Result<(Arc<F>, u8), WriteError> {
+    find_feature_with_version::<F>(device)
+        .await?
+        .ok_or(WriteError::FeatureUnsupported { feature_hex: F::ID })
+}
+
+async fn find_feature_with_version<F: CreatableFeature + 'static>(
+    device: &mut Device,
+) -> Result<Option<(Arc<F>, u8)>, WriteError> {
     let info = device
         .root()
         .get_feature(F::ID)
         .await
         .map_err(|e| classify_hidpp_error(e, HidppOperation::ResolveFeature, F::ID))?;
-    register_feature::<F>(device, info)
+    Ok(register_feature::<F>(device, info))
 }
 
 /// Eligibility and wrapper registration have one owner for both I/O lifetimes.
 fn register_feature<F: CreatableFeature + 'static>(
     device: &mut Device,
     info: Option<hidpp::feature::root::FeatureInformation>,
-) -> Result<(Arc<F>, u8), WriteError> {
-    let info = info.ok_or(WriteError::FeatureUnsupported { feature_hex: F::ID })?;
+) -> Option<(Arc<F>, u8)> {
+    let info = info?;
     if F::ID == DisableKeysFeature::ID && !info.typ.is_end_user_configurable() {
-        return Err(WriteError::FeatureUnsupported { feature_hex: F::ID });
+        return None;
     }
-    Ok((device.add_feature::<F>(info.index), info.version))
+    Some((device.add_feature::<F>(info.index), info.version))
 }
 
 async fn open_feature_write_through<F: CreatableFeature + 'static>(
@@ -159,7 +176,9 @@ async fn open_feature_write_through<F: CreatableFeature + 'static>(
         .get_feature_write_through(F::ID)
         .await
         .map_err(|error| classify_hidpp_error(error, HidppOperation::ResolveFeature, F::ID))?;
-    register_feature::<F>(device, info).map(|(feature, _)| feature)
+    register_feature::<F>(device, info)
+        .map(|(feature, _)| feature)
+        .ok_or(WriteError::FeatureUnsupported { feature_hex: F::ID })
 }
 
 pub(crate) async fn with_route<F, Fut, T>(

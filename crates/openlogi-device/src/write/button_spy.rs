@@ -113,11 +113,7 @@ pub(super) async fn watch_button_spy_on_channel(
         .await
         .map_err(|_| WriteError::DeviceUnreachable { index })?;
     let spy = open_feature::<MouseButtonSpyFeature>(&mut device).await?;
-    let onboard = match open_feature::<OnboardProfilesFeature>(&mut device).await {
-        Ok(onboard) => Some(onboard),
-        Err(WriteError::FeatureUnsupported { .. }) => None,
-        Err(error) => return Err(error.into()),
-    };
+    let onboard = super::find_feature::<OnboardProfilesFeature>(&mut device).await?;
     if let Some(onboard) = &onboard
         && onboard.get_mode().await.map_err(onboard_error)? == OnboardMode::Host
     {

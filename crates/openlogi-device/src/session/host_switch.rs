@@ -43,7 +43,6 @@ use hidpp::{
             ANNOUNCEMENT_MIN_VERSION, ChangeHostFeature, ChangeHostFeatureCapabilities,
             HostChangeRequest, decode_host_change_request,
         },
-        device_information::DeviceInformationFeature,
         hosts_info::HostIndex,
     },
     protocol::v20,
@@ -1064,18 +1063,14 @@ async fn ensure_unit_id(device: &mut Device, expected: [u8; 4]) -> Result<(), Ho
     if expected == [0; 4] {
         return Ok(());
     }
-    let Some(info) = timed_hidpp(
-        "locating device information feature",
-        device.root().get_feature(DeviceInformationFeature::ID),
+    let Some(reported) = timed_hidpp(
+        "reading unit ID",
+        crate::write::unit_id(device, HidppOperation::ChangeHost),
     )
     .await?
     else {
         return Ok(());
     };
-    let feature = device.add_feature::<DeviceInformationFeature>(info.index);
-    let reported = timed_hidpp("reading unit ID", feature.get_device_info())
-        .await?
-        .unit_id;
     if reported == expected {
         Ok(())
     } else {

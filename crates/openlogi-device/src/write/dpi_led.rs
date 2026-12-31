@@ -12,7 +12,7 @@ use hidpp::{
 };
 use tracing::debug;
 
-use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature};
+use super::{HidppOperation, WriteError, classify_hidpp_error, find_feature};
 use crate::SharedChannel;
 
 /// What [`set_dpi_led_on`] did.
@@ -30,10 +30,8 @@ pub async fn set_dpi_led_on(shared: &SharedChannel, on: bool) -> Result<DpiLed, 
     let mut device = Device::new(std::sync::Arc::clone(shared.channel()), index)
         .await
         .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    let leds = match open_feature::<LedControlFeature>(&mut device).await {
-        Ok(leds) => leds,
-        Err(WriteError::FeatureUnsupported { .. }) => return Ok(DpiLed::Missing),
-        Err(error) => return Err(error),
+    let Some(leds) = find_feature::<LedControlFeature>(&mut device).await? else {
+        return Ok(DpiLed::Missing);
     };
     let Some(led) = dpi_led(&leds).await.map_err(led_error)? else {
         return Ok(DpiLed::Missing);

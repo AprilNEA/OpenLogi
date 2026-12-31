@@ -24,23 +24,13 @@ use openlogi_core::hid::smartshift::{
 };
 
 use super::{
-    HidppFeatureErrorKind, HidppOperation, WriteError, classify_hidpp_error, open_feature,
-    with_route,
+    HidppFeatureErrorKind, HidppOperation, WriteError, classify_hidpp_error, find_feature,
+    open_feature, with_route,
 };
 
 /// For a SmartShift transaction that lost a race with concurrent HID++ traffic on
 /// another open of the same node (#485).
 const TRANSIENT_RETRY_DELAY: Duration = Duration::from_millis(50);
-
-/// Only a missing `0x2111` qualifies for the `0x2110` fallback; transport and
-/// protocol errors propagate unchanged so a real failure is never masked by a
-/// second open attempt.
-pub(super) fn is_missing_enhanced(err: &WriteError) -> bool {
-    matches!(
-        err,
-        WriteError::FeatureUnsupported { feature_hex } if *feature_hex == 0x2111
-    )
-}
 
 /// Observed on SmartShift to clear on a second attempt with byte-identical
 /// parameters after concurrent multi-open traffic settles (#485).
@@ -143,20 +133,15 @@ impl SmartShift {
     /// `root.get_feature` response and make a present `0x2111` look absent (#485)
     /// — the second probe catches that before we write the wrong feature.
     async fn open(device: &mut Device) -> Result<Self, WriteError> {
-        match open_feature::<SmartShiftEnhancedFeature>(device).await {
-            Ok(feature) => Ok(Self::Enhanced(feature)),
-            Err(err) if is_missing_enhanced(&err) => {
-                match open_feature::<SmartShiftEnhancedFeature>(device).await {
-                    Ok(feature) => Ok(Self::Enhanced(feature)),
-                    Err(err) if is_missing_enhanced(&err) => {
-                        let feature = open_feature::<SmartShiftFeature>(device).await?;
-                        Ok(Self::Legacy(feature))
-                    }
-                    Err(err) => Err(err),
-                }
-            }
-            Err(err) => Err(err),
+        if let Some(feature) = find_feature::<SmartShiftEnhancedFeature>(device).await? {
+            return Ok(Self::Enhanced(feature));
         }
+        if let Some(feature) = find_feature::<SmartShiftEnhancedFeature>(device).await? {
+            return Ok(Self::Enhanced(feature));
+        }
+        Ok(Self::Legacy(
+            open_feature::<SmartShiftFeature>(device).await?,
+        ))
     }
 
     async fn status(&self) -> Result<SmartShiftStatus, WriteError> {

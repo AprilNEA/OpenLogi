@@ -112,19 +112,14 @@ enum ReportRateControl {
 
 impl ReportRateControl {
     async fn open(device: &mut Device, index: u8) -> Result<Self, WriteError> {
-        match open_feature::<ExtendedReportRateFeature>(device).await {
-            Ok(feature) => Ok(Self::Extended {
+        match super::find_feature::<ExtendedReportRateFeature>(device).await? {
+            Some(feature) => Ok(Self::Extended {
                 feature,
                 connection: connection_for(index),
             }),
-            Err(WriteError::FeatureUnsupported { feature_hex })
-                if feature_hex == ExtendedReportRateFeature::ID =>
-            {
-                Ok(Self::Legacy(
-                    open_feature::<ReportRateFeature>(device).await?,
-                ))
-            }
-            Err(error) => Err(error),
+            None => Ok(Self::Legacy(
+                open_feature::<ReportRateFeature>(device).await?,
+            )),
         }
     }
 

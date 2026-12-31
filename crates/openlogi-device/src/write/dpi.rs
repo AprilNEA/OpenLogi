@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use hidpp::{
-    channel::{ChannelError, HidppChannel},
+    channel::HidppChannel,
     device::Device,
     feature::{
         CreatableFeature,
@@ -527,10 +527,6 @@ async fn verify_cached_dpi(
                     );
                     evict_cached_dpi(channel, index);
                     Ok(None)
-                }
-                Ok(Err(Hidpp20Error::Channel(ChannelError::Timeout))) => {
-                    evict_cached_dpi(channel, index);
-                    Err(WriteError::RequestTimedOut { operation })
                 }
                 Ok(Err(error)) => {
                     evict_cached_dpi(channel, index);

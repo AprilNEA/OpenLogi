@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use hidpp::channel::{ChannelError, HidppChannel};
+use hidpp::channel::HidppChannel;
 use hidpp::device::Device;
 use hidpp::feature::rgb_effects::{
     CLUSTER_EFFECT_PARAM_COUNT, EventsNotificationFlags, PowerModeTarget, RgbEffectsFeature,
@@ -74,16 +74,12 @@ pub(super) async fn probe(
     let opened = scope
         .read(async {
             let mut device = device(channel, index).await?;
-            let feature = open_feature::<RgbEffectsFeature>(&mut device).await?;
+            let feature = crate::write::find_feature::<RgbEffectsFeature>(&mut device).await?;
             Ok((device, feature))
         })
-        .await;
-    let (mut device, feature) = match opened {
-        Ok(opened) => opened,
-        Err(WriteError::FeatureUnsupported {
-            feature_hex: FEATURE,
-        }) => return Ok(None),
-        Err(error) => return Err(error),
+        .await?;
+    let (mut device, Some(feature)) = opened else {
+        return Ok(None);
     };
     let unit = scope
         .read(unit_id(&mut device, HidppOperation::Lighting))
@@ -335,10 +331,5 @@ async fn discover(
 }
 
 fn classify(error: Hidpp20Error) -> WriteError {
-    match error {
-        Hidpp20Error::Channel(ChannelError::Timeout) => WriteError::RequestTimedOut {
-            operation: HidppOperation::Lighting,
-        },
-        other => classify_hidpp_error(other, HidppOperation::Lighting, FEATURE),
-    }
+    classify_hidpp_error(error, HidppOperation::Lighting, FEATURE)
 }

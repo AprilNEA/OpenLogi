@@ -3,33 +3,24 @@
 
 use std::sync::Arc;
 
-use hidpp::channel::ChannelError;
 use hidpp::device::Device;
 use hidpp::feature::CreatableFeature;
 use hidpp::feature::device_information::DeviceInformationFeature;
-use hidpp::protocol::v20::Hidpp20Error;
 
-use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature};
+use super::{HidppOperation, WriteError, classify_hidpp_error, find_feature};
 use crate::SharedChannel;
 
 pub(crate) async fn unit_id(
     device: &mut Device,
     operation: HidppOperation,
 ) -> Result<Option<[u8; 4]>, WriteError> {
-    let feature = match open_feature::<DeviceInformationFeature>(device).await {
-        Ok(feature) => feature,
-        Err(WriteError::FeatureUnsupported { .. }) => return Ok(None),
-        Err(error) => return Err(error),
+    let Some(feature) = find_feature::<DeviceInformationFeature>(device).await? else {
+        return Ok(None);
     };
     let info = feature
         .get_device_info()
         .await
-        .map_err(|error| match error {
-            Hidpp20Error::Channel(ChannelError::Timeout) => {
-                WriteError::RequestTimedOut { operation }
-            }
-            other => classify_hidpp_error(other, operation, DeviceInformationFeature::ID),
-        })?;
+        .map_err(|error| classify_hidpp_error(error, operation, DeviceInformationFeature::ID))?;
     Ok(Some(info.unit_id))
 }
 
