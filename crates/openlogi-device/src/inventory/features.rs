@@ -33,7 +33,10 @@ use tokio::time::timeout;
 use tracing::debug;
 
 use crate::host_lock::ReceiverRegisterPhase;
-use crate::reprog_controls::{BACK_CIDS, DPI_MODE_SHIFT_CIDS, FORWARD_CIDS};
+use crate::reprog_controls::{
+    BACK_CIDS, DPI_MODE_SHIFT_CIDS, FORWARD_CIDS, GESTURE_BUTTON_CID,
+    MULTIPLATFORM_GESTURE_BUTTON_CID,
+};
 use crate::write::{force_button_is_changeable, panel_button};
 
 use super::events::{EventFeatureIndices, EventSubscriptionHandle};
@@ -728,6 +731,10 @@ async fn resolve_legacy_mileage(
     }
 }
 
+/// The classic left-click and middle-button control IDs.
+const LEFT_CLICK_CID: u16 = 0x0050;
+const MIDDLE_BUTTON_CID: u16 = 0x0052;
+
 /// Fill in the capabilities the feature table alone can't answer, each of which
 /// costs its own round-trips.
 ///
@@ -782,6 +789,10 @@ async fn probe_extra_capabilities(
         let mut haptic_panel = false;
         let mut dpi_gestures = false;
         let mut virtual_thumbwheel = false;
+        let mut dpi_button = false;
+        let mut gesture_button = false;
+        let mut left_click = false;
+        let mut middle_button = false;
         for index in 0..count {
             let info = feature.get_cid_info(index).await.map_err(|_| ())?;
             haptic_panel |= probe_haptic_controls
@@ -790,6 +801,12 @@ async fn probe_extra_capabilities(
             dpi_gestures |= DPI_MODE_SHIFT_CIDS.contains(&info.cid.0)
                 && info.flags.is_divertable()
                 && info.flags.supports_raw_xy();
+            dpi_button |= DPI_MODE_SHIFT_CIDS.contains(&info.cid.0) && info.flags.is_divertable();
+            gesture_button |= [GESTURE_BUTTON_CID, MULTIPLATFORM_GESTURE_BUTTON_CID]
+                .contains(&info.cid.0)
+                && info.flags.is_divertable();
+            left_click |= info.cid.0 == LEFT_CLICK_CID;
+            middle_button |= info.cid.0 == MIDDLE_BUTTON_CID;
             // The same Back/Forward families arming diverts.
             virtual_thumbwheel |= (BACK_CIDS.contains(&info.cid.0)
                 || FORWARD_CIDS.contains(&info.cid.0))
@@ -801,6 +818,9 @@ async fn probe_extra_capabilities(
         caps.haptic_panel = haptic_panel;
         caps.dpi_gestures = dpi_gestures;
         caps.virtual_thumbwheel = virtual_thumbwheel;
+        caps.dpi_button = Some(dpi_button);
+        caps.gesture_button = Some(gesture_button);
+        caps.middle_button = (left_click || middle_button).then_some(middle_button);
     }
     force_sensing_read
 }
@@ -1147,6 +1167,68 @@ mod tests {
         }
     }
 
+    /// The feature and control tables a Mobi Fold reports over Bluetooth LE:
+    /// Back and Forward under its touch strip, and no other button. It also
+    /// lists `0x0059`, whose default task is a middle click, but no physical
+    /// button sends one.
+    #[tokio::test]
+    async fn mobi_fold_reports_only_back_and_forward() {
+        let probe = control_probe(
+            vec![0x0001, 0x1b04],
+            vec![
+                (0x0050, 0x0401),
+                (0x0051, 0x0401),
+                (0x0053, 0x0531),
+                (0x0056, 0x0531),
+                (0x0059, 0x0431),
+            ],
+            None,
+        )
+        .await;
+        let caps = probe.capabilities().unwrap();
+        assert!(caps.buttons);
+        assert_eq!(caps.dpi_button, Some(false));
+        assert_eq!(caps.gesture_button, Some(false));
+        assert_eq!(caps.middle_button, Some(false));
+    }
+
+    #[tokio::test]
+    async fn a_missing_middle_button_needs_a_table_that_lists_the_clicks() {
+        for (cids, expected) in [
+            (vec![0x0050, 0x0052], Some(true)),
+            (vec![0x0052], Some(true)),
+            (vec![0x0050, 0x0053], Some(false)),
+            (vec![0x0053], None),
+        ] {
+            let controls = cids.iter().map(|&cid| (cid, 0x0020)).collect();
+            let probe = control_probe(vec![0x0001, 0x1b04], controls, None).await;
+            let caps = probe.capabilities().unwrap();
+            assert_eq!(caps.middle_button, expected, "{cids:04x?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn dpi_and_gesture_buttons_must_be_divertable() {
+        for (cid, dpi, gesture) in [
+            (0x00c4, true, false),
+            (0x00ed, true, false),
+            (0x00fd, true, false),
+            (0x00c3, false, true),
+            (0x00d0, false, true),
+        ] {
+            for (flags, divertable) in [(0x0020, true), (0, false)] {
+                let probe = control_probe(vec![0x0001, 0x1b04], vec![(cid, flags)], None).await;
+                let caps = probe.capabilities().unwrap();
+                assert_eq!(caps.dpi_button, Some(dpi && divertable), "CID {cid:04x}");
+                assert_eq!(
+                    caps.gesture_button,
+                    Some(gesture && divertable),
+                    "CID {cid:04x}"
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn control_walk_publishes_its_capabilities_only_after_all_rows_succeed() {
         for fail_at in [Some(0), Some(1), Some(2), None] {
@@ -1161,6 +1243,8 @@ mod tests {
             assert_eq!(caps.haptic_panel, fail_at.is_none());
             assert_eq!(caps.dpi_gestures, fail_at.is_none());
             assert_eq!(caps.virtual_thumbwheel, fail_at.is_none());
+            assert_eq!(caps.dpi_button, fail_at.is_none().then_some(true));
+            assert_eq!(caps.gesture_button, fail_at.is_none().then_some(false));
         }
     }
 

@@ -36,7 +36,9 @@ use super::features::{BatteryProbe, ProbedFeatures};
 /// note below covers the current version only; git history has the earlier ones.
 ///
 /// v20 adds the `Capabilities::change_host` flag (`0x1814` host switching).
-const SCHEMA_VERSION: u32 = 20;
+/// v21 adds `Capabilities::{dpi_button, gesture_button, middle_button}`
+/// (whether the control table has each button).
+const SCHEMA_VERSION: u32 = 21;
 
 impl ProbeCacheError {
     /// Report why a store could not keep a snapshot.

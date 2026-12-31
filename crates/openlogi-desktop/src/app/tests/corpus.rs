@@ -115,7 +115,7 @@ fn reviewed_detail_tabs(id: &str) -> Vec<DetailTab> {
             DetailTab::Device,
         ],
         "mx-master-4-001" | "mx-master-3s-001" | "mx-master-3-001" | "mx-master-2s-001"
-        | "mx-anywhere-3s-001" => vec![
+        | "mx-anywhere-3s-001" | "mobi-fold-001" => vec![
             DetailTab::Buttons,
             DetailTab::ActionsRing,
             DetailTab::Pointer,
