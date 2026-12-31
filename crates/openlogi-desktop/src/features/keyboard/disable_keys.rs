@@ -4,7 +4,7 @@ use gpui::{
     Context, ElementId, InteractiveElement as _, IntoElement, ParentElement, Render, Styled,
     Subscription, Window, div, prelude::FluentBuilder as _,
 };
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, switch::Switch, v_flex};
+use gpui_kit::component::{Disableable as _, Icon, Selectable as _, h_flex, v_flex};
 use openlogi_core::config::DisableKey;
 use openlogi_core::hid::DisableKeysMask;
 
@@ -12,7 +12,7 @@ use crate::state::{
     AppState, ConfigReconciliation, DeviceKey, DisableKeysError, DisableKeysLoad,
     DisableKeysPersistenceStatus, StateEvent,
 };
-use crate::ui::components::{PanelCard, divided_rows};
+use crate::ui::components::{PanelCard, Toggle, divided_rows};
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{self, Palette, Typography as _};
 
@@ -222,12 +222,11 @@ fn load_content(
                         .gap_4()
                         .child(div().text_body().child(key_label(known_key)))
                         .child(
-                            Switch::new((device_control_id(key, "key"), bit.bits().to_string()))
-                                .small()
+                            Toggle::new((device_control_id(key, "key"), bit.bits().to_string()))
                                 .accessibility_label(switch_label(known_key))
-                                .checked(checked)
+                                .selected(checked)
                                 .disabled(!enabled)
-                                .on_click(move |_, _, cx| {
+                                .on_change(move |_, _, cx| {
                                     AppState::update_disable_keys(cx, desired);
                                 }),
                         ),
