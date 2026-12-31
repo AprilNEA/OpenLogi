@@ -40,7 +40,7 @@ pub use backlight::{
 };
 pub use channel::route::{
     DIRECT_DEVICE_INDEX, DeviceRoute, LOGITECH_VENDOR_ID, RECEIVERS, ReceiverBrand,
-    ReceiverDescriptor, ReceiverProtocol, find_receiver, receiver_display_name,
+    ReceiverDescriptor, ReceiverProtocol, RouteLocks, find_receiver, receiver_display_name,
     speaks_unifying_protocol,
 };
 pub use channel::{ChannelPool, ChannelRegistry, SharedChannel, WeakSharedChannel};

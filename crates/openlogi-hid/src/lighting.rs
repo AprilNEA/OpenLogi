@@ -1,21 +1,18 @@
 //! Native ownership of complete lighting transactions, independent of the
 //! requester runtime. Cancellation signals the worker; it never aborts I/O.
 
-use std::collections::HashMap;
 use std::future::Future;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::oneshot;
 use tracing::{debug, warn};
 
-use crate::{DeviceRoute, HidppOperation, WriteError};
+use crate::{DeviceRoute, HidppOperation, RouteLocks, WriteError};
 
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
-type RouteLock = Arc<tokio::sync::Mutex<()>>;
-static LIGHTING_LOCKS: LazyLock<Mutex<HashMap<String, RouteLock>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static LIGHTING_LOCKS: RouteLocks = RouteLocks::new();
 
 #[cfg(test)]
 mod tests;
@@ -49,12 +46,7 @@ impl LightingJob {
         F: FnOnce(LightingCancellation) -> Fut + Send + 'static,
         Fut: Future<Output = Result<(), WriteError>>,
     {
-        let lock = LIGHTING_LOCKS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(route.to_string())
-            .or_default()
-            .clone();
+        let lock = LIGHTING_LOCKS.get(route);
         let cancel = Arc::new(AtomicBool::new(false));
         let cancellation = LightingCancellation(Arc::clone(&cancel));
         let (sender, result) = oneshot::channel();

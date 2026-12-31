@@ -26,6 +26,9 @@ Public entry points include:
   `ButtonId` without a caller-supplied mapping.
 - The re-exported `_on` operations for callers that already own a shared channel.
 
+Use `RouteLocks` for an independent per-route transaction domain. Its typed
+`DeviceRoute` keys distinguish receiver protocols even when their display text matches.
+
 For scripted or non-native backends, call `openlogi_device::write` with an
 explicit backend. The CLI uses that layer directly for `get_backlight` and
 `dump_reprog_controls`.
