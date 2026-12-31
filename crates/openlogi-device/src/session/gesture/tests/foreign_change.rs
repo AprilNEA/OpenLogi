@@ -40,6 +40,9 @@ struct Wheel {
     unit_id: UnitId,
     disrupt_after: Option<(RepairWrite, Disruption)>,
     button_errors: BTreeMap<(u16, u8), ErrorType>,
+    /// The next read of the first control is answered with the second one's
+    /// state, as a late reply to an abandoned read would be.
+    misdirected_read: Option<(u16, u16)>,
     status_error: Option<ErrorType>,
     write_error: Option<ErrorType>,
     suspend_on_status: Option<crate::DeviceIoSignal>,
@@ -171,6 +174,11 @@ fn wireless_mouse(
                 response[12] = raw_xy;
             }
             (REPROG_INDEX, 2) => {
+                let misdirected = wheel.as_ref().and_then(|wheel| {
+                    let mut wheel = wheel.lock().unwrap();
+                    wheel.misdirected_read.take_if(|(asked, _)| *asked == id)
+                });
+                let id = misdirected.map_or(id, |(_, answered)| answered);
                 let (flags, remap) = state[&id];
                 response[4..6].copy_from_slice(&id.to_be_bytes());
                 response[6] = flags;
@@ -753,6 +761,44 @@ async fn idle_probe_retries_failed_button_reads_and_writes_after_the_wheel_recov
 }
 
 #[tokio::test]
+async fn idle_probe_retries_only_the_button_whose_read_got_another_buttons_reply() {
+    let (mut session, handle, state, wheel) = create_test_context().await;
+    lose_buttons(&state);
+    wheel.lock().unwrap().mode = 0;
+    wheel.lock().unwrap().misdirected_read = Some((GESTURE_CID, MIDDLE_CID));
+
+    run_idle_probe(&mut session, &handle).await;
+    assert!(wheel.lock().unwrap().misdirected_read.is_none());
+    assert_eq!(
+        lost_controls(&state, &wheel),
+        [RepairWrite::Button(GESTURE_CID)]
+    );
+    let before = handle.written_reports().len();
+    run_idle_probe(&mut session, &handle).await;
+
+    assert_captured(&state, &wheel);
+    let reports = handle.written_reports()[before..].to_vec();
+    assert_eq!(requests(&reports, 2, GESTURE_CID).len(), 1);
+    assert_eq!(repair_count(&reports), 1, "only the gesture button's");
+    assert!(requests(&reports, 2, MIDDLE_CID).is_empty());
+    session.stop().await;
+}
+
+#[tokio::test]
+async fn idle_probe_still_finds_a_reset_after_a_malformed_wheel_status() {
+    let (mut session, handle, state, wheel) = create_test_context().await;
+    wheel.lock().unwrap().mode = 0xff;
+    run_idle_probe(&mut session, &handle).await;
+
+    lose_buttons(&state);
+    wheel.lock().unwrap().mode = 0;
+    run_idle_probe(&mut session, &handle).await;
+
+    assert_captured(&state, &wheel);
+    session.stop().await;
+}
+
+#[tokio::test]
 async fn a_foreign_change_does_not_retry_an_unsupported_repair() {
     let (mut session, handle, state, wheel) = create_test_context().await;
     state.lock().unwrap().insert(GESTURE_CID, (0, [0, 0]));
@@ -841,6 +887,22 @@ async fn unsupported_wheel_status_at_arming_keeps_capture_and_uses_root_pings() 
     assert_idle_ping(&handle).await;
     session.stop().await;
     assert_eq!(wheel.lock().unwrap().mode, 0);
+}
+
+#[tokio::test]
+async fn a_malformed_wheel_status_at_arming_still_lets_the_idle_probe_find_a_reset() {
+    let (raw, handle, state, wheel) = create_mouse();
+    wheel.lock().unwrap().mode = 0xff;
+    let mut session = Session::start_on(raw, direct_route()).await;
+    wait_until_armed(&handle).await;
+    assert_captured(&state, &wheel);
+
+    lose_buttons(&state);
+    wheel.lock().unwrap().mode = 0;
+    run_idle_probe(&mut session, &handle).await;
+
+    assert_captured(&state, &wheel);
+    session.stop().await;
 }
 
 #[tokio::test]
