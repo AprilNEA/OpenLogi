@@ -212,15 +212,21 @@ impl ConnectionOwner {
     /// Hand the GUI what the observer read, then the answers that waited for it.
     /// One more read serves all the answers that came while it was in flight.
     pub(super) fn publish_state(&mut self, snapshot: Box<AgentSnapshot>, updates: &UpdateSender) {
-        let _ = updates.send(GuiUpdate::Snapshot(snapshot));
-        if let ConnectionState::Up(live) = &mut self.state {
-            for delivery in live.awaiting_state.drain(..live.covered) {
-                delivery.deliver(updates);
-            }
-            live.covered = 0;
-            if !live.awaiting_state.is_empty() {
-                self.refresh_state();
-            }
+        let ConnectionState::Up(live) = &mut self.state else {
+            return;
+        };
+        if updates.send(GuiUpdate::Snapshot(snapshot)).is_err() {
+            warn!(
+                waiting_answers = live.covered,
+                "nobody received the agent's state"
+            );
+        }
+        for delivery in live.awaiting_state.drain(..live.covered) {
+            delivery.deliver(updates);
+        }
+        live.covered = 0;
+        if !live.awaiting_state.is_empty() {
+            self.refresh_state();
         }
     }
 
