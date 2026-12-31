@@ -83,6 +83,8 @@ v13 adds drag-hold bindings on `Back` and `Forward`. v12 files load unchanged.
 `schema_version` is required and currently `13`. `selected_device` is an
 optional physical device key.
 
+At startup the app selects `selected_device`. Until that device is listed, the app falls back to the first listed device. The saved device takes the selection the first time it is listed, unless you select a device before that. Selecting the fallback counts as a choice and is saved. After that, a device that disconnects and comes back does not take the selection again.
+
 `[app_settings]` contains application-wide preferences:
 
 - startup, update, input-capture, and asset-download toggles
