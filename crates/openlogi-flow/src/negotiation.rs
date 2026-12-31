@@ -135,9 +135,9 @@ impl SendGate {
 fn known_capabilities(values: &[EnumValue<proto::Capability>]) -> BTreeSet<Capability> {
     values
         .iter()
-        .filter_map(|value| match value.to_i32() {
-            1 => Some(Capability::ClipboardText),
-            2 => Some(Capability::ClipboardFiles),
+        .filter_map(|value| match value.as_known() {
+            Some(proto::Capability::ClipboardText) => Some(Capability::ClipboardText),
+            Some(proto::Capability::ClipboardFiles) => Some(Capability::ClipboardFiles),
             _ => None,
         })
         .collect()

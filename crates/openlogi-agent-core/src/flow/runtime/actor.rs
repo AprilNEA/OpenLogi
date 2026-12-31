@@ -30,6 +30,7 @@ use crate::flow::handoff::{
 };
 use crate::flow::pointer::{PointerSettings, PointerThread};
 use crate::observable::ObservableState;
+use crate::watchers::retry::wait_for_deadline;
 
 pub(super) struct ActorPeer {
     key: PublicKey,
@@ -199,7 +200,7 @@ impl Actor {
                     }
                     self.inventory_changed();
                 }
-                () = sleep_until(deadline) => self.expire(),
+                () = wait_for_deadline(deadline) => self.expire(),
                 // No longer polled once the pointer thread is gone.
                 Ok(()) = self.sees_edges.changed() => {
                     self.observable.set_flow_pointer(*self.sees_edges.borrow_and_update());
@@ -686,13 +687,6 @@ impl Actor {
 /// older than what they hold, so counting from zero again would be ignored.
 fn initial_revision() -> u64 {
     unix_millis()
-}
-
-async fn sleep_until(deadline: Option<Instant>) {
-    match deadline {
-        Some(deadline) => tokio::time::sleep_until(deadline).await,
-        None => std::future::pending().await,
-    }
 }
 
 #[cfg(test)]

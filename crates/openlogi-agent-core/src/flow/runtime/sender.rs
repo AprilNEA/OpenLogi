@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime};
 use futures_concurrency::future::Join as _;
 use openlogi_flow::frame::{FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
-use openlogi_flow::transport::{FlowConnection, TransportError, message_envelope};
+use openlogi_flow::transport::{FlowConnection, message_envelope};
 use openlogi_hid::{
     ChannelPool, ChannelRegistry, DeviceIoGate, DeviceRoute, HostSwitchError,
     PrepareHostSwitchError, PreparedHostSwitch, prepare_host_switch, prepare_host_switch_on,
@@ -305,9 +305,8 @@ async fn call(connection: &FlowConnection, request: &proto::HandoffRequest) -> R
     let envelope = message_envelope(FrameKind::HandoffRequest, request).map_err(|error| {
         warn!(%error, "could not encode a Flow handoff request");
     })?;
-    let response = tokio::time::timeout(REQUEST_TIMEOUT, connection.call(envelope))
+    let response = crate::flow::within(REQUEST_TIMEOUT, connection.call(envelope))
         .await
-        .unwrap_or(Err(TransportError::StreamTimeout))
         .map_err(|error| debug!(%error, "Flow handoff request failed"))?;
     match response.kind {
         FrameKind::HandoffAccept => response
@@ -337,12 +336,12 @@ async fn cancel(connection: &FlowConnection, transfer_id: u64, reason: proto::Ha
         reason: reason.into(),
         ..Default::default()
     };
-    let delivered = match message_envelope(FrameKind::HandoffCancel, &cancel) {
-        Ok(envelope) => tokio::time::timeout(NOTIFY_TIMEOUT, connection.notify(envelope))
+    let delivered = crate::flow::within(NOTIFY_TIMEOUT, async {
+        connection
+            .notify(message_envelope(FrameKind::HandoffCancel, &cancel)?)
             .await
-            .unwrap_or(Err(TransportError::StreamTimeout)),
-        Err(error) => Err(error),
-    };
+    })
+    .await;
     if let Err(error) = delivered {
         debug!(%error, transfer = transfer_id, "Flow handoff cancel not delivered");
     }

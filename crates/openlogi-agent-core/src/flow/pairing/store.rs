@@ -13,8 +13,6 @@ use thiserror::Error;
 
 const SAVE_RETRIES: u32 = 5;
 const UNNAMED_PEER: &str = "Computer";
-/// In characters.
-const MAX_PEER_NAME: usize = 64;
 
 /// A computer to save as a Flow peer.
 #[derive(Clone, Copy, Debug)]
@@ -90,12 +88,8 @@ fn with_peer(
 }
 
 fn unused_name(wanted: &str, saved: &[FlowPeer]) -> FlowPeerName {
-    let cleaned: String = wanted
-        .chars()
-        .filter(|character| !character.is_control())
-        .take(MAX_PEER_NAME)
-        .collect();
-    let base = match cleaned.trim() {
+    let cleaned = super::shown_name(wanted);
+    let base = match cleaned.as_str() {
         "" => UNNAMED_PEER,
         trimmed => trimmed,
     };

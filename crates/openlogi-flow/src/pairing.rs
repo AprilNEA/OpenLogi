@@ -29,6 +29,16 @@ use crate::{
 /// Default time for users to compare and confirm the pairing code.
 pub const DEFAULT_PAIRING_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// A zero peer timeout selects the protocol's default confirmation window.
+#[must_use]
+pub fn prompt_timeout(prompted: &proto::PairPrompted) -> Duration {
+    if prompted.timeout_ms == 0 {
+        DEFAULT_PAIRING_TIMEOUT
+    } else {
+        Duration::from_millis(u64::from(prompted.timeout_ms))
+    }
+}
+
 /// Durable storage used when a pairing session becomes authenticated.
 pub trait PeerKeyStore {
     /// Implementations must durably commit the key before returning success.
@@ -322,11 +332,7 @@ impl PairingSession {
         };
         let peer_nonce = PairingNonce::try_from(prompted.nonce.as_slice())
             .map_err(|source| invalid_field("nonce", source))?;
-        let timeout = if prompted.timeout_ms == 0 {
-            DEFAULT_PAIRING_TIMEOUT
-        } else {
-            Duration::from_millis(u64::from(prompted.timeout_ms))
-        };
+        let timeout = prompt_timeout(prompted);
         let code = derive_sas(&self.local_party(nonce), &self.peer_party(peer_nonce));
         self.phase = Phase::AwaitingRevealed {
             code,
