@@ -1293,8 +1293,9 @@ async fn the_raw_battery_read_fails_only_without_any_battery_feature() {
 }
 
 /// A multi-host keyboard: `0x40a3` at index 0x09 and `0x1815 HostsInfo` at
-/// index 0x0a reporting host slot 2 as current. The getter reports inversion ON
-/// even after a write, since this responder is stateless.
+/// index 0x0a reporting host slot 2 as current. Every slot holds inversion ON,
+/// even after a write, since this responder is stateless. As on the MX Keys S,
+/// a get or set for `0xff` answers inversion OFF and touches no slot.
 fn multi_host_keyboard_response(request: &[u8]) -> Option<Vec<u8>> {
     if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
         return None;
@@ -1314,6 +1315,9 @@ fn multi_host_keyboard_response(request: &[u8]) -> Option<Vec<u8>> {
         }
         // getFeatureInfo: capabilities, descriptor caps, 3 hosts, current = 2.
         (0x0a, 0x00) => payload[..4].copy_from_slice(&[0x07, 0x00, 3, 2]),
+        (0x09, 0x00 | 0x01) if request[4] == 0xff => {
+            payload[..4].copy_from_slice(&[0xff, 0, 1, 1]);
+        }
         // getGlobalFnInversion(host): inversion ON (media keys first).
         (0x09, 0x00) => payload[..4].copy_from_slice(&[request[4], 1, 1, 1]),
         // setGlobalFnInversion(host, state): echo host and the written state.
@@ -1341,7 +1345,7 @@ async fn fn_lock_addresses_the_current_host_slot_read_from_hosts_info() -> Resul
         },
     );
 
-    // Inversion ON in firmware reads back as Fn-lock off.
+    // Inversion ON in slot 2 reads back as Fn-lock off.
     let state = get_fn_lock_on(&shared).await?;
     assert_eq!(
         state,
@@ -1355,16 +1359,7 @@ async fn fn_lock_addresses_the_current_host_slot_read_from_hosts_info() -> Resul
         .into_iter()
         .find(|report| report[2] == 0x09 && report[3] >> 4 == 0x00)
         .expect("a getGlobalFnInversion read");
-    // A read addresses the spec's 0xff "current host": every firmware answers
-    // it, and it must not depend on 0x1815 being readable.
-    assert_eq!(get[4], 0xff);
-    assert!(
-        !handle
-            .written_reports()
-            .into_iter()
-            .any(|report| report[2] == 0x0a),
-        "a read never asks 0x1815 which slot is current"
-    );
+    assert_eq!(get[4], 2, "a read addresses the slot 0x1815 names");
 
     let written = set_fn_lock_on(&shared, true).await?;
     assert!(written.fn_lock);
@@ -1399,7 +1394,7 @@ fn multi_host_keyboard_with_unreadable_hosts_info(request: &[u8]) -> Option<Vec<
 }
 
 #[tokio::test]
-async fn fn_lock_write_does_not_guess_the_host_when_hosts_info_is_unreadable() {
+async fn fn_lock_does_not_guess_the_host_when_hosts_info_is_unreadable() {
     let (raw, handle) =
         ScriptedRawHidChannel::with_responder(multi_host_keyboard_with_unreadable_hosts_info);
     let channel = scripted_channel(raw).await;
@@ -1411,33 +1406,26 @@ async fn fn_lock_write_does_not_guess_the_host_when_hosts_info_is_unreadable() {
         },
     );
 
-    let error = set_fn_lock_on(&shared, true)
-        .await
-        .expect_err("a keyboard with 0x1815 that cannot say which slot is current fails the write");
+    let busy = |operation| WriteError::HidppFeature {
+        operation,
+        feature_hex: 0x1815,
+        kind: HidppFeatureErrorKind::Busy,
+    };
     assert_eq!(
-        error,
-        WriteError::HidppFeature {
-            operation: HidppOperation::WriteFnLock,
-            feature_hex: 0x1815,
-            kind: HidppFeatureErrorKind::Busy,
-        }
+        set_fn_lock_on(&shared, true).await,
+        Err(busy(HidppOperation::WriteFnLock))
     );
-    // Nothing was written to 0x40a3: a 0xff-addressed write is the one the
-    // MX Keys S firmware drops, so it is never sent as a guess.
+    assert_eq!(
+        get_fn_lock_on(&shared).await,
+        Err(busy(HidppOperation::ReadFnLock))
+    );
     assert!(
         !handle
             .written_reports()
             .into_iter()
-            .any(|report| report[2] == 0x09 && report[3] >> 4 == 0x01),
-        "no setGlobalFnInversion without a known host slot"
+            .any(|report| report[2] == 0x09),
+        "0x40a3 is not asked about a guessed host slot"
     );
-
-    // The read does not need the slot: 0xff reads work on the MX Keys S, so
-    // the GUI still learns the keyboard's own state while 0x1815 is busy.
-    let state = get_fn_lock_on(&shared)
-        .await
-        .expect("a read addresses the current host directly");
-    assert!(!state.fn_lock);
 }
 
 /// A keyboard with only the original `0x40a0` (at index 0x0c), whose state
