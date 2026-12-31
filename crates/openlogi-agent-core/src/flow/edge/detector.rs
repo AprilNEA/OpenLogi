@@ -162,10 +162,23 @@ pub struct EdgeDetector {
     edges: ExposedEdges,
     armed_sides: ArmedSides,
     params: EdgeDetectorParams,
-    previous: Option<TimedPosition>,
-    contact: Option<Contact>,
-    latched: bool,
+    phase: Phase,
+    /// For the cooldown, which outlasts the latch when the cursor leaves early.
     last_crossing: Option<Duration>,
+}
+
+#[derive(Clone, Copy)]
+enum Phase {
+    /// The cursor touches no armed edge. Without a previous sample the next one
+    /// starts an approach, so it has no velocity.
+    Away { previous: Option<TimedPosition> },
+    /// The cursor touches an armed edge and has not crossed it.
+    Touching {
+        previous: TimedPosition,
+        contact: Contact,
+    },
+    /// The cursor crossed and has not left the armed edges since.
+    Latched,
 }
 
 impl EdgeDetector {
@@ -180,9 +193,7 @@ impl EdgeDetector {
             edges,
             armed_sides,
             params,
-            previous: None,
-            contact: None,
-            latched: false,
+            phase: Phase::Away { previous: None },
             last_crossing: None,
         }
     }
@@ -197,16 +208,16 @@ impl EdgeDetector {
     /// The next sample starts a new approach. For a cursor that was moved, or
     /// lost sight of.
     pub fn forget_approach(&mut self) {
-        self.previous = None;
-        self.contact = None;
+        if !matches!(self.phase, Phase::Latched) {
+            self.phase = Phase::Away { previous: None };
+        }
     }
 
     /// The cursor is off every armed edge, in a session that cannot tell where.
     /// It ends the latch as a sample beyond the rearm distance does; the
     /// cooldown still applies.
     pub fn leave_edges(&mut self) {
-        self.latched = false;
-        self.forget_approach();
+        self.phase = Phase::Away { previous: None };
     }
 
     /// The crossing of a cursor that the window system itself saw leave through
@@ -234,13 +245,10 @@ impl EdgeDetector {
     /// motion must also sample at this time.
     #[must_use]
     pub fn dwell_deadline(&self) -> Option<Duration> {
-        if self.latched {
+        let Phase::Touching { contact, .. } = self.phase else {
             return None;
-        }
-        let dwell = self
-            .contact?
-            .started_at
-            .saturating_add(self.params.dwell_time);
+        };
+        let dwell = contact.started_at.saturating_add(self.params.dwell_time);
         Some(self.last_crossing.map_or(dwell, |last_crossing| {
             dwell.max(last_crossing.saturating_add(self.params.cooldown))
         }))
@@ -252,27 +260,30 @@ impl EdgeDetector {
     /// the side with the greater outward velocity; an exact tie uses the stable
     /// priority Left, Right, Top, Bottom.
     pub fn update(&mut self, position: DesktopPoint, timestamp: Duration) -> Option<EdgeCrossing> {
-        let velocity = self
-            .previous
-            .and_then(|previous| velocity_between(previous, position, timestamp))
-            .unwrap_or_default();
-        self.previous = Some(TimedPosition {
+        let sample = TimedPosition {
             position,
             timestamp,
-        });
-
-        if self.latched {
-            if !is_near_armed_edge(
-                &self.edges,
-                position,
-                self.params.rearm_distance,
-                self.armed_sides,
-            ) {
-                self.latched = false;
+        };
+        let (previous, held) = match self.phase {
+            Phase::Away { previous } => (previous, None),
+            Phase::Touching { previous, contact } => (Some(previous), Some(contact)),
+            Phase::Latched => {
+                if !is_near_armed_edge(
+                    &self.edges,
+                    position,
+                    self.params.rearm_distance,
+                    self.armed_sides,
+                ) {
+                    self.phase = Phase::Away {
+                        previous: Some(sample),
+                    };
+                }
+                return None;
             }
-            self.contact = None;
-            return None;
-        }
+        };
+        let velocity = previous
+            .and_then(|previous| velocity_between(previous, position, timestamp))
+            .unwrap_or_default();
 
         let candidates = candidates(
             &self.edges,
@@ -280,27 +291,24 @@ impl EdgeDetector {
             self.params.edge_tolerance,
             self.armed_sides,
         );
-        let preferred_segment = self.contact.map(|contact| contact.segment_index);
+        let preferred_segment = held.map(|contact| contact.segment_index);
         let Some(candidate) = select_candidate(&candidates, preferred_segment, velocity) else {
-            self.contact = None;
+            self.phase = Phase::Away {
+                previous: Some(sample),
+            };
             return None;
         };
 
-        let is_new_contact = self
-            .contact
-            .is_none_or(|contact| contact.segment_index != candidate.segment_index);
-        if is_new_contact {
-            self.contact = Some(Contact {
-                segment_index: candidate.segment_index,
-                started_at: timestamp,
-                approach_velocity: velocity,
-            });
-        }
-        let contact = self.contact?;
+        let held = held.filter(|contact| contact.segment_index == candidate.segment_index);
+        let contact = held.unwrap_or(Contact {
+            segment_index: candidate.segment_index,
+            started_at: timestamp,
+            approach_velocity: velocity,
+        });
         let dwell_reached = timestamp
             .checked_sub(contact.started_at)
             .is_some_and(|elapsed| elapsed >= self.params.dwell_time);
-        let fast_arrival = is_new_contact
+        let fast_arrival = held.is_none()
             && contact.approach_velocity.toward(candidate.side)
                 >= self.params.arrival_velocity_threshold;
         let cooldown_finished = self.last_crossing.is_none_or(|last_crossing| {
@@ -309,6 +317,10 @@ impl EdgeDetector {
                 .is_some_and(|elapsed| elapsed >= self.params.cooldown)
         });
         if !(cooldown_finished && (fast_arrival || dwell_reached)) {
+            self.phase = Phase::Touching {
+                previous: sample,
+                contact,
+            };
             return None;
         }
 
@@ -317,8 +329,7 @@ impl EdgeDetector {
             t: normalized_position(&self.edges, candidate.segment_index, position),
             velocity: contact.approach_velocity,
         };
-        self.contact = None;
-        self.latched = true;
+        self.phase = Phase::Latched;
         self.last_crossing = Some(timestamp);
         Some(crossing)
     }

@@ -428,7 +428,10 @@ async fn a_thread_without_a_pointer_exits_and_ignores_commands() {
         .expect("the thread answers in time")
         .expect("the answer comes before the thread ends");
     assert!(!*seen.borrow_and_update());
-    assert!(crossings.recv().await.is_none(), "the thread has ended");
+    let ended = tokio::time::timeout(Duration::from_secs(5), crossings.recv())
+        .await
+        .expect("the thread ends in time");
+    assert!(ended.is_none());
     thread.configure(right_edge(false));
     thread.waker().moved();
     thread.stop();

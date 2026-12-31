@@ -322,6 +322,31 @@ fn geometry_replacement_preserves_crossing_latch_until_rearm() {
     );
 }
 
+#[test]
+fn leaving_the_edges_ends_the_latch_but_not_the_cooldown() {
+    let edges = ExposedEdges::from_displays(&[rect(0.0, 0.0, 100.0, 100.0)]);
+    let mut detector = EdgeDetector::new(edges, ArmedSides::ALL, dwell_params());
+    let at_edge = |detector: &mut EdgeDetector, ms| {
+        detector
+            .update(point(0.0, 50.0), Duration::from_millis(ms))
+            .is_some()
+    };
+    assert!(!at_edge(&mut detector, 0));
+    assert!(at_edge(&mut detector, 100));
+
+    detector.forget_approach();
+    assert!(!at_edge(&mut detector, 700));
+    assert!(!at_edge(&mut detector, 900), "it never left the edge");
+
+    detector.leave_edges();
+    assert!(!at_edge(&mut detector, 1_000));
+    assert!(at_edge(&mut detector, 1_100), "it left and dwelt again");
+    detector.leave_edges();
+    assert!(!at_edge(&mut detector, 1_200));
+    assert!(!at_edge(&mut detector, 1_400), "the cooldown goes on");
+    assert!(at_edge(&mut detector, 1_600));
+}
+
 fn params_with(
     edge_tolerance: f64,
     arrival_velocity_threshold: f64,
