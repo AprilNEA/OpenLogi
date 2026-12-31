@@ -107,6 +107,9 @@ impl WheelDirection {
         if let Some(binding) = ScrollBinding::from_action(action) {
             return self.advance_scroll(binding, magnitude, scale, now);
         }
+        if let Some(binding) = ZoomBinding::from_action(action) {
+            return self.advance_zoom(binding, magnitude, scale);
+        }
         self.advance_action(action, magnitude, scale.sensitivity, now)
     }
 
@@ -151,6 +154,26 @@ impl WheelDirection {
             WheelOutput::Idle
         } else {
             binding.output(distance)
+        }
+    }
+
+    /// Zoom does not take the discrete path: its cooldown would turn a smooth
+    /// spin into a few jumps.
+    fn advance_zoom(
+        &mut self,
+        binding: ZoomBinding,
+        magnitude: i32,
+        scale: ScrollScale,
+    ) -> WheelOutput {
+        let context = ZoomContext { binding, scale };
+        if !matches!(&self.state, WheelState::Zoom(previous) if *previous == context) {
+            self.state = WheelState::Zoom(context);
+        }
+        let ticks = f64::from(magnitude) * scale.zoom_per_increment();
+        if ticks == 0.0 {
+            WheelOutput::Idle
+        } else {
+            WheelOutput::Zoom(binding.magnification(ticks))
         }
     }
 
@@ -286,6 +309,7 @@ enum WheelState {
         held: i32,
         last_event: Instant,
     },
+    Zoom(ZoomContext),
     Action {
         binding: DiscreteBinding,
         progress: DiscreteProgress,
@@ -314,6 +338,39 @@ enum NonRepeatablePhase {
 struct ScrollContext {
     binding: ScrollBinding,
     scale: ScrollScale,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ZoomContext {
+    binding: ZoomBinding,
+    scale: ScrollScale,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ZoomBinding {
+    In,
+    Out,
+}
+
+impl ZoomBinding {
+    /// Fraction of the current zoom one full wheel tick applies at 1× sensitivity.
+    const PER_TICK: f64 = 0.15;
+
+    const fn from_action(action: &Action) -> Option<Self> {
+        match action {
+            Action::ZoomIn => Some(Self::In),
+            Action::ZoomOut => Some(Self::Out),
+            _ => None,
+        }
+    }
+
+    fn magnification(self, ticks: f64) -> f64 {
+        let amount = ticks * Self::PER_TICK;
+        match self {
+            Self::In => amount,
+            Self::Out => -amount,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -356,6 +413,8 @@ impl ScrollBinding {
 pub(super) enum WheelOutput {
     Idle,
     Scroll(ScrollDelta),
+    /// Signed fraction of the current zoom.
+    Zoom(f64),
     /// How many times to fire the bound action.
     FireAction(u32),
 }
@@ -364,22 +423,37 @@ pub(super) enum WheelOutput {
 pub(super) struct ScrollScale {
     resolution: WheelResolution,
     sensitivity: ThumbwheelSensitivity,
+    /// Separate multiplier for a wheel bound to zoom.
+    zoom_sensitivity: ThumbwheelSensitivity,
 }
 
 impl ScrollScale {
     pub(super) const fn new(
         resolution: WheelResolution,
         sensitivity: ThumbwheelSensitivity,
+        zoom_sensitivity: ThumbwheelSensitivity,
     ) -> Self {
         Self {
             resolution,
             sensitivity,
+            zoom_sensitivity,
         }
     }
 
     /// In native scroll ticks.
     fn per_increment(self) -> f64 {
         self.resolution.native_per_increment() * self.sensitivity.scroll_multiplier()
+    }
+
+    /// Rotation one diverted increment contributes for zoom, in the same tick
+    /// unit as [`Self::per_increment`] but under the zoom setting.
+    ///
+    /// Zoom deliberately does not read the scroll multiplier: a user who wants
+    /// unhurried horizontal scrolling and fast zoom (or the reverse) cannot
+    /// express that through one slider, and binding the wheel to zoom does not
+    /// change how its scroll speed should feel if it is rebound later.
+    fn zoom_per_increment(self) -> f64 {
+        self.resolution.native_per_increment() * self.zoom_sensitivity.scroll_multiplier()
     }
 }
 

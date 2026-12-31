@@ -38,6 +38,8 @@ pub use succession::Identity;
 ///
 /// v47: `FlowStatus::edge_off` and [`FlowEdgeOff`] appended — why moving the
 ///      pointer off a screen edge cannot switch from this computer.
+///      `Action::{ZoomIn, ZoomOut}` and `ActionRingIcon::{ZoomIn, ZoomOut}`
+///      appended, for a wheel or button bound to continuous zoom.
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// The agent hands a supervised helper the run token it will serve, so the
