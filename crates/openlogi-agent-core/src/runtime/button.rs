@@ -23,8 +23,14 @@ use super::{ActionDispatchTarget, SHUTDOWN_TIMEOUT, ShutdownRequest, stop_worker
 /// OS-hook callbacks must fail open rather than block.
 const EVENT_QUEUE_CAPACITY: usize = 128;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct CaptureEpoch(u64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct CaptureEpoch(u64);
+
+impl std::fmt::Display for CaptureEpoch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 mod worker;
 use worker::run_worker;
@@ -66,8 +72,8 @@ impl HidppSessionId {
         &self.device_key
     }
 
-    pub(crate) fn epoch(&self) -> u64 {
-        self.epoch.0
+    pub(crate) fn epoch(&self) -> CaptureEpoch {
+        self.epoch
     }
 
     pub(crate) fn same_epoch(&self, other: &Self) -> bool {

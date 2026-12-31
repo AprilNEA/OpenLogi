@@ -14,7 +14,7 @@ use tracing::warn;
 
 use super::{HidppWheel, ScrollEngine, ScrollFrame, ScrollSource, WheelDelta};
 use crate::runtime::{
-    HidppSessionId, SHUTDOWN_TIMEOUT, ShutdownRequest, receive_command, stop_worker,
+    CaptureEpoch, HidppSessionId, SHUTDOWN_TIMEOUT, ShutdownRequest, receive_command, stop_worker,
 };
 
 /// OS-hook callbacks must fail open rather than wait for the worker.
@@ -186,7 +186,13 @@ struct Cancellations {
     /// The latest overflow-cancelled `(epoch, generation)` per device. A
     /// successor may emit while late input from its predecessor remains
     /// rejected, and repeated session restarts replace one watermark.
-    sessions: HashMap<String, (u64, u64)>,
+    sessions: HashMap<String, CancelledThrough>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct CancelledThrough {
+    epoch: CaptureEpoch,
+    generation: u64,
 }
 
 impl Cancellations {
@@ -198,7 +204,10 @@ impl Cancellations {
     }
 
     fn cancel(&mut self, session: &HidppSessionId, generation: u64) {
-        let cancelled = (session.epoch(), generation);
+        let cancelled = CancelledThrough {
+            epoch: session.epoch(),
+            generation,
+        };
         self.sessions
             .entry(session.device_key().to_owned())
             .and_modify(|latest| *latest = (*latest).max(cancelled))
@@ -216,10 +225,16 @@ impl Cancellations {
     fn accepts(&self, input: &ScrollInput) -> bool {
         match &input.source {
             ScrollSource::OsHook(_) => input.generation == self.generation,
-            ScrollSource::Hidpp(session, _) => self
-                .sessions
-                .get(session.device_key())
-                .is_none_or(|cancelled| (session.epoch(), input.generation) > *cancelled),
+            ScrollSource::Hidpp(session, _) => {
+                self.sessions
+                    .get(session.device_key())
+                    .is_none_or(|cancelled| {
+                        CancelledThrough {
+                            epoch: session.epoch(),
+                            generation: input.generation,
+                        } > *cancelled
+                    })
+            }
         }
     }
 }

@@ -702,58 +702,64 @@ fn a_selected_g_key_profile_belongs_to_the_session_that_selected_it() {
     let m2 = CapturedInput::ButtonDown(ButtonId::ModeKey(ModeKey::M2));
     let mut profiles = GKeyProfiles::default();
     let keyboard = target().route;
+    let first = session_id(7).epoch();
+    let next = session_id(8).epoch();
+    let last = session_id(9).epoch();
 
     assert_eq!(
-        profiles.resolve(&keyboard, 7, mode, CapturedInput::ButtonDown(g1)),
+        profiles.resolve(&keyboard, first, mode, CapturedInput::ButtonDown(g1)),
         g1_on(GKeyProfile::M1)
     );
     assert_eq!(
-        profiles.resolve(&keyboard, 7, mode, m2),
+        profiles.resolve(&keyboard, first, mode, m2),
         Resolved::SelectedProfile
     );
     assert_eq!(
         profiles.resolve(
             &keyboard,
-            7,
+            first,
             mode,
             CapturedInput::ButtonUp(ButtonId::ModeKey(ModeKey::M2))
         ),
         Resolved::Ignored
     );
     assert_eq!(
-        profiles.resolve(&keyboard, 7, mode, CapturedInput::ButtonDown(g1)),
+        profiles.resolve(&keyboard, first, mode, CapturedInput::ButtonDown(g1)),
         g1_on(GKeyProfile::M2)
     );
     // Pressing the profile already running changes nothing, so it ends no
     // held G-key.
-    assert_eq!(profiles.resolve(&keyboard, 7, mode, m2), Resolved::Ignored);
+    assert_eq!(
+        profiles.resolve(&keyboard, first, mode, m2),
+        Resolved::Ignored
+    );
     // A reconnect is a new session: it starts on M1 like the firmware.
     assert_eq!(
-        profiles.resolve(&keyboard, 8, mode, CapturedInput::ButtonDown(g1)),
+        profiles.resolve(&keyboard, next, mode, CapturedInput::ButtonDown(g1)),
         g1_on(GKeyProfile::M1)
     );
-    profiles.resolve(&keyboard, 8, mode, m2);
+    profiles.resolve(&keyboard, next, mode, m2);
     assert_eq!(
-        profiles.resolve(&keyboard, 8, mode, CapturedInput::Interrupted),
+        profiles.resolve(&keyboard, next, mode, CapturedInput::Interrupted),
         Resolved::Dispatch(CapturedInput::Interrupted)
     );
     assert_eq!(
-        profiles.resolve(&keyboard, 8, mode, CapturedInput::ButtonDown(g1)),
+        profiles.resolve(&keyboard, next, mode, CapturedInput::ButtonDown(g1)),
         g1_on(GKeyProfile::M1)
     );
-    profiles.resolve(&keyboard, 9, mode, m2);
+    profiles.resolve(&keyboard, last, mode, m2);
     assert_eq!(
-        profiles.resolve(&keypad_route(), 9, mode, CapturedInput::ButtonDown(g1)),
+        profiles.resolve(&keypad_route(), last, mode, CapturedInput::ButtonDown(g1)),
         g1_on(GKeyProfile::M1)
     );
     assert_eq!(
-        profiles.resolve(&keyboard, 9, GamingKeyMode::NineButtons, m2),
+        profiles.resolve(&keyboard, last, GamingKeyMode::NineButtons, m2),
         Resolved::Dispatch(m2)
     );
     assert_eq!(
         profiles.resolve(
             &keyboard,
-            9,
+            last,
             GamingKeyMode::NineButtons,
             CapturedInput::ButtonDown(g1)
         ),
