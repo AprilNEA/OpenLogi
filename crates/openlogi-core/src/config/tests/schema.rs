@@ -64,6 +64,64 @@ fn v9_without_disabled_keys_loads_and_a_save_stamps_the_current_schema() {
 }
 
 #[test]
+fn a_v12_file_keeps_its_settings_when_a_drag_hold_moves_it_to_the_current_schema() {
+    use crate::binding::{DragHoldBinding, HeldDrag, WheelHoldBinding};
+    use crate::config::MicrophoneIndicatorPosition;
+
+    const KEY: &str = "unit:4f4c4401";
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    fs::write(
+        &path,
+        r#"schema_version = 12
+[app_settings]
+microphone_mute_indicator = true
+microphone_indicator_position = "bottom_left"
+[flow]
+clipboard = false
+[devices."unit:4f4c4401".bindings]
+Back = "MouseButton6"
+Forward = { click = "Copy", wheel = "HorizontalScroll" }
+"#,
+    )
+    .expect("write v12 config");
+
+    let (mut config, mut file) = ConfigFile::load_from_path(&path).expect("load v12 config");
+    config.set_drag_hold(KEY, ButtonId::Back, Some(HeldDrag::TwoFingerSwipe));
+    file.save(&config).expect("save the current schema");
+
+    let saved = fs::read_to_string(&path).expect("read saved config");
+    assert!(
+        saved.starts_with(&format!("schema_version = {SCHEMA_VERSION}\n")),
+        "saved header: {saved}"
+    );
+    let reloaded = Config::load_from_path(&path).expect("reload the current schema");
+    assert!(reloaded.app_settings.microphone_mute_indicator);
+    assert_eq!(
+        reloaded.app_settings.microphone_indicator_position,
+        MicrophoneIndicatorPosition::BottomLeft
+    );
+    assert!(!reloaded.flow.clipboard);
+    assert_eq!(
+        reloaded.stored_bindings(KEY),
+        BTreeMap::from([
+            (
+                ButtonId::Back,
+                Binding::DragHold(DragHoldBinding::new(
+                    Action::MouseButton6,
+                    HeldDrag::TwoFingerSwipe
+                ))
+            ),
+            (
+                ButtonId::Forward,
+                Binding::WheelHold(WheelHoldBinding::horizontal_scroll(Action::Copy))
+            ),
+        ])
+    );
+}
+
+#[test]
 fn schema_version_zero_is_rejected() {
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("config.toml");
