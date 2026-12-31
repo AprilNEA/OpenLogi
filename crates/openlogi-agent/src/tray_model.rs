@@ -382,8 +382,7 @@ fn light_text(light: LightReading) -> String {
 fn devices(snapshot: &AgentSnapshot, config: &Config) -> Vec<DeviceRow> {
     let mut rows: Vec<(DeviceStableId, DeviceRow)> = Vec::new();
     for inventory in &snapshot.inventory {
-        let brand = find_receiver(inventory.receiver.vendor_id, inventory.receiver.product_id)
-            .map(|receiver| receiver.brand);
+        let brand = find_receiver(inventory.receiver.usb_id()).map(|receiver| receiver.brand);
         for device in &inventory.paired {
             let route = DeviceRoute::for_slot(inventory, device.slot);
             let model = device.model_info.as_ref();

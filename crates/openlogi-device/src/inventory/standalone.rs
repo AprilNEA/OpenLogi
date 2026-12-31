@@ -29,16 +29,11 @@ pub async fn enumerate_standalone(
 }
 
 pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<StandaloneDevice> {
-    if let Some(descriptor) = find_litra(
-        device.vendor_id,
-        device.product_id,
-        device.usage_page,
-        device.usage_id,
-    ) {
+    if let Some(descriptor) = find_litra(device.usb, device.usage_page, device.usage_id) {
         return Some(StandaloneDevice {
             address: RawDeviceAddress {
-                vendor_id: device.vendor_id,
-                product_id: device.product_id,
+                vendor_id: device.usb.vendor,
+                product_id: device.usb.product,
                 usage_page: device.usage_page,
                 usage_id: device.usage_id,
                 identity: device.identity(),
@@ -56,16 +51,11 @@ pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<Sta
         });
     }
 
-    if let Some(descriptor) = find_gaming_headset(
-        device.vendor_id,
-        device.product_id,
-        device.usage_page,
-        device.usage_id,
-    ) {
+    if let Some(descriptor) = find_gaming_headset(device.usb, device.usage_page, device.usage_id) {
         return Some(StandaloneDevice {
             address: RawDeviceAddress {
-                vendor_id: device.vendor_id,
-                product_id: device.product_id,
+                vendor_id: device.usb.vendor,
+                product_id: device.usb.product,
                 usage_page: device.usage_page,
                 usage_id: device.usage_id,
                 identity: device.identity(),
@@ -83,16 +73,11 @@ pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<Sta
         });
     }
 
-    if matches_g600(
-        device.vendor_id,
-        device.product_id,
-        device.usage_page,
-        device.usage_id,
-    ) {
+    if matches_g600(device.usb, device.usage_page, device.usage_id) {
         return Some(StandaloneDevice {
             address: RawDeviceAddress {
-                vendor_id: device.vendor_id,
-                product_id: device.product_id,
+                vendor_id: device.usb.vendor,
+                product_id: device.usb.product,
                 usage_page: device.usage_page,
                 usage_id: device.usage_id,
                 identity: device.identity(),
@@ -135,6 +120,7 @@ mod tests {
     use std::time::Duration;
 
     use openlogi_core::device::{Capabilities, DeviceKind, RawDeviceAddress};
+    use openlogi_device_registry::UsbId;
     use tokio::time::timeout;
 
     use crate::backend::{NodeId, NodeInfo};
@@ -146,14 +132,13 @@ mod tests {
 
     #[test]
     fn glow_fixture_matches_standalone_driver() {
-        assert!(matches_litra(0x046d, 0xc900, 0xff43, 0x0202));
+        assert!(matches_litra(UsbId::logitech(0xc900), 0xff43, 0x0202));
     }
 
     fn g600_node(usage_page: u16, usage_id: u16) -> NodeInfo {
         NodeInfo {
             id: NodeId::from("g600-node".to_string()),
-            vendor_id: 0x046d,
-            product_id: 0xc24a,
+            usb: UsbId::logitech(0xc24a),
             usage_page,
             usage_id,
             name: "Logitech Gaming Mouse G600".into(),
@@ -185,8 +170,7 @@ mod tests {
     fn glow_node(id: &str, serial: Option<&str>) -> NodeInfo {
         NodeInfo {
             id: NodeId::from(id.to_owned()),
-            vendor_id: 0x046d,
-            product_id: 0xc900,
+            usb: UsbId::logitech(0xc900),
             usage_page: 0xff43,
             usage_id: 0x0202,
             name: "Litra Glow".into(),

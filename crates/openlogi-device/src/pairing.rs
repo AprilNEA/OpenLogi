@@ -27,6 +27,7 @@ use hidpp::{
     receiver::{self, NotificationFlags},
 };
 use openlogi_core::device::ReceiverUid;
+use openlogi_device_registry::UsbId;
 use tokio::sync::mpsc;
 use tracing::{debug, trace, warn};
 
@@ -208,7 +209,7 @@ pub async fn list_pairing_receivers(
 ) -> Result<Vec<PairingReceiver>, PairingError> {
     let mut out = Vec::new();
     for node in backend.enumerate_hidpp().await? {
-        let Some(receiver) = crate::find_receiver(node.vendor_id, node.product_id) else {
+        let Some(receiver) = crate::find_receiver(node.usb) else {
             continue;
         };
         let Some(channel) = backend.open_hidpp(&node).await? else {
@@ -261,17 +262,15 @@ impl ReceiverTarget<'_> {
         match self {
             Self::Selector(ReceiverSelector::First) => true,
             Self::Selector(ReceiverSelector::BoltUid(_)) => {
-                crate::find_receiver(crate::LOGITECH_VENDOR_ID, product_id)
+                crate::find_receiver(UsbId::logitech(product_id))
                     .is_some_and(|receiver| receiver.protocol == ReceiverProtocol::Bolt)
             }
             Self::Selector(ReceiverSelector::ReceiverUid {
                 product_id: wanted,
                 uid,
             }) => product_id == *wanted && !uid.is_empty(),
-            Self::Route { family, .. } => {
-                crate::find_receiver(crate::LOGITECH_VENDOR_ID, product_id)
-                    .is_some_and(|receiver| receiver.protocol == *family)
-            }
+            Self::Route { family, .. } => crate::find_receiver(UsbId::logitech(product_id))
+                .is_some_and(|receiver| receiver.protocol == *family),
         }
     }
 
@@ -293,13 +292,13 @@ async fn open_receiver_with_inventory(
     identities: Option<&ReceiverIdentityCache>,
 ) -> Result<OpenReceiver, PairingError> {
     for node in backend.enumerate_hidpp().await? {
-        if crate::find_receiver(node.vendor_id, node.product_id).is_none() {
+        if crate::find_receiver(node.usb).is_none() {
             continue;
         }
         // Do not open unrelated devices before reaching an explicitly chosen
         // receiver: a failed open on one must not prevent pairing on another.
         if let ReceiverTarget::Selector(ReceiverSelector::ReceiverUid { product_id, .. }) = target
-            && node.product_id != *product_id
+            && node.usb.product != *product_id
         {
             continue;
         }
@@ -320,8 +319,8 @@ async fn open_receiver_with_inventory(
                 if identities
                     .and_then(|cache| cache.identity(&node.id))
                     .is_some_and(|(product_id, uid)| {
-                        node.vendor_id == crate::LOGITECH_VENDOR_ID
-                            && node.product_id == product_id
+                        node.usb.vendor == crate::LOGITECH_VENDOR_ID
+                            && node.usb.product == product_id
                             && target.matches_identity(product_id, &uid)
                     })
                 {
@@ -335,7 +334,7 @@ async fn open_receiver_with_inventory(
             }
             Err(error) => return Err(error.into()),
         };
-        let Some(receiver) = crate::find_receiver(channel.vendor_id, channel.product_id) else {
+        let Some(receiver) = crate::find_receiver(channel.usb_id()) else {
             continue;
         };
         if !target.matches_product(channel.product_id) {

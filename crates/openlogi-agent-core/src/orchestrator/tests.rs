@@ -26,6 +26,7 @@ use openlogi_core::device::{
 };
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
 use openlogi_core::hid::{Dpi, ReportRate};
+use openlogi_device_registry::UsbId;
 use openlogi_hid::{DIRECT_DEVICE_INDEX, DeviceRoute};
 use openlogi_ipc::InventoryHealth;
 use std::collections::BTreeSet;
@@ -74,7 +75,7 @@ fn dev(key: &str, slot: u8, online: bool) -> AgentDevice {
         settings_revision: 0,
         codename: None,
         battery: None,
-        transport: Some((0x046d, 0xc548)),
+        transport: Some(UsbId::logitech(0xc548)),
     }
 }
 

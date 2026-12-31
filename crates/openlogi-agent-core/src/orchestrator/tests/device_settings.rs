@@ -20,18 +20,18 @@ use crate::test_support::publish_dpi_mouse;
 /// The set the hook would get if it reversed exactly `dev`'s source.
 fn reversing(dev: &AgentDevice) -> ScrollInversion {
     let mut inversion = ScrollInversion::default();
-    let (vendor, product) = dev.transport.expect("a test mouse has a source");
-    inversion.insert(vendor, product);
+    let source = dev.transport.expect("a test mouse has a source");
+    inversion.insert(source);
     inversion
 }
 
 /// Whether `orch` last told the hook to reverse the wheel of `source`.
-fn publishes(orch: &Orchestrator, (vendor, product): (u16, u16)) -> bool {
+fn publishes(orch: &Orchestrator, source: UsbId) -> bool {
     orch.publications
         .scroll_inversion
         .lock()
         .expect("published inversion")
-        .contains(vendor, product)
+        .contains(source)
 }
 
 /// A wheel-hold button scrolls sideways the way its main wheel scrolls: with
@@ -412,7 +412,7 @@ fn direct_mouse(key: &str, product_id: u16, online: bool) -> AgentDevice {
             scroll_inversion: true,
             ..Capabilities::default()
         }),
-        transport: Some((0x046d, product_id)),
+        transport: Some(UsbId::logitech(product_id)),
         ..dev(key, DIRECT_DEVICE_INDEX, online)
     }
 }
@@ -430,7 +430,7 @@ fn scroll_inversion_does_not_follow_the_selected_device() {
     config.set_selected_device(Some("keyboard".into()));
     let mut keyboard = dev("keyboard", 2, true);
     keyboard.kind = DeviceKind::Keyboard;
-    keyboard.transport = Some((0x046d, 0xb35b));
+    keyboard.transport = Some(UsbId::logitech(0xb35b));
     let mut orch = orchestrator(config);
     orch.set_os_mouse_hook_available(true);
     orch.devices = vec![direct_mouse("mouse", 0xb023, true), keyboard];
@@ -439,7 +439,7 @@ fn scroll_inversion_does_not_follow_the_selected_device() {
         orch.current = pick_current(&orch.devices, orch.config.selected_device());
         orch.rebuild();
         assert!(
-            publishes(&orch, (0x046d, 0xb023)),
+            publishes(&orch, UsbId::logitech(0xb023)),
             "keyboard online: {keyboard_online}"
         );
         assert_eq!(
@@ -469,12 +469,15 @@ fn a_direct_mouse_missing_from_the_inventory_stays_reversed() {
         .insert(link, LinkConfig::default());
     let mut orch = orchestrator(config);
     orch.set_os_mouse_hook_available(true);
-    assert!(publishes(&orch, (0x046d, 0xb023)), "before any inventory");
+    assert!(
+        publishes(&orch, UsbId::logitech(0xb023)),
+        "before any inventory"
+    );
 
     orch.config.set_device_enabled("mouse", false);
     orch.rebuild();
     assert!(
-        !publishes(&orch, (0x046d, 0xb023)),
+        !publishes(&orch, UsbId::logitech(0xb023)),
         "a disabled mouse is native"
     );
 }
@@ -488,7 +491,7 @@ fn a_receiver_serves_each_mouse_with_the_fewest_firmware_bits() {
     if !openlogi_hook::SOFTWARE_SCROLL_INVERSION {
         return;
     }
-    let receiver = (0x046d, 0xc548);
+    let receiver = UsbId::logitech(0xc548);
     let wheel = Some(Capabilities {
         scroll_inversion: true,
         ..Capabilities::default()
@@ -1570,8 +1573,8 @@ fn wired_keypad(key: &str, online: bool) -> AgentDevice {
     let keypad = &openlogi_device_registry::keypad::KEYPADS[0];
     AgentDevice {
         route: Some(DeviceRoute::Direct {
-            vendor_id: keypad.vendor_id,
-            product_id: keypad.product_id,
+            vendor_id: keypad.usb.vendor,
+            product_id: keypad.usb.product,
         }),
         slot: DIRECT_DEVICE_INDEX,
         kind: DeviceKind::Numpad,
@@ -1641,7 +1644,7 @@ fn keypad_inventory(online: bool) -> DeviceInventory {
     let keypad = &openlogi_device_registry::keypad::KEYPADS[0];
     let mut inventory = direct_inventory(None, [1, 2, 3, 4].into());
     inventory.receiver.name = "MX Creative Keypad".to_owned();
-    inventory.receiver.product_id = keypad.product_id;
+    inventory.receiver.product_id = keypad.usb.product;
     let device = &mut inventory.paired[0];
     device.codename = Some("MX Creative Keypad".to_owned());
     device.kind = DeviceKind::Numpad;
@@ -1943,7 +1946,7 @@ fn inventory_vote_change_updates_existing_wheel_bits() {
     if !openlogi_hook::SOFTWARE_SCROLL_INVERSION || PairedInput::HOST != PairedInput::Receiver {
         return;
     }
-    let receiver = (0x046d, 0xc548);
+    let receiver = UsbId::logitech(0xc548);
     let (a, b, c) = ((1, [1; 4].into()), (2, [2; 4].into()), (3, [3; 4].into()));
     let key_of = |slot: u8| {
         let mut probe = orchestrator(Config::default());

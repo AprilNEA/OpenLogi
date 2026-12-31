@@ -18,6 +18,7 @@ use openlogi_core::binding::KeypadPage;
 use openlogi_core::config::{Config, MouseProfileTarget, canonical_device_key};
 use openlogi_core::device::{BatteryInfo, Capabilities, DeviceKind, LightCapabilities, UnitId};
 use openlogi_core::device_order::{DeviceIdentity, PhysicalDeviceKey};
+use openlogi_device_registry::UsbId;
 use openlogi_hid::DeviceRoute;
 use openlogi_ipc::LockKeyChange;
 use tracing::{debug, info};
@@ -77,7 +78,7 @@ struct AgentDevice {
     /// direct attachment, and what [`devices::PairedInput`] names for a paired one.
     /// `None` for a standalone raw-HID device, and for a paired one whose source
     /// cannot be named.
-    transport: Option<(u16, u16)>,
+    transport: Option<UsbId>,
 }
 
 impl AgentDevice {

@@ -10,6 +10,7 @@ use hidpp::channel::{
 use hidpp::nibble::U4;
 use openlogi_device::backend::{NodeId, NodeInfo};
 use openlogi_device::replay::ReplayRawHidChannel;
+use openlogi_device_registry::UsbId;
 use openlogi_fixture::{HidCassette, ReportSupport, RequestMatch};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
@@ -736,7 +737,7 @@ async fn record_fire_and_forget(report: Vec<u8>) -> RecordedChannel {
 
 async fn replay_with_different_lease(cassette: HidCassette) {
     let exchanges = cassette.exchanges.clone();
-    let (raw, handle) = ReplayRawHidChannel::new(cassette, 0x046d, 0xc548).unwrap();
+    let (raw, handle) = ReplayRawHidChannel::new(cassette, UsbId::logitech(0xc548)).unwrap();
     let mut channel = HidppChannel::from_raw_channel(raw).await.unwrap();
     channel.set_sw_id_policy(SwIdPolicy::Leased {
         id: RequestSwId::new(U4::from_lo(REPLAY_SW_ID)).unwrap(),
@@ -810,8 +811,7 @@ fn metadata() -> HidCassetteMetadata {
 fn test_node() -> NodeInfo {
     NodeInfo {
         id: NodeId::from("/private/native/path".to_owned()),
-        vendor_id: 0x046d,
-        product_id: 0xc548,
+        usb: UsbId::logitech(0xc548),
         usage_page: 0xff00,
         usage_id: 0x0002,
         name: "Private Host Node".to_owned(),

@@ -307,8 +307,7 @@ fn paired_record(
     config: &Config,
 ) -> DeviceRecord {
     let route = DeviceRoute::for_slot(inv, paired.slot);
-    let receiver_brand =
-        find_receiver(inv.receiver.vendor_id, inv.receiver.product_id).map(|r| r.brand);
+    let receiver_brand = find_receiver(inv.receiver.usb_id()).map(|r| r.brand);
     let (model_key, asset, model_info, codename, serial_number, unit_id) =
         if let Some(model) = paired.model_info.as_ref() {
             let asset = resolver.resolve(model, paired.codename.as_deref());

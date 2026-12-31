@@ -216,9 +216,8 @@ impl Orchestrator {
         #[cfg(not(test))]
         openlogi_hook::set_scroll_inversion(inversion.clone());
         self.apply_native_wheel_modes_where(|dev| {
-            dev.transport.is_some_and(|(vendor, product)| {
-                previous.contains(vendor, product) != inversion.contains(vendor, product)
-            })
+            dev.transport
+                .is_some_and(|source| previous.contains(source) != inversion.contains(source))
         });
     }
 

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use hidpp::channel::HidppChannel;
+use openlogi_device_registry::UsbId;
 
 use super::illumination::{RESOLVE_TIMEOUT, control_range};
 use super::{
@@ -217,8 +218,8 @@ impl LitraBackend {
     fn route(&self) -> DeviceRoute {
         let node = &self.nodes[0];
         DeviceRoute::from(&RawDeviceAddress {
-            vendor_id: node.vendor_id,
-            product_id: node.product_id,
+            vendor_id: node.usb.vendor,
+            product_id: node.usb.product,
             usage_page: node.usage_page,
             usage_id: node.usage_id,
             identity: node.identity(),
@@ -259,8 +260,7 @@ impl LitraBackend {
 fn litra_node(tag: &str) -> NodeInfo {
     NodeInfo {
         id: NodeId::from(format!("litra-hidpp-test-{tag}")),
-        vendor_id: crate::LOGITECH_VENDOR_ID,
-        product_id: super::LITRA_GLOW_PRODUCT_ID,
+        usb: UsbId::logitech(super::LITRA_GLOW_PRODUCT_ID),
         usage_page: 0xff43,
         usage_id: 0x0202,
         name: "Litra Glow".into(),
@@ -333,7 +333,7 @@ impl HidBackend for LitraBackend {
 #[tokio::test]
 async fn raw_commands_resolve_the_model_from_the_complete_route() {
     let mut backend = LitraBackend::new("beam-route", Opens::NotHidpp, Light::glow());
-    backend.nodes[0].product_id = super::LITRA_BEAM_PRODUCT_ID;
+    backend.nodes[0].usb = UsbId::logitech(super::LITRA_BEAM_PRODUCT_ID);
     let mut route = backend.route();
     apply(&backend, &route, LightCommand::BrightnessNative(350))
         .await

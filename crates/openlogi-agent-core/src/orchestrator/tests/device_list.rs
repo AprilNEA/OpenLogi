@@ -397,11 +397,11 @@ fn paired_input_names_the_node_the_os_reports_input_from() {
     let route = DeviceRoute::for_slot(&bolt, 1);
     assert_eq!(
         PairedInput::Receiver.source(&bolt, route.as_ref(), Some(0xb034)),
-        Some((0x046d, 0xc548))
+        Some(UsbId::logitech(0xc548))
     );
     assert_eq!(
         PairedInput::OwnNode.source(&bolt, route.as_ref(), Some(0xb034)),
-        Some((0x046d, 0xb034))
+        Some(UsbId::logitech(0xb034))
     );
     assert_eq!(
         PairedInput::OwnNode.source(&bolt, route.as_ref(), None),
@@ -413,7 +413,7 @@ fn paired_input_names_the_node_the_os_reports_input_from() {
     for input in [PairedInput::Receiver, PairedInput::OwnNode] {
         assert_eq!(
             input.source(&direct, route.as_ref(), None),
-            Some((0x046d, 0xb023)),
+            Some(UsbId::logitech(0xb023)),
             "{input:?}"
         );
     }
@@ -445,11 +445,11 @@ fn linux_receiver_wheel_matches_published_source() {
 
     let inversion = software_scroll_inversion(&config, &devices);
     assert!(
-        inversion.contains(0x046d, 0xb034),
+        inversion.contains(UsbId::logitech(0xb034)),
         "the mouse's own node is reversed"
     );
     assert!(
-        !inversion.contains(0x046d, 0xc548),
+        !inversion.contains(UsbId::logitech(0xc548)),
         "the receiver's node carries none of its wheel"
     );
     assert_eq!(

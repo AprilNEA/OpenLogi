@@ -23,6 +23,7 @@ use futures_lite::{Stream, StreamExt as _};
 use hidpp::async_trait;
 use hidpp::channel::{ChannelObserver, HidppChannel, RawHidChannel, RequestSwId, SwIdPolicy};
 use hidpp::nibble::U4;
+use openlogi_device_registry::UsbId;
 #[cfg(not(target_os = "windows"))]
 use tokio::sync::Mutex;
 use tracing::{debug, warn};
@@ -117,17 +118,21 @@ fn node_id(info: &DeviceInfo) -> NodeId {
 }
 
 fn node_info(info: &DeviceInfo) -> NodeInfo {
-    {
-        NodeInfo {
-            id: node_id(info),
-            vendor_id: info.vendor_id,
-            product_id: info.product_id,
-            usage_page: info.usage_page,
-            usage_id: info.usage_id,
-            name: info.name.clone(),
-            manufacturer: info.manufacturer.clone(),
-            serial_number: info.serial_number.clone(),
-        }
+    NodeInfo {
+        id: node_id(info),
+        usb: usb_id(info),
+        usage_page: info.usage_page,
+        usage_id: info.usage_id,
+        name: info.name.clone(),
+        manufacturer: info.manufacturer.clone(),
+        serial_number: info.serial_number.clone(),
+    }
+}
+
+fn usb_id(info: &DeviceInfo) -> UsbId {
+    UsbId {
+        vendor: info.vendor_id,
+        product: info.product_id,
     }
 }
 
@@ -343,8 +348,7 @@ pub(crate) async fn enumerate_devices() -> Result<Vec<async_hid::Device>, Backen
 /// the platform node id needed to recognise a `hid-logitech-dj` child node.
 pub(crate) fn is_hidpp_node(device: &async_hid::Device) -> bool {
     is_hidpp_candidate(
-        device.vendor_id,
-        device.product_id,
+        usb_id(device),
         device.usage_page,
         device.usage_id,
         is_receiver_child_node(&device.id),
@@ -355,16 +359,10 @@ pub(crate) fn is_hidpp_node(device: &async_hid::Device) -> bool {
 /// Litra Glow intentionally uses the same BLE usage collection as Logitech
 /// HID++ peripherals, so the full product/usage tuple must be excluded here;
 /// the collection itself remains a valid HID++ candidate for other products.
-fn is_hidpp_candidate(
-    vendor_id: u16,
-    product_id: u16,
-    usage_page: u16,
-    usage_id: u16,
-    receiver_child: bool,
-) -> bool {
-    vendor_id == LOGITECH_VENDOR_ID
+fn is_hidpp_candidate(usb: UsbId, usage_page: u16, usage_id: u16, receiver_child: bool) -> bool {
+    usb.vendor == LOGITECH_VENDOR_ID
         && is_hidpp_long_collection(usage_page, usage_id)
-        && !matches_litra(vendor_id, product_id, usage_page, usage_id)
+        && !matches_litra(usb, usage_page, usage_id)
         && !receiver_child
 }
 
@@ -402,7 +400,7 @@ fn is_receiver_child_sysfs_path(path: &str) -> bool {
     // adding a new receiver identity only needs to be done in one place.
     // The kernel HID device name format is "BUS:VID:PID.IFACE" with uppercase hex.
     crate::RECEIVERS.iter().any(|receiver| {
-        let marker = format!(":{:04X}:{:04X}.", receiver.vendor_id, receiver.product_id);
+        let marker = format!(":{:04X}:{:04X}.", receiver.usb.vendor, receiver.usb.product);
         // A parent component contains the marker followed by at least one
         // more "/" — it is not the terminal component of the path.
         path.find(&marker)

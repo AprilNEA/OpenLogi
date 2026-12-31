@@ -8,7 +8,7 @@
 //! these are surfaced as standalone raw-HID devices for identity only: no
 //! battery, mute, or sidetone control until the wire protocol is worked out.
 
-use crate::LOGITECH_VENDOR_ID;
+use crate::UsbId;
 
 /// Stable driver-family identifier carried by standalone headset inventory.
 pub const GAMING_HEADSET_DRIVER_ID: &str = "logitech-gaming-headset";
@@ -16,10 +16,8 @@ pub const GAMING_HEADSET_DRIVER_ID: &str = "logitech-gaming-headset";
 /// A known Logitech gaming-headset raw-HID identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GamingHeadsetDescriptor {
-    /// USB vendor ID.
-    pub vendor_id: u16,
-    /// USB product ID of the headset's dongle.
-    pub product_id: u16,
+    /// USB vendor and product identity of the headset's dongle.
+    pub usb: UsbId,
     /// HID usage page of the vendor collection used as the stable identity node.
     pub usage_page: u16,
     /// HID usage ID of that vendor collection.
@@ -39,8 +37,7 @@ impl GamingHeadsetDescriptor {
         registry_model_id: &'static str,
     ) -> Self {
         Self {
-            vendor_id: LOGITECH_VENDOR_ID,
-            product_id,
+            usb: UsbId::logitech(product_id),
             usage_page,
             usage_id,
             name,
@@ -61,44 +58,31 @@ pub const GAMING_HEADSETS: &[GamingHeadsetDescriptor] = &[
 /// Finds a gaming-headset descriptor by its complete raw-HID identity.
 #[must_use]
 pub fn find_gaming_headset(
-    vendor_id: u16,
-    product_id: u16,
+    usb: UsbId,
     usage_page: u16,
     usage_id: u16,
 ) -> Option<&'static GamingHeadsetDescriptor> {
     GAMING_HEADSETS.iter().find(|device| {
-        device.vendor_id == vendor_id
-            && device.product_id == product_id
-            && device.usage_page == usage_page
-            && device.usage_id == usage_id
+        device.usb == usb && device.usage_page == usage_page && device.usage_id == usage_id
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{GAMING_HEADSET_DRIVER_ID, GAMING_HEADSETS, find_gaming_headset};
-    use crate::LOGITECH_VENDOR_ID;
+    use crate::UsbId;
 
     #[test]
     fn gaming_headset_identities_are_unique() {
         for (index, device) in GAMING_HEADSETS.iter().enumerate() {
             assert!(
                 GAMING_HEADSETS[..index].iter().all(|other| {
-                    (
-                        other.vendor_id,
-                        other.product_id,
-                        other.usage_page,
-                        other.usage_id,
-                    ) != (
-                        device.vendor_id,
-                        device.product_id,
-                        device.usage_page,
-                        device.usage_id,
-                    )
+                    (other.usb, other.usage_page, other.usage_id)
+                        != (device.usb, device.usage_page, device.usage_id)
                 }),
                 "duplicate gaming headset identity {:04x}:{:04x}/{:04x}:{:04x}",
-                device.vendor_id,
-                device.product_id,
+                device.usb.vendor,
+                device.usb.product,
                 device.usage_page,
                 device.usage_id
             );
@@ -108,15 +92,25 @@ mod tests {
     #[test]
     fn complete_identity_selects_g735_metadata() {
         let g735 =
-            find_gaming_headset(LOGITECH_VENDOR_ID, 0x0ad8, 0xff00, 0x0001).expect("G735 identity");
+            find_gaming_headset(UsbId::logitech(0x0ad8), 0xff00, 0x0001).expect("G735 identity");
 
         assert_eq!(g735.name, "G735 Gaming Headset");
-        assert!(find_gaming_headset(LOGITECH_VENDOR_ID, 0x0ad8, 0xff03, 0x0001).is_none());
+        assert!(find_gaming_headset(UsbId::logitech(0x0ad8), 0xff03, 0x0001).is_none());
     }
 
     #[test]
     fn lookup_requires_the_matching_vendor() {
-        assert!(find_gaming_headset(0xffff, 0x0ad8, 0xff00, 0x0001).is_none());
+        assert!(
+            find_gaming_headset(
+                UsbId {
+                    vendor: 0xffff,
+                    product: 0x0ad8
+                },
+                0xff00,
+                0x0001
+            )
+            .is_none()
+        );
     }
 
     #[test]

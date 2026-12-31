@@ -26,6 +26,7 @@ use std::time::Duration;
 use openlogi_core::color::Rgb;
 use openlogi_core::config::Lighting;
 use openlogi_core::device::{ReceiverUid, UnitId};
+use openlogi_device_registry::UsbId;
 use openlogi_hid::{
     CaptureChannelSlot, ChannelRegistry, DeviceIoGate, DeviceRoute, Dpi, FollowerLink,
     FollowerRelease, HidppOperation, HostOs, HostSwitchError, LeadCookie, OsLayoutOutcome,
@@ -61,8 +62,8 @@ pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 enum TransportKey {
     Bolt(ReceiverUid),
     Unifying(ReceiverUid),
-    Direct(u16, u16),
-    RawHid(u16, u16, u16, u16, String),
+    Direct(UsbId),
+    RawHid(UsbId, u16, u16, String),
 }
 
 impl From<&DeviceRoute> for TransportKey {
@@ -73,7 +74,10 @@ impl From<&DeviceRoute> for TransportKey {
             DeviceRoute::Direct {
                 vendor_id,
                 product_id,
-            } => Self::Direct(*vendor_id, *product_id),
+            } => Self::Direct(UsbId {
+                vendor: *vendor_id,
+                product: *product_id,
+            }),
             DeviceRoute::RawHid {
                 vendor_id,
                 product_id,
@@ -81,8 +85,10 @@ impl From<&DeviceRoute> for TransportKey {
                 usage_id,
                 identity,
             } => Self::RawHid(
-                *vendor_id,
-                *product_id,
+                UsbId {
+                    vendor: *vendor_id,
+                    product: *product_id,
+                },
                 *usage_page,
                 *usage_id,
                 identity.clone(),
@@ -2441,8 +2447,7 @@ mod tests {
         let node = |id: NodeId, presence: NodePresence, channel: &str| ReplayNode {
             info: NodeInfo {
                 id,
-                vendor_id: 0x046d,
-                product_id: 0xb35b,
+                usb: UsbId::logitech(0xb35b),
                 usage_page: 0xff00,
                 usage_id: 0x0002,
                 name: "Replay Mouse".to_string(),

@@ -11,6 +11,7 @@ use hidpp::channel::{
     RequestOutcome,
 };
 use openlogi_device::backend::{BackendError, NodeId, NodeInfo, RawWriter};
+use openlogi_device_registry::UsbId;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use super::*;
@@ -384,8 +385,7 @@ async fn wait_for_accepted(recorder: &NativeRecorder, expected: usize) {
 fn test_node() -> NodeInfo {
     NodeInfo {
         id: NodeId::from("native-test-node".to_owned()),
-        vendor_id: 0x046d,
-        product_id: 0xc548,
+        usb: UsbId::logitech(0xc548),
         usage_page: 0xff00,
         usage_id: 0x0002,
         name: "Test Receiver".to_owned(),

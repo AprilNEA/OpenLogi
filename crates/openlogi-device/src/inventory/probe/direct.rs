@@ -76,8 +76,8 @@ pub(super) async fn probe_direct(
     // reconciliation, so node-vanish retirement does not cover this either.
     if !channel.is_connected() {
         debug!(
-            vid = format_args!("{:04x}", info.vendor_id),
-            pid = format_args!("{:04x}", info.product_id),
+            vid = format_args!("{:04x}", info.usb.vendor),
+            pid = format_args!("{:04x}", info.usb.product),
             "channel disconnected — failed probe, keeping last-known identity"
         );
         return failed_probe(info);
@@ -103,8 +103,8 @@ pub(super) async fn probe_direct(
     // passes for as long as the device stays plugged in (#2432).
     if probe.is_hidpp10() {
         debug!(
-            vid = format_args!("{:04x}", info.vendor_id),
-            pid = format_args!("{:04x}", info.product_id),
+            vid = format_args!("{:04x}", info.usb.vendor),
+            pid = format_args!("{:04x}", info.usb.product),
             "slot 0xff answered as HID++ 1.0 — unsupported direct device; skipping"
         );
         return rejected_node();
@@ -135,16 +135,16 @@ pub(super) async fn probe_direct(
     // empty probe and reject a real mouse as a receiver's secondary interface.
     if !walk_succeeded {
         debug!(
-            vid = format_args!("{:04x}", info.vendor_id),
-            pid = format_args!("{:04x}", info.product_id),
+            vid = format_args!("{:04x}", info.usb.vendor),
+            pid = format_args!("{:04x}", info.usb.product),
             "feature walk did not complete — transient probe failure, keeping last-known identity"
         );
         return failed_probe(info);
     }
     if !is_peripheral {
         debug!(
-            vid = format_args!("{:04x}", info.vendor_id),
-            pid = format_args!("{:04x}", info.product_id),
+            vid = format_args!("{:04x}", info.usb.vendor),
+            pid = format_args!("{:04x}", info.usb.product),
             has_model = probe.model_info.is_some(),
             "slot 0xff exposes no battery or config feature — likely a receiver \
              secondary interface; skipping"
@@ -162,8 +162,8 @@ pub(super) async fn probe_direct(
     let inventory = DeviceInventory {
         receiver: ReceiverInfo {
             name: info.name.clone(),
-            vendor_id: info.vendor_id,
-            product_id: info.product_id,
+            vendor_id: info.usb.vendor,
+            product_id: info.usb.product,
             unique_id: None,
         },
         paired: vec![PairedDevice {
@@ -175,10 +175,7 @@ pub(super) async fn probe_direct(
             // Keypad reports no DeviceType). Kind is just identity now; the UI
             // gates on the capabilities below, so a misread kind can't hide the
             // panels (#127).
-            kind: resolve_device_kind(
-                probe.kind,
-                direct_identity_kind(info.vendor_id, info.product_id),
-            ),
+            kind: resolve_device_kind(probe.kind, direct_identity_kind(info.usb)),
             // The HID node is present, but for a headset dongle that says
             // nothing about the headset: its battery feature does.
             online: !matches!(probe.battery, BatteryRead::Unlinked),

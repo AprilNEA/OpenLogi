@@ -276,14 +276,17 @@ mod tests {
     use super::*;
     use crate::recording::{NativeRecorder, RecordedChannelOpenOutcome};
     use openlogi_device::device_io_channel;
+    use openlogi_device_registry::UsbId;
 
     #[test]
     fn node_handle_keys_preserve_collections_on_the_same_os_node() {
         let os_node = NodeId::from("RegistryEntryId(42)".to_owned());
         let primary_mouse = NodeInfo {
             id: os_node.clone(),
-            vendor_id: 0x1234,
-            product_id: 0x5678,
+            usb: UsbId {
+                vendor: 0x1234,
+                product: 0x5678,
+            },
             usage_page: 0x0001,
             usage_id: 0x0002,
             name: "Test Mouse".to_owned(),
@@ -292,8 +295,10 @@ mod tests {
         };
         let hidpp = NodeInfo {
             id: os_node,
-            vendor_id: 0x1234,
-            product_id: 0x5678,
+            usb: UsbId {
+                vendor: 0x1234,
+                product: 0x5678,
+            },
             usage_page: 0xff43,
             usage_id: 0x0202,
             name: "Test Mouse".to_owned(),
@@ -327,8 +332,7 @@ mod tests {
         };
         let node = NodeInfo {
             id: NodeId::from("suspended-test-node".to_owned()),
-            vendor_id: 0x046d,
-            product_id: 0xc548,
+            usb: UsbId::logitech(0xc548),
             usage_page: 0xff00,
             usage_id: 0x0002,
             name: "Suspended Receiver".to_owned(),

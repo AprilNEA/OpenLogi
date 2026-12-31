@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use openlogi_core::config::{Config, DeviceConfig, ScrollResolution};
 use openlogi_core::device::{Capabilities, DeviceInventory, StandaloneDevice};
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
+use openlogi_device_registry::UsbId;
 use openlogi_hid::session::gesture::MainWheelDivert;
 use openlogi_hid::{DIRECT_DEVICE_INDEX, DeviceRoute, Dpi, LeadCookie, ReportRate};
 use openlogi_hook::ScrollInversion;
@@ -42,7 +43,7 @@ pub(super) fn configured_wheel_mode(
     // ([`software_scroll_inversion`]).
     let reversed_in_software = dev
         .transport
-        .is_some_and(|(vendor, product)| software.contains(vendor, product));
+        .is_some_and(|source| software.contains(source));
     // The bit makes up what the software reversal does not: clear where it
     // agrees with the wish, set where a shared receiver's reversal does not.
     let inverted = wanted_inversion.map(|wanted| wanted != reversed_in_software);
@@ -124,7 +125,7 @@ pub(super) fn software_scroll_inversion(
     };
     // Per source, each mouse reached through it, by config key: the live
     // inventory entry replaces the saved one for the same mouse.
-    let mut sources: BTreeMap<(u16, u16), BTreeMap<&str, WheelVote>> = BTreeMap::new();
+    let mut sources: BTreeMap<UsbId, BTreeMap<&str, WheelVote>> = BTreeMap::new();
     for (key, device) in &config.devices {
         let wheel = device
             .identity
@@ -145,13 +146,19 @@ pub(super) fn software_scroll_inversion(
                         .as_ref()
                         .map(|identity| identity.capabilities)
                 });
-                sources.entry((vendor_id, product_id)).or_default().insert(
-                    key,
-                    WheelVote {
-                        wants: wants(key, route_key),
-                        invert_bit: invert_bit(key, capabilities),
-                    },
-                );
+                sources
+                    .entry(UsbId {
+                        vendor: vendor_id,
+                        product: product_id,
+                    })
+                    .or_default()
+                    .insert(
+                        key,
+                        WheelVote {
+                            wants: wants(key, route_key),
+                            invert_bit: invert_bit(key, capabilities),
+                        },
+                    );
             }
         }
     }
@@ -167,10 +174,10 @@ pub(super) fn software_scroll_inversion(
         }
     }
     let mut inversion = ScrollInversion::default();
-    for ((vendor, product), votes) in sources {
+    for (source, votes) in sources {
         let votes: Vec<WheelVote> = votes.into_values().collect();
         if reverse_source(&votes) {
-            inversion.insert(vendor, product);
+            inversion.insert(source);
         }
     }
     inversion
@@ -210,11 +217,14 @@ impl PairedInput {
         inv: &DeviceInventory,
         route: Option<&DeviceRoute>,
         wpid: Option<u16>,
-    ) -> Option<(u16, u16)> {
-        let listed = (inv.receiver.vendor_id, inv.receiver.product_id);
+    ) -> Option<UsbId> {
+        let listed = inv.receiver.usb_id();
         match (self, route) {
             (_, Some(DeviceRoute::Direct { .. })) | (Self::Receiver, _) => Some(listed),
-            (Self::OwnNode, _) => wpid.map(|wpid| (inv.receiver.vendor_id, wpid)),
+            (Self::OwnNode, _) => wpid.map(|product| UsbId {
+                vendor: inv.receiver.vendor_id,
+                product,
+            }),
         }
     }
 }

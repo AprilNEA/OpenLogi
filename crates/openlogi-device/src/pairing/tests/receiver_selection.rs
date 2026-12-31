@@ -1,3 +1,4 @@
+use openlogi_device_registry::UsbId;
 use openlogi_fixture::{
     CassetteExchange, FIXTURE_SCHEMA_VERSION, HidCassette, ReportSupport, RequestMatch,
 };
@@ -37,8 +38,7 @@ fn backend_with(tag: &str, receivers: &[(&str, u16, &str)]) -> ReplayBackend {
     let mut nodes = vec![ReplayNode {
         info: NodeInfo {
             id: node_id(tag, "denied-keyboard"),
-            vendor_id: 0x046d,
-            product_id: 0xb35b,
+            usb: UsbId::logitech(0xb35b),
             usage_page: 0xff00,
             usage_id: 2,
             name: "Unrelated keyboard".into(),
@@ -57,8 +57,7 @@ fn backend_with(tag: &str, receivers: &[(&str, u16, &str)]) -> ReplayBackend {
         nodes.push(ReplayNode {
             info: NodeInfo {
                 id: node_id(tag, name),
-                vendor_id: 0x046d,
-                product_id,
+                usb: UsbId::logitech(product_id),
                 usage_page: 0xff00,
                 usage_id: 2,
                 name: name.into(),

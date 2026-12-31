@@ -14,6 +14,7 @@ use std::sync::Arc;
 use futures_lite::Stream;
 use hidpp::async_trait;
 use hidpp::channel::HidppChannel;
+use openlogi_device_registry::UsbId;
 use thiserror::Error;
 
 /// Deliberately narrow. The only distinction anything above the transport
@@ -66,10 +67,8 @@ impl fmt::Display for NodeId {
 pub struct NodeInfo {
     /// Backend-assigned identity of this node.
     pub id: NodeId,
-    /// HID vendor id of the device's manufacturer.
-    pub vendor_id: u16,
-    /// HID product id.
-    pub product_id: u16,
+    /// USB vendor and product identity.
+    pub usb: UsbId,
     /// HID usage page of this node's top-level collection.
     pub usage_page: u16,
     /// HID usage id of this node's top-level collection.

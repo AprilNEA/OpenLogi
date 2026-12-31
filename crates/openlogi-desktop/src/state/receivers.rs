@@ -92,7 +92,7 @@ pub(super) fn build_receivers(
         .iter()
         .filter_map(|inventory| {
             let receiver = &inventory.receiver;
-            let descriptor = find_receiver(receiver.vendor_id, receiver.product_id);
+            let descriptor = find_receiver(receiver.usb_id());
             if descriptor.is_none() && receiver.unique_id.is_none() {
                 return None;
             }
