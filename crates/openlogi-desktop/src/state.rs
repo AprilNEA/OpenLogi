@@ -31,6 +31,7 @@ pub(crate) use device_session::ObservedConnection;
 pub use devices::DeviceRecord;
 #[cfg(test)]
 pub(crate) use devices::{Link, Presence};
+pub(crate) use devices::{RecordKey, SettingsKey};
 pub(crate) use easy_switch::HostRenameRefusal;
 pub(crate) use events::{RemovalOrigin, StateEvent, StateEvents};
 pub(crate) use flow::{

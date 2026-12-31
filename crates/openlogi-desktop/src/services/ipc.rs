@@ -255,9 +255,9 @@ pub enum UnpairIntent {
     /// The device's card and settings go once the receiver lets it go.
     Forget {
         /// The record the user asked to forget.
-        record_key: String,
+        record_key: crate::state::RecordKey,
         /// Where its settings live.
-        config_key: Option<String>,
+        config_key: Option<crate::state::SettingsKey>,
         /// Pairings still to drop after this one. The settings go only once
         /// the last of them is gone.
         pending: Vec<DeviceRoute>,
