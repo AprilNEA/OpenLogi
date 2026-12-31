@@ -264,7 +264,6 @@ fn decodes_nv_effect_sync_event_with_its_raw_payload() {
     );
 }
 
-/// Sub-ids past the four known events stay dropped.
 #[test]
 fn ignores_unknown_event_sub_id() {
     let payload = [0xa5; 16];
@@ -277,8 +276,7 @@ fn ignores_unknown_event_sub_id() {
     }
 }
 
-/// Receives the next event, or fails the test when none arrives within one
-/// second. The feature keeps the sender alive, so a bare `recv` would hang.
+/// The feature keeps the sender alive, so a bare `recv` would hang.
 async fn next_event(events: &async_channel::Receiver<RgbEffectsEvent>) -> RgbEffectsEvent {
     use futures::FutureExt as _;
 
@@ -290,7 +288,6 @@ async fn next_event(events: &async_channel::Receiver<RgbEffectsEvent>) -> RgbEff
     }
 }
 
-/// The public `listen` path publishes event `3` and still drops event `4`.
 #[test]
 fn listeners_receive_the_nv_effect_sync_event() {
     use std::sync::Arc;
@@ -362,7 +359,6 @@ fn maps_stable_enum_wire_values() {
     SlotInfoType::try_from(7u8).unwrap_err();
 }
 
-/// Totality: the user-activity event must decode for any activity byte.
 #[test]
 fn keeps_user_activity_event_with_unknown_type() {
     for byte in 0..=u8::MAX {
@@ -376,8 +372,7 @@ fn keeps_user_activity_event_with_unknown_type() {
     }
 }
 
-/// Totality: the cluster-changed event must decode for any flags byte. The
-/// 2-bit power-mode nibble can hold values 2 and 3 that the enum does not
+/// The 2-bit power-mode nibble can hold values 2 and 3 that the enum does not
 /// model; those must surface as `None` without dropping the event.
 #[test]
 fn keeps_cluster_changed_event_with_unknown_power_mode() {
@@ -394,8 +389,6 @@ fn keeps_cluster_changed_event_with_unknown_power_mode() {
     }
 }
 
-/// Answers one `getInfo` cluster-mode request for `cluster_index` with
-/// `reply` and returns the wrapper's result.
 fn cluster_info_reply(
     cluster_index: u8,
     reply: crate::protocol::v20::Message,
@@ -424,7 +417,6 @@ fn cluster_info_header() -> crate::protocol::v20::MessageHeader {
     }
 }
 
-/// A long cluster-info payload for `cluster_index` with five effects.
 fn cluster_info_payload(cluster_index: u8) -> [u8; 16] {
     let mut payload = [0; 16];
     payload[0] = cluster_index;

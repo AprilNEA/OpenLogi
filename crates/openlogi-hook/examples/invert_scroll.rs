@@ -1,9 +1,5 @@
-//! Manual smoke-test for software scroll inversion (#694, #776).
-//!
-//! Grabs the Logitech pointers the hook can see and runs two windows of equal
-//! length — the first passing the wheel through untouched, the second
-//! inverting it — then releases everything, so a wedged run cannot leave the
-//! mouse captured. Scroll in both: the direction must flip at the marker, and
+//! Releases everything at the end, so a wedged run cannot leave the mouse
+//! captured. Scroll in both phases: the direction must flip at the marker, and
 //! horizontal (thumb-wheel) scrolling must be untouched in either.
 //!
 //! Two phases rather than one because a single window cannot tell an applied
@@ -14,7 +10,7 @@
 //! ```
 //!
 //! Linux permissions are the same as `print_events`: read access to
-//! `/dev/input/eventN` and write access to `/dev/uinput`.
+//! `/dev/input/eventN` and read/write access to `/dev/uinput`.
 
 // Gated on `main` rather than the crate, so `cargo build --all-targets` still
 // finds a `main` on the platforms that cannot run this (E0601).
@@ -68,10 +64,6 @@ fn main() {
         }
     };
 
-    // Two phases, so the answer does not depend on knowing what the desktop's
-    // own scroll direction was to begin with: the same wheel is scrolled in
-    // both, and only the second one is transformed. If the direction does not
-    // change at the marker, the transform is not reaching the desktop.
     openlogi_hook::set_scroll_inversion(ScrollInversion::default());
     println!("=== PHASE A ({seconds}s): inversion OFF — scroll and note the direction");
     std::thread::sleep(Duration::from_secs(seconds));

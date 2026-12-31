@@ -6,6 +6,12 @@ OpenLogi stores settings as plain TOML. The GUI and agent read the same file:
   `~/.config/openlogi/config.toml`)
 - Windows: `%USERPROFILE%\.config\openlogi\config.toml`
 
+Alongside `config.toml`, the settings window saves its last normal position and
+size to `window-state.json` (macOS, Windows, and Linux X11; clamped to the
+matching or primary display's work area, while maximized/fullscreen windows
+keep the last normal frame). On GNOME Wayland, the companion extension stores
+that placement in `gnome-window-state.json`.
+
 The complete, tested example is [config.example.toml](config.example.toml).
 Copy only the sections you need and replace its example physical device keys
 with keys already written by OpenLogi for your devices.
@@ -375,6 +381,12 @@ Common device fields are:
 `[keyboard.bindings]` contains global key triggers such as `f1` or
 `shift+command+f5`. Supported trigger modifiers are `shift`, `control`,
 `option`, and `command`; aliases such as `ctrl`, `alt`, and `cmd` are accepted.
+On Linux, these bindings fire only for keys that reach an input node the
+agent grabs. That is a Logitech node that also reports a pointer, such as a
+Lightspeed receiver carrying its keyboard and mouse together. A keyboard on its
+own node passes its keys through unbound. The modifiers a trigger
+needs are read from the same node, so a Ctrl held on another keyboard does not
+count.
 
 ### Disabled keys
 
@@ -549,11 +561,44 @@ key = "unit:0f1e2d3c"
 peer_channels = { self = 0, "work-laptop" = 1 }
 ```
 
+The Flow window shows "Can't switch yet" when moving the pointer off an edge
+cannot switch from this computer. Other computers can still switch to it. The
+window names the reason:
+
+- This session does not let OpenLogi read the pointer, as on Wayland. Switch
+  back with the device's Easy-Switch button.
+- `app_settings.capture_mouse_events` is `false`. Set it to `true`; it takes
+  effect when the background agent restarts.
+- The OS mouse hook is not running. On macOS and Linux, check Permissions in
+  Settings. On Windows, quit OpenLogi from its icon in the taskbar notification
+  area and open it again.
+
 The config stops loading when a peer name is empty, `self`, or has surrounding
 whitespace or control characters, two peers share a name or public key, two
 layout entries use the same edge, a layout entry or `peer_channels` names a
 peer that `[[flow.peers]]` does not define, two device entries share a key, a
 device has no `self` slot, or two machines share one slot.
+
+Update OpenLogi on every computer that shares devices through Flow. A computer
+on 0.9.0 still connects, but it refuses a handoff while its own device list
+wrongly shows the device as connected, so updating only the other one does not
+help.
+
+A keyboard that is asleep when you move the pointer to another computer cannot
+be switched. It wakes on the computer it was on, and Flow then sends it on while
+the mouse is still at the other computer. The first keys you type still go to
+the computer it wakes on.
+
+- A keyboard that you switch over yourself with its Easy-Switch button stays
+  where you put it. So does one that wakes after the two computers lost their
+  connection.
+- A second mouse or a trackball does not follow. Move its pointer off the edge.
+- After the background agent restarts or a `[flow]` setting changes, a sleeping
+  keyboard has to connect to that computer once before it can follow.
+
+Over Bluetooth a mouse can take several seconds to connect to the other
+computer. The pointer then moves to the edge you entered through when the mouse
+connects, up to 15 seconds after the switch.
 
 After a Flow handoff to Windows, the first wheel notch can scroll in the opposite
 direction if you scroll before the mouse accepts its saved scroll direction.
@@ -740,6 +785,14 @@ in TOML. The GUI presents their `short` action; changing that button in the GUI
 replaces the whole pair with the selected single action. `per_app_bindings` and
 `keyboard.bindings` remain single-action maps.
 
+A gesture-direction map on `MiddleClick`, `Back`, or `Forward` keeps the cursor
+still while the button is held, when the mouse can report raw movement for that
+button: OpenLogi then reads the movement from the mouse over HID++ instead of
+following the cursor. On Linux and Windows, a button without raw movement falls
+back to the mouse hook. Its gestures still work, but the cursor moves with them.
+`openlogi diag controls` lists `divertable, raw-xy` for a button that supports
+this.
+
 A wheel-hold binding on `Back` or `Forward` turns the main scroll wheel into a
 virtual thumb wheel while the button is held, as Logi Options+ offers on mice
 without a thumb wheel such as the MX Anywhere family:
@@ -787,3 +840,13 @@ or a held trigger released there, closes the ring. While the ring is open, aim
 at a slot and click the primary button to run that action, or click the centre
 cancel mark to close it without an action. A right click anywhere on the ring
 also closes it without running the slot it is aimed at.
+
+On Linux Wayland sessions, the agent starts the Actions Ring overlay helper
+natively by default. Setting `OPENLOGI_OVERLAY_X11=1` in the agent's
+environment while `DISPLAY` is nonempty clears `WAYLAND_DISPLAY` and
+`WAYLAND_SOCKET` for the overlay helper alone so it runs on XWayland, keeping
+the agent on Wayland for focused-application tracking and per-application
+profile switching. Unset or any other value leaves native display selection
+unchanged. See
+[Optional XWayland fallback for the Actions Ring](INSTALL-linux.md#optional-xwayland-fallback-for-the-actions-ring)
+for systemd setup and caveats.

@@ -32,16 +32,14 @@ impl From<DisableKeysRequestContext> for DisableKeysRecoveryToken {
     }
 }
 
-/// Persistence phase for one device's confirmed Disable Keys transaction.
-///
 /// A recoverable failure travels inside the phase that reports it. The phases
-/// that wait on the agent have no room for one, and a recovery phase keeps
-/// the failure that led to it until a retry replaces it. Only the transitions
-/// below change a phase.
+/// that wait on the agent have no room for one, and a recovery phase keeps the
+/// failure that led to it until a retry replaces it. Only the transitions below
+/// change a phase.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DisableKeysPersistenceStatus {
-    /// No transaction is outstanding. `error` says how the last one ended,
-    /// until the next write starts or a reload is accepted.
+    /// `error` says how the last transaction ended, until the next write starts or
+    /// a reload is accepted.
     Idle {
         error: Option<DisableKeysError>,
     },
@@ -76,7 +74,6 @@ impl Default for DisableKeysPersistenceStatus {
 }
 
 impl DisableKeysPersistenceStatus {
-    /// The failure this phase reports, if any.
     fn error(&self) -> Option<DisableKeysError> {
         match self {
             Self::Idle { error }
@@ -91,12 +88,10 @@ impl DisableKeysPersistenceStatus {
         }
     }
 
-    /// Whether `receipt` answers the write this phase is waiting on.
     fn awaits_write(&self, fence: RouteFence<'_>, receipt: &DisableKeysRequestContext) -> bool {
         matches!(self, Self::Applying(active) if fence.admits(active, receipt))
     }
 
-    /// Why the reload `receipt` answers was sent, when this phase waits on it.
     fn awaited_reload(
         &self,
         fence: RouteFence<'_>,
@@ -113,17 +108,14 @@ impl DisableKeysPersistenceStatus {
         }
     }
 
-    /// The agent has the write.
     fn write_sent(&mut self, context: DisableKeysRequestContext) {
         *self = Self::Applying(context);
     }
 
-    /// The write ended without a confirmed device state.
     fn write_failed(&mut self, error: DisableKeysError) {
         *self = Self::Idle { error: Some(error) };
     }
 
-    /// The device holds `confirmed`, but the config file does not.
     fn save_failed(
         &mut self,
         recovery: DisableKeysRecoveryToken,
@@ -137,7 +129,6 @@ impl DisableKeysPersistenceStatus {
         };
     }
 
-    /// The saved file is on its way to the agent.
     fn reload_sent(&mut self, context: DisableKeysRequestContext, purpose: ReloadPurpose) {
         *self = match purpose {
             ReloadPurpose::Saved => Self::AwaitingReload(context),
@@ -145,8 +136,7 @@ impl DisableKeysPersistenceStatus {
         };
     }
 
-    /// The agent did not adopt the saved file: the request never left, or
-    /// the agent refused it.
+    /// The request never left, or the agent refused it.
     fn reload_failed(
         &mut self,
         context: DisableKeysRequestContext,
@@ -162,7 +152,6 @@ impl DisableKeysPersistenceStatus {
         };
     }
 
-    /// The agent adopted the exact revision the transaction saved.
     fn reload_accepted(&mut self) {
         *self = Self::default();
     }
@@ -176,7 +165,6 @@ impl DisableKeysPersistenceStatus {
         *self = Self::SavedNotReloadedDetached { recovery, error };
     }
 
-    /// The externally changed file still has to be refreshed and confirmed.
     fn reconcile_required(
         &mut self,
         recovery: DisableKeysRecoveryToken,
@@ -185,8 +173,7 @@ impl DisableKeysPersistenceStatus {
         *self = Self::ReconcileRequired { recovery, error };
     }
 
-    /// The connection an in-flight request went out on is gone. A write can
-    /// no longer be confirmed; a saved file still needs its reload.
+    /// A write can no longer be confirmed; a saved file still needs its reload.
     fn connection_changed(&mut self) {
         *self = match std::mem::take(self) {
             Self::Applying(_) => Self::Idle {
@@ -212,17 +199,13 @@ impl DisableKeysPersistenceStatus {
     }
 }
 
-/// Why a saved file goes back to the agent.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReloadPurpose {
-    /// This transaction saved the confirmed keys.
     Saved,
-    /// This transaction refreshed an externally changed file.
     Reconciled,
 }
 
-/// The connection a receipt must still be on: the device's current route and
-/// the generation of its Disable Keys read subscription.
+/// The connection a receipt must still be on.
 #[derive(Clone, Copy)]
 struct RouteFence<'a> {
     route: Option<&'a DeviceRoute>,
@@ -230,8 +213,6 @@ struct RouteFence<'a> {
 }
 
 impl RouteFence<'_> {
-    /// `receipt` answers `active`, the request a phase waits on, over the
-    /// connection that request went out on.
     fn admits(
         self,
         active: &DisableKeysRequestContext,
@@ -243,13 +224,12 @@ impl RouteFence<'_> {
     }
 }
 
-/// Every fact the Disable Keys switches depend on, derived in
-/// [`AppState::disable_keys_controls_enabled`] and nowhere else.
+/// Derived in [`AppState::disable_keys_controls_enabled`] and nowhere else.
 ///
 /// This is where a device's own phase meets the shared
-/// [`ConfigReconciliation`]: a device writes only while its transaction is
-/// idle *and* no adopted file waits for an agent receipt. A receipt pending
-/// for any device therefore closes every device's switches.
+/// [`ConfigReconciliation`]: a device writes only while its transaction is idle
+/// *and* no adopted file waits for an agent receipt. A receipt pending for any
+/// device therefore closes every device's switches.
 #[derive(Clone, Copy)]
 struct WriteGate<'a> {
     reconciliation: &'a ConfigReconciliation,
@@ -273,7 +253,7 @@ impl WriteGate<'_> {
     }
 }
 
-/// Recoverable failure category; the panel localizes it at render time.
+/// The panel localizes it at render time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DisableKeysError {
     AgentUnavailable,
@@ -284,8 +264,8 @@ pub(crate) enum DisableKeysError {
     ReloadFailed,
 }
 
-/// Per-device Disable Keys transaction state. The field stays private to this
-/// module so its transitions are the only writer.
+/// The field stays private to this module so its transitions are the only
+/// writer.
 #[derive(Debug, Default)]
 pub(super) struct DisableKeysDeviceState {
     persistence: DisableKeysPersistenceStatus,
@@ -611,7 +591,6 @@ impl AppState {
         }
     }
 
-    /// The device's phase, for its transitions to advance.
     fn disable_keys_phase(&mut self, key: &DeviceKey) -> &mut DisableKeysPersistenceStatus {
         &mut self
             .devices
@@ -2526,7 +2505,6 @@ mod tests {
         ));
     }
 
-    /// One value per fact the write gate reads, every one of them open.
     struct GateFacts {
         reconciliation: ConfigReconciliation,
         config_writable: bool,

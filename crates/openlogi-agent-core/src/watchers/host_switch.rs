@@ -17,8 +17,8 @@ use crate::receiver_access::{ExclusiveAccessReason, ReceiverAccess, ReceiverRequ
 
 const DEPARTURE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// One resolved link. Config keys are converted to live routes by the
-/// orchestrator so the transport watcher never needs to understand inventory.
+/// Config keys are converted to live routes by the orchestrator so the transport
+/// watcher never needs to understand inventory.
 ///
 /// The keyboard's session moves the targets itself when the keyboard
 /// switches by itself. A diverted host key instead becomes a transition that
@@ -31,10 +31,19 @@ pub struct HostSwitchLink {
     pub targets: Vec<DeviceRoute>,
 }
 
+impl HostSwitchLink {
+    /// The link's session and its transition talk to all of these.
+    fn routes(&self) -> Vec<DeviceRoute> {
+        std::iter::once(&self.keyboard)
+            .chain(&self.targets)
+            .cloned()
+            .collect()
+    }
+}
+
 /// Read-only, lossless, coalescing view of resolved links.
 pub type HostSwitchLinks = watch::Receiver<std::sync::Arc<Vec<HostSwitchLink>>>;
 
-/// A request to move a whole link to another host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LinkedSwitchRequest {
     /// The keyboard or one of its targets: the device whose action asked.
@@ -44,9 +53,8 @@ struct LinkedSwitchRequest {
     host: u8,
 }
 
-/// Moves a keyboard and the pointing devices linked to it together, the way
-/// pressing one of the keyboard's host keys does: the manager restores the
-/// keyboard's host keys, moves the targets, and moves the keyboard last.
+/// The manager restores the keyboard's host keys, moves the targets, and moves
+/// the keyboard last.
 ///
 /// Only the latest request is kept, and a request no published link
 /// answers for is refused, so the caller can move the one device instead.
@@ -66,10 +74,9 @@ impl LinkedHostSwitch {
         }
     }
 
-    /// Ask to move the link `route` belongs to, as its keyboard or one of
-    /// its targets, to the keyboard's slot `host`. Returns `false`, and
-    /// sends nothing, when no published link has `route`: its keyboard is
-    /// offline, or nothing links it.
+    /// `host` is the keyboard's slot. Returns `false`, and sends nothing, when
+    /// no published link has `route`: its keyboard is offline, or nothing links
+    /// it.
     #[must_use = "a refused request moves nothing, so the caller must move the device itself"]
     pub fn request(&self, route: &DeviceRoute, host: u8) -> bool {
         if link_for(&self.links.borrow(), route).is_none() {
@@ -88,13 +95,11 @@ impl LinkedHostSwitch {
 }
 
 impl Default for LinkedHostSwitch {
-    /// A handle with no links, which refuses every request.
     fn default() -> Self {
         Self::new(&watch::channel(std::sync::Arc::new(Vec::new())).1)
     }
 }
 
-/// The published link that `route` belongs to, as its keyboard or a target.
 fn link_for<'a>(
     published: &'a [HostSwitchLink],
     route: &DeviceRoute,
@@ -143,8 +148,8 @@ pub fn spawn(
     })
 }
 
-/// Identity of one spawned host-switch session. A completion settles only the
-/// slot carrying its epoch, so a stale task cannot settle its successor.
+/// A completion settles only the slot carrying its epoch, so a stale task cannot
+/// settle its successor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SessionEpoch(u64);
 
@@ -265,9 +270,9 @@ struct HostSwitchManagerState {
     task_failed: bool,
 }
 
-/// Why the sessions are stopped. Only a queued linked switch waits for a held
-/// host key before the keys are handed back: an exit, whose deadline has no
-/// room for the wait, and a receiver wanted elsewhere hand them back at once.
+/// Only a queued linked switch waits for a held host key before the keys are
+/// handed back: an exit, whose deadline has no room for the wait, and a receiver
+/// wanted elsewhere hand them back at once.
 fn stop_reason(
     terminal: bool,
     receiver_wanted_elsewhere: bool,
@@ -315,9 +320,9 @@ impl HostSwitchManagerState {
         }
     }
 
-    /// Whether a linked switch for `keyboard` is queued. It was asked for
-    /// after the session or restore that ends now began, so the host that one
-    /// asked for (a key press) loses to it: the newest request wins.
+    /// A queued switch was asked for after the session or restore that ends now
+    /// began, so the host that one asked for (a key press) loses to it: the
+    /// newest request wins.
     fn switch_queued_for(&self, keyboard: &DeviceRoute) -> bool {
         matches!(
             &self.transition,
@@ -325,10 +330,8 @@ impl HostSwitchManagerState {
         )
     }
 
-    /// Queue `request` as a transition of its link, as a diverted host key
-    /// queues one: every session then stops and restores its keyboard
-    /// before the link moves. A request no published link answers for, or
-    /// one that arrives while a transition is already switching, is dropped.
+    /// As for a diverted host key, every session then stops and restores its
+    /// keyboard before the link moves.
     fn request_switch(&mut self, published: &[HostSwitchLink], request: &LinkedSwitchRequest) {
         let Some(link) = link_for(published, &request.route) else {
             debug!(route = %request.route, "linked host switch for an unlinked device — dropped");
@@ -370,7 +373,11 @@ impl HostSwitchManagerState {
         })
     }
 
-    fn deadline(&self, requests: ReceiverRequestState, device_io_allowed: bool) -> Option<Instant> {
+    fn deadline(
+        &self,
+        requests: &ReceiverRequestState,
+        device_io_allowed: bool,
+    ) -> Option<Instant> {
         if requests.any() || !device_io_allowed {
             return None;
         }
@@ -388,7 +395,6 @@ impl HostSwitchManagerState {
             .min()
     }
 
-    /// Stop the sessions that `wanted` does not list, or all when `terminal`.
     fn stop_sessions(
         &mut self,
         wanted: &[HostSwitchLink],
@@ -408,7 +414,7 @@ impl HostSwitchManagerState {
     fn reconcile_recoveries(
         &mut self,
         published: &[HostSwitchLink],
-        requests: ReceiverRequestState,
+        requests: &ReceiverRequestState,
         services: &SessionServices,
         terminal: bool,
     ) {
@@ -435,8 +441,11 @@ impl HostSwitchManagerState {
             if *retry_at > now || requests.any() {
                 continue;
             }
-            let Some(lease) = services.receiver_access.try_acquire_for_session() else {
-                break;
+            let Some(lease) = services
+                .receiver_access
+                .try_acquire_for_session(&recovery.link.routes())
+            else {
+                continue;
             };
             let epoch = recovery.epoch;
             let RestorePhase::Ready { token, .. } =
@@ -469,8 +478,11 @@ impl HostSwitchManagerState {
             if self.owns_keyboard(&link.keyboard) {
                 continue;
             }
-            let Some(lease) = services.receiver_access.try_acquire_for_session() else {
-                break;
+            let Some(lease) = services
+                .receiver_access
+                .try_acquire_for_session(&link.routes())
+            else {
+                continue;
             };
             self.last_epoch = self.last_epoch.next();
             self.slots.push(HostSwitchSlot::Running(spawn_session(
@@ -617,23 +629,27 @@ async fn manage(context: HostSwitchManagerContext) -> ManagerCompletion {
     let mut switch_requests_open = true;
 
     loop {
-        let requests = *receiver_requests.borrow_and_update();
+        let requests = receiver_requests.borrow_and_update().clone();
         let published = std::sync::Arc::clone(&links.borrow_and_update());
         let io_allowed = device_io.allows_io();
         state.reconcile_transition(&published, terminal);
-        let wanted = if terminal || requests.any() || state.transition.is_some() {
-            &[][..]
+        let wanted: Vec<_> = if terminal || state.transition.is_some() {
+            Vec::new()
         } else {
-            published.as_slice()
+            published
+                .iter()
+                .filter(|link| !link.routes().iter().any(|route| requests.covers(route)))
+                .cloned()
+                .collect()
         };
         if io_allowed || terminal {
             let reason = stop_reason(terminal, requests.any(), state.transition.is_some());
-            state.stop_sessions(wanted, terminal, reason);
+            state.stop_sessions(&wanted, terminal, reason);
         }
         if io_allowed {
-            state.reconcile_recoveries(&published, requests, &services, terminal);
+            state.reconcile_recoveries(&published, &requests, &services, terminal);
             if !terminal && state.transition.is_none() {
-                state.spawn_successors(wanted, &services);
+                state.spawn_successors(&wanted, &services);
             }
         }
         if let Some(completion) = state.terminal_completion(terminal) {
@@ -641,7 +657,7 @@ async fn manage(context: HostSwitchManagerContext) -> ManagerCompletion {
         }
         maybe_spawn_transition(&mut state, &links, &services, terminal);
 
-        let deadline = state.deadline(*receiver_requests.borrow(), device_io.allows_io());
+        let deadline = state.deadline(&receiver_requests.borrow(), device_io.allows_io());
         if deadline.is_some_and(|deadline| deadline <= Instant::now()) {
             continue;
         }
@@ -801,7 +817,7 @@ async fn run_transition(
     intent: TransitionIntent,
 ) {
     let _lease = receiver_access
-        .acquire_exclusive(ExclusiveAccessReason::HostTransition)
+        .acquire_exclusive(ExclusiveAccessReason::HostTransition(intent.link.routes()))
         .await;
     if !device_io.allows_io() || !links.borrow().contains(&intent.link) {
         return;
@@ -1280,7 +1296,7 @@ mod tests {
         let _session = spawn_session(
             link(2),
             SessionEpoch(1),
-            access.try_acquire_for_session().unwrap(),
+            access.try_acquire_for_session(&link(2).routes()).unwrap(),
             &services,
         );
         let _exclusive = tokio::time::timeout(
@@ -1305,10 +1321,13 @@ mod tests {
         });
 
         assert_eq!(
-            state.deadline(ReceiverRequestState::default(), true),
+            state.deadline(&ReceiverRequestState::default(), true),
             Some(retry_at)
         );
-        assert_eq!(state.deadline(ReceiverRequestState::default(), false), None);
+        assert_eq!(
+            state.deadline(&ReceiverRequestState::default(), false),
+            None
+        );
     }
 
     fn departed(
@@ -1363,7 +1382,7 @@ mod tests {
         let services = services();
         state.reconcile_recoveries(
             &[link(2)],
-            ReceiverRequestState::default(),
+            &ReceiverRequestState::default(),
             &services,
             false,
         );
@@ -1372,7 +1391,7 @@ mod tests {
             "the link is still published"
         );
 
-        state.reconcile_recoveries(&[], ReceiverRequestState::default(), &services, false);
+        state.reconcile_recoveries(&[], &ReceiverRequestState::default(), &services, false);
         assert!(
             !state.owns_keyboard(&route(1)),
             "a returning keyboard arms a fresh session"
@@ -1387,7 +1406,7 @@ mod tests {
             panic!("a departed session leaves a departing slot");
         };
         assert_eq!(
-            state.deadline(ReceiverRequestState::default(), true),
+            state.deadline(&ReceiverRequestState::default(), true),
             Some(*until),
             "the manager wakes when the wait ends"
         );

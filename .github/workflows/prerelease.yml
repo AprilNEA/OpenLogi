@@ -39,17 +39,19 @@ jobs:
     steps:
       # Full history with tags: the beta's number counts from the stable
       # release tag before it.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       # Match CI so Cargo inputs and sccache compiler objects are reusable.
       - name: Align compiler inputs with CI
         run: echo "RUSTFLAGS=-D warnings" >> "$GITHUB_ENV"
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
-      - uses: Swatinem/rust-cache@v2
+          version: "v0.23.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v2-cargo
           shared-key: linux-stable-debug
@@ -61,7 +63,7 @@ jobs:
       # repository whose head contains this commit.
       - name: Find the release PR
         id: release_pr
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const openPulls = await github.paginate(github.rest.pulls.list, {
@@ -118,7 +120,7 @@ jobs:
       # workflow, and release.yml must run on it.
       - name: Create the tag
         if: ${{ !inputs.dry_run }}
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           TAG: ${{ steps.beta.outputs.tag }}
           COMMIT: ${{ steps.beta.outputs.commit }}

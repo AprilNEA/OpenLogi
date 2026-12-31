@@ -13,8 +13,8 @@ use crate::ui::callouts::{self, spread_in_order};
 
 const FRONT_VIEW_KEY: &str = "device_image";
 
-/// Approx pixel width of each hotspot hit-target. Logitech only gives us a
-/// marker point per button, not a rectangle, so we size by hand.
+/// Logitech only gives us a marker point per button, not a rectangle, so we
+/// size by hand.
 const ASSET_HOTSPOT: f32 = 56.;
 
 /// How far, as a fraction of the PNG's height, the metadata `origin.height`
@@ -22,12 +22,10 @@ const ASSET_HOTSPOT: f32 = 56.;
 /// whole `origin` block as a stale placeholder and stops cropping by it.
 const ORIGIN_HEIGHT_TOLERANCE: f32 = 0.05;
 
-/// Height of a side-label card whose value fits on one line. The layout
-/// needs it to group related cards without allowing them to overlap at the
-/// minimum model height.
+/// For a value that fits on one line. The layout needs it to group related
+/// cards without allowing them to overlap at the minimum model height.
 pub(super) const LABEL_H: f32 = 56.;
 
-/// Empty space kept between two neighbouring label cards on one side.
 const LABEL_GAP: f32 = 12.;
 
 /// Whether label cards occupy one or both sides of the device render.
@@ -37,10 +35,9 @@ pub enum LabelDistribution {
     BothSides,
 }
 
-/// Scale the device image to *fit inside* a `max_w` × `target_h` box while
-/// preserving the **actual PNG's** aspect ratio. A tall device (a mouse) is
-/// bound by the height; a wide one (a keyboard) is bound by the width — which
-/// is what stops a wide keyboard render from overflowing the panel (#272).
+/// A tall device (a mouse) is bound by the height; a wide one (a keyboard) is
+/// bound by the width — which is what stops a wide keyboard render from
+/// overflowing the panel (#272).
 ///
 /// The metadata's `origin` reports the silhouette bbox inside the PNG, which
 /// is typically narrower than the full image (Logi pads transparent strips on
@@ -66,9 +63,9 @@ pub fn asset_dimensions_for_png(asset: &ResolvedAsset, target_h: f32, max_w: f32
     }
 }
 
-/// Whether the asset exposes any remappable button markers. Mice do (so the
-/// model reserves a side gutter for their leader-line labels); keyboards and
-/// other label-less devices don't, so the model can hand them the full width.
+/// Mice do, so the model reserves a side gutter for their leader-line labels;
+/// keyboards and other label-less devices don't, so the model can hand them the
+/// full width.
 pub fn asset_has_button_labels(asset: &ResolvedAsset, layout: Option<&GamingLayout>) -> bool {
     asset
         .metadata
@@ -139,10 +136,6 @@ fn gaming_hotspots(
         })
 }
 
-/// Convert Logitech's percent-based markers into mouse-local pixel rects,
-/// translating from the metadata's "origin" coord system (the silhouette
-/// bbox) into the actual rendered PNG coord system.
-///
 /// Logi's markers are percentages of `origin` (the silhouette bbox).
 /// Within the actual PNG, that bbox is centred with equal padding on the
 /// left and right. We render at the *PNG's* full aspect (no letterboxing)
@@ -165,9 +158,9 @@ fn gaming_hotspots(
 /// is untrustworthy, so we fall back to treating it as the full PNG (no
 /// crop) rather than compressing hotspots with a bogus width.
 ///
-/// Primary left/right clicks deliberately have no entry — Logi never
-/// exposes them as remappable (and Options+ doesn't either), so we don't
-/// invent markers for them.
+/// Logi's metadata marks no primary left/right click — Logi never exposes
+/// them as remappable (and Options+ doesn't either), so we don't invent
+/// markers for them.
 ///
 /// G-series depots also mark a side render, drawn left of the front one.
 pub fn asset_hotspots_for_png(
@@ -246,22 +239,15 @@ fn main_view_hotspots(asset: &ResolvedAsset, mouse_w: f32, mouse_h: f32) -> Vec<
     hotspots
 }
 
-/// Lay the labels down one or both sides of the mouse, each level with its
-/// control where there is room. A two-sided layout sends the leftmost half of
-/// the hotspots left and the rightmost half right, then orders each side by
-/// hotspot height. Cards that would overlap are pushed apart as little as
-/// possible without changing that order (see [`spread_in_order`]).
-///
 /// Back and Forward stay adjacent when both are on the same side because they
 /// form one navigation pair, even when another marker sits between them. That
 /// grouping is kept only while every leader on the side can still reach its
 /// card without crossing another; otherwise the side falls back to plain
 /// height order, which never crosses.
 ///
-/// `room_h` is the height the cards may use, centred on the model and at
-/// least `mouse_h`: a model shrunk to fit a narrow window leaves height
-/// beside it that a crowded side needs (see [`place_side`]). Every card is
-/// `card_h` tall.
+/// `room_h` is the height the cards may use, centred on the model and at least
+/// `mouse_h`: a model shrunk to fit a narrow window leaves height beside it
+/// that a crowded side needs (see [`place_side`]).
 pub fn labels_from_hotspots(
     hotspots: &[Hotspot],
     mouse_w: f32,
@@ -311,8 +297,7 @@ pub fn labels_from_hotspots(
     labels
 }
 
-/// How many of `count` labels go on the left: all of them, or the leftmost
-/// half (rounded up) when both sides hold labels. The left is the busier side.
+/// The left is the busier side when both hold labels.
 fn left_side_count(count: usize, distribution: LabelDistribution) -> usize {
     match distribution {
         LabelDistribution::LeftOnly => count,
@@ -331,15 +316,12 @@ pub fn labels_fit(count: usize, distribution: LabelDistribution, card_h: f32, ro
     side * card_h + (side - 1.).max(0.) * LABEL_GAP <= room_h
 }
 
-/// One side's labels top to bottom by hotspot height.
 fn height_order(hotspots: &[Hotspot], on_side: &[usize]) -> Vec<usize> {
     let mut order = on_side.to_vec();
     order.sort_by(|&a, &b| hotspots[a].center().1.total_cmp(&hotspots[b].center().1));
     order
 }
 
-/// `order` with Back and Forward pulled together: the lower of the two moves
-/// up to sit right after the higher when other cards sit between them.
 fn with_navigation_pair(mut order: Vec<usize>, labels: &[Label]) -> Vec<usize> {
     let back = order
         .iter()
@@ -358,11 +340,9 @@ fn with_navigation_pair(mut order: Vec<usize>, labels: &[Label]) -> Vec<usize> {
     order
 }
 
-/// Put `order`'s cards as close to their hotspots' heights as the card
-/// height `card_h` and the gap between cards allow. A side that does not fit
-/// the model's height reaches past its top and bottom into `room_h`, only as
-/// far as it needs; one that does not fit `room_h` either closes its gaps, so
-/// every card stays on screen.
+/// A side that does not fit the model's height reaches past its top and bottom
+/// into `room_h`, only as far as it needs; one that does not fit `room_h`
+/// either closes its gaps, so every card stays on screen.
 #[expect(
     clippy::cast_precision_loss,
     reason = "a side holds a handful of cards — well within f32 mantissa"
@@ -391,9 +371,9 @@ fn place_side(
     }
 }
 
-/// Whether any two leaders of `order` cross. Only the part over the model
-/// and the first [`leader_lines::STUB`] of the gutter can cross; past that
-/// every leader runs straight at its own card's height.
+/// Only the part over the model and the first [`leader_lines::STUB`] of the
+/// gutter can cross; past that every leader runs straight at its own card's
+/// height.
 fn side_leaders_cross(
     hotspots: &[Hotspot],
     labels: &[Label],
@@ -419,10 +399,9 @@ fn side_leaders_cross(
     })
 }
 
-/// The fallback silhouette's hotspots for a device without an image. A
-/// G-series mouse keeps only the buttons its layout has: the generic DPI and
-/// gesture buttons are `0x1b04` controls it cannot capture. The layout's
-/// other buttons get placed hotspots, so each one can still be opened.
+/// A G-series mouse keeps only the buttons its layout has: the generic DPI and
+/// gesture buttons are `0x1b04` controls it cannot capture. The layout's other
+/// buttons get placed hotspots, so each one can still be opened.
 pub fn fallback_hotspots(layout: Option<&GamingLayout>, thumbwheel: bool) -> Vec<Hotspot> {
     let mut hotspots = super::hotspots::default_hotspots(thumbwheel);
     hotspots.retain(|hotspot| on_fallback(layout, hotspot));
@@ -438,7 +417,6 @@ pub fn fallback_hotspots(layout: Option<&GamingLayout>, thumbwheel: bool) -> Vec
     hotspots
 }
 
-/// Whether the fallback silhouette shows `hotspot` for a device with `layout`.
 fn on_fallback(layout: Option<&GamingLayout>, hotspot: &Hotspot) -> bool {
     layout.is_none_or(|layout| {
         hotspot
@@ -448,9 +426,8 @@ fn on_fallback(layout: Option<&GamingLayout>, hotspot: &Hotspot) -> bool {
     })
 }
 
-/// Logitech's stable slot vocabulary → OpenLogi's visual control IDs. Intentionally
-/// conservative; unknown names fall through so widening `MouseControlId` later
-/// doesn't break old depots.
+/// Intentionally conservative; unknown names fall through so widening
+/// `MouseControlId` later doesn't break old depots.
 fn map_slot_name(name: &str) -> Option<MouseControlId> {
     match name {
         "SLOT_NAME_LEFT_BUTTON" => Some(MouseControlId::Button(ButtonId::LeftClick)),
@@ -493,8 +470,6 @@ mod tests {
     use super::*;
     use crate::features::mouse::hotspots::default_hotspots;
 
-    /// Label positions for the synthetic fallback silhouette at its authored
-    /// size.
     fn default_labels(
         layout: Option<&GamingLayout>,
         thumbwheel: bool,
@@ -570,8 +545,7 @@ mod tests {
     }
 
     /// The G203 LIGHTSYNC depot (G HUB) marks G1–G6 in pixels and gives each
-    /// assignment a fractional pixel `label`. Under the standard layout its
-    /// render marks the buttons the fallback silhouette offered.
+    /// assignment a fractional pixel `label`.
     #[test]
     fn g203_lightsync_render_marks_the_standard_buttons() {
         let metadata: Metadata = serde_json::from_str(
@@ -625,11 +599,9 @@ mod tests {
         assert!(hotspots.iter().any(|h| h.id == ButtonId::G7.into()));
     }
 
-    /// A gaming mouse without an image keeps only what it can deliver: the
-    /// DPI toggle, the gesture button and the thumb wheel are HID++-only
-    /// controls, and offering them would take a binding and drop it. A model
-    /// nobody has dumped offers what the OS hook remaps; a dumped one also
-    /// gets placed hotspots for every other button its layout remaps.
+    /// The DPI toggle, the gesture button and the thumb wheel are HID++-only
+    /// controls, and offering them would take a binding and drop it. A model nobody
+    /// has dumped offers what the OS hook remaps.
     #[test]
     fn an_undivertable_mouse_without_an_image_keeps_only_what_it_delivers() {
         use openlogi_core::binding::STANDARD_BUTTONS;
@@ -640,7 +612,7 @@ mod tests {
                 .collect()
         };
         let os_hook: Vec<MouseControlId> =
-            [ButtonId::MiddleClick, ButtonId::Back, ButtonId::Forward]
+            [ButtonId::MiddleClick, ButtonId::Forward, ButtonId::Back]
                 .map(Into::into)
                 .into();
         assert_eq!(ids(Some(&STANDARD_BUTTONS)), os_hook);
@@ -749,7 +721,6 @@ mod tests {
         *labels.iter().find(|label| label.id == id).expect("label")
     }
 
-    /// Every side keeps its cards apart and its leaders uncrossed.
     fn assert_clean_layout(hotspots: &[Hotspot], labels: &[Label], mouse_w: f32) {
         for side in [Side::Left, Side::Right] {
             let mut ys: Vec<f32> = labels
@@ -801,7 +772,6 @@ mod tests {
         assert_eq!(label_for(&labels, ButtonId::DpiToggle).y, 300.);
     }
 
-    /// The room beside the model is only for a side that does not fit it.
     #[test]
     fn a_side_that_fits_the_model_ignores_the_room_beside_it() {
         let hotspots = [

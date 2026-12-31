@@ -1,5 +1,3 @@
-//! GPUI placement on macOS and Linux.
-
 use gpui::{
     Bounds, DisplayId, Pixels, PlatformDisplay, Point, Size, WindowBounds, WindowOptions, point, px,
 };
@@ -8,7 +6,6 @@ use tracing::warn;
 use crate::notice::{bottom_centre, notice_window_options};
 use crate::ring::{Placement, clamp_window_origin, ring_window_options};
 
-/// Captured placement for one invocation, before its windows are opened.
 pub(crate) struct RingPlacement {
     alternatives: Vec<Vec<(WindowOptions, Placement)>>,
     #[cfg(target_os = "macos")]
@@ -20,7 +17,6 @@ impl RingPlacement {
         clippy::unnecessary_wraps,
         reason = "the Windows placement capture is fallible"
     )]
-    /// Where to open a ring whose window is `edge` across.
     pub(crate) fn capture(cx: &mut gpui::App, edge: Pixels) -> anyhow::Result<Self> {
         if on_wayland() {
             let displays = cx.displays();
@@ -61,15 +57,14 @@ impl RingPlacement {
         })
     }
 
-    /// Sets of windows to try in order, each window's options paired with how
-    /// its view places the panel. The first set that opens a window is the ring.
+    /// Sets of windows to try in order: the first set that opens a window is the
+    /// ring.
     #[cfg(not(target_os = "macos"))]
     pub(crate) fn openings(&mut self) -> Vec<Vec<(WindowOptions, Placement)>> {
         std::mem::take(&mut self.alternatives)
     }
 
-    /// Initial hidden `WindowOptions` for opening the reusable macOS ring
-    /// window on demand if startup warm-up has not created one yet.
+    /// For opening the window on demand if startup warm-up has not created one yet.
     #[cfg(target_os = "macos")]
     pub(crate) fn hidden_options(&mut self) -> Option<WindowOptions> {
         let mut options = self.alternatives.pop()?.pop()?.0;
@@ -77,7 +72,6 @@ impl RingPlacement {
         Some(options)
     }
 
-    /// Target AppKit frame for repositioning the reused macOS ring window.
     #[cfg(target_os = "macos")]
     pub(crate) const fn cocoa_frame(&self) -> Option<CocoaRect> {
         self.cocoa_frame
@@ -95,7 +89,6 @@ impl RingPlacement {
     }
 }
 
-/// Captured placement for the notice window, before it opens.
 pub(crate) struct NoticePlacement {
     attempts: Vec<WindowOptions>,
 }
@@ -114,7 +107,7 @@ impl NoticePlacement {
         Ok(Self { attempts })
     }
 
-    /// Window options to try in order; the first that opens is the notice.
+    /// To try in order; the first that opens is the notice.
     pub(crate) fn openings(&mut self) -> Vec<WindowOptions> {
         std::mem::take(&mut self.attempts)
     }
@@ -130,18 +123,15 @@ impl NoticePlacement {
     }
 }
 
-/// The display under the cursor, in the space GPUI positions its windows in.
+/// In the space GPUI positions its windows in.
 struct CursorScreen {
     display_id: Option<DisplayId>,
     /// CoreGraphics global top-left origin of the display (macOS).
     #[cfg(target_os = "macos")]
     display_origin: (f64, f64),
-    /// The cursor, when it could be read.
     cursor: Option<Point<Pixels>>,
-    /// The whole display.
     bounds: Option<Bounds<Pixels>>,
-    /// The part of the display free of the menu bar and the Dock, where the
-    /// platform reports it (macOS).
+    /// Free of the menu bar and the Dock, where the platform reports it (macOS).
     usable: Option<Bounds<Pixels>>,
 }
 
@@ -186,9 +176,8 @@ fn cursor_screen(cx: &gpui::App) -> CursorScreen {
     )
 }
 
-/// The cursor's GPUI display among `displays` (id and bounds), with an X11
-/// root-window cursor (`root_size` is `Some`) brought into GPUI's logical
-/// pixels first.
+/// `root_size` is `Some` for an X11 root-window cursor, which is brought into
+/// GPUI's logical pixels first.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "native cursor coordinates are screen-sized and exactly usable as GPUI f32 pixels"
@@ -282,8 +271,6 @@ fn ring_on(screen: &CursorScreen, edge: Pixels) -> PositionedRing {
     }
 }
 
-/// The notice at the bottom centre of the cursor's display, above the Dock
-/// where the platform reports it.
 fn positioned_notice(cx: &gpui::App, size: Size<Pixels>) -> WindowOptions {
     let screen = cursor_screen(cx);
     let origin = screen
@@ -310,15 +297,13 @@ fn wayland_notice_windows(size: Size<Pixels>) -> Vec<WindowOptions> {
     super::IndicatorBackend::current().windows(plain)
 }
 
-/// A backend choice captured before opening preserves both the preferred
-/// surface and the ordinary window for compositors that reject layer-shell.
+/// The ordinary window is for compositors that reject layer-shell.
 #[cfg(target_os = "linux")]
 pub(super) fn wayland_indicator_windows(plain: WindowOptions) -> Vec<WindowOptions> {
     let layer = layer_shell_indicator(plain.window_bounds, plain.app_id.as_deref());
     vec![layer, plain]
 }
 
-/// Shared non-focusing layer policy for notices and backlight indicators.
 #[cfg(target_os = "linux")]
 fn layer_shell_indicator(bounds: Option<WindowBounds>, app_id: Option<&str>) -> WindowOptions {
     use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
@@ -338,10 +323,6 @@ fn layer_shell_indicator(bounds: Option<WindowBounds>, app_id: Option<&str>) -> 
     }
 }
 
-/// The ring's window on `display` as a layer-shell surface over the whole
-/// display, above every window and never taking the keyboard, unless the
-/// compositor refused one.
-///
 /// Anchored to all four edges with no size of its own, the surface takes
 /// whatever size the compositor gives that display. Display bounds would not
 /// do: GPUI derives them from an integer scale, which is wrong under
@@ -374,7 +355,8 @@ const fn layer_shell_ring(_display: &dyn PlatformDisplay) -> Option<WindowOption
     None
 }
 
-/// Transparent maximized window covering `display`; fullscreen would composite it against black.
+/// Maximized, because fullscreen would composite the transparent window against
+/// black.
 fn covering_window_options(display: &dyn PlatformDisplay) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Maximized(display.bounds())),
@@ -384,7 +366,6 @@ fn covering_window_options(display: &dyn PlatformDisplay) -> WindowOptions {
     }
 }
 
-/// Report whether GPUI's own backend selection is Wayland.
 pub(super) fn on_wayland() -> bool {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
@@ -407,8 +388,8 @@ pub(crate) struct CocoaRect {
     pub(crate) height: f64,
 }
 
-/// The usable part of a screen in its display's own top-left-origin space,
-/// when the screen with `frame` is the display at `display_origin`.
+/// `None` unless the screen with `frame` is the display at `display_origin`.
+/// The result is in the display's own top-left-origin space.
 ///
 /// `display_origin` is in CoreGraphics' global space, whose origin is the
 /// primary display's top-left corner and whose `y` grows downwards. A
@@ -440,9 +421,8 @@ pub(crate) fn usable_in_display(
     })
 }
 
-/// Convert display-relative top-left `local_bounds` on a macOS display whose
-/// CoreGraphics top-left origin is `display_origin` into an AppKit global
-/// bottom-left [`CocoaRect`].
+/// Takes display-relative top-left `local_bounds` and a CoreGraphics top-left
+/// `display_origin`; returns AppKit global bottom-left.
 ///
 /// Matches GPUI's `MacWindow::open` placement algebraically while targeting
 /// `NSWindow::setFrame:display:` directly so a reused borderless panel moves

@@ -1,9 +1,5 @@
-//! Unit tests for `DeviceInformation` firmware-entity parsing.
-
 use super::{DeviceEntityFirmwareInfo, DeviceEntityType};
 
-/// A getFwInfo reply for an entity of type `kind`: `MPM17.00_B0008`, active,
-/// with `0xc08d` in bytes 9 and 10.
 fn fw_info(kind: u8) -> [u8; 16] {
     let mut payload = [0; 16];
     payload[0] = kind;
@@ -48,8 +44,6 @@ fn an_unnamed_entity_type_still_decodes() {
     }
 }
 
-/// A getFwInfo reply whose bytes 9 to 15 are `region`, for an entity of type
-/// `kind` that is active or dormant.
 fn fw_info_with_region(kind: u8, active: bool, region: [u8; 7]) -> DeviceEntityFirmwareInfo {
     let mut payload = fw_info(kind);
     payload[8] = u8::from(active);
@@ -121,7 +115,6 @@ fn only_the_active_main_application_has_a_pid() {
     );
 }
 
-/// Decodes `fw_info(0)` with the version and build bytes replaced.
 fn version_and_build(version: [u8; 2], build: [u8; 2]) -> (u8, u8, u16) {
     let mut payload = fw_info(0);
     payload[4..6].copy_from_slice(&version);

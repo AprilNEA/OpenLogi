@@ -21,86 +21,65 @@ use tracing::{debug, warn};
 use super::request::{Command, PendingDelivery, UpdateSender};
 use super::{Effects, GuiUpdate};
 
-/// How long the client may go without a usable connection before the GUI is
-/// told the agent is genuinely unreachable rather than still starting (agent
-/// start plus a worst-case first enumeration is ~6 s).
+/// Past this the agent is genuinely unreachable rather than still starting
+/// (agent start plus a worst-case first enumeration is ~6 s).
 const UNREACHABLE_AFTER: Duration = Duration::from_secs(15);
 
-/// What woke the loop from an active [`LiveConnection`].
 pub(super) enum ConnectionEvent {
-    /// The observe call answered, or its connection dropped. The snapshot is
-    /// boxed so the other wakes do not carry its size.
+    /// The snapshot is boxed so the other wakes do not carry its size.
     Observed(Result<Option<Box<AgentSnapshot>>, RpcError>),
-    /// A concurrently spawned device command finished.
     CommandFinished(Result<(u64, PendingDelivery), tokio::task::JoinError>),
 }
 
-/// Whether a completed in-flight reply belonged to the current connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ReplyVerdict {
-    /// Accepted and delivered while the connection remained up.
     Delivered,
-    /// Accepted, delivered as unavailable, and retired the active connection.
     DeliveredAndLostLink,
-    /// Originated from a retired connection generation; discarded without
-    /// publishing or modifying the current connection state.
     DiscardedStale,
 }
 
-/// A live, version-matched connection owning its observer, monotonic
-/// generation, and concurrent in-flight jobs. Dropping this retires every
-/// in-flight task started on that connection.
 pub(super) struct LiveConnection {
     generation: u64,
     observer: Observer<Observation>,
     in_flight: tokio::task::JoinSet<(u64, PendingDelivery)>,
 }
 
-/// The connection to the agent, or the outage in its place.
 pub(super) enum ConnectionState {
     Down(Down),
-    /// A declared, version-matched connection with its observe call and
-    /// concurrent in-flight requests bound to one generation.
+    /// Declared and version-matched.
     Up(LiveConnection),
 }
 
-/// Single transition authority over [`ConnectionState`]: allocates generations,
-/// retires old in-flight jobs on disconnect, and gates reply publication on the
-/// active generation.
+/// Single transition authority over [`ConnectionState`].
 pub(super) struct ConnectionOwner {
     state: ConnectionState,
     next_generation: u64,
 }
 
-/// Why there is no connection. The two differ in who else might act.
+/// The two differ in who else might act.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Outage {
     /// No connection has ever existed — down since process start — or the
     /// user asked to try again. Nobody else is coming, so the spawn reflex
     /// fires at once.
     Cold,
-    /// An established connection dropped. Launchd's respawn, the agent's
-    /// self-exec, and the tray-Quit deep link all announce themselves within
-    /// [`super::reflex::SPAWN_AFTER_LOSS`], so the reflex waits them out.
+    /// The reflex waits out the first responders for
+    /// [`super::reflex::SPAWN_AFTER_LOSS`].
     Lost,
 }
 
-/// A stretch without a usable connection.
 pub(super) struct Down {
     pub(super) since: Instant,
     pub(super) outage: Outage,
-    /// The last attempt found a live agent *newer* than this GUI. Spawning
-    /// cannot help — kickstart is a no-op on a running service and a fresh copy
-    /// exits as a duplicate — only a GUI relaunch does.
+    /// Spawning cannot help — kickstart is a no-op on a running service and a fresh
+    /// copy exits as a duplicate — only a GUI relaunch does.
     pub(super) agent_is_newer: bool,
-    /// The last notice the GUI got about this outage. Each goes out when it
-    /// becomes true and again only after the other has superseded it, so the
-    /// window always shows the current reason and never a stale one.
+    /// Each notice goes out when it becomes true and again only after the other has
+    /// superseded it, so the window always shows the current reason and never a
+    /// stale one.
     told: Option<Notice>,
 }
 
-/// What the GUI can be told about an outage; see [`GuiUpdate::Reconnecting`],
-/// [`GuiUpdate::Unreachable`] and [`GuiUpdate::OutdatedGui`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Notice {
     Reconnecting,
@@ -118,11 +97,8 @@ impl Down {
         }
     }
 
-    /// Fold a failed connect attempt in, and say what the GUI is owed for it.
-    ///
-    /// A newer agent is a fact about this process, told once; the retry that
-    /// finds it every quarter second would otherwise spam both the log and the
-    /// window.
+    /// A newer agent is a fact about this process, told once; the retry that finds
+    /// it every quarter second would otherwise spam both the log and the window.
     pub(super) fn connect_failed(&mut self, error: &ConnectError) -> Option<GuiUpdate> {
         match error {
             ConnectError::Skew(skew @ ProtocolSkew::AgentNewer { .. }) => {
@@ -143,11 +119,10 @@ impl Down {
         }
     }
 
-    /// What the GUI is owed about this outage at `now`. A lost connection is
-    /// announced at once, so the window stops presenting its last snapshot as
-    /// live; the unreachable notice follows after [`UNREACHABLE_AFTER`].
-    /// Before that the agent may simply be starting — and a newer agent is
-    /// not unreachable at all, so the relaunch notice stands while it is live.
+    /// A lost connection is announced at once, so the window stops presenting its
+    /// last snapshot as live. Before [`UNREACHABLE_AFTER`] the agent may simply be
+    /// starting — and a newer agent is not unreachable at all, so the relaunch
+    /// notice stands while it is live.
     pub(super) fn notice(&mut self, now: Instant) -> Option<GuiUpdate> {
         if self.agent_is_newer {
             return None;
@@ -168,7 +143,6 @@ impl Down {
 }
 
 impl ConnectionOwner {
-    /// Down since process start.
     pub(super) fn cold(now: Instant) -> Self {
         Self {
             state: ConnectionState::Down(Down::new(Outage::Cold, now)),
@@ -176,8 +150,6 @@ impl ConnectionOwner {
         }
     }
 
-    /// Start a fresh cold outage when currently down (used on explicit user
-    /// reconnect). A no-op while already up.
     pub(super) fn reset_cold(&mut self, now: Instant) {
         if self.is_down() {
             self.state = ConnectionState::Down(Down::new(Outage::Cold, now));
@@ -188,9 +160,6 @@ impl ConnectionOwner {
         &self.state
     }
 
-    /// Transition from up to down, cancelling the active observer, aborting
-    /// every in-flight job owned by the retired generation, and settling each
-    /// unanswered job as unavailable without publishing any stale success.
     /// A no-op while already down: the original outage keeps its start.
     pub(super) async fn lose(&mut self, now: Instant, updates: &UpdateSender) {
         if matches!(self.state, ConnectionState::Up(_)) {
@@ -214,7 +183,6 @@ impl ConnectionOwner {
         matches!(self.state, ConnectionState::Down(_))
     }
 
-    /// The generation of the active connection, or `None` while down.
     pub(super) const fn active_generation(&self) -> Option<u64> {
         match &self.state {
             ConnectionState::Up(live) => Some(live.generation),
@@ -222,8 +190,8 @@ impl ConnectionOwner {
         }
     }
 
-    /// Discard an observation begun before a pairing command. Its buffered
-    /// phase must not overwrite the command's completion or newly started flow.
+    /// The buffered phase of an observation begun before a pairing command must not
+    /// overwrite the command's completion or newly started flow.
     pub(super) fn refresh_state(&mut self) {
         if let ConnectionState::Up(live) = &mut self.state {
             live.observer = Observer::state(live.observer.client().clone());
@@ -237,7 +205,6 @@ impl ConnectionOwner {
         }
     }
 
-    /// The live client, if any.
     pub(super) fn client(&self) -> Option<&AgentClient> {
         match &self.state {
             ConnectionState::Up(live) => Some(live.observer.client()),
@@ -255,8 +222,8 @@ impl ConnectionOwner {
         });
     }
 
-    /// Ensure a connection, connecting on demand. `None` when the attempt
-    /// failed — the GUI has then been told whatever that failure means for it.
+    /// `None` when the attempt failed — the GUI has then been told whatever that
+    /// failure means for it.
     pub(super) async fn ensure(
         &mut self,
         effects: &mut impl Effects,
@@ -279,8 +246,8 @@ impl ConnectionOwner {
         self.client()
     }
 
-    /// Spawn `cmd` against the active connection generation. Returns `Err(cmd)`
-    /// when currently down so the caller can answer it as unavailable.
+    /// Returns `Err(cmd)` when currently down so the caller can answer it as
+    /// unavailable.
     pub(super) fn spawn_command(
         &mut self,
         cmd: Command,
@@ -299,8 +266,6 @@ impl ConnectionOwner {
         Ok(())
     }
 
-    /// Gate a finished in-flight command reply on the active connection
-    /// generation before publishing to `updates` or retiring the connection.
     pub(super) async fn accept_reply(
         &mut self,
         generation: u64,
@@ -321,10 +286,8 @@ impl ConnectionOwner {
         }
     }
 
-    /// Wait for the next observed snapshot or completed in-flight command on the
-    /// active connection. Pends forever while down, so its `select!` arm is
-    /// inert until connected, and cancel-safe like [`Observer::next`] and
-    /// [`tokio::task::JoinSet::join_next`].
+    /// Pends forever while down, so its `select!` arm is inert until connected, and
+    /// cancel-safe like [`Observer::next`] and [`tokio::task::JoinSet::join_next`].
     pub(super) async fn next_event(&mut self) -> ConnectionEvent {
         let ConnectionState::Up(live) = &mut self.state else {
             return std::future::pending().await;
@@ -396,9 +359,7 @@ mod tests {
             "the relaunch notice must not be overwritten while the newer agent is live"
         );
 
-        // Once it is gone the outage is an ordinary one, and when it comes back
-        // the relaunch notice is owed again: the window shows the current
-        // reason, not the first one.
+        // The window shows the current reason, not the first one.
         assert!(down.connect_failed(&socket_down()).is_none());
         assert!(matches!(
             down.notice(long_after),
@@ -816,7 +777,6 @@ mod tests {
             "stale gen 1 disconnect must leave gen 2 active"
         );
 
-        // Current gen 2 success publishes and keeps gen 2 up.
         let live_success = pointer_speed_delivery(Ok(()), Ok(PointerSpeed::clamped(256)));
         assert_eq!(
             owner
@@ -830,7 +790,6 @@ mod tests {
         ));
         assert_eq!(owner.active_generation(), Some(gen2));
 
-        // Current gen 2 transport failure publishes unavailable and retires gen 2.
         let live_disconnect = fn_lock_delivery(Err(LinkLost), Err(WriteError::AgentUnavailable));
         assert_eq!(
             owner

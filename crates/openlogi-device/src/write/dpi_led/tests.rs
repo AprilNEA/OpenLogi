@@ -1,28 +1,22 @@
-//! Tests for the `0x1300` DPI LED write.
-
 use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::channel::route::DeviceRoute;
 use crate::channel::scripted::{ScriptedRawHidChannel, scripted_channel};
 
-/// The `0x1300` feature index on the scripted mouse.
 const LED_INDEX: u8 = 0x0e;
 
 /// `GetLEDInfo` LED types.
 const BATTERY: u8 = 1;
 const DPI: u8 = 2;
 
-/// A mouse with `0x1300` LEDs of the types in `leds`, by index.
 struct Mouse {
-    /// Whether the mouse lists `0x1300` at all.
     has_feature: bool,
     leds: Vec<u8>,
     /// Whether software drives the LEDs.
     software: bool,
-    /// Every `SetSWControl` flag sent.
     control_writes: Vec<u8>,
-    /// Every `SetLEDState` sent, as LED index and state.
+    /// LED index and state.
     state_writes: Vec<(u8, u16)>,
 }
 

@@ -1,5 +1,3 @@
-//! Pure lifecycle state for the Windows hook worker.
-
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "windows")]
 use std::sync::{Mutex, PoisonError};
@@ -56,18 +54,15 @@ impl NotificationLatch {
         }
     }
 
-    /// Claim responsibility for queueing the next delivery.
     pub(super) fn claim(&self) -> bool {
         !self.pending.swap(true, Ordering::AcqRel)
     }
 
-    /// Allow a later native notification to queue another delivery.
     pub(super) fn delivered(&self) {
         self.pending.store(false, Ordering::Release);
     }
 }
 
-/// The last semantic foreground snapshot delivered by the Windows observer.
 pub(super) struct ForegroundChanges {
     published: PublishedForeground,
 }

@@ -16,10 +16,7 @@ use super::sender::{SenderDeviceInfo, event_sender_id, sender_device_info};
 use super::senderless_button::{ButtonSender, SenderlessButtonResolver};
 use crate::{ButtonId, KeyEvent, KeyModifiers, MouseEvent, ScrollDelta};
 
-/// Translate a raw OS button number to a [`ButtonId`].
-///
-/// Logi's convention: button 0 = left, 1 = right, 2 = middle, 3 = back,
-/// 4 = forward. Numbers ≥5 don't map to a `ButtonId` we track.
+/// The numbering is Logi's convention.
 fn button_number_to_id(n: i64) -> Option<ButtonId> {
     match n {
         0 => Some(ButtonId::LeftClick),
@@ -32,8 +29,7 @@ fn button_number_to_id(n: i64) -> Option<ButtonId> {
 }
 
 thread_local! {
-    /// Last successful device attribution, keyed by the HID sender id it came
-    /// from.
+    /// Keyed by HID sender id.
     ///
     /// Some devices produce `CGEvent`s with no backing `IOHIDEvent` for a
     /// subset of their event types: a Bluetooth-direct MX Anywhere 3 attributes
@@ -148,17 +144,14 @@ fn wheel_source(
     }
 }
 
-/// Record a successful attribution for later unattributed events.
 fn remember_attribution(sender: u64, device: &crate::EventDevice) {
     LAST_ATTRIBUTION.with_borrow_mut(|slot| *slot = Some((sender, device.clone())));
 }
 
-/// The device the tap most recently attributed an event to.
 fn last_attribution() -> Option<crate::EventDevice> {
     LAST_ATTRIBUTION.with_borrow(|slot| slot.as_ref().map(|(_, device)| device.clone()))
 }
 
-/// Refresh the remembered attribution from an event that has a HID backing.
 /// Called from the pointer-move path so the fallback follows whichever device
 /// last moved the pointer, even when no attributable button was clicked. The
 /// device lookup only runs when the sender changes.
@@ -174,9 +167,7 @@ fn refresh_attribution(event: &CGEvent) {
     }
 }
 
-/// Build a [`MouseEvent::Button`]. A nonzero HID sender keeps master's
-/// press/release cache. Sender id 0 (macOS 27) is resolved by polling which
-/// mouse holds the button. No HID backing falls back to the last attribution.
+/// Sender id 0 (macOS 27) is resolved by polling which mouse holds the button.
 fn button_event(
     id: ButtonId,
     pressed: bool,
@@ -215,9 +206,9 @@ fn button_event(
     }
 }
 
-/// Pick a button event's identity. With no backing IOHIDEvent, a press falls
-/// back to the device the tap most recently attributed, and a release to the
-/// identity its press resolved to, rather than being dropped as unattributable.
+/// With no backing IOHIDEvent, a press falls back to the device the tap most
+/// recently attributed, and a release to the identity its press resolved to,
+/// rather than being dropped as unattributable.
 fn resolve_button_source(
     attributed: Option<crate::EventDevice>,
     id: ButtonId,
@@ -240,7 +231,6 @@ fn resolve_button_source(
     })
 }
 
-/// Map the macOS modifier flags on a `CGEvent` to our [`KeyModifiers`].
 /// `SecondaryFn` is deliberately ignored: it is firmware-internal and
 /// unreliable as a trigger (function-key-remapper spec, Appendix A).
 fn modifiers_from_flags(flags: CGEventFlags) -> KeyModifiers {
@@ -252,18 +242,15 @@ fn modifiers_from_flags(flags: CGEventFlags) -> KeyModifiers {
     }
 }
 
-/// Translate a keyboard `CGEvent` into a [`KeyEvent`]. Returns `None` for
-/// non-key event types (the mouse path handles those), for `FlagsChanged`
-/// (modifier state rides on the next key event via its flags; a standalone
-/// flags change carries no key of interest to the remapper), and for a key
-/// OpenLogi itself posted or typed through its virtual HID keyboard: a
-/// shortcut bound to a remapped key must not fire that key's own binding, or
-/// two keys bound to each other would loop.
+/// Returns `None` for `FlagsChanged` (modifier state rides on the next key
+/// event via its flags; a standalone flags change carries no key of interest to
+/// the remapper), and for a key OpenLogi itself posted or typed through its
+/// virtual HID keyboard: a shortcut bound to a remapped key must not fire that
+/// key's own binding, or two keys bound to each other would loop.
 pub(super) fn translate_key(etype: CGEventType, event: &CGEvent) -> Option<KeyEvent> {
     let pressed = match etype {
         CGEventType::KeyDown => true,
         CGEventType::KeyUp => false,
-        // FlagsChanged: no key to remap here.
         _ => return None,
     };
     if event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA)
@@ -281,9 +268,9 @@ pub(super) fn translate_key(etype: CGEventType, event: &CGEvent) -> Option<KeyEv
     })
 }
 
-/// Whether `event` came from OpenLogi's virtual HID keyboard. Its keys
-/// carry no source user data, because the HID event system, not OpenLogi,
-/// creates their `CGEvent`s; the device's product name identifies them.
+/// Keys from OpenLogi's virtual HID keyboard carry no source user data, because
+/// the HID event system, not OpenLogi, creates their `CGEvent`s; the device's
+/// product name identifies them.
 ///
 /// A sender whose registry walk is still out may be that keyboard, so it is
 /// treated as one: its keys pass through unremapped rather than risk a
@@ -303,8 +290,6 @@ fn from_virtual_keyboard(event: &CGEvent) -> bool {
         })
 }
 
-/// Convert a `CGEvent` to our [`MouseEvent`] vocabulary. Returns `None`
-/// for event types we don't translate (e.g. move events, unknown buttons).
 pub(super) fn translate(
     etype: CGEventType,
     event: &CGEvent,
@@ -410,7 +395,7 @@ pub(super) fn translate(
             })
         }
         CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput => {
-            // The run-loop slice re-enables the tap (see `thread_main`); surface
+            // The run-loop slice re-enables the tap (see `service_tap`); surface
             // the interruption so the runtime cancels any in-progress hold — a
             // button-up dropped during the gap must not later fire a phantom
             // swipe off ordinary cursor motion. Logged at debug, not warn:
@@ -426,9 +411,7 @@ pub(super) fn translate(
     }
 }
 
-/// The three delta encodings macOS attaches to one scroll axis: the coarse
-/// integer line delta, the fixed-point delta, and the pixel-precise point
-/// delta. An app reads whichever it prefers, so any transform must touch all
+/// An app reads whichever encoding it prefers, so any transform must touch all
 /// three.
 #[derive(Clone, Copy)]
 pub(super) struct ScrollAxisFields {
@@ -454,8 +437,7 @@ const SCROLL_PHASE: CGEventField = 99; // kCGScrollWheelEventScrollPhase
 const SCROLL_COUNT: CGEventField = 100; // kCGScrollWheelEventScrollCount
 const MOMENTUM_PHASE: CGEventField = 123; // kCGScrollWheelEventMomentumPhase
 
-/// The pixel magnitude for continuous `axis`, preferring the point field and
-/// falling back to the fixed-point field used by older producers.
+/// The fixed-point field is used by older producers.
 fn precise_scroll_delta(event: &CGEvent, axis: ScrollAxisFields) -> f64 {
     let point = event.get_double_value_field(axis.point);
     if point != 0.0 {
@@ -540,9 +522,8 @@ mod tests {
         }
     }
 
-    /// An unattributed press falls back to the last attribution, so a device
-    /// whose CGEvents carry no backing IOHIDEvent for some event types is not
-    /// dropped by the fail-closed remap policy.
+    /// A device whose CGEvents carry no backing IOHIDEvent for some event types
+    /// must not be dropped by the fail-closed remap policy.
     #[test]
     fn last_attribution_backs_an_unattributed_press() {
         let mouse = device(0xb025, "MX Anywhere 3");
@@ -558,8 +539,6 @@ mod tests {
         );
     }
 
-    /// A release keeps its press's identity even when another device was
-    /// attributed while the button was held.
     #[test]
     fn an_unattributed_release_keeps_its_press_identity() {
         let mouse = device(0xb025, "MX Anywhere 3");

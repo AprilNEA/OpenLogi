@@ -1,6 +1,5 @@
-//! The main wheel's `0x2121` diversion for a capture session: arming moves its
-//! movement reports from native HID to HID++, so the agent can post smoothed
-//! scrolling in their place, and teardown hands them back to native HID.
+//! Arming moves the main wheel's `0x2121` movement reports from native HID to
+//! HID++, so the agent can post smoothed scrolling in their place.
 //!
 //! Logi Options+ 2.8 "Smooth scrolling" works the same way
 //! (`devio_feature_x2121_gesture`): with Accessibility granted it
@@ -39,23 +38,20 @@ pub struct MainWheelDivert {
     pub high_resolution: bool,
 }
 
-/// The diverted main wheel of an armed session.
 pub(super) struct ArmedMainWheel {
     pub(super) feature: HiResWheelFeature,
     pub(super) feature_index: u8,
-    /// What arming wrote besides the target, already limited to what the
-    /// wheel supports, so a wake re-arm writes the same mode.
+    /// Already limited to what the wheel supports, so a wake re-arm writes the
+    /// same mode.
     divert: MainWheelDivert,
     /// Units a high-resolution report carries per notch.
     pub(super) per_notch: NonZeroU8,
-    /// The resolution to restore when the wheel is handed back, when the
-    /// divert switches it to high for its own reports.
+    /// Set when the divert switches the wheel to high for its own reports.
     pub(super) restore_resolution: Option<WheelResolution>,
 }
 
 impl ArmedMainWheel {
-    /// Open the wheel at `feature_index` and read what arming needs, without
-    /// writing anything yet.
+    /// Writes nothing yet.
     pub(super) async fn open(
         chan: &Arc<HidppChannel>,
         slot: u8,
@@ -89,15 +85,11 @@ impl ArmedMainWheel {
         })
     }
 
-    /// Divert the wheel's movement reports to HID++.
     pub(super) async fn divert(&self) -> Result<(), Hidpp20Error> {
         divert(&self.feature, self.divert).await
     }
 }
 
-/// Read-modify-write `feature`'s mode to diverted reporting with `divert`'s
-/// fields, keeping every firmware-owned field, and check the echo. A wheel
-/// already in that mode is left untouched.
 pub(super) async fn divert(
     feature: &HiResWheelFeature,
     divert: MainWheelDivert,
@@ -111,10 +103,7 @@ pub(super) async fn divert(
     applied(echo, request)
 }
 
-/// Hand `feature`'s movement reports back to native HID: read-modify-write the
-/// target, and the resolution when the divert switched it (`resolution`), so
-/// the inversion arming left stays in place. A wheel already reporting
-/// natively at that resolution is left untouched.
+/// Read-modify-write, so the inversion arming left stays in place.
 pub(crate) async fn undivert(
     feature: &HiResWheelFeature,
     resolution: Option<WheelResolution>,
@@ -131,12 +120,11 @@ pub(crate) async fn undivert(
     applied(echo, request)
 }
 
-/// The resolution native reporting had before this session, read from the
-/// wheel's `current` mode. A wheel found already diverted was left so by an
-/// agent that stopped without handing it back, at whatever resolution that
-/// divert chose, so its current resolution is not the native one. The
-/// hand-back then assumes low resolution, the mode a wheel scrolls in without
-/// host software, rather than keep the leftover.
+/// A wheel found already diverted was left so by an agent that stopped without
+/// handing it back, at whatever resolution that divert chose, so its current
+/// resolution is not the native one. The hand-back then assumes low resolution,
+/// the mode a wheel scrolls in without host software, rather than keep the
+/// leftover.
 fn native_resolution(current: WheelMode) -> WheelResolution {
     if current.target == WheelEventTarget::Diverted {
         WheelResolution::Low
@@ -177,14 +165,12 @@ fn applied(echo: WheelMode, request: WheelMode) -> Result<(), Hidpp20Error> {
     }
 }
 
-/// The documented mode fields: target, resolution and native inversion.
 fn documented(mode: WheelMode) -> (WheelEventTarget, WheelResolution, bool) {
     (mode.target, mode.resolution, mode.inverted)
 }
 
-/// The input one diverted main-wheel movement report stands for: `None` for
-/// a report that turned the wheel by nothing, which Options+ does not
-/// dispatch either.
+/// `None` for a report that turned the wheel by nothing, which Options+ does
+/// not dispatch either.
 ///
 /// Only the vertical delta is kept. No wheel OpenLogi knows reports
 /// horizontal movement over `0x2121` — tilt arrives as `0x1b04` controls —

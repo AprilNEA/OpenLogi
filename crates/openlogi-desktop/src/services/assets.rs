@@ -49,9 +49,8 @@ use self::images::{
 pub(crate) use self::paths::user_cache_root;
 use self::paths::{bundle_assets_root, load_index};
 
-/// Total bytes of the per-user asset cache — the tier [`sync`] writes and
-/// [`clear_cache`] removes. The read-only app bundle (release builds) is a
-/// separate tier and isn't counted.
+/// The read-only app bundle (release builds) is a separate tier and isn't
+/// counted.
 #[must_use]
 pub fn cache_size_bytes() -> u64 {
     WalkDir::new(user_cache_root())
@@ -62,9 +61,8 @@ pub fn cache_size_bytes() -> u64 {
         .sum()
 }
 
-/// Delete the per-user asset cache. The next sync re-fetches what the
-/// connected devices need; on a release build the bundled art keeps serving
-/// in the meantime. A missing cache is treated as already clear.
+/// The next sync re-fetches what the connected devices need; on a release build
+/// the bundled art keeps serving in the meantime.
 pub fn clear_cache() -> std::io::Result<()> {
     clear_scaled_image_cache();
     match std::fs::remove_dir_all(user_cache_root()) {
@@ -73,11 +71,9 @@ pub fn clear_cache() -> std::io::Result<()> {
     }
 }
 
-/// Remove the legacy pre-rendered keyboard glow overlays (`glow-<hex>.png`, plus
-/// any `.tmp` left by an interrupted write) the old overlay path baked into each
-/// depot's user-cache dir. The glow is painted live from the depot's run-mask
-/// now, so these are dead bytes; sweep them once at startup. Best-effort — an
-/// unreadable dir or undeletable file is skipped silently.
+/// The old overlay path baked `glow-<hex>.png` (plus any `.tmp` left by an
+/// interrupted write) into each depot's user-cache dir. The glow is painted
+/// live from the depot's run-mask now, so these are dead bytes.
 pub fn cleanup_legacy_glow_pngs() {
     cleanup_glow_pngs_in(&user_cache_root());
 }
@@ -97,8 +93,7 @@ fn cleanup_glow_pngs_in(root: &Path) {
     }
 }
 
-/// Reveal the asset cache directory in the OS file manager (Finder on macOS),
-/// creating it first so there's something to open.
+/// Creates the directory first so there's something to open.
 pub fn reveal_cache_in_file_manager() {
     let root = user_cache_root();
     if let Err(e) = std::fs::create_dir_all(&root) {
@@ -108,9 +103,8 @@ pub fn reveal_cache_in_file_manager() {
     open_in_file_manager(&root);
 }
 
-/// Open `path` in the platform file manager. `opener` dispatches per OS
-/// (Finder / Explorer / xdg-open), so no `#[cfg]` split — the old macOS-only
-/// gating left the Settings → Assets "Open" button silently dead elsewhere.
+/// `opener` dispatches per OS (Finder / Explorer / xdg-open), so this needs no
+/// `#[cfg]` split.
 fn open_in_file_manager(path: &Path) {
     if let Err(e) = opener::open(path) {
         warn!(error = %e, "could not open cache dir in the file manager");
@@ -123,29 +117,23 @@ pub const SIDE_VIEW_KEY: &str = "device_side";
 pub struct ResolvedAsset {
     pub depot: String,
     pub display_name: String,
-    /// The registry's curated device type for this model, normalized from the
-    /// asset index `type` string. Per-model and human-maintained, so it's the
-    /// most authoritative kind signal we have — the UI prefers it over the
-    /// runtime HID++ classification when a device matched a known depot.
-    /// `None` when the registry type was missing/unmodelled: no asset opinion.
+    /// Per-model and human-maintained, so it's the most authoritative kind signal
+    /// we have — the UI prefers it over the runtime HID++ classification when a
+    /// device matched a known depot. `None` when the registry type was
+    /// missing/unmodelled: no asset opinion.
     pub kind: Option<DeviceKind>,
     pub image_path: PathBuf,
-    /// The front/hero render (`device_image`, typically `front_*.png`) used for
-    /// the device gallery cards — distinct from [`Self::image_path`], which is
-    /// the side/buttons view the mouse model aligns hotspots against. `None`
-    /// when the depot ships no front render.
+    /// Distinct from [`Self::image_path`], which is the side/buttons view the mouse
+    /// model aligns hotspots against.
     pub hero_image_path: Option<PathBuf>,
-    /// Precomputed inter-key lighting holes for a light-up keyboard, decoded
-    /// from the depot's baked RLE mask and painted live over the device image
-    /// (see [`crate::app::glow_canvas`]). `None` for depots without a mask.
+    /// `None` unless this is a keyboard with a baked mask or enclosed see-through
+    /// gaps in its render.
     pub glow: Option<Arc<GlowGeometry>>,
     pub metadata: Metadata,
-    /// Actual pixel dimensions of `image_path`. Logi's
-    /// `core_metadata.json` `origin` field tracks the *bbox of the mouse
-    /// silhouette inside* the PNG — the PNG ships with extra transparent
-    /// padding on the sides. Without the real PNG size we can't tell
-    /// where that padding lives, and hotspot percentages drift off the
-    /// real buttons.
+    /// Logi's `core_metadata.json` `origin` field tracks the *bbox of the mouse
+    /// silhouette inside* the PNG — the PNG ships with extra transparent padding on
+    /// the sides. Without the real PNG size we can't tell where that padding lives,
+    /// and hotspot percentages drift off the real buttons.
     pub png_width: u32,
     pub png_height: u32,
     /// G-series side render, drawn beside the main one.
@@ -159,7 +147,6 @@ pub struct SideView {
     pub png_height: u32,
 }
 
-// With a side view beside it, the main view is the front render.
 fn main_view(path: PathBuf, side: Option<&SideView>, front: Option<&PathBuf>) -> PathBuf {
     match (side, front) {
         (Some(_), Some(front)) => front.clone(),
@@ -202,14 +189,10 @@ fn resolve_side_view(
 /// manifest resources of the same depot.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum AssetKey {
-    /// A HID++ model: its depot, and the byte that picks the colour (or hand)
-    /// variant inside it.
     Variant {
         depot: String,
         extended_model_id: u8,
     },
-    /// A standalone device: its depot, and the registry id the manifest keys
-    /// its render on.
     Standalone {
         depot: String,
         registry_model_id: String,
@@ -217,27 +200,20 @@ enum AssetKey {
 }
 
 pub struct AssetResolver {
-    /// Read-time search order. Bundle root (if present) comes first so
-    /// release builds never touch the user cache; the user cache comes
-    /// second so what [`sync`] writes is visible to the next resolver.
+    /// Bundle root (if present) comes first so release builds never touch the user
+    /// cache; the user cache comes second so what [`sync`] writes is visible to the
+    /// next resolver.
     read_roots: Vec<PathBuf>,
-    /// Where [`sync`] is allowed to write. Always the per-user dir — the
-    /// bundle is read-only inside the signed `.app`.
+    /// Always the per-user dir — the bundle is read-only inside the signed `.app`.
     write_root: PathBuf,
-    /// `true` when a populated bundle root was discovered; release builds
-    /// skip the network sync in that case.
     has_bundle: bool,
     index: Option<Index>,
-    /// Every asset this resolver has found on disk. Never evicted: what is on
-    /// disk changes only through a download or a cleared cache, and the
-    /// runtime answers both by building a new resolver.
     resolved: RefCell<HashMap<AssetKey, ResolvedAsset>>,
 }
 
 impl AssetResolver {
-    /// A resolver that reads and writes only `root`: no bundle and no user
-    /// cache, so a test's outcome does not depend on what the machine has
-    /// downloaded.
+    /// No bundle and no user cache, so a test's outcome does not depend on what the
+    /// machine has downloaded.
     #[cfg(test)]
     pub(crate) fn isolated(root: &Path) -> Self {
         Self {
@@ -269,8 +245,8 @@ impl AssetResolver {
         }
     }
 
-    /// A resolver with no loaded index or cache roots, modelling the window
-    /// before the asset catalog answers regardless of what is cached on disk.
+    /// Models the window before the asset catalog answers, regardless of what is
+    /// cached on disk.
     #[must_use]
     pub(crate) fn empty() -> Self {
         Self {
@@ -292,7 +268,7 @@ impl AssetResolver {
         self.has_bundle
     }
 
-    /// `true` when the asset index loaded; `false` means devices show the silhouette.
+    /// `false` means devices show the silhouette.
     pub fn index_loaded(&self) -> bool {
         self.index.is_some()
     }
@@ -327,13 +303,9 @@ impl AssetResolver {
         Some(asset)
     }
 
-    /// Resolve a standalone device directly by its registry model id.
-    ///
     /// Standalone raw-HID devices do not expose a HID++ `DeviceModelInfo`, so
-    /// constructing one just to reuse [`Self::resolve`] would conflate a
-    /// physical protocol identity with a model-level asset identity. The
-    /// registry lookup remains exact and case-insensitive, while all local
-    /// filenames still pass through the same safe component checks.
+    /// constructing one just to reuse [`Self::resolve`] would conflate a physical
+    /// protocol identity with a model-level asset identity.
     pub fn resolve_registry_model(&self, registry_model_id: &str) -> Option<ResolvedAsset> {
         let index = self.index.as_ref()?;
         let (depot, entry) = index.find_by_model_id(registry_model_id)?;
@@ -346,11 +318,9 @@ impl AssetResolver {
         )
     }
 
-    /// `load`'s asset for `key`, from memory once it has been found.
-    ///
-    /// Only finds are remembered. A miss costs a few `stat` calls, and asking
-    /// again is what lets a depot that lands on disk later show up without
-    /// anyone having to say so.
+    /// Only finds are remembered. A miss costs a few `stat` calls, and asking again
+    /// is what lets a depot that lands on disk later show up without anyone having
+    /// to say so.
     fn remembered(
         &self,
         key: AssetKey,
@@ -364,9 +334,8 @@ impl AssetResolver {
         Some(asset)
     }
 
-    /// Read one colour variant of a depot from disk. Everything it reads is
-    /// named by its arguments, which is what makes [`AssetKey::Variant`] a
-    /// complete key.
+    /// Everything this reads is named by its arguments, which is what makes
+    /// [`AssetKey::Variant`] a complete key.
     fn load_files(
         &self,
         depot: &str,
@@ -381,32 +350,22 @@ impl AssetResolver {
                 );
                 continue;
             };
-            // Pick the colour variant matching this device's HID++
-            // extended_model_id byte. Logi calibrates the assignment
-            // markers against the *buttons* image (typically
-            // `side_*.png`), so we prefer that resource for the
-            // mouse-model render — otherwise hotspot percentages drift
-            // off every button. `front_*.png` is left for the gallery.
+            // Logi calibrates the assignment markers against the *buttons* image (typically
+            // `side_*.png`), so we prefer that resource for the mouse-model render —
+            // otherwise hotspot percentages drift off every button.
             //
-            // The depot's manifest keys variants on one of its model ids,
-            // which isn't always the index primary — the MX Master 3S
-            // manifest is keyed on `2b034` while the index lists `2b043`
-            // first. Try each listed id as the variant base so the right
-            // colour render resolves regardless of which pid Logi keyed on.
-            // Parse the manifest once and consult it for every candidate.
+            // The depot's manifest keys variants on one of its model ids, which isn't
+            // always the index primary — the MX Master 3S manifest is keyed on `2b034`
+            // while the index lists `2b043` first.
             let manifest = load_manifest(&dir);
             let ext = drawable_variant(&dir, entry, depot, manifest.as_ref(), extended_model_id);
 
-            // Hotspot metadata: the variant's manifest `image_metadata`, else
-            // `core_metadata.json` (newer) or `metadata.json` (older).
-            //
-            // Two different situations look the same on disk, and only the
-            // registry tells them apart. A depot that *publishes* hotspot
-            // metadata but has none in this root is a stale or half-synced
-            // cache: skip the root so the next one (or the synthetic fallback)
-            // serves the device, rather than a render with no hotspots. A depot
-            // that publishes none at all (cameras) legitimately resolves from
-            // its render alone.
+            // Two different situations look the same on disk, and only the registry tells
+            // them apart. A depot that *publishes* hotspot metadata but has none in this
+            // root is a stale or half-synced cache: skip the root so the next one (or the
+            // synthetic fallback) serves the device, rather than a render with no hotspots.
+            // A depot that publishes none at all (cameras) legitimately resolves from its
+            // render alone.
             let meta = resolve_metadata(&dir, entry, depot, manifest.as_ref(), ext);
             if meta.is_none() && entry.preferred_file(&METADATA_FILES).is_some() {
                 continue;
@@ -418,9 +377,7 @@ impl AssetResolver {
             let variant_front_name = manifest
                 .as_ref()
                 .and_then(|m| find_variant_in_manifest(m, entry, depot, ext, variant_image_for));
-            // Front/hero render for the gallery: the colour variant's
-            // `device_image`, falling back to the generic front renders. Resolved
-            // against this same root so it sits beside the buttons image.
+            // Resolved against this same root so it sits beside the buttons image.
             let hero_image_path = variant_front_name
                 .clone()
                 .into_iter()
@@ -431,12 +388,9 @@ impl AssetResolver {
                 .clone()
                 .or_else(|| variant_front_name.clone())
                 .unwrap_or_else(|| "side_core.png".to_string());
-            // The chosen file may not have been synced (older bundles
-            // shipped front-only), or may be no image at all; fall back
-            // through alternatives so a stale cache still gets *something*
-            // rather than a synthetic silhouette. Both filename schemas
-            // (`*_core` and bare) are tried for each of the buttons and hero
-            // renders.
+            // The chosen file may not have been synced (older bundles shipped front-only),
+            // or may be no image at all; fall back through alternatives so a stale cache
+            // still gets *something* rather than a synthetic silhouette.
             let mut candidates = vec![image_name.clone()];
             candidates.extend(BUTTONS_RENDER_FILES.map(str::to_string));
             candidates.extend(variant_front_name);
@@ -568,13 +522,11 @@ impl Default for AssetResolver {
     }
 }
 
-/// The colour variant [`AssetResolver::load_files`] draws for `ext`: `ext`
-/// itself, or `0` (the base model) when the renders the manifest names for
-/// `ext` are on disk and none of them is an image. G HUB ships the pink and
-/// purple G502 LIGHTSPEED that way, encrypted (#2375). Their hotspot metadata
-/// is calibrated for those renders, so the base model's renders come with the
-/// base model's metadata. A variant whose renders have not landed yet keeps
-/// its `ext`.
+/// G HUB ships the pink and purple G502 LIGHTSPEED renders encrypted (#2375),
+/// so those fall back to `0`, the base model. Their hotspot metadata is
+/// calibrated for those renders, so the base model's renders come with the base
+/// model's metadata. A variant whose renders have not landed yet keeps its
+/// `ext`.
 fn drawable_variant(
     dir: &Path,
     entry: &DeviceEntry,
@@ -601,15 +553,12 @@ fn drawable_variant(
     0
 }
 
-/// Resolve a depot's hotspot-metadata file inside `dir`, as `(filename, path)`.
-///
-/// The manifest's `image_metadata` for this colour variant comes first, then
-/// the well-known schema names ([`METADATA_FILES`]). Depots whose variants are
-/// *handed* rather than coloured ship none of the well-known names — the Lift
-/// keys its metadata `core_metadata_left.json` / `core_metadata_right.json` —
-/// so a name-only lookup skips the depot outright and the GUI falls back to the
-/// generic silhouette. Manifest-sourced names are attacker-influenced, so they
-/// pass the same component check as every other asset file.
+/// Depots whose variants are *handed* rather than coloured ship none of the
+/// well-known names — the Lift keys its metadata `core_metadata_left.json` /
+/// `core_metadata_right.json` — so a name-only lookup skips the depot outright
+/// and the GUI falls back to the generic silhouette. Manifest-sourced names are
+/// attacker-influenced, so they pass the same component check as every other
+/// asset file.
 fn resolve_metadata(
     dir: &Path,
     entry: &DeviceEntry,
@@ -628,23 +577,15 @@ fn resolve_metadata(
     })
 }
 
-/// Match a connected device's HID++ model info against a loaded index,
-/// returning the depot name + entry without touching the filesystem.
+/// The suffix match on the bare bolt PID covers devices like MX Master 4 where
+/// Logi's registry prefix doesn't line up with HID++ `extended_model_id`
+/// (registry: `"2b042"`, device reports `ext=01 + b042`). Depots that share a
+/// PID are told apart by the firmware `codename`.
 ///
-/// Match order:
-/// 1. `OPENLOGI_FORCE_DEPOT` env override (dev convenience).
-/// 2. Strict `{ext:x}{bolt_pid:04x}` against registry `modelId`.
-/// 3. Suffix match on the bare bolt PID — covers devices like MX
-///    Master 4 where Logi's registry prefix doesn't line up with HID++
-///    `extended_model_id` (registry: `"2b042"`, device reports
-///    `ext=01 + b042`). Safe in practice because Logitech reserves PID
-///    ranges per product family.
-/// 4. Firmware `codename` ↔ registry `displayName` (case-insensitive): exact
-///    first, then the codename's model words ([`find_by_model_words`]).
-///    Last resort for devices whose live PID is absent from the registry
-///    under every transport — e.g. an MX Master 3S over BTLE reports model
-///    id `b034`, but the registry keys the 3S as `2b043`; only the name
-///    ("MX Master 3S") still lines up.
+/// The firmware `codename` is the last resort for devices whose live PID is
+/// absent from the registry under every transport — e.g. an MX Master 3S over
+/// BTLE reports model id `b034`, but an index generated before `modelIds`
+/// existed lists only `2b043`.
 pub(crate) fn resolve_in_index<'a>(
     index: &'a Index,
     model: &DeviceModelInfo,
@@ -665,12 +606,14 @@ pub(crate) fn resolve_in_index<'a>(
         return Some((depot, entry));
     }
     let suffix = suffix_candidates(model);
-    if let Some(hit) = suffix.iter().find_map(|m| index.find_by_model_id_suffix(m)) {
+    if let Some(hit) = suffix
+        .iter()
+        .find_map(|m| index.find_by_model_id_suffix(m, codename))
+    {
         debug!(depot = hit.0, "asset matched via bolt-pid suffix fallback");
         return Some(hit);
     }
 
-    // Last resort: bridge by firmware codename ↔ registry displayName.
     let name = codename?;
     let hit = index
         .find_by_display_name(name)
@@ -683,13 +626,10 @@ pub(crate) fn resolve_in_index<'a>(
     Some(hit)
 }
 
-/// The one depot whose `displayName` is exactly the firmware name's model
-/// words ([`codename_model_words`]), compared word by word ignoring ASCII
-/// case: a wired G203 LIGHTSYNC calls itself `G203 LIGHTSYNC Gaming Mouse`
-/// where the catalog says `G203 Lightsync`. Several depots can share a
-/// `displayName` (`PRO` is a mouse, a keyboard and a headset), so a name more
-/// than one depot answers to matches none rather than whichever the map
-/// yields first.
+/// A wired G203 LIGHTSYNC calls itself `G203 LIGHTSYNC Gaming Mouse` where the
+/// catalog says `G203 Lightsync`. Several depots can share a `displayName`
+/// (`PRO` is a mouse, a keyboard and a headset), so a name more than one depot
+/// answers to matches none rather than whichever the map yields first.
 fn find_by_model_words<'a>(index: &'a Index, codename: &str) -> Option<(&'a str, &'a DeviceEntry)> {
     let model: Vec<&str> = codename_model_words(codename).collect();
     if model.is_empty() {
@@ -706,8 +646,7 @@ fn find_by_model_words<'a>(index: &'a Index, codename: &str) -> Option<(&'a str,
     hits.next().is_none().then_some((depot.as_str(), entry))
 }
 
-/// Firmware words that describe the product class rather than name the
-/// model, ignored when matching model names, wherever they occur.
+/// Words that describe the product class rather than name the model.
 const GENERIC_CODENAME_WORDS: [&str; 4] = ["gaming", "mouse", "keyboard", "trackball"];
 
 /// Size/hand qualifiers, not model-generation words such as `3S` or `X`.
@@ -716,13 +655,11 @@ const VARIANT_QUALIFIER_SUFFIXES: [&str; 2] = ["l", "left"];
 /// A product the catalog files under a sibling's depot and `displayName`,
 /// told apart only by the model word its firmware reports.
 struct DepotSibling {
-    /// The depot's catalog `displayName`.
     catalog_name: &'static str,
-    /// The sibling's leading firmware-name word, which is also its display
-    /// name.
+    /// The sibling's leading firmware-name word, which is also its display name.
     model: &'static str,
-    /// The base the depot manifest files the sibling's variants under
-    /// (`{manifest_base}_ext{N}`).
+    /// The depot manifest files the sibling's variants under
+    /// `{manifest_base}_ext{N}`.
     manifest_base: &'static str,
 }
 
@@ -735,11 +672,9 @@ const DEPOT_SIBLINGS: [DepotSibling; 1] = [DepotSibling {
     manifest_base: "g512",
 }];
 
-/// Correct a shared depot's display name from the firmware name: either a
-/// sibling product the depot also serves (G512 in the G513 depot, #2402) or
-/// a variant the catalog names with an extra qualifier (M650 vs. M650 L,
-/// #1332). `None` leaves the caller's existing name untouched; only a
-/// correction allocates a string.
+/// Corrects either a sibling product the depot also serves (G512 in the G513
+/// depot, #2402) or a variant the catalog names with an extra qualifier (M650
+/// vs. M650 L, #1332).
 fn variant_display_name_override(catalog_name: &str, codename: Option<&str>) -> Option<String> {
     let codename = codename?;
     depot_sibling_name(catalog_name, codename)
@@ -747,7 +682,6 @@ fn variant_display_name_override(catalog_name: &str, codename: Option<&str>) -> 
         .or_else(|| qualifier_free_name(catalog_name, codename))
 }
 
-/// The firmware name's words, minus [`GENERIC_CODENAME_WORDS`].
 fn codename_model_words(codename: &str) -> impl Iterator<Item = &str> {
     codename.split_whitespace().filter(|word| {
         !GENERIC_CODENAME_WORDS.iter().any(|generic| {
@@ -758,8 +692,6 @@ fn codename_model_words(codename: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// The [`DEPOT_SIBLINGS`] filed under the depot whose catalog `displayName`
-/// is `catalog_name`.
 fn depot_siblings(catalog_name: &str) -> impl Iterator<Item = &'static DepotSibling> {
     let catalog_name = catalog_name.trim();
     DEPOT_SIBLINGS
@@ -767,8 +699,6 @@ fn depot_siblings(catalog_name: &str) -> impl Iterator<Item = &'static DepotSibl
         .filter(move |sibling| catalog_name.eq_ignore_ascii_case(sibling.catalog_name))
 }
 
-/// The [`DEPOT_SIBLINGS`] model whose depot is `catalog_name` and whose
-/// model word leads the firmware name.
 fn depot_sibling_name(catalog_name: &str, codename: &str) -> Option<&'static str> {
     let model = codename_model_words(codename).next()?;
     depot_siblings(catalog_name)
@@ -776,16 +706,10 @@ fn depot_sibling_name(catalog_name: &str, codename: &str) -> Option<&'static str
         .map(|sibling| sibling.model)
 }
 
-/// The manifest bases of the [`DEPOT_SIBLINGS`] filed under the depot whose
-/// catalog `displayName` is `catalog_name`.
 fn depot_sibling_manifest_bases(catalog_name: &str) -> impl Iterator<Item = &'static str> {
     depot_siblings(catalog_name).map(|sibling| sibling.manifest_base)
 }
 
-/// The catalog name without its qualifiers, for a firmware name that matches
-/// a nonempty catalog prefix where every remaining word is a recognized
-/// qualifier. Keeps catalog spelling, joining matched words with single
-/// spaces.
 fn qualifier_free_name(catalog_name: &str, codename: &str) -> Option<String> {
     let mut catalog_words = catalog_name.split_whitespace();
     let mut matched_words = 0;

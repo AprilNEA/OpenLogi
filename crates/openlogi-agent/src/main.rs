@@ -1,10 +1,10 @@
 //! OpenLogi background agent — headless, always-on.
 //!
 //! Owns the CGEventTap hook and the HID++ device path (gesture capture, DPI,
-//! SmartShift), serves the GUI over a Unix-socket tarpc IPC, reconciles its own
-//! launchd autostart, and (macOS) hosts the menu-bar status item. The async
-//! core walks the state machine in `lifecycle` on a tokio runtime; on macOS
-//! the process main thread hosts the AppKit run loop the menu bar requires.
+//! SmartShift), serves the GUI over a local-socket tarpc IPC, reconciles its own
+//! autostart, and (macOS) hosts the menu-bar status item. The async core walks
+//! the state machine in `lifecycle` on a tokio runtime; on macOS the process
+//! main thread hosts the AppKit run loop the menu bar requires.
 
 // Without this Windows runs the exe as a console app and pops a terminal
 // window whenever the GUI's sibling spawn or the Run-key autostart starts the
@@ -29,10 +29,9 @@ mod pairing;
 mod resume_linux;
 #[cfg(target_os = "windows")]
 mod resume_windows;
-// The shared locale catalogs live in `openlogi-ui`; the negotiation that picks
-// one is `openlogi_core::locale`. `t!` resolves against a backend each binary
-// generates itself, hence the relative path — see
-// `tests::the_shared_catalog_is_wired_up` for why a wrong path is silent.
+// `t!` resolves against a backend each binary generates itself, hence the
+// relative path — see `tests::the_shared_catalog_is_wired_up` for why a wrong
+// path is silent.
 rust_i18n::i18n!("../openlogi-ui/locales", fallback = "en");
 mod server;
 mod shutdown;
@@ -42,8 +41,8 @@ mod status_item;
 mod takeover;
 #[cfg(target_os = "macos")]
 mod tray;
-// The menu-bar menu's platform-free model. Only the macOS tray draws it so
-// far; tests build it everywhere, since nothing in it is platform code.
+// Only the macOS tray draws it so far; tests build it everywhere, since nothing
+// in it is platform code.
 #[cfg(any(target_os = "macos", test))]
 mod tray_model;
 #[cfg(target_os = "windows")]
@@ -54,8 +53,6 @@ use openlogi_core::config::Config;
 use tracing::{info, warn};
 
 fn main() {
-    // A probe instance answers and leaves before any agent machinery — log,
-    // singleton lock, devices — starts.
     #[cfg(target_os = "macos")]
     if input_monitoring::answer_probe_if_asked() {
         return;
@@ -103,9 +100,8 @@ fn main() {
         warn!(error = %e, "could not load config.toml; using defaults");
         Config::default()
     });
-    // The tray renders localized strings; resolve the stored preference (or
-    // the system locale) before any menu is built. A live language switch
-    // reaches the running agent through `reload_config`.
+    // The tray renders localized strings, so this precedes any menu being built. A
+    // live language switch reaches the running agent through `reload_config`.
     openlogi_core::locale::activate(config.app_settings.language.as_deref());
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -119,10 +115,10 @@ fn main() {
         }
     };
 
-    // macOS hosts the menu-bar item, which needs an NSApplication run loop on
-    // the process main thread — so the async core (orchestrator, IPC, watchers,
-    // hook) runs on the tokio runtime on a dedicated thread, and the main thread
-    // runs AppKit. Elsewhere there is no tray, so just block on the core.
+    // macOS hosts the menu-bar item, which needs an NSApplication run loop on the
+    // process main thread — so the async core (orchestrator, IPC, watchers, hook)
+    // runs on the tokio runtime on a dedicated thread, and the main thread runs
+    // AppKit. Elsewhere nothing needs the main thread, so just block on the core.
     let device_io_signal = openlogi_hid::host::device_io_signal();
     #[cfg(target_os = "macos")]
     {
@@ -133,13 +129,10 @@ fn main() {
         // Copy the config before it moves into the core thread: the main
         // thread hosts the tray, which reads it whenever its menu opens.
         let tray_config = std::sync::Arc::new(config.clone());
-        // The tray waits for the core to declare the agent *armed*: a dormant
-        // agent (launch_at_login off, started at login, no client yet) must
-        // not put an icon in the menu bar only to vanish seconds later. Arming
-        // hands over the state the menu is built from and the core its device
-        // reads and writes run on. A dropped sender means
-        // the core exited without arming — fall through and let the process
-        // end.
+        // The tray waits for the core to declare the agent *armed*: a dormant agent
+        // (launch_at_login off, started at login, no client yet) must not put an icon
+        // in the menu bar only to vanish seconds later. A dropped sender means the core
+        // exited without arming — fall through and let the process end.
         let (armed_tx, armed_rx) = std::sync::mpsc::channel();
         if let Err(e) = std::thread::Builder::new()
             .name("openlogi-agent-core".into())
@@ -161,9 +154,6 @@ fn main() {
         #[cfg(target_os = "windows")]
         {
             tray_windows::spawn(config.app_settings.show_in_menu_bar, shutdown_tx.clone());
-            // Native resume notifications feed the same event seam as macOS
-            // and Linux: inventory wakes immediately and replays volatile
-            // settings on its settled authoritative snapshot.
             resume_windows::register(device_io_signal.clone());
         }
         #[cfg(target_os = "linux")]

@@ -1,11 +1,8 @@
-//! Thread shell and graceful-stop primitive shared by the HID++ watcher
-//! managers.
-//!
 //! Each manager runs on its own thread and current-thread Tokio runtime, so
 //! dropping the process's main runtime does not ask its active sessions to
-//! restore firmware diversion. [`WatcherHandle`] starts that thread and gives
-//! the process lifecycle one explicit stop request and one acknowledgement
-//! that the manager no longer owns a task capable of writing the device.
+//! restore firmware diversion. [`WatcherHandle`] gives the process lifecycle one
+//! explicit stop request and one acknowledgement that the manager no longer owns
+//! a task capable of writing the device.
 
 use std::future::Future;
 use std::io;
@@ -14,7 +11,6 @@ use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
 use tracing::warn;
 
-/// What a worker thread runs once it owns its runtime.
 type WorkerBody = Box<dyn FnOnce(Runtime) + Send>;
 
 /// Whether a watcher manager acknowledged that it no longer owns live
@@ -30,10 +26,8 @@ pub enum StopOutcome {
     CompletionLost,
 }
 
-/// How a manager loop returned before its runtime was destroyed.
 #[derive(Debug)]
 pub(super) enum ManagerCompletion {
-    /// The process stop request drove the manager's teardown.
     Graceful,
     /// Another control-plane source closed first.
     Unexpected,
@@ -54,10 +48,6 @@ pub struct WatcherHandle {
 }
 
 impl WatcherHandle {
-    /// Run a manager on a worker thread named `name` that owns its
-    /// current-thread runtime. `manage` is handed the stop request's receiving
-    /// end and returns how the manager loop ended.
-    ///
     /// The runtime is dropped before completion is acknowledged: detached
     /// session tasks belong to it, so even an unexpected manager return cannot
     /// leave a late firmware writer behind the process boundary.
@@ -75,7 +65,6 @@ impl WatcherHandle {
         Self::spawn_with(openlogi_core::worker::spawn, name, manage)
     }
 
-    /// [`Self::spawn`] with the step that starts the worker thread injected.
     fn spawn_with<F>(
         start: impl FnOnce(&'static str, WorkerBody) -> io::Result<()>,
         name: &'static str,
@@ -103,8 +92,6 @@ impl WatcherHandle {
         Self { stop, done }
     }
 
-    /// Request an ordered stop and wait for confirmed teardown.
-    ///
     /// The process lifecycle owns the deadline policy. It must retain this
     /// future across control-plane events during replacement, and may abandon
     /// it at a deadline only when the process is about to exit.

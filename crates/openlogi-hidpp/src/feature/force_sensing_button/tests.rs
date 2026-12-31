@@ -1,5 +1,3 @@
-//! Force-button wire exchanges and capability-bound write regressions.
-
 use std::sync::Arc;
 
 use super::{

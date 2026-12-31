@@ -19,24 +19,18 @@ const HOST_MODE: u8 = 2;
 /// six silent slots.
 const MAPPING: [u8; 11] = [1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0];
 
-/// A scripted G-series mouse with `0x8110` at [`SPY`].
 #[derive(Default)]
 struct Mouse {
-    /// The `0x8100` mode it is in; `None` without `0x8100`.
+    /// `None` without `0x8100`.
     mode: Option<Arc<AtomicU8>>,
-    /// The error code it answers a `getMode` with.
     mode_error: Option<u8>,
-    /// The error code it answers a switch to host mode with, after it
-    /// switched: a reply lost on the way back.
+    /// Sent after the mouse switched: a reply lost on the way back.
     host_error: Option<u8>,
-    /// The error code it answers a spy start with.
     start_error: Option<u8>,
-    /// The error code it answers a spy stop with.
     stop_error: Option<u8>,
 }
 
 impl Mouse {
-    /// A mouse with `0x8100` in `mode`, and the handle that reads it.
     fn in_mode(mode: u8) -> (Self, Arc<AtomicU8>) {
         let mode = Arc::new(AtomicU8::new(mode));
         let mouse = Self {
@@ -94,7 +88,6 @@ impl Mouse {
     }
 }
 
-/// A spy report holding the slots in `mask`.
 fn spy_report(mask: u16) -> Vec<u8> {
     let mut report = vec![0; 20];
     report[..4].copy_from_slice(&[0x11, 0xff, SPY, 0x00]);
@@ -102,7 +95,6 @@ fn spy_report(mask: u16) -> Vec<u8> {
     report
 }
 
-/// The functions called on the feature at `index`, in order.
 fn calls_on(index: u8, reports: &[Vec<u8>]) -> Vec<u8> {
     reports
         .iter()

@@ -5,6 +5,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, div, linear_color_stop, linear_gradient,
     prelude::FluentBuilder as _, px, rgb, svg,
 };
+use gpui_kit::base::ScrollBounce;
 use gpui_kit::component::{
     Icon, IconName, Selectable as _, button::Button, h_flex, input::InputState,
     scroll::ScrollableElement as _, v_flex,
@@ -22,11 +23,10 @@ use crate::ui::action::localized_action_label;
 use crate::ui::components::{MenuRow, control_input};
 use crate::ui::theme::{self, Palette, Typography as _};
 
-/// Height of the fade over the library's bottom edge. The library ends with
-/// as much padding, so its last row can scroll clear of the fade.
+/// The library ends with as much padding, so its last row can scroll clear of
+/// the fade.
 const LIBRARY_FADE_H: f32 = 24.;
 
-/// The three single-field Power User inputs the ring's slot editor exposes.
 /// [`PowerUserKind::Workflow`] needs a multi-step list editor this panel
 /// doesn't have yet, so it stays keyboard-only for now.
 pub(super) struct PowerUserInputs {
@@ -140,7 +140,6 @@ pub(super) fn action_library(
         )
 }
 
-/// The card title: the ring position being edited.
 fn slot_title(slot: ActionRingSlot) -> gpui::SharedString {
     match slot {
         ActionRingSlot::Top => tr!("action_ring.top_slot"),
@@ -163,15 +162,19 @@ fn action_rows_scroller(
         .relative()
         .flex_1()
         .min_h_0()
-        .child(
+        // The tab page claims every scroll while it overflows, unless a scroll
+        // area inside it claims the scroll too. A plain `overflow_y_scroll`
+        // does not, so the list would never move.
+        .child(ScrollBounce::new(
+            "ring-action-library-scroll",
+            scroll,
             div()
                 .id("ring-action-library")
                 .size_full()
                 .track_scroll(scroll)
                 .overflow_y_scroll()
-                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .child(content),
-        )
+        ))
         // Fade the cut-off bottom edge into the card so a partly visible row
         // reads as more content below rather than a clipped control.
         .child(
@@ -307,9 +310,6 @@ fn path_editor(slot: ActionRingSlot, input: &Entity<InputState>, pal: Palette) -
         )
 }
 
-/// Single-field Power User editor shared by TypeText, RunAppleScript and
-/// RunShellCommand — each is one text field committed as its own [`Action`]
-/// variant, the same shape as [`shortcut_editor`]/[`path_editor`].
 fn text_action_editor(
     slot: ActionRingSlot,
     kind: PowerUserKind,
@@ -343,10 +343,10 @@ fn text_action_editor(
         )
 }
 
-/// Build the [`Action`] a Power User editor's text commits as, or `None` for
-/// empty input, [`PowerUserKind::Workflow`] (no single-field editor here), or
-/// [`PowerUserKind::OpenApplication`] and [`PowerUserKind::CustomShortcut`]
-/// (the ring has its own path and shortcut editors).
+/// `None` also for [`PowerUserKind::Workflow`] (no single-field editor here)
+/// and for [`PowerUserKind::OpenApplication`] and
+/// [`PowerUserKind::CustomShortcut`] (the ring has its own path and shortcut
+/// editors).
 fn power_user_action(kind: PowerUserKind, text: String) -> Option<Action> {
     if text.is_empty() {
         return None;
@@ -454,8 +454,7 @@ mod tests {
 
     use super::*;
 
-    /// The slot editor as the panel lays it out, editing a slot that holds an
-    /// action so the icon grid is shown too.
+    /// Edits a slot that holds an action so the icon grid is shown too.
     struct SlotEditorView {
         application: Entity<InputState>,
         shortcut: Entity<InputState>,
@@ -532,7 +531,6 @@ mod tests {
         assert_eq!(overlay_before.origin, point(px(0.0), px(0.0)));
         assert_eq!(overlay_before.size, gpui::size(px(160.0), px(100.0)));
 
-        // Scroll inside the sidebar scroller
         cx.simulate_event(ScrollEvent {
             position: point(px(80.0), px(50.0)),
             delta: ScrollDelta::Pixels(point(px(0.0), px(-20.0))),
@@ -541,11 +539,9 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| drop(window.draw(cx)));
 
-        // Sidebar scrolled, page did not
         assert_eq!(sidebar_scroll.offset().y, px(-20.0));
         assert_eq!(page_scroll.offset().y, px(0.0));
 
-        // Scrollbar overlay stays anchored to the scroller viewport
         let overlay_after_sidebar_scroll = cx
             .debug_bounds("scrollbar-overlay")
             .expect("scrollbar overlay should exist");
@@ -555,16 +551,15 @@ mod tests {
             gpui::size(px(160.0), px(100.0))
         );
 
-        // Click near the bottom of the scrollbar track (x: 155px, y: 80px) to jump
+        // Near the bottom of the scrollbar track.
         cx.simulate_click(point(px(155.0), px(80.0)), gpui::Modifiers::default());
         cx.run_until_parked();
         cx.update(|window, cx| drop(window.draw(cx)));
 
-        // The sidebar scroller should have jumped further down
         assert!(sidebar_scroll.offset().y < px(-20.0));
         assert_eq!(page_scroll.offset().y, px(0.0));
 
-        // Now scroll the outer page from outside the sidebar (e.g. at y: 110px)
+        // Outside the sidebar, so the outer page scrolls.
         cx.simulate_event(ScrollEvent {
             position: point(px(10.0), px(110.0)),
             delta: ScrollDelta::Pixels(point(px(0.0), px(-15.0))),
@@ -575,11 +570,67 @@ mod tests {
 
         assert_eq!(page_scroll.offset().y, px(-15.0));
 
-        // The sidebar's scrollbar overlay moves together with the sidebar inside the page
         let overlay_after_page_scroll = cx
             .debug_bounds("scrollbar-overlay")
             .expect("scrollbar overlay should exist");
         assert_eq!(overlay_after_page_scroll.origin, point(px(0.0), px(-15.0)));
+    }
+
+    /// The page scrolls the way a detail tab does.
+    struct TabPageView {
+        list_scroll: ScrollHandle,
+    }
+
+    impl Render for TabPageView {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(160.0)).h(px(120.0)).child(
+                v_flex()
+                    .size_full()
+                    .overflow_y_scrollbar()
+                    .child(
+                        v_flex()
+                            .debug_selector(|| "tab-page-list".into())
+                            .flex_none()
+                            .w(px(160.0))
+                            .h(px(100.0))
+                            .child(action_rows_scroller(
+                                div().h(px(240.0)),
+                                &self.list_scroll,
+                                theme::palette(cx),
+                            )),
+                    )
+                    .child(div().flex_none().h(px(200.0))),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn the_list_scrolls_while_the_tab_page_overflows(cx: &mut TestAppContext) {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        cx.update(gpui_kit::init);
+        let list_scroll = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view({
+            let list_scroll = list_scroll.clone();
+            move |_, _| TabPageView { list_scroll }
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let before = cx.debug_bounds("tab-page-list").expect("the list renders");
+
+        cx.simulate_event(ScrollEvent {
+            position: point(px(80.0), px(50.0)),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-20.0))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert_eq!(list_scroll.offset().y, px(-20.0), "the list scrolls");
+        assert_eq!(
+            cx.debug_bounds("tab-page-list"),
+            Some(before),
+            "the page stays put"
+        );
     }
 
     #[gpui::test]
@@ -616,7 +667,6 @@ mod tests {
             "custom shortcut {shortcut:?} is cut off by the slot editor {card:?}"
         );
 
-        // Scrolling the library leaves the shortcut field where it was.
         cx.simulate_event(ScrollEvent {
             position: card.center(),
             delta: ScrollDelta::Pixels(point(px(0.0), px(-200.0))),
@@ -672,8 +722,6 @@ mod tests {
         );
     }
 
-    /// The ring commits custom shortcuts from its pinned shortcut editor, so
-    /// the Power User text fields never build one.
     #[test]
     fn power_user_action_leaves_custom_shortcuts_to_the_shortcut_editor() {
         assert_eq!(
