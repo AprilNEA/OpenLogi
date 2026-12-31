@@ -25,9 +25,9 @@ use objc2_core_audio::{
     kAudioDevicePropertyMute, kAudioDevicePropertyPlayThru,
     kAudioDevicePropertyPlayThruVolumeDecibels, kAudioDevicePropertyPlayThruVolumeRangeDecibels,
     kAudioDevicePropertyVolumeDecibels, kAudioDevicePropertyVolumeRangeDecibels,
-    kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
-    kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
+    kAudioHardwarePropertyDevices, kAudioHardwareUnknownPropertyError,
+    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
 };
 use objc2_core_audio_types::AudioValueRange;
 use objc2_core_foundation::{CFRetained, CFString};
@@ -243,23 +243,29 @@ fn groups() -> Result<Vec<Group>, Status> {
 }
 
 /// Group the devices `list` answers with by the identity strings `text` reads.
+///
+/// The caller takes a microphone that is not in the answer as unplugged, so a
+/// device that could be one and did not tell fails the scan.
 fn scan(
     list: impl FnOnce() -> Result<Vec<AudioObjectID>, Status>,
     mut text: impl FnMut(AudioObjectID, AudioObjectPropertySelector) -> Result<Option<String>, Status>,
 ) -> Result<Vec<Group>, Status> {
     let mut groups: BTreeMap<String, Group> = BTreeMap::new();
     for device in list()? {
-        let Ok(Some(model)) = text(device, kAudioDevicePropertyModelUID) else {
-            continue;
+        let model = match text(device, kAudioDevicePropertyModelUID) {
+            Ok(Some(model)) => model,
+            // Without a model, a device has no USB identity to recognize.
+            Ok(None) => continue,
+            Err(status) if status == kAudioHardwareUnknownPropertyError => continue,
+            Err(status) => return Err(status),
         };
         let Some(descriptor) = usb_ids_from_model_uid(&model)
             .and_then(|(vendor, product)| find_microphone(vendor, product))
         else {
             continue;
         };
-        let Ok(Some(uid)) = text(device, kAudioDevicePropertyDeviceUID) else {
-            continue;
-        };
+        // CoreAudio has no status for a UID it read but left empty.
+        let uid = text(device, kAudioDevicePropertyDeviceUID)?.ok_or(-1)?;
         let id = device_stem(&uid).to_owned();
         groups
             .entry(id.clone())

@@ -41,8 +41,9 @@ pub use openlogi_core::microphone::{
 /// # Errors
 ///
 /// [`MicrophoneError::Rejected`] when the audio server could not list its
-/// devices at all. A microphone whose controls cannot be read is still listed,
-/// with those controls absent.
+/// devices or tell which of them are microphones. A microphone missing from the
+/// list is therefore not connected. One whose controls cannot be read is still
+/// listed, with those controls absent.
 pub fn microphones() -> Result<Vec<Microphone>, MicrophoneError> {
     platform::microphones()
 }
